@@ -2226,6 +2226,15 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
     return true;
 }
 
+bool Hub::harnessNamed(SessionId id, const std::string& name) {
+    const auto* session = store_.find(id);
+    if (session == nullptr) return false;
+    auto info = session->info;
+    info.harnessName = shortName(name);
+    if (info == session->info) return false;
+    return commit(id, {infoChange(std::move(info))}, nullptr);
+}
+
 void Hub::nameFromPrompt(const StoredSession& session, const std::string& prompt, std::vector<SessionChange>& changes) {
     // The info as this step leaves it: a change earlier in the step (a goal set, say) is built on, never undone.
     const SessionInfo* now = &session.info;

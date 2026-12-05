@@ -525,7 +525,8 @@ For Claude from a window on another machine than its server (an iPhone, an iPad,
 
 `SessionInfo.name`, `harness_name` and `prompt_name` are appended table fields (read through: no format number moves,
 rule 5). `name` is the person's (`/name <words>`; `/name` alone empties it), `harness_name` the harness's own for the
-session, `prompt_name` the short name the server takes once from the person's first prompt that is not a slash command
+session (the last its driver said with a `name` line, docs/driver-protocol.md, cut as `shortName` cuts; empty when
+it said none or said it holds none; `Hub::harnessNamed`), `prompt_name` the short name the server takes once from the person's first prompt that is not a slash command
 (`sync/tab_sessions.h` `shortName`). A window shows the first that is not empty (`sessionLabel`). A reader from before
 skips them; a writer from before leaves them empty, and the window then names the session from the first prompt it
 holds. The store appends an optional tag `0xA9` and three length-prefixed strings (name, harness name, prompt name):

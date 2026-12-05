@@ -361,6 +361,7 @@ cut and its cause (Glenn, 2026-11-29: "Hide these. they don't really add value t
 | `ask-secret` | `ask` (whole number from 1, required: the driver's own number, unique within its process), `account` (non-empty string, required), `what` (non-empty string, required: a file the account's provider documents, as `"oauth-token"`), `why` (string, required: one line, no control characters, at most 200 bytes) | ask the person, in nexus's window, for a secret for the account (docs/secrets.md); written only after a `server` line naming `"secrets"`, while a turn is open, with no other ask of the driver's unanswered. Both drivers write it from the AI's `nexus_ask_secret` tool: the Claude driver's and the rpc driver's for every other harness (`drivers/rpc/nexus_rpc/secret_tool.py`, `models/RpcAskSecret.tla`). The server answers with one `secret` line; an ask it cannot take (an account not set up, a file not documented, a `why` past its limit) is refused as a malformed line: no request is made and, as for any line the server refuses, the driver is ended. |
 | `house` | `turn` (required), `nonce` (32 lowercase hex characters, required), `action` (required: `"edge"`, `"edges"`, `"asked"` or `"answer"`), `did`, `happened`, `expected`, `often`, `round`, `good`, `comfortable`, `love` (strings, optional) | a call of `nexus_rough_edge` or `nexus_asked` (above, "The house"); written only after a `server` line naming `"house"`. The server answers with one `bus-result` with the same nonce. |
 | `compaction` | `phase` (required: `"start"` or `"end"`; any other phase reads as an unknown kind and is skipped), `ok` (`true` or `false`, required with `end`) | the harness started or ended compacting the AI's context, in a turn or with none open (below, "Compaction") |
+| `name` | `text` (string, required; empty: the harness holds no name for the session now) | the harness's own name for its session, when it changed: in a turn or with none open; it names no turn (below, "The session's name") |
 
 `turn` is required wherever the table names it without saying optional.
 
@@ -692,6 +693,28 @@ held for now) reads that line and needs no new one; this protocol defines no sum
 Today the Claude driver writes them from Claude Code's `status` messages (`"compacting"`, then `null` with
 `compact_result`) and the rpc driver from Codex's `contextCompaction` item (`item/started`, `item/completed`). The other
 harnesses write none: docs/compaction.md, "Per harness", says why and what would settle each.
+
+## The session's name
+
+A driver writes `{"kind":"name","text":"..."}` when its harness's own name for the session (a title, a thread name)
+differs from the last one that driver process wrote, at any time after hello. The server keeps the last one as the
+session's `harness_name` (docs/formats.md, "Session names"), cut to a label's length, and the window's label shows it
+unless the person named the session with `/name` (AGENTS.md, "Sessions"). It is kept in the store, so a driver that
+starts again and says the same name changes nothing; an empty text clears it. A server from before it skips the kind
+(sequence rule 8). Per harness:
+
+- Claude: Claude Code writes the name into the session's transcript (`<CLAUDE_CONFIG_DIR>/projects/<the directory, every
+  character but A-Z, a-z and 0-9 made "->/<session id>.jsonl`), never into the stream: a line of type `ai-title`
+  (`aiTitle`) when it names the session itself from the first prompt, one of type `custom-title` (`customTitle`) for
+  a `/rename`; the last of each kind holds and a custom title wins. The driver reads the lines added since its last
+  read, whole lines only, when it learns the session and after each turn's `done` (`drivers/claude/src/session-title.ts`;
+  `models/HarnessName.tla`). It never writes an empty name.
+- Codex: the thread's `name` in `thread/start`'s and `thread/resume`'s answer, and `thread/name/updated` (no
+  `threadName`: cleared), for the AI's own thread only.
+- Muse: `session/nameChanged` for its session.
+- Grok and Antigravity: ACP's `session/update` `session_info_update` with `title` (null: cleared).
+
+Every harness the drivers run today gives one (`drivers/rpc/nexus_rpc/harness_name.py`).
 
 ## Packaged vault and fleet records
 

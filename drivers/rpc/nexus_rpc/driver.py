@@ -169,6 +169,7 @@ class Rpc:
         self.goal = None
         self.steered = None     # Turn.steer_answer, for the answers to the turn/steer commands
         self.link = None        # the AI's connection to its nexus tools, for a harness that reconnects it (tool_link)
+        self.names = None       # the harness's name for its session (harness_name.HarnessName), on a turn's host
 
     async def write(self, obj):
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **obj}).encode() + b"\n")
@@ -230,6 +231,9 @@ class Rpc:
                     continue
                 self.goal.notification(msg["method"], msg.get("params") or {})
                 continue
+            if self.names is not None and "method" in msg and "id" not in msg:
+                # Every notification passes here once, in a turn or between turns: the session's name may be in any.
+                self.names.notification(msg["method"], msg.get("params") or {})
             if "method" not in msg and isinstance(msg.get("id"), str) and msg["id"].startswith(STEER):
                 if self.steered:
                     ident = int(msg["id"][len(STEER):])
@@ -333,6 +337,7 @@ class Turn:
     def __init__(self, args, prompt, number):
         self.__dict__.update(vars(args))
         self.args = args
+        self.names = getattr(args, "names", None)   # harness_name.HarnessName: serve's, across the process's turns
         self.prompt = prompt
         self.number = number
         self.writing = False
@@ -648,6 +653,8 @@ class Turn:
         if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
             raise Failure("The harness returned an invalid session ID.")
         self.args.resume = sid
+        if self.names is not None:
+            self.names.session(sid)
         if getattr(self, "room", None):
             from .project_tools import keep_room
             keep_room(self.room, sid)
@@ -942,6 +949,7 @@ class Turn:
                 os.close(stderr)
             rpc = Rpc(proc)
             rpc.tail, rpc.started = tail, started
+            rpc.names = self.names
             if self.tool_link is not None and self.harness == "muse":
                 # Muse reconnects a forfeited MCP server only when told (tool_link): the driver tells it.
                 rpc.link = self.tool_link
@@ -1155,6 +1163,9 @@ async def serve(args, reader=None):
     # nexus_ask_secret's asks, the driver's own across its turns (secret_tool.Asker, models/RpcAskSecret.tla).
     from .secret_tool import Asker
     args.asker = Asker(emit)
+    # The harness's name for its session, said once per change across the process's turns (harness_name.py).
+    from .harness_name import HarnessName
+    args.names = HarnessName(args.harness, emit)
     active = None
     watch = None        # Turn.idle on a host kept for its sub-agents, with no turn open
     turn = None

@@ -257,6 +257,9 @@ struct Output {
     // What the harness said of its native goal in this step (driver::GoalReport), oldest first, for the hub
     // (Hub::goalReported; docs/goals.md).
     std::vector<driver::GoalReport> goals{};
+    // The harness's own name for the session, the last it said in this step (driver::SessionName), for the hub
+    // (Hub::harnessNamed; models/HarnessName.tla).
+    std::optional<std::string> harnessName{};
     std::optional<double> sessionCostUsd;           // a turn's done reported the session's cost so far
     std::size_t taken = 0;      // prompts taken from the head of the session's queue: commit as many dequeues, first
     // Other AIs' messages written to the driver in this step (a turn's prompt, or into the running turn), each as

@@ -320,8 +320,8 @@ _HELP_SECTIONS = [
 _HELP_GROUPS = [
     {"title": "Essentials", "items": ["overlay", "escape", "help", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "stop", "hide_mode", "session_step", "account_switch", "account_shortcut", "account_picker_shortcut",
-               "picker", "complete", "limit_account", "limit_model", "scroll_page", "scroll_top", "scroll_bottom",
+     "items": ["model", "effort", "stop", "hide_mode", "session_step", "account_switch", "account_shortcut",
+               "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page", "scroll_top", "scroll_bottom",
                "find_open", "find_next", "find_previous", "find_bar_step", "find_bar_close"]},
     {"title": "Sound", "items": ["/quiet", "/loud"]},
     {"title": "Prompt",
