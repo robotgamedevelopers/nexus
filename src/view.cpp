@@ -9578,7 +9578,9 @@ bool commandSessionMenu(View& view, PrLayoutTree* tree, int step) {
     menu.tab = menu.homeTab = view.model->tab(view.model->active()).id;
     menu.rows = std::move(rows);
     menu.layout = {};
-    if (view.playChirp && view.windowApp.surface.menuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.menuOpenChirp);  // sounds.menu_open: never the overlay's open cue; silent unless configured
+    // The session menu opens with the step tink (sounds.session_menu_open; Glenn, 2026-12-04: "play the up/down
+    // tink when you first open the session menu"); never the overlay's open cue.
+    if (view.playChirp && view.windowApp.surface.sessionMenuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.sessionMenuOpenChirp);
     return true;
 }
 
@@ -9771,7 +9773,9 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
                 menu.tab = menu.homeTab = view.model->tab(view.model->active()).id;
                 menu.rows = std::move(rows);
                 menu.layout = {};
-                if (view.playChirp && view.windowApp.surface.menuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.menuOpenChirp);  // sounds.menu_open: never the overlay's open cue; silent unless configured
+                // The session menu opens with the step tink (sounds.session_menu_open; Glenn, 2026-12-04: "play the up/down
+                // tink when you first open the session menu"); never the overlay's open cue.
+                if (view.playChirp && view.windowApp.surface.sessionMenuOpenChirp.gain > 0) view.playChirp(view.windowApp.surface.sessionMenuOpenChirp);
             }
             break;
         }

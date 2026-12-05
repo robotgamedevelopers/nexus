@@ -153,6 +153,12 @@
       "gain": 0.09,
       "to_hz": 245
     },
+    "session_menu_open": {
+      "duration_ms": 24,
+      "from_hz": 1660,
+      "gain": 0.012,
+      "to_hz": 1440
+    },
     "session_close": {
       "parts": [
         {
