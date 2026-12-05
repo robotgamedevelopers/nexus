@@ -6037,8 +6037,10 @@ void compactionRunIsOneBubble() {
 // the transcript (as it did for "Compacting…"), and the notice lies under the lamps.
 void nothingDrawsUnderTheScanner() {
     enum class Notice { None, Compacting, Credits, SignIn, Problem };
-    for (const Notice notice : {Notice::None, Notice::Compacting, Notice::Credits, Notice::SignIn, Notice::Problem}) {
-      for (const bool held : {false, true}) {
+    const Notice notices[] = {Notice::None, Notice::Compacting, Notice::Credits, Notice::SignIn, Notice::Problem};
+    for (int scenario = 0; scenario < 10; ++scenario) {
+        const Notice notice = notices[scenario / 2];
+        const bool held = scenario % 2 != 0;
         Harness h;
         h.model.append(0, Entry{EntryKind::AI, "Working on it."});
         h.model.append(0, Entry{EntryKind::Person, "Please compact."});
@@ -6054,8 +6056,15 @@ void nothingDrawsUnderTheScanner() {
             h.model.hold_draft(0);
         }
         for (int i = 0; i < 3; ++i) h.frame();
-        // The strip: the column's last child, its lamps the row's children.
-        const PrLayoutNode strip = prLayoutNodeLastChild(h.tree, h.view.conversation);
+        // A shared strip is declared before the held bubble; an in-flow strip is the last child.
+        const PrLayoutNode last = prLayoutNodeLastChild(h.tree, h.view.conversation);
+        PrLayoutNode strip = last;
+        if (held && notice == Notice::None) {
+            for (auto n = prLayoutNodeFirstChild(h.tree, h.view.conversation); n != kPrLayoutNodeNone;
+                 n = prLayoutNodeNextSibling(h.tree, n)) {
+                if (prLayoutNodeNextSibling(h.tree, n) == last) { strip = n; break; }
+            }
+        }
         CHECK(strip != kPrLayoutNodeNone && prLayoutNodeFirstChild(h.tree, strip) != kPrLayoutNodeNone);
         if (strip == kPrLayoutNodeNone) continue;
         PrRect bar{1e9f, 1e9f, -1e9f, -1e9f};
@@ -6114,7 +6123,6 @@ void nothingDrawsUnderTheScanner() {
                 if (queued != kPrLayoutNodeNone) CHECK(h.bounds(queued).bottom <= bar.top + 0.5f);
             }
         }
-      }
     }
 }
 
