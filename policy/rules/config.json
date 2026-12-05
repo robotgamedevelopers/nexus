@@ -608,7 +608,11 @@
     "confirm": "Enter",
     "dismiss": "Escape",
     "previous": "ArrowUp",
-    "next": "ArrowDown"
+    "next": "ArrowDown",
+    "previous_ai": "ArrowLeft",
+    "next_ai": "ArrowRight",
+    "previous_ai_command": "Command+ArrowLeft",
+    "next_ai_command": "Command+ArrowRight"
   },
   "ui_flags": {
     "overlay_blur": false,

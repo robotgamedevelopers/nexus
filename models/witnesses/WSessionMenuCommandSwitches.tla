@@ -6,10 +6,12 @@ EXTENDS SessionMenu
 BrokenCommand == \E k \in {"up", "down"} :
     /\ chosen' = None
     /\ CASE phase = "closed" ->
-              phase' = "open" /\ hovered' = shownRow /\ keyed' = TRUE /\ decided' = FALSE /\ UNCHANGED shownRow
-         [] phase = "open" -> hovered' = Step(k) /\ shownRow' = Step(k) /\ UNCHANGED <<phase, decided, keyed>>
-         [] OTHER -> UNCHANGED <<phase, hovered, decided, keyed, shownRow>>
+              phase' = "open" /\ hovered' = shownRow /\ keyed' = TRUE /\ decided' = FALSE /\ UNCHANGED shownOf
+         [] phase = "open" ->
+              /\ hovered' = Step(k) /\ shownOf' = [shownOf EXCEPT ![ai] = Step(k)] /\ UNCHANGED <<phase, decided, keyed>>
+         [] OTHER -> UNCHANGED <<phase, hovered, decided, keyed, shownOf>>
     /\ UNCHANGED moving
+    /\ CmdFollow
     /\ Did(IF k = "up" THEN "cmdup" ELSE "cmddown", "off")
 
 BrokenSpec == Init /\ [][NextWithCommand(Press, Move, Lift, Key, BrokenCommand)]_vars

@@ -9533,10 +9533,48 @@ bool commandSessionMenu(View& view, PrLayoutTree* tree, int step) {
     if (!gesture.command(step > 0, rows.size(), at).opened) return false;
     menu.anchor = box;
     menu.textInset = inset;
-    menu.tab = view.model->tab(view.model->active()).id;
+    menu.tab = menu.homeTab = view.model->tab(view.model->active()).id;
     menu.rows = std::move(rows);
     menu.layout = {};
     if (view.playChirp) view.playChirp(view.windowApp.surface.openChirp);
+    return true;
+}
+
+// Left (`step` -1) or Right (1) on the open session menu: the AI tab before or after is selected (session_menu.h
+// stepAITab: wrapping, past every tab that is not an AI's or is the primary conversation's) and the menu moves under it
+// in this event, that AI's shown session lit; nothing is shown until Enter. The tab is placed as the last layout placed
+// it (the strip reserves the selected width, so selecting it moves nothing). True when the menu moved.
+static bool moveSessionMenuAI(View& view, PrUi* ui, int step) {
+    auto& menu = view.sessionMenu;
+    if (!ui || !view.model || !view.sessionList || menu.gesture.phase() != SessionMenuGesture::Phase::Open) return false;
+    auto& model = *view.model;
+    std::vector<bool> isAI;
+    for (std::size_t i = 0; i < model.tab_count(); ++i)
+        isAI.push_back(model.tab(i).kind == TabKind::AI && !model.tab(i).primaryChat());
+    const auto to = stepAITab(isAI, model.active(), step);
+    if (!to || *to >= view.tabNodes.size()) return false;
+    auto* tree = prUiTree(ui);
+    const PrLayoutNode node = view.tabNodes[*to];
+    if (node == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, node)) return false;
+    const auto r = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
+    model.select_tab(*to);
+    auto rows = view.sessionList();
+    const auto shown = std::find_if(rows.begin(), rows.end(), [](const SessionMenuRow& row) { return row.shown; });
+    const std::optional<std::size_t> at = shown == rows.end() ? std::nullopt :
+        std::optional<std::size_t>(std::size_t(shown - rows.begin()));
+    if (!menu.gesture.retarget(rows.size(), at).consumed) {
+        menu.gesture.dismiss();     // an AI with no session to show: the menu goes, the tab stays selected
+        menu.tab = ~std::size_t(0);
+        menu.rows.clear();
+        prUiRequestFrame(ui);
+        return false;
+    }
+    menu.anchor = MenuBox{r.left, r.top, r.right, r.bottom};
+    menu.tab = model.tab(*to).id;
+    menu.rows = std::move(rows);
+    menu.layout = {};
+    if (view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
+    prUiRequestFrame(ui);
     return true;
 }
 
@@ -9585,33 +9623,54 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             if (key == PrAppKey_Shift || key == PrAppKey_Control || key == PrAppKey_Alt || key == PrAppKey_Meta ||
                     key == PrAppKey_CapsLock || key == PrAppKey_Fn)
                 return false;
-            const bool plain = (event.modifiers & ~PrAppModifierFlag_CapsLock) == 0;
-            // The window's previous or next session chord (Command-Up/Down by default: window.star _WINDOW_KEYS)
-            // moves the light as Up and Down do.
-            const auto modifiers = event.modifiers & ~PrAppModifierFlag_CapsLock;
+            // The menu's keys are config's (ui_keys previous, next, confirm, dismiss, previous_ai, next_ai and the
+            // _ai_command forms), and the window's previous or next session chord (window.star _WINDOW_KEYS
+            // previous_session, next_session: Command-Up/Down) moves the light as Up and Down do.
+            const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
+            const auto is = [&](const std::string& name) {
+                PrAppKey k{};
+                PrAppModifierFlags m{};
+                return !name.empty() && uiChord(name, k, m) && k == key && m == modifiers;
+            };
+            const auto& keys = view.windowApp.surface.keys;
             const auto bound = std::find_if(view.windowApp.shortcuts.begin(), view.windowApp.shortcuts.end(),
                 [&](const Shortcut& s) {
                     return s.command == WindowCommand::StepSession && s.key == key && s.modifiers == modifiers;
                 });
+            int toAI = 0;   // Left or Right: the AI tab before or after
             std::optional<SessionMenuGesture::Key> k;
             if (bound != view.windowApp.shortcuts.end()) k = bound->argument > 0 ? SessionMenuGesture::Key::Down
                                                                                   : SessionMenuGesture::Key::Up;
-            else if (plain && key == PrAppKey_Up) k = SessionMenuGesture::Key::Up;
-            else if (plain && key == PrAppKey_Down) k = SessionMenuGesture::Key::Down;
-            else if (plain && key == PrAppKey_Enter) k = SessionMenuGesture::Key::Enter;
-            else if (plain && key == PrAppKey_Escape) k = SessionMenuGesture::Key::Escape;
+            else if (is(keys.previous)) k = SessionMenuGesture::Key::Up;
+            else if (is(keys.next)) k = SessionMenuGesture::Key::Down;
+            else if (is(keys.confirm)) k = SessionMenuGesture::Key::Enter;
+            else if (is(keys.dismiss)) k = SessionMenuGesture::Key::Escape;
+            else if (is(keys.previous_ai) || is(keys.previous_ai_command)) toAI = -1;
+            else if (is(keys.next_ai) || is(keys.next_ai_command)) toAI = 1;
             // Any other key is the menu's and does nothing: it is modal for keys until Enter or Escape (Glenn,
             // 2026-12-04, "i then press enter to select", "or esc to abort"; agreed "sure" to the modal menu).
             else k = SessionMenuGesture::Key::Other;
             // The menu's keys are its own, the lift too; they act on the press only, as every binding.
             if (event.kind == PrAppEventKind_KeyUp || event.keyboard.repeat) return true;
+            if (toAI) {
+                // Glenn, 2026-12-04: "OK when I have sessions select menu up, left/right should go to prev/next AI and
+                // open up the session menu for that AI OK? this creates easy nav."
+                (void)moveSessionMenuAI(view, ui, toAI);
+                return true;
+            }
             const auto rows = menu.rows;
+            const auto home = menu.homeTab;
             step = gesture.key(*k, rows.size());
             pick(rows, step.chosen);
             if (*k == SessionMenuGesture::Key::Up || *k == SessionMenuGesture::Key::Down) {
                 if (view.playChirp) view.playChirp(view.windowApp.surface.stepChirp);
             } else if (*k == SessionMenuGesture::Key::Escape) {
                 view.chirp(view.windowApp.surface.cancelChirp);    // the sound of backing out of a modal
+                // Escape goes back to the tab the menu first opened on, its session as it was: Left and Right moved
+                // the menu, never a session.
+                if (step.closed && view.model && home != menu.tab)
+                    for (std::size_t i = 0; i < view.model->tab_count(); ++i)
+                        if (view.model->tab(i).id == home) view.model->select_tab(i);
             }
             break;
         }
@@ -9637,7 +9696,7 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
             if (!gesture.open() && event.pointer.button != 0) return false;
             step = gesture.down(p.x, p.y, onAnchor, menu.layout);
             if (step.opened) {
-                menu.tab = view.model->tab(view.model->active()).id;
+                menu.tab = menu.homeTab = view.model->tab(view.model->active()).id;
                 menu.rows = std::move(rows);
                 menu.layout = {};
                 if (view.playChirp) view.playChirp(view.windowApp.surface.openChirp);

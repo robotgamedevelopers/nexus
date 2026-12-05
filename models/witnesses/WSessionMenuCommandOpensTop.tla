@@ -9,7 +9,8 @@ BrokenCommand == \E k \in {"up", "down"} :
               phase' = "open" /\ hovered' = Order[1] /\ keyed' = TRUE /\ decided' = FALSE
          [] phase = "open" -> hovered' = Step(k) /\ UNCHANGED <<phase, decided, keyed>>
          [] OTHER -> UNCHANGED <<phase, hovered, decided, keyed>>
-    /\ UNCHANGED <<moving, shownRow>>
+    /\ UNCHANGED <<moving, shownOf>>
+    /\ CmdFollow
     /\ Did(IF k = "up" THEN "cmdup" ELSE "cmddown", "off")
 
 BrokenSpec == Init /\ [][NextWithCommand(Press, Move, Lift, Key, BrokenCommand)]_vars

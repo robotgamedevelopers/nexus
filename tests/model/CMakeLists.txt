@@ -853,7 +853,9 @@ foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpe
         "escape_keeps;EscapeKeeps;EscapeCloses" "arrows_clamp;ArrowsClamp;ArrowsWrap"
         "outside_keeps;OutsideKeeps;PressOffTheRowsCloses" "command_switches;CommandSwitches;ShownOnlyByPick"
         "command_opens_top;CommandOpensTop;CommandOpensOnTheShown" "escape_picks;EscapePicks;EscapeRestores"
-        "other_closes;OtherCloses;OpenIsModal" "keyed_loses;KeyedLoses;KeyedAlwaysLit")
+        "other_closes;OtherCloses;OpenIsModal" "keyed_loses;KeyedLoses;KeyedAlwaysLit"
+        "ai_leaves_menu;AILeavesMenu;MenuUnderTheSelectedAI" "ai_clamps;AIClamps;AIStepWraps"
+        "escape_stays_on_ai;EscapeStaysOnAI;EscapeRestores")
     list(GET w 0 name)
     list(GET w 1 module)
     list(GET w 2 property)
@@ -867,7 +869,7 @@ foreach(seed 1 2 3 4 5)
     tlc_test(tlc_session_menu_trace_seed_${seed} SessionMenuTrace SessionMenuTrace.cfg pass SEED ${seed} STEPS 1000
              SESSIONMENUWALK)
 endforeach()
-foreach(fault sideways click command)
+foreach(fault sideways click command escape)
     tlc_test(tlc_session_menu_trace_faulty_${fault}_rejected SessionMenuTrace SessionMenuTrace.cfg deadlock SEED 1
              STEPS 1000 SESSIONMENUWALK FAULTY ${fault})
 endforeach()

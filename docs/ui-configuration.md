@@ -366,6 +366,10 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `dismiss` | `"Escape"` |
 | `previous` | `"ArrowUp"` |
 | `next` | `"ArrowDown"` |
+| `previous_ai` | `"ArrowLeft"`: with the session menu open, the AI tab before (wrapping, past other tabs), its menu open with its shown session lit |
+| `next_ai` | `"ArrowRight"`: the same, the AI tab after |
+| `previous_ai_command` | `"Command+ArrowLeft"`: a second chord for `previous_ai` |
+| `next_ai_command` | `"Command+ArrowRight"`: a second chord for `next_ai` |
 
 ## ui_flags
 

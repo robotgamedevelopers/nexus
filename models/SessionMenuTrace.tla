@@ -12,7 +12,10 @@
 (* for a move how far it went from the press: still, down or sideways)    *)
 (* and the gesture after it (its phase, the row lit, the row picked,       *)
 (* decided, keyed, and the row the tab shows: the walk's host shows the   *)
-(* row picked, as view.cpp routeSessionMenu's pick does).                  *)
+(* row picked, as view.cpp routeSessionMenu's pick does), over two AI     *)
+(* tabs: the selected one, home, the one the menu drops from, and each     *)
+(* one's shown row (the walk's host moves the menu with stepAITab and goes *)
+(* home on Escape, as view.cpp moveSessionMenuAI and routeSessionMenu do).  *)
 (*                                                                         *)
 (* Each step pins the spec's next state to the record and takes the        *)
 (* action the record names. A step the spec cannot take to that state has  *)
@@ -20,16 +23,16 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, SessionMenuTraceData
 
-VARIABLES phase, hovered, chosen, moving, decided, keyed, shownRow, last, l
+VARIABLES phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, last, l
 
 M == INSTANCE SessionMenu WITH Order <- <<"r1", "r2", "r3">>, None <- "none"
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 
-traceVars == <<phase, hovered, chosen, moving, decided, keyed, shownRow, last, l>>
+traceVars == <<phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, last, l>>
 
 Pin(s) == /\ phase' = s.phase /\ hovered' = s.hovered /\ chosen' = s.chosen /\ decided' = s.decided
-          /\ keyed' = s.keyed /\ shownRow' = s.shown
+          /\ keyed' = s.keyed /\ shownOf' = s.shown /\ ai' = s.ai /\ home' = s.home /\ menuAI' = s.menuAI
 
 Step(s) ==
     CASE s.op = "press"  -> M!PressAt(s.at) /\ M!Follow
@@ -38,9 +41,11 @@ Step(s) ==
       [] s.op = "key"    -> M!KeyPress(s.key) /\ M!Follow
       [] s.op = "cancel" -> M!Cancel /\ M!Follow
       [] s.op = "cmd"    -> M!CmdKey(s.key)
+      [] s.op = "ai"     -> M!AIKey(s.key)
+      [] s.op = "select" -> M!SelectAI(s.ai)
       [] OTHER           -> FALSE
 
-TraceInit == l = 1 /\ M!Init /\ shownRow = Trace[1].shown
+TraceInit == l = 1 /\ M!Init /\ shownOf = Trace[1].shown /\ ai = Trace[1].ai
 
 TraceNext ==
     /\ l < Len(Trace)
@@ -66,6 +71,8 @@ ShownOnlyByPick == M!ShownOnlyByPick
 EscapeRestores == M!EscapeRestores
 OpenIsModal == M!OpenIsModal
 KeyedAlwaysLit == M!KeyedAlwaysLit
+MenuUnderTheSelectedAI == M!MenuUnderTheSelectedAI
+AIStepWraps == M!AIStepWraps
 TabMoveNeverChooses == M!TabMoveNeverChooses
 SidewaysIsTheTabsMove == M!SidewaysIsTheTabsMove
 DecidedStaysTheMenu == M!DecidedStaysTheMenu

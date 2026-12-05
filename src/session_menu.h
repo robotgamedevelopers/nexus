@@ -21,6 +21,12 @@
 // menu is modal for keys, however it opened: no other key reaches anything until Enter or Escape. A menu the keys
 // opened keeps its light when the pointer moves off the rows.
 //
+// While the menu is open, Left and Right (and Command-Left and Command-Right: ui_keys previous_ai, next_ai and their
+// _command forms) select the AI tab before or after, wrapping and passing over every tab that is not an AI's, and the
+// menu opens under that tab with its shown session lit; Enter shows that session there, and Escape goes back to the tab
+// and the session shown when the menu first opened (Glenn, 2026-12-04: "OK when I have sessions select menu up,
+// left/right should go to prev/next AI and open up the session menu for that AI OK? this creates easy nav.").
+//
 // On a touch screen the double-tap account menu (account_menu.h AccountMenuGesture) stays, with the touch forms of
 // Command-H, Command-M and Command-E; this menu is the pointer's.
 
@@ -31,6 +37,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "account_menu.h"
 
@@ -42,6 +49,19 @@ using SessionMenuLayout = AccountMenuLayout;
 inline SessionMenuLayout layoutSessionMenu(const MenuBox& highlight, std::size_t count, float widest, float em,
                                            float windowWidth, const AccountMenuStyle& style) {
     return layoutAccountMenu(highlight, count, widest, em, windowWidth, style);
+}
+
+// The tab Left (`step` -1) or Right (1) moves the open menu to from tab `active`: the next AI's tab that way
+// (`isAI[i]`), wrapping at the ends and passing over every other tab; `active` itself when no other tab is an AI's.
+// None when `active` is out of range or `step` is neither.
+inline std::optional<std::size_t> stepAITab(const std::vector<bool>& isAI, std::size_t active, int step) {
+    const std::size_t n = isAI.size();
+    if (active >= n || (step != -1 && step != 1)) return std::nullopt;
+    for (std::size_t k = 1; k <= n; ++k) {
+        const std::size_t i = step > 0 ? (active + k) % n : (active + n - k % n) % n;
+        if (isAI[i]) return i;
+    }
+    return std::nullopt;
 }
 
 // The one gesture of the menu: closed; held, while the press that opened it (or a press on one of its rows) is down,
@@ -192,6 +212,18 @@ public:
         decided_ = false;
         hovered_ = shown && *shown < count ? *shown : 0;
         s.opened = s.consumed = true;
+        return s;
+    }
+
+    // The menu moved to another AI's tab (Left or Right): still open, keyed, over `count` rows, that AI's shown row lit
+    // (the top one if none is shown). Only an open menu moves.
+    Step retarget(std::size_t count, std::optional<std::size_t> shown) {
+        Step s;
+        if (phase_ != Phase::Open || count == 0) return s;
+        keyed_ = true;
+        decided_ = false;
+        hovered_ = shown && *shown < count ? *shown : 0;
+        s.consumed = true;
         return s;
     }
 

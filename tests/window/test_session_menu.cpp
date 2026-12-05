@@ -19,7 +19,12 @@
 //     with no change and hides nothing; releasing Command does nothing; plain Up/Down move the light too; the open menu
 //     is modal for keys; the pointer leaving the rows keeps a keyed menu's light (Glenn, 2026-12-04: "OK cmd-up/down
 //     should show the menu under the AI, and select it there, so i know which session i'm using", "i then press enter
-//     to select", "or esc to abort", "i want the up/down to wrap around, not clamp on sessions").
+//     to select", "or esc to abort", "i want the up/down to wrap around, not clamp on sessions");
+//   - with the menu open, Left/Right and Command-Left/Right select the AI tab before or after, wrapping, past tabs that
+//     are not an AI's, and the menu opens under it in the frame of the press with that AI's shown session lit; Enter
+//     shows it there; Escape goes back to the first tab and its session (Glenn, 2026-12-04: "OK when I have sessions
+//     select menu up, left/right should go to prev/next AI and open up the session menu for that AI OK? this creates
+//     easy nav.").
 //   - Command-W asks before it archives, and the neighbour shows after; with one session it asks nothing.
 //
 // No clock (the frames' time is made up), no process, no socket, no network. `nexus_session_menu_tests --step-shot
@@ -286,6 +291,29 @@ struct Window {
         frame();
     }
     std::optional<std::size_t> lit() const { return view.sessionMenu.gesture.hovered(); }
+    // An arrow key with `modifiers`, pressed (a frame) and released (a frame).
+    void arrow(PrAppKey k, PrAppKeyCode code, PrAppModifierFlags modifiers = 0) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.modifiers = modifiers;
+        e.keyboard.key = k;
+        e.keyboard.code = code;
+        input(e);
+        frame();
+        e.kind = PrAppEventKind_KeyUp;
+        input(e);
+        frame();
+    }
+    void right(PrAppModifierFlags modifiers = 0) { arrow(PrAppKey_Right, PrAppKeyCode_ArrowRight, modifiers); }
+    void left(PrAppModifierFlags modifiers = 0) { arrow(PrAppKey_Left, PrAppKeyCode_ArrowLeft, modifiers); }
+    std::string activeName() const { return model.tab_count() ? model.tab(model.active()).name : std::string(); }
+    // The row the open menu marks as shown.
+    std::optional<std::size_t> shownRow() const {
+        const auto& rows = view.sessionMenu.rows;
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            if (rows[i].shown) return i;
+        return std::nullopt;
+    }
     // Command-Up (`up`) or Down, pressed and released; `repeats` key repeats while held before the release.
     void commandArrow(bool up, int repeats = 0, PrAppModifierFlags extra = 0) {
         PrAppEvent e{};
@@ -763,6 +791,175 @@ void commandMenuIsStill() {
     CHECK(missing == 0 && moved == 0);
 }
 
+// The pure step over the strip (session_menu.h stepAITab): over tabs AI, terminal, AI, terminal, Right from the first AI
+// skips the terminal to the second, Right again wraps past the end to the first, Left wraps back to the second; one AI
+// alone steps to itself; no AI, an active past the end or a step of 0 is none. Plants: take the next tab whatever its
+// kind; clamp at the ends.
+void stepAITabSkipsAndWraps() {
+    const std::vector<bool> strip{true, false, true, false};
+    CHECK(stepAITab(strip, 0, 1) == std::optional<std::size_t>(2));
+    CHECK(stepAITab(strip, 2, 1) == std::optional<std::size_t>(0));
+    CHECK(stepAITab(strip, 0, -1) == std::optional<std::size_t>(2));
+    CHECK(stepAITab(strip, 2, -1) == std::optional<std::size_t>(0));
+    CHECK(stepAITab(strip, 1, 1) == std::optional<std::size_t>(2));
+    CHECK(stepAITab(strip, 3, 1) == std::optional<std::size_t>(0));
+    CHECK(stepAITab({false, true, false}, 1, 1) == std::optional<std::size_t>(1));
+    CHECK(!stepAITab({false, false}, 0, 1));
+    CHECK(!stepAITab(strip, 4, 1));
+    CHECK(!stepAITab(strip, 0, 0));
+}
+
+// Rowan with three sessions, then stella and claude with three each: Command-Down opens rowan's menu; Right selects
+// stella's tab and the menu is under it in the frame of the press, stella's shown session lit, aligned left on the tab;
+// Right again claude's; Right again wraps to rowan; Left wraps back to claude; Command-Left moves it too. No session
+// changes on the way. Plants: leave the menu under the tab it was under (drop menu.anchor in moveSessionMenuAI); clamp
+// at the ends (session_menu.h stepAITab); light the top row (retarget: hovered_ = 0).
+void leftRightMoveTheMenuToTheNextAI() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.withClaude = true;
+    w.extra = 2;
+    w.publish();
+    w.frames(3);
+    const std::vector<std::string> order = [&] {
+        std::vector<std::string> names;
+        for (std::size_t i = 0; i < w.model.tab_count(); ++i)
+            if (w.model.tab(i).kind == TabKind::AI) names.push_back(w.model.tab(i).name);
+        return names;
+    }();
+    CHECK(order.size() == 3);
+    if (order.size() != 3) return;
+    const auto at = [&](const std::string& name) {
+        return std::size_t(std::find(order.begin(), order.end(), name) - order.begin());
+    };
+    const auto under = [&](const std::string& name) {
+        const PrRect tab = w.bounds(w.tabNode(name)), menu = w.bounds(w.view.sessionMenu.node);
+        return w.menuShows() && menu.top >= tab.bottom && menu.top - tab.bottom <= 8 && std::fabs(menu.left - tab.left) <= 0.5f;
+    };
+    w.commandArrow(false);
+    CHECK(w.activeName() == "rowan" && under("rowan"));
+    std::string expect = "rowan";
+    for (int i = 0; i < 4; ++i) {
+        expect = order[(at(expect) + 1) % 3];
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = PrAppKey_Right;
+        e.keyboard.code = PrAppKeyCode_ArrowRight;
+        w.input(e);
+        w.frame();
+        CHECK(w.activeName() == expect);                    // in the frame of the press
+        CHECK(under(expect));
+        CHECK(w.view.sessionMenu.gesture.keyed() && w.lit().has_value() && w.lit() == w.shownRow());
+        e.kind = PrAppEventKind_KeyUp;
+        w.input(e);
+        w.frame();
+    }
+    w.left();
+    CHECK(w.activeName() == order[(at(expect) + 2) % 3] && under(w.activeName()));
+    const std::string before = w.activeName();
+    w.left(style::kCommand);
+    CHECK(w.activeName() == order[(at(before) + 2) % 3] && under(w.activeName()));
+    CHECK(w.menuShows());
+}
+
+// Right then Enter shows the lit session of the AI it moved to, there, and closes the menu; Right, Down, then Escape
+// goes back to the first tab and its session, the other AI's session as it was, the overlay up. Plants: stay on the
+// AI's tab on Escape (drop the homeTab selection in routeSessionMenu); pick on Escape.
+void enterShowsThereEscapeGoesHome() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.extra = 2;
+    w.publish();
+    w.frames(3);
+    int hidden = 0;
+    w.view.hide = [&] { ++hidden; };
+    const auto shownOf = [&](const std::string& name) {
+        return w.view.sessionList ? [&] {
+            const auto keep = w.model.active();
+            w.model.select_tab(w.tabOf(name));
+            const auto rows = w.view.sessionList();
+            w.model.select_tab(keep);
+            for (const auto& r : rows) if (r.shown) return r.id;
+            return std::uint64_t(0);
+        }() : 0;
+    };
+    const auto rowanShown = shownOf("rowan"), stellaShown = shownOf("stella");
+    w.commandArrow(false);
+    w.right();
+    CHECK(w.activeName() == "stella");
+    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);       // wraps or moves: another of stella's sessions lit
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(2);
+    CHECK(!w.menuShows() && w.activeName() == "rowan" && hidden == 0);
+    CHECK(shownOf("rowan") == rowanShown && shownOf("stella") == stellaShown);
+    // Right, Up, Enter: stella shows the session lit, in stella's tab.
+    w.commandArrow(false);
+    w.right();
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    const auto lit = w.lit();
+    CHECK(lit.has_value());
+    const auto id = lit && *lit < w.view.sessionMenu.rows.size() ? w.view.sessionMenu.rows[*lit].id : 0;
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK(!w.menuShows() && w.activeName() == "stella");
+    CHECK(id != 0 && id != stellaShown && shownOf("stella") == id);
+    CHECK(shownOf("rowan") == rowanShown);
+    CHECK(w.tabText("stella") == "Stella");
+}
+
+// Still: from the Right press the menu is drawn under the new tab on every frame, in one place, the strip unmoved.
+// Plant: draw it a frame late (open it under the new tab on the lift).
+void aiStepIsStill() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.extra = 2;
+    w.publish();
+    w.frames(3);
+    w.commandArrow(false);
+    std::vector<PrRect> strip;
+    for (std::size_t i = 0; i < w.model.tab_count(); ++i) strip.push_back(w.bounds(w.view.tabNodes[i]));
+    PrAppEvent e{};
+    e.kind = PrAppEventKind_KeyDown;
+    e.keyboard.key = PrAppKey_Right;
+    e.keyboard.code = PrAppKeyCode_ArrowRight;
+    w.input(e);
+    w.frame();
+    CHECK(w.menuShows() && w.activeName() == "stella");
+    const PrRect menu = w.bounds(w.view.sessionMenu.node);
+    int moved = 0;
+    const auto look = [&] {
+        const PrRect now = w.bounds(w.view.sessionMenu.node);
+        moved += !w.menuShows() || std::memcmp(&now, &menu, sizeof(PrRect)) != 0;
+        for (std::size_t i = 0; i < strip.size(); ++i) {
+            const PrRect t = w.bounds(w.view.tabNodes[i]);
+            moved += std::memcmp(&t, &strip[i], sizeof(PrRect)) != 0;
+        }
+    };
+    e.kind = PrAppEventKind_KeyUp;
+    w.input(e);
+    w.frame();
+    look();
+    for (int i = 0; i < 60; ++i) {
+        w.frame();
+        look();
+    }
+    CHECK(moved == 0);
+}
+
+// `--ai-shot FILE`: rowan and stella with three sessions each, after Command-Down on rowan and Right, at 2x.
+int aiShot(const char* path) {
+    Window w({{1, "first: plan the release"}, {2, "second: review the session menu"}, {3, "third: fix the nightly"}});
+    w.extra = 2;
+    w.publish();
+    w.frames(3);
+    w.commandArrow(false);
+    w.right();
+    if (!w.menuShows() || w.activeName() != "stella") {
+        std::fprintf(stderr, "ai shot: the menu is not under stella's tab\n");
+        return 2;
+    }
+    OffscreenFrame shot(w.view, w.fonts, w.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
 // `--step-shot FILE`: rowan with three sessions after Command-Down, at 2x as the window draws it (offscreen.h).
 int stepShot(const char* path) {
     Window w({{1, "first: plan the release"}, {2, "second: review the session menu"}, {3, "third: fix the nightly"}});
@@ -866,6 +1063,7 @@ void closedLeaves() {
 
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--step-shot") return stepShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--ai-shot") return aiShot(argv[2]);
     noSidebarAtAnySize();
     oneSessionNoMenuNoName();
     theTabIsTheAINameAlone();
@@ -883,6 +1081,10 @@ int main(int argc, char** argv) {
     commandMenuIsModal();
     commandOpensOneRow();
     commandMenuIsStill();
+    stepAITabSkipsAndWraps();
+    leftRightMoveTheMenuToTheNextAI();
+    enterShowsThereEscapeGoesHome();
+    aiStepIsStill();
     archiveAsksFirst();
     lastSessionKeepsCommandW();
     closedLeaves();
