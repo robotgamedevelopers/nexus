@@ -1068,7 +1068,8 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
         return {};
     }
     if (source->info.aiName == to) {
-        why = "Choose another AI as the recipient, or give at or in to set a timed message for yourself (a wake).";
+        why = "Choose another AI as the recipient, or give at, in or every to set a timed message for yourself (a "
+              "wake, or a timer).";
         return {};
     }
     if (!accounts_->aiNamed(to)) {

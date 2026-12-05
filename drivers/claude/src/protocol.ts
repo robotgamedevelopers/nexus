@@ -144,7 +144,7 @@ export type DriverMessage =
     | { kind: 'error'; cause: string; fix: string; turn?: number; code: ErrorCode; resets_at?: number } & CheckFields
     | { kind: 'ready' }
     | ({ kind: 'bus-query'; turn: number; nonce: string } & BusQueryArgs)
-    | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined; at?: string | undefined; in?: string | undefined; key?: string | undefined }
+    | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined; at?: string | undefined; in?: string | undefined; key?: string | undefined; every?: string | undefined }
     | { kind: 'ledger'; turn: number; nonce: string; action: string; id?: string; what?: string; until?: string;
         how_to_stop?: string; state?: string; note?: string }
     | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string }

@@ -1991,6 +1991,27 @@ foreach(fault_seed mid_turn:1 fires_twice:2 lost:1 double_take:1)
     tlc_test(tlc_notes_trace_faulty_${fault}_rejected NotesTrace NotesTrace.cfg deadlock
              SIMPLEWALK notes_walk DATA NotesTraceData SEED ${seed} STEPS 300 FAULTY ${fault})
 endforeach()
+# Timers, wakes that repeat (models/RepeatWakes.tla): the model, eight reversed witnesses, and notes_walk's traces of
+# the server's own timer code (sync/notes.h: the schedule, the cadence, each delivery's receipt, the move on, the store)
+# checked against RepeatWakesTrace.tla, with each faulty walk rejected.
+tlc_test(tlc_repeat_wakes RepeatWakes RepeatWakes.cfg pass)
+tlc_test(tlc_repeat_wakes_large RepeatWakes RepeatWakesLarge.cfg pass NIGHTLY WORKERS 4)
+foreach(witness MidTurn:NoMidTurn FiresTwice:FiresOnce Burst:NoBurst Drift:OnCadence Once:Survives
+        IdReceipt:DoneOnlyIfDelivered Stack:OnePerKey CancelMemory:CancelFinal)
+    string(REPLACE ":" ";" wp ${witness})
+    list(GET wp 0 w)
+    list(GET wp 1 property)
+    string(TOLOWER ${w} lower)
+    tlc_test(tlc_repeat_wakes_witness_${lower} RepeatWakes witnesses/WRepeatWakes${w}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5 6)
+    tlc_test(tlc_repeat_wakes_trace_seed_${seed} RepeatWakesTrace RepeatWakesTrace.cfg pass
+             SIMPLEWALK notes_walk DATA RepeatWakesTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault mid_turn fires_twice burst drift once id_receipt stack cancel_memory)
+    tlc_test(tlc_repeat_wakes_trace_faulty_${fault}_rejected RepeatWakesTrace RepeatWakesTrace.cfg deadlock
+             SIMPLEWALK notes_walk DATA RepeatWakesTraceData SEED 1 STEPS 300 FAULTY ${fault})
+endforeach()
 
 # nexus keeps house (src/server/housekeeping.h, docs/housekeeping.md): each rule, every "never" planted and shown to
 # survive, the judgement made again at the removal, dry runs, the timer and the pressure trigger, and the real Fs on

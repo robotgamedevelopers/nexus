@@ -554,9 +554,14 @@ class Turn:
     async def send_mail(self, args):
         def result(message, failed=False):
             return {"isError": failed, "content": [{"type": "text", "text": message}]}
-        from .bus_tool import native_message
+        from .bus_tool import native_message, NO_REPEAT, TIMER_NEEDS_KEY
+        if isinstance(args, dict) and "every" in args and "key" not in args:
+            return result(TIMER_NEEDS_KEY, True)
         if not native_message(args):
             return result("Supply a recipient, a subject and a message body.", True)
+        # A server from before timers would take every's in or at as one wake and drop the repeat: refused here.
+        if "every" in args and not getattr(self, "repeat_wakes", False):
+            return result(NO_REPEAT, True)
         return await self.mail_request("bus-send", args, result)
 
     async def query_bus(self, args, wait=30):
@@ -1313,6 +1318,7 @@ async def serve(args, reader=None):
                 args.asker.features(msg["features"])
                 args.bus_status = "bus-status" in msg["features"]
                 args.ledger_ask = "ledger" in msg["features"]
+                args.repeat_wakes = "repeat-wakes" in msg["features"]   # nexus_bus_send's every (docs/notes.md)
                 # The house (docs/house.md): the build's source folder, read by this driver, and the house kind.
                 from .house_tool import server_source
                 args.source = server_source(msg)

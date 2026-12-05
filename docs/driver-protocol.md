@@ -207,7 +207,14 @@ The driver writes `bus-send` with those fields, the last `turn` the server sent 
 32-character lowercase hex `nonce`, and, for a timed message, `at` (a UTC time) or `in` (a duration): the server
 holds it as a wake, to the sending AI or one other nexus AI, and delivers it as a turn at that time, never into an open
 turn; its receipt says `Scheduled nw-<epoch>-<n> for <time>` ([Notes](notes.md)). With it, an optional `key` (a slug)
-replaces a pending wake of the same AI and key; a `key` without `at` or `in` is refused. That turn may be done: a harness can begin a turn of its own with
+replaces a pending wake of the same AI and key; a `key` without `at`, `in` or `every` is refused. A server that
+repeats timed messages lists `"repeat-wakes"` in its `server` features; to it alone a driver may add `every` (a
+duration, 5m to 30d, with a `key`): a timer, first at `at` or `in` if given, else one `every` from now, then at each
+whole `every` after its first time, the times missed while the AI was busy or the server down coming as one delivery
+([Notes](notes.md), "Timers"). Its receipt says `Scheduled timer nw-<epoch>-<n> first at <time>, then every <d>`. A
+driver refuses `every` without `key` before sending, and refuses `every` to a server without `repeat-wakes`, in words
+that say to update nexus, since such a server would take the first time as a one-time wake. A driver sends `every` only to a server that
+names the feature, so `kProtocolVersion` is unchanged. That turn may be done: a harness can begin a turn of its own with
 no nexus turn open (Claude does, to deliver a background agent's result), and its sends are the
 session's. The server takes a `bus-send` naming its open turn, or, with the driver idle, the last
 turn it sent; it refuses one while a stop is written, while the driver starts or is being ended, and

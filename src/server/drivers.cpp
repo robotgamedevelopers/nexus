@@ -1742,7 +1742,7 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     if (shown == sync::Activity::Idle && notes_) {
         const std::string ai = aiOf(id);
         for (const sync::Wake& w : notes_->notes().wakes)
-            if (w.author == ai && w.to == ai && hub_->wakeSession(ai, w.session) == id) {
+            if (w.author == ai && w.to == ai && w.every == 0 && hub_->wakeSession(ai, w.session) == id) {
                 shown = sync::Activity::Working;
                 break;
             }
@@ -2175,6 +2175,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                 info.features.push_back("native-bus");
                 info.features.push_back("bus-status");
                 info.features.push_back("ledger");
+                info.features.push_back("repeat-wakes");   // nexus_bus_send's every (docs/notes.md, "Timers")
             }
             if (!options_.roadmap.empty() && ::access(options_.roadmap.c_str(), X_OK) == 0) info.roadmap = options_.roadmap;
             if (!options_.cairnRoot.empty() && ::access(options_.cairn.c_str(), X_OK) == 0) {
@@ -2516,7 +2517,7 @@ bool Drivers::serve(Millis now, bool* changed) {
         if (!hub_ || it == slots_.end() || !it->second.proc || it->second.proc->pid != send.pid) continue;
         const auto& m = send.message;
         std::string why;
-        if (!m.at.empty() || !m.in.empty()) {
+        if (!m.at.empty() || !m.in.empty() || !m.every.empty()) {
             // A timed message: held as a wake, delivered at its time (docs/notes.md).
             const std::string receipt = postWake(send.session, m, &why);
             if (changed) *changed = true;
@@ -2525,7 +2526,7 @@ bool Drivers::serve(Millis now, bool* changed) {
         }
         if (!m.key.empty()) {
             tell(*it->second.proc, driver::encode(driver::BusResult{m.nonce, {},
-                "A key names a timed message; give at or in with it."}).line, now);
+                "A key names a timed message; give at, in or every with it."}).line, now);
             continue;
         }
         sync::BusRelayAsk relay;
@@ -2721,22 +2722,32 @@ std::string Drivers::postWake(sync::SessionId id, const driver::BusSend& m, std:
                       "(nexus_bus_status who lists them).");
     if (m.subject.empty() || !sync::busSubjectOneLine(m.subject))     // as a message now (sync/bus_envelope.h)
         return refuse("Give a single-line subject.");
-    const std::optional<std::uint64_t> due = sync::wakeTime(m.at, m.in, now, why);
-    if (!due) return {};
+    const std::optional<sync::WakeTime> time = sync::wakeSchedule(m.at, m.in, m.every, m.key, now, why);
+    if (!time) return {};
+    const std::uint64_t due = time->due;
+    const std::string every = time->every == 0 ? std::string() : sync::durationText(time->every);
     sync::Notes& notes = book->notes();
     const sync::Notes before = notes;
     std::string replaced;
-    const std::string wake = sync::postWake(notes, ai, to, m.subject, m.body, *due, now, true, why, m.key, &replaced, id);
+    const std::string wake = sync::postWake(notes, ai, to, m.subject, m.body, due, now, true, why, m.key, &replaced, id,
+                                            time->every);
     if (wake.empty()) return {};
     std::string failed;
     if (!book->save(&failed)) {
         notes = before;
         return refuse("The timed message was not kept: " + failed + ".");
     }
-    log(id, "wake " + wake + " set by " + ai + " for " + to + " at " + sync::utcTime(*due) +
+    log(id, "wake " + wake + " set by " + ai + " for " + to + " at " + sync::utcTime(due) +
+            (every.empty() ? std::string() : ", every " + every) +
             (replaced.empty() ? std::string() : ", replacing " + replaced));
     showWaiting(ai, nullptr);
-    return "Scheduled " + wake + " for " + sync::utcTime(*due) + (to == ai ? ", to yourself" : ", to " + to) +
+    if (!every.empty())
+        return "Scheduled timer " + wake + " first at " + sync::utcTime(due) + ", then every " + every +
+               (to == ai ? ", to yourself" : ", to " + to) +
+               (replaced.empty() ? std::string() : ", replacing " + replaced) + " (key " + m.key + "). Each arrives as "
+               "a turn (never inside one); times missed while busy or down come as one. nexus_bus_status scheduled "
+               "lists it; cancel with id " + wake + " stops it for good, and the same key again replaces it.";
+    return "Scheduled " + wake + " for " + sync::utcTime(due) + (to == ai ? ", to yourself" : ", to " + to) +
            (replaced.empty() ? std::string() : ", replacing " + replaced + " (key " + m.key + ")") +
            ". It arrives as a turn then (never inside one). nexus_bus_status scheduled lists it; cancel with id " +
            wake + " takes it back.";
@@ -2793,16 +2804,26 @@ bool Drivers::serveWakes(bool* changed) {
         // something else), never by starting one.
         if (w.author != w.to && options_.wakesFromOthers && !options_.wakesFromOthers(w.to) && !running) continue;
         std::string why;
-        const std::string display = "Note, set for " + sync::utcTime(w.due) + "\n\n" + w.subject + "\n\n" + w.body;
-        const auto r = hub_->deliverNote(w.to, w.id, w.author, display, sync::wakePrompt(w), &why, w.session);
+        const std::string display = (w.every == 0 ? "Note, set for " + sync::utcTime(w.due)
+                                                  : "Timer, due " + sync::utcTime(w.due) + ", every " +
+                                                        sync::durationText(w.every) + " (key " + w.key + ")") +
+                                    "\n\n" + w.subject + "\n\n" + w.body;
+        // Each delivery of a timer has a receipt of its own (sync::deliveryId), so the next one is not read as done.
+        const auto r = hub_->deliverNote(w.to, sync::deliveryId(w), w.author, display, sync::wakePrompt(w), &why,
+                                         w.session);
         if (hub_->failed()) return false;
         if (r == sync::Hub::NoteDelivery::NotNow) continue;
         log(session, r == sync::Hub::NoteDelivery::Delivered ?
             "wake " + w.id + " from " + w.author + " delivered to " + w.to :
             "wake " + w.id + " from " + w.author + " to " + w.to + " could not be delivered (" + why + "); dropped");
-        sync::removeWake(notes_->notes(), w.id);
+        // Delivered: one delivered once goes, a timer's next time is the first of its cadence after now (missed times
+        // are this one delivery, never a burst; models/RepeatWakes.tla). Refused (its recipient gone): it goes, timer
+        // or not.
+        if (r == sync::Hub::NoteDelivery::Delivered) sync::wakeDelivered(notes_->notes(), w.id, now);
+        else sync::removeWake(notes_->notes(), w.id);
         std::string failed;
-        // Not kept: it is in the store's receipts, so the next server's pass finds it delivered and drops it then.
+        // Not kept: it is in the store's receipts, so the next server's pass finds it delivered and drops it then (a
+        // timer: moves it on).
         if (!notes_->save(&failed)) log(session, "notes: " + failed);
         showWaiting(w.author, changed);
         if (changed) *changed = true;
