@@ -170,10 +170,6 @@ std::string compactToolLabel(std::string_view format, std::string_view detail) {
 constexpr PrKitTextRole kSelectedTabRole = PrKitTextRole_MonoStrong;
 constexpr PrKitTextRole kTabRole = PrKitTextRole_MonoNum;
 constexpr PrKitTextRole kAccountRole = PrKitTextRole_Caption;
-// The session an AI's tab shows, after its name when the AI has two live sessions or more: at most this many of the tab
-// label's em, cut with "…", after the separator.
-constexpr float kSessionTitleEm = 12;
-constexpr const char* kSessionTitleSeparator = " \xC2\xB7 ";
 // The text of a menu item in the kit's dialogs (the signed-in accounts dialog's and the /account card's rows), and the
 // room kept either side of a dialog whose rows are cut to fit (accountDialog).
 constexpr PrKitTextRole kDialogRowRole = PrKitTextRole_Body;
@@ -2053,16 +2049,9 @@ struct Builder {
             // A tablet's first tab starts on the content's edge (tabletEdge), as the transcript and the composer do.
             tabPlace.margin.left = i == 0 && tabletEdge(view) > 0 ? tabletEdge(view) :
                 (i == 0 ? look.tabs.leading : look.tabs.gap) * k();
-            auto titleText = i < view.windowApp.surface.tabTitles.size() ?
+            // The tab's text is the AI's name alone (Glenn, 2026-12-04: "Always, only the AI name"), whatever its sessions.
+            const auto titleText = i < view.windowApp.surface.tabTitles.size() ?
                 view.windowApp.surface.tabTitles[i] : label(model.tab(i));
-            // An AI with two live sessions or more: the session the tab shows after the AI's name, cut with "…" to fit
-            // (Glenn, 2026-12-04: the tab shows the current session's name next to the AI name).
-            if (const auto session = view.sessionTitle ? view.sessionTitle(model.tab(i).id) : std::string();
-                    !session.empty()) {
-                const float room = kSessionTitleEm * kit->theme.types[kTabRole].size;
-                titleText += kSessionTitleSeparator;
-                titleText += ellipsize(session, room, [&](std::string_view t) { return menuTextWidth(t); });
-            }
             if (current.empty() && look.tabs.reserveWidth) {
                 const auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, tab));
                 const auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);

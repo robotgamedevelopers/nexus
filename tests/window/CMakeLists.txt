@@ -633,7 +633,7 @@ if(NEXUS_WINDOW)
     add_test(NAME disconnected_unit COMMAND nexus_disconnected_tests)
     set_tests_properties(disconnected_unit PROPERTIES LABELS unit TIMEOUT 30)
     # The menu of an AI's live sessions under its tab (view.cpp sessionDropMenu, routeSessionMenu; sync/tab_sessions.h),
-    # the session's name on the tab, and Command-N.
+    # the tab's text (the AI's name alone, whatever its sessions) and Command-N.
     add_executable(nexus_session_menu_tests test_session_menu.cpp)
     target_compile_options(nexus_session_menu_tests PRIVATE ${NEXUS_WARNINGS})
     target_include_directories(nexus_session_menu_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -799,7 +799,7 @@ if(NEXUS_WINDOW)
             "-DEXTRA=--ask-code;--size;1600x1000" -P ${CMAKE_CURRENT_SOURCE_DIR}/state_screenshot.cmake)
         set_tests_properties(window_ask_screenshot PROPERTIES LABELS functional TIMEOUT 60)
         # An AI with four live sessions (fixtures/sessions.state: busy.state's session and three more of its AI, at
-        # work, stopped and down): its tab names the session it shows; with --session-menu, one click on the tab has
+        # work, stopped and down): its tab shows the AI's name alone; with --session-menu, one click on the tab has
         # opened the menu of them under it, newest first, each with its light.
         add_test(NAME window_sessions_screenshot COMMAND ${CMAKE_COMMAND} -DNEXUS=$<TARGET_FILE:nexus>
             -DSTATE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sessions.state -DWORK=${CMAKE_CURRENT_BINARY_DIR}/sessions_screenshot

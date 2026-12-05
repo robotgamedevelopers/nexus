@@ -5,8 +5,10 @@
 //   - no column or list on the page at any size: the conversation has the window's width (Glenn, 2026-12-04: "I don't
 //     want a sidebar for session selection");
 //   - one session: a click on the selected tab opens nothing, and the tab shows the AI's name alone;
-//   - two or more: the tab shows the shown session's name after the AI's, cut with "…" to fit; one click on the tab
-//     when it is already selected opens the menu under it, newest first by creation, the shown one marked, a light per
+//   - the tab's text is the AI's name alone, whatever the number of its sessions and whichever session shows, and the
+//     tab strip does not move or change when the session shown does (Glenn, 2026-12-04: "Please NEVER show any
+//     details in the tab bar about the session name", "Always, only the AI name");
+//   - two or more: one click on the tab when it is already selected opens the menu under it, newest first by creation, the shown one marked, a light per
 //     row; it stays open, still, until a row is picked (a click, or the arrows and Enter), Escape, or a click off it;
 //   - a press on a tab not selected only selects it, and a double-click on one selects it and opens nothing, in no
 //     frame (Glenn, 2026-12-04: "remove the account selection double click on tab for AIs");
@@ -75,6 +77,8 @@ struct Window {
     PrVec2 extent;
     // The server's sessions with rowan: id, the person's prompt in it; and stella's one session (kStella).
     std::vector<std::pair<sync::SessionId, std::string>> open;
+    bool withClaude = false;    // a third AI, "claude", with as many sessions as stella
+    std::size_t extra = 0;      // more sessions each of stella and claude holds, besides their first
 
     explicit Window(std::vector<std::pair<sync::SessionId, std::string>> sessions, PrVec2 size = {1600, 1000},
                     const char* idiom = "desktop")
@@ -119,14 +123,21 @@ struct Window {
                 sync::SessionEntry{EntryKind::Person, prompt, true}));
             views.push_back(v);
         }
-        auto stella = std::make_shared<sync::SessionView>();
-        stella->id = kStella;
-        stella->info = {"stella", "claude", "", "", ""};
-        views.push_back(stella);
+        for (const char* ai : {"stella", "claude"}) {
+            if (std::string(ai) == "claude" && !withClaude) continue;
+            for (std::size_t i = 0; i <= extra; ++i) {
+                auto other = std::make_shared<sync::SessionView>();
+                other->id = (std::string(ai) == "stella" ? kStella : kStella + 50) + i;
+                other->info = {ai, "claude", "", "", ""};
+                views.push_back(other);
+            }
+        }
         link.state.phase = sync::LinkPhase::Connected;
         link.state.heardMsAgo = 0;
         link.state.sessions = sync::Sessions(views);
-        link.state.sessions.setAIs({{"rowan", {}}, {"stella", {}}});
+        std::vector<sync::ServerAI> ais{{"rowan", {}}, {"stella", {}}};
+        if (withClaude) ais.push_back({"claude", {}});
+        link.state.sessions.setAIs(std::move(ais));
         link.state.sessions.setNextAction(link.sent.size() + 1);
         link.changed = true;
     }
@@ -278,16 +289,73 @@ void oneSessionNoMenuNoName() {
     CHECK(w.transcriptHas("the only one"));
 }
 
-// Two sessions or more: the tab shows the shown session's name after the AI's; a long one is cut with "…". Plant: drop
-// the suffix (view.cpp tab strip); the first check fails.
-void theTabShowsTheSessionsName() {
-    Window w({{1, "first"}, {4, "fourth"}});
-    CHECK(w.tabText("rowan") == "Rowan \xC2\xB7 first");
-    CHECK(w.tabText("stella") == "Stella");
-    Window cut({{1, "a long first line that the person wrote to start this session off"}, {2, "second"}});
-    const auto text = cut.tabText("rowan");
-    CHECK(text.starts_with("Rowan \xC2\xB7 a long") && text.ends_with("\xE2\x80\xA6"));
-    CHECK(text.size() < std::string("Rowan \xC2\xB7 a long first line that the person wrote to start this session").size());
+// The tab's text is the AI's name alone, for AIs with different names, with one, two and three sessions, and the strip
+// (every tab's text and bounds) is the same in all three, and does not change on any frame when the session shown
+// does. Plants: append the shown session's name to the tab text (the 2.5.0 behaviour, #940); the first check fails.
+void theTabIsTheAINameAlone() {
+    struct Strip {
+        std::vector<std::string> texts;
+        std::vector<PrRect> boxes;
+    };
+    // A phone has no tab strip: the AI's name is the title at the top of its page (view.cpp phoneBack).
+    const auto strip = [](Window& w) {
+        Strip s;
+        if (w.view.phoneTitle != kPrLayoutNodeNone) {
+            s.texts.push_back(w.textOf(w.view.phoneTitle));
+            s.boxes.push_back(w.bounds(w.view.phoneTitle));
+            return s;
+        }
+        for (std::size_t i = 0; i < w.model.tab_count(); ++i) {
+            const auto node = i < w.view.tabNodes.size() ? w.view.tabNodes[i] : kPrLayoutNodeNone;
+            s.texts.push_back(w.textOf(node));
+            s.boxes.push_back(w.bounds(node));
+        }
+        return s;
+    };
+    const auto same = [](const Strip& a, const Strip& b) {
+        return a.texts == b.texts && a.boxes.size() == b.boxes.size() &&
+            (a.boxes.empty() || std::memcmp(a.boxes.data(), b.boxes.data(), a.boxes.size() * sizeof(PrRect)) == 0);
+    };
+    const std::string longName = "a long first line that the person wrote to start this session off";
+    for (const auto* idiom : {"desktop", "tablet", "phone"}) {
+        const PrVec2 size = std::string(idiom) == "phone" ? PrVec2{390, 844} : std::string(idiom) == "tablet" ?
+            PrVec2{1024, 768} : PrVec2{1600, 1000};
+        Window one({{1, longName}}, size, idiom);
+        one.withClaude = true;
+        one.publish();
+        one.view.phoneMenu = false;     // a phone shows its menu first: go to the AI's page
+        one.frames(3);
+        const Strip base = strip(one);
+        const bool phone = std::string(idiom) == "phone";
+        const auto names = [&](Window& w) {
+            if (phone) return base.texts == std::vector<std::string>{"Rowan"} && w.view.phoneTitleFull == "Rowan";
+            return w.tabText("rowan") == "Rowan" && w.tabText("stella") == "Stella" && w.tabText("claude") == "Claude";
+        };
+        CHECK(names(one));
+        for (const std::size_t count : {2, 3}) {
+            std::vector<std::pair<sync::SessionId, std::string>> sessions{{1, longName}};
+            for (std::size_t i = 1; i < count; ++i) sessions.push_back({sync::SessionId(1 + 3 * i), "session " + std::to_string(i)});
+            Window w(sessions, size, idiom);
+            w.withClaude = true;
+            w.extra = count - 1;
+            w.publish();
+            w.view.phoneMenu = false;
+            w.frames(3);
+            const Strip first = strip(w);
+            CHECK(names(w));
+            for (const auto& text : first.texts) CHECK(text.find('\xC2') == std::string::npos && text.find("session") == std::string::npos);
+            CHECK(same(first, base));
+            // Switch among the sessions: each frame's strip is the one before, bit for bit.
+            for (const auto& [id, prompt] : sessions) {
+                w.view.showSession(id);
+                for (int f = 0; f < 6; ++f) {
+                    w.frame();
+                    CHECK(same(strip(w), base));
+                    if (failures) break;
+                }
+            }
+        }
+    }
 }
 
 // One click on the selected tab opens the menu under it: newest first by creation, the shown one marked, and it stays
@@ -340,7 +408,7 @@ void clickOnARowShowsIt() {
     CHECK(!w.menuShows());
     CHECK(w.transcriptHas("fourth") && !w.transcriptHas("first"));
     CHECK(w.ai().draft.empty());
-    CHECK(w.tabText("rowan") == "Rowan \xC2\xB7 fourth");
+    CHECK(w.tabText("rowan") == "Rowan");
     for (std::size_t i = sent; i < w.link.sent.size(); ++i)
         CHECK(w.link.sent[i].kind == sync::ActionKind::View && w.link.sent[i].session == 4);
     w.click(w.tabNode("rowan"));
@@ -512,7 +580,7 @@ void closedLeaves() {
 int main() {
     noSidebarAtAnySize();
     oneSessionNoMenuNoName();
-    theTabShowsTheSessionsName();
+    theTabIsTheAINameAlone();
     clickOnTheSelectedTabOpensTheMenu();
     clickOnARowShowsIt();
     keysPickAndEscapeCloses();
