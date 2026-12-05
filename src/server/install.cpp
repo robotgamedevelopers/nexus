@@ -99,6 +99,9 @@ std::string formatProcesses(const Processes& p) {
     for (const auto& [id, pid] : p.retired) {
         out += "retired " + std::to_string(id) + " " + std::to_string(pid) + "\n";
     }
+    for (const std::uint64_t id : p.closed) {
+        out += "closed " + std::to_string(id) + "\n";
+    }
     return out + "OK\n";
 }
 
@@ -154,6 +157,12 @@ bool readProcesses(const std::string& text, Processes* out, std::string* why) {
             pid_t pid = 0;
             if (!readId(a, &id) || !readPid(b, &pid) || !out->retired.emplace(id, pid).second) {
                 *why = "a retired line that does not read: `" + line + "`";
+                return false;
+            }
+        } else if (key == "closed") {
+            std::uint64_t id = 0;
+            if (!readId(a, &id) || !b.empty() || !out->closed.insert(id).second) {
+                *why = "a closed line that does not read: `" + line + "`";
                 return false;
             }
         } else {
@@ -440,6 +449,7 @@ bool Engine::confirm(const std::string& target, const Job& job, std::vector<std:
         ok = false;
     }
     before_.retiredAtIdle.clear();
+    before_.closedDuring.clear();
     if (before_.serving && before_.pid == seen.pid && before_.known) {
         for (const auto& [id, pid] : before_.processes.drivers) {
             const auto it = after.drivers.find(id);
@@ -450,6 +460,13 @@ bool Engine::confirm(const std::string& target, const Job& job, std::vector<std:
                 const auto rt = after.retired.find(id);
                 if (options_.fault != Fault::RetiredLost && rt != after.retired.end() && rt->second == pid) {
                     before_.retiredAtIdle.push_back(id);
+                    continue;
+                }
+                // Its session archived (or closed) by the person during the install: the close ended the driver, as
+                // it asks, and nothing of the install cut it (Install.tla Confirm, witness archived-lost).
+                if (options_.fault != Fault::ArchivedLost && after.closed.contains(id) &&
+                    after.drivers.find(id) == after.drivers.end()) {
+                    before_.closedDuring.push_back(id);
                     continue;
                 }
                 problems->push_back("session " + std::to_string(id) + "'s driver (process " + std::to_string(pid) +
@@ -573,7 +590,9 @@ int Engine::run(const std::string& hash, Result& r) {
                         "), in the " + options_.session + " session");
         if (swapped) {
             const std::size_t retired = before_.retiredAtIdle.size();
-            std::string line = "swapped in place: " + std::to_string(before_.processes.drivers.size() - retired) +
+            const std::size_t closed = before_.closedDuring.size();
+            std::string line = "swapped in place: " +
+                               std::to_string(before_.processes.drivers.size() - retired - closed) +
                                " drivers and " + std::to_string(before_.processes.services.size()) +
                                " services went on, the same processes";
             if (retired > 0) {
@@ -585,6 +604,13 @@ int Engine::run(const std::string& hash, Result& r) {
                         " of the build before retired at idle (session" + (retired == 1 ? " " : "s ") + ids +
                         "): nothing of " + (retired == 1 ? "its" : "their") + " work was cut, and " +
                         (retired == 1 ? "its" : "each one's") + " next prompt starts a driver of " + hash;
+            }
+            if (closed > 0) {
+                std::string ids;
+                for (const std::uint64_t id : before_.closedDuring) ids += (ids.empty() ? "" : ", ") + std::to_string(id);
+                line += "; " + std::to_string(closed) + " driver" + (closed == 1 ? "" : "s") + " ended by the person's "
+                        "archive of " + (closed == 1 ? "its session" : "their sessions") + " during the install (session" +
+                        (closed == 1 ? " " : "s ") + ids + ")";
             }
             r.out.push_back(line);
         } else if (before_.serving &&

@@ -1660,7 +1660,8 @@ add_dependencies(model_checks install_walk install_test)
 tlc_test(tlc_install Install Install.cfg pass)
 foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed
         SwapStale:HealthyInstalls RollbackStop:NeverCutsWork KeepUnreader:NeverHalts NoCanary:BrokenNeverKept
-        CanaryAdopted:BrokenNeverKept RetiredLost:HealthyInstalls RollbackRestart:NeverCutsWork)
+        CanaryAdopted:BrokenNeverKept RetiredLost:HealthyInstalls RollbackRestart:NeverCutsWork
+        ArchivedLost:HealthyInstalls)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -1702,9 +1703,10 @@ tlc_test(tlc_install_traces_planted InstallTraceSet InstallTraceSet.cfg deadlock
 # outside the job, the job's supervisor of another build; seed 114 under the job with --interrupt, a swap taken; seed
 # 225 under the job, a swap taken, the target's drivers stopping an AI; seed 1 under the job, a swap taken, a second
 # driver idle at it and retired by the target; seed 954 under the job's supervisor of another build, a swap taken, the
-# confirm failing, the swap back's answer lost with work running.
+# confirm failing, the swap back's answer lost with work running; seed 1 also has a session archived while the swap
+# runs (archived-lost).
 foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30 keep-unreader:61
-        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1 rollback-restart:954)
+        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1 rollback-restart:954 archived-lost:1)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)

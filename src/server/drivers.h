@@ -354,6 +354,8 @@ public:
         relay_.setRoutes(std::move(launcher), prefixed, std::move(inboxes));
     }
     std::vector<SwapSession> swapSessions() const;
+    // The sessions the store holds closed (install's `processes`: a driver of one ended by the person's close).
+    std::vector<sync::SessionId> closedSessions() const { return store_.closedIds(); }
     // Each session whose driver, adopted from the build before by the swap into this image, this server retired at its
     // idle point (retireStale), with that driver's process: the `processes` answer's `retired` lines, so an install's
     // confirm takes it as carried through the swap (install.h Processes).

@@ -1532,6 +1532,9 @@ void Server::control(int fd) {
             for (const auto& [id, pid] : drivers_->retiredAtIdle()) {
                 p.retired[static_cast<std::uint64_t>(id)] = pid;
             }
+            for (const sync::SessionId id : drivers_->closedSessions()) {
+                p.closed.insert(static_cast<std::uint64_t>(id));
+            }
         }
         if (services_) {
             for (const SwapService& s : services_->snapshot()) {

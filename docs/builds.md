@@ -730,7 +730,11 @@ The steps:
    with nothing of its work cut. Install says which (`1 idle driver of the build before retired at idle (session 5)`).
    On 2026-12-02 the studio's install rolled a good build back for this: aurora's driver was idle (her account at its
    usage limit), the target retired it at once, and the confirm read it as a driver that "did not go on through the
-   swap" (`models/Install.tla` `Confirm`, witness `retired-lost`).
+   swap" (`models/Install.tla` `Confirm`, witness `retired-lost`). A driver whose session the person archived (or
+   closed) while the install ran is carried through the same way: `processes` names each session the store holds
+   closed on a `closed <session>` line, the close ended that driver as it asks, and install says so (`1 driver ended
+   by the person's archive of its session during the install (session 5)`); a deploy never fails because Command-W
+   was pressed at the wrong moment (witness `archived-lost`).
 6. **canary.** Each AI's driver of the target is started fresh, with `--check` and never `--check-provider`, so no
    provider is asked: it lists its tools and passes its health check, all AIs at once ("The canary" below). An AI ready
    on the build before and not on the target is named with why in one line (`not kept: the target stops <ai>: <why>`),
