@@ -126,8 +126,10 @@ The notice is kept in the server's store (the driver record's tag `0xAE`, docs/f
 the driver until your driver confirms the turn that carried it (it says anything about that turn). A restart or a
 driver's end before that confirmation sends it again with your next prompt, with the same id, labelled "possibly
 repeated (nexus restarted before it was confirmed)" or "(its driver ended before it was confirmed)": it may reach you
-twice, never zero times. Until it is confirmed, `nexus_own list` shows it. A read made after the notice was written
-waits for its confirmation and comes as the next notice. At most 16 lines are kept; past that the oldest are counted,
+twice, never zero times. Until it is confirmed, `nexus_own list` shows it. Newer evidence seen after the notice was written (a read that
+shows a process gone) is kept in the store at once, beside the notice: sent again, the notice carries it over the
+line it supersedes, marked "(an update: newer evidence than an earlier notice gave)"; confirmed, it is the next
+notice, marked the same; `nexus_own list` shows it over the old line meanwhile. At most 16 lines are kept; past that the oldest are counted,
 and the server log has every one. Nothing is restarted for you, and nothing of it is in the person's transcript
 (`models/EndedWork.tla`).
 

@@ -89,6 +89,11 @@ struct DriverState {
     std::uint64_t endedWorkId = 0;
     std::uint64_t endedWorkTurn = 0;
     std::uint8_t endedWorkRepeat = 0;
+    // Newer evidence about lines of a notice in flight (a read after the end showed a process gone), kept durably in
+    // the step that saw it, apart from the notice, so neither a restart nor the notice's confirmation loses it: it
+    // supersedes the matching line, marked as an update, when the notice is sent again, and becomes the next notice
+    // once the one in flight is confirmed (sync::supersedeEndedWork; models/EndedWork.tla Verify).
+    std::vector<std::string> endedWorkLater{};
     bool operator==(const DriverState&) const = default;
 };
 

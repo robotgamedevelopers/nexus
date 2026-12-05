@@ -211,6 +211,21 @@ std::string presenceLine(const Presence& presence, std::uint64_t now) {
     return line;
 }
 
+void supersedeEndedWork(std::vector<std::string>& lines, const std::vector<std::string>& later, bool mark) {
+    const auto keyOf = [](const std::string& line) {
+        const auto end = line.find("): ");
+        return end == std::string::npos ? std::string() : line.substr(0, end + 3);
+    };
+    for (const auto& update : later) {
+        std::string line = update + (mark ? std::string(kEndedWorkUpdate) : std::string());
+        const std::string key = keyOf(update);
+        const auto it = key.empty() ? lines.end()
+            : std::find_if(lines.begin(), lines.end(), [&](const std::string& l) { return l.starts_with(key); });
+        if (it != lines.end()) *it = std::move(line);
+        else lines.push_back(std::move(line));
+    }
+}
+
 bool inFlight(const LedgerView& view) {
     return !view.owned.empty() || !view.sent.empty() || !view.waiting.empty() || !view.working.empty() ||
            view.personQueued != 0 || !view.endedWork.empty();

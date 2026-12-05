@@ -4651,10 +4651,14 @@ std::string Hub::ledgerAsk(SessionId from, const LedgerAsk& ask, std::string& wh
     if (ask.action == "list") {
         auto view = ledgerView(from);
         for (const auto id : store_.ids())
-            if (const auto* s = store_.find(id); s && s->info.aiName == ai && !s->driver.endedWork.empty()) {
+            if (const auto* s = store_.find(id);
+                    s && s->info.aiName == ai && (!s->driver.endedWork.empty() || !s->driver.endedWorkLater.empty())) {
+                // Shown as the AI will be sent it next: newer evidence over the line it supersedes.
+                auto lines = s->driver.endedWork;
+                supersedeEndedWork(lines, s->driver.endedWorkLater, true);
                 view.endedWork.push_back("- notice ended-work-" + std::to_string(s->driver.endedWorkId) +
                                          ", conversation " + std::to_string(id) + ":");
-                for (const auto& line : s->driver.endedWork) view.endedWork.push_back("  - " + line);
+                for (const auto& line : lines) view.endedWork.push_back("  - " + line);
             }
         return renderLedger(view, kLedgerHead);
     }

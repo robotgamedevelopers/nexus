@@ -104,6 +104,12 @@ struct LedgerView {
     Presence presence;
 };
 
+// Newer evidence about lines of an ended-work notice (server/supervisor.h noteEndedWork; each line opens with the
+// process it is about, "zsh (pid 102): "): each `later` line replaces the line about the same process in `lines`, or
+// is added after them, marked as an update (kEndedWorkUpdate) when `mark`.
+inline constexpr std::string_view kEndedWorkUpdate = " (an update: newer evidence than an earlier notice gave)";
+void supersedeEndedWork(std::vector<std::string>& lines, const std::vector<std::string>& later, bool mark);
+
 // Whether anything is in flight (owned, sent, waiting, working, the person's queue).
 bool inFlight(const LedgerView& view);
 // The ledger as text, under `head`: each part only when it has something; "Nothing is in flight." when nothing is.

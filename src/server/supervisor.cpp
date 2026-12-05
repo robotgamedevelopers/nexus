@@ -188,11 +188,7 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
     // A driver this session had that no server saw end (the server ended without ending it: a crash, a kill, a power
     // loss, a failed swap): what it ran is unknown, and said so, never guessed (docs/coming-back.md).
     // A notice of ended work written to a driver that never confirmed it: sent again, labelled possibly repeated.
-    if (state_.endedWorkTurn != 0) {
-        state_.endedWorkTurn = 0;
-        state_.endedWorkRepeat = 1;
-        out_.durable = true;
-    }
+    if (state_.endedWorkTurn != 0) resendEndedWork(1);
     if (state_.driverLive) {
         state_.driverLive = false;
         noteEndedWork({"your previous driver, and the background programs and sub-agents it ran: unknown. nexus did not "
@@ -903,8 +899,9 @@ Output Supervisor::message(const DriverMessage& message, Millis now) {
             state_.endedWorkTurn = 0;
             state_.endedWorkRepeat = 0;
             out_.durable = true;
+            // Newer evidence seen while it was in flight: the next notice, each line marked as the update it is.
             std::vector<std::string> later;
-            for (auto& kv : std::exchange(endedSeenLater_, {})) later.push_back(std::move(kv.second));
+            sync::supersedeEndedWork(later, std::exchange(state_.endedWorkLater, {}), true);
             noteEndedWork(std::move(later));
         }
     }
@@ -1439,11 +1436,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
         noteEndedWork(std::move(lines));
     }
     // A notice written to this driver and not confirmed by it: sent again with the next send, labelled.
-    if (state_.endedWorkTurn != 0) {
-        state_.endedWorkTurn = 0;
-        state_.endedWorkRepeat = 2;
-        out_.durable = true;
-    }
+    if (state_.endedWorkTurn != 0) resendEndedWork(2);
     if (state_.driverLive) {
         state_.driverLive = false;      // nexus saw it end: a restart now owes no "unknown" for it
         out_.durable = true;
@@ -2131,11 +2124,8 @@ void Supervisor::putFirst(std::string prompt) {
 void Supervisor::noteEndedWork(std::vector<std::string> lines) {
     if (lines.empty()) return;
     if (state_.endedWorkId == 0) state_.endedWorkId = state_.nextTurn;    // a new notice: its id
-    if (state_.endedWorkTurn != 0) {
-        // Lines for a notice in flight (its driver ended before confirming it): the whole notice goes again.
-        state_.endedWorkTurn = 0;
-        state_.endedWorkRepeat = 2;
-    }
+    // Lines for a notice in flight (its driver ended before confirming it): the whole notice goes again.
+    if (state_.endedWorkTurn != 0) resendEndedWork(2);
     // Past kMaxEndedWork the oldest go, counted in a first line: "<n> more, earlier: in nexus-server's log".
     static constexpr std::string_view kEarlier = " more, earlier: in nexus-server's log";
     auto& kept = state_.endedWork;
@@ -2154,9 +2144,18 @@ void Supervisor::noteEndedWork(std::vector<std::string> lines) {
     out_.durable = true;
 }
 
+void Supervisor::resendEndedWork(std::uint8_t why) {
+    state_.endedWorkTurn = 0;
+    state_.endedWorkRepeat = why;
+    sync::supersedeEndedWork(state_.endedWork, std::exchange(state_.endedWorkLater, {}), true);
+    out_.durable = true;
+}
+
 Output Supervisor::endedWorkSeen(std::vector<std::pair<std::string, std::string>> seen) {
+    // A notice in flight is not changed under it: the evidence is kept durably beside it, in this step.
     if (state_.endedWorkTurn != 0) {
-        for (auto& s : seen) endedSeenLater_.push_back(std::move(s));
+        for (auto& s : seen) state_.endedWorkLater.push_back(std::move(s.second));
+        out_.durable = true;
         return finish();
     }
     std::vector<std::string> added;

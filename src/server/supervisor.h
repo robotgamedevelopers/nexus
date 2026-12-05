@@ -700,6 +700,9 @@ public:
     // nothing waiting the AI shows idle and its next prompt or message starts its driver. Never a login asked: a hold
     // for a sign-in is never lifted (Supervisor.tla AdminStart, AdminNeverPastSignIn, AdminStartMends).
     Output adminStart(Millis now);
+    // The notice in flight will not be confirmed (a restart: why 1; its driver ended: why 2): it is to be sent again,
+    // labelled, with the newer evidence seen meanwhile over the lines it supersedes.
+    void resendEndedWork(std::uint8_t why);
     // Said to the AI at the front of its next send, once: who started its driver again, and why it
     // was down (Drivers, after adminStart). In this server's memory only.
     void noteStartedBy(std::string what) { startedBy_ = std::move(what); }
@@ -768,7 +771,6 @@ private:
     std::uint32_t childAgents_ = 0;
     std::vector<std::string> childLabels_;
     std::string startedBy_;             // noteStartedBy, until the next send carries it
-    std::vector<std::pair<std::string, std::string>> endedSeenLater_;   // endedWorkSeen while its notice is in flight
     Ended lastEnd_;                     // how the last driver ended (lastEnd), not carried by a swap
     std::string ending_;                // why the server is ending the driver alive, for lastEnd_ at its exit
     bool signInHeld_ = false;           // starting is held for a sign-in (signInHeld)

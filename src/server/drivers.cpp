@@ -1805,6 +1805,7 @@ bool Drivers::endDropped(Millis now, std::size_t* adopted, std::string* why) {
                 if (state.endedWorkTurn != 0) {
                     state.endedWorkTurn = 0;
                     state.endedWorkRepeat = 2;
+                    sync::supersedeEndedWork(state.endedWork, std::exchange(state.endedWorkLater, {}), true);
                 }
                 state.endedWork.push_back("your previous driver (pid " + std::to_string(p.pid) + "), and the "
                     "sub-agents it ran in its harness: nexus killed it at " + sync::utcOf(wallNow()) + " (its swap "

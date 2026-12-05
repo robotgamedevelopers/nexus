@@ -1818,6 +1818,7 @@ void test_ended_work() {
         driverFrame.u64(4);       // the notice's id
         driverFrame.u64(0);       // not yet written to a driver
         driverFrame.u8(1);        // to be sent again: nexus restarted before it was confirmed
+        driverFrame.u32(0);       // no newer evidence beside it
         want.bytes(driverFrame.out());
         want.str("w1");
         want.u64(1);
@@ -1851,6 +1852,7 @@ void test_ended_work() {
         d.driver.ended_work = lines;
         d.driver.ended_work_id = 2;
         d.driver.ended_work_turn = 3;   // written in turn 3, not yet confirmed
+        d.driver.ended_work_later = {"zsh (pid 102): ended: gone"};   // newer evidence, beside it
         CHECK_OK(o.s->commit(1, std::vector<Change>{d}));
     }
     fs2.crash(fs2.plan_all(false));
@@ -1859,7 +1861,8 @@ void test_ended_work() {
         CHECK_OK(o.st);
         CHECK(o.s != nullptr && o.s->session(1)->driver.driver_live && o.s->session(1)->driver.ended_work == lines &&
               o.s->session(1)->driver.session == "s-2" && o.s->session(1)->driver.ended_work_id == 2 &&
-              o.s->session(1)->driver.ended_work_turn == 3);
+              o.s->session(1)->driver.ended_work_turn == 3 &&
+              o.s->session(1)->driver.ended_work_later == std::vector<std::string>{"zsh (pid 102): ended: gone"});
     }
 }
 

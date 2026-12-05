@@ -773,6 +773,83 @@ void aCrashBetweenCommitAndPipeLosesNothing() {
     CHECK(s != nullptr && s->driver.endedWork.empty());
 }
 
+// Newer evidence while a notice is in flight (Stella's review of #1015 at 4fab5a91): the notice "asked; outcome
+// unknown" is written to a driver's turn, then the grace's read shows the process gone. The evidence is kept in the
+// store in the sweep's own step, apart from the notice; a restart before the turn is confirmed loses nothing: nexus_own
+// list shows the better evidence, and the next driver gets it once, over the line it supersedes, marked as an update.
+void newerEvidenceSurvivesARestart() {
+    store::MemFs shared;
+    std::uint64_t next = 1;
+    const std::string asked = "zsh (pid 102): nexus asked it to stop at " + kAt + " (SIGTERM); outcome unknown";
+    const std::string ended = "zsh (pid 102): ended: nexus asked it to stop at " + kAt + ", and it was gone at " + kAt;
+    {
+        Rig g(&shared);
+        oneTurnWithShell(g, /*immortal=*/false);
+        g.host.endDriver();     // the driver exits by itself: nexus asks its shell to stop
+        for (int i = 0; i < 8 && g.drivers->pid(g.id) != -1; ++i) {
+            g.now += 10;
+            g.serve();
+        }
+        CHECK(contains(g.drivers->supervisor(g.id)->endedWork(), asked));
+        // The next prompt carries the notice, before the grace's read.
+        g.send("go on");
+        g.driverSays(driver::Hello{1, "claude", {"limit"}});
+        CHECK(contains({g.host.written}, asked));
+        const sync::StoredSession* s = g.store.find(g.id);
+        CHECK(s != nullptr && s->driver.endedWorkTurn != 0);
+        // The grace's read: gone. Kept in the store now, beside the notice in flight.
+        g.now += kGrace;
+        g.serve();
+        s = g.store.find(g.id);
+        CHECK(s != nullptr && s->driver.endedWorkTurn != 0 && contains(s->driver.endedWork, asked));
+        CHECK(s != nullptr && contains(s->driver.endedWorkLater, ended));
+        next = g.num;
+        // The server ends here, before the driver confirms the turn.
+    }
+    Rig g(&shared, {}, "/home", next);
+    std::string why;
+    sync::Hub::LedgerAsk ask;
+    ask.action = "list";
+    const std::string list = g.hub->ledgerAsk(g.id, ask, why);
+    CHECK(contains({list}, ended + std::string(sync::kEndedWorkUpdate)));
+    CHECK(!contains({list}, asked));
+    const std::size_t from = g.host.written.size();
+    g.send("back");
+    g.driverSays(driver::Hello{1, "claude", {"limit"}});
+    const std::string sent = writtenSince(g, from);
+    dump("sent after the restart", {sent});
+    CHECK(count(sent, "zsh (pid 102)") == 1);
+    CHECK(contains({sent}, ended + std::string(sync::kEndedWorkUpdate)));
+    CHECK(contains({sent}, "possibly repeated (nexus restarted before it was confirmed)"));
+    finishAll(g);
+    const sync::StoredSession* s = g.store.find(g.id);
+    CHECK(s != nullptr && s->driver.endedWork.empty() && s->driver.endedWorkLater.empty());
+}
+
+// The same evidence when the turn is confirmed first: it is the next notice, marked as an update, once.
+void newerEvidenceAfterConfirmationIsTheNextNotice() {
+    Rig g;
+    oneTurnWithShell(g, /*immortal=*/false);
+    g.host.endDriver();
+    for (int i = 0; i < 8 && g.drivers->pid(g.id) != -1; ++i) {
+        g.now += 10;
+        g.serve();
+    }
+    g.send("go on");
+    g.driverSays(driver::Hello{1, "claude", {"limit"}});
+    g.now += kGrace;
+    g.serve();
+    finishAll(g);       // confirmed: the update becomes the next notice
+    const std::string ended = "zsh (pid 102): ended: nexus asked it to stop at " + kAt + ", and it was gone at " + kAt;
+    CHECK(contains(g.drivers->supervisor(g.id)->endedWork(), ended + std::string(sync::kEndedWorkUpdate)));
+    const std::size_t from = g.host.written.size();
+    g.send("and?");
+    const std::string sent = writtenSince(g, from);
+    CHECK(count(sent, "zsh (pid 102)") == 1 && !contains({sent}, "possibly repeated"));
+    finishAll(g);
+    CHECK(g.drivers->supervisor(g.id)->endedWork().empty());
+}
+
 }  // namespace
 
 int main() {
@@ -786,6 +863,8 @@ int main() {
     endedOnlyOnEvidence();
     aCrashBeforeTheSweepSaysUnknown();
     aCrashBetweenCommitAndPipeLosesNothing();
+    newerEvidenceSurvivesARestart();
+    newerEvidenceAfterConfirmationIsTheNextNotice();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
         std::fprintf(stderr, "driver_jobs_test: %d check(s) failed\n", failures);

@@ -109,6 +109,7 @@ struct Driver {
     std::uint64_t ended_work_id = 0;        // the notice's stable id, the turn that carried it, why it is sent again
     std::uint64_t ended_work_turn = 0;
     std::uint8_t ended_work_repeat = 0;
+    std::vector<std::string> ended_work_later{};  // newer evidence about lines of the notice in flight
     bool operator==(const Driver&) const = default;
 };
 

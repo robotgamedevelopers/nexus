@@ -286,7 +286,8 @@ server's state is.
   whether a driver was started that nexus has not seen end: tag `0xAE`, then the driver-alive flag (`u8`, 0 or 1),
   the count (`u32`) and each line (`str`), the notice's id (`u64`: the session's next turn number when it was made;
   0, no notice pending), the turn that carried it (`u64`, 0: not yet written to a driver) and why it is being sent
-  again (`u8`: 0 it is not, 1 nexus restarted, 2 its driver ended, before that turn was confirmed); last in a
+  again (`u8`: 0 it is not, 1 nexus restarted, 2 its driver ended, before that turn was confirmed), then the newer
+  evidence seen while it was in flight (`u32` count, each line `str`), kept apart from the notice; last in a
   SetDriver change (after `0xA7`/`0xA8`) and last in a session's snapshot frame (after `0xAB`). Written only when a
   notice is pending or a driver is alive. Absent: **nothing owed and no driver alive**, as in every older record; that
   claims least, since a server that reads no mark says nothing rather than guessing. A server that restores a session
@@ -295,7 +296,7 @@ server's state is.
   became of your previous driver's background work"). Only the driver's confirmation of the carrying turn clears the
   lines. An older reader skips the tag as any trailing extension; an older server that rewrites the store drops it,
   so its AI is not told. The swap record carries a pending notice as the optional trailing `ended-work` list and
-  `ended-work-id`, `ended-work-turn`, `ended-work-repeat` lines of a session (written only when a notice is pending,
+  `ended-work-later` list and `ended-work-id`, `ended-work-turn`, `ended-work-repeat` lines of a session (written only when a notice is pending,
   so a record without one reads in a build before them; one with one is refused there and the swap goes back), and
   no alive mark: the adopting image takes a driver alive from its phase. Not in `schema/Nexus.schema` (the store is
   not on schema's tables yet, as `0xA6` to `0xA9` are not): `sync::kSchemaBuild` does not move.

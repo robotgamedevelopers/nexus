@@ -395,6 +395,7 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
     // The same: what ended with the session's last driver, still owed to its AI (Supervisor::noteEndedWork). Whether a
     // driver is alive is not written: the adopting image takes it from the phase (Supervisor::adopt).
     if (!s.state.endedWork.empty()) w.list("ended-work", s.state.endedWork);
+    if (!s.state.endedWorkLater.empty()) w.list("ended-work-later", s.state.endedWorkLater);
     if (s.state.endedWorkId != 0) {
         w.num("ended-work-id", s.state.endedWorkId);
         w.num("ended-work-turn", s.state.endedWorkTurn);
@@ -478,6 +479,7 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.flagIfThere("sign-in-held", &s->signInHeld) &&
            (!s->signInHeld || r.str("sign-in-account", &s->signInAccount)) &&
            r.listIfThere("ended-work", &s->state.endedWork) &&
+           r.listIfThere("ended-work-later", &s->state.endedWorkLater) &&
            (!r.next("ended-work-id") ||
             (r.num("ended-work-id", &s->state.endedWorkId) && r.num("ended-work-turn", &s->state.endedWorkTurn) &&
              r.small("ended-work-repeat", &s->state.endedWorkRepeat, 2)));
