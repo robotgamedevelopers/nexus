@@ -98,6 +98,7 @@
 #include "server/housekeeping_posix.h"
 #include "server/test_seams.h"
 #include "server/install.h"
+#include "server/launcher.h"
 #include "server/log_stamp.h"
 #include "server/server.h"
 #include "server/service_process.h"
@@ -128,6 +129,7 @@ int usage() {
                          "       nexus-server config sign-in <account> [--dir DIR]\n"
                          "       nexus-server store check [--dir DIR]\n"
                          "       nexus-server check-ais [--here | --static] [--dir DIR]   (each AI's readiness)\n"
+                         "       nexus-server launch <command> ...   (the AI launcher a drivers file line runs: `launch -h`)\n"
                          "       nexus-server mock-driver|mock-signin ...   (the Mock provider: docs/setup.md)\n"
                          "       nexus-server edges [--roadmap] [--dir DIR]   (the rough edges the AIs reported)\n"
                          "       nexus-server asked [ROUND] [--dir DIR]   (the rounds of the three questions, and the answers)\n"
@@ -187,6 +189,10 @@ int nexusServerMain(int argc, char** argv) {
         ++argv;
         --argc;
     }
+    // The AI launcher (launcher.h) runs before anything else here: it execs the driver, which inherits this process's
+    // limits as the Python launcher's driver did, so the core-file setting below stays the server's own.
+    if (argc >= 2 && std::string(argv[1]) == nexus::kLauncherWord)
+        return nexus::server::launchMain(argc, argv);
     // The relay that stamps what the server and what it starts write to server.log (server/log_stamp.h).
     if (argc >= 2 && std::strcmp(argv[1], "log-relay") == 0)
         return argc == 2 ? nexus::server::logstamp::relayMain() : usage();

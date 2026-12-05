@@ -180,7 +180,13 @@ jobs:
       # .github/python-tests.py fails on any skip, an empty run or a test the tier list names but cannot find. The tests
       # that need a real Mac (.github/python-mac-tests.txt) are python-macos's, and those that need a vendor's CLI
       # (.github/python-vendor-tests.txt) the nightly python-native job's.
-      - name: The Go helpers' unit tests and the installed Starlark host
+      # uv, as setup uses it (src/server/setup.cpp): the launcher corpus's reference runs on Python 3.12, the version
+      # setup installs (`uv venv --python 3.12`), whatever the runner's own python3 is.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.8"
+          enable-cache: "false"
+      - name: The Go helpers' unit tests, the installed Starlark host and the launcher corpus
         shell: bash
         run: |
           set -euo pipefail
@@ -200,6 +206,20 @@ jobs:
           python3 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy
           "$runtime/venv/bin/python" .github/python-tests.py --tier pr --start policy
+          # The AI launcher's shared corpus (tests/launcher, docs/launcher.md "The corpus"): the reference answers every
+          # case here, and every fault through faults.py; the one program's launcher answers the same in ctest
+          # (server_functional_launcher_corpus, server_functional_launcher_faults).
+          (cd tests/launcher && CGO_ENABLED=1 GOTOOLCHAIN=local "$go" vet ./... &&
+            CGO_ENABLED=1 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/launcher-corpus" .)
+          # On 3.12, as setup makes the server's environment: uv venv --python 3.12, then uv pip install. uv's cache and
+          # the Python it fetches go in the job's own directory: a fleet runner's job writes nothing of its home.
+          export UV_CACHE_DIR="$runtime/uv-cache" UV_PYTHON_INSTALL_DIR="$runtime/uv-python"
+          uv venv -q --python 3.12 "$runtime/venv312"
+          uv pip install -q --python "$runtime/venv312/bin/python" ./policy ./drivers/rpc
+          "$runtime/venv312/bin/python" -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
+          for corpus in corpus faults; do
+            "$runtime/launcher-corpus" check --corpus "tests/launcher/$corpus.json" --python "$runtime/venv312/bin/python"
+          done
 
   # The rpc drivers' Python tests (the driver launcher among them). The project tools' MCP tests run the roadmap, Cairn
   # and reservation helpers, built here from tools/ as CMakeLists.txt builds them for nexus-server, with the fleet's Go
@@ -244,6 +264,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # uv, as setup uses it (src/server/setup.cpp): the launcher corpus's reference runs on Python 3.12, the version
+      # setup installs (`uv venv --python 3.12`), whatever the runner's own python3 is.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.8"
+          enable-cache: "false"
       - name: The Mac's Python tests
         shell: bash
         run: |
@@ -259,6 +285,18 @@ jobs:
           python3.15 -m venv "$runtime/venv"
           "$runtime/venv/bin/python" -I -m pip --disable-pip-version-check install ./policy ./drivers/rpc
           "$runtime/venv/bin/python" .github/python-tests.py --tier native --start drivers/rpc --list .github/python-mac-tests.txt
+          # The AI launcher's shared corpus on a Mac (docs/launcher.md "The corpus"): the reference answers every case,
+          # the Mac's own among them, as the one program's launcher does in the macOS build job's ctest.
+          (cd tests/launcher && CGO_ENABLED=1 GOTOOLCHAIN=local "$go" build -trimpath -buildvcs=false -o "$runtime/launcher-corpus" .)
+          # On 3.12, as setup makes the server's environment: uv venv --python 3.12, then uv pip install. uv's cache and
+          # the Python it fetches go in the job's own directory: a fleet runner's job writes nothing of its home.
+          export UV_CACHE_DIR="$runtime/uv-cache" UV_PYTHON_INSTALL_DIR="$runtime/uv-python"
+          uv venv -q --python 3.12 "$runtime/venv312"
+          uv pip install -q --python "$runtime/venv312/bin/python" ./policy ./drivers/rpc
+          "$runtime/venv312/bin/python" -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
+          for corpus in corpus faults corpus-darwin faults-darwin; do
+            "$runtime/launcher-corpus" check --corpus "tests/launcher/$corpus.json" --python "$runtime/venv312/bin/python"
+          done
 
 
   # The Go helpers' functional tests (build tag functional: real processes, a real sops store, the real Linux wall) and

@@ -799,7 +799,7 @@ if(NEXUS_LINK)
     add_library(nexus_bus STATIC src/server/bus_listener.cpp src/server/bus_frame.cpp src/server/bus_attachment.cpp
         src/server/bus_grants.cpp src/server/bus_inbox.cpp src/server/bus_sprint.cpp)
     target_compile_options(nexus_bus PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_bus PUBLIC nexus_link nexus_builds nexus_drivers)
+    target_link_libraries(nexus_bus PUBLIC nexus_link nexus_builds nexus_drivers nexus_launch_mode)
     # A harness update's real ports: programs run with a deadline (runCommand), links read and flipped, copies kept.
     add_library(nexus_harness_update_posix STATIC src/server/harness_update_posix.cpp)
     target_compile_options(nexus_harness_update_posix PRIVATE ${NEXUS_WARNINGS})
@@ -878,10 +878,16 @@ if(NEXUS_LINK)
         add_custom_target(nexus_${dep}_bin DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nexus-${dep})
         add_dependencies(nexus_secrets_tool nexus_${dep}_bin)
     endforeach()
+    # The AI launcher (src/server/launcher.h, docs/launcher.md): `nexus server launch ...`, the short-lived process in
+    # front of every AI's driver, with policy.star run by the embedded engine (nexus_policy_runtime).
+    add_library(nexus_launcher STATIC src/server/launcher.cpp src/server/launcher_text.cpp)
+    target_compile_options(nexus_launcher PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_launcher PUBLIC src)
+    target_link_libraries(nexus_launcher PRIVATE nexus_builds nexus_policy nexus_policy_runtime)
     # The server mode of the one program (src/server/main.cpp nexusServerMain), linked into nexus below.
     add_library(nexus_server_main STATIC src/server/main.cpp)
     target_compile_options(nexus_server_main PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode nexus_mock_provider nexus_house)
+    target_link_libraries(nexus_server_main PUBLIC nexus_server nexus_launch_mode nexus_mock_provider nexus_house nexus_launcher)
     # The window's link for the native window on Windows, run inside WSL2 (src/link/relay_main.cpp, relay/relay_wire.h):
     # the one program under the name nexus-link-relay.
     add_library(nexus_link_relay_main STATIC src/link/relay_main.cpp)
@@ -900,7 +906,7 @@ if(NEXUS_LINK)
         nexus_harness_update_posix nexus_terminal_host)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_mock_provider nexus_house)
+    target_link_libraries(nexus_server_main_leaky PUBLIC nexus_server_leaky nexus_launch_mode nexus_mock_provider nexus_house nexus_launcher)
     add_executable(nexus-server-leaky EXCLUDE_FROM_ALL tests/link/server_leaky_main.cpp)
     target_compile_options(nexus-server-leaky PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus-server-leaky PRIVATE nexus_server_main_leaky)

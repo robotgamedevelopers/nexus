@@ -44,6 +44,10 @@ setup_functional_first                      pr       NEXUS_LINK          # the f
 setup_functional_mock                       pr       NEXUS_LINK          # the Mock provider: setup, sign-in through the real path, two Mock AIs answering
 setup_functional_mock_unattended            nightly  NEXUS_LINK          # the same with nothing opening the sign-in page: the helper signs in by itself after its 3 s (kMockAutoMs), a wait setup_functional_mock no longer takes
 setup_functional_docs                       pr       NEXUS_LINK          # every command in docs/setup.md exists
+server_functional_launcher_corpus           pr       NEXUS_LINK+UNIX     # the AI launcher answers the shared corpus as the reference does
+server_functional_launcher_faults           pr       NEXUS_LINK+UNIX     # the launcher with its faults answers them as the reference does
+server_functional_launcher_corpus_darwin    pr       NEXUS_LINK+APPLE    # the cases only a Mac has
+server_functional_launcher_faults_darwin    pr       NEXUS_LINK+APPLE    # the faults only a Mac has
 setup_functional_window                     pr       NEXUS_LINK+LINUX    # the Linux window's login item and GNOME's shortcut; a second run changes nothing
 setup_functional_macwindow                  pr       NEXUS_LINK+APPLE    # the Mac window's login item after the server's; a dry run says both
 window_functional_overlay_toggle            pr       NEXUS_SERVER_PARTS  # the Linux window's hotkey: `nexus --toggle` reaches the window once

@@ -36,7 +36,7 @@ STARTUP_MARGIN = 8 * 1024
 def exec_with_context(program, arguments, flag, instructions):
     if any(arg.partition("=")[0] in ("--primary-context-fd", "--startup-context-fd") for arg in arguments):
         raise ValueError("the nexus launcher supplies the startup descriptor")
-    # Inside Nexus the nexus MCP tools replace the nova-* commands: the table in the instructions, the stand-ins on the PATH.
+    # Inside nexus the nexus MCP tools replace the nova-* commands: the table in the instructions, the stand-ins on the PATH.
     nova_steer.steer_environment(os.environ)
     instructions = instructions.rstrip("\n") + "\n\n" + nova_steer.instructions()
     with tempfile.TemporaryFile() as descriptor:
@@ -153,14 +153,59 @@ def publish_ai_info(identity, cwd, model, effort):
 
 def read_profile_file(directory, name):
     fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+    # Checked before os.fdopen, whose own refusal of a folder names the descriptor's number, which says nothing to
+    # the person and differs between the launchers (docs/launcher.md).
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        os.close(fd)
+        raise ValueError(f"{name} must be a regular file with one link")
     with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError(f"{name} must be a regular file with one link")
         data = stream.read(MAX_SOURCE + 1)
     if len(data) > MAX_SOURCE:
         raise ValueError(f"{name} exceeds {MAX_SOURCE} bytes")
-    return data.decode("utf-8")
+    # The launcher's own words, never the codec's, so both launchers say the same (docs/launcher.md).
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"{name} is not UTF-8 text") from None
+
+
+# Arrays and objects nested deeper than this are no JSON here, whatever this interpreter's own recursion limit
+# (json.loads raises RecursionError somewhere past it, at a depth its version decides): docs/launcher.md.
+MAX_NESTING = 900
+
+
+def nesting(text):
+    """The deepest arrays and objects go in text, strings skipped."""
+    depth = deepest = 0
+    in_string = escaped = False
+    for c in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == '"':
+                in_string = False
+        elif c == '"':
+            in_string = True
+        elif c in "[{":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif c in "]}":
+            depth -= 1
+    return deepest
+
+
+def read_json(text, name):
+    """The JSON in text, or the launcher's own words when it is not JSON: Python's decoder words its errors by its
+    version, and the native launcher (src/server/launcher.cpp) says the same as this one (docs/launcher.md)."""
+    if nesting(text) > MAX_NESTING:
+        raise ValueError(f"{name} is not valid JSON")
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        raise ValueError(f"{name} is not valid JSON") from None
 
 
 def settings(answer):
@@ -199,11 +244,92 @@ def old_profile_names(context, config):
     return context, config
 
 
+# Where the pure-Python engine answers by CPython's own rules and starlark-rust (the native launcher's engine) by
+# Unicode's and the Starlark spec's, the reference takes the latter, so both launchers give a policy the same answer
+# (docs/launcher.md, "Where the engines differ"). starlark-rust's methods cannot be changed from the host; the pure-
+# Python engine's can, here, in the evaluator's own process only (evaluate). Each has a corpus case.
+SEPARATORS = "\x1c\x1d\x1e\x1f"  # whitespace to CPython's str.isspace, never in Unicode's White_Space
+
+
+def as_text(s):
+    """s with U+001C to U+001F each swapped for a code point s does not hold (none is whitespace or a line break to
+    CPython), and the function that swaps them back."""
+    if not any(c in s for c in SEPARATORS):
+        return s, lambda t: t
+    free = (chr(p) for p in range(0xF0000, 0xFFFFE) if chr(p) not in s)
+    there = {c: next(free) for c in SEPARATORS}
+    to, back = str.maketrans(there), str.maketrans({v: k for k, v in there.items()})
+    return s.translate(to), lambda t: t.translate(back)
+
+
+def align_engine():
+    from starlark.eval import builtins, methods, string_methods
+    from starlark.eval.values import BuiltinFunction, StarlarkList
+
+    def text_list(parts):
+        return StarlarkList(list(parts), builtins._mut())
+
+    # split, rsplit, strip, lstrip, rstrip and isspace with no argument: Unicode's whitespace, so U+001C to U+001F are
+    # text.
+    def spaced(name, original):
+        def method(s, *args, **kwargs):
+            given = args[0] if args else kwargs.get("sep", kwargs.get("chars"))
+            if given is not None:
+                return original(s, *args, **kwargs)
+            t, back = as_text(s)
+            answer = original(t, *args, **kwargs)
+            if isinstance(answer, str):
+                return back(answer)
+            if isinstance(answer, bool):
+                return answer
+            return text_list(back(part) for part in answer)
+        methods.register_string_method(name, method)
+
+    for name in ("split", "rsplit", "strip", "lstrip", "rstrip", "isspace"):
+        spaced(name, getattr(string_methods, "s_" + name))
+
+    # splitlines: lines end at \n, \r\n and \r alone, as starlark-rust's do (CPython's also at \v, \f, \x1c to \x1e,
+    # \x85, U+2028 and U+2029).
+    def splitlines(s, keepends=False):
+        lines, at = [], 0
+        for match in re.finditer(r"\r\n|\r|\n", s):
+            lines.append(s[at:match.end() if keepends else match.start()])
+            at = match.end()
+        if at < len(s):
+            lines.append(s[at:])
+        return text_list(lines)
+    methods.register_string_method("splitlines", splitlines)
+
+    # capitalize: the first character upper case, the rest lower, as starlark-rust's (CPython's takes the first
+    # character's title case: "ßx" is "Ssx" there, "SSx" here).
+    methods.register_string_method("capitalize", lambda s: s[:1].upper() + s[1:].lower())
+
+    # int() and float() of text: ASCII digits only, as starlark-rust's (CPython's read every script's decimal digits).
+    def ascii_only(original, what):
+        def convert(x, *args, **kwargs):
+            if isinstance(x, str) and not x.isascii():
+                raise builtins.EvalError(f"{what}() of text that is not ASCII: {x!r}")
+            return original(x, *args, **kwargs)
+        return convert
+
+    # sorted(reverse = True) keeps equal keys in their order, as the spec's and starlark-rust's do (the pure-Python
+    # engine sorted and then reversed the whole list).
+    def stable_sorted(x, *, key=None, reverse=False):
+        if not reverse:
+            return builtins.b_sorted(x, key=key)
+        backwards = builtins.b_sorted(text_list(reversed(builtins._drain(x))), key=key)
+        return text_list(reversed(list(backwards)))
+
+    return {"int": BuiltinFunction(name="int", impl=ascii_only(builtins.b_int, "int")),
+            "float": BuiltinFunction(name="float", impl=ascii_only(builtins.b_float, "float")),
+            "sorted": BuiltinFunction(name="sorted", impl=stable_sorted)}
+
+
 def evaluate(profile, context):
     directory = os.open(profile, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         source = read_profile_file(directory, "policy.star")
-        config = json.loads(read_profile_file(directory, "config.json"))
+        config = read_json(read_profile_file(directory, "config.json"), "config.json")
     finally:
         os.close(directory)
     if not isinstance(config, dict):
@@ -212,12 +338,13 @@ def evaluate(profile, context):
         print(notice, file=sys.stderr)
     context, config = old_profile_names(context, config)
     # The host supplies plain, frozen data. No loader or host callbacks. A script
-    # cannot print a protocol line. Both module initialization and the hook are metered.
+    # cannot print a protocol line, nor read hash(), whose value for text changed at every start (CPython hashes text
+    # with a seed of its own each run; docs/launcher.md). Both module initialization and the hook are metered.
     module = starlark.exec_file(
         source + "\n_nexus_answer = driver_start(_nexus_context, _nexus_config)\n",
         filename="policy.star",
         predeclared={"_nexus_context": starlark.to_value(context), "_nexus_config": starlark.to_value(config)},
-        universal={"print": None}, max_steps=50000, max_allocs=2 * 1024 * 1024)
+        universal={"print": None, "hash": None, **align_engine()}, max_steps=50000, max_allocs=2 * 1024 * 1024)
     answer = module.get("_nexus_answer")
     if not isinstance(answer, starlark.Dict) or len(answer) > 2:
         raise ValueError("driver_start must return a dictionary with only model and effort")
@@ -322,7 +449,46 @@ def decision(profile, context, seconds=EVALUATION_SECONDS, clock=time.monotonic)
     return settings(answer.get("answer"))
 
 
+def unknown_command(words):
+    """A command this launcher does not have: a drivers file line written for another launcher (docs/launcher.md,
+    "Commands"). The AI on it fails loudly, as a start's failure does: a stand-in hello and one error line naming the
+    line and this launcher; argparse then gives the usage and exit 2. The native launcher names its build instead."""
+    print(json.dumps({"kind": "hello", "protocol": 1, "harness": "claude", "features": ["limit"]}))
+    cause = ("nexus driver policy: " + " ".join(
+        ("the Python launcher (nexus_policy) has no launcher command " + repr(words[0]) + ", so the drivers file line "
+         "that starts `" + " ".join(words) + "` cannot start its AI here: it was written for a launcher that has the "
+         "command").splitlines()))[:500]
+    print(json.dumps({"kind": "error", "code": "other", "cause": cause,
+                      "fix": "Point the line at the launcher of the build that wrote it, or change its command to one "
+                             "this launcher has (docs/launcher.md, \"Commands\")."}))
+    sys.stdout.flush()
+
+
+def coerce_c_locale():
+    """The C locale coerced to UTF-8 in LC_CTYPE (PEP 538) as Python 3.15 does it, whatever Python runs this: with
+    LC_ALL unset or empty and a C or POSIX LC_CTYPE, LC_CTYPE is set to C.UTF-8 (or C.utf8, or UTF-8, whichever the
+    system has), and the driver inherits it. Python 3.12 and before coerce "C" alone, and macOS names its locale
+    "POSIX", so a Mac's driver kept LC_CTYPE=POSIX under the Python setup installs (3.12). The native launcher does the
+    same (src/server/launcher.cpp startAsPythonDoes)."""
+    if os.environ.get("LC_ALL"):
+        return
+    import locale
+    try:
+        if locale.setlocale(locale.LC_CTYPE, "") not in ("C", "POSIX"):
+            return
+    except locale.Error:
+        return
+    for target in ("C.UTF-8", "C.utf8", "UTF-8"):
+        try:
+            locale.setlocale(locale.LC_CTYPE, target)
+        except locale.Error:
+            continue
+        os.environ["LC_CTYPE"] = target
+        return
+
+
 def cli():
+    coerce_c_locale()
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check", help="show one decision without starting a driver")
@@ -358,6 +524,9 @@ def cli():
     primary.add_argument("harness", choices=("claude", "codex", "antigravity", "grok", "muse"))
     primary.add_argument("program")
     primary.add_argument("arguments", nargs=argparse.REMAINDER)
+    words = sys.argv[1:]
+    if words and not words[0].startswith("-") and words[0] not in commands.choices:
+        unknown_command(words)
     args = parser.parse_args()
     if args.command == "friend-driver":
         print(OLD_NAME_NOTICE + "the drivers file says `nexus_policy friend-driver`; it is `ai-driver` now", file=sys.stderr)
@@ -377,14 +546,18 @@ def cli():
         if args.command in ("identity", "ai-driver", "bus-grants", "bus-roster"):
             directory = os.open(args.profile, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
-                config = json.loads(read_profile_file(directory, "identities.json"))
+                config = read_json(read_profile_file(directory, "identities.json"), "identities.json")
                 os.environ.pop("NEXUS_WORK_ROUTES", None)
                 if args.command == "ai-driver" and args.harness in ("claude", "antigravity"):
                     try:
-                        routes = json.loads(read_profile_file(directory, "work-routes.json"))
+                        routes = read_json(read_profile_file(directory, "work-routes.json"), "work-routes.json")
                     except FileNotFoundError:
                         routes = {}
-                    if args.ai in routes:
+                    # `ai in routes` of whatever the file holds, as before: a list without the AI, or a string not
+                    # containing its name, starts with no routes; one that holds it, or any other value, is refused.
+                    if not isinstance(routes, (dict, list, str)) or (not isinstance(routes, dict) and args.ai in routes):
+                        raise ValueError("work-routes.json must contain a JSON object")
+                    if isinstance(routes, dict) and args.ai in routes:
                         os.environ["NEXUS_WORK_ROUTES"] = json.dumps(routes[args.ai])
             finally:
                 os.close(directory)
@@ -441,11 +614,14 @@ def cli():
             # github_ssh_alias is the AI's own login when it has one (an ssh alias whose key is its own); without
             # one, the person's own GitHub login as ssh has it for github.com (Glenn, 2026-11-29: "Until I create it,
             # the github they can use is my own"; docs/security.md, "GitHub for an AI").
-            repo = re.fullmatch(r"https://github[.]com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)", identity.get("repository") or "")
+            repository = identity.get("repository") or ""
+            if not isinstance(repository, str):
+                raise ValueError("startup.repository must be a URL")
+            repo = re.fullmatch(r"https://github[.]com/([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+)", repository)
             if not admin and repo and (args.harness != "claude" or option("--limit") == "cwd"
                                                         or "--limit" in extra):
                 alias = identity["github_ssh_alias"] or "github.com"
-                if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", alias) or ".." in alias:
+                if not isinstance(alias, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", alias) or ".." in alias:
                     raise ValueError("invalid GitHub SSH grant")
                 if args.harness == "claude":
                     extra.extend(["--git-remote", f"git@{alias}:{repo[1].removesuffix('.git')}.git"])
@@ -474,7 +650,9 @@ def cli():
         defaults = [item for key, value in answer.items() if "--" + key not in flags
                     for item in ("--" + key, value)]
         os.execv(args.node, [args.node, args.entry, *defaults, *args.arguments])
-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+    # Every failure is reported so: a stand-in hello and the error line, never a traceback and no hello (the native
+    # launcher reports every failure the same way).
+    except Exception as error:  # noqa: BLE001
         cause = "nexus driver policy: " + " ".join(str(error).splitlines())[:500]
         if args.command in ("driver", "ai-driver", "primary-driver"):
             harness = getattr(args, "harness", "claude")
@@ -484,7 +662,7 @@ def cli():
             features = ["limit", "check"] if checking else ["limit"]
             print(json.dumps({"kind": "hello", "protocol": 1, "harness": harness, "features": features}))
             fix = ("Check the primary driver command in the server configuration and retry." if args.command == "primary-driver"
-                   else "Check the server profile with nexus_policy check and retry.")
+                   else "Check the server profile with the launcher's check command and retry.")
             fields = {}
             if checking:
                 fields["check"] = step

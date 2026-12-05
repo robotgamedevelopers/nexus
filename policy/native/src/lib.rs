@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+pub mod driver_start;
 pub mod ui_layer;
 
 pub const LIMIT: usize = 2 * 1024 * 1024;

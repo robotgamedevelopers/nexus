@@ -2167,3 +2167,64 @@ if(NOT WIN32)
     endforeach()
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/terminals_work)
 endif()
+
+# The AI launcher, `nexus server launch` (src/server/launcher.h, docs/launcher.md):
+#   unit        launcher_text_test: JSON, floats, strings and paths as the reference's Python gives them. No files,
+#               processes or time.
+#   functional  server_functional_launcher_corpus: the shared corpus (tests/launcher/corpus.json), every case run against
+#               this build's program, each in a directory of its own with HOME, TMPDIR and the AI registry (a fake
+#               nova-config) inside it; the start's argv, environment, descriptor text and ai-info file, its output and
+#               status must be the corpus's byte for byte. The reference (policy/nexus_policy.py) answers the same corpus
+#               in the server-policy CI job.
+if(NEXUS_LINK)
+    add_executable(launcher_text_test launcher_text_test.cpp)
+    target_link_libraries(launcher_text_test PRIVATE nexus_launcher)
+    target_compile_options(launcher_text_test PRIVATE ${warnings})
+    add_test(NAME server_unit_launcher_text COMMAND launcher_text_test)
+    set_tests_properties(server_unit_launcher_text PROPERTIES LABELS unit TIMEOUT 30)
+endif()
+if(NEXUS_LINK AND NOT WIN32 AND TARGET nexus)
+    set(launcher_corpus_src ${PROJECT_SOURCE_DIR}/tests/launcher)
+    set(launcher_corpus ${CMAKE_CURRENT_BINARY_DIR}/launcher-corpus)
+    add_custom_command(OUTPUT ${launcher_corpus}
+        COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=1 GOTOOLCHAIN=local
+                ${NEXUS_GO} build -trimpath -buildvcs=false -o ${launcher_corpus} .
+        WORKING_DIRECTORY ${launcher_corpus_src}
+        DEPENDS ${launcher_corpus_src}/go.mod ${launcher_corpus_src}/main.go ${launcher_corpus_src}/corpus.go
+                ${launcher_corpus_src}/roles.go ${launcher_corpus_src}/installed.go
+        VERBATIM)
+    add_custom_target(launcher_corpus_tool DEPENDS ${launcher_corpus})
+    # Through the installed layout, as the drivers file starts it: <dir>/current/bin/nexus-server launch.
+    add_test(NAME server_functional_launcher_corpus
+             COMMAND ${CMAKE_COMMAND} -E env ${launcher_corpus} check --corpus ${launcher_corpus_src}/corpus.json
+                     --native $<TARGET_FILE:nexus> --installed)
+    set_tests_properties(server_functional_launcher_corpus PROPERTIES LABELS functional TIMEOUT 120
+                         NEXUS_NEEDS launcher_corpus_tool)
+    # The launcher built with its faults (launcher.cpp fault()): the branches no input reaches on its own (a timeout,
+    # a full disk, a race), each case taking one; the reference takes the same through tests/launcher/faults.py.
+    add_executable(launcher_faults launcher_faults.cpp ${PROJECT_SOURCE_DIR}/src/server/launcher.cpp
+                   ${PROJECT_SOURCE_DIR}/src/server/launcher_text.cpp)
+    target_compile_definitions(launcher_faults PRIVATE NEXUS_LAUNCHER_FAULTS=1)
+    target_include_directories(launcher_faults PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(launcher_faults PRIVATE nexus_builds nexus_policy nexus_policy_runtime)
+    target_compile_options(launcher_faults PRIVATE ${warnings})
+    add_test(NAME server_functional_launcher_faults
+             COMMAND ${CMAKE_COMMAND} -E env ${launcher_corpus} check --corpus ${launcher_corpus_src}/faults.json
+                     --native $<TARGET_FILE:launcher_faults> --faults)
+    set_tests_properties(server_functional_launcher_faults PROPERTIES LABELS functional TIMEOUT 120
+                         NEXUS_NEEDS launcher_corpus_tool)
+    # The cases only a Mac has: corpus-darwin.json (its text encoding variable, through the installed layout) and
+    # faults-darwin.json (its privacy refusal, in its own words).
+    if(APPLE)
+        add_test(NAME server_functional_launcher_corpus_darwin
+                 COMMAND ${CMAKE_COMMAND} -E env ${launcher_corpus} check
+                         --corpus ${launcher_corpus_src}/corpus-darwin.json --native $<TARGET_FILE:nexus> --installed)
+        set_tests_properties(server_functional_launcher_corpus_darwin PROPERTIES LABELS functional TIMEOUT 120
+                             NEXUS_NEEDS launcher_corpus_tool)
+        add_test(NAME server_functional_launcher_faults_darwin
+                 COMMAND ${CMAKE_COMMAND} -E env ${launcher_corpus} check
+                         --corpus ${launcher_corpus_src}/faults-darwin.json --native $<TARGET_FILE:launcher_faults> --faults)
+        set_tests_properties(server_functional_launcher_faults_darwin PROPERTIES LABELS functional TIMEOUT 120
+                             NEXUS_NEEDS launcher_corpus_tool)
+    endif()
+endif()

@@ -7,7 +7,10 @@
 
 #pragma once
 
+#include <cstddef>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace nexus {
 
@@ -53,5 +56,17 @@ Launch launchModeOf(std::string_view argv0, std::string_view argv1);
 // argv as the mode takes it: without the `launch.skip` arguments after argv[0] (the server word), argv[0] first.
 // Rewrites argv in place; `*count` gets the new argc.
 char** modeArguments(const Launch& launch, int argc, char** argv, int* count);
+
+// The verb of the server mode that is the AI launcher (src/server/launcher.h, docs/launcher.md): `nexus server launch`,
+// `nexus-server launch`.
+inline constexpr std::string_view kLauncherWord = "launch";
+
+// How many words of `argv`, from `argv[at]` on, start this program's AI launcher, decided as the program decides it
+// when started with them (launchModeOf, then the server mode's own server word, src/server/main.cpp
+// nexusServerMain): 2 for `.../nexus-server launch`; 3 for `.../nexus-server server launch` and for
+// `.../<name> server launch` under any name that is not a helper's (`.../Nexus.app/Contents/MacOS/Nexus server
+// launch`); 4 for `.../<name> server server launch`; 0 for anything else. The one recogniser of a launcher line: the
+// bus roster (src/server/bus_grants.cpp) asks it.
+std::size_t launcherWords(const std::vector<std::string>& argv, std::size_t at);
 
 } // namespace nexus

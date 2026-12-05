@@ -22,6 +22,11 @@
 # Claude that does not run or is older than 2.1.322, the version its walls were measured on.
 #
 # Each driver line is one harness on one account; AIs on two accounts name two harnesses.
+#
+# A line can start the driver through the AI launcher (docs/launcher.md), which gives it the AI's identity, its
+# profile's model and effort, and its standing instructions: the program's own `nexus-server launch ai-driver`, or
+# the Python reference `<venv>/bin/python -I -m nexus_policy ai-driver`, which takes the same words after it:
+#   driver claude-id /Users/me/.nexus/server/current/bin/nexus-server launch ai-driver /Users/me/profile {ai} claude /opt/homebrew/bin/node /Users/me/nexus/drivers/claude/dist/src/main.js --account main
 
 driver claude /opt/homebrew/bin/node /Users/me/nexus/drivers/claude/dist/src/main.js --claude /Users/me/.local/bin/claude --account main --effort high
 driver claude-work /opt/homebrew/bin/node /Users/me/nexus/drivers/claude/dist/src/main.js --claude /Users/me/.local/bin/claude --account work

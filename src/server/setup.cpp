@@ -291,7 +291,10 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
         out += "signin mock " + jsonArray(signin) + "\n";
         return out;
     }
-    const std::vector<std::string> launcher = {p.python, "-I", "-m", "nexus_policy", "primary-driver", o.harness};
+    // The one program's launcher (docs/launcher.md); with none given, the Python one, as setup wrote before it.
+    const std::vector<std::string> launcher =
+        p.launcher.empty() ? std::vector<std::string>{p.python, "-I", "-m", "nexus_policy", "primary-driver", o.harness}
+                           : std::vector<std::string>{p.launcher, "launch", "primary-driver", o.harness};
     std::vector<std::string> driver;
     if (o.harness == "claude") {
         driver = {p.node, p.claudeMain, "--claude", p.binary};
@@ -1084,7 +1087,8 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
 
     // config: the drivers file and the server's config.
     {
-        DriverPaths p{venvPython, node, dir + "/current/drivers/claude/dist/src/main.js", binary};
+        DriverPaths p{venvPython, node, dir + "/current/drivers/claude/dist/src/main.js", binary,
+                      dir + "/current/bin/nexus-server"};
         const std::string text = driversText(o, workspace, p);
         std::string had;
         // The Claude it runs, by its version (the check above read it): the person's own, the same in the config.
@@ -1097,6 +1101,9 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             else s.did("wrote " + dir + "/drivers: " + o.harness + " on the account " + o.account + " in " + workspace +
                        runs);
             s.note(tabLine(o));
+        } else if (had != text && had == driversText(o, workspace, DriverPaths{p.python, p.node, p.claudeMain, p.binary, ""})) {
+            s.note(dir + "/drivers is as setup wrote it with the Python launcher: left as it is (docs/launcher.md, "
+                   "\"Switching\", moves its lines to `nexus-server launch`)");
         } else if (had != text) {
             s.note(dir + "/drivers is there and setup did not write it as it is now: left as it is");
             // A drivers file from before setup named the person's own claude: its lines name none, and the driver then

@@ -106,8 +106,9 @@ That one command, from the checkout, does the rest (`build/nexus-server setup he
 - places the tested build under `~/.nexus/server` and builds the Claude driver into it, with no Claude of its own: the
   driver runs your `claude`, which setup finds on your PATH, names in the drivers file (`--claude`) and in the
   server's config, and says the version of;
-- makes the drivers' Python environment in `~/.nexus/server/venv` (with uv);
-- configures you as the primary AI, using account `main` and workspace `~/NexusWorkspaces/<harness>` by default (for example, `~/NexusWorkspaces/codex`). Setup writes the drivers file. The server creates `accounts.json` and `ais.json` from it. Run `nexus-server check-ais` to see the primary conversation and any other configured AIs.
+- makes the drivers' Python environment in `~/.nexus/server/venv` (with uv), for the RPC drivers and the Python
+  launcher kept as the reference;
+- configures you as the primary AI, using account `main` and workspace `~/NexusWorkspaces/<harness>` by default (for example, `~/NexusWorkspaces/codex`). Setup writes the drivers file, whose primary line starts your driver through the program's own [AI launcher](launcher.md), `nexus-server launch`. The server creates `accounts.json` and `ais.json` from it. Run `nexus-server check-ais` to see the primary conversation and any other configured AIs.
 - writes and loads the login items: the server's, and the window's, which starts nexus hidden now and at every login;
 - confirms the server answers `SERVING`, and prints the person's one step.
 

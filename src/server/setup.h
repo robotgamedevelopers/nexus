@@ -19,8 +19,8 @@
 //              without the optional per-platform Claude the Agent SDK would bundle: `--omit=optional`)
 //              and the formats file, in <dir>/setup-stage, as docs/builds.md "Staging a build of the one program"
 //   place      `builds place` with the evidence, the record <dir>/setup written, `builds current`
-//   python     the driver launcher's Python environment, <dir>/venv (uv, else python3 3.11 or newer): nexus_policy
-//              and nexus_rpc, never outside the server directory
+//   python     the drivers' Python environment, <dir>/venv (uv, else python3 3.11 or newer): nexus_rpc (and
+//              nexus_policy, the launcher's reference), never outside the server directory
 //   config     the drivers file for one AI, the installing harness on the account NAME (default main) in the
 //              workspace (default ~/NexusWorkspaces/<harness>; the Claude driver with `--claude` the person's own
 //              claude), and the server config's `claude` program, the same path; a file already there is left as it
@@ -168,6 +168,8 @@ struct DriverPaths {
     std::string node;        // claude: the node program
     std::string claudeMain;  // claude: <dir>/current/drivers/claude/dist/src/main.js
     std::string binary;      // the harness's program: claude's the Claude Code the driver runs (its --claude)
+    std::string launcher;    // the AI launcher, the one program: <dir>/current/bin/nexus-server (docs/launcher.md);
+                             // empty: the Python launcher, python -I -m nexus_policy, as setup wrote before it
 };
 std::string driversText(const Options& o, const std::string& workspace, const DriverPaths& p);
 

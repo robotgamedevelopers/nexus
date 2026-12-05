@@ -122,7 +122,8 @@ The server checks each configured AI without a session: it starts the AI's line 
 session start does (the `--account` value bound to the AI's account, `--cwd` the instance's directory, `--limit cwd`
 and each `--keep-out` when the AI is limited; never `--resume`, `--model` or `--effort`), appends `--check`, and gives
 the driver `/dev/null` as its standard input. A driver that supports it lists `"check"` in its hello's `features`; the
-hello is still the first line. A driver started through the AI launcher has the launcher do the same: with `--check`
+hello is still the first line. A driver started through the [AI launcher](launcher.md) (either one: the one program's
+`nexus-server launch` or the Python reference) has the launcher do the same: with `--check`
 among the arguments it resolves the AI's definition and home as a start does, publishes nothing, and starts the driver.
 
 With `--check` the driver does everything its start does that reaches no model, no network service and nothing

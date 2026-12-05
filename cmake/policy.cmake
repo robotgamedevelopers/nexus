@@ -71,7 +71,7 @@ add_custom_command(OUTPUT "${policy_archive}" "${policy_tool}"
     ${policy_stage_archive}
     COMMAND "${CMAKE_COMMAND}" -E copy "${policy_cargo_target}/release/nexus-policy${CMAKE_EXECUTABLE_SUFFIX}" "${policy_tool}"
     DEPENDS "${CMAKE_CURRENT_LIST_FILE}" "${policy_crate}/Cargo.toml" "${policy_crate}/Cargo.lock" "${policy_crate}/build.rs"
-        "${policy_crate}/src/lib.rs" "${policy_crate}/src/main.rs" ${policy_sources} "${PROJECT_SOURCE_DIR}/policy/rules/config.json"
+        "${policy_crate}/src/lib.rs" "${policy_crate}/src/driver_start.rs" "${policy_crate}/src/main.rs" ${policy_sources} "${PROJECT_SOURCE_DIR}/policy/rules/config.json"
     VERBATIM)
 add_custom_target(nexus_policy_tools DEPENDS "${policy_archive}" "${policy_tool}")
 add_library(nexus_policy_runtime STATIC IMPORTED GLOBAL)

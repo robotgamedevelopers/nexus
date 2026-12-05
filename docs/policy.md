@@ -828,7 +828,7 @@ and both native and script handlers, see [tab and service plugins](plugins.md).
 
 ## Claude driver startup
 
-The server's Claude driver launcher asks `driver_start(context, config)` at each driver start, including a resume.
+The server's [AI launcher](launcher.md) asks `driver_start(context, config)` at each driver start, including a resume.
 The policy and data live together in a directory chosen by the person. The launcher only reads that directory.
 A minimal profile is in [policy/example](../policy/example).
 
@@ -855,7 +855,8 @@ def driver_start(context, config):
 ```
 
 The interpreter receives frozen data, with a step and allocation budget, in a separate process with a three-second
-deadline. The hook has no host I/O functions or module loader. A policy error produces a driver error with a reason
+deadline. The one program's launcher runs it on the Starlark engine the server embeds, and the Python reference on
+the `starlark` package; [launcher.md](launcher.md#where-the-engines-differ) lists where the two engines differ. The hook has no host I/O functions or module loader. A policy error produces a driver error with a reason
 and leaves the prompt unsent to the provider. Correct the profile, preview it, and retry. A change takes effect on
 the next start. A driver already answering a turn continues with its current settings.
 
@@ -883,7 +884,7 @@ The server substitutes `{ai}` and `{harness}` when either occupies an entire dri
 For example, one command can serve all AIs using an installed Claude adapter:
 
 ```text
-driver claude /opt/nexus/venv/bin/python -I -m nexus_policy ai-driver /srv/nexus/profile {ai} {harness} /usr/bin/node /opt/nexus/drivers/claude/dist/src/main.js --account work
+driver claude /opt/nexus/current/bin/nexus-server launch ai-driver /srv/nexus/profile {ai} {harness} /usr/bin/node /opt/nexus/drivers/claude/dist/src/main.js --account work
 ```
 
 The launcher verifies the selected harness against the registry before running the driver. The configured
@@ -893,7 +894,7 @@ with the AI, harness, registry model, home path, files, revision and digest.
 The CLI can verify a definition and report this metadata without starting a model:
 
 ```sh
-/opt/nexus/venv/bin/python -I -m nexus_policy identity /srv/nexus/profile reviewer --harness claude
+/opt/nexus/current/bin/nexus-server launch identity /srv/nexus/profile reviewer --harness claude
 ```
 
 The adapter receives the startup context in an inherited temporary file descriptor
@@ -947,7 +948,7 @@ Before nexus called its AIs "AI" (2026-11-25), a policy saw them as `"friend"`: 
 `source["friend"]`, the sign-in account's `"friend"`), and the directory `config["nova_friends"]`. They are `"ai"` and
 `config["nova_ais"]` now, with the stock group `"ais"`. Applying or loading a policy whose sources or `config.json` still
 say `"friend"` or `"nova_friends"` is refused, naming the file, the line and the new name, rather than loaded to match
-nothing. Rename them in your fork and apply it again. The server's launcher command `nexus_policy friend-driver` and a
+nothing. Rename them in your fork and apply it again. The launcher's command `friend-driver` (either launcher) and a
 drivers file's `friend <name> <harness>` lines and `{friend}` argument still read as `ai-driver`, `ai` and `{ai}`.
 
 A [driver startup](#claude-driver-startup) profile is read the old way too, for one release: its `policy.star`
@@ -957,22 +958,24 @@ rename them in the profile before the release after.
 
 ## Install and use
 
-On the server, install the policy host once with Python 3.11 or newer. From the nexus checkout:
+The policy host is the [AI launcher](launcher.md), a verb of the installed program: nothing more to install. From
+the Nexus checkout:
 
 ```sh
-runtime="$HOME/.nexus/server/policy-runtime"
-python3 -m venv "$runtime"
-"$runtime/bin/python" -I -m pip install ./policy
+launch="$HOME/.nexus/server/current/bin/nexus-server launch"
 profile="$PWD/policy/example"
-"$runtime/bin/python" -I -m nexus_policy check "$profile" reviewer --account work
-"$runtime/bin/python" -I -m nexus_policy check "$profile" reviewer --account work --resuming
+$launch check "$profile" reviewer --account work
+$launch check "$profile" reviewer --account work --resuming
 ```
 
-In the existing [drivers file](../drivers/claude/drivers.example), place the policy host before the Claude driver
+The Python reference (`python -I -m nexus_policy`, installed in `~/.nexus/server/venv` by setup, or with
+`pip install ./policy` into an environment of your own) takes the same commands and answers the same way.
+
+In the existing [drivers file](../drivers/claude/drivers.example), place the launcher before the Claude driver
 command. Use absolute paths without spaces in this file. For example:
 
 ```text
-driver claude /home/me/.nexus/server/policy-runtime/bin/python -I -m nexus_policy driver /home/me/nexus/policy/example reviewer /usr/bin/node /home/me/.nexus/server/current/drivers/claude/dist/src/main.js --account work
+driver claude /home/me/.nexus/server/current/bin/nexus-server launch driver /home/me/nexus/policy/example reviewer /usr/bin/node /home/me/.nexus/server/current/drivers/claude/dist/src/main.js --account work
 ai reviewer claude ~/work
 ```
 
@@ -982,7 +985,7 @@ lines. Keep the account links, billing and instances in [the server's configurat
 Keep the driver’s `policy.star` and `config.json` together in your fork. Choose a working directory your configuring AI
 already has permission to edit. Preview changes with `check` and replace files atomically when updating a live
 profile. To move to another server, copy those two files, point its driver binding at the profile and connect its
-own account. The policy host needs installing only once per server.
+own account.
 
 To carry the AI roster too, copy the applied `accounts.json` and `ais.json` from the directory reported by
 `nexus-server config path` into your profile. These files contain the account names and links. On a new machine,

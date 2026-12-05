@@ -1,0 +1,56 @@
+{
+  "comment": [
+    "The faults only a Mac has, in its own words (docs/launcher.md \"Faults\"): run on macOS alone, as faults.json is."
+  ],
+  "like_from": "corpus.json",
+  "cases": [
+    {
+      "name": "darwin fault: an AI's home macOS keeps from the server",
+      "like": "ai whose home the server cannot list",
+      "covers": [
+        "readable_home: EPERM on darwin, Full Disk Access"
+      ],
+      "setup": {
+        "modes": {
+          "ai-home": "0755"
+        }
+      },
+      "argv": null,
+      "fault": "home-eperm",
+      "expect": {
+        "status": 1,
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"grok\", \"features\": [\"limit\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"nexus driver policy: review's home folder ({root}/ai-home) can't be read: macOS hasn't given nexus-server access to that drive or folder. Grant Full Disk Access to nexus-server in System Settings, Privacy & Security, or move review's home to a folder nexus-server can read. (Operation not permitted)\", \"fix\": \"Check the server profile with the launcher's check command and retry.\"}\n",
+        "stderr": "",
+        "driver": null,
+        "registry_calls": [
+          "[\"friend\",\"show\",\"review\",\"--json\"]"
+        ]
+      }
+    },
+    {
+      "name": "darwin fault: an AI's home macOS keeps from the server, checking",
+      "like": "darwin fault: an AI's home macOS keeps from the server",
+      "covers": [
+        "check home: the macOS privacy fix"
+      ],
+      "setup": {},
+      "argv": [
+        "ai-driver",
+        "{root}/profile",
+        "review",
+        "grok",
+        "{probe}",
+        "--check"
+      ],
+      "expect": {
+        "status": 1,
+        "stdout": "{\"kind\": \"hello\", \"protocol\": 1, \"harness\": \"grok\", \"features\": [\"limit\", \"check\"]}\n{\"kind\": \"error\", \"code\": \"other\", \"cause\": \"nexus driver policy: review's home folder ({root}/ai-home) can't be read: macOS hasn't given nexus-server access to that drive or folder. Grant Full Disk Access to nexus-server in System Settings, Privacy & Security, or move review's home to a folder nexus-server can read. (Operation not permitted)\", \"fix\": \"Allow nexus-server to read this folder in macOS privacy settings.\", \"check\": \"home\", \"path\": \"{root}/ai-home\", \"errno\": \"EPERM\"}\n",
+        "stderr": "",
+        "driver": null,
+        "registry_calls": [
+          "[\"friend\",\"show\",\"review\",\"--json\"]"
+        ]
+      }
+    }
+  ]
+}

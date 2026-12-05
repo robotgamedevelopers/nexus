@@ -59,7 +59,8 @@ void record() {
 void drivers() {
     Options o;
     const DriverPaths p{"/h/.nexus/server/venv/bin/python", "/opt/homebrew/bin/node",
-                        "/h/.nexus/server/current/drivers/claude/dist/src/main.js", "/h/.local/bin/claude"};
+                        "/h/.nexus/server/current/drivers/claude/dist/src/main.js", "/h/.local/bin/claude",
+                        "/h/.nexus/server/current/bin/nexus-server"};
     const std::string text = driversText(o, "/h/NexusWorkspaces/claude", p);
     // The server reads it: one primary conversation for claude on main, its driver through the launcher, running the
     // person's own claude (--claude), never one the driver would bring.
@@ -69,8 +70,22 @@ void drivers() {
           t.primary->cwd == "/h/NexusWorkspaces/claude");
     CHECK(t.primaryDrivers.count("claude") == 1);
     const auto& cmd = t.primaryDrivers.at("claude");
-    CHECK(cmd.size() == 10 && cmd[0] == p.python && cmd[3] == "nexus_policy" && cmd[4] == "primary-driver" &&
-          cmd[6] == p.node && cmd[7] == p.claudeMain && cmd[8] == "--claude" && cmd[9] == p.binary);
+    // The one program's launcher (docs/launcher.md), not Python's.
+    CHECK(cmd.size() == 8 && cmd[0] == p.launcher && cmd[1] == "launch" && cmd[2] == "primary-driver" &&
+          cmd[3] == "claude" && cmd[4] == p.node && cmd[5] == p.claudeMain && cmd[6] == "--claude" && cmd[7] == p.binary);
+    CHECK(!has(text, "nexus_policy"));
+    // With no launcher given, the Python one, as setup wrote before the one program had it: the text a second run
+    // recognises as its own.
+    DriverPaths py = p;
+    py.launcher.clear();
+    const DriverTable pt = parseDriverTable(driversText(o, "/h/NexusWorkspaces/claude", py), "/h");
+    CHECK(pt.errors.empty() && pt.primaryDrivers.count("claude") == 1);
+    if (pt.primaryDrivers.count("claude") == 1) {
+        const auto& pc = pt.primaryDrivers.at("claude");
+        CHECK(pc.size() == 10 && pc[0] == p.python && pc[1] == "-I" && pc[2] == "-m" && pc[3] == "nexus_policy" &&
+              pc[4] == "primary-driver" && pc[5] == "claude" && pc[6] == p.node && pc[7] == p.claudeMain &&
+              pc[8] == "--claude" && pc[9] == p.binary);
+    }
     CHECK(t.drivers.count("claude") == 1 && has(text, "--account main"));
     const auto& line = t.drivers.at("claude");
     CHECK(line.size() >= 4 && line[2] == "--claude" && line[3] == p.binary);
@@ -79,7 +94,7 @@ void drivers() {
     // Another harness: the RPC driver with its program, and its sign-in helper.
     o.harness = "codex";
     o.account = "work";
-    const DriverPaths q{"/h/v/bin/python", "", "", "/usr/local/bin/codex"};
+    const DriverPaths q{"/h/v/bin/python", "", "", "/usr/local/bin/codex", "/h/.nexus/server/current/bin/nexus-server"};
     const DriverTable c = parseDriverTable(driversText(o, "/h/w", q), "/h");
     CHECK(c.errors.empty());
     CHECK(c.primary && c.primary->harness == "codex" && c.primary->account == "work");
@@ -89,18 +104,19 @@ void drivers() {
     // A path with a space: the primary lines (JSON) still read, the space-split driver line is left out.
     o.harness = "claude";
     const DriverPaths spaced{"/Users/My Name/.nexus/server/venv/bin/python", "/opt/homebrew/bin/node",
-                             "/Users/My Name/.nexus/server/current/drivers/claude/dist/src/main.js", ""};
+                             "/Users/My Name/.nexus/server/current/drivers/claude/dist/src/main.js", "",
+                             "/Users/My Name/.nexus/server/current/bin/nexus-server"};
     const DriverTable sp = parseDriverTable(driversText(o, "/Users/My Name/NexusWorkspaces/claude", spaced), "/h");
     CHECK(sp.errors.empty());
     CHECK(sp.primary && sp.primary->cwd == "/Users/My Name/NexusWorkspaces/claude");
-    CHECK(sp.primaryDrivers.at("claude")[0] == spaced.python);
+    CHECK(sp.primaryDrivers.at("claude")[0] == spaced.launcher);
     CHECK(sp.drivers.empty());
 
     // The Mock provider (docs/mock.md, "The Mock provider"): its driver and its sign-in are verbs of the
     // placed program, with no launcher; the primary's replies name it Mock (or its --name), an added AI's its own.
     o.harness = "mock";
     o.account = "mock";
-    const DriverPaths m{"/h/v/bin/python", "", "", "/h/.nexus/server/current/bin/nexus-server"};
+    const DriverPaths m{"/h/v/bin/python", "", "", "/h/.nexus/server/current/bin/nexus-server", ""};
     const DriverTable mk = parseDriverTable(driversText(o, "/h/w", m), "/h");
     CHECK(mk.errors.empty());
     CHECK(mk.primary && mk.primary->harness == "mock" && mk.primary->account == "mock");
@@ -123,7 +139,7 @@ void drivers() {
 // file says it (primary-name) and the server reads it as the tab's label, never as part of the conversation's
 // identity; without, no line, and the tab is the harness's product. A bad primary-name line is an error, never ignored.
 void name() {
-    const DriverPaths p{"/h/v/bin/python", "/opt/homebrew/bin/node", "/h/main.js", "/usr/local/bin/codex"};
+    const DriverPaths p{"/h/v/bin/python", "/opt/homebrew/bin/node", "/h/main.js", "/usr/local/bin/codex", ""};
     Options o;
     CHECK(tabLine(o) == "tab: Claude (no name given)");
     const std::string plain = driversText(o, "/h/NexusWorkspaces/claude", p);

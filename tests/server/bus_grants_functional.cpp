@@ -1,12 +1,15 @@
 // Exercise sender decisions and per-profile refreshes without starting a registry, hook or provider.
 #include "server/bus_grants.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <future>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace std::chrono_literals;
 using namespace nexus;
@@ -31,10 +34,12 @@ int main() {
     table.ais["review"] = {"codex", "/working"};
     table.ais["author"] = {"codex", "/work"};  // its registry harness does not match this driver
     table.ais["sprinter"] = {"codex", "/sprint-work"};
-    table.drivers["claude"] = table.drivers["codex"];
+    // The one program's launcher (docs/launcher.md) reads the same roster: by the name nexus-server, and by the name
+    // nexus with the server word, under a wrapper.
+    table.drivers["claude"] = {"/install/nexus-server", "launch", "ai-driver", "/profile", "{ai}", "{harness}", "/driver"};
     table.ais["admin"] = {"claude", "/admin"};
-    table.drivers["muse"] = table.drivers["codex"];
-    table.drivers["muse"][5] = "/other";
+    table.drivers["muse"] = {"/wrap/with-push-guard", "/install/nexus", "server", "launch", "ai-driver", "/other",
+                             "{ai}", "{harness}", "/driver"};
     table.ais["writer"] = {"muse", "/other-work"};
     // Wrappers (a GitHub login, then the push guard) run the launcher; its AI's inbox is still the server's.
     table.drivers["guarded"] = table.drivers["codex"];
@@ -48,12 +53,21 @@ int main() {
     std::promise<void> releaseOld;
     const auto gate = releaseOld.get_future().share();
     BusGrants subscriptions([&](const Command& command, int timeout) {
-        const auto& args = command.arguments;
-        if (command.program != "/policy" || args.size() != 6 || args[5] != "--startup-policy" || args[0] != "-I" || args[1] != "-m" ||
-                args[2] != "nexus_policy" || args[3] != "bus-roster" || timeout <= 0)
+        auto args = command.arguments;
+        // Each launcher's own words before its command: the Python reference's, and the one program's by either name.
+        const std::vector<std::string> python = {"-I", "-m", "nexus_policy"};
+        if (command.program == "/policy" && args.size() >= 3 && std::equal(python.begin(), python.end(), args.begin()))
+            args.erase(args.begin(), args.begin() + 3);
+        else if (command.program == "/install/nexus-server" && !args.empty() && args[0] == "launch")
+            args.erase(args.begin());
+        else if (command.program == "/install/nexus" && args.size() >= 2 && args[0] == "server" && args[1] == "launch")
+            args.erase(args.begin(), args.begin() + 2);
+        else
             return CommandResult{};
-        if (args[4] == "/other") return success(header + "writer\tmuse\t127.0.0.1:6380\nlocal-only\tmuse\t\n");
-        if (args[4] != "/profile") return CommandResult{};
+        if (args.size() != 3 || args[2] != "--startup-policy" || args[0] != "bus-roster" || timeout <= 0)
+            return CommandResult{};
+        if (args[1] == "/other") return success(header + "writer\tmuse\t127.0.0.1:6380\nlocal-only\tmuse\t\n");
+        if (args[1] != "/profile") return CommandResult{};
         switch (revision.load()) {
             case HeldOld:
                 oldQueryCaptured = true;
@@ -172,6 +186,72 @@ int main() {
     subscriptions.refresh(table, 80006);
     CHECK(subscriptions.addresses().empty());
     CHECK(subscriptions.knownSenders().empty());
+
+    // Every form the program starts its own launcher from (launch_mode.h launcherWords) is asked for the roster through
+    // that form, and a line the program would not start as the launcher is never asked: `/x/nexus launch` is the window
+    // (and the roster asked of it would open one), `nexus-server server server launch` is the server's usage.
+    {
+        const std::string mac = "/Applications/Nexus.app/Contents/MacOS/Nexus";
+        struct Form {
+            std::string ai;
+            std::vector<std::string> launcher;
+            bool asked;
+        };
+        const std::vector<Form> forms = {
+            {"plain", {"/i/nexus-server", "launch"}, true},
+            {"word", {"/i/nexus-server", "server", "launch"}, true},
+            {"named", {"/i/nexus", "server", "launch"}, true},
+            {"app", {mac, "server", "launch"}, true},
+            {"twice", {mac, "server", "server", "launch"}, true},
+            {"wrapped", {"/w/with-push-guard", mac, "server", "launch"}, true},
+            {"window", {"/i/nexus", "launch"}, false},
+            {"thrice", {"/i/nexus-server", "server", "server", "launch"}, false},
+            {"helper", {"/i/nexus-signin-open", "server", "launch"}, false},
+        };
+        std::mutex lock;
+        std::vector<std::vector<std::string>> asked;
+        std::string roster = header;
+        DriverTable t;
+        int port = 6400;
+        for (const Form& f : forms) {
+            t.drivers["h-" + f.ai] = f.launcher;
+            for (const char* w : {"ai-driver", "/profile", "{ai}", "{harness}", "/driver"}) t.drivers["h-" + f.ai].push_back(w);
+            t.ais[f.ai] = {"h-" + f.ai, "/work-" + f.ai};
+            roster += f.ai + "\th-" + f.ai + "\t127.0.0.1:" + std::to_string(port++) + "\n";
+        }
+        BusGrants grants([&](const Command& command, int) {
+            std::vector<std::string> q{command.program};
+            q.insert(q.end(), command.arguments.begin(), command.arguments.end());
+            const std::lock_guard<std::mutex> held(lock);
+            asked.push_back(q);
+            return success(roster);
+        });
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        const auto allAnswered = [&] {
+            for (const Form& f : forms)
+                if (f.asked && !grants.addresses().contains(f.ai)) return false;
+            return true;
+        };
+        do {
+            grants.refresh(t, 90000);
+            if (allAnswered()) break;
+            std::this_thread::sleep_for(1ms);
+        } while (std::chrono::steady_clock::now() < deadline);
+        CHECK(allAnswered());
+        const std::lock_guard<std::mutex> held(lock);
+        for (const Form& f : forms) {
+            // The launcher's own words (the wrapper's not among them), then the roster's command.
+            std::vector<std::string> want(f.launcher.begin() + (f.ai == "wrapped" ? 1 : 0), f.launcher.end());
+            want.push_back("bus-roster");
+            want.push_back("/profile");
+            want.push_back("--startup-policy");
+            const bool found = std::find(asked.begin(), asked.end(), want) != asked.end();
+            if (found != f.asked) std::fprintf(stderr, "form %s: asked %d, wanted %d\n", f.ai.c_str(), found, f.asked);
+            CHECK(found == f.asked);
+            CHECK(grants.addresses().contains(f.ai) == f.asked);
+        }
+        for (const auto& q : asked) CHECK(q.size() >= 4 && q[q.size() - 3] == "bus-roster");
+    }
     std::puts("server bus recipient grants, sender rosters, freshness, isolation and the sprint's Redis passed");
     return 0;
 }
