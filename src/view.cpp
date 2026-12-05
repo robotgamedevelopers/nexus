@@ -9422,7 +9422,9 @@ bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event) {
 
 bool openModalCard(View& view, std::string id, std::uint64_t subject, std::map<std::string, std::string> fields) {
     if (!view.model || !view.model->tab_count() || !view.windowApp.surface.modals.count(id)) return false;
+    const bool cue = view.windowApp.surface.modals.at(id).openCue && view.windowApp.surface.modalOpenChirp.gain > 0;
     view.modal = View::ModalAsk{std::move(id), view.model->tab(view.model->active()).id, subject, std::move(fields)};
+    if (cue) view.chirp(view.windowApp.surface.modalOpenChirp);     // open_cue: the question shows with sounds.modal_open
     return true;
 }
 
@@ -9438,7 +9440,10 @@ void answerModal(View& view, bool yes, bool cue) {
     const auto& modals = view.windowApp.surface.modals;
     const auto it = modals.find(ask.id);
     // The modals' one pair of cues, but an action that plays its own (own_cue) plays it instead of the accept cue.
-    if (cue && !(yes && it != modals.end() && it->second.ownCue)) modalCue(view, yes);
+    // ... and a modal whose declaration says cancel_cue false leaves quietly on no (Glenn, 2026-12-04: "Archive session
+    // popup, don't play anything on exit (esc)").
+    const bool known = it != modals.end();
+    if (cue && !(yes && known && it->second.ownCue) && !(!yes && known && !it->second.cancelCue)) modalCue(view, yes);
     if (!yes || it == modals.end()) return;
     const std::string& action = it->second.action;
     if (action == "archive_session") {

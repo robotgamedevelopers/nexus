@@ -267,6 +267,14 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
         if (own != kPrJsonMissing && prJsonKind(d, own) != PrJsonKind_True && prJsonKind(d, own) != PrJsonKind_False)
             return refuse("own_cue must be a boolean");
         spec.ownCue = prJsonKind(d, own) == PrJsonKind_True;
+        const auto quiet = prJsonMember(d, row, {"cancel_cue", 10});
+        if (quiet != kPrJsonMissing && prJsonKind(d, quiet) != PrJsonKind_True && prJsonKind(d, quiet) != PrJsonKind_False)
+            return refuse("cancel_cue must be a boolean");
+        spec.cancelCue = prJsonKind(d, quiet) != PrJsonKind_False;
+        const auto shows = prJsonMember(d, row, {"open_cue", 8});
+        if (shows != kPrJsonMissing && prJsonKind(d, shows) != PrJsonKind_True && prJsonKind(d, shows) != PrJsonKind_False)
+            return refuse("open_cue must be a boolean");
+        spec.openCue = prJsonKind(d, shows) == PrJsonKind_True;
         const auto align = prJsonMember(d, row, {"title_align", 11});
         if (align != kPrJsonMissing) {
             const std::string_view where = stringAt(d, align);
@@ -750,7 +758,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         };
         if (prJsonKind(doc, sounds) != PrJsonKind_Object || !cue({"copy", 4}, surface.copyChirp) || !cue({"tab", 3}, surface.tabChirp) ||
                 !cue({"confirm", 7}, surface.confirmChirp) ||
-                !cue({"open", 4}, surface.openChirp) || !cue({"close", 5}, surface.closeChirp) || !cue({"session_close", 13}, surface.sessionCloseChirp) || !cue({"menu_open", 9}, surface.menuOpenChirp) || !cue({"menu_close", 10}, surface.menuCloseChirp) || !cue({"session_menu_open", 17}, surface.sessionMenuOpenChirp) ||
+                !cue({"open", 4}, surface.openChirp) || !cue({"close", 5}, surface.closeChirp) || !cue({"session_close", 13}, surface.sessionCloseChirp) || !cue({"menu_open", 9}, surface.menuOpenChirp) || !cue({"menu_close", 10}, surface.menuCloseChirp) || !cue({"session_menu_open", 17}, surface.sessionMenuOpenChirp) || !cue({"modal_open", 10}, surface.modalOpenChirp) ||
                 !cue({"dialog", 6}, surface.dialogChirp) || !cue({"cancel", 6}, surface.cancelChirp) ||
                 !cue({"startup", 7}, surface.startupChirp) || !cue({"step", 4}, surface.stepChirp) || !cue({"discard", 7}, surface.discardChirp) || !cue({"hold", 4}, surface.holdChirp) || !cue({"send", 4}, surface.sendChirp) ||
                 !cue({"nudge", 5}, surface.nudgeChirp) || !cue({"session_new", 11}, surface.sessionNewChirp) ||

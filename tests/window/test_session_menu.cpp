@@ -1396,7 +1396,7 @@ void everyCloseRequestsTheCloseCueOnce() {
     w.pick(0);
     w.names.clear();
     w.commandW();
-    CHECK(w.view.modal && w.names.empty());                          // asking is not closing
+    CHECK(w.view.modal && (w.names == std::vector<std::string>{"other"}));   // asking is not closing: it shows with modal_open
     w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     CHECK(!w.view.modal && (w.names == std::vector<std::string>{"cancel"}));
     w.commandW();

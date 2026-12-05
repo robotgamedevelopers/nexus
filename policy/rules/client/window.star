@@ -248,6 +248,8 @@ _MODAL_DEFAULTS = {
     "fields": [],
     "buttons": [],
     "own_cue": False,
+    "cancel_cue": True,
+    "open_cue": False,
     # The title is centred across the card (Glenn, 2026-12-04: "CENTER THE TITLE HORIZONTALLY"); "left" is the other.
     "title_align": "center",
 }
@@ -257,7 +259,10 @@ def _modals(config):
     sign_out = text.get("sign_out_title", "Log out")
     declared = {
         # Command-W on an AI's tab (Glenn, 2026-12-04: "Archive session?", "press enter, yes. cancel no.").
-        "archive_session": {"title": "Archive session?", "action": "archive_session", "own_cue": True},
+        # It shows with a cue of its own, the close cue's higher note (open_cue; Glenn, 2026-12-04: "or possibly, play the
+        # sound when it shows?", "the higher pitched on", "then the exit sound makes sense"), so backing out has
+        # something to answer.
+        "archive_session": {"title": "Archive session?", "action": "archive_session", "own_cue": True, "open_cue": True},
         # /logout: which account, in the question alone.
         "logout": {"title": sign_out + " of {account}?", "action": "logout"},
     }
