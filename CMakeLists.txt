@@ -141,9 +141,12 @@ FetchContent_Declare(prax
     # vulkan-vertex-stores-optional, vertexPipelineStoresAndAtomics asked for only where the device has it (the
     # Mali-G1-Ultra has not, and Prax fell back to drawing nothing); studio-surface-change, a window's swap chain follows
     # its surface (Android gives a new window on every resume); and android-audio, lib/audio's AAudio backend, Android's
-    # output. Prax is not patched here: the pin is a commit.
-    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/c99549fea868b3d0d446d1d8de5a268f1c687623
-    URL_HASH SHA256=bca9a2948da415ecff813a69f58ce385265c387a7d2fbe7adb2aea2c67ad824a
+    # output. And one for macOS on top (the fork's nexus-pin-modifier-repeat, 77764d7c: c99549fe with pdoane/prax#137
+    # cherry-picked): a modifier's flagsChanged no longer asks AppKit whether it repeats, which raised
+    # NSInternalInconsistencyException, so a modifier's key-down reaches the program. Prax is not patched here: the pin
+    # is a commit.
+    URL https://codeload.github.com/robotgamedevelopers/prax/tar.gz/77764d7c5a0518fb8be3ba05082c0a6d7497cb56
+    URL_HASH SHA256=ddf02cddf6bec9cb64556058084572d863060b9581d9ad3599a06d4e0ed0bfce
     # SYSTEM: Prax's headers use Clang nullability, which -Wpedantic rejects in our code otherwise.
     SYSTEM
     EXCLUDE_FROM_ALL)
