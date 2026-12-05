@@ -121,6 +121,7 @@
 #include "no_core.h"
 #include "offscreen.h"
 #include "overlay.h"
+#include "toggle_motion.h"
 #if defined(__linux__)
 #include "hotkey_portal.h"
 #include "overlay_toggle.h"
@@ -214,11 +215,12 @@ struct App {
     std::string home;               // the client home, where the toggle's socket is
 #endif
     OverlayRules rules;             // when the overlay shows and hides (overlay.h)
+    ToggleMotion motion;            // the system hotkey's zoom and fade (toggle_motion.h), carried out on macOS
     bool demoTerminal = false;      // --demo-terminal: the screenshot shows a terminal tab after a command
     std::unique_ptr<PromptAttachments> demoPending;     // --demo-pending: the attachments shown above the prompt
     bool backdrop = false;          // --backdrop: the screenshot is see-through over stripes
     bool sessionMenuShot = false;   // --session-menu: the screenshot shows the session menu open (routeSessionMenu)
-    bool archiveShot = false;       // --archive-ask: the screenshot shows Command-W's question (view.cpp archiveDialog)
+    bool archiveShot = false;       // --archive-ask: the screenshot shows Command-W's modal (view.cpp modalCard)
     std::unique_ptr<PraxTerminals> terminals;   // over the window's kit, from open() to close()
     std::vector<Machine> machines;  // the fleet's machines, which name a terminal tab in ssh to one (remote.h)
     std::unique_ptr<PraxBoard> board;           // the sprint tab's page, over the window's kit, from open() to close()
@@ -307,20 +309,52 @@ double lockNow() {
     return double(prTimeMonotonicMilliseconds()) / 1000.0;
 }
 
+// The system hotkey's zoom and fade, live from the profile (ui_style overlay_show_seconds, overlay_hide_seconds,
+// overlay_scale_from; toggle_motion.h).
+ToggleTiming toggleTiming(const App& a) {
+    const auto& ui = a.view.windowApp.surface.ui;
+    return {ui.overlay_show_seconds, ui.overlay_hide_seconds, ui.overlay_scale_from};
+}
+
+// The window's scale about its centre, on macOS (platform.h scaleOverlay); elsewhere it is always whole.
+void scaleWindow(PrAppWindow* window, double scale) {
+#if NEXUS_MACOS
+    PrSurface surface{};
+    if (prAppWindowSurface(window, &surface) == PrStatus_Ok) scaleOverlay(surface, scale);
+#else
+    (void)window;
+    (void)scale;
+#endif
+}
+
+// The look the toggle gives the window: its alpha and its scale.
+void applyLook(PrAppWindow* window, ToggleLook look) {
+    prAppWindowSetOpacity(window, static_cast<float>(look.alpha));
+    scaleWindow(window, look.scale);
+}
+
 // Does what the overlay's rules answered. Show covers the screen with the window, shows it and gives it the keyboard
 // (prAppWindowFocus shows a hidden window first, and gives an overlay the keyboard without activating nexus), then
 // checks after kKeyCheckSeconds that it has the keyboard. Hide hides it and, on macOS, gives the keyboard back to the
 // app the person was in when the overlay showed, if the overlay held the keyboard and the hide is no `handOff` to the
 // browser (overlay.h overlayReturnsFocus, platform.h returnOverlayFocus).
-void carryOut(App& a, OverlayAct act, bool handOff = false) {
+// `hotkey`: the act is the person's system hotkey. On macOS its show zooms and fades in from nexus's own frame, and its
+// hide zooms and fades out, the window passing clicks and hidden to the rules until it is off the screen (toggle_motion.h;
+// Glenn, 2026-12-04: "get it back, and lock that in. we don't lose that."). Every other show and hide is at once.
+void carryOut(App& a, OverlayAct act, bool handOff = false, bool hotkey = false) {
     if (act == OverlayAct::None || a.window == nullptr)
         return;
     PrAppWindow* window = prStudioWindowAppWindow(a.window);
     PrApp* app = prStudioWindowApp(a.window);
+#if !NEXUS_MACOS
+    hotkey = false;     // Windows and Linux: roadmap overlay-toggle-zoom-windows, overlay-toggle-zoom-linux
+#endif
+    // Whether the person sees it as shown: a window fading out after the hotkey's hide is hidden already.
+    const bool shown = prAppWindowIsVisible(window) && !a.motion.hiding();
     // Check idle before any reveal or sign-in claim. macOS authenticates while the overlay stays hidden.
     if (a.lock && act != OverlayAct::Hide) a.lock->tick(lockNow());
 #ifdef __APPLE__
-    if ((act == OverlayAct::Hide) == bool(prAppWindowIsVisible(window))) prioritizeOverlayTransition(a.view.windowApp.surface.flags.foreground_priority);
+    if ((act == OverlayAct::Hide) == shown) prioritizeOverlayTransition(a.view.windowApp.surface.flags.foreground_priority);
 #endif
     if (act == OverlayAct::Hide) {
         a.host.secrets.closeVault();
@@ -332,10 +366,20 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
         a.boardRevealStep.reset();
         a.view.accountPicker.reset();
         prAppTimerCancel(app, kKeyCheckTag);
-        if (prAppWindowIsVisible(window)) a.play(a.view.windowApp.surface.closeChirp);
+        if (shown) a.play(a.view.windowApp.surface.closeChirp);
         // Read before the hide, which takes the keyboard from the window.
-        const bool hadKeyboard = prAppWindowIsVisible(window) && prAppWindowIsActive(window);
-        prAppWindowSetVisible(window, false);
+        const bool hadKeyboard = shown && prAppWindowIsActive(window);
+        // The hotkey's hide of the window nexus's frame is on zooms and fades out on screen, ended by a frame
+        // (beginFrame); every other hide, and one over a hide still fading, takes it off the screen now.
+        const bool fades = a.motion.hide(hotkey, prAppWindowIsVisible(window), lockNow(), toggleTiming(a));
+        if (fades) {
+            prAppWindowSetPointerPassthrough(window, true);
+            prAppWindowRequestFrame(window);
+        } else {
+            prAppWindowSetVisible(window, false);
+            prAppWindowSetPointerPassthrough(window, false);
+            scaleWindow(window, 1);
+        }
 #if NEXUS_MACOS || defined(_WIN32)
         if (prAppWindowSurface(window, &focusSurface) == PrStatus_Ok)
             returnOverlayFocus(focusSurface, overlayReturnsFocus(hadKeyboard, handOff));
@@ -359,16 +403,25 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     // its screen as a fullscreen window (platform.h).
     prAppWindowSetState(window, PrAppWindowState_Fullscreen);
 #endif
-    if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface))
+    const ToggleShow step = a.motion.show(hotkey, prAppWindowIsVisible(window), lockNow(), toggleTiming(a));
+    if (step == ToggleShow::Reverse) {
+        // Still on screen, fading out after the hotkey's hide: it takes clicks again and zooms back in from where it is
+        // (or, for a show not the hotkey's, is whole at once); the keyboard is given below.
+        prAppWindowSetPointerPassthrough(window, false);
+        applyLook(window, a.motion.look());
+        if (a.motion.moving()) prAppWindowRequestFrame(window);
+        a.play(a.view.windowApp.surface.openChirp);     // hidden to the person until now: a show, as a reveal's
+    } else if (prAppWindowSurface(window, &surface) != PrStatus_Ok || !coverScreen(surface)) {
         std::fprintf(stderr, "nexus: the overlay could not be given the whole screen (no native view, window or "
             "screen), so it covers the screen's work area only, inside the menu bar or the taskbar\n");
-    if (!prAppWindowIsVisible(window)) {
+    }
+    if (step == ToggleShow::Veil) {
         if (!a.view.lockScreen && a.board && a.model->tab_count() && a.model->tab(a.model->active()).kind == TabKind::Dashboard)
             a.board->prepare({});
         a.preparingReveal = true;
         a.revealFrameReady = false;
         a.boardRevealStep.reset();
-        prAppWindowSetOpacity(window, 0);
+        applyLook(window, a.motion.look());     // alpha 0 until nexus's own frame is drawn (trace)
         prAppWindowSetVisible(window, true);
         prAppWindowRequestUnpacedFrame(window);
         // A locked window claims no sign-in: the browser opens only for an owner who has unlocked (window_lock.h).
@@ -381,12 +434,13 @@ void carryOut(App& a, OverlayAct act, bool handOff = false) {
     }
 }
 
+// A window fading out after the hotkey's hide (toggle_motion.h) is hidden, to the rules and to the person.
 bool overlayVisible(const App& a) {
-    return a.window != nullptr && prAppWindowIsVisible(prStudioWindowAppWindow(a.window));
+    return a.window != nullptr && prAppWindowIsVisible(prStudioWindowAppWindow(a.window)) && !a.motion.hiding();
 }
 
 bool overlayActive(const App& a) {
-    return a.window != nullptr && prAppWindowIsActive(prStudioWindowAppWindow(a.window));
+    return a.window != nullptr && prAppWindowIsActive(prStudioWindowAppWindow(a.window)) && !a.motion.hiding();
 }
 
 void requestFrame(App& a) {
@@ -961,7 +1015,19 @@ void beginFrame(void* context, PrStudioWindow* window, const PrAppFrame* f) {
         a.revealFrameReady = !sprint || (a.boardRevealStep && a.board->readyToReveal(*a.boardRevealStep));
         return;
     }
-    if (a.overlay) {
+    // The hotkey's zoom and fade, one step a frame; a hide's last frame takes the window off the screen, at alpha 0, so
+    // nothing of it stays after (toggle_motion.h).
+    if (a.overlay && a.motion.moving()) {
+        PrAppWindow* moving = prStudioWindowAppWindow(window);
+        const ToggleMotion::Frame step = a.motion.frame(lockNow());
+        applyLook(moving, step.look);
+        if (step.orderOut) {
+            prAppWindowSetVisible(moving, false);
+            prAppWindowSetPointerPassthrough(moving, false);
+            scaleWindow(moving, 1);
+        }
+    }
+    if (a.overlay && !a.motion.hiding()) {
         PrSurface focusSurface{};
         if (prAppWindowSurface(prStudioWindowAppWindow(window), &focusSurface) == PrStatus_Ok)
             protectOverlayFocus(focusSurface, a.view.windowApp.surface.flags.protect_overlay_focus, a.rules.keyed());
@@ -1155,7 +1221,9 @@ void appEvent(void* context, PrStudioApp* studio, const PrAppEvent* e) {
         return;
     }
     if (e->kind == PrAppEventKind_Hotkey && e->tag == kHotkeyTag) {
-        carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)));
+        // The person's hotkey: its show and hide zoom and fade (carryOut), starting in this event.
+        carryOut(a, a.preparingReveal ? OverlayAct::Hide : a.rules.hotkey(overlayVisible(a), overlayActive(a)), false,
+            true);
     } else if (e->kind == PrAppEventKind_Timer && e->tag == kPolicyCheckTag) {
         const auto generation = a.view.application->refresh();
         if (generation == a.hotkeyGeneration) return;
@@ -1239,6 +1307,7 @@ void build(void* context, PrStudioWindow* window, PrLayoutNode root, PrVec2 exte
 
 bool laidOut(void* context, PrStudioWindow* window) {
     App& a = appOf(context);
+    if (a.motion.moving()) return true;     // a frame for each step of the toggle's zoom and fade
     if (a.bench == 0) {
 #if defined(__APPLE__)
         if (a.module) return a.module->wantsFrame(a.view);
@@ -1272,8 +1341,11 @@ void trace(void* context, const PrStudioWindowFrameTimes* t) {
                 // without taking the keyboard or asking; Return or a click asks.
                 prAppWindowSetOpacity(window, 1);
             } else {
-                // The completed frame must be visible before AppKit is asked to give the panel the keyboard.
-                prAppWindowSetOpacity(window, 1);
+                // The completed frame must be visible before AppKit is asked to give the panel the keyboard. The
+                // hotkey's show starts its zoom and fade here, from this frame, already part of the way in
+                // (toggle_motion.h revealed); any other show is whole at once.
+                applyLook(window, a.motion.revealed(lockNow()));
+                if (a.motion.moving()) prAppWindowRequestFrame(window);
                 prAppWindowFocus(window);
                 a.play(a.view.windowApp.surface.openChirp);
                 prAppTimerSet(prStudioWindowApp(a.window), kKeyCheckTag, kKeyCheckSeconds, 0);
@@ -1389,7 +1461,7 @@ int screenshot(App& a, const char* path, PrVec2 extent, float ratio) {
         click.pointer.position = PrVec2{(tab.left + tab.right) / 2, (tab.top + tab.bottom) / 2};
         click.pointer.clicks = 1;
         click.pointer.primary = true;
-        for (const auto kind : {PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
+        for (const PrAppEventKind kind : {PrAppEventKind{PrAppEventKind_PointerDown}, PrAppEventKind{PrAppEventKind_PointerUp}}) {
             click.kind = kind;
             routeSessionMenu(a.view, off.ui(), click);
         }
@@ -1400,15 +1472,18 @@ int screenshot(App& a, const char* path, PrVec2 extent, float ratio) {
         for (int i = 0; i < 4; ++i)
             frame();
     }
-    // --archive-ask: Command-W's question over the AI's tab, "Do you really want to archive this session?", as Command-W
-    // opens it on the session the tab shows.
+    // --archive-ask: Command-W's modal over the AI's tab (window.star _modals archive_session), as Command-W opens it
+    // on the session the tab shows.
     if (a.archiveShot) {
         const std::uint64_t shown = a.view.shownSession ? a.view.shownSession() : 0;
         if (shown == 0) {
             std::fprintf(stderr, "nexus: --archive-ask needs an AI's tab in front that shows a session\n");
             menuFailed = true;
         } else {
-            a.view.archiveAsk = shown;
+            if (!openModalCard(a.view, "archive_session", shown)) {
+                std::fprintf(stderr, "nexus: --archive-ask: the policy declares no archive_session modal\n");
+                menuFailed = true;
+            }
             for (int i = 0; i < 4; ++i)
                 frame();
         }

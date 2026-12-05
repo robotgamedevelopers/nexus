@@ -2961,9 +2961,9 @@ void mirror_awaits_a_new_session() {
     CHECK(create.kind == ActionKind::Create && create.aiName == "ada" && create.session == 1 && mark == 3);
     mirror.awaitNew(ada, mark, 7);
     CHECK(mirror.awaiting(ada) == 3);
-    // A second press before the new session comes makes no second one.
-    CHECK(!newSession(one, "ada", mirror.session(ada), mirror.awaiting(ada), &create, &mark, &why) &&
-          why == "A new session with ada is being made.");
+    // A second press before the new session comes makes no second one, and says nothing.
+    why = "left over";
+    CHECK(!newSession(one, "ada", mirror.session(ada), mirror.awaiting(ada), &create, &mark, &why) && why.empty());
     // As many sessions as the server keeps open: none more is asked for (the server would refuse it).
     std::vector<SessionRef> full;
     for (SessionId id = 1; id <= Limits{}.sessions; ++id) full.push_back(view(id, "ada", "s"));
@@ -3003,6 +3003,9 @@ void mirror_awaits_a_new_session() {
     CHECK(mirror.session(ada) == 3);
 }
 
+// The window's words for session labels, as the shipped ui_text gives them (session_unnamed, session_new_prompt).
+const SessionWords kSessionWords{"new session", "Let's begin"};
+
 // The list of an AI tab's live sessions: the AI's only, newest first, the shown one marked, labelled by the newest
 // prompt's first line (cut at kSessionLabelChars characters, between UTF-8 sequences) or "new session".
 void session_rows_newest_first() {
@@ -3019,7 +3022,7 @@ void session_rows_newest_first() {
                           view(3, "ada", {}, Activity::Busy),
                           view(5, "ada", {entry(EntryKind::Person, longLine)}, Activity::Down),
                           view(6, "ada", {entry(EntryKind::Person, accents)})});
-    const auto rows = sessionRows(state, "ada", 3);
+    const auto rows = sessionRows(state, "ada", 3, kSessionWords);
     CHECK(rows.size() == 4);
     CHECK(rows[0].id == 6 && rows[1].id == 5 && rows[2].id == 3 && rows[3].id == 1);
     CHECK(rows[2].shown && !rows[0].shown && !rows[1].shown && !rows[3].shown);
@@ -3027,27 +3030,14 @@ void session_rows_newest_first() {
     CHECK(rows[1].label == std::string(48, 'x') + "…" && rows[1].activity == Activity::Down);
     CHECK(rows[0].label == std::string(47, 'a') + "\xC3\xA9…");
     CHECK(rows[2].activity == Activity::Busy);
-    CHECK(sessionRows(state, kPrimaryChat, 1).empty() && sessionRows(state, "cy", 0).empty());
+    CHECK(sessionRows(state, kPrimaryChat, 1, kSessionWords).empty() && sessionRows(state, "cy", 0, kSessionWords).empty());
     // A session from before names whose first prompt is a slash command (a /name typed to a build that did not know it,
     // sent to the AI as a prompt): that prompt names nothing; the next one does, else "new session". Plant: drop the
     // slash check in sessionLabel's fallback, and the label is "/name x".
     const Sessions old({view(7, "ada", {entry(EntryKind::Person, "/name x"), entry(EntryKind::Person, "fix it")}),
                         view(8, "ada", {entry(EntryKind::Person, "  /name only")})});
-    const auto oldRows = sessionRows(old, "ada", 7);
+    const auto oldRows = sessionRows(old, "ada", 7, kSessionWords);
     CHECK(oldRows.size() == 2 && oldRows[0].label == "new session" && oldRows[1].label == "fix it");
-}
-
-// Command-Up/Down: the session above or below the shown one in the list, none past either end (no wrap).
-void session_step_no_wrap() {
-    auto rows = [](SessionId shown) {
-        std::vector<SessionRow> out;
-        for (const SessionId id : {6, 5, 3, 1}) out.push_back(SessionRow{id, "", Activity::Idle, id == shown});
-        return out;
-    };
-    CHECK(stepSession(rows(3), -1) == 5 && stepSession(rows(3), 1) == 1);
-    CHECK(stepSession(rows(6), -1) == 0 && stepSession(rows(6), 1) == 5);
-    CHECK(stepSession(rows(1), 1) == 0 && stepSession(rows(1), -1) == 3);
-    CHECK(stepSession(rows(0), 1) == 0 && stepSession(rows(3), 2) == 0 && stepSession({}, 1) == 0);
 }
 
 // A session's name: the person's (/name) over the harness's over the first prompt's, kept on the server. The first
@@ -3077,7 +3067,7 @@ void session_names() {
     CHECK(store.commits == before + 1);
     hub.apply(act(ActionKind::Send, 1, "something else"));
     CHECK(store.find(1)->info.promptName == "Profile the physics step");
-    auto label = [&] { return sessionRows(hub.state(), "ada", 1).at(0).label; };
+    auto label = [&] { return sessionRows(hub.state(), "ada", 1, kSessionWords).at(0).label; };
     CHECK(label() == "Profile the physics step");
     const auto sent = responder.sentTo.size();
     hub.apply(act(ActionKind::Send, 1, "/name Physics"));
@@ -3100,9 +3090,47 @@ void session_names() {
     CHECK(label() == "Physics");
     // A new session copying this one has no name.
     CHECK(hub.apply(create(0, "ada", 1)));
-    const auto rows = sessionRows(hub.state(), "ada", 1);
+    const auto rows = sessionRows(hub.state(), "ada", 1, kSessionWords);
     CHECK(rows.size() == 2 && rows[0].label == "new session");
     CHECK(shortName(std::string(60, 'x')) == std::string(48, 'x') + "\u2026" && shortName(" \n\t ").empty());
+    // Command-N's opening prompt (Action::opening) names nothing: the session is a new session until the person's own
+    // first prompt, which names it (Glenn, 2026-12-04: "Do not call the session let's begin :)", "it is new session
+    // until i actually type something"). It still goes to the AI as the person's prompt. Plant: drop `!action.opening`
+    // in Hub::applyMessage's naming, and the label is "Let's begin".
+    const SessionId made = rows[0].id;
+    auto opening = act(ActionKind::Send, made, "Let's begin");
+    opening.opening = true;
+    const auto toAI = responder.sentTo.size();
+    CHECK(hub.apply(opening));
+    CHECK(responder.sentTo.size() == toAI + 1 && store.find(made)->info.promptName.empty());
+    CHECK(sessionRows(hub.state(), "ada", 1, kSessionWords).at(0).label == "new session");
+    hub.apply(act(ActionKind::Send, made, "Tune the solver"));
+    CHECK(store.find(made)->info.promptName == "Tune the solver");
+    CHECK(sessionRows(hub.state(), "ada", 1, kSessionWords).at(0).label == "Tune the solver");
+}
+
+// A server from before Action::opening names the session from Command-N's opening prompt: the window passes that name
+// and that first prompt over, and labels it from the person's first typed prompt, else the unnamed word; a session whose
+// state starts past its first entry is labelled as before. Plant: drop the promptName check in sessionLabel, and the
+// label is "Let's begin".
+void session_label_passes_the_opening_prompt() {
+    auto view = [](SessionId id, std::vector<EntryRef> entries, std::string promptName) {
+        SessionInfo info = infoOf("ada");
+        info.promptName = std::move(promptName);
+        return std::make_shared<const SessionView>(tailOf(id, info, std::move(entries), {}, Tail{}));
+    };
+    const Sessions state({view(1, {entry(EntryKind::Person, "Let's begin"), entry(EntryKind::AI, "Hello")}, "Let's begin"),
+                          view(2, {entry(EntryKind::Person, "Let's begin"), entry(EntryKind::AI, "Hello"),
+                                   entry(EntryKind::Person, "Fix the build")}, "Let's begin"),
+                          view(3, {entry(EntryKind::Person, "Fix the build")}, "Fix the build")});
+    const auto rows = sessionRows(state, "ada", 1, kSessionWords);
+    CHECK(rows.size() == 3 && rows[2].label == "new session" && rows[1].label == "Fix the build" &&
+          rows[0].label == "Fix the build");
+    // No opening configured: nothing is passed over.
+    const auto plain = sessionRows(state, "ada", 1, SessionWords{"new session", ""});
+    CHECK(plain.size() == 3 && plain[2].label == "Let's begin");
+    // The unnamed word is the configuration's.
+    CHECK(sessionRows(state, "ada", 1, SessionWords{"fresh", "Let's begin"}).at(2).label == "fresh");
 }
 
 // ---- the window's rules ----
@@ -3924,8 +3952,8 @@ const Case kCases[] = {
     {"mirror_shows_a_chosen_session", mirror_shows_a_chosen_session},
     {"mirror_awaits_a_new_session", mirror_awaits_a_new_session},
     {"session_rows_newest_first", session_rows_newest_first},
-    {"session_step_no_wrap", session_step_no_wrap},
     {"session_names", session_names},
+    {"session_label_passes_the_opening_prompt", session_label_passes_the_opening_prompt},
     {"link_status_lines", link_status_lines},
     {"take_prompt_rules", take_prompt_rules},
     {"actions_stop_kind", actions_stop_kind},

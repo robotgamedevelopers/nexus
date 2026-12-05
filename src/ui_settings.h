@@ -66,8 +66,8 @@ struct UiClockNames {
     bool operator==(const UiClockNames&) const = default;
 };
 // One-pass substitution never interprets braces in account names or other inserted text.
-inline std::string uiFormat(std::string_view pattern,
-        std::initializer_list<std::pair<std::string_view, std::string_view>> fields) {
+template <class Fields>
+std::string uiFormatOver(std::string_view pattern, const Fields& fields) {
     std::string out;
     for (size_t pos = 0; pos < pattern.size();) {
         if (pattern[pos] == '{') {
@@ -83,5 +83,12 @@ inline std::string uiFormat(std::string_view pattern,
         out += pattern[pos++];
     }
     return out;
+}
+inline std::string uiFormat(std::string_view pattern,
+        std::initializer_list<std::pair<std::string_view, std::string_view>> fields) {
+    return uiFormatOver(pattern, fields);
+}
+inline std::string uiFormat(std::string_view pattern, const std::map<std::string, std::string>& fields) {
+    return uiFormatOver(pattern, fields);
 }
 }

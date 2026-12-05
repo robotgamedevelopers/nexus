@@ -1107,7 +1107,7 @@ void shippedEssentialsAndNoReload() {
     // Plants: the old Essentials; "Reading the conversation" back; a section heading back.
     const std::vector<std::pair<std::string, std::vector<std::string>>> groups{
         {"Essentials", {"overlay", "escape", "help"}},
-        {"AI", {"model", "effort", "stop", "hide_mode", "scroll_top", "scroll_bottom"}},
+        {"AI", {"model", "effort", "stop", "prompt_history", "hide_mode", "scroll_top", "scroll_bottom"}},
         {"Sound", {"/quiet", "/loud"}},
         {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
         {"Tabs", {"tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close", "tab_move"}},
@@ -1144,9 +1144,9 @@ void shippedEssentialsAndNoReload() {
     const HelpRow* newSession = rowOf(sheet, "session_new");
     CHECK(newSession && newSession->text == "New session with this AI" &&
           newSession->chords == std::vector<std::string>{"Command+N"});
-    // Command-Up/Down step through the AI's sessions; the scroll to the transcript's ends is Command-Option-Up/Down.
+    // Command-Up/Down open the session menu and move its light; the scroll to the ends is Command-Option-Up/Down.
     const HelpRow* stepSession = rowOf(sheet, "session_step");
-    CHECK(stepSession && stepSession->text == "Previous or next session" &&
+    CHECK(stepSession && stepSession->text == "Session menu: previous or next" &&
           stepSession->chords == (std::vector<std::string>{"Command+ArrowUp", "Command+ArrowDown"}));
     // Both are listed: the scroll moved to a chord nobody would guess. Plant: scroll_top back in _HELP_UNLISTED.
     const HelpRow* top = rowOf(sheet, "scroll_top");

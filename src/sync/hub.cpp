@@ -1798,8 +1798,10 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
     }
     changes.insert(changes.begin(), notices.begin(), notices.end());
     // The person's first prompt in the session names it until it has a name of its own or the harness's (sessionLabel):
-    // taken once, kept on the server, in the prompt's own record; a slash command names nothing.
-    if (!goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue))
+    // taken once, kept on the server, in the prompt's own record; a slash command names nothing, and nor does the
+    // prompt a window sends by itself to a session Command-N made (Action::opening; Glenn, 2026-12-04: "Do not call
+    // the session let's begin :)", "it is new session until i actually type something").
+    if (!goalReminder && !action.opening && (kind == ActionKind::Send || kind == ActionKind::Queue))
         nameFromPrompt(session, action.text, changes);
     const bool committed = commit(changes);
     if (responder_ != nullptr) {
