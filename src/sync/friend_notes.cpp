@@ -103,7 +103,8 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
 
 void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& after,
                           const std::vector<Undelivered>& stuck,
-                          const std::function<KindsOff(const std::string&)>& off) {
+                          const std::function<KindsOff(const std::string&)>& off,
+                          const std::vector<Undelivered>& landed) {
     std::vector<FriendEvent> events = read_ ? changes(last_, after) : std::vector<FriendEvent>{};
     if (!read_) {
         // The first reading: credits already low are not news.
@@ -114,6 +115,10 @@ void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& af
         if (stuckSaid_.insert(m.id).second)
             events.push_back({NoteKind::Delivery, m.recipient, "Your message " + m.id + " to " + m.recipient +
                 " has not reached its turn after 10 minutes.", m.sender});
+    for (const auto& m : landed)
+        if (stuckSaid_.erase(m.id))
+            events.push_back({NoteKind::Delivery, m.recipient, "Your message " + m.id + " to " + m.recipient +
+                " has now reached its turn.", m.sender});
     // Ids no longer stuck are forgotten, so the set stays as small as what is stuck.
     std::erase_if(stuckSaid_, [&](const std::string& id) {
         return std::none_of(stuck.begin(), stuck.end(), [&](const Undelivered& m) { return m.id == id; });

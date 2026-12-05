@@ -945,7 +945,11 @@ void test_friend_status() {
     CHECK(has(hub.busStatus(ada, "status text Fixing\tthe CI"), "Fixing the CI"));
     CHECK(has(hub.busStatus(ada, "status busy"), "busy for new work"));
     CHECK(has(hub.busStatus(bo, "who ada"), "\nada\tsays\tFixing the CI\tbusy for new work\n"));
-    CHECK(hub.busStatus(ada, "status text " + std::string(300, 'x')).find(std::string(201, 'x')) == std::string::npos);
+    const std::string cut = hub.busStatus(ada, "status text " + std::string(300, 'x'));
+    CHECK(cut.find(std::string(201, 'x')) == std::string::npos);
+    CHECK(has(cut, "It was 300 bytes, cut to its first 200: friends read one line of at most 200 bytes."));
+    CHECK(!has(hub.busStatus(ada, "status text Fixing the CI, then the docs; (soon!)"), "cut"));
+    CHECK(has(hub.busStatus(bo, "who ada"), "\nada\tsays\tFixing the CI, then the docs; (soon!)\t"));
     CHECK(has(hub.busStatus(ada, "status clear"), "nothing said"));
     CHECK(hub.busStatus(ada, "status maybe").empty());
     // The messages bo sent ada, with their stages; one ada answered is answered, which proves it was delivered.
@@ -1135,6 +1139,12 @@ void test_friend_notes() {
         };
         CHECK(kindsHeld("ada") == "working delivery ");      // bo's start, and its own message stuck, once
         CHECK(kindsHeld("cy").find("delivery") == std::string::npos);
+        // When it reaches its turn its sender is told so, once; a message never told stuck tells nothing.
+        notes.observe(now += 1000, {ada, bo, cy, dee}, {}, offOf, {{"nx-1-x", "ada", "bo"}, {"nx-2-y", "ada", "bo"}});
+        notes.observe(now += 1000, {ada, bo, cy, dee}, {}, offOf, {{"nx-1-x", "ada", "bo"}});
+        CHECK(kindsHeld("ada") == "working delivery delivery ");
+        CHECK(notes.held().at("ada").events.back().line == "Your message nx-1-x to bo has now reached its turn.");
+        CHECK(kindsHeld("bo").find("delivery") == std::string::npos);
         // At most kMaxHeld held, and the note says how many went.
         for (int i = 0; i < 60; ++i) {
             dee.state = i % 2 ? "idle" : "working";

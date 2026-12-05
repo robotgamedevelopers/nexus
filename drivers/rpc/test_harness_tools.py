@@ -13,7 +13,7 @@ from unittest import mock
 
 from nexus_rpc import antigravity_account, grok_account, muse_account
 from nexus_rpc.account_runtime import process_env
-from nexus_rpc.driver import DECIDE, Rpc, project_enabled
+from nexus_rpc.driver import DECIDE, Rpc, project_enabled, refused_line
 from nexus_rpc.project_tools import COMMAND, muse_choice, permission
 
 OPTIONS = [{"optionId": "always-allow", "kind": "allow_always"}, {"optionId": "allow-once", "kind": "allow_once"},
@@ -56,6 +56,31 @@ class GrokPermission(unittest.TestCase):
         params["toolCall"]["_meta"]["x.ai/tool"]["name"] = "run_terminal_cmd"
         self.assertEqual(permission(params, "s", {COMMAND}), cancelled)
 
+    def test_a_refused_call_is_named_in_the_log_and_an_allowed_one_is_not(self):
+        # Johnny, 2026-12-05: a sub-agent called Grok's open_page through use_tool; nexus refused that call, Grok ended
+        # the sub-agent's turn, and nothing said which call it was.
+        served = grok_use_tool("s", "nexus_project__project_shell")
+        self.assertIsNone(refused_line(served, permission(served, "s", {COMMAND})))
+        child = grok_use_tool("s", "open_page")
+        child["toolCall"]["_meta"]["x.ai/requestingSessionId"] = "child"
+        child["toolCall"]["rawInput"]["tool_input"] = {"url": "https://example.invalid/secret-path"}
+        line = refused_line(child, permission(child, "s", {COMMAND}))
+        self.assertEqual(line, "nexus-rpc-driver: refused open_page for a sub-agent: not a tool nexus serves to this "
+                               "session; the harness may end that agent's turn over it")
+        self.assertNotIn("secret-path", line)
+        own = grok_use_tool("s", "bind\nlocal")
+        self.assertIn("refused bind local: ", refused_line(own, permission(own, "s", {COMMAND})))
+        self.assertIn("refused an unnamed tool", refused_line({}, {"outcome": "cancelled"}))
+
+    def test_grok_takes_a_tool_answer_as_large_as_nexus_gives(self):
+        # Grok cuts an MCP result at 20,000 bytes by default and keeps the rest under GROK_HOME, which the AI's shell
+        # cannot read; nexus's own answer limit (the whole of a larger answer in the work dir) is let through whole.
+        from nexus_rpc import account_runtime, result_cap
+        env = process_env("grok", Path("/h"))
+        self.assertGreaterEqual(int(env["GROK_MAX_MCP_OUTPUT_BYTES"]), 2 * result_cap.CAP)
+        self.assertEqual(account_runtime.grok_mcp_output_bytes({result_cap.ENV: "answer=100000,head=8192"}), 200000)
+        self.assertEqual(account_runtime.grok_mcp_output_bytes({result_cap.ENV: "nonsense"}), 2 * result_cap.CAP)
+        self.assertNotIn("GROK_MAX_MCP_OUTPUT_BYTES", process_env("codex", Path("/h")))
 
     @staticmethod
     def grok_task(session, subagent_type=None):

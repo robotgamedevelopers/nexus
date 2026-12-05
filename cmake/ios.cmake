@@ -148,9 +148,9 @@ function(nexus_ios_targets)
 
     # What the window does around the view each frame (frame_host.h), with the board, without uploads or terminals of
     # its own (NEXUS_PROCESSES is 0 here, platform.h), with the server's terminals (remote_terminals.h, Prax's terminal
-    # view with no program), and its offscreen frame (offscreen.h).
-    add_library(nexus_ios_frame STATIC src/frame_host.cpp src/url_opener.cpp src/offscreen.cpp src/state_window.cpp
-        src/remote_terminals.cpp)
+    # view with no program), its offscreen frame (offscreen.h), and what it keeps in its home (client_home_keep.h).
+    add_library(nexus_ios_frame STATIC src/frame_host.cpp src/client_home_keep.cpp src/url_opener.cpp src/offscreen.cpp
+        src/state_window.cpp src/remote_terminals.cpp)
     target_include_directories(nexus_ios_frame PUBLIC src)
     target_compile_options(nexus_ios_frame PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ios_frame PUBLIC nexus_ios_view nexus_ios_board nexus_sync nexus_hitch nexus_signin_gate

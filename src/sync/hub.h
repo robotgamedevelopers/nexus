@@ -960,6 +960,7 @@ private:
     std::map<std::string, std::uint64_t> typed_;          // by AI: when a person last typed a prompt to it
     std::map<std::string, unsigned> contextResets_;       // by AI: its compactions and clears since the start
     std::map<std::string, std::uint64_t> stuckSeen_;      // by message id: when it was first seen not yet in a turn
+    std::map<std::string, std::pair<SessionId, Undelivered>> stuckTold_; // by message id: reported stuck, not yet in a turn
     bool givingNotes_ = false;
     bool friendsDirty_ = true;
     std::uint64_t friendsReadMs_ = 0;
@@ -973,7 +974,8 @@ private:
     // A new AI's note, in a turn of its own through the Nexus message path, to session `id` (wakeFriends).
     bool wakeWithNotes(SessionId id);
     bool sessionWorking(SessionId id) const;
-    std::vector<Undelivered> undelivered(std::uint64_t now);
+    // The messages stuck now; into `landed`, those reported stuck before that have since reached their turn.
+    std::vector<Undelivered> undelivered(std::uint64_t now, std::vector<Undelivered>* landed = nullptr);
     // The messages AI `sender` sent AI `to` (newest first, at most `most`): each one's id and the stages it reached,
     // with their times where known.
     std::vector<std::string> sentLines(const std::string& sender, const std::string& to, std::size_t most) const;
