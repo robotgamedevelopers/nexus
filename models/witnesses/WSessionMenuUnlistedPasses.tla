@@ -5,5 +5,5 @@ EXTENDS SessionMenu
 
 BrokenPass == \E a \in Actions : PassWith(a, TRUE)
 
-BrokenSpec == Init /\ [][NextWithPass(Press, Move, Lift, Key, Command, AIStep, Follow, BrokenPass)]_vars
+BrokenSpec == Init /\ [][NextWithPass(Press, Move, Lift, Key, Command, TabStep, Follow, BrokenPass)]_vars
 =============================================================================

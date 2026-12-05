@@ -21,11 +21,15 @@
 // menu is modal for keys, however it opened: no other key reaches anything until Enter or Escape. A menu the keys
 // opened keeps its light when the pointer moves off the rows.
 //
-// While the menu is open, Left and Right (and Command-Left and Command-Right: ui_keys previous_ai, next_ai and their
-// _command forms) select the AI tab before or after, wrapping and passing over every tab that is not an AI's, and the
-// menu opens under that tab with its shown session lit; Enter shows that session there, and Escape goes back to the tab
-// and the session shown when the menu first opened (Glenn, 2026-12-04: "OK when I have sessions select menu up,
-// left/right should go to prev/next AI and open up the session menu for that AI OK? this creates easy nav.").
+// Command-Left and Command-Right, and Command-1/2/3..., select a tab as they always do, across every tab group; with the
+// menu open, the menu follows the selection: on an AI's tab it opens under it, its shown session lit; on any other tab no
+// menu shows; nothing of the menu left behind is applied. This lasts for as long as Command is held after a step from an
+// open menu, so AI, terminal, AI opens the menu again on the second AI (Glenn, 2026-12-04: "holding cmd, if you go
+// left/right, and you already have an ai session menu open, for each AI tab you select, open its session menu too when
+// selected. close when not selected. stick with standard cmd-left/right behavior (all tab groups)"; asked whether it
+// lasts while Command is held, "correct."; "when i go cmd-1/2/3, if i have had a session menu up, and have not let go of
+// cmd, and the tab selected is an AI, open its session menu. thx"). Plain Left and Right are no keys of the menu ("skip the left/right without
+// cmd"): an open menu takes them and does nothing, as any other key.
 //
 // On a touch screen the double-tap account menu (account_menu.h AccountMenuGesture) stays, with the touch forms of
 // Command-H, Command-M and Command-E; this menu is the pointer's.
@@ -37,7 +41,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <vector>
 
 #include "account_menu.h"
 
@@ -49,23 +52,6 @@ using SessionMenuLayout = AccountMenuLayout;
 inline SessionMenuLayout layoutSessionMenu(const MenuBox& highlight, std::size_t count, float widest, float em,
                                            float windowWidth, const AccountMenuStyle& style) {
     return layoutAccountMenu(highlight, count, widest, em, windowWidth, style);
-}
-
-// The tab Left (`step` -1) or Right (1) moves the open menu to from tab `active`: the next AI's tab that way
-// (`isAI[i]`), passing over every other tab. Past the first or last AI: none, unless `wrap` (ui_flags
-// session_menu_wrap_ais, shipped false: Glenn, 2026-12-04: "Do not wrap the selection left/right in the tab group for
-// AIs"), when it goes round to the other end (`active` itself when no other tab is an AI's). None too when `active` is
-// out of range or `step` is neither.
-inline std::optional<std::size_t> stepAITab(const std::vector<bool>& isAI, std::size_t active, int step,
-                                            bool wrap = false) {
-    const std::size_t n = isAI.size();
-    if (active >= n || (step != -1 && step != 1)) return std::nullopt;
-    for (std::size_t k = 1; k <= n; ++k) {
-        if (!wrap && (step > 0 ? active + k >= n : k > active)) return std::nullopt;
-        const std::size_t i = step > 0 ? (active + k) % n : (active + n - k % n) % n;
-        if (isAI[i]) return i;
-    }
-    return std::nullopt;
 }
 
 // The one gesture of the menu: closed; held, while the press that opened it (or a press on one of its rows) is down,
@@ -223,17 +209,44 @@ public:
         return s;
     }
 
-    // The menu moved to another AI's tab (Left or Right): still open, keyed, over `count` rows, that AI's shown row lit
-    // (the top one if none is shown). Only an open menu moves.
-    Step retarget(std::size_t count, std::optional<std::size_t> shown) {
+    // A Command tab key (Command-Left/Right, Command-1/2/3...) selected a tab, as it always does (`moved`; false when the
+    // selection stays: at an end, or the tab already selected). `follows` (ui_flags session_menu_follows_tab_step): with
+    // the menu open, or following since such a key found it open, the menu follows the selection: on an AI's tab
+    // (`toAI`) with `count` rows it opens, keyed, the shown row lit (the top one if none is shown); on any other tab it is
+    // closed; following lasts until Command is let go (unfollow). Not following, a menu that shows closes. Nothing is
+    // picked. When the selection stays, nothing changes.
+    Step tabStep(bool follows, bool moved, bool toAI, std::size_t count, std::optional<std::size_t> shown) {
         Step s;
-        if (phase_ != Phase::Open || count == 0) return s;
-        keyed_ = true;
+        // A press held on the menu or a tab's move is the pointer's: the key changes nothing of it here (the view
+        // closes a held menu whose tab went).
+        if (phase_ == Phase::Held || phase_ == Phase::TabMove) return s;
+        const bool on = follows && (phase_ == Phase::Open || following_);
+        following_ = on;
+        if (!moved) {
+            s.consumed = phase_ == Phase::Open;
+            return s;
+        }
+        const bool was = phase_ == Phase::Open;
+        phase_ = Phase::Closed;
+        hovered_.reset();
         decided_ = false;
-        hovered_ = shown && *shown < count ? *shown : 0;
-        s.consumed = true;
+        keyed_ = false;
+        if (on && toAI && count) {
+            phase_ = Phase::Open;
+            keyed_ = true;
+            hovered_ = shown && *shown < count ? *shown : 0;
+            s.opened = !was;
+        } else {
+            s.closed = was;
+        }
         return s;
     }
+
+    // Whether a Command tab key carries the menu along (tabStep): since such a key found the menu open, for as long as
+    // Command stays held.
+    bool following() const { return following_; }
+    // Command pressed or let go: the menu follows no more until a tab key finds it open again.
+    void unfollow() { following_ = false; }
 
     // A window binding pressed on the open menu. `listed` (the window answer's session_menu_passes): the menu closes and
     // the key is not consumed, so the binding runs as it does with the menu shut (Glenn, 2026-12-04: "even while I have
@@ -292,6 +305,7 @@ private:
     bool decided_ = false;
     bool keyed_ = false;
     bool wrap_ = false;
+    bool following_ = false;
     std::optional<std::size_t> hovered_;
 };
 

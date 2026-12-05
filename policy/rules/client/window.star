@@ -738,8 +738,9 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
 # have the menu open for the AI session menu, cmd-N should work". new_session makes a new session of that AI and shows
 # it; archive_session asks to archive the session lit in the menu (the archive_session modal); help opens the help;
 # select_tab is the tab keys, tab_navigation (Command-Left/Right) and the tab_1 to tab_10 keys (Command-1/2/3...), which
-# select their tab as with no menu (Glenn, 2026-12-04: "When the menu is open for an AI tab session, cmd-left/right goes
-# left right (ignoring the menu), and cmd-1/2/3 just selects (again ignoring the menu)."). Every other key (typing, the other bindings) is the open menu's and does nothing (src/view.cpp routeSessionMenu;
+# select their tab as always; the menu follows them to an AI's tab while Command is held (ui_flags
+# session_menu_follows_tab_step, src/view.cpp followSessionMenu), and they close it when that is off. Every other key
+# (typing, the other bindings) is the open menu's and does nothing (src/view.cpp routeSessionMenu;
 # models/SessionMenu.tla PassKey, OnlyListedLeave). A fork replaces the list with session_menu_passes in its config.
 _SESSION_MENU_PASSES = ["new_session", "archive_session", "help", "select_tab"]
 

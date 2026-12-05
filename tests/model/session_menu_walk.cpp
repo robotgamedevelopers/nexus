@@ -3,25 +3,25 @@
 // behaviour of models/SessionMenu.tla.
 //
 //   session_menu_walk <seed> <steps> [--faulty-sideways | --faulty-click | --faulty-command |
-//                     --faulty-escape | --faulty-pass] <out.tla>
+//                     --faulty-follow | --faulty-pass] <out.tla>
 //
 // The layout is fixed, in points: the selected tab at 100..200 x 0..40, another tab at 210..310 x 0..40, and the menu
 // laid out under the selected tab by layoutSessionMenu (three rows). Each step is a press, a move, a lift, a key (the
-// arrows, Enter, Escape or any other), Command-Up or Command-Down, Left or Right, a window binding pressed on the open
-// menu (listed in session_menu_passes or not), or a cancel; a pointer event is at one of the places
-// (the selected tab, the other tab, a row, anywhere else), and a move is
-// still (within the threshold from the press), down or sideways (past it, mostly that way). The wraps (ui_flags
-// session_menu_wrap_sessions and session_menu_wrap_ais) are set from the seed, so seeds 1 to 4 walk every pair: the rows
-// wrap on an odd seed, the AIs when seed / 2 is odd. The walk is a pure function of its arguments (splitmix64), with no
-// clock. The walk is the host too: it shows the row picked, as view.cpp
+// arrows, Enter, Escape or any other), Command-Up or Command-Down, a Command tab key (Command-Left/Right, Command-1/2/3),
+// Command let go, a window binding pressed on the open menu (listed in session_menu_passes or not), or a cancel; a
+// pointer event is at one of the places (the selected tab, the other tab, a row, anywhere else), and a move is
+// still (within the threshold from the press), down or sideways (past it, mostly that way). The settings (ui_flags
+// session_menu_wrap_sessions and session_menu_follows_tab_step) are set from the seed, so seeds 1 to 4 walk every pair:
+// the rows wrap on an odd seed, the menu follows the tab keys when seed / 2 is even. The walk is a pure function of its
+// arguments (splitmix64), with no clock. The walk is the host too: it shows the row picked, as view.cpp
 // routeSessionMenu's pick does, and passes the shown row to Command-Up/Down as the view does.
 //
 // The negative checks, whose traces TLC must reject: --faulty-sideways walks a gesture that keeps the menu on a sideways
 // move before the press is decided (the tab never moves); --faulty-click one whose click on the tab never leaves the
 // menu open (the press-and-hold menu it replaced); --faulty-command one whose host shows the row Command-Up/Down lights
-// on the open menu at once (the step #941 made), instead of waiting for Enter; --faulty-escape one whose Escape leaves
-// the tab Left or Right moved the menu to selected, instead of going back to the tab it first opened on; --faulty-pass
-// one whose open menu lets every window binding through, not only the listed ones.
+// on the open menu at once (the step #941 made), instead of waiting for Enter; --faulty-follow one whose following ends
+// when a Command tab key lands on a tab that is not an AI's (AI, terminal, AI would open no menu on the second AI);
+// --faulty-pass one whose open menu lets every window binding through, not only the listed ones.
 
 #include "session_menu.h"
 
@@ -73,7 +73,7 @@ std::string rowName(std::optional<std::size_t> row) {
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::fprintf(stderr, "usage: session_menu_walk <seed> <steps> [--faulty-sideways | --faulty-click | "
-                             "--faulty-command | --faulty-escape | --faulty-pass] <out.tla>\n");
+                             "--faulty-command | --faulty-follow | --faulty-pass] <out.tla>\n");
         return 2;
     }
     Rng rng{std::strtoull(argv[1], nullptr, 10)};
@@ -81,7 +81,7 @@ int main(int argc, char** argv) {
     const bool faultySideways = argc > 4 && std::strcmp(argv[3], "--faulty-sideways") == 0;
     const bool faultyClick = argc > 4 && std::strcmp(argv[3], "--faulty-click") == 0;
     const bool faultyCommand = argc > 4 && std::strcmp(argv[3], "--faulty-command") == 0;
-    const bool faultyEscape = argc > 4 && std::strcmp(argv[3], "--faulty-escape") == 0;
+    const bool faultyFollow = argc > 4 && std::strcmp(argv[3], "--faulty-follow") == 0;
     const bool faultyPass = argc > 4 && std::strcmp(argv[3], "--faulty-pass") == 0;
     std::ofstream out(argv[argc - 1]);
     if (!out) {
@@ -102,14 +102,14 @@ int main(int argc, char** argv) {
     constexpr unsigned kSpots = sizeof(spots) / sizeof(spots[0]);
     SessionMenuGesture gesture(style.tabMoveThreshold);
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
-    const bool wrapRows = seed % 2 == 1, wrapAIs = (seed / 2) % 2 == 1;
+    const bool wrapRows = seed % 2 == 1, follows = (seed / 2) % 2 == 0;
     gesture.setWrap(wrapRows);
-    // The host: three tabs, an AI's, a terminal's and an AI's ("a1" and "a2": the terminal is passed over); the
-    // selected one, home (where the menu first opened), the one the menu drops from, and each AI's shown row. It shows
-    // the row picked in the selected AI's tab, goes home on Escape, and moves the menu with stepAITab, as view.cpp's
-    // routeSessionMenu, moveSessionMenuAI and pick do.
+    // The host: three tabs, an AI's, a terminal's and an AI's ("a1", "t", "a2"); the selected one, home (where the menu
+    // first opened), the one the menu drops from, and each AI's shown row. It shows the row picked in the selected AI's
+    // tab, goes home on Escape, and carries the menu along a Command tab key with tabStep, as view.cpp's
+    // routeSessionMenu, followSessionMenu and pick do.
     const std::vector<bool> isAI{true, false, true};
-    const auto aiName = [](std::size_t tab) { return std::string(tab == 0 ? "a1" : "a2"); };
+    const auto aiName = [](std::size_t tab) { return std::string(tab == 0 ? "a1" : tab == 1 ? "t" : "a2"); };
     const auto slot = [](std::size_t tab) { return tab == 0 ? 0u : 1u; };
     std::size_t active = rng.below(2) ? 2 : 0, home = active;
     std::optional<std::size_t> menuTab;
@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
     const auto follow = [&](std::optional<std::size_t> chosen, bool escape) {
         if (chosen) shown[slot(active)] = *chosen;
         const std::size_t was = active;
-        if (escape && preOpen && !faultyEscape) active = home;
+        if (escape && preOpen) active = home;
         if (!preShows) home = was;
         menuTab = gesture.open() ? (preShows ? menuTab : std::optional<std::size_t>(was)) : std::nullopt;
     };
@@ -137,21 +137,21 @@ int main(int argc, char** argv) {
             << ", keyed |-> " << (gesture.keyed() ? "TRUE" : "FALSE") << ", shown |-> [a1 |-> \"" << rowName(shown[0])
             << "\", a2 |-> \"" << rowName(shown[1]) << "\"], ai |-> \"" << aiName(active) << "\", home |-> \""
             << aiName(home) << "\", menuAI |-> \"" << (menuTab ? aiName(*menuTab) : std::string("none"))
-            << "\", action |-> \"" << action << "\"]";
+            << "\", follow |-> " << (gesture.following() ? "TRUE" : "FALSE") << ", action |-> \"" << action << "\"]";
         action = "none";
     };
     out << "---- MODULE SessionMenuTraceData ----\nTraceWrapRows == " << (wrapRows ? "TRUE" : "FALSE")
-        << "\nTraceWrapAIs == " << (wrapAIs ? "TRUE" : "FALSE") << "\nTrace == <<\n";
+        << "\nTraceFollows == " << (follows ? "TRUE" : "FALSE") << "\nTrace == <<\n";
     out << "[op |-> \"init\", at |-> \"off\", way |-> \"down\", key |-> \"esc\", phase |-> \"closed\", "
            "hovered |-> \"none\", chosen |-> \"none\", decided |-> FALSE, keyed |-> FALSE, shown |-> [a1 |-> \""
         << rowName(shown[0]) << "\", a2 |-> \"" << rowName(shown[1]) << "\"], ai |-> \"" << aiName(active)
-        << "\", home |-> \"" << aiName(home) << "\", menuAI |-> \"none\", action |-> \"none\"]";
+        << "\", home |-> \"" << aiName(home) << "\", menuAI |-> \"none\", follow |-> FALSE, action |-> \"none\"]";
     for (int i = 0; i < steps; ++i) {
         const unsigned kind = rng.below(19);
         const Spot& spot = spots[rng.below(kSpots)];
         before();
         if (kind < 3) {
-            const auto step = gesture.down(spot.x, spot.y, kActive.contains(spot.x, spot.y), layout);
+            const auto step = gesture.down(spot.x, spot.y, isAI[active] && kActive.contains(spot.x, spot.y), layout);
             follow(step.chosen, false);
             record("press", spot.name, "down", "esc", step.chosen);
         } else if (kind < 6) {
@@ -202,24 +202,41 @@ int main(int argc, char** argv) {
             // Command-Up or Command-Down, given the selected AI's shown row, as the view gives it.
             const bool down = rng.below(2) != 0;
             const bool wasClosed = gesture.phase() == SessionMenuGesture::Phase::Closed;
-            gesture.command(down, kRows, shown[slot(active)]);
+            // On the terminal there are no rows: nothing opens.
+            gesture.command(down, isAI[active] ? kRows : 0,
+                            isAI[active] ? std::optional<std::size_t>(shown[slot(active)]) : std::nullopt);
             if (faultyCommand && preOpen && gesture.hovered()) shown[slot(active)] = *gesture.hovered();  // no Enter
-            if (wasClosed) home = active, menuTab = active;
+            if (wasClosed && gesture.open()) home = active, menuTab = active;
             record("cmd", "off", "down", down ? "down" : "up", std::nullopt);
         } else if (kind < 15) {
-            // Left or Right: only the open menu's; the menu moves to the AI tab that way, its shown row lit.
-            if (!preOpen) continue;
-            const bool right = rng.below(2) != 0;
-            if (const auto to = stepAITab(isAI, active, right ? 1 : -1, wrapAIs)) {
-                active = *to;
-                menuTab = active;
-                gesture.retarget(kRows, shown[slot(active)]);
+            // A Command tab key: Command-Left/Right (the tab beside, stopping at the ends) or Command-1/2/3 (any tab).
+            // The view's tabStep (followSessionMenu): the menu follows the selection when it was open or following. A
+            // press held on the menu, or a tab's move, takes no tab key here.
+            if (gesture.phase() == SessionMenuGesture::Phase::Held || gesture.phase() == SessionMenuGesture::Phase::TabMove)
+                continue;
+            const unsigned which = rng.below(3);
+            const std::size_t to = which == 0 ? (active ? active - 1 : 0) : which == 1 ? std::min<std::size_t>(active + 1, 2)
+                                                                                       : rng.below(3);
+            const bool moved = to != active;
+            gesture.tabStep(follows, moved, isAI[to], kRows,
+                            isAI[to] ? std::optional<std::size_t>(shown[slot(to)]) : std::nullopt);
+            if (faultyFollow && !isAI[to]) gesture.unfollow();
+            if (moved) {
+                active = to;
+                home = to;
+                menuTab = gesture.open() ? std::optional<std::size_t>(to) : std::nullopt;
             }
-            record("ai", "off", "down", right ? "right" : "left", std::nullopt);
+            record("tab", aiName(to), "down", which == 0 ? "tableft" : which == 1 ? "tabright" : "tabto", std::nullopt);
         } else if (kind < 16) {
-            // Another tab selected while no menu shows (a click on it, Command-Left/Right).
+            if (rng.below(3) == 0) {
+                // Command pressed or let go: the menu follows no more.
+                gesture.unfollow();
+                record("release", "off", "down", "esc", std::nullopt);
+                continue;
+            }
+            // Another tab selected by a click while no menu shows.
             if (preShows) continue;
-            active = rng.below(2) ? 2 : 0;
+            active = rng.below(3);
             home = active;
             record("select", "off", "down", "esc", std::nullopt);
         } else if (kind < 18) {

@@ -372,8 +372,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `dismiss` | `"Escape"` |
 | `previous` | `"ArrowUp"` |
 | `next` | `"ArrowDown"` |
-| `previous_ai` | `"ArrowLeft"`: with the session menu open, the AI tab before (past other tabs; at the first, nothing, unless `ui_flags.session_menu_wrap_ais`), its menu open with its shown session lit |
-| `next_ai` | `"ArrowRight"`: the same, the AI tab after |
 
 ## ui_flags
 
@@ -386,8 +384,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notification_sound` | `true` (the system's notification sound with each notification on macOS, Windows and Linux; `false` keeps it quiet) |
 | `notification_when_active` | `true` (a banner and sound while nexus is the active app too; off, a notice posted while nexus is active shows no banner and plays no sound, and waits in macOS's notification list, the Linux desktop's history, or behind the Windows notification-area icon) |
 | `session_menu_wrap_sessions` | `false` (Up and Down, plain or with Command, stop at the top and bottom rows of the open session menu; `true` wraps round. Glenn, 2026-12-04: "up/down might not wrap either, i'll have to see how it feels. maybe it should not wrap. yes.") |
-| `session_menu_wrap_ais` | `false` (with the session menu open, Left on the first AI tab and Right on the last do nothing; `true` wraps round. Glenn, 2026-12-04: "Do not wrap the selection left/right in the tab group for AIs") |
 | `session_menu_repeats` | `true` (with the session menu open, a held Up or Down keeps stepping on the key's repeat, stopping at the ends; `false` steps once a press. Glenn, 2026-12-04: "repeats don't work in session menu up/down") |
+| `session_menu_follows_tab_step` | `true` (with the session menu open, a Command tab key, Command-Left/Right or Command-1/2/3, selects its tab as always and the menu follows: under the tab when it is an AI's, its shown session lit, none on any other tab, for as long as Command stays held; `false` closes the menu on those keys instead. Glenn, 2026-12-04: "holding cmd, if you go left/right, and you already have an ai session menu open, for each AI tab you select, open its session menu too when selected. close when not selected. stick with standard cmd-left/right behavior (all tab groups)"; "when i go cmd-1/2/3, if i have had a session menu up, and have not let go of cmd, and the tab selected is an AI, open its session menu. thx") |
 | `archive_clean_session_without_asking` | `true` (Command-W on a session nothing went into, as far as the window can tell: no entry but notices, nothing queued or held, nothing typed in the prompt, archives it at once with the close cue and no question; anything in it and Command-W asks "Archive session?". `false` always asks. Glenn, 2026-12-04: "When is the cmd-w on dirty not going to prompt?" / "on not dirty.") |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |

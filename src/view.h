@@ -316,10 +316,13 @@ struct SessionMenuRow {
 struct SessionMenuView {
     SessionMenuGesture gesture;
     std::size_t tab = ~std::size_t(0);          // the Tab::id the menu drops from, while it shows
-    std::size_t homeTab = ~std::size_t(0);
+    std::size_t homeTab = ~std::size_t(0);      // the Tab::id it first opened on: Escape goes back to it
     // The session lit when Command-W passed through the open menu (session_menu_passes): the archive asks about it, not
     // the session shown; read once by the binding, in the same round. 0: none.
-    std::uint64_t archiveRow = 0;      // the Tab::id it first opened on: Escape goes back to it
+    std::uint64_t archiveRow = 0;
+    // A Command tab key found the menu open, or following (routeSessionMenu): its select_tab binding, in this round,
+    // carries the menu to the tab it selects (followSessionMenu).
+    bool followStep = false;
     std::vector<SessionMenuRow> rows;           // the rows it opened with, newest first
     SessionMenuLayout layout;                   // as the last round laid it out, for the pointer and the keys
     MenuBox anchor;                             // the highlight it drops from, as the press found it
@@ -1141,6 +1144,10 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event);
 // open one moves its light one row, wrapping. True when the menu took it. (Glenn, 2026-12-04: "OK cmd-up/down should
 // show the menu under the AI, and select it there, so i know which session i'm using".)
 bool commandSessionMenu(View& view, PrLayoutTree* tree, int step);
+// A Command tab key selected a tab (`moved`: to another one) with the session menu open, or following since such a key
+// found it open: the menu opens under the tab when it is an AI's, and none shows otherwise (ui_flags
+// session_menu_follows_tab_step; session_menu.h SessionMenuGesture::tabStep).
+void followSessionMenu(View& view, PrLayoutTree* tree, bool moved);
 // The account menu's gesture (account_menu.h), ahead of the tree, on a touch screen only (View::touchScreen):
 // true when the event is the menu's. A double tap held on the active AI's tab (the phone's AI name) opens the menu; a
 // sideways drag past the threshold becomes the tab's move, given to the tree as a press at the origin and the movement;
