@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "pr/compress.h"
@@ -580,7 +581,21 @@ struct View {
     // shown at work from the press (FrameHost::cursorShown). A hidden one is Command-N's opening prompt, which goes to
     // the AI only (Glenn, 2026-12-05: "'Let's begin' should only go to the AI, not on the screen"): never drawn, never
     // held again, but the AI still shows at work until the server takes it.
-    struct OutgoingBubble { size_t tab; uint64_t action; std::string text; bool hidden = false; };
+    // `session`: the session it was sent to, as the tab showed it (0 on Command-N's page until its session is made); it
+    // shows only while its tab shows that session (Glenn, 2026-12-05: "... switch back and between, and the queues
+    // remain there, inside each session.").
+    struct OutgoingBubble {
+        size_t tab;
+        uint64_t action;
+        std::string text;
+        bool hidden = false;
+        uint64_t session = 0;
+    };
+    // Whether a sending bubble shows on tab `tab` now: its tab's, of the session the tab shows (tabSession; unset: every
+    // one of its tab's).
+    bool showsOutgoing(const OutgoingBubble& b, std::size_t tab) const {
+        return b.tab == tab && (!tabSession || b.session == tabSession(tab));
+    }
     std::vector<OutgoingBubble> outgoing;
     std::map<std::pair<size_t, std::string>, std::string> attachmentLabels;
     bool dialogVisible = false, savingPower = false;
@@ -863,10 +878,15 @@ struct View {
     std::set<std::pair<std::size_t, std::size_t>> openDetails;
     std::string choiceKind, choiceValue;
     std::size_t choiceTab = SIZE_MAX;
-    // Each AI tab's working scanner (by Tab::id), kept whichever tab shows: the sweep is a function of the time since
-    // that AI began working, so a tab shown again has its light where it would be had it never been left (Glenn,
-    // 2026-11-30: "it should be tracked as a function of time so I can return and it is not reset to left."). Tabs not
-    // showing are followed each round for when their AI starts and stops working.
+    // Each session's working scanner, kept whichever session or tab shows: the sweep is a function of the time since
+    // that session's AI began working, so a session shown again has its light where it would be had it never been left
+    // (Glenn, 2026-11-30: "it should be tracked as a function of time so I can return and it is not reset to left.";
+    // 2026-12-05: "when I switch between sessions, each session should have its own knight rider bar, position and pip
+    // count, and it's not the knight rider bar that is shared across all and changes with the selection OK?"). Keyed
+    // by scannerKey: a session's id with kSessionScanner set, or the Tab::id of a tab that shows no session (no server,
+    // the primary conversation, Command-N's page before its session is made, whose strip the new session takes on).
+    // Sessions not showing are followed each round for when their AI starts and stops working (sessionScanners), and a
+    // session that is no longer live (archived) has its scanner dropped.
     struct Scanner {
         unsigned count = 1;
         bool busy = false;
@@ -876,14 +896,51 @@ struct View {
         ScannerSpans spans;                     // the lamps the head crosses, by cycle (scanner_glow.h)
         ScannerCount held;                      // the agents working, as the strip shows them (scanner_count_hold)
     };
-    std::unordered_map<std::size_t, Scanner> scanners;
-    // The empty Enter that interrupts the AI of tab "tab" (Tab::id) at the frame's time: its scanner flashes and its sweep
-    // starts again from the left (scanner_glow.h ScannerNudge). A tab with no scanner drawn yet has nothing to flash.
+    static constexpr std::uint64_t kSessionScanner = std::uint64_t(1) << 63;
+    std::unordered_map<std::uint64_t, Scanner> scanners;
+    // The session tab `tab` (Tab::id) shows, 0 for none (FrameHost: Mirror::session, 0 while Command-N's page waits);
+    // unset, every tab's strip is its own, as in a window with no server.
+    std::function<std::uint64_t(std::size_t tab)> tabSession;
+    // Every live session's look and agents, for the strips of the sessions no tab shows (FrameHost: the state's
+    // sessions, as the session menu's lights read them); unset, only the tabs' are followed.
+    struct SessionLook {
+        std::uint64_t id = 0;
+        CursorState state = CursorState::None;
+        unsigned agents = 1;
+    };
+    std::function<std::vector<SessionLook>()> sessionScanners;
+    std::unordered_map<std::size_t, std::uint64_t> scannerTabKeys;   // each tab's scanner key at the last round
+    // Everything inside a session's output window belongs to that session (Glenn, 2026-12-05: "Everything inside the
+    // output window of a session, belongs to that session."; the prompt window is separate: "Notice that the prompt
+    // window however, is separate :)"). An AI tab holds the output state of the session it shows (its scroll in
+    // `scrolls`, its hide-mode anchor, the notices whose details are open, the find bar and its query); switching the
+    // tab to another session keeps the leaving session's here and puts the coming one's back (Builder::followSession),
+    // so switching back shows exactly what that session had. Dropped with the session (sessionScanners' live list).
+    struct SessionOutput {
+        float scroll = -1;                          // kAtEnd
+        std::optional<HideAnchor> anchor;
+        std::set<std::size_t> details;              // transcript indexes whose details are open (openDetails)
+        std::optional<std::string> find;            // the find bar's query, while it was open
+    };
+    std::unordered_map<std::uint64_t, SessionOutput> sessionOutputs;
+    std::unordered_map<std::size_t, std::uint64_t> outputSession;   // tab -> the session whose output state it holds
+    std::uint64_t scannerKey(std::size_t tab) const {
+        const std::uint64_t session = tabSession ? tabSession(tab) : 0;
+        return session != 0 ? (session | kSessionScanner) : std::uint64_t(tab);
+    }
+    // The scanner the tab draws now (its shown session's), or null when it has drawn none yet.
+    Scanner* scannerOf(std::size_t tab) {
+        const auto found = scanners.find(scannerKey(tab));
+        return found == scanners.end() ? nullptr : &found->second;
+    }
+    // The empty Enter that interrupts the AI of tab "tab" (Tab::id) at the frame's time: the scanner of the session it
+    // shows flashes and its sweep starts again from the left (scanner_glow.h ScannerNudge). A tab with no scanner drawn
+    // yet has nothing to flash.
     void nudgeScanner(std::size_t tab) {
-        const auto found = scanners.find(tab);
-        if (found == scanners.end()) return;
-        found->second.nudged = time;
-        found->second.spans.clear();     // the sweep's cycles count again from the nudge
+        Scanner* found = scannerOf(tab);
+        if (found == nullptr) return;
+        found->nudged = time;
+        found->spans.clear();     // the sweep's cycles count again from the nudge
     }
     double time = 0;                            // the frame's time in seconds, for the busy cursor's breathe
     size_t energyTab = SIZE_MAX;

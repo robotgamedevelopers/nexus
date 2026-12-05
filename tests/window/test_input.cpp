@@ -557,15 +557,15 @@ void emptyEnterWhileWorkingTakesTheQueue() {
         h.frame();
     };
     const auto tab = h.active().id;
-    h.view.scanners[tab].started = 1;
+    h.view.scanners[h.view.scannerKey(tab)].started = 1;
     for (int press = 0; press < 3; ++press) {       // working, nothing waiting: the nudge, every press, nothing else
         played.clear();
-        const double before = h.view.scanners[tab].nudged;
+        const double before = h.view.scanners[h.view.scannerKey(tab)].nudged;
         for (int i = 0; i < 3; ++i) h.frame();
         h.enter();
         CHECK(takes == 0 && h.stops == 0 && h.active().transcript.empty());
         CHECK((played == std::vector<std::string>{"nudge"}));
-        CHECK(h.view.scanners[tab].nudged > before);    // the scanner flashes again, its sweep from the left
+        CHECK(h.view.scanners[h.view.scannerKey(tab)].nudged > before);    // the scanner flashes again, its sweep from the left
     }
     played.clear();
     holdEnter(4);                                   // held: one nudge, however long
@@ -577,9 +577,9 @@ void emptyEnterWhileWorkingTakesTheQueue() {
     CHECK(h.model.queue(0));
     CHECK(h.active().queue.size() == 2 && h.active().draft.empty());
     for (int i = 0; i < 3; ++i) h.frame();
-    double nudgedBefore = h.view.scanners[tab].nudged;
+    double nudgedBefore = h.view.scanners[h.view.scannerKey(tab)].nudged;
     h.enter();                                      // working, two waiting: the take, with the nudge's sound and flash
-    CHECK(h.view.scanners[tab].nudged > nudgedBefore);
+    CHECK(h.view.scanners[h.view.scannerKey(tab)].nudged > nudgedBefore);
     CHECK(takes == 1 && h.stops == 0 && h.active().transcript.empty() && h.active().held.empty());
     CHECK((played == std::vector<std::string>{"nudge"}));
     played.clear();
@@ -596,11 +596,11 @@ void emptyEnterWhileWorkingTakesTheQueue() {
     CHECK(takes == 3 && h.active().held == "later");
     CHECK((played == std::vector<std::string>{"hold"}));
     for (int i = 0; i < 3; ++i) h.frame();
-    nudgedBefore = h.view.scanners[tab].nudged;
+    nudgedBefore = h.view.scanners[h.view.scannerKey(tab)].nudged;
     h.enter();                                      // something held: the empty Enter sends it, its blip on the press
     CHECK(takes == 3 && h.stops == 0 && h.active().held.empty() &&
           (played == std::vector<std::string>{"hold", "send"}));
-    CHECK(h.view.scanners[tab].nudged == nudgedBefore);
+    CHECK(h.view.scanners[h.view.scannerKey(tab)].nudged == nudgedBefore);
     cursor = CursorState::Idle;
     played.clear();
     h.enter();                                      // idle: the cosmetic nudge, no take ("ai is not working")
@@ -2360,9 +2360,9 @@ void emptyEnterNudgeFlashesTheScanner() {
             CHECK(lamps.size() == agents);
             for (double v : lamps) brightest = std::max(brightest, v), dimmest = std::min(dimmest, v);
         }
-        CHECK(h.view.scanners[tab].nudged == -100);
+        CHECK(h.view.scanners[h.view.scannerKey(tab)].nudged == -100);
         h.enter();                                            // the nudge: working, nothing queued, nothing held
-        const double nudged = h.view.scanners[tab].nudged;
+        const double nudged = h.view.scanners[h.view.scannerKey(tab)].nudged;
         CHECK(nudged > 1000);
         const double fade = style.scannerNudgeSeconds, dark = style.scannerNudgeDarkSeconds;
         CHECK(fade > 0 && dark > 0);
@@ -2423,7 +2423,7 @@ void idleNudgeFlashesTheStoppedCell() {
         h.frame();
         CHECK(scannerLamps(h) == grey);                       // still while stopped
         h.enter(modifiers);                                   // the cosmetic nudge: idle, nothing typed, nothing held
-        const double nudged = h.view.scanners[tab].nudged;
+        const double nudged = h.view.scanners[h.view.scannerKey(tab)].nudged;
         CHECK(nudged > 1000);
         CHECK(h.active().draft.empty() && h.active().held.empty());
         h.frame();
@@ -5437,7 +5437,7 @@ void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
     if (h.model.tab_count() != 1) return;
     for (int i = 0; i < 60; ++i) h.frame();              // ada at work, the scanner sweeping
     const auto tab = h.active().id;
-    CHECK(h.view.scanners.count(tab) == 1 && h.view.scanners[tab].nudged == -100);
+    CHECK(h.view.scannerOf(tab) != nullptr && h.view.scanners[h.view.scannerKey(tab)].nudged == -100);
     link.sent.clear();
     h.type("look at this");
     h.enter();                                            // held
@@ -5449,7 +5449,7 @@ void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
     // The send blip plays on the press itself, first, before any frame or server state (Glenn, 2026-12-02: "it should
     // immediately correspond (as with all sound effects) to the input event" / "play it *first*").
     CHECK((played == std::vector<std::string>{"send"}));
-    CHECK(h.view.scanners[tab].nudged == -100);           // no flash
+    CHECK(h.view.scanners[h.view.scannerKey(tab)].nudged == -100);           // no flash
     queue.push_back("look at this");                      // the server holds it, unread
     publish();
     h.frame();
@@ -5459,7 +5459,7 @@ void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
     h.enter();                                            // Enter again: the interrupt, with the nudge
     CHECK(link.sent.size() == 2 && link.sent.back().kind == sync::ActionKind::TakeQueue);
     CHECK((played == std::vector<std::string>{"nudge"}));
-    CHECK(h.view.scanners[tab].nudged > 1000);            // the flash
+    CHECK(h.view.scanners[h.view.scannerKey(tab)].nudged > 1000);            // the flash
     // The AI takes it: the queue empties and the prompt is in the turn, in one state. The bubble shows sent, and its
     // arrival makes no send blip: the take's one sound was the nudge.
     queue.clear();
@@ -5472,10 +5472,10 @@ void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
     CHECK((played == std::vector<std::string>{"nudge"}));
     for (int i = 0; i < 30; ++i) h.frame();
     played.clear();
-    const double flashed = h.view.scanners[tab].nudged;
+    const double flashed = h.view.scanners[h.view.scannerKey(tab)].nudged;
     h.enter();                                            // nothing unread: feedback only
     CHECK((played == std::vector<std::string>{"nudge"}));
-    CHECK(h.view.scanners[tab].nudged > flashed);
+    CHECK(h.view.scanners[h.view.scannerKey(tab)].nudged > flashed);
     CHECK(link.sent.size() == 2);                         // nothing sent, nothing stopped
 }
 
@@ -5544,7 +5544,7 @@ struct PressWindow {
         entries.push_back(std::make_shared<const sync::SessionEntry>(sync::SessionEntry{kind, text, true, 0, 0, answer}));
     }
     CursorState cursor() const { return h.view.cursor(tab); }
-    bool scannerBusy() { return h.view.scanners.count(tab) != 0 && h.view.scanners[tab].busy; }
+    bool scannerBusy() { return h.view.scannerOf(tab) != nullptr && h.view.scannerOf(tab)->busy; }
 };
 
 // "/goal <text>" is a send: the sent bubble and the send blip on the press, and the gold goal overlay with them, before
@@ -8004,7 +8004,7 @@ void stateCursorUnderTheLastText() {
     // The agents came mid-cycle: the cycle under way finishes over the one lamp, and the next crosses all four
     // (scanner_glow.h), so phases count from the next cycle.
     auto blueAt = [&](double phase, unsigned cell) {
-        h.time = h.view.scanners.at(h.model.tab(h.model.active()).id).started +
+        h.time = h.view.scanners.at(h.view.scannerKey(h.model.tab(h.model.active()).id)).started +
             h.look.transcriptStyle.scannerSeconds * (1 + phase) - 1.0 / 60;
         h.frame();
         return fillOf(h, lamps()[cell]).b;
@@ -8311,7 +8311,7 @@ std::vector<PrColor> scannerAt(float decay, unsigned agents, double phase, bool 
     h.view.activeAgents = [agents](std::size_t) { return agents; };
     h.frame();
     h.frame();
-    h.time = h.view.scanners.at(h.model.tab(h.model.active()).id).started + h.look.transcriptStyle.scannerSeconds * phase - 1.0 / 60;
+    h.time = h.view.scanners.at(h.view.scannerKey(h.model.tab(h.model.active()).id)).started + h.look.transcriptStyle.scannerSeconds * phase - 1.0 / 60;
     h.frame();
     std::vector<PrColor> lamps;
     for (auto n = prLayoutNodeFirstChild(h.tree, h.entries().back()); n != kPrLayoutNodeNone;
@@ -8670,7 +8670,7 @@ struct GlowWindow {
         h.view.activeAgents = [agents](std::size_t) { return agents; };
         h.frame();
         h.frame();
-        const auto found = h.view.scanners.find(h.model.tab(h.model.active()).id);
+        const auto found = h.view.scanners.find(h.view.scannerKey(h.model.tab(h.model.active()).id));
         if (found != h.view.scanners.end())
             h.time = found->second.started + h.look.transcriptStyle.scannerSeconds * phase - 1.0 / 60;
         h.frame();
@@ -9263,7 +9263,7 @@ int nudgeShot(const char* dir) {
         const std::string path = std::string(dir) + "/" + still.name + ".png";
         if (!writePng(crop, {cw, ch}, path.c_str())) return 1;
         std::printf("wrote %s (%.3f s after the press)\n", path.c_str(), still.time - nudged);
-        if (still.time > nudged && std::abs(h.view.scanners[h.active().id].nudged - nudged) > 1e-6) {
+        if (still.time > nudged && std::abs(h.view.scanners[h.view.scannerKey(h.active().id)].nudged - nudged) > 1e-6) {
             std::fprintf(stderr, "the Enter did not nudge\n");
             return 1;
         }

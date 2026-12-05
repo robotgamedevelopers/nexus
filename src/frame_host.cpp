@@ -591,15 +591,16 @@ void FrameHost::finishUpload() {
         if (bubble != view->outgoing.end()) bubble->action = number;
         return;
     }
-    // Not sent: the attachments go back above the prompt in paste order, and the text typed with them is held again.
+    // Not sent: the attachments go back above the prompt in paste order, and the text typed with them is held again,
+    // in its session's held bubble.
+    std::uint64_t to = 0;
     if (bubble != view->outgoing.end()) {
+        to = bubble->session;
         view->forgetSending(bubble->tab, bubble->text);
         view->outgoing.erase(bubble);
     }
     attachments_.restore(std::move(result.attachments));
-    if (!result.typed.empty())
-        for (size_t i = 0; i < model->tab_count(); ++i)
-            if (model->tab(i).id == result.tab) model->restore_held(i, std::move(result.typed));
+    if (!result.typed.empty()) mirror.restoreHeld(*model, to, result.tab, std::move(result.typed));
     // On the tab the message was sent from, whichever tab shows now (View::problemFor).
     view->problemFor(result.tab, std::move(result.error));
 }
@@ -616,8 +617,7 @@ void FrameHost::showCut(const std::vector<std::uint64_t>& cut) {
             view->outgoing.erase(bubble);
             continue;
         }
-        for (std::size_t i = 0; i < model->tab_count(); ++i)
-            if (model->tab(i).id == bubble->tab) model->restore_held(i, bubble->text);
+        mirror.restoreHeld(*model, bubble->session, bubble->tab, bubble->text);    // its session's held bubble
         view->forgetSending(bubble->tab, bubble->text);
         view->outgoing.erase(bubble);
         ++restored;
@@ -1029,8 +1029,7 @@ void FrameHost::sendAfterChoice(const sync::Sessions& state) {
                 continue;
             }
             if (bubble != view->outgoing.end()) view->outgoing.erase(bubble);
-            for (std::size_t i = 0; i < model->tab_count(); ++i)
-                if (model->tab(i).id == tabId) model->restore_held(i, action.text);
+            mirror.restoreHeld(*model, it->first, tabId, action.text);    // back in its session's held bubble
             view->problem = "The switch did not happen: the message is back in its queue.";
         }
         it = afterChoice_.erase(it);
@@ -1099,7 +1098,7 @@ sync::SessionWords FrameHost::sessionWords() const {
 // server made sends nothing.
 void FrameHost::queueOpening(std::size_t tabId) {
     if (!mirror.pending(tabId) || !afterCreate_.open(tabId, sessionWords().opening)) return;
-    view->outgoing.push_back({tabId, 0, sessionWords().opening, true});
+    view->outgoing.push_back({tabId, 0, sessionWords().opening, true, 0});
 }
 
 void FrameHost::sendAfterCreate() {
@@ -1123,7 +1122,10 @@ void FrameHost::sendAfterCreate() {
             if (silent != unblipped_.end()) unblipped_.erase(silent);
             else if (!action.opening) ++blipped_[made];
             const auto number = link->send(sync::Action(action));
-            if (bubble != view->outgoing.end()) bubble->action = number;
+            if (bubble != view->outgoing.end()) {
+                bubble->action = number;
+                bubble->session = made;     // the page's bubble is the session's now
+            }
         }
         // The opening is the window's own: its hidden entry goes, and it never goes into the person's held bubble.
         for (const auto& action : settled.dropped) {
@@ -1180,7 +1182,9 @@ CursorState FrameHost::cursorShown(std::size_t tabId) const {
         // strip is the tab's, so the server's own look of the new session takes over with no restarted sweep.
         shown = &(pressed = sync::Activity::Busy);
     } else if (served != nullptr && mirror.session(tabId) != 0 && *served == sync::Activity::Idle &&
-            std::any_of(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) { return b.tab == tabId; })) {
+            std::any_of(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) {
+                return b.tab == tabId && b.session == mirror.session(tabId);
+            })) {
         // A prompt sent and not yet in the server's state: the AI shown at work from the press.
         shown = &(pressed = sync::Activity::Busy);
     }
@@ -1842,6 +1846,19 @@ void FrameHost::wire() {
     };
     view->activeAgents = [this](std::size_t id) { return mirror.activeAgents(id); };
     view->cursor = [this](std::size_t id) { return cursorShown(id); };
+    // Each session's own scanner (View::scanners; Glenn, 2026-12-05: "each session should have its own knight rider
+    // bar, position and pip count"): the session a tab shows, none while Command-N's page waits for its session; and
+    // every live session's look, as the session menu's lights read it, so a session no tab shows keeps its own time.
+    view->tabSession = [this](std::size_t id) -> std::uint64_t { return mirror.pending(id) ? 0 : mirror.session(id); };
+    view->sessionScanners = [this] {
+        std::vector<View::SessionLook> out;
+        for (const auto& s : accountState_.sessions()) {
+            if (!s || mirror.archived(s->id)) continue;
+            out.push_back({s->id, sync::withCredits(sync::cursorFrom(phase, heardMsAgo, &s->activity), s->credits),
+                           std::max(1u, unsigned(s->activeAgents))});
+        }
+        return out;
+    };
     view->serverCursor = [this](std::size_t id) { return sync::cursorOf(phase, heardMsAgo, mirror, id); };
     view->outOfCredits = [this](std::size_t id) -> std::optional<CreditsShown> {
         sync::Credits credits = mirror.credits(id);
@@ -1983,7 +2000,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
                 view->problem.clear();
                 model->set_draft(i, std::string());
                 const auto tabId = model->tab(i).id;
-                view->outgoing.push_back({tabId, 0, text});
+                view->outgoing.push_back({tabId, 0, text, false, 0});    // the page's: its session once made
                 sync::Action action;
                 action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
                 // A Nexus command played no blip on the press (view.cpp); a "/" line that is no command did.
@@ -2037,14 +2054,14 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
                 // state holds the prompt; a goal set shows its overlay from the press too (View::goal).
                 if (afterChoice) {
                     // Shown sending from the press; sent once the choice lands.
-                    view->outgoing.push_back({tabId, 0, action.text});
+                    view->outgoing.push_back({tabId, 0, action.text, false, session});
                     afterChoice_[session].push_back({tabId, std::move(action)});
                 } else if ((!command || !goal.empty()) && accountState_.nextAction()) {
                     auto shown = action.text;
                     const auto* before = accountState_.find(session);
                     const std::uint64_t total = before ? before->total() : 0;
                     const auto number = link->send(std::move(action));
-                    view->outgoing.push_back({tabId, number, std::move(shown)});
+                    view->outgoing.push_back({tabId, number, std::move(shown), false, session});
                     if (!goal.empty()) pressedGoals_[session] = {goal, number, total};
                 } else {
                     auto sent = action.text;
@@ -2055,7 +2072,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
 #if NEXUS_PROCESSES
             const auto aiName = model->tab(i).name;
             const auto instance = current ? current->info.instance : "";
-            view->outgoing.push_back({tabId, 0, action.text});
+            view->outgoing.push_back({tabId, 0, action.text, false, session});
             // The sending bubble shows each image at its top from the first frame, by its marker, so the message
             // does not change shape when the upload ends and the server's own entry replaces it.
             for (const auto& file : files) view->keepSentPicture(tabId, file.marker, file.bytes);

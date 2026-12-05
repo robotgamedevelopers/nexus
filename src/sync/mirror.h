@@ -182,6 +182,13 @@ public:
     // goes first past the bound; 0 keeps none (each switch starts the session from its tail, as before). The window
     // sets it from ui_style sessions_kept_per_tab.
     void setKept(std::size_t perTab) { keptPerTab_ = perTab; }
+    // The held bubble of session `id` (Tab::held while a tab shows it, else kept for its return): each session keeps
+    // its own (Glenn, 2026-12-05: "I should actually be able to queue up stuff in one session, switch to another, queue
+    // up stuff in that session, switch back and between, and the queues remain there, inside each session.").
+    std::string heldOf(const Model& model, SessionId id) const;
+    // Puts `text` back before what session `id` holds (a send that did not go): in the tab that shows it, or kept for
+    // its return.
+    void restoreHeld(Model& model, SessionId id, std::size_t tabId, std::string text);
     // Whether the tab (by Tab::id) keeps session `id`'s contents.
     bool keeps(std::size_t tabId, SessionId id) const { return kept_.contains({tabId, id}); }
 
@@ -220,6 +227,8 @@ private:
     // The tab at index i goes to session `to` by the person's choice (show, Command-N): its draft is kept for the
     // session it leaves, and `to`'s comes back.
     void swapDraft(Model& model, std::size_t i, SessionId to);
+    // The same for the held bubble, which belongs to its session (heldOf); the prompt's draft is swapDraft's.
+    void swapHeld(Model& model, std::size_t i, SessionId to);
     std::map<std::size_t, SessionId> session_;   // tab id -> the session it shows: the window's own, never sent
     struct Awaited {
         SessionId above = 0;        // the tab awaits the AI's first session above this id (Command-N)
@@ -241,6 +250,7 @@ private:
     std::map<std::size_t, std::pair<WaitEnd, SessionId>> waitEnds_;
     std::map<std::size_t, Awaited> awaiting_;  // tab id -> the new session it awaits
     std::map<SessionId, std::string> drafts_;  // the drafts of sessions no tab shows now, kept for their return
+    std::map<SessionId, std::string> helds_;   // the held bubbles of sessions no tab shows now, kept for their return
     std::map<std::size_t, Shown> seen_;
     struct Kept {
         std::vector<Entry> transcript;

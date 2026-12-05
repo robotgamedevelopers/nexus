@@ -3021,8 +3021,10 @@ void mirror_shows_first_session() {
 }
 
 // Several sessions of one AI in its tab (AGENTS.md "Sessions"; models/TabSessions.tla): the person picks one of the
-// AI's sessions (Mirror::show), and the tab shows it from its start, its draft and held message kept; a state that
-// still holds it keeps it there; a session of another AI, or one the window does not hold, changes nothing.
+// AI's sessions (Mirror::show), and the tab shows it from its start, its draft and held message kept for it; a state
+// that still holds it keeps it there; a session of another AI, or one the window does not hold, changes nothing. The
+// held bubble is the session's own (Glenn, 2026-12-05: "... switch back and between, and the queues remain there,
+// inside each session.").
 void mirror_shows_a_chosen_session() {
     Model m(ais2());
     Mirror mirror;
@@ -3043,19 +3045,22 @@ void mirror_shows_a_chosen_session() {
     CHECK(mirror.session(ada) == 1 && m.tab(0).transcript.size() == 1);
     CHECK(mirror.show(m, 0, 4, state));
     CHECK(mirror.session(ada) == 4 && m.tab(0).transcript.empty());
-    // Each session has its own draft: session 4 has none yet; 1's is kept for it. The held message stays the tab's.
-    CHECK(m.tab(0).draft.empty() && m.tab(0).held == "typed");
+    // Each session has its own draft and held message: session 4 has neither yet; 1's are kept for it.
+    CHECK(m.tab(0).draft.empty() && m.tab(0).held.empty() && mirror.heldOf(m, 1) == "typed");
     mirror.apply(m, state);
     CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "four");
     CHECK(!mirror.apply(m, state) && mirror.session(ada) == 4);    // the choice stays
     CHECK(!mirror.show(m, 1, 1, state));             // bo's tab cannot show ada's session
+    m.set_draft(0, "held for four");
+    m.hold_draft(0);
     m.set_draft(0, "for four");
-    CHECK(mirror.show(m, 0, 1, state) && m.tab(0).draft == "more");
-    CHECK(mirror.show(m, 0, 4, state) && m.tab(0).draft == "for four");
+    CHECK(mirror.show(m, 0, 1, state) && m.tab(0).draft == "more" && m.tab(0).held == "typed");
+    CHECK(mirror.show(m, 0, 4, state) && m.tab(0).draft == "for four" && m.tab(0).held == "held for four");
     // The shown one closed: the AI's first, from its start, the draft written for the closed one kept to send there.
     CHECK(mirror.apply(m, Sessions({view(1, "ada", "one"), view(2, "bo", "b")})));
     CHECK(mirror.session(ada) == 1 && m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "one");
-    CHECK(m.tab(0).draft == "for four" && m.tab(0).held == "typed");
+    // The closed one's held message stays to send there, after the neighbour's own.
+    CHECK(m.tab(0).draft == "for four" && m.tab(0).held == "typed\nheld for four");
 }
 
 // Command-N: the create copies the session the tab shows, and the tab shows the AI's first session above the mark as

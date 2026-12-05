@@ -145,6 +145,7 @@ struct Window {
     std::size_t extra = 0;      // more sessions each of stella and claude holds, besides their first
     sync::Readiness readiness = sync::Readiness::Unknown;   // rowan's, as the server's health check last found it
     std::map<sync::SessionId, sync::Activity> activity;     // a session's AI's, where not idle
+    std::map<sync::SessionId, std::uint32_t> agents;        // a session's agents at work, where any
 
     explicit Window(std::vector<std::pair<sync::SessionId, std::string>> sessions, PrVec2 size = {1600, 1000},
                     const char* idiom = "desktop")
@@ -197,6 +198,7 @@ struct Window {
             v->id = id;
             v->info = {"rowan", "claude", "", "", ""};
             if (const auto a = activity.find(id); a != activity.end()) v->activity = a->second;
+            if (const auto n = agents.find(id); n != agents.end()) v->activeAgents = n->second;
             if (const auto whole = history.find(id); whole != history.end()) {
                 v->first = tailFrom.contains(id) ? tailFrom[id] : 0;
                 for (std::size_t k = v->first; k < whole->second.size(); ++k)
@@ -1143,6 +1145,159 @@ void commandNSendsTheOpeningPrompt() {
     }
 }
 
+// Glenn, 2026-12-05: "when I switch between sessions, each session should have its own knight rider bar, position and
+// pip count, and it's not the knight rider bar that is shared across all and changes with the selection OK?": two
+// sessions of one AI at work, A started 0.6 of a cycle before B, so A is 0.3 into its sweep when B is 0.7, with 2 and
+// 3 agents. Shown A, then B, then A: each shows its own phase and count, kept on its own clock while the other
+// showed; nothing restarts. Archived, a session's strip is dropped. Plants: key View::scanners by the tab (B shows
+// A's phase); drop the sessionScanners follow (B starts its sweep only when shown).
+void eachSessionHasItsOwnScanner() {
+    Window w({{1, "first"}, {2, "second"}});
+    w.layer(R"({"ui_text":{"session_new_prompt":""}})");
+    const double cycle = w.look.transcriptStyle.scannerSeconds;
+    const auto tab = w.ai().id;
+    w.view.showSession(1);
+    w.frames(2);
+    CHECK(w.mirrorSession() == 1);
+    w.agents[1] = 2;
+    w.agents[2] = 3;
+    w.activity[1] = sync::Activity::Working;
+    w.publish();
+    w.frame();
+    const double aStart = w.time;
+    while (w.time < aStart + 0.6 * cycle) w.frame();
+    w.activity[2] = sync::Activity::Working;     // B, not shown, begins working: its own clock starts now
+    w.publish();
+    w.frame();
+    const double bStart = w.time;
+    while (w.time < aStart + 1.3 * cycle) w.frame();
+    const auto phase = [&](const View::Scanner* s) {
+        const double c = s ? (w.time - s->started) / cycle : -1;
+        return c - std::floor(c);
+    };
+    const auto near = [](double a, double b) { return std::abs(a - b) < 0.05; };
+    const View::Scanner* a = w.view.scannerOf(tab);
+    CHECK(a && a->busy && a->count == 2 && near(a->started, aStart) && near(phase(a), 0.3));
+    const double checked = w.time;
+    w.view.showSession(2);
+    w.frame();
+    const View::Scanner* b = w.view.scannerOf(tab);
+    CHECK(w.mirrorSession() == 2 && b && b != a);
+    CHECK(b && b->busy && b->count == 3 && near(b->started, bStart) && near(phase(b), 0.7));
+    w.frames(3);
+    w.view.showSession(1);
+    w.frame();
+    a = w.view.scannerOf(tab);
+    CHECK(w.mirrorSession() == 1 && a && a->busy && a->count == 2 && near(a->started, aStart));
+    CHECK(a && near(phase(a), std::fmod(0.3 + (w.time - checked) / cycle, 1.0)));
+    CHECK(w.view.scanners.contains(2 | View::kSessionScanner) &&
+          near(w.view.scanners.at(2 | View::kSessionScanner).started, bStart));
+    // Archived (gone from the server's live sessions): its strip goes.
+    w.open.erase(std::remove_if(w.open.begin(), w.open.end(), [](const auto& o) { return o.first == 2; }), w.open.end());
+    w.publish();
+    w.frames(2);
+    CHECK(!w.view.scanners.contains(2 | View::kSessionScanner) && w.view.scannerOf(tab) != nullptr);
+}
+
+// Glenn, 2026-12-05: "I should actually be able to queue up stuff in one session, switch to another, queue up stuff in
+// that session, switch back and between, and the queues remain there, inside each session.": two held in A, one in B;
+// back to A shows A's two, to B B's one; each empty Enter sends its own session's bubble to that session, in order,
+// and a sending bubble shows only in its own session. The prompt's draft is not part of it (swapDraft, as before).
+// Plants: drop swapHeld from Mirror::show (B shows A's bubble); drop the session test in View::showsOutgoing (A shows
+// B's sending bubble).
+void eachSessionKeepsItsOwnQueue() {
+    Window w({{1, "first"}, {2, "second"}});
+    w.layer(R"({"ui_text":{"session_new_prompt":""}})");
+    const auto enter = [&](const std::string& text) {
+        for (const char c : text) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    };
+    const auto show = [&](sync::SessionId id) {
+        w.view.showSession(id);
+        w.frames(2);
+        CHECK(w.mirrorSession() == id);
+    };
+    show(1);
+    enter("a1");
+    enter("a2");
+    CHECK(w.ai().held == "a1\na2");
+    show(2);
+    CHECK(w.ai().held.empty());
+    enter("b1");
+    CHECK(w.ai().held == "b1");
+    show(1);
+    CHECK(w.ai().held == "a1\na2");
+    show(2);
+    CHECK(w.ai().held == "b1");
+    // The prompts the window sent, in order, with their sessions (a switch sends its own actions besides).
+    const auto prompts = [&] {
+        std::vector<std::pair<sync::SessionId, std::string>> out;
+        for (const auto& a : w.link.sent)
+            if (a.kind == sync::ActionKind::Send || a.kind == sync::ActionKind::Queue) out.emplace_back(a.session, a.text);
+        return out;
+    };
+    const auto sent = prompts().size();
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);           // B's goes to B
+    CHECK(prompts().size() == sent + 1 && prompts().back() == std::make_pair(sync::SessionId(2), std::string("b1")));
+    CHECK(w.ai().held.empty());
+    const auto tab = w.ai().id;
+    const auto shownHere = [&] {
+        std::size_t n = 0;
+        for (const auto& b : w.view.outgoing) n += w.view.showsOutgoing(b, tab) && !b.hidden;
+        return n;
+    };
+    CHECK(shownHere() == 1);
+    show(1);
+    CHECK(shownHere() == 0 && w.ai().held == "a1\na2");  // B's sending bubble is B's
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);           // A's goes to A
+    CHECK(prompts().size() == sent + 2 && prompts().back() == std::make_pair(sync::SessionId(1), std::string("a1\na2")));
+    CHECK(w.ai().held.empty() && shownHere() == 1);
+}
+
+// Glenn, 2026-12-05: "Everything inside the output window of a session, belongs to that session.": A scrolled to its
+// top, its find bar open on "apple", a notice's details open; B at its end with none of them. Shown A, B, A, B: each
+// time each session's own scroll, find bar and query, and open details come back, and none of A's shows in B. The prompt
+// is not part of it. Plants: return at once from Builder::followSession (B shows A's scroll, find bar and details).
+void eachSessionKeepsItsOutputWindow() {
+    Window w({{1, "first"}, {2, "second"}});
+    w.layer(R"({"ui_text":{"session_new_prompt":""}})");
+    for (const sync::SessionId id : {1, 2})
+        for (int k = 0; k < 80; ++k) w.history[id].push_back("apple line " + std::to_string(k) + " of " + std::to_string(id));
+    w.publish();
+    w.frames(3);
+    const auto tab = w.ai().id;
+    const auto show = [&](sync::SessionId id) {
+        w.view.showSession(id);
+        w.frames(3);
+        CHECK(w.mirrorSession() == id);
+    };
+    const auto scroll = [&]() -> std::pair<float, bool> {
+        PrLayoutScrollInfo info{};
+        if (w.view.transcript == kPrLayoutNodeNone || !prLayoutNodeScrollInfo(w.tree, w.view.transcript, &info))
+            return {-1, false};
+        return {prLayoutUnitToPx(info.offset.y), info.offset.y.raw >= info.range.bottom.raw};
+    };
+    show(1);
+    CHECK(scroll().second);                                   // a session never scrolled: at its end
+    w.key(PrAppKey('F'), PrAppKeyCode_KeyF, style::kCommand);
+    for (const char c : std::string("apple")) w.type(c);
+    w.frames(2);
+    CHECK(w.view.find.open && w.view.find.tab == tab && w.view.find.matches.query() == "apple");
+    w.view.openDetails.insert({tab, 3});
+    prLayoutNodeSetScroll(w.tree, w.view.transcript, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(0)});
+    w.frames(2);
+    CHECK(scroll().first == 0 && !scroll().second);
+    show(2);
+    CHECK(scroll().second);                                   // B's own: at its end
+    CHECK(!w.view.find.open && !w.view.openDetails.contains({tab, 3}));
+    show(1);
+    CHECK(scroll().first == 0 && !scroll().second);           // A's top again
+    CHECK(w.view.find.open && w.view.find.tab == tab && w.view.find.matches.query() == "apple");
+    CHECK(w.view.openDetails.contains({tab, 3}));
+    show(2);
+    CHECK(scroll().second && !w.view.find.open && !w.view.openDetails.contains({tab, 3}));
+}
+
 // Glenn, 2026-12-04: "Please always go to activity of the AI in the knight rider pip while you are loading that AI in
 // the new session. always flashing like active. otherwise, seems like not working, doing anything.": from Command-N's
 // press until the window hears its create answered, the tab's cursor is the AI at work (FrameHost::cursorShown,
@@ -1161,11 +1316,11 @@ void commandNShowsTheAIAtWork() {
         CHECK(w.view.cursor(tab) != CursorState::Busy);
         w.pressN();
         w.frame();                                         // the press's own frame
-        CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scanners[tab].busy);
-        const double started = w.view.scanners[tab].started;
+        CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scannerOf(tab) && w.view.scannerOf(tab)->busy);
+        const double started = w.view.scannerOf(tab) ? w.view.scannerOf(tab)->started : -1;
         for (int i = 0; i < 6; ++i) {                      // no server answer yet: at work, every frame
             w.frame();
-            CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scanners[tab].busy);
+            CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scannerOf(tab) && w.view.scannerOf(tab)->busy);
         }
         // The server makes it, its driver starting (busy): the same look, the same sweep.
         w.open.push_back({3, "made"});
@@ -1173,7 +1328,7 @@ void commandNShowsTheAIAtWork() {
         w.publish();
         w.frames(2);
         CHECK(w.mirrorSession() == 3 && w.view.cursor(tab) == CursorState::Busy);
-        CHECK(w.view.scanners[tab].busy && w.view.scanners[tab].started == started);
+        CHECK(w.view.scannerOf(tab) && w.view.scannerOf(tab)->busy && w.view.scannerOf(tab)->started == started);
         // Its real state from then on: idle shows idle.
         w.activity[3] = sync::Activity::Idle;
         w.publish();
@@ -2414,6 +2569,20 @@ void lettingGoOfCommandEndsTheFollowOnEveryKeyboard() {
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--step-shot") return stepShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--ai-shot") return aiShot(argv[2]);
+    // One test by name (--only <name>), for a quick run of the per-session cases.
+    if (argc == 3 && std::string(argv[1]) == "--only") {
+        const std::map<std::string, void (*)()> named{
+            {"eachSessionHasItsOwnScanner", eachSessionHasItsOwnScanner},
+            {"eachSessionKeepsItsOwnQueue", eachSessionKeepsItsOwnQueue},
+            {"eachSessionKeepsItsOutputWindow", eachSessionKeepsItsOutputWindow},
+            {"commandNShowsTheAIAtWork", commandNShowsTheAIAtWork},
+        };
+        const auto test = named.find(argv[2]);
+        if (test == named.end()) return 2;
+        test->second();
+        std::printf("%s: %s\n", argv[2], failures ? "failed" : "passed");
+        return failures ? 1 : 0;
+    }
     noSidebarAtAnySize();
     oneSessionNoMenuNoName();
     theTabIsTheAINameAlone();
@@ -2441,6 +2610,9 @@ int main(int argc, char** argv) {
     heldCommandNMakesOne();
     commandNSendsTheOpeningPrompt();
     commandNShowsTheAIAtWork();
+    eachSessionHasItsOwnScanner();
+    eachSessionKeepsItsOwnQueue();
+    eachSessionKeepsItsOutputWindow();
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();
