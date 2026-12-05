@@ -79,6 +79,13 @@ namespace {
 
 using namespace nexus;
 
+// The keys that hold Command and Option on this keyboard, by key position (style.h): on a Mac, Command is Meta and
+// Option is Alt; on a PC keyboard, Command is Alt and Option is the Windows (Super) key, which Prax names Meta.
+constexpr PrAppKey kCommandKey = style::kCommand == PrAppModifierFlag_Alt ? PrAppKey_Alt : PrAppKey_Meta;
+constexpr PrAppKeyCode kCommandCode = style::kCommand == PrAppModifierFlag_Alt ? PrAppKeyCode_AltLeft : PrAppKeyCode_MetaLeft;
+constexpr PrAppKey kOptionKey = kCommandKey == PrAppKey_Alt ? PrAppKey_Meta : PrAppKey_Alt;
+constexpr PrAppKeyCode kOptionCode = kCommandKey == PrAppKey_Alt ? PrAppKeyCode_MetaLeft : PrAppKeyCode_AltLeft;
+
 int failures = 0;
 
 #define CHECK(cond)                                                                       \
@@ -334,8 +341,8 @@ struct Window {
     void releaseCommand() {
         PrAppEvent e{};
         e.kind = PrAppEventKind_KeyUp;
-        e.keyboard.key = PrAppKey_Meta;
-        e.keyboard.code = PrAppKeyCode_MetaLeft;
+        e.keyboard.key = kCommandKey;
+        e.keyboard.code = kCommandCode;
         input(e);
         frame();
     }
@@ -426,8 +433,18 @@ struct Window {
         PrAppEvent e{};
         e.kind = down ? PrAppEventKind_KeyDown : PrAppEventKind_KeyUp;
         e.modifiers = down ? style::kCommand : 0;
-        e.keyboard.key = PrAppKey_Meta;
-        e.keyboard.code = PrAppKeyCode_MetaLeft;
+        e.keyboard.key = kCommandKey;
+        e.keyboard.code = kCommandCode;
+        input(e);
+        frame();
+    }
+    // Option's own press (`down`) or lift with Command held, then a frame.
+    void option(bool down) {
+        PrAppEvent e{};
+        e.kind = down ? PrAppEventKind_KeyDown : PrAppEventKind_KeyUp;
+        e.modifiers = down ? style::kCommand | style::kOption : style::kCommand;
+        e.keyboard.key = kOptionKey;
+        e.keyboard.code = kOptionCode;
         input(e);
         frame();
     }
@@ -2069,6 +2086,48 @@ void commandTabKeyAtAnEndKeepsTheMenu() {
     w.command(false);
 }
 
+// The follow ends when the key that is Command on this keyboard is let go, and only then: Command (Meta) on a Mac, Alt
+// on a PC keyboard (style.h kCommand), so off macOS it ends at all (it waited for Meta, the Windows key there, which
+// is Option). Command held: Command-Down opens rowan's menu, Command-Right carries it to stella; Option pressed and let
+// go with Command still held ends nothing, so Command-Right onto the terminal and Command-Left back to stella opens
+// the menu again; then Command let go, and pressed again, Command-Left selects rowan with no menu.
+void lettingGoOfCommandEndsTheFollowOnEveryKeyboard() {
+    CHECK(style::isCommandKey(kCommandKey) && !style::isCommandKey(kOptionKey));
+    CHECK(style::modifierOfKey(PrAppKey_Alt) == PrAppModifierFlag_Alt);
+    CHECK(style::modifierOfKey(PrAppKey_Meta) == PrAppModifierFlag_Super);
+    CHECK(style::modifierOfKey(PrAppKey_Up) == 0);
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.extra = 2;
+    w.publish();
+    w.frames(3);
+    w.model.add_terminal();
+    w.frames(2);
+    w.model.select_tab(w.tabOf("rowan"));
+    w.frames(3);
+    const std::size_t rowan = w.tabOf("rowan"), stella = w.tabOf("stella");
+    const std::size_t terminal = w.model.tab_count() - 1;
+    CHECK(stella == rowan + 1 && terminal == stella + 1);
+    w.command(true);
+    w.held(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.held(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(w.model.active() == stella && w.menuShows());
+    w.option(true);
+    w.option(false);
+    CHECK(w.view.sessionMenu.gesture.following());
+    w.held(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(w.model.active() == terminal && !w.menuShows());
+    w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+    CHECK(w.model.active() == stella && w.menuShows());
+    w.held(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(w.model.active() == terminal && !w.menuShows());
+    w.command(false);
+    CHECK(!w.view.sessionMenu.gesture.following());
+    w.command(true);
+    w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+    CHECK(w.model.active() == stella && !w.menuShows());
+    w.command(false);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--step-shot") return stepShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--ai-shot") return aiShot(argv[2]);
@@ -2111,6 +2170,7 @@ int main(int argc, char** argv) {
     enterOnTheShownSessionPlaysSelect();
     commandTabKeysCarryTheMenu();
     commandTabKeyAtAnEndKeepsTheMenu();
+    lettingGoOfCommandEndsTheFollowOnEveryKeyboard();
     if (failures) {
         std::fprintf(stderr, "session menu window tests: %d failure(s)\n", failures);
         return 1;

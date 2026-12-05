@@ -108,6 +108,19 @@ constexpr const char* kKeyboardPlatform = "linux";
 #else
 #error "nexus: no Command and Option mapping for this platform in src/style.h; add one by key position (AGENTS.md)"
 #endif
+// The modifier a modifier key holds, as Prax pairs them (Shift, Control, Alt, and Meta for the Super flag); none for
+// another key. So the key that is Command here is the one whose flag is kCommand: Meta (Command) on a Mac, Alt on a PC
+// keyboard. Letting go of it ends what lasts while Command is held (view.cpp routeSessionMenu).
+constexpr PrAppModifierFlags modifierOfKey(PrAppKey key) {
+    switch (key) {
+        case PrAppKey_Shift: return PrAppModifierFlag_Shift;
+        case PrAppKey_Control: return PrAppModifierFlag_Control;
+        case PrAppKey_Alt: return PrAppModifierFlag_Alt;
+        case PrAppKey_Meta: return PrAppModifierFlag_Super;
+        default: return 0;
+    }
+}
+constexpr bool isCommandKey(PrAppKey key) { return modifierOfKey(key) == kCommand; }
 
 // The hotkey, by key position: Command-backtick (the key left of 1, which also types the tilde; macOS's virtual key
 // 0x32), Alt-backtick on a PC keyboard. Command-backtick is macOS's "move focus to next window" key, which this
