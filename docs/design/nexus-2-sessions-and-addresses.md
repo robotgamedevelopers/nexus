@@ -41,7 +41,7 @@ A nexus is one home server, and everything else is a client of it. The server ge
 A session keeps the number it has today. Together, `<server GUID>.<session id>` names a session uniquely across every
 nexus, for all time.
 
-Inside one nexus, short addresses work: `rowan` is Rowan's continuing session, `rowan-84` is session 84, and
+Inside one nexus, short addresses work: `rowan` is Rowan's continuing session, `rowan.84` is session 84, and
 `rowan-inky` is the session named "inky". Every session has its own inbox and wakes itself, so there is no listener
 seat to fight over. Rowan's sessions can talk to each other, and other AIs can talk to any of them. Mail is never lost:
 if a session closes with mail waiting, the mail moves to the continuing session, and the sender is told where it went.
@@ -82,22 +82,26 @@ if a session closes with mail waiting, the mail moves to the continuing session,
 
 1. A live session's addresses, in order of precedence (the order they are shown, and the one a sender is named by):
    - `<ai>-<slug>`, while it has a person's name from `/name` (e.g. `rowan-inky`);
-   - `<ai>-<id>` (e.g. `rowan-84`);
+   - `<ai>.<id>` (e.g. `rowan.84`), the dot matching Glenn's own `<server instance>.<session id>`;
    - `<server GUID>.<id>`, its global identity, which also resolves inside.
    Bare `<ai>` reaches the continuing session (3.2). The harness's name and the name taken from the first prompt give
    no address.
 2. The slug is ASCII only. The `/name` text has its ASCII letters lowercased, and each run of anything outside
    `[a-z0-9._]` becomes one `-`. Any non-ASCII character counts as outside, so `墨 inky` gives `inky`, and a name in
    Unicode alone gives no slug and no name address. Leading and trailing `-` and `.` are trimmed, the address is cut
-   to 128 characters, and the trim is done again after the cut. A slug that is all digits, or shaped like a GUID or a
-   global identity, is refused.
+   to 128 characters, and the trim is done again after the cut. A slug that is all digits, that ends in `.<digits>`, or that is shaped like a GUID or
+   a global identity is refused.
 3. Addresses are compared case-insensitively and never parsed at a hyphen. The server's **address table** is the
    authority. It holds every nexus AI's name, every name in **the union of all bus rosters** (AIs outside nexus), and
    every live session's addresses, each mapping to exactly one target. An AI name shaped like a GUID or a global
    identity is refused (`isName` in v2).
-4. Uniqueness by construction. Two `<ai>-<id>` addresses never clash: an id has no hyphen, and ids are unique per
-   store. The only clashes possible are a slug against an AI name or another live session's address, and an AI name
-   against a session's address (`Claude-2` the AI against session 2 of `Claude`). There is nothing to re-mint.
+4. Uniqueness by construction. nexus refuses an AI name of the form `<anything>.<digits>` (`isName` in v2), and
+   refuses a slug that is all digits or ends in `.<digits>`. An id is digits only, so `<ai>.<id>` splits uniquely at
+   its last dot. It therefore never equals a nexus AI's name, another session's id address, or any name address
+   (`<ai>-<slug>` never ends in `.<digits>`). The `<Product>-2` names nexus gives a second AI of a product
+   (`Claude-2`) no longer collide with session 2 of `Claude` (`Claude.2`). The only clashes left are a slug against an
+   AI name or another live session's name address (rule 2.5), and a name in an outside roster, which nexus cannot
+   refuse (rule 2.6). There is nothing to re-mint.
 5. `/name` is refused, in one plain notice in the person's tab, when its address is already in the table. Rowan's
    session cannot be named `code`: "`rowan-code` is already an AI's name (Rowan outside nexus); pick another name."
 6. A name added later wins. If an AI is added, or a roster gains a name, equal to a live session's address (name or
@@ -123,7 +127,7 @@ if a session closes with mail waiting, the mail moves to the continuing session,
    session closes, and it stays until it closes. Load never takes it. Mail to bare `<ai>` goes to the continuing
    session chosen when the mail is accepted.
 3. An envelope carries the sender's server GUID, AI and session id, and shows its addresses by precedence, with the id
-   beside the name: "message from rowan-inky (rowan-84)". A reply (`reply_to`) resolves through the original's
+   beside the name: "message from rowan-inky (rowan.84)". A reply (`reply_to`) resolves through the original's
    `from` identity (`<server GUID>.<id>`), never through the name it showed. A renamed sender still gets the reply,
    and a closed one is handled as in section 4. The bus peer filter and roster checks use the sender's AI, so sibling
    sessions are known peers.
@@ -137,7 +141,7 @@ if a session closes with mail waiting, the mail moves to the continuing session,
    timer with the session that set it. A timer keeps its `to` as given (a self-wake keeps the identity of the session
    that set it) and resolves it **when it fires**. A target closed by then is handled as in section 4. A self-wake is
    accepted from the timer, so 3.4 does not refuse it.
-7. **Outside AIs on nova-bus, until A9 replaces it.** The home server keeps a nova-bus inbox `nexus/<ai>-<id>`, and
+7. **Outside AIs on nova-bus, until A9 replaces it.** The home server keeps a nova-bus inbox `nexus/<ai>.<id>`, and
    `nexus/<ai>-<slug>` while the session is named, for each live session. What arrives there goes to that session.
    Mail out goes under the bare `nexus/<ai>`, with the server GUID and session id in the envelope. Per-session hooks
    for an AI's harness sessions **outside** nexus (`rowan-code`) are their own roadmap row (`n2-outside-session-hooks`),
@@ -151,7 +155,7 @@ if a session closes with mail waiting, the mail moves to the continuing session,
    takes it.
 2. Moved messages join the inbox in acceptance-time order, merged with what is there.
 3. Each moved message records `moved_to` (a session id) and `moved_at`. The sender's delivery status says "delivered
-   to rowan (rowan-12), moved from rowan-inky (rowan-84), which closed".
+   to rowan (rowan.12), moved from rowan-inky (rowan.84), which closed".
 4. Mail sent later to a closed session's identity, a reply included, goes the same way: to the continuing session, or
    held. A short address of a closed session is still refused (2.8), because a short address names a live session,
    while an identity names a session forever.
@@ -170,13 +174,13 @@ Another person will likely run their own nexus, and the two are expected to coor
 review each other's work, and hand work across. The identity rules here make that possible without either server
 holding the other's state. Alice's nexus has server GUID `A` (say `0193a6f2-…-61f0c8e2b7a4`), and Bob's has `B`.
 
-1. In Alice's nexus, the AI `rowan` has session 84, named "inky". Inside Alice's nexus it is `rowan-inky`, `rowan-84`,
-   and `A.84`. Alice's `who` shows `session	rowan	rowan-inky,rowan-84	A.84	inky	idle	-`, and `/info` in it
+1. In Alice's nexus, the AI `rowan` has session 84, named "inky". Inside Alice's nexus it is `rowan-inky`, `rowan.84`,
+   and `A.84`. Alice's `who` shows `session	rowan	rowan-inky,rowan.84	A.84	inky	idle	-`, and `/info` in it
    shows server `A` and session `A.84`.
 2. `rowan-inky` sends to Bob's AI `max`. The envelope on the wire says from `A.84` (AI `rowan`, shown as `rowan-inky`)
    to AI `max` at `B`. Bob's server resolves `max` to max's continuing session, say 12, and delivers it there. Max's
    transcript shows "message from rowan-inky (A.84)". Bob's `who` lists `B` in its header and max's sessions as
-   `max-12` and `B.12`.
+   `max.12` and `B.12`.
 3. Max replies with `reply_to`. The reply is addressed to `A.84` exactly, from `B.12`. Alice's server resolves it
    through the identity: to session 84 even if Alice has since renamed it, or, if it has closed, to rowan's continuing
    session on Alice's server (section 4), with the delivery status saying so.
@@ -218,7 +222,10 @@ once and leaves it untouched, and going back to 1.0 means running on that old co
 `models/SessionAddresses.tla`, one store, bound by `tests/model/session_addresses_walk.cpp`. The walk drives the hub
 and the bus store, not just pure functions, which closes the gap #969's reader found.
 
-- Constants: `AIs`, `Names`, `Msgs`, `Roster`, `Timers`, `MaxId`.
+- Constants: `AIs`, `Names`, `Msgs`, `Roster`, `Timers`, `MaxId`. The address grammar: `<ai>` (continuing),
+  `<ai> \o "-" \o slug` (named), `<ai> \o "." \o id` (always), and `server \o "." \o id` (identity). `AddAI`
+  never takes a name ending in `.<digits>`, and `Name` never takes an all-digit slug or one ending in `.<digits>`;
+  the reversed witness `WDashId` (id form `<ai>-<id>`, with `AddAI("c-2")`) breaks `AddressUnique`.
 - State: `next`; `live` and `closed` sessions (`ai`, `id`, `name`, `loaded`); `cont[ai]`; `inbox[s]`; `held[ai]`;
   `taken[m]`; `accepted`; `timers` (`to`, `setBy`); `server` (GUID, `readOnly`, `predecessor`).
 - Actions: `Open`, `Name`, `AddAI`, `RosterAdd`, `Send(m, addr)`, `Reply(m, orig)`, `SetTimer`, `Fire`, `Take`,
@@ -243,8 +250,9 @@ and the bus store, not just pure functions, which closes the gap #969's reader f
 
 ## 10. Open questions, each with a recommendation
 
-1. **`<Product>-2` AI names against `<ai>-<id>`.** The AI `Claude-2` takes the address from session 2 of `Claude`
-   (2.6). Recommendation: keep "the name wins", since that session keeps its name address and its identity.
+1. **Closed: `<Product>-2` AI names against session id addresses.** A defect in the first draft, which used
+   `<ai>-<id>`, so the AI `Claude-2` and session 2 of `Claude` clashed. The id form is now `<ai>.<id>`, and the
+   rules in 2.4 make that clash impossible by construction.
 2. **A short address of a closed session** is refused (4.4), not forwarded. Recommendation: keep refusing, and review
    after a week of use.
 3. **The id in the tab's session column**: not shown, to stay minimal. `/info` and `who` have it.
