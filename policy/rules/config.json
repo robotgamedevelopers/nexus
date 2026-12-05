@@ -237,18 +237,12 @@
       "to_hz": 690
     },
     "session_new": {
-      "parts": [
-        "chick",
-        {
-          "attack_ms": 6,
-          "decay_ms": 90,
-          "duration_ms": 60,
-          "from_hz": 500,
-          "gain": 0.08,
-          "gap_ms": 10,
-          "to_hz": 650
-        }
-      ]
+      "attack_ms": 6,
+      "decay_ms": 90,
+      "duration_ms": 60,
+      "from_hz": 500,
+      "gain": 0.08,
+      "to_hz": 650
     },
     "startup": {
       "duration_ms": 850,

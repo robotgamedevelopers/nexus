@@ -377,32 +377,19 @@ void partsReadAsSaid() {
     }
 }
 
-// The new-session cue (Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "chick-ah", "ah is up"):
-// the table's shared `chick` (a noise tick of 20 ms or less), then an "ah" that rises, a short open note from 500 Hz up,
-// 60 to 120 ms with a soft attack; at least 3 of the 9 margins from every other cue, `open` and `tab` among them; as
-// loud as the family. Plants: make the ah fall (the rise check fails); drop the chick (the parts check fails); set it to
-// open's numbers (the margin check fails).
-void sessionNewIsChickThenAh() {
+// The new-session cue (Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "ah is up"; then "remove
+// the high click from the cmd-n session. rest is ok"): the "ah" alone, one short open note that rises from 500 Hz up,
+// 60 to 120 ms with a soft attack, no noise and no part before it; at least 3 of the 9 margins from every other cue,
+// `open` and `tab` among them; as loud as the family. Plants: make the ah fall (the rise check fails); put the `chick`
+// back in front as a part (the no-click check fails); set it to open's numbers (the margin check fails).
+void sessionNewIsTheAhAlone() {
     AccountSurface surface;
     const std::string config = read("policy/rules/config.json");
     CHECK(readSurfaceFrom(config, surface));
     const Chirp& cue = surface.sessionNewChirp;
-    CHECK(cue.gain > 0 && cue.noise && cue.durationMs <= 20 && cue.then.size() == 1);
-    // The chick is the table's `chick`, the click the cues share.
-    AccountSurface chick;
-    const auto at = config.find("\"chick\": {");
-    CHECK(at != std::string::npos);
-    if (at != std::string::npos) {
-        const auto end = config.find('}', at);
-        // Read as `tab`, a cue with no default of its own (copy has one), as a part is read.
-        CHECK(readSurfaceFrom("{\"sounds\": {\"tab\": " + config.substr(at + 9, end + 1 - at - 9) + "}}", chick));
-        CHECK(cueWords(chick.tabChirp).words[0] == cueWords(cue).words[0] &&
-              cueWords(chick.tabChirp).words[1] == cueWords(cue).words[1]);
-    }
-    if (cue.then.empty()) return;
-    const Chirp& ah = cue.then[0];
-    CHECK(!ah.noise && ah.endHz > ah.startHz && ah.startHz >= 500 && ah.durationMs >= 60 && ah.durationMs <= 120);
-    CHECK(ah.attackMs >= 3);
+    CHECK(cue.gain > 0 && !cue.noise && cue.then.empty());          // no click: one tone, no parts
+    CHECK(cue.endHz > cue.startHz && cue.startHz >= 500 && cue.durationMs >= 60 && cue.durationMs <= 120);
+    CHECK(cue.attackMs >= 3);
     for (const auto& [name, other] : namedCues(surface)) {
         if (other == &cue || other->gain <= 0) continue;
         const int d = differences(cue, *other, 2, 1.25);
@@ -525,7 +512,7 @@ int main(int argc, char** argv) {
     noTwoCuesAreTheSame();
     shapedPartsRenderAsSaid();
     partsReadAsSaid();
-    sessionNewIsChickThenAh();
+    sessionNewIsTheAhAlone();
     if (failures != 0) {
         std::fprintf(stderr, "ui_audio_cue_unit: %d failed\n", failures);
         return 1;

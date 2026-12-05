@@ -1418,6 +1418,7 @@ void everyCloseRequestsTheCloseCueOnce() {
     w.names.clear();
     w.commandW();
     CHECK(w.view.modal && (w.names == std::vector<std::string>{"other"}));   // asking is not closing: it shows with modal_open
+    w.names.clear();
     w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
     CHECK(!w.view.modal && (w.names == std::vector<std::string>{"cancel"}));
     w.commandW();
