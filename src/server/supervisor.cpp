@@ -1392,14 +1392,16 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     // else with the harness, which ended by itself (nexus saw it end, not how each of them stood).
     if (childAgents_ != 0 && phase_ != Phase::None) {
         const std::string at = sync::utcOf(config_.wallMs ? config_.wallMs() : 0);
-        const std::string how = phase_ == Phase::Ending ? "ended by nexus at " + at + ", with your driver"
-                                                        : "ended at " + at + " with your driver, which exited by itself";
+        const std::string fate = phase_ == Phase::Ending ? "ended by nexus at " + at + ", with your driver"
+                                                         : "ended at " + at + " with your driver, which exited by itself";
         std::vector<std::string> lines;
-        for (const auto& label : childLabels_) lines.push_back("sub-agent or task \"" + label + "\" of your harness: " + how);
-        if (childAgents_ > childLabels_.size())
-            lines.push_back(std::to_string(childAgents_ - childLabels_.size()) + " unnamed sub-agent" +
-                            (childAgents_ - childLabels_.size() == 1 ? "" : "s") + " or task" +
-                            (childAgents_ - childLabels_.size() == 1 ? "" : "s") + " of your harness: " + how);
+        for (const auto& label : childLabels_)
+            lines.push_back("sub-agent or task \"" + label + "\" of your harness: " + fate);
+        if (childAgents_ > childLabels_.size()) {
+            const std::size_t unnamed = childAgents_ - childLabels_.size();
+            lines.push_back(std::to_string(unnamed) + (unnamed == 1 ? " unnamed sub-agent or task" :
+                            " unnamed sub-agents or tasks") + " of your harness: " + fate);
+        }
         noteEndedWork(std::move(lines));
     }
     if (state_.driverLive) {
