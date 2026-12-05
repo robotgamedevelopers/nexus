@@ -712,6 +712,7 @@ void FrameHost::pollLink() {
         takeDashboards(s.sessions);
     }
     mirror.apply(*model, s.sessions);
+    sendAfterCreate();
     attentionChanged_ = true;
     // The server's terminals, for a window whose terminal tabs are the server's (remote_terminals.h).
     if (view->terminals != nullptr)
@@ -1020,9 +1021,45 @@ void FrameHost::sendAfterChoice(const sync::Sessions& state) {
     }
 }
 
+// What was entered on a new session's page before the server made it (submit, Mirror::awaitNewShown): once it is made,
+// sent to it in order, each sending bubble given its action; if the create was refused, or the person went to another
+// session, each goes back to the tab's held bubble, in order, and the window says so. Nothing typed is lost.
+void FrameHost::sendAfterCreate() {
+    for (auto it = afterCreate_.begin(); it != afterCreate_.end();) {
+        const auto [end, made] = mirror.takeWaitEnd(it->first);
+        if (end == sync::Mirror::WaitEnd::None && mirror.pending(it->first)) {
+            ++it;
+            continue;
+        }
+        const bool sent = end == sync::Mirror::WaitEnd::Made && link;
+        // Back to the held bubble newest first: restore_held puts each before what it holds, so the order stays.
+        for (std::size_t k = 0; k < it->second.size(); ++k) {
+            auto& action = sent ? it->second[k] : it->second[it->second.size() - 1 - k];
+            auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) {
+                return b.tab == it->first && b.action == 0 && b.text == action.text;
+            });
+            if (sent) {
+                action.session = made;
+                const auto number = link->send(sync::Action(action));
+                if (bubble != view->outgoing.end()) bubble->action = number;
+                continue;
+            }
+            if (bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+            for (std::size_t i = 0; i < model->tab_count(); ++i)
+                if (model->tab(i).id == it->first) model->restore_held(i, action.text);
+        }
+        if (!sent && !it->second.empty())
+            view->problem = end == sync::Mirror::WaitEnd::Left
+                ? "Left the new session before it was made: what you entered is held, unsent."
+                : "The new session was not made: what you entered is held, unsent.";
+        it = afterCreate_.erase(it);
+    }
+}
+
 bool FrameHost::sendRefused(std::size_t i, const std::string& text) const {
     // submit's own refusals, in its order, each local and instant: none waits on the server.
     if (i >= model->tab_count() || text == "/logout") return true;
+    if (model->tab(i).kind == TabKind::AI && mirror.pending(model->tab(i).id)) return upload_.valid();
     const sync::SessionId session = sync::sessionOf(*model, i, mirror);
     const auto* current = accountState_.find(session);
     const bool command = i == model->active() && view->windowApp.surface.promptCommand;
@@ -1511,7 +1548,7 @@ void FrameHost::wire() {
     view->shownSession = [this]() -> std::uint64_t {
         if (!model->tab_count()) return 0;
         const Tab& tab = model->tab(model->active());
-        if (tab.kind != TabKind::AI || tab.primaryChat()) return 0;
+        if (tab.kind != TabKind::AI || tab.primaryChat() || mirror.pending(tab.id)) return 0;
         return mirror.session(tab.id);
     };
     // Command-W, answered yes: a stop of the session's turn, then the session archived (a close that says so, carried
@@ -1794,6 +1831,23 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         // The session the tab shows, the window's own choice; none until the server's state has one of the AI's
         // (the window ensured one as the tab was added), and until then the draft stays.
         const sync::SessionId session = sync::sessionOf(*model, i, mirror);
+        // A new session's page the server has not made yet (Command-N, Mirror::awaitNewShown): the prompt is taken
+        // now, shown sending, and goes in order once the session exists (sendAfterCreate).
+        if (i < model->tab_count() && mirror.pending(model->tab(i).id)) {
+            if (sync::takePrompt(*model, i, sync::Limits{}.text, &text, &why)) {
+                view->problem.clear();
+                model->set_draft(i, std::string());
+                const auto tabId = model->tab(i).id;
+                view->outgoing.push_back({tabId, 0, text});
+                sync::Action action;
+                action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
+                action.text = std::move(text);
+                afterCreate_[tabId].push_back(std::move(action));
+            } else if (!why.empty()) {
+                view->problem = why;
+            }
+            return;
+        }
         takes_.erase(session);      // the next prompt that shows may be this one, which blips as any send does
         if (session == 0 && i < model->tab_count() && model->tab(i).kind == TabKind::AI) {
             why = "No session with " + std::string(model->tab(i).displayName()) + " yet: the prompt is kept.";
@@ -1946,12 +2000,19 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
         std::string why;
         if (!sync::newSession(accountState_, tab.name, mirror.session(tab.id), mirror.awaiting(tab.id), &create, &mark,
                               &why)) {
-            view->problem = why;
+            // A press while one is being made is ignored: nothing printed, no cue; the log says why.
+            if (why.empty())
+                std::fprintf(stderr, "nexus: Command-N on %s ignored: a new session is already being made\n",
+                             tab.name.c_str());
+            else
+                view->problem = why;
             return;
         }
         view->chirpNewSession();    // the new-session cue, once, before the create goes (view.h)
         const std::uint64_t number = link->send(std::move(create));
-        mirror.awaitNew(tab.id, mark, number);
+        // Its page and empty prompt at once; what is typed and entered before the server makes it waits in
+        // afterCreate_ and goes in order once it does (sendAfterCreate).
+        mirror.awaitNewShown(*model, model->active(), mark, number);
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
     view->closeSession = [this] {
