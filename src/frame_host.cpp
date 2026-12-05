@@ -1102,19 +1102,23 @@ void FrameHost::sendAfterCreate() {
             auto bubble = bubbleOf(action);
             // Each blipped already: a typed prompt on the press (view.cpp); the prompt that shows for it makes no blip
             // (pollLink). The opening prompt shows nothing, so it is not counted: a count for it would silence the blip
-            // of the next prompt that shows.
-            if (!action.opening && (action.text.empty() || action.text.front() != '/' ||
-                    !View::goalSetText(action.text).empty()))
-                ++blipped_[made];
+            // of the next prompt that shows. Nor is a Nexus command pressed (unblipped_), which played none and shows
+            // no prompt.
+            const auto silent = unblipped_.find({tab, action.text});
+            if (silent != unblipped_.end()) unblipped_.erase(silent);
+            else if (!action.opening) ++blipped_[made];
             const auto number = link->send(sync::Action(action));
             if (bubble != view->outgoing.end()) bubble->action = number;
         }
         // The opening is the window's own: its hidden entry goes, and it never goes into the person's held bubble.
-        for (const auto& action : settled.dropped)
+        for (const auto& action : settled.dropped) {
             if (auto bubble = bubbleOf(action); bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+            if (const auto silent = unblipped_.find({tab, action.text}); silent != unblipped_.end()) unblipped_.erase(silent);
+        }
         // Back to the held bubble newest first: restore_held puts each before what it holds, so the order stays.
         for (auto action = settled.back.rbegin(); action != settled.back.rend(); ++action) {
             if (auto bubble = bubbleOf(*action); bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+            if (const auto silent = unblipped_.find({tab, action->text}); silent != unblipped_.end()) unblipped_.erase(silent);
             for (std::size_t i = 0; i < model->tab_count(); ++i)
                 if (model->tab(i).id == tab) model->restore_held(i, action->text);
         }
@@ -1930,6 +1934,8 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
                 view->outgoing.push_back({tabId, 0, text});
                 sync::Action action;
                 action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
+                // A Nexus command played no blip on the press (view.cpp); a "/" line that is no command did.
+                if (command && View::goalSetText(text).empty()) unblipped_.insert({tabId, text});
                 action.text = std::move(text);
                 afterCreate_.enter(tabId, std::move(action));
             } else if (!why.empty()) {
@@ -1952,8 +1958,10 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             // send enter (first empty enter)"); the prompt that shows for it later makes no second blip (pollLink).
             // Every prompt the person sends from here blipped on the press (view.cpp): its entry shows silently.
             // `/goal <text>` is such a prompt too: the server sends its text to the AI, which shows as the person's.
+            // A Nexus command (prompt_command) played none and shows no prompt; a "/" line that is no command is a
+            // prompt, which blipped (window.star _nexus_command).
             const std::string goal = View::goalSetText(text);
-            if (text.empty() || text.front() != '/' || !goal.empty()) ++blipped_[session];
+            if (text.empty() || !command || !goal.empty()) ++blipped_[session];
             sync::Action action;
             action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
             action.session = session;

@@ -205,6 +205,15 @@ _COMMANDS = {
 # The commands that run in every state and never go to the AI as a prompt: every one that needs no model.
 _NEXUS_COMMANDS = [name for name, (answered, needs_model) in _COMMANDS.items() if not needs_model]
 
+# Whether a prompt's text is a Nexus command (/help, or a name of prompt_commands, stock _NEXUS_COMMANDS): such a command
+# runs directly, in every state, and is never held, queued behind a bubble or sent to the AI as a prompt (AGENTS.md "Slash
+# commands run directly"). Any other text, a line starting with "/" that is no command among it, is a prompt, and keeps
+# every row of the LOCKED table (AGENTS.md "Prompts and sending"; "a `/` line nexus does not know goes to the AI as any
+# prompt").
+def _nexus_command(text, config):
+    words = text.split()
+    return bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
+
 # The keys that open the model and effort pickers on an AI's prompt; a repeat of a picker's own key steps to its next
 # choice. A fork changes or empties them with model_effort_keys in its config.
 _MODEL_EFFORT_KEYS = {"Command+M": "model", "Command+E": "effort"}
@@ -1049,7 +1058,7 @@ def handle(event, state, config):
         words = state.get("ui", {}).get("draft", "").split()
         # A Nexus command (_COMMANDS) runs in every state, out of credits and signed out too: the account reminder's
         # Enter (client/accounts.star) and the window's sign-in leave it to the prompt, and it never goes to the AI.
-        window["prompt_command"] = bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", _NEXUS_COMMANDS))
+        window["prompt_command"] = _nexus_command(state.get("ui", {}).get("draft", ""), config)
         # This answer reads a draft whose first character is neither "/" nor whitespace only as "not empty" (every use
         # of ui.draft below looks for a command at its start), so the window asks again for a keystroke into such a
         # draft only when it starts or stops being one: typing never waits on these rules (Glenn, 2026-12-02: "every
@@ -1256,7 +1265,8 @@ def handle(event, state, config):
             if state.get("busy", False) and state.get("queued", 0) > 0:
                 return [{"op": "nudge"}, {"op": "take_queue"}]
             return [{"op": "nudge"}]
-        if config.get("hold_on_enter", False) and not state["text"].lstrip().startswith("/"):
+        # A Nexus command runs directly (_nexus_command); every other text, "/" first or not, takes the table's rows.
+        if config.get("hold_on_enter", False) and not _nexus_command(state["text"], config):
             # The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is
             # send the queue + interrupt (one step)"): while the AI works, Command-Enter sends the bubble and
             # interrupts for it, with the nudge; idle, there is nothing to interrupt, and it is a send.
