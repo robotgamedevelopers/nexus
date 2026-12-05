@@ -143,6 +143,7 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
     if (!client) {
         field("account_email", state.accountEmail);
         field("login_state", state.loginState);
+        field("session_name", state.sessionName);
         prJsonWriterKey(w.get(), pr("credits_available"));
         prJsonWriterBool(w.get(), state.creditsAvailable);
         prJsonWriterKey(w.get(), pr("usage"));

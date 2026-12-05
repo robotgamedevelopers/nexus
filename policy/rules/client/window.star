@@ -68,8 +68,9 @@ _COMMAND_HELP = [
     (["/goal <text>"], "/goal", "Set goal"),   # Glenn, 2026-12-02: "Remove (repeated every 5m)"
     (["/goal"], "/goal", "Show goal"),
     (["/goal clear"], "/goal", "Clear goal"),
-    # One row: /name alone, which clears the name, works when typed and is in docs/policy.md's command table (two rows
-    # left the Conversation column more than two rows taller than the others: help_overlay_unit popupOverADimmedWindow).
+    # One row: /name alone, which shows the name, and /name clear work when typed and are in docs/policy.md's command
+    # table (two rows left the Conversation column more than two rows taller than the others: help_overlay_unit
+    # popupOverADimmedWindow).
     (["/name <words>"], "/name", "Name session"),
     (["/stop"], "/stop", "Stop AI"),
     # The effort is optional (/model fable works); shown because it is the common path (Glenn, 2026-12-02: "make sure
@@ -186,8 +187,8 @@ _COMMANDS = {
     "/model": ("server", False),
     "/effort": ("server", False),
     "/goal": ("server", False),
-    # /name <words> names the session in its AI's list; /name alone clears the name (the server keeps it: SessionInfo
-    # name).
+    # /name <words> names the session in its AI's list; /name clear clears the name; /name alone answers with the name
+    # (the server keeps it: SessionInfo name).
     "/name": ("server", False),
     "/compact": ("server", False),
     "/clear": ("server", False),
