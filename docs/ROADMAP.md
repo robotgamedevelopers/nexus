@@ -57,6 +57,17 @@ possible in Starlark.
 | (d) nova-tools reimplemented from scratch: cairn, roadmap, reserve, bus routing, config and fleet in Starlark (S4 to S6) over the C++ vault, wall, jobs, bus and work edges | ❌ |
 | (d) nova-sprint reimplemented from scratch: card machine, run, landing and merge queue, verbs and dashboard in Starlark (S7 to S9) over store transactions, ticks and work edges; not a line-by-line port, keeping what v1 taught | ❌ |
 | (d) Every state machine of nova-tools and nova-sprint (card states, judgements, hooks and rows, the run, landing and the merge queue, setup, bus delivery, reserve slots) has TLA+ bound to the code by trace checks in CI | ❌ |
+| (e) One thing, not repeated: one TLA+ walk harness: rng, arguments and trace writer shared by every walk (A13) | ❌ |
+| (e) One thing, not repeated: one window test rig for every offscreen window test (A11) | ❌ |
+| (e) One thing, not repeated: one Apple notification centre for macOS and iOS, one click queue for every platform (core L1 platform) | ❌ |
+| (e) One thing, not repeated: one client home load for desktop, iOS and Android (fixes Android losing drafts) (A11) | ❌ |
+| (e) One thing, not repeated: one slash-command table read by the window, the server and C++ (S3) | ❌ |
+| (e) One thing, not repeated: every person-facing sentence in ui_text, none compiled into C++ (S3) | ❌ |
+| (e) One thing, not repeated: one anchored list menu (session, account, phone list), rows declared in Starlark (A11) | ❌ |
+| (e) One thing, not repeated: every key through the bindings table: menu, help scroll, confirm (S3) | ❌ |
+| (e) One thing, not repeated: one driver implementation of result cap, house, memory, account, nova and tool check (A8) | ❌ |
+| (e) One thing, not repeated: one named style per surface (card, bubble, menu, pill, chip) instead of per-feature radii (A11) | ❌ |
+| (e) One thing, not repeated: one set of CMake configure presets for CI (build, beside core L1) | ❌ |
 | complete | 0% |
 
 [Source data](roadmap.sexp)
