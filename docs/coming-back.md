@@ -64,18 +64,24 @@ each time chose to leave the old one; nothing about it follows them in, not a re
 mail. (The AI in a fresh conversation can still ask with `nexus_own list`.)
 
 When your conversation resumes after an interruption, its next turn opens with one short block, before anything
-else in the prompt, headed `[nexus: since you were last here]`. It says, in this order and only what is true:
+else in the prompt, headed `[nexus: since you were last here]`. It says, in this order and only what is true (new
+requests before old history: after a long outage the list of what you sent can be long and old, and the request
+waiting for you must not be found under it; the AIs living in nexus, 2026-12-05):
 
 1. **What changed while you were away**: the nexus server started again (a restart or a swap ended your driver; your
-   harness started fresh, so the programs and sub-agents it ran then have ended); your account changed (from which to
-   which); your conversation was compacted by the person; how long it has been since your last turn.
-2. **What you left running**: your other conversations at work, and what you declared, each with its how-to-stop line,
-   any past its until time marked so.
-3. **What you sent that is not yet given**, and why each waits.
-4. **Who is waiting for you**: the messages waiting, oldest first, with each sender and send time. Where one sender has
+   harness starts fresh from its saved conversation, and nexus restarted none of your background work: what it knows
+   of each piece is said in the block just before this summary); your account changed (from which to which); your
+   conversation was compacted by the person; how long it has been since your last turn.
+2. **Who is waiting for you**: the messages waiting, oldest first, with each sender and send time. Where one sender has
    more than one message waiting, each later one says which earlier one of theirs it follows ("follows emma's message
    of 14:03:07Z"). nexus lists them in order and never judges whether a later one replaces an earlier one: their own
    words say that. The person's queued prompts are counted.
+3. **What you left running**: your other conversations at work, and what you declared, each with its how-to-stop line,
+   any past its until time marked so, and each marked "unknown to nexus": nexus cannot see declared work, so its state
+   now is yours to check before you start it again.
+4. **What you sent that is not yet given**, and why each waits. The summary names the newest three, with each one's id
+   and status as it is, and counts the rest; `nexus_own list` names up to 20, and `nexus_bus_status delivery` with an
+   id says where any one is. Reading the summary or the ledger sends nothing, marks nothing given and changes nothing.
 5. **Your presence.**
 
 It lists what is in flight besides what the turn itself gives you: the messages that open the turn come right after
@@ -89,9 +95,34 @@ account, a compaction): no block says "nothing". The harness's own automatic com
 so it gives no block; ask with `nexus_own list`.
 
 The block is a prefix of the turn's prompt, never a transcript entry: the person's window shows the turn as it always
-did. It is how nexus tells the AI what the person does not see (the server started again, its harness fresh and its
-sub-agents ended; a goal command its harness refused): the person sees none of it, and the server log has
+did. It is how nexus tells the AI what the person does not see (the server started again, its harness fresh; a goal
+command its harness refused): the person sees none of it, and the server log has
 each (AGENTS.md, "The server writes nothing of its own into a conversation"). It is not added to a turn your harness woke itself for (a sub-agent's result); it waits for your next turn.
+
+## What became of your previous driver's background work
+
+When your driver ends (the server stops, a restart, a swap that drops it, a retirement, a crash of the harness), nexus
+writes down what became of each piece of the background work it ran, and tells you once, at the front of your next
+prompt, in a block headed `[nexus: what became of your previous driver's background work. nexus started none of it
+again for you, and reading this starts nothing; ...]`. Each line is one job (by name and pid) or one sub-agent (by the
+name its harness gave), and exactly one of:
+
+- **ended by nexus at <time>**: nexus signalled it when the driver ended (SIGTERM, then SIGKILL after the grace), or it
+  was a sub-agent inside the harness nexus ended;
+- **finished on its own before <time>**: nexus saw it running and then saw it gone, before the end; it did not see how;
+- **unknown**: nexus cannot say. A process the end leaves running on purpose (it left its job's group, as a daemon or a
+  batch started with `setsid` does, or it is nexus's own program) is named with its pid and "still running at <time>,
+  left running by nexus". A driver no server saw end (the server crashed, was killed, lost power, or a swap failed)
+  is one line: "your previous driver, and the background programs and sub-agents it ran: unknown"; nexus never says
+  that such work ended.
+
+A sub-agent of a harness that exited by itself is "ended at <time> with your driver, which exited by itself": nexus
+saw the harness end, so what ran inside it ended too, but not by nexus.
+
+The facts are in the server's store (the driver record's tag `0xAA`, docs/formats.md) from the step that ends the
+driver until the step that sends the prompt carrying them, which clears them: a restart in between still tells them,
+and a second restart never repeats them. At most 16 lines are kept; past that the oldest are counted, and the server
+log has every one. Nothing is restarted for you, and nothing of it is in the person's transcript.
 
 ## On duty, available, off duty: `nexus_duty`
 

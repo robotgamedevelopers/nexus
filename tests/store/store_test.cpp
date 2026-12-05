@@ -1780,6 +1780,80 @@ void test_instance() {
     }
 }
 
+// What ended with a session's last driver, owed to its AI, and whether a driver is alive that nexus has not seen end
+// (Driver::ended_work, driver_live; the trailing tag 0xAA): last in a SetDriver change, after every other tag, so a
+// reader from before skips it as any later field; absent, nothing owed and no driver alive. Kept across a crash, in the
+// journal and through a snapshot.
+void test_ended_work() {
+    MemFs fs;
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, made("ada")));
+        Change d = setDriver(3, 0, "", {});
+        d.driver.working = true;
+        d.driver.driver_live = true;
+        d.driver.ended_work = {"zsh (pid 102): ended by nexus at 2026-12-05T03:12:00Z", "java (pid 106): unknown"};
+        CHECK_OK(o.s->commit(1, std::vector<Change>{d}, "w1", 1));
+    }
+    {
+        Writer want;
+        want.u8(3);
+        want.u8(3);
+        want.u64(1);
+        want.u32(1);
+        want.u8(std::uint8_t(Change::Kind::SetDriver));
+        Writer driverFrame;
+        put_main_driver(driverFrame, 3, "");
+        driverFrame.u8(0);
+        driverFrame.str("");
+        driverFrame.u8(0xA6);
+        driverFrame.u8(0xAA);     // after every other tag
+        driverFrame.u8(1);
+        driverFrame.u32(2);
+        driverFrame.str("zsh (pid 102): ended by nexus at 2026-12-05T03:12:00Z");
+        driverFrame.str("java (pid 106): unknown");
+        want.bytes(driverFrame.out());
+        want.str("w1");
+        want.u64(1);
+        Journal j(fs, "store");
+        Journal::Recovery r;
+        CHECK_OK(j.open(r));
+        CHECK(!r.records.empty() && r.records.back() == want.out());
+    }
+    fs.crash(fs.plan_all(false));
+    const std::vector<std::string> lines{"zsh (pid 102): ended by nexus at 2026-12-05T03:12:00Z", "java (pid 106): unknown"};
+    {
+        Opened o = open_store(fs);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->driver.driver_live && o.s->session(1)->driver.ended_work == lines &&
+              o.s->session(1)->driver.working);
+        // Told and cleared: no tag at all, as every older record.
+        CHECK_OK(o.s->commit(1, std::vector<Change>{setDriver(4, 0, "", {})}, "w1", 2));
+        CHECK(!o.s->session(1)->driver.driver_live && o.s->session(1)->driver.ended_work.empty());
+    }
+    // Through a snapshot.
+    StoreOptions small;
+    small.compact_bytes = 1;
+    MemFs fs2;
+    {
+        Opened o = open_store(fs2, small);
+        CHECK_OK(o.st);
+        CHECK_OK(o.s->commit(1, made("ada")));
+        Change d = setDriver(3, 0, "s-2", {});
+        d.driver.driver_live = true;
+        d.driver.ended_work = lines;
+        CHECK_OK(o.s->commit(1, std::vector<Change>{d}));
+    }
+    fs2.crash(fs2.plan_all(false));
+    {
+        Opened o = open_store(fs2, small);
+        CHECK_OK(o.st);
+        CHECK(o.s != nullptr && o.s->session(1)->driver.driver_live && o.s->session(1)->driver.ended_work == lines &&
+              o.s->session(1)->driver.session == "s-2");
+    }
+}
+
 // A closed session (Info::closed, the trailing tag 0xA5): its SetInfo record is main's record with the tag after every
 // other, at the frame's end, so a reader from before skips it (and reads the session open) as it skips what any later
 // frame adds; neither format's number nor its reader byte changes. A frame without it reads open. The closed session is
@@ -2218,6 +2292,7 @@ const Group kGroups[] = {
     {"instance", test_instance},
     {"closed", test_closed},
     {"names", test_names},
+    {"ended_work", test_ended_work},
     {"formats", test_formats},
     {"lock", test_lock},
     {"start_order", test_start_order},

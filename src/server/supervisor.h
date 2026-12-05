@@ -695,7 +695,7 @@ public:
     // nothing waiting the AI shows idle and its next prompt or message starts its driver. Never a login asked: a hold
     // for a sign-in is never lifted (Supervisor.tla AdminStart, AdminNeverPastSignIn, AdminStartMends).
     Output adminStart(Millis now);
-    // Said to the AI at the front of its next send, once, as noteEndedJobs is: who started its driver again, and why it
+    // Said to the AI at the front of its next send, once: who started its driver again, and why it
     // was down (Drivers, after adminStart). In this server's memory only.
     void noteStartedBy(std::string what) { startedBy_ = std::move(what); }
 
