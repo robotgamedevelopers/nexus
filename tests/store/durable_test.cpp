@@ -2003,7 +2003,8 @@ void test_load() {
         CHECK(kept && kept->driver.openTurn == 7 && kept->queue == std::vector<std::string>{"later"});
         // Hub::archivedPage: the window's rows, newest first, labelled by the first prompt.
         const auto rows = hub.archivedPage("ada", 0).sessions();
-        CHECK(rows.size() == 1 && rows[0]->id == 2 && sessionLabel(*rows[0]) == "hello");
+        CHECK(rows.size() == 1 && rows[0]->id == 2 &&
+              sessionLabel(*rows[0], SessionWords{"new session", ""}) == "hello");
         // The freed place takes session 3: at the limit again, the load is refused, said in session 1 (the tab's).
         CHECK(hub.apply(create(6, "ada", 1), &why, "w"));
         CHECK(ds.size() == 2 && ds.nextId() == 4);

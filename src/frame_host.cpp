@@ -1066,7 +1066,7 @@ void FrameHost::sendDue(std::size_t i) {
     sync::SessionId mark = 0;
     if (mirror.loading(tab.id) == 0 && link &&
             sync::newSession(accountState_, tab.name, mirror.session(tab.id), 0, &create, &mark, &why)) {
-        mirror.createSent(tab.id, mark, link->send(std::move(create)));
+        mirror.createSent(tab.id, std::max(mark, mirror.highestSeen(tab.id)), link->send(std::move(create)));
         return;
     }
     mirror.createRefused(*model, i, accountState_);
@@ -1671,7 +1671,7 @@ void FrameHost::wire() {
         const std::size_t i = model->active();
         const std::size_t tabId = model->tab(i).id;
         if (model->tab(i).kind != TabKind::AI || model->tab(i).primaryChat() || mirror.loading(tabId) == id ||
-                mirror.session(tabId) == 0)
+                mirror.session(tabId) == 0 || mirror.session(tabId) == id)
             return;
         if (accountState_.find(id) != nullptr) {
             if (mirror.show(*model, i, id, accountState_)) sendAfterCreate();
@@ -2147,6 +2147,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             return;
         }
         const std::uint64_t number = link->send(std::move(create));
+        mark = std::max(mark, mirror.highestSeen(tab.id));     // past any session held once, a load's included
         // Its page and empty prompt at once; what is typed and entered before the server makes it waits in
         // afterCreate_ and goes in order once it does (sendAfterCreate).
         mirror.awaitNewShown(*model, model->active(), mark, number);
@@ -3098,7 +3099,7 @@ void FrameHost::stepArchived() {
         if (page.sessions.empty()) list.end = true;
         for (const auto& s : page.sessions)
             if (list.rows.empty() || s->id < list.rows.back().id)
-                list.rows.push_back({s->id, sync::sessionLabel(*s), s->info.archivedMs});
+                list.rows.push_back({s->id, sync::sessionLabel(*s, sessionWords()), s->info.archivedMs});
     }
     // The next page, once the highlight or the rows shown reach the last row held.
     if (list.open() && !list.asking && !list.end && !list.rows.empty() &&

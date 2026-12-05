@@ -150,6 +150,12 @@ public:
     // Whether a create or load of the tab's, left or closed, is still with the server unanswered as far as the window
     // has seen (dropping, for a create; or a load's): a new create or load of the tab's waits for it.
     bool outstanding(std::size_t tabId) const { return dropped_.contains(tabId); }
+    // The highest id of the tab's AI any state applied has held: Command-N's mark is at least this (FrameHost), so a
+    // session loaded back (its id old, held once) is never taken for the new one (models/TabSessions.tla seenMax).
+    SessionId highestSeen(std::size_t tabId) const {
+        const auto it = seenMax_.find(tabId);
+        return it == seenMax_.end() ? 0 : it->second;
+    }
     // The session the left or closed page's load names, while it is outstanding; 0 for a create's, or none.
     SessionId droppingLoad(std::size_t tabId) const {
         const auto it = dropped_.find(tabId);
@@ -228,6 +234,7 @@ private:
         bool keep = false;          // the page was left by a pick (show), not closed: its session stays, unarchived
         SessionId back = 0;         // a load's (Command-L): the session it brings back, above 0
     };
+    std::map<std::size_t, SessionId> seenMax_;  // tab id -> highestSeen
     std::map<std::size_t, Dropped> dropped_;   // tab id -> a closed or left page's create, not yet seen answered
     std::set<SessionId> archived_;             // sessions archived that way the state still holds
     std::vector<SessionId> archives_;          // to be archived, for FrameHost (takeArchives)

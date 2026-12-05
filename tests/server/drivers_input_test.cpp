@@ -230,7 +230,9 @@ void aDriversNameIsTheSessions() {
     host.out += driver::encode(driver::Session{"abc-123"}).line;
     CHECK(drivers.serve(kNow, &changed));
     const auto info = [&] { return store.find(ids[0])->info; };
-    const auto label = [&] { return sync::sessionLabel(*hub.state().find(ids[0])); };
+    const auto label = [&] {
+        return sync::sessionLabel(*hub.state().find(ids[0]), sync::SessionWords{"new session", ""});
+    };
     CHECK(info().harnessName.empty() && label() == "Profile the physics step");
     // In the turn: Claude's own title.
     changed = false;

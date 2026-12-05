@@ -296,7 +296,7 @@ std::string sessionLabelOf(const StoredSession& kept) {
             view.entries.push_back(e);
             break;
         }
-    return sessionLabel(view);
+    return sessionLabel(view, SessionWords{"new session", ""});
 }
 
 std::string kib(std::size_t bytes) {

@@ -77,7 +77,8 @@ public:
             std::advance(it, static_cast<long>(below(gone_.size())));
             const SessionId id = *it;
             if (state_.find(id) != nullptr) return receive();
-            if (mirror_.loading(tab_) == id || mirror_.session(tab_) == 0) return record("noload", static_cast<int>(id));
+            if (mirror_.loading(tab_) == id || mirror_.session(tab_) == 0 || mirror_.session(tab_) == id)
+                return record("noload", static_cast<int>(id));
             leave();
             if (!mirror_.awaitLoadShown(model_, 0, id)) fail("a load the spec takes was refused");
             if (!mirror_.pending(tab_) || mirror_.loading(tab_) != id) fail("a load's page is not shown at once");
@@ -92,11 +93,13 @@ public:
             return record("load", static_cast<int>(id));
         }
         case 15: {
-            // Another window loads one of the AI's archived sessions.
+            // Another window loads one of the AI's archived sessions, one this window has held (models/TabSessions.tla
+            // Unarchive).
             if (gone_.empty()) return receive();
             auto it = gone_.begin();
             std::advance(it, static_cast<long>(below(gone_.size())));
             const SessionId id = *it;
+            if (id > mirror_.highestSeen(tab_)) return receive();
             gone_.erase(it);
             open_.insert(id);
             return record("unarchive", static_cast<int>(id));
@@ -231,7 +234,7 @@ public:
             answered_ = false;
             back_ = 0;
             if (fault_ == "new") fired_ = true;
-            else mirror_.awaitNewShown(model_, 0, mark, asked_);
+            else mirror_.awaitNewShown(model_, 0, std::max(mark, mirror_.highestSeen(tab_)), asked_);
             if (mirror_.pending(tab_)) queue_.open(tab_, kOpening);
             return record("new", 0);
         }
@@ -298,7 +301,7 @@ private:
                 asked_ = action_++;
                 answered_ = false;
                 back_ = 0;
-                mirror_.createSent(tab_, mark, asked_);
+                mirror_.createSent(tab_, std::max(mark, mirror_.highestSeen(tab_)), asked_);
                 deferredSent_ = true;
             } else {
                 mirror_.createRefused(model_, 0, state_);

@@ -134,16 +134,17 @@ VARIABLES
     gone,       \* the AI's archived sessions the server keeps (Command-W), which a load may open again
     back,       \* Command-L: the archived session the tab's page awaits back (sent, or deferred); 0 for none
     dropBack,   \* the closed or left page's load: the session it names; 0 when that create is no load (or none)
+    seenMax,    \* the highest id of the AI's any state the window received held (Mirror::highestSeen)
     fate,       \* what the last step did with what was entered on a page it ended: "sent", "back" (to the held
                 \* bubble) or "none" (a ghost)
     ev          \* the last step's name (a ghost, for the action properties)
 
 vars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived,
           twice, lastMade, doomed, doomedAll, ev, due, typed, opened, newMade, early, openedTwice, gone, back, dropBack,
-          fate>>
+          fate, seenMax>>
 openVars == <<due, typed, opened, newMade, early, openedTwice>>
 dropVars == <<drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll, back,
-              dropBack>>
+              dropBack, seenMax>>
 
 Ids == 1 .. MaxId
 Min(S) == CHOOSE i \in S : \A k \in S : i <= k
@@ -164,7 +165,7 @@ Init ==
     /\ drop = 0 /\ dropAsked = FALSE /\ dropAnswered = FALSE /\ dropKeep = FALSE /\ deferred = FALSE
     /\ archived = {} /\ twice = FALSE /\ lastMade = 0 /\ doomed = 0 /\ doomedAll = {}
     /\ due = FALSE /\ typed = FALSE /\ opened = {} /\ newMade = {} /\ early = FALSE /\ openedTwice = FALSE
-    /\ gone = {} /\ back = 0 /\ dropBack = 0 /\ fate = "none"
+    /\ gone = {} /\ back = 0 /\ dropBack = 0 /\ fate = "none" /\ seenMax = 0
     /\ ev = "init"
 
 \* The server makes a session with the AI.
@@ -184,10 +185,13 @@ Close(i) ==
     /\ ev' = "close" /\ fate' = "none"
     /\ UNCHANGED <<nextId, held, shown, want, asked, answered>> /\ UNCHANGED dropVars /\ UNCHANGED openVars
 
-\* Another window loads one of the AI's archived sessions.
+\* Another window loads one of the AI's archived sessions, one this window has held. Not modelled: one made and
+\* archived by others wholly between two states this window received, then loaded by them during this window's
+\* Command-N: like another device's create in that round trip, the window may take it for its own (above).
 Unarchive(i) ==
     /\ OthersMake
     /\ i \in gone
+    /\ i <= seenMax
     /\ open' = open \cup {i}
     /\ gone' = gone \ {i}
     /\ ev' = "unarchive" /\ fate' = "none"
@@ -213,7 +217,8 @@ Serve(made) ==
                   /\ lastMade' = IF made THEN id ELSE 0
                   /\ UNCHANGED <<dropAsked, dropAnswered, doomed, doomedAll>>
     /\ ev' = "serve" /\ fate' = "none"
-    /\ UNCHANGED <<held, shown, want, drop, dropKeep, deferred, archived, twice, back, dropBack>> /\ UNCHANGED openVars
+    /\ UNCHANGED <<held, shown, want, drop, dropKeep, deferred, archived, twice, back, dropBack, seenMax>>
+    /\ UNCHANGED openVars
 
 \* The session in h that takes the place of s, which h no longer holds: the next older (the row below it in the list,
 \* newest at the top), or the AI's first when none is older (and for a tab that showed none, s = 0).
@@ -228,10 +233,10 @@ GivesWay(h, s) == IF Bug = "oldest" THEN Min(h) ELSE Neighbour(h, s)
 \* the state holds it; else its neighbour; with none, what it showed.
 \* What the tab may show of h: none the window archived (the "show" bug: those too).
 Showable(h, arch) == IF Bug = "show" THEN h ELSE h \ arch
-Shows(h, arch) ==
+Shows(h, arch, lb) ==
     LET fresh == Fresh(h \ arch, want)
         g == Showable(h, arch) IN
-    CASE Bug # "unseen" /\ back # 0 /\ ~deferred /\ back \in h \ arch -> back
+    CASE Bug # "unseen" /\ lb # 0 /\ lb \in h \ arch -> back
       [] Bug # "lost" /\ fresh # {} -> Min(fresh)
       [] Bug = "first" /\ g # {}    -> Min(g)
       [] shown \in g                -> shown
@@ -252,18 +257,22 @@ Receive ==
     LET fd == IF dropBack # 0 THEN ({dropBack} \cap open) \ archived
               ELSE IF Bug = "again" THEN Fresh(open, drop) ELSE Fresh(open, drop) \ archived
         res == (drop # 0 \/ dropBack # 0) /\ dropAnswered
-        arch == IF res /\ ~dropKeep /\ fd # {} THEN {Min(fd)} ELSE {}
+        \* A closed load's session the tab has come to show meanwhile (given way to) is the tab's: not archived.
+        arch == IF res /\ ~dropKeep /\ fd # {} /\ dropBack \notin {shown} \ {0} THEN {Min(fd)} ELSE {}
         archived2 == archived \cup arch
-        shown2 == Shows(open, archived2)
         stalled == Bug = "stall" /\ back # 0
-        sendNow == deferred /\ res /\ ~stalled /\ (back # 0 \/ Cardinality(open) < MaxOpen)
+        \* The load the page awaits now: one sent, or one held back whose wait is over (a state that holds its session
+        \* already, another window having loaded it, ends it with no load sent).
+        lb == IF back # 0 /\ (~deferred \/ (res /\ ~stalled)) THEN back ELSE 0
+        shown2 == Shows(open, archived2, lb)
         fr == Fresh(open \ archived2, want)
         newEnd == want # 0 /\ fr # {}                  \* Command-N's wait ends with its session: WaitEnd Made
-        loadEnd == back # 0 /\ ~deferred /\ back \in open \ archived2     \* a load's: WaitEnd Made
+        loadEnd == lb # 0 /\ lb \in open \ archived2     \* a load's: WaitEnd Made
+        sendNow == deferred /\ res /\ ~stalled /\ IF back # 0 THEN ~loadEnd ELSE Cardinality(open) < MaxOpen
         madeEnd == newEnd \/ loadEnd
         otherEnd == (want # 0 /\ fr = {} /\ answered /\ Bug # "stuck") \/
                     (back # 0 /\ ~deferred /\ ~loadEnd /\ answered) \/
-                    (deferred /\ res /\ ~stalled /\ ~sendNow)
+                    (deferred /\ res /\ ~stalled /\ ~sendNow /\ ~loadEnd)
         made == IF newEnd THEN Min(fr) ELSE IF loadEnd THEN back ELSE 0
         sendOpening == newEnd /\ due /\ Bug # "noopening"
     IN
@@ -275,10 +284,13 @@ Receive ==
               ELSE drop
     /\ dropBack' = IF res /\ Bug # "again" THEN 0 ELSE dropBack
     /\ dropAnswered' = IF res /\ Bug # "again" THEN FALSE ELSE dropAnswered
-    /\ dropKeep' = IF res /\ Bug # "again" THEN FALSE ELSE dropKeep
+    \* A closed load's session that a state holds before the answer was loaded by another window: not the window's to
+    \* archive.
+    /\ dropKeep' = IF res /\ Bug # "again" THEN FALSE ELSE dropKeep \/ (dropBack # 0 /\ ~res /\ dropBack \in open)
     /\ deferred' = (deferred /\ ~(res /\ ~stalled))
     /\ shown' = shown2
-    /\ want' = IF sendNow /\ back = 0 THEN Max(open \cup {shown2})
+    /\ seenMax' = Max(open \cup {seenMax})
+    /\ want' = IF sendNow /\ back = 0 THEN Max(open \cup {shown2, seenMax})
                ELSE IF fr # {} \/ (answered /\ Bug # "stuck") THEN 0 ELSE want
     /\ back' = IF madeEnd \/ otherEnd THEN 0 ELSE back
     /\ asked' = (asked \/ sendNow)
@@ -316,21 +328,22 @@ New ==
        IN /\ IF leave THEN Leave ELSE UNCHANGED <<drop, dropBack, dropAsked, dropAnswered, dropKeep>>
           /\ IF out
              THEN /\ deferred' = TRUE /\ want' = 0 /\ asked' = (asked /\ ~leave) /\ UNCHANGED answered
-             ELSE /\ want' = Max(held \cup {shown}) /\ asked' = TRUE /\ answered' = FALSE /\ deferred' = FALSE
+             ELSE /\ want' = Max(held \cup {shown, seenMax}) /\ asked' = TRUE /\ answered' = FALSE /\ deferred' = FALSE
     /\ back' = 0
     /\ due' = TRUE /\ typed' = FALSE      \* the opening prompt first on the page (queueOpening)
     /\ fate' = IF typed THEN "back" ELSE "none"
     /\ ev' = "new"
     /\ UNCHANGED <<open, nextId, held, shown, archived, twice, lastMade, doomed, doomedAll, opened, newMade, early,
-                   openedTwice, gone>>
+                   openedTwice, gone, seenMax>>
 
 \* Command-L's pick: the window loads archived session i, one it does not hold (a page of the server's named it), not
-\* the one its page awaits already: the page shows at once, and the load goes now, or, while a create or load of the
+\* the one its page awaits already nor the one the tab shows (gone from a state holding none of the AI's, until the
+\* ensure that follows an archive makes one): the page shows at once, and the load goes now, or, while a create or load of the
 \* tab's is out, once that one is answered (deferred; the "eager" bug: at once). A pending page is left first.
 Load(i) ==
     /\ i \in gone
     /\ i \notin held
-    /\ shown # 0
+    /\ shown \notin {0, i}
     /\ back # i
     /\ LET leave == want # 0 \/ (back # 0 /\ ~deferred)
            out == leave \/ drop # 0 \/ dropBack # 0
@@ -346,7 +359,8 @@ Load(i) ==
     /\ doomed' = IF doomed = i THEN 0 ELSE doomed
     /\ doomedAll' = doomedAll \ {i}
     /\ ev' = "load"
-    /\ UNCHANGED <<open, nextId, held, shown, archived, twice, lastMade, opened, newMade, early, openedTwice, gone>>
+    /\ UNCHANGED <<open, nextId, held, shown, archived, twice, lastMade, opened, newMade, early, openedTwice, gone,
+                   seenMax>>
 
 \* Command-W on the new page before its session came: the tab shows what it showed (shown is unchanged: the model's
 \* tab never left it), the wait ends; a create or load with the server, or answered and not yet received, becomes the
@@ -370,7 +384,8 @@ CloseNew ==
     /\ due' = FALSE /\ typed' = FALSE    \* the opening dropped, what was typed back to the held bubble
     /\ fate' = IF typed THEN "back" ELSE "none"
     /\ ev' = "closenew"
-    /\ UNCHANGED <<open, nextId, held, shown, archived, twice, lastMade, opened, newMade, early, openedTwice, gone>>
+    /\ UNCHANGED <<open, nextId, held, shown, archived, twice, lastMade, opened, newMade, early, openedTwice, gone,
+                   seenMax>>
 
 \* The person picks session i of the AI, one the window holds and has not archived: the tab shows it; no new session
 \* or load is awaited, none deferred. A page left so, its create or load sent, is kept in mind (Leave).
@@ -389,7 +404,8 @@ Pick(i) ==
     /\ opened' = IF Bug = "pickopens" THEN opened \cup {i} ELSE opened
     /\ openedTwice' = (openedTwice \/ (Bug = "pickopens" /\ i \in opened))
     /\ ev' = "pick"
-    /\ UNCHANGED <<open, nextId, held, answered, archived, twice, lastMade, doomed, doomedAll, newMade, early, gone>>
+    /\ UNCHANGED <<open, nextId, held, answered, archived, twice, lastMade, doomed, doomedAll, newMade, early, gone,
+                   seenMax>>
 
 \* The person enters a prompt on a pending page before its session came: it waits behind the opening, if any
 \* (PageQueue::enter).
@@ -433,14 +449,13 @@ TypeOK ==
     /\ due \in BOOLEAN /\ typed \in BOOLEAN /\ opened \subseteq Ids /\ newMade \subseteq Ids
     /\ early \in BOOLEAN /\ openedTwice \in BOOLEAN
     /\ gone \subseteq Ids /\ open \cap gone = {}
-    /\ back \in 0 .. MaxId /\ dropBack \in 0 .. MaxId /\ fate \in {"none", "sent", "back"}
+    /\ back \in 0 .. MaxId /\ dropBack \in 0 .. MaxId /\ fate \in {"none", "sent", "back"} /\ seenMax \in 0 .. MaxId
 
 \* The tab shows one of its AI's sessions in the state it holds, whenever that state holds any it may show.
 ShowsHeld == held \ archived # {} => shown \in held
 
 \* No wait outlives the new session it waits for: once the window holds a session above the mark, none is awaited.
-NoStaleWait == /\ want # 0 => \A i \in held \ archived : i <= want
-               /\ back # 0 /\ ~deferred => back \notin held \ archived
+NoStaleWait == want # 0 => \A i \in held \ archived : i <= want
 
 \* One create or load of the tab's is with the server at a time: a deferred page waits for no create or load but the
 \* closed or left one's; a page awaits a new session or a loaded one, never both.
@@ -494,7 +509,7 @@ PressAnswered ==
 \* neighbour"), unless the new session asked for comes in the same state.
 NeighbourShown ==
     [][ev' = "receive" /\ shown # 0 /\ shown \notin held' /\ held' \ archived' # {} /\
-        Fresh(held' \ archived', want) = {} /\ ~(back # 0 /\ ~deferred /\ back \in held')
+        Fresh(held' \ archived', want) = {} /\ ~(back # 0 /\ back \in held')
         => shown' = Neighbour(held' \ archived', shown)]_vars
 
 \* The tab's choice stays: what it shows changes only by the person's pick, or at a state that no longer holds it, or
@@ -503,6 +518,6 @@ ChoiceStays ==
     [][shown' # shown =>
         \/ ev' = "pick"
         \/ ev' = "receive" /\ (shown = 0 \/ shown \notin held' \/ Fresh(held' \ archived', want) # {} \/
-                              back # 0 /\ ~deferred /\ back \in held')]_vars
+                              (back # 0 /\ back \in held'))]_vars
 
 =============================================================================
