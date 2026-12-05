@@ -2849,47 +2849,6 @@ bool FrameHost::route(const PrAppEvent& e) {
             answerModal(*view, true);
         return true;
     }
-    // While Command-L's list shows (view.cpp archivedDialog): Up and Down move the highlight, Enter loads the
-    // highlighted session, the wheel moves the rows shown, Escape (above, dismissModal) closes it, a press reaches its
-    // rows through Prax, and no other key reaches anything. Keys act on their press, never a repeat.
-    if (view->archived.open() && isInputEvent(e)) {
-        auto& list = view->archived;
-        if (e.kind == PrAppEventKind_PointerDown || e.kind == PrAppEventKind_PointerUp ||
-                e.kind == PrAppEventKind_PointerMove)
-            return false;
-        const auto keep = [&] {
-            if (list.highlight < list.top) list.top = list.highlight;
-            if (list.highlight >= list.top + ArchivedListView::kShown)
-                list.top = list.highlight + 1 - ArchivedListView::kShown;
-        };
-        if (e.kind == PrAppEventKind_Scroll && !list.rows.empty()) {
-            const float dy = e.scroll.delta.y;
-            const std::size_t most = list.rows.size() > ArchivedListView::kShown ?
-                list.rows.size() - ArchivedListView::kShown : 0;
-            if (dy < 0 && list.top < most) ++list.top;              // the wheel toward the older rows
-            else if (dy > 0 && list.top > 0) --list.top;
-            list.highlight = std::clamp(list.highlight, list.top,
-                                        std::min(list.rows.size(), list.top + ArchivedListView::kShown) - 1);
-            prUiRequestFrame(ui);
-            return true;
-        }
-        if (e.kind == PrAppEventKind_KeyDown && !e.keyboard.repeat &&
-                (e.modifiers & ~PrAppModifierFlag_CapsLock) == 0 && !list.rows.empty()) {
-            if (e.keyboard.key == PrAppKey_Down && list.highlight + 1 < list.rows.size()) {
-                ++list.highlight;
-                keep();
-            } else if (e.keyboard.key == PrAppKey_Up && list.highlight > 0) {
-                --list.highlight;
-                keep();
-            } else if (e.keyboard.key == PrAppKey_Enter) {
-                const std::uint64_t id = list.rows[list.highlight].id;
-                list.close();
-                if (view->loadSession) view->loadSession(id);
-            }
-            prUiRequestFrame(ui);
-        }
-        return true;
-    }
     // While the "Disconnected" card holds the tab that shows (view.h disconnectedHolds), only the strip and the keys
     // that leave the tab or hide the overlay pass; the rest is taken here and goes nowhere: no key, text or paste
     // reaches the prompt, and no press, double-click or scroll the transcript or the dashboard.
@@ -3139,7 +3098,9 @@ void FrameHost::stepArchived() {
         if (!list.open() || !list.asking || page.ai != list.ai || page.before != list.askedBelow) continue;
         list.asking = false;
         if (page.failed) {
+            // Said in the log alone: the list shows nothing of it (Glenn: "don't show me stuff like this").
             list.problem = page.why.empty() ? "The server sent no archived sessions." : page.why;
+            std::fprintf(stderr, "nexus: the archived sessions of %s: %s\n", list.ai.c_str(), list.problem.c_str());
             list.end = true;
             continue;
         }
@@ -3148,10 +3109,9 @@ void FrameHost::stepArchived() {
             if (list.rows.empty() || s->id < list.rows.back().id)
                 list.rows.push_back({s->id, sync::sessionLabel(*s, sessionWords()), s->info.archivedMs});
     }
-    // The next page, once the highlight or the rows shown reach the last row held.
-    if (list.open() && !list.asking && !list.end && !list.rows.empty() &&
-            (list.highlight + 1 >= list.rows.size() || list.top + ArchivedListView::kShown >= list.rows.size()) &&
-            view->askArchived) {
+    // The next page as soon as one is answered, until the server has no more: the selector wraps at its ends once it
+    // holds the whole list (window.star, archived_end).
+    if (list.open() && !list.asking && !list.end && !list.rows.empty() && view->askArchived) {
         list.asking = true;
         list.askedBelow = list.rows.back().id;
         view->askArchived(list.ai, list.askedBelow);

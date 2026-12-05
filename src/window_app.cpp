@@ -428,6 +428,7 @@ bool readMessageCard(const PrJson* d, Index obj, MessageCardStyle& card) {
         readPoints(d, obj, {"side_extension", 14}, card.sideExtension, 0, 50) &&
         readPoints(d, obj, {"row_height", 10}, card.rowHeight, 1, 4) &&
         readPoints(d, obj, {"row_gap", 7}, card.rowGap, 0, 4) &&
+        readPoints(d, obj, {"visible_rows", 12}, card.visibleRows, 1, 40) &&
         readPoints(d, obj, {"heading_gap", 11}, card.headingGap, 0, 4) &&
         readPoints(d, obj, {"unselected_weight", 17}, card.unselectedWeight, 100, 900) &&
         readPoints(d, obj, {"selected_radius", 15}, card.selectedRadius, 0, 64) &&

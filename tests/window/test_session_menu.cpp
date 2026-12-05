@@ -1887,7 +1887,7 @@ void slashLoadIsCommandL() {
 
 // Command-L on an AI's tab: the list of its archived sessions opens and asks the server for the first page (below no
 // id); the rows come newest first, each with its archive time; Down past the last row asks the next page below the
-// oldest held, and an empty page ends the asking; Up and Down move the highlight on the press only; Escape closes and
+// oldest held, and an empty page ends the asking; Up and Down move the highlight, as the model picker's; Escape closes and
 // sends nothing; Enter loads the highlighted one (a Load naming it, and the tab's shown session for a refusal);
 // once the server holds it again the tab shows it, in the menu at its place by creation (between 1 and 4, not the
 // top). Plants: drop the Command-L binding from window.star (the list never opens); ask the next page with before = 0
@@ -1914,26 +1914,18 @@ void archivedListLoads() {
     w.frames(2);
     CHECK(w.view.archived.rows.size() == 2 && w.view.archived.rows[0].id == 3 && w.view.archived.rows[1].id == 2);
     CHECK(w.view.archived.rows[0].label == "third" && w.view.archived.rows[0].archivedMs == 1764892800000);
-    CHECK(w.view.archived.rowNodes.size() == 2);
+    CHECK(w.view.accountRows.size() == 2);       // the selector's rows (view.cpp accountSelector)
     // Its last row is highlighted-reachable: the next page was asked below the oldest held, 2.
     CHECK(w.link.asked.size() == 2 && w.link.asked.back() == std::make_pair(std::string("rowan"), sync::SessionId(2)));
     w.link.pages.push_back({"rowan", 2, {}, false, {}});
     w.frames(2);
     CHECK(w.view.archived.end && !w.view.archived.asking && w.link.asked.size() == 2);
-    // The keys: Down moves to "second", a repeat of Up moves nothing, Up moves back.
+    // The keys, as the model picker's: Down moves to "second", Up moves back.
     w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
-    CHECK(w.view.archived.highlight == 1);
-    {
-        PrAppEvent e{};
-        e.kind = PrAppEventKind_KeyDown;
-        e.keyboard.key = PrAppKey_Up;
-        e.keyboard.code = PrAppKeyCode_ArrowUp;
-        e.keyboard.repeat = true;
-        w.input(e);
-        w.frame();
-    }
+    w.frames(1);
     CHECK(w.view.archived.highlight == 1);
     w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    w.frames(1);
     CHECK(w.view.archived.highlight == 0);
     CHECK(w.ai().draft.empty());                  // no key reached the prompt
     // Escape closes, sending nothing.
@@ -1949,6 +1941,7 @@ void archivedListLoads() {
     w.link.pages.push_back({"rowan", 2, {}, false, {}});
     w.frames(2);
     w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.frames(1);
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
     w.frames(2);
     CHECK(!w.view.archived.open());
@@ -1972,7 +1965,8 @@ void archivedListLoads() {
     w.link.pages.push_back({"rowan", 3, {}, true, "not reached"});
     w.frames(2);
     CHECK(w.view.archived.problem == "not reached" && w.view.archived.end);
-    if (w.view.archived.rowNodes.size() == 1) w.click(w.view.archived.rowNodes[0]);
+    CHECK(w.view.accountRows.size() == 1);
+    if (w.view.accountRows.size() == 1) w.click(w.view.accountRows[0]);
     w.frames(2);
     CHECK(!w.view.archived.open() && w.link.sent.back().kind == sync::ActionKind::Load &&
           w.link.sent.back().session == 3);

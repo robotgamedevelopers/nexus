@@ -877,6 +877,9 @@ struct View {
     // ui_text.show_details opens it, and on hide_details closes it. The window's own, visual only, like a scroll place.
     std::set<std::pair<std::size_t, std::size_t>> openDetails;
     std::string choiceKind, choiceValue;
+    // The first choice row a selector shows (message_card.visible_rows at a time): moved only to keep the highlighted row
+    // in sight (Glenn, 2026-12-05, of Command-L's list: "it should scroll and wrap around").
+    std::size_t selectorTop = 0;
     std::size_t choiceTab = SIZE_MAX;
     // Each session's working scanner, kept whichever session or tab shows: the sweep is a function of the time since
     // that session's AI began working, so a session shown again has its light where it would be had it never been left
