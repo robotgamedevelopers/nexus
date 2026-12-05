@@ -1,7 +1,7 @@
 // The policy's modals (window.star _modals, the window answer's `modals`), through the window's own reader
 // (src/window_app.h readModals): absent is none; a declaration the window could not draw as declared is refused with
-// why: no title, an action the window does not know, no button, a button with no words or an unknown role, two yes
-// buttons, a field. Pure: no window, no OS, no clock. Plants: let an unknown action through (readModalsIn's action
+// why: no title, an action the window does not know, more than 4 buttons, a button with no words or an unknown role, two
+// yes buttons, a field. No buttons is the shipped shape and is read. Pure: no window, no OS, no clock. Plants: let an unknown action through (readModalsIn's action
 // check), or an empty title; unknownActionIsRefused or emptyTitleIsRefused fails.
 
 #include "window_app.h"
@@ -68,7 +68,9 @@ void emptyTitleIsRefused() {
 void badButtonsAreRefused() {
     std::map<std::string, ModalSpec> out;
     std::string why;
-    CHECK(!read(R"({"x":{"title":"t","buttons":[],"action":"logout"}})", out, why));
+    CHECK(read(R"({"x":{"title":"t","buttons":[],"action":"logout"}})", out, why));     // none: the shipped shape
+    CHECK(read(R"({"x":{"title":"t","action":"logout"}})", out, why));
+    CHECK(!read(R"({"x":{"title":"t","buttons":[{"label":"a","role":"no"},{"label":"b","role":"no"},{"label":"c","role":"no"},{"label":"d","role":"no"},{"label":"e","role":"no"}],"action":"logout"}})", out, why));
     CHECK(!read(R"({"x":{"title":"t","buttons":[{"label":"","role":"yes"}],"action":"logout"}})", out, why));
     CHECK(!read(R"({"x":{"title":"t","buttons":[{"label":"go","role":"maybe"}],"action":"logout"}})", out, why));
     CHECK(!read(R"({"x":{"title":"t","buttons":[{"label":"a","role":"yes"},{"label":"b","role":"yes"}],"action":"logout"}})",

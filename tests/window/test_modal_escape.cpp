@@ -186,13 +186,11 @@ struct Window {
         if (!host.event(e)) prUiPushEvent(ui, kPrUiViewportMain, &e);
         frames(4);
     }
-    // A primary click at a node's middle, then frames.
-    void click(PrLayoutNode node) {
-        if (node == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, node)) return;
-        const PrRect b = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
+    // A primary click at a point, then frames.
+    void clickAt(PrVec2 at) {
         PrAppEvent e{};
         e.time = time;
-        e.pointer.position = PrVec2{(b.left + b.right) / 2, (b.top + b.bottom) / 2};
+        e.pointer.position = at;
         e.pointer.clicks = 1;
         e.pointer.primary = true;
         for (const auto kind : {PrAppEventKind_PointerMove, PrAppEventKind_PointerDown, PrAppEventKind_PointerUp}) {
@@ -338,9 +336,10 @@ void archive() {
 
 // The modals' one pair of cues (view.cpp modalCue; Glenn, 2026-12-04: "there should be a standard sound when pressing
 // enter on the accept close session, and the esc close session, shared across all dialogs when you go enter, vs. esc"):
-// every way to accept a modal (Enter, its yes button; the server dialog's Enter) plays sounds.confirm once, and every way
-// to back out (Escape, above, and its no button) sounds.cancel once; the same pair for every modal. Plants: drop the cue
-// from answerModal (the yes and no checks fail), or play it in modalCard as well (twice: the count checks fail).
+// every way to accept a modal (Enter; the server dialog's Enter) plays sounds.confirm once, and every way to back out
+// (Escape, a press outside the card) sounds.cancel once; the same pair for every modal. Plants: drop the cue from
+// answerModal (the logout Enter and the outside checks fail), or play it in modalCard as well (twice: the count checks
+// fail).
 void modalCues() {
     const auto once = [](Window& w, const Chirp& cue, const char* what) {
         const bool ok = w.heard.size() == 1 && sameCue(w.heard[0], cue);
@@ -364,13 +363,14 @@ void modalCues() {
         once(w, accepted, "Enter");
         CHECK(!w.view.modal);
         open();
-        CHECK(w.view.modalButtons.size() == 2);
-        if (w.view.modalButtons.size() == 2) w.click(w.view.modalButtons[1]);
-        once(w, cancel, "no");
+        CHECK(w.view.modalButtons.empty());     // the question alone
+        std::vector<Chirp> onKey;
+        w.escape(onKey);
+        once(w, cancel, "Escape");
         CHECK(!w.view.modal);
         open();
-        if (w.view.modalButtons.size() == 2) w.click(w.view.modalButtons[0]);
-        once(w, accepted, "yes");
+        w.clickAt(PrVec2{4, kSize.y - 4});      // a press outside the card: no
+        once(w, cancel, "outside");
         CHECK(!w.view.modal);
     }
     Window w(kSize);

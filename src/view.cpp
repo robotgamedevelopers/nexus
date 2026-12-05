@@ -7642,11 +7642,12 @@ struct Builder {
 
     // The modal that shows (View::modal), drawn from its policy declaration (window_app.h ModalSpec; window.star
     // _modals), the one way every policy modal is drawn (Glenn, 2026-12-04: "All modals should be one thing, with
-    // configuration passed in from starlark"): Prax's modal over the dimmed window, centred on the whole window, its card
-    // the message card's (selectorModalCard: message_card's fill, ink and radius, the pulsing orange outline); its title,
-    // its lines under it, its buttons in a row on the left, each a control (`control`). A click on a button answers it
-    // (answerModal); Enter and Escape answer it in FrameHost::route and dismissModal, on their press. Nothing under it
-    // takes input while it shows.
+    // configuration passed in from starlark"; "no rounded yes/no buttons", "just the question.", "enter/esc are
+    // implicit.", "we are MINIMAL here"): Prax's modal over the dimmed window, centred on the whole window, its card the
+    // message card's (selectorModalCard: message_card's fill, ink and radius, the pulsing orange outline), no title bar
+    // and no close box; its title, its lines under it, and buttons only if it declares some (the shipped ones do not),
+    // each a control (`control`). Enter and Escape answer it in FrameHost::route and dismissModal, on their press; a press
+    // outside the card is no. Nothing under it takes input while it shows.
     void modalCard(PrLayoutNode window) {
         const ModalSpec* spec = nullptr;
         if (view.modal) {
@@ -7679,12 +7680,13 @@ struct Builder {
         selectorModalCard(card, look.messageCard.selectorWidthEm, false);
         auto title = textStyle(PrKitTextRole_Display, PrKitTone_Inverse);
         title.wrap = PrKitWrap_Wrap;
-        label(card, spec->title, title);
+        label(card, uiFormat(spec->title, view.modal->fields), title);
         for (const auto& line : spec->lines) {
             auto style = textStyle(PrKitTextRole_Body, PrKitTone_Inverse);
             style.wrap = PrKitWrap_Wrap;
             label(card, uiFormat(line, view.modal->fields), style);
         }
+        if (spec->buttons.empty()) return;  // the question alone: Enter and Escape answer it
         PrKitBoxStyle row{};
         row.direction = PrKitDirection_Row;
         row.align = PrKitAlign_Center;

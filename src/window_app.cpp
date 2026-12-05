@@ -247,9 +247,10 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
         const auto fields = prJsonMember(d, row, {"fields", 6});
         if (fields != kPrJsonMissing && (prJsonKind(d, fields) != PrJsonKind_Array || prJsonCount(d, fields) != 0))
             return refuse("fields must be an empty list: the window draws no field in a modal yet");
+        // Buttons are optional: the shipped modals have none (Enter is yes, Escape no).
         const auto buttons = prJsonMember(d, row, {"buttons", 7});
-        if (prJsonKind(d, buttons) != PrJsonKind_Array || prJsonCount(d, buttons) == 0 || prJsonCount(d, buttons) > 4)
-            return refuse("needs a list of 1 to 4 buttons");
+        if (buttons != kPrJsonMissing && (prJsonKind(d, buttons) != PrJsonKind_Array || prJsonCount(d, buttons) > 4))
+            return refuse("buttons must be a list of at most 4");
         int yes = 0, no = 0;
         for (uint32_t i = 0; i < prJsonCount(d, buttons); ++i) {
             const auto b = prJsonElement(d, buttons, i);

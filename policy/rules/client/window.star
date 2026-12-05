@@ -236,7 +236,8 @@ def _close_words(config):
 # starlark to create these type of model dialogs", "All modals should be one thing, with configuration passed in from
 # starlark", "There should be no duplication across different models."). The window draws every one with the same code
 # (src/view.cpp modalCard): a rounded card centred on the whole window over the dimmed window, the pulsing orange
-# outline, the title, the body lines, the buttons; Enter is the "yes" button, Escape the "no", each on its press. A
+# outline, and the question (Glenn, 2026-12-04: "no rounded yes/no buttons", "just the question.", "enter/esc are
+# implicit.", "we are MINIMAL here"): Enter is yes, Escape (or a press outside the card) is no, each on its press. A
 # declaration says only what differs from _MODAL_DEFAULTS: its title, its lines ({name} fields the window fills: {ai},
 # {account}), its buttons, the action its "yes" runs (one the window knows: window_app.h kModalActions), and own_cue
 # when that action plays its own cue (a session closed plays the close cue, never the accept cue as well). Every modal
@@ -245,7 +246,7 @@ def _close_words(config):
 _MODAL_DEFAULTS = {
     "lines": [],
     "fields": [],
-    "buttons": [{"label": "yes", "role": "yes"}, {"label": "no", "role": "no"}],
+    "buttons": [],
     "own_cue": False,
 }
 
@@ -255,13 +256,8 @@ def _modals(config):
     declared = {
         # Command-W on an AI's tab (Glenn, 2026-12-04: "Archive session?", "press enter, yes. cancel no.").
         "archive_session": {"title": "Archive session?", "action": "archive_session", "own_cue": True},
-        # /logout.
-        "logout": {
-            "title": sign_out + "?",
-            "lines": [line for line in [text.get("logout_confirmation", ""), text.get("logout_needs_sign_in", "")] if line],
-            "buttons": [{"label": sign_out, "role": "yes"}, {"label": text.get("cancel", "Cancel"), "role": "no"}],
-            "action": "logout",
-        },
+        # /logout: which account, in the question alone.
+        "logout": {"title": sign_out + " of {account}?", "action": "logout"},
     }
     for name, change in config.get("modals", {}).items():
         merged = dict(declared.get(name, {}))
