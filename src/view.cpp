@@ -8255,12 +8255,9 @@ struct Builder {
                 nullptr, active ? &active->draft : nullptr);
         };
         describe();
-        // A client policy edit the window refused is said on screen once, in one short line under the transcript that
-        // the person's next key clears (FrameHost::event), never a transcript item; the last good settings stay.
-        if (view.policyRefusals != view.windowApp.refusals) {
-            view.policyRefusals = view.windowApp.refusals;
-            view.problem = policyRefusedLine(view.windowApp);
-        }
+        // A client policy edit the window refused draws nothing in the person's window (Glenn, 2026-12-05: "please don't
+        // show me stuff like this"; "this goes to the AI who did the request only."): the last good settings stay, the
+        // reason is in the client log and goes back to whoever applied it (WindowApplication::update).
         if (view.tabGroupGeneration != view.windowApp.layoutGeneration) {
             model.set_tab_groups(view.windowApp.groups);
             view.tabGroupGeneration = view.windowApp.layoutGeneration;

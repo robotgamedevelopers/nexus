@@ -24,9 +24,11 @@ build, no deploy, no relaunch, no server restart.
    refuses (an unknown key, a colour that is not `#RRGGBB`, a number out of range, `scanner_motion: "wobbly"`) is
    refused whole: the program in use before it comes back, and one line, `The client policy edit was refused: <why>.
    The last good settings stay; fix client/window.star or config.json and apply again.`, goes to the client log.
-   The window says it on screen too, in one short line under the transcript, `ui_text.policy_refused` ("Settings
-   edit refused: {why}. The last good settings stay."), which the person's next key clears; it is never a transcript
-   item. Whoever applied the edit gets the same reason back: the window writes its verdict beside the bundle
+   Nothing is drawn in the person's window, no line, notice, caption or bubble (Glenn, 2026-12-05: "please don't show
+   me stuff like this"; "this goes to the AI who did the request only."): the reason names the setting and why
+   (`tab_style has a value the window cannot take`), and it goes only to whoever applied the edit. An AI's `nexus_ui`
+   change is checked by the window's own validator before it is written, so a refusal is that call's answer and
+   nothing changes. A refusal no one applied is in the client log alone. Whoever applied a bundle gets the same reason back: the window writes its verdict beside the bundle
    (`policy.verdict.json`: the bundle's stamp, taken or refused, and why), and `nexus-policy apply client` waits up to
    3 s for the verdict on the bundle it wrote, then prints `the window took it`, or exits 1 with the window's reason,
    or says no window answered (none running). Fix the edit and apply again; the fix is adopted at once, with no

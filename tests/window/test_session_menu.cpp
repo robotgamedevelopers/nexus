@@ -1816,6 +1816,28 @@ void lastSessionKeepsCommandW() {
     CHECK(w.transcriptHas("only"));
 }
 
+// A client policy edit the window refuses draws nothing in the person's window (Glenn, 2026-12-05: "please don't show
+// me stuff like this"; "this goes to the AI who did the request only."): no line under the transcript, no notice, no
+// transcript entry; the last good settings stay, and the refusal is counted for the log. Plant: set View::problem from
+// the refusal again (#998's on-screen line).
+void refusedPolicyDrawsNothing() {
+    Window w({{1, "first"}, {2, "second"}});
+    w.frames(2);
+    const auto entries = w.ai().transcript.size();
+    const auto refusals = w.view.windowApp.refusals;
+    const bool wrap = w.view.windowApp.surface.flags.session_menu_wrap_sessions;
+    std::string why;
+    CHECK(w.view.application->adoptLayer("./refused-test.bundle.json",
+                                         R"({"version":1,"settings":{"tab_style":{"opacity":7}}})", why) != 0);
+    w.frames(3);
+    CHECK(w.view.windowApp.refusals == refusals + 1);
+    CHECK(w.view.windowApp.refusedWhy.find("tab_style") != std::string::npos);
+    CHECK(w.view.problem.empty());
+    CHECK(w.ai().transcript.size() == entries);
+    for (const auto& e : w.ai().transcript) CHECK(e.text.find("refused") == std::string::npos);
+    CHECK(w.view.windowApp.surface.flags.session_menu_wrap_sessions == wrap);   // the last good settings
+}
+
 // /load is Command-L typed (Glenn, 2026-12-05: "/load is a nexus feature", "cmd-L and /load are the same!"): Enter on
 // it opens the same Load modal, asking the first page as Command-L does, sends nothing to the AI, and leaves the
 // prompt empty; Escape closes it with nothing sent. Words after it open nothing and send nothing. Plants: drop the
@@ -2650,6 +2672,7 @@ int main(int argc, char** argv) {
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();
     archivedListLoads();
+    refusedPolicyDrawsNothing();
     slashLoadIsCommandL();
     closedLeaves();
     wrapIsASetting();

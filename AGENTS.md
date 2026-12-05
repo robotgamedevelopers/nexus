@@ -49,10 +49,17 @@ reaches a release or another device. `nexus-policy apply` is for previewing a ch
 Glenn, 2026-11-25: "I am changing the settings for users to have when they start with nexus".
 
 A live client policy edit the window cannot take falls back and is tried again (Glenn, 2026-12-04: "yes. if you can't
-update it, you fall back and try again."): the window keeps the last good settings, says why on screen in one short
-line (`ui_text.policy_refused`) that the person's next key clears and that is never a transcript item, and gives the same
-reason back to whoever applied it (`nexus-policy apply client` prints it and exits 1), so the edit is fixed and applied
-again; a fixed edit is live with no restart (`live_policy_unit`; docs/ui-configuration.md, "Changing the UI live").
+update it, you fall back and try again."): the window keeps the last good settings and gives the reason back to whoever
+applied it, so the edit is fixed and applied again; a fixed edit is live with no restart (`live_policy_unit`;
+docs/ui-configuration.md, "Changing the UI live"). The refusal draws nothing in the person's window, no line, notice,
+caption or bubble, and goes only to the AI whose request made the change (Glenn, 2026-12-05, of "Settings edit refused:
+invalid UI settings, key chord, …": "please don't show me stuff like this", then "this goes to the AI who did the request
+only."; this replaces the 2026-12-04 on-screen line of #998): as its `nexus_ui` call's answer (the window's own validator
+checks the change before anything is written), or as `nexus-policy apply client`'s exit 1 and its stderr; never to
+another AI, a friend note or a broadcast. A refusal no one applied (a bundle a deploy left for an older window) is the
+client log's alone, and the log keeps every refusal. The reason names the setting and why (`tab_style has a value the
+window cannot take`, `ui_style.foo is no setting the window knows`), never a list of every part (`readSurface`;
+`live_policy_unit`, `ui_layer_unit`, `session_menu_unit` `refusedPolicyDrawsNothing`).
 
 A person's own configuration is changed by talking with their AI, and is live at once (Glenn, 2026-11-30: "We need to
 be able to customize just by talking to AIs, and this customization goes live right away."; 2026-12-05: "Configuration

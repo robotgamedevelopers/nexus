@@ -339,7 +339,9 @@ and `effort_item_unknown` (docs/ui-configuration.md). The account menu shows the
 `touch_keys_unit` checks that each row runs the binding of its key.
 
 A refused window answer is logged with its reason (`nexus: window application: ...`) and the window falls back to the
-stock policy's answer. The client config's `phone` object sets the stock policy's choices:
+stock policy's answer. A refused live edit (a bundle or a person's layer) is never drawn in the window: its reason, the
+setting named and why, goes to the client log and back only to whoever applied it (AGENTS.md; docs/ui-configuration.md,
+"Changing the UI live"). The client config's `phone` object sets the stock policy's choices:
 
 ```json
 "phone": {"voice": true, "voice_names": {"zhi": ["zhi ya wen"]}}
