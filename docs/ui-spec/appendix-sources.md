@@ -1,6 +1,6 @@
 # Appendix: sources
 
-Line numbers are v1.0.19 (tag v1.0.19, commit 8ed00239) throughout. Evidence for each section of the body, keyed by section number. Paths are relative to the repository unless they name prax (the toolkit, pinned at c99549fe in v1.0.19).
+Sections later revised cite v1.0.23 (tag v1.0.23, commit db859191) in the "v1.0.23" block at the end of their part; the rest cite v1.0.19 (tag v1.0.19, commit 8ed00239). Evidence for each section of the body, keyed by section number. Paths are relative to the repository unless they name prax (the toolkit, pinned at c99549fe in v1.0.19 and 77764d7c in v1.0.23).
 
 ## 00 Principles
 
@@ -130,6 +130,10 @@ v1.0.19 links (c99549fe).
 ### 0.5.5 All UI is declared in Starlark over standard C++ builders
 - policy/rules/client/window.star:167 (`_COMMANDS`), :467-566 (help rows)
 
+### v1.0.23 (tag v1.0.23, commit db859191)
+- 0.2.17, 4.2 (output state per session, R216/R224, #1029): src/view.h:915-926 (`SessionOutput`, `sessionOutputs`, `outputSession`); src/view.cpp:2313-2358 (`Builder::followSession`), :5289 (called per frame)
+- 0.2.17, 5.5 (held and sending bubbles per session, #1029): src/sync/mirror.cpp:141-173 (`swapHeld`, `heldOf`, `restoreHeld`); src/sync/mirror.h:188, :231, :253; src/view.h:584-598 (`OutgoingBubble::session`, `showsOutgoing`); src/view.cpp:5292, :5571; src/frame_host.cpp:603, :620, :1032 (a send that did not go back into its session's held bubble)
+
 ## 01 Customizing
 
 ## 01 Sources (v1.0.19 unless marked @main)
@@ -205,6 +209,48 @@ v1.0.19 links (c99549fe).
 
 ### 1.10 Fixed values
 - see 01-fixed.tsv
+
+### v1.0.23 (tag v1.0.23, commit db859191)
+#### 1.1 The layers
+- src/server/server.cpp:780-794 (nexus_ui place: $HOME/.nexus/client and the host name)
+- docs/ui-configuration.md:82-84 (relay to another machine: still to build)
+#### 1.2 Which path
+- policy/native/src/ui_layer.rs:18-34 (CLIENT_KEYS: server keys not here), :63-69 (refusal text)
+- AGENTS.md:42-49 (vanilla changes by pull request; nexus-policy apply previews)
+#### 1.3 The tools
+- drivers/rpc/nexus_rpc/tools.json:1119-1152 (nexus_ui description and schema: action enum, key 256, value 16384, who 256)
+- drivers/claude/src/house.ts:17-21 (limits), :335-351 (uiFields: unknown field, unknown action), :355-360 (receipt or error as the tool answer), :375-394 (offered when the server names "ui")
+- drivers/claude/src/driver.ts:851-859 (no ui offered; not live)
+- drivers/rpc/nexus_rpc/house_tool.py:310-326 (same shape checks); drivers/rpc/nexus_rpc/driver.py:1471 (features "ui")
+- src/server/drivers.cpp:2426-2437 (house line action "ui"; the server names the AI)
+- src/server/ui_call.h:1-8, :29-34; src/server/ui_call.cpp:45-103 (server refusals, request, receipt "The window on <machine> (<dir>): ", refusal "nexus_ui refused on ...")
+- src/nexus_main.cpp:24-27; src/launch_mode.h:41-47 (only a program with the window answers; no command)
+- policy/native/src/lib.rs:809-858 (ui_call: show, history, set/unset/undo, validate, write layer then history), :863-885 (answer JSON or {"ok":false,"why"})
+- src/ui_layer.cpp:23-38 (window validator check; "the policy did not compile")
+- policy/native/src/ui_layer.rs:203-213 (who required, "the shipped default"), :216-265 (plan, entry, text), :267-297 (show)
+- policy/native/Cargo.toml:18 (serde_json without preserve_order: sorted keys)
+- AGENTS.md:56-69 (the way in; recovery by undo or deleting the layer file)
+#### 1.4 What the layer can hold
+- policy/native/src/ui_layer.rs:21-34 (CLIENT_KEYS incl. modals :25, session_menu_passes :29)
+- policy/rules/client/window.star, client.star, client/accounts.star: config.get defaults for the 26 whole-map keys (modals, session_menu_passes added)
+#### 1.6 Going live, and refusals
+- src/window_app.cpp:1538-1563 (verdict, refusal, log line); src/view.cpp:8258-8263 (on-screen line, v1.0.23 only); src/window_app.h:395-399
+- policy/native/src/main.rs:117-140 (nexus-policy apply verdict texts)
+- policy/rules/config.json:584 (ui_text.policy_refused)
+#### 1.7 Undo and history
+- policy/native/src/ui_layer.rs:180-193 (in_effect stack), :236-245 (undo; locked check :240-242)
+#### 1.8 The owner's rules
+- policy/native/src/ui_layer.rs:39-54 (LOCKED, 14 keys and rule texts), :74-88 (locked and parent refusal texts), :226-228, :240-242
+- AGENTS.md:98 (owner's decisions heading), :170 ("Prompts and sending (LOCKED ...)")
+#### 1.9 Worked examples
+- policy/rules/config.json: prompt_style.fill "#272728"; sounds.tab "select"; sounds.select {from_hz 710, to_hz 510, duration_ms 42, gain 0.07}
+- policy/rules/client/window.star:766-790 (_WINDOW_KEYS, 20 entries), :805-811 (window_keys actions), :1160-1161 (archived_sessions)
+- src/window_app.cpp:738-746 (a cue named by string; an object replaces it), :373-380 (missing fields keep defaults); src/ui_audio_cue.h:25-26 (Chirp defaults 440 Hz, 50 ms, gain 0)
+- src/view.cpp:7805 (tab switch plays sounds.tab)
+- src/window_app.cpp:1145, :1150 (caret_motion reason; the generic reason)
+#### 1.10 Fixed values
+- drivers/claude/src/house.ts:19-21 (field limits)
+- src/server/server.cpp:783-785 (place)
 
 ## 02 Words
 
@@ -306,6 +352,14 @@ v1.0.19 links (c99549fe).
 
 ### 2.22 Clock and tab names
 - config.json clock; window.star:10-11, :19, :741; src/ui_settings.h:62 (UiClockNames)
+
+### v1.0.23 (tag v1.0.23, commit db859191)
+- 2.6 archive question words "Archive {session}?": policy/rules/client/window.star:309; the name filled from the session menu's label, else session_unnamed: src/view.cpp:8565-8571; ui_text.session_unnamed policy/rules/config.json:564.
+- 2.6 Load words: "Archived sessions" src/view.cpp:7992; row "archived {weekday} {day} {month}, {hour12}:{minute} {ampm}" and " · " src/view.cpp:8018-8024; "Loading archived sessions…", "No archived sessions." src/view.cpp:8003-8006; "Loading more…" src/view.cpp:8034; "The server sent no archived sessions." src/frame_host.cpp:3142; "This window has no server to ask for archived sessions." src/frame_host.cpp:1678; "The primary conversation is one session: it has no archived sessions." src/view.cpp:909.
+- 2.7 refused settings (R220; v1.0.23 still shows it): policy/rules/config.json:584; src/window_app.h:395-399; src/view.cpp:8262.
+- 2.9 /agents words and table: policy/rules/server/conversation.star:109-115 (_AGENTS_WORDS), :116 (_EFFORT_ORDER), :118-128 (_short_model), :136-186 (_agents_table), :188-189 (answer as one notice); chip colour policy/rules/config.json:500-502 (cursor_busy_bright_*), table_highlight_ink in ui_colors.
+- 2.20 /load problem line: policy/rules/client/window.star:148.
+- 2.21 help rows: /load "Load session" window.star:77; /agents "Show agents" window.star:88; groups window.star:424, :426; key row session_load "Load session" window.star:604.
 
 ## 03 Chrome
 
@@ -536,6 +590,13 @@ v1.0.19 links (c99549fe).
 - reply_measure: policy/rules/client/window.star:56
 - Retired keys: src/window_app.cpp:374-381, 537-539
 
+### v1.0.23 (tag v1.0.23, commit db859191)
+- 4.3.2, 5.4 person headings (R226, #1032): src/chat_markdown.cpp:190 (`chatAsPrompt`); src/window_app.cpp:506-512 (parse, refusal of a bad value), :1306; src/window_app.h:272; src/view.cpp:4672; policy/rules/config.json:332 (`person_headings` "as_prompt"); docs/policy.md:812
+- 4.3.3 Details open state per session: src/view.h:922 (`details` in `SessionOutput`); src/view.cpp:2313-2358
+- 4.3.9 Grok out of credits (R225, #1037): drivers/rpc/nexus_rpc/driver.py:752 (`ask_reset`), :770-787 (`grok_refused`), :1114; drivers/rpc/nexus_rpc/backends.py:423-444 (`grok_quota`: `creditUsagePercent`, `on_demand_enabled`)
+- 4.4.6 table corners and highlighted cell (R223, #1033): src/view.cpp:3913-3919 (corner cells), :3944-3960 (chip); src/chat_markdown.h:20-32 (`ChatCell::highlight`); policy/rules/config.json:465-467 (`table_corner_radius` 8, `table_highlight_radius` 6, `table_highlight_padding` 6), :540 (`table_highlight_ink`), :500-502 (`cursor_busy_bright_*`); docs/ui-configuration.md:304-305, :375
+- 4.5.4 /agents (R223, #1033): policy/rules/server/conversation.star:109-189 (`_AGENTS_WORDS`, `_EFFORT_ORDER`, `_short_model`, `_agents_table`, the command); drivers/rpc/nexus_rpc/backends.py:507, :539 (Codex model and effort), :747-768 (Grok `subagent_spawned`); drivers/claude/src/driver.ts (Agent call `model`); AGENTS.md:225 (per-harness table); docs/driver-protocol.md (`child-agents` `models`, `efforts`)
+
 ## 05 Prompt entry
 
 ### 5.1 What it feels like
@@ -627,6 +688,10 @@ v1.0.19 links (c99549fe).
 - `sounds.hold` src/view.cpp:5885; `sounds.send` :5897-5898, :5916-5921; `sounds.nudge` :5781-5782; `sounds.discard` :7890-7891; copy cue :6664
 - No cue: src/view.cpp:5916-5921; src/frame_host.cpp:676-688
 
+### v1.0.23 (tag v1.0.23, commit db859191)
+- 5.4 drafts kept (memory only for sessions not shown): src/sync/mirror.h:252-253; src/client_home.h:12; src/tab_order.h:360
+- 5.4 paste as quote (R218, #1039): src/frame_host.cpp:3073-3084 (large paste first, then `pasteAsQuote`); src/frame_host.h:277 (`pastePreviewBytes` 4096); src/view.cpp:9702-9711 (`pasteAsQuote`: AI tab, flag, leading `>`, blank), :9673-9700 (`quoteIntoPrompt`, cut to room), :9274-9275 (text drop); src/main.cpp:876-880 (`dropText`); policy/rules/config.json:696 (`paste_as_quote` true); docs/ui-configuration.md (ui_flags)
+
 ## 06 Knight rider bar
 
 ### 6.1 What it feels like
@@ -713,6 +778,10 @@ v1.0.19 links (c99549fe).
 
 ### 6.12 Keys
 - src/view.cpp:6638-6642 (repeats); window.star:1138-1160
+
+### v1.0.23 (tag v1.0.23, commit db859191)
+- 6.2, 6.4 bar per session (R216, #1029): src/view.h:885-913 (`kSessionScanner`, `scanners`, `tabSession`, `sessionScanners`, `scannerKey`, `scannerOf`); src/view.cpp:5600-5665 (following every live session, Command-N's page strip taken on, archived dropped); AGENTS.md:227
+- 6.4 full-width row, no caption (#1026): src/scanner_glow.h:248 (`scannerFit`); src/view.cpp:5718-5730
 
 ## 07 Cards, menus and bars
 
@@ -837,6 +906,13 @@ accounts.star = policy/rules/client/accounts.star; config.json = policy/rules/co
 ### 7.24 Voice
 - menuTalk view.cpp:1077-1118 (padding :1082, kTail :1095); promptMic view.cpp:1745-1758; VoiceWindow
   src/main_ios.cpp:765; docs/voice.md
+
+### v1.0.23 (tag v1.0.23, commit db859191)
+- 7.1 popup and modal kinds incl. "archived": src/view.h:397-399, :1180-1181.
+- 7.10 modal defaults and declarations: policy/rules/client/window.star:270-311; no buttons (refused): src/window_app.cpp:252-254; card drawn with title and lines only: src/view.cpp:7955-7970; Enter answers (plain Enter, press only): src/frame_host.cpp:2839-2850; Escape and press outside back out: src/view.cpp:10422-10437; cues: src/view.cpp:9846-9870 (modalCue, answerModal); archive's close-cue path: src/frame_host.cpp:1654-1670.
+- 7.11, 7.19 choices are the session's own (R224): AGENTS.md "Sessions" (v1.0.23), #1035; FrameHost::setAccount, Hub::set (tests/sync/sync_test.cpp settings_are_the_sessions_own).
+- 7.16 opening step and wrap: src/session_menu.h:196-218 (command), :292-298 (wrap), :222-250 (tabStep lights the shown row); ui_flags.session_menu_wrap_sessions true policy/rules/config.json:690; window.star:772-784.
+- 7.17 Load: one path for Command-L and /load src/view.cpp:903-919 (openArchivedSessions), :5953-5960 (/load delivery), :8522-8524 (Command-L); the list src/view.cpp:7976-8041 (archivedDialog; kShown 8 src/view.h:348); keys, wheel src/frame_host.cpp:2852-2884; pages src/frame_host.cpp:3134-3157 (stepArchived), :1671-1680 (askArchived); load src/frame_host.cpp:1681-1705 (loadSession); Escape plays cancel src/view.cpp:10422-10437; bound on an AI tab only window.star:789, :1158-1161.
 
 ## 08 Indicators, motion, scroll
 
@@ -1004,6 +1080,10 @@ window_app.* = src/window_app.*; window.star = policy/rules/client/window.star; 
 - macOS src/platform_mac.mm:565; iOS src/platform_ios.mm:146; Linux src/desktop_notify.cpp:413-414;
   Windows src/notice_tray.h:27-30; Android sets no host.notify (src/main_android.cpp)
 
+### v1.0.23 (tag v1.0.23, commit db859191)
+- 9.4 values: policy/rules/config.json sounds (cancel :137-144, modal_open :158-166, session_menu_open :167-172, session_close :173-, select :262-267, tab :268, session_new :241-); menu_open/menu_close slots src/window_app.cpp:777.
+- 9.5 archive Enter plays select alone: window.star:309 (accept_cue "select"); src/view.cpp:9846-9870; src/frame_host.cpp:1666-1668. Load: no open, move or load cue (src/frame_host.cpp:2852-2884; src/view.cpp:8522-8524), cancel on Escape (src/view.cpp:10427).
+
 ## 10 Keys and behaviour
 
 ## 10 Sources (v1.0.19 unless marked @main)
@@ -1138,6 +1218,13 @@ client.star = policy/rules/client.star; config.json = policy/rules/config.json; 
 - hide main.cpp:322-345; quit main.cpp:1820-1821, view.cpp:5864-5869; --windowed main.cpp:189, :1879-1883
 - flags config.json:613-621; uses main.cpp:966, :322, :695, :911, view.cpp:8949, main.cpp:1259
 
+### v1.0.23 (tag v1.0.23, commit db859191)
+- 10.2 Command-L archived_sessions: policy/rules/client/window.star:786-789, bound on an AI tab :1158-1161.
+- 10.3 Command-Up/Down opening step and wrap: src/session_menu.h:196-218; load and create one at a time, pending page: src/frame_host.cpp:1681-1705; AGENTS.md "Sessions" (Command-L bullet).
+- 10.11 Escape order (help, modal, archived, secret, server, ...): src/view.cpp:10411-10420; key routing order: src/frame_host.cpp:2814-2884.
+- 10.15 /load: window.star:206 (_COMMANDS), :1249-1252 (prompt_key); src/policy/host.cpp (Delivery::Load); src/view.cpp:5953-5960. /agents: window.star:184; policy/rules/server/conversation.star:136-189. Per-session /model, /effort, /account: AGENTS.md "Sessions" (v1.0.23), #1035.
+- 10.16 order: window.star:1240-1256.
+
 ## 11 Toolkit
 
 ## Sources for 11-toolkit.md
@@ -1178,3 +1265,26 @@ nexus paths are v1.0.19 (`git show v1.0.19:<path>`), except where marked origin/
 11.15: src/ui_audio_prax.cpp:1-31 (Prax output on Windows only, WASAPI by name); src/ui_audio.cpp:66-72 (48000/2 asked, format read back); lib/audio/backends/windows/src/audio_windows.cpp:25 (20 ms buffer), :47 (Pro Audio), :111-139 (default device, float32 at requested format, shared, event callback, AUTOCONVERTPCM), :156 (format = requested).
 
 11.12 (main, see differs): prax@77764d7c lib/app/backends/appkit/src/app_appkit_window.mm:968-972 vs prax@c99549fe same file :968-971 (repeat only for NSEventTypeKeyDown); prax-77764d7c/lib/app/CMakeLists.txt:191-195 and lib/app/backends/appkit/tests/test_app_appkit_window.mm (new test); origin/main CMakeLists.txt:148 (pins 77764d7c). `diff -rq` of the two trees shows no other difference.
+
+## Later revisions, v1.0.23 (R220, R228, R229)
+
+## w5-E sources (v1.0.23 file:line, by section)
+
+- 0.2.5, 7.1, 11.5 (R229, toolkit dialogs in use): src/view.cpp:7849-7867 (dialogCard, prKitDialog); :7990-7993 (archivedDialog, prKitDialog "Archived sessions"); :7659 (accountDialog); :7120 (secretDialog vault pages); :8055 (serverDialog); :1982-1988 (typedDialogStyle); no guard test: tests/ has no prKitDialog or dialogCard
+- 0.2.5, 7.10 (rounded modal): src/view.cpp:7925-7956 (modalCard, prKitModal, selectorModalCard); :7170-7179 (askCard); policy/rules/client/window.star:296, :311 (logout modal)
+- 0.5.3, 3.1, 4.3.4 (R220, still shown): src/view.cpp:8258-8263; src/window_app.cpp:1545-1559; policy/rules/config.json:584
+- 1.4 (help_keys a layer key): policy/native/src/ui_layer.rs:24
+- 2.4 (sign_in_title not drawn): src/view.cpp:7653-7655, :7678 (heading account_title on the slot picker)
+- 2.4 ("signing out" still in v1.0.23): src/frame_host.cpp:1962; src/sync/hub.cpp:3631, :3645
+- 2.10 (server transcript lines still in v1.0.23): src/server/supervisor.cpp:797, :803, :811
+- 2.21, 7.14 (help keys): policy/rules/client/window.star:334-337 (_HELP_KEYS), :410 (Essentials holds "help"), :568-569 (help row), :938-939 (window event binds help_keys); docs/ui-configuration.md:606-607, :631; docs/policy.md:239; tests/window/test_help_overlay.cpp:352, :809, :1373
+- 7.3 (dismissal): src/view.cpp:10423-10440 (dismissModal kinds)
+- 7.8 (vault pages): src/view.cpp:7098-7155 (dialogCard :7120; name buttons :7143, keys.previous/next wrap :7140-7141; reveal button :7153-7154)
+- 7.9 (server dialog): src/view.cpp:8041-8098
+- 7.11, 7.19 (selection dialog, no scroll): src/view.cpp:1499-1513 (selectorModalCard), :1515-1532 (accountSelector, height cap only, no scroll), :1540-1560 (rows)
+- 7.12 (accounts list): src/view.cpp:7633-7716 (prKitMenu :7691, dialog_text_em :7701, accept cue :7713)
+- 7.15 (dialog_text_em readers): src/view.cpp:7701, :8013
+- 7.16 (session_menu_passes): policy/rules/client/window.star:801-802, :1233
+- 7.17 (Load): src/view.cpp:7975-8040 (archivedDialog; Primary/Ghost buttons :8026-8030; dismissal :7994-7998); src/frame_host.cpp:1671-1679 (request per AI), :2852-2891 (keys; ends :2878-2883; wheel :2864-2874); src/view.h:342-348 (kShown 8)
+- 11 (toolkit pin): CMakeLists.txt:144-148 (prax 77764d7c)
+- 11.4 (no "Cancel" / "Sign out" buttons in v1.0.23): src/view.cpp (no such literal); buttons in modals :7143, :7153, :8026

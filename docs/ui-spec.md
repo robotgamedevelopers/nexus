@@ -11,11 +11,12 @@ customization keeps.
 ## What it describes: one target
 
 The body describes one build target. Where the owner has ruled, the target is his newest ruling. Where he has not, it
-is the behaviour of the live build, v1.0.19 (tag `v1.0.19`, commit 8ed00239, 2026-12-04). Where the live build falls
-short of a ruling, the body says "Build this:" and the appendix "Where v1.0.19 differs" names what the live build does
+is the behaviour of the live build, v1.0.23 (tag `v1.0.23`, commit db859191, 2026-12-05). Where the live build falls
+short of a ruling, the body says "Build this:" and the appendix "Where v1.0.23 differs" names what the live build does
 instead. "Not determined:" marks the few points neither a ruling nor the code settles.
 
-Every line number in the appendices is a v1.0.19 line number. The body has none.
+Line numbers in "Where v1.0.23 differs" are v1.0.23 line numbers; the sources and fixed values appendices cite v1.0.19
+(tag `v1.0.19`, commit 8ed00239) except where a block says v1.0.23. The body has none.
 
 ## How to read it
 
@@ -50,7 +51,7 @@ Every line number in the appendices is a v1.0.19 line number. The body has none.
 | Appendix | Holds |
 |---|---|
 | [Rulings](ui-spec/appendix-rulings.md) | the owner's words, once each, with dates and IDs; the newest on a point wins |
-| [Where v1.0.19 differs](ui-spec/appendix-differs.md) | one line per place the live build differs from the target, including stale copies of values |
+| [Where v1.0.23 differs](ui-spec/appendix-differs.md) | one line per place the live build differs from the target, including stale copies of values |
 | [Fixed values index](ui-spec/appendix-fixed-values.md) | every value a person cannot yet change: the remaining work toward the goal |
 | [Sources](ui-spec/appendix-sources.md) | the code behind each section |
 | [Conformance](ui-spec/appendix-conformance.md) | how to check each section |

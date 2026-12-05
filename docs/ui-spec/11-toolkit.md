@@ -2,19 +2,20 @@
 
 The window is built on a toolkit (Prax). The other parts describe what nexus draws and decides. This part describes
 everything the window takes from the toolkit without saying so: text editing, focus, the look of its controls, menus
-and dialogs, scrolling, drawing, the palette and type it starts from, and what each platform reports. An implementer
+and the modal layer, scrolling, drawing, the palette and type it starts from, and what each platform reports. An implementer
 who rebuilds the window on another toolkit builds the behaviour written here.
 
 Values written "(fixed, toolkit)" are the toolkit's own and no nexus setting reaches them. Values nexus can change name
 their key with "configurable: <key>". Sizes are in points at scale 1 (the toolkit's pixels before the display's ratio).
 The toolkit does not scale its own control measures with the window's `ui_style` scale steps; nexus scales only what
-it sets itself. The build target is the toolkit v1.0.19 links; where `main`'s toolkit differs is in the differs appendix.
+it sets itself. The build target is the toolkit v1.0.23 links (77764d7c).
 
 Sources for each section are in the appendix "Sources" (11-sources).
 
 ## 11.1 Text editing: keys
 
-The prompt is a multi-line text area. The find bar, the secret dialog and the sign-in fields are one-line text fields.
+The prompt is a multi-line text area. The find bar, the ask card's and the server dialog's fields and the sign-in
+fields are one-line text fields.
 Both edit the same way. One key map serves every platform; what differs per platform is what the window rewrites
 before the toolkit sees a key (mac mode, part 10).
 
@@ -115,9 +116,9 @@ On a Mac the system's application menu (11.12) sees Command chords before the wi
 **What takes focus.** Buttons, tabs, menu items, text fields and text areas. A tab's close glyph does not.
 
 **Tab order** is the order the window's tree was built in (pre-order), not the visual order. Tab wraps within the
-innermost focus scope: an open menu or dialog is a scope, otherwise the whole window.
+innermost focus scope: an open menu or modal is a scope, otherwise the whole window.
 
-**The prompt takes the focus back.** On a desktop or tablet, while the prompt shows and no picker, dialog or find bar
+**The prompt takes the focus back.** On a desktop or tablet, while the prompt shows and no picker, modal or find bar
 holds the focus, nexus gives the focus to the prompt every frame (part 05). So Tab from the prompt has no lasting
 effect: the focus returns to the prompt by the next frame. In an AI tab a button such as "show details" therefore has
 no keyboard path, by the owner's choice (R210, R211; 10.10). On the phone layout (`focus_prompt` off) Tab does move through the list's
@@ -158,8 +159,9 @@ nexus uses three variants. Their fills come from the palette (11.10). Every corn
   stroke of 2 units, round joins and caps; an icon takes the variant's icon colour.
 
 Where nexus uses them: Ghost large for the phone list's rows, the back chevron and the strip's "+"; Ghost small for the
-account control; Ghost medium for the prompt's microphone; Primary for the sign-in card and the "Sign out" button;
-Default medium for "show details" and "Cancel"; Default large for the remote terminal's key caps.
+account control; Ghost medium for the prompt's microphone; Primary for the sign-in card (not
+vanilla); Default medium for "show details"; Default large for the remote terminal's key caps. No modal draws a button:
+a selection dialog's rows are its own lit and unlit rows (7.11) (R229).
 
 ## 11.5 Menus, popovers, modals and dialogs
 
@@ -169,28 +171,20 @@ at the top (iPad, part 07), centred across at the dialog inset from the top. The
 
 - **Opening** moves the focus to the first focusable control inside, in tree order.
 - **Escape** closes it.
-- **A primary press outside the content closes it.** The press lands on the cover, which is outside both the dialog
+- **A primary press outside the content closes it.** The press lands on the cover, which is outside both the modal's content
   and the window node nexus opened it from.
 - Tab and Shift-Tab cycle inside it and never leave.
-- It has no scrolling and no maximum height. A taller card runs past the window's edge.
-- It plays no sound. Every sound around a dialog is nexus's own (part 09).
+- It has no scrolling and no maximum height. A taller card runs past the window's edge; nexus caps and scrolls its
+  own cards where they need it (7.11).
+- It plays no sound. Every sound around a modal is nexus's own (part 09).
 
-**Dialog** (the sign-out and account dialogs). A modal holding a card:
-
-- the card is `dialog_width` wide (configurable: `ui_style.dialog_width`), fill `bg1`, a 1-point `line3` border,
-  corners `message_card.radius` (R020), no shadow;
-- a header row: padding 8 by 10, fill `bg2`, a 1-point `line1` rule below, the title in the heading role (cut, not
-  wrapped), and at its right a Ghost small close button with a 12-point close icon;
-- a body column with padding 10 and gap 10 (fixed, toolkit).
-
-The logout question is not this toolkit dialog but a policy modal: the question alone, Enter yes, Escape no (R114;
-see 7.10).
-
-**Menu inside a dialog** (the account dialog's list). Rows are 26 high with padding 8 across and gap 6: a 12-point
-check column (`accent` check for the current account), a body-role label that never wraps, then space. Fill: clear at
-rest, `accentWeak` on hover or keyboard focus, a quarter of the way from `accentWeak` to `accent` when pressed, with no
-easing. Labels are `text1`, `text4` when disabled. nexus cuts long labels itself (part 07). Inside a dialog the
-toolkit gives the menu no arrow keys: Tab reaches its rows and Enter or Space chooses one.
+**Dialog.** Not drawn by vanilla (R229). The toolkit's dialog (a header with a title and a close button over a body
+column) and its menu inside a dialog (rows reached by Tab, chosen by Enter or Space, no arrows) are never used: every
+list modal is nexus's selection dialog (7.11) and every question or field is nexus's rounded modal (7.10), each drawn in
+the modal layer above. A guard test refuses any toolkit dialog in the window (to be added: v1.0.23 has none). What
+nexus still takes from the toolkit for its modals is the layer above: the cover, the centring or top placement, the
+focus scope, Escape and the press outside (which the selection dialog swallows, 7.3). The toolkit modal's lack of
+scrolling does not reach the selection dialog, which scrolls its own rows (7.11).
 
 **Popover** (the account menu under its control). Placed below the control's bottom-left, flipped above if it does not
 fit, slid to stay on screen. Fill `bg2`, a 1-point `line3` border, corners `message_card.radius` (R020), no shadow,
@@ -278,12 +272,12 @@ The Dashboard is an HTML page in the toolkit's page view. nexus passes the page 
   along the top, down the right side. Where the perimeter is not a whole number of patterns, a seam shows at that
   start point.
 - **Corners of controls**: every control nexus draws is rounded (R020): buttons, fields and controls inside a card at
-  `message_card.selected_radius`; dialog cards and popovers at `message_card.radius`; tab fills and the focus ring at
+  `message_card.selected_radius`; modal cards and popovers at `message_card.radius`; tab fills and the focus ring at
   `tab_style.selected_radius` × k (part 03).
 - **The text area's box** (the prompt): padding 4 above and below and 6 at the right; a 1-point border on the right,
   top and bottom that nexus leaves invisible; nexus removes the left padding and border and draws the prompt's own
   rounded box around it (part 05). Its height is rows × line height + 10. It scrolls up and down, never across.
-- **A text field's box** (the find bar, dialogs): the button heights of 11.4 (medium 26, large 30), padding 6 across
+- **A text field's box** (the find bar, a modal's field where nexus does not draw its own pill): the button heights of 11.4 (medium 26, large 30), padding 6 across
   and none above or below, a 1-point border, fill `bg2` (`bg1` disabled). Border: `accent` while focused, `line3` on
   hover, `line2` at rest, `line1` disabled. The value scrolls along its line to keep the caret in view.
 - **Placeholder** text is `text4`.

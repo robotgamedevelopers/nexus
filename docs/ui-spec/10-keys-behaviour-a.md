@@ -68,10 +68,12 @@ with no keyboard; with one attached it takes the macOS chords (R017).
 | Command-L | Alt-L | type `/load` | `archived_sessions`: Load, on an AI tab only; `/load` is the same (R152, R219; 7.17) | `window_keys` |
 | Command-Escape | Alt-Escape | type `/stop` | `stop` (R158; 10.17) | `window_keys` |
 | Command-H | Alt-H | Hide mode row (7.18, 7.20) | `hide_mode`: toggle hide mode for every AI tab (R097) | `hide_mode_keys` |
-| Command-Shift-/ (shown ⌘⇧?) | Alt-Shift-/ | type `/help` | `help`: open the help sheet; never closes it | `help_keys` |
 | none shipped | none | none | `reload_dashboard`: reload the sprint tab's page | `reload_dashboard_keys` |
 
 Build this: Command-Shift-+ zooms in on Linux as on the other desktops.
+
+No key opens the help sheet; `/help` does (R228). Command-Shift-/ is unbound, and there is no `help` action or
+`help_keys` setting.
 
 | key | value |
 |---|---|
@@ -242,7 +244,7 @@ path" marks a gap to fill, not a key to add.
 2. The lock card (iOS): it hides the window (7.6).
 3. The session menu: it closes silently, back to the tab it opened on (R187; 7.16).
 4. A modal, the topmost (R177): `sounds.cancel`, then it closes. Order: the help sheet; a policy modal (its no;
-   7.10); Load (7.17); the secret ask or vault; the server dialog; the account dialog or account card; the account selector
+   7.10); Load (7.17); the secret ask or vault; the server dialog; the accounts list or account card; the account selector
    (signed-out card, account picker) or the model or effort picker.
 5. A tab drag: cancelled, the tab where it was (R160).
 6. The find bar: it closes, the prompt focused (7.21).
@@ -259,7 +261,7 @@ shows. Then: the lock card (7.6); the session menu (7.16); the help sheet, which
 modal (plain Enter answers it; 7.10); Load (7.17), which takes every key; the Disconnected card (7.3, R119); the account picker's rows (`ui_keys.previous`,
 `next`, wrapping); the transcript's copy (10.4); a picker or the account selector (its bindings; all else taken); the
 frame's bindings (the window's, then the AI tab's, the selection's and the find bar's; a later binding of a chord
-replaces an earlier one); the focused field or page (the prompt 5.7, a dialog's field, the board, a shell).
+replaces an earlier one); the focused field or page (the prompt 5.7, a modal's field, the board, a shell).
 
 | key | value |
 |---|---|
@@ -269,7 +271,7 @@ replaces an earlier one); the focused field or page (the prompt 5.7, a dialog's 
 ## 10.12 The prompt's focus
 
 On an AI tab the prompt takes the focus every frame, so the person can always type, unless a picker is the prompt's
-input, the secret ask or account dialog shows, the find bar is open, the person put the focus elsewhere (a tap outside
+input, the secret ask, the server dialog or the accounts list shows, the find bar is open, the person put the focus elsewhere (a tap outside
 on a touch screen, a click on AI text), or `focus_prompt` is false (the phone form, fixed). It comes back with a
 double-click quote, the selection's dismiss, the find bar's close and, on a touch screen, the next key typed. Tab from
 the prompt therefore moves nothing for long (11.3).
@@ -277,7 +279,7 @@ the prompt therefore moves nothing for long (11.3).
 ## 10.13 What passes over a modal
 
 What each card lets through, keys and pointer, is 7.3 (the account selector's binding list is fixed). A press outside
-the session menu closes it. The overlay hotkey always works. A dialog never moves native focus (R174).
+the session menu closes it. The overlay hotkey always works. A modal never moves native focus (R174).
 
 ## 10.14 The overlay hides by itself
 

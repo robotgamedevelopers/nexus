@@ -7,7 +7,7 @@ how they like it."
 
 This specification describes vanilla nexus, the window as the repository ships it, completely enough to rebuild it and
 then change it (R206). A fork or a person's customization may change any of it (R209). The target is the newest ruling
-where one speaks, else live v1.0.19 (R207, R208). Workflow counts as much as look: keys, queues, notifications,
+where one speaks, else live v1.0.23 (R207, R208). Workflow counts as much as look: keys, queues, notifications,
 sessions and sounds are all a person's to shape.
 
 This part owns no values. It states the rules that hold across the window and names keys; each value is written once,
@@ -72,7 +72,13 @@ It and everything painted in it are rounded (R112). A confirm modal is a Starlar
 caret's orange (R115). Escape backs out of any modal with `sounds.cancel`, once, on the key (R177, R179). A card with no
 cancel holds its tab and, like a menu, is not a modal (glossary).
 
-Example: what every modal shares (part 07); the toolkit's dialogs (see 11.5).
+Every modal is one of two things (R229). A list is the selection dialog, the model picker's card: it scrolls, wraps,
+Up and Down move the light, Enter picks, Escape cancels, and it sounds as the picker does. A question, or a request for
+a value, is the one rounded modal, with a field where it needs one. No toolkit dialog (a title bar, a close box,
+buttons) is drawn, and a guard test refuses any modal that is not one of the two.
+
+Example: what every modal shares, the selection dialog and the rounded modal (part 07); the toolkit's modal layer
+nexus draws them in (see 11.5).
 
 ### 0.2.6 No square edges
 
@@ -80,7 +86,7 @@ Every shape the window draws (bubble, card, menu, row highlight, pill, lamp, fie
 where two shapes join, as a menu and its tab, the join is rounded inside and out (R020, R021, R137, R138). Divider
 lines are not shapes.
 
-Build this: the toolkit's dialogs and controls, a menu's lit end rows, the session menu with its tab as one bubble, the
+Build this: the toolkit's controls, a menu's lit end rows, the session menu with its tab as one bubble, the
 transcript panel's upper corners, Markdown table cells and text highlights are rounded.
 
 Example: corner radii (part 03); the toolkit draws square (see 11.9).
@@ -138,7 +144,7 @@ Example: the session menu (part 07).
 
 Every action has a key, and the keyboard is the first way (R019, R159). Pointer and touch are second ways: dragging is
 never the only way, and a click never does what no key does (R072). Pop-ups open at once. The model and effort keys
-pressed again step to the next choice; the help key does nothing while help is open. Typing in an open picker or menu
+pressed again step to the next choice. Typing in an open picker or menu
 filters its list (R159), the session menu excepted (7.16).
 
 nexus's own chords use Command (Alt on a PC), never Control (R162). The exceptions are deliberate (R164; 10.1): with
@@ -279,20 +285,19 @@ Example: how a change goes live (see 1.6).
 ### 0.5.3 The person's layer sits over the shipped defaults
 
 A person's changes live in their layer (glossary), merged over the shipped config, which is never written. The window's
-validator checks each change first. A value it cannot take is refused with the reason, the last good stays, one line
-on screen says why (`ui_text.policy_refused`, part 02) until the next key, the reason returns to whoever applied it,
-and it is tried again when its files change (R200). Every change is logged (when, who asked, which AI, from what to
-what) and undone one step at a time.
+validator checks each change first. A value it cannot take is refused with the reason and the last good stays. Nothing
+in the window shows the refusal: the reason goes to the log and to the AI that asked for the change (with no
+requester, to the log only), and it is tried again when its files change (R200, R220; words in part 02). Every change
+is logged (when, who asked, which AI, from what to what) and undone one step at a time.
 
 Example: undo and history (see 1.7).
 
 ### 0.5.4 What is locked, and what is only a default
 
 The owner's rules are not locked text; a change to vanilla keeps every behaviour he set unless he rules otherwise
-(R201). "Prompts and sending" and its "Stopping" item are LOCKED for vanilla's defaults (R043, R044); they never stop a
-person changing their own window. Defaults such as the hotkey-only window are not locks (R005, R018).
-
-Build this: the person's layer refuses a value only as invalid, never as locked.
+(R201). "Prompts and sending" and its "Stopping" item are LOCKED for vanilla's defaults (R043, R044). Defaults such as
+the hotkey-only window are not locks (R005, R018). The `nexus_ui` tool refuses a change to the locked keys listed in
+1.8, as well as an invalid value (R222); a fork may change the list.
 
 Example: what is locked (see 1.8).
 
@@ -300,7 +305,7 @@ Example: what is locked (see 1.8).
 
 Each kind of thing (modal, menu, bubble, bar, indicator, cue) has one generic C++ builder; Starlark declares each
 instance's words, rows, order, colours, keys and sounds (R189, R113, R198). Adding a confirm, a menu or a bubble is a
-Starlark edit. The help sheet's groups, the command table and the bindings are Starlark already; the field modals may
-join the shared card in v2 (R202).
+Starlark edit. The help sheet's groups, the command table and the bindings are Starlark already; every modal is the
+selection dialog or the rounded modal, the ones with a field included (R229, superseding R202's wait for v2).
 
 Example: the modal declared in `window.star` (part 07).

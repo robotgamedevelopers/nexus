@@ -153,8 +153,8 @@ line draws as one Body label in the status tone; `switch_email_ink` is read only
 ### 4.3.4 Problem line
 
 The window's own one-line answer under the transcript: why a prompt was not sent, a command's local answer, a link or
-upload failure, a refused live settings edit (`ui_text.policy_refused`), "This tab shows no session that can be
-archived." It is not a transcript entry. Notice look; several from one press join with line feeds. It ends on the
+upload failure, "This tab shows no session that can be archived." A refused live settings edit is never one: it draws
+nothing in the window (R220; 2.7). It is not a transcript entry. Notice look; several from one press join with line feeds. It ends on the
 person's next key down in an AI tab that is not a modifier alone, before the key is handled, so a line that key writes
 still shows.
 

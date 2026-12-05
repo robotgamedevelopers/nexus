@@ -64,7 +64,7 @@ to open sign-in…", "Signing in to …"); each states nothing (R123).
 | (fixed) server-machine | Open nexus on the server machine to sign in to `<account>`. (" Your draft is kept." when a row was chosen) |
 | (fixed) did-not-finish | The sign-in to `<account>` did not finish. Retry /account for this account. |
 
-`sign_in_title` titles the account dialog when it picks a slot. `sign_in_action` and `sign_in_hint` belong to the older
+`sign_in_title` names the `/account` card (7.11) but is not drawn: the card's heading is `account_title`. `sign_in_action` and `sign_in_hint` belong to the older
 sign-in card, shown only with `centered_account_menu` false (vanilla ships true). `sign_in_locked` to
 `sign_in_callback_gone` say why a clicked account's page did not open, tested in table order. `<account>` is the
 account's label, else its name.
@@ -122,8 +122,8 @@ system-reason is the line inside the operating system's own authentication dialo
 
 ## 2.4 Accounts
 
-`/account` opens the account dialog: the AI's signed-in accounts plus a row to log in to another. `/account <email>`
-switches to one (R153). `/logout` asks, then logs the AI out of its account. The
+`/account` opens the `/account` card (7.11), the AI's linked accounts; the touch account menu's accounts list (7.12)
+is the AI's signed-in accounts plus a row to log in to another. `/account <email>` switches to one (R153). `/logout` asks, then logs the AI out of its account. The
 account words say "log in" and "log out", never "sign in" or "sign out" for an account (R124; owner's wording,
 2026-12-02).
 
@@ -142,8 +142,9 @@ account words say "log in" and "log out", never "sign in" or "sign out" for an a
 | (fixed) no-such-account | No account `<typed>` here. This AI has no accounts. / Accounts: `<rows joined by ", ">` |
 | (fixed) caption | Account · `<label or name>`; auto: Account · `<mode>` ( (`<label>`)); none: Account · None |
 
-`account_title` is the dialog's title and the signed-out card's first row; `no_linked_accounts` its only row with no
-accounts; `no_signed_in_account` its line with none signed in; `sign_in_another` its last row. The next three are
+`account_title` heads the accounts list and the `/account` and signed-out cards; `no_linked_accounts` is the `/account`
+card's only row with no accounts; `no_signed_in_account` the accounts list's line with none signed in, and
+`sign_in_another` its last row. The next three are
 problem lines off an AI tab, while disconnected, or with no rows. An account labelled the same as the auto row reads
 auto-clash. The caption shows under the tab strip only with `centered_account_menu` false, so not in vanilla.
 
@@ -165,7 +166,7 @@ buttons, no smaller line and no close box (R114).
 | (fixed) finish-selecting | Finish selecting the account before logging out. |
 | (fixed) use-enter | Use Enter in the AI prompt to log out. |
 
-Build this: every account line says "log out" where v1.0.19 says "sign out" (the words above).
+Build this: every account line says "log out" where v1.0.23 says "sign out" (the words above).
 
 **Limit choice.** When the AI's model runs out of credits, a panel under the transcript asks what to do. Its two
 buttons name their keys as the help sheet prints them (`limit_choice_keys`, part 10), two spaces before the key.
@@ -428,7 +429,7 @@ renewal deferred. Kept, because silence would hurt: what the person sent that wa
 asked for that did not happen (2.7), a login that will end or cannot be renewed, and the account-switch, compaction and
 out-of-credits bubbles (2.9). No line says only that something was a command or was not sent (R096).
 
-Build this: the server lines v1.0.19 writes into the transcript go to the server log only (R095).
+Build this: the server lines v1.0.23 writes into the transcript go to the server log only (R095).
 
 ## 2.11 Find bar
 
@@ -673,9 +674,9 @@ for Command-Enter on a draft of exactly "/logout".
 
 ## 2.21 Help sheet
 
-Command-? opens the help sheet, a card over the whole window listing slash commands and keys in groups (R125, R126;
-layout and key names in part 07). Escape closes it. The shipped config has no `help` key: every `help.*` value is the
-Starlark default. The title is `version_format` with the running version ("nexus v1.0.19"), else `help.title` (R127).
+`/help` opens the help sheet, a card over the whole window listing slash commands and keys in groups (R125, R126;
+layout and key names in part 07); no key opens it (R228). Escape closes it. The shipped config has no `help` key: every `help.*` value is the
+Starlark default. The title is `version_format` with the running version ("nexus v1.0.23"), else `help.title` (R127).
 The intro is `help.intro` when set, else `intro`, whose keys part with `hold_on_enter` true (shipped) is
 `intro_hold`: on macOS "return queues, ⌘ return sends.", on Linux and Windows "Enter queues, Alt+Enter sends.".
 `more_title` heads a last group for rows no group takes (empty in vanilla). The help lists use, not configuration
@@ -730,7 +731,7 @@ rows: parts 07 and 10). The texts are Starlark literals.
 | key | words |
 |---|---|
 | `window.star:keyrow.send_now/force_send/hold` | hold_on_enter true: Send queue; Force full send; Add prompt to queue. false: Send prompt; Add prompt to queue |
-| `window.star:keyrow.essentials` | stop: Stop AI; escape: Close menu or hide nexus; overlay: Show or hide nexus; help: Show help |
+| `window.star:keyrow.essentials` | stop: Stop AI; escape: Close menu or hide nexus; overlay: Show or hide nexus (no help row: no key opens help, R228) |
 | `window.star:keyrow.ai` | model, effort: Choose `<kind>`; prompt_history: Prompt history (empty prompt); account_switch: Switch account (empty prompt); picker: Move, pick or close menu; complete: Complete model or effort; limit_account: At limit: other account; limit_model: At limit: other model; account_shortcut: Account: `<command>`; account_picker_shortcut: Account menu: `<command>` |
 | `window.star:keyrow.tabs` | tab_select: Go to tab 1 to `<n>` (else Go to tab by number); tab_step: Previous or next tab; session_new: New session with this AI; session_archive: Archive session; session_step: Session menu: previous or next; terminal_open: Open terminal; tab_close: Close terminal; tab_move: Move tab left or right; dashboard_reload: Reload dashboard; tab_type: Open / Close / Run `<title>` |
 | `window.star:keyrow.conversation` | session_load: Load session (listed first in Conversation) |

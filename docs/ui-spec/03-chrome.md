@@ -20,7 +20,8 @@ AIs, terminals), each its own strip. The **idiom** is `"desktop"`, `"pad"` or `"
 2. The window checks each value. A key of `ui_style`, `ui_colors`, `ui_text`, `ui_keys`, `ui_flags`, `ui_fonts` or
    `ui_scroll` that this build's `config.json` did not ship is refused (the retired `ui_flags.hide_on_blur` alone is
    allowed and ignored). Every `ui_style` value is a number from 0 to 4096, narrower where stated. A refused
-   description keeps the last good one, and the window says so (2 owns `ui_text.policy_refused`).
+   description keeps the last good one, and the window draws nothing about it: the reason goes to the log and to the
+   AI that asked for the change only (R220; words in 2.7).
 3. The built-in fallbacks of the seven `ui_*` groups are generated from `config.json` at build time. `tab_style`,
    `overlay_opacity` and the clock's names have hand-written fallbacks, reached only when the policy gives no value;
    each equals the shipped value.

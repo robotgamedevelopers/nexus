@@ -211,14 +211,15 @@ session close.
 |---|---|---|
 | copy of the selected AI text, the transcript's pointer selection, a quote in the prompt (copy or cut), or `copy_message_keys` | the clipboard write succeeded; not a repeat | `copy` |
 
-**Modals** (07). Build this: every modal plays the same pair of cues, chosen by no modal (R179).
+**Modals** (07). Build this: every modal plays the same pair of cues, chosen by no modal (R179). Every selection dialog
+sounds as the model picker does (R229).
 
 | event | condition | slot |
 |---|---|---|
-| back out of any modal: Escape, or a press outside it (help sheet, ask card and vault, server dialog, account dialog and card, selector cards and pickers, policy modals, Load) | a modal with a cancel; not a repeat; no input method composing (R177) | `cancel` |
-| accept in any modal: Enter on a policy modal (/logout's question), a load in Load (7.17), the server dialog's Enter, a secret given, a vault name opened, a pick in the account dialog, a model, effort or `/select` pick, an account popover pick | a modal whose `accept_cue` is `"select"` (archive) plays `select` instead (R217); an action with its own cue (`own_cue`) plays only that | `confirm` |
-| a selector card, the account popover or the ask card appears | the first frame it shows | `dialog` |
-| the lit row of a selector, picker or the account popover moves | the card was already showing and the light moved (R185) | `step` |
+| back out of any modal: Escape, or a press outside a rounded modal (the help sheet; the selection dialogs: selector cards, pickers, Load, the accounts list, the vault's names; the rounded modals: ask card, the vault's other pages, server dialog, policy modals) | a modal with a cancel; not a repeat; no input method composing (R177) | `cancel` |
+| accept in any modal: Enter on a policy modal (/logout's question), the server dialog's Enter, a secret given; a pick in any selection dialog (a load in Load, a vault name opened, a pick in the accounts list, a model, effort or `/account` pick); an account popover pick | a modal whose `accept_cue` is `"select"` (archive) plays `select` instead (R217); an action with its own cue (`own_cue`) plays only that | `confirm` |
+| a selection dialog (selector card, picker, Load, accounts list, vault names), the account popover or the ask card appears | the first frame it shows | `dialog` |
+| the lit row of a selection dialog or the account popover moves | the card was already showing and the light moved (R185) | `step` |
 
 The help sheet opening, the lock card and the Disconnected card play nothing; a card with no cancel plays nothing on
 Escape.
@@ -233,13 +234,13 @@ Escape.
 | Escape out of it | | `menu_close` (silent, R187) |
 | the touch account menu opens (double-tap) | iOS and Android | `open` |
 | its lit row changes | the finger moved to a new row | `step` |
-| another account picked | a key's row plays its binding's cue; the sign-in row opens the account dialog | `confirm` |
+| another account picked | a key's row plays its binding's cue; the sign-in row opens the `/account` card | `confirm` |
 
 The session menu opens with the tink, steps only on a move, sounds every pick and is silent on Escape (R184 to
-R187). A key the open session menu passes on (Command-N, Command-W, help, tab keys) plays its own cue.
+R187). A key the open session menu passes on (Command-N, Command-W, tab keys) plays its own cue.
 
 **No cue:** an AI's turn starting, working, finishing or failing; a reply arriving; a key repeat; a window command; a
-refused send; Command-W where nothing closes; the help sheet opening; Load opening and its light moving (7.17).
+refused send; Command-W where nothing closes; the help sheet opening.
 
 ## 9.6 Playing a cue
 

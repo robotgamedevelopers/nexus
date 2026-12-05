@@ -135,9 +135,9 @@ The first part of a key is one of the window's top-level config keys: exactly th
 `process_wall`, `credits` and the rest) are refused: "\"<part>\" is not a setting of the window. The window's
 settings are: ...". Server behaviour is server policy, applied on the server's machine.
 
-**The whole-map trap.** 26 window keys are not in `config.json`; their default is the second argument of
+**The whole-map trap.** 25 window keys are not in `config.json`; their default is the second argument of
 `config.get` in `window.star`: `account_auto_label`, `account_picker_keys`, `account_shortcuts`, `clear_draft_keys`,
-`command_help`, `help`, `help_keys`, `hide_mode_keys`, `limit_choice_keys`, `lock_idle_minutes`, `modals`, `phone`,
+`command_help`, `help`, `hide_mode_keys`, `limit_choice_keys`, `lock_idle_minutes`, `modals`, `phone`,
 `prompt_commands`, `prompt_selection_shortcuts`, `reload_dashboard_keys`, `reorder_tabs`, `repeating_keys`,
 `session_menu_passes`, `show_tabs`, `tab_groups`, `tab_navigation`, `tab_navigation_wrap`, `tab_reorder`, `tab_types`,
 `transcript_scroll_keys`, `window_keys`. Setting one sub-key of these replaces the whole default with a one-entry map,
@@ -294,7 +294,7 @@ nexus_ui {"action": "set", "key": "window_keys", "who": "sam", "value": "{\"Comm
 
 (The answer's map has its keys in sorted order.) From the next frame Command-K opens a terminal tab on every tab
 (`Command` is each platform's command modifier, part 10), and `/help` lists it beside Command-T. Other key sets
-(`clear_draft_keys`, `help_keys`, `find_keys`, `account_shortcuts`, ...) and single `ui_keys` work the same way; a
+(`clear_draft_keys`, `find_keys`, `account_shortcuts`, ...) and single `ui_keys` work the same way; a
 locked one (`ui_keys.submit`, `hide_mode_keys`, 1.8) is refused. A binding to something no setting offers (Command-K
 types `/info`) needs a Starlark rule using the window's `replace_draft` command; a missing command is a code change.
 `"Command+Kay"` is refused; `"open_terminals"` is accepted and binds nothing. Vanilla: add `("Command+K",

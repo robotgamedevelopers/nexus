@@ -77,7 +77,7 @@ the prompt limit with `ui_text.prompt_failure` (5.3).
 - **new_session**, **archive**, **Load**: 10.3.
 - **open_terminal** adds a terminal at the end of the terminals and shows it; a shell that cannot start takes its tab
   away, having said why.
-- **hide_mode** toggles hide mode for every AI tab (4.6). **help** opens the help sheet from any tab. **reload_dashboard**
+- **hide_mode** toggles hide mode for every AI tab (4.6). No key opens the help sheet; `/help` does (R228). **reload_dashboard**
   reloads the sprint tab's page, on that tab only.
 - **scroll_transcript**, **output_selection**, **copy_message**: 10.4.
 - **Double-click quote** (double tap on touch): the whole block is quoted into the prompt, an AI block as its

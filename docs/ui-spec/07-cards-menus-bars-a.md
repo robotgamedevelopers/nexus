@@ -13,7 +13,10 @@ a text field stands at the window's top instead, centred across, above the on-sc
 (`ui_flags.mobile_top_dialogs`).
 
 Every modal and every card is one kind of thing: a rounded card nexus draws, its content declared by policy where it is
-a question (R112, R113, 7.10). A card records its kind when drawn; the kinds Escape backs out of are the modals.
+a question (R112, R113, 7.10). A modal is one of two: a list is the selection dialog (7.11, the model picker's card and
+keys), and a question, or a request for a value, is the rounded modal (7.10), with a field where it needs one (R229).
+The toolkit's dialog (a title bar, a close box, buttons; 11.5) is never drawn, and a guard test refuses any modal that
+is not one of the two. A card records its kind when drawn; the kinds Escape backs out of are the modals.
 
 | key | value |
 |---|---|
@@ -29,7 +32,7 @@ role at `message_card.text_size` (line height `ui_style.display_line_height` × 
 wrapped; later lines are Body or BodySmall in the same ink.
 
 Build this: every shape in a card is rounded, never square (R020, R112): the card at `message_card.radius`, and every
-row, button, field and close box painted inside it at `message_card.selected_radius`.
+row, field and key pill painted inside it at `message_card.selected_radius`.
 
 **Dim.** Under a card that dims, black at `message_card.backdrop_opacity` covers the window from the strip's bottom
 down; the strip stays clear and clickable. The help sheet dims the whole window at `help.dim`. The lock card has no
@@ -57,13 +60,14 @@ Escape backs out one context at a time, the overlay last (R160); the one order i
 
 | card | keys that reach it | pointer |
 |---|---|---|
-| account selector family | only `select_tab`, `account_action`, `account_picker`, `account_menu`, `help` bindings; other keys, text and paste are taken | the card and the strip; wheel on the card; the rest swallowed |
-| ask card, vault, server, accounts dialog, policy modal, Load (7.17) | the card's own; no window binding | the card; a press outside backs out (11.5) |
+| account selector family | only `select_tab`, `account_action`, `account_picker`, `account_menu` bindings; other keys, text and paste are taken | the card and the strip; wheel on the card; the rest swallowed |
+| the selection dialogs beyond the account selector family and the pickers (7.19): Load (7.17), the accounts list (7.12), the vault's names (7.8) | the dialog's own (7.11); no window binding | the card; wheel on the card; the rest swallowed, as on the pickers (R229) |
+| rounded modals: ask card, the vault's other pages, server, policy modal | the card's own; no window binding | the card; a press outside backs out |
 | help sheet | its scroll keys and Escape | none, except a finger on its close box |
 | Disconnected card | plain Escape, `select_tab`, `open_terminal`, `close_terminal`, `close_tab`, `stop` | the strip only |
 | lock card | `ui_keys.confirm`, `ui_keys.dismiss` | the card |
 
-A dialog never moves native keyboard focus out of the overlay's window (R174).
+A modal never moves native keyboard focus out of the overlay's window (R174).
 
 ## 7.4 Shared values
 
@@ -162,6 +166,7 @@ title bar, close box or reveal.
 **Keys inside.** Typing goes to the field. `ui_keys.confirm` (press only) gives; a paste gives at once (fixed). The
 value is trimmed of spaces and of matched quote pairs ("…", '…', \`…\`, “…”, ‘…’; fixed), repeatedly; if anything is
 left it is submitted and the card goes that frame (R121); a code the server turns down asks again; empty does nothing.
+The ask card is the rounded modal (7.10) with a field: the pattern every modal that asks for a value follows (R229).
 **Closes.** Giving; Escape; a press outside. **Sounds.** `sounds.dialog` on show; `sounds.confirm` on give;
 `sounds.cancel` on back out.
 
@@ -171,37 +176,44 @@ The account's stored secrets, opened by `/secrets` (not listed in help). `/secre
 one; `/secrets set NAME` is the ask card with `ui_text.vault_enter_value`. A bad form says `ui_text.secrets_usage`; no
 vault, `ui_text.secrets_needs_account`.
 
+No page is a toolkit dialog: no title bar, no close box, no buttons (R229).
+
+- **Names** is the selection dialog (7.11): heading vault-title ("account: what", `what` being `ui_text.vault_title`),
+  then a row per name in the server's order, the first lit at opening; none, `ui_text.vault_empty` as its one line. It
+  scrolls and wraps as every selection dialog does.
+- **Read**, **Waiting** and **Message** are the rounded modal (7.10): the heading vault-title with the name (Read) or
+  `ui_text.vault_title`, then on Read the value as "••••••••" (fixed) with `ui_text.secret_reveal` under it as a line,
+  not a button: holding a press on the card shows the value while held. Waiting has the heading alone; Message one of
+  `ui_text.vault_failed`, `vault_unavailable` or `vault_save_failed`.
+
 ```
- +------------------------------------+
- | rowan: Secrets                [x]  |   title "account: what", close box
- | ( GH_GATE_TOKEN )                  |   a button per name, server order
- | ( OPENAI_KEY    )                  |
- +------------------------------------+
+ +==================================+
+ ||        rowan: Secrets          ||   heading (Display), selection dialog
+ ||     ( GH_GATE_TOKEN )          ||   lit row
+ ||        OPENAI_KEY              ||
+ +==================================+
 ```
 
-A dialog `ui_style.dialog_width` wide over the dim, with the outline (look per 11.5, rounded per 7.2). `what` is the
-name or `ui_text.vault_title`. Pages: Waiting (title only); Names (one button per name, the selected one focused; none:
-`ui_text.vault_empty`); Read (a `ui_text.secret_reveal` button that shows the value while held, else "••••••••",
-fixed); Message (`ui_text.vault_failed`, `vault_unavailable` or `vault_save_failed`). A long list grows with no scroll
-(11.5).
-
-**Keys inside.** Names: `ui_keys.previous` / `ui_keys.next` move, wrapping, press only (fixed); `ui_keys.confirm` opens
-the name. The reveal on the Read page has no key (R210; 10.10).
-**Closes.** Escape, the close box, a press outside, the tab's AI changing, a write saved. **Sounds.** `sounds.dialog`
-on show; `sounds.confirm` on opening a name; `sounds.cancel` on back out.
+**Keys inside.** Names: the selection dialog's keys (7.11): Up / Down move the light, wrapping; Enter opens the lit name;
+Escape backs out. Other pages: Escape backs out; Enter does nothing. The reveal has no key (R210; 10.10).
+**Closes.** Escape, a press outside a rounded page, the tab's AI changing, a write saved. **Sounds.** The selection
+dialog's on Names (7.11: `sounds.dialog` on show, `sounds.step` on a move, `sounds.confirm` on opening a name,
+`sounds.cancel` on Escape); `sounds.cancel` on backing out of another page.
 
 ## 7.9 Server dialog (iOS, Android)
 
 Asks which server to connect to, at launch when no `--server`, client config or kept server names one, and from the
-`ui_text.change_server` control under the status line while a server is kept. Desktops never show it.
+`ui_text.change_server` control under the status line while a server is kept. Desktops never show it. It is the rounded
+modal (7.10) with a field, the ask card's pattern (7.7), at the window's top (`ui_flags.mobile_top_dialogs`); no title
+bar, close box or buttons (R229).
 
 ```
- +------------------------------------+   top of the window on a phone
- | Server                        [x]  |   ui_text.server_title
- | Your login on the machine ...      |   ui_text.server_description, Body
- | ( you@your-mac.tailnet.ts.net )    |   field, email kind
- | (problem, BodySmall, notice tone)  |
- +------------------------------------+
+ +====================================+   top of the window on a phone
+ ||             Server               ||   ui_text.server_title, Display, centred
+ ||  Your login on the machine ...   ||   ui_text.server_description, Body
+ ||  ( you@your-mac.tailnet.ts.net ) ||   pill field, email kind
+ ||  (problem, BodySmall, notice)    ||
+ +====================================+
 ```
 
 One field, email kind (an @ key, no auto capitals), focused, holding the kept server or what is typed, placeholder
@@ -210,13 +222,14 @@ One field, email kind (an @ key, no auto capitals), focused, holding the kept se
 **Keys inside.** Typing clears the problem. `ui_keys.confirm` (press only) checks the address: a good one is kept and,
 the first time, starts the link and closes; a change while linked is kept for the next launch; a bad one stays with its
 reason. `ui_text.change_server` has no key (R210, R211; 10.10).
-**Closes.** Backing out (Escape, close box, press outside) closes only when a server is kept; with none it opens again
+**Closes.** Backing out (Escape, press outside) closes only when a server is kept; with none it opens again
 next frame. **Sounds.** `sounds.confirm` on Enter; `sounds.cancel` on back out.
 
 ## 7.10 Policy modals: archive_session and logout
 
 Every question the window asks is one card declared in Starlark (`modals` in window.star, each declaration over the
-defaults) and drawn by one piece of code (R113). The card is the selector card without a face,
+defaults) and drawn by one piece of code (R113). This card is the rounded modal: every question in the window, and
+every request for a value (with a field, as the ask card 7.7 and the server dialog 7.9), is drawn as it (R229). The card is the selector card without a face,
 `message_card.selector_width_em` wide, over the dim, with the outline; its title in Display (centred by `title_align`,
 or "left"), its lines in Body, `{ai}`, `{account}` and `{session}` filled by the window. A modal is the question
 alone: it has no buttons and no close box, and nothing on the card confirms (R114, R221). A declaration cannot give a
@@ -255,10 +268,13 @@ Shipped declarations:
 | `modals.archive_session` | `action` "archive_session", `accept_cue` "select", `open_cue` True |
 | `ui_flags.archive_clean_session_without_asking` | true |
 
-## 7.11 Account picker (the `/account` card and the signed-out card)
+## 7.11 Account picker (the `/account` card and the signed-out card); the selection dialog
 
 One centred list of the AI's accounts, used three ways: the signed-out card, the `/account` card, and the model and
-effort pickers (7.19). Sign-in is this picker (R122): Enter on an account switches to it, signing it in first if needed
+effort pickers (7.19). This card, with the model picker's keys, is the selection dialog: every list the window offers in
+a modal is drawn and keyed as it (R229): the pickers here and in 7.19, Load (7.17), the accounts list (7.12) and the
+vault's names (7.8). Each names its rows, its heading and what Enter does; the look, the scrolling, the wrapping, the
+keys, the pointer and the sounds are this section's. Sign-in is this picker (R122): Enter on an account switches to it, signing it in first if needed
 (R124). The card is dark: `message_card.fill` with `message_card.ink`. A switch, by the card or typed, changes only the
 session it is made in, the one the tab shows; the AI's other sessions, every other tab and the AI's default account
 keep theirs (R224).
@@ -266,7 +282,7 @@ keep theirs (R224).
 - **Signed-out card**: on an AI tab whose account needs sign-in, while it has linked accounts and has not been dismissed
   for that account and tab. Dimmed behind. Enter on a draft that is not a nexus command brings a dismissed one back.
 - **`/account` card**: Enter or Command-Enter on a draft of `/account` alone, the touch account menu's sign-in row, or
-  the accounts dialog's sign-in row. `/account <email or name>` switches with no card; a name matching none shows a line
+  the accounts list's sign-in row. `/account <email or name>` switches with no card; a name matching none shows a line
   naming the accounts and keeps the draft. `/select`, `/switch` and `/login` answer "Use /account <email>." (R153). Tab
   completes `/account ` from the linked accounts.
 - **Account picker**: `account_picker_open` on a signed-in AI; no shipped key opens it.
@@ -284,15 +300,15 @@ The card is `message_card.selector_width_em` × `ui_style.body_size` × k wide, 
 `ui_style.line_pitch` at the sides. Its face reaches `side_extension` percent past each side and `vertical_extension`
 past top and bottom, filled `message_card.fill`, corners `message_card.radius`, carrying the outline. Its height is
 capped at (window height less twice the strip) ÷ (1 + 2 × `vertical_extension`/100) (fixed), so the strip stays clear;
-a taller list is not scrolled (11.5). Rows are `message_card.row_height` Body lines tall, stretched across,
+a taller list scrolls inside the card under its heading, with no scrollbar, keeping the lit row in view (R229). Rows are `message_card.row_height` Body lines tall, stretched across,
 `heading_gap` below the heading else `row_gap` apart, the label centred. The lit row: Strong at `email_weight`, fill
 `selected_fill` at `selected_opacity` with a highlight pulse (08), corners `selected_radius`, ink `selected_ink`;
 it wraps. Unlit rows: Caption at `unselected_weight`, inverse tone, one line, never cut (11.10). No accounts: the
 signed-out card does not show; the `/account` card shows `ui_text.no_linked_accounts`.
 
 **Keys inside** (`account_picker_keys`): ArrowUp / ArrowDown light the previous / next account, wrapping; Enter picks the
-lit one; Escape backs out (the signed-out card is then dismissed for that account and tab). No other key switches the
-account (R080). With `sign_in_on_select`, every pick signs in first if needed, then switches; off, a pick only switches.
+lit one; Escape backs out (the signed-out card is then dismissed for that account and tab). The wheel scrolls the
+rows. No other key switches the account (R080). Build this: typing filters the list, in every selection dialog (R159). With `sign_in_on_select`, every pick signs in first if needed, then switches; off, a pick only switches.
 A click or tap on a row picks it; a press elsewhere below the strip is swallowed and does not close the card.
 **Closes.** A pick, Escape, the tab leaving the front, a secret ask. **Sounds.** `sounds.dialog` on show;
 `sounds.step` when the light moves (R185); `sounds.confirm` on every pick (R179); `sounds.cancel` on Escape.
@@ -309,26 +325,27 @@ percent): `ui_text.sign_in_action` with `{account}`, the email in `message_card.
 ringed in `message_card.ink` (`focused_outline_width`, inset `focused_outline_inset`) while focused. Enter or a click
 opens sign-in, keeping the draft; no Escape, no sound.
 
-## 7.12 Accounts dialog
+## 7.12 Accounts list
 
-A dialog listing the AI's signed-in accounts, the current one checked, then `ui_text.sign_in_another`, titled
-`ui_text.account_title`. It opens from the touch account menu's rows (7.18). Refused off an AI's tab
-(`ui_text.open_ai_account`) or with no roster (`ui_text.account_switch_pending`, `ui_text.connect_choose_account`).
+The selection dialog (7.11) listing the AI's signed-in accounts, the current one marked `account_menu.mark` and lit at
+opening, then `ui_text.sign_in_another`, headed `ui_text.account_title`. It opens from the touch account menu's rows
+(7.18). Refused off an AI's tab (`ui_text.open_ai_account`) or with no roster (`ui_text.account_switch_pending`,
+`ui_text.connect_choose_account`). It is not a toolkit dialog: no title bar, no close box, no menu rows (R229).
 
 ```
- +------------------------------------+
- | Account                       [x]  |
- | ✓ glenn@example.com                |
- |   Log in to a new account…         |
- +------------------------------------+
+  .  +============================+  .
+  .  ||         Account          ||  .   heading (Display)
+  .  ||  ( glenn@example.com ✓ ) ||  .   lit at opening: the current account
+  .  ||  Log in to a new account…||  .
+  .  +============================+  .
 ```
 
-Rows are `account_menu.row_height` tall (never under 44, fixed), Body, cut with "…" to the card's inside. None signed
-in: `ui_text.no_signed_in_account` alone. Row look per 11.5.
+None signed in: `ui_text.no_signed_in_account` as its one line.
 
-**Keys inside.** Tab reaches the rows, Enter or Space chooses; no arrows (11.5). Another account switches; the current
-one closes with no change; the sign-in row opens the `/account` card. **Closes.** A pick, Escape, the close box, a press
-outside, the tab changing, a secret ask. **Sounds.** `sounds.confirm` on a switch; `sounds.cancel` on back out.
+**Keys inside.** The selection dialog's (7.11): Up / Down move the light, wrapping; Enter picks; Escape backs out.
+Another account switches; the current one closes with no change; the sign-in row opens the `/account` card. **Closes.**
+A pick, Escape, the tab changing, a secret ask. **Sounds.** The selection dialog's: `sounds.dialog` on show,
+`sounds.step` on a move, `sounds.confirm` on a switch, `sounds.cancel` on Escape.
 
 ## 7.13 Limit offer
 
@@ -352,12 +369,12 @@ while a choice waits. **Sounds.** None.
 ## 7.14 Help sheet
 
 A card over the darkened whole window listing the commands and keys in grouped columns, fully modal until Escape
-(R125, R126). It opens by a `help_keys` chord from any tab (over a signed-out card too) or `/help`. If the policy gives
+(R125, R126). `/help` opens it; no key does (R228). If the policy gives
 no sheet, the line under the transcript is `ui_text.help_failed` with `ui_text.help_missing`.
 
 ```
  ##  +==================================================+  ##   whole window dimmed at help.dim
- ##  || nexus v1.0.19                  [esc] Close    ||  ##   title top left (R127), close box right
+ ##  || nexus v1.0.23                  [esc] Close    ||  ##   title top left (R127), close box right
  ##  || Type to talk to this tab's AI: ...            ||  ##   intro
  ##  || Essentials      Prompt         Conversation   ||  ##   group headings
  ##  || [⌘`] Show nexus [↩] Add ...    [/clear] Clear ||  ##   key pills, then descriptions
@@ -391,9 +408,10 @@ over its top right.
 
 **Rows.** Generated from the live bindings: one per command, one per key idea bound now, minus `help.unlisted`, sorted
 into `help.groups` in item order; empty groups dropped; leftovers form a last group `help.more_title`. Keys show as the
-keyboard prints them: Mac symbols on macOS and iPad, PC words joined by "+" on Linux and Windows (R128).
+keyboard prints them: Mac symbols on macOS and iPad, PC words joined by "+" on Linux and Windows (R128). No key opens
+the sheet, so Essentials has no "Show help" row and `/help` is unlisted (R228).
 
-**Keys inside.** `ui_keys.dismiss` (Escape) closes; the help key does nothing. ArrowUp/Down scroll one line (a row line
+**Keys inside.** `ui_keys.dismiss` (Escape) closes. ArrowUp/Down scroll one line (a row line
 plus `row_gap`); PageUp/PageDown and Space/Shift-Space a page (the viewport less a line); Home/End and
 Command-Up/Down the top / bottom; the wheel scrolls; anything else does nothing (all fixed). A mouse click does nothing,
 on the close box too; on a touch screen with no hardware keyboard a finger lifted on the close box where it went down is
@@ -401,7 +419,6 @@ Escape. **Closes.** Escape only. **Sounds.** None on open; `sounds.cancel` on cl
 
 | key | value |
 |---|---|
-| `help_keys` | ["Command+Shift+?", "Command+Shift+/"] |
 | `help.title`, `intro`, `close_text`, `version_format`, `more_title` | words: 02 |
 | `help.banner` / `help.dim` | False / 0.5 |
 | `help.sections` | [{"id": "all", "title": ""}] |
