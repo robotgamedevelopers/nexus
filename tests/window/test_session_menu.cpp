@@ -1211,6 +1211,61 @@ void commandOpensTheMenuOnTheShown() {
     }
 }
 
+// Command-Down and Command-Up open the menu with the light one step from the shown session, the tick (the shown mark)
+// still on the shown one, so with two sessions either key then Enter switches (Glenn, 2026-12-05: "always go +1 or -1
+// from the current session. This way if i have two sessions, I save a keypress, just go up (or down), then enter and it
+// switches always see"; "The tick stays on the current session."). Plants: light the shown session on opening (the
+// lit check fails); move the tick with the light (the tick check fails).
+void commandStepsFromTheShownAndKeepsTheTick() {
+    for (const bool up : {false, true}) {
+        Window w({{1, "first"}, {2, "second"}});
+        w.frames(2);
+        CHECK(w.transcriptHas("first"));
+        w.commandArrow(up);
+        CHECK(w.menuShows());
+        CHECK((w.rows() == std::vector<std::string>{"second", "first"}));
+        CHECK(w.shownRow() == std::optional<std::size_t>(1));     // the tick stays on "first"
+        CHECK(w.lit() == std::optional<std::size_t>(0));          // the light on "second", Down and Up alike
+        CHECK(w.transcriptHas("first") && !w.transcriptHas("second"));
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frames(2);
+        CHECK(!w.menuShows() && w.transcriptHas("second") && !w.transcriptHas("first"));
+    }
+}
+
+// Three sessions, the wrap as shipped (ui_flags session_menu_wrap_sessions true): from the shown bottom row Command-Down
+// lights the top, and each press steps on round; Command-Up lights the row above the shown one and wraps from the top
+// to the bottom. The tick never moves while the light does; each step plays the step cue. Plants: clamp at the ends
+// (the first wrap check fails); ship the wrap off (the setting check fails).
+void commandWrapsBothWays() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.frames(2);
+    CHECK(w.view.windowApp.surface.flags.session_menu_wrap_sessions);
+    w.commandArrow(false);                                      // "first" is shown, the bottom row
+    CHECK(w.shownRow() == std::optional<std::size_t>(2) && w.lit() == std::optional<std::size_t>(0));
+    int cues = w.cues;
+    for (const std::size_t want : {std::size_t(1), std::size_t(2), std::size_t(0)}) {
+        w.commandArrow(false);
+        CHECK(w.lit() == std::optional<std::size_t>(want) && w.shownRow() == std::optional<std::size_t>(2));
+    }
+    CHECK(w.cues == cues + 3);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(2);
+    CHECK(!w.menuShows() && w.transcriptHas("first"));
+    w.commandArrow(true);
+    CHECK(w.lit() == std::optional<std::size_t>(1) && w.shownRow() == std::optional<std::size_t>(2));
+    cues = w.cues;
+    for (const std::size_t want : {std::size_t(0), std::size_t(2), std::size_t(1)}) {
+        w.commandArrow(true);
+        CHECK(w.lit() == std::optional<std::size_t>(want) && w.shownRow() == std::optional<std::size_t>(2));
+    }
+    CHECK(w.cues == cues + 3);
+    CHECK(w.transcriptHas("first"));
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+    CHECK(!w.menuShows() && w.transcriptHas("second") && !w.transcriptHas("first"));
+}
+
 // Each press of Command-Up or Down moves the light one row, stopping at both ends as shipped (no cue then), and shows
 // nothing; a held key moves it once (bindings fire on press only); releasing Command does nothing; Enter shows the lit
 // session and closes the menu. Plants: wrap at the ends; cue a step that stays; show the lit session on each step;
@@ -2240,6 +2295,8 @@ int main(int argc, char** argv) {
     commandNMakesAndShows();
     commandNRequestsTheNewSessionCueOnce();
     commandOpensTheMenuOnTheShown();
+    commandStepsFromTheShownAndKeepsTheTick();
+    commandWrapsBothWays();
     commandMovesTheLightAndEnterShows();
     escapeAbortsAndHidesNothing();
     commandMenuIsModal();

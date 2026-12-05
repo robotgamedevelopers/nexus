@@ -22,7 +22,9 @@
 (* keyed then.                                                             *)
 (*                                                                         *)
 (* Command-Up and Command-Down (CmdKey) open the menu from the keyboard,   *)
-(* "keyed", the shown row lit; open, they move the light as Up and Down    *)
+(* "keyed", the light one step from the shown row (Down the next, Up the   *)
+(* previous: "always go +1 or -1 from the current session", Glenn,         *)
+(* 2026-12-05); open, they move the light as Up and Down                   *)
 (* do, stopping at the ends unless WrapRows; the shown row does not change *)
 (* while the light moves. Enter shows the lit row; Escape closes and       *)
 (* leaves the state as it was before the keys opened it. An open menu is   *)
@@ -76,7 +78,7 @@ EXTENDS Naturals, Sequences, FiniteSets
 CONSTANTS Order, None, WrapRows, FollowsTabStep
 
 \* WrapRows is ui_flags session_menu_wrap_sessions, read each frame: whether Up and Down wrap at the ends of the rows
-\* (shipped false: "up/down might not wrap either, i'll have to see how it feels. maybe it should not wrap. yes.").
+\* (shipped true since 2026-12-05: "let's add wrapping around"; false before: "maybe it should not wrap. yes.").
 \* FollowsTabStep is ui_flags session_menu_follows_tab_step (shipped true): whether the menu follows a Command tab key. A
 \* run checks one setting of each.
 ASSUME WrapRows \in BOOLEAN /\ FollowsTabStep \in BOOLEAN
@@ -218,8 +220,9 @@ KeyPress(k) ==
          ELSE chosen' = None /\ UNCHANGED <<phase, hovered, decided>>
     /\ Did(k, "off")
 
-\* Command-Up (k "up") or Command-Down. Closed: the menu opens, keyed, the shown row lit. Open: the light moves, as the
-\* arrows move it. Held or a tab's move: nothing. Never a pick: the shown row stays.
+\* Command-Up (k "up") or Command-Down. Closed: the menu opens, keyed, the row one step from the shown one lit, the way
+\* the key points, as an arrow steps. Open: the light moves, as the arrows move it. Held or a tab's move: nothing. Never
+\* a pick: the shown row stays.
 \* The tabs' part of a command key: a menu it opens remembers the tab as home and drops from it.
 CmdFollow ==
     /\ home' = IF phase = "closed" THEN ai ELSE home
@@ -229,7 +232,7 @@ CmdFollow ==
 CmdKey(k) ==
     /\ chosen' = None
     /\ CASE phase = "closed" /\ ai \in AIs ->
-              phase' = "open" /\ hovered' = shownRow /\ keyed' = TRUE /\ decided' = FALSE
+              phase' = "open" /\ hovered' = Stepped(shownRow, k) /\ keyed' = TRUE /\ decided' = FALSE
          [] phase = "open" -> hovered' = Step(k) /\ UNCHANGED <<phase, decided, keyed>>
          [] OTHER -> UNCHANGED <<phase, hovered, decided, keyed>>
     /\ UNCHANGED <<moving, shownOf>>
@@ -355,10 +358,14 @@ ArrowsClampUnlessWrap ==
     last.op \in Arrows /\ last.from = "open" =>
         hovered = Stepped(last.lit, IF last.op \in {"down", "cmddown"} THEN "down" ELSE "up")
 
-\* Command-Up or Command-Down on a closed menu, on an AI's tab, opens it, keyed, with the shown session lit ("so i know
-\* which session i'm using").
+\* Command-Up or Command-Down on a closed menu, on an AI's tab, opens it, keyed, with the light one step from the shown
+\* session, the way the key points (Glenn, 2026-12-05: "always go +1 or -1 from the current session"), and the shown
+\* session unchanged ("The tick stays on the current session."). The name is the property's from before, when the shown
+\* session itself was lit; the traces and the witness bind it by that name.
 CommandOpensOnTheShown ==
-    last.op \in CmdOps /\ last.from = "closed" /\ last.ai \in AIs => phase = "open" /\ keyed /\ hovered = shownRow
+    last.op \in CmdOps /\ last.from = "closed" /\ last.ai \in AIs =>
+        /\ phase = "open" /\ keyed /\ shownOf = last.shown
+        /\ hovered = Stepped(last.shown[last.ai], IF last.op = "cmddown" THEN "down" ELSE "up")
 
 \* The session shown changes only by a pick, in the selected AI's tab alone: Enter on the lit row, or a lift on a row.
 \* Moving the light, or the menu to another AI, never does.
