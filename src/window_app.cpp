@@ -275,6 +275,13 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
         if (shows != kPrJsonMissing && prJsonKind(d, shows) != PrJsonKind_True && prJsonKind(d, shows) != PrJsonKind_False)
             return refuse("open_cue must be a boolean");
         spec.openCue = prJsonKind(d, shows) == PrJsonKind_True;
+        const auto accept = prJsonMember(d, row, {"accept_cue", 10});
+        if (accept != kPrJsonMissing) {
+            spec.acceptCue = std::string(stringAt(d, accept));
+            if (std::none_of(std::begin(kModalAcceptCues), std::end(kModalAcceptCues),
+                    [&](const char* known) { return spec.acceptCue == known; }))
+                return refuse("accept_cue must be \"confirm\" or \"select\"");
+        }
         const auto align = prJsonMember(d, row, {"title_align", 11});
         if (align != kPrJsonMissing) {
             const std::string_view where = stringAt(d, align);
@@ -730,10 +737,17 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             return !shaped || chirp.notes == 1;
         };
         // A cue: one part, or `parts`, played in order (2 to kChirpMostParts, each audible): an object, or the name of
-        // another entry of sounds that is one part (a click two cues share).
+        // another entry of sounds that is one part (a click two cues share). A whole cue may also be the name of another
+        // entry that is an object: the same sound under a second name (sounds.tab is "select", the generic selection
+        // sound; Glenn, 2026-12-05).
         auto cue = [&](PrStringView name, Chirp& chirp) {
-            const auto item = prJsonMember(doc, sounds, name);
+            auto item = prJsonMember(doc, sounds, name);
             if (item == kPrJsonMissing) return true;
+            if (prJsonKind(doc, item) == PrJsonKind_String) {
+                const std::string named(stringAt(doc, item));
+                item = prJsonMember(doc, sounds, {named.data(), named.size()});
+                if (item == kPrJsonMissing) return false;
+            }
             if (prJsonKind(doc, item) != PrJsonKind_Object) return false;
             const auto parts = prJsonMember(doc, item, {"parts", 5});
             if (parts == kPrJsonMissing) return part(item, chirp);
@@ -758,12 +772,15 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
             return true;
         };
         if (prJsonKind(doc, sounds) != PrJsonKind_Object || !cue({"copy", 4}, surface.copyChirp) || !cue({"tab", 3}, surface.tabChirp) ||
+                !cue({"select", 6}, surface.selectChirp) ||
                 !cue({"confirm", 7}, surface.confirmChirp) ||
                 !cue({"open", 4}, surface.openChirp) || !cue({"close", 5}, surface.closeChirp) || !cue({"session_close", 13}, surface.sessionCloseChirp) || !cue({"menu_open", 9}, surface.menuOpenChirp) || !cue({"menu_close", 10}, surface.menuCloseChirp) || !cue({"session_menu_open", 17}, surface.sessionMenuOpenChirp) || !cue({"modal_open", 10}, surface.modalOpenChirp) ||
                 !cue({"dialog", 6}, surface.dialogChirp) || !cue({"cancel", 6}, surface.cancelChirp) ||
                 !cue({"startup", 7}, surface.startupChirp) || !cue({"step", 4}, surface.stepChirp) || !cue({"discard", 7}, surface.discardChirp) || !cue({"hold", 4}, surface.holdChirp) || !cue({"send", 4}, surface.sendChirp) ||
                 !cue({"nudge", 5}, surface.nudgeChirp) || !cue({"session_new", 11}, surface.sessionNewChirp) ||
                 !cue({"ready", 5}, surface.readyChirp)) return false;
+        // A table with no "select" (a profile from before it): the generic selection sound is the tab's.
+        if (prJsonMember(doc, sounds, {"select", 6}) == kPrJsonMissing) surface.selectChirp = surface.tabChirp;
     }
     const auto quiet = prJsonMember(doc, 0, {"notification_quiet_ais", 22});
     if (quiet != kPrJsonMissing) {

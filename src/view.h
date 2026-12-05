@@ -766,7 +766,9 @@ struct View {
     std::vector<PrLayoutNode> modalButtons;     // the buttons drawn, in the declaration's order
     // shownSession names the session the tab in front shows (0 for none, or the primary's), for Command-W's modal.
     std::function<std::uint64_t()> shownSession;
-    std::function<void(std::uint64_t)> archiveSession;
+    // The session archived (Command-W answered yes, or a clean one at once); `closeCue`: it plays the close cue
+    // (View::chirpClosed), false when the question's yes played its own accept cue (accept_cue) in its place.
+    std::function<void(std::uint64_t, bool closeCue)> archiveSession;
     // Whether session `id` of the tab in front holds nothing yet, as far as the state tells (sync::archivesWithoutAsking:
     // the server holds it clean, or every entry from its transcript's start is a notice and nothing is queued). False
     // when it cannot tell (not in the state); unset, always false. For Command-W's no-question archive.
@@ -1097,9 +1099,10 @@ bool openModalCard(View& view, std::string id, std::uint64_t subject = 0, std::m
 void answerModal(View& view, bool yes, bool cue = true);
 // The one pair of cues every modal plays (Glenn, 2026-12-04: "there should be a standard sound when pressing enter on the
 // accept close session, and the esc close session, shared across all dialogs when you go enter, vs. esc"): accepting
-// (Enter, yes, a pick) plays sounds.confirm, backing out (Escape, no) sounds.cancel, once, on the input. No modal
-// chooses its own.
-void modalCue(View& view, bool accept);
+// (Enter, yes, a pick) plays sounds.confirm, backing out (Escape, no) sounds.cancel, once, on the input. A policy modal's
+// yes plays its declaration's accept_cue: "confirm", or "select", the generic selection sound (sounds.select; Glenn,
+// 2026-12-05, of "Archive session?").
+void modalCue(View& view, bool accept, std::string_view acceptCue = "confirm");
 
 // The most a prompt holds, in bytes: the server's text limit (sync/hub.h Limits::text), past which the server refuses a
 // prompt anyway. A text area relays out the whole of its text at each edit, so a prompt of a megabyte took 100 ms a

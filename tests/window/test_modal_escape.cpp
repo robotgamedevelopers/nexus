@@ -373,8 +373,16 @@ void modalCues() {
             w.frames(4);
             w.heard.clear();
         };
-        // Archiving closes a session: its own cue (own_cue), the close cue, instead of the accept cue.
-        const Chirp accepted = std::string(id) == "archive_session" ? w.view.windowApp.surface.sessionCloseChirp : confirm;
+        // Yes on "Archive session?" plays the generic selection sound alone, the tab's bloop (accept_cue "select"; Glenn,
+        // 2026-12-05: "it just plays the same \"bloop\" as tab selection? This is our generic \"selection\" sound
+        // see."), never the close cue: the cue chosen for archive-confirm is sounds.select, which sounds.tab names.
+        const Chirp accepted = std::string(id) == "archive_session" ? w.view.windowApp.surface.selectChirp : confirm;
+        if (std::string(id) == "archive_session") {
+            CHECK(sameCue(w.view.windowApp.surface.selectChirp, w.view.windowApp.surface.tabChirp));
+            CHECK(!sameCue(accepted, w.view.windowApp.surface.sessionCloseChirp));
+            CHECK(w.view.windowApp.surface.modals.at(id).acceptCue == "select" &&
+                  !w.view.windowApp.surface.modals.at(id).ownCue);
+        }
         open();
         w.enter();
         once(w, accepted, "Enter");

@@ -64,12 +64,18 @@ struct ModalSpec {
     bool cancelCue = true;
     // open_cue: the modal shows with sounds.modal_open. False unless the declaration says so.
     bool openCue = false;
+    // accept_cue: the sounds entry yes plays, one of kModalAcceptCues: "confirm" (sounds.confirm, the default) or
+    // "select" (sounds.select, the generic selection sound; Glenn, 2026-12-05, of Enter on "Archive session?": "it just
+    // plays the same \"bloop\" as tab selection?"). Not played when own_cue says the action plays its own.
+    std::string acceptCue = "confirm";
     // title_align: "center" (the default) or "left".
     bool titleCentred = true;
     bool operator==(const ModalSpec&) const = default;
 };
 // The actions a modal's yes may run: archive the session the tab shows (Command-W), sign the AI out (/logout).
 inline constexpr const char* kModalActions[] = {"archive_session", "logout"};
+// The cues a modal's yes may play (accept_cue): the modals' accept cue, or the generic selection sound.
+inline constexpr const char* kModalAcceptCues[] = {"confirm", "select"};
 struct TabType {
     std::string title, group, native, service;
     bool operator==(const TabType&) const = default;
@@ -136,6 +142,10 @@ struct AccountSurface {
     std::string clockText;
     UiClockNames clockNames;    // the profile's clock names (clock: weekdays, months, am, pm), for dates the window words
     Chirp copyChirp{1600, 480, 32, 0.04f};
+    // selectChirp (sounds.select): the generic selection sound, the "bloop" (Glenn, 2026-12-05: "it just plays the same
+    // \"bloop\" as tab selection? This is our generic \"selection\" sound see."). A tab selected plays it: sounds.tab
+    // names it ("tab": "select"), and a modal whose accept_cue is "select" plays it on yes.
+    Chirp selectChirp;
     Chirp tabChirp, confirmChirp, openChirp, closeChirp, sessionCloseChirp, menuOpenChirp, menuCloseChirp, sessionMenuOpenChirp, modalOpenChirp, dialogChirp, cancelChirp, readyChirp, holdChirp, discardChirp, sendChirp, stepChirp, startupChirp;
     Chirp nudgeChirp;   // an empty Enter that interrupts a working AI to read its queue (frame_host.cpp takeQueue)
     // sessionCloseChirp (sounds.session_close): a tab or an AI session closed, Command-W on a closable tab, an AI session

@@ -79,6 +79,12 @@ void badButtonsAreRefused() {
     CHECK(!read(R"({"x":{"title":"t",)" + kButtons + R"(,"action":"logout","own_cue":"yes"}})", out, why));
     CHECK(read(R"({"x":{"title":"t",)" + kButtons + R"(,"action":"archive_session","own_cue":true}})", out, why));
     CHECK(out["x"].ownCue);
+    // accept_cue: "confirm" unless the declaration says "select", the generic selection sound; anything else refused.
+    CHECK(out["x"].acceptCue == "confirm");
+    CHECK(read(R"({"x":{"title":"t","action":"archive_session","accept_cue":"select"}})", out, why));
+    CHECK(out["x"].acceptCue == "select");
+    CHECK(!read(R"({"x":{"title":"t","action":"archive_session","accept_cue":"session_close"}})", out, why));
+    CHECK(!read(R"({"x":{"title":"t","action":"archive_session","accept_cue":true}})", out, why));
     // title_align: centred unless the declaration says "left"; anything else is refused.
     CHECK(out["x"].titleCentred);
     CHECK(read(R"({"x":{"title":"t","action":"logout","title_align":"left"}})", out, why));
