@@ -1482,9 +1482,8 @@ void Drivers::loaded(sync::SessionId id) {
         Slot& t = it->second;
         if (t.proc) {
             // The archive's end of the driver is still under way: it ends now, and nothing it wrote is read.
-            Output dropped;
             const Millis now = options_.clock();
-            endTree(id, t, dropped, now);
+            endTree(id, t, now);
             host_->killGroup(t.proc->pid, SIGKILL);
             log(id, "driver " + std::to_string(t.proc->pid) + " of the archived session " + host_->reap(t.proc->pid));
             if (t.proc->out >= 0) host_->close(t.proc->out);
