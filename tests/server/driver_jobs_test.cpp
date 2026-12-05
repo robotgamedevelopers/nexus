@@ -732,7 +732,11 @@ void aCrashBetweenCommitAndPipeLosesNothing() {
         oneTurnWithShell(g, /*immortal=*/false);
         // The driver exits by itself; nexus ends its shell, and the grace's read sees it gone.
         g.host.endDriver();
-        g.serve();
+        for (int i = 0; i < 8 && g.drivers->pid(g.id) != -1; ++i) {
+            g.now += 10;
+            g.serve();
+        }
+        CHECK(g.drivers->pid(g.id) == -1);
         g.now += kGrace;
         g.serve();
         const std::vector<std::string> owed = g.drivers->supervisor(g.id)->endedWork();

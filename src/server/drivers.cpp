@@ -511,6 +511,8 @@ void Drivers::sweep(Millis now, bool all) {
     std::vector<ProcRow> table;
     bool read = false;
     std::vector<Sweep> again;
+    // What the reads show, applied once the walk over sweeps_ is done (a run may end a driver, which adds a sweep).
+    std::vector<std::pair<sync::SessionId, std::vector<std::pair<std::string, std::string>>>> evidence;
     for (auto it = sweeps_.begin(); it != sweeps_.end();) {
         if (!all && now < it->deadline) {
             ++it;
@@ -534,8 +536,7 @@ void Drivers::sweep(Millis now, bool all) {
         // Fresh evidence: each target this read shows gone (the same pid and start) ended; the AI is told so, durably,
         // in place of "outcome unknown" (Supervisor::endedWorkSeen). Never on the destructor's last pass.
         if (!all) {
-            auto slot = slots_.find(it->id);
-            if (slot != slots_.end()) {
+            if (slots_.contains(it->id)) {
                 const std::string at = sync::utcOf(wallNow());
                 std::vector<std::pair<std::string, std::string>> seen;
                 for (const ProcRow& r : it->plan.targets) {
@@ -549,7 +550,7 @@ void Drivers::sweep(Millis now, bool all) {
                         seen.emplace_back(key, key + ": unknown: still running at " + at + ", after nexus asked it to "
                                           "stop at " + it->asked + " and then killed it (SIGKILL)");
                 }
-                if (!seen.empty()) (void)run(it->id, slot->second.sup.endedWorkSeen(std::move(seen)), now, false);
+                if (!seen.empty()) evidence.emplace_back(it->id, std::move(seen));
             }
         }
         if (!left.empty() && !it->killed) {
@@ -574,6 +575,9 @@ void Drivers::sweep(Millis now, bool all) {
         it = sweeps_.erase(it);
     }
     for (Sweep& s : again) sweeps_.push_back(std::move(s));
+    for (auto& [id, seen] : evidence)
+        if (auto slot = slots_.find(id); slot != slots_.end())
+            (void)run(id, slot->second.sup.endedWorkSeen(std::move(seen)), now, false);
 }
 
 std::string Drivers::aiOf(sync::SessionId id) const {
