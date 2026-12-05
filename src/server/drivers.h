@@ -411,6 +411,7 @@ private:
         std::string broken;             // which: "output" or "input"
         bool brokenTold = false;        // the supervisor was told
         Tracked tracked;                // every process it started, seen so far (server/driver_jobs.h track)
+        Tracked finished;               // background jobs seen to end on their own since its last write (endJobs)
     };
     struct Slot {
         explicit Slot(Supervisor s) : sup(std::move(s)) {}

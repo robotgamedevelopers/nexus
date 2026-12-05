@@ -462,12 +462,22 @@ Drivers::~Drivers() {
 void Drivers::lookAtTrees(Process* only) {
     const std::vector<ProcRow> table = host_->processes();
     if (table.empty()) return;
+    // Each look keeps what ended on its own of the background jobs it followed, for what endJobs tells the AI.
+    const auto look = [&](Process& p) {
+        Tracked next = track(p.tracked, table, p.pid);
+        for (const ProcRow& r : p.tracked)
+            if (r.job && p.finished.size() < kMaxEndedWork &&
+                std::none_of(next.begin(), next.end(),
+                             [&](const ProcRow& x) { return x.pid == r.pid && x.start == r.start; }))
+                p.finished.push_back(r);
+        p.tracked = std::move(next);
+    };
     if (only != nullptr) {
-        only->tracked = track(only->tracked, table, only->pid);
+        look(*only);
         return;
     }
     for (auto& [id, t] : slots_) {
-        if (t.proc) t.proc->tracked = track(t.proc->tracked, table, t.proc->pid);
+        if (t.proc) look(*t.proc);
     }
 }
 
@@ -481,7 +491,6 @@ void Drivers::endTree(sync::SessionId id, Slot& t, Millis now) {
 }
 
 EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now, std::vector<std::string>* lines) {
-    const Tracked before = p.tracked;
     lookAtTrees(&p);
     // The harness's background jobs (its shells, monitors and what runs in their groups), nothing else of the tree; never
     // nexus's own program (an install the AI ran) nor what it started (planEnd; models/DriverEnd.tla Spared).
@@ -493,7 +502,7 @@ EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now, std::vector
         "then SIGKILL after " + std::to_string(options_.timing.termGrace) + " ms)"));
     if (!plan.targets.empty()) sweeps_.push_back(Sweep{id, plan, now + options_.timing.termGrace});
     if (lines != nullptr)
-        *lines = endedWorkLines(before, p.tracked, plan, p.pid, sync::utcOf(wallNow()));
+        *lines = endedWorkLines(p.finished, p.tracked, plan, p.pid, sync::utcOf(wallNow()));
     return plan;
 }
 
@@ -2075,6 +2084,8 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
         }
         case Command::Kind::Write:
             if (p != nullptr) {
+                // Its harness is alive to tell the AI of the jobs that finished so far: endJobs names only later ones.
+                p->finished.clear();
                 p->pending += c.line;
                 if (holding_) {
                     held_.push_back(Held{p->pid, 0});
