@@ -5,7 +5,7 @@ There are two pieces, both on tools every nexus AI already has. No binary is add
 
 The pure rules are in `src/sync/notes.h`. Storage is `src/server/note_store.h`. The server's side is `Drivers::postWake`,
 `serveWakes` and `notesQuery`, plus `Hub::deliverNote`. The model is `models/Notes.tla`, bound to the code by
-`tests/server/notes_walk`.
+`tests/server/notes_walk.cpp`.
 
 ## Wakes: a message that arrives later
 
@@ -123,7 +123,7 @@ Times are UTC only. A driver sends `every` only to a server that lists `repeat-w
 ([driver protocol](driver-protocol.md)); against an older server it refuses `every` in words and asks for an update,
 rather than letting that server hold the first time as a one-time wake. The rules are `wakeSchedule`, `nextDue`,
 `deliveryId` and `wakeDelivered` in `src/sync/notes.h`; the model is `models/RepeatWakes.tla`, bound to the code by
-`tests/server/notes_walk`'s timer walk (`RepeatWakesTrace.tla`), and checked in the nightly with its reversed
+the timer walk in `tests/server/notes_walk.cpp` (`RepeatWakesTrace.tla`), and checked in the nightly with its reversed
 witnesses.
 
 ## The board: put on, take off
