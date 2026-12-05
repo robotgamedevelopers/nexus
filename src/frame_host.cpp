@@ -2272,6 +2272,15 @@ bool FrameHost::showSession(sync::SessionId session) {
             return true;
         }
     }
+    // Another session of an AI whose tab shows one of its others (Command-N, AGENTS.md "Sessions"): that tab, made to
+    // show it (Mirror::show), so the click lands on the session that wants the person, never only on its AI.
+    for (std::size_t i = 0; i < model->tab_count(); ++i) {
+        if (mirror.show(*model, i, session, accountState_)) {
+            model->select_tab(i);
+            attentionChanged_ = true;
+            return true;
+        }
+    }
     return false;
 }
 

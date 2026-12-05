@@ -49,6 +49,7 @@
      ("fa-continuity" "Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build; a driver down says why, and an AI with fleet admin starts it again, never past a sign-in (Rowan, Stella, the owner, 2026-12-02 and 12-04; docs/continuity.md)")
      ("fa-notes" "Wakes and the board: a timed message to yourself or a friend arrives as a turn at its time, never inside one, and keeps through restarts, swaps and installs; a board to put notes and files on and take them off, with one winner per take; a keyed wake set again replaces the pending one, and board lists the newest 20 open notes (board all: every one); attached files come only from the work dir and tmp less the wall's deny list, refused by their text before anything is opened, and copied off the server's loop (the owner, Stella, Johnny, Emma, 2026-12-02; docs/notes.md)")
      ("fa-repeat-wakes" "Timers: nexus_bus_send with every (5m to 30d) and a key repeats a wake on its cadence, missed times one delivery, never inside a turn, kept through restarts, swaps and installs until cancelled, the same on every harness (the owner, 2026-12-04; docs/notes.md, Timers)")
+     ("fa-notes-per-session" "Notes and attention per session: with several sessions of one AI, a wake's status names the session it comes back to and a notification's click shows that session in its AI's tab; the board, who's waiting and wake-from-others stay per AI, each for a stated reason (docs/notes.md)")
      ("fa-hk-benches" "Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet)")
      ("fa-hk-status" "Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status")
      ("fa-hk-rented" "The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud")
@@ -98,6 +99,7 @@
      ("fa-continuity" "done" "t-fa-continuity")
      ("fa-notes" "done" "t-fa-notes")
      ("fa-repeat-wakes" "done" "t-fa-repeat-wakes")
+     ("fa-notes-per-session" "done" "t-fa-notes-per-session")
      ("fa-hk-benches" "done" "t-fa-hk-benches")
      ("fa-hk-status" "done" "t-fa-hk-status")
      ("fa-hk-rented" "done" "t-fa-hk-rented")
@@ -192,6 +194,9 @@
    :evidence ("models/Notes.tla NoMidTurn FiresOnce Survives OneTaker: ctest -L model tlc_notes tlc_notes_witness_*" "tests/server/notes_walk.cpp, models/NotesTrace.tla: tlc_notes_trace_seed_*, tlc_notes_trace_faulty_*_rejected" "tests/server/notes_test.cpp: ctest -R server_unit_notes (wake-from-others included)" "drivers/claude/test/unit/notes.test.ts: npm test" "drivers/rpc/test_driver.py NotesTools: python3 -m unittest test_driver.NotesTools" "docs/notes.md"))
   (:id "t-fa-repeat-wakes" :type :task :title "Timers: wakes that repeat, every 5m to 30d with a key, on their cadence, missed times one delivery" :state :done
    :evidence ("models/RepeatWakes.tla NoMidTurn FiresOnce NoBurst NextInFuture OnCadence OnePerKey CancelFinal Survives: ctest -L model tlc_repeat_wakes tlc_repeat_wakes_witness_*" "tests/server/notes_walk.cpp, models/RepeatWakesTrace.tla: tlc_repeat_wakes_trace_seed_*, tlc_repeat_wakes_trace_faulty_*_rejected" "tests/server/notes_test.cpp timers, storedTimers, timerThroughTheServer: ctest -R server_unit_notes" "drivers/claude/test/unit/notes.test.ts, driver.test.ts: npm test" "drivers/rpc/test_driver.py NotesTools: python3 -m unittest test_driver.NotesTools" "docs/notes.md, Timers"))
+  (:id "t-fa-notes-per-session" :type :task :title "Notes and attention per session: scheduled marks another session's wake; a notification's click shows its session" :state :done
+   :evidence ("tests/server/notes_test.cpp stored (scheduled from session 8 marks session 7's ci wake): ctest -R server_unit_notes" "tests/window/test_frame_host.cpp notificationClickShowsItsSession: ctest -R frame_host_unit" "models/Attention.tla Select and models/TabSessions.tla Show already cover a click that switches the tab's session: no state machine changed")
+   :note "A notification's interval stays per AI, as AGENTS.md has it (\"at most one per AI\"): per session waits on the owner (branch notes-per-session-interval).")
   (:id "t-fa-hk-benches" :type :task :title "Benches keep house through a nova-fleet play running housekeep-run" :state :todo)
   (:id "t-fa-hk-status" :type :task :title "Every machine's last housekeeping run is readable from one place" :state :todo)
   (:id "t-fa-hk-rented" :type :task :title "Housekeeping reports rented machines past their return date and unattached volumes" :state :todo)
