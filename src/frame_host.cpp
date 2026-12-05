@@ -1448,7 +1448,7 @@ void FrameHost::wireAccountMenu() {
         const auto* choice = activeChoice();
         if (!choice || !model->tab_count() || model->tab(model->active()).id != view->accounts.dialogTab ||
             choice->name != view->accounts.logoutAccount) {
-            view->problem = "The selection changed. Open /logout in the conversation you want to sign out.";
+            view->problem = "The selection changed. Open /logout in the conversation you want to log out of.";
             return false;
         }
         return view->signOut && view->signOut();
@@ -1769,7 +1769,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     };
     view->submit = [this](std::size_t i, bool queue) {
         if (i < model->tab_count() && model->tab(i).draft == "/logout") {
-            view->problem = "Use Enter in the AI prompt to sign out.";
+            view->problem = "Use Enter in the AI prompt to log out.";
             return;
         }
         const auto* current = accountState_.find(sync::sessionOf(*model, i, mirror));
