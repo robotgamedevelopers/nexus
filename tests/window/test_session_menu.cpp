@@ -297,8 +297,14 @@ void theTabIsTheAINameAlone() {
         std::vector<std::string> texts;
         std::vector<PrRect> boxes;
     };
+    // A phone has no tab strip: the AI's name is the title at the top of its page (view.cpp phoneBack).
     const auto strip = [](Window& w) {
         Strip s;
+        if (w.view.phoneTitle != kPrLayoutNodeNone) {
+            s.texts.push_back(w.textOf(w.view.phoneTitle));
+            s.boxes.push_back(w.bounds(w.view.phoneTitle));
+            return s;
+        }
         for (std::size_t i = 0; i < w.model.tab_count(); ++i) {
             const auto node = i < w.view.tabNodes.size() ? w.view.tabNodes[i] : kPrLayoutNodeNone;
             s.texts.push_back(w.textOf(node));
@@ -317,9 +323,15 @@ void theTabIsTheAINameAlone() {
         Window one({{1, longName}}, size, idiom);
         one.withClaude = true;
         one.publish();
+        one.view.phoneMenu = false;     // a phone shows its menu first: go to the AI's page
         one.frames(3);
         const Strip base = strip(one);
-        CHECK(one.tabText("rowan") == "Rowan" && one.tabText("stella") == "Stella" && one.tabText("claude") == "Claude");
+        const bool phone = std::string(idiom) == "phone";
+        const auto names = [&](Window& w) {
+            if (phone) return base.texts == std::vector<std::string>{"Rowan"} && w.view.phoneTitleFull == "Rowan";
+            return w.tabText("rowan") == "Rowan" && w.tabText("stella") == "Stella" && w.tabText("claude") == "Claude";
+        };
+        CHECK(names(one));
         for (const std::size_t count : {2, 3}) {
             std::vector<std::pair<sync::SessionId, std::string>> sessions{{1, longName}};
             for (std::size_t i = 1; i < count; ++i) sessions.push_back({sync::SessionId(1 + 3 * i), "session " + std::to_string(i)});
@@ -327,9 +339,10 @@ void theTabIsTheAINameAlone() {
             w.withClaude = true;
             w.extra = count - 1;
             w.publish();
+            w.view.phoneMenu = false;
             w.frames(3);
             const Strip first = strip(w);
-            CHECK(w.tabText("rowan") == "Rowan" && w.tabText("stella") == "Stella" && w.tabText("claude") == "Claude");
+            CHECK(names(w));
             for (const auto& text : first.texts) CHECK(text.find('\xC2') == std::string::npos && text.find("session") == std::string::npos);
             CHECK(same(first, base));
             // Switch among the sessions: each frame's strip is the one before, bit for bit.
