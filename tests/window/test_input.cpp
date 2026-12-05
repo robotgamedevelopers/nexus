@@ -10522,9 +10522,6 @@ void typingDuringALoadKeepsTheDraft() {
     FrameHost host;
     HandLoader loader;
     bareHost(h, host, loader);
-    // Text pasted as typed (ui_flags.paste_as_quote off), so the draft reads as one line; quoting a paste is
-    // pasteQuotesAsADoubleClickDoes's.
-    h.view.windowApp.surface.flags.paste_as_quote = false;
     h.type("one ");
     pasteText(h, host, std::string(8192, 'x'));
     h.type("two");
@@ -10536,9 +10533,9 @@ void typingDuringALoadKeepsTheDraft() {
     CHECK(prUiTextEditSelection(h.ui, h.view.prompt).caret == caret);
     h.type(" three");
     CHECK(h.active().draft == "one two three");
-    // A small paste is text, in the draft at once, with no load.
+    // A small paste is text, in the draft at once, with no load: a quote, as a double-click's (pasteAsQuote).
     pasteText(h, host, " small");
-    CHECK(h.active().draft == "one two three small" && loader.jobs.empty());
+    CHECK(h.active().draft == "one two three\n\n> small\n\n" && loader.jobs.empty());
 }
 
 // Several pastes in flight: each listed in paste order at once, each turning ready or failed as its own load ends, in
