@@ -257,6 +257,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `zoom_step` | `0.1` |
 | `zoom_min` | `0.5` |
 | `zoom_max` | `2` |
+| `sessions_kept_per_tab` | `4` (how many sessions an AI's tab keeps the contents of after switching away from them, by Command-N, Command-W's fall-back or the session menu, so that switching back shows them in the same frame, the least recently left going first; 0 to 64, 0 keeps none. Glenn, 2026-12-04: "the old session should maintain its contents so i can switch to it instantly.") |
 | `default_zoom_desktop` | `1` |
 | `default_zoom_mobile` | `0.8` |
 | `tablet_edge` | `20` |

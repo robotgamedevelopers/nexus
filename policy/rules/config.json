@@ -405,6 +405,7 @@
     "zoom_step": 0.1,
     "zoom_min": 0.5,
     "zoom_max": 2,
+    "sessions_kept_per_tab": 4,
     "default_zoom_desktop": 1,
     "default_zoom_mobile": 0.8,
     "tablet_edge": 20,

@@ -48,6 +48,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <optional>
 #include <set>
 #include <memory>
@@ -125,6 +126,10 @@ struct Window {
     // and by name, the cue in the table it is: "close" is sounds.session_close, the close cue; "new" session_new.
     std::vector<std::string> names;
     std::set<sync::SessionId> clean;    // rowan's sessions with nothing in them but a notice
+    // A session's whole transcript (the person's prompts), in place of its one prompt, and from which index the state
+    // carries it (its tail, as the server sends a session it holds more of than the tail keeps; 0: all of it).
+    std::map<sync::SessionId, std::vector<std::string>> history;
+    std::map<sync::SessionId, std::uint64_t> tailFrom;
     std::size_t extra = 0;      // more sessions each of stella and claude holds, besides their first
 
     explicit Window(std::vector<std::pair<sync::SessionId, std::string>> sessions, PrVec2 size = {1600, 1000},
@@ -175,6 +180,14 @@ struct Window {
             auto v = std::make_shared<sync::SessionView>();
             v->id = id;
             v->info = {"rowan", "claude", "", "", ""};
+            if (const auto whole = history.find(id); whole != history.end()) {
+                v->first = tailFrom.contains(id) ? tailFrom[id] : 0;
+                for (std::size_t k = v->first; k < whole->second.size(); ++k)
+                    v->entries.push_back(std::make_shared<const sync::SessionEntry>(
+                        sync::SessionEntry{EntryKind::Person, whole->second[k], true}));
+                views.push_back(v);
+                continue;
+            }
             v->entries.push_back(std::make_shared<const sync::SessionEntry>(
                 sync::SessionEntry{clean.contains(id) ? EntryKind::Notice : EntryKind::Person, prompt, true}));
             views.push_back(v);
@@ -401,6 +414,7 @@ struct Window {
     }
     const Tab& ai() const { return model.tab(tabOf("rowan")); }
     std::size_t heardOf(const std::string& name) const { return std::size_t(std::count(names.begin(), names.end(), name)); }
+    sync::SessionId mirrorSession() const { return view.shownSession ? view.shownSession() : 0; }
     bool transcriptHas(const std::string& text) const {
         for (const auto& e : ai().transcript)
             if (e.kind == EntryKind::Person && e.text == text) return true;
@@ -1196,6 +1210,77 @@ void cleanArchivesWithoutAsking() {
     }
 }
 
+// Glenn, 2026-12-04: "When I go cmd-n it creates a new session, but then when i go cmd-w, the old session takes many
+// [seconds] before it shows its contents again" and "the old session should maintain its contents so i can switch to it
+// instantly.": a session the tab left keeps its contents in the window (sync::Mirror::setKept, ui_style
+// sessions_kept_per_tab), so going back to it shows the whole of it in the frame the switch is applied, though the
+// state now carries only its tail, with no "not shown" notice and no history to wait for, and it then holds still.
+// The same through Command-N then Command-W's fall-back, and through the session menu. Plant: keep nothing in
+// Mirror::restart (sessions_kept_per_tab 0, or drop the restore); the fall-back shows the tail and the notice.
+std::size_t personLines(const Window& w) {
+    std::size_t n = 0;
+    for (const auto& e : w.ai().transcript) n += e.kind == EntryKind::Person;
+    return n;
+}
+bool noticeOfMissing(const Window& w) {
+    for (const auto& e : w.ai().transcript)
+        if (e.kind == EntryKind::Notice && e.text.find("not shown") != std::string::npos) return true;
+    return false;
+}
+void switchBackIsInstant() {
+    const auto lines = [] {
+        std::vector<std::string> out;
+        out.push_back("first");                   // the prompt the window was first sent
+        for (int k = 1; k < 40; ++k) out.push_back("line " + std::to_string(k));
+        return out;
+    };
+    // Command-N, then Command-W on the new clean session: the tab falls back to the old one.
+    {
+        Window w({{1, "first"}});
+        w.history[1] = lines();
+        w.publish();
+        w.frames(2);
+        CHECK(personLines(w) == 40 && w.transcriptHas("first") && w.transcriptHas("line 39"));
+        w.commandN();
+        w.open.push_back({2, "made"});
+        w.clean = {2};
+        w.tailFrom[1] = 24;                       // the server now sends the old session's tail alone
+        w.publish();
+        w.frames(3);
+        CHECK(!w.transcriptHas("line 39") && w.mirrorSession() == 2);
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        CHECK(!w.view.modal && w.closesOf(sent, 2) == 1);
+        w.open.pop_back();                        // the server archives it
+        w.publish();
+        w.frame();                                // the one frame that applies the state
+        CHECK(w.mirrorSession() == 1);
+        CHECK(personLines(w) == 40 && w.transcriptHas("first") && w.transcriptHas("line 39") && !noticeOfMissing(w));
+        const auto generation = w.ai().transcriptGeneration;
+        w.frames(5);                              // and it holds still
+        CHECK(w.ai().transcriptGeneration == generation && personLines(w) == 40 && w.link.history.empty());
+    }
+    // The session menu: show the other session, then back.
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        w.history[1] = lines();
+        w.publish();
+        w.frames(2);
+        CHECK(personLines(w) == 40);
+        w.pick(0);                                // "second", the newest
+        CHECK(w.transcriptHas("second") && !w.transcriptHas("line 39"));
+        w.tailFrom[1] = 24;
+        w.publish();
+        w.frames(2);
+        w.click(w.tabNode("rowan"));
+        CHECK(w.view.sessionMenu.rowNodes.size() == 2);
+        if (w.view.sessionMenu.rowNodes.size() == 2) w.click(w.view.sessionMenu.rowNodes[1]);
+        w.frame();
+        CHECK(w.mirrorSession() == 1);
+        CHECK(personLines(w) == 40 && w.transcriptHas("first") && !noticeOfMissing(w));
+    }
+}
+
 // With the AI's last live session Command-W does what it did on an AI's tab before sessions: the close key's rule, which
 // on the shipped window closes nothing there. It asks nothing, sends nothing, and the tab stays. Plant: ask to archive
 // with one session (drop the `live < 2` branch in view.cpp ArchiveSession); the first check fails.
@@ -1439,6 +1524,7 @@ int main(int argc, char** argv) {
     aiStepIsStill();
     archiveAsksFirst();
     cleanArchivesWithoutAsking();
+    switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();
     closedLeaves();

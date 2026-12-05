@@ -81,12 +81,41 @@ void Mirror::forget(std::size_t id) {
     session_.erase(id);
     seen_.erase(id);
     awaiting_.erase(id);
+    std::erase_if(kept_, [&](const auto& k) { return k.first.first == id; });
 }
 
 void Mirror::restart(Model& model, std::size_t i, const SessionView& view) {
     const std::size_t id = model.tab(i).id;
+    // The session it leaves keeps its contents (setKept), the least recently left of the tab's going past the bound.
+    if (const auto from = session_.find(id); from != session_.end() && from->second != view.id && keptPerTab_ > 0) {
+        auto shown = seen_.find(id);
+        Kept leaving{model.tab(i).transcript, shown == seen_.end() ? Shown{} : std::move(shown->second), ++switches_};
+        kept_[{id, from->second}] = std::move(leaving);
+        std::size_t count = 0;
+        for (const auto& [key, k] : kept_) count += key.first == id;
+        while (count > keptPerTab_) {
+            auto oldest = kept_.end();
+            for (auto it = kept_.begin(); it != kept_.end(); ++it)
+                if (it->first.first == id && (oldest == kept_.end() || it->second.left < oldest->second.left))
+                    oldest = it;
+            kept_.erase(oldest);
+            --count;
+        }
+    }
     session_[id] = view.id;
     model.clear_output(i);  // the transcript only: what the person holds to send stays
+    // One it kept comes back as it was, in this frame, and the next apply goes on from where it left off; never a
+    // blank page while the window holds its contents. A context cleared since starts it over.
+    if (const auto back = kept_.find({id, view.id}); back != kept_.end()) {
+        Kept k = std::move(back->second);
+        kept_.erase(back);
+        if (k.seen.epoch == view.info.contextEpoch) {
+            for (Entry& e : k.transcript) model.append(i, std::move(e));
+            seen_[id] = std::move(k.seen);
+            seen_[id].held = false;     // its activity and the rest come from the next state applied
+            return;
+        }
+    }
     seen_[id] = {};
     seen_[id].epoch = view.info.contextEpoch;
 }
@@ -170,6 +199,8 @@ const SessionView* neighbour(const Sessions& state, const std::string& ai, Sessi
 
 bool Mirror::apply(Model& model, const Sessions& state) {
     bool changed = false;
+    // A kept session the server holds no more (closed) is let go: nothing switches back to it.
+    std::erase_if(kept_, [&](const auto& k) { return state.find(k.first.second) == nullptr; });
     for (std::size_t i = 0; i < model.tab_count(); ++i) {
         const Tab& tab = model.tab(i);
         if (tab.kind != TabKind::AI) {
