@@ -108,6 +108,7 @@ void append(Output& into, Output from) {
     // What was written to the driver: the hub's delivered marks and the open turn's messages (Drivers::changes) follow
     // it, merged or not.
     for (std::string& text : from.busWritten) into.busWritten.push_back(std::move(text));
+    for (std::string& id : from.busIds) into.busIds.push_back(std::move(id));
 }
 
 // The temporary directories a process wall writes (Glenn, 2026-11-30: "and tmp dirs"): TMPDIR as given and resolved,
@@ -1012,8 +1013,11 @@ bool Drivers::startSession(sync::SessionId id, Millis now) {
                 replay.push_back(sync::Hub::replayPrompt(c.prompt));
                 continue;
             }
-            if (!hub_->mailReturned(id, c.id)) return false;
-            returnToSender(c, stored->info.aiName);
+            // The notice to its sender and the RETURNED mark in one record (Hub::returnCutMail).
+            if (!hub_->returnCutMail(id, c, stored->info.aiName)) {
+                log(id, "the store did not take the return of message " + c.id + " to its sender");
+                return false;
+            }
         }
         sync::Hub::putBack(state, replay, isServerPrompt);
     }
@@ -1853,7 +1857,7 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
         sync::DriverState state = sup.state();
         const sync::StoredSession* stored = store_.find(session != 0 ? session : id);
         state.turnMail = sync::Hub::turnMailAfter(stored != nullptr ? stored->driver : sync::DriverState{}, state,
-                                                  out.busWritten);
+                                                  out.busIds);
         changes.push_back(sync::SessionChange{nullptr, {}, std::move(state)});
     }
     return changes;
@@ -2017,11 +2021,9 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
             // Other AIs' messages written to the driver are delivered; ones that wait when its start failed met a
             // failed wake (Hub::busWritten, Hub::busWakeFailed; models/BusMail.tla Open, WakeFail).
             const Supervisor& sup = slots_.at(id).sup;
-            for (const std::string& text : o.busWritten) {
-                if (!hub_->busWritten(id, text)) {
-                    log(id, "the store did not take a message's delivered mark");
-                    return false;
-                }
+            if (!hub_->busWritten(id, o.busIds)) {
+                log(id, "the store did not take a message's delivered mark");
+                return false;
             }
             const bool failed = std::any_of(o.effects.begin(), o.effects.end(),
                 [](const Effect& e) { return !e.problemCode.empty(); });
@@ -2956,26 +2958,6 @@ void Drivers::serveFileJobs(Millis now) {
     std::erase_if(fileWorkers_, [](std::future<void>& f) {
         return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     });
-}
-
-void Drivers::returnToSender(const sync::Hub::CutMail& c, const std::string& to) {
-    const bool senderHere = hub_ != nullptr && hub_->accounts() != nullptr && !c.sender.empty() &&
-                            hub_->accounts()->aiNamed(c.sender) != nullptr;
-    NoteStore* book = senderHere ? noteBook() : nullptr;
-    const std::uint64_t now = wallNow();
-    if (book == nullptr || now == 0) {
-        log(0, "message " + c.id + " from " + (c.sender.empty() ? std::string("(unknown)") : c.sender) + " to " + to +
-            " returned: " + to + " is no longer an AI of this nexus; its sender could not be told by a note");
-        return;
-    }
-    const std::string notice = sync::postNexusNote(book->notes(), c.sender, "Your message " + c.id + " to " + to +
-        " was returned", "Your message " + c.id + " to " + to + (c.subject.empty() ? std::string() : " (\"" +
-        c.subject + "\")") + " was returned: a restart of nexus cut the turn it was given in, so " + to +
-        " may never have read it, and " + to + " is no longer an AI of this nexus. It will not be given again; "
-        "send it to another AI if it is still wanted.", now);
-    std::string failed;
-    if (!book->save(&failed)) log(0, "notes: " + failed);
-    log(0, "message " + c.id + " from " + c.sender + " to " + to + " returned to its sender by " + notice);
 }
 
 bool Drivers::serveWakes(bool* changed) {

@@ -1423,6 +1423,18 @@ std::vector<std::string> Hub::sentLines(const std::string& sender, const std::st
     return out;
 }
 
+// A return notice (returnCutMail) is held by the mark committed in its own record: "nx-returned-<session>-<id>".
+bool Hub::returnNoticeHeld(const std::string& notice) const {
+    constexpr std::string_view head = "nx-returned-";
+    if (!notice.starts_with(head)) return false;
+    const auto dash = notice.find('-', head.size());
+    if (dash == notice.npos) return false;
+    SessionId session = 0;
+    const auto parsed = std::from_chars(notice.data() + head.size(), notice.data() + dash, session);
+    if (parsed.ec != std::errc{} || parsed.ptr != notice.data() + dash) return false;
+    return store_.applied(returnedKey(session, notice.substr(dash + 1))) != 0;
+}
+
 void Hub::readHeld() {
     if (heldRead_) return;
     heldRead_ = true;
@@ -1432,7 +1444,8 @@ void Hub::readHeld() {
         for (const auto& [index, prompt] : s->busPrompts) {
             (void)index;
             const auto ids = nativeIdsIn(prompt.substr(0, prompt.find('\n')));
-            if (ids.size() == 1 && store_.applied(heldKey(id, ids[0])) && !store_.applied(mailKey(id, ids[0])))
+            if (ids.size() == 1 && (store_.applied(heldKey(id, ids[0])) || returnNoticeHeld(ids[0])) &&
+                    !store_.applied(mailKey(id, ids[0])))
                 held_.push_back(HeldMail{id, ids[0], prompt});
         }
     }
@@ -1503,10 +1516,10 @@ bool Hub::deliverHeld() {
     return any;
 }
 
-bool Hub::busWritten(SessionId id, const std::string& text) {
+bool Hub::busWritten(SessionId id, const std::vector<std::string>& ids) {
     const auto now = goalClock_();
     bool ok = true;
-    for (const auto& mail : nativeIdsIn(text)) {
+    for (const auto& mail : ids) {
         if (!store_.applied(mailKey(id, mail))) continue;
         mailTimes_[std::to_string(id) + ":" + mail].delivered = now;
         // Delivered once more than it was put back (a message given again after a restart cut its turn counts on).
@@ -1518,15 +1531,12 @@ bool Hub::busWritten(SessionId id, const std::string& text) {
     return ok;
 }
 
-std::vector<std::string> Hub::mailIds(const std::string& text) { return nativeIdsIn(text); }
-
 std::vector<std::string> Hub::turnMailAfter(const DriverState& before, const DriverState& after,
-                                            const std::vector<std::string>& written) {
+                                            const std::vector<std::string>& writtenIds) {
     if (after.openTurn == 0) return {};
     std::vector<std::string> mail = before.openTurn == after.openTurn ? before.turnMail : std::vector<std::string>{};
-    for (const auto& text : written)
-        for (auto& id : nativeIdsIn(text))
-            if (std::find(mail.begin(), mail.end(), id) == mail.end()) mail.push_back(std::move(id));
+    for (const auto& id : writtenIds)
+        if (std::find(mail.begin(), mail.end(), id) == mail.end()) mail.push_back(id);
     return mail;
 }
 
@@ -1539,8 +1549,7 @@ std::optional<std::vector<Hub::CutMail>> Hub::cutTurnMail(SessionId id, const Dr
         const std::string* prompt = nullptr;
         for (const auto& [index, p] : s->busPrompts) {
             (void)index;
-            const auto ids = nativeIdsIn(p.substr(0, p.find('\n')));
-            if (ids.size() == 1 && ids[0] == mail) {
+            if (busHeaderId(p) == mail) {
                 prompt = &p;
                 break;
             }
@@ -1589,9 +1598,43 @@ std::size_t Hub::putBack(DriverState& state, const std::vector<std::string>& rep
     return in.size();
 }
 
-bool Hub::mailReturned(SessionId id, const std::string& mail) {
-    if (store_.applied(returnedKey(id, mail))) return true;
-    return store_.commit(0, {}, returnedKey(id, mail), 1, nullptr);
+std::string Hub::returnNoticeId(SessionId id, const std::string& mail) {
+    return "nx-returned-" + std::to_string(id) + "-" + mail;
+}
+
+bool Hub::returnCutMail(SessionId id, const CutMail& mail, const std::string& to) {
+    const std::string done = returnedKey(id, mail.id);
+    if (store_.applied(done)) return true;
+    const bool here = accounts_ && !mail.sender.empty() && accounts_->aiNamed(mail.sender);
+    const SessionId sender = here ? noteSession(mail.sender) : 0;
+    if (sender == 0 || store_.find(sender) == nullptr) {
+        if (goalLog_)
+            goalLog_("message " + mail.id + " to " + to + " returned: " + to + " is no longer an AI of this nexus, and "
+                     "its sender " + (mail.sender.empty() ? std::string("(unknown)") : mail.sender) +
+                     " has no session here to be told in");
+        return store_.commit(0, {}, done, 1, nullptr);
+    }
+    readHeld();
+    const std::string notice = returnNoticeId(id, mail.id);
+    const std::string subject = "Your message " + mail.id + " to " + to + " was returned";
+    const std::string body = "Your message " + mail.id + " to " + to +
+        (mail.subject.empty() ? std::string() : " (\"" + mail.subject + "\")") +
+        " was returned: a restart of nexus cut the turn it was given in, so " + to + " may never have read it, and " +
+        to + " is no longer an AI of this nexus. It will not be given again; send it to another AI if it is still "
+        "wanted.";
+    const std::string prompt = busPrompt(BusEnvelope{"Nexus message from nexus (id " + notice + ")\n" +
+                                                         busSentLine(goalClock_()),
+                                                     "nexus", {}, subject, body, {}, {}});
+    std::string problem;
+    const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Bus,
+        std::string(kNativeBusPrefix) + "nexus\n" + subject + "\n\n" + body), prompt}};
+    if (!store_.commit(sender, changes, done, 1, &problem)) {
+        if (goalLog_) goalLog_("message " + mail.id + " could not be returned to " + mail.sender + ": " + problem);
+        return false;
+    }
+    held_.push_back(HeldMail{sender, notice, prompt});
+    refresh(sender);
+    return true;
 }
 
 void Hub::busWakeFailed(SessionId id, const std::vector<std::string>& waiting) {

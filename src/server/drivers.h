@@ -598,8 +598,6 @@ private:
     std::string postWake(sync::SessionId id, const driver::BusSend& m, std::string* why);
     // Due wakes, each delivered once at a turn boundary of its recipient. True when any went.
     bool serveWakes(bool* changed);
-    // A cut turn's message to `to`, an AI no longer of this nexus, returned to its sender by a note from nexus.
-    void returnToSender(const sync::Hub::CutMail& c, const std::string& to);
     // The cursor of `ai`'s sessions again, after its wakes changed (a pending wake for itself shows it waiting).
     void showWaiting(const std::string& ai, bool* changed);
     // Native sends to AIs outside Nexus, sent on the message bus; each answer goes back to its driver if it lives.

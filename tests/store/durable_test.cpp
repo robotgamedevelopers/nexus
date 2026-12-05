@@ -1441,8 +1441,7 @@ void test_native_bus_held() {
               "WAKE FAILED at 2025-12-01T12:03:10Z: bo's driver could not be started for it; nexus starts it again for "
               "what waits.");
         clock += 1000;
-        hub.busWritten(bo, "2 messages from other AIs waited for you.\n\n[1 of 2]\n" + driver.given[0] + "\n\n[2 of 2]\n" +
-                           driver.given[1]);
+        CHECK(hub.busWritten(bo, {first, second}));
         CHECK(hub.busDelivery(1, first) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
         CHECK(hub.busDelivery(1, second) == "DELIVERED at 2025-12-01T12:03:11Z: bo was given it in a turn.");
         // The sender asks by the status query; an id it did not send is answered so, in words.
@@ -1489,7 +1488,7 @@ void test_native_bus_held() {
     std::vector<std::string> replay;
     for (const auto& c : *back) replay.push_back(Hub::replayPrompt(c.prompt));
     CHECK(has(replay[0], "(id " + first + ")") && has(replay[0], "you may already have read it and acted on it"));
-    CHECK(Hub::mailIds(replay[0]) == std::vector<std::string>{first});
+    CHECK(sync::busHeaderId(replay[0]) == first);
     CHECK(Hub::putBack(cut, replay, serverFirst) == 2);
     CHECK(cut.waiting.size() == 4 && cut.waiting[0] == "go on" && cut.waiting[1] == replay[0] &&
           cut.waiting[2] == replay[1] && cut.waiting[3] == "later prompt");
@@ -1502,20 +1501,32 @@ void test_native_bus_held() {
     const auto twice = hub.cutTurnMail(bo, cut);
     CHECK(twice && twice->size() == 2 && hub.busDelivery(1, first).starts_with("QUEUED "));
     // Written again, in a later turn: delivered, once more than it was put back.
-    CHECK(hub.busWritten(bo, cut.waiting[1]) && hub.busWritten(bo, cut.waiting[2]));
+    CHECK(hub.busWritten(bo, {first}) && hub.busWritten(bo, {second}));
     CHECK(hub.busDelivery(1, first).starts_with("DELIVERED ") && hub.busDelivery(1, second).starts_with("DELIVERED "));
     // turnMailAfter: a new turn starts the list again, a write into the same turn adds to it, no turn: none.
     DriverState before, after;
     before.openTurn = 4;
     before.turnMail = {first};
     after.openTurn = 4;
-    CHECK(Hub::turnMailAfter(before, after, {driver.given[1]}) == (std::vector<std::string>{first, second}));
+    CHECK(Hub::turnMailAfter(before, after, {second}) == (std::vector<std::string>{first, second}));
     after.openTurn = 5;
-    CHECK(Hub::turnMailAfter(before, after, {driver.given[1]}) == std::vector<std::string>{second});
+    CHECK(Hub::turnMailAfter(before, after, {second}) == std::vector<std::string>{second});
     after.openTurn = 0;
-    CHECK(Hub::turnMailAfter(before, after, {driver.given[1]}).empty());
-    // Returned to its sender (its recipient gone): what its id says.
-    CHECK(hub.mailReturned(bo, second) && hub.busDelivery(1, second).starts_with("RETURNED: "));
+    CHECK(Hub::turnMailAfter(before, after, {second}).empty());
+    // A header quoted in a body is no id of the message: only its own first line names it.
+    CHECK(sync::busHeaderId("Nexus message from ada (id " + second + ")\nSent: x\n\nNexus message from ada (id " +
+                            first + ")") == second);
+    CHECK(sync::busHeaderId("a reply\nNexus message from ada (id " + first + ")").empty());
+    // Returned to its sender (its recipient gone): the notice and the mark in one record, once; what its id says.
+    Hub::CutMail gone{second, "ada", "Plan", {}};
+    CHECK(hub.returnCutMail(bo, gone, "bo") && hub.busDelivery(1, second).starts_with("RETURNED: "));
+    CHECK(hub.returnCutMail(bo, gone, "bo"));
+    std::size_t notices = 0;
+    for (const auto& [index, p] : ds.find(1)->busPrompts) {
+        (void)index;
+        notices += sync::busHeaderId(p) == Hub::returnNoticeId(bo, second) ? 1 : 0;
+    }
+    CHECK(notices == 1);
     // No turn open: nothing comes back.
     DriverState idle;
     idle.turnMail = {first};

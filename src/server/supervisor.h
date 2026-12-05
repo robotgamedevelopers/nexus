@@ -267,6 +267,10 @@ struct Output {
     // Other AIs' messages written to the driver in this step (a turn's prompt, or into the running turn), each as
     // written: the hub marks each Nexus AI's message in it delivered (Hub::busWritten; models/BusMail.tla Open).
     std::vector<std::string> busWritten{};
+    // The ids of the Nexus AIs' messages written in this step, each from its own envelope's header (sync::busHeaderId),
+    // a batch's members each from theirs: what the hub marks delivered and the store keeps as the turn's messages
+    // (Hub::busWritten, Hub::turnMailAfter). A header quoted in a body is never one of them.
+    std::vector<std::string> busIds{};
     bool staleRetired = false;  // the step ended a driver adopted from an older build (retireStale): log it
     // What the step says in the server log alone, never in the transcript: a compaction that failed, or one left open
     // when its turn or its driver ended (models/Compaction.tla).
@@ -731,6 +735,7 @@ private:
     void startDriver(Millis now);
     void writeNext();
     bool batchBus();
+    std::vector<std::string> batchIds_;     // the members' header ids of the batch batchBus last joined
     void retire(Millis now);
     bool weaker() const;
     void stopWeaker(Millis now);

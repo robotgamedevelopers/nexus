@@ -494,16 +494,15 @@ public:
     // Held messages go on: each recipient that can take mail now is given its oldest held message first, each in turn,
     // until one cannot be. Returns whether any went. The server calls it on every pass.
     bool deliverHeld();
-    // Session `id`'s driver was written `text`, a turn's prompt or a message into its running turn: each Nexus AI's
-    // message in it is delivered, now (Supervisor Output::busWritten). False when the store did not take the step.
-    bool busWritten(SessionId id, const std::string& text);
-    // The ids of the Nexus AIs' messages in a prompt (one message, or several joined in one turn), in order.
-    static std::vector<std::string> mailIds(const std::string& text);
+    // Session `id`'s driver was written the Nexus AIs' messages `ids` (Supervisor Output::busIds: each from its own
+    // envelope's header, never a body), in a turn's prompt or into its running turn: each is delivered, now. False
+    // when the store did not take the step.
+    bool busWritten(SessionId id, const std::vector<std::string>& ids);
     // The Nexus AIs' messages written in the turn open after a supervisor step (DriverState::turnMail), kept in the
     // same store record as that step (Drivers::changes): `before` as the store holds it, `after` the supervisor's state,
     // `written` the step's writes (Output::busWritten). A new turn starts the list again; no turn open, none.
     static std::vector<std::string> turnMailAfter(const DriverState& before, const DriverState& after,
-                                                  const std::vector<std::string>& written);
+                                                  const std::vector<std::string>& writtenIds);
     // A turn cut by a restart (Supervisor: "nexus-server restarted while ... was answering"): its messages from other
     // AIs (state.turnMail, kept in the record that opened the turn or wrote into it) may never have reached the driver,
     // as the bytes go only after the store's flush. Each given to session `id` comes back, in the order it was written,
@@ -520,9 +519,15 @@ public:
     // in order; one already there is not put twice. Goals named by place move on. Returns how many went in.
     static std::size_t putBack(DriverState& state, const std::vector<std::string>& replay,
                                const std::function<bool(const std::string&)>& keepFirst);
-    // A cut turn's message whose recipient is no longer an AI of this nexus: returned to its sender (the caller tells
-    // it), and what its id says is RETURNED. False when the store did not take the step.
-    bool mailReturned(SessionId id, const std::string& mail);
+    // A cut turn's message in session `id`, whose AI `to` is no longer of this nexus: returned to its sender. One store
+    // record holds both the notice to the sender (a message from nexus, held for the sender's session and given by
+    // deliverHeld as any held message) and the mark that says RETURNED and keeps cutTurnMail from it, so neither is
+    // ever without the other; once marked it is never noticed again (one notice per message, through any restart). A
+    // sender no longer an AI here, or with no session, has no one to tell: marked alone, and logged. False when the
+    // store did not take the step.
+    bool returnCutMail(SessionId id, const CutMail& mail, const std::string& to);
+    // The id of the notice that returns message `mail` of session `id` (returnCutMail).
+    static std::string returnNoticeId(SessionId id, const std::string& mail);
     // Session `id`'s driver could not be started while `waiting` waited for it: each Nexus AI's message among them is
     // marked, and stays queued for the next start.
     void busWakeFailed(SessionId id, const std::vector<std::string>& waiting);
@@ -917,6 +922,7 @@ private:
     static std::string returnedKey(SessionId session, const std::string& id);
     // Whether a message given to session `session` is delivered now: written in a turn not cut since.
     bool mailDelivered(SessionId session, const std::string& id) const;
+    bool returnNoticeHeld(const std::string& notice) const;
     static std::string wakeFailedKey(SessionId session, const std::string& id);
     std::vector<SignInOffer> publicOffers() const;
     void needSignIn(const std::string& account);

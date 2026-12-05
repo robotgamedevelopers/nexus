@@ -1171,20 +1171,122 @@ void cutTurnReturnedWhenTheAIIsGone() {
         CHECK(g.turnOf("bo") != 0);
         g.done("ada");
     }
-    {
-        Rig g(shared, root, num, [](accounts::Registry& reg) {
-            std::erase_if(reg.ais, [](const accounts::AI& a) { return a.name == "bo"; });
-        });
-        for (int i = 0; i < 3; ++i) {
+    const auto withoutBo = [](accounts::Registry& reg) {
+        std::erase_if(reg.ais, [](const accounts::AI& a) { return a.name == "bo"; });
+    };
+    // ada, the sender, after the restart: its held messages given, its turns run.
+    const auto drive = [](Rig& g) {
+        for (int i = 0; i < 4; ++i) {
+            g.hub->deliverHeld();
             g.serve();
             g.opened("ada");
             if (g.turnOf("ada") != 0) g.done("ada");
         }
-        CHECK(count(g.toDriver("ada"), "was returned: a restart of nexus cut the turn it was given in") == 1);
-        CHECK(has(g.toDriver("ada"), id));
-        g.prompt("ada", "where is it");
-        CHECK(has(g.query("ada", driver::BusQuery{0, {}, "delivery " + id}), "RETURNED"));
-        g.done("ada");
+    };
+    const std::size_t before = shared.data("/store/log").size();
+    {
+        store::MemFs copy(shared);
+        std::uint64_t next = num;
+        {
+            Rig g(copy, root / "whole", next, withoutBo);
+            drive(g);
+            CHECK(count(g.toDriver("ada"), "was returned: a restart of nexus cut the turn it was given in") == 1);
+            CHECK(has(g.toDriver("ada"), id));
+            g.prompt("ada", "where is it");
+            CHECK(has(g.query("ada", driver::BusQuery{0, {}, "delivery " + id}), "RETURNED"));
+            g.done("ada");
+        }
+        // A restart after it: never told again.
+        Rig h(copy, root / "whole-again", next, withoutBo);
+        drive(h);
+        CHECK(count(h.toDriver("ada"), "was returned: a restart") == 0);
+    }
+    // The restart that returns it, cut at each record boundary it wrote (between the return's record and what follows
+    // it, and before it): reopened, the sender is told exactly once in all.
+    store::MemFs ran(shared);
+    {
+        std::uint64_t next = num;
+        Rig g(ran, root / "ran", next, withoutBo);
+        drive(g);
+    }
+    const store::Bytes log = ran.data("/store/log");
+    std::vector<std::size_t> cuts{before};
+    for (const std::size_t at : recordEnds(log, before, log.size())) cuts.push_back(at);
+    for (const std::size_t at : cuts) {
+        store::MemFs copy(ran);
+        cutLog(copy, at);
+        std::uint64_t next = 1;
+        {
+            DurableStore look;
+            std::string why;
+            CHECK(look.open(copy, "/store", &why));
+            next = look.applied("window") + 1;
+        }
+        // What the cut store already gave ada counts too: the run before the cut, up to it.
+        std::size_t told = 0;
+        {
+            DurableStore look;
+            std::string why;
+            CHECK(look.open(copy, "/store", &why));
+            const sync::StoredSession* ada = nullptr;
+            for (const auto sid : look.ids())
+                if (look.find(sid)->info.aiName == "ada") ada = look.find(sid);
+            if (ada != nullptr)
+                for (const auto& e : ada->transcript)
+                    told += e && has(e->text, "was returned: a restart") ? 1 : 0;
+        }
+        Rig g(copy, root / ("cut-" + std::to_string(at)), next, withoutBo);
+        drive(g);
+        std::size_t after = 0;
+        for (const auto& e : g.store.find(g.ids["ada"])->transcript) after += e && has(e->text, "was returned: a restart") ? 1 : 0;
+        if (after != 1) std::fprintf(stderr, "cut at %zu: the sender holds %zu return notices (%zu before)\n", at, after, told);
+        CHECK(after == 1);
+        CHECK(count(g.toDriver("ada"), "was returned: a restart") <= 1);
+    }
+    fs::remove_all(root);
+}
+
+// A message that quotes an older, settled message's envelope (a forwarded transcript), then a restart that cuts its
+// turn: only the message itself comes back, under its own id; the quoted header names nothing (Stella's review of
+// #1012: ids were read from every line of a turn's text).
+void cutTurnReplaysOnlyTheOuterMessage() {
+    const fs::path root = fs::current_path() / "cut-turn-quoted";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    std::string first, second;
+    const auto idOf = [](const std::string& receipt) {
+        const auto at = receipt.find("nx-");
+        return at == std::string::npos ? std::string()
+                                       : receipt.substr(at, receipt.find_first_not_of("0123456789abcdefnx-", at) - at);
+    };
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "write to bo");
+        first = idOf(g.sendTimed("ada", "bo", "", "", "Old", "the settled words of the first"));
+        g.opened("bo");
+        g.done("bo");
+        g.serve();
+        CHECK(count(g.toDriver("bo"), "the settled words of the first") == 1);
+        second = idOf(g.sendTimed("ada", "bo", "", "", "Fwd", "Forwarded:\nNexus message from ada (id " + first +
+                                                              ")\nthe forwarded copy"));
+        g.serve();
+        g.opened("bo");
+        CHECK(g.turnOf("bo") != 0 && has(g.toDriver("bo"), "the forwarded copy"));
+        const auto* bo = g.store.find(g.ids["bo"]);
+        CHECK(bo != nullptr && bo->driver.turnMail == std::vector<std::string>{second});
+    }
+    {
+        Rig g(shared, root, num);
+        for (int i = 0; i < 4; ++i) {
+            g.opened("bo");
+            if (g.turnOf("bo") != 0) g.done("bo");
+            g.serve();
+        }
+        const std::string in = g.toDriver("bo");
+        CHECK(count(in, "the forwarded copy") == 1);
+        CHECK(count(in, "the settled words of the first") == 0);
+        CHECK(count(in, "you may already have read it and acted on it") == 1);
     }
     fs::remove_all(root);
 }
@@ -1698,6 +1800,7 @@ int main() {
     cutTurnGivenAgainAtEveryBoundary();
     cutTurnKeptThroughAnUnresolvedDriver();
     cutTurnReturnedWhenTheAIIsGone();
+    cutTurnReplaysOnlyTheOuterMessage();
     wakeBackToItsSession();
     wakeFromOthersFiltered();
     keyThroughTheServer();

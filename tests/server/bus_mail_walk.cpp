@@ -257,7 +257,7 @@ private:
     void took(const Output& o) {
         // What Drivers::changes keeps of the step in the store, with the turn's messages (Hub::turnMailAfter).
         DriverState next = sup_->state();
-        next.turnMail = Hub::turnMailAfter(committed_, next, o.busWritten);
+        next.turnMail = Hub::turnMailAfter(committed_, next, o.busIds);
         committed_ = std::move(next);
         for (const auto& text : o.busWritten) {
             const auto ids = idsIn(text);
@@ -270,8 +270,8 @@ private:
                                       text.compare(line + 7, 2, "20") == 0 ? "sent" : "arrival";
                 written_.push_back(number(id));
             }
-            if (!untracked_ && !hub_->busWritten(bo_, text)) fail("the store refused a delivered mark");
         }
+        if (!untracked_ && !hub_->busWritten(bo_, o.busIds)) fail("the store refused a delivered mark");
         const bool failed = std::any_of(o.effects.begin(), o.effects.end(),
                                         [](const Effect& e) { return !e.problemCode.empty(); });
         if (failed && sup_->state().openTurn == 0 && !sup_->state().waiting.empty()) {
