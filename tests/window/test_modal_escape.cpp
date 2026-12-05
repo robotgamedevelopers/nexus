@@ -568,8 +568,7 @@ void tapOutsideCloses() {
             CHECK(openHelp(w.view));
             w.frames(4);
             w.tap(outside(w, "help"));
-            // With no keyboard a tap outside is Escape (its close pill went, 2026-12-05); with one, Escape is its own.
-            CHECK(openModal(w.view) == nullptr);
+            CHECK(openModal(w.view) != nullptr);     // fully modal: only Escape, or the esc key in its corner
         }
     }
     // Every modal kind but the help sheet was tried by touch.

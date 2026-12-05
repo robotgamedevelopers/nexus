@@ -456,9 +456,8 @@ Tabs
   logo at the top.", "Maybe just fit it in as a popup over the overlay?", "make sure it's modal, esc to cancel, and it
   does 50% darken the rest of the app.", "fully model. nothing until you esc.", "so greys out everything, even tabs"):
   a card in the window's middle sized to what it holds, scrolling inside when the window is too small; the whole
-  window behind it, tab strip included, darkened by `help.dim` (0.5); fully modal: Escape or the help key again closes it (2026-12-05: its close pill went with every modal's
-  buttons; on a touch screen with no keyboard a finger's tap outside the card is Escape), and no other
-  key or click (a mouse's click outside the card) does anything but scroll it. It is made from the live command table and
+  window behind it, tab strip included, darkened by `help.dim` (0.5); fully modal: only Escape closes it, and no other
+  key or click (the help key, a click outside the card) does anything but scroll it. It is made from the live command table and
   bindings, and its groups are config (`docs/ui-configuration.md`, "The help sheet"; `help_overlay_unit`).
 - Keys are shown as the keyboard prints them (owner, 2026-12-02: "When you are on a mac, you should show keys as on a
   mac.", "or on mac, shift-return :)", "again cmd-delete", "i have to whatever that key is on the left on my mac
