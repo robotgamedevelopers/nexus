@@ -1,5 +1,7 @@
 # 1. Customizing nexus
 
+Configuration is not done by UI or by slash commands, but by talking with your AI (R213). This is a rule for vanilla nexus (R215): a fork or a person's customization may change it, and may add settings screens or configuring commands; nothing here is a rule a customization keeps.
+
 A person changes nexus by asking their AI ("make the prompt bubble bluer", "Command-K should open a terminal", "no
 sound when I switch tabs"), and the change is live at once (R195, R197). Vanilla is a starting point: a person or a
 fork may change anything in it (R018, R209). The window has no settings screen and no key or menu for customizing;

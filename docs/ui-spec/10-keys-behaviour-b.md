@@ -5,6 +5,11 @@ how the overlay starts, shows and hides. Keys are 10a; words 02; the cards a com
 
 ## 10.15 Slash commands
 
+Slash commands are things to do once nexus is configured, not configuration (R214): each acts on or asks about the
+current session. `/model` and `/effort` choose for this session; `/name`, `/goal`, `/usage`, `/agents`, `/clear`,
+`/compact`, `/info` act on or ask about it; `/account` picks an account. None changes nexus's configuration, which is
+done by talking with the person's AI (R213; part 01). This is a rule for vanilla nexus (R215): a fork or a person's customization may change it, and may add settings screens or configuring commands; nothing here is a rule a customization keeps.
+
 The person types a command as plain text (5.7) and presses Enter or Command-Enter. A nexus command never goes to the
 AI and runs in every state: out of credits, signed out, mid-turn (R154). A **window command** acts at once in the window;
 a **server command** goes up as the person's text and the server answers it in the transcript (R155). A `/` line that

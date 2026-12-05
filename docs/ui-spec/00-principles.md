@@ -152,6 +152,13 @@ tools and commands. Every action sits on exactly one tier. An action off the mai
 AI path yet, that is a gap to fill, not a key to add. The actions with no key, by the owner's choice (R210), and their
 tiers are listed once, in 10.10.
 
+Configuration is not done by UI or by slash commands, but by talking with the person's AI (R213). Vanilla nexus has no
+settings screen and no configuring command: look, sounds, keys, behaviour, defaults and account or AI settings change
+when the person asks their AI, which edits them through nexus's tool (part 01). Slash commands are things to do once
+nexus is configured (R214): they act on or ask about the current session (`/model` and `/effort` choose for this
+session, `/name`, `/goal`, `/usage`, `/agents`, `/clear`, `/compact`, `/account` to pick an account, `/info`), and
+never change nexus's configuration. This is a rule for vanilla nexus (R215): a fork or a person's customization may change it, and may add settings screens or configuring commands; nothing here is a rule a customization keeps.
+
 
 Example: every key in the prompt (see 5.7).
 

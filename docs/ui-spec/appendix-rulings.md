@@ -1158,6 +1158,24 @@ customization may change anything here (R209, R018).
 - Words: "keyboard first: hotkeys for common things -> /slash commands -> talking with your AI"
 - Rule: Common actions have hotkeys; less common ones are slash commands; the rest are done by asking the person's AI. Every action sits on one tier.
 
+### R213 — Configuration is by talking with your AI
+
+- Date: 2026-12-05. Source: live, to Rowan.
+- Words: "There's another rule. Configuration is not done by UI, or by slash commands, but by talking with your AI."
+- Rule: Vanilla nexus has no settings screens and no configuring commands; look, sounds, keys, behaviour, defaults and account or AI settings change by asking the person's AI, which edits them through nexus's tool.
+
+### R214 — Slash commands are things to do
+
+- Date: 2026-12-05. Source: live, to Rowan.
+- Words: "See how the slash commands we have right now are things to do once configured, not configuration."
+- Rule: A slash command acts on or asks about the current session; it never changes nexus's configuration.
+
+### R215 — A rule for vanilla
+
+- Date: 2026-12-05. Source: live, to Rowan.
+- Words: "This is a rule for vanilla nexus."
+- Rule: R213 and R214 describe vanilla nexus; a fork or a person's customization may add settings screens or configuring commands.
+
 
 ## Sound
 

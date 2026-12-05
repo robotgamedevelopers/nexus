@@ -44,6 +44,9 @@ Line numbers are v1.0.19 (tag v1.0.19, commit 8ed00239) throughout. The body of 
 
 ## 01 Customizing
 
+- 1 (R213): the person configures by typing `nexus ui ...` on the window's machine (from a line the AI gives), not by asking the AI. Build this: through the AI (the `nexus_ui` tool, 1.3).
+- 1 (R213): the person applies a policy edit by typing `nexus-policy apply client <dir>`. Build this: through the AI.
+- 1 (R213): on a phone, "Change server" reopens the Server dialog to change the kept server address, a configuration by UI (7.9). Build this: through the AI. The first entry, before any server and so any AI is reachable, stays a dialog.
 - 1.3: no `nexus_ui` MCP tool is served and nothing relays a change from an AI's session to the person's window; the person must run `nexus ui` on the window's machine (drivers/claude/src, drivers/rpc/tool_schemas.py, src/server: no nexus_ui; docs/roadmap.sexp:1047-1048 :todo)
 - 1.3: the `nexus ui` help says the AI "uses the nexus_ui MCP tool, served by the nexus server", which does not exist (src/ui_tool.cpp:2-3, :25-26)
 - 1.3: no Starlark rule can be edited in the layer (docs/ui-configuration.md:68-71)
