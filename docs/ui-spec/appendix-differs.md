@@ -137,6 +137,8 @@ Line numbers are v1.0.23 (tag v1.0.23, commit db859191) throughout; prax paths a
 
 ## 07 Cards, menus and bars
 
+- 7.13 (R229, Rowan 2026-12-05): the limit offer is a caption bubble with two toolkit buttons where the prompt stands, not a selection dialog (src/view.cpp:1227, :9280).
+- 7.14 (R229, Rowan 2026-12-05): the help sheet draws a close box (the dismiss key's pill and `help.close_text`); a finger lifted on it is Escape; `/help` typed while it shows does not close it (src/view.cpp:9154-9160).
 - 7.3: a press outside the vault, server or accounts dialog, or Load, closes it with no `sounds.cancel` (src/view.cpp:7124-7130, :8060-8063, :7665-7671, :7995-7999; prax kit_menu.cpp:823-831).
 - 7.4: stale copy `message_card.fill` 0xffffff at window_app.h:182; config.json supplies "#303030".
 - 7.4: stale copy `message_card.ink` 0 at window_app.h:183; config.json supplies "#ffffff".

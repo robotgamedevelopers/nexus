@@ -116,7 +116,7 @@ the held bubble. Command-W on a load's page closes it at once, and the session i
 | Command-M, Command-E | Alt-M, Alt-E | account menu rows (7.18) | model, effort picker; no account picker open (R140; 7.19) | `model_effort_keys` |
 | Tab | Tab | none | after `/model `, `/effort `, `/model <model> ` or `/account `: the next matching value, cycling; no match does nothing | (fixed) |
 | Enter | Enter | none | on exactly `/model` or `/effort`: that picker; the word goes | (fixed) |
-| Command-Shift-A, Command-Shift-O | Alt-Shift-A, Alt-Shift-O | the offer's buttons | while the out-of-credits offer shows: the other account, the other model (7.13) | `limit_choice_keys` |
+| Command-Shift-A, Command-Shift-O | Alt-Shift-A, Alt-Shift-O | the offer's two rows | while the out-of-credits offer shows: the other account, the other model (7.13) | `limit_choice_keys` |
 | Escape | Escape | none | cancel the signed-out card (7.11) | (fixed) |
 | none shipped | none | none | an account command; open or step the account picker | `account_shortcuts`, `account_picker_shortcuts` |
 | none | none | none | switch account: no key does (R080) | `account_switch_keys` |

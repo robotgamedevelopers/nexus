@@ -168,8 +168,9 @@ buttons, no smaller line and no close box (R114).
 
 Build this: every account line says "log out" where v1.0.23 says "sign out" (the words above).
 
-**Limit choice.** When the AI's model runs out of credits, a panel under the transcript asks what to do. Its two
-buttons name their keys as the help sheet prints them (`limit_choice_keys`, part 10), two spaces before the key.
+**Limit choice.** When the AI's model runs out of credits, a selection dialog asks what to do (7.13). Its two rows
+name their keys as the help sheet prints them (`limit_choice_keys`, part 10), two spaces before the key; it has no
+buttons (Rowan, 2026-12-05, under R229).
 `<model>` is "Opus" for the id opus, else the id. "Fable" is fixed whatever model ran out.
 
 | key | words |
@@ -686,7 +687,7 @@ The intro is `help.intro` when set, else `intro`, whose keys part with `hold_on_
 |---|---|
 | `help.title` | nexus help |
 | `help.intro` | (empty) |
-| `help.close_text` | Close (after the close key's name) |
+| `help.close_text` | Close (not drawn: the sheet has no close box, 7.14) |
 | `help.version_format` | nexus v{version} |
 | `help.more_title` | More |
 | `help.sections[*].title` | (empty) |

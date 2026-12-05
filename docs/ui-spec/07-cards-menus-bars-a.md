@@ -63,7 +63,7 @@ Escape backs out one context at a time, the overlay last (R160); the one order i
 | account selector family | only `select_tab`, `account_action`, `account_picker`, `account_menu` bindings; other keys, text and paste are taken | the card and the strip; wheel on the card; the rest swallowed |
 | the selection dialogs beyond the account selector family and the pickers (7.19): Load (7.17), the accounts list (7.12), the vault's names (7.8) | the dialog's own (7.11); no window binding | the card; wheel on the card; the rest swallowed, as on the pickers (R229) |
 | rounded modals: ask card, the vault's other pages, server, policy modal | the card's own; no window binding | the card; a press outside backs out |
-| help sheet | its scroll keys and Escape | none, except a finger on its close box |
+| help sheet | its scroll keys and Escape | none, except a tap outside its card on a touch screen with no keyboard |
 | Disconnected card | plain Escape, `select_tab`, `open_terminal`, `close_terminal`, `close_tab`, `stop` | the strip only |
 | lock card | `ui_keys.confirm`, `ui_keys.dismiss` | the card |
 
@@ -183,7 +183,7 @@ No page is a toolkit dialog: no title bar, no close box, no buttons (R229).
   scrolls and wraps as every selection dialog does.
 - **Read**, **Waiting** and **Message** are the rounded modal (7.10): the heading vault-title with the name (Read) or
   `ui_text.vault_title`, then on Read the value as "••••••••" (fixed) with `ui_text.secret_reveal` under it as a line,
-  not a button: holding a press on the card shows the value while held. Waiting has the heading alone; Message one of
+  not a button: holding a press on the card shows the value while held (Rowan, 2026-12-05, under R229). Waiting has the heading alone; Message one of
   `ui_text.vault_failed`, `vault_unavailable` or `vault_save_failed`.
 
 ```
@@ -308,7 +308,7 @@ signed-out card does not show; the `/account` card shows `ui_text.no_linked_acco
 
 **Keys inside** (`account_picker_keys`): ArrowUp / ArrowDown light the previous / next account, wrapping; Enter picks the
 lit one; Escape backs out (the signed-out card is then dismissed for that account and tab). The wheel scrolls the
-rows. No other key switches the account (R080). Build this: typing filters the list, in every selection dialog (R159). With `sign_in_on_select`, every pick signs in first if needed, then switches; off, a pick only switches.
+rows. No other key switches the account (R080). Build this: typing filters the list, in every selection dialog (R159, extended (Rowan, 2026-12-05, under R229)). With `sign_in_on_select`, every pick signs in first if needed, then switches; off, a pick only switches.
 A click or tap on a row picks it; a press elsewhere below the strip is swallowed and does not close the card.
 **Closes.** A pick, Escape, the tab leaving the front, a secret ask. **Sounds.** `sounds.dialog` on show;
 `sounds.step` when the light moves (R185); `sounds.confirm` on every pick (R179); `sounds.cancel` on Escape.
@@ -349,18 +349,20 @@ A pick, Escape, the tab changing, a secret ask. **Sounds.** The selection dialog
 
 ## 7.13 Limit offer
 
-The choice when the subscription runs out mid-request: switch to another account, or drop to a lower model. It is not
-centred, not dimmed and has no outline: a caption bubble (04) where the prompt would stand, on an AI tab while the
-server offers a choice for the shown session. No prompt is drawn.
+The choice when the subscription runs out mid-request: switch to another account, or drop to a lower model, on an AI tab
+while the server offers a choice for the shown session. Build this: the offer is a selection dialog (7.11) with two rows,
+the account first, then the model, and no buttons (Rowan, 2026-12-05, under R229). Up / Down move the light, wrapping; Enter takes the lit
+choice and the dialog goes that frame (R121); Escape closes it with the offer left open; typing filters (R159).
+`limit_choice_keys.account` and `.model` still take a choice directly. With no connection, or while a choice waits, it
+shows no rows. **Sounds.** The selection dialog's (7.11).
 
 ```
- ( Out of Fable. Switch to another account or drop to Opus? )
- ( [ Switch to b@c.com ⇧⌘A ]  [ Use Opus ⇧⌘O ]              )
+ +==================================+
+ ||  Out of Fable                  ||   heading, selection dialog
+ ||  ( Switch to b@c.com )         ||   lit row
+ ||    Use Opus                    ||
+ +==================================+
 ```
-
-**Keys inside.** `limit_choice_keys.account` and `.model`, bound while the account picker is not open; Escape is not
-the card's. A button or key resolves the offer and the card goes that frame (R121). No buttons while not connected or
-while a choice waits. **Sounds.** None.
 
 | key | value |
 |---|---|
@@ -374,7 +376,7 @@ no sheet, the line under the transcript is `ui_text.help_failed` with `ui_text.h
 
 ```
  ##  +==================================================+  ##   whole window dimmed at help.dim
- ##  || nexus v1.0.23                  [esc] Close    ||  ##   title top left (R127), close box right
+ ##  || nexus v1.0.23                                 ||  ##   title top left (R127), no close box
  ##  || Type to talk to this tab's AI: ...            ||  ##   intro
  ##  || Essentials      Prompt         Conversation   ||  ##   group headings
  ##  || [⌘`] Show nexus [↩] Add ...    [/clear] Clear ||  ##   key pills, then descriptions
@@ -384,8 +386,8 @@ no sheet, the line under the transcript is `ui_text.help_failed` with `ui_text.h
 **Layout.** A layer over the whole window taking every input. The card is its columns' width plus a margin each side,
 at most the window less a margin each side and its height less two; fill `help.colors.background`, corners
 `message_card.radius`, the outline; it scrolls inside with no scrollbar. The title is `help.version_format` with the
-running version, or `help.title` when unknown or the format is "". The close box is the dismiss key's pill then
-`help.close_text`, `pill_gap` × 1.5 ems apart (fixed). The intro stands `intro_gap` ems above the groups; unless
+running version, or `help.title` when unknown or the format is "". Build this: the sheet has no close box; Escape or
+`/help` closes it (Rowan, 2026-12-05, under R229). The intro stands `intro_gap` ems above the groups; unless
 `help.intro` is set it names the keys that send. A titled section has a heading over a 1 px (fixed) rule in
 `help.colors.rule`; the shipped one section has none. Each group has a heading in `help.colors.heading`, then rows: keys
 as pills (fill `key_fill`, text `key` at `key_weight`, corners `pill_radius`, padding `pill_padding_x` × `pill_padding_y`
@@ -403,8 +405,7 @@ one column, or more sections than columns, sections stack and key columns cap at
 plan is taller than the window less two margins the type shrinks, up to 4 tries, each by room ÷ height × 0.995 (fixed),
 never below `min_scale`; past that the card scrolls. A narrow window or a phone gets one stacked column.
 
-**Banner.** Off. On, the program's image replaces the title, sized and faded by the `banner_*` values, the close box
-over its top right.
+**Banner.** Off. On, the program's image replaces the title, sized and faded by the `banner_*` values.
 
 **Rows.** Generated from the live bindings: one per command, one per key idea bound now, minus `help.unlisted`, sorted
 into `help.groups` in item order; empty groups dropped; leftovers form a last group `help.more_title`. Keys show as the
@@ -413,9 +414,9 @@ the sheet, so Essentials has no "Show help" row and `/help` is unlisted (R228).
 
 **Keys inside.** `ui_keys.dismiss` (Escape) closes. ArrowUp/Down scroll one line (a row line
 plus `row_gap`); PageUp/PageDown and Space/Shift-Space a page (the viewport less a line); Home/End and
-Command-Up/Down the top / bottom; the wheel scrolls; anything else does nothing (all fixed). A mouse click does nothing,
-on the close box too; on a touch screen with no hardware keyboard a finger lifted on the close box where it went down is
-Escape. **Closes.** Escape only. **Sounds.** None on open; `sounds.cancel` on close.
+Command-Up/Down the top / bottom; the wheel scrolls; anything else does nothing (all fixed). A mouse click does nothing.
+`/help` typed while the sheet shows closes it too (Rowan, 2026-12-05, under R229); on a touch screen with no hardware keyboard a tap outside the
+card is Escape. **Closes.** Escape or `/help`. **Sounds.** None on open; `sounds.cancel` on close.
 
 | key | value |
 |---|---|
