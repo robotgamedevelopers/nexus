@@ -283,8 +283,10 @@ click on an attachment does nothing (R072).
 
 ### Drafts are kept
 
-- Each AI tab keeps its own held bubble, and each session its own draft (R141). Showing another session puts the old
-  draft aside and brings the new one's back; the held bubble belongs to the tab and stays across a session switch.
+- Each session keeps its own draft (R141) and its own held, sending and sent and unread bubbles (R216). The prompt
+  field is the separate prompt window: showing another session puts the old draft aside and brings the new one's back
+  into the same field. The bubbles above the prompt belong to the session: a person can hold lines in one session,
+  switch to another and hold lines there, switch back and forth, and each session's queue stays in it (0.2.17).
   Coming back to a tab puts the caret at the draft's end.
 - Build this: every session's draft and every held bubble are kept on disk and come back after a quit, a crash, a
   kill, a reinstall or `/restart`; only the person's send or Command-Delete clears them (R060). They are written off

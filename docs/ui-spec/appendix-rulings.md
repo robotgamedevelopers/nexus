@@ -1179,8 +1179,8 @@ customization may change anything here (R209, R018).
 ### R216 — A session's output window is its own
 
 - Date: 2026-12-05. Source: live, to Rowan.
-- Words: "Everything inside the output window of a session, belongs to that session." Said of the knight rider bar: "each session should have its own knight rider bar, position and pip count". Then: "Notice that the prompt window however, is separate :)".
-- Rule: Every piece of state shown in a session's output window belongs to that session, and switching sessions restores it exactly. The prompt window is separate and keeps its own keying.
+- Words: "Everything inside the output window of a session, belongs to that session." Said of the knight rider bar: "each session should have its own knight rider bar, position and pip count". Then: "Notice that the prompt window however, is separate :)". And: "I should actually be able to queue up stuff in one session, switch to another, queue up stuff in that session, switch back and between, and the queues remain there, inside each session."
+- Rule: Every piece of state shown in a session's output window belongs to that session, and switching sessions restores it exactly; that includes its held, sending and sent-and-unread bubbles. Only the prompt field and its draft are the separate prompt window.
 
 
 ## Sound

@@ -172,6 +172,7 @@ Line numbers are v1.0.19 (tag v1.0.19, commit 8ed00239) throughout. The body of 
 
 ## 05 Prompt entry
 
+- 5.4 (R216): the held bubble belongs to the tab (`Tab::held`), not the session, so it stays across a session switch and all sessions of a tab share one held bubble.
 - 5.2: the person's bubbles always stand beside the state row however far the bar reaches; nothing moves them to the line above past 50% of the row, and there is no `ui_style.scanner_share_percent` key (R076) (src/view.cpp:5519-5545)
 - 5.2: the phone's microphone button has no key (R019) (src/view.cpp:1745-1760; policy/rules/client/window.star:743-766)
 - 5.3: stale C++ fallbacks for `prompt_style` disagree with config.json, which the shipped policy supplies: fill `0x303030` (config `#272728`), text_peak 1 (1.8), caret_gap 0 (2), caret_offset_y 0 (2), caret_seconds 1.5 (1.8), caret_fall_ratio 0.5 (2) (src/window_app.h:63-70)

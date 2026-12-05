@@ -198,9 +198,11 @@ Example: the keys in the prompt (see 5.7).
 ### 0.2.17 Everything in a session's output window belongs to that session
 
 Every piece of state shown in a session's output window is that session's own (R216): the knight rider bar's sweep,
-position and lamp count, the scroll position, the selection, find, folds and the cursor. Switching to another session
-and back restores each exactly as it was. The prompt window is separate and is not covered by this principle (R216):
-the prompt, its draft and the held bubble keep their own keying, as part 05 describes.
+position and lamp count, the scroll position, the selection, find, folds, the cursor, and the bubbles waiting above the
+prompt: the held bubble, the sending ones and the sent and unread ones. A person can queue in one session, switch to
+another and queue there, switch back and forth, and each session's queue stays in it. Switching to another session and
+back restores each exactly as it was. Only the prompt window is separate and not covered by this principle (R216): the
+prompt field and its draft keep their own keying, as part 05 describes.
 
 Example: the knight rider bar (see 6.2) and the transcript column (see 4.2).
 
