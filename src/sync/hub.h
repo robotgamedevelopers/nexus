@@ -520,15 +520,18 @@ public:
     static std::size_t putBack(DriverState& state, const std::vector<std::string>& replay,
                                const std::function<bool(const std::string&)>& keepFirst);
     // A cut turn's message in session `id`, whose AI `to` is no longer of this nexus: returned to its sender. One store
-    // record holds both the notice to the sender (a message from nexus, held and given by deliverHeld as any held
-    // message) and the mark that says RETURNED and keeps cutTurnMail from it, so neither is ever without the other;
-    // once marked it is never noticed again (one notice per message, through any restart). The notice goes to the
-    // conversation the message was sent from (returnSession); a sender with no session at all gets one made, as any
-    // message to an AI with none does, and the notice is held in it. A sender no longer an AI here has no one to tell:
-    // marked alone, and logged. False when the store did not take the step.
+    // record holds both the notice, pending in session `id` and naming its sender, and the mark that says RETURNED and
+    // keeps cutTurnMail from it, so neither is ever without the other. The notice is routed (routeReturnNotices, here
+    // and on every deliverHeld) to the conversation the message was sent from, or the sender's continuing one
+    // (returnSession), once one is open: in one record with its routed mark, so once; then given as held mail. Nothing
+    // is made for it: with no open session of the sender's (closed, the store full) it waits, and a restart never
+    // fails for it. A sender no longer an AI here has no one to tell: marked alone, and logged. False only when the
+    // store did not take a step.
     bool returnCutMail(SessionId id, const CutMail& mail, const std::string& to);
     // The id of the notice that returns message `mail` of session `id` (returnCutMail).
     static std::string returnNoticeId(SessionId id, const std::string& mail);
+    // Route each pending return notice to its sender's conversation, if one is open now. Whether any went.
+    bool routeReturnNotices();
     // Where a returned message's notice goes: the session its native id `original` names, while open and `sender`'s;
     // else `sender`'s lowest open session on its default instance, else on any instance; 0 for none.
     SessionId returnSession(const std::string& sender, const std::string& original) const;
@@ -927,6 +930,16 @@ private:
     // Whether a message given to session `session` is delivered now: written in a turn not cut since.
     bool mailDelivered(SessionId session, const std::string& id) const;
     bool returnNoticeHeld(const std::string& notice) const;
+    static std::string routedKey(SessionId session, const std::string& id);
+    static std::string pendingNoticeId(SessionId id, const std::string& mail);
+    struct PendingReturn {
+        SessionId session;      // the cut session it waits in
+        std::string mail, sender, subject, body;
+    };
+    std::vector<PendingReturn> pendingReturns_;
+    bool pendingRead_ = false;
+    void readPendingReturns();
+    bool returnPending(SessionId id);
     static std::string wakeFailedKey(SessionId session, const std::string& id);
     std::vector<SignInOffer> publicOffers() const;
     void needSignIn(const std::string& account);

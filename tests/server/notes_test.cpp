@@ -38,6 +38,10 @@ namespace fs = std::filesystem;
 
 int failures = 0;
 std::vector<std::string> lastLog;
+// The hub's session limit for the next Rig, and whether its start may find an AI it cannot make a session for (a full
+// store): then that AI has none, and the Rig goes on.
+std::size_t gSessionLimit = sync::Limits{}.sessions;
+bool gRigLenient = false;
 
 #define CHECK(cond)                                                                       \
     do {                                                                                  \
@@ -737,7 +741,9 @@ struct Rig {
             lastLog = logged;
         };
         drivers = std::make_unique<Drivers>(store, std::move(o));
-        hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get());
+        sync::Limits limits;
+        limits.sessions = gSessionLimit;
+        hub = std::make_unique<sync::Hub>(store, limits, drivers.get());
         drivers->attach(*hub);
         accounts::Registry reg;
         for (const char* name : {"ada", "bo", "cy"}) reg.ais.push_back(accounts::AI{name, {}, std::string()});
@@ -752,10 +758,11 @@ struct Rig {
             ensure.num = num++;
             ensure.kind = sync::ActionKind::Ensure;
             ensure.aiName = name;
-            CHECK(hub->apply(ensure, &why, "window"));
+            const bool made = hub->apply(ensure, &why, "window");
+            if (!gRigLenient) CHECK(made);
             serve();
             ids[name] = hub->noteSession(name);
-            CHECK(ids[name] != 0);
+            if (!gRigLenient) CHECK(ids[name] != 0);
         }
     }
     void serve() {
@@ -1296,6 +1303,73 @@ void cutTurnReturnedToTheOriginatingConversation() {
         CHECK(notices(g.store, origin) == 1);
         CHECK(notices(g.store, other) == 0);
     }
+    fs::remove_all(root);
+}
+
+// A cut turn's message to a removed AI whose sender has no open conversation (it closed the one it sent from) and no
+// room for one (another took the last place): the server starts, restart after restart, with the notice pending in the
+// cut session and the message RETURNED; once a place is free and the sender has a conversation, the notice reaches it,
+// once, naming the original id (Stella's review of #1012: making a session at the restart failed it for good).
+void cutTurnReturnWaitsForTheSendersConversation() {
+    const fs::path root = fs::current_path() / "cut-turn-full";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    std::string id;
+    sync::SessionId origin = 0;
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "write to bo");
+        const std::string receipt = g.sendTimed("ada", "bo", "", "", "Full", "to bo, with no room left");
+        const auto at = receipt.find("nx-");
+        CHECK(at != std::string::npos);
+        id = receipt.substr(at, receipt.find_first_not_of("0123456789abcdefnx-", at) - at);
+        g.opened("bo");
+        CHECK(g.turnOf("bo") != 0);
+        origin = g.ids["ada"];
+        g.done("ada");
+    }
+    {
+        // ada closes the conversation it sent from; bo's and cy's fill the store's two places.
+        DurableStore ds;
+        std::string why;
+        CHECK(ds.open(shared, "/store", &why));
+        CHECK(ds.commit(origin, {sync::closeChange()}, "", 0, &why));
+    }
+    const auto withoutBo = [](accounts::Registry& reg) {
+        std::erase_if(reg.ais, [](const accounts::AI& a) { return a.name == "bo"; });
+    };
+    const auto notices = [&id](const DurableStore& ds) {
+        std::size_t n = 0;
+        for (const auto sid : ds.ids()) {
+            const auto* s = ds.find(sid);
+            if (s == nullptr || s->info.aiName != "ada") continue;
+            for (const auto& e : s->transcript) n += e && has(e->text, "was returned: a restart") && has(e->text, id);
+        }
+        return n;
+    };
+    gRigLenient = true;
+    gSessionLimit = 2;
+    for (int restart = 0; restart < 2; ++restart) {
+        Rig g(shared, root, num, withoutBo);    // its start CHECKs the server started
+        g.hub->deliverHeld();
+        g.serve();
+        CHECK(g.hub->noteSession("ada") == 0);
+        CHECK(notices(g.store) == 0);
+    }
+    // A place freed: ada has a conversation again, and the notice reaches it once.
+    gSessionLimit = 3;
+    for (int restart = 0; restart < 2; ++restart) {
+        Rig g(shared, root, num, withoutBo);
+        CHECK(g.hub->noteSession("ada") != 0);
+        for (int i = 0; i < 3; ++i) {
+            g.hub->deliverHeld();
+            g.serve();
+        }
+        CHECK(notices(g.store) == 1);
+    }
+    gRigLenient = false;
+    gSessionLimit = sync::Limits{}.sessions;
     fs::remove_all(root);
 }
 
@@ -1855,6 +1929,7 @@ int main() {
     cutTurnReturnedWhenTheAIIsGone();
     cutTurnReplaysOnlyTheOuterMessage();
     cutTurnReturnedToTheOriginatingConversation();
+    cutTurnReturnWaitsForTheSendersConversation();
     wakeBackToItsSession();
     wakeFromOthersFiltered();
     keyThroughTheServer();
