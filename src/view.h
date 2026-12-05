@@ -36,6 +36,7 @@
 
 #include "account_menu.h"
 #include "session_menu.h"
+#include "prompt_history.h"
 #include "attachments.h"
 #include "account_picker.h"
 #include "chat_markdown.h"
@@ -316,6 +317,13 @@ struct SessionMenuRow {
 struct SessionMenuView {
     SessionMenuGesture gesture;
     std::size_t tab = ~std::size_t(0);          // the Tab::id the menu drops from, while it shows
+    std::size_t homeTab = ~std::size_t(0);      // the Tab::id it first opened on: Escape goes back to it
+    // The session lit when Command-W passed through the open menu (session_menu_passes): the archive asks about it, not
+    // the session shown; read once by the binding, in the same round. 0: none.
+    std::uint64_t archiveRow = 0;
+    // A Command tab key found the menu open, or following (routeSessionMenu): its select_tab binding, in this round,
+    // carries the menu to the tab it selects (followSessionMenu).
+    bool followStep = false;
     std::vector<SessionMenuRow> rows;           // the rows it opened with, newest first
     SessionMenuLayout layout;                   // as the last round laid it out, for the pointer and the keys
     MenuBox anchor;                             // the highlight it drops from, as the press found it
@@ -385,7 +393,7 @@ struct AccountMenuView {
 // in kModalKinds too (below), and every other is a popup with no cancel.
 inline constexpr const char* kPopupKinds[] = {"disconnected", "refusal", "account_selector", "sign_in",
     "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-    "terminal_problem", "no_tabs", "help", "archive", "archived"};
+    "terminal_problem", "no_tabs", "help", "modal", "archived"};
 
 // The pictures the window draws from an image's bytes: a pasted image's stamp, a sent image in the person's bubble,
 // an image an AI's reply names. Each is loaded off the frame thread, once for its bytes: the texture source opened and,
@@ -519,8 +527,19 @@ struct View {
     void chirp(const Chirp& cue) const {
         if (!lockScreen && playChirp) playChirp(cue);
     }
+    // A tab or an AI session closed: the one request of the close cue, `sounds.session_close` (Glenn, 2026-12-04: "we should
+    // have a sound for cmd-w, same for on tabs when closed, and AI session when closed. iconic, for closing a session,
+    // and distinct from other sounds."). Called once per close, on the press that closes it and before the work: the
+    // close key's CloseTab (view.cpp) and an archive answered yes (FrameHost's archiveSession). A close that a dialog
+    // accepted plays this in place of the dialog's accept cue, never both; a dialog backed out of plays `cancel` alone.
+    void chirpClosed() const { chirp(windowApp.surface.sessionCloseChirp); }
+    // Command-N made a new session: the one request of `sounds.session_new`, once, on the press, before the create goes
+    // (FrameHost's newSession; Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "chick-ah").
+    void chirpNewSession() const { chirp(windowApp.surface.sessionNewChirp); }
     AccountMenuView accounts;
     SessionMenuView sessionMenu;
+    // The prompt's history browse (prompt_history.h): Up and Down in an empty AI prompt (routePromptHistory).
+    PromptHistory promptHistory;
     // What the menu shows, decided from the server's state (frame_host.cpp). Unset, there is no menu and the commands
     // say why.
     // The active AI's menu rows (its signed-in accounts and the sign-in row); none while it has no accounts, the link is
@@ -755,16 +774,21 @@ struct View {
     // menu's rows (routeSessionMenu). Unset: no menu.
     std::function<std::vector<SessionMenuRow>()> sessionList;
     std::function<void(std::uint64_t)> showSession;  // a row picked: the tab in front shows that session
-    std::function<void(int)> stepSession;            // Command-Up (-1) or Down (1): the session above or below in the menu
                                                      // (sync/mirror.h Mirror::show); unset, nothing
-    // Command-W on an AI's tab: the session it asks about ("Do you really want to archive this session?", view.cpp
-    // archiveDialog), 0 while it asks nothing; yes (Enter, Y or a click) calls archiveSession with it, no (Escape, N
-    // or a click) forgets it. shownSession names the session the tab in front shows (0 for none, or the primary's).
-    std::uint64_t archiveAsk = 0;
-    bool archiveShown = false;
-    PrLayoutNode archiveYes = kPrLayoutNodeNone;
-    PrLayoutNode archiveNo = kPrLayoutNodeNone;
-    PrLayoutNode archiveQuestion = kPrLayoutNodeNone;   // the question's text, in the card's body
+    // The modal that shows (openModalCard; view.cpp modalCard draws every one from its policy declaration, window_app.h
+    // ModalSpec), or none: its id, the tab it was opened on (it goes when that tab is not in front), what its action
+    // acts on (archive_session: the session's id), and the {name} fields its lines are filled with. Its yes (Enter or
+    // the yes button) runs the declaration's action (answerModal); its no (Escape or the no button) forgets it.
+    struct ModalAsk {
+        std::string id;
+        std::size_t tab = 0;
+        std::uint64_t subject = 0;
+        std::map<std::string, std::string> fields;
+    };
+    std::optional<ModalAsk> modal;
+    bool modalShown = false;
+    std::vector<PrLayoutNode> modalButtons;     // the buttons drawn, in the declaration's order
+    // shownSession names the session the tab in front shows (0 for none, or the primary's), for Command-W's modal.
     std::function<std::uint64_t()> shownSession;
     std::function<void(std::uint64_t)> archiveSession;
     // Command-L on an AI's tab: its archived sessions (ArchivedListView). askArchived asks the server for the page of
@@ -773,6 +797,12 @@ struct View {
     ArchivedListView archived;
     std::function<void(const std::string&, std::uint64_t)> askArchived;
     std::function<void(std::uint64_t)> reopenSession;
+    // Whether the window can tell that session `id` of the tab in front holds nothing yet: every entry it holds of its
+    // transcript is a notice, from its first, and nothing is queued (sync::SessionView). False when it cannot tell (not
+    // in the state, or its transcript's start not held); unset, always false. For Command-W's no-question archive.
+    std::function<bool(std::uint64_t)> sessionLooksClean;
+    // Command-W on a new session's page the server has not made yet: closed at once (FrameHost); false for none.
+    std::function<bool()> closeNewSession;
     std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
                                                 // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry
@@ -1081,7 +1111,7 @@ bool helpInput(View& view, PrUi* ui, const PrAppEvent& e);
 // them, as ever. The Escape test (tests/window/test_modal_escape.cpp) walks every kind and holds both lists together; a
 // new modal names its kind in both.
 inline constexpr const char* kModalKinds[] = {"help", "secret", "server", "account_dialog", "account_modal",
-    "account_selector", "archive", "archived"};
+    "account_selector", "modal", "archived"};
 // The topmost modal that shows (a kModalKinds entry), or null when none does.
 const char* openModal(const View& view);
 // Escape out of a modal: the one path every modal's Escape goes through (Glenn, 2026-12-03: "Feels like we should have
@@ -1089,6 +1119,17 @@ const char* openModal(const View& view);
 // it plays `sounds.cancel` once (through View::chirp, so /quiet and the lock mute it as every cue), then closes the
 // topmost modal as that modal's own Escape did: nothing is chosen, sent or changed. False, and silent, with no modal.
 bool dismissModal(View& view, PrUi* ui);
+// Opens the policy's modal `id` (window_app.h ModalSpec) over the tab in front, for `subject` and with its {name}
+// fields; false, and nothing shows, when the policy declares no such modal.
+bool openModalCard(View& view, std::string id, std::uint64_t subject = 0, std::map<std::string, std::string> fields = {});
+// Answers the modal that shows: yes runs its declaration's action, no forgets it. Either takes it down at once, and
+// plays the modals' cue for it (modalCue) unless `cue` is false (dismissModal has played it on the key).
+void answerModal(View& view, bool yes, bool cue = true);
+// The one pair of cues every modal plays (Glenn, 2026-12-04: "there should be a standard sound when pressing enter on the
+// accept close session, and the esc close session, shared across all dialogs when you go enter, vs. esc"): accepting
+// (Enter, yes, a pick) plays sounds.confirm, backing out (Escape, no) sounds.cancel, once, on the input. No modal
+// chooses its own.
+void modalCue(View& view, bool accept);
 
 // The most a prompt holds, in bytes: the server's text limit (sync/hub.h Limits::text), past which the server refuses a
 // prompt anyway. A text area relays out the whole of its text at each edit, so a prompt of a megabyte took 100 ms a
@@ -1133,11 +1174,29 @@ void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret);
 // The active tab's draft as the prompt shows it (prompt_quotes.h), made again when the draft changed.
 const PromptShown& promptShownOf(View& view, const std::string& draft);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
+// The prompt's history (prompt_history.h), ahead of the text area: true when the key was the history's. In an AI tab
+// whose prompt has the focus, with no menu, modal, find bar or picker over it (FrameHost::route has taken those first),
+// ui_keys history_previous (Up) in an empty prompt recalls the newest prompt the person sent in the session the tab
+// shows, and history_previous and history_next (Down) step through them while the prompt holds the unedited entry; the
+// text shows in the frame of the press, the caret at its end. Off with ui_flags prompt_history; a held key repeats
+// unless ui_flags prompt_history_repeat is off. The dismiss key ends a browse and goes on to what it does.
+bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event);
 // The session menu's gesture (session_menu.h), ahead of the tree: true when the event is the menu's. One click on the
 // selected AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a
 // press at the origin and the movement; a click on a row, or Enter on the lit row, shows that session; Up and Down
-// light a row; Escape, or a click off the rows, closes it.
+// light a row, wrapping; Escape, or a click off the rows, closes it. While it is open it is modal for keys: the window's
+// Command-Up/Down chord moves the light as Up and Down do, any other key is taken and does nothing, and nothing typed,
+// pasted or composed reaches the prompt. On a touch screen it takes the keys alone, and a press anywhere closes it.
 bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event);
+// Command-Up (`step` -1) or Command-Down (1), the window's binding: a closed session menu opens under the selected AI's
+// tab, as `tree`'s last layout placed the tab, with the shown session lit and nothing picked, one session or many; an
+// open one moves its light one row, wrapping. True when the menu took it. (Glenn, 2026-12-04: "OK cmd-up/down should
+// show the menu under the AI, and select it there, so i know which session i'm using".)
+bool commandSessionMenu(View& view, PrLayoutTree* tree, int step);
+// A Command tab key selected a tab (`moved`: to another one) with the session menu open, or following since such a key
+// found it open: the menu opens under the tab when it is an AI's, and none shows otherwise (ui_flags
+// session_menu_follows_tab_step; session_menu.h SessionMenuGesture::tabStep).
+void followSessionMenu(View& view, PrLayoutTree* tree, bool moved);
 // The account menu's gesture (account_menu.h), ahead of the tree, on a touch screen only (View::touchScreen):
 // true when the event is the menu's. A double tap held on the active AI's tab (the phone's AI name) opens the menu; a
 // sideways drag past the threshold becomes the tab's move, given to the tree as a press at the origin and the movement;

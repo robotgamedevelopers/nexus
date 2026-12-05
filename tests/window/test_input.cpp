@@ -2233,8 +2233,9 @@ int promptShot(const char* path) {
 }
 
 // `nexus_input_tests --queue-shot FILE [before]`: a sent bubble, a bubble the server holds in its queue, and a held
-// bubble, at 2x as the window draws them (offscreen.h), the AI at work. With `before`, the queued bubble as it was
-// drawn before it had a look of its own (queued_outline_width 0: as a sent one).
+// bubble, at 2x as the window draws them (offscreen.h), the AI at work. The queued bubble draws as a sent one: a bubble
+// has two looks, held and sent (Glenn, 2026-12-02: "an extra state was invented for the bubble"), so `before`, kept for
+// the callers that pass it, draws the same.
 int queueShot(const char* path, bool before) {
     Harness h;
     h.extent = h.view.extent = {1000, 720};
@@ -5350,12 +5351,12 @@ void imageNodes(const Harness& h, PrLayoutNode node, std::vector<PrLayoutNode>& 
 // enter, and messages are queued up in the bubble with the orange dashed outline. send them." ... "if the ai is busy,
 // and hasn't read the stuff i have sent to it." ... "enter again, NUDGES IT". Enter holds the typed line (the orange
 // dashed bubble); the empty Enter sends it, a queue action, and the server holds it, sent but unread: no interrupt,
-// no nudge, and its bubble shows queued (the still, quieter outline: transcript_style queued_outline_width). The
+// no nudge, and its bubble shows as sent (two looks only: "an extra state was invented for the bubble"). The
 // next empty Enter is the interrupt: the take, with the nudge's sound and the scanner's flash, one sound (the merged
 // prompt makes no send blip). Once the AI has it, the bubble shows sent, in every frame between. With nothing left
 // unread, the empty Enter is feedback only ("If there is NOTHING to interrupt the AI for. play the fucking sound and
 // thing and make it cosmetic. but doen't interrupt the AI"): the nudge's sound and flash, nothing sent. Plant: drop
-// the queued outline (view.cpp, view.queuedBubbles), or the nudge on the take (window.star), and this fails.
+// the nudge on the take (window.star), and this fails.
 void sentWhileWorkingShowsQueuedThenTheSecondEnterNudges() {
     Harness h(std::vector<AIInfo>{});
     test::FakeLink link;
@@ -5527,8 +5528,8 @@ void goalShowsOnThePress() {
     h.frame();
     CHECK((w.played == std::vector<std::string>{"send"}));
     CHECK(h.view.goal(w.tab) == "ship the release" && h.view.goalBox != kPrLayoutNodeNone);
-    // Another goal the server refuses (an answer saying why, the AI left idle): it shows from the press, then goes, and
-    // the server's goal shows again.
+    // Another goal the server refuses (the refusal saying why, the AI left idle): it shows from the press, then goes,
+    // and the server's goal shows again.
     w.activity = sync::Activity::Idle;
     w.applied();
     w.played.clear();
@@ -5536,7 +5537,7 @@ void goalShowsOnThePress() {
     h.enter();
     CHECK((w.played == std::vector<std::string>{"send"}));
     CHECK(h.view.goal(w.tab) == "another");
-    w.add(EntryKind::Notice, "The goal was not set.", true);
+    w.add(EntryKind::Notice, "No driver runs the AI ada.", true);
     w.applied();
     CHECK(h.view.goal(w.tab) == "ship the release");
     // A native goal: taken, the AI at work, and shown by the server only once its harness says so. The overlay holds

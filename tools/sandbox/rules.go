@@ -86,6 +86,7 @@ type ruleset struct {
 	fs, net, scope uint64
 	rules          []rule
 	connectPorts   []uint16
+	bindPorts      []uint16 // 0: an ephemeral port
 }
 
 // buildRuleset turns a wall into the ruleset for abi. resolverDir is the directory
@@ -97,6 +98,23 @@ func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 	if abi >= 4 && w.netDeny {
 		rs.net, rs.connectPorts = netBindTCP|netConnectTCP, w.netPorts
 	}
+	// --net-tcp: TCP connects to its ports on any host, and no TCP bind; UDP is not Landlock's, and stays open.
+	if abi >= 4 && (len(w.netTCP) > 0 || w.netEphemeral) {
+		rs.net, rs.connectPorts = netBindTCP|netConnectTCP, slices.Clone(w.netTCP)
+		if w.netEphemeral {
+			rs.bindPorts = []uint16{0}
+			for p := int(w.ephemeralLow); p <= int(w.ephemeralHigh) && p > 0; p++ {
+				if !slices.Contains(rs.connectPorts, uint16(p)) {
+					rs.connectPorts = append(rs.connectPorts, uint16(p))
+				}
+			}
+		}
+	}
+	// --exec: what runs is the named files alone; every directory grant is read (or written) without execute.
+	read, write := uint64(readMask), rs.fs
+	if len(w.execs) > 0 {
+		read, write = readMask&^fsExecute, rs.fs&^fsExecute
+	}
 	if abi >= 6 {
 		rs.scope = scopeAbstractUnix | scopeSignal
 	}
@@ -105,7 +123,7 @@ func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 		roots = append(roots, resolverDir)
 	}
 	for _, r := range roots {
-		rs.rules = append(rs.rules, rule{path: r, mask: readMask})
+		rs.rules = append(rs.rules, rule{path: r, mask: read})
 	}
 	for _, f := range linuxReadFiles {
 		rs.rules = append(rs.rules, rule{path: f, mask: fsReadFile})
@@ -114,13 +132,16 @@ func buildRuleset(w *wall, abi int, resolverDir string) *ruleset {
 		rs.rules = append(rs.rules, rule{path: f, mask: fileMask(abi)})
 	}
 	for _, d := range linuxWriteDirs {
-		rs.rules = append(rs.rules, rule{path: d, mask: rs.fs &^ fsReadDir})
+		rs.rules = append(rs.rules, rule{path: d, mask: write &^ fsReadDir})
 	}
 	for _, r := range w.reads {
-		rs.rules = append(rs.rules, rule{path: r, mask: readMask, must: true})
+		rs.rules = append(rs.rules, rule{path: r, mask: read, must: true})
 	}
 	for _, d := range w.writes {
-		rs.rules = append(rs.rules, rule{path: d, mask: rs.fs, must: true})
+		rs.rules = append(rs.rules, rule{path: d, mask: write, must: true})
+	}
+	for _, f := range w.execs {
+		rs.rules = append(rs.rules, rule{path: f, mask: fsExecute | fsReadFile, must: true})
 	}
 	return rs
 }
@@ -135,6 +156,8 @@ type linuxHost struct {
 	abi         int // the kernel's Landlock ABI
 	seccomp     bool
 	resolverDir string
+	// the kernel's ephemeral port range (ip_local_port_range), for --net-tcp ephemeral
+	ephemeralLow, ephemeralHigh uint16
 }
 
 // linuxPlan is the wall as it will be applied: the ruleset at the ABI used, and the
@@ -159,6 +182,9 @@ func planLinux(w *wall, h linuxHost) (*linuxPlan, []refusal) {
 	if w.netDeny && used < 4 {
 		bad = append(bad, refuse("net_unenforceable", "--net-deny needs landlock abi 4 (kernel 6.7) and this kernel reports abi %d", h.abi))
 	}
+	if (len(w.netTCP) > 0 || w.netEphemeral) && used < 4 {
+		bad = append(bad, refuse("net_unenforceable", "--net-tcp needs landlock abi 4 (kernel 6.7) and this kernel reports abi %d", h.abi))
+	}
 	// Landlock fences TCP only; UDP, raw and every other family are closed by the
 	// seccomp filter, so --net-deny without it would be weaker than it says.
 	if w.netDeny && !h.seccomp {
@@ -173,7 +199,12 @@ func planLinux(w *wall, h linuxHost) (*linuxPlan, []refusal) {
 	if len(bad) > 0 {
 		return nil, bad
 	}
-	return &linuxPlan{abi: used, rs: buildRuleset(w, used, h.resolverDir), filter: filterOptsOf(w)}, nil
+	if w.netEphemeral && (h.ephemeralLow == 0 || h.ephemeralHigh < h.ephemeralLow) {
+		return nil, []refusal{refuse("net_unenforceable", "--net-tcp ephemeral needs the kernel's ephemeral port range (/proc/sys/net/ipv4/ip_local_port_range), which could not be read")}
+	}
+	ranged := *w
+	ranged.ephemeralLow, ranged.ephemeralHigh = h.ephemeralLow, h.ephemeralHigh
+	return &linuxPlan{abi: used, rs: buildRuleset(&ranged, used, h.resolverDir), filter: filterOptsOf(w)}, nil
 }
 
 // resolverDirOf is the directory the resolver config at conf resolves to, or "": some

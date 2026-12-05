@@ -325,7 +325,7 @@ def home_root(home):
 
 def places(home, tmp=()):
     """Where an AI's copy may read or write, each as the kernel names it: its work directory (the home, first) and its
-    temporary directories (`tmp`: its TMPDIR and /tmp, the process wall's tmp), each that exists. Glenn, 2026-11-30:
+    temporary directories (`tmp`: its own TMPDIR, the process wall's tmp), each that exists. Glenn, 2026-11-30:
     nexus AIs are confined to their work directory and tmp."""
     roots = [home_root(home)]
     for folder in tmp:
@@ -608,8 +608,12 @@ echo "nexus-job-exit $2 $(cat "$d/exit") $(wc -c < "$d/out")"
 tail -c 131072 "$d/out"
 """
 JOB = re.compile(r"[0-9a-f]{16}")
-JOB_SECONDS = 150
-JOB_MAX_SECONDS = 3600
+# The AI's own timeoutSeconds (roadmap t-fh-own-timeout): tools.json's timeoutArg says the default and the ceiling, for
+# a run or wait, and for the commands whose call stops them (a gh command, a copy). A copy and gh are stopped when the
+# time is up; a job is not, only the call's wait for it.
+JOB_SECONDS, JOB_MAX_SECONDS = served.lever(SSH)
+GH_SECONDS, GH_MAX_SECONDS = served.lever(GITHUB)
+COPY_SECONDS = 600
 # How much longer than its seconds the driver lets a job call's ssh run: connecting, and the script's own last poll.
 JOB_SLACK = 60
 
@@ -618,12 +622,24 @@ def new_job():
     return secrets.token_hex(8)
 
 
+def limit_seconds(arguments, default, lowest=1, ceiling=JOB_MAX_SECONDS):
+    """The call's own timeoutSeconds, `default` when it names none, or ValueError naming the range."""
+    seconds = arguments.get("timeoutSeconds", default)
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or not lowest <= seconds <= ceiling:
+        raise ValueError(f"timeoutSeconds is a whole number of seconds from {lowest} to {ceiling}.")
+    return seconds
+
+
+def timed_out_words(what, seconds, ceiling):
+    """The line that tells the AI a call ran out of the time it had, and how to ask for more."""
+    return (f"Timed out: {what} was stopped when its timeoutSeconds of {seconds} s ran out. Run it again with a higher "
+            f"timeoutSeconds (up to {ceiling}).")
+
+
 def job_call(arguments):
     """(verb, job, seconds, command) of a run or a wait, or ValueError. A run carries the job id call() gave it."""
     action, job = arguments.get("action"), arguments.get("job")
-    seconds = arguments.get("timeoutSeconds", JOB_SECONDS)
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or not 0 <= seconds <= JOB_MAX_SECONDS:
-        raise ValueError(f"timeoutSeconds is a whole number of seconds from 0 to {JOB_MAX_SECONDS}.")
+    seconds = limit_seconds(arguments, JOB_SECONDS, lowest=0)
     if not isinstance(job, str) or not JOB.fullmatch(job):
         raise ValueError("Give the job id a run returned (16 hex digits)." if action == "wait" else
                          "The run has no job id.")
@@ -650,8 +666,8 @@ def job_reply(host, job, seconds, code, output, truncated=False):
     head = next((i for i, line in enumerate(lines[:8]) if line.startswith((b"nexus-job-exit ", b"nexus-job-running ",
                                                                           b"nexus-job-unknown ",
                                                                           b"nexus-job-refused "))), None)
-    wait_again = (f"Wait for it with nexus_ssh action wait, host {host}, job {job} (timeoutSeconds 0 only looks). "
-                  f"Nothing was stopped.")
+    wait_again = (f"Wait for it with nexus_ssh action wait, host {host}, job {job} (timeoutSeconds 0 only looks; up to "
+                  f"{JOB_MAX_SECONDS}). Nothing was stopped.")
     if head is None:
         if code is None:
             if started:
@@ -675,7 +691,8 @@ def job_reply(host, job, seconds, code, output, truncated=False):
            if total > len(rest) else "")
     body = cut + rest.decode(errors="replace")
     if words[0] == "nexus-job-running":
-        return {"content": [{"type": "text", "text": f"Running on {host} as job {job} after {seconds} s. {wait_again} "
+        return {"content": [{"type": "text", "text": f"Still running on {host} as job {job}: the call's timeoutSeconds of "
+                                                    f"{seconds} s ran out (timed out; the command did not). {wait_again} "
                                                     f"Its output so far ends:\n{body}"}],
                 "isError": False}, "running"
     exit_code = int(words[2]) if len(words) > 2 and words[2].lstrip("-").isdigit() else -1
@@ -750,18 +767,20 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
                 result, said = job_reply(target, job_id, seconds, code, output, truncated)
                 log(ai, name, target, command, said)
                 return result
-            code, output, truncated = await runner(argv, cwd)
+            seconds = limit_seconds(arguments, GH_SECONDS if name == GITHUB else COPY_SECONDS)
+            code, output, truncated = await runner(argv, cwd, timeout=seconds)
             mkdir = mkdir_argv(target, arguments["remote"]) if name == SSH and command == "copy_to" else None
             if code and mkdir and no_folder(output):
                 # The remote folder is not there yet: make it, then copy once more.
-                made, said, _ = await runner(mkdir, cwd)
+                made, said, _ = await runner(mkdir, cwd, timeout=seconds)
                 if made:
                     log(ai, name, target, command, "refused")
                     return refused(f"The folder for {arguments['remote']} does not exist on {target} and could not be "
                                    f"made: {said.decode(errors='replace').strip() or 'mkdir -p failed'}")
-                code, output, truncated = await runner(argv, cwd)
+                code, output, truncated = await runner(argv, cwd, timeout=seconds)
             if code is None:
-                raise TimeoutError(f"{command} was stopped after 600 s")
+                log(ai, name, target, command, "failed: timeout")
+                return refused(timed_out_words(f"{name} {command}", seconds, JOB_MAX_SECONDS))
             if code == 0 and finish:
                 finish()
         except ValueError as error:

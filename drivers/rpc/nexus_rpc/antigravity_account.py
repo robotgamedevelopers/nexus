@@ -10,14 +10,16 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from .account_runtime import DIRECTORY
+from .account_runtime import DIRECTORY, linux_wall, wall_command
 
 
 _VENDOR_DIR = (".gemini", "antigravity-cli")
 _TOKEN = "antigravity-oauth-token"
-SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()
-# A conversation starts only inside the macOS sandbox, limited or not (_command).
+LINUX = sys.platform.startswith("linux")
+SUPPORTS_LIMIT = (sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()) or (LINUX and linux_wall() is not None)
+# A conversation starts only inside its wall, limited or not (_command): the macOS sandbox, or on Linux nexus-sandbox.
 NEEDS_SANDBOX = True
+LINUX_WALL = True
 
 
 # The harness needs its own state; its dialogue agent gets no filesystem, shell, or MCP tools.
@@ -171,9 +173,14 @@ def _write_config(fd, name, content):
             pass
 
 
-def _command(binary, home: Path, *, login, project_socket=None, cwd=None):
-    if not SUPPORTS_LIMIT:
-        raise ValueError("Isolated Antigravity accounts require the macOS sandbox on Studio.")
+def _command(binary, home: Path, *, login, project_socket=None, cwd=None, dial_fd=None):
+    wall = linux_wall() if LINUX else None
+    if LINUX and wall is None:
+        raise ValueError("Isolated Antigravity accounts on Linux need this build's nexus-sandbox (NEXUS_SANDBOX_BIN).")
+    if not LINUX and not SUPPORTS_LIMIT:
+        raise ValueError("Isolated Antigravity accounts require the macOS sandbox, or nexus-sandbox on Linux.")
+    if wall is not None and project_socket and dial_fd is None:
+        raise ValueError("Antigravity's project tools on Linux need the driver's dial descriptor.")
     executable = Path(binary).resolve(strict=True)
     with _directory(home, ("tmp",)):
         pass
@@ -185,6 +192,21 @@ def _command(binary, home: Path, *, login, project_socket=None, cwd=None):
     data = home / ".gemini"
     paths = {"ACCOUNT": home, "BINARY": executable, "DATA": data, "ROOM": home / "room",
              "TMP": home / "tmp"}
+    if wall is not None:
+        # The profile below, as Linux says it (nexus-sandbox): agy alone runs, and nexus-sandbox dial for the project
+        # tools (the profile's /usr/bin/nc); it reads its account (the room, a project's room too, is in it) and
+        # writes its data and temporary directory; TCP to port 443 on any host, and its language server's own
+        # listener on an ephemeral port of the loopback, which agy connects to (the profile's localhost:*). The kernel
+        # filters TCP by port only, so the ephemeral range is reachable on any host; the ports below it are not.
+        reads = [home]
+        if project_socket and not Path(cwd).resolve().is_relative_to(home):
+            reads.append(Path(cwd).resolve(strict=True))
+        command = wall_command(wall, executable, reads=reads, writes=[data, home / "tmp"], net=["443", "ephemeral"],
+                               dial_fd=dial_fd if project_socket else None)
+        command.extend(["acp", "--disable-telemetry", "--gemini-dir", str(data)])
+        if login:
+            return [*command, "--login"]
+        return [*command, "--agent", "nexus-project" if project_socket else "nexus-dialogue", "--sandbox"]
     profile = _PROFILE
     if project_socket:
         paths["ROOM"] = Path(cwd)
@@ -205,8 +227,8 @@ def login_command(binary, home: Path) -> list[str]:
     return _command(binary, home, login=True)
 
 
-def chat_command(binary, home: Path, cwd: str, *, project_socket=None) -> list[str]:
-    return _command(binary, home, login=False, project_socket=project_socket, cwd=cwd)
+def chat_command(binary, home: Path, cwd: str, *, project_socket=None, dial_fd=None) -> list[str]:
+    return _command(binary, home, login=False, project_socket=project_socket, cwd=cwd, dial_fd=dial_fd)
 
 
 _MAX_GRANT = 1024 * 1024

@@ -788,6 +788,7 @@ bool Server::restoreAll(std::string* why) {
     hub_->placeNewAIs(machine, paths_.home);
     hub_->settlesLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: config: %s\n", l.c_str()); });
     hub_->goalsLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: %s\n", l.c_str()); });
+    hub_->quietLogWith([](const std::string& l) { std::fprintf(stderr, "nexus-server: %s\n", l.c_str()); });
     // The dashboards every window shows a tab for, from this server's config (home.h).
     hub_->setDashboards(settings_.dashboards);
     // The Mock provider only where the config turns it on (mock-provider on, docs/mock.md): never on a person's server.
@@ -814,7 +815,7 @@ bool Server::restoreAll(std::string* why) {
             return "Finish the browser sign-in for this account, then retry /logout.";
         // Make the command's sequence number durable before unlinking either login file.
         std::string why;
-        if (!store_.flush(&why)) return "Could not persist the sign-out command: " + why;
+        if (!store_.flush(&why)) return "Could not persist the logout command: " + why;
         store_.beginBatch();
         auto error = drivers_->retireForSignOut(account.name);
         if (!error.empty()) return error;
@@ -1540,6 +1541,9 @@ void Server::control(int fd) {
             }
             for (const auto& [id, pid] : drivers_->retiredAtIdle()) {
                 p.retired[static_cast<std::uint64_t>(id)] = pid;
+            }
+            for (const sync::SessionId id : drivers_->closedSessions()) {
+                p.closed.insert(static_cast<std::uint64_t>(id));
             }
         }
         if (services_) {
@@ -2470,10 +2474,12 @@ void Server::renewLogins(Millis now, bool startNew) {
         } else if (outcome == "not-due") {
             renewTold_.erase(account);
         } else if (outcome == "deferred") {
+            // The server log only (AGENTS.md "The server writes nothing of its own into a conversation"): the login is
+            // kept and nexus keeps trying.
             if (++renewDeferred_[account] == kRenewDeferredTell) {
-                hub_->tellAccount(account, "The renewal of " + account + "'s login has not reached Anthropic for " +
-                                  std::to_string(kRenewDeferredTell) + " minutes; nexus keeps trying, and the login is "
-                                  "kept. Check this machine's network.");
+                std::fprintf(stderr, "nexus-server: %s: the login's renewal has not reached Anthropic for %d minutes; "
+                             "nexus keeps trying, and the login is kept: check this machine's network\n",
+                             account.c_str(), static_cast<int>(kRenewDeferredTell));
             }
             std::fprintf(stderr, "nexus-server: %s: login renewal deferred: the endpoint could not be reached, refused "
                          "for now, or the account was busy; tried again in a minute\n", account.c_str());
@@ -2484,7 +2490,8 @@ void Server::renewLogins(Millis now, bool startNew) {
                 ? "The renewal of " + account + "'s login could not be confirmed after two tries, and nexus never "
                   "sends it a third time (Anthropic would end the login). Sign in to continue."
                 : "Anthropic ended " + account + "'s login (its renewal was refused). Sign in to continue.";
-            if (renewTold_[account] != outcome) hub_->tellAccount(account, text);
+            // The sign-in card asks (needsSignIn); the conversation is told nothing, the log has it (AGENTS.md).
+            if (renewTold_[account] != outcome) std::fprintf(stderr, "nexus-server: %s: %s\n", account.c_str(), text.c_str());
             renewTold_[account] = outcome;
             hub_->needsSignIn(account, text);
         } else if (renewTold_[account] != outcome) {
@@ -2991,8 +2998,13 @@ int Server::run() {
     if (const std::optional<std::uint64_t> ms = seams::drainMs()) drain_ = Drain(*ms);   // the test build alone
     std::fprintf(stderr, "nexus-server: serving on %s\n", paths_.socket.c_str());
     if (adopting_) {
+        // The point of no return: this image serves. Only now are the record's dropped entries ended (Drivers::adopt
+        // touched none of them, so a refusal before here handed the record back whole), and the count is of the
+        // drivers actually adopted.
         std::size_t drivers = 0;
-        for (const SwapSession& s : adopting_->sessions) drivers += s.process ? 1 : 0;
+        std::string droppedWhy;
+        if (!drivers_->endDropped(static_cast<Millis>(nowMs()), &drivers, &droppedWhy))
+            std::fprintf(stderr, "nexus-server: %s\n", droppedWhy.c_str());
         std::fprintf(stderr, "nexus-server: swapped from %s: %zu driver%s, %zu service%s adopted\n",
             adopting_->from.empty() ? "no placed build" : adopting_->from.c_str(), drivers, drivers == 1 ? "" : "s",
             adopting_->services.size(), adopting_->services.size() == 1 ? "" : "s");

@@ -140,7 +140,7 @@ sync::Kept AccountFiles::keep(const std::string& account, const std::string& wha
 std::string AccountFiles::forgetClaude(const std::string& account) {
     if (!isPathPart(account)) return "Invalid account name.";
     const auto failed = [&account](const std::string& reason) {
-        return "Could not sign out of " + account + ": " + reason;
+        return "Could not log out of " + account + ": " + reason;
     };
     const std::string path = accounts_ + "/" + account;
     ScopedFd dir(::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));

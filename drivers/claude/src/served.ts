@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 
 import { z } from 'zod';
 
-interface ToolSpec { description: string; timeoutSeconds?: Record<string, number>; inputSchema: Record<string, unknown> }
+interface ToolSpec { description: string; timeoutSeconds?: Record<string, number>; timeoutArg?: { default: number; max: number }; inputSchema: Record<string, unknown> }
 
 const kTools = JSON.parse(readFileSync(new URL('tools.json', import.meta.url), 'utf8')) as Record<string, ToolSpec>;
 
@@ -34,4 +34,12 @@ export function servedTimeout(key: string, action?: string): number {
     const seconds = (action === undefined ? undefined : limits?.[action]) ?? limits?.['*'];
     if (seconds === undefined) throw new Error(`tools.json gives ${key} no timeoutSeconds`);
     return seconds;
+}
+
+/** The default and the ceiling of tool `key`'s timeoutSeconds argument (s), as tools.json's timeoutArg says: what a call
+ * gets when the AI names none, and the most it may ask for (roadmap t-fh-own-timeout). */
+export function servedLever(key: string): { default: number; max: number } {
+    const arg = kTools[key]?.timeoutArg;
+    if (arg === undefined) throw new Error(`tools.json gives ${key} no timeoutArg`);
+    return arg;
 }

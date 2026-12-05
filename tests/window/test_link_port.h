@@ -26,6 +26,8 @@ struct FakeLink : LinkPort {
     std::vector<ArchivedPage> pages;
     void requestArchived(const std::string& ai, sync::SessionId before) override { asked.push_back({ai, before}); }
     std::vector<ArchivedPage> takeArchived() override { return std::exchange(pages, {}); }
+    std::vector<sync::SessionId> history;   // the sessions whose earlier entries were asked for (requestHistory)
+    void requestHistory(sync::SessionId id, std::uint64_t, std::uint64_t) override { history.push_back(id); }
 
     void ais(const std::vector<std::string>& names) {
         LinkState s;

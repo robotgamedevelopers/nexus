@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -69,9 +70,10 @@ struct FakeSecrets final : Secrets {
 
 struct FakeServerChoice final : ServerChoice {
     bool on = false;
+    std::string text = "me@server.test";
     bool asking() override { return on; }
     std::string_view current() override { return "me@server.test"; }
-    std::string_view typed() override { return "me@server.test"; }
+    std::string_view typed() override { return text; }
     std::string_view problem() override { return {}; }
     void type(std::string_view) override {}
     void submit() override { on = false; }
@@ -324,7 +326,7 @@ void signIn() {
     }
 }
 
-// The signed-in accounts dialog, the /account modal, the secret dialog, the server dialog and Command-W's question: Prax's, centred. Plant: typedDialogStyle at the top
+// The signed-in accounts dialog, the /account modal, the secret dialog, the server dialog and the policy's modals: centred. Plant: typedDialogStyle at the top
 // on the desktop (PrKitModalPlacement_Top).
 void dialogs() {
     for (const auto size : kSizes) {
@@ -354,9 +356,65 @@ void dialogs() {
         }
         {
             Window w(size);
-            w.view.archiveAsk = 1;      // Command-W's question (view.cpp archiveDialog)
+            CHECK(openModalCard(w.view, "archive_session", kRowan));   // Command-W's modal (view.cpp modalCard)
             w.frames(4);
-            CHECK(w.centred("archive"));
+            CHECK(w.centred("modal"));
+        }
+        {
+            Window w(size);
+            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));   // /logout's, the same modal
+            w.frames(4);
+            CHECK(w.centred("modal"));
+        }
+    }
+}
+
+// The server dialog says what to type, in one plain line, and its empty field shows an example in full (the owner,
+// 2026-12-03: "I have no idea what to put in."): X// on an iPhone's narrower card, and the placeholder, you@your-mac.your-tailnet.ts.net, is drawn whole inside the field
+// at both sizes (whole where the font allows, else cut with "…" inside the field: never half an address with no mark;
+// the old text, cut at the field's edge, showed "ts.n"). Plants: the
+// four-line description of PR 812 (policy/rules/config.json server_description), a field in the body type, which cuts the placeholder
+// at the field's edge.
+void serverDialogSaysWhatToType() {
+    for (const auto& [size, name] : {std::pair{PrVec2{1032, 1376}, "iPad"}, std::pair{PrVec2{402, 874}, "iPhone"}}) {
+        Window w(size);
+        w.view.askedTextSteps = -2;      // the text scale an iOS window starts at (style.h kDefaultTextSteps)
+        w.server.text.clear();
+        w.server.on = true;
+        w.frames(4);
+        const PrLayoutNode card = w.popup("server");
+        CHECK(card != kPrLayoutNodeNone);
+        if (card == kPrLayoutNodeNone) continue;
+        const PrRect box = w.bounds(card);
+        PrLayoutNode about = kPrLayoutNodeNone, hint = kPrLayoutNodeNone;
+        const std::function<void(PrLayoutNode)> walk = [&](PrLayoutNode n) {
+            if (prLayoutNodeKind(w.tree, n) == PrLayoutNodeKind_Text) {
+                const auto t = prLayoutNodeText(w.tree, n);
+                const std::string_view text(t.data, t.size);
+                if (text == w.look.words.server_description) about = n;
+                // Whole, or cut with "…" where the system's font is too wide for the field (view.cpp serverDialog).
+                if (text == w.look.words.server_placeholder ||
+                    (text.ends_with("\xE2\x80\xA6") && text.size() > 12 &&
+                     std::string_view(w.look.words.server_placeholder).starts_with(text.substr(0, text.size() - 3))))
+                    hint = n;
+            }
+            for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, n); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c))
+                walk(c);
+        };
+        walk(card);
+        CHECK(about != kPrLayoutNodeNone && hint != kPrLayoutNodeNone);
+        if (about == kPrLayoutNodeNone || hint == kPrLayoutNodeNone) continue;
+        const PrRect a = w.bounds(about), h = w.bounds(hint);
+        const float line = w.kit->theme.types[PrKitTextRole_Body].lineHeight;
+        const int lines = int(std::lround((a.bottom - a.top) / line));
+        std::fprintf(stderr, "%s: description %d line(s) of %.1f; placeholder %.1f..%.1f in the card %.1f..%.1f\n", name,
+                     lines, line, h.left, h.right, box.left, box.right);
+        CHECK(lines <= 2);
+        CHECK(h.left >= box.left && h.right <= box.right);
+        CHECK(!w.view.textFields.empty());
+        if (!w.view.textFields.empty()) {
+            const PrRect field = w.bounds(w.view.textFields.back());
+            CHECK(h.left >= field.left && h.right <= field.right);
         }
     }
 }
@@ -593,8 +651,8 @@ void lines() {
 void everyKindWalked() {
     const std::set<std::string> walked = {"disconnected", "refusal", "account_selector", "sign_in",
         "account_dialog", "account_modal", "secret", "server", "lock", "dashboard_failed", "connecting",
-        "terminal_problem", "no_tabs", "help", "archive",
-        "archived"};  // Command-L's list: walked in tests/window/test_session_menu.cpp archivedListReopens
+        "terminal_problem", "no_tabs", "help", "modal",
+        "archived"};  // Command-L's list: walked in tests/window/test_session_menu.cpp archivedListLoads
     std::set<std::string> named;
     for (const char* kind : kPopupKinds) named.insert(kind);
     CHECK(walked == named);
@@ -774,6 +832,110 @@ void loginOutline() {
     CHECK(outlined(w, card ? "sign_in" : "account_selector").drawn);
 }
 
+// --- Rounded, never square (Glenn, 2026-12-04: "Always rounded rectangle dialog. not square.") ---
+//
+// Every popup card the window can build, walked: the card's corners are all round, the pulsing outline (when it is on
+// this card) has the card's corners, and every box in the card that paints (a fill, a border or an outline: the title
+// bar, the close box, a button and its selected fill, a field, a row) has every corner round, but the title bar, the
+// card's first box, whose top corners are round and whose bottom meets the body. Plants: drop roundPopups from
+// buildWindow, or the corners from dialogCard or modalOutline; the modal, the server, account and secret dialogs fail.
+
+bool round(const PrLayoutDecorationStyle& d, int from = 0, int to = 8) {
+    for (int i = from; i < to; ++i)
+        if (lengthPx(d.radii[i]) <= 0) return false;
+    return true;
+}
+
+PrLayoutDecorationStyle decorationOf(const Window& w, PrLayoutNode node) {
+    return prLayoutDecorationStyleRecord(w.tree,
+        prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node)).groups[PrLayoutGroup_Decoration]);
+}
+
+int squareBoxes(const Window& w, PrLayoutNode card, PrLayoutNode node, const std::string& kind) {
+    int square = 0;
+    for (PrLayoutNode c = prLayoutNodeFirstChild(w.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(w.tree, c)) {
+        if (!(prLayoutNodeKind(w.tree, c) & PrLayoutNodeKindFlag_Box)) continue;
+        const auto d = decorationOf(w, c);
+        bool paints = d.background.a > 0 || d.outlineStyle != PrDrawBorderStyle_None;
+        for (int side = 0; side < PrRectSide_Count; ++side) paints = paints || d.borderStyle[side] != PrDrawBorderStyle_None;
+        const bool bar = node == card && c == prLayoutNodeFirstChild(w.tree, card);
+        if (paints && !(bar ? round(d, 0, 4) : round(d))) {
+            const PrRect b = w.bounds(c);
+            std::fprintf(stderr, "%s: a square box at (%g, %g)-(%g, %g)\n", kind.c_str(), b.left, b.top, b.right, b.bottom);
+            ++square;
+        }
+        square += squareBoxes(w, card, c, kind);
+    }
+    return square;
+}
+
+bool roundedCard(Window& w, const std::string& kind) {
+    const PrLayoutNode card = w.popup(kind);
+    if (card == kPrLayoutNodeNone) {
+        std::fprintf(stderr, "%s: no popup\n", kind.c_str());
+        return false;
+    }
+    const auto d = decorationOf(w, card);
+    bool ok = round(d);
+    if (!ok) std::fprintf(stderr, "%s: the card is square\n", kind.c_str());
+    const auto& outline = w.view.modalOutlineDrawn;
+    if (outline.node != kPrLayoutNodeNone && prLayoutNodeIsValid(w.tree, outline.node) &&
+            prLayoutNodeParent(w.tree, outline.node) == card) {
+        const auto o = decorationOf(w, outline.node);
+        bool same = round(o);
+        for (int i = 0; i < 8; ++i) same = same && o.radii[i].bits == d.radii[i].bits;
+        if (!same) std::fprintf(stderr, "%s: the outline's corners are not the card's\n", kind.c_str());
+        ok = ok && same;
+    }
+    return squareBoxes(w, card, card, kind) == 0 && ok;
+}
+
+// The shipped modals are the question alone (Glenn, 2026-12-04: "no rounded yes/no buttons", "just the question.",
+// "enter/esc are implicit.", "we are MINIMAL here"): every modal window.star declares has no button and no line, and the
+// card it draws holds its title alone. Plant: give _MODAL_DEFAULTS a yes and a no again, or the logout modal its lines.
+void shippedModalsAreTheQuestion() {
+    Window w(kSizes[0]);
+    const auto& modals = w.view.windowApp.surface.modals;
+    CHECK(modals.count("archive_session") == 1 && modals.count("logout") == 1);
+    for (const auto& [id, spec] : modals) {
+        if (!spec.buttons.empty() || !spec.lines.empty())
+            std::fprintf(stderr, "%s: %zu button(s), %zu line(s)\n", id.c_str(), spec.buttons.size(), spec.lines.size());
+        CHECK(spec.buttons.empty() && spec.lines.empty());
+    }
+    CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));
+    w.frames(4);
+    CHECK(w.view.modalButtons.empty());
+    CHECK(w.holds(w.popup("modal"), "Log out of person@home.test?"));
+}
+
+void roundedEverywhere() {
+    const auto check = [](const std::string& kind, auto open) {
+        Window w(kSizes[0]);
+        open(w);
+        w.frames(4);
+        CHECK(roundedCard(w, kind));
+    };
+    check("modal", [](Window& w) { CHECK(openModalCard(w.view, "archive_session", kRowan)); });
+    check("modal", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout)); });
+    check("account_dialog", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); });
+    check("account_modal", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); });
+    check("server", [](Window& w) { w.server.on = true; });
+    check("secret", [](Window& w) { w.secrets.on = true; });
+    check("secret", [](Window& w) {
+        w.secrets.ask.page = VaultPage::Names;
+        w.secrets.ask.names = {"one", "two"};
+        w.secrets.on = true;
+    });
+    check("help", [](Window& w) { CHECK(openHelp(w.view)); });
+    check("lock", [](Window& w) { w.view.lockScreen = View::LockScreen{"Locked", "Press Enter to unlock."}; });
+    check("disconnected", [](Window& w) {
+        w.link.state.phase = sync::LinkPhase::Connecting;
+        w.link.changed = true;
+        w.frames(int(1.2 / kFrame));
+    });
+    check(std::string("account_selector"), [](Window& w) { w.current = "a3"; w.publish(); });
+}
+
 } // namespace
 
 int main() {
@@ -781,6 +943,7 @@ int main() {
     refusal();
     signIn();
     dialogs();
+    serverDialogSaysWhatToType();
     askHidesTheSelector();
     askCardLook();
     askTakesAllInput();
@@ -791,6 +954,8 @@ int main() {
     everyKindWalked();
     goldenOutlines();
     loginOutline();
+    roundedEverywhere();
+    shippedModalsAreTheQuestion();
     if (failures) {
         std::fprintf(stderr, "popup tests: %d failure(s)\n", failures);
         return 1;

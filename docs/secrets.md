@@ -147,7 +147,10 @@ credential starts its driver for the prompt waiting, without a restart (`Supervi
   that thread. The frame test (`docs/frame-budget.md`, `secret_dialog`) opens it, types, pastes, sends and cancels,
   every frame within 8.3 ms.
 - When the request ends elsewhere (answered in another window, cancelled, past its deadline), the dialog closes. The
-  outcome shows as one line in the asker's session (`stored`, or `refused` and why), with no value.
+  outcome goes to server.log (`stored`, or `refused` and why), with no value, and the asking AI has its answer; the
+  asker's session shows a line only when a value the person gave was dropped (a malformed paste, a held value retired),
+  since nothing else asks anything of the person (AGENTS.md, "The server writes nothing of its own into a
+  conversation").
 
 ## The wire
 
@@ -506,10 +509,11 @@ The state machine is `models/SignIn.tla`, bound to the code by [sign-in trace wa
    grace after the process was told to end) is stored all the same, and a needed flow for the account ends dropped:
    the person signed in, so nothing asks again (`models/SignIn.tla` `EveryPrintTaken`).
 
-**How a flow ends.** Each end is one state and one plain notice in the account's sessions; each but captured and
+**How a flow ends.** Each end is one state and one server log line (never a line in a conversation: the sign-in card
+asks again by itself; AGENTS.md, "The server writes nothing of its own into a conversation"); each but captured and
 dropped makes a fresh flow at once, so the next show of the window starts the sign-in again.
 
-| end | when | notice |
+| end | when | log line |
 |---|---|---|
 | captured | the token was printed and is a subscription's login | "was signed in in the browser" |
 | cancelled | the person declined on the page, and the window's gate forwarded that | "declined on the page" |
@@ -923,7 +927,7 @@ machine already have (`wall.ts` `limitOf`), nothing of nexus's own:
    `.netrc` or `_netrc`, and never `.npmrc` or `.envrc`, which hold tokens). None of the allowed paths is `~/.ssh`,
    `~/.nexus`, a folder above either, or a credential store; the Claude state folders allowed are inside `~/.nexus`, the
    account's own and nothing else of it. Writes are allowed only in the working directory and the temporary directories
-   (the session's `TMPDIR` and `/tmp`, never one that holds HOME), less the files of layer 5.
+   (the session's own `TMPDIR` and Claude's short directory beside it, never `/tmp` and never one that holds HOME), less the files of layer 5.
 2. *The file tools* (Claude's own working-directory limit): `blockReadsOutsideWorkingDirectories` and
    `blockWritesOutsideWorkingDirectories`, which hold in every permission mode and which no allow rule lifts, with the
    project's memory folder exempt for reading; and Read and Edit deny rules on `~/.ssh`.
@@ -990,8 +994,8 @@ person's, and a sandboxed VM or container (`real-isolation`, the roadmap; candid
   tokens in them. Keep tokens out of them on a machine with limited AIs.
 - The account's shell-snapshot and session-environment folders: per account, shared by every AI on that account,
   unlimited ones included; what one AI's shell left there, another reads.
-- The temporary folders (the session's `TMPDIR` and `/tmp`): readable **and writable**, and shared: a limited AI can
-  read what another program left there, and plant a file an unlimited AI (or the person) later runs or reads.
+- The AI's own temporary folder (its `TMPDIR` and Claude's short directory beside it): readable and writable by it, and
+  by no other AI; no shared temporary folder (`/tmp`) is granted in any harness's wall (docs/policy.md, the process wall).
 - The network is the wall's: unchanged, every other machine reachable through the driver's proxy, so a limited AI
   still fetches, pushes over https with credentials of its own, and reaches services on other machines.
 - A driver other than the Claude driver: it is given `--limit cwd` and must honour it itself; the server only requires

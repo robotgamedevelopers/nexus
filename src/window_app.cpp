@@ -211,6 +211,86 @@ bool readMenuRowsIn(const PrJson* d, std::vector<MenuRow>& rows, std::string& wh
     return true;
 }
 
+bool oneLine(std::string_view text, std::size_t most) {
+    return !text.empty() && text.size() <= most &&
+        std::none_of(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c == 127; });
+}
+
+// The answer's modals (window_app.h ModalSpec; window.star _modals): each a title, lines, buttons and the action its yes
+// runs. Anything the window could not draw as it is declared is refused here, so a modal never shows half made.
+bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std::string& why) {
+    modals.clear();
+    const auto all = prJsonMember(d, 0, {"modals", 6});
+    if (all == kPrJsonMissing) return true;
+    if (prJsonKind(d, all) != PrJsonKind_Object || prJsonCount(d, all) > 32) {
+        why = "modals must be an object of at most 32 modals by id";
+        return false;
+    }
+    for (auto at = prJsonFirst(d, all); at != kPrJsonMissing; at = prJsonAfter(d, all, at)) {
+        const std::string id(stringAt(d, at));
+        const auto row = prJsonMember(d, all, {id.data(), id.size()});
+        const auto refuse = [&](const std::string& what) {
+            why = "modals." + id.substr(0, 64) + ": " + what;
+            return false;
+        };
+        if (!oneLine(id, 64) || prJsonKind(d, row) != PrJsonKind_Object) return refuse("must be an object under a short id");
+        ModalSpec spec;
+        spec.title = std::string(stringAt(d, prJsonMember(d, row, {"title", 5})));
+        if (!oneLine(spec.title, 256)) return refuse("needs a title of 1 to 256 bytes of one line");
+        const auto lines = prJsonMember(d, row, {"lines", 5});
+        if (lines != kPrJsonMissing && (prJsonKind(d, lines) != PrJsonKind_Array || prJsonCount(d, lines) > 4))
+            return refuse("lines must be a list of at most 4 texts");
+        for (uint32_t i = 0; i < prJsonCount(d, lines); ++i) {
+            const auto line = stringAt(d, prJsonElement(d, lines, i));
+            if (line.empty() || line.size() > 1024) return refuse("each line is 1 to 1024 bytes");
+            spec.lines.emplace_back(line);
+        }
+        const auto fields = prJsonMember(d, row, {"fields", 6});
+        if (fields != kPrJsonMissing && (prJsonKind(d, fields) != PrJsonKind_Array || prJsonCount(d, fields) != 0))
+            return refuse("fields must be an empty list: the window draws no field in a modal yet");
+        // Buttons are optional: the shipped modals have none (Enter is yes, Escape no).
+        const auto buttons = prJsonMember(d, row, {"buttons", 7});
+        if (buttons != kPrJsonMissing && (prJsonKind(d, buttons) != PrJsonKind_Array || prJsonCount(d, buttons) > 4))
+            return refuse("buttons must be a list of at most 4");
+        int yes = 0, no = 0;
+        for (uint32_t i = 0; i < prJsonCount(d, buttons); ++i) {
+            const auto b = prJsonElement(d, buttons, i);
+            ModalButton button{std::string(stringAt(d, prJsonMember(d, b, {"label", 5}))),
+                               std::string(stringAt(d, prJsonMember(d, b, {"role", 4})))};
+            if (!oneLine(button.label, 64)) return refuse("each button needs a label of 1 to 64 bytes of one line");
+            if (button.role == "yes") ++yes;
+            else if (button.role == "no") ++no;
+            else return refuse("a button's role is \"yes\" or \"no\"");
+            spec.buttons.push_back(std::move(button));
+        }
+        if (yes > 1 || no > 1) return refuse("at most one yes button and one no button");
+        const auto own = prJsonMember(d, row, {"own_cue", 7});
+        if (own != kPrJsonMissing && prJsonKind(d, own) != PrJsonKind_True && prJsonKind(d, own) != PrJsonKind_False)
+            return refuse("own_cue must be a boolean");
+        spec.ownCue = prJsonKind(d, own) == PrJsonKind_True;
+        const auto quiet = prJsonMember(d, row, {"cancel_cue", 10});
+        if (quiet != kPrJsonMissing && prJsonKind(d, quiet) != PrJsonKind_True && prJsonKind(d, quiet) != PrJsonKind_False)
+            return refuse("cancel_cue must be a boolean");
+        spec.cancelCue = prJsonKind(d, quiet) != PrJsonKind_False;
+        const auto shows = prJsonMember(d, row, {"open_cue", 8});
+        if (shows != kPrJsonMissing && prJsonKind(d, shows) != PrJsonKind_True && prJsonKind(d, shows) != PrJsonKind_False)
+            return refuse("open_cue must be a boolean");
+        spec.openCue = prJsonKind(d, shows) == PrJsonKind_True;
+        const auto align = prJsonMember(d, row, {"title_align", 11});
+        if (align != kPrJsonMissing) {
+            const std::string_view where = stringAt(d, align);
+            if (where != "center" && where != "left") return refuse("title_align must be \"center\" or \"left\"");
+            spec.titleCentred = where == "center";
+        }
+        spec.action = std::string(stringAt(d, prJsonMember(d, row, {"action", 6})));
+        if (std::none_of(std::begin(kModalActions), std::end(kModalActions),
+                [&](const char* known) { return spec.action == known; }))
+            return refuse("action \"" + spec.action.substr(0, 64) + "\" is not one the window knows (archive_session, logout)");
+        modals.emplace(id, std::move(spec));
+    }
+    return true;
+}
+
 bool groupName(std::string_view name) {
     return !name.empty() && name.size() <= 64 && std::none_of(name.begin(), name.end(),
         [](unsigned char c) { return c < 32 || c == 127; });
@@ -630,22 +710,59 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
     surface = {};
     const auto sounds = prJsonMember(doc, 0, {"sounds", 6});
     if (sounds != kPrJsonMissing) {
+        // One part of a cue: its tone and its shape (ui_audio_cue.h). A shaped part has one note.
+        auto part = [&](Index item, Chirp& chirp) {
+            if (prJsonKind(doc, item) != PrJsonKind_Object ||
+                    !readPoints(doc, item, {"from_hz", 7}, chirp.startHz, 40, 8000) ||
+                    !readPoints(doc, item, {"to_hz", 5}, chirp.endHz, 40, 8000) ||
+                    !readPoints(doc, item, {"duration_ms", 11}, chirp.durationMs, 5, 1500) ||
+                    !readFlag(doc, item, {"synth", 5}, chirp.synth) ||
+                    !readPoints(doc, item, {"notes", 5}, chirp.notes, 1, kChirpMostNotes) ||
+                    chirp.notes != std::floor(chirp.notes) ||
+                    !readPoints(doc, item, {"gain", 4}, chirp.gain, 0, 1) ||
+                    !readPoints(doc, item, {"attack_ms", 9}, chirp.attackMs, 0, 100) ||
+                    !readPoints(doc, item, {"decay_ms", 8}, chirp.decayMs, 0, 4000) ||
+                    !readPoints(doc, item, {"sweep_ms", 8}, chirp.sweepMs, 0, 1000) ||
+                    !readPoints(doc, item, {"gap_ms", 6}, chirp.gapMs, 0, 1000) ||
+                    !readFlag(doc, item, {"noise", 5}, chirp.noise))
+                return false;
+            const bool shaped = chirp.attackMs > 0 || chirp.decayMs > 0 || chirp.sweepMs > 0 || chirp.noise;
+            return !shaped || chirp.notes == 1;
+        };
+        // A cue: one part, or `parts`, played in order (2 to kChirpMostParts, each audible): an object, or the name of
+        // another entry of sounds that is one part (a click two cues share).
         auto cue = [&](PrStringView name, Chirp& chirp) {
             const auto item = prJsonMember(doc, sounds, name);
-            return item == kPrJsonMissing || (prJsonKind(doc, item) == PrJsonKind_Object &&
-                readPoints(doc, item, {"from_hz", 7}, chirp.startHz, 40, 8000) &&
-                readPoints(doc, item, {"to_hz", 5}, chirp.endHz, 40, 8000) &&
-                readPoints(doc, item, {"duration_ms", 11}, chirp.durationMs, 5, 1500) &&
-                readFlag(doc, item, {"synth", 5}, chirp.synth) &&
-                readPoints(doc, item, {"notes", 5}, chirp.notes, 1, kChirpMostNotes) && chirp.notes == std::floor(chirp.notes) &&
-                readPoints(doc, item, {"gain", 4}, chirp.gain, 0, 1));
+            if (item == kPrJsonMissing) return true;
+            if (prJsonKind(doc, item) != PrJsonKind_Object) return false;
+            const auto parts = prJsonMember(doc, item, {"parts", 5});
+            if (parts == kPrJsonMissing) return part(item, chirp);
+            const auto count = prJsonCount(doc, parts);
+            if (prJsonKind(doc, parts) != PrJsonKind_Array || count < 2 || count > unsigned(kChirpMostParts) ||
+                    prJsonCount(doc, item) != 1) return false;
+            std::vector<Chirp> read;
+            for (unsigned i = 0; i < count; ++i) {
+                auto element = prJsonElement(doc, parts, i);
+                if (prJsonKind(doc, element) == PrJsonKind_String) {
+                    const std::string named(stringAt(doc, element));
+                    element = prJsonMember(doc, sounds, {named.data(), named.size()});
+                    if (element == kPrJsonMissing || prJsonKind(doc, element) != PrJsonKind_Object ||
+                            prJsonMember(doc, element, {"parts", 5}) != kPrJsonMissing) return false;
+                }
+                Chirp one;
+                if (!part(element, one) || one.gain <= 0) return false;
+                read.push_back(std::move(one));
+            }
+            chirp = read.front();
+            chirp.then.assign(read.begin() + 1, read.end());
+            return true;
         };
         if (prJsonKind(doc, sounds) != PrJsonKind_Object || !cue({"copy", 4}, surface.copyChirp) || !cue({"tab", 3}, surface.tabChirp) ||
                 !cue({"confirm", 7}, surface.confirmChirp) ||
-                !cue({"open", 4}, surface.openChirp) || !cue({"close", 5}, surface.closeChirp) ||
+                !cue({"open", 4}, surface.openChirp) || !cue({"close", 5}, surface.closeChirp) || !cue({"session_close", 13}, surface.sessionCloseChirp) || !cue({"menu_open", 9}, surface.menuOpenChirp) || !cue({"menu_close", 10}, surface.menuCloseChirp) || !cue({"session_menu_open", 17}, surface.sessionMenuOpenChirp) || !cue({"modal_open", 10}, surface.modalOpenChirp) ||
                 !cue({"dialog", 6}, surface.dialogChirp) || !cue({"cancel", 6}, surface.cancelChirp) ||
                 !cue({"startup", 7}, surface.startupChirp) || !cue({"step", 4}, surface.stepChirp) || !cue({"discard", 7}, surface.discardChirp) || !cue({"hold", 4}, surface.holdChirp) || !cue({"send", 4}, surface.sendChirp) ||
-                !cue({"nudge", 5}, surface.nudgeChirp) ||
+                !cue({"nudge", 5}, surface.nudgeChirp) || !cue({"session_new", 11}, surface.sessionNewChirp) ||
                 !cue({"ready", 5}, surface.readyChirp)) return false;
     }
     const auto quiet = prJsonMember(doc, 0, {"notification_quiet_ais", 22});
@@ -835,6 +952,8 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
 #undef NEXUS_UI_KEYS
     if (surface.scroll.coast_decay_per_ms >= 1) return false;
     if (surface.ui.dashboard_retry_seconds < 1 || surface.ui.credits_outline_width > 16) return false;
+    if (surface.ui.overlay_show_seconds > 1 || surface.ui.overlay_hide_seconds > 1 ||
+        surface.ui.overlay_scale_from < 0.5 || surface.ui.overlay_scale_from > 1) return false;
     const auto& metricsValue = surface.ui;
     if (metricsValue.body_size < 1 || metricsValue.line_pitch < 1 || metricsValue.tool_pitch < 1 ||
         metricsValue.zoom_step < 0.01 || metricsValue.zoom_step > 1 || metricsValue.zoom_min < 0.1 ||
@@ -849,6 +968,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         metricsValue.cursor_glow_radius > 64 || metricsValue.cursor_glow_strength > 1 ||
         metricsValue.window_width < 100 || metricsValue.window_height < 100 ||
         metricsValue.tablet_edge > 200 ||
+        metricsValue.sessions_kept_per_tab < 0 || metricsValue.sessions_kept_per_tab > 64 ||
         metricsValue.caret_floor > 1 || metricsValue.selection_pulse_amplitude > 1 ||
         metricsValue.default_zoom_desktop < metricsValue.zoom_min || metricsValue.default_zoom_desktop > metricsValue.zoom_max ||
         metricsValue.default_zoom_mobile < metricsValue.zoom_min || metricsValue.default_zoom_mobile > metricsValue.zoom_max) return false;
@@ -975,6 +1095,15 @@ bool readMenuRows(std::string_view json, std::vector<MenuRow>& rows, std::string
     return readMenuRowsIn(doc.get(), rows, why);
 }
 
+bool readModals(std::string_view json, std::map<std::string, ModalSpec>& modals, std::string& why) {
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    if (!prJsonParse(doc.get(), {json.data(), json.size()}, nullptr)) {
+        why = "not JSON";
+        return false;
+    }
+    return readModalsIn(doc.get(), modals, why);
+}
+
 namespace {
 
 bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen, MessageCardStyle& card,
@@ -1002,6 +1131,7 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
         return false;
     }
     if (!readMenuRowsIn(d, surface.menuRows, why)) return false;
+    if (!readModalsIn(d, surface.modals, why)) return false;
     centered = signInOnSelect = false;
     if (!readFlag(d, 0, {"centered_account_menu", 21}, centered) ||
         !readFlag(d, 0, {"sign_in_on_select", 17}, signInOnSelect)) {
@@ -1087,6 +1217,27 @@ bool readWindow(const std::string& answer, std::string_view tab, bool promptOpen
             }
             for (auto& binding : keys)
                 if (binding.key == key && binding.modifiers == modifiers) binding.repeats = true;
+        }
+    }
+    // session_menu_passes: the window actions whose bindings still run while the session menu is open, which closes
+    // it (policy/rules/client/window.star _SESSION_MENU_PASSES; Glenn, 2026-12-04: "even while I have the menu open for
+    // the AI session menu, cmd-N should work"). Every other key is the open menu's. Absent, none pass.
+    if (const auto passes = prJsonMember(d, 0, {"session_menu_passes", 19}); passes != kPrJsonMissing) {
+        if (prJsonKind(d, passes) != PrJsonKind_Array || prJsonCount(d, passes) > 32) {
+            why = "session_menu_passes must be a list of at most 32 window actions";
+            return false;
+        }
+        for (uint32_t i = 0; i < prJsonCount(d, passes); ++i) {
+            const auto item = prJsonElement(d, passes, i);
+            WindowCommand command{};
+            const bool selectTab = prJsonKind(d, item) == PrJsonKind_String && stringAt(d, item) == "select_tab";
+            if (selectTab) command = WindowCommand::SelectTab;
+            if (!selectTab && (prJsonKind(d, item) != PrJsonKind_String || !plainCommand(stringAt(d, item), command))) {
+                why = "session_menu_passes entry " + std::to_string(i) + " is not a window action (such as \"new_session\")";
+                return false;
+            }
+            for (auto& binding : keys)
+                if (binding.command == command) binding.passesSessionMenu = true;
         }
     }
     for (uint32_t i = 0; i < prJsonCount(d, list); ++i) {

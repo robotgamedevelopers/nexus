@@ -89,7 +89,7 @@ background, so it blends into a Mac display notch. The strip is 80.8 points tall
 shorter than the earlier 86.8); the tab pills keep their own height (`tab_style.tab_height`, 45.5), so hit targets are
 unchanged, and the clock stays centred on the tab labels.
 
-The outer AI-chat canvas is sRGB `#202020` with `overlay_opacity: 0.9` (10% transparency). The output panel uses
+The outer AI-chat canvas is sRGB `#202020` with `overlay_opacity: 1`, fully opaque (Glenn, 2026-12-04: "100% opacity the end. go."). The output panel uses
 `transcript_style.panel_fill: "#272728"` at full opacity. Prompt, user bubbles, work bubbles and app information
 bubbles retain independently configurable fills. An ordinary window remains opaque.
 
@@ -215,11 +215,16 @@ Prax's ordinary text-editing keys and OS-reserved shortcuts remain platform beha
 
 Every binding runs once for each press of its key: the repeats of a held key run nothing, on every platform (Prax's
 key repeat flag: macOS `isARepeat`, Windows' previous-state bit, Android's repeat count, the Linux backends' repeat).
-Holding Command-H hides once; holding Enter sends once; holding Command-Up steps one session. The exception is tab
+Holding Command-H hides once; holding Enter sends once; holding Command-Up moves the session menu's light one row. The exception is tab
 switching: the chords in `repeating_keys` run again at each repeat. By default it is every chord bound to `select_tab`
 (`tab_navigation` and the `tab_1` to `tab_10` keys of `window_keys`), whatever chord a person binds there; a client `config.json` that sets
 `repeating_keys` (a list of chords) replaces the list, and `[]` makes tab switching press-only too. Typing and editing
 inside a text field are the field's, not bindings, and repeat as the platform does.
+
+While the session menu is open it takes every key, with the window actions in `session_menu_passes` the exception:
+their bindings still run, and the menu closes. By default they are `new_session` (Command-N: a new session of the AI
+whose menu is open, shown), `archive_session` (Command-W: asks to archive the session lit in the menu), `help`, and
+`select_tab` (Command-Left/Right and Command-1/2/3: the tab, as with no menu). A client `config.json` that sets `session_menu_passes` (a list of window actions) replaces the list.
 
 Native code retains rendering algorithms, protocol/resource limits, privacy filtering and state validation.
 These are implementation invariants, not presentation defaults. CMake generates `nexus_ui_defaults.inc` from the
@@ -241,7 +246,6 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `bubble_max_percent` | `83` |
 | `person_bubble_max_percent` | `50` |
 | `attachment_stamp_size` | `72` (a pending attachment's stamp, a square) |
-| `attachment_stamp_offset` | `14` (no longer drawn: pending attachments stand in a row, `footer_padding` apart, since 2026-12-03) |
 | `attachment_stamp_stack` | `4` (how many stamps show in the row, the newest; a count says how many more there are) |
 | `column_inset` | `16.8` |
 | `tool_size` | `21.84` |
@@ -252,6 +256,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `zoom_step` | `0.1` |
 | `zoom_min` | `0.5` |
 | `zoom_max` | `2` |
+| `sessions_kept_per_tab` | `4` (how many sessions an AI's tab keeps the contents of after switching away from them, by Command-N, Command-W's fall-back or the session menu, so that switching back shows them in the same frame, the least recently left going first; 0 to 64, 0 keeps none. Glenn, 2026-12-04: "the old session should maintain its contents so i can switch to it instantly.") |
 | `default_zoom_desktop` | `1` |
 | `default_zoom_mobile` | `0.8` |
 | `tablet_edge` | `20` |
@@ -332,6 +337,9 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notification_interval_seconds` | `60` |
 | `credits_outline_width` | `1` (the out-of-credits and account-switch bubbles' outline, in points; at most 16) |
 | `dashboard_retry_seconds` | `10` (how long after a failed load the dashboard tries again; at least 1) |
+| `overlay_show_seconds` | `0.12` (the system hotkey's show: how long the overlay zooms and fades in, from nexus's own frame; at most 1; 0 shows it at once) |
+| `overlay_hide_seconds` | `0.12` (the system hotkey's hide: how long it zooms and fades out before it leaves the screen; at most 1; 0 hides it at once) |
+| `overlay_scale_from` | `0.98` (its size, as a fraction of the screen, as a show starts and a hide ends; from 0.5 to 1) |
 
 ## ui_colors
 
@@ -363,6 +371,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `dismiss` | `"Escape"` |
 | `previous` | `"ArrowUp"` |
 | `next` | `"ArrowDown"` |
+| `history_previous` | `"ArrowUp"`: in an AI tab's empty prompt, the newest prompt the person sent in the session the tab shows; while the prompt holds a recalled entry, unedited, the one before it, stopping at the oldest (prompt history, `ui_flags.prompt_history`) |
+| `history_next` | `"ArrowDown"`: while browsing the prompt history, the one after, and past the newest the empty prompt |
 
 ## ui_flags
 
@@ -374,6 +384,12 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notifications` | `true` |
 | `notification_sound` | `true` (the system's notification sound with each notification on macOS, Windows and Linux; `false` keeps it quiet) |
 | `notification_when_active` | `true` (a banner and sound while nexus is the active app too; off, a notice posted while nexus is active shows no banner and plays no sound, and waits in macOS's notification list, the Linux desktop's history, or behind the Windows notification-area icon) |
+| `session_menu_wrap_sessions` | `false` (Up and Down, plain or with Command, stop at the top and bottom rows of the open session menu; `true` wraps round. Glenn, 2026-12-04: "up/down might not wrap either, i'll have to see how it feels. maybe it should not wrap. yes.") |
+| `session_menu_repeats` | `true` (with the session menu open, a held Up or Down keeps stepping on the key's repeat, stopping at the ends; `false` steps once a press. Glenn, 2026-12-04: "repeats don't work in session menu up/down") |
+| `session_menu_follows_tab_step` | `true` (with the session menu open, a Command tab key, Command-Left/Right or Command-1/2/3, selects its tab as always and the menu follows: under the tab when it is an AI's, its shown session lit, none on any other tab, for as long as Command stays held; `false` closes the menu on those keys instead. Glenn, 2026-12-04: "holding cmd, if you go left/right, and you already have an ai session menu open, for each AI tab you select, open its session menu too when selected. close when not selected. stick with standard cmd-left/right behavior (all tab groups)"; "when i go cmd-1/2/3, if i have had a session menu up, and have not let go of cmd, and the tab selected is an AI, open its session menu. thx") |
+| `archive_clean_session_without_asking` | `true` (Command-W on a session nothing went into, as far as the window can tell: no entry but notices, nothing queued or held, nothing typed in the prompt, archives it at once with the close cue and no question; anything in it and Command-W asks "Archive session?". `false` always asks. Glenn, 2026-12-04: "When is the cmd-w on dirty not going to prompt?" / "on not dirty.") |
+| `prompt_history` | `true` (Up and Down in an AI tab's empty prompt step through what the person sent in the session the tab shows, newest first: the prompts the server still queues, then the person's messages of the transcript, a run of one text once; no wrap at either end, and a press that changes nothing plays nothing. Editing the recalled text, deleting it, sending it, moving the caret in a multi-line entry, Escape, or another tab or session ends the browse, and Up and Down move the caret again. A recall starts only from an empty prompt, so it never replaces a draft. Nothing is stored. `false`: Up and Down are only the caret's. Glenn, 2026-12-04: "In the prompt window, if the prompt is empty, can you plesae make up/down select through a list (with repeat) of things I have typed", "history is per-AI tab, per-session.") |
+| `prompt_history_repeat` | `true` (a held Up or Down steps on the OS's key repeat; `false`, one step per press) |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |
 | `protect_overlay_focus` | `true` |
@@ -456,19 +472,19 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `disconnected_label` | `"Disconnected"`: the card over every dashboard and AI tab while the server is lost (terminal tabs show none) |
 | `prompt_failure` | `"Prompt application: {reason}"` |
 | `prompt_limit` | `"draft exceeds the prompt limit"` |
-| `connect_sign_out` | `"Connect to the nexus server to sign out."` |
+| `connect_sign_out` | `"Connect to the nexus server to log out."` |
 | `enable_sign_out` | `"Enable the sign_out operation in the client prompt policy to use /logout."` |
 | `combined_message_limit` | `"The combined message exceeds 32 KB. Shorten the current line before adding it."` |
 | `logout_needs_sign_in` | `"{ai} will ask you to sign in."` |
 | `account_switch_pending` | `"{ai} has no accounts on this server, or a switch is on its way."` |
-| `secret_requested_by_app` | `"asked by nexus"` |
-| `secret_requested_by` | `"asked by {asker}"` |
 | `account_title` | `"Account"` |
 | `sign_in_title` | `"Sign in"` |
 | `sign_out_title` | `"Sign out"` |
 | `cancel` | `"Cancel"` |
-| `logout_confirmation` | `"Sign {ai} out of {account}? This deletes its saved login."` |
-| `logout_failed` | `"Could not sign out. Your account is unchanged."` |
+| `logout_confirmation` | `"Log {ai} out of {account}? This deletes its saved login."` |
+| `logout_failed` | `"Could not log out. Your account is unchanged."` |
+| `session_new_prompt` | `"Let's begin"` (the prompt the window sends by itself to a session Command-N made, first, as if typed and sent: it shows as the person's message and names no session; `""` sends nothing) |
+| `session_unnamed` | `"new session"` (the name a session has in its AI's session menu until it has one: the person's `/name`, the harness's, or the person's first typed prompt) |
 | `no_linked_accounts` | `"No accounts are linked to this AI."` |
 | `no_signed_in_account` | `"{ai} has no signed-in account."` |
 | `sign_in_another` | `"Sign in to another account…"` |
@@ -478,7 +494,7 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `effort_item` | `"Effort: {effort}"`: the account menu's row that opens the effort picker, as Command-E does |
 | `effort_item_unknown` | `"Effort"`: that row while the session's effort is not known |
 | `server_title` | `"Server"` |
-| `server_description` | `"Your login on the machine that runs nexus-server, then @ and its name: on a tailnet, its Tailscale name."` |
+| `server_description` | `"Your login and the server's name, as user@host."` |
 | `server_placeholder` | `"you@your-mac.your-tailnet.ts.net"` |
 | `service_required` | `"Connect to a server and configure a service for this tab type."` |
 | `renderer_unavailable` | `"The native renderer for this tab is unavailable. Check its registration."` |
@@ -548,12 +564,9 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `sign_in_code_hint` | `"Paste the code here"` |
 | `vault_title` | `"Secrets"` |
 | `vault_enter_value` | `"Enter the value, then press Return to save."` |
-| `vault_saving` | `"Saving…"` |
-| `vault_opening` | `"Opening…"` |
 | `vault_save_failed` | `"Could not save. Press Return to retry."` |
 | `vault_unavailable` | `"The vault is unavailable. Close and try again."` |
 | `vault_failed` | `"The vault request failed."` |
-| `vault_saved` | `"Saved."` |
 | `vault_empty` | `"No stored secrets. Use /secrets set NAME to add one."` |
 
 A paste of 4 KiB of text or more, a clipboard image, a clipboard file, and a
@@ -650,9 +663,9 @@ What the sheet lists, and how it names keys:
 
 `window_keys` is the window's own keys on every tab, by action (the whole map; default below). Actions: `tab_1` to
 `tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `new_session` (a new session with the AI in front),
-`previous_session` and `next_session` (the session above or below in the AI's list, no wrap), `close_tab` (closes the front tab where its group can be closed: a
-terminal, or a tab type that declares `close`; on an AI's tab it archives the session shown, after asking),
-`archived_sessions` (on an AI's tab: the modal of its archived sessions, to reopen one), `stop`.
+`previous_session` and `next_session` (open the AI's session menu under its tab with the shown session lit, then move the light up or down a row, stopping at the ends unless `ui_flags.session_menu_wrap_sessions`; Enter shows the lit session, Escape closes it with no change), `close_tab` (closes the front tab where its group can be closed: a
+terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab),
+`archived_sessions` (on an AI's tab: the modal of its archived sessions, to load one), `stop`.
 
 ```
 {"Command+1": "tab_1", ..., "Command+0": "tab_10", "Command+=": "zoom_in", "Command+Shift++": "zoom_in",
@@ -742,7 +755,8 @@ name (Glenn, 2026-11-29: "I don't like the dot near an AIs name when they have s
 window, which withdraws its notification.
 
 On macOS, Windows and Linux a "needs you" mark also posts a system notification when the window is hidden, lacks the
-keyboard, or shows another tab; clicking it shows nexus on that AI's tab, and reading the tab anywhere withdraws it. On Windows it
+keyboard, or shows another tab; clicking it shows nexus on that AI's tab, showing the session the notice is about (an
+AI with several sessions: its tab switches to that one), and reading that session anywhere withdraws it. On Windows it
 is a balloon on a nexus icon in the notification area, which Windows shows as a toast: a build from source has no
 installer to register the AppUserModelID a WinRT toast needs. The balloon shows the latest notice; the icon stands while
 any AI's notice is outstanding, and clicking it shows the newest one's tab (`src/notice_tray.h`,

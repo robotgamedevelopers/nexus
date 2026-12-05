@@ -82,9 +82,11 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // false, which is the browser flow it always had.
 // SessionInfo.name, harness_name and prompt_name (a session's names, docs/formats.md "Session names") read through: an
 // older window skips them and labels the session from the prompts it holds; an older server leaves them empty.
-// SessionInfo.archived_ms and the action Reopen (Command-L, docs/formats.md "Archived sessions") read through: an older
-// window skips the time and never sends a reopen; a window sends Reopen only for a session a server's page of archived
+// SessionInfo.archived_ms and the action Load (Command-L, docs/formats.md "Archived sessions") read through: an older
+// window skips the time and never sends a load; a window sends Load only for a session a server's page of archived
 // sessions named (`nexus-server archived-page`), which an older server has no verb for, so it never reads one.
+// Action.opening reads through: an older server skips it and names the session from Command-N's opening prompt (the
+// window then labels it from the prompts it holds, past that one), and an older window leaves it false.
 constexpr std::uint64_t kSchemaBuild = 0xc86edbd845397cd9ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of

@@ -208,8 +208,9 @@ bool stopTarget(const Model& model, std::size_t i, const Mirror& mirror, Session
     return true;
 }
 
-std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror, bool archive) {
-    const SessionId id = sessionOf(model, i, mirror);
+std::vector<Action> closeActions(const Model& model, std::size_t i, const Mirror& mirror, bool archive,
+                                 SessionId session) {
+    const SessionId id = session ? session : sessionOf(model, i, mirror);
     if (id == 0 || model.tab(i).primaryChat()) {
         return {};
     }

@@ -503,6 +503,10 @@ tlc_test(tlc_supervisor_recover MCSupervisor MCSupervisorRecoverOne.cfg pass WOR
 tlc_test(tlc_supervisor_recover_two MCSupervisor MCSupervisorRecoverTwo.cfg pass WORKERS 8 NIGHTLY CAP 0)
 tlc_test(tlc_supervisor_witness_broken_stays WSupBrokenStays WSupBrokenStays.cfg invariant
          PROPERTY RedOnlyAfterRepeats)
+# A broken session shows red at once, never busy while its recovery is owed (Supervisor.tla BrokenNeverBusy; Glenn,
+# 2026-11-29: "if the session is broken, just make the cursor red. the end."), and its reversed witness: a recovery
+# owed shown busy, as the code from #231 to 2026-12-04.
+tlc_test(tlc_supervisor_witness_owed_busy WSupOwedBusy WSupOwedBusy.cfg invariant PROPERTY BrokenNeverBusy)
 # A recovery owed for work kept across a stop or a crash of the server (Supervisor.tla OwedWork, OwedWorkSurvives), and
 # its reversed witness: a mark of the open turn alone, which drops the recovery.
 tlc_test(tlc_supervisor_witness_owed_work_lost WSupOwedWorkLost WSupOwedWorkLost.cfg action
@@ -1580,9 +1584,41 @@ add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
 foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal stale_kept_claude stale_held
-        pinned_claude)
+        pinned_claude archived)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+
+# The swap record's sessions (models/SwapAdopt.tla; the studio, 2026-12-05: a session archived with Command-W was named
+# in the record and both images refused it, ending every driver): the record names only open sessions, no swap point
+# while a closed session's driver is still ending, and an entry that cannot be adopted is dropped alone. Four reversed
+# witnesses, and swap_adopt_walk's traces of the real drivers checked against SwapAdoptTrace.tla, with each planted
+# fault's walk rejected (a deadlock).
+add_executable(swap_adopt_walk swap_adopt_walk.cpp)
+target_link_libraries(swap_adopt_walk PRIVATE nexus_drivers nexus_durable)
+target_compile_options(swap_adopt_walk PRIVATE ${warnings})
+add_dependencies(model_checks swap_adopt_walk)
+tlc_test(tlc_swap_adopt SwapAdopt SwapAdopt.cfg pass)
+foreach(witness RecordClosed:RecordHeld AllOrNone:SwapKeepsAdoptable Before:SwapKeepsAdoptable ClosedLive:NoOrphan
+        DropEarly:SwapKeepsAdoptable DroppedIdle:NoStranded)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 property)
+    string(TOLOWER "${fault}" lower)
+    tlc_test(tlc_swap_adopt_witness_${lower} SwapAdopt witnesses/WSwapAdopt${fault}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    tlc_test(tlc_swap_adopt_trace_seed_${seed} SwapAdoptTrace SwapAdoptTrace.cfg pass
+             SIMPLEWALK swap_adopt_walk DATA SwapAdoptTraceData SEED ${seed} STEPS 300)
+endforeach()
+# Seed 1 swaps around an archived session (record-closed), spoils an entry's reader (all-or-none), swaps while an
+# archived session's driver is still ending (closed-live), and restarts a spoiled entry's open session (dropped-idle).
+foreach(faulty record-closed:1 all-or-none:1 closed-live:1 dropped-idle:1)
+    string(REPLACE ":" ";" parts "${faulty}")
+    list(GET parts 0 fault)
+    list(GET parts 1 seed)
+    tlc_test(tlc_swap_adopt_trace_faulty_${fault}_rejected SwapAdoptTrace SwapAdoptTrace.cfg deadlock
+             SIMPLEWALK swap_adopt_walk DATA SwapAdoptTraceData SEED ${seed} STEPS 300 FAULTY ${fault})
 endforeach()
 
 # A driver that stops reading its input (src/server/drivers.cpp flushInput): taken as broken past Options::maxInput
@@ -1628,7 +1664,8 @@ add_dependencies(model_checks install_walk install_test)
 tlc_test(tlc_install Install Install.cfg pass)
 foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed
         SwapStale:HealthyInstalls RollbackStop:NeverCutsWork KeepUnreader:NeverHalts NoCanary:BrokenNeverKept
-        CanaryAdopted:BrokenNeverKept RetiredLost:HealthyInstalls RollbackRestart:NeverCutsWork)
+        CanaryAdopted:BrokenNeverKept RetiredLost:HealthyInstalls RollbackRestart:NeverCutsWork
+        ArchivedLost:HealthyInstalls)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -1670,9 +1707,10 @@ tlc_test(tlc_install_traces_planted InstallTraceSet InstallTraceSet.cfg deadlock
 # outside the job, the job's supervisor of another build; seed 114 under the job with --interrupt, a swap taken; seed
 # 225 under the job, a swap taken, the target's drivers stopping an AI; seed 1 under the job, a swap taken, a second
 # driver idle at it and retired by the target; seed 954 under the job's supervisor of another build, a swap taken, the
-# confirm failing, the swap back's answer lost with work running.
+# confirm failing, the swap back's answer lost with work running; seed 1 also has a session archived while the swap
+# runs (archived-lost).
 foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30 keep-unreader:61
-        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1 rollback-restart:954)
+        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1 rollback-restart:954 archived-lost:1)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
@@ -1770,8 +1808,9 @@ endif()
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
 #   unit        setup_test: the record, the drivers file the server reads (the Claude driver with --claude, the
 #               person's own), the Claude setup accepts (it runs, Claude Code 2.1.322 or newer), ctest's summary (a
-#               failure or no test run is never a pass), the build tree's refusals, the command line, WSL1 refused
-#               before any step, macOS outside the desktop session refused before any step (launchctl faked); KDE's
+#               failure or no test run is never a pass) and its -j (the cores allowed), the build tree's refusals,
+#               the command line, WSL1 refused before any step, macOS outside the desktop session refused before any
+#               step (launchctl faked); KDE's
 #               hotkey (setup_unit_kde) against a fake kglobalaccel and a fake HOME in its working directory: KWin's
 #               walk loses Alt-` and Alt-~ only, Nexus gets Alt-`, the printed undo puts it all back, a second run
 #               changes nothing. No time, processes or sockets, and no file outside the working directory.
@@ -1799,7 +1838,7 @@ endif()
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers claude ctest tree usage name wsl1 desktop kde)
+foreach(group record drivers claude ctest tree usage name wsl1 desktop kde fetch)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

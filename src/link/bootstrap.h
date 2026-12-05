@@ -41,6 +41,11 @@ bool serverCommandWords(const std::string& text, std::vector<std::string>* words
 
 // The line ssh runs on the server's machine: `exec "$SHELL" -l -c '<command>'`, each word of the command quoted.
 std::string remoteLine(const std::vector<std::string>& command);
+// The same line for a bootstrap on this machine (Bootstrap::local), which /bin/sh runs: with SHELL unset or empty (a
+// window started by a desktop's or a service manager's environment that has none; the Linux cold run of 2026-12-04,
+// "exec: : Permission denied"), the login shell is /bin/sh, never an empty program. Not used over ssh, where the line
+// is read by the person's own login shell, which need not take `${SHELL:-...}` (fish does not), and sshd sets SHELL.
+std::string localLine(const std::vector<std::string>& command);
 
 struct Bootstrap {
     std::string ssh = "/usr/bin/ssh";

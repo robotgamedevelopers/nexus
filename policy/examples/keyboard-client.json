@@ -38,11 +38,14 @@
     "send": {"from_hz": 520, "to_hz": 690, "duration_ms": 65, "gain": 0.045},
     "nudge": {"from_hz": 660, "to_hz": 990, "duration_ms": 220, "gain": 0.053, "synth": false, "notes": 2},
     "dialog": {"from_hz": 465, "to_hz": 620, "duration_ms": 70, "gain": 0.07},
-    "cancel": {"from_hz": 455, "to_hz": 335, "duration_ms": 65, "gain": 0.075},
+    "cancel": {"from_hz": 285, "to_hz": 285, "duration_ms": 30, "attack_ms": 12, "decay_ms": 15, "gain": 0.05},
     "ready": {"from_hz": 285, "to_hz": 1140, "duration_ms": 320, "gain": 0.12},
     "open": {"from_hz": 310, "to_hz": 820, "duration_ms": 145, "gain": 0.11},
     "close": {"from_hz": 680, "to_hz": 245, "duration_ms": 165, "gain": 0.09},
     "tab": {"from_hz": 710, "to_hz": 510, "duration_ms": 42, "gain": 0.07},
+    "chick": {"noise": true, "duration_ms": 8, "attack_ms": 0.2, "decay_ms": 5, "gain": 0.09},
+    "session_new": {"from_hz": 500, "to_hz": 650, "duration_ms": 60, "attack_ms": 6, "decay_ms": 90, "gain": 0.08},
+    "session_close": {"parts": [{"from_hz": 590, "to_hz": 590, "duration_ms": 50, "attack_ms": 1, "decay_ms": 45, "gain": 0.0207, "synth": true}, {"from_hz": 300, "to_hz": 270, "duration_ms": 60, "attack_ms": 3, "decay_ms": 70, "gain": 0.0292}]},
     "confirm": {"from_hz": 580, "to_hz": 920, "duration_ms": 80, "gain": 0.09}
   },
   "prompt_style": {"text_peak": 1.8,
@@ -80,8 +83,5 @@
   },
   "centered_account_menu": true,
   "sign_in_on_select": true,
-  "account_picker_shortcuts": {
-    "Command+ArrowUp": "previous",
-    "Command+ArrowDown": "next"
-  }
+  "account_picker_shortcuts": {}
 }
