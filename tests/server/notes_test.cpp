@@ -1246,6 +1246,59 @@ void cutTurnReturnedWhenTheAIIsGone() {
     fs::remove_all(root);
 }
 
+// A cut turn's message to a removed AI, sent from a conversation on the sender's non-default instance while another
+// of its conversations is on the default one: the notice goes to the conversation it was sent from, once, through a
+// restart after (Stella's review of #1012: the default instance's conversation alone was looked for).
+void cutTurnReturnedToTheOriginatingConversation() {
+    const fs::path root = fs::current_path() / "cut-turn-origin";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    sync::SessionId origin = 0, other = 0;
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "write to bo");
+        CHECK(has(g.sendTimed("ada", "bo", "", "", "Side", "sent from the side conversation"), "nx-"));
+        g.opened("bo");
+        CHECK(g.turnOf("bo") != 0);
+        origin = g.ids["ada"];
+        g.done("ada");
+    }
+    {
+        // ada's conversation moves to its second instance, and a new one of ada's is on the default instance.
+        DurableStore ds;
+        std::string why;
+        CHECK(ds.open(shared, "/store", &why));
+        sync::SessionInfo side = ds.find(origin)->info;
+        side.instance = "side";
+        CHECK(ds.commit(origin, {sync::infoChange(side)}, "", 0, &why));
+        sync::SessionInfo home = side;
+        home.instance.clear();
+        other = ds.nextId();
+        CHECK(ds.commit(other, {sync::infoChange(home)}, "", 0, &why));
+    }
+    const auto setup = [&root](accounts::Registry& reg) {
+        std::erase_if(reg.ais, [](const accounts::AI& a) { return a.name == "bo"; });
+        for (auto& a : reg.ais)
+            if (a.name == "ada")
+                a.instances = {accounts::Instance{"main", "box", (root / "work-ada").string()},
+                               accounts::Instance{"side", "box", (root / "work-ada-side").string()}};
+    };
+    const auto notices = [](const DurableStore& ds, sync::SessionId id) {
+        std::size_t n = 0;
+        if (const auto* s = ds.find(id))
+            for (const auto& e : s->transcript) n += e && has(e->text, "was returned: a restart") ? 1 : 0;
+        return n;
+    };
+    for (int restart = 0; restart < 2; ++restart) {
+        Rig g(shared, root, num, setup);
+        g.serve();
+        CHECK(notices(g.store, origin) == 1);
+        CHECK(notices(g.store, other) == 0);
+    }
+    fs::remove_all(root);
+}
+
 // A message that quotes an older, settled message's envelope (a forwarded transcript), then a restart that cuts its
 // turn: only the message itself comes back, under its own id; the quoted header names nothing (Stella's review of
 // #1012: ids were read from every line of a turn's text).
@@ -1801,6 +1854,7 @@ int main() {
     cutTurnKeptThroughAnUnresolvedDriver();
     cutTurnReturnedWhenTheAIIsGone();
     cutTurnReplaysOnlyTheOuterMessage();
+    cutTurnReturnedToTheOriginatingConversation();
     wakeBackToItsSession();
     wakeFromOthersFiltered();
     keyThroughTheServer();

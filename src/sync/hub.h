@@ -520,14 +520,18 @@ public:
     static std::size_t putBack(DriverState& state, const std::vector<std::string>& replay,
                                const std::function<bool(const std::string&)>& keepFirst);
     // A cut turn's message in session `id`, whose AI `to` is no longer of this nexus: returned to its sender. One store
-    // record holds both the notice to the sender (a message from nexus, held for the sender's session and given by
-    // deliverHeld as any held message) and the mark that says RETURNED and keeps cutTurnMail from it, so neither is
-    // ever without the other; once marked it is never noticed again (one notice per message, through any restart). A
-    // sender no longer an AI here, or with no session, has no one to tell: marked alone, and logged. False when the
-    // store did not take the step.
+    // record holds both the notice to the sender (a message from nexus, held and given by deliverHeld as any held
+    // message) and the mark that says RETURNED and keeps cutTurnMail from it, so neither is ever without the other;
+    // once marked it is never noticed again (one notice per message, through any restart). The notice goes to the
+    // conversation the message was sent from (returnSession); a sender with no session at all gets one made, as any
+    // message to an AI with none does, and the notice is held in it. A sender no longer an AI here has no one to tell:
+    // marked alone, and logged. False when the store did not take the step.
     bool returnCutMail(SessionId id, const CutMail& mail, const std::string& to);
     // The id of the notice that returns message `mail` of session `id` (returnCutMail).
     static std::string returnNoticeId(SessionId id, const std::string& mail);
+    // Where a returned message's notice goes: the session its native id `original` names, while open and `sender`'s;
+    // else `sender`'s lowest open session on its default instance, else on any instance; 0 for none.
+    SessionId returnSession(const std::string& sender, const std::string& original) const;
     // Session `id`'s driver could not be started while `waiting` waited for it: each Nexus AI's message among them is
     // marked, and stays queued for the next start.
     void busWakeFailed(SessionId id, const std::vector<std::string>& waiting);

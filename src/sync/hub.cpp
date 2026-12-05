@@ -1598,6 +1598,30 @@ std::size_t Hub::putBack(DriverState& state, const std::vector<std::string>& rep
     return in.size();
 }
 
+SessionId Hub::returnSession(const std::string& sender, const std::string& original) const {
+    // The conversation it was sent from: the session its native id names ("nx-<session>-<nonce>"), while it is open
+    // and the sender's.
+    if (original.starts_with("nx-")) {
+        const auto dash = original.find('-', 3);
+        SessionId from = 0;
+        if (dash != original.npos) {
+            const auto parsed = std::from_chars(original.data() + 3, original.data() + dash, from);
+            if (parsed.ec == std::errc{} && parsed.ptr == original.data() + dash) {
+                const auto* s = store_.find(from);
+                if (s != nullptr && s->info.aiName == sender) return from;
+            }
+        }
+    }
+    // Else the sender's continuing session: the lowest open one on its default instance, else on any.
+    const auto* ai = accounts_ ? accounts_->aiNamed(sender) : nullptr;
+    for (const SessionId id : store_.ids())
+        if (const auto* s = store_.find(id); s && s->info.aiName == sender && onDefaultInstance(s->info.instance, ai))
+            return id;
+    for (const SessionId id : store_.ids())
+        if (const auto* s = store_.find(id); s && s->info.aiName == sender) return id;
+    return 0;
+}
+
 std::string Hub::returnNoticeId(SessionId id, const std::string& mail) {
     return "nx-returned-" + std::to_string(id) + "-" + mail;
 }
@@ -1606,13 +1630,24 @@ bool Hub::returnCutMail(SessionId id, const CutMail& mail, const std::string& to
     const std::string done = returnedKey(id, mail.id);
     if (store_.applied(done)) return true;
     const bool here = accounts_ && !mail.sender.empty() && accounts_->aiNamed(mail.sender);
-    const SessionId sender = here ? noteSession(mail.sender) : 0;
-    if (sender == 0 || store_.find(sender) == nullptr) {
+    if (!here) {
         if (goalLog_)
             goalLog_("message " + mail.id + " to " + to + " returned: " + to + " is no longer an AI of this nexus, and "
                      "its sender " + (mail.sender.empty() ? std::string("(unknown)") : mail.sender) +
-                     " has no session here to be told in");
+                     " is not one either, so no one is told");
         return store_.commit(0, {}, done, 1, nullptr);
+    }
+    SessionId sender = returnSession(mail.sender, mail.id);
+    if (sender == 0) {
+        // The sender has no session: one is made for it, as for any message to an AI with none (deliverBus), and the
+        // notice is held in it until it can take it.
+        sender = store_.nextId();
+        std::string why;
+        if (!createSession(Action{0, ActionKind::Create, 0, mail.sender, {}, {}}, &why, {}, true)) {
+            if (goalLog_) goalLog_("message " + mail.id + " could not be returned to " + mail.sender + ": " + why);
+            return false;
+        }
+        if (store_.find(sender) == nullptr) return false;
     }
     readHeld();
     const std::string notice = returnNoticeId(id, mail.id);
@@ -1640,7 +1675,8 @@ bool Hub::returnCutMail(SessionId id, const CutMail& mail, const std::string& to
 void Hub::busWakeFailed(SessionId id, const std::vector<std::string>& waiting) {
     const auto now = goalClock_();
     for (const auto& text : waiting) {
-        for (const auto& mail : nativeIdsIn(text)) {
+        // Its own envelope's id alone (busHeaderId): a header quoted in its body names nothing.
+        if (const std::string mail = busHeaderId(text); !mail.empty()) {
             if (!store_.applied(mailKey(id, mail)) || mailDelivered(id, mail)) continue;
             mailTimes_[std::to_string(id) + ":" + mail].wakeFailed = now;
             if (!store_.applied(wakeFailedKey(id, mail))) store_.commit(0, {}, wakeFailedKey(id, mail), 1, nullptr);
