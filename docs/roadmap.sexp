@@ -76,7 +76,7 @@
      ("v2-v1-tab-addressing" "(d) v1.0.50 parity: list open tabs and address one tab or all of an AI's tabs over the bus (A9, A7)")
      ("v2-v1-codex-account-budget" "(d) v1.0.51 parity: one shared concurrent-turn budget per Codex account, max_concurrent_turns (A2, A8)")
      ("v2-v1-macos-tcc-reset" "(d) v1.0.36 parity: an upgrade from an ad-hoc signed client resets the per-folder TCC grants, and the LaunchAgent names its bundle (A11 packaging)")
-     ("v2-session-ids" "(e) A server GUID per nexus and a global session id, <server GUID>.<session id>; every session on the bus with its own inbox and addresses (rowan, rowan-84, rowan-inky); held mail moves to the continuing session on a close (docs/design/nexus-2-sessions-and-addresses.md)")
+     ("v2-session-ids" "(e) A server GUID per nexus and a global session id, <server GUID>.<session id>; every session on the bus with its own inbox and addresses (rowan, rowan.84, rowan-inky); held mail moves to the continuing session on a close (docs/design/nexus-2-sessions-and-addresses.md)")
      ("v2-outside-session-hooks" "(e) Per-session bus hooks for an AI's harness sessions outside nexus (Claude Code and the like), so two outside sessions of one AI can both listen; not part of the sessions spec")
      ("v2-coordination" "(e) Coordination between nexus installations: how two home servers connect, authenticate, consent to talk, and what one nexus may ask of another (Glenn, 2026-12-05: \"And we will coordinate with it\")")
      )
