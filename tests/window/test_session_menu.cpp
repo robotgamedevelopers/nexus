@@ -36,7 +36,7 @@
 //     is held; "when i go cmd-1/2/3, if i have had a session menu up, and have not let go of cmd, and the tab selected
 //     is an AI, open its session menu. thx"); ui_flags session_menu_follows_tab_step (shipped true) turns it off;
 //   - with the menu open, the window bindings window.star _SESSION_MENU_PASSES lists still run and close it: Command-N
-//     makes and shows a new session of the AI the menu is under, Command-W asks about the lit session, help opens
+//     makes and shows a new session of the AI the menu is under, Command-W asks about the lit session
 //     (Glenn, 2026-12-04: "even while I have the menu open for the AI session menu, cmd-N should work"); every other key
 //     is the menu's;
 //   - the lit first and last rows take the menu's rounded corners (Glenn, 2026-12-04: "Can you please make the AI tab
@@ -2242,8 +2242,9 @@ void tabStepAtTheEndsIsQuiet() {
 // The bindings window.star _SESSION_MENU_PASSES lists run through the open menu and close it, nothing of the menu
 // applied: Command-N makes a session of the AI the menu is under and shows it; Command-W asks about the session lit,
 // not the one shown; with ui_flags session_menu_follows_tab_step off, Command-Left selects the tab left of the one the
-// menu was under, and Command-1 the first tab, the menu closed, as with no menu; help opens. Plants: swallow every key
-// (no pass); archive the shown session; keep the menu open under the new tab.
+// menu was under, and Command-1 the first tab, the menu closed, as with no menu. The old help key (Command-?, unbound
+// since 2026-12-05) is not a pass: the menu keeps it and stays open, and help does not open. Plants: swallow every key
+// (no pass); archive the shown session; keep the menu open under the new tab; bind help again.
 void listedKeysPassTheMenu() {
     {
         Window w({{1, "first"}, {2, "second"}, {3, "third"}});
@@ -2295,7 +2296,7 @@ void listedKeysPassTheMenu() {
         w.commandArrow(false);
         w.key(PrAppKey('?'), PrAppKeyCode_Slash, PrAppModifierFlags(style::kCommand | PrAppModifierFlag_Shift));
         w.frames(2);
-        CHECK(!w.menuShows() && w.view.help.open);
+        CHECK(w.menuShows() && !w.view.help.open);
     }
 }
 

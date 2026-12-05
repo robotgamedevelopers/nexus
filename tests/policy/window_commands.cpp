@@ -14,6 +14,7 @@
 #include "policy/host.h"
 
 #include <cstdio>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -117,6 +118,32 @@ int main() {
     CHECK(plan(host, "Enter", "/quit").delivery == Delivery::Quit);
     CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
     CHECK(plan(host, "Enter", "/load").delivery == Delivery::Load);
+    // No key opens help; /help does (Glenn, 2026-12-05: "I don't believe the help hotkey works. or at least, I can't get
+    // it to work. I don't think we need a hotkey for help anyway so please remove it."). On every tab, signed in or
+    // not, the window event binds no shortcut to the help command, Command-? (either spelling) is bound to nothing, and
+    // the sheet has no help row. Plant: bind help_keys again in window.star's window event.
+    for (const char* tab : {"ai", "dashboard", "terminal"}) {
+        for (const char* signIn : {"false", "true"}) {
+            std::string why;
+            const auto window = host.decide({}, "app.window",
+                std::string(R"({"tab":")") + tab + R"(","type":"","prompt_open":true,"has_status":false,"active_tab":0,)"
+                    R"("account_picker_open":false,"needs_sign_in":)" + signIn + R"(,"tab_count":2,"group":"","ui":{},)"
+                    R"("sign_in_account":null})",
+                why);
+            if (!why.empty()) std::fprintf(stderr, "app.window (%s): %s\n", tab, why.c_str());
+            CHECK(why.empty() && window.find("\"shortcuts\"") != std::string::npos);
+            const bool help = std::regex_search(window, std::regex(R"re(\[\s*"[^"]*"\s*,\s*"help"\s*\])re"));
+            const bool chord = std::regex_search(window, std::regex(R"re("Command\+Shift\+[?/]")re"));
+            if (help || chord) std::fprintf(stderr, "a key opens help on the %s tab (sign-in %s)\n", tab, signIn);
+            CHECK(!help && !chord);
+        }
+    }
+    {
+        std::string why;
+        const auto sheet = host.decide({}, "app.help", "{}", why);
+        CHECK(why.empty() && sheet.find("\"id\": \"help\"") == std::string::npos &&
+              sheet.find("\"id\":\"help\"") == std::string::npos);
+    }
     // A server command goes up as the person's text: the server answers it and hands it to no driver.
     CHECK(sent(plan(host, "Enter", "/info")));
     CHECK(sent(plan(host, "Enter", "/model sonnet")));
@@ -128,17 +155,18 @@ int main() {
     // The sweep: every command the help sheet lists, alone and with one or two words after it, on every key the
     // prompt sends: the client policy never says the noise, and a window command is never sent.
     // The exact sets, so a change to either is deliberate: what the sheet lists, in its order, and what is accepted
-    // but unlisted (/secrets still works; configuring is done by talking with your AI; /help, /restart,
+    // but unlisted (/secrets still works; configuring is done by talking with your AI; /restart,
     // /close and /quit still work, and are left off: Glenn, 2026-12-02, "like closing session, quit window -- these are
     // just ESC").
     auto all = commands(host);
     // /load sits in Conversation after Command-L's row (Glenn, 2026-12-05: "cmd-L and /load are the same!").
-    const std::vector<std::string> listed{"/quiet", "/loud", "/load", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
+    // /help is listed first, in Essentials, since the help key went (2026-12-05).
+    const std::vector<std::string> listed{"/help", "/quiet", "/loud", "/load", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
                                           "/model", "/effort", "/logout", "/usage", "/agents", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)
         for (const auto& c : all) std::fprintf(stderr, "listed: %s\n", c.c_str());
-    for (const char* unlisted : {"/secrets", "/help", "/restart", "/close", "/quit"}) all.push_back(unlisted);
+    for (const char* unlisted : {"/secrets", "/restart", "/close", "/quit"}) all.push_back(unlisted);
     // /select, /switch and /login are gone: none is listed nor run, and each answers with the one form to use.
     for (const auto& c : all) CHECK(c != "/switch" && c != "/select" && c != "/login");
     for (const auto& name : window) {

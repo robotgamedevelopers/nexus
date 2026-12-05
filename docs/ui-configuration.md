@@ -238,7 +238,7 @@ inside a text field are the field's, not bindings, and repeat as the platform do
 
 While the session menu is open it takes every key, with the window actions in `session_menu_passes` the exception:
 their bindings still run, and the menu closes. By default they are `new_session` (Command-N: a new session of the AI
-whose menu is open, shown), `archive_session` (Command-W: asks to archive the session lit in the menu), `help`, and
+whose menu is open, shown), `archive_session` (Command-W: asks to archive the session lit in the menu), and
 `select_tab` (Command-Left/Right and Command-1/2/3: the tab, as with no menu). A client `config.json` that sets `session_menu_passes` (a list of window actions) replaces the list.
 
 Native code retains rendering algorithms, protocol/resource limits, privacy filtering and state validation.
@@ -606,10 +606,10 @@ locked: the lock cancels every load in flight (`models/PromptAttachments.tla`).
 
 ## The help sheet
 
-`/help`, or Command-? on any tab (Alt+Shift+/ on Linux and Windows; `help_keys`, default `["Command+Shift+?",
-"Command+Shift+/"]`: macOS and Windows report the key as "?", Linux as "/"), opens a popup card in the window's
-middle; only Escape closes it, the draft untouched. While it is open it
-is fully modal: no other key or click (the help key, a click outside the card) does anything but scroll it, and the
+`/help` opens a popup card in the window's middle (no key opens it, and there is no `help_keys` setting any more;
+Glenn, 2026-12-05: "I don't believe the help hotkey works. or at least, I can't get it to work. I don't think we need a
+hotkey for help anyway so please remove it."); only Escape closes it, the draft untouched. While it is open it
+is fully modal: no other key or click (a click outside the card) does anything but scroll it, and the
 whole window behind it, the tab strip included, is darkened by `help.dim` (Glenn, 2026-12-02: "fully model. nothing
 until you esc.", "so greys out everything, even tabs"). It shows
 the slash commands and the keys in groups, made from the live command table and key bindings
@@ -631,7 +631,6 @@ Everything it shows is config under `help`, read the next time it opens, with no
 | `help.layout` | `_HELP_LAYOUT` | Type sizes at a reference window, weights, gaps in ems, `margin`, `column_gap`, `key_gap`, `max_columns`, and `min_scale`/`max_scale`: these set the breakpoints. The banner's: `banner_max_height` (a share of the window's height, 0.2), `banner_min_height` (ems kept before a narrow window shrinks it: it crops from the right first), `banner_word_left`/`banner_word_right` (where the word is across the image), `banner_keep`, the four `banner_fade_*` and `banner_gap`. |
 | `help.colors` | `_HELP_COLORS` | `"oklch(L C H)"` or `"#rrggbb"`: background, title, intro, section, heading, key, key_fill, text, rule. |
 | `help.key_names` | | How a key is drawn, over the platform's table: `_HELP_KEY_NAMES` on macOS and iPad (`{"Command": "⌘", "Enter": "return", ...}`), `_HELP_KEY_NAMES_PC` on Linux and Windows (`{"Command": "Alt", "Enter": "Enter", ...}`). |
-| `help_keys` | Command-? | The keys that open it (only Escape closes it); `[]` unbinds them. |
 
 What the sheet lists, and how it names keys:
 
@@ -644,13 +643,14 @@ What the sheet lists, and how it names keys:
   Glenn, 2026-12-02: "since that will be common path"), `/account <email>` (Glenn, 2026-12-04: change "/switch" to "/account", "which is a much better name"; it was
   `/select`; its row reads "Switch account", and after the switch the AI is sent "Switched to another account. Please
   continue" by itself: docs/accounts.md). `/select`, `/switch` and `/login` are gone (`/login`: Glenn, 2026-12-02, "Maybe there is no need to have
-  two separate commands"): typed, each answers "Use /account <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
-  left off (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
+  two separate commands"): typed, each answers "Use /account <email>." and is never sent. `/restart`, `/close` and `/quit` work typed and are
+  left off; `/help` is listed in Essentials, the one way to open the sheet since its key went on 2026-12-05 (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
   anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
   terminal", "cmd-w").
 - **Seven groups in one section, no section heading** (Glenn, 2026-12-02: "OK so maybe essentials are just window
   things then. hotkey and ESC and show help.", "So maybe \"Prompt\" and \"AI\" is better.", "Yeah the balance is
-  challenging"). Essentials: `` ⌘` `` show or hide nexus, esc, ⌘⇧? show help. AI: ⌘M, ⌘E, ⌘ esc stop, ⌘H hide or show
+  challenging"). Essentials: `` ⌘` `` show or hide nexus, esc, `/help` show help (no help key since 2026-12-05). AI: ⌘M, ⌘E, ⌘ esc
+  stop, ⌘H hide or show
   AI chatter, ↑↓ switch account while it is bound. Sound: `/quiet`, `/loud`. Prompt: return, ⌘ return, ⇧ return,
   ⌘ delete, double-click quotes a paragraph in the prompt, click-drag selects text (across paragraphs; ⌘C copies it).
   Tabs. Conversation and Model and account (the slash commands). In that order they flow into three columns of nearly

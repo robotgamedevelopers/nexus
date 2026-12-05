@@ -1061,10 +1061,12 @@ void everyBindingRunsOncePerPress() {
         // AI's sessions (Command-Up/Down); tab switching alone repeats. On an AI's tab, as here, Command-W asks to archive
         // the session (ArchiveSession) rather than closing a tab.
         for (const auto command : {WindowCommand::ArchiveSession, WindowCommand::OpenTerminal, WindowCommand::Stop,
-                 WindowCommand::HideMode, WindowCommand::Help, WindowCommand::Zoom, WindowCommand::StepSession}) {
+                 WindowCommand::HideMode, WindowCommand::Zoom, WindowCommand::StepSession}) {
             const Shortcut* s = bindingOf(h, command);
             CHECK(s != nullptr && !s->repeats);
         }
+        // No key opens help (Glenn, 2026-12-05: "I don't think we need a hotkey for help anyway so please remove it.").
+        CHECK(bindingOf(h, WindowCommand::Help) == nullptr);
         std::size_t tabKeys = 0;
         for (const auto& s : table) {
             CHECK(s.repeats == (s.command == WindowCommand::SelectTab));
