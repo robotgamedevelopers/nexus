@@ -19,8 +19,9 @@ const tokens = (text: string): number => Math.ceil(Buffer.byteLength(text, 'utf8
 const read = (name: string): string => readFileSync(new URL(`../../src/${name}`, import.meta.url), 'utf8').trim();
 
 // Budgets: the measured numbers (2026-12-04, after the trim) plus about 3 percent of slack. Lower them when the prefix
-// is cut; raise them only with the reason in the change.
-const kBudget = { startup: 420, tools: 7480 };
+// is cut; raise them only with the reason in the change. 2026-12-05: tools 7480 to 7680 for nexus_ui, a new tool
+// (configuration by talking with your AI, docs/ui-configuration.md), its description trimmed to about 190 tokens.
+const kBudget = { startup: 420, tools: 7680 };
 
 void test('the estimate is a fourth of the bytes, rounded up', () => {
     assert.deepEqual(['', 'a', 'abcd', 'abcde', 'é'].map(tokens), [0, 1, 1, 2, 1]);

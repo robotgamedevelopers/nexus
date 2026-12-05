@@ -320,7 +320,7 @@ def _modals(config):
 # two sections, each section's groups in order, each group's rows, and the look and layout numbers the window draws
 # it with. Every row comes from the live tables and bindings below (_COMMAND_HELP and _COMMANDS, the config's key
 # maps), so a key rebound in config shows rebound. Which group a row goes in is help.groups, by the row's id: a
-# person changes a group, its title or its order with one setting (`Nexus ui set help.groups ...`), live, with no
+# person changes a group, its title or its order with one setting (`nexus_ui` set `help.groups`), live, with no
 # rebuild. A row no group names still shows, in a last group of its section (help.more_title), and the sheet lists it
 # under "ungrouped", which the shipped sheet keeps empty (tests/policy/help_sheet.cpp).
 

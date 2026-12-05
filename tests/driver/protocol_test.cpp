@@ -626,16 +626,20 @@ void house() {
     CHECK(encode(ServerMessage{bare}).line.find("build") == std::string::npos);
 
     const std::string nonce(32, 'a');
-    House edge{7, nonce, "edge", "did a thing", "it broke\nbadly", "it to work", "often", "", "", "", ""};
+    House edge{7, nonce, "edge", "did a thing", "it broke\nbadly", "it to work", "often", "", "", "", "", "", "", "", ""};
     CHECK(roundTrips(DriverMessage{edge}));
     CHECK(encode(DriverMessage{edge}).line.find("\"round\"") == std::string::npos);   // a field not given is left out
-    House answer{7, nonce, "answer", "", "", "", "", "2026-12-08", "yes", "mostly", "not yet"};
+    House answer{7, nonce, "answer", "", "", "", "", "2026-12-08", "yes", "mostly", "not yet", "", "", "", ""};
     CHECK(roundTrips(DriverMessage{answer}));
     const Decoded<DriverMessage> d = decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"nonce\":\"" + nonce +
                                                          "\",\"action\":\"edges\"}");
-    CHECK(d.message && *d.message == DriverMessage(House{3, nonce, "edges", "", "", "", "", "", "", "", ""}));
+    CHECK(d.message && *d.message == DriverMessage(House{3, nonce, "edges", "", "", "", "", "", "", "", "", "", "", "", ""}));
     CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"nonce\":\"" + nonce + "\"}").error.empty());
     CHECK(!decodeDriverMessage("{\"kind\":\"house\",\"turn\":3,\"action\":\"edges\"}").error.empty());
+    // nexus_ui's line (docs/ui-configuration.md): the same kind, action ui, with its verb, key, value and who.
+    House ui{7, nonce, "ui", "", "", "", "", "", "", "", "", "set", "ui_colors.clock_ink", "\"#ffcc00\"", "sam"};
+    CHECK(roundTrips(DriverMessage{ui}));
+    CHECK(encode(DriverMessage{ui}).line.find("\"verb\":\"set\"") != std::string::npos);
 }
 
 // ---- the secret dialog's kinds (docs/secrets.md) ----

@@ -120,8 +120,6 @@ MSVC 14.44, CMake 3.31, Rust 1.100), main at f853b03c:
 - The configure failed on `target-files.txt` with Visual Studio's multi-config generator; fixed in `cmake/tiers.cmake`.
 - The window does not compile with `/W4 /WX`: MSVC warns in `src/view.cpp` (C4127 at the `wideTables` test, C4244
   int-to-float and enum-to-`PrKitWrap` conversions) and in five test files (C4127, C4456).
-- `src/ui_tool.cpp` does not compile: its `quoted(std::string_view)` and `std::quoted`, found by argument-dependent
-  lookup for a `std::string`, are ambiguous; a name of its own fixes it.
 - `src/view.cpp` `helpBanner`: `clear.a = 0` does not compile where Prax's `PrFloat16` is a struct (MSVC);
   `clear.a = {}` does.
 - With those three changed by hand, `nexus.exe` links; `window_input` fails 13 checks on Windows (draft rows, URL

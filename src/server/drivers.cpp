@@ -2425,10 +2425,14 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         if (const auto* house = std::get_if<driver::House>(&*item.message)) {
             // The house (docs/house.md): answered as a bus-send is, from the session's last turn; the server adds who
             // the AI is, its harness and the build. What the AI sent is data, kept and shown, never run.
-            const bool ok = options_.house && t.sup.takesBusSend(house->turn) && house->nonce.size() == 32 &&
-                house->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
-            const driver::BusResult r = ok ? options_.house(id, aiOf(id), p.harness, *house) :
-                driver::BusResult{house->nonce, {}, "Use the house from a live nexus session on a server that keeps it."};
+            // nexus_ui rides the same line (action "ui"), answered by the customization layer (server/ui_call.h).
+            const bool ui = house->action == "ui";
+            const bool ok = (ui ? bool(options_.ui) : bool(options_.house)) && t.sup.takesBusSend(house->turn) &&
+                house->nonce.size() == 32 && house->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            const driver::BusResult r = !ok ? driver::BusResult{house->nonce, {}, ui ?
+                    "Use nexus_ui from a live nexus session on a server that offers it." :
+                    "Use the house from a live nexus session on a server that keeps it."} :
+                ui ? options_.ui(aiOf(id), *house) : options_.house(id, aiOf(id), p.harness, *house);
             tell(p, driver::encode(driver::BusResult{house->nonce, r.receipt, r.error}).line, now);
             continue;
         }
@@ -2482,6 +2486,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (::access(options_.sandbox.c_str(), X_OK) == 0) info.sandbox = options_.sandbox;
             if (::access(options_.nova.c_str(), X_OK) == 0) info.nova = options_.nova;
             if (options_.house) info.features.push_back("house");
+            if (options_.ui) info.features.push_back("ui");
             if (!options_.source.empty()) {
                 info.source = options_.source;
                 info.build = options_.sourceBuild;

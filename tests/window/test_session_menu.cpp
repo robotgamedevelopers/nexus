@@ -411,7 +411,7 @@ struct Window {
         frame();
     }
     void commandW() { key(PrAppKey('W'), PrAppKeyCode_KeyW, style::kCommand); frame(); }
-    // A person's layer over the shipped settings, as `nexus ui set` writes it (given as text: the bundle it names is
+    // A person's layer over the shipped settings, as `nexus_ui` set writes it (given as text: the bundle it names is
     // absent), live at the next frame.
     void layer(const std::string& settings) {
         std::string why;
@@ -1104,7 +1104,7 @@ void commandNSendsTheOpeningPrompt() {
     }
     {   // "" sends nothing and shows nothing.
         Window w({{1, "first"}, {2, "second"}});
-        w.layer(R"({"ui_text":{"session_new_prompt":""}})");   // a person's layer, as `nexus ui set` writes it
+        w.layer(R"({"ui_text":{"session_new_prompt":""}})");   // a person's layer, as `nexus_ui` set writes it
         CHECK(w.look.words.session_new_prompt.empty());
         const auto sent = w.link.sent.size();
         w.commandN();

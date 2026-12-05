@@ -14,6 +14,9 @@
 #include "policy/host.h"
 #include "ui_layer.h"
 #include "window_app.h"
+#ifdef NEXUS_UI_CALL
+#include "server/ui_call.h"
+#endif
 
 namespace {
 
@@ -128,6 +131,64 @@ int main() {
     nextFrame(host, window);
     CHECK(!window.surface.flags.mac_mode);
     std::filesystem::remove("ui-layer.json");
+    std::filesystem::remove("ui-layer-history.jsonl");
+
+#ifdef NEXUS_UI_CALL
+    // nexus_ui (server/ui_call.h): an AI's call, as the server answers a driver's `house` line with action "ui", on the
+    // same layer through the same library, with no window running: set, show and undo round-trip, the next frame shows
+    // each, the server names the AI (the call cannot), and a refusal says why with the last good kept.
+    {
+        using nexus::driver::House;
+        const nexus::server::UiLayer layer = nexus::uiLayerCall;
+        const nexus::server::UiPlace place{kDir, "studio"};
+        const auto ui = [&](const std::string& verb, const std::string& key, const std::string& value, const std::string& who) {
+            House h;
+            h.nonce = std::string(32, 'a');
+            h.action = "ui";
+            h.verb = verb;
+            h.key = key;
+            h.value = value;
+            h.who = who;
+            const auto r = nexus::server::uiCall(layer, place, "rowan", h, "2026-12-05T12:00:00Z");
+            std::printf("nexus_ui %s %s %s\n  -> %s%s\n", verb.c_str(), key.c_str(), value.c_str(), r.receipt.c_str(), r.error.c_str());
+            CHECK(r.nonce == h.nonce && (r.receipt.empty() != r.error.empty()));
+            return r;
+        };
+        const auto set = ui("set", "transcript_style.scanner_motion", "linear", "glenn");
+        CHECK(has(set.receipt, "The window on studio") && has(set.receipt, R"("ok":true)"));
+        nextFrame(host, window);
+        CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Linear);
+        const auto shownMotion = ui("show", "transcript_style.scanner_motion", "", "");
+        CHECK(has(shownMotion.receipt, R"("effective":"linear")") && has(shownMotion.receipt, R"("yours":"linear")"));
+        // JSON as given: a colour string in quotes.
+        CHECK(has(ui("set", "ui_colors.clock_ink", R"("#ffcc00")", "glenn").receipt, R"("ok":true)"));
+        // Refused with why, nothing written: a bad value, a locked rule named, no person, an unknown verb.
+        const auto before = read("ui-layer.json");
+        const auto bad = ui("set", "transcript_style.scanner_motion", "wobbly", "glenn");
+        CHECK(has(bad.error, "nexus_ui refused on studio; the window keeps the last good settings") &&
+              has(bad.error, "scanner_motion must be"));
+        const auto lockedRule = ui("set", "overlay_hotkey", R"({"code":"KeyJ","modifiers":"Command"})", "glenn");
+        CHECK(has(lockedRule.error, "locked") && has(lockedRule.error, "Command-backtick"));
+        CHECK(has(ui("set", "ui_style.body_size", "18", "").error, "say who asked"));
+        CHECK(has(ui("edit", "", "", "glenn").error, "show, set, unset, undo or history"));
+        CHECK(read("ui-layer.json") == before);
+        // Undo twice: the clock ink, then the motion; the next frame shows the shipped motion again.
+        CHECK(has(ui("undo", "", "", "glenn").receipt, R"("ok":true)"));
+        CHECK(has(ui("undo", "", "", "glenn").receipt, R"("ok":true)"));
+        nextFrame(host, window);
+        CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Ease);
+        // Every change names who asked and the AI the server named.
+        const auto changes = ui("history", "", "", "");
+        CHECK(has(changes.receipt, R"("who":"glenn")") && has(changes.receipt, R"("ai":"rowan")"));
+        // A program with no window: refused, saying so.
+        House none;
+        none.nonce = std::string(32, 'b');
+        none.verb = "show";
+        CHECK(has(nexus::server::uiCall({}, place, "rowan", none, "2026-12-05T12:00:00Z").error, "has no window"));
+        std::filesystem::remove("ui-layer.json");
+        std::filesystem::remove("ui-layer-history.jsonl");
+    }
+#endif
 
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

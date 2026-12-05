@@ -694,7 +694,7 @@ class Turn:
         return await self.mail_request("ledger", fields, result)
 
     async def house_request(self, name, args):
-        """nexus_rough_edge or nexus_asked: one `house` line, answered by the server's bus-result (docs/house.md).
+        """nexus_rough_edge, nexus_asked or nexus_ui: one `house` line, answered by the server's bus-result (docs/house.md).
         Checked here first (house_tool.house_fields), so a field past its size is refused at once and nothing is sent."""
         from .house_tool import Refused, house_fields
         def result(message, failed=False):
@@ -935,8 +935,9 @@ class Turn:
             asker = secret_tool.served(self)
             source = getattr(self, "source", None)
             house = getattr(self, "house", False)
+            ui = getattr(self, "ui", False)
             if (project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint
-                    or nova or asker or source or house):
+                    or nova or asker or source or house or ui):
                 from .project_tools import project_tools
                 self.tool_link = ToolLink(self.harness).carry(replaced)
                 # A harness walled whole on Linux reaches no unix socket: its MCP command is nexus-sandbox dial, over
@@ -946,7 +947,7 @@ class Turn:
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None,
                     ledger=self.ask_ledger if getattr(self, "ledger_ask", False) else None,
-                    source=source, house=self.house_request if house else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    source=source, house=self.house_request if house else None, ui=self.house_request if ui else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
@@ -1421,6 +1422,7 @@ async def serve(args, reader=None):
                 from .house_tool import server_source
                 args.source = server_source(msg)
                 args.house = "house" in msg["features"]
+                args.ui = "ui" in msg["features"]          # nexus_ui (docs/ui-configuration.md)
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
         error("protocol", "The server sent an invalid driver message.", **invalid_turn)

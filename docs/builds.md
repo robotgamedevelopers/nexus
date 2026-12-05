@@ -35,7 +35,6 @@ runs in server mode with a command line flag."). On macOS it is `Nexus.app`, who
 |---|---|
 | no argument (Finder, the Dock, the client's launch agent), or the window's options (`--server HOST`, `--windowed`, ...) | the window, exactly as before |
 | `nexus server <verb> ...` (`nexus server <verb> ...` on Linux) | the server: every verb, flag, output and exit status `nexus-server` had |
-| `Nexus ui <verb> ...` (`nexus ui <verb> ...` on Windows) | the window's customization layer: `show`, `set`, `unset`, `undo`, `history`, `help` (docs/ui-configuration.md); none where there is no window |
 | under the name `nexus-server` (a link to the program) | the server, the same: `nexus-server <verb> ...` keeps working |
 | under the name `nexus-signin-open`, or a browser's name (`open`, `xdg-open`, ...) | in-app sign-in's stand-in for a browser |
 | under the name `nexus-link-relay` | the window's link inside WSL2, for the native window on Windows |

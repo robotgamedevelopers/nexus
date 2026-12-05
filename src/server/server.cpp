@@ -51,6 +51,8 @@
 #include "server/harness_update.h"
 #include "server/home.h"
 #include "server/house.h"
+#include "server/ui_call.h"
+#include "launch_mode.h"
 #include "server/housekeeping_posix.h"
 #include "server/pass.h"
 #include "server/login_life.h"
@@ -774,6 +776,21 @@ bool Server::restoreAll(std::string* why) {
                 house_->turnEnded(ai, ok, static_cast<std::uint64_t>(wallMs()));
             };
         }
+    }
+    // nexus_ui (server/ui_call.h): the person's customization layer of the window on this machine, the client home
+    // beside this server's (~/.nexus/client), through the window's own library; offered only by a program that has
+    // the window. Any AI the person talks to may call it (AGENTS.md "Changing the UI by talking to an AI").
+    if (const nexus::UiLayerCall layer = nexus::programUiLayer()) {
+        const char* home = std::getenv("HOME");
+        const UiPlace place{home && *home ? std::string(home) + "/.nexus/client" : std::string(), host};
+        driverOptions.ui = [layer, place](const std::string& ai, const driver::House& h) {
+            const auto t = static_cast<std::time_t>(wallMs() / 1000);
+            std::tm utc{};
+            gmtime_r(&t, &utc);
+            char time[32];
+            std::strftime(time, sizeof time, "%Y-%m-%dT%H:%M:%SZ", &utc);
+            return uiCall(layer, place, ai, h, time);
+        };
     }
     drivers_ = std::make_unique<Drivers>(store_, std::move(driverOptions));
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
