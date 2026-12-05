@@ -495,6 +495,8 @@ void popupOverADimmedWindow() {
             const float row = plan.type.line(std::max(plan.type.text, plan.type.key), style) + style.rowGap * plan.type.em;
             const auto [low, high] = std::minmax_element(heights.begin(), heights.end());
             CHECK(*high - *low <= 2 * row + 0.5f);
+            if (*high - *low > 2 * row + 0.5f)
+                std::fprintf(stderr, "help columns %g %g %g, a row %g\n", heights[0], heights[1], heights[2], row);
         }
         if (size.x > 1000) std::printf("help popup at %gx%g: %gx%g\n", size.x, size.y, card.right - card.left, card.bottom - card.top);
     }
@@ -1111,7 +1113,7 @@ void shippedEssentialsAndNoReload() {
         {"Sound", {"/quiet", "/loud"}},
         {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
         {"Tabs", {"tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close", "tab_move"}},
-        {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/name", "/stop"}},
+        {"Conversation", {"session_load", "/clear", "/compact", "/goal", "/goal", "/name", "/stop"}},
         {"Model and account", {"/account", "/model", "/effort", "/logout", "/usage", "/info"}},
     };
     std::vector<std::pair<std::string, std::vector<std::string>>> drawn;

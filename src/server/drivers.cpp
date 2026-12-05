@@ -100,6 +100,7 @@ void append(Output& into, Output from) {
     }
     if (from.answeredOn) into.answeredOn = from.answeredOn;
     for (auto& g : from.goals) into.goals.push_back(std::move(g));
+    if (from.harnessName) into.harnessName = std::move(from.harnessName);
     into.staleRetired = into.staleRetired || from.staleRetired;
     for (std::string& note : from.notes) {
         into.notes.push_back(std::move(note));
@@ -1577,6 +1578,25 @@ void Drivers::closed(sync::SessionId id) {
     run(id, it->second.sup.shutdown(now), now, false);
 }
 
+void Drivers::loaded(sync::SessionId id) {
+    unresolved_.erase(id);
+    if (auto it = slots_.find(id); it != slots_.end()) {
+        Slot& t = it->second;
+        if (t.proc) {
+            // The archive's end of the driver is still under way: it ends now, and nothing it wrote is read.
+            const Millis now = options_.clock();
+            endTree(id, t, now);
+            host_->killGroup(t.proc->pid, SIGKILL);
+            log(id, "driver " + std::to_string(t.proc->pid) + " of the archived session " + host_->reap(t.proc->pid));
+            if (t.proc->out >= 0) host_->close(t.proc->out);
+            if (t.proc->in >= 0) host_->close(t.proc->in);
+        }
+        slots_.erase(it);
+    }
+    log(id, "the archived session was loaded: its next prompt starts its driver on the harness's own session");
+    if (started_) showResolved(id, resolve(id));
+}
+
 void Drivers::tellSecret(sync::SessionId id, const std::string& line) {
     auto it = slots_.find(id);
     if (id == 0 || it == slots_.end() || !it->second.proc) {
@@ -2704,6 +2724,8 @@ bool Drivers::serve(Millis now, bool* changed) {
                 if (hub_->goalReported(id, g.state, g.text, g.cause) && changed != nullptr) *changed = true;
         }
         out.goals.clear();
+        if (hub_ && out.harnessName && hub_->harnessNamed(id, *out.harnessName) && changed != nullptr) *changed = true;
+        out.harnessName.reset();
         if (t.sup.awaitingRotation()) {
             out.account = t.sup.account();
             out.usageLimit = true;

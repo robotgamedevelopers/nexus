@@ -680,6 +680,82 @@ void ended_before_hello() {
           "~/.local/bin holds nexus-link-relay");
 }
 
+// Command-L's pages across the relay: the window's ask reaches the relay as a request with its AI and bound; the
+// relay's answer reaches the window whole (its sessions, newest first, with their archive times), and a failed one with
+// why; however the bytes arrive. Plant: drop the ai from archivedAskFrame (the request check fails).
+void archived_across() {
+    RelayClient window;
+    RelayServer relay;
+    std::string why;
+    const std::string hello = window.open();
+    CHECK(relay.feed(hello.data(), hello.size(), &why));
+    const std::string back = relay.open();
+    CHECK(window.feed(back.data(), back.size(), &why));
+    const std::string down = window.archived("ada", 9) + window.archived("bo", 0);
+    for (std::size_t at = 0; at < down.size(); ++at) CHECK(relay.feed(down.data() + at, 1, &why));
+    const auto got = relay.take();
+    CHECK(got.size() == 2);
+    if (got.size() == 2) {
+        CHECK(got[0].kind == RelayServer::Request::Kind::Archived && got[0].ai == "ada" && got[0].before == 9);
+        CHECK(got[1].kind == RelayServer::Request::Kind::Archived && got[1].ai == "bo" && got[1].before == 0);
+    }
+    auto three = std::make_shared<sync::SessionView>(*view(3, "ada", {entry(EntryKind::Person, "three")}));
+    three->info.archivedMs = 1764892800123;
+    ArchivedPage page{"ada", 9, {view(7, "ada", {entry(EntryKind::Person, "seven")}), three}, false, {}};
+    const std::string up = relay.archived(page) + relay.archived(ArchivedPage{"bo", 0, {}, true, "not reached"});
+    for (std::size_t at = 0; at < up.size(); ++at) CHECK(window.feed(up.data() + at, 1, &why));
+    const auto pages = window.takeArchived();
+    CHECK(pages.size() == 2);
+    if (pages.size() == 2) {
+        CHECK(pages[0].ai == "ada" && pages[0].before == 9 && !pages[0].failed && pages[0].sessions.size() == 2);
+        if (pages[0].sessions.size() == 2) {
+            CHECK(pages[0].sessions[0]->id == 7 && pages[0].sessions[1]->id == 3);
+            CHECK(pages[0].sessions[1]->info.archivedMs == 1764892800123);
+            CHECK(!pages[0].sessions[1]->entries.empty() && pages[0].sessions[1]->entries[0]->text == "three");
+        }
+        CHECK(pages[1].ai == "bo" && pages[1].failed && pages[1].why == "not reached" && pages[1].sessions.empty());
+    }
+    CHECK(window.takeArchived().empty());
+}
+
+// The asks over the relays' life: one asked before a relay waits for it and is answered; one written to a relay that
+// ends is answered failed (none is left unanswered); one at the window's stop is answered failed. Plant: drop the
+// failing of written asks from RelayLife::ended (the window's list waits for a page that never comes).
+void life_asks() {
+    RelayLife life;
+    std::string why;
+    life.archived("ada", 0);
+    CHECK(life.takeArchived().empty());
+    CHECK(life.started(0));
+    RelayServer first;
+    std::string bytes;
+    CHECK(life.take(&bytes) && first.feed(bytes.data(), bytes.size(), &why));
+    std::string up = first.open();
+    CHECK(life.feed(up.data(), up.size(), &why));
+    while (life.take(&bytes)) CHECK(first.feed(bytes.data(), bytes.size(), &why));
+    auto got = first.take();
+    CHECK(got.size() == 1 && got[0].kind == RelayServer::Request::Kind::Archived && got[0].ai == "ada");
+    up = first.archived(ArchivedPage{"ada", 0, {view(2, "ada", {})}, false, {}});
+    CHECK(life.feed(up.data(), up.size(), &why));
+    auto pages = life.takeArchived();
+    CHECK(pages.size() == 1 && !pages[0].failed && pages[0].sessions.size() == 1);
+    // Written, then the relay ends: answered failed.
+    life.archived("ada", 2);
+    while (life.take(&bytes)) CHECK(first.feed(bytes.data(), bytes.size(), &why));
+    life.ended("nexus-link-relay in WSL2 ended (exit 1)", 100);
+    pages = life.takeArchived();
+    CHECK(pages.size() == 1 && pages[0].failed && pages[0].before == 2 &&
+          pages[0].why.find("ended before it answered") != std::string::npos);
+    // Asked with no relay, then the window stops: answered failed.
+    life.archived("ada", 2);
+    life.stop();
+    pages = life.takeArchived();
+    CHECK(pages.size() == 1 && pages[0].failed && pages[0].why == "the window is closing");
+    life.archived("bo", 0);
+    pages = life.takeArchived();
+    CHECK(pages.size() == 1 && pages[0].failed && pages[0].ai == "bo");
+}
+
 int main() {
     words_default();
     ended_before_hello();
@@ -699,6 +775,8 @@ int main() {
     life_across();
     life_refusals();
     life_held_until_hello();
+    archived_across();
+    life_asks();
     if (failures != 0) {
         std::fprintf(stderr, "relay_unit: %d check(s) failed\n", failures);
         return 1;

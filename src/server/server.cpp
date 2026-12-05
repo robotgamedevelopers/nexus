@@ -1397,6 +1397,15 @@ void Server::control(int fd) {
         if (page.find(id)) writeAll(fd, page.init_diff());
         return;
     }
+    // `nexus-server archived-page <ai> <before>`: a page of the AI's archived sessions (Command-L's list).
+    if (request.starts_with("archived-page ")) {
+        std::istringstream fields(request.substr(14));
+        std::string ai, extra;
+        std::uint64_t before = 0;
+        if (!(fields >> ai >> before) || fields >> extra || !accounts::isName(ai)) return;
+        writeAll(fd, hub_->archivedPage(ai, before).init_diff());
+        return;
+    }
     // `nexus-server stop-turn <session|ai>`: a stop of the session's current turn, for when no window can send one.
     if (request.starts_with("stop-turn ")) {
         sync::SessionId id = 0;
@@ -3600,6 +3609,24 @@ int historyCommand(const Paths& p, const std::vector<std::string>& args) {
     const int fd = connectControl(p.socket);
     if (fd < 0) return 1;
     bool ok = writeAll(fd, "history-page " + args[0] + " " + args[1] + " " + args[2] + "\n");
+    char buf[8192];
+    ssize_t n = 0;
+    std::size_t bytes = 0;
+    while (ok && (n = read(fd, buf, sizeof buf)) > 0) {
+        bytes += static_cast<std::size_t>(n);
+        ok = bytes <= 1024 * 1024 && std::fwrite(buf, 1, static_cast<std::size_t>(n), stdout) == static_cast<std::size_t>(n);
+    }
+    close(fd);
+    return ok && n == 0 && bytes ? 0 : 1;
+}
+
+int archivedCommand(const Paths& p, const std::vector<std::string>& args) {
+    if (args.size() != 2 || !accounts::isName(args[0]) || args[1].empty() || args[1].size() > 20 ||
+            args[1].find_first_not_of("0123456789") != std::string::npos)
+        return 1;
+    const int fd = connectControl(p.socket);
+    if (fd < 0) return 1;
+    bool ok = writeAll(fd, "archived-page " + args[0] + " " + args[1] + "\n");
     char buf[8192];
     ssize_t n = 0;
     std::size_t bytes = 0;

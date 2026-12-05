@@ -483,6 +483,10 @@ void tapOutsideCloses() {
                  if (w.view.pickerCommand) w.view.pickerCommand("open");
              }},
             {"modal", "modal", [](Window& w) { CHECK(openModalCard(w.view, "archive_session", kRowan)); }},     // a policy modal's question
+            {"archived", "archived", [](Window& w) {     // Command-L's list of archived sessions, to load one
+                 w.view.archived = ArchivedListView{};
+                 w.view.archived.tab = w.model.tab(w.model.active()).id;
+             }},
         };
         for (const auto& c : cases) {
             walkedByTouch.insert(c.kind);
@@ -580,6 +584,7 @@ void noCancelNoCue() {
 // no cancel. Plants: a new kind in kModalKinds, or a new popup kind in kPopupKinds, with no walk here; a modal kind that
 // is no popup kind.
 void everyKindWalked() {
+    walked.insert("archived");  // Command-L's list: its Escape walked in tests/window/test_session_menu.cpp
     std::set<std::string> named, popups;
     for (const char* kind : kPopupKinds) popups.insert(kind);
     for (const char* kind : kModalKinds) {

@@ -342,8 +342,8 @@ void get_names(Reader& r, Info& info) {
     }
 }
 
-// Optional trailing tag, last of a SetDriver change and last of a session's snapshot frame (after 0xAA): what became
-// of the session's last driver's work, owed to the AI until its driver confirms it received it. The driver-alive flag
+// Optional trailing tag, last of a SetDriver change and of a session's snapshot frame but for the archive's 0xAC (after
+// 0xAA): what became of the session's last driver's work, owed to the AI until its driver confirms it received it. The driver-alive flag
 // (u8), the lines (u32 count, each str), the notice's id (u64), the turn that carried it (u64, 0: not yet written) and
 // why it is sent again (u8: 0 not, 1 a restart, 2 its driver ended), then newer evidence about its lines seen while
 // it was in flight (u32 count, each str). Absent: no driver alive, nothing owed, no notice
@@ -393,6 +393,28 @@ void get_clean(Reader& r, Info& info) {
     }
 }
 
+// Optional trailing tag, after every other in a SetInfo change and at the end of a session's snapshot frame (after the
+// names and the clean tag 0xAB, which a build from before this one reads in that order): the session was archived
+// (Command-W), not closed for good, and may be loaded (Command-L); u64 when, in ms of the server's wall clock (0: not
+// known). It rides only with the closed tag 0xA5, so an older reader, which skips
+// it, reads the session as closed and writes it no more; this build reads the pair as archived. A load writes the
+// info with neither (store.h, docs/formats.md "Archived sessions").
+constexpr std::uint8_t kSessionArchived = 0xAC;
+void put_archived(Writer& w, const Info& info) {
+    if (!info.closed || !info.archived) return;
+    w.u8(kSessionArchived);
+    w.u64(info.archived_ms);
+}
+void get_archived(Reader& r, Info& info) {
+    Reader extension = r;
+    if (!r.done() && extension.u8() == kSessionArchived) {
+        info.archived_ms = extension.u64();
+        info.archived = info.closed;   // without the closed tag it means nothing: the session is open
+        if (!info.archived) info.archived_ms = 0;
+        r = extension;
+    }
+}
+
 // Whether an append of an entry of this kind (the store's own numbers, sync::EntryKind) leaves a session clean: an AI's
 // entry (1), a notice (2) and a tool's (3), which the person typed none of (Glenn, 2026-12-05: "when I cmd-w on a
 // session, "Let's begin" is marking it dirty, and it shouldn't :)"; Command-N's opening prompt keeps no entry, and the
@@ -425,6 +447,7 @@ void put_change(Writer& w, const Change& c) {
         put_closed(w, c.info);
         put_names(w, c.info);
         put_clean(w, c.info);
+        put_archived(w, c.info);
     }
 }
 
@@ -931,6 +954,7 @@ Status Store::replay_record(std::span<const std::uint8_t> rec, std::uint64_t seq
                 get_closed(in, c.info);
                 get_names(in, c.info);
                 get_clean(in, c.info);
+                get_archived(in, c.info);
             }
         } else if (framed) {
             ++skipped_;
@@ -1015,6 +1039,7 @@ Bytes Store::encode_snapshot() const {
         put_clean(frame, t.info);
         put_turn_mail(frame, t.driver);
         put_ended_work(frame, t.driver);
+        put_archived(frame, t.info);    // last: a build from before it reads the rest first
         w.bytes(frame.out());
     }
     w.u32(std::uint32_t(applied_.size()));
@@ -1110,6 +1135,7 @@ Status Store::replay_snapshot(std::span<const std::uint8_t> snap) {
             get_turn_mail(in, t.driver);
             if (!get_ended_work(in, t.driver))
                 return unreadable(dir_, what, "session " + std::to_string(id) + " has unreadable ended work");
+            get_archived(in, t.info);
         }
         // A framed session may go on with what a later format adds, which is skipped.
         if (framed && !framedIn.ok()) {

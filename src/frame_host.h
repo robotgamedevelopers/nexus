@@ -413,6 +413,9 @@ struct FrameHost {
     void pollBackground();
     // The images replies name (reply_images.h): the asks that ended taken in, the next asks made, what is not drawn let go.
     void stepImages();
+    // Command-L's pages of archived sessions (View::archived): those that came taken in, the next asked when the list
+    // reached its last row.
+    void stepArchived();
     // The "Disconnected" card's notice, at the frame's `time` (seconds): View::disconnected from it.
     void stepDisconnect(double time);
 
@@ -558,6 +561,7 @@ private:
     void queueOpening(std::size_t tabId);
     void sendAfterCreate();
     void newPagesAfterApply();
+    void sendDue(std::size_t i);
     // Whether an Enter in the active tab would go to sign-in rather than send (activateSignIn's answer, without acting).
     bool signInTakesEnter() const;
     struct LimitSelection { uint64_t request, action; };

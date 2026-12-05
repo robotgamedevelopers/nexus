@@ -862,6 +862,9 @@ async def codex(rpc, turn):
     ):
         raise Failure("Codex did not confirm the named permission profile and workspace.", "other")
     sid = turn.session(result["thread"]["id"])
+    names = getattr(turn, "names", None)
+    if names is not None:
+        names.thread(result["thread"])
     turn.sid = sid
     turn.session_model = turn.model
     turn.agents = CodexAgents(sid)

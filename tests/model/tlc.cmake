@@ -61,7 +61,9 @@
 #   AGENTSWALK  optional, in place of WALK: the Claude driver's child-agent walk (drivers/claude/dist/test/
 #               agents-walk.js), run under NODE; it is run first and writes ClaudeChildAgentsTraceData.tla into WORK,
 #               with SEED and STEPS, and FAULTY one of all-tasks, any-run, no-clear, no-busy, no-shells
-#   NODE        with DRIVERWALK, DRIVERTESTS or AGENTSWALK: node (Node 20.19 or newer)
+#   NODEWALK    optional, in place of WALK: another walk of the Claude driver's (drivers/claude/dist/test/<name>.js),
+#               run under NODE as `<walk> SEED STEPS [--faulty-FAULTY] WORK/DATA.tla`
+#   NODE        with DRIVERWALK, DRIVERTESTS, AGENTSWALK or NODEWALK: node (Node 20.19 or newer)
 #   PYWALK      optional, in place of WALK: a walk of the rpc driver (drivers/rpc/wake_walk.py, turn_walk.py or
 #               child_agents_walk.py), run under PYTHON (3.11 or newer) from its own directory; it writes DATA.tla
 #               (RpcWakeTraceData unless given) into WORK, with SEED, STEPS and FAULTY (wake_walk.py: running-only,
@@ -303,6 +305,28 @@ elseif(DEFINED AGENTSWALK AND NOT "${AGENTSWALK}" STREQUAL "")
     endif()
     if(NOT EXISTS "${WORK}/ClaudeChildAgentsTraceData.tla")
         message(FATAL_ERROR "${AGENTSWALK} wrote no ClaudeChildAgentsTraceData.tla into ${WORK}")
+    endif()
+elseif(DEFINED NODEWALK AND NOT "${NODEWALK}" STREQUAL "")
+    if(NOT DEFINED NODE OR "${NODE}" STREQUAL "" OR NODE MATCHES "NOTFOUND$")
+        message(FATAL_ERROR "No node on PATH when this build was configured. The Claude driver's trace check runs its "
+            "walk ${NODEWALK} under Node: put Node 20.19 or newer on PATH (the fleet's sdk/bin) and configure again.")
+    endif()
+    if(NOT EXISTS "${NODEWALK}")
+        message(FATAL_ERROR "${NODEWALK} does not exist: build the Claude driver first, with `npm ci && npm run build` "
+            "in drivers/claude.")
+    endif()
+    set(walk_args "${NODEWALK}" "${SEED}" "${STEPS}")
+    if(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
+        list(APPEND walk_args "--faulty-${FAULTY}")
+    endif()
+    execute_process(COMMAND "${NODE}" ${walk_args} "${WORK}/${DATA}.tla"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
+    message("${walk_out}")
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "the Claude driver's ${NODEWALK} failed (${walk_rc}): ${walk_out}")
+    endif()
+    if(NOT EXISTS "${WORK}/${DATA}.tla")
+        message(FATAL_ERROR "${NODEWALK} wrote no ${DATA}.tla into ${WORK}")
     endif()
 elseif(DEFINED PYWALK AND NOT "${PYWALK}" STREQUAL "")
     if(NOT PYTHON OR NOT EXISTS "${PYTHON}")

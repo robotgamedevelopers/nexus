@@ -60,6 +60,7 @@ import { houseTools, offerHouse, type HouseBinding, type HouseFields, type House
 import { healthText, healthTool, type HealthBus } from './health.js';
 import { toolLinkNote, toolsBack } from './tool-link.js';
 import { runningReadout } from './slots.js';
+import type { SessionTitle } from './session-title.js';
 import { kDefaultMaxSubagents, kMostMaxSubagents, parseMaxSubagents } from './subagents.js';
 import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerArgs, type LedgerAsk, nativeBusTool, type NativeSend, type PeerMessage } from './bus-sender.js';
 
@@ -182,6 +183,8 @@ export interface Host {
     now?(): number;
     /** The IANA zone a reset time Claude names with no zone is in; absent: this machine's, as Claude formats it. */
     timeZone?: string;
+    /** Claude Code's own name for the session, read from its transcript (session-title.ts); absent: none is said. */
+    title?: SessionTitle;
 }
 
 export const kEffortLevels: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -1229,6 +1232,21 @@ export class Driver {
         }
         this.session = id;
         this.write({ kind: 'session', id });
+        this.host.title?.learn(id);
+        this.reportTitle();
+    }
+
+    /** Claude Code's name for the session, when it changed (session-title.ts; models/HarnessName.tla Check): read
+     * when the session is known and after each turn's done, by when Claude has written the title it gives a session
+     * from its first prompt, and any /rename the turn made. */
+    private reportTitle(): void {
+        if (this.ended) {
+            return;
+        }
+        const name = this.host.title?.check();
+        if (name !== undefined) {
+            this.write({ kind: 'name', text: name });
+        }
     }
 
     private async pump(harness: Harness, generation: number): Promise<void> {
@@ -2234,6 +2252,7 @@ export class Driver {
             }
         }
         this.write(done);
+        this.reportTitle();
     }
 }
 

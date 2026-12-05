@@ -7680,6 +7680,7 @@ struct Builder {
         secretDialog(window);
         serverDialog(window);
         modalCard(window);
+        archivedDialog(window);
         view.help.bannerNode = kPrLayoutNodeNone;
         if (view.help.open) helpSheet(window);
         else {
@@ -7821,6 +7822,75 @@ struct Builder {
         }
         // The question alone: Enter answers it and Escape backs out; nothing on the card confirms (Glenn, 2026-12-05:
         // "There is not any YES or NO buttons.").
+    }
+
+    // Command-L's list (AGENTS.md "Sessions"; view.h ArchivedListView): a modal of Prax's over the dimmed window, the
+    // AI's archived sessions newest first, kShown rows at a time from `top`, each its label and when it was archived,
+    // the highlighted one a primary button. A click on a row loads it (view.loadSession); the keys are routed in
+    // frame_host.cpp (Up, Down, Enter; Escape through dismissModal), and so is the wheel.
+    void archivedDialog(PrLayoutNode window) {
+        auto& list = view.archived;
+        if (list.open() && (!model.tab_count() || model.tab(model.active()).id != list.tab || asking != nullptr))
+            list.tab = ~std::size_t(0);     // its tab went, or a card came over it: it goes, nothing sent
+        list.rowNodes.clear();
+        if (!list.open()) {
+            if (list.shown) prKitSetOpen(kit, window, false);
+            list.shown = false;
+            return;
+        }
+        if (!list.shown) {
+            prKitSetOpen(kit, window, true);
+            list.shown = true;
+        }
+        PrKitDialog dialog{};
+        dialog.key = prHashString(sv("archived-sessions"), 0);
+        dialog.title = sv("Archived sessions");
+        const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
+        dimDialogBackdrop(body);
+        if (body == kPrLayoutNodeNone) {
+            // Prax's own dismissal: closed, nothing sent.
+            list = ArchivedListView{};
+            return;
+        }
+        popupShown("archived", prLayoutNodeParent(tree, body));
+        modalOutline(prLayoutNodeParent(tree, body));
+        const auto muted = textStyle(PrKitTextRole_BodySmall, PrKitTone_Muted);
+        if (list.rows.empty()) {
+            label(body, !list.problem.empty() ? std::string_view(list.problem)
+                        : list.asking ? std::string_view("Loading archived sessions\u2026")
+                        : std::string_view("No archived sessions."), muted);
+            return;
+        }
+        PrKitBoxStyle column{};
+        column.direction = PrKitDirection_Column;
+        const auto stack = prKitStack(kit, body, {.key = prHashString(sv("archived-rows"), 0)}, column);
+        const auto& s = view.windowApp.surface.accountMenu;
+        const float room = std::max(0.0f, std::min(s.dialogTextEm * kit->theme.types[kDialogRowRole].size,
+                                                   view.extent.x - 2 * look.ui.dialog_margin));
+        std::optional<std::uint64_t> picked;
+        const std::size_t last = std::min(list.rows.size(), list.top + ArchivedListView::kShown);
+        for (std::size_t i = list.top; i < last; ++i) {
+            const auto& row = list.rows[i];
+            std::string text = row.label;
+            if (const std::string when = resetsAtLine(row.archivedMs / 1000,
+                    "archived {weekday} {day} {month}, {hour12}:{minute} {ampm}",
+                    view.windowApp.surface.clockNames); !when.empty())
+                text += " \u00b7 " + when;
+            const std::string shown = ellipsize(text, room,
+                                                [&](std::string_view t) { return menuTextWidth(t, kDialogRowRole); });
+            const auto button = prKitButton(kit, stack, {.key = prHashString(sv("archived-row"), row.id),
+                                                         .text = sv(shown)},
+                {.variant = PrKitButtonVariant(i == list.highlight ? PrKitButtonVariant_Primary : PrKitButtonVariant_Ghost),
+                 .size = PrKitControlSize_Sm});
+            list.rowNodes.push_back(button);
+            if (prKitActivated(kit, button)) picked = row.id;
+        }
+        if (list.asking) label(body, "Loading more\u2026", muted);
+        else if (!list.problem.empty()) label(body, list.problem, muted);
+        if (picked) {
+            list.close();
+            if (view.loadSession) view.loadSession(*picked);
+        }
     }
 
     void serverDialog(PrLayoutNode window) {
@@ -8303,6 +8373,21 @@ struct Builder {
                 // Command-N: a new session of the AI whose tab is in front, in that tab; the prompt keeps the caret.
                 if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI && view.newSession)
                     view.newSession();
+                break;
+            case WindowCommand::ArchivedSessions:
+                // Command-L on an AI's tab: its archived sessions, newest first, the first page asked at once.
+                if (model.tab_count() && model.tab(model.active()).kind == TabKind::AI) {
+                    const Tab& tab = model.tab(model.active());
+                    if (tab.primaryChat()) {
+                        view.problem = "The primary conversation is one session: it has no archived sessions.";
+                    } else if (view.askArchived) {
+                        view.archived.close();
+                        view.archived.tab = tab.id;
+                        view.archived.ai = tab.name;
+                        view.archived.asking = true;
+                        view.askArchived(tab.name, 0);
+                    }
+                }
                 break;
             case WindowCommand::StepSession:
                 // Command-Up/Down: the session menu opens under the AI's tab, the shown session lit, in this round
@@ -9727,7 +9812,7 @@ static bool sessionMenuAnchor(View& view, PrLayoutTree* tree, MenuBox& box, floa
 static bool sessionMenuFree(const View& view) {
     return view.accounts.dialog == AccountMenuView::Dialog::None &&
         (view.secrets == nullptr || view.secrets->showing() == nullptr) && !view.accountPicker &&
-        view.choiceKind.empty() && !view.help.open && !view.modal;
+        view.choiceKind.empty() && !view.help.open && !view.modal && !view.archived.open();
 }
 
 // The step cue of a menu's Up/Down: only when the light moved. A step that leaves it where it was (stopped at an end)
@@ -10180,6 +10265,7 @@ const char* openModal(const View& view) {
     using Dialog = AccountMenuView::Dialog;
     if (view.help.open) return "help";
     if (view.modal) return "modal";
+    if (view.archived.open()) return "archived";
     if (view.secrets && view.secrets->showing()) return "secret";
     if (view.serverChoice && view.serverChoice->asking()) return "server";
     if (view.accounts.dialog != Dialog::None) return view.accounts.slotPicker() ? "account_modal" : "account_dialog";
@@ -10197,6 +10283,8 @@ bool dismissModal(View& view, PrUi* ui) {
         closeHelp(view);
     } else if (k == "modal") {
         answerModal(view, false, false);            // no: nothing is done (its cue played above)
+    } else if (k == "archived") {
+        view.archived.close();                      // closed, nothing loaded
     } else if (k == "secret") {
         view.secrets->cancel();                     // the request is cancelled, as Prax's close did
     } else if (k == "server") {

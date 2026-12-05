@@ -81,6 +81,7 @@ bool plainCommand(std::string_view op, WindowCommand& out) {
     else if (op == "help") out = WindowCommand::Help;
     else if (op == "new_session") out = WindowCommand::NewSession;
     else if (op == "archive_session") out = WindowCommand::ArchiveSession;
+    else if (op == "archived_sessions") out = WindowCommand::ArchivedSessions;
     else return false;
     return true;
 }

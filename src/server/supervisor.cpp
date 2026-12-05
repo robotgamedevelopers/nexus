@@ -67,6 +67,8 @@ std::string kindOf(const DriverMessage& message) {
             return "goal";
         } else if constexpr (std::is_same_v<M, Compaction>) {
             return "compaction";
+        } else if constexpr (std::is_same_v<M, SessionName>) {
+            return "name";
         } else {
             return m.kind;
         }
@@ -1099,6 +1101,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         harnessBusy_ = busy->busy;
     } else if (const auto* goal = std::get_if<GoalReport>(&message)) {
         out_.goals.push_back(*goal);    // the hub's alone (Hub::goalReported): nothing of the turn changes
+    } else if (const auto* n = std::get_if<SessionName>(&message)) {
+        out_.harnessName = n->text;     // the hub's alone (Hub::harnessNamed): nothing of the turn changes
     } else if (const auto* c = std::get_if<Compaction>(&message)) {
         // The harness compacts the AI's context (docs/compaction.md; models/Compaction.tla): its start shows the
         // "Compacting…" bubble (compacting(), in memory); its end, ok, stores one compaction entry, which the window

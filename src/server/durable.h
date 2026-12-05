@@ -8,6 +8,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -35,6 +36,10 @@ public:
     std::vector<sync::SessionId> ids() const override;
     std::vector<sync::SessionId> closedIds() const override { return {closed_.begin(), closed_.end()}; }
     bool closed(sync::SessionId id) const override { return closed_.contains(id); }
+    bool archived(sync::SessionId id) const override { return archived_.contains(id); }
+    std::vector<sync::ArchivedSession> archivedPage(const std::string& ai, sync::SessionId before,
+                                                    std::size_t count) const override;
+    std::optional<sync::StoredSession> archivedSession(sync::SessionId id) const override;
     sync::SessionId nextId() const override { return store_ == nullptr ? 1 : store_->next_session(); }
     bool commit(sync::SessionId id, const std::vector<sync::SessionChange>& changes, const std::string& client,
                 std::uint64_t num, std::string* why) override;
@@ -46,9 +51,11 @@ public:
 
     // Test-only, for the trace binding's negative checks (tests/store/session_close_walk.cpp --fault), which TLC must
     // reject (models/SessionLife.tla): CountClosed counts closed sessions toward the limit, as before closing existed;
-    // VolatileClose closes a session here but writes it to the store still open; NeverDirty keeps a session clean here
-    // whatever goes into it, so Command-W would archive a dirty session with no question. Never set by the server.
-    enum class TestFault { None, CountClosed, VolatileClose, NeverDirty };
+    // VolatileClose closes a session here but writes it to the store still open; VolatileLoad loads one here but
+    // writes it to the store still archived; StaleLoad loads one without the step's driver change, so its turn as
+    // archived stays; NeverDirty keeps a session clean here whatever goes into it, so Command-W would archive a dirty
+    // session with no question. Never set by the server.
+    enum class TestFault { None, CountClosed, VolatileClose, VolatileLoad, StaleLoad, NeverDirty };
     void testFault(TestFault fault) { fault_ = fault; }
 
     // Group commit (store::Store::begin_batch, flush): every commit until flush() is applied here and appended, and
@@ -64,12 +71,14 @@ public:
 
 private:
     void sayNote();
+    static sync::StoredSession held(const store::Session& session);
 
     std::unique_ptr<store::Store> store_;
     store::OpenReport report_;
     bool busy_ = false;
     std::map<sync::SessionId, sync::StoredSession> sessions_;
     std::set<sync::SessionId> closed_;
+    std::set<sync::SessionId> archived_;     // the closed sessions that were archived: a load may open them again
     TestFault fault_ = TestFault::None;
 };
 

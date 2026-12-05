@@ -13,8 +13,10 @@
 #include "sync/actions.h"
 #include "sync/client.h"
 #include "sync/bus_peer.h"
+#include "sync/client.h"
 #include "sync/hub.h"
 #include "sync/mirror.h"
+#include "sync/tab_sessions.h"
 
 #include <cstdio>
 #include <cstring>
@@ -2149,6 +2151,108 @@ void test_close() {
     }
 }
 
+// Archiving and loading (Command-W, Command-L; models/SessionLife.tla Archive, Load): an archive is a close that
+// the store keeps as archived, with its queue and its driver's state as they were, even mid-turn; a load opens it
+// again under its own id, its driver clean (no turn open, nothing waiting, no continuation, no model choice owed), the
+// prompts that waited or were queued listed in its notice and not sent, counted under the limit and refused past it
+// (said in the session the tab shows), and never of a session closed for good; across a crash and a compaction it
+// stays open and its archive is gone. Plants: let loadSession skip the limit check (the refusal check fails); keep the
+// driver as archived (the clean checks fail); write the load with the archived tag (the after-crash check fails).
+void test_load() {
+    store::MemFs fs;
+    store::StoreOptions options;
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds, options));
+        Limits limits;
+        limits.sessions = 2;
+        Hub hub(ds, limits);
+        std::string why;
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        CHECK(hub.apply(create(2, "ada", 1), &why, "w"));
+        CHECK(hub.apply(act(3, ActionKind::Send, 2, "hello"), &why, "w"));
+        CHECK(hub.apply(act(4, ActionKind::Queue, 2, "later"), &why, "w"));
+        // Session 2's driver mid-turn, as an archive may leave it.
+        DriverState mid;
+        mid.openTurn = 7;
+        mid.working = true;
+        mid.waiting = {"waiting one"};
+        mid.continuationPrompt = "go on";
+        mid.modelLimitPending = true;
+        mid.exhaustedAccounts = {"a@b"};
+        mid.session = "harness-session";
+        SessionChange driver;
+        driver.driver = mid;
+        CHECK(hub.commit(2, {driver}, &why));
+        CHECK(hub.apply(act(5, ActionKind::Close, 2, std::string(kArchiveClose)), &why, "w"));
+        CHECK(ds.closed(2) && ds.archived(2) && ds.size() == 1 && ds.find(2) == nullptr);
+        const auto page = ds.archivedPage("ada", 0, 20);
+        CHECK(page.size() == 1 && page[0].id == 2 && page[0].firstPrompt == "hello");
+        CHECK(ds.archivedPage("bo", 0, 20).empty() && ds.archivedPage("ada", 2, 20).empty());
+        const auto kept = ds.archivedSession(2);
+        CHECK(kept && kept->driver.openTurn == 7 && kept->queue == std::vector<std::string>{"later"});
+        // Hub::archivedPage: the window's rows, newest first, labelled by the first prompt.
+        const auto rows = hub.archivedPage("ada", 0).sessions();
+        CHECK(rows.size() == 1 && rows[0]->id == 2 &&
+              sessionLabel(*rows[0], SessionWords{"new session", ""}) == "hello");
+        // The freed place takes session 3: at the limit again, the load is refused, said in session 1 (the tab's).
+        CHECK(hub.apply(create(6, "ada", 1), &why, "w"));
+        CHECK(ds.size() == 2 && ds.nextId() == 4);
+        Action back = act(7, ActionKind::Load, 2);
+        back.request = 1;
+        CHECK(!hub.apply(back, &why, "w"));
+        CHECK(why.find("was not loaded") != std::string::npos && why.find("at most 2") != std::string::npos);
+        CHECK(ds.archived(2) && ds.size() == 2);
+        const StoredSession* one = ds.find(1);
+        CHECK(one != nullptr && !one->transcript.empty() &&
+              one->transcript.back()->text.find("\"hello\" was not loaded") != std::string::npos);
+        // Refused and counted: text on it, an open session, none, and one closed for good.
+        Action texted = act(8, ActionKind::Load, 2, "x");
+        CHECK(!hub.apply(texted, &why, "w") && why.find("carries no text") != std::string::npos);
+        CHECK(!hub.apply(act(9, ActionKind::Load, 1), &why, "w") && why.find("open already") != std::string::npos);
+        CHECK(!hub.apply(act(10, ActionKind::Load, 99), &why, "w") && why.find("no archived session") != std::string::npos);
+        CHECK(hub.apply(closeOf(11, 3), &why, "w"));
+        CHECK(ds.closed(3) && !ds.archived(3));
+        CHECK(!hub.apply(act(12, ActionKind::Load, 3), &why, "w") && why.find("closed for good") != std::string::npos);
+        CHECK(ds.applied("w") == 12);
+        // Room again: loaded under its own id, clean, its unsent prompts listed, no id minted.
+        CHECK(hub.apply(act(13, ActionKind::Load, 2), &why, "w"));
+        const StoredSession* two = ds.find(2);
+        CHECK(two != nullptr && !ds.closed(2) && !ds.archived(2) && ds.size() == 2 && ds.nextId() == 4);
+        if (two != nullptr) {
+            CHECK(two->driver.openTurn == 0 && !two->driver.working && two->driver.waiting.empty() &&
+                  two->driver.continuationPrompt.empty() && !two->driver.modelLimitPending &&
+                  two->driver.exhaustedAccounts.empty() && two->queue.empty());
+            CHECK(two->driver.session == "harness-session");    // the harness's own session resumes, as on a restart
+            const std::string said = two->transcript.empty() ? std::string() : two->transcript.back()->text;
+            CHECK(said.find("Not sent: ") == 0);
+            CHECK(said.find("\u2022 go on\n\u2022 waiting one\n\u2022 later") != std::string::npos);
+            CHECK(two->transcript.size() >= 2 && two->transcript[0]->text == "hello");
+        }
+        CHECK(hub.state().find(2) != nullptr && ds.archivedPage("ada", 0, 20).empty());
+        CHECK(hub.archivedPage("ada", 0).sessions().empty());
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        store::StoreOptions compacting;
+        compacting.compact_bytes = 1;
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds, compacting));
+        Hub hub(ds);
+        CHECK(ds.find(2) != nullptr && !ds.closed(2) && !ds.archived(2) && ds.size() == 2 && ds.nextId() == 4);
+        CHECK(ds.closed(3) && !ds.archived(3) && ds.archivedPage("ada", 0, 20).empty());
+        CHECK(ds.find(2) != nullptr && ds.find(2)->driver.openTurn == 0);
+        std::string why;
+        CHECK(hub.apply(act(14, ActionKind::Close, 2, std::string(kArchiveClose)), &why, "w"));   // compacts
+    }
+    fs.crash(fs.plan_all(false));
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds, options));
+        CHECK(ds.archived(2) && ds.find(2) == nullptr && ds.size() == 1 && ds.archivedPage("ada", 0, 20).size() == 1);
+    }
+}
+
 // An archive (Command-W, confirmed) writes nothing into the conversation: the person sees nothing (Glenn, 2026-12-04:
 // "remove arll these, log only."); the server log has one line. Red with "This session was archived." planted back.
 void test_archive_writes_nothing() {
@@ -2331,7 +2435,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"friend_notes", test_friend_notes}, {"friend_notes_hub", test_friend_notes_hub},
                          {"native_bus_envelope", test_native_bus_envelope},
                          {"close", test_close}, {"archive_writes_nothing", test_archive_writes_nothing},
-                         {"clean", test_clean}, {"close_batch", test_close_batch},
+                         {"clean", test_clean}, {"close_batch", test_close_batch}, {"load", test_load},
                          {"several_sessions", test_several_sessions}};
 
 } // namespace
