@@ -503,6 +503,10 @@ tlc_test(tlc_supervisor_recover MCSupervisor MCSupervisorRecoverOne.cfg pass WOR
 tlc_test(tlc_supervisor_recover_two MCSupervisor MCSupervisorRecoverTwo.cfg pass WORKERS 8 NIGHTLY CAP 0)
 tlc_test(tlc_supervisor_witness_broken_stays WSupBrokenStays WSupBrokenStays.cfg invariant
          PROPERTY RedOnlyAfterRepeats)
+# A broken session shows red at once, never busy while its recovery is owed (Supervisor.tla BrokenNeverBusy; Glenn,
+# 2026-11-29: "if the session is broken, just make the cursor red. the end."), and its reversed witness: a recovery
+# owed shown busy, as the code from #231 to 2026-12-04.
+tlc_test(tlc_supervisor_witness_owed_busy WSupOwedBusy WSupOwedBusy.cfg invariant PROPERTY BrokenNeverBusy)
 # A recovery owed for work kept across a stop or a crash of the server (Supervisor.tla OwedWork, OwedWorkSurvives), and
 # its reversed witness: a mark of the open turn alone, which drops the recovery.
 tlc_test(tlc_supervisor_witness_owed_work_lost WSupOwedWorkLost WSupOwedWorkLost.cfg action

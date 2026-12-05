@@ -109,8 +109,11 @@
 (* it exits, breaks the protocol or misses a deadline) or a turn that ends *)
 (* in an error the driver reported (errored, at Close) is owed a recovery  *)
 (* (owe; owework when the AI was working), unless the server is stopping   *)
-(* or the window's recoveries are spent (rec, at most MaxRecoveries). A    *)
-(* recovery owed shows busy, never down. Recover is the backoff passing:   *)
+(* or the window's recoveries are spent (rec, at most MaxRecoveries). The  *)
+(* failure shows down in its own step and while its recovery is owed,     *)
+(* never busy (Glenn, 2026-11-29: "if the session is broken, just make the *)
+(* cursor red. the end."; BrokenNeverBusy; witness WSupOwedBusy, the code  *)
+(* of 2026-11-30 to 2026-12-04). Recover is the backoff passing:           *)
 (* with no driver or an idle one, and starting not held back, the failure  *)
 (* shown is cleared; working, the AI is also told to go on (the server's   *)
 (* prompt, first among the waiting prompts, as a system prompt)           *)
@@ -266,6 +269,13 @@ CutOpen(x) == ClearCont([Fx(x, E("X", x.open, 0)) EXCEPT !.fate[x.prompt] = "cut
 
 \* Whether a session that breaks recovers by itself: TRUE; the witness WSupBrokenStays replaces it with FALSE.
 Recovering == TRUE
+
+\* Whether a recovery owed shows busy while its failure shows (a driver failed, a turn's error): FALSE, a broken
+\* session shows down until its recovery's work or the person's runs (Glenn, 2026-11-29: "if the session is broken,
+\* just make the cursor red. the end."), and a recovery still owed once the break is mended (a sign-in, a hello, an
+\* admin start) shows busy; the witness WSupOwedBusy replaces it with TRUE, as the code did from 2026-11-30 (#231) to
+\* 2026-12-04.
+OwedShowsBusy == FALSE
 
 \* Whether the server's prompt shows as the person's entry: FALSE, a system prompt shows nothing (Glenn, 2026-11-30);
 \* the witness WSupResumeAsPerson replaces it with TRUE, as the code did before.
@@ -766,7 +776,8 @@ ActivityOf(x) ==
     IF x.blocked THEN "down"
     ELSE IF x.agents THEN "working"
     ELSE IF x.open # 0 \/ x.busy \/ ((x.waiting # <<>> \/ x.cont # 0) /\ ~x.pend /\ x.here /\ ~x.absent) \/
-            x.phase = "starting" \/ (x.owe /\ x.here /\ ~x.absent /\ ~x.unconf) THEN "busy"
+            x.phase = "starting" \/
+            (x.owe /\ (OwedShowsBusy \/ ~(x.crashed \/ x.errored)) /\ x.here /\ ~x.absent /\ ~x.unconf) THEN "busy"
     ELSE IF x.pend THEN "down"
     ELSE IF x.unconf \/ ~x.here \/ x.absent \/ (x.crashed /\ ~x.down) \/ x.errored THEN "down"
     ELSE "idle"
@@ -1292,6 +1303,7 @@ DownLeavesByWorkStep(A(_)) ==
         \/ restarts' > restarts
         \/ s'.down
         \/ s.pend /\ ~s'.pend
+        \/ s'.rcs > s.rcs
 DownLeavesByWork == [][DownLeavesByWorkStep(ActivityOf)]_vars
 
 \* Liveness: every prompt accepted (sent or queued) is eventually answered or cut, or waits while starting drivers is
@@ -1408,17 +1420,30 @@ NoSystemPromptAsPerson ==
 ----------------------------------------------------------------------------
 \* A broken session recovers by itself.
 
-\* Red only after repeats: the AI shows down for a failure (a crash, a turn's error) only once the window's
-\* recoveries are spent (or, for TLC, the behaviour's). Every other down says why itself: starting held back, no driver
-\* configured, the instance elsewhere, the AI out of ais.json, the server stopping, a turn's usage or model limit
-\* (lerr), which the code owes no recovery (Supervisor::receive, turnErrorRecovers_): no broken session but an account
-\* out of its quota, whose own paths (rotation, the person's choice) go on from it, red until the next turn opens, a
-\* model limit waiting for the person's choice (pend), and a turn's rate limit or overload (thr), owed no recovery either
-\* (NoRecoveryForThrottle): the harness has retried it already, and the AI shows down until the person's next prompt.
+\* Red with no recovery owed only after repeats: the AI shows down for a failure (a crash, a turn's error) with no
+\* recovery owed for it only once the window's recoveries are spent (or, for TLC, the behaviour's); while one is owed it
+\* shows down too (BrokenNeverBusy), and the recovery runs (RecoveryRuns). Every other down says why itself: starting
+\* held back, no driver configured, the instance elsewhere, the AI out of ais.json, the server stopping, a turn's usage
+\* or model limit (lerr), which the code owes no recovery (Supervisor::receive, turnErrorRecovers_): no broken session
+\* but an account out of its quota, whose own paths (rotation, the person's choice) go on from it, red until the next
+\* turn opens, a model limit waiting for the person's choice (pend), and a turn's rate limit or overload (thr), owed no
+\* recovery either (NoRecoveryForThrottle): the harness has retried it already, and the AI shows down until the person's
+\* next prompt.
 RedOnlyAfterRepeatsWith(A(_)) ==
-    A(s) = "down" /\ ~s.blocked /\ ~s.unconf /\ s.here /\ ~s.absent /\ ~s.down /\ ~s.pend /\ ~s.lerr /\ ~s.thr =>
-        s.rec >= MaxRecoveries \/ s.rcs >= MaxRecovered
+    A(s) = "down" /\ ~s.owe /\ ~s.blocked /\ ~s.unconf /\ s.here /\ ~s.absent /\ ~s.down /\ ~s.pend /\ ~s.lerr /\
+    ~s.thr => s.rec >= MaxRecoveries \/ s.rcs >= MaxRecovered
 RedOnlyAfterRepeats == RedOnlyAfterRepeatsWith(ActivityOf)
+
+\* A broken session never shows busy (Glenn, 2026-11-29: "if the session is broken, just make the cursor red. the
+\* end."): a driver that failed and has not said hello since, or a turn that ended in an error, a recovery owed or not,
+\* with no work running (no turn open, no harness work, no driver starting, nothing waiting that a driver will take),
+\* shows down in the step it broke and until work runs, while the recovery owed runs underneath (Supervisor::activity).
+\* The witness WSupOwedBusy (OwedShowsBusy) shows a recovery owed as busy and must be rejected.
+WorkRuns(x) ==
+    x.open # 0 \/ x.busy \/ x.phase = "starting" \/ ((x.waiting # <<>> \/ x.cont # 0) /\ ~x.pend /\ x.here /\ ~x.absent)
+BrokenNeverBusyWith(A(_)) ==
+    ((s.crashed /\ ~s.down) \/ s.errored) /\ ~WorkRuns(s) => A(s) # "busy"
+BrokenNeverBusy == BrokenNeverBusyWith(ActivityOf)
 
 \* A turn's rate limit or overload is owed no recovery: nexus tries nothing again on top of the harness's own retries.
 \* What comes to be owed while it stands is a driver that failed (Abandon), never the throttled turn's Close.
