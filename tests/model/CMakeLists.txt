@@ -1071,13 +1071,20 @@ tlc_test(tlc_tab_sessions_witness_late TabSessions witnesses/WTabSessionsLate.cf
 tlc_test(tlc_tab_sessions_witness_forget TabSessions witnesses/WTabSessionsForget.cfg action PROPERTY ArchiveSent)
 tlc_test(tlc_tab_sessions_witness_again TabSessions witnesses/WTabSessionsAgain.cfg invariant PROPERTY ArchiveOnce)
 tlc_test(tlc_tab_sessions_witness_show TabSessions witnesses/WTabSessionsShow.cfg invariant PROPERTY ShownNotArchived)
+# Command-N's opening prompt (Open, Type; sync::PageQueue): witnesses: the typed prompts sent before it, it sent again
+# at a later state, a pick that sends one, a wait that ends with the session and sends none.
+tlc_test(tlc_tab_sessions_witness_early TabSessions witnesses/WTabSessionsEarly.cfg invariant PROPERTY OpeningFirst)
+tlc_test(tlc_tab_sessions_witness_twice TabSessions witnesses/WTabSessionsTwice.cfg invariant PROPERTY OpeningOnce)
+tlc_test(tlc_tab_sessions_witness_pickopens TabSessions witnesses/WTabSessionsPickOpens.cfg invariant
+         PROPERTY OpeningOnlyNew)
+tlc_test(tlc_tab_sessions_witness_noopening TabSessions witnesses/WTabSessionsNoOpening.cfg action PROPERTY OpeningSent)
 foreach(seed 1 2 3)
     tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
-             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 400)
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 600)
 endforeach()
 foreach(fault new first)
     tlc_test(tlc_tab_sessions_trace_faulty_${fault}_rejected TabSessionsTrace TabSessionsTrace.cfg deadlock
-             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 400 FAULTY ${fault})
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
 
 # The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,

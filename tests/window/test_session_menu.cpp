@@ -818,10 +818,12 @@ void newSessionIsInstant() {
                 prompts.push_back(w.link.sent[k]);
             else
                 CHECK(w.link.sent[k].kind == sync::ActionKind::View && w.link.sent[k].session == 3);
-        CHECK(prompts.size() == 2);
-        if (prompts.size() == 2)
-            CHECK(prompts[0].session == 3 && prompts[0].text == "hello\nmore" && prompts[1].session == 3 &&
-                  prompts[1].text == "after");
+        // First the opening prompt Command-N sends by itself (commandNSendsTheOpeningPrompt).
+        CHECK(prompts.size() == 3);
+        if (prompts.size() == 3)
+            CHECK(prompts[0].opening && prompts[0].text == w.look.words.session_new_prompt &&
+                  prompts[1].session == 3 && prompts[1].text == "hello\nmore" && prompts[2].session == 3 &&
+                  prompts[2].text == "after");
         CHECK(std::none_of(w.view.outgoing.begin(), w.view.outgoing.end(), [](const auto& b) { return b.action == 0; }));
         const auto generation = w.ai().transcriptGeneration;
         const auto size = w.ai().transcript.size();
@@ -972,6 +974,125 @@ void heldCommandNMakesOne() {
         w.names.clear();
         hold(w);
         CHECK(creates(w) > 1);
+    }
+}
+
+// Glenn, 2026-12-04: "When I load a new session with cmd-n, please implicitly put in as if i typed it "Let's begin"",
+// "Do not call the session let's begin :)", "it is new session until i actually type something": Command-N's session
+// gets the opening prompt (ui_text session_new_prompt) first and once, as a send the person made: shown sending on the
+// page at once, sent with Action::opening when the server makes the session, before a prompt typed right after it,
+// with no sound of its own (its prompt that shows makes no blip). Its name stays session_unnamed until the first typed
+// prompt names it, and a session holding only it is clean, so Command-W archives it with no question. "" sends
+// nothing; a switch, a session the server made by itself, or a refused create sends or holds nothing. Plants: return
+// early from FrameHost::queueOpening (no opening); leave Action::opening false (the server names the session from
+// it); put it back in the held bubble on a refusal; drop the opening-prompt skip in sync::sessionLabel (the name);
+// drop the ++blipped_ in sendAfterCreate (a blip); drop the opening in sessionLooksClean (a question): each fails here.
+void commandNSendsTheOpeningPrompt() {
+    const auto prompts = [](const Window& w, std::size_t from) {
+        std::vector<sync::Action> out;
+        for (std::size_t k = from; k < w.link.sent.size(); ++k)
+            if (w.link.sent[k].kind == sync::ActionKind::Send || w.link.sent[k].kind == sync::ActionKind::Queue)
+                out.push_back(w.link.sent[k]);
+        return out;
+    };
+    const auto labelOf = [](Window& w, sync::SessionId id) {
+        for (const auto& row : w.view.sessionList()) if (row.id == id) return row.label;
+        return std::string("(none)");
+    };
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        const std::string opening = w.look.words.session_new_prompt;
+        CHECK(opening == "Let's begin" && w.look.words.session_unnamed == "new session");   // the shipped config
+        const auto sent = w.link.sent.size();
+        w.commandN();
+        // Shown sending in the press's frame; nothing goes before the session exists.
+        CHECK(std::any_of(w.view.outgoing.begin(), w.view.outgoing.end(),
+                          [&](const auto& b) { return b.text == opening && b.action == 0; }));
+        CHECK(prompts(w, sent).empty() && w.ai().held.empty() && w.ai().draft.empty());
+        for (const char c : std::string("typed")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);   // the bubble sent: it waits behind the opening
+        w.history[3] = {};
+        w.open.push_back({3, ""});
+        w.names.clear();
+        w.publish();
+        w.frames(2);
+        const auto p = prompts(w, sent);
+        CHECK(p.size() == 2);
+        if (p.size() == 2) {
+            CHECK(p[0].kind == sync::ActionKind::Send && p[0].text == opening && p[0].opening && p[0].session == 3);
+            CHECK(p[1].text == "typed" && !p[1].opening && p[1].session == 3);
+        }
+        CHECK(w.names.empty());                       // no sound of its own
+        CHECK(labelOf(w, 3) == w.look.words.session_unnamed);
+        // The server shows the opening: still the fresh name, no blip; a clean session for Command-W.
+        w.history[3] = {opening};
+        w.publish();
+        w.frames(2);
+        CHECK(w.transcriptHas(opening) && w.names.empty());
+        CHECK(labelOf(w, 3) == w.look.words.session_unnamed);
+        CHECK(w.view.sessionLooksClean && w.view.sessionLooksClean(3));
+        // The typed prompt shows: it names the session, and blips no second time (it blipped on the press).
+        w.history[3] = {opening, "typed"};
+        w.publish();
+        w.frames(2);
+        CHECK(labelOf(w, 3) == "typed" && w.names.empty());
+        CHECK(w.view.sessionLooksClean && !w.view.sessionLooksClean(3));
+        CHECK(prompts(w, sent).size() == 2);          // once: later states send nothing more
+    }
+    {   // A session holding only the opening: Command-W archives it at once, no question.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        w.history[3] = {};
+        w.open.push_back({3, ""});
+        w.publish();
+        w.frames(2);
+        w.history[3] = {w.look.words.session_new_prompt};
+        w.publish();
+        w.frames(2);
+        CHECK(w.mirrorSession() == 3);
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        CHECK(!w.view.modal && openModal(w.view) == nullptr && w.closesOf(sent, 3) == 1);
+    }
+    {   // "" sends nothing and shows nothing.
+        Window w({{1, "first"}, {2, "second"}});
+        w.layer(R"({"ui_text":{"session_new_prompt":""}})");   // a person's layer, as `nexus ui set` writes it
+        CHECK(w.look.words.session_new_prompt.empty());
+        const auto sent = w.link.sent.size();
+        w.commandN();
+        CHECK(w.view.outgoing.empty());
+        w.open.push_back({3, "made"});
+        w.publish();
+        w.frames(2);
+        CHECK(w.mirrorSession() == 3 && prompts(w, sent).empty());
+    }
+    {   // A switch, another tab and back, and a session the server made by itself: nothing sent.
+        Window w({{1, "first"}, {2, "second"}});
+        const auto sent = w.link.sent.size();
+        w.pick(1);
+        w.model.select_tab(w.tabOf("stella"));
+        w.frames(2);
+        w.model.select_tab(w.tabOf("rowan"));
+        w.frames(2);
+        w.open.push_back({3, "the server's"});
+        w.publish();
+        w.frames(2);
+        CHECK(prompts(w, sent).empty() && w.view.outgoing.empty());
+    }
+    {   // Refused: nothing held, nothing said, no bubble left; what the person entered is held as ever.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        w.publish();                                  // answered, no session made
+        w.frames(2);
+        CHECK(w.mirrorSession() == 1 && w.ai().held.empty() && w.view.problem.empty() && w.view.outgoing.empty());
+        w.commandN();
+        for (const char c : std::string("keep me")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.publish();
+        w.frames(2);
+        CHECK(w.ai().held == "keep me" && w.view.problem.find("not made") != std::string::npos && w.view.outgoing.empty());
     }
 }
 
@@ -1902,6 +2023,7 @@ int main(int argc, char** argv) {
     newSessionIsInstant();
     commandWClosesTheNewPageAtOnce();
     heldCommandNMakesOne();
+    commandNSendsTheOpeningPrompt();
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();

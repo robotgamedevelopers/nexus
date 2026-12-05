@@ -553,6 +553,8 @@
     "cancel": "Cancel",
     "logout_confirmation": "Sign {ai} out of {account}? This deletes its saved login.",
     "logout_failed": "Could not sign out. Your account is unchanged.",
+    "session_new_prompt": "Let's begin",
+    "session_unnamed": "new session",
     "no_linked_accounts": "No accounts are linked to this AI.",
     "no_signed_in_account": "{ai} has no signed-in account.",
     "sign_in_another": "Log in to a new account…",

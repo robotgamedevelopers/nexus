@@ -1061,37 +1061,57 @@ void FrameHost::newPagesAfterApply() {
 // What was entered on a new session's page before the server made it (submit, Mirror::awaitNewShown): once it is made,
 // sent to it in order, each sending bubble given its action; if the create was refused, or the person went to another
 // session, each goes back to the tab's held bubble, in order, and the window says so. Nothing typed is lost.
+// The words a session's label takes from ui_text (sync::SessionWords): its fresh name, and the opening prompt.
+sync::SessionWords FrameHost::sessionWords() const {
+    if (!view || !view->look) return {"new session", ""};
+    return {view->look->words.session_unnamed, view->look->words.session_new_prompt};
+}
+
+// Command-N's opening prompt (Glenn, 2026-12-04: "When I load a new session with cmd-n, please implicitly put in as if
+// i typed it "Let's begin""): ui_text session_new_prompt, sent to the new session first, once it is made, as a send
+// the person made: it shows sending, then as the person's message. It names no session (Action::opening). "" sends
+// nothing. Only here, for a session Command-N made: a switch, a reopen or a session the server made sends nothing.
+void FrameHost::queueOpening(std::size_t tabId) {
+    if (!mirror.pending(tabId) || !afterCreate_.open(tabId, sessionWords().opening)) return;
+    view->outgoing.push_back({tabId, 0, sessionWords().opening});
+}
+
 void FrameHost::sendAfterCreate() {
-    for (auto it = afterCreate_.begin(); it != afterCreate_.end();) {
-        const auto [end, made] = mirror.takeWaitEnd(it->first);
-        if (end == sync::Mirror::WaitEnd::None && mirror.pending(it->first)) {
-            ++it;
-            continue;
-        }
+    for (const auto tab : afterCreate_.tabs()) {
+        const auto [end, made] = mirror.takeWaitEnd(tab);
+        if (end == sync::Mirror::WaitEnd::None && mirror.pending(tab)) continue;
         const bool sent = end == sync::Mirror::WaitEnd::Made && link;
-        // Back to the held bubble newest first: restore_held puts each before what it holds, so the order stays.
-        for (std::size_t k = 0; k < it->second.size(); ++k) {
-            auto& action = sent ? it->second[k] : it->second[it->second.size() - 1 - k];
-            auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) {
-                return b.tab == it->first && b.action == 0 && b.text == action.text;
+        auto settled = afterCreate_.settle(tab, sent, made);
+        const auto bubbleOf = [&](const sync::Action& action) {
+            return std::find_if(view->outgoing.begin(), view->outgoing.end(), [&](const auto& b) {
+                return b.tab == tab && b.action == 0 && b.text == action.text;
             });
-            if (sent) {
-                action.session = made;
-                const auto number = link->send(sync::Action(action));
-                if (bubble != view->outgoing.end()) bubble->action = number;
-                continue;
-            }
-            if (bubble != view->outgoing.end()) view->outgoing.erase(bubble);
-            for (std::size_t i = 0; i < model->tab_count(); ++i)
-                if (model->tab(i).id == it->first) model->restore_held(i, action.text);
+        };
+        for (auto& action : settled.send) {
+            auto bubble = bubbleOf(action);
+            // Each blipped already, or never will: a typed prompt on the press (view.cpp), the opening prompt not at
+            // all (no added sound); the prompt that shows for it makes no blip (pollLink).
+            if (action.opening || action.text.empty() || action.text.front() != '/' ||
+                    !View::goalSetText(action.text).empty())
+                ++blipped_[made];
+            const auto number = link->send(sync::Action(action));
+            if (bubble != view->outgoing.end()) bubble->action = number;
         }
-        if (!sent && !it->second.empty())
+        // The opening is the window's own: its bubble goes, and it never goes into the person's held bubble.
+        for (const auto& action : settled.dropped)
+            if (auto bubble = bubbleOf(action); bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+        // Back to the held bubble newest first: restore_held puts each before what it holds, so the order stays.
+        for (auto action = settled.back.rbegin(); action != settled.back.rend(); ++action) {
+            if (auto bubble = bubbleOf(*action); bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+            for (std::size_t i = 0; i < model->tab_count(); ++i)
+                if (model->tab(i).id == tab) model->restore_held(i, action->text);
+        }
+        if (!settled.back.empty())
             view->problem = end == sync::Mirror::WaitEnd::Left
                 ? "Left the new session before it was made: what you entered is held, unsent."
                 : end == sync::Mirror::WaitEnd::Closed
                 ? "Closed the new session before it was made: what you entered is held, unsent."
                 : "The new session was not made: what you entered is held, unsent.";
-        it = afterCreate_.erase(it);
     }
 }
 
@@ -1556,7 +1576,7 @@ void FrameHost::wire() {
         if (!model->tab_count()) return rows;
         const Tab& tab = model->tab(model->active());
         if (tab.kind != TabKind::AI) return rows;
-        for (const auto& row : sync::sessionRows(accountState_, tab.name, mirror.session(tab.id))) {
+        for (const auto& row : sync::sessionRows(accountState_, tab.name, mirror.session(tab.id), sessionWords())) {
             if (mirror.archived(row.id)) continue;     // closed while it was being made: on its way out, never shown
             const auto* session = accountState_.find(row.id);
             const CursorState state = row.shown ? cursorShown(tab.id)
@@ -1618,11 +1638,25 @@ void FrameHost::wire() {
         sendAfterCreate();
         return true;
     };
+    // Clean: nothing in it but notices and, first, the opening prompt Command-N sent by itself (sendAfterCreate), so
+    // Command-W archives it with no question (Glenn, 2026-12-04: "Let's begin" is sent "as if i typed it"; it is still
+    // "new session until i actually type something").
     view->sessionLooksClean = [this](std::uint64_t id) {
         const auto* session = accountState_.find(id);
-        if (session == nullptr || session->first != 0 || !session->queue.empty()) return false;
-        return std::all_of(session->entries.begin(), session->entries.end(),
-                           [](const sync::EntryRef& e) { return e && e->kind == EntryKind::Notice; });
+        if (session == nullptr || session->first != 0) return false;
+        const std::string opening = sessionWords().opening;
+        bool first = true;
+        const auto isOpening = [&](const std::string& text) {
+            return std::exchange(first, false) && !opening.empty() && text == opening;
+        };
+        for (const auto& e : session->entries) {
+            if (!e) return false;
+            if (e->kind == EntryKind::Notice) continue;
+            if (e->kind != EntryKind::Person || !isOpening(e->text)) return false;
+        }
+        for (const auto& q : session->queue)
+            if (!isOpening(q)) return false;
+        return true;
     };
     view->limitOffer = [this] { return currentLimit(); };
     view->resolveLimit = [this](const LimitOffer& shown, const std::string& choice) {
@@ -1891,7 +1925,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
                 sync::Action action;
                 action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
                 action.text = std::move(text);
-                afterCreate_[tabId].push_back(std::move(action));
+                afterCreate_.enter(tabId, std::move(action));
             } else if (!why.empty()) {
                 view->problem = why;
             }
@@ -2058,16 +2092,19 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             return;
         }
         view->chirpNewSession();    // the new-session cue, once, before the create goes (view.h)
+        sendAfterCreate();          // a page left before its session came: its entries settled before this page's
         if (mirror.dropping(tab.id)) {
             // A page closed before its session came has its create with the server still: this one's page at once,
             // its create once that one is answered (newPagesAfterApply), so the two sessions are told apart.
             mirror.awaitNewDeferred(*model, model->active());
+            queueOpening(model->tab(model->active()).id);
             return;
         }
         const std::uint64_t number = link->send(std::move(create));
         // Its page and empty prompt at once; what is typed and entered before the server makes it waits in
         // afterCreate_ and goes in order once it does (sendAfterCreate).
         mirror.awaitNewShown(*model, model->active(), mark, number);
+        queueOpening(model->tab(model->active()).id);
     };
     // A confirmed /close: a close of the session the tab shows, and an ensure of its AI, for the server to decide.
     view->closeSession = [this] {

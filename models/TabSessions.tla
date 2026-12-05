@@ -60,13 +60,27 @@
 (* comes); "forget", Command-W forgets the create (nothing archived);     *)
 (* "again", the archive is sent at every state that holds the session;    *)
 (* "show", a session the window archived can be given way to.             *)
+(*                                                                         *)
+(* The opening prompt (Glenn, 2026-12-04: "When I load a new session with *)
+(* cmd-n, please implicitly put in as if i typed it "Let's begin"";        *)
+(* sync::PageQueue, FrameHost::queueOpening and sendAfterCreate): Command-N*)
+(* puts it on the page first (due); what the person enters on the page     *)
+(* waits behind it (Type, typed). When the wait ends with the session the  *)
+(* opening goes to it first, once; a wait that ends otherwise (refused,    *)
+(* closed, left) drops it. No other step sends one. The ghosts: newMade,   *)
+(* the sessions a Command-N wait ended with; opened, those the opening     *)
+(* went to; early, a typed prompt went before it; openedTwice, it went     *)
+(* twice to one session. More bugs: "early", the typed prompts go first;   *)
+(* "twice", it goes again at a later state; "pickopens", a pick sends one; *)
+(* "noopening", the wait ends with the session and none goes.              *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
 CONSTANTS MaxId, MaxOpen, Bug, OthersMake
 
 ASSUME MaxId >= 2 /\ MaxOpen >= 1 /\ OthersMake \in BOOLEAN /\
-       Bug \in {"none", "first", "lost", "stuck", "oldest", "late", "forget", "again", "show"}
+       Bug \in {"none", "first", "lost", "stuck", "oldest", "late", "forget", "again", "show", "early", "twice",
+               "pickopens", "noopening"}
 
 VARIABLES
     open,       \* the ids of the sessions the server holds with the AI
@@ -86,10 +100,17 @@ VARIABLES
     lastMade,   \* the session the server made for the window's last live create; 0 if refused (a ghost)
     doomed,     \* the session the server made for the closed page's create; 0 for none yet (a ghost)
     doomedAll,  \* every such session (a ghost)
+    due,        \* the opening prompt waits on the new page (PageQueue::due)
+    typed,      \* something the person entered waits on the new page, behind it (PageQueue::typed)
+    opened,     \* the sessions the opening prompt was sent to (a ghost)
+    newMade,    \* the sessions a Command-N wait ended with (a ghost)
+    early,      \* a typed prompt was sent before the opening prompt that was due (a ghost)
+    openedTwice, \* the opening prompt was sent to a session that had it (a ghost)
     ev          \* the last step's name (a ghost, for the action properties)
 
 vars == <<open, nextId, held, shown, want, asked, answered, drop, dropAsked, dropAnswered, dropKeep, deferred, archived,
-          twice, lastMade, doomed, doomedAll, ev>>
+          twice, lastMade, doomed, doomedAll, ev, due, typed, opened, newMade, early, openedTwice>>
+openVars == <<due, typed, opened, newMade, early, openedTwice>>
 dropVars == <<drop, dropAsked, dropAnswered, dropKeep, deferred, archived, twice, lastMade, doomed, doomedAll>>
 
 Ids == 1 .. MaxId
@@ -110,6 +131,7 @@ Init ==
     /\ answered = FALSE
     /\ drop = 0 /\ dropAsked = FALSE /\ dropAnswered = FALSE /\ dropKeep = FALSE /\ deferred = FALSE
     /\ archived = {} /\ twice = FALSE /\ lastMade = 0 /\ doomed = 0 /\ doomedAll = {}
+    /\ due = FALSE /\ typed = FALSE /\ opened = {} /\ newMade = {} /\ early = FALSE /\ openedTwice = FALSE
     /\ ev = "init"
 
 \* The server makes a session with the AI.
@@ -119,14 +141,14 @@ Make ==
     /\ open' = open \cup {nextId}
     /\ nextId' = nextId + 1
     /\ ev' = "make"
-    /\ UNCHANGED <<held, shown, want, asked, answered>> /\ UNCHANGED dropVars
+    /\ UNCHANGED <<held, shown, want, asked, answered>> /\ UNCHANGED dropVars /\ UNCHANGED openVars
 
 \* The server closes one (the person's /close, here or in another window).
 Close(i) ==
     /\ i \in open
     /\ open' = open \ {i}
     /\ ev' = "close"
-    /\ UNCHANGED <<nextId, held, shown, want, asked, answered>> /\ UNCHANGED dropVars
+    /\ UNCHANGED <<nextId, held, shown, want, asked, answered>> /\ UNCHANGED dropVars /\ UNCHANGED openVars
 
 \* The server answers the window's create: it makes the session with the next id, or refuses (its limit on sessions,
 \* the AI gone). The one with the server is the closed page's (dropAsked) or the live one (asked), never both.
@@ -144,7 +166,7 @@ Serve(made) ==
             /\ lastMade' = IF made THEN nextId ELSE 0
             /\ UNCHANGED <<dropAsked, dropAnswered, doomed, doomedAll>>
     /\ ev' = "serve"
-    /\ UNCHANGED <<held, shown, want, drop, dropKeep, deferred, archived, twice>>
+    /\ UNCHANGED <<held, shown, want, drop, dropKeep, deferred, archived, twice>> /\ UNCHANGED openVars
 
 \* The session in h that takes the place of s, which h no longer holds: the next older (the row below it in the list,
 \* newest at the top), or the AI's first when none is older (and for a tab that showed none, s = 0).
@@ -182,6 +204,11 @@ Receive ==
         archived2 == archived \cup arch
         shown2 == Shows(open, archived2)
         sendNow == deferred /\ res /\ Cardinality(open) < MaxOpen
+        fr == Fresh(open \ archived2, want)
+        madeEnd == want # 0 /\ fr # {}                  \* the wait ends with its session: Mirror's WaitEnd Made
+        otherEnd == (want # 0 /\ fr = {} /\ answered /\ Bug # "stuck") \/ (deferred /\ res /\ ~sendNow)
+        made == IF madeEnd THEN Min(fr) ELSE 0
+        sendOpening == madeEnd /\ due /\ Bug # "noopening"
     IN
     /\ held' = open
     /\ archived' = archived2 \cap open    \* one the server no longer holds is let go (ids are never reused)
@@ -197,6 +224,15 @@ Receive ==
                ELSE IF Fresh(open \ archived2, want) # {} \/ (answered /\ Bug # "stuck") THEN 0 ELSE want
     /\ asked' = (asked \/ sendNow)
     /\ answered' = (answered /\ ~sendNow)
+    \* The page settles (sendAfterCreate): the session made takes the opening first, then what was typed; any other
+    \* end drops the opening (and gives what was typed back to the held bubble).
+    /\ newMade' = IF madeEnd THEN newMade \cup {made} ELSE newMade
+    /\ opened' = IF sendOpening THEN opened \cup {made} ELSE opened
+    /\ openedTwice' = (openedTwice \/ (sendOpening /\ made \in opened) \/
+                       (Bug = "twice" /\ ~madeEnd /\ shown \in opened))
+    /\ early' = (early \/ (madeEnd /\ due /\ typed /\ Bug = "early"))
+    /\ due' = (due /\ ~madeEnd /\ ~otherEnd)
+    /\ typed' = (typed /\ ~madeEnd /\ ~otherEnd)
     /\ ev' = "receive"
     /\ UNCHANGED <<open, nextId, dropAsked, lastMade, doomed, doomedAll>>
 
@@ -211,9 +247,10 @@ New ==
     /\ IF drop # 0
        THEN /\ deferred' = TRUE /\ UNCHANGED <<want, asked, answered>>
        ELSE /\ want' = Max(held \cup {shown}) /\ asked' = TRUE /\ answered' = FALSE /\ UNCHANGED deferred
+    /\ due' = TRUE /\ typed' = FALSE      \* the opening prompt first on the page (queueOpening)
     /\ ev' = "new"
     /\ UNCHANGED <<open, nextId, held, shown, drop, dropAsked, dropAnswered, dropKeep, archived, twice, lastMade, doomed,
-                   doomedAll>>
+                   doomedAll, opened, newMade, early, openedTwice>>
 
 \* Command-W on the new page before its session came: the tab shows what it showed (shown is unchanged: the model's
 \* tab never left it), the wait ends; a create with the server, or answered and not yet received, becomes the closed
@@ -232,8 +269,9 @@ CloseNew ==
             /\ doomed' = IF ~asked THEN lastMade ELSE 0
             /\ doomedAll' = IF ~asked /\ lastMade # 0 THEN doomedAll \cup {lastMade} ELSE doomedAll
             /\ UNCHANGED <<answered, deferred>>
+    /\ due' = FALSE /\ typed' = FALSE    \* the opening dropped, what was typed back to the held bubble
     /\ ev' = "closenew"
-    /\ UNCHANGED <<open, nextId, held, shown, archived, twice, lastMade>>
+    /\ UNCHANGED <<open, nextId, held, shown, archived, twice, lastMade, opened, newMade, early, openedTwice>>
 
 \* The person picks session i of the AI, one the window holds and has not archived: the tab shows it; no new session
 \* is awaited, none deferred. A new page left so, its create sent, keeps that create in mind as a closed page's
@@ -248,8 +286,19 @@ Pick(i) ==
     /\ IF want # 0
        THEN /\ drop' = want /\ dropAsked' = asked /\ asked' = FALSE /\ dropAnswered' = ~asked /\ dropKeep' = TRUE
        ELSE UNCHANGED <<drop, dropAsked, asked, dropAnswered, dropKeep>>
+    /\ due' = FALSE /\ typed' = FALSE    \* a page left: the same as a close
+    /\ opened' = IF Bug = "pickopens" THEN opened \cup {i} ELSE opened
+    /\ openedTwice' = (openedTwice \/ (Bug = "pickopens" /\ i \in opened))
     /\ ev' = "pick"
-    /\ UNCHANGED <<open, nextId, held, answered, archived, twice, lastMade, doomed, doomedAll>>
+    /\ UNCHANGED <<open, nextId, held, answered, archived, twice, lastMade, doomed, doomedAll, newMade, early>>
+
+\* The person enters a prompt on the new page before its session came: it waits behind the opening (PageQueue::enter).
+Type ==
+    /\ want # 0 \/ deferred
+    /\ typed' = TRUE
+    /\ ev' = "type"
+    /\ UNCHANGED <<open, nextId, held, shown, want, asked, answered>> /\ UNCHANGED dropVars
+    /\ UNCHANGED <<due, opened, newMade, early, openedTwice>>
 
 Next ==
     \/ Make
@@ -259,6 +308,7 @@ Next ==
     \/ New
     \/ CloseNew
     \/ \E i \in Ids : Pick(i)
+    \/ Type
 
 Spec == Init /\ [][Next]_vars
 
@@ -274,6 +324,8 @@ TypeOK ==
     /\ deferred \in BOOLEAN
     /\ archived \subseteq Ids /\ twice \in BOOLEAN
     /\ lastMade \in 0 .. MaxId /\ doomed \in 0 .. MaxId /\ doomedAll \subseteq Ids
+    /\ due \in BOOLEAN /\ typed \in BOOLEAN /\ opened \subseteq Ids /\ newMade \subseteq Ids
+    /\ early \in BOOLEAN /\ openedTwice \in BOOLEAN
 
 \* The tab shows one of its AI's sessions in the state it holds, whenever that state holds any it may show.
 ShowsHeld == held \ archived # {} => shown \in held
@@ -289,6 +341,14 @@ ShownNotArchived == shown \notin archived
 
 \* Each archive is sent once.
 ArchiveOnce == ~twice
+
+\* The opening prompt: only on a new page; only to a session a Command-N wait ended with; once; before anything typed;
+\* and it goes when the wait ends with the session.
+OpeningOnPage == (due \/ typed) => (want # 0 \/ deferred)
+OpeningOnlyNew == opened \subseteq newMade
+OpeningOnce == ~openedTwice
+OpeningFirst == ~early
+OpeningSent == [][ev' = "receive" /\ due /\ newMade' # newMade => newMade' \ newMade \subseteq opened']_vars
 
 \* With no other window making sessions: a session closed while it was being made is never shown...
 NeverShowsClosed == shown \notin doomedAll

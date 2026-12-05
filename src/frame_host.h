@@ -542,8 +542,11 @@ private:
     void sendAfterChoice(const sync::Sessions& state);
     struct AfterChoice { std::size_t tab; sync::Action action; };
     std::map<sync::SessionId, std::vector<AfterChoice>> afterChoice_;   // sent while a limit choice is on its way
-    // Entered on a new session's page before the server made it (Command-N), by Tab::id: sent once it is made.
-    std::map<std::size_t, std::vector<sync::Action>> afterCreate_;
+    // Entered on a new session's page before the server made it (Command-N), by Tab::id, behind the opening prompt
+    // Command-N puts there first (queueOpening): sent once it is made (sendAfterCreate).
+    sync::PageQueue afterCreate_;
+    sync::SessionWords sessionWords() const;    // ui_text session_unnamed and session_new_prompt
+    void queueOpening(std::size_t tabId);
     void sendAfterCreate();
     void newPagesAfterApply();
     // Whether an Enter in the active tab would go to sign-in rather than send (activateSignIn's answer, without acting).
