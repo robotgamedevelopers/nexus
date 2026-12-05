@@ -79,7 +79,7 @@ public:
     }
 
     void record(const std::string& event, SessionId id) {
-        Record r{event, id, ds_->nextId(), ds_->ids(), ds_->closedIds(), {}, {}, ds_->size()};
+        Record r{event, id, ds_->nextId(), ds_->ids(), ds_->closedIds(), {}, {}, ds_->size(), {}};
         for (SessionId c : r.closed)
             if (ds_->archived(c)) r.archived.push_back(c);
         for (SessionId o : r.open)
