@@ -921,6 +921,11 @@ only, so the block rides along once. Codex is told to read no `AGENTS.md` itself
 would cut at 32 KiB, so it has the one whole copy the launcher gives. The primary conversation has no project and gets
 no block.
 
+`tests/driver/agents_md_cases.json` names every harness and how it takes the block (new and resumed conversation).
+The launcher's test launches each one, admin or not; the rpc driver's test gives the block to each fake harness the way
+that harness takes instructions, and the Claude driver's test does the same for Claude. A harness added without a case
+fails all three, and a case whose harness lacks the block fails its driver's test.
+
 <a id="nothing-depends-on-remembering"></a>
 
 ## Nothing depends on remembering
