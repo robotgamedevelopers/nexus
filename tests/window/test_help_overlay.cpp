@@ -1112,7 +1112,7 @@ void shippedEssentialsAndNoReload() {
         {"AI", {"model", "effort", "stop", "prompt_history", "hide_mode", "scroll_top", "scroll_bottom"}},
         {"Sound", {"/quiet", "/loud"}},
         {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
-        {"Tabs", {"tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close", "tab_move"}},
+        {"Tabs", {"tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close", "terminal_reopen", "tab_move"}},
         {"Conversation", {"session_load", "/load", "/clear", "/compact", "/goal", "/goal", "/name", "/stop"}},
         {"Model and account", {"/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"}},
     };
@@ -1142,6 +1142,11 @@ void shippedEssentialsAndNoReload() {
     const HelpRow* closeTerminal = rowOf(sheet, "tab_close");
     CHECK(closeTerminal && closeTerminal->text == "Close terminal" &&
           closeTerminal->chords == std::vector<std::string>{"Command+W"});
+    // Command-Shift-T brings back the terminal Command-W closed (src/terminal_undo.h; Glenn, 2026-12-05: "Let's learn
+    // what we can from rex and incorporate its good ideas"). Plant: the row unbound.
+    const HelpRow* reopenTerminal = rowOf(sheet, "terminal_reopen");
+    CHECK(reopenTerminal && reopenTerminal->text == "Reopen terminal" &&
+          reopenTerminal->chords == std::vector<std::string>{"Command+Shift+T"});
     // Command-N makes a new session of the AI in front (AGENTS.md "Sessions"). Plant: the row unbound.
     const HelpRow* newSession = rowOf(sheet, "session_new");
     CHECK(newSession && newSession->text == "New session with this AI" &&

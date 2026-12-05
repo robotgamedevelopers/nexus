@@ -2674,6 +2674,7 @@ bool FrameHost::disconnectedPasses(const PrAppEvent& e) {
             switch (binding.command) {
             case WindowCommand::SelectTab:          // Command-1 to Command-0, and the keys that step along the strip
             case WindowCommand::OpenTerminal:       // Command-T
+            case WindowCommand::ReopenTerminal:     // Command-Shift-T
             case WindowCommand::CloseTerminal:      // Command-W
             case WindowCommand::CloseTab:
             case WindowCommand::ArchiveSession:     // Command-W on an AI's tab (it asks first)
