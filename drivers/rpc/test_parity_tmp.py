@@ -58,7 +58,8 @@ def codex(case):
         profile = next(c for c in command if c.startswith("permissions.nexus-chat.filesystem="))
         written = re.findall(r'"([^"]+)"="write"', profile)
         case.assertIn(str(own), written)
-        case.assertFalse([w for w in written if shared(w) and w != str(own)], written)
+        # The tree itself may be under /tmp (Linux): only a shared root as such is the failure.
+        case.assertFalse([w for w in written if w in SHARED or Path(w).resolve().as_posix() in SHARED], written)
         for root in ("/tmp", "/private/tmp"):
             case.assertTrue(re.search(re.escape(json.dumps(str(Path(root).resolve()))) + r'="none"|"/private/tm\[p\]"="none"',
                                       profile), (root, profile))
