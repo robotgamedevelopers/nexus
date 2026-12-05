@@ -201,7 +201,7 @@ are numeric. Cursor hue is degrees; lightness/chroma are OKLCH components. `ui_s
 with positive body size/line pitches and safe percentage/zoom limits. Scroll values are positive and at most 10000;
 `coast_decay_per_ms` must be below 1. `scanner_decay_seconds` is the working scanner's afterglow: every lamp its head
 lights keeps that light and lets it die away, to 1/e in that many seconds (0 leaves no trail, at most 3;
-`src/scanner_glow.h`). Each lit lamp is an incandescent lamp: its middle burns toward white, `scanner_core` (0 to 1) at the head, and
+`src/scanner_glow.h`). The strip draws one lamp per agent at work across the row's whole width, and leaves out only the lamps that would pass its right edge (`/agents` gives the count); while it is at most `scanner_share_percent` (1 to 100, 50) of the row it shares its line with the person's bubbles on the right, and past that the bubbles stand on the lines above it (`scannerFit`). Each lit lamp is an incandescent lamp: its middle burns toward white, `scanner_core` (0 to 1) at the head, and
 its brightness and its white fall faster than its light (the square and the cube), so a lamp the head leaves cools as a
 bulb does into its dark housing (an unlit lamp, at `scanner_dim_gain`). Each lamp glows in its own colour, a halo and a
 soft bloom about `scanner_glow_radius` points out at `scanner_glow_strength` (0 to 1) of the square of its light: the
@@ -292,6 +292,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `pending_dash_gap` | `2` |
 | `scanner_dim_gain` | `0.09` |
 | `scanner_spread` | `0.55` |
+| `scanner_share_percent` | `50` |
 | `scanner_decay_seconds` | `0.35` |
 | `scanner_glow_radius` | `9` |
 | `scanner_glow_strength` | `0.75` |

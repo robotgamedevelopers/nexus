@@ -458,6 +458,7 @@
     "pending_dash_gap": 2,
     "scanner_dim_gain": 0.09,
     "scanner_spread": 0.55,
+    "scanner_share_percent": 50,
     "scanner_decay_seconds": 0.35,
     "scanner_glow_radius": 9,
     "scanner_glow_strength": 0.75,

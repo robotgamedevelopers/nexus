@@ -5415,6 +5415,71 @@ struct Builder {
                                                     view.windowApp.surface.clockNames);
             if (!resets.empty()) line(resets, PrKitTextRole_Body);
         }
+        // The person's bubbles not yet in the transcript: queued, sending and held. They stand after the transcript, on
+        // the scanner's line, or above it when the strip is too wide to share it (ScannerFit::above).
+        bool bubblesDrawn = false;
+        const auto personBubbles = [&] {
+            // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline); `revision` is what
+            // its drawing depends on beyond the bubble's size.
+            const auto outlineBubble = [&](PrLayoutNode bubble, PrLayoutPaintFn paint, std::uint64_t revision) {
+                auto box = prLayoutBoxStyleDefault();
+                box.position = PrLayoutPosition_Absolute;
+                box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
+                box.width = box.height = prLayoutLengthPercent(100);
+                auto hit = prLayoutColorStyleDefault();
+                hit.pointerEvents = PrLayoutPointerEvents_None;
+                auto record = prLayoutStyleDefault();
+                record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+                record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
+                const auto border = prLayoutTreeFrameReplaced(tree, bubble, 0, prLayoutStyleIntern(tree, &record));
+                PrLayoutContent content{};
+                content.kind = PrLayoutContentKind_Painter;
+                content.painter.context = &view;
+                content.painter.paint = paint;
+                content.revision = revision;
+                prLayoutTreeFrameSetContent(tree, border, &content);
+            };
+            const auto pendingBubble = [&](const std::string& text) {
+                const auto row = element(column, Part::Entry);
+                const auto bubble = element(row, Part::PendingBubble);
+                const auto& settings = look.transcriptStyle;
+                const bool animate = idleAnimation(view.lastInput);
+                const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
+                const double gain = animate ? 1 - settings.pendingTextPulse * wave : 1;
+                view.energyAnimating |= animate && settings.pendingTextPulse > 0;
+                balanceSentBubble(bubble, tab, text);
+                message(bubble, text, EntryKind::Person, gain);
+
+                if (settings.pendingOutlineWidth <= 0) return;
+                const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
+                view.energyAnimating |= moving;
+                view.pendingDashStep = moving ? unsigned(64 * std::fmod(view.time, settings.pendingDashSeconds) / settings.pendingDashSeconds) : 0;
+                outlineBubble(bubble, paintPendingOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
+                    prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
+            };
+            // A prompt the server holds in its queue shows as a sent bubble, nothing more: there is no third look (Glenn,
+            // 2026-12-02: "an extra state was invented for the bubble").
+            for (const auto& text : tab.queue) {
+                const auto compact = view.attachmentLabels.find({tab.id, text});
+                const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
+                const auto entry = element(column, Part::Entry);
+                const auto left = sentPictures(entry, tab, text, shown);
+                if (left.empty() && left != shown) continue;
+                const auto bubble = element(entry, Part::PersonBubble);
+                if (left == shown) balanceSentBubble(bubble, tab, left);
+                if (!left.empty()) message(bubble, left, EntryKind::Person);
+            }
+            for (const auto& sendingBubble : view.outgoing) {
+                if (sendingBubble.tab != tab.id || sendingBubble.hidden) continue;
+                const auto entry = element(column, Part::Entry);
+                const auto left = sentPictures(entry, tab, sendingBubble.text, sendingBubble.text);
+                if (left.empty() && left != sendingBubble.text) continue;
+                const auto bubble = element(entry, Part::PersonBubble);
+                if (left == sendingBubble.text) balanceSentBubble(bubble, tab, left);
+                if (!left.empty()) message(bubble, left, EntryKind::Person);
+            }
+            if (!tab.held.empty()) pendingBubble(tab.held);
+        };
         // The state cursor, on its own line under the last text: the busy one breathes, so frames go on while it shows.
         // Each state has its own look (cursor.h cursorLook): the solid grey cell is Idle's alone, and Lost is the same
         // cell hollow, in the same place, so "stopped" and "unknown" never read alike and a change between them moves
@@ -5513,19 +5578,34 @@ struct Builder {
             const float above = caretInset(look.prompt, look.prompt.caretOffsetY, k());
             const float below = caretInset(look.prompt, -look.prompt.caretOffsetY, k());
             const float panelPadding = view.conversation == column ? look.ui.bubble_padding_y * k() : 0;
+            // One lamp per agent across the row's whole width; only past its right edge are lamps left out (scannerFit;
+            // /agents gives the count). Layout work is bounded by the width itself.
+            const float cellWidth = look.prompt.segmentSize(1).x;
+            const float room = view.extent.x * look.prompt.width / 100 - panelInset -
+                (view.conversation == column ? look.ui.bubble_padding_x * k() : 0);
+            const ScannerFit fit = scannerFit(scanner.count, room, cellWidth * k(), look.transcriptStyle.scannerGap * k(),
+                look.ui.scanner_share_percent);
+            const unsigned lamps = fit.lamps;
+            // Pending and sent bubbles share the scanner's row. Its absolute box leaves the
+            // transcript height alone, and the bubble's stacking order keeps text in front. A strip wider than the
+            // share (ui_style scanner_share_percent) takes a line of its own under them instead: the person's bubbles
+            // go first, above it.
+            const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
+            const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
+                (!growing || growing->empty()) && view.problem.empty() && (view.cut.empty() || view.cutTab != tab.id);
+            const bool ownLine = fit.above && (pending || lastIsPerson);
+            if (ownLine) {
+                personBubbles();
+                bubblesDrawn = true;
+            }
             const bool followsText = prLayoutNodeFirstChild(tree, column) != kPrLayoutNodeNone;
             strip.place.margin.top = above - (followsText ? look.ui.entry_gap * k() : panelPadding);
             strip.place.margin.bottom = view.conversation == column ? 0 : below;
             const auto row = prKitBox(kit, column, {}, strip);
-            // Pending and sent bubbles share the scanner's row. Its absolute box leaves the
-            // transcript height alone, and the bubble's stacking order keeps text in front.
-            const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
-            const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
-                (!growing || growing->empty()) && view.problem.empty() && (view.cut.empty() || view.cutTab != tab.id);
             // The lamps' glow reaches past their boxes (Builder::glowAround) and takes no room: the row is a stacking context
             // of its own, so a lamp's stacking level orders it among its neighbours alone and the bubbles' stays above.
             const float glowRoom = std::ceil(std::max(look.ui.scanner_glow_radius, look.ui.cursor_glow_radius) * k() * 1.5f);
-            if (pending || lastIsPerson) {
+            if ((pending || lastIsPerson) && !ownLine) {
                 auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, row));
                 auto& group = record.groups[PrLayoutGroup_Box];
                 auto box = prLayoutBoxStyleRecord(tree, group);
@@ -5558,11 +5638,6 @@ struct Builder {
             view.breathing |= nudging;
             const double cycle = reduced ? 0.25 : running / settings.scannerSeconds;
             const double phase = cycle - std::floor(cycle);
-            // Bound layout work for large fleets. The overflow label preserves the exact count.
-            const float cellWidth = look.prompt.segmentSize(1).x;
-            const unsigned lamps = std::min(scanner.count, std::max(1u, unsigned(std::max(0.f, view.extent.x * look.prompt.width / 100 - panelInset -
-                (view.conversation == column ? look.ui.bubble_padding_x * k() : 0)) /
-                ((cellWidth + settings.scannerGap) * k() + 1))) / 2 + 1);
             // A lamp added or removed mid-cycle changes what the head crosses from the next cycle on (scanner_glow.h).
             // The afterglow reaches back at most decay * ln 510 seconds: keep the spans of those cycles.
             const double reach = look.ui.scanner_decay_seconds * std::log(2.0 * 255) / settings.scannerSeconds;
@@ -5631,73 +5706,13 @@ struct Builder {
                 const auto glowed = lampGlow(look, lamp, level, lit, cellWidth * k(), k());
                 glowAround(cell, lamp.body, glowed.strength, glowed.reach, glowed.hot ? &glowed.rim : nullptr, level >> 5);
             }
-            if (busy && count > lamps) caption(row, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
         } else if (drawn == CursorLook::Red) {
             // Broken: a steady red cell, with its glow (ui_style cursor_glow_radius, cursor_glow_strength). Out of
             // credits draws no cursor at all: the bubble is the one status (Glenn, 2026-11-30: "No cursor is fine.").
             const auto cell = prUiElement(ui, column, 0, cursorStyle(ui, look, state, 0), 0);
             glowAround(cell, cursorFill(look, state, 0), look.ui.cursor_glow_strength, look.ui.cursor_glow_radius * k());
         }
-        // A dashed outline over a bubble, drawn by `paint` (paintPendingOutline); `revision` is what
-        // its drawing depends on beyond the bubble's size.
-        const auto outlineBubble = [&](PrLayoutNode bubble, PrLayoutPaintFn paint, std::uint64_t revision) {
-            auto box = prLayoutBoxStyleDefault();
-            box.position = PrLayoutPosition_Absolute;
-            box.inset[PrRectSide_Left] = box.inset[PrRectSide_Top] = px(0);
-            box.width = box.height = prLayoutLengthPercent(100);
-            auto hit = prLayoutColorStyleDefault();
-            hit.pointerEvents = PrLayoutPointerEvents_None;
-            auto record = prLayoutStyleDefault();
-            record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
-            record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(tree, &hit);
-            const auto border = prLayoutTreeFrameReplaced(tree, bubble, 0, prLayoutStyleIntern(tree, &record));
-            PrLayoutContent content{};
-            content.kind = PrLayoutContentKind_Painter;
-            content.painter.context = &view;
-            content.painter.paint = paint;
-            content.revision = revision;
-            prLayoutTreeFrameSetContent(tree, border, &content);
-        };
-        const auto pendingBubble = [&](const std::string& text) {
-            const auto row = element(column, Part::Entry);
-            const auto bubble = element(row, Part::PendingBubble);
-            const auto& settings = look.transcriptStyle;
-            const bool animate = idleAnimation(view.lastInput);
-            const double wave = 0.5 - 0.5 * std::cos(view.time * 6.283185307179586 / settings.pendingTextSeconds);
-            const double gain = animate ? 1 - settings.pendingTextPulse * wave : 1;
-            view.energyAnimating |= animate && settings.pendingTextPulse > 0;
-            balanceSentBubble(bubble, tab, text);
-            message(bubble, text, EntryKind::Person, gain);
-
-            if (settings.pendingOutlineWidth <= 0) return;
-            const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
-            view.energyAnimating |= moving;
-            view.pendingDashStep = moving ? unsigned(64 * std::fmod(view.time, settings.pendingDashSeconds) / settings.pendingDashSeconds) : 0;
-            outlineBubble(bubble, paintPendingOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
-                prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
-        };
-        // A prompt the server holds in its queue shows as a sent bubble, nothing more: there is no third look (Glenn,
-        // 2026-12-02: "an extra state was invented for the bubble").
-        for (const auto& text : tab.queue) {
-            const auto compact = view.attachmentLabels.find({tab.id, text});
-            const std::string& shown = compact == view.attachmentLabels.end() ? text : compact->second;
-            const auto entry = element(column, Part::Entry);
-            const auto left = sentPictures(entry, tab, text, shown);
-            if (left.empty() && left != shown) continue;
-            const auto bubble = element(entry, Part::PersonBubble);
-            if (left == shown) balanceSentBubble(bubble, tab, left);
-            if (!left.empty()) message(bubble, left, EntryKind::Person);
-        }
-        for (const auto& sendingBubble : view.outgoing) {
-            if (sendingBubble.tab != tab.id || sendingBubble.hidden) continue;
-            const auto entry = element(column, Part::Entry);
-            const auto left = sentPictures(entry, tab, sendingBubble.text, sendingBubble.text);
-            if (left.empty() && left != sendingBubble.text) continue;
-            const auto bubble = element(entry, Part::PersonBubble);
-            if (left == sendingBubble.text) balanceSentBubble(bubble, tab, left);
-            if (!left.empty()) message(bubble, left, EntryKind::Person);
-        }
-        if (!tab.held.empty()) pendingBubble(tab.held);
+        if (!bubblesDrawn) personBubbles();
     }
 
     // While the prompt shows a quote, its area is as tall as its text at the last layout, up to kPromptMaxLines of the
