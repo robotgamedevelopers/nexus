@@ -1145,14 +1145,18 @@ void every_command_answered_out_of_credits_and_signed_out() {
             const bool setting = command == "/model m1" || command == "/model m1 high";
             // Stopping a goal prints nothing either (Glenn, 2026-12-02: "superfluous noise"): the goal bar going away is the answer.
             const bool goalStop = command == "/goal clear" || command == "/goal off";
+            // /name prints nothing (Glenn, 2026-12-04: "i don't want to see shit like that."): the session menu's
+            // label is the answer.
+            const bool naming = command.rfind("/name", 0) == 0;
             const bool answered = command == "/clear" ? s->info.contextEpoch == epoch + 1 && s->transcript.empty() :
+                naming ? s->info.name == (command == "/name" ? "" : "Physics") && s->transcript.size() == before :
                 goalStop ? s->info.goal.empty() && s->transcript.size() == before :
                 setting ? s->info.model == "m1" && s->transcript.size() == before :
                 s->transcript.size() > before && s->transcript.back()->kind == EntryKind::Notice &&
                 s->transcript.back()->answer;
             // The answer reaches the window marked, as the hub's state carries it.
             const auto* view = hub.state().find(1);
-            const bool carried = command == "/clear" || setting || goalStop || (view && !view->entries.empty() && view->entries.back()->answer);
+            const bool carried = command == "/clear" || setting || goalStop || naming || (view && !view->entries.empty() && view->entries.back()->answer);
             if (prompted || !answered || !carried) {
                 std::fprintf(stderr, "%s, %s: %s was not answered by nexus (prompted %d, answered %d, carried %d, sent %zu)\n",
                     named, kind == ActionKind::Send ? "sent" : "queued", command.c_str(), prompted, answered, carried, responder.sentTo.size() - sentTo);
@@ -3080,16 +3084,17 @@ void session_names() {
     auto label = [&] { return sessionRows(hub.state(), "ada", 1).at(0).label; };
     CHECK(label() == "Profile the physics step");
     const auto sent = responder.sentTo.size();
+    // Silent: /name and a bare /name change the name and write nothing into the transcript, no answer and no notice
+    // (Glenn, 2026-12-04: "i don't want to see shit like that."), and nothing goes to the driver (1.0.19 sent
+    // "/name inky" to the AI as a message).
+    const auto lines = store.find(1)->transcript.size();
     hub.apply(act(ActionKind::Send, 1, "/name Physics"));
     CHECK(store.find(1)->info.name == "Physics" && label() == "Physics");
-    CHECK(store.find(1)->transcript.back()->answer);
-    // Never the AI's: nothing goes to the driver, and no person's message carrying it is in the transcript (1.0.19 sent
-    // "/name inky" to the AI as a message).
+    CHECK(store.find(1)->transcript.size() == lines);
     CHECK(responder.sentTo.size() == sent);
-    for (const auto& e : store.find(1)->transcript)
-        CHECK(!(e->kind == EntryKind::Person && e->text.rfind("/name", 0) == 0));
     hub.apply(act(ActionKind::Queue, 1, "/name"));
     CHECK(store.find(1)->info.name.empty() && label() == "Profile the physics step");
+    CHECK(store.find(1)->transcript.size() == lines);
     CHECK(responder.sentTo.size() == sent && store.find(1)->queue.empty());
     // The harness's name stands between them.
     auto info = store.find(1)->info;

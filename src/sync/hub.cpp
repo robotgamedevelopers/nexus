@@ -1598,14 +1598,13 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             if (plan.text)
                 text = &*plan.text;
             // /name: the session's own name, or none (sync/tab_sessions.h sessionName), kept on the server; never a prompt.
+            // Silent: the session menu shows the name, and nothing goes into the transcript (Glenn, 2026-12-04, of a
+            // line saying the name: "i don't want to see shit like that.").
             if (plan.delivery == policy::Delivery::Name) {
                 auto info = session.info;
                 info.name = shortName(plan.text ? *plan.text : std::string());
-                const std::string said = info.name.empty() ? "This session has no name of its own now." :
-                    "This session is named \u201c" + info.name + "\u201d.";
                 std::vector<SessionChange> changes;
                 if (info != session.info) changes.push_back(infoChange(std::move(info)));
-                changes.push_back({answer(said), {}});
                 const bool ok = commit(changes);
                 if (ok) refresh(action.session);
                 return ok;
