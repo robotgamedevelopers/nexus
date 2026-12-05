@@ -180,13 +180,27 @@ using SessionRef = std::shared_ptr<const SessionView>;
 
 // Whether Command-W archives the session with no question, as far as its state tells (AGENTS.md "Sessions": "so there
 // is a dirty flag per-session, and if not dirty, no confirm"): the server holds it clean (SessionInfo::clean), or, from
-// a server that does not say, every entry of it from its transcript's start is a notice and nothing is queued. The
-// window adds its own prompt's draft, queue and held message (view.cpp ArchiveSession).
-inline bool archivesWithoutAsking(const SessionView& v) {
+// what the window holds, every entry of it from its transcript's start is a notice and nothing is queued, but for
+// `opening` first, Command-N's opening prompt (ui_text session_new_prompt) the window sent by itself, sent or queued:
+// Glenn, 2026-12-04, it is still "new session until i actually type something", though the server, which holds any
+// prompt as work, reads it dirty. An empty `opening` is none. The window adds its own prompt's draft, queue and held
+// message (view.cpp ArchiveSession).
+inline bool archivesWithoutAsking(const SessionView& v, std::string_view opening = {}) {
     if (v.info.clean) return true;
-    if (v.first != 0 || !v.queue.empty()) return false;
-    for (const EntryRef& e : v.entries)
-        if (!e || e->kind != EntryKind::Notice) return false;
+    if (v.first != 0) return false;
+    bool first = true;
+    const auto isOpening = [&](std::string_view text) {
+        const bool was = first;
+        first = false;
+        return was && !opening.empty() && text == opening;
+    };
+    for (const EntryRef& e : v.entries) {
+        if (!e) return false;
+        if (e->kind == EntryKind::Notice) continue;
+        if (e->kind != EntryKind::Person || !isOpening(e->text)) return false;
+    }
+    for (const std::string& q : v.queue)
+        if (!isOpening(q)) return false;
     return true;
 }
 

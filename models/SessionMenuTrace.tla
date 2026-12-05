@@ -13,9 +13,10 @@
 (* and the gesture after it (its phase, the row lit, the row picked,       *)
 (* decided, keyed, and the row the tab shows: the walk's host shows the   *)
 (* row picked, as view.cpp routeSessionMenu's pick does), over two AI     *)
-(* tabs: the selected one, home, the one the menu drops from, and each     *)
-(* one's shown row (the walk's host moves the menu with stepAITab and goes *)
-(* home on Escape, as view.cpp moveSessionMenuAI and routeSessionMenu do).  *)
+(* tabs and a terminal's: the selected one, home, the one the menu drops   *)
+(* from, each AI's shown row, and whether the menu follows the Command tab *)
+(* keys (the walk's host carries it with tabStep and goes home on Escape,  *)
+(* as view.cpp followSessionMenu and routeSessionMenu do).                 *)
 (*                                                                         *)
 (* Each step pins the spec's next state to the record and takes the        *)
 (* action the record names. A step the spec cannot take to that state has  *)
@@ -23,18 +24,19 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, SessionMenuTraceData
 
-VARIABLES phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, last, l
+VARIABLES phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, follow, last, l
 
-\* The walk's settings of the wraps (TraceWrapRows, TraceWrapAIs: a pure function of its seed) are the spec's.
+\* The walk's settings (TraceWrapRows, TraceFollows: a pure function of its seed) are the spec's.
 M == INSTANCE SessionMenu WITH Order <- <<"r1", "r2", "r3">>, None <- "none", WrapRows <- TraceWrapRows,
-                               WrapAIs <- TraceWrapAIs
+                               FollowsTabStep <- TraceFollows
 
 ASSUME Len(Trace) >= 1 /\ Trace[1].op = "init"
 
-traceVars == <<phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, last, l>>
+traceVars == <<phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, follow, last, l>>
 
 Pin(s) == /\ phase' = s.phase /\ hovered' = s.hovered /\ chosen' = s.chosen /\ decided' = s.decided
           /\ keyed' = s.keyed /\ shownOf' = s.shown /\ ai' = s.ai /\ home' = s.home /\ menuAI' = s.menuAI
+          /\ follow' = s.follow
 
 Step(s) ==
     CASE s.op = "press"  -> M!PressAt(s.at) /\ M!Follow
@@ -43,7 +45,8 @@ Step(s) ==
       [] s.op = "key"    -> M!KeyPress(s.key) /\ M!Follow
       [] s.op = "cancel" -> M!Cancel /\ M!Follow
       [] s.op = "cmd"    -> M!CmdKey(s.key)
-      [] s.op = "ai"     -> M!AIKey(s.key)
+      [] s.op = "tab"    -> M!TabWith(s.at, s.key)
+      [] s.op = "release" -> M!Release
       [] s.op = "select" -> M!SelectAI(s.ai)
       [] s.op = "pass"   -> M!PassKey(s.action)
       [] OTHER           -> FALSE
@@ -77,7 +80,10 @@ OnlyListedLeave == M!OnlyListedLeave
 PassClosesOnTheAI == M!PassClosesOnTheAI
 KeyedAlwaysLit == M!KeyedAlwaysLit
 MenuUnderTheSelectedAI == M!MenuUnderTheSelectedAI
-AIStepClampsUnlessWrap == M!AIStepClampsUnlessWrap
+TabKeyIsStandard == M!TabKeyIsStandard
+MenuFollowsTheTab == M!MenuFollowsTheTab
+NoFollowUnasked == M!NoFollowUnasked
+FollowLastsWhileHeld == M!FollowLastsWhileHeld
 TabMoveNeverChooses == M!TabMoveNeverChooses
 SidewaysIsTheTabsMove == M!SidewaysIsTheTabsMove
 DecidedStaysTheMenu == M!DecidedStaysTheMenu

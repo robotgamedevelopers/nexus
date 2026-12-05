@@ -267,6 +267,14 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
         if (own != kPrJsonMissing && prJsonKind(d, own) != PrJsonKind_True && prJsonKind(d, own) != PrJsonKind_False)
             return refuse("own_cue must be a boolean");
         spec.ownCue = prJsonKind(d, own) == PrJsonKind_True;
+        const auto quiet = prJsonMember(d, row, {"cancel_cue", 10});
+        if (quiet != kPrJsonMissing && prJsonKind(d, quiet) != PrJsonKind_True && prJsonKind(d, quiet) != PrJsonKind_False)
+            return refuse("cancel_cue must be a boolean");
+        spec.cancelCue = prJsonKind(d, quiet) != PrJsonKind_False;
+        const auto shows = prJsonMember(d, row, {"open_cue", 8});
+        if (shows != kPrJsonMissing && prJsonKind(d, shows) != PrJsonKind_True && prJsonKind(d, shows) != PrJsonKind_False)
+            return refuse("open_cue must be a boolean");
+        spec.openCue = prJsonKind(d, shows) == PrJsonKind_True;
         const auto align = prJsonMember(d, row, {"title_align", 11});
         if (align != kPrJsonMissing) {
             const std::string_view where = stringAt(d, align);
@@ -701,22 +709,59 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
     surface = {};
     const auto sounds = prJsonMember(doc, 0, {"sounds", 6});
     if (sounds != kPrJsonMissing) {
+        // One part of a cue: its tone and its shape (ui_audio_cue.h). A shaped part has one note.
+        auto part = [&](Index item, Chirp& chirp) {
+            if (prJsonKind(doc, item) != PrJsonKind_Object ||
+                    !readPoints(doc, item, {"from_hz", 7}, chirp.startHz, 40, 8000) ||
+                    !readPoints(doc, item, {"to_hz", 5}, chirp.endHz, 40, 8000) ||
+                    !readPoints(doc, item, {"duration_ms", 11}, chirp.durationMs, 5, 1500) ||
+                    !readFlag(doc, item, {"synth", 5}, chirp.synth) ||
+                    !readPoints(doc, item, {"notes", 5}, chirp.notes, 1, kChirpMostNotes) ||
+                    chirp.notes != std::floor(chirp.notes) ||
+                    !readPoints(doc, item, {"gain", 4}, chirp.gain, 0, 1) ||
+                    !readPoints(doc, item, {"attack_ms", 9}, chirp.attackMs, 0, 100) ||
+                    !readPoints(doc, item, {"decay_ms", 8}, chirp.decayMs, 0, 4000) ||
+                    !readPoints(doc, item, {"sweep_ms", 8}, chirp.sweepMs, 0, 1000) ||
+                    !readPoints(doc, item, {"gap_ms", 6}, chirp.gapMs, 0, 1000) ||
+                    !readFlag(doc, item, {"noise", 5}, chirp.noise))
+                return false;
+            const bool shaped = chirp.attackMs > 0 || chirp.decayMs > 0 || chirp.sweepMs > 0 || chirp.noise;
+            return !shaped || chirp.notes == 1;
+        };
+        // A cue: one part, or `parts`, played in order (2 to kChirpMostParts, each audible): an object, or the name of
+        // another entry of sounds that is one part (a click two cues share).
         auto cue = [&](PrStringView name, Chirp& chirp) {
             const auto item = prJsonMember(doc, sounds, name);
-            return item == kPrJsonMissing || (prJsonKind(doc, item) == PrJsonKind_Object &&
-                readPoints(doc, item, {"from_hz", 7}, chirp.startHz, 40, 8000) &&
-                readPoints(doc, item, {"to_hz", 5}, chirp.endHz, 40, 8000) &&
-                readPoints(doc, item, {"duration_ms", 11}, chirp.durationMs, 5, 1500) &&
-                readFlag(doc, item, {"synth", 5}, chirp.synth) &&
-                readPoints(doc, item, {"notes", 5}, chirp.notes, 1, kChirpMostNotes) && chirp.notes == std::floor(chirp.notes) &&
-                readPoints(doc, item, {"gain", 4}, chirp.gain, 0, 1));
+            if (item == kPrJsonMissing) return true;
+            if (prJsonKind(doc, item) != PrJsonKind_Object) return false;
+            const auto parts = prJsonMember(doc, item, {"parts", 5});
+            if (parts == kPrJsonMissing) return part(item, chirp);
+            const auto count = prJsonCount(doc, parts);
+            if (prJsonKind(doc, parts) != PrJsonKind_Array || count < 2 || count > unsigned(kChirpMostParts) ||
+                    prJsonCount(doc, item) != 1) return false;
+            std::vector<Chirp> read;
+            for (unsigned i = 0; i < count; ++i) {
+                auto element = prJsonElement(doc, parts, i);
+                if (prJsonKind(doc, element) == PrJsonKind_String) {
+                    const std::string named(stringAt(doc, element));
+                    element = prJsonMember(doc, sounds, {named.data(), named.size()});
+                    if (element == kPrJsonMissing || prJsonKind(doc, element) != PrJsonKind_Object ||
+                            prJsonMember(doc, element, {"parts", 5}) != kPrJsonMissing) return false;
+                }
+                Chirp one;
+                if (!part(element, one) || one.gain <= 0) return false;
+                read.push_back(std::move(one));
+            }
+            chirp = read.front();
+            chirp.then.assign(read.begin() + 1, read.end());
+            return true;
         };
         if (prJsonKind(doc, sounds) != PrJsonKind_Object || !cue({"copy", 4}, surface.copyChirp) || !cue({"tab", 3}, surface.tabChirp) ||
                 !cue({"confirm", 7}, surface.confirmChirp) ||
-                !cue({"open", 4}, surface.openChirp) || !cue({"close", 5}, surface.closeChirp) ||
+                !cue({"open", 4}, surface.openChirp) || !cue({"close", 5}, surface.closeChirp) || !cue({"session_close", 13}, surface.sessionCloseChirp) || !cue({"menu_open", 9}, surface.menuOpenChirp) || !cue({"menu_close", 10}, surface.menuCloseChirp) || !cue({"session_menu_open", 17}, surface.sessionMenuOpenChirp) || !cue({"modal_open", 10}, surface.modalOpenChirp) ||
                 !cue({"dialog", 6}, surface.dialogChirp) || !cue({"cancel", 6}, surface.cancelChirp) ||
                 !cue({"startup", 7}, surface.startupChirp) || !cue({"step", 4}, surface.stepChirp) || !cue({"discard", 7}, surface.discardChirp) || !cue({"hold", 4}, surface.holdChirp) || !cue({"send", 4}, surface.sendChirp) ||
-                !cue({"nudge", 5}, surface.nudgeChirp) ||
+                !cue({"nudge", 5}, surface.nudgeChirp) || !cue({"session_new", 11}, surface.sessionNewChirp) ||
                 !cue({"ready", 5}, surface.readyChirp)) return false;
     }
     const auto quiet = prJsonMember(doc, 0, {"notification_quiet_ais", 22});
@@ -922,6 +967,7 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
         metricsValue.cursor_glow_radius > 64 || metricsValue.cursor_glow_strength > 1 ||
         metricsValue.window_width < 100 || metricsValue.window_height < 100 ||
         metricsValue.tablet_edge > 200 ||
+        metricsValue.sessions_kept_per_tab < 0 || metricsValue.sessions_kept_per_tab > 64 ||
         metricsValue.caret_floor > 1 || metricsValue.selection_pulse_amplitude > 1 ||
         metricsValue.default_zoom_desktop < metricsValue.zoom_min || metricsValue.default_zoom_desktop > metricsValue.zoom_max ||
         metricsValue.default_zoom_mobile < metricsValue.zoom_min || metricsValue.default_zoom_mobile > metricsValue.zoom_max) return false;

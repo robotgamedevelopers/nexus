@@ -37,16 +37,26 @@
 (* yes.", after "i want the up/down to wrap around, not clamp on           *)
 (* sessions".)                                                             *)
 (*                                                                         *)
-(* Left and Right on the open menu (AIKey) select the AI tab before or     *)
-(* after, not wrapping unless WrapAIs ("Do not wrap the selection          *)
-(* left/right in the tab group for AIs": at the ends they do nothing), and *)
-(* the menu moves under it, keyed, that AI's shown row lit (Glenn,         *)
-(* 2026-12-04: "OK when I have sessions select menu up, left/right should  *)
-(* go to prev/next AI and open up the session menu for that AI OK? this    *)
-(* creates easy nav."). ai is the selected AI tab, home the one the menu   *)
-(* first opened on, menuAI the one it drops from (None while it does not   *)
-(* show), shownOf each AI's shown row. Escape goes back to home. SelectAI  *)
-(* is the tab changing while no menu shows.                                *)
+(* A Command tab key (TabKey: Command-Left/Right, the tab before or     *)
+(* after, stopping at the ends; TabTo: Command-1/2/3, a tab by number)     *)
+(* selects its tab as it always does, across every tab group (Tabs: two    *)
+(* AIs' and a terminal's). With the menu open, or following since such a  *)
+(* key found it open, the menu follows the selection when FollowsTabStep   *)
+(* (ui_flags session_menu_follows_tab_step): on an AI's tab it opens under *)
+(* it, keyed, the shown row lit; on the terminal none shows; nothing of    *)
+(* the menu left behind is applied. follow lasts until Command is let go   *)
+(* (Release). (Glenn, 2026-12-04: "holding cmd, if you go left/right, and  *)
+(* you already have an ai session menu open, for each AI tab you select,   *)
+(* open its session menu too when selected. close when not selected.       *)
+(* stick with standard cmd-left/right behavior (all tab groups)"; asked    *)
+(* whether it lasts while Command is held, "correct."; "when i go          *)
+(* cmd-1/2/3, if i have had a session menu up, and have not let go of cmd, *)
+(* and the tab selected is an AI, open its session menu. thx".) ai is the  *)
+(* selected tab, home the one the menu first opened on, menuAI the one it  *)
+(* drops from (None while it does not show), shownOf each AI's shown row.  *)
+(* Escape goes back to home. SelectAI is a click selecting a tab while no  *)
+(* menu shows. Plain Left and Right are no keys of the menu ("skip the     *)
+(* left/right without cmd"): "other".                                      *)
 (*                                                                         *)
 (* A window binding pressed on the open menu (PassKey) is one of Actions; *)
 (* the listed ones (Passes: window.star session_menu_passes) close the     *)
@@ -63,28 +73,25 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Order, None, WrapRows, WrapAIs
+CONSTANTS Order, None, WrapRows, FollowsTabStep
 
-\* WrapRows and WrapAIs are ui_flags session_menu_wrap_sessions and session_menu_wrap_ais, read each frame: whether Up
-\* and Down wrap at the ends of the rows, and Left and Right at the ends of the AI tabs. Both ship false (Glenn,
-\* 2026-12-04: "Do not wrap the selection left/right in the tab group for AIs"; "up/down might not wrap either, i'll
-\* have to see how it feels. maybe it should not wrap. yes."). A run checks one setting of each.
-ASSUME WrapRows \in BOOLEAN /\ WrapAIs \in BOOLEAN
+\* WrapRows is ui_flags session_menu_wrap_sessions, read each frame: whether Up and Down wrap at the ends of the rows
+\* (shipped false: "up/down might not wrap either, i'll have to see how it feels. maybe it should not wrap. yes.").
+\* FollowsTabStep is ui_flags session_menu_follows_tab_step (shipped true): whether the menu follows a Command tab key. A
+\* run checks one setting of each.
+ASSUME WrapRows \in BOOLEAN /\ FollowsTabStep \in BOOLEAN
 
 \* The rows the configurations check, top to bottom (a .cfg cannot write a sequence: Order <- ThreeRows).
 ThreeRows == <<"r1", "r2", "r3">>
 
 Rows == {Order[i] : i \in 1..Len(Order)}
-\* Two AI tabs, in the strip's order (other tabs are passed over: session_menu.h stepAITab, unit-tested).
-AIOrder == <<"a1", "a2">>
-AIs == {AIOrder[i] : i \in 1..Len(AIOrder)}
-AIdx(a) == CHOOSE i \in 1..Len(AIOrder) : AIOrder[i] = a
-\* The AI tab Left or Right goes to: none past the first or last (Glenn, 2026-12-04: "Do not wrap the selection
-\* left/right in the tab group for AIs").
-AtEnd(a, d) == ~WrapAIs /\ IF d = "right" THEN AIdx(a) = Len(AIOrder) ELSE AIdx(a) = 1
-NextAI(a, d) == IF d = "right" THEN AIOrder[(AIdx(a) % Len(AIOrder)) + 1]
-                ELSE AIOrder[IF AIdx(a) = 1 THEN Len(AIOrder) ELSE AIdx(a) - 1]
-AIOps == {"aileft", "airight"}
+\* The tabs in the strip's order: two AIs' and a terminal's between them. Command-Left/Right stop at the ends (the
+\* shipped tab_navigation_wrap false).
+TabOrder == <<"a1", "t", "a2">>
+Tabs == {TabOrder[i] : i \in 1..Len(TabOrder)}
+AIs == {"a1", "a2"}
+TIdx(a) == CHOOSE i \in 1..Len(TabOrder) : TabOrder[i] = a
+TabOps == {"tableft", "tabright", "tabto"}
 Idx(r) == CHOOSE i \in 1..Len(Order) : Order[i] = r
 Places == {"active", "other", "off"} \cup Rows
 Ways == {"still", "down", "sideways"}
@@ -99,13 +106,14 @@ Phases == {"closed", "held", "open", "tabmove"}
 Shows == {"held", "open"}
 Min(a, b) == IF a < b THEN a ELSE b
 Max(a, b) == IF a > b THEN a ELSE b
+Beside(a, d) == TabOrder[IF d = "right" THEN Min(TIdx(a) + 1, Len(TabOrder)) ELSE Max(TIdx(a) - 1, 1)]
 
-VARIABLES phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, last
+VARIABLES phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, follow, last
 
-vars == <<phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, last>>
+vars == <<phase, hovered, chosen, moving, decided, keyed, shownOf, ai, home, menuAI, follow, last>>
 
-\* The row the selected AI's tab shows.
-shownRow == shownOf[ai]
+\* The row the selected AI's tab shows (None on the terminal).
+shownRow == IF ai \in AIs THEN shownOf[ai] ELSE None
 
 Init ==
     /\ phase = "closed"
@@ -118,11 +126,12 @@ Init ==
     /\ ai \in AIs
     /\ home = ai
     /\ menuAI = None
+    /\ follow = FALSE
     /\ last = [op |-> "init", at |-> "off", from |-> "closed", decided |-> FALSE, lit |-> None, shown |-> shownOf,
-               keyed |-> FALSE, ai |-> ai, home |-> ai]
+               keyed |-> FALSE, ai |-> ai, home |-> ai, follow |-> FALSE]
 
 Did(op, at) == last' = [op |-> op, at |-> at, from |-> phase, decided |-> decided, lit |-> hovered, shown |-> shownOf,
-                        keyed |-> keyed, ai |-> ai, home |-> home]
+                        keyed |-> keyed, ai |-> ai, home |-> home, follow |-> follow]
 
 \* What follows every pointer and key step (the host's part): the selected AI's tab shows the row picked, if any; keyed
 \* lasts while the menu stays open; Escape on the open menu goes back to the tab it first opened on; a menu that comes
@@ -133,6 +142,7 @@ FollowWith(back) ==
     /\ ai' = IF back /\ last'.op = "esc" /\ phase = "open" THEN home ELSE ai
     /\ home' = IF phase \notin Shows THEN ai ELSE home
     /\ menuAI' = IF phase' \in Shows THEN (IF phase \in Shows THEN menuAI ELSE ai) ELSE None
+    /\ UNCHANGED follow
 Follow == FollowWith(TRUE)
 
 Close == phase' = "closed" /\ hovered' = None /\ decided' = FALSE
@@ -148,7 +158,7 @@ PressAt(at) ==
                 ELSE Close
          ELSE IF phase = "held"
            THEN Close
-           ELSE /\ phase' = IF at = "active" THEN "held" ELSE "closed"
+           ELSE /\ phase' = IF at = "active" /\ ai \in AIs THEN "held" ELSE "closed"
                 /\ hovered' = None
                 /\ decided' = FALSE
     /\ Did("press", at)
@@ -195,7 +205,9 @@ Stepped(lit, k) == IF WrapRows THEN Wrapped(lit, k) ELSE Clamped(lit, k)
 Step(k) == Stepped(hovered, k)
 
 \* A key, which only an open menu takes: the arrows move the light, Enter picks the lit row, Escape closes, and any
-\* other key is taken and does nothing (modal).
+\* other key is taken and does nothing (modal). A held Up or Down's repeat (ui_flags session_menu_repeats) is one more
+\* KeyPress of that key, so it needs no action of its own; a repeat of any other key is dropped in view.cpp
+\* routeSessionMenu before it reaches the gesture, and is no event here.
 KeyPress(k) ==
     /\ moving' = FALSE
     /\ IF phase = "open"
@@ -211,12 +223,12 @@ KeyPress(k) ==
 \* The tabs' part of a command key: a menu it opens remembers the tab as home and drops from it.
 CmdFollow ==
     /\ home' = IF phase = "closed" THEN ai ELSE home
-    /\ menuAI' = IF phase = "closed" THEN ai ELSE menuAI
-    /\ UNCHANGED ai
+    /\ menuAI' = IF phase = "closed" /\ phase' = "open" THEN ai ELSE menuAI
+    /\ UNCHANGED <<ai, follow>>
 
 CmdKey(k) ==
     /\ chosen' = None
-    /\ CASE phase = "closed" ->
+    /\ CASE phase = "closed" /\ ai \in AIs ->
               phase' = "open" /\ hovered' = shownRow /\ keyed' = TRUE /\ decided' = FALSE
          [] phase = "open" -> hovered' = Step(k) /\ UNCHANGED <<phase, decided, keyed>>
          [] OTHER -> UNCHANGED <<phase, hovered, decided, keyed>>
@@ -224,19 +236,34 @@ CmdKey(k) ==
     /\ CmdFollow
     /\ Did(IF k = "up" THEN "cmdup" ELSE "cmddown", "off")
 
-\* Left (d "left") or Right on the open menu: the AI tab that way is selected and the menu drops from it, keyed, its
-\* shown row lit; past the first or last AI nothing changes. No session changes; home stays.
-AIKey(d) ==
-    /\ phase = "open"
-    /\ IF AtEnd(ai, d)
-         THEN UNCHANGED <<ai, menuAI, hovered, keyed>> /\ chosen' = None
-         ELSE /\ ai' = NextAI(ai, d)
-              /\ menuAI' = ai'
-              /\ hovered' = shownOf[ai']
-              /\ keyed' = TRUE
-              /\ chosen' = None
-    /\ UNCHANGED <<phase, moving, decided, shownOf, home>>
-    /\ Did(IF d = "left" THEN "aileft" ELSE "airight", "off")
+\* A Command tab key selects tab `to` (op: tableft, tabright, tabto), as it always does; the shown sessions stay. With the
+\* menu open, or following, and FollowsTabStep, the menu follows: open under `to`, keyed, its shown row lit, home there,
+\* when `to` is an AI's; none on the terminal; follow stays on until Release. Not following, a menu that shows closes.
+\* The same tab again changes nothing. A press held on the menu, or a tab's move, takes no tab key here.
+TabWith(to, op) ==
+    LET on == FollowsTabStep /\ (phase = "open" \/ follow) IN
+    /\ phase \in {"closed", "open"}
+    /\ chosen' = None
+    /\ follow' = on
+    /\ IF to = ai
+         THEN UNCHANGED <<phase, hovered, decided, keyed, ai, home, menuAI>>
+         ELSE /\ ai' = to
+              /\ home' = to
+              /\ decided' = FALSE
+              /\ IF on /\ to \in AIs
+                   THEN phase' = "open" /\ hovered' = shownOf[to] /\ keyed' = TRUE /\ menuAI' = to
+                   ELSE phase' = "closed" /\ hovered' = None /\ keyed' = FALSE /\ menuAI' = None
+    /\ UNCHANGED <<moving, shownOf>>
+    /\ Did(op, to)
+TabKey(d) == TabWith(Beside(ai, d), IF d = "left" THEN "tableft" ELSE "tabright")
+TabTo(t) == TabWith(t, "tabto")
+
+\* Command pressed or let go: the menu follows no more.
+Release ==
+    /\ follow' = FALSE
+    /\ chosen' = None
+    /\ UNCHANGED <<phase, hovered, moving, decided, keyed, shownOf, ai, home, menuAI>>
+    /\ Did("release", "off")
 
 \* A window binding pressed on the open menu. Listed: the menu closes with nothing picked, on the AI it was under (no
 \* going home), and the binding runs as with the menu shut: new_session shows a new session of that AI (some row: the
@@ -249,17 +276,17 @@ PassWith(a, listed) ==
          THEN /\ Close /\ keyed' = FALSE /\ menuAI' = None
               /\ IF a = "new_session" THEN shownOf' \in {[shownOf EXCEPT ![ai] = r] : r \in Rows} ELSE UNCHANGED shownOf
          ELSE UNCHANGED <<phase, hovered, decided, keyed, menuAI, shownOf>>
-    /\ UNCHANGED <<moving, ai, home>>
+    /\ UNCHANGED <<moving, ai, home, follow>>
     /\ Did(a, "off")
 PassKey(a) == PassWith(a, a \in Passes)
 
-\* Another tab is selected while no menu shows (a click on its tab, Command-Left/Right, a number key).
+\* Another tab is selected by a click while no menu shows.
 SelectAI(a) ==
     /\ phase \notin Shows
     /\ ai' = a
     /\ home' = a
     /\ chosen' = None
-    /\ UNCHANGED <<phase, hovered, moving, decided, keyed, shownOf, menuAI>>
+    /\ UNCHANGED <<phase, hovered, moving, decided, keyed, shownOf, menuAI, follow>>
     /\ Did("select", "off")
 
 \* The system takes the pointer: a held menu closes; the tab's move ends; an open menu stays.
@@ -275,13 +302,13 @@ Move == \E at \in Places, way \in Ways : MoveTo(at, way)
 Lift == \E at \in Places : LiftAt(at)
 Key == \E k \in Keys : KeyPress(k)
 Command == \E k \in {"up", "down"} : CmdKey(k)
-AIStep == \E d \in {"left", "right"} : AIKey(d)
-Select == \E a \in AIs : SelectAI(a)
+TabStep == (\E d \in {"left", "right"} : TabKey(d)) \/ (\E t \in Tabs : TabTo(t)) \/ Release
+Select == \E a \in Tabs : SelectAI(a)
 Pass == \E a \in Actions : PassKey(a)
 
 NextWithPass(P, M, L, K, C, A, F, B) == ((P \/ M \/ L \/ K \/ Cancel) /\ F) \/ C \/ A \/ Select \/ B
 NextWithAll(P, M, L, K, C, A, F) == NextWithPass(P, M, L, K, C, A, F, Pass)
-NextWithCommand(P, M, L, K, C) == NextWithAll(P, M, L, K, C, AIStep, Follow)
+NextWithCommand(P, M, L, K, C) == NextWithAll(P, M, L, K, C, TabStep, Follow)
 NextWith(P, M, L, K) == NextWithCommand(P, M, L, K, Command)
 Next == NextWith(Press, Move, Lift, Key)
 Spec == Init /\ [][Next]_vars
@@ -294,10 +321,12 @@ TypeOK ==
     /\ decided \in BOOLEAN
     /\ keyed \in BOOLEAN
     /\ shownOf \in [AIs -> Rows]
-    /\ ai \in AIs /\ home \in AIs /\ menuAI \in AIs \cup {None}
-    /\ last.op \in {"init", "press", "move", "side", "lift", "cancel", "select"} \cup Keys \cup CmdOps \cup AIOps \cup Actions
-    /\ last.at \in Places /\ last.from \in Phases /\ last.decided \in BOOLEAN /\ last.lit \in Rows \cup {None}
-    /\ last.shown \in [AIs -> Rows] /\ last.keyed \in BOOLEAN /\ last.ai \in AIs /\ last.home \in AIs
+    /\ ai \in Tabs /\ home \in Tabs /\ menuAI \in AIs \cup {None} /\ follow \in BOOLEAN
+    /\ last.op \in {"init", "press", "move", "side", "lift", "cancel", "select", "release"} \cup Keys \cup CmdOps \cup
+                   TabOps \cup Actions
+    /\ last.at \in Places \cup Tabs /\ last.from \in Phases /\ last.decided \in BOOLEAN /\ last.lit \in Rows \cup {None}
+    /\ last.shown \in [AIs -> Rows] /\ last.keyed \in BOOLEAN /\ last.ai \in Tabs /\ last.home \in Tabs
+    /\ last.follow \in BOOLEAN
 
 \* Only a click on the selected AI's tab, with no menu up, opens the menu.
 OpensOnlyOnTheActiveTab == last.op = "press" /\ last.from \in {"closed", "tabmove"} /\ phase \in Shows => last.at = "active"
@@ -326,9 +355,10 @@ ArrowsClampUnlessWrap ==
     last.op \in Arrows /\ last.from = "open" =>
         hovered = Stepped(last.lit, IF last.op \in {"down", "cmddown"} THEN "down" ELSE "up")
 
-\* Command-Up or Command-Down on a closed menu opens it, keyed, with the shown session lit ("so i know which session
-\* i'm using").
-CommandOpensOnTheShown == last.op \in CmdOps /\ last.from = "closed" => phase = "open" /\ keyed /\ hovered = shownRow
+\* Command-Up or Command-Down on a closed menu, on an AI's tab, opens it, keyed, with the shown session lit ("so i know
+\* which session i'm using").
+CommandOpensOnTheShown ==
+    last.op \in CmdOps /\ last.from = "closed" /\ last.ai \in AIs => phase = "open" /\ keyed /\ hovered = shownRow
 
 \* The session shown changes only by a pick, in the selected AI's tab alone: Enter on the lit row, or a lift on a row.
 \* Moving the light, or the menu to another AI, never does.
@@ -343,24 +373,40 @@ EscapeRestores ==
     last.op = "esc" /\ last.from = "open" =>
         phase = "closed" /\ hovered = None /\ ~keyed /\ shownOf = last.shown /\ ai = last.home
 
-\* The menu always drops from the selected AI's tab.
-MenuUnderTheSelectedAI == phase \in Shows => menuAI = ai
+\* The menu always drops from the selected tab, an AI's.
+MenuUnderTheSelectedAI == phase \in Shows => menuAI = ai /\ ai \in AIs
 
-\* Left or Right on the open menu selects the AI tab that way and the menu stays open, keyed, that AI's shown session
-\* lit; unless WrapAIs, on the first AI Left, and on the last Right, changes nothing.
-AIStepClampsUnlessWrap ==
-    LET d == IF last.op = "aileft" THEN "left" ELSE "right" IN
-    last.op \in AIOps /\ last.from = "open" =>
-        /\ phase = "open"
-        /\ IF AtEnd(last.ai, d)
-             THEN ai = last.ai /\ hovered = last.lit /\ keyed = last.keyed
-             ELSE ai = NextAI(last.ai, d) /\ keyed /\ hovered = shownOf[ai]
+\* A Command tab key selects its tab as it always does: Command-Left/Right the tab beside, stopping at the ends; no
+\* session changes anywhere.
+TabKeyIsStandard ==
+    last.op \in TabOps =>
+        /\ ai = last.at /\ shownOf = last.shown
+        /\ last.op = "tableft" => last.at = Beside(last.ai, "left")
+        /\ last.op = "tabright" => last.at = Beside(last.ai, "right")
+
+\* The menu follows a tab key that found it open, or followed since: under the tab selected when it is an AI's, keyed,
+\* its shown session lit; none on the terminal. Otherwise (not following, or FollowsTabStep off) a tab key that changes
+\* the selection leaves no menu.
+MenuFollowsTheTab ==
+    last.op \in TabOps /\ ai # last.ai =>
+        IF FollowsTabStep /\ (last.from = "open" \/ last.follow) /\ ai \in AIs
+          THEN phase = "open" /\ keyed /\ hovered = shownOf[ai] /\ menuAI = ai /\ follow
+          ELSE phase = "closed" /\ menuAI = None
+
+\* A tab key that finds no menu open and is not following opens none and starts no following.
+NoFollowUnasked == last.op \in TabOps /\ last.from # "open" /\ ~last.follow => phase = "closed" /\ ~follow
+
+\* Following lasts until Command is let go: a tab key that finds the menu open or following, wherever it lands, keeps it.
+FollowLastsWhileHeld ==
+    /\ last.op \in TabOps /\ (last.from = "open" \/ last.follow) /\ FollowsTabStep => follow
+    /\ last.op = "release" => ~follow
 
 \* An open menu is modal for keys: any other key leaves it open with the same light.
 OpenIsModal == last.op = "other" /\ last.from = "open" => phase = "open" /\ hovered = last.lit
 
-\* Only Enter, Escape, a press off the rows and a listed window action close an open menu: every other binding is taken.
-OnlyListedLeave == last.from = "open" /\ phase = "closed" => last.op \in {"enter", "esc", "press"} \cup Passes
+\* Only Enter, Escape, a press off the rows, a listed window action and a tab key close an open menu: every other
+\* binding is taken.
+OnlyListedLeave == last.from = "open" /\ phase = "closed" => last.op \in {"enter", "esc", "press"} \cup Passes \cup TabOps
 
 \* A listed action on the open menu closes it on the AI it was under, nothing picked, every session as it was but the
 \* new one new_session shows there; an unlisted one leaves the menu as it was.

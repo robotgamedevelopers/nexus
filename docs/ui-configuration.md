@@ -257,6 +257,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `zoom_step` | `0.1` |
 | `zoom_min` | `0.5` |
 | `zoom_max` | `2` |
+| `sessions_kept_per_tab` | `4` (how many sessions an AI's tab keeps the contents of after switching away from them, by Command-N, Command-W's fall-back or the session menu, so that switching back shows them in the same frame, the least recently left going first; 0 to 64, 0 keeps none. Glenn, 2026-12-04: "the old session should maintain its contents so i can switch to it instantly.") |
 | `default_zoom_desktop` | `1` |
 | `default_zoom_mobile` | `0.8` |
 | `tablet_edge` | `20` |
@@ -371,8 +372,8 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `dismiss` | `"Escape"` |
 | `previous` | `"ArrowUp"` |
 | `next` | `"ArrowDown"` |
-| `previous_ai` | `"ArrowLeft"`: with the session menu open, the AI tab before (past other tabs; at the first, nothing, unless `ui_flags.session_menu_wrap_ais`), its menu open with its shown session lit |
-| `next_ai` | `"ArrowRight"`: the same, the AI tab after |
+| `history_previous` | `"ArrowUp"`: in an AI tab's empty prompt, the newest prompt the person sent in the session the tab shows; while the prompt holds a recalled entry, unedited, the one before it, stopping at the oldest (prompt history, `ui_flags.prompt_history`) |
+| `history_next` | `"ArrowDown"`: while browsing the prompt history, the one after, and past the newest the empty prompt |
 
 ## ui_flags
 
@@ -385,8 +386,11 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `notification_sound` | `true` (the system's notification sound with each notification on macOS, Windows and Linux; `false` keeps it quiet) |
 | `notification_when_active` | `true` (a banner and sound while nexus is the active app too; off, a notice posted while nexus is active shows no banner and plays no sound, and waits in macOS's notification list, the Linux desktop's history, or behind the Windows notification-area icon) |
 | `session_menu_wrap_sessions` | `false` (Up and Down, plain or with Command, stop at the top and bottom rows of the open session menu; `true` wraps round. Glenn, 2026-12-04: "up/down might not wrap either, i'll have to see how it feels. maybe it should not wrap. yes.") |
-| `session_menu_wrap_ais` | `false` (with the session menu open, Left on the first AI tab and Right on the last do nothing; `true` wraps round. Glenn, 2026-12-04: "Do not wrap the selection left/right in the tab group for AIs") |
+| `session_menu_repeats` | `true` (with the session menu open, a held Up or Down keeps stepping on the key's repeat, stopping at the ends; `false` steps once a press. Glenn, 2026-12-04: "repeats don't work in session menu up/down") |
+| `session_menu_follows_tab_step` | `true` (with the session menu open, a Command tab key, Command-Left/Right or Command-1/2/3, selects its tab as always and the menu follows: under the tab when it is an AI's, its shown session lit, none on any other tab, for as long as Command stays held; `false` closes the menu on those keys instead. Glenn, 2026-12-04: "holding cmd, if you go left/right, and you already have an ai session menu open, for each AI tab you select, open its session menu too when selected. close when not selected. stick with standard cmd-left/right behavior (all tab groups)"; "when i go cmd-1/2/3, if i have had a session menu up, and have not let go of cmd, and the tab selected is an AI, open its session menu. thx") |
 | `archive_clean_session_without_asking` | `true` (Command-W on a session nothing went into, as far as the window can tell: no entry but notices, nothing queued or held, nothing typed in the prompt, archives it at once with the close cue and no question; anything in it and Command-W asks "Archive session?". `false` always asks. Glenn, 2026-12-04: "When is the cmd-w on dirty not going to prompt?" / "on not dirty.") |
+| `prompt_history` | `true` (Up and Down in an AI tab's empty prompt step through what the person sent in the session the tab shows, newest first: the prompts the server still queues, then the person's messages of the transcript, a run of one text once; no wrap at either end, and a press that changes nothing plays nothing. Editing the recalled text, deleting it, sending it, moving the caret in a multi-line entry, Escape, or another tab or session ends the browse, and Up and Down move the caret again. A recall starts only from an empty prompt, so it never replaces a draft. Nothing is stored. `false`: Up and Down are only the caret's. Glenn, 2026-12-04: "In the prompt window, if the prompt is empty, can you plesae make up/down select through a list (with repeat) of things I have typed", "history is per-AI tab, per-session.") |
+| `prompt_history_repeat` | `true` (a held Up or Down steps on the OS's key repeat; `false`, one step per press) |
 | `overlay_blur` | `false` |
 | `overlay_accessory` | `true` |
 | `protect_overlay_focus` | `true` |
@@ -482,6 +486,8 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `cancel` | `"Cancel"` |
 | `logout_confirmation` | `"Sign {ai} out of {account}? This deletes its saved login."` |
 | `logout_failed` | `"Could not sign out. Your account is unchanged."` |
+| `session_new_prompt` | `"Let's begin"` (the prompt the window sends by itself to a session Command-N made, first, as if typed and sent: it shows as the person's message and names no session; `""` sends nothing) |
+| `session_unnamed` | `"new session"` (the name a session has in its AI's session menu until it has one: the person's `/name`, the harness's, or the person's first typed prompt) |
 | `no_linked_accounts` | `"No accounts are linked to this AI."` |
 | `no_signed_in_account` | `"{ai} has no signed-in account."` |
 | `sign_in_another` | `"Sign in to another account…"` |
@@ -561,12 +567,9 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `sign_in_code_hint` | `"Paste the code here"` |
 | `vault_title` | `"Secrets"` |
 | `vault_enter_value` | `"Enter the value, then press Return to save."` |
-| `vault_saving` | `"Saving…"` |
-| `vault_opening` | `"Opening…"` |
 | `vault_save_failed` | `"Could not save. Press Return to retry."` |
 | `vault_unavailable` | `"The vault is unavailable. Close and try again."` |
 | `vault_failed` | `"The vault request failed."` |
-| `vault_saved` | `"Saved."` |
 | `vault_empty` | `"No stored secrets. Use /secrets set NAME to add one."` |
 
 A paste of 4 KiB of text or more, a clipboard image, a clipboard file, and a

@@ -201,6 +201,13 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(notice_tray_walk PRIVATE ${warnings})
     add_dependencies(model_checks notice_tray_walk)
 
+    # The prompt's history (src/prompt_history.h, header only), for PromptHistoryTrace.tla.
+    add_executable(prompt_history_walk prompt_history_walk.cpp)
+    target_include_directories(prompt_history_walk PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(prompt_history_walk PRIVATE nexus_model)
+    target_compile_options(prompt_history_walk PRIVATE ${warnings})
+    add_dependencies(model_checks prompt_history_walk)
+
     # The find bar's cursor over a growing transcript (src/transcript_find.h), for FindCursorTrace.tla: its one source
     # file over the model alone, so the model shards (no window logic, no Prax) build it too.
     add_executable(find_walk find_walk.cpp ${PROJECT_SOURCE_DIR}/src/transcript_find.cpp)
@@ -843,16 +850,16 @@ tlc_test(tlc_account_menu_trace_faulty_sideways_rejected AccountMenuTrace Accoun
 
 # The session menu's one gesture (src/session_menu.h): SessionMenu.tla on three rows, every property.
 tlc_test(tlc_session_menu_spec SessionMenu SessionMenu.cfg pass)
-# The same with both wraps on (ui_flags session_menu_wrap_sessions and session_menu_wrap_ais; shipped off).
+# The same with the other settings: the rows wrap (ui_flags session_menu_wrap_sessions; shipped off) and the menu does not
+# follow a Command tab key (session_menu_follows_tab_step; shipped on).
 tlc_test(tlc_session_menu_spec_wrap SessionMenu SessionMenuWrap.cfg pass)
 # Its reversed witnesses: a click that leaves no menu open (the press-and-hold menu it replaced), a press on any tab
 # that opens it, a sideways move that keeps it, a slide across a row after the press went down that moves the tab, an
 # Escape that keeps it, arrows that wrap or clamp against the setting, a press off the rows that keeps it; and for Command-Up/Down, a
 # step that shows the session at once, a menu opened with its top row lit, an Escape that picks, a key that closes the
-# menu and goes on, and a keyed menu that loses its light to the pointer; for Left/Right, a menu left under the old tab,
-# a clamp with the wrap on and a wrap with it off, an Escape that stays on the AI; for the bindings that pass, every
-# binding passing, a listed one swallowed, and one that goes home first. The arrows likewise: a clamp with the wrap on,
-# a wrap with it off.
+# menu and goes on, and a keyed menu that loses its light to the pointer; for the Command tab keys, a menu left open on
+# the terminal, following that ends there, a session switched in the tab left behind, a menu opened unasked; for the
+# bindings that pass, every binding passing and a listed one swallowed.
 foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpens;OpensOnlyOnTheActiveTab"
         "sideways_keeps;SidewaysKeeps;SidewaysIsTheTabsMove" "decided_moves;DecidedMoves;DecidedStaysTheMenu"
         "escape_keeps;EscapeKeeps;EscapeCloses" "arrows_clamp;ArrowsClamp;ArrowsClampUnlessWrap"
@@ -860,10 +867,10 @@ foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpe
         "outside_keeps;OutsideKeeps;PressOffTheRowsCloses" "command_switches;CommandSwitches;ShownOnlyByPick"
         "command_opens_top;CommandOpensTop;CommandOpensOnTheShown" "escape_picks;EscapePicks;EscapeRestores"
         "other_closes;OtherCloses;OpenIsModal" "keyed_loses;KeyedLoses;KeyedAlwaysLit"
-        "ai_leaves_menu;AILeavesMenu;MenuUnderTheSelectedAI" "ai_clamps;AIClamps;AIStepClampsUnlessWrap"
-        "ai_wraps;AIWraps;AIStepClampsUnlessWrap"
-        "escape_stays_on_ai;EscapeStaysOnAI;EscapeRestores" "unlisted_passes;UnlistedPasses;OnlyListedLeave"
-        "pass_swallowed;PassSwallowed;PassClosesOnTheAI" "pass_goes_home;PassGoesHome;PassClosesOnTheAI")
+        "follow_stays_on_terminal;FollowStaysOnTerminal;MenuUnderTheSelectedAI"
+        "follow_forgets;FollowForgets;FollowLastsWhileHeld" "follow_switches;FollowSwitches;TabKeyIsStandard"
+        "follow_unasked;FollowUnasked;NoFollowUnasked" "unlisted_passes;UnlistedPasses;OnlyListedLeave"
+        "pass_swallowed;PassSwallowed;PassClosesOnTheAI")
     list(GET w 0 name)
     list(GET w 1 module)
     list(GET w 2 property)
@@ -871,13 +878,14 @@ foreach(w "click_closes;ClickCloses;AClickLeavesItOpen" "any_tab_opens;AnyTabOpe
              PROPERTY ${property})
 endforeach()
 # Its code traces, each a behaviour of SessionMenu.tla; and a gesture that keeps the menu on a sideways move, one whose
-# click leaves no menu open, and a host that shows the session Command-Up/Down lights at once, rejected (no step of the
+# click leaves no menu open, a host that shows the session Command-Up/Down lights at once, a gesture whose following
+# ends on the terminal, and an open menu that lets every binding through, rejected (no step of the
 # spec reaches its next state: a deadlock).
 foreach(seed 1 2 3 4 5)
     tlc_test(tlc_session_menu_trace_seed_${seed} SessionMenuTrace SessionMenuTrace.cfg pass SEED ${seed} STEPS 1000
              SESSIONMENUWALK)
 endforeach()
-foreach(fault sideways click command escape pass)
+foreach(fault sideways click command follow pass)
     tlc_test(tlc_session_menu_trace_faulty_${fault}_rejected SessionMenuTrace SessionMenuTrace.cfg deadlock SEED 1
              STEPS 1000 SESSIONMENUWALK FAULTY ${fault})
 endforeach()
@@ -1055,13 +1063,28 @@ tlc_test(tlc_tab_sessions_witness_first TabSessions witnesses/WTabSessionsFirst.
 tlc_test(tlc_tab_sessions_witness_lost TabSessions witnesses/WTabSessionsLost.cfg action PROPERTY NewIsShown)
 tlc_test(tlc_tab_sessions_witness_stuck TabSessions witnesses/WTabSessionsStuck.cfg action PROPERTY WaitEnds)
 tlc_test(tlc_tab_sessions_witness_oldest TabSessions witnesses/WTabSessionsOldest.cfg action PROPERTY NeighbourShown)
+# Command-W on the new page before its session came (CloseNew): with no other window making sessions, the closed page's
+# session never shown, archived once, only it; witnesses: the wait kept (shown when it comes), the create forgotten
+# (never archived), the archive sent at every state, an archived session given way to.
+tlc_test(tlc_tab_sessions_own TabSessions TabSessionsOwn.cfg pass)
+tlc_test(tlc_tab_sessions_witness_late TabSessions witnesses/WTabSessionsLate.cfg invariant PROPERTY NeverShowsClosed)
+tlc_test(tlc_tab_sessions_witness_forget TabSessions witnesses/WTabSessionsForget.cfg action PROPERTY ArchiveSent)
+tlc_test(tlc_tab_sessions_witness_again TabSessions witnesses/WTabSessionsAgain.cfg invariant PROPERTY ArchiveOnce)
+tlc_test(tlc_tab_sessions_witness_show TabSessions witnesses/WTabSessionsShow.cfg invariant PROPERTY ShownNotArchived)
+# Command-N's opening prompt (Open, Type; sync::PageQueue): witnesses: the typed prompts sent before it, it sent again
+# at a later state, a pick that sends one, a wait that ends with the session and sends none.
+tlc_test(tlc_tab_sessions_witness_early TabSessions witnesses/WTabSessionsEarly.cfg invariant PROPERTY OpeningFirst)
+tlc_test(tlc_tab_sessions_witness_twice TabSessions witnesses/WTabSessionsTwice.cfg invariant PROPERTY OpeningOnce)
+tlc_test(tlc_tab_sessions_witness_pickopens TabSessions witnesses/WTabSessionsPickOpens.cfg invariant
+         PROPERTY OpeningOnlyNew)
+tlc_test(tlc_tab_sessions_witness_noopening TabSessions witnesses/WTabSessionsNoOpening.cfg action PROPERTY OpeningSent)
 foreach(seed 1 2 3)
     tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
-             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 400)
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 600)
 endforeach()
 foreach(fault new first)
     tlc_test(tlc_tab_sessions_trace_faulty_${fault}_rejected TabSessionsTrace TabSessionsTrace.cfg deadlock
-             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 400 FAULTY ${fault})
+             SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
 
 # The helper that reads a Windows terminal tab's foreground process inside WSL2 (src/wsl_foreground.h,
@@ -1298,8 +1321,11 @@ tlc_test(tlc_window_account_picker_focus AccountPicker AccountPickerFocus.cfg pa
 # per rule: the first version of PR 721 (a stop shown idle from the press), a goal kept past its refusal, a sent bubble
 # kept past the server's state. Bound to FrameHost by tests/window/pressed_look_walk.cpp.
 tlc_test(tlc_pressed_look_spec PressedLook PressedLook.cfg pass WORKERS 4)
+# Command-N's page: the AI shown at work until its create is answered; witnesses: the old session's look on the page,
+# the loading look kept past the answer.
 foreach(row "stop_grey;StopGrey;GreyFromServerIdle" "goal_sticky;GoalSticky;GoalClears"
-            "send_stays;SendStays;PressEndsWhenHeld")
+            "send_stays;SendStays;PressEndsWhenHeld" "pending_grey;PendingGrey;PendingIsActive"
+            "pending_stays;PendingStays;PendingEndsWhenHeard")
     list(GET row 0 name)
     list(GET row 1 cfg)
     list(GET row 2 property)
@@ -1530,6 +1556,21 @@ foreach(fault stale keepicon)
     tlc_test(tlc_notice_tray_trace_faulty_${fault} NoticeTrayTrace NoticeTrayTrace.cfg invariant PROPERTY TraceMatches
              SIMPLEWALK notice_tray_walk DATA NoticeTrayTraceData SEED 1 STEPS 400 FAULTY ${fault})
 endforeach()
+
+# The prompt's history (src/prompt_history.h, models/PromptHistory.tla): the spec, its four reversed witnesses (a recall
+# over a draft, Up past the oldest, a browse kept through an edit, the oldest wrapping to the newest), the code's walks
+# on three seeds, and the walk of the host that tells the history a draft is empty rejected.
+tlc_test(tlc_prompt_history_spec PromptHistory PromptHistory.cfg pass)
+tlc_test(tlc_prompt_history_overwrite PromptHistory witnesses/WPromptHistoryOverwrite.cfg action PROPERTY NeverOverDraft)
+tlc_test(tlc_prompt_history_range PromptHistory witnesses/WPromptHistoryRange.cfg invariant PROPERTY InRange)
+tlc_test(tlc_prompt_history_edit PromptHistory witnesses/WPromptHistoryEdit.cfg invariant PROPERTY EditEnds)
+tlc_test(tlc_prompt_history_wrap PromptHistory witnesses/WPromptHistoryWrap.cfg action PROPERTY NoWrap)
+foreach(seed 1 2 3)
+    tlc_test(tlc_prompt_history_trace_${seed} PromptHistoryTrace PromptHistoryTrace.cfg pass SIMPLEWALK prompt_history_walk
+             DATA PromptHistoryTraceData SEED ${seed} STEPS 600)
+endforeach()
+tlc_test(tlc_prompt_history_trace_faulty_overwrite PromptHistoryTrace PromptHistoryTrace.cfg invariant PROPERTY TraceMatches
+         SIMPLEWALK prompt_history_walk DATA PromptHistoryTraceData SEED 1 STEPS 400 FAULTY overwrite)
 
 tlc_test(tlc_find_cursor_spec FindCursor FindCursor.cfg pass WORKERS 4)
 tlc_test(tlc_find_cursor_ordinal FindCursor witnesses/WFindOrdinal.cfg action PROPERTY Stable)

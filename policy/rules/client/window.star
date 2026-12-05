@@ -248,6 +248,8 @@ _MODAL_DEFAULTS = {
     "fields": [],
     "buttons": [],
     "own_cue": False,
+    "cancel_cue": True,
+    "open_cue": False,
     # The title is centred across the card (Glenn, 2026-12-04: "CENTER THE TITLE HORIZONTALLY"); "left" is the other.
     "title_align": "center",
 }
@@ -257,7 +259,10 @@ def _modals(config):
     sign_out = text.get("sign_out_title", "Log out")
     declared = {
         # Command-W on an AI's tab (Glenn, 2026-12-04: "Archive session?", "press enter, yes. cancel no.").
-        "archive_session": {"title": "Archive session?", "action": "archive_session", "own_cue": True},
+        # It shows with a cue of its own, the close cue's higher note (open_cue; Glenn, 2026-12-04: "or possibly, play the
+        # sound when it shows?", "the higher pitched on", "then the exit sound makes sense"), so backing out has
+        # something to answer.
+        "archive_session": {"title": "Archive session?", "action": "archive_session", "own_cue": True, "open_cue": True},
         # /logout: which account, in the question alone.
         "logout": {"title": sign_out + " of {account}?", "action": "logout"},
     }
@@ -360,9 +365,10 @@ _HELP_SECTIONS = [
 _HELP_GROUPS = [
     {"title": "Essentials", "items": ["overlay", "escape", "help", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "stop", "hide_mode", "account_switch", "account_shortcut", "account_picker_shortcut",
-               "picker", "complete", "limit_account", "limit_model", "scroll_page", "scroll_top", "scroll_bottom",
-               "find_open", "find_next", "find_previous", "find_bar_step", "find_bar_close"]},
+     "items": ["model", "effort", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
+               "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page",
+               "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
+               "find_bar_close"]},
     {"title": "Sound", "items": ["/quiet", "/loud"]},
     {"title": "Prompt",
      "items": ["hold", "send_now", "force_send", "newline", "clear_draft", "quote_click", "select_edge", "word_move",
@@ -581,6 +587,11 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     row("find_bar_close", bar.get("close", []), "Close find")
     # Editing the prompt: the text area's own keys, and the bindings that act on the draft.
     row("newline", ["Shift+Enter"], "New line")
+    # The prompt's history: in an empty prompt, Up recalls what was sent in this session, Down goes back (ui_flags
+    # prompt_history; Glenn, 2026-12-04: "make up/down select through a list (with repeat) of things I have typed").
+    if config.get("ui_flags", {}).get("prompt_history", True):
+        row("prompt_history", [ui_keys.get("history_previous", "ArrowUp"), ui_keys.get("history_next", "ArrowDown")],
+            "Prompt history (empty prompt)")
     row("clear_draft", config.get("clear_draft_keys", ["Command+Backspace", "Command+Delete"]), "Clear prompt, queue and attachments")
     edge = _by_value(config.get("prompt_selection_shortcuts", {"Command+Shift+ArrowLeft": "start", "Command+Shift+ArrowRight": "end"}))
     row("select_edge", edge.get("start", []) + edge.get("end", []), "Select to start or end")
@@ -733,8 +744,9 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
 # have the menu open for the AI session menu, cmd-N should work". new_session makes a new session of that AI and shows
 # it; archive_session asks to archive the session lit in the menu (the archive_session modal); help opens the help;
 # select_tab is the tab keys, tab_navigation (Command-Left/Right) and the tab_1 to tab_10 keys (Command-1/2/3...), which
-# select their tab as with no menu (Glenn, 2026-12-04: "When the menu is open for an AI tab session, cmd-left/right goes
-# left right (ignoring the menu), and cmd-1/2/3 just selects (again ignoring the menu)."). Every other key (typing, the other bindings) is the open menu's and does nothing (src/view.cpp routeSessionMenu;
+# select their tab as always; the menu follows them to an AI's tab while Command is held (ui_flags
+# session_menu_follows_tab_step, src/view.cpp followSessionMenu), and they close it when that is off. Every other key
+# (typing, the other bindings) is the open menu's and does nothing (src/view.cpp routeSessionMenu;
 # models/SessionMenu.tla PassKey, OnlyListedLeave). A fork replaces the list with session_menu_passes in its config.
 _SESSION_MENU_PASSES = ["new_session", "archive_session", "help", "select_tab"]
 

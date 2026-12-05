@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 
 #include "model.h"
 #include "sync/hub.h"
@@ -16,7 +17,9 @@ bool newSession(const Sessions& state, std::string_view ai, SessionId shown, Ses
     };
     if (ai == kPrimaryChat) return refuse("The primary conversation is one session.");
     if (shown == 0 || ai.empty()) return refuse("This tab shows no session to make another of yet.");
-    if (awaiting != 0) return refuse("A new session with " + std::string(ai) + " is being made.");
+    // A second press while the new one is on its way makes none, and says nothing: its page and prompt are there
+    // already (Glenn, 2026-12-04: "Do not even show \"a new session with rowan is being made\"").
+    if (awaiting != 0) return refuse(std::string());
     if (state.sessions().size() >= Limits{}.sessions)
         return refuse("nexus keeps at most " + std::to_string(Limits{}.sessions) + " sessions open; close one first.");
     SessionId highest = shown;
@@ -52,25 +55,31 @@ std::string shortName(std::string_view text) {
     return {};
 }
 
-std::string sessionLabel(const SessionView& view) {
+std::string sessionLabel(const SessionView& view, const SessionWords& words) {
+    const std::string opening = words.opening.empty() ? std::string() : shortName(words.opening);
     for (const std::string* name : {&view.info.name, &view.info.harnessName, &view.info.promptName})
-        if (!name->empty()) return *name;
-    // A session from before names: its first prompt the state holds that is not a slash command (a /name typed to a
-    // build that did not know it went to the AI as a prompt, and is no name).
+        if (!name->empty() && !(name == &view.info.promptName && !opening.empty() && *name == opening)) return *name;
+    // A session from before names, or one an older server named from the opening prompt: its first prompt the state
+    // holds that is not a slash command (a /name typed to a build that did not know it went to the AI as a prompt, and
+    // is no name), past the opening prompt if that came first.
+    bool first = view.first == 0;
     for (const auto& entry : view.entries) {
         if (entry->kind != EntryKind::Person) continue;
+        const bool wasFirst = std::exchange(first, false);
+        if (wasFirst && !words.opening.empty() && entry->text == words.opening) continue;
         const auto start = entry->text.find_first_not_of(" \t\r\n");
         if (start != std::string::npos && entry->text[start] == '/') continue;
         if (auto name = shortName(entry->text); !name.empty()) return name;
     }
-    return "new session";
+    return words.unnamed;
 }
 
-std::vector<SessionRow> sessionRows(const Sessions& state, std::string_view ai, SessionId shown) {
+std::vector<SessionRow> sessionRows(const Sessions& state, std::string_view ai, SessionId shown,
+                                    const SessionWords& words) {
     std::vector<SessionRow> rows;
     if (ai.empty() || ai == kPrimaryChat) return rows;
     for (const auto& s : state.sessions())
-        if (s->info.aiName == ai) rows.push_back(SessionRow{s->id, sessionLabel(*s), s->activity, s->id == shown});
+        if (s->info.aiName == ai) rows.push_back(SessionRow{s->id, sessionLabel(*s, words), s->activity, s->id == shown});
     std::sort(rows.begin(), rows.end(), [](const SessionRow& a, const SessionRow& b) { return a.id > b.id; });
     return rows;
 }

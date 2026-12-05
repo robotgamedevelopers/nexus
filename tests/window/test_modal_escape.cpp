@@ -357,7 +357,7 @@ void modalCues() {
             w.heard.clear();
         };
         // Archiving closes a session: its own cue (own_cue), the close cue, instead of the accept cue.
-        const Chirp accepted = std::string(id) == "archive_session" ? w.view.windowApp.surface.closeChirp : confirm;
+        const Chirp accepted = std::string(id) == "archive_session" ? w.view.windowApp.surface.sessionCloseChirp : confirm;
         open();
         w.enter();
         once(w, accepted, "Enter");

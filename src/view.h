@@ -36,6 +36,7 @@
 
 #include "account_menu.h"
 #include "session_menu.h"
+#include "prompt_history.h"
 #include "attachments.h"
 #include "account_picker.h"
 #include "chat_markdown.h"
@@ -316,10 +317,13 @@ struct SessionMenuRow {
 struct SessionMenuView {
     SessionMenuGesture gesture;
     std::size_t tab = ~std::size_t(0);          // the Tab::id the menu drops from, while it shows
-    std::size_t homeTab = ~std::size_t(0);
+    std::size_t homeTab = ~std::size_t(0);      // the Tab::id it first opened on: Escape goes back to it
     // The session lit when Command-W passed through the open menu (session_menu_passes): the archive asks about it, not
     // the session shown; read once by the binding, in the same round. 0: none.
-    std::uint64_t archiveRow = 0;      // the Tab::id it first opened on: Escape goes back to it
+    std::uint64_t archiveRow = 0;
+    // A Command tab key found the menu open, or following (routeSessionMenu): its select_tab binding, in this round,
+    // carries the menu to the tab it selects (followSessionMenu).
+    bool followStep = false;
     std::vector<SessionMenuRow> rows;           // the rows it opened with, newest first
     SessionMenuLayout layout;                   // as the last round laid it out, for the pointer and the keys
     MenuBox anchor;                             // the highlight it drops from, as the press found it
@@ -492,8 +496,19 @@ struct View {
     void chirp(const Chirp& cue) const {
         if (!lockScreen && playChirp) playChirp(cue);
     }
+    // A tab or an AI session closed: the one request of the close cue, `sounds.session_close` (Glenn, 2026-12-04: "we should
+    // have a sound for cmd-w, same for on tabs when closed, and AI session when closed. iconic, for closing a session,
+    // and distinct from other sounds."). Called once per close, on the press that closes it and before the work: the
+    // close key's CloseTab (view.cpp) and an archive answered yes (FrameHost's archiveSession). A close that a dialog
+    // accepted plays this in place of the dialog's accept cue, never both; a dialog backed out of plays `cancel` alone.
+    void chirpClosed() const { chirp(windowApp.surface.sessionCloseChirp); }
+    // Command-N made a new session: the one request of `sounds.session_new`, once, on the press, before the create goes
+    // (FrameHost's newSession; Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone", "chick-ah").
+    void chirpNewSession() const { chirp(windowApp.surface.sessionNewChirp); }
     AccountMenuView accounts;
     SessionMenuView sessionMenu;
+    // The prompt's history browse (prompt_history.h): Up and Down in an empty AI prompt (routePromptHistory).
+    PromptHistory promptHistory;
     // What the menu shows, decided from the server's state (frame_host.cpp). Unset, there is no menu and the commands
     // say why.
     // The active AI's menu rows (its signed-in accounts and the sign-in row); none while it has no accounts, the link is
@@ -749,6 +764,8 @@ struct View {
     // the server holds it clean, or every entry from its transcript's start is a notice and nothing is queued). False
     // when it cannot tell (not in the state); unset, always false. For Command-W's no-question archive.
     std::function<bool(std::uint64_t)> sessionLooksClean;
+    // Command-W on a new session's page the server has not made yet: closed at once (FrameHost); false for none.
+    std::function<bool()> closeNewSession;
     std::function<void()> closeSession;         // /close confirmed on an AI's tab: a close of the session it shows,
                                                 // for the server to decide (sync/client.h closeActions); unset, none
     // With a server: the AI's text still growing in the session an AI's tab (by Tab::id) shows, the open entry
@@ -1120,6 +1137,13 @@ void quoteIntoPrompt(View& view, PrUi* ui, std::string_view text, bool atCaret);
 // The active tab's draft as the prompt shows it (prompt_quotes.h), made again when the draft changed.
 const PromptShown& promptShownOf(View& view, const std::string& draft);
 bool routePromptPointer(View& view, PrUi* ui, const PrAppEvent& event);
+// The prompt's history (prompt_history.h), ahead of the text area: true when the key was the history's. In an AI tab
+// whose prompt has the focus, with no menu, modal, find bar or picker over it (FrameHost::route has taken those first),
+// ui_keys history_previous (Up) in an empty prompt recalls the newest prompt the person sent in the session the tab
+// shows, and history_previous and history_next (Down) step through them while the prompt holds the unedited entry; the
+// text shows in the frame of the press, the caret at its end. Off with ui_flags prompt_history; a held key repeats
+// unless ui_flags prompt_history_repeat is off. The dismiss key ends a browse and goes on to what it does.
+bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event);
 // The session menu's gesture (session_menu.h), ahead of the tree: true when the event is the menu's. One click on the
 // selected AI's tab opens the menu; a sideways drag past the threshold becomes the tab's move, given to the tree as a
 // press at the origin and the movement; a click on a row, or Enter on the lit row, shows that session; Up and Down
@@ -1132,6 +1156,10 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event);
 // open one moves its light one row, wrapping. True when the menu took it. (Glenn, 2026-12-04: "OK cmd-up/down should
 // show the menu under the AI, and select it there, so i know which session i'm using".)
 bool commandSessionMenu(View& view, PrLayoutTree* tree, int step);
+// A Command tab key selected a tab (`moved`: to another one) with the session menu open, or following since such a key
+// found it open: the menu opens under the tab when it is an AI's, and none shows otherwise (ui_flags
+// session_menu_follows_tab_step; session_menu.h SessionMenuGesture::tabStep).
+void followSessionMenu(View& view, PrLayoutTree* tree, bool moved);
 // The account menu's gesture (account_menu.h), ahead of the tree, on a touch screen only (View::touchScreen):
 // true when the event is the menu's. A double tap held on the active AI's tab (the phone's AI name) opens the menu; a
 // sideways drag past the threshold becomes the tab's move, given to the tree as a press at the origin and the movement;

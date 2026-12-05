@@ -22,21 +22,25 @@
 //     is modal for keys; the pointer leaving the rows keeps a keyed menu's light (Glenn, 2026-12-04: "OK cmd-up/down
 //     should show the menu under the AI, and select it there, so i know which session i'm using", "i then press enter
 //     to select", "or esc to abort", "i want the up/down to wrap around, not clamp on sessions");
-//   - with the menu open, Left/Right select the AI tab before or after, stopping at the first and last (ui_flags
-//     session_menu_wrap_ais, shipped false: "Do not wrap the selection left/right in the tab group for AIs"), past tabs
-//     that are not an AI's, and the menu opens under it in the frame of the press with that AI's shown session lit; Enter
-//     shows it there; Escape goes back to the first tab and its session (Glenn, 2026-12-04: "OK when I have sessions
-//     select menu up, left/right should go to prev/next AI and open up the session menu for that AI OK? this creates
-//     easy nav.").
+//   - plain Left and Right are no keys of the open menu: taken, nothing moves, nothing plays (Glenn, 2026-12-04: "skip
+//     the left/right without cmd");
+//   - Command-Left/Right and Command-1/2/3 select their tab as always, across every group; with the menu open, or
+//     following since such a key found it open while Command stays held, the menu follows: under the AI's tab
+//     selected, in the frame of the press, its shown session lit, the tab cue alone; none on a terminal's tab; nothing
+//     of the menu left behind applied (Glenn, 2026-12-04: "holding cmd, if you go left/right, and you already have an ai
+//     session menu open, for each AI tab you select, open its session menu too when selected. close when not
+//     selected. stick with standard cmd-left/right behavior (all tab groups)"; "correct." to it lasting while Command
+//     is held; "when i go cmd-1/2/3, if i have had a session menu up, and have not let go of cmd, and the tab selected
+//     is an AI, open its session menu. thx"); ui_flags session_menu_follows_tab_step (shipped true) turns it off;
 //   - with the menu open, the window bindings window.star _SESSION_MENU_PASSES lists still run and close it: Command-N
-//     makes and shows a new session of the AI the menu is under, Command-W asks about the lit session, help opens, and
-//     Command-Left/Right and Command-1/2/3 select their tab as with no menu (Glenn, 2026-12-04: "even while I have the
-//     menu open for the AI session menu, cmd-N should work"; "When the menu is open for an AI tab session,
-//     cmd-left/right goes left right (ignoring the menu), and cmd-1/2/3 just selects (again ignoring the menu).");
-//     every other key is the menu's;
+//     makes and shows a new session of the AI the menu is under, Command-W asks about the lit session, help opens
+//     (Glenn, 2026-12-04: "even while I have the menu open for the AI session menu, cmd-N should work"); every other key
+//     is the menu's;
 //   - the lit first and last rows take the menu's rounded corners (Glenn, 2026-12-04: "Can you please make the AI tab
 //     session menu rounded");
 //   - Command-W asks before it archives, and the neighbour shows after; with one session it asks nothing.
+//   - every close, a terminal's tab by Command-W or a session archived by any yes, requests the close cue
+//     (sounds.session_close) exactly once; backing out of the question requests none.
 //
 // No clock (the frames' time is made up), no process, no socket, no network. `nexus_session_menu_tests --step-shot
 // FILE` draws three sessions after Command-Down to a PNG through the window's offscreen frame (src/offscreen.h).
@@ -46,9 +50,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <optional>
-#include <set>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -87,6 +92,18 @@ int failures = 0;
 constexpr double kFrame = 1.0 / 120;
 constexpr sync::SessionId kStella = 100;
 
+// A terminal's tab with no shell: it records which terminals the window holds open.
+struct FakeTerminals final : Terminals {
+    std::set<std::size_t> running;
+    bool open(std::size_t id) override { running.insert(id); return true; }
+    void close(std::size_t id) override { running.erase(id); }
+    void show(std::size_t, PrLayoutNode) override {}
+    void update(std::size_t) override {}
+    bool ended(std::size_t) override { return false; }
+    std::string title(std::size_t) override { return {}; }
+    void setTextScale(float) override {}
+};
+
 struct Window {
     PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
     PrFontSet* fonts = prFontSetCreate(nullptr);
@@ -99,6 +116,7 @@ struct Window {
     View view;
     FrameHost host;
     test::FakeLink link;
+    FakeTerminals terminals;
     double time = 1000;
     PrVec2 extent;
     // The server's sessions with rowan: id, the person's prompt in it; and stella's one session (kStella).
@@ -106,8 +124,16 @@ struct Window {
     bool withClaude = false;    // a third AI, "claude", with as many sessions as stella
     int cues = 0;               // the cues the window asked to play (view.playChirp)
     std::vector<Chirp> heard;   // and which
+    // and by name, the cue in the table it is: "close" is sounds.session_close, the close cue; "new" session_new.
+    std::vector<std::string> names;
     std::set<sync::SessionId> clean;    // rowan's sessions with nothing in them but a notice
+    // A session's whole transcript (the person's prompts), in place of its one prompt, and from which index the state
+    // carries it (its tail, as the server sends a session it holds more of than the tail keeps; 0: all of it).
+    std::map<sync::SessionId, std::vector<std::string>> history;
+    std::map<sync::SessionId, std::uint64_t> tailFrom;
     std::size_t extra = 0;      // more sessions each of stella and claude holds, besides their first
+    sync::Readiness readiness = sync::Readiness::Unknown;   // rowan's, as the server's health check last found it
+    std::map<sync::SessionId, sync::Activity> activity;     // a session's AI's, where not idle
 
     explicit Window(std::vector<std::pair<sync::SessionId, std::string>> sessions, PrVec2 size = {1600, 1000},
                     const char* idiom = "desktop")
@@ -120,14 +146,23 @@ struct Window {
         PrKitTheme theme = windowTheme(fonts, false);
         kit = prKitCreate(ui, &theme);
         view.model = &model;
+        view.terminals = &terminals;
         view.look = &look;
         view.extent = extent;
         view.idiom = idiom;
+        view.terminals = &terminals;
         host.model = &model;
         host.view = &view;
         host.ui = ui;
         host.connect(&link, "server.test");
-        view.playChirp = [this](const Chirp& cue) { ++cues; heard.push_back(cue); };
+        view.playChirp = [this](const Chirp& cue) {
+            ++cues;
+            heard.push_back(cue);
+            const auto& s = view.windowApp.surface;
+            names.push_back(&cue == &s.sessionCloseChirp ? "close" : &cue == &s.cancelChirp ? "cancel" :
+                            &cue == &s.confirmChirp ? "confirm" : &cue == &s.closeChirp ? "overlay close" :
+                            &cue == &s.sessionNewChirp ? "new" : &cue == &s.tabChirp ? "tab" : "other");
+        };
         publish();
         for (int i = 0; i < 3; ++i) frame();
         model.select_tab(tabOf("rowan"));
@@ -149,6 +184,15 @@ struct Window {
             auto v = std::make_shared<sync::SessionView>();
             v->id = id;
             v->info = {"rowan", "claude", "", "", ""};
+            if (const auto a = activity.find(id); a != activity.end()) v->activity = a->second;
+            if (const auto whole = history.find(id); whole != history.end()) {
+                v->first = tailFrom.contains(id) ? tailFrom[id] : 0;
+                for (std::size_t k = v->first; k < whole->second.size(); ++k)
+                    v->entries.push_back(std::make_shared<const sync::SessionEntry>(
+                        sync::SessionEntry{EntryKind::Person, whole->second[k], true}));
+                views.push_back(v);
+                continue;
+            }
             v->entries.push_back(std::make_shared<const sync::SessionEntry>(
                 sync::SessionEntry{clean.contains(id) ? EntryKind::Notice : EntryKind::Person, prompt, true}));
             views.push_back(v);
@@ -166,6 +210,7 @@ struct Window {
         link.state.heardMsAgo = 0;
         link.state.sessions = sync::Sessions(views);
         std::vector<sync::ServerAI> ais{{"rowan", {}}, {"stella", {}}};
+        ais[0].readiness = readiness;
         if (withClaude) ais.push_back({"claude", {}});
         link.state.sessions.setAIs(std::move(ais));
         link.state.sessions.setNextAction(link.sent.size() + 1);
@@ -260,6 +305,11 @@ struct Window {
         frame();
     }
     void commandN() {
+        pressN();
+        frame();
+    }
+    // Command-N's key events alone, no frame after them.
+    void pressN() {
         PrAppEvent e{};
         e.kind = PrAppEventKind_KeyDown;
         e.modifiers = style::kCommand;
@@ -268,7 +318,6 @@ struct Window {
         input(e);
         e.kind = PrAppEventKind_KeyUp;
         input(e);
-        frame();
     }
     // One key event of Command-Up (`up`) or Down, then a frame.
     void commandKey(PrAppEventKind kind, bool up, bool repeat = false, PrAppModifierFlags extra = 0) {
@@ -359,7 +408,29 @@ struct Window {
         if (!why.empty()) std::fprintf(stderr, "adoptLayer: %s\n", why.c_str());
         frames(2);
     }
-    void wrapBoth() { layer(R"({"ui_flags":{"session_menu_wrap_sessions":true,"session_menu_wrap_ais":true}})"); }
+    void wrapRows() { layer(R"({"ui_flags":{"session_menu_wrap_sessions":true}})"); }
+    // A key with Command held, as AppKit hands it over while Command stays down: its press (`repeat`: a held key's
+    // repeat), a frame, and no lift (AppKit sends none for a Command chord).
+    void held(PrAppKey k, PrAppKeyCode code, bool repeat = false) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.modifiers = style::kCommand;
+        e.keyboard.key = k;
+        e.keyboard.code = code;
+        e.keyboard.repeat = repeat;
+        input(e);
+        frame();
+    }
+    // Command's own press (`down`) or lift, then a frame.
+    void command(bool down) {
+        PrAppEvent e{};
+        e.kind = down ? PrAppEventKind_KeyDown : PrAppEventKind_KeyUp;
+        e.modifiers = down ? style::kCommand : 0;
+        e.keyboard.key = PrAppKey_Meta;
+        e.keyboard.code = PrAppKeyCode_MetaLeft;
+        input(e);
+        frame();
+    }
     std::size_t closesOf(std::size_t from, sync::SessionId id) const {
         std::size_t n = 0;
         for (std::size_t i = from; i < link.sent.size(); ++i)
@@ -374,6 +445,8 @@ struct Window {
         frames(2);
     }
     const Tab& ai() const { return model.tab(tabOf("rowan")); }
+    std::size_t heardOf(const std::string& name) const { return std::size_t(std::count(names.begin(), names.end(), name)); }
+    sync::SessionId mirrorSession() const { return view.shownSession ? view.shownSession() : 0; }
     bool transcriptHas(const std::string& text) const {
         for (const auto& e : ai().transcript)
             if (e.kind == EntryKind::Person && e.text == text) return true;
@@ -660,6 +733,418 @@ void commandNMakesAndShows() {
     CHECK(w.view.prompt != kPrLayoutNodeNone && prUiFocus(w.ui) == w.view.prompt);
 }
 
+// Command-N's cue (Glenn, 2026-12-04: "cmd-n should have a sound too", "rising in tone"): sounds.session_new, requested
+// exactly once on the press that sends the create, and nothing more: not on a second press while the first waits, not
+// when the server's state brings the new session (no tab blip, no sound on the round trip). Pressed with the session
+// menu open, the menu goes and the cue sounds once. Plants: drop View::chirpNewSession from FrameHost's newSession (the
+// first check fails); play it again when the new session shows (the round-trip check fails).
+void commandNRequestsTheNewSessionCueOnce() {
+    Window w({{1, "first"}, {2, "second"}});
+    CHECK(w.view.windowApp.surface.sessionNewChirp.gain > 0);
+    w.names.clear();
+    w.commandN();
+    CHECK((w.names == std::vector<std::string>{"new"}));
+    w.commandN();                                   // the first still waits: nothing sent, nothing heard
+    CHECK((w.names == std::vector<std::string>{"new"}));
+    w.open.push_back({3, "made"});
+    w.publish();
+    w.frames(10);
+    CHECK(w.transcriptHas("made") && (w.names == std::vector<std::string>{"new"}));
+    w.click(w.tabNode("rowan"));
+    CHECK(w.menuShows());
+    w.names.clear();
+    const auto sent = w.link.sent.size();
+    w.commandN();
+    CHECK(!w.menuShows() && w.link.sent.size() == sent + 1 && (w.names == std::vector<std::string>{"new"}));
+}
+
+// Glenn, 2026-12-04: "Do not even show \"a new session with rowan is being made\" just queue up anything i type and
+// enter in prompt the end.", and of the line, "never print this"; "When i go cmd-N, the new session should be
+// INSTANT", "no RTT, no delay", "no wait for ready."): with the create's reply and the driver's ready both withheld,
+// Command-N shows the new session's page, drawn, and its prompt focused in the press's own frame (the old session's contents kept), says nothing, and a second press says
+// nothing and sounds nothing; Enter queues as anywhere, and what is sent before the server makes the session shows
+// sending and goes to it, in order, once it does, with no flicker after; a refused create
+// puts the tab back on the old session, as it was, and what was entered back in the held bubble, saying so. Plants:
+// awaitNew in place of awaitNewShown in FrameHost's newSession (the old page stays, the bubble goes to the old
+// session); drop the pending branch of submit (the same); restore the "being made" refusal text; clear the page when
+// the session binds (Mirror::apply, the flicker); each fails here.
+void newSessionIsInstant() {
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        w.readiness = sync::Readiness::Checking;  // the AI's driver not reported ready, and stays so
+        w.publish();
+        w.frame();
+        w.model.set_draft(w.model.active(), "half written");
+        const auto sent = w.link.sent.size();
+        // No round trip: the new page is on screen in the press's own frame (0 frames after it), no reply in.
+        CHECK(w.textOf(w.view.transcript).find("first") != std::string::npos);
+        w.pressN();
+        w.frame();
+        CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create);
+        CHECK(!w.transcriptHas("first") && w.ai().transcript.empty() && w.ai().draft.empty());
+        CHECK(w.textOf(w.view.transcript).find("first") == std::string::npos);   // as drawn
+        CHECK(w.view.problem.empty() && w.mirrorSession() == 0);
+        CHECK(w.view.prompt != kPrLayoutNodeNone && prUiFocus(w.ui) == w.view.prompt);   // typable
+        const auto news = w.heardOf("new");
+        w.commandN();                             // a second press: nothing sent, nothing said, no cue
+        CHECK(w.link.sent.size() == sent + 1 && w.view.problem.empty() && w.heardOf("new") == news);
+        // Enter queues (the held bubble, the locked rule), on the new page as anywhere; nothing goes.
+        for (const char c : std::string("hello")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        for (const char c : std::string("more")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        CHECK(w.ai().held == "hello\nmore" && w.link.sent.size() == sent + 1 && w.view.problem.empty());
+        // The empty Enter sends the bubble: shown sending, held until the session exists, never to the old one.
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        CHECK(w.ai().held.empty() && w.ai().draft.empty() && w.link.sent.size() == sent + 1 && w.view.problem.empty());
+        CHECK(std::any_of(w.view.outgoing.begin(), w.view.outgoing.end(),
+                          [](const auto& b) { return b.text == "hello\nmore" && b.action == 0; }));
+        for (const char c : std::string("after")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);   // queued again, before the session comes
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        const auto before = w.ai().transcriptGeneration;
+        w.open.push_back({3, "Session made."});  // the server makes it; its driver still starting
+        w.clean = {3};
+        w.activity[3] = sync::Activity::Busy;
+        w.publish();
+        w.frame();
+        CHECK(w.mirrorSession() == 3 && !w.transcriptHas("first"));
+        CHECK(w.ai().transcriptGeneration == before);  // bound in place: the page never cleared, no flicker
+        // The prompts, in order, to the new session, each as the empty Enter sends a bubble (a queue action); besides
+        // them only the window's view of the session it shows.
+        std::vector<sync::Action> prompts;
+        for (std::size_t k = sent + 1; k < w.link.sent.size(); ++k)
+            if (w.link.sent[k].kind == sync::ActionKind::Queue || w.link.sent[k].kind == sync::ActionKind::Send)
+                prompts.push_back(w.link.sent[k]);
+            else
+                CHECK(w.link.sent[k].kind == sync::ActionKind::View && w.link.sent[k].session == 3);
+        // First the opening prompt Command-N sends by itself (commandNSendsTheOpeningPrompt).
+        CHECK(prompts.size() == 3);
+        if (prompts.size() == 3)
+            CHECK(prompts[0].opening && prompts[0].text == w.look.words.session_new_prompt &&
+                  prompts[1].session == 3 && prompts[1].text == "hello\nmore" && prompts[2].session == 3 &&
+                  prompts[2].text == "after");
+        CHECK(std::none_of(w.view.outgoing.begin(), w.view.outgoing.end(), [](const auto& b) { return b.action == 0; }));
+        const auto generation = w.ai().transcriptGeneration;
+        const auto size = w.ai().transcript.size();
+        w.frames(5);                              // still
+        CHECK(w.ai().transcriptGeneration == generation && w.ai().transcript.size() == size);
+        // The old one, back through the menu: its contents at once.
+        w.click(w.tabNode("rowan"));
+        if (w.view.sessionMenu.rowNodes.size() == 3) w.click(w.view.sessionMenu.rowNodes[2]);
+        w.frame();
+        CHECK(w.mirrorSession() == 1 && w.transcriptHas("first") && w.ai().draft == "half written");
+    }
+    {   // Refused: back on the old session, what was entered back in the held bubble, said plainly.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        for (const char c : std::string("keep me")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);   // sent: waits for the session
+        CHECK(w.ai().held.empty());
+        w.publish();                              // the create answered, no session made
+        w.frame();
+        CHECK(w.mirrorSession() == 1 && w.transcriptHas("first"));
+        CHECK(w.ai().held == "keep me" && w.view.problem.find("not made") != std::string::npos);
+        CHECK(std::none_of(w.view.outgoing.begin(), w.view.outgoing.end(),
+                           [](const auto& b) { return b.text == "keep me"; }));
+    }
+}
+
+// Glenn, 2026-12-04: "When I go cmd-N, i am not allowed to have cmd-W work, until the new session has initialized or done
+// something (yet it still makes noise). please always, immediately, close that new session window, clean it up in the
+// background as needed. user input cmd-w must have instant feedback.": Command-W on the new session's page before the
+// server made it closes it in the frame of the press (Mirror::closeNewPage, FrameHost closeNewSession): the session
+// shown before is back with its contents, the close cue once, no question; the session the create makes is archived
+// once when a state holds it and is never shown or listed; a refused create leaves nothing to archive; Command-N again
+// at once works, its create going once the closed one is answered (Mirror::awaitNewDeferred). Plants: drop the
+// closeNewSession call in view.cpp ArchiveSession (nothing closes: the page stays, as before); keep the wait in
+// closeNewPage (the made session is shown); push the archive twice (two closes); let the second wait take the closed
+// session (Mirror::apply without the archived_ check, or createDue ignoring dropped_).
+void commandWClosesTheNewPageAtOnce() {
+    for (const bool one : {true, false}) {   // the AI with one session before Command-N, and with two
+        Window w(one ? std::vector<std::pair<sync::SessionId, std::string>>{{1, "first"}}
+                     : std::vector<std::pair<sync::SessionId, std::string>>{{1, "first"}, {2, "second"}});
+        w.frames(2);
+        CHECK(w.transcriptHas("first"));
+        w.commandN();
+        CHECK(!w.transcriptHas("first"));       // the new page
+        const auto sent = w.link.sent.size();
+        w.heard.clear();
+        w.names.clear();
+        w.key(PrAppKey('W'), PrAppKeyCode_KeyW, style::kCommand);   // the very next frame, no server reply
+        CHECK(w.transcriptHas("first") && w.mirrorSession() == 1);  // back, in the press's frame
+        CHECK(!w.view.modal && openModal(w.view) == nullptr);
+        CHECK(w.heardOf("close") == 1 && w.names.size() == 1);
+        CHECK(w.link.sent.size() == sent && w.view.problem.empty());
+        // The server makes it later: one archive, never shown, never in the menu.
+        const sync::SessionId made = one ? 2 : 3;
+        w.open.push_back({made, "made"});
+        w.clean.insert(made);
+        w.publish();
+        w.frames(3);
+        CHECK(w.closesOf(sent, made) == 1 && w.mirrorSession() == 1 && w.transcriptHas("first"));
+        const auto rows = w.view.sessionList ? w.view.sessionList() : std::vector<SessionMenuRow>{};
+        CHECK(!rows.empty() && std::none_of(rows.begin(), rows.end(), [&](const SessionMenuRow& r) { return r.id == made; }));
+        w.publish();                            // a later state that still holds it
+        w.frames(3);
+        CHECK(w.closesOf(sent, made) == 1 && w.mirrorSession() == 1 && w.heardOf("close") == 1);
+    }
+    {   // Refused: nothing to archive, nothing shown.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        w.publish();                            // answered, no session made
+        w.frames(3);
+        CHECK(w.mirrorSession() == 1 && w.view.problem.empty());
+        for (std::size_t k = sent; k < w.link.sent.size(); ++k)     // nothing but the window's view of what it shows
+            CHECK(w.link.sent[k].kind == sync::ActionKind::View);
+    }
+    {   // What was entered on the page is held again, unsent, said plainly; nothing typed is lost.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        for (const char c : std::string("keep me")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);   // sent: waits for the session
+        w.commandW();
+        CHECK(w.mirrorSession() == 1 && w.ai().held == "keep me" && w.view.problem.find("Closed") != std::string::npos);
+    }
+    {   // Command-N, Command-W, Command-N again: the second page at once; its create goes once the first is answered,
+        // and it takes its own session, never the closed one.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        const auto creates = [&] {
+            return std::count_if(w.link.sent.begin(), w.link.sent.end(),
+                                 [](const sync::Action& a) { return a.kind == sync::ActionKind::Create; });
+        };
+        CHECK(creates() == 1);
+        w.commandW();
+        const auto news = w.heardOf("new");
+        w.commandN();
+        CHECK(!w.transcriptHas("first") && w.heardOf("new") == news + 1 && creates() == 1);   // the page, no create yet
+        // A state from before the first create was answered: the second still waits.
+        std::uint64_t first = 0;
+        for (std::size_t k = 0; k < w.link.sent.size(); ++k)
+            if (w.link.sent[k].kind == sync::ActionKind::Create) first = k + 1;
+        w.publish();
+        w.link.state.sessions.setNextAction(first);
+        w.frames(2);
+        CHECK(creates() == 1 && !w.transcriptHas("first"));
+        const auto sent = w.link.sent.size();
+        w.open.push_back({3, "closed one"});
+        w.clean.insert(3);
+        w.publish();                            // the first create answered: session 3
+        w.frames(2);
+        CHECK(w.closesOf(sent, 3) == 1 && creates() == 2 && !w.transcriptHas("closed one"));
+        w.open.push_back({4, "wanted"});
+        w.publish();
+        w.frames(2);
+        CHECK(w.transcriptHas("wanted") && !w.transcriptHas("closed one") && w.closesOf(sent, 4) == 0);
+    }
+}
+
+// Glenn, 2026-12-04: "cmd-n does not repeat if held" / "only create on initial press. thanks": a held Command-N makes
+// one session, with one cue, however long it is held, even once the server has made it (so the "a new one is being
+// made" rule cannot be what stops a repeat). Plants: put "Command+N" in repeating_keys (the shipped window.star, or a
+// person's layer, as the second case does), or let a repeat run the binding in view.cpp: a second create and cue.
+void heldCommandNMakesOne() {
+    const auto creates = [](const Window& w) {
+        return std::count_if(w.link.sent.begin(), w.link.sent.end(),
+                             [](const sync::Action& a) { return a.kind == sync::ActionKind::Create; });
+    };
+    const auto hold = [](Window& w) {
+        w.command(true);
+        w.held(PrAppKey('N'), PrAppKeyCode_KeyN);
+        w.open.push_back({3, "made"});      // the server makes it while the key is still down
+        w.publish();
+        w.frames(2);
+        for (int i = 0; i < 6; ++i) w.held(PrAppKey('N'), PrAppKeyCode_KeyN, true);
+        w.command(false);
+    };
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        w.names.clear();
+        hold(w);
+        CHECK(creates(w) == 1 && w.heardOf("new") == 1);
+    }
+    {   // The plant, kept as a check that the hold above would see a repeat: with Command+N repeating, it makes more.
+        Window w({{1, "first"}, {2, "second"}});
+        w.layer(R"({"repeating_keys":["Command+N"]})");
+        w.names.clear();
+        hold(w);
+        CHECK(creates(w) > 1);
+    }
+}
+
+// Glenn, 2026-12-04: "When I load a new session with cmd-n, please implicitly put in as if i typed it "Let's begin"",
+// "Do not call the session let's begin :)", "it is new session until i actually type something": Command-N's session
+// gets the opening prompt (ui_text session_new_prompt) first and once, as a send the person made: shown sending on the
+// page at once, sent with Action::opening when the server makes the session, before a prompt typed right after it,
+// with no sound of its own (its prompt that shows makes no blip). Its name stays session_unnamed until the first typed
+// prompt names it, and a session holding only it is clean, so Command-W archives it with no question. "" sends
+// nothing; a switch, a session the server made by itself, or a refused create sends or holds nothing. Plants: return
+// early from FrameHost::queueOpening (no opening); leave Action::opening false (the server names the session from
+// it); put it back in the held bubble on a refusal; drop the opening-prompt skip in sync::sessionLabel (the name);
+// drop the ++blipped_ in sendAfterCreate (a blip); drop the opening in sessionLooksClean (a question): each fails here.
+void commandNSendsTheOpeningPrompt() {
+    const auto prompts = [](const Window& w, std::size_t from) {
+        std::vector<sync::Action> out;
+        for (std::size_t k = from; k < w.link.sent.size(); ++k)
+            if (w.link.sent[k].kind == sync::ActionKind::Send || w.link.sent[k].kind == sync::ActionKind::Queue)
+                out.push_back(w.link.sent[k]);
+        return out;
+    };
+    const auto labelOf = [](Window& w, sync::SessionId id) {
+        for (const auto& row : w.view.sessionList()) if (row.id == id) return row.label;
+        return std::string("(none)");
+    };
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        const std::string opening = w.look.words.session_new_prompt;
+        CHECK(opening == "Let's begin" && w.look.words.session_unnamed == "new session");   // the shipped config
+        const auto sent = w.link.sent.size();
+        w.commandN();
+        // Shown sending in the press's frame; nothing goes before the session exists.
+        CHECK(std::any_of(w.view.outgoing.begin(), w.view.outgoing.end(),
+                          [&](const auto& b) { return b.text == opening && b.action == 0; }));
+        CHECK(prompts(w, sent).empty() && w.ai().held.empty() && w.ai().draft.empty());
+        for (const char c : std::string("typed")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);   // the bubble sent: it waits behind the opening
+        w.history[3] = {};
+        w.open.push_back({3, ""});
+        w.names.clear();
+        w.publish();
+        w.frames(2);
+        const auto p = prompts(w, sent);
+        CHECK(p.size() == 2);
+        if (p.size() == 2) {
+            CHECK(p[0].kind == sync::ActionKind::Send && p[0].text == opening && p[0].opening && p[0].session == 3);
+            CHECK(p[1].text == "typed" && !p[1].opening && p[1].session == 3);
+        }
+        CHECK(w.names.empty());                       // no sound of its own
+        CHECK(labelOf(w, 3) == w.look.words.session_unnamed);
+        // The server shows the opening: still the fresh name, no blip; a clean session for Command-W.
+        w.history[3] = {opening};
+        w.publish();
+        w.frames(2);
+        CHECK(w.transcriptHas(opening) && w.names.empty());
+        CHECK(labelOf(w, 3) == w.look.words.session_unnamed);
+        CHECK(w.view.sessionLooksClean && w.view.sessionLooksClean(3));
+        // The typed prompt shows: it names the session, and blips no second time (it blipped on the press).
+        w.history[3] = {opening, "typed"};
+        w.publish();
+        w.frames(2);
+        CHECK(labelOf(w, 3) == "typed" && w.names.empty());
+        CHECK(w.view.sessionLooksClean && !w.view.sessionLooksClean(3));
+        CHECK(prompts(w, sent).size() == 2);          // once: later states send nothing more
+    }
+    {   // A session holding only the opening: Command-W archives it at once, no question.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        w.history[3] = {};
+        w.open.push_back({3, ""});
+        w.publish();
+        w.frames(2);
+        w.history[3] = {w.look.words.session_new_prompt};
+        w.publish();
+        w.frames(2);
+        CHECK(w.mirrorSession() == 3);
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        CHECK(!w.view.modal && openModal(w.view) == nullptr && w.closesOf(sent, 3) == 1);
+    }
+    {   // "" sends nothing and shows nothing.
+        Window w({{1, "first"}, {2, "second"}});
+        w.layer(R"({"ui_text":{"session_new_prompt":""}})");   // a person's layer, as `nexus ui set` writes it
+        CHECK(w.look.words.session_new_prompt.empty());
+        const auto sent = w.link.sent.size();
+        w.commandN();
+        CHECK(w.view.outgoing.empty());
+        w.open.push_back({3, "made"});
+        w.publish();
+        w.frames(2);
+        CHECK(w.mirrorSession() == 3 && prompts(w, sent).empty());
+    }
+    {   // A switch, another tab and back, and a session the server made by itself: nothing sent.
+        Window w({{1, "first"}, {2, "second"}});
+        const auto sent = w.link.sent.size();
+        w.pick(1);
+        w.model.select_tab(w.tabOf("stella"));
+        w.frames(2);
+        w.model.select_tab(w.tabOf("rowan"));
+        w.frames(2);
+        w.open.push_back({3, "the server's"});
+        w.publish();
+        w.frames(2);
+        CHECK(prompts(w, sent).empty() && w.view.outgoing.empty());
+    }
+    {   // Refused: nothing held, nothing said, no bubble left; what the person entered is held as ever.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        w.publish();                                  // answered, no session made
+        w.frames(2);
+        CHECK(w.mirrorSession() == 1 && w.ai().held.empty() && w.view.problem.empty() && w.view.outgoing.empty());
+        w.commandN();
+        for (const char c : std::string("keep me")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.publish();
+        w.frames(2);
+        CHECK(w.ai().held == "keep me" && w.view.problem.find("not made") != std::string::npos && w.view.outgoing.empty());
+    }
+}
+
+// Glenn, 2026-12-04: "Please always go to activity of the AI in the knight rider pip while you are loading that AI in
+// the new session. always flashing like active. otherwise, seems like not working, doing anything.": from Command-N's
+// press until the window hears its create answered, the tab's cursor is the AI at work (FrameHost::cursorShown,
+// Mirror::pending), whatever the session shown before is doing (idle, down); the strip sweeps from the press frame,
+// every frame, and the server's look of the new session takes over with no restarted sweep. A refused create ends it.
+// The opening prompt is turned off here: its sending bubble would show the AI at work by the older rule. Plant: drop
+// the pending branch in cursorShown: the press frame shows the old session's grey.
+void commandNShowsTheAIAtWork() {
+    for (const auto before : {sync::Activity::Idle, sync::Activity::Down}) {
+        Window w({{1, "first"}, {2, "second"}});
+        w.layer(R"({"ui_text":{"session_new_prompt":""}})");
+        w.activity[1] = before;
+        w.publish();
+        w.frames(2);
+        const auto tab = w.ai().id;
+        CHECK(w.view.cursor(tab) != CursorState::Busy);
+        w.pressN();
+        w.frame();                                         // the press's own frame
+        CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scanners[tab].busy);
+        const double started = w.view.scanners[tab].started;
+        for (int i = 0; i < 6; ++i) {                      // no server answer yet: at work, every frame
+            w.frame();
+            CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scanners[tab].busy);
+        }
+        // The server makes it, its driver starting (busy): the same look, the same sweep.
+        w.open.push_back({3, "made"});
+        w.activity[3] = sync::Activity::Busy;
+        w.publish();
+        w.frames(2);
+        CHECK(w.mirrorSession() == 3 && w.view.cursor(tab) == CursorState::Busy);
+        CHECK(w.view.scanners[tab].busy && w.view.scanners[tab].started == started);
+        // Its real state from then on: idle shows idle.
+        w.activity[3] = sync::Activity::Idle;
+        w.publish();
+        w.frames(2);
+        CHECK(w.view.cursor(tab) == CursorState::Idle);
+    }
+    {   // Refused: the session shown before, as the server has it.
+        Window w({{1, "first"}, {2, "second"}});
+        w.layer(R"({"ui_text":{"session_new_prompt":""}})");
+        const auto tab = w.ai().id;
+        w.commandN();
+        CHECK(w.view.cursor(tab) == CursorState::Busy);
+        w.publish();
+        w.frames(2);
+        CHECK(w.mirrorSession() == 1 && w.view.cursor(tab) == CursorState::Idle);
+    }
+}
+
 // Command-Down opens the menu under the AI's tab in the frame of the press, before the key is let go: the shown session
 // lit, nothing shown yet, aligned left under the tab as a click opens it, the tab's text the AI's name alone, the caret
 // still in the prompt. Command-Up opens it the same way. Plants: open on the lift (KeyUp) rather than the press; light
@@ -830,184 +1315,16 @@ void commandMenuIsStill() {
     CHECK(missing == 0 && moved == 0);
 }
 
-// The pure step over the strip (session_menu.h stepAITab): over tabs AI, terminal, AI, terminal, Right from the first AI
-// skips the terminal to the second; as shipped (no wrap) Right past the last AI and Left before the first are none;
-// with wrap they go round to the other end, and one AI alone steps to itself; no AI, an active past the end or a step of
-// 0 is none. Plants: take the next tab whatever its kind; wrap when not asked.
-void stepAITabSkipsAndClamps() {
-    const std::vector<bool> strip{true, false, true, false};
-    CHECK(stepAITab(strip, 0, 1) == std::optional<std::size_t>(2));
-    CHECK(!stepAITab(strip, 2, 1));
-    CHECK(!stepAITab(strip, 0, -1));
-    CHECK(stepAITab(strip, 2, -1) == std::optional<std::size_t>(0));
-    CHECK(stepAITab(strip, 1, 1) == std::optional<std::size_t>(2));
-    CHECK(!stepAITab(strip, 3, 1));
-    CHECK(stepAITab(strip, 3, -1) == std::optional<std::size_t>(2));
-    CHECK(!stepAITab({false, true, false}, 1, 1));
-    CHECK(stepAITab(strip, 2, 1, true) == std::optional<std::size_t>(0));
-    CHECK(stepAITab(strip, 0, -1, true) == std::optional<std::size_t>(2));
-    CHECK(stepAITab(strip, 3, 1, true) == std::optional<std::size_t>(0));
-    CHECK(stepAITab({false, true, false}, 1, 1, true) == std::optional<std::size_t>(1));
-    CHECK(!stepAITab({false, false}, 0, 1, true));
-    CHECK(!stepAITab(strip, 4, 1));
-    CHECK(!stepAITab(strip, 0, 0));
-}
-
-// Rowan with three sessions, then stella and claude with three each: Command-Down opens rowan's menu; Right selects the
-// next AI's tab and the menu is under it in the frame of the press, that AI's shown session lit, aligned left on the
-// tab, each step with its cue; on the last AI Right does nothing, no cue, the menu where it was; Left goes back the
-// same way and stops on the first, no cue. No session changes on the way. Then with the wrap on (ui_flags
-// session_menu_wrap_ais, a person's layer, live), Right on the last goes round to the first. Plants: leave the menu under
-// the tab it was under (drop menu.anchor in moveSessionMenuAI); wrap at the ends (stepAITab); light the top row
-// (retarget: hovered_ = 0).
-void leftRightMoveTheMenuToTheNextAI() {
-    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
-    w.withClaude = true;
-    w.extra = 2;
-    w.publish();
-    w.frames(3);
-    const std::vector<std::string> order = [&] {
-        std::vector<std::string> names;
-        for (std::size_t i = 0; i < w.model.tab_count(); ++i)
-            if (w.model.tab(i).kind == TabKind::AI) names.push_back(w.model.tab(i).name);
-        return names;
-    }();
-    CHECK(order.size() == 3);
-    if (order.size() != 3) return;
-    const auto at = [&](const std::string& name) {
-        return std::size_t(std::find(order.begin(), order.end(), name) - order.begin());
-    };
-    const auto under = [&](const std::string& name) {
-        const PrRect tab = w.bounds(w.tabNode(name)), menu = w.bounds(w.view.sessionMenu.node);
-        return w.menuShows() && menu.top >= tab.bottom && menu.top - tab.bottom <= 8 && std::fabs(menu.left - tab.left) <= 0.5f;
-    };
-    // One press of an arrow, checked in the frame of the press.
-    const auto press = [&](PrAppKey k, PrAppKeyCode code, const std::string& expect, bool moves) {
-        const int cues = w.cues;
-        PrAppEvent e{};
-        e.kind = PrAppEventKind_KeyDown;
-        e.keyboard.key = k;
-        e.keyboard.code = code;
-        w.input(e);
-        w.frame();
-        CHECK(w.activeName() == expect);
-        CHECK(under(expect));
-        CHECK(w.view.sessionMenu.gesture.keyed() && w.lit().has_value());
-        CHECK(moves ? w.cues > cues : w.cues == cues);
-        e.kind = PrAppEventKind_KeyUp;
-        w.input(e);
-        w.frame();
-    };
-    w.commandArrow(false);
-    CHECK(w.activeName() == "rowan" && under("rowan"));
-    for (std::size_t i = at("rowan"); i + 1 < order.size(); ++i) {
-        press(PrAppKey_Right, PrAppKeyCode_ArrowRight, order[i + 1], true);
-        CHECK(w.lit() == w.shownRow());
-    }
-    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);       // a light moved by hand stays through a Right that stops
-    const auto lit = w.lit();
-    press(PrAppKey_Right, PrAppKeyCode_ArrowRight, order.back(), false);
-    CHECK(w.lit() == lit);
-    for (std::size_t i = order.size() - 1; i > 0; --i) press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, order[i - 1], true);
-    press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, order.front(), false);
-    CHECK(w.menuShows());
-    w.wrapBoth();
-    CHECK(w.menuShows());
-    press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, order.back(), true);
-    press(PrAppKey_Right, PrAppKeyCode_ArrowRight, order.front(), true);
-}
-
-// Right then Enter shows the lit session of the AI it moved to, there, and closes the menu; Right, Down, then Escape
-// goes back to the first tab and its session, the other AI's session as it was, the overlay up. Plants: stay on the
-// AI's tab on Escape (drop the homeTab selection in routeSessionMenu); pick on Escape.
-void enterShowsThereEscapeGoesHome() {
-    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
-    w.extra = 2;
-    w.publish();
-    w.frames(3);
-    int hidden = 0;
-    w.view.hide = [&] { ++hidden; };
-    const auto shownOf = [&](const std::string& name) {
-        return w.view.sessionList ? [&] {
-            const auto keep = w.model.active();
-            w.model.select_tab(w.tabOf(name));
-            const auto rows = w.view.sessionList();
-            w.model.select_tab(keep);
-            for (const auto& r : rows) if (r.shown) return r.id;
-            return std::uint64_t(0);
-        }() : 0;
-    };
-    const auto rowanShown = shownOf("rowan"), stellaShown = shownOf("stella");
-    w.commandArrow(false);
-    w.right();
-    CHECK(w.activeName() == "stella");
-    w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);       // moves or stops: Escape changes nothing either way
-    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-    w.frames(2);
-    CHECK(!w.menuShows() && w.activeName() == "rowan" && hidden == 0);
-    CHECK(shownOf("rowan") == rowanShown && shownOf("stella") == stellaShown);
-    // Right, Up, Enter: stella shows the session lit, in stella's tab.
-    w.commandArrow(false);
-    w.right();
-    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
-    if (w.lit() == w.shownRow()) w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);  // stopped on the top: the other way
-    const auto lit = w.lit();
-    CHECK(lit.has_value());
-    const auto id = lit && *lit < w.view.sessionMenu.rows.size() ? w.view.sessionMenu.rows[*lit].id : 0;
-    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
-    w.frames(2);
-    CHECK(!w.menuShows() && w.activeName() == "stella");
-    CHECK(id != 0 && id != stellaShown && shownOf("stella") == id);
-    CHECK(shownOf("rowan") == rowanShown);
-    CHECK(w.tabText("stella") == "Stella");
-}
-
-// Still: from the Right press the menu is drawn under the new tab on every frame, in one place, the strip unmoved.
-// Plant: draw it a frame late (open it under the new tab on the lift).
-void aiStepIsStill() {
-    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
-    w.extra = 2;
-    w.publish();
-    w.frames(3);
-    w.commandArrow(false);
-    std::vector<PrRect> strip;
-    for (std::size_t i = 0; i < w.model.tab_count(); ++i) strip.push_back(w.bounds(w.view.tabNodes[i]));
-    PrAppEvent e{};
-    e.kind = PrAppEventKind_KeyDown;
-    e.keyboard.key = PrAppKey_Right;
-    e.keyboard.code = PrAppKeyCode_ArrowRight;
-    w.input(e);
-    w.frame();
-    CHECK(w.menuShows() && w.activeName() == "stella");
-    const PrRect menu = w.bounds(w.view.sessionMenu.node);
-    int moved = 0;
-    const auto look = [&] {
-        const PrRect now = w.bounds(w.view.sessionMenu.node);
-        moved += !w.menuShows() || std::memcmp(&now, &menu, sizeof(PrRect)) != 0;
-        for (std::size_t i = 0; i < strip.size(); ++i) {
-            const PrRect t = w.bounds(w.view.tabNodes[i]);
-            moved += std::memcmp(&t, &strip[i], sizeof(PrRect)) != 0;
-        }
-    };
-    e.kind = PrAppEventKind_KeyUp;
-    w.input(e);
-    w.frame();
-    look();
-    for (int i = 0; i < 60; ++i) {
-        w.frame();
-        look();
-    }
-    CHECK(moved == 0);
-}
-
-// `--ai-shot FILE`: rowan and stella with three sessions each, after Command-Down on rowan and Right, at 2x.
+// `--ai-shot FILE`: rowan and stella with three sessions each, after Command-Down on rowan and Command-Right, the menu
+// carried to stella's tab, at 2x.
 int aiShot(const char* path) {
     Window w({{1, "first: plan the release"}, {2, "second: review the session menu"}, {3, "third: fix the nightly"}});
     w.extra = 2;
     w.publish();
     w.frames(3);
-    w.commandArrow(false);
-    w.right();
+    w.command(true);
+    w.held(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.held(PrAppKey_Right, PrAppKeyCode_ArrowRight);
     if (!w.menuShows() || w.activeName() != "stella") {
         std::fprintf(stderr, "ai shot: the menu is not under stella's tab\n");
         return 2;
@@ -1111,7 +1428,7 @@ void cleanArchivesWithoutAsking() {
         CHECK((kinds == std::vector<sync::ActionKind>{sync::ActionKind::Stop, sync::ActionKind::Close,
                                                       sync::ActionKind::Ensure}));
         CHECK(w.closesOf(sent, 3) == 1);
-        const Chirp& close = w.view.windowApp.surface.closeChirp;
+        const Chirp& close = w.view.windowApp.surface.sessionCloseChirp;
         CHECK(w.heard.size() == 1 && w.heard[0].startHz == close.startHz && w.heard[0].notes == close.notes &&
               w.heard[0].gain == close.gain && close.gain > 0);
     }
@@ -1144,6 +1461,77 @@ void cleanArchivesWithoutAsking() {
     }
 }
 
+// Glenn, 2026-12-04: "When I go cmd-n it creates a new session, but then when i go cmd-w, the old session takes many
+// [seconds] before it shows its contents again" and "the old session should maintain its contents so i can switch to it
+// instantly.": a session the tab left keeps its contents in the window (sync::Mirror::setKept, ui_style
+// sessions_kept_per_tab), so going back to it shows the whole of it in the frame the switch is applied, though the
+// state now carries only its tail, with no "not shown" notice and no history to wait for, and it then holds still.
+// The same through Command-N then Command-W's fall-back, and through the session menu. Plant: keep nothing in
+// Mirror::restart (sessions_kept_per_tab 0, or drop the restore); the fall-back shows the tail and the notice.
+std::size_t personLines(const Window& w) {
+    std::size_t n = 0;
+    for (const auto& e : w.ai().transcript) n += e.kind == EntryKind::Person;
+    return n;
+}
+bool noticeOfMissing(const Window& w) {
+    for (const auto& e : w.ai().transcript)
+        if (e.kind == EntryKind::Notice && e.text.find("not shown") != std::string::npos) return true;
+    return false;
+}
+void switchBackIsInstant() {
+    const auto lines = [] {
+        std::vector<std::string> out;
+        out.push_back("first");                   // the prompt the window was first sent
+        for (int k = 1; k < 40; ++k) out.push_back("line " + std::to_string(k));
+        return out;
+    };
+    // Command-N, then Command-W on the new clean session: the tab falls back to the old one.
+    {
+        Window w({{1, "first"}});
+        w.history[1] = lines();
+        w.publish();
+        w.frames(2);
+        CHECK(personLines(w) == 40 && w.transcriptHas("first") && w.transcriptHas("line 39"));
+        w.commandN();
+        w.open.push_back({2, "made"});
+        w.clean = {2};
+        w.tailFrom[1] = 24;                       // the server now sends the old session's tail alone
+        w.publish();
+        w.frames(3);
+        CHECK(!w.transcriptHas("line 39") && w.mirrorSession() == 2);
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        CHECK(!w.view.modal && w.closesOf(sent, 2) == 1);
+        w.open.pop_back();                        // the server archives it
+        w.publish();
+        w.frame();                                // the one frame that applies the state
+        CHECK(w.mirrorSession() == 1);
+        CHECK(personLines(w) == 40 && w.transcriptHas("first") && w.transcriptHas("line 39") && !noticeOfMissing(w));
+        const auto generation = w.ai().transcriptGeneration;
+        w.frames(5);                              // and it holds still
+        CHECK(w.ai().transcriptGeneration == generation && personLines(w) == 40 && w.link.history.empty());
+    }
+    // The session menu: show the other session, then back.
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        w.history[1] = lines();
+        w.publish();
+        w.frames(2);
+        CHECK(personLines(w) == 40);
+        w.pick(0);                                // "second", the newest
+        CHECK(w.transcriptHas("second") && !w.transcriptHas("line 39"));
+        w.tailFrom[1] = 24;
+        w.publish();
+        w.frames(2);
+        w.click(w.tabNode("rowan"));
+        CHECK(w.view.sessionMenu.rowNodes.size() == 2);
+        if (w.view.sessionMenu.rowNodes.size() == 2) w.click(w.view.sessionMenu.rowNodes[1]);
+        w.frame();
+        CHECK(w.mirrorSession() == 1);
+        CHECK(personLines(w) == 40 && w.transcriptHas("first") && !noticeOfMissing(w));
+    }
+}
+
 // With the AI's last live session Command-W does what it did on an AI's tab before sessions: the close key's rule, which
 // on the shipped window closes nothing there. It asks nothing, sends nothing, and the tab stays. Plant: ask to archive
 // with one session (drop the `live < 2` branch in view.cpp ArchiveSession); the first check fails.
@@ -1155,6 +1543,57 @@ void lastSessionKeepsCommandW() {
     CHECK(!w.view.modal && openModal(w.view) == nullptr);
     CHECK(w.link.sent.size() == sent && w.model.tab_count() == tabs && w.model.tab(w.model.active()).name == "rowan");
     CHECK(w.transcriptHas("only"));
+}
+
+// The close cue (Glenn, 2026-12-04: "we should have a sound for cmd-w, same for on tabs when closed, and AI session
+// when closed. iconic, for closing a session, and distinct from other sounds."; "please don't play the close overlay
+// sound when i go cmd-w on an ai session"): sounds.session_close, requested exactly once by each close and by nothing
+// else, on the press. Command-W on a terminal's tab closes it with the cue and no tab blip; the archive question
+// answered yes (Enter) requests it once and never the accept cue or the overlay's close beside it; backed out of by
+// Escape it requests `cancel` alone, by a press outside no close cue. Plants: drop View::chirpClosed from view.cpp's
+// CloseTab (the terminal check fails) or from FrameHost's archiveSession (each yes check fails); call it twice (every
+// "exactly once" fails); play the tab blip for the neighbour a close leaves selected (the terminal check fails).
+void everyCloseRequestsTheCloseCueOnce() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}, {4, "fourth"}});
+    CHECK(w.view.windowApp.surface.sessionCloseChirp.gain > 0);     // the shipped table has it, audible
+    const auto tabs = w.model.tab_count();
+    w.model.add_terminal();
+    w.frames(2);
+    CHECK(w.model.tab(w.model.active()).kind == TabKind::Terminal && w.model.tab_count() == tabs + 1);
+    w.names.clear();
+    w.commandW();
+    CHECK(w.model.tab_count() == tabs && w.model.tab(w.model.active()).kind != TabKind::Terminal);
+    CHECK((w.names == std::vector<std::string>{"close"}));
+    w.model.select_tab(w.tabOf("rowan"));
+    w.frames(2);
+    w.pick(0);
+    w.names.clear();
+    w.commandW();
+    CHECK(w.view.modal && (w.names == std::vector<std::string>{"other"}));   // asking is not closing: it shows with modal_open
+    w.names.clear();
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    CHECK(!w.view.modal && (w.names == std::vector<std::string>{"cancel"}));
+    w.commandW();
+    w.click(PrVec2{4, w.extent.y - 4});
+    w.frames(2);
+    CHECK(!w.view.modal && w.heardOf("close") == 0);
+    for (int round = 0; round < 2; ++round) {
+        const auto sent = w.link.sent.size();
+        const auto shown = w.view.shownSession ? w.view.shownSession() : 0;
+        w.commandW();
+        CHECK(w.view.modal && shown != 0);
+        w.names.clear();
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        CHECK(!w.view.modal && w.closesOf(sent, shown) == 1);
+        CHECK((w.names == std::vector<std::string>{"close"}));
+        w.open.erase(std::remove_if(w.open.begin(), w.open.end(), [shown](const auto& o) { return o.first == shown; }),
+                     w.open.end());
+        w.publish();
+        w.frames(3);
+    }
+    w.names.clear();
+    w.frames(10);
+    CHECK(w.heardOf("close") == 0);                                 // nothing on the server's round trip
 }
 
 // A closed session leaves the menu; with one left, the tab shows the AI's name alone and the tab opens nothing.
@@ -1176,14 +1615,13 @@ void closedLeaves() {
 
 } // namespace
 
-// With the wraps on (ui_flags session_menu_wrap_sessions, a person's layer, live with no rebuild), Down on the last row
-// lights the top and Up on the top the last, plain or with Command, each with its cue; the shipped defaults are both
-// off. Plants: ignore the setting (session_menu.h wrap: never wrap); ship it on.
+// With the wrap on (ui_flags session_menu_wrap_sessions, a person's layer, live with no rebuild), Down on the last row
+// lights the top and Up on the top the last, plain or with Command, each with its cue; the shipped default is off. Plants: ignore the setting (session_menu.h wrap: never wrap); ship it on.
 void wrapIsASetting() {
     Window w({{1, "first"}, {2, "second"}, {3, "third"}});
-    CHECK(!w.view.windowApp.surface.flags.session_menu_wrap_sessions && !w.view.windowApp.surface.flags.session_menu_wrap_ais);
-    w.wrapBoth();
-    CHECK(w.view.windowApp.surface.flags.session_menu_wrap_sessions && w.view.windowApp.surface.flags.session_menu_wrap_ais);
+    CHECK(!w.view.windowApp.surface.flags.session_menu_wrap_sessions);
+    w.wrapRows();
+    CHECK(w.view.windowApp.surface.flags.session_menu_wrap_sessions);
     w.commandArrow(false);                                  // opens on "first", the bottom row
     CHECK(w.lit() == std::optional<std::size_t>(2));
     int cues = w.cues;
@@ -1223,10 +1661,10 @@ void tabStepAtTheEndsIsQuiet() {
 }
 
 // The bindings window.star _SESSION_MENU_PASSES lists run through the open menu and close it, nothing of the menu
-// applied: Command-N after Right makes a session of the AI the menu moved to and shows it; Command-W asks about the
-// session lit, not the one shown; Command-Left selects the tab left of the one the menu was under, and Command-1 the
-// first tab, as with no menu; help opens. Plants: swallow every key (no pass); go home first, as Escape does; archive
-// the shown session; keep the menu open under the new tab.
+// applied: Command-N makes a session of the AI the menu is under and shows it; Command-W asks about the session lit,
+// not the one shown; with ui_flags session_menu_follows_tab_step off, Command-Left selects the tab left of the one the
+// menu was under, and Command-1 the first tab, the menu closed, as with no menu; help opens. Plants: swallow every key
+// (no pass); archive the shown session; keep the menu open under the new tab.
 void listedKeysPassTheMenu() {
     {
         Window w({{1, "first"}, {2, "second"}, {3, "third"}});
@@ -1234,27 +1672,28 @@ void listedKeysPassTheMenu() {
         w.extra = 2;
         w.publish();
         w.frames(3);
+        w.model.select_tab(w.tabOf("stella"));
+        w.frames(3);
         w.commandArrow(false);
-        w.right();
         const std::string to = w.activeName();
-        CHECK(to != "rowan" && w.menuShows());
+        CHECK(to == "stella" && w.menuShows());
         const auto sent = w.link.sent.size();
         w.commandN();
         CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && w.activeName() == to);
         CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create &&
               w.link.sent.back().aiName == to);
-        // Command-Left: the tab to the left of the one the menu was under; then Command-1: the first tab.
+        // Not following (the setting off): Command-Left, the tab to the left of the one the menu was under; then
+        // Command-1, the first tab; the menu closes each time.
+        w.layer(R"({"ui_flags":{"session_menu_follows_tab_step":false}})");
         w.commandArrow(false);
-        w.right();
         const std::size_t under = w.model.active();
         CHECK(w.menuShows() && under > 0);
         w.key(PrAppKey_Left, PrAppKeyCode_ArrowLeft, style::kCommand);
         w.frames(2);
         CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && w.model.active() == under - 1);
-        w.model.select_tab(w.tabOf("rowan"));
+        w.model.select_tab(w.tabOf("stella"));
         w.frames(3);
         w.commandArrow(false);
-        w.right();
         CHECK(w.menuShows());
         w.key(PrAppKey('1'), PrAppKeyCode_Digit1, style::kCommand);
         w.frames(2);
@@ -1310,6 +1749,303 @@ void theMenuIsRounded() {
     }
 }
 
+// Command-N and Command-W as AppKit hands them over (Prax's PrAppKitView keyDown:, flagsChanged:): Command's own press
+// first, the letter with Command held, no lift of the letter (AppKit sends none for a Command chord), then Command's
+// lift; with the menu opened by the keys, by a click, and with the AI's one live session (Command-Down opens a menu of
+// one row; Command-W there closes it and does what it does with the menu shut on a last session: nothing, no question,
+// nothing sent). Plants: drop new_session from _SESSION_MENU_PASSES (the menu takes Command-N); open the menu on a
+// click in the Held phase alone (the pass needs Open).
+void commandNWAsAppKitSendsThem() {
+    const auto chord = [](Window& w, PrAppKey k, PrAppKeyCode code) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = PrAppKey_Meta;
+        e.keyboard.code = PrAppKeyCode_MetaLeft;
+        e.modifiers = style::kCommand;
+        w.input(e);
+        w.frame();
+        e.keyboard.key = k;
+        e.keyboard.code = code;
+        w.input(e);
+        w.frame();
+        e.kind = PrAppEventKind_KeyUp;
+        e.keyboard.key = PrAppKey_Meta;
+        e.keyboard.code = PrAppKeyCode_MetaLeft;
+        e.modifiers = 0;
+        w.input(e);
+        w.frames(2);
+    };
+    {
+        // Opened by the keys (Command held from Command-Down into the N).
+        Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+        w.frames(2);
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = PrAppKey_Meta;
+        e.keyboard.code = PrAppKeyCode_MetaLeft;
+        e.modifiers = style::kCommand;
+        w.input(e);
+        w.frame();
+        e.keyboard.key = PrAppKey_Down;
+        e.keyboard.code = PrAppKeyCode_ArrowDown;
+        w.input(e);
+        w.frame();
+        CHECK(w.menuShows());
+        const auto sent = w.link.sent.size();
+        e.keyboard.key = PrAppKey('N');
+        e.keyboard.code = PrAppKeyCode_KeyN;
+        w.input(e);
+        w.frames(2);
+        CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open());
+        CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create);
+    }
+    {
+        // Opened by a click on the selected tab: Command-N, then again with Command-W.
+        Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+        w.frames(2);
+        w.click(w.tabNode("rowan"));
+        CHECK(w.menuShows());
+        auto sent = w.link.sent.size();
+        chord(w, PrAppKey('N'), PrAppKeyCode_KeyN);
+        CHECK(!w.menuShows() && w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create);
+        Window v({{1, "first"}, {2, "second"}, {3, "third"}});
+        v.frames(2);
+        v.click(v.tabNode("rowan"));
+        CHECK(v.menuShows());
+        sent = v.link.sent.size();
+        chord(v, PrAppKey('W'), PrAppKeyCode_KeyW);
+        CHECK(!v.menuShows() && v.view.modal && v.view.modal->id == "archive_session");
+        CHECK(v.link.sent.size() == sent);
+    }
+    {
+        // One live session: Command-Down opens one row; Command-W closes it, asks nothing, sends nothing.
+        Window w({{1, "only"}});
+        w.frames(2);
+        w.commandArrow(false);
+        CHECK(w.menuShows() && w.rows().size() == 1);
+        const auto tabs = w.model.tab_count();
+        const auto sent = w.link.sent.size();
+        chord(w, PrAppKey('W'), PrAppKeyCode_KeyW);
+        CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && !w.view.modal && openModal(w.view) == nullptr);
+        CHECK(w.link.sent.size() == sent && w.model.tab_count() == tabs && w.activeName() == "rowan");
+        // and the keys work as with no menu: Command-N makes a session.
+        chord(w, PrAppKey('N'), PrAppKeyCode_KeyN);
+        CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create);
+    }
+}
+
+// Enter picks with the select cue always (Glenn, 2026-12-04: "If there is only one session, and even if it is the saem
+// one as current in an AI, play the select sound."): in a menu of one row, and on the session already shown in a menu
+// of three, the select cue plays once, the menu closes, and the shown session stays. Plant: no cue on the shown row.
+void enterOnTheShownSessionPlaysSelect() {
+    for (const bool one : {true, false}) {
+        std::vector<std::pair<sync::SessionId, std::string>> sessions{{1, "only"}};
+        if (!one) sessions = {{1, "first"}, {2, "second"}, {3, "third"}};
+        Window w(sessions);
+        w.frames(3);
+        w.commandArrow(false);
+        CHECK(w.menuShows() && w.view.sessionMenu.rows.size() == (one ? 1u : 3u));
+        const auto shown = w.shownRow();
+        CHECK(shown.has_value());
+        for (std::size_t i = 0; i < 3; ++i) w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+        for (std::size_t i = 0; i < *shown; ++i) w.key(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+        CHECK(w.lit() == shown);
+        const auto confirms = w.heardOf("confirm");
+        const int cues = w.cues;
+        const auto sent = w.link.sent.size();
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frames(2);
+        CHECK(!w.menuShows() && w.heardOf("confirm") == confirms + 1 && w.cues == cues + 1 &&
+              w.link.sent.size() == sent && w.activeName() == "rowan");
+    }
+}
+
+// A held Up or Down in the open menu keeps stepping on the key's repeat (ui_flags session_menu_repeats; Glenn,
+// 2026-12-04: "repeats don't work in session menu up/down"), stopping at the end with no cue there; a repeat of Enter,
+// Escape or any other key never acts; with the flag false a repeat steps nothing. Plants: a repeat ignored, a repeat
+// on Enter that picks, the flag ignored.
+void heldUpDownRepeatsInTheMenu() {
+    for (const bool repeats : {true, false}) {
+        Window w({{1, "first"}, {2, "second"}, {3, "third"}, {4, "fourth"}});
+        w.extra = 2;
+        w.publish();
+        w.frames(3);
+        if (!repeats) w.layer(R"({"ui_flags":{"session_menu_repeats":false}})");
+        w.commandArrow(false);
+        CHECK(w.menuShows() && w.lit());
+        const auto rows = w.view.sessionMenu.rows.size();
+        CHECK(rows >= 3);
+        const auto send = [&](PrAppKey k, PrAppKeyCode code, bool repeat) {
+            PrAppEvent e{};
+            e.kind = PrAppEventKind_KeyDown;
+            e.keyboard.key = k;
+            e.keyboard.code = code;
+            e.keyboard.repeat = repeat;
+            w.input(e);
+            w.frame();
+        };
+        const auto up = [&](bool repeat) { send(PrAppKey_Up, PrAppKeyCode_ArrowUp, repeat); };
+        const auto down = [&](bool repeat) { send(PrAppKey_Down, PrAppKeyCode_ArrowDown, repeat); };
+        // To the top row by presses, then one press down: the light on row 1.
+        for (std::size_t i = 0; i < rows; ++i) up(false);
+        CHECK(w.lit() == std::optional<std::size_t>(0));
+        down(false);
+        CHECK(w.lit() == std::optional<std::size_t>(1));
+        int cues = w.cues;
+        // The key held: its repeats carry the light to the bottom row, a cue a step, and none at the end.
+        for (std::size_t i = 0; i < rows + 2; ++i) down(true);
+        if (repeats) {
+            CHECK(w.lit() == std::optional<std::size_t>(rows - 1) && w.cues == cues + int(rows - 2));
+            cues = w.cues;
+            up(true);
+            CHECK(w.lit() == std::optional<std::size_t>(rows - 2) && w.cues == cues + 1);
+        } else {
+            CHECK(w.lit() == std::optional<std::size_t>(1) && w.cues == cues);
+            up(true);
+            CHECK(w.lit() == std::optional<std::size_t>(1) && w.cues == cues);
+        }
+        // A repeat of Enter, Escape or a letter does nothing: the menu stays, its light too, nothing sent or played.
+        const auto lit = w.lit();
+        const auto sent = w.link.sent.size();
+        cues = w.cues;
+        send(PrAppKey_Enter, PrAppKeyCode_Enter, true);
+        send(PrAppKey_Escape, PrAppKeyCode_Escape, true);
+        send(PrAppKey('A'), PrAppKeyCode_KeyA, true);
+        CHECK(w.menuShows() && w.lit() == lit && w.link.sent.size() == sent && w.cues == cues &&
+              w.activeName() == "rowan");
+    }
+}
+
+// Plain Left and Right are no keys of the open menu (Glenn, 2026-12-04: "skip the left/right without cmd"): the press,
+// its repeats and its lift change nothing, the tab, the menu and its light stay, and nothing plays. Plant: step to the
+// next AI on plain Right, as before.
+void plainLeftRightAreNotTheMenus() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.extra = 2;
+    w.publish();
+    w.frames(3);
+    w.commandArrow(false);
+    CHECK(w.menuShows() && w.activeName() == "rowan");
+    const auto lit = w.lit();
+    const int cues = w.cues;
+    for (const auto& [k, code] : {std::pair{PrAppKey_Right, PrAppKeyCode_ArrowRight}, std::pair{PrAppKey_Left, PrAppKeyCode_ArrowLeft}}) {
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.keyboard.key = k;
+        e.keyboard.code = code;
+        w.input(e);
+        w.frame();
+        e.keyboard.repeat = true;
+        w.input(e);
+        w.frame();
+        e.kind = PrAppEventKind_KeyUp;
+        e.keyboard.repeat = false;
+        w.input(e);
+        w.frame();
+    }
+    CHECK(w.menuShows() && w.activeName() == "rowan" && w.lit() == lit && w.cues == cues);
+}
+
+// The Command tab keys carry the menu (Glenn, 2026-12-04, his words above), as AppKit hands them over with Command
+// held: rowan, stella (three sessions each) and a terminal. Command-Down opens rowan's menu; Command-Right selects
+// stella and the menu is under stella in the frame of the press, stella's shown session lit, the tab cue alone, rowan's
+// session as it was; Command-Right onto the terminal: no menu; Command-Left back to stella: the menu again (it lasts
+// while Command is held); a held repeat of Command-Left carries it to rowan; Command-2 (a tab by number) to stella:
+// the menu again. Still for 60 frames, the strip unmoved. Escape closes it there, on stella. Command let go: Command-Left
+// selects rowan with no menu. Plants: close the menu on a step and open none (followSessionMenu does nothing); forget
+// following on the terminal (tabStep: following_ = on && toAI); light the top row (tabStep: hovered_ = 0); open the menu
+// with its own cue too; draw it a frame late.
+void commandTabKeysCarryTheMenu() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.extra = 2;
+    w.publish();
+    w.frames(3);
+    w.model.add_terminal();
+    w.frames(2);
+    w.model.select_tab(w.tabOf("rowan"));
+    w.frames(3);
+    const std::size_t rowan = w.tabOf("rowan"), stella = w.tabOf("stella");
+    const std::size_t terminal = w.model.tab_count() - 1;
+    CHECK(stella == rowan + 1 && terminal == stella + 1 && w.model.tab(terminal).kind == TabKind::Terminal);
+    const auto shownOf = [&](std::size_t tab) {
+        const auto keep = w.model.active();
+        w.model.select_tab(tab);
+        std::uint64_t id = 0;
+        for (const auto& r : w.view.sessionList()) if (r.shown) id = r.id;
+        w.model.select_tab(keep);
+        return id;
+    };
+    const auto rowanShown = shownOf(rowan), stellaShown = shownOf(stella);
+    const auto under = [&](std::size_t tab) {
+        const PrRect t = w.bounds(w.view.tabNodes[tab]), menu = w.bounds(w.view.sessionMenu.node);
+        return w.menuShows() && w.model.active() == tab && menu.top >= t.bottom && menu.top - t.bottom <= 8 &&
+               std::fabs(menu.left - t.left) <= 0.5f && w.view.sessionMenu.gesture.keyed() && w.lit() == w.shownRow();
+    };
+    w.command(true);
+    w.held(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    CHECK(under(rowan));
+    int cues = w.cues;
+    w.held(PrAppKey_Right, PrAppKeyCode_ArrowRight);            // checked in the frame of the press
+    CHECK(under(stella) && w.cues == cues + 1);
+    CHECK(shownOf(rowan) == rowanShown && shownOf(stella) == stellaShown);
+    w.held(PrAppKey_Right, PrAppKeyCode_ArrowRight);
+    CHECK(w.model.active() == terminal && !w.menuShows() && !w.view.sessionMenu.gesture.open());
+    w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+    CHECK(under(stella));
+    w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft, true);       // a held key's repeat
+    CHECK(under(rowan));
+    w.held(PrAppKey('2'), PrAppKeyCode_Digit2);
+    CHECK(under(stella));
+    // Still: the menu in one place on every frame, the strip unmoved.
+    const PrRect menu = w.bounds(w.view.sessionMenu.node);
+    std::vector<PrRect> strip;
+    for (std::size_t i = 0; i < w.model.tab_count(); ++i) strip.push_back(w.bounds(w.view.tabNodes[i]));
+    int moved = 0;
+    for (int i = 0; i < 60; ++i) {
+        w.frame();
+        const PrRect now = w.bounds(w.view.sessionMenu.node);
+        moved += !w.menuShows() || std::memcmp(&now, &menu, sizeof(PrRect)) != 0;
+        for (std::size_t t = 0; t < strip.size(); ++t) {
+            const PrRect r = w.bounds(w.view.tabNodes[t]);
+            moved += std::memcmp(&r, &strip[t], sizeof(PrRect)) != 0;
+        }
+    }
+    CHECK(moved == 0);
+    w.command(false);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(2);
+    CHECK(!w.menuShows() && w.model.active() == stella && shownOf(stella) == stellaShown);
+    // Command let go and pressed again: no menu to carry.
+    w.command(true);
+    w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+    CHECK(w.model.active() == rowan && !w.menuShows());
+    w.command(false);
+}
+
+// At an end the Command tab key changes nothing, the carried menu included: on the first tab Command-Left leaves
+// rowan's menu open with its light where Up put it, and plays nothing; the same tab by number likewise. Plant: reopen
+// the menu at an end (its light back on the shown row).
+void commandTabKeyAtAnEndKeepsTheMenu() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.frames(2);
+    const std::size_t rowan = w.tabOf("rowan");
+    w.model.select_tab(0);
+    w.frames(3);
+    CHECK(rowan == 0);
+    if (rowan != 0) return;
+    w.command(true);
+    w.held(PrAppKey_Down, PrAppKeyCode_ArrowDown);
+    w.key(PrAppKey_Up, PrAppKeyCode_ArrowUp);
+    const auto lit = w.lit();
+    CHECK(w.menuShows() && lit != w.shownRow());
+    const int cues = w.cues;
+    w.held(PrAppKey_Left, PrAppKeyCode_ArrowLeft);
+    CHECK(w.menuShows() && w.model.active() == 0 && w.lit() == lit && w.cues == cues);
+    w.held(PrAppKey('1'), PrAppKeyCode_Digit1);
+    CHECK(w.menuShows() && w.model.active() == 0 && w.lit() == lit && w.cues == cues);
+    w.command(false);
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--step-shot") return stepShot(argv[2]);
     if (argc == 3 && std::string(argv[1]) == "--ai-shot") return aiShot(argv[2]);
@@ -1324,24 +2060,34 @@ int main(int argc, char** argv) {
     aSidewaysDragMovesTheTab();
     theMenuFitsANarrowWindow();
     commandNMakesAndShows();
+    commandNRequestsTheNewSessionCueOnce();
     commandOpensTheMenuOnTheShown();
     commandMovesTheLightAndEnterShows();
     escapeAbortsAndHidesNothing();
     commandMenuIsModal();
     commandOpensOneRow();
     commandMenuIsStill();
-    stepAITabSkipsAndClamps();
-    leftRightMoveTheMenuToTheNextAI();
-    enterShowsThereEscapeGoesHome();
-    aiStepIsStill();
     archiveAsksFirst();
     cleanArchivesWithoutAsking();
+    newSessionIsInstant();
+    commandWClosesTheNewPageAtOnce();
+    heldCommandNMakesOne();
+    commandNSendsTheOpeningPrompt();
+    commandNShowsTheAIAtWork();
+    switchBackIsInstant();
     lastSessionKeepsCommandW();
+    everyCloseRequestsTheCloseCueOnce();
     closedLeaves();
     wrapIsASetting();
     tabStepAtTheEndsIsQuiet();
     listedKeysPassTheMenu();
     theMenuIsRounded();
+    commandNWAsAppKitSendsThem();
+    plainLeftRightAreNotTheMenus();
+    heldUpDownRepeatsInTheMenu();
+    enterOnTheShownSessionPlaysSelect();
+    commandTabKeysCarryTheMenu();
+    commandTabKeyAtAnEndKeepsTheMenu();
     if (failures) {
         std::fprintf(stderr, "session menu window tests: %d failure(s)\n", failures);
         return 1;

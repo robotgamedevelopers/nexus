@@ -19,6 +19,8 @@ struct FakeLink : LinkPort {
         return true;
     }
     std::uint64_t send(sync::Action action) override { sent.push_back(std::move(action)); return sent.size(); }
+    std::vector<sync::SessionId> history;   // the sessions whose earlier entries were asked for (requestHistory)
+    void requestHistory(sync::SessionId id, std::uint64_t, std::uint64_t) override { history.push_back(id); }
 
     void ais(const std::vector<std::string>& names) {
         LinkState s;

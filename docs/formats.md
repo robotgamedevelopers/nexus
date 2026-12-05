@@ -533,6 +533,12 @@ after `0xA5` in a framed SetInfo change, and at the end of the session's snapsho
 positions). A session with no names writes no tag, so its bytes are as before; an older reader skips the tag as any
 trailing extension, and rewriting the session there drops the names (`store_unit_names`).
 
+`Action.opening` (a `bool`, appended: read through, no number moves) marks the prompt a window sends by itself to a
+session Command-N made (`ui_text` `session_new_prompt`): the server sends it as any prompt and takes no `prompt_name`
+from it, so the person's first typed prompt names the session. A server from before skips the field and names the
+session from that prompt; the window then labels the session past it (`sessionLabel` skips a `prompt_name` and a first
+prompt that are the configured opening text). A window from before leaves it false.
+
 ### Closed sessions
 
 No format number changes for closing a session: the record stays 3/3 and the snapshot 4/4, so every build that reads
@@ -663,8 +669,8 @@ Appended within format 7 (`schema/Nexus.schema`, docs/compaction.md, `models/Com
   window skips it and shows nothing while it runs. The server holds it in memory only (`Hub::setCompacting`), like the
   activity, and the store never writes it; a state file carries it as a link's state does.
 - `EntryChange.compaction` (`bool`, appended after `peer`) and `StoreEntry.compaction` (`bool`, appended after
-  `peer`): a Notice that records a compaction that ended, the harness's or Nexus's own `/compact` answer (which is
-  marked `answer` too); the window draws it as the light blue "Compacted" bubble. Absent: an ordinary notice. An older
+  `peer`): a Notice that records a compaction that ended (the harness's; Nexus's own `/compact` writes no entry since
+  2026-12-04, and one stored before then is marked `answer` too); the window draws it as the light blue "Compacted" bubble. Absent: an ordinary notice. An older
   window skips it and draws the notice as the text it carries ("Context compacted."). It reads through: no format
   number moves (`sync::kSchemaBuild`). The store writes it in a Notice's tail as one byte 1 after the answer byte (the
   detail written as 0 and the answer byte as 0 when they are not set); a notice never carries the `peer` byte, so the

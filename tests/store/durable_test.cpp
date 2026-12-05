@@ -1238,14 +1238,15 @@ void test_friend_notes_hub() {
               has(driver.buses[0], "- ada started working."));   // offered, after the message, and refused
         CHECK(hub.friendNotes().held().contains("bo"));
         // A person's prompt never waits behind a note: the note rides on the turn the prompt starts, after its text, in
-        // one send; the transcript shows it as its own entry above the person's own words.
+        // one send; the transcript shows the person's own words alone, nothing of the note (AGENTS.md "The server writes
+        // nothing of its own into a conversation"): red with the friends entry planted back in Hub::applyMessage.
         driver.sends.clear();
         driver.buses.clear();
         CHECK(hub.apply(act(5, ActionKind::Send, bo, "hello"), &why, "w"));
         CHECK(driver.buses.empty() && driver.sends.size() == 1);
         CHECK(driver.sends.size() == 1 && driver.sends[0].starts_with("hello\n\nnexus friend status") &&
               has(driver.sends[0], "- ada started working."));
-        CHECK(has(entries(hub, bo), "bus:nexus/friends\nYour friends since your last turn:\n- ada started working.\nperson:hello\n"));
+        CHECK(has(entries(hub, bo), "person:hello\n") && !has(entries(hub, bo), "nexus/friends"));
         CHECK(!hub.friendNotes().held().contains("bo"));
         // ada typed to by a person: bo hears it at its next turn; bo turns human off, kept in the store.
         CHECK(has(hub.busStatus(bo, "notify off human,model"), "Off: model, human."));
@@ -1555,7 +1556,16 @@ void test_ledger() {
         CHECK(hub.returnSummary(bo).empty());
         // bo has replied in it: it is bo's continuing conversation, and the restart is said.
         CHECK(ds.commit(bo, {SessionChange{entry(EntryKind::AI, "Started the bench."), {}}}, "", 0, &why));
+        // The person sees nothing of the restart (Glenn, 2026-12-04: "remove arll these, log only.", "I'm talking only
+        // about what i see."): no transcript entry, one server log line; the AI is told in the summary below, a prefix
+        // of its next turn's prompt that no window draws. Red with a transcript write planted in Hub::serverStarted.
+        std::vector<std::string> logged;
+        hub.quietLogWith([&](const std::string& l) { logged.push_back(l); });
+        const auto shown = ds.find(bo)->transcript.size();
         hub.serverStarted();
+        CHECK(ds.find(bo)->transcript.size() == shown);
+        CHECK((logged == std::vector<std::string>{"session " + std::to_string(bo) +
+                                                  " (bo): the server started again; its harness starts fresh"}));
         clock += 1000;
         const auto summary = hub.returnSummary(bo);
         CHECK(summary.starts_with("[nexus: since you were last here]\nWhat changed while you were away:\n- The nexus "
@@ -1857,7 +1867,8 @@ Action closeOf(std::uint64_t num, SessionId id) {
 }
 
 // Closing a session (models/SessionLife.tla): it leaves the state and frees its place under the limit; the store keeps
-// it, its transcript and the notice that says it was closed, across a restart and a compaction; its id is never minted
+// it and its transcript, across a restart and a compaction, with nothing of the server's own written into it (the close
+// is told in the server log: AGENTS.md "The server writes nothing of its own into a conversation"); its id is never minted
 // again; it takes no action after; and a session the AI works in, or with prompts waiting, is not closed.
 void test_close() {
     store::MemFs fs;
@@ -1868,6 +1879,8 @@ void test_close() {
         Limits limits;
         limits.sessions = 2;
         Hub hub(ds, limits);
+        std::vector<std::string> logged;
+        hub.quietLogWith([&](const std::string& l) { logged.push_back(l); });
         std::string why;
         CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
         CHECK(hub.apply(create(2, "ada", 1), &why, "w"));
@@ -1884,6 +1897,8 @@ void test_close() {
         // Session 1 is idle: it closes, leaves the state, and its place is free.
         CHECK(hub.apply(closeOf(7, 1), &why, "w"));
         CHECK(ds.size() == 1 && ds.closed(1) && ds.find(1) == nullptr);
+        CHECK((logged == std::vector<std::string>{
+            "session 1 (ada): closed; its transcript is kept on the server, its place free for a new session"}));
         CHECK(ds.closedIds() == std::vector<SessionId>{1});
         CHECK(hub.state().find(1) == nullptr && hub.state().find(2) != nullptr);
         CHECK(ds.applied("w") == 7);
@@ -1927,10 +1942,38 @@ void test_close() {
         CHECK(store::Store::open(fs, "store", {}, raw).is_ok());
         const store::Session* kept = raw ? raw->session(1) : nullptr;
         CHECK(kept != nullptr && kept->info.closed && kept->info.ai_name == "ada");
-        CHECK(kept != nullptr && kept->transcript.size() == 3);
-        CHECK(kept != nullptr && kept->transcript.back().text.find("Session 1 was closed") != std::string::npos);
+        // "hello" and its answer: nothing after them. Red with the close notice planted back in Hub::closeSession.
+        CHECK(kept != nullptr && kept->transcript.size() == 2);
+        CHECK(kept != nullptr && kept->transcript.back().text.find("was closed") == std::string::npos);
         CHECK(raw && !raw->session(3)->info.closed && raw->next_session() == 4);
     }
+}
+
+// An archive (Command-W, confirmed) writes nothing into the conversation: the person sees nothing (Glenn, 2026-12-04:
+// "remove arll these, log only."); the server log has one line. Red with "This session was archived." planted back.
+void test_archive_writes_nothing() {
+    store::MemFs fs;
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds);
+        std::vector<std::string> logged;
+        hub.quietLogWith([&](const std::string& l) { logged.push_back(l); });
+        std::string why;
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        CHECK(hub.apply(act(2, ActionKind::Send, 1, "hello"), &why, "w"));
+        CHECK(ds.find(1)->transcript.size() == 2);
+        CHECK(hub.apply(act(3, ActionKind::Close, 1, "archive"), &why, "w"));   // sync::kArchiveClose
+        CHECK(ds.closed(1));
+        CHECK((logged == std::vector<std::string>{
+            "session 1 (ada): archived; the server keeps it, its transcript included"}));
+    }
+    std::unique_ptr<store::Store> raw;
+    CHECK(store::Store::open(fs, "store", {}, raw).is_ok());
+    const store::Session* kept = raw ? raw->session(1) : nullptr;
+    CHECK(kept != nullptr && kept->info.closed && kept->transcript.size() == 2);
+    if (kept != nullptr)
+        for (const auto& e : kept->transcript) CHECK(e.text.find("archived") == std::string::npos);
 }
 
 // Glenn, 2026-12-04: "so there is a dirty flag per-session, and if not dirty, no confirm"; the owner: "there is only
@@ -2080,7 +2123,8 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"native_bus_outside_session", test_native_bus_outside_session}, {"friend_status", test_friend_status},
                          {"friend_notes", test_friend_notes}, {"friend_notes_hub", test_friend_notes_hub},
                          {"native_bus_envelope", test_native_bus_envelope},
-                         {"close", test_close}, {"clean", test_clean}, {"close_batch", test_close_batch},
+                         {"close", test_close}, {"archive_writes_nothing", test_archive_writes_nothing},
+                         {"clean", test_clean}, {"close_batch", test_close_batch},
                          {"several_sessions", test_several_sessions}};
 
 } // namespace

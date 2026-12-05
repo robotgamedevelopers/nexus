@@ -642,6 +642,14 @@ if(NEXUS_WINDOW)
         prax::image_select prax::compress_select)
     add_test(NAME session_menu_unit COMMAND nexus_session_menu_tests)
     set_tests_properties(session_menu_unit PROPERTIES LABELS unit TIMEOUT 30)
+    # The prompt's history (src/prompt_history.h, view.cpp routePromptHistory): Up and Down in an empty AI prompt
+    # through what the person sent in the session the tab shows, through the real FrameHost and View. Made-up time.
+    add_executable(nexus_prompt_history_tests test_prompt_history.cpp)
+    target_compile_options(nexus_prompt_history_tests PRIVATE ${NEXUS_WARNINGS})
+    target_include_directories(nexus_prompt_history_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(nexus_prompt_history_tests PRIVATE nexus_frame)
+    add_test(NAME prompt_history_unit COMMAND nexus_prompt_history_tests)
+    set_tests_properties(prompt_history_unit PROPERTIES LABELS unit TIMEOUT 30)
 
     # The help sheet (/help; src/help_sheet.h, drawn by view.cpp, its input taken by FrameHost through helpInput):
     # opened and closed by its keys with the draft untouched, modal, still across open, held and close, scrolled by
@@ -702,7 +710,8 @@ if(NEXUS_WINDOW)
         endforeach()
         # What a press shows ahead of the server (models/PressedLook.tla): FrameHost's sent-prompt look and pressed goal
         # walked over a fake server and link, each trace a behaviour of the spec; the walk of the first version of PR 721
-        # (a stop shown idle from the press: grey ahead of the server) rejected.
+        # (a stop shown idle from the press: grey ahead of the server) rejected. Command-N is walked too: its page shows
+        # the AI at work until its create is answered.
         add_executable(pressed_look_walk pressed_look_walk.cpp)
         target_compile_options(pressed_look_walk PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(pressed_look_walk PRIVATE nexus_frame)
