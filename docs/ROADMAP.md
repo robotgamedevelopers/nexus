@@ -59,7 +59,7 @@ possible in Starlark.
 | (d) Every state machine of nova-tools and nova-sprint (card states, judgements, hooks and rows, the run, landing and the merge queue, setup, bus delivery, reserve slots) has TLA+ bound to the code by trace checks in CI | ❌ |
 | (e) A server GUID per nexus and a global session id, <server GUID>.<session id>; every session on the bus with its own inbox and addresses (rowan, rowan.84, rowan-inky); held mail moves to the continuing session on a close (docs/design/nexus-2-sessions-and-addresses.md) | ❌ |
 | (e) Per-session bus hooks for an AI's harness sessions outside nexus (Claude Code and the like), so two outside sessions of one AI can both listen; not part of the sessions spec | ❌ |
-| (e) Coordination between nexus installations: how two home servers connect, authenticate, consent to talk, and what one nexus may ask of another (Glenn, 2026-12-05: "And we will coordinate with it") | ❌ |
+| (e) Coordination between nexus installations (not started; TBD): two people, each with their own nexus, work together; they share chosen fleet machines for work and CI; they agree which git repositories are shared between their installations, and each can keep repositories the other cannot see; access is decided per repository by agreement, never by default | ❌ |
 | complete | 0% |
 
 [Source data](roadmap.sexp)
