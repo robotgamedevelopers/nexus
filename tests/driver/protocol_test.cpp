@@ -999,7 +999,50 @@ void sessionName() {
     CHECK(extra.error.empty() && extra.message && *extra.message == x);
 }
 
+// status (docs/driver-protocol.md `status`; src/driver/status.h): what the AI is doing now, in Rex's vocabulary, with
+// no turn. blocked carries its kind and may carry a one-line msg and, for credits, resets_at. A state or a kind this
+// version does not know, or blocked with no kind, skips the whole report (it reads as Unknown), so a later state never
+// reads as idle. A msg that breaks the line or passes kMaxStatusMsg is refused, and the encoder will not write it.
+void status() {
+    CHECK(encode(DriverMessage{Status{StatusState::Working}}).line == "{\"kind\":\"status\",\"state\":\"working\"}\n");
+    CHECK(encode(DriverMessage{Status{StatusState::Idle}}).line == "{\"kind\":\"status\",\"state\":\"idle\"}\n");
+    CHECK(encode(DriverMessage{Status{StatusState::Done}}).line == "{\"kind\":\"status\",\"state\":\"done\"}\n");
+    CHECK(encode(DriverMessage{Status{StatusState::Blocked, BlockedKind::Auth, "Claude's login cannot be used"}}).line ==
+        "{\"kind\":\"status\",\"state\":\"blocked\",\"blocked_on\":\"auth\",\"msg\":\"Claude's login cannot be used\"}\n");
+    CHECK(encode(DriverMessage{Status{StatusState::Blocked, BlockedKind::Credits, "out", 1796005393}}).line ==
+        "{\"kind\":\"status\",\"state\":\"blocked\",\"blocked_on\":\"credits\",\"msg\":\"out\",\"resets_at\":1796005393}\n");
+    for (BlockedKind k : {BlockedKind::Auth, BlockedKind::Permission, BlockedKind::Question, BlockedKind::Credits,
+                          BlockedKind::Error})
+        CHECK(roundTrips(DriverMessage{Status{StatusState::Blocked, k, "why — in words"}}));
+    CHECK(roundTrips(DriverMessage{Status{StatusState::Working, BlockedKind::None, "running the tests"}}));
+    CHECK(roundTrips(DriverMessage{Status{StatusState::Blocked, BlockedKind::Credits, "", kMaxInteger}}));
+    // Refused: no state, a state that is no string, a msg that breaks the line or is past the limit.
+    CHECK(contains(driverError("{\"kind\":\"status\"}"), "no \"state\""));
+    CHECK(!driverError("{\"kind\":\"status\",\"state\":3}").empty());
+    CHECK(!driverError("{\"kind\":\"status\",\"state\":\"idle\",\"msg\":\"two\\nlines\"}").empty());
+    CHECK(!driverError("{\"kind\":\"status\",\"state\":\"idle\",\"msg\":\"" + std::string(kMaxStatusMsg + 1, 'x') +
+        "\"}").empty());
+    CHECK(!encode(DriverMessage{Status{StatusState::Idle, BlockedKind::None, "a\nb"}}).error.empty());
+    CHECK(!encode(DriverMessage{Status{StatusState::Idle, BlockedKind::None, std::string(kMaxStatusMsg + 1, 'x')}})
+        .error.empty());
+    CHECK(!encode(DriverMessage{Status{StatusState::Blocked}}).error.empty());   // blocked says what on
+    // Skipped, never idle: a later state, a later kind, blocked with no kind.
+    for (const char* line : {"{\"kind\":\"status\",\"state\":\"error\"}",
+                             "{\"kind\":\"status\",\"state\":\"paused\"}",
+                             "{\"kind\":\"status\",\"state\":\"blocked\",\"blocked_on\":\"payment\"}",
+                             "{\"kind\":\"status\",\"state\":\"blocked\"}"}) {
+        const Decoded<DriverMessage> later = decodeDriverMessage(line);
+        CHECK(later.error.empty() && later.message && std::holds_alternative<Unknown>(*later.message));
+    }
+    // A kind beside a state other than blocked is the driver's to leave out; read, it is dropped.
+    const Decoded<DriverMessage> extra =
+        decodeDriverMessage("{\"kind\":\"status\",\"state\":\"working\",\"blocked_on\":\"auth\",\"progress\":0.5}");
+    const DriverMessage working{Status{StatusState::Working}};
+    CHECK(extra.error.empty() && extra.message && *extra.message == working);
+}
+
 const Group kGroups[] = {
+    {"status", status},
     {"session_name", sessionName},
     {"compaction", compaction},
     {"roundtrip", roundtrip},

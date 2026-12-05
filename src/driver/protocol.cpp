@@ -366,6 +366,12 @@ struct DriverEncoder {
             w.boolean("ok", m.ok);
     }
     void operator()(const SessionName& m) { w.str("kind", "name").str("text", m.text); }
+    void operator()(const Status& m) {
+        w.str("kind", "status").str("state", statusStateName(m.state));
+        if (m.kind != BlockedKind::None) w.str("blocked_on", blockedKindName(m.kind));
+        if (!m.msg.empty()) w.str("msg", m.msg);
+        count("resets_at", m.resetsAt);
+    }
     void operator()(const Unknown&) { refuseUnknown(w); }
 
     void count(std::string_view key, const std::optional<std::uint64_t>& v) {
@@ -922,6 +928,30 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     }
     if (kind == "name")
         return result<DriverMessage>(SessionName{f.str("text", true)}, f);
+    if (kind == "status") {
+        // A state or kind this version does not know is a later driver's, and blocked with no kind says nothing it
+        // can show: the whole report is skipped as an unknown kind is (rule 8), never read as idle.
+        const std::string state = f.str("state", true, true);
+        const std::string on = f.str("blocked_on", false);
+        Status m;
+        m.msg = f.str("msg", false);
+        m.resetsAt = f.integer("resets_at", false, 1, kMaxInteger);
+        if (f.error().empty() && (breaksTheLine(m.msg) || m.msg.size() > kMaxStatusMsg))
+            f.fail("has a \"msg\" that is not one line of at most " + std::to_string(kMaxStatusMsg) + " bytes");
+        if (!f.error().empty() || state.empty())
+            return result<DriverMessage>(std::move(m), f);
+        const std::optional<StatusState> named = statusStateNamed(state);
+        if (!named) return result<DriverMessage>(Unknown{kind}, f);
+        m.state = *named;
+        if (m.state == StatusState::Blocked) {
+            const std::optional<BlockedKind> on_ = blockedKindNamed(on);
+            if (!on_) return result<DriverMessage>(Unknown{kind}, f);
+            m.kind = *on_;
+        } else {
+            m.resetsAt.reset();     // a reset belongs to a blocked report alone
+        }
+        return result<DriverMessage>(std::move(m), f);
+    }
     if (kind == "compaction") {
         // A phase this version does not know is a later driver's: skipped as an unknown kind is (rule 8), not refused.
         const std::string phase = f.str("phase", true, true);

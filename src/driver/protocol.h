@@ -12,6 +12,8 @@
 #include <variant>
 #include <vector>
 
+#include "driver/status.h"
+
 namespace nexus::driver {
 
 // The version a driver states in its hello. A server refuses a driver that states another. Steering (steer,
@@ -378,8 +380,20 @@ struct SessionName {
     bool operator==(const SessionName&) const = default;
 };
 
+// What the AI is doing now, in the status vocabulary (driver/status.h; docs/driver-protocol.md `status`): any time,
+// in a turn or not; it names no turn. `kind` only with blocked (None otherwise); `msg` one line, at most kMaxStatusMsg
+// bytes, in the harness's own words where it gave some; `resetsAt` with blocked credits, when the harness said they come
+// back (Unix seconds). A state or kind this version does not know, or blocked with no kind, reads as Unknown.
+struct Status {
+    StatusState state = StatusState::Idle;
+    BlockedKind kind = BlockedKind::None;
+    std::string msg{};
+    std::optional<std::uint64_t> resetsAt{};
+    bool operator==(const Status&) const = default;
+};
+
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Compaction, SessionName, Unknown>;
+    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, Wake, Busy, GoalReport, Compaction, SessionName, Status, Unknown>;
 
 // ---- Encoding and decoding ----
 
