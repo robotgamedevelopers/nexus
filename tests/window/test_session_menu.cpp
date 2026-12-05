@@ -68,6 +68,7 @@
 #include "pr/ui.h"
 
 #include "frame_host.h"
+#include "joined_shape.h"
 #include "offscreen.h"
 #include "ui_compositor.h"
 #include "model.h"
@@ -1749,6 +1750,101 @@ void theMenuIsRounded() {
     }
 }
 
+// Two shapes that meet are one shape (joined_shape.h; Glenn, 2026-12-05: "all inner and outer edges rounded as the two
+// join.", "No square edges."): the outline of a tab's highlight and the menu under it, for each way the two can sit.
+// Points are tested against the outline flattened: inside where the shape fills, outside past every rounded corner and
+// inside every fillet's centre. Plants: drop a fillet (the inner corner goes square: the point in its crook is
+// outside); leave a corner square (the point past it is inside); skip the bridge (the gap's point is outside).
+void joinedOutlineGeometry() {
+    const JoinStyle style{.anchorRadius = 8, .panelRadius = 10, .joinRadius = 10, .minStep = 1};
+    const auto in = [](const JoinedOutline& o, float x, float y) { return joinedContains(flatten(o), {x, y}); };
+    const auto closed = [](const JoinedOutline& o) {
+        return !o.segments.empty() && o.segments.back().to == o.start;
+    };
+    {
+        // The shipped layout: the menu's left edge on the tab's, the menu wider. Left: one straight edge; right: a
+        // fillet rising up the tab's side and the menu's top right corner rounded.
+        const MenuBox tab{100, 10, 180, 55}, menu{100, 59, 300, 191};
+        const auto o = joinedOutline(tab, menu, style);
+        CHECK(closed(o));
+        CHECK(o.leftJoin == 0 && o.topLeft == 0 && o.rightJoin == 10 && o.topRight == 10);
+        CHECK(in(o, 140, 57));                  // the gap between them is filled
+        CHECK(in(o, 100.5f, 57));               // straight down the left
+        CHECK(in(o, 181, 58));                  // in the crook of the fillet
+        CHECK(!in(o, 189, 50));                 // the fillet's centre is outside
+        CHECK(!in(o, 299.5f, 59.5f));           // the menu's top right corner is round
+        CHECK(!in(o, 299.5f, 190.5f) && !in(o, 100.5f, 190.5f));   // and its bottom corners
+        CHECK(!in(o, 100.5f, 10.5f) && !in(o, 179.5f, 10.5f));     // and the tab's top corners
+        CHECK(in(o, 140, 30) && in(o, 200, 120));
+    }
+    {
+        // The menu wider on both sides: a fillet each side, the menu's top corners round.
+        const MenuBox tab{150, 10, 200, 55}, menu{100, 59, 300, 191};
+        const auto o = joinedOutline(tab, menu, style);
+        CHECK(closed(o) && o.leftJoin == 10 && o.rightJoin == 10 && o.topLeft == 10 && o.topRight == 10);
+        CHECK(in(o, 149, 58) && in(o, 201, 58));
+        CHECK(!in(o, 140, 50) && !in(o, 210, 50));
+        CHECK(!in(o, 100.5f, 59.5f) && !in(o, 299.5f, 59.5f));
+    }
+    {
+        // The tab wider than the menu: the tab's bottom corners round, fillets falling down the menu's sides.
+        const MenuBox tab{100, 10, 300, 55}, menu{150, 59, 250, 191};
+        const auto o = joinedOutline(tab, menu, style);
+        CHECK(closed(o) && o.leftJoin == 10 && o.rightJoin == 10 && o.topLeft == 0 && o.topRight == 0);
+        CHECK(!in(o, 100.5f, 58.5f) && !in(o, 299.5f, 58.5f));     // the tab's bottom corners are round
+        CHECK(in(o, 149, 60) && in(o, 251, 60));                   // in the crook of each fillet
+        CHECK(!in(o, 140, 69) && !in(o, 260, 69));                 // the fillets' centres are outside
+    }
+    {
+        // A step of 4 points: the fillet and the corner share it, a small S, never wider than the step.
+        const MenuBox tab{100, 10, 180, 55}, menu{100, 59, 184, 191};
+        const auto o = joinedOutline(tab, menu, style);
+        CHECK(closed(o) && o.rightJoin > 0 && o.topRight > 0 && o.rightJoin + o.topRight <= 4.001f);
+        // Under a point apart: one straight edge, no step at all.
+        const auto flush = joinedOutline(tab, MenuBox{100.5f, 59, 179.5f, 191}, style);
+        CHECK(closed(flush) && flush.leftJoin == 0 && flush.rightJoin == 0);
+        CHECK(in(flush, 100.7f, 57) && in(flush, 179.3f, 57));
+    }
+    {
+        // Every point of every outline stays inside the two boxes' span.
+        for (const auto& [tab, menu] : std::vector<std::pair<MenuBox, MenuBox>>{
+                 {{100, 10, 180, 55}, {100, 59, 300, 191}}, {{150, 10, 200, 55}, {100, 59, 300, 191}},
+                 {{100, 10, 300, 55}, {150, 59, 250, 191}}, {{100, 10, 180, 55}, {60, 59, 184, 191}}}) {
+            for (const auto& p : flatten(joinedOutline(tab, menu, style)))
+                CHECK(p.x >= std::min(tab.left, menu.left) - 0.01f && p.x <= std::max(tab.right, menu.right) + 0.01f &&
+                      p.y >= tab.top - 0.01f && p.y <= menu.bottom + 0.01f);
+        }
+    }
+}
+
+// The session menu and its tab drawn as one (view.cpp joinedPanel): with the menu open the shape spans from the tab's
+// top to the menu's bottom across both, in the menu's fill; the tab's own fill and the menu box's are clear (the shape
+// carries them, no seam); account_menu join off draws the menu as its own box again and the tab keeps its fill. Plants:
+// leave the tab's highlight drawn (two fills meet with a seam); draw the shape from the menu's top (no bridge).
+void theMenuJoinsItsTab() {
+    Window w({{1, "first"}, {2, "second"}, {3, "third"}});
+    w.frames(2);
+    w.commandArrow(false);
+    w.frames(2);
+    const auto fill = [&](PrLayoutNode node) {
+        const auto record = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, node));
+        return PrColor(prLayoutDecorationStyleRecord(w.tree, record.groups[PrLayoutGroup_Decoration]).background);
+    };
+    CHECK(w.menuShows() && w.view.sessionMenu.joined != kPrLayoutNodeNone);
+    if (w.view.sessionMenu.joined == kPrLayoutNodeNone || w.view.menuAnchor == kPrLayoutNodeNone) return;
+    const auto shape = w.bounds(w.view.sessionMenu.joined);
+    const auto tab = w.bounds(w.view.menuAnchor);
+    const auto menu = w.bounds(w.view.sessionMenu.node);
+    CHECK(std::abs(shape.top - tab.top) < 0.5f && std::abs(shape.bottom - menu.bottom) < 0.5f);
+    CHECK(std::abs(shape.left - std::min(tab.left, menu.left)) < 0.5f &&
+          std::abs(shape.right - std::max(tab.right, menu.right)) < 0.5f);
+    CHECK(fill(w.view.menuAnchor).a == 0 && fill(w.view.sessionMenu.node).a == 0);
+    w.view.windowApp.surface.accountMenu.join = false;
+    w.frames(2);
+    CHECK(w.menuShows() && w.view.sessionMenu.joined == kPrLayoutNodeNone);
+    CHECK(fill(w.view.menuAnchor).a > 0 && fill(w.view.sessionMenu.node).a > 0);
+}
+
 // Command-N and Command-W as AppKit hands them over (Prax's PrAppKitView keyDown:, flagsChanged:): Command's own press
 // first, the letter with Command held, no lift of the letter (AppKit sends none for a Command chord), then Command's
 // lift; with the menu opened by the keys, by a click, and with the AI's one live session (Command-Down opens a menu of
@@ -2082,6 +2178,8 @@ int main(int argc, char** argv) {
     tabStepAtTheEndsIsQuiet();
     listedKeysPassTheMenu();
     theMenuIsRounded();
+    joinedOutlineGeometry();
+    theMenuJoinsItsTab();
     commandNWAsAppKitSendsThem();
     plainLeftRightAreNotTheMenus();
     heldUpDownRepeatsInTheMenu();

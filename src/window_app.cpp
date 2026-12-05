@@ -814,6 +814,8 @@ bool readSurface(const PrJson* doc, AccountSurface& surface) {
                 !readPoints(doc, drop, {"tab_move_threshold", 18}, menu.tabMoveThreshold, 4, 128) ||
                 !readPoints(doc, drop, {"dialog_text_em", 14}, menu.dialogTextEm, 4, 80) ||
                 !readPoints(doc, drop, {"hover_opacity", 13}, menu.hoverOpacity, 0, 1) ||
+                !readFlag(doc, drop, {"join", 4}, menu.join) ||
+                !readPoints(doc, drop, {"join_radius", 11}, menu.joinRadius, 0, 64) ||
                 !readColor(doc, drop, {"fill", 4}, menu.fill) || !readColor(doc, drop, {"ink", 3}, menu.ink) ||
                 !readColor(doc, drop, {"hover_fill", 10}, menu.hoverFill) ||
                 !readColor(doc, drop, {"mark_ink", 8}, menu.markInk)) return false;
