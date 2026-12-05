@@ -317,6 +317,14 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
     return out;
 }
 
+bool fetchesHarness(const std::string& harness) {
+    return harness == "grok" || harness == "antigravity" || harness == "muse";
+}
+
+std::vector<std::string> fetchCommand(const std::string& python, const std::string& harness, const std::string& dir) {
+    return {python, "-I", "-m", "nexus_rpc.harness_fetch", harness, dir + "/harness-binaries"};
+}
+
 std::string tabLine(const Options& o) {
     if (!o.name.empty()) return "tab: " + o.name;
     const std::string_view product = accounts::productName(o.harness);
@@ -907,6 +915,8 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     } else if (o.harness == "claude") {
         binary = o.binary.empty() ? ports.which("claude") : o.binary;
         if (binary.empty()) missing.push_back(installHint("claude", ctx.macos));
+    } else if (o.binary.empty() && fetchesHarness(o.harness)) {
+        // nexus's own copy, fetched once the drivers' Python is there (below): nothing to find on the PATH.
     } else {
         binary = o.binary.empty() ? ports.which(harnessProgram(o.harness)) : o.binary;
         if (binary.empty()) missing.push_back(installHint(harnessProgram(o.harness), ctx.macos));
@@ -1106,6 +1116,26 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                                                std::to_string(p.code) + " (its output is above)");
             }
             s.did("made the drivers' Python environment " + venv);
+        }
+    }
+
+    // the harness's program: the vendor's build for this machine, fetched and verified (harness_fetch.py).
+    if (binary.empty() && fetchesHarness(o.harness)) {
+        const std::vector<std::string> fetch = fetchCommand(venvPython, o.harness, dir);
+        if (o.dryRun) {
+            binary = dir + "/harness-binaries/" + o.harness + "-<version>-<platform>/" + harnessProgram(o.harness);
+            s.did("fetch " + o.harness + "'s program for this machine from its vendor, verified, into " + dir +
+                  "/harness-binaries");
+        } else {
+            const Run f = ports.run(fetch, "/", true);
+            std::string path = f.out;
+            while (!path.empty() && (path.back() == '\n' || path.back() == '\r' || path.back() == ' ')) path.pop_back();
+            path = path.substr(path.find_last_of('\n') == std::string::npos ? 0 : path.find_last_of('\n') + 1);
+            if (f.code != 0 || path.empty() || path.front() != '/')
+                return s.fail(kExitFailed, "fetching " + o.harness + "'s program failed:" + lastLines(f.out, 3) +
+                                               " (or pass --binary PATH to a program you installed)");
+            binary = path;
+            s.did("fetched " + o.harness + "'s program, verified, to " + binary);
         }
     }
 

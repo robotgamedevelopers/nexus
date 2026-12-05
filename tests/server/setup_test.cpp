@@ -578,6 +578,16 @@ void kde() {
     fs::remove_all(home);
 }
 
+// The harnesses whose vendor program nexus fetches for itself (harness_fetch.py): Grok, Antigravity and Muse, by the
+// drivers' Python into the server directory's harness-binaries; Claude Code, Codex and the Mock are never fetched.
+void fetch() {
+    for (const char* h : {"grok", "antigravity", "muse"}) CHECK(fetchesHarness(h));
+    for (const char* h : {"claude", "codex", "mock", ""}) CHECK(!fetchesHarness(h));
+    CHECK((fetchCommand("/h/.nexus/server/venv/bin/python", "antigravity", "/h/.nexus/server") ==
+           std::vector<std::string>{"/h/.nexus/server/venv/bin/python", "-I", "-m", "nexus_rpc.harness_fetch",
+                                    "antigravity", "/h/.nexus/server/harness-binaries"}));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -592,8 +602,9 @@ int main(int argc, char** argv) {
     else if (group == "wsl1") wsl1();
     else if (group == "desktop") desktop();
     else if (group == "kde") kde();
+    else if (group == "fetch") fetch();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
