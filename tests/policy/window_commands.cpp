@@ -116,6 +116,7 @@ int main() {
     CHECK(plan(host, "Enter", "/stop").delivery == Delivery::Stop);
     CHECK(plan(host, "Enter", "/quit").delivery == Delivery::Quit);
     CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
+    CHECK(plan(host, "Enter", "/load").delivery == Delivery::Load);
     // A server command goes up as the person's text: the server answers it and hands it to no driver.
     CHECK(sent(plan(host, "Enter", "/info")));
     CHECK(sent(plan(host, "Enter", "/model sonnet")));
@@ -131,7 +132,8 @@ int main() {
     // /close and /quit still work, and are left off: Glenn, 2026-12-02, "like closing session, quit window -- these are
     // just ESC").
     auto all = commands(host);
-    const std::vector<std::string> listed{"/quiet", "/loud", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
+    // /load sits in Conversation after Command-L's row (Glenn, 2026-12-05: "cmd-L and /load are the same!").
+    const std::vector<std::string> listed{"/quiet", "/loud", "/load", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
                                           "/model", "/effort", "/logout", "/usage", "/agents", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)

@@ -288,6 +288,8 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.interrupt = true;  // after the release: take the queue at once (the full send)
         } else if (client && !text.data && name == "help" && prJsonCount(d, 0) == 1) {
             plan.delivery = Delivery::Help;     // the help sheet over the whole window (help_sheet.h)
+        } else if (client && !text.data && name == "load" && prJsonCount(d, 0) == 1) {
+            plan.delivery = Delivery::Load;     // the Load modal, as Command-L opens it (view.cpp openArchivedSessions)
         } else if (client && !text.data && name == "quit") {
             plan.delivery = Delivery::Quit;
         } else if (client && !text.data && name == "close_session" && std::string_view(intent) == "Enter") {
