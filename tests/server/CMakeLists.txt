@@ -565,6 +565,12 @@ tlc_test(tlc_supervisor_witness_continue_twice WSupContinueTwice WSupContinueTwi
 # (models/ResumeInterrupted.tla, with the background agents and two sessions), and its reversed witnesses: a mark of
 # the turn alone, a restore that keeps the mark, a driver's own exit that tells, a stop that clears the mark.
 tlc_test(tlc_resume_interrupted ResumeInterrupted ResumeInterrupted.cfg pass)
+# What became of a driver's background work, told once across restarts and never guessed (models/EndedWork.tla), and
+# its reversed witnesses: the facts in memory only, a send that does not clear them, a restore that says "ended".
+tlc_test(tlc_ended_work EndedWork EndedWork.cfg pass)
+tlc_test(tlc_ended_work_witness_in_memory WEndedWorkInMemory WEndedWorkInMemory.cfg invariant PROPERTY SeenOnce)
+tlc_test(tlc_ended_work_witness_twice WEndedWorkTwice WEndedWorkTwice.cfg invariant PROPERTY SeenOnce)
+tlc_test(tlc_ended_work_witness_guessed WEndedWorkGuessed WEndedWorkGuessed.cfg invariant PROPERTY UnseenOnce)
 tlc_test(tlc_resume_interrupted_witness_turn_only WResumeTurnOnly WResumeTurnOnly.cfg invariant PROPERTY Debt)
 tlc_test(tlc_resume_interrupted_witness_keeps_mark WResumeKeepsMark WResumeKeepsMark.cfg invariant PROPERTY Debt)
 tlc_test(tlc_resume_interrupted_witness_driver_exit WResumeOnDriverExit WResumeOnDriverExit.cfg invariant
