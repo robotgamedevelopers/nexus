@@ -248,6 +248,8 @@ _MODAL_DEFAULTS = {
     "fields": [],
     "buttons": [],
     "own_cue": False,
+    # The title is centred across the card (Glenn, 2026-12-04: "CENTER THE TITLE HORIZONTALLY"); "left" is the other.
+    "title_align": "center",
 }
 
 def _modals(config):

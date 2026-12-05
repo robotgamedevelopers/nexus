@@ -267,6 +267,12 @@ bool readModalsIn(const PrJson* d, std::map<std::string, ModalSpec>& modals, std
         if (own != kPrJsonMissing && prJsonKind(d, own) != PrJsonKind_True && prJsonKind(d, own) != PrJsonKind_False)
             return refuse("own_cue must be a boolean");
         spec.ownCue = prJsonKind(d, own) == PrJsonKind_True;
+        const auto align = prJsonMember(d, row, {"title_align", 11});
+        if (align != kPrJsonMissing) {
+            const std::string_view where = stringAt(d, align);
+            if (where != "center" && where != "left") return refuse("title_align must be \"center\" or \"left\"");
+            spec.titleCentred = where == "center";
+        }
         spec.action = std::string(stringAt(d, prJsonMember(d, row, {"action", 6})));
         if (std::none_of(std::begin(kModalActions), std::end(kModalActions),
                 [&](const char* known) { return spec.action == known; }))

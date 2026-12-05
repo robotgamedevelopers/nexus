@@ -7686,7 +7686,10 @@ struct Builder {
         }
         popupShown("modal", card);
         selectorModalCard(card, look.messageCard.selectorWidthEm, false);
-        auto title = textStyle(PrKitTextRole_Display, PrKitTone_Inverse);
+        // The title is centred across the card unless the declaration says title_align "left" (Glenn, 2026-12-04:
+        // "CENTER THE TITLE HORIZONTALLY").
+        auto title = textStyle(PrKitTextRole_Display, PrKitTone_Inverse,
+                               spec->titleCentred ? PrKitTextAlign_Center : PrKitTextAlign_Start);
         title.wrap = PrKitWrap_Wrap;
         label(card, uiFormat(spec->title, view.modal->fields), title);
         for (const auto& line : spec->lines) {

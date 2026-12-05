@@ -79,6 +79,13 @@ void badButtonsAreRefused() {
     CHECK(!read(R"({"x":{"title":"t",)" + kButtons + R"(,"action":"logout","own_cue":"yes"}})", out, why));
     CHECK(read(R"({"x":{"title":"t",)" + kButtons + R"(,"action":"archive_session","own_cue":true}})", out, why));
     CHECK(out["x"].ownCue);
+    // title_align: centred unless the declaration says "left"; anything else is refused.
+    CHECK(out["x"].titleCentred);
+    CHECK(read(R"({"x":{"title":"t","action":"logout","title_align":"left"}})", out, why));
+    CHECK(!out["x"].titleCentred);
+    CHECK(read(R"({"x":{"title":"t","action":"logout","title_align":"center"}})", out, why));
+    CHECK(out["x"].titleCentred);
+    CHECK(!read(R"({"x":{"title":"t","action":"logout","title_align":"right"}})", out, why));
 }
 
 } // namespace

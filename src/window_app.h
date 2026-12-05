@@ -60,6 +60,8 @@ struct ModalSpec {
     // or a tab plays the close cue instead (Glenn, 2026-12-04: "iconic, for closing a session, and distinct from other
     // sounds"), so two cues never stack. False unless the declaration says so.
     bool ownCue = false;
+    // title_align: "center" (the default) or "left".
+    bool titleCentred = true;
     bool operator==(const ModalSpec&) const = default;
 };
 // The actions a modal's yes may run: archive the session the tab shows (Command-W), sign the AI out (/logout).
