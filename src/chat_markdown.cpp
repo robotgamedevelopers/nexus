@@ -174,6 +174,10 @@ ChatMarkdown parseChatMarkdown(std::string_view source, bool preserveBreaks, boo
     return std::move(writer.paragraphs);
 }
 
+std::optional<ChatMarkdown> chatAsPrompt(const ChatMarkdown&) {
+    return std::nullopt;
+}
+
 std::vector<ChatSourceRun> chatSourceRuns(const ChatMarkdown& paragraphs, std::string_view source) {
     std::vector<ChatSourceRun> out;
     size_t at = 0;

@@ -11,6 +11,7 @@
 #include "chat_selection.h"
 #include "model.h"
 #include "transcript_find.h"
+#include "window_app.h"
 
 namespace {
 
@@ -179,6 +180,44 @@ void blockGaps() {
     CHECK(!chatHeading(parseChatMarkdown("```\n**x**\n```", false).front()));
 }
 
+// What you typed is what you see (Glenn, 2026-12-05: a stray `=` on the line under his message drew it as a title,
+// "massively larger" than the prompt had shown it): a person's bubble draws a heading's text as the prompt drew it, at
+// the body's size and weight, with the underline or `#` out of sight as before; an AI's reply keeps its headings, and
+// transcript_style.person_headings "headings" gives a person's back.
+void personHeadingsAsPrompt() {
+    const auto ai = parseChatMarkdown("x\n=", false);
+    CHECK(ai.size() == 1 && ai[0].runs.size() == 1 && ai[0].runs[0].text == "x" &&
+          ai[0].runs[0].role == PrKitTextRole_Title);
+    for (const char* source : {"x\n=", "x\n-", "x\n===", "x\n---", "# x", "## x", "### x"}) {
+        const auto person = chatAsPrompt(parseChatMarkdown(source, true));
+        CHECK(person && person->size() == 1 && person->front().runs.size() == 1);
+        if (!person || person->empty() || person->front().runs.empty()) continue;
+        CHECK(person->front().runs[0].text == "x" && person->front().runs[0].role == PrKitTextRole_Body);
+        CHECK(!chatHeading(person->front()));
+    }
+    // A heading's inline looks stay (its bold, its code); text that holds no heading is left as it is.
+    const auto mixed = chatAsPrompt(parseChatMarkdown("# a **b** `c`", true));
+    CHECK(mixed && mixed->front().runs.size() == 3 && mixed->front().runs[0].role == PrKitTextRole_Body &&
+          mixed->front().runs[1].role == PrKitTextRole_Strong && mixed->front().runs[2].role == PrKitTextRole_Mono);
+    CHECK(!chatAsPrompt(parseChatMarkdown("plain, **bold** and *italic*\nsecond line", true)));
+
+    // The person's bubble (bubbleParagraphs, which View::message draws): as the prompt by default; an AI's, a notice's
+    // and a bus message's as they parse; "headings" draws a person's as an AI's.
+    const auto stored = parseChatMarkdown("I'd like a new class of problem. Solve this problem, but do it in fixed point.\n=", true);
+    TranscriptStyle style;
+    CHECK(style.personHeadingsAsPrompt);
+    const auto drawn = bubbleParagraphs(style, EntryKind::Person, stored);
+    CHECK(drawn && drawn->front().runs.front().role == PrKitTextRole_Body);
+    CHECK(!bubbleParagraphs(style, EntryKind::AI, stored) && !bubbleParagraphs(style, EntryKind::Notice, stored) &&
+          !bubbleParagraphs(style, EntryKind::Bus, stored));
+    std::string why;
+    CHECK(readTranscriptStyleJson(R"({"person_headings":"headings"})", style, why) && !style.personHeadingsAsPrompt);
+    CHECK(!bubbleParagraphs(style, EntryKind::Person, stored));
+    CHECK(readTranscriptStyleJson(R"({"person_headings":"as_prompt"})", style, why) && style.personHeadingsAsPrompt);
+    CHECK(readTranscriptStyleJson("{}", style, why) && style.personHeadingsAsPrompt);
+    CHECK(!readTranscriptStyleJson(R"({"person_headings":"big"})", style, why) && why.find("person_headings") != std::string::npos);
+}
+
 // The /info answer read as rows (chat_markdown.h chatSessionInfo), each fact exactly as the server wrote it.
 void sessionInfoRows() {
     const auto info = chatSessionInfo("**Session info**\n\n- **AI:** ada\n- **Harness:** claude\n"
@@ -204,6 +243,7 @@ int main() {
     findKeepsUnits();
     findMakesUnitsOverFrames();
     blockGaps();
+    personHeadingsAsPrompt();
     sessionInfoRows();
     if (failures) {
         std::fprintf(stderr, "%d checks failed\n", failures);

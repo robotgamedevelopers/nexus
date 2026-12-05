@@ -437,6 +437,10 @@ bool readMessageCard(const PrJson* d, Index obj, MessageCardStyle& card) {
         readPoints(d, obj, {"radius", 6}, card.radius, 0, 64);
 }
 
+std::optional<ChatMarkdown> bubbleParagraphs(const TranscriptStyle&, EntryKind, const ChatMarkdown&) {
+    return std::nullopt;
+}
+
 bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std::string& why) {
     style = {};
     if (obj == kPrJsonMissing) return true;
