@@ -522,6 +522,7 @@ void oneTurnWithShell(Rig& g, bool immortal) {
     g.host.procs[101] = FakeHost::Proc{kDriver, kDriver, 2, "claude"};
     g.host.procs[102] = FakeHost::Proc{101, 102, 3, "zsh"};
     g.host.procs[103] = FakeHost::Proc{102, 102, 4, immortal ? "stubborn" : "sleep", false, immortal};
+    g.host.procs[200] = FakeHost::Proc{1, 200, 5, "other"};    // another tree's: a read is never empty but on failure
     finishAll(g);
     g.now += kJobRefreshMs;
     g.serve();
