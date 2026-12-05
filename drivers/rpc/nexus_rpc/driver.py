@@ -24,6 +24,7 @@ from .ai_dirs import Refused, memory_text, place_text
 from . import backends
 from .backends import (BACKENDS, IDLE, PROMPTS, RESET_QUERIES, Failure, own_work, quota_reset, rate_limit, turn_quota,
                        quota_notice, turn_throttle, usage_limit)
+from .status import StatusVoice
 from .tool_link import RECONNECT, ToolLink
 from .codex_account import work_temp_parent
 from .codex_goal import goal_request
@@ -150,8 +151,20 @@ CHECK_FIXES = {
 }
 
 
+# The status the driver says (status.py; docs/driver-protocol.md `status`): a StatusVoice once the server line named
+# "status", else None and no status line is written.
+STATUS = {"voice": None}
+
+
+def say_status(lines):
+    for line in lines:
+        print(json.dumps(line, ensure_ascii=False), flush=True)
+
+
 def emit(kind, **fields):
     print(json.dumps({"kind": kind, **fields}, ensure_ascii=False), flush=True)
+    if STATUS["voice"] is not None:
+        say_status(STATUS["voice"].wrote({"kind": kind, **fields}))
 
 
 def sign_in_fix(account):
@@ -1361,6 +1374,8 @@ async def serve(args, reader=None):
                 else:
                     turn = Turn(args, msg["prompt"], n)
                 turn.goal_prompt = goal_command
+                if STATUS["voice"] is not None:
+                    say_status(STATUS["voice"].opened())
                 active = asyncio.create_task(turn.run())
             elif kind == "stop":
                 if turn_number(msg) == last and active:
@@ -1408,6 +1423,8 @@ async def serve(args, reader=None):
             ):
                 raise ValueError("Invalid server features.")
             elif kind == "server":
+                if "status" in msg["features"]:
+                    STATUS["voice"] = StatusVoice()
                 args.roadmap = msg.get("roadmap")
                 if args.roadmap is not None and (not isinstance(args.roadmap, str) or not os.path.isabs(args.roadmap)):
                     raise ValueError("Invalid roadmap helper path")
