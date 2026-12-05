@@ -5488,6 +5488,9 @@ struct Builder {
             items.pieces.back().count == 1;     // a whole item, not a long one
         declareItems(column, tab, items, atEnd, offset, viewport, columnInset, fromTop);
         lightMatches(tab, items);
+        // Track what this frame declares after the transcript. The tree's child queries describe the previous
+        // committed frame, so they cannot tell us what the current frame has just drawn.
+        bool afterTranscript = false;
         const bool drawnInItem = growingJoins && !items.declared.empty() &&
             items.declared.back().first + 1 == items.first.size();
         growingJoins = false;
@@ -5502,10 +5505,12 @@ struct Builder {
             // then taken away. A question that ends its turn shows once it closes and the turn is over (itemsOf).
             const bool folded = view.hideMode && look.transcriptStyle.hideModeFoldsPeerTalk && view.growingPeer &&
                 view.growingPeer(tab.id);
-            if (!folded)
+            if (!folded) {
                 message(element(element(column, continued ? Part::ContinuedReply : Part::ReplyRow), Part::AssistantMessage),
                     std::string_view(*growing).substr(0, shownGrowing), EntryKind::AI, 1, &reply, &tab,
                     tab.transcript.size());
+                afterTranscript = true;
+            }
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
@@ -5521,6 +5526,7 @@ struct Builder {
             const bool lastIsCompaction = !items.first.empty() && tab.transcript[items.first.back()].compaction &&
                 compactionAtFoot(tab);
             if (!lastIsCompaction) {
+                afterTranscript = true;
                 const auto bubble = element(element(column, Part::ReplyRow), Part::CompactionBubble);
                 ink(label(bubble, look.transcriptStyle.compaction.running, textStyle(PrKitTextRole_Strong, kChatTone)),
                     look.transcriptStyle.compaction.ink);
@@ -5528,15 +5534,20 @@ struct Builder {
         }
         // Keep the reason alongside the conversation if a prompt could not be sent.
         if (!view.problem.empty()) {
+            afterTranscript = true;
             message(element(element(column, Part::ReplyRow), Part::CaptionBubble), view.problem, EntryKind::Notice);
         }
         if (view.signInFeedback && view.windowApp.signInAccount.name.empty()) {
             const auto feedback = view.signInFeedback(tab.id);
-            if (!feedback.empty()) message(element(element(column, Part::ReplyRow), Part::CaptionBubble), feedback, EntryKind::Notice);
+            if (!feedback.empty()) {
+                afterTranscript = true;
+                message(element(element(column, Part::ReplyRow), Part::CaptionBubble), feedback, EntryKind::Notice);
+            }
         }
         // How much text was cut to fit the prompt, on the tab it was cut on, there too: the transcript went to its end
         // to show it, so it stands just above the prompt.
         if (!view.cut.empty() && view.cutTab == tab.id) {
+            afterTranscript = true;
             caption(element(column, Part::ReplyRow), view.cut, textStyle(PrKitTextRole_Body, kNoticeTone));
         }
         // Out of credits: one bubble under everything the transcript shows, in hide mode too, on the AI's left edge as a
@@ -5544,6 +5555,7 @@ struct Builder {
         // (credits_bubble.h, models/OutOfCredits.tla). "Out of credits" bold white, the account that ran out regular
         // white under it, and the reset, when the harness gave one, regular white under that.
         if (const auto credits = view.outOfCredits ? view.outOfCredits(tab.id) : std::nullopt) {
+            afterTranscript = true;
             const auto bubble = element(element(column, Part::ReplyRow), Part::CreditsBubble);
             auto line = [&](std::string_view text, PrKitTextRole role) {
                 ink(label(bubble, text, textStyle(role, kChatTone)), look.colors.credits_ink);
@@ -5770,9 +5782,14 @@ struct Builder {
             // share (ui_style scanner_share_percent) takes a line of its own under them instead: the person's bubbles
             // go first, above it.
             const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
+            // The strip's row is reserved (Glenn, 2026-12-05: "Nothing should go under or over it, for AI text, bubbles
+            // or notifications"): it leaves the flow to share its line only with the person's bubbles on the right, so
+            // only when the last thing above it is the person's own message. Whatever was drawn after the transcript
+            // (a growing reply, "Compacting…", a problem, credits, sign-in feedback, a cut) ends the column on the AI's
+            // side, and the strip takes its own line under it, as it does under an AI reply.
             const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
-                (!growing || growing->empty()) && view.problem.empty() && (view.cut.empty() || view.cutTab != tab.id);
-            const bool ownLine = fit.above && (pending || lastIsPerson);
+                !afterTranscript;
+            const bool ownLine = (pending && afterTranscript) || (fit.above && (pending || lastIsPerson));
             if (ownLine) {
                 personBubbles();
                 bubblesDrawn = true;
