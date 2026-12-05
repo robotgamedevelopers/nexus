@@ -126,6 +126,24 @@ records; roadmap is a data transform over files A12 reads from a work tree).
 (card states, judgements, hooks and rows, the run, landing and the merge queue, setup) gets its TLA+ module first,
 and the Starlark emits trace events through A13 that TLC checks per PR, as `CardMachineTrace.tla` does today.
 
+## One thing, not repeated (audit, 2026-12-04)
+
+Glenn, 2026-12-04: "What else should be one thing, and not repeated?" and "I have no problem if we defer the cleanup of
+UI repeats to v2, as long as we capture them now and put in roadmap." Each repeat found in 1.x is a roadmap row
+`v2-one-*` (task `t-v2-one-*`, its sites and config shape in the note), owned by the layer that makes it one thing:
+
+- **Core layer 1 (platform):** one Apple notification centre and one click queue (`apple-notify`); beside it, CMake
+  configure presets for CI (`presets`).
+- **A8:** the driver twins end with the drivers in C++: result cap, house, memory, account, nova, tool check (`driver-twins`).
+- **A11:** one anchored list menu with one gesture in two modes (`list-menu`); named surface styles in the view kit
+  (`surfaces`); one client home load for every platform (`client-home`); one offscreen window test rig (`window-rig`).
+- **A13:** one walk harness and trace writer, the shape Starlark trace events take (`walk-harness`).
+- **S3:** one slash-command table read by both policies and switched on by op in C++ (`commands`); every person-facing
+  sentence in `ui_text` (`ui-text`); every key through the bindings table (`bindings`); the menus' rows and the surface
+  names are declared here.
+
+The modals become one modal function with each modal a Starlark declaration (in progress on 1.x, 2026-12-04).
+
 ## For Glenn
 
 1. **The two lists**, to settle as core's was.
