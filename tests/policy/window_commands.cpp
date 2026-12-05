@@ -8,7 +8,7 @@
 // no network.
 //
 // Plants: put back the generic was-not-sent line in prompt_key (the sweep and the
-// trailing-word cases go red); delete the window-command answer in prompt_key (the /select and /logout cases send);
+// trailing-word cases go red); delete the window-command answer in prompt_key (the /account and /logout cases send);
 // put back /usage's "Use /usage on its own." (the server case goes red).
 #include "policy/application.h"
 #include "policy/host.h"
@@ -80,12 +80,12 @@ std::vector<std::string> commands(nexus::policy::Host& host) {
 int main() {
     using nexus::policy::Delivery;
     nexus::policy::Host host("client");
-    const std::vector<std::string> window{"/help", "/account", "/select", "/logout", "/quiet",
+    const std::vector<std::string> window{"/help", "/account", "/logout", "/quiet",
                                           "/loud", "/secrets", "/stop", "/close", "/restart", "/quit"};
     for (const char* key : {"Enter", "Command+Enter"}) {
         // The account commands reach prompt_key only when their keys are not bound (a picker is open): never a
         // prompt, one short line, no noise.
-        for (const char* text : {"/select a@example.test", "/select", "/account", "/account extra"}) {
+        for (const char* text : {"/account a@example.test", "/account", "/account a b"}) {
             const auto p = plan(host, key, text);
             CHECK(!sent(p) && p.delivery == Delivery::None && !p.text);
             CHECK(p.notices.size() == 1 && quiet(p));
@@ -102,10 +102,12 @@ int main() {
     }
     // /switch is gone (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch", "Use /select <email>"),
     // and /login with it ("Maybe there is no need to have two separate commands. They both need to the same thing
-    // exactly"): typed, neither is ever sent, and one line says what to type instead.
-    for (const char* text : {"/switch", "/switch glenn@example.test", "/login", "/login glenn@example.test"}) {
+    // exactly"), and /select is /account (2026-12-04: change "/switch" to "/account", "which is a much better name"):
+    // typed, none is ever sent, and one line says what to type instead. Plant: take "/select" out of _REMOVED_COMMANDS.
+    for (const char* text : {"/select", "/select glenn@example.test", "/switch", "/switch glenn@example.test", "/login",
+                             "/login glenn@example.test"}) {
         const auto p = plan(host, "Enter", text);
-        CHECK(!sent(p) && p.notices.size() == 1 && p.notices.front() == "Use /select <email>.");
+        CHECK(!sent(p) && p.notices.size() == 1 && p.notices.front() == "Use /account <email>.");
     }
     // /quiet on mutes, /quiet off and /loud unmute.
     CHECK(plan(host, "Enter", "/quiet on").delivery == Delivery::Quiet);
@@ -125,18 +127,18 @@ int main() {
     // The sweep: every command the help sheet lists, alone and with one or two words after it, on every key the
     // prompt sends: the client policy never says the noise, and a window command is never sent.
     // The exact sets, so a change to either is deliberate: what the sheet lists, in its order, and what is accepted
-    // but unlisted (/account and /secrets still work; configuring is done by talking with your AI; /help, /restart,
+    // but unlisted (/secrets still works; configuring is done by talking with your AI; /help, /restart,
     // /close and /quit still work, and are left off: Glenn, 2026-12-02, "like closing session, quit window -- these are
     // just ESC").
     auto all = commands(host);
-    const std::vector<std::string> listed{"/quiet", "/loud", "/clear", "/compact", "/goal", "/stop", "/select",
+    const std::vector<std::string> listed{"/quiet", "/loud", "/clear", "/compact", "/goal", "/stop", "/account",
                                           "/model", "/effort", "/logout", "/usage", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)
         for (const auto& c : all) std::fprintf(stderr, "listed: %s\n", c.c_str());
-    for (const char* unlisted : {"/account", "/secrets", "/help", "/restart", "/close", "/quit"}) all.push_back(unlisted);
-    // /switch is gone: it is neither listed nor run, and answers with the one form to use.
-    for (const auto& c : all) CHECK(c != "/switch");
+    for (const char* unlisted : {"/secrets", "/help", "/restart", "/close", "/quit"}) all.push_back(unlisted);
+    // /select, /switch and /login are gone: none is listed nor run, and each answers with the one form to use.
+    for (const auto& c : all) CHECK(c != "/switch" && c != "/select" && c != "/login");
     for (const auto& name : window) {
         bool inSheet = false;   // not `listed`, the vector above (MSVC C4456)
         for (const auto& c : all) inSheet |= c == name;

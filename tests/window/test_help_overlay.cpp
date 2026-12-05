@@ -1075,18 +1075,21 @@ void shippedEssentialsAndNoReload() {
     // /loud is the one way listed to turn sounds back on (Glenn: "Please remove duplicate /quiet off. /loud is fine").
     CHECK(helpText(sheet).find("/quiet off") == std::string::npos && rowOf(sheet, "/loud") != nullptr);
     // One row a command, its argument shown, the optional effort too (Glenn: "don't duplicate model", "make sure to
-    // document /model <model> <effort>"); /account is configuration, done by talking with your AI, and is not listed (it still works typed).
+    // document /model <model> <effort>"); /account is the account command (2026-12-04: change "/switch" to "/account",
+    // "which is a much better name"), listed.
     const std::string text = helpText(sheet);
     CHECK(text.find("/model <model> <effort>  Switch model") != std::string::npos);
     // /goal alone shows what is already on the screen (Glenn, 2026-12-02: "show goal is not needed.... it's on the
     // screen dummy."), and the set row says no more than it sets ("Remove (repeated every 5m)").
     CHECK(text.find("/goal <text>  Set goal\n") != std::string::npos && text.find("/goal clear  Clear goal") != std::string::npos);
     CHECK(text.find("Show goal") == std::string::npos && text.find("repeated") == std::string::npos);
-    CHECK(text.find("/select <email>  Select account") != std::string::npos);
-    // /switch and /login are gone (Glenn: "Standardize on /select <account>", "remove switch"; "Maybe there is no need to
-    // have two separate commands"); /secrets is configuration ("Secrets are handled by talking with you. That's
-    // configuration.").
-    for (const char* gone : {"/account", "/switch", "/login", "/secrets"}) {
+    // The account row is /account (Glenn, 2026-12-04: "Make sure the help is updated."), and the groups below put it
+    // first in "Model and account". Plant: put "/select <email>" back in _COMMAND_HELP, or move "/account" down its group.
+    CHECK(text.find("/account <email>  Switch account") != std::string::npos);
+    // /select, /switch and /login are gone (Glenn: "Standardize on /select <account>", "remove switch"; "Maybe there is
+    // no need to have two separate commands"; /select renamed /account on 2026-12-04); /secrets is configuration
+    // ("Secrets are handled by talking with you. That's configuration.").
+    for (const char* gone : {"/select", "/switch", "/login", "/secrets"}) {
         if (text.find(gone) != std::string::npos) std::fprintf(stderr, "the sheet lists %s\n", gone);
         CHECK(text.find(gone) == std::string::npos);
     }
@@ -1109,7 +1112,7 @@ void shippedEssentialsAndNoReload() {
         {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
         {"Tabs", {"tab_select", "tab_step", "session_new", "terminal_open", "tab_close", "tab_move"}},
         {"Conversation", {"/clear", "/compact", "/goal", "/goal", "/stop"}},
-        {"Model and account", {"/select", "/model", "/effort", "/logout", "/usage", "/info"}},
+        {"Model and account", {"/account", "/model", "/effort", "/logout", "/usage", "/info"}},
     };
     std::vector<std::pair<std::string, std::vector<std::string>>> drawn;
     for (const auto& group : all.groups) {

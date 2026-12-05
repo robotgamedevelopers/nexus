@@ -5,7 +5,7 @@
 // rotationExhausted), turns the person did not type (a wake, a prompt of the server's: a bus message or a goal
 // reminder), turns ended in a rate limit or an overload with or without a wait the provider stated (and what came
 // during it kept: a wake the supervisor keeps, a bus message left in its inbox and tried again, sent once the wait
-// passes), the reset time the harness gave or the stated wait coming, a switch of the session's account (the person's /select or the
+// passes), the reset time the harness gave or the stated wait coming, a switch of the session's account (the person's /account or the
 // server's rotation, pinned or automatic: an automatic one stops the work at the limit and holds starting), and the
 // server restarting. No real time, no process, no socket: the driver's lines are given to the supervisor as messages,
 // both clocks are made up.
@@ -530,7 +530,7 @@ int main(int argc, char** argv) {
                 }
                 break;
             case 9: case 10: case 11:
-                // The session's account changes while nothing runs. The person's switch (/select, the picker: pinned),
+                // The session's account changes while nothing runs. The person's switch (/account, the picker: pinned),
                 // the person's choice of Auto (the first signed-in account, which may be the one it is on), or the
                 // server's rotation of a session in Auto, which never goes to an account known to be out.
                 if (free()) {

@@ -1,6 +1,6 @@
 // Unit tests of switching an AI's account (src/account_menu.h, docs/accounts.md "Switching accounts"): the menu that a
 // press on the active AI's tab opens under the tab's highlight, its one gesture (press, slide, lift), its layout, and the
-// /account, /select and /logout commands. The window's real frame code (frame_host.h) over a kit with no window, the
+// /account and /logout commands. The window's real frame code (frame_host.h) over a kit with no window, the
 // server's AIs and accounts through a fake link, the pointer and keys as the window gets them. Each test names the
 // plant that turns it red.
 //
@@ -498,7 +498,7 @@ void theMenuSitsUnderTheHighlight(PrVec2 size, const char* device) {
 }
 
 // On a desktop a double-click on the selected AI's tab, held, opens no account menu: no menu, no dialog, no switch, in
-// any frame, and the label never changes. The account picker is reached by /select, /account and the account keys. Plant: the
+// any frame, and the label never changes. The account picker is reached by /account and the account keys. Plant: the
 // old double-tap menu (open the account rows on clicks == 2).
 void aDoubleClickOnTheTabOpensNoAccountMenu() {
     Window w(PrVec2{1600, 1000}, false);
@@ -594,11 +594,17 @@ void stillFramesWhileTheMenuIsOpen() {
     CHECK(refocused == 0 && toggled == 0 && asked == 0);
 }
 
-// /account opens the dialog of rowan's signed-in accounts, the current one checked, then "Log in to a new account…";
-// choosing a row switches. Plant: bind /account to nothing (window.star).
+// /account opens the card of every linked account (2026-12-04: change "/switch" to "/account", "which is a much better
+// name"; the card was /select's). Plant: bind /account to the signed-in accounts dialog again (window.star).
+// The signed-in accounts dialog (no command opens it now) lists rowan's signed-in accounts, the current one checked,
+// then "Log in to a new account…".
 void accountCommandOpensTheSelector() {
+    Window card;
+    card.command("/account");
+    CHECK(card.view.accounts.dialog == AccountMenuView::Dialog::Select);
+    CHECK(card.model.tab(card.model.active()).draft.empty());
     Window w;
-    w.command("/account");
+    CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
     CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Account);
     const auto& rows = w.view.accounts.dialogRows;
     CHECK(rows.size() == 3 && rows[0].account == "a1" && rows[0].current && rows[1].account == "a2" && rows[2].signIn);
@@ -621,7 +627,7 @@ void accountCommandOpensTheSelector() {
     CHECK(w.switches().empty());
 }
 
-// The menu's last row opens the /select card: it lists all linked accounts, signed in or not, the current one marked.
+// The menu's last row opens the /account card: it lists all linked accounts, signed in or not, the current one marked.
 // Plant: filter saved logins out.
 void signInRowRunsLogin() {
     Window w;
@@ -648,7 +654,7 @@ void loginCardUsesTheOriginalLayout() {
         w.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Escape, PrAppKeyCode_Escape));
         w.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Escape, PrAppKeyCode_Escape));
         w.frame();
-        w.command("/select");
+        w.command("/account");
         w.frame();
         CHECK(w.view.accounts.dialog == AccountMenuView::Dialog::Select);
         CHECK(w.view.accountMenu != kPrLayoutNodeNone);
@@ -682,7 +688,7 @@ void loginCardUsesTheOriginalLayout() {
         CHECK(w.switches() == std::vector<std::string>{"7:a3"});
     }
     Window pointer;
-    pointer.command("/select");
+    pointer.command("/account");
     pointer.frame();
     CHECK(pointer.view.accountRows.size() == 3);
     if (pointer.view.accountRows.size() == 3) {
@@ -694,19 +700,19 @@ void loginCardUsesTheOriginalLayout() {
 }
 
 // Studio installs a native portal host on desktop. Overlay dialogs must remain in the main window so opening
-// /select cannot hand keyboard focus to a child window and trigger the overlay's focus-loss dismissal.
+// /account cannot hand keyboard focus to a child window and trigger the overlay's focus-loss dismissal.
 void overlayKeepsDialogsInsideItsWindow() {
     const PrUiHost native{.window = [](void*, PrUiViewport) -> PrAppWindow* { return nullptr; }};
     Window normal;
     prUiSetHost(normal.ui, &native);
-    normal.command("/select");
+    normal.command("/account");
     normal.frame();
     CHECK(prUiViewports(normal.ui, nullptr, 0) == 1);
 
     Window overlay;
     overlay.look.overlay = true;
     prUiSetHost(overlay.ui, &native);
-    overlay.command("/select");
+    overlay.command("/account");
     overlay.frame();
     CHECK(overlay.view.accounts.dialog == AccountMenuView::Dialog::Select);
     CHECK(overlay.view.accountMenu != kPrLayoutNodeNone);
@@ -717,7 +723,7 @@ void overlayKeepsDialogsInsideItsWindow() {
     CHECK(overlay.view.accounts.dialog == AccountMenuView::Dialog::None);
     CHECK(overlay.switches().empty());
     CHECK(prUiFocus(overlay.ui) == overlay.view.prompt);
-    overlay.command("/select");
+    overlay.command("/account");
     overlay.frame();
     overlay.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Up, PrAppKeyCode_ArrowUp));
     overlay.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Up, PrAppKeyCode_ArrowUp));
@@ -733,7 +739,7 @@ void loginMouseClickDoesNotSelectTheTranscript() {
     for (int i = 0; i < 35; ++i)
         w.model.append(w.model.active(), {EntryKind::AI, "A transcript line underneath the sign-in card."});
     w.frame();
-    w.command("/select");
+    w.command("/account");
     w.frame();
     CHECK(w.view.accountRows.size() == 3);
     if (w.view.accountRows.size() != 3) return;
@@ -754,7 +760,7 @@ void loginMouseClickDoesNotSelectTheTranscript() {
 
 // Up and Down switch no account in any state (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too
 // easy for a casual user to accidentally do it, unintended."): an empty prompt, a draft of one line or several. With a
-// draft they move the caret as a text area does, and the draft is untouched; /select then still switches. Plant: put
+// draft they move the caret as a text area does, and the draft is untouched; /account then still switches. Plant: put
 // "account_switch_keys": {"ArrowUp": -1, "ArrowDown": 1} back in policy/rules/config.json.
 void arrowsSwitchNoAccount() {
     Window w;
@@ -779,18 +785,18 @@ void arrowsSwitchNoAccount() {
     }
     w.model.set_draft(w.model.active(), "");
     w.frame();
-    w.command("/select " + kLong);
+    w.command("/account " + kLong);
     CHECK(w.switches() == std::vector<std::string>{"set:7:a2"});
 }
 
 void selectChoosesTheSessionSlot() {
     Window direct;
-    direct.command("/select " + kLong);
+    direct.command("/account " + kLong);
     CHECK(direct.switches() == std::vector<std::string>{"set:7:a2"});
 
-    // A signed-in row of the /select card switches at once.
+    // A signed-in row of the /account card switches at once.
     Window card;
-    card.command("/select");
+    card.command("/account");
     card.frame();
     CHECK(card.view.accountRows.size() == 3);
     if (card.view.accountRows.size() == 3) {
@@ -802,13 +808,13 @@ void selectChoosesTheSessionSlot() {
     }
 
     Window invalid;
-    invalid.command("/select unknown@example.test");
+    invalid.command("/account unknown@example.test");
     CHECK(invalid.switches().empty());
     CHECK(!invalid.view.problem.empty());
-    CHECK(invalid.model.tab(invalid.model.active()).draft == "/select unknown@example.test");
+    CHECK(invalid.model.tab(invalid.model.active()).draft == "/account unknown@example.test");
 
     Window picker;
-    picker.command("/select");
+    picker.command("/account");
     picker.frame();
     CHECK(picker.view.accounts.dialog == AccountMenuView::Dialog::Select);
     CHECK(picker.view.accountRows.size() == 3);
@@ -829,18 +835,18 @@ void selectChoosesTheSessionSlot() {
 }
 
 // Out of credits on a1, every way of choosing another account still sends the switch (Glenn, 2026-11-30: "I really need
-// the ability to switch accounts while out of credits." and "switching did not work"): /select
-// with an email, and /select alone (the keyboard list); Up/Down on an empty prompt switch nothing (Glenn,
+// the ability to switch accounts while out of credits." and "switching did not work"): /account
+// with an email, and /account alone (the keyboard list); Up/Down on an empty prompt switch nothing (Glenn,
 // 2026-12-02: no fast up/down switching). The server then clears
 // the credits and takes the queued prompts on the new account (Supervisor::setAccount, supervisor_unit_credits_switch).
-// Plant: drop "/select" from the policy's command words, or from AccountMenu's match in view.cpp.
+// Plant: drop "/account" from the policy's command words, or from AccountMenu's match in view.cpp.
 void switchWorksOutOfCredits() {
     auto outOfCredits = [](Window& w) {
         w.credits = sync::Credits{true, 1764720000, "person@home.test"};
         w.publish();
         w.frame();
     };
-    for (const char* verb : {"/select"}) {
+    for (const char* verb : {"/account"}) {
         Window direct;
         outOfCredits(direct);
         direct.command(std::string(verb) + " " + kLong);
@@ -874,12 +880,12 @@ void switchWorksOutOfCredits() {
     CHECK(arrows.switches().empty());
 }
 
-// Out of credits on a1, /select <email> of an account that is signed out starts its sign-in, and once the server has it
+// Out of credits on a1, /account <email> of an account that is signed out starts its sign-in, and once the server has it
 // signed in the tab switches to it; with the sign-in card up over the tab too (a sign-in offer open for a1, as while
 // its login was being renewed). Glenn, 2026-12-02, on v0.2.20: "/select glenn@spacegame.dev" + Enter in an
 // out-of-credits tab did nothing at all: no sign-in, no switch, no line, the draft left as typed. The card's Enter was
-// replaced by /select's (client/window.star binds the account commands over the card), and the window then dropped
-// /select's binding because the card showed (view.cpp captureShortcuts), so Enter had no key. Plant: take
+// replaced by /account's (client/window.star binds the account commands over the card), and the window then dropped
+// /account's binding because the card showed (view.cpp captureShortcuts), so Enter had no key. Plant: take
 // WindowCommand::AccountMenu out of captureShortcuts' bindings that fire while the card shows; the card case goes red.
 void selectSignedOutAccountOutOfCredits() {
     for (const bool cardUp : {false, true}) {
@@ -889,12 +895,12 @@ void selectSignedOutAccountOutOfCredits() {
         w.publish();
         for (int i = 0; i < 3; ++i) w.frame();
         CHECK(w.view.selectorVisible() == cardUp);
-        w.command("/select spare@example.test");
+        w.command("/account spare@example.test");
         w.frame();
         if (w.switches() != std::vector<std::string>{"7:a3"}) {
             std::string sent;
             for (const auto& s : w.switches()) sent += s + " ";
-            std::fprintf(stderr, "out of credits%s, /select spare@example.test: sent [%s], problem \"%s\", draft \"%s\"\n",
+            std::fprintf(stderr, "out of credits%s, /account spare@example.test: sent [%s], problem \"%s\", draft \"%s\"\n",
                 cardUp ? ", sign-in card up" : "", sent.c_str(), w.view.problem.c_str(),
                 w.model.tab(w.model.active()).draft.c_str());
             ++failures;
@@ -910,18 +916,18 @@ void selectSignedOutAccountOutOfCredits() {
     }
 }
 
-// /select <email> or /select <name> of a signed-out account starts that account's sign-in at once, the one the /select
+// /account <email> or /account <name> of a signed-out account starts that account's sign-in at once, the one the /account
 // card's row starts, and the card is that account's; nothing goes to the AI and no notice says it was a command (Glenn,
 // 2026-12-01, of the generic line a typed "/login <email>" got: "Please do not show me noise like this"). An account
 // that is not this AI's gets one short line naming the ones that are, and the draft stays; the line goes on the next
-// key. Tab completes the email after /select. /login is gone (Glenn, 2026-12-02: "Maybe there is no need to have two
-// separate commands. They both need to the same thing exactly"): typed, it sends nothing and says "Use /select
-// <email>.". Plants: bind /select only alone (window.star): no claim is sent; drop the problem's clear in
+// key. Tab completes the email after /account. /login is gone (Glenn, 2026-12-02: "Maybe there is no need to have two
+// separate commands. They both need to the same thing exactly"), nor /select and /switch (2026-12-04: the command is
+// /account): typed, each sends nothing and says "Use /account <email>.". Plants: bind /account only alone (window.star): no claim is sent; drop the problem's clear in
 // FrameHost::event: the line sticks; take "/login" out of _REMOVED_COMMANDS: the line goes.
 void selectWithAnAccountStartsItsSignIn() {
     for (const std::string typed : {"spare@example.test", "SPARE@Example.test", "a3"}) {
         Window w;
-        w.command("/select " + typed);
+        w.command("/account " + typed);
         w.frame();
         CHECK(w.switches() == std::vector<std::string>{"7:a3"});
         for (const auto& a : w.link.sent)
@@ -932,30 +938,30 @@ void selectWithAnAccountStartsItsSignIn() {
         CHECK(w.view.problem.find("nexus command") == std::string::npos);
     }
     Window unknown;
-    unknown.command("/select glenn@x.dev");
+    unknown.command("/account glenn@x.dev");
     unknown.frame();
     CHECK(unknown.switches().empty());
     for (const auto& a : unknown.link.sent)
         CHECK(a.kind != sync::ActionKind::Send && a.kind != sync::ActionKind::Queue);
     CHECK(unknown.view.problem == "No account glenn@x.dev here. Accounts: person@home.test, " + kLong + ", spare@example.test");
-    CHECK(unknown.model.tab(unknown.model.active()).draft == "/select glenn@x.dev");
+    CHECK(unknown.model.tab(unknown.model.active()).draft == "/account glenn@x.dev");
     unknown.send(keyEvent(PrAppEventKind_KeyDown, PrAppKey_Left, PrAppKeyCode_ArrowLeft));
     unknown.send(keyEvent(PrAppEventKind_KeyUp, PrAppKey_Left, PrAppKeyCode_ArrowLeft));
     unknown.frame();
     CHECK(unknown.view.problem.empty());
 
-    for (const char* text : {"/login", "/login spare@example.test"}) {
+    for (const char* text : {"/login", "/login spare@example.test", "/select", "/select spare@example.test", "/switch"}) {
         Window gone;
         gone.command(text);
         gone.frame();
         CHECK(gone.switches().empty());
         for (const auto& a : gone.link.sent)
             CHECK(a.kind != sync::ActionKind::Send && a.kind != sync::ActionKind::Queue);
-        CHECK(gone.view.problem == "Use /select <email>.");
+        CHECK(gone.view.problem == "Use /account <email>.");
         CHECK(gone.view.accounts.dialog == AccountMenuView::Dialog::None);
     }
 
-    for (const char* verb : {"/select "}) {
+    for (const char* verb : {"/account "}) {
         Window tab;
         tab.model.set_draft(tab.model.active(), std::string(verb) + "sp");
         tab.view.prompted = ~std::size_t(0);
@@ -975,8 +981,7 @@ void selectWithAnAccountStartsItsSignIn() {
 // a setting) or shows one short line; nothing is ever sent to the AI and no line says it was a command. Plant: put back
 // the generic was-not-sent answer in window.star prompt_key, or bind /account only alone.
 void windowCommandsTakeAWordAfterThem() {
-    using D = AccountMenuView::Dialog;
-    for (const char* text : {"/help me", "/account x", "/select x", "/login x", "/logout x", "/quiet x",
+    for (const char* text : {"/help me", "/account x", "/select x", "/switch x", "/login x", "/logout x", "/quiet x",
                              "/quiet on", "/loud x", "/secrets a b c", "/stop now", "/close x", "/restart x", "/quit x"}) {
         Window w;
         int quits = 0, restarts = 0;
@@ -995,7 +1000,6 @@ void windowCommandsTakeAWordAfterThem() {
         bool ok = !sends && w.view.problem.find("nexus command") == std::string::npos &&
                   w.view.problem.find("not sent to the AI") == std::string::npos && quits == 0 && restarts == 0;
         if (t == "/help me") ok = ok && w.view.help.open && draft.empty();
-        else if (t == "/account x") ok = ok && w.view.accounts.dialog == D::Account && draft.empty();
         else if (t == "/quiet on") ok = ok && quiet == std::vector<bool>{true} && draft.empty();
         else if (t == "/stop now") ok = ok && draft.empty() && w.link.sent.size() == before + 1 &&
                                        w.link.sent.back().kind == sync::ActionKind::Stop;
@@ -1039,9 +1043,8 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
         {"/compact", Does::Server},
         {"/clear", Does::Server},
         {"/secrets set TOKEN", Does::Secrets},
-        {"/account", Does::Dialog, D::Account},
-        {"/select", Does::Dialog, D::Select},
-        {"/select EMAIL", Does::Switch},     // EMAIL: the other account, a1 out of credits on a2, a2 signed out of a1
+        {"/account", Does::Dialog, D::Select},
+        {"/account EMAIL", Does::Switch},     // EMAIL: the other account, a1 out of credits on a2, a2 signed out of a1
         {"/logout", Does::Dialog, D::Logout},
         {"/quiet", Does::Quiet},
         {"/quiet off", Does::Quiet},
@@ -1058,7 +1061,7 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
                 w.rowan[0].needsSignIn = true;  // the session's own account: the sign-in card stands over the tab
             } else {
                 w.credits = sync::Credits{true, 1764720000, "person@home.test"};
-                w.current = "a2";               // out on a2, so /select person@home.test is a real switch
+                w.current = "a2";               // out on a2, so /account person@home.test is a real switch
             }
             w.publish();
             for (int i = 0; i < 3; ++i) w.frame();

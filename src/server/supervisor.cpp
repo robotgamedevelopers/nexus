@@ -176,7 +176,7 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
     // Working when the server stopped: the AI is told to go on, as a system prompt, before anything else that waits.
     // A continuation still owed goes on by itself, and is the AI's next send already; so does the prompt a recovery
     // put first just before the stop: one is enough (Supervisor.tla Resumed, OneResumeAtATime).
-    const bool told = !state_.waiting.empty() && state_.waiting.front() == kInterruptedPrompt;
+    const bool told = !state_.waiting.empty() && isServerPrompt(state_.waiting.front());
     if (interrupted && state_.continuationPrompt.empty() && !told) {
         putFirst(kInterruptedPrompt);
     }
@@ -426,7 +426,7 @@ void Supervisor::stopWeaker(Millis now) {
         command(Command::Kind::Write, {}, encode(Stop{state_.openTurn}).line);
         phase_ = Phase::Stopping;
         deadline_ = now + config_.timing.stop;
-        if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
+        if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
             putFirst(kInterruptedPrompt);
         }
     }
@@ -527,8 +527,9 @@ Output Supervisor::setAccount(std::string account, Millis now, bool automatic,
     // A switch of account takes the red away (Glenn, 2026-11-30; OutOfCredits.tla Switch): the credits that ran out
     // were the old account's. The bubble, its reset time and its hold go; the red of the limit's error goes (an error
     // that breaks the session stays: turnErrorRecovers_); and a hold the limit put on starting (rotationExhausted)
-    // lifts, so the prompts the person queued go on the new account. Nothing is sent that the person did not ask for:
-    // the switch is theirs, or the server's rotation.
+    // lifts, so the prompts the person queued go on the new account. Nothing is sent from here, whether the switch is
+    // the person's or the server's rotation: the person's switch tells the AI to go on by accountSwitched, which
+    // Drivers calls next (Glenn, 2026-12-04).
     if (account != config_.account) {
         if (credits_.out()) {
             if (held_ && !noCredential_) {
@@ -541,6 +542,15 @@ Output Supervisor::setAccount(std::string account, Millis now, bool automatic,
         credits_.accountChanged();
     }
     config_.account = std::move(account);
+    advance(now);
+    return finish();
+}
+
+Output Supervisor::accountSwitched(Millis now) {
+    if (state_.openTurn == 0 && state_.continuationPrompt.empty() && state_.waiting.empty() && !down_ &&
+            config_.present) {
+        putFirst(kSwitchedPrompt);
+    }
     advance(now);
     return finish();
 }
@@ -1993,7 +2003,7 @@ void Supervisor::recover(Millis now) {
     crashed_ = false;
     turnErrored_ = false;
     if (std::exchange(owedWork_, false)) {
-        if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
+        if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
             putFirst(kInterruptedPrompt);
         }
         if (phase_ == Phase::Idle) {

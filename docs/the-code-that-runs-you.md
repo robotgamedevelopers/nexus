@@ -61,6 +61,9 @@ session; each turn is written to a driver at most once; a turn open when the ser
 sent again; there is no deadline on a working turn, so a turn may run for hours; three failed starts in a row
 (`kMaxFailedStarts`) stop new starts until the person's next prompt. If you were working when the server stopped, the
 next server gives you `kInterruptedPrompt` ("The session was interrupted. Please continue") once, as a system prompt.
+When the person switches your account (`/account <email>` or the card) while you are idle and nothing waits, the new
+account's first turn is `kSwitchedPrompt` ("Switched to another account. Please continue"), once, as a system prompt
+(`Supervisor::accountSwitched`).
 When your account is out of credits, only the person's own prompts go to it (`Supervisor::creditsHeld`): a message
 from another AI is refused for now, and a goal reminder is skipped until its next time.
 

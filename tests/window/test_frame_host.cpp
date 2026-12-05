@@ -705,7 +705,7 @@ void pickingAnotherAccountReplacesThePendingSignIn() {
 
 // While a tab signs in to an account, the sign-in card highlights that account, never the one the session was on
 // (Glenn, 2026-12-01: "Signing in to glenn.fiedler@gmail.com…" under a highlighted rowan@mas-bandwidth.com). Both
-// ways in: Enter on the card (sign_in:) and /select. Plant: drop signingIn from FrameHost::previewAccounts; the
+// ways in: Enter on the card (sign_in:) and /account. Plant: drop signingIn from FrameHost::previewAccounts; the
 // highlight stays on "first".
 void signInCardHighlightsTheAccountBeingSignedIn() {
     Window w("chat");
@@ -749,7 +749,7 @@ void signInCardHighlightsTheAccountBeingSignedIn() {
 
 // A Codex conversation on a signed-out account, its sign-in card up, is taken back to a signed-in account of the same
 // AI from the card: its row, its Enter (the picker's confirm, with the shipped centered card and sign-in on select), and
-// the /select card's row (2026-12-04: stella on codex-main, signed out, with codex-space signed in; "via /select i
+// the /account card's row (2026-12-04: stella on codex-main, signed out, with codex-space signed in; "via /select i
 // couldn't get her back"). Each sends the switch, from the account the conversation is on. A signed-out other account
 // is signed in first and switched to once signed in. Plant: FrameHost::accountAction's "sign_in:" and chooseAccount
 // call startLogin(target) with no select, as before the fix: a signed-in row ends the sign-in notice and sends nothing.
@@ -793,7 +793,7 @@ void signInCardSwitchesToASignedInAccount() {
         w.view.pickerCommand("confirm");
         CHECK(switched(w));
     }
-    {   // The /select card's row, and /select <account>: the same.
+    {   // The /account card's row, and /account <account>: the same.
         Window w("stella");
         start(w);
         w.view.selectAccount("codex-space");
@@ -1431,8 +1431,8 @@ void queuedBubbleSentAtTheTurnsEndSoundsOneSend() {
 }
 
 // The account caption follows the press, not the server (Glenn, 2026-12-02: every visual change driven by input happens
-// on the input event): a switch, by the account menu or by /select <account>, shows the new account at once, in the
-// caption and as the /select card's current row; the server's refusal puts the old one back the moment it answers, and
+// on the input event): a switch, by the account menu or by /account <account>, shows the new account at once, in the
+// caption and as the /account card's current row; the server's refusal puts the old one back the moment it answers, and
 // its acceptance keeps the new one. Plant: read session->info.account in accountCaption (not shownAccount); the caption
 // waits for the server and the first check after the switch fails.
 void accountSwitchShowsOnThePress() {
@@ -1462,7 +1462,7 @@ void accountSwitchShowsOnThePress() {
     CHECK(currentRow() == "second");
     publish("first");                                           // the server answered and refused: back
     CHECK(w.view.accountCaption() == "Account · First" && currentRow() == "first");
-    w.view.selectAccount("second");                             // /select second: signed in, so a switch at once
+    w.view.selectAccount("second");                             // /account second: signed in, so a switch at once
     CHECK(w.link.sent.back().kind == sync::ActionKind::SetAccount);
     CHECK(w.view.accountCaption() == "Account · Second");
     publish("second");                                          // applied: it stays
@@ -1530,7 +1530,7 @@ void modelShowsOnThePress() {
     CHECK(!settingShown(chat->info.catalog, "sonnet", "/effort low"));
 }
 
-// The sign-in card's Enter shows that sign-in started on the press (a progress notice in the words /select's sign-in
+// The sign-in card's Enter shows that sign-in started on the press (a progress notice in the words /account's sign-in
 // uses), not when the server opens the flow; and like every notice it ends on the person's next action. Plant: end the
 // notice in activateSignIn instead of writing it; the first check after the press fails.
 void signInShowsOnThePress() {

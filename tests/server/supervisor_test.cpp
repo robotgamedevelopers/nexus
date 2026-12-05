@@ -3191,7 +3191,7 @@ void testCreditsSwitch() {
         CHECK(!s.credits().out && s.credits() == sync::Credits{});
         CHECK(!s.creditsHeld());
         CHECK(s.shownActivity() != sync::Activity::Down);
-        CHECK(written(o).empty() && s.state().waiting.empty());       // nothing sent that nobody asked for
+        CHECK(written(o).empty() && s.state().waiting.empty());       // setAccount sends nothing (accountSwitched does)
         // The new account runs out in turn: the bubble names it, with the time its harness gave.
         s.prompt("on second", kStart + 2);
         if (s.phase() == Phase::Ending) s.exited("exited with status 0", kStart + 2);
@@ -3235,6 +3235,112 @@ void testCreditsSwitch() {
         CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
         o = s.message(Hello{1, "h"}, kStart + 3);
         CHECK(sends(o, 2, "later"));
+    }
+}
+
+// The person's switch of account tells the AI to go on (Glenn, 2026-12-04: "I would like you to push an implicit
+// \"Please continue\" after I switch to a new account"; Supervisor::accountSwitched, Supervisor.tla Switched and
+// SwitchContinues): out of credits on one account, the switch to another puts kSwitchedPrompt first among the waiting
+// prompts, and the next driver, under the new account, is sent it as its first turn, shown as nobody's entry. Once per
+// switch, never into an open turn, never past a prompt already waiting (the person's or the server's own), never with
+// the server stopping or the AI out of ais.json. Plants: drop the putFirst in accountSwitched (the first case goes red);
+// drop its openTurn guard (the open-turn case); drop isServerPrompt from the constructor's `told` (the restart case).
+void testAccountSwitched() {
+    const auto personEntries = [](const Output& o) {
+        return std::count_if(o.effects.begin(), o.effects.end(),
+                             [](const Effect& e) { return e.what == What::Prompt; });
+    };
+    // The common case: the AI ran out of credits mid-work, and the person switched.
+    {
+        Config c = config();
+        c.account = "first";
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("go", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 0}, kStart);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        s.rotationExhausted();
+        CHECK(s.credits().out && s.state().openTurn == 0 && s.state().waiting.empty());
+        o = s.setAccount("second", kStart + 1, false);
+        CHECK(written(o).empty() && s.state().waiting.empty());       // setAccount alone sends nothing
+        o = s.accountSwitched(kStart + 1);
+        CHECK(s.state().waiting == std::vector<std::string>{kSwitchedPrompt} && o.durable && personEntries(o) == 0);
+        CHECK(written(o).empty());                                    // the old driver is ended first, never sent it
+        if (s.phase() == Phase::Ending) o = s.exited("exited with status 0", kStart + 2);
+        CHECK(s.phase() == Phase::Starting && s.driverAccount() == "second");
+        o = s.message(Hello{1, "h"}, kStart + 3);
+        CHECK(sends(o, 2, kSwitchedPrompt) && personEntries(o) == 0);
+        CHECK(s.state().waiting.empty() && s.state().openTurn == 2);
+        // A second switch while the AI works on it: the turn is open, so nothing more.
+        o = s.setAccount("third", kStart + 4, false);
+        o = s.accountSwitched(kStart + 4);
+        CHECK(s.state().waiting.empty() && written(o).empty());
+    }
+    // A turn running: it finishes on the old account and is never told again after it.
+    {
+        Supervisor s = working("build it");
+        s.setAccount("second", kStart + 2, false);
+        Output o = s.accountSwitched(kStart + 2);
+        CHECK(s.state().waiting.empty() && written(o).empty() && personEntries(o) == 0);
+        o = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(s.state().waiting.empty());
+        for (const auto& m : written(o)) CHECK(!(m == ServerMessage(Send{2, kSwitchedPrompt})));
+    }
+    // The person's prompt already waiting goes first and alone: it is enough.
+    {
+        Supervisor s = make();
+        s.prompt("hi", kStart);
+        CHECK(s.state().waiting == std::vector<std::string>{"hi"});
+        s.setAccount("second", kStart + 1, false);
+        s.accountSwitched(kStart + 1);
+        CHECK(s.state().waiting == std::vector<std::string>{"hi"});
+    }
+    // The server's own prompt to go on already waiting (a restart that cut a turn): one is enough.
+    {
+        sync::DriverState open;
+        open.nextTurn = 4;
+        open.openTurn = 3;
+        open.working = true;
+        Output first;
+        Supervisor s(config(), open, kStart, &first);
+        CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+        s.setAccount("second", kStart + 1, false);
+        s.accountSwitched(kStart + 1);
+        CHECK(s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    }
+    // Two switches in a row with nothing running: the second finds the first's prompt waiting, so still one.
+    {
+        Supervisor s = make();
+        s.setAccount("second", kStart, false);
+        s.accountSwitched(kStart);
+        s.setAccount("third", kStart + 1, false);
+        s.accountSwitched(kStart + 1);
+        CHECK(s.state().waiting == std::vector<std::string>{kSwitchedPrompt});
+    }
+    // A restart with the switch's prompt waiting and the AI marked working: it is the server's prompt, so the restart
+    // writes no second one (Supervisor.tla Resumed, FirstIsServers).
+    {
+        sync::DriverState marked;
+        marked.nextTurn = 3;
+        marked.working = true;
+        marked.waiting = {kSwitchedPrompt};
+        Output first;
+        Supervisor s(config(), marked, kStart, &first);
+        CHECK(s.state().waiting == std::vector<std::string>{kSwitchedPrompt});
+    }
+    // The server stopping, or the AI out of ais.json: nothing.
+    {
+        Supervisor s = make();
+        s.shutdown(kStart);
+        s.setAccount("second", kStart + 1, false);
+        s.accountSwitched(kStart + 1);
+        CHECK(s.state().waiting.empty());
+        Supervisor out = make();
+        out.setPresent(false, kStart);
+        out.setAccount("second", kStart + 1, false);
+        out.accountSwitched(kStart + 1);
+        CHECK(out.state().waiting.empty());
     }
 }
 
@@ -4253,6 +4359,7 @@ const Group kGroups[] = {
     {"fable_only_limit", testFableOnlyLimit},
     {"credits_kept", testCreditsKept},
     {"credits_switch", testCreditsSwitch},
+    {"account_switched", testAccountSwitched},
     {"credits_cursor", testCreditsCursor},
     {"settings", testSettings},
     {"account", testAccount},

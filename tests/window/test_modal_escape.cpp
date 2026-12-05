@@ -277,7 +277,7 @@ void secretAndServer() {
     }
 }
 
-// /account, /logout (its confirmation) and /select. Plant: leave the account dialog out of openModal.
+// the signed-in accounts dialog, /logout (its confirmation) and /account. Plant: leave the account dialog out of openModal.
 void accountDialogs() {
     for (const auto dialog : {AccountMenuView::Dialog::Account, AccountMenuView::Dialog::Logout}) {
         Window w(kSize);

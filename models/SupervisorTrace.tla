@@ -171,6 +171,7 @@ RedOnlyAfterRepeats == L!RedOnlyAfterRepeats
 RecoveryOnlyForWork == L!RecoveryOnlyForWork
 NoRecoveryForThrottle == L!NoRecoveryForThrottle
 NoSystemPromptAsPerson == L!NoSystemPromptAsPerson
+SwitchContinues == L!SwitchContinues
 StaleRetireNeverCutsWork == L!StaleRetireNeverCutsWork
 SignInHeldIsHeld == L!SignInHeldIsHeld
 AdminNeverPastSignIn == L!AdminNeverPastSignIn

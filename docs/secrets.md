@@ -29,7 +29,7 @@ below says what the binding covers, and what it does not yet.
 3. Every connected window that can take requests receives it in its state. The server knows no tabs (AGENTS.md), so
    it offers the request to every such window, not to the one showing the asker's session.
 4. A window shows the ask card for the oldest open request it has not answered, one at a time: a full modal in the
-   window's middle, the /select card's look with the pulsing orange outline, one centred line (who asks and why, or
+   window's middle, the /account card's look with the pulsing orange outline, one centred line (who asks and why, or
    for the sign-in code "Paste the code here") and one long masked field. A person pastes the value into one window, or
    types it and presses Enter, or presses Escape to cancel. There is no reveal: the field stays masked.
 5. A paste gives itself at once (spaces and line breaks around it are cut, and the sign-in code's quote marks too; a

@@ -1361,6 +1361,18 @@ void Drivers::configured(sync::SessionId id, const sync::SessionInfo& info) {
     run(id, syncSlot(id, it->second.sup, now), now, false);
 }
 
+// The person's switch of the session's account, committed and already given to its supervisor by configured(): the AI
+// is told to go on on the new account (Supervisor::accountSwitched). A session with no supervisor yet has nothing
+// running to go on from: its first start reads the store.
+void Drivers::accountSwitched(sync::SessionId id) {
+    auto it = slots_.find(id);
+    if (it == slots_.end()) {
+        return;
+    }
+    const Millis now = options_.clock();
+    run(id, it->second.sup.accountSwitched(now), now, false);
+}
+
 // Before the drivers start or adopt (the server's start tells the hub's primary conversation present and may make it
 // first), nothing is made here: start() and adopt() go over every session. A supervisor made ahead of an adoption
 // would cut the open turn the swap record carries and start a second driver on its session.

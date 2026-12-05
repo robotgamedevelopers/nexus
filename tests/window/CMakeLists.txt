@@ -46,7 +46,7 @@ if(NEXUS_WINDOW_LOGIC)
         set_tests_properties(ui_layer_unit PROPERTIES LABELS unit)
 
         # The travel keys and commands in the shipped profile, through the window's own validator (travel_keys_test.cpp):
-        # no account switch on the arrows (a person's own keys only), output selection on Shift+arrows, /select. Pure
+        # no account switch on the arrows (a person's own keys only), output selection on Shift+arrows, /account. Pure
         # logic; a person's layer is given as text, and the absent bundle it names is in its own working directory.
         add_executable(nexus_travel_keys_tests travel_keys_test.cpp)
         target_compile_options(nexus_travel_keys_tests PRIVATE ${NEXUS_WARNINGS})
@@ -613,7 +613,7 @@ if(NEXUS_WINDOW)
     add_test(NAME terminal_frames_unit COMMAND nexus_terminal_frames_tests)
     set_tests_properties(terminal_frames_unit PROPERTIES LABELS unit TIMEOUT 30)
 
-    # Switching an AI's account (src/account_menu.h): the touch screen's menu under the AI's tab, the /account, /select
+    # Switching an AI's account (src/account_menu.h): the touch screen's menu under the AI's tab, the signed-in accounts dialog, /account
     # and /logout commands, and no account menu from a desktop's double-click on the tab, over the real frame code, a kit with no window and a fake link. The system's
     # fonts, made-up time.
     add_executable(nexus_account_menu_tests test_account_menu.cpp)

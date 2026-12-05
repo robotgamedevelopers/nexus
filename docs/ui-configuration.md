@@ -605,12 +605,13 @@ What the sheet lists, and how it names keys:
 - **What a person uses.** Slash commands and keys are for using nexus; configuring it is done by talking with your AI
   (Glenn, 2026-12-02: "I want to make the way we configure nexus to be TALKING WITH YOUR AI", "using nexus via slash
   and hotkeys is great", "but we don't configure it that way, TALKING WITH YOUR AI is the UI"; "Secrets are handled by
-  talking with you. That's configuration." "Same with fleet."). `/account` and `/secrets` work when typed and are not
+  talking with you. That's configuration." "Same with fleet."). `/secrets` works when typed and is not
   listed (`_UNLISTED_COMMANDS`). A secret is still entered only in the vault's own field, never in the chat. One row a
   command, its argument shown: `/model <model> <effort>` (the effort optional: `/model fable high` or `/model fable`;
-  Glenn, 2026-12-02: "since that will be common path"), `/select <email>`. `/switch` and `/login` are gone (`/login`:
-  Glenn, 2026-12-02, "Maybe there is no need to have two separate commands"): typed, each answers "Use /select
-  <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
+  Glenn, 2026-12-02: "since that will be common path"), `/account <email>` (Glenn, 2026-12-04: change "/switch" to "/account", "which is a much better name"; it was
+  `/select`; its row reads "Switch account", and after the switch the AI is sent "Switched to another account. Please
+  continue" by itself: docs/accounts.md). `/select`, `/switch` and `/login` are gone (`/login`: Glenn, 2026-12-02, "Maybe there is no need to have
+  two separate commands"): typed, each answers "Use /account <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
   left off (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
   anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
   terminal", "cmd-w").
@@ -684,12 +685,12 @@ leaves them off (above). Every one uses Command, as the overlay's keys do.
 | `find_bar_keys` | `Enter` (`next`), `Shift+Enter` (`previous`), `Escape` (`close`) | While the find bar is open. |
 
 How the keys fit with the others: plain `ArrowUp`/`ArrowDown` are the prompt's and switch no account (below).
-`Command`+`ArrowUp`/`ArrowDown` scroll to the transcript's top and bottom. `Shift`+arrows stay the output selection's. A focused selection's `Enter` (quote) is bound after `/select`'s, so it wins while a selection is
-focused; `Command+Enter` stays `/select`'s. While the find bar is open its `Enter`, `Shift+Enter` and `Escape` are bound
+`Command`+`ArrowUp`/`ArrowDown` scroll to the transcript's top and bottom. `Shift`+arrows stay the output selection's. A focused selection's `Enter` (quote) is bound after `/account`'s, so it wins while a selection is
+focused; `Command+Enter` stays `/account`'s. While the find bar is open its `Enter`, `Shift+Enter` and `Escape` are bound
 last: Enter steps instead of holding or sending, and Escape closes the bar before it would hide the overlay. Terminal and
 dashboard tabs bind none of these.
 
-**Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/select <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
+**Keys for the previous and next account.** None by default (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."; and "we cant use cmd-up/down because that top/bottom of output window"). Switching is `/account <email>` and the picker. A person who wants keys for it binds them in their layer, a chord to `-1` (previous) or `1` (next):
 
 ```
 Nexus ui set account_switch_keys '{"Control+Alt+ArrowUp": -1, "Control+Alt+ArrowDown": 1}'

@@ -324,7 +324,7 @@ void signIn() {
     }
 }
 
-// The /account dialog, the /select modal, the secret dialog and the server dialog: Prax's, centred. Plant: typedDialogStyle at the top
+// The signed-in accounts dialog, the /account modal, the secret dialog and the server dialog: Prax's, centred. Plant: typedDialogStyle at the top
 // on the desktop (PrKitModalPlacement_Top).
 void dialogs() {
     for (const auto size : kSizes) {
@@ -388,7 +388,7 @@ void askHidesTheSelector() {
     }
 }
 
-// The card is the /select card's (Part::SelectorCard: its fill and corners), wide, one centred line and one pill, and
+// The card is the /account card's (Part::SelectorCard: its fill and corners), wide, one centred line and one pill, and
 // nothing else: no title bar, no close button, no "asked by", no reveal, no quote marks. Plants: draw it as Prax's
 // dialog (typedDialogStyle) again; put back the reveal or the "asked by" line; quote the line.
 void askCardLook() {
@@ -598,10 +598,10 @@ void everyKindWalked() {
 //
 // The help sheet's thick pulsing outline (view.cpp modalOutline: the caret's lamp, its pulse modal_pulse_slowdown times
 // slower, held lit when idle animation is off) is on every select page and the login page too, through the same code:
-// the /select modal ("account_modal"), the signed-out selector and the model and effort choices ("account_selector"),
-// the /account dialog, and the sign-in card ("sign_in"). Each is checked on the outline's own box: over the popup's card
+// the /account modal ("account_modal"), the signed-out selector and the model and effort choices ("account_selector"),
+// the signed-in accounts dialog, and the sign-in card ("sign_in"). Each is checked on the outline's own box: over the popup's card
 // (or the face drawn on it), as big and with its corners, at the outermost edge any fill in the card reaches, in the lamp, and stacked so nothing inside the card can paint
-// over it (Prax paints an outline with its box, so a box painted later covers it: the /account dialog's
+// over it (Prax paints an outline with its box, so a box painted later covers it: the signed-in accounts dialog's
 // title bar, a selector's face). Plants: draw the outline on the card's own decoration (the title bar and the face
 // cover it); leave the sign-in card without one; give a page a lamp of its own; let it take the pointer.
 
