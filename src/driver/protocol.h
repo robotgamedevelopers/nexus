@@ -189,12 +189,17 @@ struct Quota {
 // The harness's running child agents and background programs. `labels`, optional (older drivers send none), is each
 // child's own short description as its harness reported it when the child started (a Claude task's description, a
 // Grok sub-agent's description, ...), one line of at most kMaxChildLabel bytes each, at most `count` of them; a
-// child with no label is "" (nexus_bus_status who says unlabelled). The count stays authoritative.
+// child with no label is "" (nexus_bus_status who says unlabelled). The count stays authoritative. `models` and
+// `efforts`, optional the same way and in the same order, are each child's model and effort as its harness reported
+// them at its start ("" where it reported none: /agents shows "—"), at most kMaxChildModel bytes each.
 inline constexpr std::size_t kMaxChildLabel = 480;
 inline constexpr std::size_t kMaxChildLabels = 64;
+inline constexpr std::size_t kMaxChildModel = 128;
 struct ChildAgents {
     std::uint32_t count;
     std::vector<std::string> labels{};
+    std::vector<std::string> models{};
+    std::vector<std::string> efforts{};
     bool operator==(const ChildAgents&) const = default;
 };
 

@@ -791,10 +791,21 @@ class Turn:
         labels += [""] * (min(total, 64) - len(labels))
         if not any(labels):
             labels = []
-        if (total, labels) != (self.children, getattr(self, "labels", [])):
+        # Each agent's model and effort as its harness reported them at its start (/agents; tracker.runs()); "" where
+        # it reported none, and for a program. Sent only when one says something, as the labels are.
+        said = list(tracker.runs()) if self.agent_count and hasattr(tracker, "runs") else []
+        runs = [(child_label(model or ""), child_label(effort or "")) for model, effort in said[:min(self.agent_count, 64)]]
+        runs += [("", "")] * (min(total, 64) - len(runs))
+        models = [model for model, _ in runs] if any(model for model, _ in runs) else []
+        efforts = [effort for _, effort in runs] if any(effort for _, effort in runs) else []
+        if (total, labels, models, efforts) != (self.children, getattr(self, "labels", []),
+                                                getattr(self, "models", []), getattr(self, "efforts", [])):
             self.children = total
             self.labels = labels
-            emit("child-agents", count=total, **({"labels": labels} if labels else {}))
+            self.models = models
+            self.efforts = efforts
+            emit("child-agents", count=total, **({"labels": labels} if labels else {}),
+                 **({"models": models} if models else {}), **({"efforts": efforts} if efforts else {}))
 
     def program(self, key, running):
         """A background program of the AI's starts (running) or ends."""

@@ -611,6 +611,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     activitySince_.erase(id);
     toolSince_.erase(id);
     children_.erase(id);
+    childRuns_.erase(id);
     driverEnds_.erase(id);
     restarts_.erase(id);
     credits_.erase(id);
@@ -1942,6 +1943,20 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             if (const SessionView* view = state_.find(action.session)) state.sessionName = sessionLabel(*view, SessionWords{});
             else for (const std::string* name : {&session.info.name, &session.info.harnessName, &session.info.promptName})
                 if (state.sessionName.empty()) state.sessionName = *name;
+        }
+        // /agents: the agents the bar draws (activity_'s count), the AI's own turn first with the session's model and
+        // effort, then each child as its driver reported it (setChildren).
+        if (text->find("/agents") != std::string::npos) {
+            const auto act = activity_.find(action.session);
+            const std::uint32_t total = act == activity_.end() ? 0 : act->second.second;
+            const auto runs = childRuns_.find(action.session);
+            const auto kids = children_.find(action.session);
+            const std::size_t children = kids == children_.end() ? 0 : kids->second.size();
+            for (std::uint32_t i = 0; total > children && i < total - children; ++i)
+                state.agents.push_back({session.info.model, session.info.effort});
+            for (std::size_t i = 0; i < children && state.agents.size() < total; ++i)
+                state.agents.push_back(runs != childRuns_.end() && i < runs->second.size() ? runs->second[i] :
+                    std::pair<std::string, std::string>{});
         }
         const auto intent = kind == ActionKind::Queue ? "queue" : "send";
         const auto path = bundlePath_();
@@ -4415,16 +4430,24 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
     return true;
 }
 
-void Hub::setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels) {
+void Hub::setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels,
+        const std::vector<std::string>& models, const std::vector<std::string>& efforts) {
     friendsChanged();   // what friends read of an AI may have changed (serveFriendNotes)
     if (store_.find(id) == nullptr) return;
     if (count == 0) {
         children_.erase(id);
+        childRuns_.erase(id);
         return;
     }
     auto& children = children_[id];
     children.assign(std::min<std::uint32_t>(count, 1024), std::string{});
     for (std::size_t i = 0; i < labels.size() && i < children.size(); ++i) children[i] = labels[i];
+    auto& runs = childRuns_[id];
+    runs.assign(children.size(), {});
+    for (std::size_t i = 0; i < runs.size(); ++i) {
+        if (i < models.size()) runs[i].first = models[i];
+        if (i < efforts.size()) runs[i].second = efforts[i];
+    }
 }
 
 void Hub::setDriverEnd(SessionId id, std::string downWhy, std::string lastEnd) {

@@ -278,6 +278,8 @@ struct DriverEncoder {
     void operator()(const ChildAgents& m) {
         w.str("kind", "child-agents").num("count", m.count);
         if (!m.labels.empty()) w.strings("labels", m.labels);
+        if (!m.models.empty()) w.strings("models", m.models);
+        if (!m.efforts.empty()) w.strings("efforts", m.efforts);
     }
     void operator()(const Tool& m) { w.str("kind", "tool").turn(m.turn).str("name", m.name).str("summary", m.summary); }
     void operator()(const Done& m) {
@@ -788,6 +790,13 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         m.labels.resize(std::min<std::size_t>(m.labels.size(), std::min<std::size_t>(m.count, kMaxChildLabels)));
         for (auto& label : m.labels)
             if (breaksTheLine(label) || label.size() > kMaxChildLabel) label.clear();
+        // Each child's model and effort (/agents), lenient the same way: a bad one reads as none ("—").
+        for (auto* field : {&m.models, &m.efforts}) {
+            *field = f.lenientStrings(field == &m.models ? "models" : "efforts");
+            field->resize(std::min<std::size_t>(field->size(), std::min<std::size_t>(m.count, kMaxChildLabels)));
+            for (auto& value : *field)
+                if (breaksTheLine(value) || value.size() > kMaxChildModel) value.clear();
+        }
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "tool") {

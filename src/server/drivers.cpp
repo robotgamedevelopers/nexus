@@ -2029,7 +2029,8 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     }
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
-    hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels());
+    hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels(), t.sup.childModels(),
+        t.sup.childEfforts());
     // Why it is down, if it is, and how its last driver ended (nexus_bus_status who; docs/continuity.md).
     const Supervisor::Ended& ended = t.sup.lastEnd();
     hub_->setDriverEnd(id, t.sup.downWhy(), ended.exit.empty() ? std::string() : ended.exit + ": " + ended.why);

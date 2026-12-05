@@ -1097,6 +1097,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
     } else if (const auto* agents = std::get_if<ChildAgents>(&message)) {
         childAgents_ = agents->count;
         childLabels_ = agents->labels;
+        childModels_ = agents->models;
+        childEfforts_ = agents->efforts;
     } else if (const auto* busy = std::get_if<Busy>(&message)) {
         harnessBusy_ = busy->busy;
     } else if (const auto* goal = std::get_if<GoalReport>(&message)) {
@@ -1448,6 +1450,8 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     }
     childAgents_ = 0;
     childLabels_.clear();
+    childModels_.clear();
+    childEfforts_.clear();
     harnessBusy_ = false;
     compactionCleared("its driver ended");
     if (phase_ == Phase::None) {
@@ -1685,6 +1689,8 @@ void Supervisor::startDriver(Millis now) {
     }
     childAgents_ = 0;
     childLabels_.clear();
+    childModels_.clear();
+    childEfforts_.clear();
     harnessBusy_ = false;
     ending_.clear();
     // A harness resume ID belongs to the account that reported it. A legacy ID with no recorded owner

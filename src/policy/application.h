@@ -44,6 +44,9 @@ struct MessageState {
     bool signedOut = false;
     std::string accountEmail{}, loginState{}, aiInfo{};
     std::vector<UsageRow> usage{};
+    // The agents at work in the session now, the bar's count (/agents): the AI's own turn first, then each child, by
+    // its model and effort as known ("" where not).
+    std::vector<std::pair<std::string, std::string>> agents{};
     bool creditsAvailable = false;
     std::optional<UsageLookupState> usageLookup{};
     bool held = false;    // the window holds something to release (held messages, attachments ready)

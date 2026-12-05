@@ -1856,6 +1856,75 @@ class ChildLabels(unittest.TestCase):
         self.assertEqual(len(out[-1]["labels"]), 64)
 
 
+class ChildModels(unittest.TestCase):
+    """/agents: Turn.child_agents carries each child's model and effort beside its label, as each harness reports them
+    at the child's start (docs/driver-protocol.md, child-agents models and efforts). Codex gives both; Grok the model;
+    Muse and Antigravity neither, so they send none; a background program has none."""
+
+    def emitted(self, agents, steps):
+        turn = driver.Turn.__new__(driver.Turn)
+        turn.children, turn.agent_count, turn.programs = 0, 0, set()
+        turn.agents = agents
+        out = []
+        with patch.object(driver, "emit", lambda kind, **f: out.append({"kind": kind, **f})):
+            for step in steps:
+                step(turn)
+        return out
+
+    def test_codex_gives_model_and_effort(self):
+        def started(agent, model, effort):
+            return lambda turn: turn.child_agents(turn.agents.update("item/completed", {"threadId": "root", "item": {
+                "type": "subAgentActivity", "kind": "started", "agentThreadId": agent, "agentPath": "/root/" + agent,
+                "model": model, "reasoningEffort": effort}}))
+        out = self.emitted(backends.CodexAgents("root"), [started("a", "gpt-5.5", "high"), started("b", None, None),
+                                                         lambda turn: turn.program("p", True)])
+        self.assertEqual(out[-1], {"kind": "child-agents", "count": 3, "labels": ["/root/a", "/root/b", ""],
+                                   "models": ["gpt-5.5", "", ""], "efforts": ["high", "", ""]})
+
+    def test_codex_recorded_spawn_names_its_model(self):
+        recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-subagent-early-turn.json").read_text())
+        agents = backends.CodexAgents(recorded["session"])
+        seen = []
+        for method, params, *_ in recorded["messages"]:
+            agents.update(method, params)
+            if agents.runs() and agents.runs() not in seen:
+                seen.append(agents.runs())
+        self.assertEqual(seen, [[("fake", "")]])
+
+    def test_grok_gives_the_model_and_no_effort(self):
+        def spawn(child, model):
+            update = {"sessionUpdate": "subagent_spawned", "subagent_id": child, "description": "w " + child}
+            if model is not None:
+                update["model"] = model
+            return lambda turn: turn.child_agents(turn.agents.update(
+                "_x.ai/session_notification", {"sessionId": "root", "update": update}))
+        out = self.emitted(backends.GrokAgents("root"), [spawn("a", "grok-4"), spawn("b", None)])
+        self.assertEqual(out[-1], {"kind": "child-agents", "count": 2, "labels": ["w a", "w b"],
+                                   "models": ["grok-4", ""]})
+        recorded = json.loads((HERE / "fixtures" / "grok-1.0.88-task-wait.json").read_text())
+        agents = backends.GrokAgents(recorded["session"])
+        seen = []
+        for message in recorded["notifications"]:
+            for method, params in ([message] if isinstance(message[0], str) else message):
+                agents.update(method, params)
+                if agents.runs() and agents.runs() not in seen:
+                    seen.append(agents.runs())
+        self.assertEqual(seen, [[("grok-fake", "")]])
+
+    def test_muse_and_antigravity_report_neither(self):
+        muse = backends.MuseAgents()
+        out = self.emitted(muse, [lambda turn: turn.child_agents(turn.agents.update("item/started", {"item": {
+            "kind": "subagent", "itemId": "i1", "agentPath": "main/x/1", "status": "inProgress"}}))])
+        self.assertEqual(out, [{"kind": "child-agents", "count": 1, "labels": ["main/x/1"]}])
+        agy = backends.AntigravityAgents("root")
+        def call(status):
+            return lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                "sessionUpdate": "tool_call" if status == "pending" else "tool_call_update", "toolCallId": "c1",
+                "name": "invoke_subagent", "rawInput": {"Role": "Runner"}, "status": status}}))
+        out = self.emitted(agy, [call("pending"), call("completed")])
+        self.assertEqual(out, [{"kind": "child-agents", "count": 1, "labels": ["Runner"]}])
+
+
 class NotesTools(unittest.TestCase):
     """The notes on the rpc driver's tools (docs/notes.md): nexus_bus_send's at, in, key and every, and nexus_bus_status's
     scheduled, cancel and board verbs, checked here and handed to the server with their arguments."""

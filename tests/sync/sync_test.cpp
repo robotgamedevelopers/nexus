@@ -1174,7 +1174,7 @@ void every_command_answered_out_of_credits_and_signed_out() {
             return R"({"default":"m0","models":{"m0":["low"],"m1":["high"]}})";
         }
     };
-    const std::vector<std::string> commands{"/info", "/usage", "/model", "/model m1", "/model m1 high", "/effort",
+    const std::vector<std::string> commands{"/info", "/usage", "/agents", "/model", "/model m1", "/model m1 high", "/effort",
         "/effort high", "/goal", "/goal clear", "/goal off", "/name Physics", "/name clear", "/name", "/compact", "/clear"};
     enum class State { OutOfCredits, SignedOut, MidTurn };
     for (const State state : {State::OutOfCredits, State::SignedOut, State::MidTurn}) {

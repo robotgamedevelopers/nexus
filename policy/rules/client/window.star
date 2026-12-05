@@ -83,6 +83,7 @@ _COMMAND_HELP = [
     (["/account <email>"], "/account", "Switch account"),
     (["/logout"], "/logout", "Log out"),
     (["/usage"], "/usage", "Show usage"),
+    (["/agents"], "/agents", "Show agents"),
     (["/info"], "/info", "Show info"),
     (["/help"], "/help", "Show help"),
     (["/quiet"], "/quiet", "Mute sounds"),
@@ -177,6 +178,7 @@ _COMMANDS = {
     "/help": ("window", False),
     "/info": ("server", False),
     "/usage": ("server", False),
+    "/agents": ("server", False),
     # The way out: another account (signed in, or signed in to first: /account), a sign-out.
     "/account": ("window", False),
     "/logout": ("window", False),
@@ -416,7 +418,7 @@ _HELP_GROUPS = [
                "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["session_load", "/clear", "/compact", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
-    {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/info"]},
+    {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
 ]
 
 # The sheet's look and layout (docs/ui-configuration.md, "The help sheet"). Sizes are points at the reference window,

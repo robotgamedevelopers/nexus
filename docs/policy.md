@@ -1073,6 +1073,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/help` | window | no | runs | runs |
 | `/info` | server | no | answers | answers |
 | `/usage` | server | no | answers what is known | answers what is known |
+| `/agents` | server | no | answers | answers |
 | `/account`, `/account <email>` | window | no | its card, or switches to the email given (signing in first) | its card, or switches |
 | `/logout` | window | no | asks, naming the email | asks, naming the email |
 | `/model`, `/effort` | server (the picker: window) | no | lists, sets for the next turn | lists, sets |
@@ -1100,6 +1101,18 @@ what the server already knows of the account; nexus sends no usage request of it
 "nexus puts no load on a provider's paid account that no person asked for": a lookup only when the person asks, with
 `/usage` or by switching a session to the account, at most once per five minutes per account, and once more after the
 account's reset time arrived). There is no `/status`: that is a harness's command, and passes to the AI.
+
+`/agents` answers how many agents work in the session now, the count the knight rider bar draws, the AI's own turn
+among them (Glenn, 2026-12-05: "Just let me go /agents and you print out how may you have"), as one table in its bubble:
+a row per model (its short name, "Opus 5.5"), most agents first and then by name; the count centred; a column per effort
+level some agent runs at, low to high, each cell that model's agents at that level and blank for none; and a Total row,
+bold, its count highlighted (a table cell written `==...==` is drawn as a chip in the working blue,
+`ui_style.cursor_busy_bright_*`, its ink `ui_colors.table_highlight_ink`). What a harness does not report shows `—`: the
+AI's own turn is the session's model and effort; each sub-agent is as its driver reported it at its start (the
+`child-agents` line's `models` and `efforts`, docs/driver-protocol.md), which per harness is: Claude, the model its Agent
+call named (none named: `—`), no effort; Codex, model and effort (`subAgentActivity`'s `model` and `reasoningEffort`);
+Grok, the model (`subagent_spawned`), no effort; Muse and Antigravity, neither; a background program, neither. Nothing
+is looked up for it: only what the drivers already see (`server/conversation.star` `_agents_table`).
 
 Every server answer is a notice marked `answer` (`Hub::applyMessage`, `Hub::set`: `/info`, `/usage`, the `/model` and
 `/effort` lists, a setting changed, `/goal`'s status, "Context compacted", a native service's reply, and the reason a
