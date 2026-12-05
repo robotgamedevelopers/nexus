@@ -36,9 +36,26 @@ export function blockedOn(code: ErrorCode): BlockedKind | undefined {
 
 /** `text` as one line of at most kMaxStatusMsg bytes, cut between characters. */
 export function oneLine(text: string): string {
-    let line = text.replace(/[\u0000-\u001f\u007f-\u009f  ]+/g, ' ').trim();
+    const isBreak = (c: number): boolean => c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029;
+    let joined = '';
+    let inBreak = false;
+    for (const ch of text) {
+        if (isBreak(ch.codePointAt(0) ?? 0)) {
+            if (!inBreak) joined += ' ';
+            inBreak = true;
+        } else {
+            joined += ch;
+            inBreak = false;
+        }
+    }
     const enc = new TextEncoder();
-    while (enc.encode(line).length > kMaxStatusMsg) line = [...line].slice(0, -1).join('');
+    let line = '';
+    let bytes = 0;
+    for (const ch of joined.trim()) {
+        bytes += enc.encode(ch).length;
+        if (bytes > kMaxStatusMsg) break;
+        line += ch;
+    }
     return line;
 }
 

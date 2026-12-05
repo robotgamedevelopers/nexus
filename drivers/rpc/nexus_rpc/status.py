@@ -11,7 +11,7 @@ import re
 
 MAX_MSG = 400   # kMaxStatusMsg, in bytes
 
-_BREAKS = re.compile("[\u0000-\u001f\u007f-\u009f  ]+")
+_BREAKS = re.compile("[\u0000-\u001f\u007f-\u009f\u2028\u2029]+")
 
 
 def blocked_on(code):
