@@ -660,6 +660,32 @@ switch:
   protocol) that no CLI setting nexus could verify reaches; that switch is owed
   (`docs/roadmap.sexp`, `ai-memory-off-antigravity`).
 
+## What an AI starts with
+
+The fixed prefix is what an AI is sent before its first user word that is nexus's: the text the launcher and the driver put
+in its startup context (the nova tool table, the setup guide, the file-access rule, the bus and project lines) and the
+name, description and input schema of every tool its harness lists, counted with every binding on (the most it is ever
+given). Its home files, its memory index and the project's `AGENTS.md` (repo-sized, given once per session to every
+harness) are not in it; the table prints the last on a line of its own. A token is estimated as a fourth of a UTF-8 byte,
+rounded up: a local approximation, the same in both drivers, never a vendor's tokenizer.
+
+`python3 drivers/rpc/prefix_table.py` (from `drivers/rpc`) prints the table for Codex, Grok, Antigravity and Muse and
+`drivers/claude/test/unit/prefix.test.ts` prints Claude's; both fail when a prefix grows past its budget, so a change that adds
+to what every AI starts with says so. Measured 2026-12-04 on main with the `timeoutSeconds` lever (own-timeout) in, before and after cutting what was said twice (a tool
+description that restated its own property descriptions, the native bus line that restated `nexus_bus_send`'s `reply_to`,
+the timer lines in both bus tools, Muse's shell line that restated the project line):
+
+| harness | startup before | startup after | tools before | tools after |
+|---|---|---|---|---|
+| claude | 405 | 405 | 7370 | 7260 |
+| codex | 562 | 548 | 7199 | 7088 |
+| grok | 785 | 771 | 7411 | 7300 |
+| antigravity | 733 | 719 | 7411 | 7300 |
+| muse | 920 | 897 | 7411 | 7300 |
+
+Claude's startup counts only what its driver adds; the launcher's table (163 tokens) is the same for every harness and is in
+the others' rows. The project's `AGENTS.md` is about 39,000 tokens, five times the rest together.
+
 ## Where a sub-agent starts
 
 An AI's work directory (its instance's `dir`) is its one working place, and its sub-agents' too. What starts where:

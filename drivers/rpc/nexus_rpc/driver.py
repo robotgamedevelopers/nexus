@@ -28,6 +28,28 @@ from .tool_link import RECONNECT, ToolLink
 from .codex_account import work_temp_parent
 from .codex_goal import goal_request
 
+# The words this driver adds to an AI's standing instructions (startup context), named so the prefix measure
+# (test_prefix.py, docs/accounts.md "What an AI starts with") counts what is really sent.
+BUS_SENDER_LINE = ("\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the "
+                   "conversation unless the person asks.")
+NO_SANDBOX_LINE = "\nThis nexus server has no packaged sandbox, so you have no project shell."
+MUSE_SHELL_LINE = ("\nMuse's own shell and file tools are off here by design: your shell is the"
+                   " nexus MCP tool mcp__nexus__project_shell.")
+GROK_TOOLS_LINE = ("\nYour nexus tools are MCP tools of the nexus_project server: find them with"
+                   " search_tool and call them with use_tool by their full names, for example"
+                   " nexus_project__project_shell. A sub-agent you start in the background keeps"
+                   " running after your reply ends, and when it finishes nexus gives you its"
+                   " result in a new turn.")
+ANTIGRAVITY_WORKER_LINE = ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
+                           " your nexus tools and no others.")
+NATIVE_BUS_LINE = "\nUse nexus_bus_send to contact another configured nexus AI."
+
+
+def project_line(project):
+    return (f"\nYour assigned project is {project}. Use the nexus_project project_shell tool there for files, Git, "
+            "builds, tests and your project initialization.")
+
+
 LIMIT = 1 << 20
 # How long the one query of a harness's usage read after a usage limit may take (Turn.ask_reset), in seconds.
 RESET_QUERY_SECONDS = 5
@@ -819,7 +841,7 @@ class Turn:
                 # The default project needs the sandbox packaged with the server; a named project root fails loudly
                 # without it (project_tools), the default says so to the AI and runs on without the shell.
                 project = False
-                self.instructions += "\nThis nexus server has no packaged sandbox, so you have no project shell."
+                self.instructions += NO_SANDBOX_LINE
             if getattr(self, "memory_dir", None):
                 # Codex's own tools reach it (its profile grants it), as the project shell does (project_tools); with
                 # neither, the AI has its index and no way to change it this conversation.
@@ -879,26 +901,20 @@ class Turn:
                 self.project_enabled = bool(project)
                 options["project_socket"] = socket
                 if project:
-                    self.instructions += f"\nYour assigned project is {Path(self.cwd).resolve()}. Use the nexus_project project_shell tool there for files, Git, builds, tests and your project initialization."
+                    self.instructions += project_line(Path(self.cwd).resolve())
                 if self.harness == "muse" and project:
-                    self.instructions += ("\nMuse's own shell and file tools are off here by design: your shell is the"
-                                          " nexus MCP tool mcp__nexus__project_shell, which runs in your assigned project.")
+                    self.instructions += MUSE_SHELL_LINE
                 if self.harness == "muse":
                     # The host outlives the turn while a sub-agent runs, and their results come as a new turn (Turn.run).
                     from .muse_account import subagent_instructions
                     self.instructions += subagent_instructions()
                 if self.harness == "grok":
-                    self.instructions += ("\nYour nexus tools are MCP tools of the nexus_project server: find them with"
-                                          " search_tool and call them with use_tool by their full names, for example"
-                                          " nexus_project__project_shell. A sub-agent you start in the background keeps"
-                                          " running after your reply ends, and when it finishes nexus gives you its"
-                                          " result in a new turn.")
+                    self.instructions += GROK_TOOLS_LINE
                 if self.harness == "antigravity":
                     self.cwd = str(room)
-                    self.instructions += ("\nYou can start sub-agents with invoke_subagent, TypeName nexus-worker: each has"
-                                          " your nexus tools and no others.")
+                    self.instructions += ANTIGRAVITY_WORKER_LINE
                 if native:
-                    self.instructions += "\nUse nexus_bus_send to contact another configured nexus AI. Include reply_to to reply to its original conversation."
+                    self.instructions += NATIVE_BUS_LINE
             try:
                 command = await asyncio.to_thread(
                     self.provider.chat_command, self.binary, home, self.cwd, **options
@@ -1640,7 +1656,7 @@ def main():
             step = "arguments"
             from .bus_tool import validate
             validate(args.bus_sender)
-            args.instructions += "\nUse nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the conversation unless the person asks."
+            args.instructions += BUS_SENDER_LINE
         step = "definition"
         if args.primary_context_fd is None:
             setup_guide = Path(__file__).with_name("ai-setup.txt").read_text(encoding="utf-8").strip()
