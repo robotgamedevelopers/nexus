@@ -43,9 +43,8 @@ its C++ interfaces or its build configuration take effect on the next launch. In
 build with this support also takes one relaunch. A Developer ID build requires the replacement to
 meet its signing requirement. Local builds use ad-hoc signing by default.
 
-On a Mac with an active graphical login that no person is using, `NEXUS_TEST_DISPLAY=1 python3
-tests/window/client_reload_mac.py build` exercises an isolated window and temporary app copies using a
-single-configuration Ninja build; without `NEXUS_TEST_DISPLAY=1` it refuses, as every test that opens a window does.
+On a Mac with an active graphical login, `python3 tests/window/client_reload_mac.py build` exercises
+an isolated window and temporary app copies using a single-configuration Ninja build.
 
 The overlay is a see-through window over the whole screen, above other apps and their fullscreen
 Spaces, with no Dock icon.

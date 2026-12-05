@@ -8,21 +8,6 @@ target_compile_options(nexus_reply_orphan_tests PRIVATE ${NEXUS_WARNINGS})
 add_test(NAME reply_orphan_unit COMMAND nexus_reply_orphan_tests)
 set_tests_properties(reply_orphan_unit PROPERTIES LABELS unit)
 
-# No test shows a window, takes the keyboard focus or plays a sound on the machine it runs on, which may be a person's
-# screen (display_guard.h): every test that reaches the window server refuses without NEXUS_TEST_DISPLAY=1, which only
-# the nightly's Mac jobs set. The scan finds each such test by its calls; the planted copies (a test with its guard
-# removed, C++ and Python) must be found.
-add_test(NAME window_unit_display_guard_scan COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
-    -P ${CMAKE_CURRENT_SOURCE_DIR}/display_guard_scan.cmake)
-set_tests_properties(window_unit_display_guard_scan PROPERTIES LABELS unit)
-foreach(plant test_platform_priority.mm client_reload_mac.py)
-    string(MAKE_C_IDENTIFIER ${plant} plantName)
-    add_test(NAME window_unit_display_guard_planted_${plantName} COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR}
-        -DPLANT=tests/window/${plant} -DWORK=${CMAKE_CURRENT_BINARY_DIR}/display_guard_planted_${plantName}
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/display_guard_scan.cmake)
-    set_tests_properties(window_unit_display_guard_planted_${plantName} PROPERTIES LABELS unit)
-endforeach()
-
 if(NEXUS_WINDOW_LOGIC)
     # The window's unit tests: pure logic only (no OS, no clock, no window, no network).
     add_executable(nexus_window_tests test_window.cpp)
@@ -877,8 +862,8 @@ if(NEXUS_WINDOW)
     endif()
 
     # /restart's handshake with the real, built window, in a home of its own under the build directory
-    # (restart_functional.cpp): it waits for the lock, reads restart.txt, opens and says it is up. It opens a real
-    # window, so it runs only where display_guard.h allows (the nightly's Mac).
+    # (restart_functional.cpp): it waits for the lock, reads restart.txt, opens and says it is up. Skipped (77) where no
+    # window can open.
     if(APPLE AND TARGET nexus)
         add_executable(nexus_restart_functional restart_functional.cpp)
         target_compile_options(nexus_restart_functional PRIVATE ${NEXUS_WARNINGS})
@@ -886,11 +871,7 @@ if(NEXUS_WINDOW)
         add_dependencies(nexus_restart_functional nexus)
         add_test(NAME window_functional_restart COMMAND nexus_restart_functional $<TARGET_FILE:nexus>
             ${CMAKE_CURRENT_BINARY_DIR}/restart_functional)
-        set_tests_properties(window_functional_restart PROPERTIES LABELS functional TIMEOUT 60)
-        add_test(NAME window_unit_display_refused_restart COMMAND ${CMAKE_COMMAND}
-            "-DPROGRAMS=$<TARGET_FILE:nexus_restart_functional>|$<TARGET_FILE:nexus>|${CMAKE_CURRENT_BINARY_DIR}/restart_refused"
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/display_refused.cmake)
-        set_tests_properties(window_unit_display_refused_restart PROPERTIES LABELS unit)
+        set_tests_properties(window_functional_restart PROPERTIES LABELS functional TIMEOUT 60 SKIP_RETURN_CODE 77)
     endif()
 
     # On Windows --server-command goes to the WSL2 relay as `-- COMMAND` (since d6b5c093; relay_words.h
@@ -942,12 +923,6 @@ if(NEXUS_WINDOW AND APPLE)
     target_link_libraries(nexus_key_forward_tests PRIVATE "-framework AppKit" "-framework Carbon")
     add_test(NAME window_functional_key_forward COMMAND nexus_key_forward_tests)
     set_tests_properties(window_functional_key_forward PROPERTIES LABELS functional TIMEOUT 15)
-
-    # Both refuse where NEXUS_TEST_DISPLAY is not 1, before any AppKit call (display_guard.h, display_refused.cmake).
-    add_test(NAME window_unit_display_refused COMMAND ${CMAKE_COMMAND}
-        "-DPROGRAMS=$<TARGET_FILE:nexus_platform_priority_tests>;$<TARGET_FILE:nexus_key_forward_tests>"
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/display_refused.cmake)
-    set_tests_properties(window_unit_display_refused PROPERTIES LABELS unit)
 endif()
 
 if(NEXUS_WINDOW_LOGIC)

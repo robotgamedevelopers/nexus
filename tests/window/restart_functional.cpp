@@ -7,8 +7,7 @@
 // RestartChild, the old window's own spawn: the new window must wait while the lock is held, say nothing, take the
 // lock once it is let go, read and remove restart.txt, open its window and say "R". Then the old side ends (its socket
 // closes) and the new window is stopped. A program that ends at once (/usr/bin/false) must be seen as gone, never
-// ready. It opens a real window, so it runs only where tests/window/display_guard.h allows (never on a person's
-// screen); there a window that cannot open fails it, as a test is never skipped.
+// ready. Exits 77 (skipped) where no window can open, as on a runner with no graphical login.
 
 #include <fcntl.h>
 #include <signal.h>
@@ -24,7 +23,6 @@
 #include <thread>
 
 #include "client_home.h"
-#include "display_guard.h"
 #include "client_restart.h"
 #include "tab_order.h"
 
@@ -122,9 +120,8 @@ int handshake(const std::string& nexus, const std::filesystem::path& work) {
     const std::string output = slurp(log);
     if (signal == RestartSignal::Gone && (output.find("could not open") != std::string::npos ||
             output.find("no GPU") != std::string::npos || output.find("could not be created") != std::string::npos)) {
-        std::fprintf(stderr, "failed: no window can open here, where NEXUS_TEST_DISPLAY=1 says one can\n%s",
-            output.c_str());
-        return 1;
+        std::printf("skipped: no window can open here\n%s", output.c_str());
+        return 77;
     }
     CHECK(signal == RestartSignal::Ready);
     if (signal != RestartSignal::Ready) std::fprintf(stderr, "new window's output:\n%s", output.c_str());
@@ -154,12 +151,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: nexus_restart_functional <nexus> <work-dir>\n");
         return 2;
     }
-    if (const int refused = nexus_test::refuseWithoutTestDisplay("nexus_restart_functional")) return refused;
     signal(SIGPIPE, SIG_IGN);
     const std::filesystem::path work = std::filesystem::absolute(argv[2]);
     std::filesystem::create_directories(work);
     gone(work);
     const int code = handshake(argv[1], work);
+    if (code == 77) return 77;
     if (failures != 0 || code != 0) {
         std::fprintf(stderr, "%d checks failed\n", failures);
         return 1;

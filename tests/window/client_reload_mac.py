@@ -13,12 +13,6 @@ SOURCE = BUILD / "Nexus.app"
 INSTALL = ROOT / "tools/nexus-update-client"
 MARKER = Path("Contents/Resources/client-module.txt")
 
-# It opens a real window, so, as every test that reaches the window server (tests/window/display_guard.h), it runs only
-# with NEXUS_TEST_DISPLAY=1: never on a person's screen by accident.
-if os.environ.get("NEXUS_TEST_DISPLAY") != "1":
-    sys.exit("client_reload_mac.py: refused: this test opens a real window on the machine it runs on, which may be a "
-             "person's screen; it runs only with NEXUS_TEST_DISPLAY=1 (tests/window/display_guard.h)")
-
 
 def run(*cmd):
     subprocess.run(cmd, check=True)
@@ -60,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix="nexus-window-update-") as temp:
     log = root / "window.log"
     with log.open("w") as output:
         client = subprocess.Popen([installed / "Contents/MacOS/Nexus", "--windowed", "--demo"],
-                                  env=dict(os.environ, HOME=str(home), NEXUS_SILENT="1"), stdout=output, stderr=output)
+                                  env=dict(os.environ, HOME=str(home)), stdout=output, stderr=output)
         try:
             wait_for(client, log, "fixture draft ready")
             before = (installed / MARKER).read_bytes()

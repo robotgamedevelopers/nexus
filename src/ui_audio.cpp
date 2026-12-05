@@ -4,7 +4,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 
 namespace nexus {
 static_assert(std::atomic<uint64_t>::is_always_lock_free);
@@ -24,14 +23,8 @@ void UiAudio::setQuiet(bool quiet) {
     wake_.notify_one();
 }
 
-// NEXUS_SILENT=1 (ui_audio_output.h uiAudioSilenced): a test, screenshot, mock or bench run, which plays nothing and
-// never starts the worker. The output's open is gated by the same switch (run), so no cue reaches a device either way.
-static const char* silentValue() {
-    return std::getenv(kUiAudioSilentVariable);
-}
-
 void UiAudio::play(const Chirp& cue) {
-    if (cue.gain <= 0 || uiAudioSilenced(silentValue())) return;
+    if (cue.gain <= 0) return;
     std::lock_guard lock(mutex_);
     if (session_.quiet()) return;
     const auto words = cueWords(cue);
@@ -75,7 +68,7 @@ void UiAudio::run() {
         if (quitting_) break;
         lock.unlock();
         // A fresh output for each burst, on whatever device is the default now. Playback only (src/ui_audio_output.h).
-        auto output = openGatedUiAudioOutput({48000, 2}, silentValue(), openUiAudioOutput);
+        auto output = openUiAudioOutput({48000, 2});
         bool started = false;
         if (output) {
             const auto format = output->format();

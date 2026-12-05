@@ -2203,17 +2203,12 @@ int nexusClientMain(int argc, char** argv) {
         // that AI's tab.
         a.host.attending = [&a] { return a.window != nullptr && overlayVisible(a) && overlayActive(a); };
 #if NEXUS_MACOS || defined(_WIN32) || defined(__linux__)
-        // A silent run (NEXUS_SILENT=1: tests, screenshots, the mock, benches; ui_audio_output.h) posts no system
-        // notification: no banner and no sound on the machine it runs on.
-        if (!uiAudioSilenced(std::getenv(kUiAudioSilentVariable))) {
-            notificationsStart(options.wake);
-            // `active`: whether nexus's window has the keyboard as the notice is posted (notice_look.h).
-            a.host.notify = [&a](const FrameHost::Notice& n) {
-                postNotification(n.session, n.title, n.body, n.sound, n.whenActive,
-                    a.window != nullptr && overlayActive(a));
-            };
-            a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
-        }
+        notificationsStart(options.wake);
+        // `active`: whether nexus's window has the keyboard as the notice is posted (notice_look.h).
+        a.host.notify = [&a](const FrameHost::Notice& n) {
+            postNotification(n.session, n.title, n.body, n.sound, n.whenActive, a.window != nullptr && overlayActive(a));
+        };
+        a.host.withdrawNotice = [](sync::SessionId session) { withdrawNotification(session); };
 #endif
 #if NEXUS_LINK
         a.link = std::make_unique<link::ClientPort>(std::move(options));

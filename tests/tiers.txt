@@ -90,9 +90,7 @@ window_functional_ui_config                pr       NEXUS_WINDOW
 window_functional_goal                     pr       NEXUS_WINDOW
 frame_trace_unit                          pr       NEXUS_WINDOW_LOGIC
 frame_trace_rotation                      pr       NEXUS_WINDOW_LOGIC
-# window_functional_foreground_priority is the nightly's (the default for a functional test) since 2026-12-04: it reaches
-# the window server, so it runs only where NEXUS_TEST_DISPLAY=1 (tests/window/display_guard.h), on the nightly's Mac;
-# the pull-request Macs are runners in the owner's login session on the Studio.
+window_functional_foreground_priority      pr       NEXUS_WINDOW+APPLE
 
 # The window's input cases (test_input.cpp kInputCases), in six shards side by side; the few over 5 s alone are
 # window_input_slow, in the nightly. Until 2026-12-03 the whole run was one test, window_input (146 s on a Mac at -O0),

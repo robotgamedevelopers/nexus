@@ -44,11 +44,10 @@ A client runs the mock's command on the server's machine in place of `nexus-serv
 `localhost` when the client is on the same machine).
 
 - **Mac window.** `--server-command`, with a HOME of the mock's own so that the window shares nothing with yours (its
-  tab order, drafts and lock are under `<dir>/client`), and `NEXUS_SILENT=1`, so that it plays no cue and posts no
-  system notification on the machine it runs on (tests and benches make no sound and show nothing, AGENTS.md):
+  tab order, drafts and lock are under `<dir>/client`):
 
   ```
-  NEXUS_SILENT=1 HOME=/tmp/nexus-mock/client build/Nexus.app/Contents/MacOS/Nexus --server localhost --server-command "$(build/tests/mock/nexus-mock command)"
+  HOME=/tmp/nexus-mock/client build/Nexus.app/Contents/MacOS/Nexus --server localhost --server-command "$(build/tests/mock/nexus-mock command)"
   ```
 
   The client config's `server-command <words>` does the same as the flag.
