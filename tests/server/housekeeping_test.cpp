@@ -14,7 +14,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -403,9 +405,12 @@ void rootFloors() {
 // The real Fs, on files planted inside this test's working directory.
 void posix() {
     namespace fs = std::filesystem;
-    const fs::path base = fs::absolute("housekeeping-posix");
-    std::error_code ec;
-    fs::remove_all(base, ec);
+    char fixture[] = "housekeeping-posix-XXXXXX";
+    if (!::mkdtemp(fixture)) {
+        check(false, "create a private housekeeping fixture", std::strerror(errno));
+        return;
+    }
+    const fs::path base = fs::absolute(fixture);
     fs::create_directories(base / "root/ada/proj/build/sub");
     fs::create_directories(base / "root/ada/proj/src");
     fs::create_directories(base / "root/ada/busy/build");
@@ -466,7 +471,9 @@ void posix() {
         check(e.path().filename().string().rfind(std::string(kAsidePrefix), 0) != 0, "no leftover",
             e.path().string());
     ::close(held);
+    std::error_code ec;
     fs::remove_all(base, ec);
+    check(!ec, "remove the private housekeeping fixture", ec.message());
 }
 
 // The packaged server rules' answer (policy/rules/server/housekeeping.star), read into settings.

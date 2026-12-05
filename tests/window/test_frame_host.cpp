@@ -842,7 +842,7 @@ void signInCardSwitchesToASignedInAccount() {
             w.link.state.sessions.setAIs({{"stella", {{"codex-main", "", true}, {"codex-space", "", needs}}}});
             w.link.state.sessions.setNextAction(next);
             w.link.changed = true;
-            w.host.pollBackground();
+            w.host.pollLink();
         };
         publish(true, 2);
         CHECK(w.link.sent.size() == 2 && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
@@ -852,6 +852,26 @@ void signInCardSwitchesToASignedInAccount() {
         publish(false, 3);
         CHECK(w.link.sent.size() == 3 && w.link.sent.back().kind == sync::ActionKind::SetAccount &&
               w.link.sent.back().text == "codex-space" && w.link.sent.back().account == "codex-main");
+    }
+    {   // A saved login switched immediately, then ChatGPT refused its first turn.
+        Window w("stella");
+        start(w);
+        w.view.selectAccount("codex-space");
+        auto session = std::make_shared<sync::SessionView>(*w.link.state.sessions.find(2));
+        session->info.account = "codex-space";
+        w.link.state.sessions = sync::Sessions({session});
+        auto publish = [&](bool refused) {
+            w.link.state.sessions.setAIs({{"stella", {{"codex-main", "", false}, {"codex-space", "", refused}}}});
+            w.link.state.sessions.setNextAction(2);
+            w.link.changed = true;
+            w.host.pollLink();
+        };
+        publish(false);
+        CHECK(w.link.sent.size() == 1);
+        publish(true);
+        publish(true);
+        CHECK(w.link.sent.size() == 2 && w.link.sent.back().kind == sync::ActionKind::SignInClaim &&
+              w.link.sent.back().account == "codex-space" && w.link.sent.back().session == 2);
     }
     {   // A signed-out other account: signed in first, and the conversation moves once it is.
         Window w("stella");

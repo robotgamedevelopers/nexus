@@ -640,6 +640,8 @@ void FrameHost::pollLink() {
         return;
     if (!s.cut.empty()) {
         showCut(s.cut);
+        if (pickedLogin_ && std::find(s.cut.begin(), s.cut.end(), pickedLogin_->action) != s.cut.end())
+            pickedLogin_.reset();
         // A switch the link cut never reaches the server: its tab stops waiting for it, or the account menu, the
         // picker and the sign-in card would stay hidden until some later action was applied (models/WindowLogin.tla
         // SelectionSettles).
@@ -705,22 +707,9 @@ void FrameHost::pollLink() {
         });
         accountState_ = s.sessions;
         settlePressed();
-        for (auto it = accountSelections_.begin(); it != accountSelections_.end();) {
-            const auto id = it->first;
-            const auto* session = s.sessions.find(id);
-            if (session && s.sessions.nextAction() && s.sessions.nextAction() <= it->second.action) {
-                ++it;
-                continue;
-            }
-            const auto selection = std::move(it->second);
-            it = accountSelections_.erase(it);
-            if (!s.sessions.nextAction() || !session || selection.previous.empty() ||
-                selection.previous != session->info.account || selection.target.empty()) continue;
-            const auto* roster = rosterOf(id);
-            if (roster && std::any_of(roster->accounts.begin(), roster->accounts.end(), [&](const auto& a) {
-                return a.name == selection.target && a.needsSignIn;
-            })) startSessionLogin(id, selection.target, true);
-        }
+        std::erase_if(accountSelections_, [&](const auto& pending) {
+            return !s.sessions.nextAction() || !s.sessions.find(pending.first) || s.sessions.nextAction() > pending.second.action;
+        });
         std::erase_if(settingSelections_, [&](const auto& pending) {
             return !s.sessions.nextAction() || !s.sessions.find(pending.first) || s.sessions.nextAction() > pending.second.action;
         });
@@ -782,6 +771,7 @@ void FrameHost::pollLink() {
         }
     }
     phase = s.phase;
+    settlePickedLogin();
     settleLogin();
     refreshPicker();
     heardMsAgo = s.heardMsAgo;
@@ -1307,7 +1297,7 @@ void FrameHost::setAccount(sync::SessionId session, const std::string& target, c
     // A named account shows as the session's from this press (accountCaption, the /account card's mark); a relative
     // command ("+next") or the automatic mode names none ahead of the server.
     const bool named = !target.empty() && target.front() != '+' && target != sync::kAutoAccountTarget;
-    if (accountState_.nextAction()) accountSelections_[session] = {number, named ? target : std::string(), previous};
+    if (accountState_.nextAction()) accountSelections_[session] = {number, named ? target : std::string()};
     signInFeedback_.personActed(session);   // a switch ends the session's sign-in notice (sync/sign_in_notices.h)
 }
 
@@ -1429,6 +1419,7 @@ void FrameHost::startSessionLogin(sync::SessionId session, const std::string& ac
                                  [&](const auto& a) { return a.name == account; });
     if (it == roster->accounts.end() || !pickable(*it)) return;
     if (select && accountSelections_.contains(session)) return;
+    pickedLogin_.reset();
     // The account picked now is the person's newest choice: it replaces a sign-in still pending in this tab, never
     // waits behind it (Glenn, 2026-12-01: "NO i don't want that." of "Finish the pending account sign-in first.").
     if (const auto pending = pendingLogins_.find(session); pending != pendingLogins_.end() && pending->second.account != account) {
@@ -1441,7 +1432,12 @@ void FrameHost::startSessionLogin(sync::SessionId session, const std::string& ac
     }
     if (!it->needsSignIn) {
         signInFeedback_.end(session);
-        if (select && current->info.account != account) setAccount(session, account, current->info.account);
+        if (select && current->info.account != account) {
+            setAccount(session, account, current->info.account);
+            const auto selection = accountSelections_.find(session);
+            if (selection != accountSelections_.end())
+                pickedLogin_ = PickedLogin{session, current->info.account, account, selection->second.action, current->total()};
+        }
         return;
     }
     if (sync::usesLocalSignInPage(current->info.harness) && !sync::signsInOnDevicePage(current->info.harness) &&
@@ -1491,6 +1487,49 @@ std::string FrameHost::chooseAccountFirst(const std::string& account) {
     if (email.empty() || !another) return {};
     askedForAccount_.insert(account);
     return email;
+}
+
+// Only a deliberate pick in this window can open a login. A refusal can arrive with the switch
+// acknowledgement (no enrollment on disk) or on the first turn using a saved ChatGPT login.
+void FrameHost::settlePickedLogin() {
+    if (!pickedLogin_) return;
+    auto& pick = *pickedLogin_;
+    const auto* session = accountState_.find(pick.session);
+    if (phase != sync::LinkPhase::Connected || !session || selectedSession() != pick.session ||
+        !accountState_.nextAction()) {
+        pickedLogin_.reset();
+        return;
+    }
+    if (accountState_.nextAction() <= pick.action) return;
+    const bool switched = session->info.account == pick.target;
+    const auto* roster = rosterOf(pick.session);
+    if (!roster) {
+        pickedLogin_.reset();
+        return;
+    }
+    const auto choice = std::find_if(roster->accounts.begin(), roster->accounts.end(),
+                                     [&](const auto& a) { return a.name == pick.target; });
+    for (auto n = std::max(pick.nextEntry, session->first); n < session->total(); ++n) {
+        const auto kind = session->entries[n - session->first]->kind;
+        if (switched && (kind == EntryKind::AI || kind == EntryKind::Tool)) {
+            pickedLogin_.reset();
+            return;
+        }
+    }
+    if (choice != roster->accounts.end() && choice->needsSignIn &&
+        (switched || (!pick.switched && session->info.account == pick.previous))) {
+        const auto id = pick.session;
+        const std::string target = pick.target;
+        pickedLogin_.reset();
+        startSessionLogin(id, target, !switched);
+        return;
+    }
+    if (!switched || choice == roster->accounts.end()) {
+        pickedLogin_.reset();
+        return;
+    }
+    pick.switched = true;
+    pick.nextEntry = session->total();
 }
 
 // The roster confirms enrollment for the chosen slot, independently of session selection.
@@ -1570,11 +1609,8 @@ void FrameHost::wireAccountMenu() {
         const auto* roster = activeAccountRoster();
         const auto* session = accountState_.find(mirror.session(model->tab(model->active()).id));
         if (!roster || !session || session->info.account == account || accountSelections_.contains(session->id)) return;
-        const auto it = std::find_if(roster->accounts.begin(), roster->accounts.end(),
-                                     [&](const auto& a) { return a.name == account; });
-        if (it == roster->accounts.end() || !pickable(*it) || it->needsSignIn) return;
         view->accountPicker.reset();
-        setAccount(session->id, account, session->info.account);
+        startLogin(account, true);
     };
     view->selectAccount = [this](const std::string& account) { startLogin(account, true); };
     view->loginAccount = [this](const std::string& account) { startLogin(account); };
@@ -1970,6 +2006,7 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             return false;
         }
         sync::Action action;
+        pickedLogin_.reset();
         action.kind = sync::ActionKind::SignOut;
         action.session = session;
         action.account = choice->name;

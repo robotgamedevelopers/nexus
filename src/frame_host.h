@@ -517,9 +517,18 @@ private:
     struct AccountSelection {
         std::uint64_t action = 0;
         std::string target;     // empty: nothing to show ahead of the server (a relative command, a sign-out)
-        std::string previous{}; // the guarded switch can become a sign-in while still on this account
     };
     std::map<sync::SessionId, AccountSelection> accountSelections_;
+    // Follow the person's most recent pick through the first provider reply. A receipt can still exist for
+    // a grant the provider has revoked. Each pick can start at most one sign-in.
+    struct PickedLogin {
+        sync::SessionId session;
+        std::string previous, target;
+        std::uint64_t action, nextEntry;
+        bool switched = false;
+    };
+    std::optional<PickedLogin> pickedLogin_;
+    void settlePickedLogin();
     // The account the window shows for `session`: the one a switch in flight goes to, else the server's.
     const std::string& shownAccount(const sync::SessionView& session) const;
     // /model and /effort sent and not yet answered: what the window shows for the session's model and effort from the
