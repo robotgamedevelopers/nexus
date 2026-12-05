@@ -39,6 +39,7 @@ import { gitGrant } from './git-grant.js';
 import { Egress } from './egress.js';
 import { runCheck } from './check.js';
 import { withMemory } from './memory.js';
+import { busHookLine, kPeerLine } from './startup-text.js';
 
 const { env, removed } = scrub(process.env);
 // Claude's process gets only `env`; the removed names also leave this process's own environment.
@@ -153,10 +154,9 @@ function startHarness(start: HarnessStart, account: Account): Harness {
         wall.sandbox.filesystem?.allowRead?.push(bin);
         Object.assign(childEnv, {PATH: bin + ':' + (childEnv['PATH'] ?? '/usr/bin:/bin'), NEXUS_BUS_AI: ai,
             NEXUS_BUS_LISTENER: busSocket});
-        instructions.push('To listen on the message bus use Monitor with "' + join(bin, 'nova-bus') +
-            '" hook --as ' + ai + '. Keep the full output for delivery.');
+        instructions.push(busHookLine(join(bin, 'nova-bus'), ai));
     }
-    if (start.sendMail || start.busSender) instructions.push('Peer messages arrive in chat. Use nexus_bus_send to send or reply as yourself. Keep routine sends and their receipts out of the conversation unless the person asks.');
+    if (start.sendMail || start.busSender) instructions.push(kPeerLine);
     const startupContext = instructions.filter(Boolean).join('\n');
     // On Claude's default, the catalog's first model as it was last read, given at the start (catalog.ts).
     const catalogFile = join(homedir(), '.nexus', 'server', 'catalogs', 'claude.json');

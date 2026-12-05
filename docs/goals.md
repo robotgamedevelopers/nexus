@@ -18,14 +18,15 @@ Each answer was read from the harness nexus runs, never guessed (2026-12-02, the
 
 The window gives immediate feedback when you enter a goal. The server records native goal state when the harness confirms it. Clearing or completing the goal removes it. Codex
 also reports objectives that are paused, blocked or limited. Their bar stays hidden until Codex reports them active again. A harness that does not take the command (Claude
-refusing it, or ending the turn without running it) is said in the session in its own words: "The goal command was not
-taken by <AI>'s harness: <cause>", and no goal is shown. A text goal is shown only once its text reached the AI's driver:
-one refused on the way (no driver for the AI, the AI not in ais.json) is not set, and the session says "The goal was not
-set: it did not reach <AI>" under the refusal. The goal shown is always one the AI has (Glenn, 2026-12-02: "Advertising
+refusing it, or ending the turn without running it) shows no goal, and nothing is written into the session: the server
+log has "goal command refused by the harness: <cause>", and the AI is told at its next turn, in its return summary
+(docs/coming-back.md), which no window draws. A text goal is shown only once its text reached the AI's driver: one
+refused on the way (no driver for the AI, the AI not in ais.json) is not set, the refusal itself says why, and the
+server log has "goal not set" (Glenn, 2026-12-04: "remove arll these, log only."). The goal shown is always one the AI has (Glenn, 2026-12-02: "Advertising
 a goal feature and drawing it in big gold bar ... then it does nothding... is pretty lame").
 
-When upgrading a Codex session with an older text reminder, nexus retires the reminder and shows its objective in a
-notice. The person can issue `/goal <objective>` to set it in Codex. When a thread already has an active native goal,
+When upgrading a Codex session with an older text reminder, nexus retires the reminder and says so in the server log
+only ("goal old text reminder ended"). The person can issue `/goal <objective>` to set it in Codex. When a thread already has an active native goal,
 the app-server supplies its objective on attachment. Codex chooses the settings for its autonomous turns. A new
 model or effort selection applies on the next turn nexus starts. Codex 0.167.2 started a second goal turn after the
 first completed in a local Responses fixture. A person's message can enter that turn once, or start an ordinary

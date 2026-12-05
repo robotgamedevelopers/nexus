@@ -173,7 +173,7 @@ add_dependencies(model_checks resume_walk)
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
               holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_at_start unreachable fable_only_limit
-              credits_kept credits_switch credits_cursor stale_build stale_kept compaction admin_start)
+              credits_kept credits_switch account_switched credits_cursor stale_build stale_kept compaction admin_start)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -503,6 +503,10 @@ tlc_test(tlc_supervisor_recover MCSupervisor MCSupervisorRecoverOne.cfg pass WOR
 tlc_test(tlc_supervisor_recover_two MCSupervisor MCSupervisorRecoverTwo.cfg pass WORKERS 8 NIGHTLY CAP 0)
 tlc_test(tlc_supervisor_witness_broken_stays WSupBrokenStays WSupBrokenStays.cfg invariant
          PROPERTY RedOnlyAfterRepeats)
+# A broken session shows red at once, never busy while its recovery is owed (Supervisor.tla BrokenNeverBusy; Glenn,
+# 2026-11-29: "if the session is broken, just make the cursor red. the end."), and its reversed witness: a recovery
+# owed shown busy, as the code from #231 to 2026-12-04.
+tlc_test(tlc_supervisor_witness_owed_busy WSupOwedBusy WSupOwedBusy.cfg invariant PROPERTY BrokenNeverBusy)
 # A recovery owed for work kept across a stop or a crash of the server (Supervisor.tla OwedWork, OwedWorkSurvives), and
 # its reversed witness: a mark of the open turn alone, which drops the recovery.
 tlc_test(tlc_supervisor_witness_owed_work_lost WSupOwedWorkLost WSupOwedWorkLost.cfg action
@@ -515,6 +519,13 @@ tlc_test(tlc_supervisor_witness_throttle_recovers WSupThrottleRecovers WSupThrot
 # NoSystemPromptAsPerson; Glenn, 2026-11-30), and its reversed witness: the code before, which showed it.
 tlc_test(tlc_supervisor_witness_resume_as_person WSupResumeAsPerson WSupResumeAsPerson.cfg invariant
          PROPERTY NoSystemPromptAsPerson)
+# The person's switch of account tells the AI to go on, once, only with nothing running or waiting (Supervisor.tla
+# Switched, SwitchContinues; Glenn, 2026-12-04: "I would like you to push an implicit [Please continue] after I switch
+# to a new account"), and its reversed witnesses: the code before, which told nothing, and a switch that tells it into
+# an open turn or past what waits.
+tlc_test(tlc_supervisor_witness_switch_untold WSupSwitchUntold WSupSwitchUntold.cfg action PROPERTY SwitchContinues)
+tlc_test(tlc_supervisor_witness_switch_into_turn WSupSwitchIntoTurn WSupSwitchIntoTurn.cfg action
+         PROPERTY SwitchContinues)
 
 # A driver adopted from an older build by a swap is retired at its next idle point, never cutting work, and always in
 # the end unless child agents or its harness's own work run on, its harness does not report all its work, or its AI is
@@ -604,15 +615,16 @@ foreach(seed 3 12 13)
              SEED ${seed} STEPS 1000)
 endforeach()
 # With swaps among the steps: the driver adopted alive, its harness reporting all its work or not and its AI held or
-# not, the hold flipped while stale, then retired at its idle point (AdoptWith, SetHoldWith, RetireStale). Seeds 1, 5
+# not, the hold flipped while stale, then retired at its idle point (AdoptWith, SetHoldWith, RetireStale). Seeds 1, 8
 # and 12 retire one, one and two stale drivers, keep drivers of a harness that does not report across later swaps, and
-# flip the hold; reports seed 6 retires one with agents and the harness's work about.
-foreach(seed 1 5 12)
+# flip the hold; reports seed 26 retires one with agents and the harness's work about. (Seeds 5 and reports 6 retired
+# none once a switch of account told the AI to go on, which changed their walks.)
+foreach(seed 1 8 12)
     tlc_test(tlc_supervisor_trace_swaps_seed_${seed} SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS
              SEED ${seed} STEPS 600)
 endforeach()
-tlc_test(tlc_supervisor_trace_swaps_reports_seed_6 SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS REPORTS
-         SEED 6 STEPS 1000)
+tlc_test(tlc_supervisor_trace_swaps_reports_seed_26 SupervisorTrace SupervisorTrace.cfg pass SUPWALK SWAPS REPORTS
+         SEED 26 STEPS 1000)
 # With the harness's compactions among the steps (Supervisor.tla CompactionReports): a start, an end ok or failed, in a
 # turn or between turns; an ok end appends its one entry ("C") after the text gathered so far. Their own rules are
 # models/Compaction.tla's (tlc_compaction_*); here the supervisor's whole trace still matches with them in it, reports too.
@@ -664,6 +676,11 @@ tlc_test(tlc_supervisor_trace_faulty_unknown_rejected SupervisorTrace Supervisor
 # A supervisor that runs no recovery (a broken session stays broken) must be rejected: the model owes one.
 tlc_test(tlc_supervisor_trace_faulty_recover_rejected SupervisorTrace SupervisorTrace.cfg invariant
          PROPERTY TraceMatches SUPWALK SEED 1 STEPS 600 FAULTY recover)
+# A switch of account that tells the AI nothing (the code before 2026-12-04) must be rejected: the model writes the
+# server's prompt to go on. Churn seed 15's walk switches the account once with nothing running or waiting (seeds 19
+# and reports 3, 12 and 13 tell it in the walks above).
+tlc_test(tlc_supervisor_trace_faulty_switch_rejected SupervisorTrace SupervisorTrace.cfg invariant
+         PROPERTY TraceMatches SUPWALK CHURN SEED 15 STEPS 600 FAULTY switch)
 
 # An empty Enter with prompts queued (models/TakeQueue.tla): the spec on six prompts, two driver exits and a child agent
 # at a time, with drivers that steer and drivers that do not, every property; a reversed witness each for an Enter that
@@ -1567,9 +1584,41 @@ add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
 foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal stale_kept_claude stale_held
-        pinned_claude)
+        pinned_claude archived)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+
+# The swap record's sessions (models/SwapAdopt.tla; the studio, 2026-12-05: a session archived with Command-W was named
+# in the record and both images refused it, ending every driver): the record names only open sessions, no swap point
+# while a closed session's driver is still ending, and an entry that cannot be adopted is dropped alone. Four reversed
+# witnesses, and swap_adopt_walk's traces of the real drivers checked against SwapAdoptTrace.tla, with each planted
+# fault's walk rejected (a deadlock).
+add_executable(swap_adopt_walk swap_adopt_walk.cpp)
+target_link_libraries(swap_adopt_walk PRIVATE nexus_drivers nexus_durable)
+target_compile_options(swap_adopt_walk PRIVATE ${warnings})
+add_dependencies(model_checks swap_adopt_walk)
+tlc_test(tlc_swap_adopt SwapAdopt SwapAdopt.cfg pass)
+foreach(witness RecordClosed:RecordHeld AllOrNone:SwapKeepsAdoptable Before:SwapKeepsAdoptable ClosedLive:NoOrphan
+        DropEarly:SwapKeepsAdoptable DroppedIdle:NoStranded)
+    string(REPLACE ":" ";" parts "${witness}")
+    list(GET parts 0 fault)
+    list(GET parts 1 property)
+    string(TOLOWER "${fault}" lower)
+    tlc_test(tlc_swap_adopt_witness_${lower} SwapAdopt witnesses/WSwapAdopt${fault}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8)
+    tlc_test(tlc_swap_adopt_trace_seed_${seed} SwapAdoptTrace SwapAdoptTrace.cfg pass
+             SIMPLEWALK swap_adopt_walk DATA SwapAdoptTraceData SEED ${seed} STEPS 300)
+endforeach()
+# Seed 1 swaps around an archived session (record-closed), spoils an entry's reader (all-or-none), swaps while an
+# archived session's driver is still ending (closed-live), and restarts a spoiled entry's open session (dropped-idle).
+foreach(faulty record-closed:1 all-or-none:1 closed-live:1 dropped-idle:1)
+    string(REPLACE ":" ";" parts "${faulty}")
+    list(GET parts 0 fault)
+    list(GET parts 1 seed)
+    tlc_test(tlc_swap_adopt_trace_faulty_${fault}_rejected SwapAdoptTrace SwapAdoptTrace.cfg deadlock
+             SIMPLEWALK swap_adopt_walk DATA SwapAdoptTraceData SEED ${seed} STEPS 300 FAULTY ${fault})
 endforeach()
 
 # A driver that stops reading its input (src/server/drivers.cpp flushInput): taken as broken past Options::maxInput
@@ -1595,8 +1644,9 @@ set_tests_properties(drivers_unit_input_bound PROPERTIES LABELS unit TIMEOUT 30)
 #          another build kept to start the target (it halts), the canary left out and the canary asking the
 #          drivers the server adopted through a swap (a target that stops an AI stays installed), and the confirm
 #          reading a driver the target retired at idle as lost (a good build rolled back); and install_walk's
-#          traces of the real engine checked against InstallTrace.tla on every start of the world (seeds 1 to 56), and
-#          on every start again with the job's supervisor of another build, with --interrupt, and both (every third
+#          traces of the real engine checked against InstallTrace.tla (InstallTraceSet.tla, one TLC run a group of
+#          seeds) on every start of the world (seeds 1 to 56), and on every start again with the job's supervisor
+#          of another build, with --interrupt, and both (every third
 #          seed of 57 to 224), with a target whose drivers stop an AI (225 to 280) and that with --force (every fourth
 #          of 449 to 504), with ten faulty engines' walks rejected.
 add_executable(install_test install_test.cpp)
@@ -1614,7 +1664,8 @@ add_dependencies(model_checks install_walk install_test)
 tlc_test(tlc_install Install Install.cfg pass)
 foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInstalls NoConfirm:OkIsConfirmed
         SwapStale:HealthyInstalls RollbackStop:NeverCutsWork KeepUnreader:NeverHalts NoCanary:BrokenNeverKept
-        CanaryAdopted:BrokenNeverKept RetiredLost:HealthyInstalls RollbackRestart:NeverCutsWork)
+        CanaryAdopted:BrokenNeverKept RetiredLost:HealthyInstalls RollbackRestart:NeverCutsWork
+        ArchivedLost:HealthyInstalls)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -1623,31 +1674,43 @@ foreach(witness Fork:NeverForks EarlyStop:NeverCutsWork SwapOutside:HealthyInsta
 endforeach()
 tlc_test(tlc_install_witness_interruptswaps Install witnesses/WInstallInterruptSwaps.cfg action
          PROPERTY InterruptNeverSwaps)
+# The 182 walks run as four checks, each one TLC run over its group's traces (InstallTraceSet.tla; tlc.cmake SEEDS):
+# one JVM a group, not one a seed. Each trace is checked as InstallTrace.tla checks one, and a wrong one is named by
+# its seed. tlc_install_traces_planted runs twenty good walks and no-confirm's walk of seed 2 among them: it must fail,
+# and name that trace.
+set(install_seeds_start "")
 foreach(seed RANGE 1 56)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_start ${seed})
 endforeach()
+set(install_seeds_other "")
 foreach(seed RANGE 57 224 3)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_other ${seed})
 endforeach()
+set(install_seeds_stop "")
 foreach(seed RANGE 225 280)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_stop ${seed})
 endforeach()
+set(install_seeds_force "")
 foreach(seed RANGE 449 504 4)
-    tlc_test(tlc_install_trace_seed_${seed} InstallTrace InstallTrace.cfg pass
-             SIMPLEWALK install_walk DATA InstallTraceData SEED ${seed} STEPS 200)
+    list(APPEND install_seeds_force ${seed})
 endforeach()
+foreach(group start other stop force)
+    tlc_test(tlc_install_traces_${group} InstallTraceSet InstallTraceSet.cfg pass
+             SIMPLEWALK install_walk DATA InstallTraceSetData SEEDS ${install_seeds_${group}} STEPS 200)
+endforeach()
+tlc_test(tlc_install_traces_planted InstallTraceSet InstallTraceSet.cfg deadlock
+         SIMPLEWALK install_walk DATA InstallTraceSetData SEEDS 1 2 3 4 5 6 7 8 9 10 2:no-confirm 11 12 13 14 15 16 17
+         18 19 20 STEPS 200 PLANTED 2:no-confirm)
 # Seed 5 starts outside the job under a supervisor of its own with no work; seed 2 under the job with a target that
 # fails the confirm; seed 15 under the job's supervisor from before the swap (seeds 15 to 28); seed 30 under the job
 # with a build before that takes no swap and a target that fails the confirm, work running (seeds 29 to 42); seed 61
 # outside the job, the job's supervisor of another build; seed 114 under the job with --interrupt, a swap taken; seed
 # 225 under the job, a swap taken, the target's drivers stopping an AI; seed 1 under the job, a swap taken, a second
 # driver idle at it and retired by the target; seed 954 under the job's supervisor of another build, a swap taken, the
-# confirm failing, the swap back's answer lost with work running.
+# confirm failing, the swap back's answer lost with work running; seed 1 also has a session archived while the swap
+# runs (archived-lost).
 foreach(faulty swap-outside:5 early-stop:5 no-confirm:2 swap-stale:15 rollback-stop:30 keep-unreader:61
-        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1 rollback-restart:954)
+        interrupt-swaps:114 no-canary:225 canary-adopted:225 retired-lost:1 rollback-restart:954 archived-lost:1)
     string(REPLACE ":" ";" parts "${faulty}")
     list(GET parts 0 fault)
     list(GET parts 1 seed)
@@ -1745,8 +1808,9 @@ endif()
 # Setup, the first install from a build tree (src/server/setup.h, docs/setup.md):
 #   unit        setup_test: the record, the drivers file the server reads (the Claude driver with --claude, the
 #               person's own), the Claude setup accepts (it runs, Claude Code 2.1.322 or newer), ctest's summary (a
-#               failure or no test run is never a pass), the build tree's refusals, the command line, WSL1 refused
-#               before any step, macOS outside the desktop session refused before any step (launchctl faked); KDE's
+#               failure or no test run is never a pass) and its -j (the cores allowed), the build tree's refusals,
+#               the command line, WSL1 refused before any step, macOS outside the desktop session refused before any
+#               step (launchctl faked); KDE's
 #               hotkey (setup_unit_kde) against a fake kglobalaccel and a fake HOME in its working directory: KWin's
 #               walk loses Alt-` and Alt-~ only, Nexus gets Alt-`, the printed undo puts it all back, a second run
 #               changes nothing. No time, processes or sockets, and no file outside the working directory.
@@ -1774,7 +1838,7 @@ endif()
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers claude ctest tree usage name wsl1 desktop kde)
+foreach(group record drivers claude ctest tree usage name wsl1 desktop kde fetch)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -1978,6 +2042,27 @@ foreach(fault_seed mid_turn:1 fires_twice:2 lost:1 double_take:1)
     list(GET fs 1 seed)
     tlc_test(tlc_notes_trace_faulty_${fault}_rejected NotesTrace NotesTrace.cfg deadlock
              SIMPLEWALK notes_walk DATA NotesTraceData SEED ${seed} STEPS 300 FAULTY ${fault})
+endforeach()
+# Timers, wakes that repeat (models/RepeatWakes.tla): the model, eight reversed witnesses, and notes_walk's traces of
+# the server's own timer code (sync/notes.h: the schedule, the cadence, each delivery's receipt, the move on, the store)
+# checked against RepeatWakesTrace.tla, with each faulty walk rejected.
+tlc_test(tlc_repeat_wakes RepeatWakes RepeatWakes.cfg pass)
+tlc_test(tlc_repeat_wakes_large RepeatWakes RepeatWakesLarge.cfg pass NIGHTLY WORKERS 4)
+foreach(witness MidTurn:NoMidTurn FiresTwice:FiresOnce Burst:NoBurst Drift:OnCadence Once:Survives
+        IdReceipt:DoneOnlyIfDelivered Stack:OnePerKey CancelMemory:CancelFinal)
+    string(REPLACE ":" ";" wp ${witness})
+    list(GET wp 0 w)
+    list(GET wp 1 property)
+    string(TOLOWER ${w} lower)
+    tlc_test(tlc_repeat_wakes_witness_${lower} RepeatWakes witnesses/WRepeatWakes${w}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5 6)
+    tlc_test(tlc_repeat_wakes_trace_seed_${seed} RepeatWakesTrace RepeatWakesTrace.cfg pass
+             SIMPLEWALK notes_walk DATA RepeatWakesTraceData SEED ${seed} STEPS 300)
+endforeach()
+foreach(fault mid_turn fires_twice burst drift once id_receipt stack cancel_memory)
+    tlc_test(tlc_repeat_wakes_trace_faulty_${fault}_rejected RepeatWakesTrace RepeatWakesTrace.cfg deadlock
+             SIMPLEWALK notes_walk DATA RepeatWakesTraceData SEED 1 STEPS 300 FAULTY ${fault})
 endforeach()
 
 # nexus keeps house (src/server/housekeeping.h, docs/housekeeping.md): each rule, every "never" planted and shown to

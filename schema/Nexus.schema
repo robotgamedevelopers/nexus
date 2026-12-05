@@ -80,7 +80,9 @@ table AttentionMark
 
 // What a session is (sync::SessionInfo, store::Info): its AI, harness, account, model and effort, and which of
 // its AI's instances it belongs to. Empty account, model or effort: the harness's default; empty instance: the
-// AI's default.
+// AI's default. `name` is the person's (/name), `harness_name` the harness's own for the session, `prompt_name` a short
+// one the server took from the person's first prompt in it; a window shows the first of them that is not empty. Appended fields: a reader from before them skips
+// them, a writer from before them leaves the session unnamed.
 table SessionInfo
 {
     ai_name *string | was = "friend_name"
@@ -97,6 +99,9 @@ table SessionInfo
     catalog *string
     goal *string
     goal_next_ms uint64
+    name *string
+    harness_name *string
+    prompt_name *string
 }
 
 // One entry a sessions diff carries: its kind, whether it is closed, how many bytes of its text the state diffed from
@@ -361,7 +366,9 @@ enum ActionKind
 // wiped once acknowledged as a secret is. A window sends them only to a server whose state says it serves terminals
 // (`SessionsDiff.terminals_served`), so a server from before them never reads one. `off_machine` is a claim's: the
 // window's browser cannot reach the server's loopback, so a Codex flow it starts is Codex's device flow; a window from
-// before leaves it false and gets the browser flow, as before.
+// before leaves it false and gets the browser flow, as before. `opening` is a send's: the prompt a window sends by
+// itself to a session Command-N made (ui_text session_new_prompt), which names no session (SessionInfo.prompt_name);
+// a server from before skips it and names the session from it, and a window from before leaves it false.
 table Action
 {
     kind        ActionKind
@@ -376,6 +383,7 @@ table Action
     columns     uint32
     rows        uint32
     off_machine bool
+    opening     bool
 }
 
 // An actions diff (Actions::diff_from): the number of its first action, and the actions from there, one unbroken run.

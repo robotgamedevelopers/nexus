@@ -953,7 +953,7 @@ emit {"kind":"credential","billing":"subscription","plan":"mock"}
 option cycle
 
 prompt /mock out-of-credits
-emit {"kind":"error","cause":"This Mock account is out of credits (a scripted state: the Mock provider is not a real AI).","fix":"Send any other prompt to get the credits back, or switch to another Mock account with /select.","code":"usage-limit"}
+emit {"kind":"error","cause":"This Mock account is out of credits (a scripted state: the Mock provider is not a real AI).","fix":"Send any other prompt to get the credits back, or switch to another Mock account with /account.","code":"usage-limit"}
 emit {"kind":"done","outcome":"error"}
 
 send

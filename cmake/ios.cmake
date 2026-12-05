@@ -191,8 +191,9 @@ function(nexus_ios_targets)
         prax::studio_app
         prax::app_select prax::gpu_select prax::draw_select prax::image_select prax::compress_select "-framework UIKit"
         "-framework LocalAuthentication" "-framework AudioToolbox" "-framework AVFoundation" "-framework UserNotifications")
-    # The app icon (docs/icon/ios, Stella's, made from docs/icon/nexus-1024.png without alpha), at the bundle's top level
-    # where cmake/ios_info.plist.in's CFBundleIcons names it.
+    # The app icon (docs/icon/nexus.svg, Stella's): the loose PNGs (docs/icon/ios, made by tools/app-icon.py, no alpha)
+    # at the bundle's top level where cmake/ios_info.plist.in's CFBundleIconFiles names them, and Assets.car, which its
+    # CFBundleIconName names (nexus_app_icon below).
     file(GLOB nexus_ios_icons "${PROJECT_SOURCE_DIR}/docs/icon/ios/AppIcon*@*.png")
     target_sources(nexus_ios PRIVATE ${nexus_ios_icons})
     set_source_files_properties(${nexus_ios_icons} PROPERTIES MACOSX_PACKAGE_LOCATION "")
@@ -210,6 +211,12 @@ function(nexus_ios_targets)
     add_test(NAME build_unit_ui_audio_packaged_ios
         COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus_ios> -P ${PROJECT_SOURCE_DIR}/cmake/ui_audio_packaged.cmake)
     set_tests_properties(build_unit_ui_audio_packaged_ios PROPERTIES LABELS unit TIMEOUT 30)
+    include(${PROJECT_SOURCE_DIR}/cmake/apple_app_icon.cmake)
+    if(NEXUS_IOS_SIMULATOR)
+        nexus_app_icon(nexus_ios iphonesimulator iphone ipad)
+    else()
+        nexus_app_icon(nexus_ios iphoneos iphone ipad)
+    endif()
     add_custom_command(TARGET nexus_ios POST_BUILD
         COMMAND codesign --force --sign - $<TARGET_BUNDLE_DIR:nexus_ios> VERBATIM)
 

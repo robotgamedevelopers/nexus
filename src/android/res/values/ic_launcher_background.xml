@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The adaptive icon's back layer (mipmap-anydpi-v26): the background of docs/icon/nexus.svg, written by
+     tools/app-icon.py. -->
+<resources>
+    <color name="ic_launcher_background">#D9F6FF</color>
+</resources>

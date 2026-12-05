@@ -373,7 +373,7 @@ class Broker(unittest.TestCase):
         (home / "app.tar").write_text("tar")
         seen = []
 
-        async def runner(argv, cwd):
+        async def runner(argv, cwd, timeout=None):
             seen.append((Path(argv[4]).read_text(), Path(argv[4]).resolve().is_relative_to(Path(cwd).resolve())))
             return 0, b"", False
 
@@ -455,7 +455,7 @@ class Broker(unittest.TestCase):
         home = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, home)
 
-        async def runner(argv, cwd):
+        async def runner(argv, cwd, timeout=None):
             Path(argv[-1]).write_text("fetched")
             return 0, b"", False
 
@@ -514,7 +514,7 @@ class Broker(unittest.TestCase):
             with self.assertRaises(ValueError, msg=host):
                 fleet_ssh_argv({"action": "run", "host": host, "command": "uptime"}, root, root)
 
-        async def runner(argv, cwd):
+        async def runner(argv, cwd, timeout=None):
             raise AssertionError("ssh ran")
 
         with mock.patch("sys.stderr"):
@@ -531,7 +531,7 @@ class Broker(unittest.TestCase):
 
     def test_a_field_nexus_ssh_does_not_take_is_named_with_the_ones_it_does(self):
         # Emma, 2026-12-02: localPath and remotePath (for path and remote) got a refusal that named neither.
-        async def runner(argv, cwd):
+        async def runner(argv, cwd, timeout=None):
             raise AssertionError("ssh ran")
 
         with tempfile.TemporaryDirectory() as root, mock.patch("sys.stderr"):
@@ -584,7 +584,7 @@ class Broker(unittest.TestCase):
                     self.assertEqual(broker_tools.this_machine(alias), expected, msg=(alias, hostname, address))
 
     def test_each_call_is_one_line_in_the_server_log(self):
-        async def runner(argv, cwd):
+        async def runner(argv, cwd, timeout=None):
             return 0, b"ok", False
 
         with mock.patch("sys.stderr") as stderr:
@@ -712,7 +712,7 @@ class SshCopyPlaces(unittest.TestCase):
         """broker_tools.call for nexus_ssh with a runner that answers each argv in turn; the argvs it was given."""
         seen = []
 
-        async def runner(argv, cwd):
+        async def runner(argv, cwd, timeout=None):
             seen.append(argv)
             return answers[len(seen) - 1]
 
@@ -751,7 +751,7 @@ class SshCopyPlaces(unittest.TestCase):
         self.assertEqual(len(seen), 1)
 
     def test_copy_from_through_the_call_lands_in_tmp(self):
-        async def runner(argv, cwd):
+        async def runner(argv, cwd, timeout=None):
             Path(argv[-1]).write_text("fetched")
             return 0, b"", False
 
@@ -1049,10 +1049,10 @@ class SshJobs(unittest.TestCase):
 
     def test_timeout_seconds_and_the_job_are_checked_before_ssh_runs(self):
         schema = next(t for t in broker_tools.TOOLS if t["name"] == "nexus_ssh")["inputSchema"]["properties"]
-        self.assertEqual((schema["timeoutSeconds"]["minimum"], schema["timeoutSeconds"]["maximum"]), (0, 3600))
+        self.assertEqual((schema["timeoutSeconds"]["minimum"], schema["timeoutSeconds"]["maximum"]), (0, 14400))
         self.assertIn("wait", schema["action"]["enum"])
         for bad in ({"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": -1},
-                    {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": 3601},
+                    {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": 14401},
                     {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": True},
                     {"action": "run", "host": "hetzner2", "command": "x", "timeoutSeconds": "60"},
                     {"action": "wait", "host": "hetzner2"},

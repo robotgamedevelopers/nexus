@@ -176,7 +176,7 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
     // Working when the server stopped: the AI is told to go on, as a system prompt, before anything else that waits.
     // A continuation still owed goes on by itself, and is the AI's next send already; so does the prompt a recovery
     // put first just before the stop: one is enough (Supervisor.tla Resumed, OneResumeAtATime).
-    const bool told = !state_.waiting.empty() && state_.waiting.front() == kInterruptedPrompt;
+    const bool told = !state_.waiting.empty() && isServerPrompt(state_.waiting.front());
     if (interrupted && state_.continuationPrompt.empty() && !told) {
         putFirst(kInterruptedPrompt);
     }
@@ -423,10 +423,11 @@ void Supervisor::stopWeaker(Millis now) {
               "without them kept out was stopped; it goes on keeping them out."
             : config_.name + " is now limited to its directory, so the turn that was running without the limit was "
               "stopped; it goes on limited.");
+        out_.effects.back().logOnly = true;     // the AI is told to go on; the person has nothing to do (AGENTS.md)
         command(Command::Kind::Write, {}, encode(Stop{state_.openTurn}).line);
         phase_ = Phase::Stopping;
         deadline_ = now + config_.timing.stop;
-        if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
+        if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
             putFirst(kInterruptedPrompt);
         }
     }
@@ -527,8 +528,9 @@ Output Supervisor::setAccount(std::string account, Millis now, bool automatic,
     // A switch of account takes the red away (Glenn, 2026-11-30; OutOfCredits.tla Switch): the credits that ran out
     // were the old account's. The bubble, its reset time and its hold go; the red of the limit's error goes (an error
     // that breaks the session stays: turnErrorRecovers_); and a hold the limit put on starting (rotationExhausted)
-    // lifts, so the prompts the person queued go on the new account. Nothing is sent that the person did not ask for:
-    // the switch is theirs, or the server's rotation.
+    // lifts, so the prompts the person queued go on the new account. Nothing is sent from here, whether the switch is
+    // the person's or the server's rotation: the person's switch tells the AI to go on by accountSwitched, which
+    // Drivers calls next (Glenn, 2026-12-04).
     if (account != config_.account) {
         if (credits_.out()) {
             if (held_ && !noCredential_) {
@@ -545,6 +547,15 @@ Output Supervisor::setAccount(std::string account, Millis now, bool automatic,
     return finish();
 }
 
+Output Supervisor::accountSwitched(Millis now) {
+    if (state_.openTurn == 0 && state_.continuationPrompt.empty() && state_.waiting.empty() && !down_ &&
+            config_.present) {
+        putFirst(kSwitchedPrompt);
+    }
+    advance(now);
+    return finish();
+}
+
 sync::Activity Supervisor::activity() const {
     if (held_) {
         return sync::Activity::Down;
@@ -552,10 +563,14 @@ sync::Activity Supervisor::activity() const {
     if (childAgents_) return sync::Activity::Working;
     // Idle (grey) only when the AI is stopped and waits for input: no turn open or about to open, no child agent, and
     // nothing the harness does or will wake the AI with (models/RpcWake.tla GreyMeansStopped).
+    // A broken session (its driver failed, or its turn ended in an error) shows Down in the step it broke, a recovery
+    // owed or not, until work runs (Glenn, 2026-11-29: "if the session is broken, just make the cursor red. the end.";
+    // models/Supervisor.tla BrokenNeverBusy): the recovery and its backoffs go on underneath. A recovery still owed
+    // once the break is mended (a sign-in, a hello, an admin start) is work about to run, and shows busy.
     if (state_.openTurn != 0 || harnessBusy_ || (deliverable() && !state_.modelLimitPending && config_.here &&
             config_.present) ||
-        phase_ == Phase::Starting || (owed_ && !creditsHeld() && !config_.command.empty() && config_.here &&
-                                      config_.present)) {
+        phase_ == Phase::Starting || (owed_ && !crashed_ && !turnErrored_ && !creditsHeld() &&
+                                      !config_.command.empty() && config_.here && config_.present)) {
         return sync::Activity::Busy;
     }
     // Interrupted work waiting behind a model limit (the person's choice, LimitChoice.tla) is not "stopped, nothing
@@ -571,10 +586,11 @@ sync::Activity Supervisor::activity() const {
 }
 
 bool shownInTranscript(const Effect& e) {
+    if (e.logOnly) return false;
     if (!e.problemCode.empty()) {
         return driverMessageShown(driverMessageId(e.problemCode, e.problemCause)) == MessageShown::Shown;
     }
-    return e.what != Effect::What::Cut;
+    return e.what != Effect::What::Cut && e.what != Effect::What::Stopped;
 }
 
 sync::Activity Supervisor::shownActivity() const {
@@ -1334,6 +1350,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
     if (!followUp && phase_ == Phase::Working && !driverSteers_) {
         effect(Effect::What::Notice, config_.name + "'s driver does not take a message into a turn that runs (its "
             "hello names no \"steer\"), so this one waits for the next turn.");
+        out_.effects.back().logOnly = true;     // nothing is lost: it goes at the next turn (AGENTS.md)
     }
     return prompt(text, now, person, goalCommand, peer);
 }
@@ -1617,6 +1634,10 @@ void Supervisor::startDriver(Millis now) {
             }
             effect(Effect::What::Notice, reason + config_.name +
                 " starts afresh, given a summary of it with the next prompt.");
+            // nexus's own housekeeping of the driver: the log has it and the AI's next send carries the summary; the
+            // person is shown nothing (AGENTS.md "The server writes nothing of its own into a conversation"; the owner,
+            // 2026-12-04: "Plesae don't show me thing s like this").
+            out_.effects.back().logOnly = true;
             problem(std::string(kSessionFreshCode), "the harness session cannot be resumed here");     // log only
         }
         state_.session.clear();
@@ -1993,7 +2014,7 @@ void Supervisor::recover(Millis now) {
     crashed_ = false;
     turnErrored_ = false;
     if (std::exchange(owedWork_, false)) {
-        if (state_.waiting.empty() || state_.waiting.front() != kInterruptedPrompt) {
+        if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
             putFirst(kInterruptedPrompt);
         }
         if (phase_ == Phase::Idle) {

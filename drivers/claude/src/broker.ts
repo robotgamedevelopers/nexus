@@ -8,7 +8,7 @@ import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
-import {served} from './served.js';
+import {served, servedTimeout} from './served.js';
 import {kDriverDir} from './wall.js';
 
 /** The call's binding, from the server and never the AI: who it is logged as, its home, and the fleet's registry
@@ -17,9 +17,10 @@ export interface BrokerContext {ai: string; home: string; registry?: string[]}
 
 /** The build's RPC runtime (docs/builds.md: drivers/rpc beside drivers/claude). */
 export const kBrokerPython = resolve(kDriverDir, '../rpc/bin/python');
-/** The broker's own bound on a call: 600 s for a command (broker_tools.run), and up to an hour (JOB_MAX_SECONDS) for
- * a nexus_ssh run or wait on its timeoutSeconds. This one only ends a call that outlives both. */
-export const kBrokerTimeoutMs = (3600 + 60) * 1000;
+/** The broker's own bound on a call: the AI's timeoutSeconds, up to its ceiling (broker_tools JOB_MAX_SECONDS, tools.json's
+ * timeoutArg) for a nexus_ssh run, wait or copy and a gh command, and a minute's margin (tools.json's timeoutSeconds).
+ * This one only ends a call that outlives both. */
+export const kBrokerTimeoutMs = Math.max(servedTimeout('nexus_ssh'), servedTimeout('nexus_github')) * 1000;
 const kResultLimit = 4 * 1024 * 1024;
 
 export interface BrokerSpec {name: string; description: string; inputSchema: ObjectSchema}

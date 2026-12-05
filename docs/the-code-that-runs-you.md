@@ -61,6 +61,9 @@ session; each turn is written to a driver at most once; a turn open when the ser
 sent again; there is no deadline on a working turn, so a turn may run for hours; three failed starts in a row
 (`kMaxFailedStarts`) stop new starts until the person's next prompt. If you were working when the server stopped, the
 next server gives you `kInterruptedPrompt` ("The session was interrupted. Please continue") once, as a system prompt.
+When the person switches your account (`/account <email>` or the card) while you are idle and nothing waits, the new
+account's first turn is `kSwitchedPrompt` ("Switched to another account. Please continue"), once, as a system prompt
+(`Supervisor::accountSwitched`).
 When your account is out of credits, only the person's own prompts go to it (`Supervisor::creditsHeld`): a message
 from another AI is refused for now, and a goal reminder is skipped until its next time.
 
@@ -152,7 +155,7 @@ helper: `callHelper` in `drivers/claude/src/tool-helper.ts` and `call` in `drive
 run `<helper> mcp-call <context>` with your arguments as JSON on standard input, an empty environment, a 1 MiB cap,
 and a wait of the tool's `timeoutSeconds` in `tools.json` (by action; 15 seconds for most). The helper checks again and
 is the authority (for example `tools/sprint/main.go` refuses the server's own verbs). One line per call goes to the
-server's log, with the helper, the action and the exit, never an argument's value. The nova tools stream instead,
+server's log, with the helper, the action and the exit, never an argument's value. A tool that waits or runs for a time the AI can set takes `timeoutSeconds` (project_shell, nexus_ssh, nexus_github and the nova tools): the default and the ceiling of 14400 seconds (4 hours) are `timeoutArg` in `tools.json`, read by `served.lever` and `servedLever`; a call that runs out says "Timed out", with the limit it had and how to raise it (`drivers/rpc/test_own_timeout.py`, `drivers/claude/test/unit/own-timeout.test.ts`). A harness may end a call sooner (Muse's is 3 minutes), which a nexus_ssh job survives. nexus_secrets exec (at most 600, in `tools/secrets`) and nexus_registry keep their bounds: the helper holds secrets in the command's environment and ends it. The nova tools stream instead,
 through `drivers/claude/src/nova.ts` and `drivers/rpc/nexus_rpc/nova_tool.py`. The two drivers are kept in step by one
 set of cases, `tests/driver/tool_cases.json`, answered by `drivers/claude/test/unit/tool-cases.test.ts` and
 `drivers/rpc/test_tool_cases.py`; `drivers/rpc/test_tool_schemas_portable.py` refuses any pattern Go's regexp cannot

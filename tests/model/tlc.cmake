@@ -1,8 +1,8 @@
 # Runs one TLC check and judges its outcome. Invoked by ctest as `cmake -D... -P tlc.cmake`.
 #
-#   WORK        a directory of its own for this run (emptied first); TLC runs on a copy of the models there,
-#               so the checkout never gains the files TLC writes beside a spec
-#   MODELS      the models/ directory of the checkout (its *.tla and witnesses/*.tla are copied)
+#   WORK        a directory of its own for this run (emptied first); TLC runs there on a copy of the module it
+#               checks, so the checkout never gains the files TLC writes beside a spec
+#   MODELS      the models/ directory of the checkout (MODULE and CFG are copied; TLC reads the rest in place)
 #   MODULE      the module TLC checks (e.g. MCWindow)
 #   CFG         the configuration file, relative to MODELS (e.g. MCWindow.cfg or witnesses/WSendToActive.cfg)
 #   EXPECT      pass | invariant | action | liveness | deadlock
@@ -39,9 +39,15 @@
 #   LOGINPREPWALK optional: login_preparation_trace, writes LoginPreparationTraceData.tla; FAULTY ack or browser
 #   MENUWALK    optional, in place of WALK: account_menu_walk; it is run first and writes AccountMenuTraceData.tla
 #               into WORK, with SEED and STEPS, and FAULTY sideways for the gesture that keeps the menu on a sideways move
+#   SESSIONMENUWALK optional, in place of WALK: session_menu_walk; it is run first and writes SessionMenuTraceData.tla
+#               into WORK, with SEED and STEPS, and FAULTY sideways for the gesture that keeps the menu on a sideways move
+#               or click for the one whose click on the tab never leaves the menu open, or command for the host that
+#               shows the session Command-Up/Down lights at once, or follow for the gesture whose following ends when
+#               a Command tab key lands on a tab that is not an AI's, or pass for the menu that lets every window binding
+#               through
 #   SUPWALK     optional, in place of WALK: tests/server's supervisor_walk; it is run first and writes
 #               SupervisorTraceData.tla into WORK, with SEED and STEPS, FAULTY one of turn, resume, queue,
-#               limit, setting, account, activity, dir, interrupt, recover, remove or unknown (both with CHURN), or
+#               limit, setting, account, activity, dir, interrupt, recover, switch, remove or unknown (both with CHURN), or
 #               continue (with REPORTS), CHURN ON for the AI taken out of ais.json and put back (supervisor_walk
 #               --ais-churn), REPORTS ON for the driver's reports of child agents, busy and limits (--reports),
 #               SWAPS ON for swaps that adopt the driver alive and the stale driver's retirement (--swaps), and
@@ -142,8 +148,25 @@ endif()
 
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}/tmp")
-file(GLOB specs "${MODELS}/*.tla" "${MODELS}/*.cfg" "${MODELS}/witnesses/*.tla" "${MODELS}/witnesses/*.cfg")
-file(COPY ${specs} DESTINATION "${WORK}")
+# WORK holds the module TLC checks and its cfg, copied there, and what a walk writes; every other module the check
+# EXTENDS or INSTANCEs TLC reads in place from MODELS/witnesses, then MODELS (its TLA-Library path, below), as it found
+# them in the copy of all of them this made before: a witness's module first, where both had one name. TLC writes only
+# beside the module it checks and under -metadir, both in WORK, so the checkout still gains nothing. Copying all of
+# models/ (1,500 files, 8 MB) cost every check about 0.11 s of its 0.9 (hetzner2, 2026-12-04).
+foreach(dir "${MODELS}/witnesses" "${MODELS}")
+    if(EXISTS "${dir}/${MODULE}.tla")
+        file(COPY "${dir}/${MODULE}.tla" DESTINATION "${WORK}")
+        break()
+    endif()
+endforeach()
+if(EXISTS "${MODELS}/${CFG}")
+    file(COPY "${MODELS}/${CFG}" DESTINATION "${WORK}")
+endif()
+if(CMAKE_HOST_WIN32)
+    set(tla_library "${MODELS}/witnesses;${MODELS}")
+else()
+    set(tla_library "${MODELS}/witnesses:${MODELS}")
+endif()
 get_filename_component(cfg_name "${CFG}" NAME)
 
 # SPLIT rest:<name>: check the instance with every property of its cfg but <name>. SPLIT as:<name>=<part>: check it with
@@ -473,11 +496,12 @@ elseif(DEFINED SUPWALK AND NOT "${SUPWALK}" STREQUAL "")
     if(FAULTY STREQUAL "turn" OR FAULTY STREQUAL "resume" OR FAULTY STREQUAL "queue" OR FAULTY STREQUAL "setting" OR
             FAULTY STREQUAL "account" OR FAULTY STREQUAL "activity" OR FAULTY STREQUAL "dir" OR
             FAULTY STREQUAL "limit" OR FAULTY STREQUAL "remove" OR FAULTY STREQUAL "unknown" OR
-            FAULTY STREQUAL "interrupt" OR FAULTY STREQUAL "recover" OR FAULTY STREQUAL "continue")
+            FAULTY STREQUAL "interrupt" OR FAULTY STREQUAL "recover" OR FAULTY STREQUAL "continue" OR
+            FAULTY STREQUAL "switch")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
         message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not turn, resume, queue, setting, account, activity, dir, "
-            "limit, remove, unknown, interrupt, recover or continue")
+            "limit, remove, unknown, interrupt, recover, continue or switch")
     endif()
     if(CHURN)
         list(APPEND walk_args "--ais-churn")
@@ -555,6 +579,19 @@ elseif(DEFINED MENUWALK AND NOT "${MENUWALK}" STREQUAL "")
     message("${walk_out}")
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "account_menu_walk failed (${walk_rc}): ${walk_out}")
+    endif()
+elseif(DEFINED SESSIONMENUWALK AND NOT "${SESSIONMENUWALK}" STREQUAL "")
+    set(walk_args "${SEED}" "${STEPS}")
+    if(FAULTY STREQUAL "sideways" OR FAULTY STREQUAL "click" OR FAULTY STREQUAL "command" OR FAULTY STREQUAL "follow" OR FAULTY STREQUAL "pass")
+        list(APPEND walk_args --faulty-${FAULTY})
+    elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not sideways, click, command, follow or pass")
+    endif()
+    execute_process(COMMAND "${SESSIONMENUWALK}" ${walk_args} "${WORK}/SessionMenuTraceData.tla"
+        RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 30)
+    message("${walk_out}")
+    if(NOT walk_rc EQUAL 0)
+        message(FATAL_ERROR "session_menu_walk failed (${walk_rc}): ${walk_out}")
     endif()
 elseif(DEFINED PANWALK AND NOT "${PANWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}")
@@ -706,6 +743,51 @@ elseif(DEFINED READYWALK AND NOT "${READYWALK}" STREQUAL "")
     if(NOT walk_rc EQUAL 0)
         message(FATAL_ERROR "readiness_walk failed (${walk_rc}): ${walk_out}")
     endif()
+elseif(DEFINED SIMPLEWALK AND NOT "${SIMPLEWALK}" STREQUAL "" AND DEFINED SEEDS AND NOT "${SEEDS}" STREQUAL "")
+    # SEEDS: many walks checked in one TLC run. Each entry, <seed> or <seed>:<fault> (the walk with --faulty-<fault>),
+    # is one walk of STEPS steps; DATA.tla gets every walk's Trace as one element of Traces, and its entry, as a string,
+    # at the same index of Seeds. The spec (InstallTraceSet.tla) checks each trace as the one-trace spec does and names
+    # the failing one's entry in TLC's error trace (seed = "<entry>"), which the end of this script reports.
+    string(REPLACE "," ";" seed_entries "${SEEDS}")
+    set(traces "")
+    set(names "")
+    set(count 0)
+    foreach(entry IN LISTS seed_entries)
+        if(NOT entry MATCHES "^([0-9]+)(:([a-z-]+))?$")
+            message(FATAL_ERROR "tlc.cmake: SEEDS entry '${entry}' is not <seed> or <seed>:<fault>")
+        endif()
+        set(walk_args "${CMAKE_MATCH_1}" "${STEPS}" "${WORK}/walk-${count}.tla")
+        if(NOT "${CMAKE_MATCH_3}" STREQUAL "")
+            list(APPEND walk_args "--faulty-${CMAKE_MATCH_3}")
+        endif()
+        execute_process(COMMAND "${SIMPLEWALK}" ${walk_args}
+            RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
+        if(NOT walk_rc EQUAL 0)
+            message(FATAL_ERROR "${SIMPLEWALK} failed on SEEDS entry ${entry} (${walk_rc}): ${walk_out}")
+        endif()
+        file(READ "${WORK}/walk-${count}.tla" one)
+        file(REMOVE "${WORK}/walk-${count}.tla")
+        string(FIND "${one}" "\nTrace == <<" from)
+        string(FIND "${one}" "\n====" to REVERSE)
+        if(from EQUAL -1 OR to EQUAL -1 OR to LESS from)
+            message(FATAL_ERROR "${SIMPLEWALK} on SEEDS entry ${entry} wrote no `Trace == <<...>>` module ending ====")
+        endif()
+        math(EXPR from "${from} + 10")
+        math(EXPR length "${to} - ${from}")
+        string(SUBSTRING "${one}" ${from} ${length} trace)
+        if(count GREATER 0)
+            string(APPEND traces ",\n")
+            string(APPEND names ", ")
+        endif()
+        string(APPEND traces "${trace}")
+        string(APPEND names "\"${entry}\"")
+        math(EXPR count "${count} + 1")
+    endforeach()
+    file(WRITE "${WORK}/${DATA}.tla" "---- MODULE ${DATA} ----\n"
+        "\\* ${count} walks of ${SIMPLEWALK}, ${STEPS} steps each.\n"
+        "Seeds == <<${names}>>\nTraces == <<\n${traces}\n>>\n====\n")
+    message("${count} walks of ${SIMPLEWALK} in ${DATA}.tla: ${SEEDS}")
+    set(seeds_count ${count})
 elseif(DEFINED SIMPLEWALK AND NOT "${SIMPLEWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}" "${WORK}/${DATA}.tla")
     if(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
@@ -803,7 +885,7 @@ if(CAP GREATER 0)
     set(cap_arg TIMEOUT ${CAP})
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/tlc-workers.cmake")
-set(jvm ${tlc_jvm})
+set(jvm ${tlc_jvm} "-DTLA-Library=${tla_library}")
 set(flags -workers ${tlc_workers} -metadir "${WORK}/meta" -config "${cfg_name}")
 if(NOCHECK_DEADLOCK)
     list(APPEND flags -deadlock)
@@ -822,6 +904,12 @@ message("${MODULE} ${cfg_name}: exit ${rc}; ${states}; ${took}; log ${WORK}/tlc.
 if(EXPECT STREQUAL "pass")
     if(NOT rc EQUAL 0 OR NOT out MATCHES "Model checking completed. No error has been found.")
         message(FATAL_ERROR "expected no error, TLC exit ${rc}:\n${out}")
+    endif()
+    # A spec with no initial state checks nothing and TLC still says "No error": a trace check whose walk's first
+    # record is no initial state of the spec passed that way (InstallTrace.tla, its first pc made "bogus": 0 initial
+    # states, no error; 2026-12-04). No passing check of a models-pr build has none (1,747 logs read).
+    if(NOT out MATCHES "Finished computing initial states: [1-9][0-9,]* distinct state")
+        message(FATAL_ERROR "TLC found no initial state, so it checked nothing:\n${out}")
     endif()
 elseif(EXPECT STREQUAL "invariant")
     if(NOT out MATCHES "Invariant ${PROPERTY} is violated")
@@ -842,5 +930,30 @@ elseif(EXPECT STREQUAL "deadlock")
     endif()
 else()
     message(FATAL_ERROR "tlc.cmake: EXPECT is ${EXPECT}, not pass, invariant, action, liveness or deadlock")
+endif()
+# SEEDS: the trace TLC found wrong is named by its entry, and PLANTED, the entry of a faulty walk planted among them,
+# must be the one named (the run that must fail fails for the planted trace, not another).
+if(DEFINED SEEDS AND NOT "${SEEDS}" STREQUAL "")
+    string(REGEX MATCH "seed = \"([^\"]*)\"" named "${out}")
+    if(named)
+        message("the trace TLC found wrong: SEEDS entry ${CMAKE_MATCH_1}")
+    endif()
+    # Every trace is checked: each starts in exactly one initial state (its first record pins every variable), so a
+    # passing run has one initial state a walk. A trace whose first record is no initial state of the spec would add
+    # none and pass unchecked; this refuses that.
+    if(EXPECT STREQUAL "pass")
+        string(REGEX MATCH "Finished computing initial states: ([0-9,]+) distinct state" inits "${out}")
+        string(REPLACE "," "" inits_n "${CMAKE_MATCH_1}")
+        if(NOT inits OR NOT inits_n EQUAL seeds_count)
+            message(FATAL_ERROR "expected ${seeds_count} initial states, one a walk; TLC found '${inits_n}', so a "
+                "trace was not checked:\n${out}")
+        endif()
+    endif()
+    if(DEFINED PLANTED AND NOT "${PLANTED}" STREQUAL "")
+        if(NOT named OR NOT CMAKE_MATCH_1 STREQUAL PLANTED)
+            message(FATAL_ERROR "expected the planted trace ${PLANTED} to be named in TLC's error trace; named: "
+                "'${CMAKE_MATCH_1}':\n${out}")
+        endif()
+    endif()
 endif()
 message("${MODULE} ${cfg_name}: as expected (${EXPECT} ${PROPERTY})")
