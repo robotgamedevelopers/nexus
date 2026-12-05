@@ -4576,7 +4576,11 @@ struct Builder {
             }
         }
         const auto report = cost ? costReportBlocks(source) : ChatMarkdown{};
-        const auto& paragraphs = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
+        const auto& parsed = cost ? report : view.markdown.get(source, usage || speaker != EntryKind::AI);
+        // A person's text as the prompt showed it (transcript_style.person_headings): a heading's text at the body's
+        // size and weight (Glenn, 2026-12-05: a stray `=` under a line drew his message as a title).
+        const auto asPrompt = bubbleParagraphs(look.transcriptStyle, speaker, parsed);
+        const auto& paragraphs = asPrompt ? *asPrompt : parsed;
         if (paragraphs.size() == 1 && paragraphs.front().runs.size() == 1 && paragraphs.front().runs.front().href.empty() && !paragraphs.front().depth &&
                 paragraphs.front().runs.front().role == PrKitTextRole_Body && paragraphs.front().runs.front().text == source) {
             plainReply();

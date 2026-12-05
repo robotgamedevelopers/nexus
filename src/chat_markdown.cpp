@@ -174,6 +174,30 @@ ChatMarkdown parseChatMarkdown(std::string_view source, bool preserveBreaks, boo
     return std::move(writer.paragraphs);
 }
 
+std::optional<ChatMarkdown> chatAsPrompt(const ChatMarkdown& paragraphs) {
+    const auto heading = [](const ChatRun& run) {
+        return run.role == PrKitTextRole_Title || run.role == PrKitTextRole_Heading;
+    };
+    const auto any = [&](const std::vector<ChatRun>& runs) { return std::any_of(runs.begin(), runs.end(), heading); };
+    if (std::none_of(paragraphs.begin(), paragraphs.end(), [&](const ChatParagraph& p) { return any(p.runs); }))
+        return std::nullopt;
+    ChatMarkdown out = paragraphs;
+    for (auto& p : out) {
+        std::vector<ChatRun> runs;
+        for (auto& run : p.runs) {
+            if (heading(run)) run.role = PrKitTextRole_Body;
+            // A heading's text joins the body text beside it, as one run of one look.
+            if (!runs.empty() && !runs.back().decoration && !run.decoration && runs.back().role == run.role &&
+                    runs.back().href == run.href && runs.back().inlineCode == run.inlineCode &&
+                    runs.back().emphasized == run.emphasized)
+                runs.back().text += run.text;
+            else runs.push_back(std::move(run));
+        }
+        p.runs = std::move(runs);
+    }
+    return out;
+}
+
 std::vector<ChatSourceRun> chatSourceRuns(const ChatMarkdown& paragraphs, std::string_view source) {
     std::vector<ChatSourceRun> out;
     size_t at = 0;

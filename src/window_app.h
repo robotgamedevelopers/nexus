@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "account_menu.h"
+#include "chat_markdown.h"
 #include "model.h"
 #include "policy/host.h"
 #include "scanner_glow.h"
@@ -268,6 +269,9 @@ struct TranscriptStyle {
     std::map<std::string, std::string, std::less<>> toolPrompts, toolPreviews;
     std::map<std::string, unsigned, std::less<>> toolInks;
     bool personBold = false;
+    // How a person's bubble draws a Markdown heading in its text (person_headings): "as_prompt" (stock), as the prompt
+    // showed it, the text at the body's size and weight; "headings", as an AI's reply draws one.
+    bool personHeadingsAsPrompt = true;
     float glyphPeak = 1, glyphSeconds = 0.4f, glyphStagger = 0.055f;
     float personFlashPeak = 1, personFlashSeconds = 0.45f;
     float replyWidth = 100.0f / 1.5f;
@@ -315,6 +319,10 @@ inline float replyMeasurePx(float chars, float bodySize, float scale) {
     const float n = chars < 1.f ? 1.f : chars;
     return n * 0.5f * bodySize * scale;
 }
+
+// The paragraphs a bubble of `speaker` draws for `parsed` when they differ from it: a person's with its headings as the
+// prompt drew them (person_headings "as_prompt"; chatAsPrompt). nullopt: draw `parsed` as it is.
+std::optional<ChatMarkdown> bubbleParagraphs(const TranscriptStyle& style, EntryKind speaker, const ChatMarkdown& parsed);
 
 // A transcript_style object, as the window policy gives it (docs/policy.md): false, with the reason, when malformed.
 bool readTranscriptStyleJson(const std::string& json, TranscriptStyle& style, std::string& why);

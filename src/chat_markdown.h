@@ -3,6 +3,7 @@
 #include "pr/kit_text.h"
 
 #include <list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -44,6 +45,11 @@ using ChatMarkdown = std::vector<ChatParagraph>;
 // `merge` joins the texts of one look into one run, as the bubbles draw them; off, each text the parse gives is a run of
 // its own, which places each in the source (chatSourceRuns).
 ChatMarkdown parseChatMarkdown(std::string_view source, bool preserveBreaks, bool merge = true);
+
+// The paragraphs as the prompt draws them: each heading's text (a `#` line, or a line over a line of `=` or `-`) at the
+// body's size and weight, as the prompt shows a heading's text, its markers out of sight as before. nullopt when
+// `paragraphs` holds no heading, and nothing changes.
+std::optional<ChatMarkdown> chatAsPrompt(const ChatMarkdown& paragraphs);
 
 // A table paragraph as Markdown, as Command-C copies it: a row per line, each cell's bold, italic, code and links
 // written back, a `|` in a cell escaped, and the alignment row after the header with each column's marker.
