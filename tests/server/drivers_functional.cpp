@@ -1105,7 +1105,10 @@ void busAdmission(Server& s, const std::string& dir, const std::string& fake) {
 }
 
 // A driver's credential event reports its account signed in, and the driver runs on the session's account: the
-// drivers file's --account value is replaced by it.
+// drivers file's --account value is replaced by it. Each driver here answers one turn and exits. A person's switch of
+// account tells the AI to go on (kSwitchedPrompt, put first as a system prompt while nothing waits: docs/accounts.md
+// "After a switch the AI goes on by itself"), so the switch's own turn runs on the new account before the next prompt
+// is sent; the test waits for it, so that a prompt is never written to a driver about to exit.
 void signIn(Server& s, const std::string& dir, const std::string& fake) {
     setUpAccounts(s, dir, fake, "count-starts " + dir + "/starts\nrecord " + dir + "/starts.log\n" + kHello +
         "send\nrecord-send " + dir + "/sends\n"
@@ -1117,22 +1120,31 @@ void signIn(Server& s, const std::string& dir, const std::string& fake) {
     s.send("first turn");
     CHECK(s.serveUntil([&] { return none(s) && s.driver().session == "first-id"; }, 10));
     CHECK(signedIn(s, "a1") && !signedIn(s, "a2"));
+    // The switch to a2: its turn (2) is the switch's prompt, on a fresh harness session of a2's.
     CHECK(s.hub->apply(s.action(sync::ActionKind::SetAccount, "a2")));
-    s.send("second turn");
-    CHECK(s.serveUntil([&] { return none(s) && s.driver().session == "second-id"; }, 10));
+    CHECK(s.serveUntil([&] { return none(s) && s.driver().session == "second-id" && s.driver().nextTurn == 3; }, 10));
     CHECK(signedIn(s, "a1") && signedIn(s, "a2"));
-    s.send("third turn");
+    // The same account again: the next driver resumes a2's harness session.
+    s.send("second turn");
     CHECK(s.serveUntil([&] { return none(s) && s.driver().nextTurn == 4; }, 10));
+    // Back to a1: a fresh harness session, never first-id's, which another account's driver left behind.
     CHECK(s.hub->apply(s.action(sync::ActionKind::SetAccount, "a1")));
-    s.send("last turn");
     CHECK(s.serveUntil([&] { return none(s) && s.driver().nextTurn == 5; }, 10));
+    s.send("last turn");
+    CHECK(s.serveUntil([&] { return none(s) && s.driver().nextTurn == 6; }, 10));
     const std::string log = readFile(dir + "/starts.log");
     CHECK(!has(log, "from-the-file") && !has(log, "resume=first-id"));
     CHECK(has(log, "resume=\naccount=a1\n") && has(log, "resume=\naccount=a2\n"));
     CHECK(has(log, "resume=second-id\naccount=a2\n") && !has(log, "resume=second-id\naccount=a1\n"));
     const std::string sends = readFile(dir + "/sends");
-    CHECK(has(sends, "The person: first turn\n") && has(sends, "send 3:\nthird turn\n"));
-    CHECK(has(sends, "The person: third turn\n") && has(sends, "prompt follows.]\n\nlast turn\n"));
+    const std::string switched = std::string("prompt follows.]\n\n") + kSwitchedPrompt + "\n";
+    CHECK(has(sends, "send 1:\nfirst turn\n") && has(sends, "send 3:\nsecond turn\n") && has(sends, "last turn\n"));
+    CHECK(has(sends, "send 2:\n") && has(sends, "The person: first turn\n"));
+    CHECK(has(sends, "send 4:\n") && has(sends, "The person: second turn\n"));
+    // Each switch's turn ends with the switch's prompt, once per switch.
+    std::size_t told = 0;
+    for (std::size_t at = sends.find(switched); at != std::string::npos; at = sends.find(switched, at + 1)) ++told;
+    CHECK(told == 2);
 }
 
 // A driver that has no credential for its account reports it as needing sign-in: the account is signed in no more.
