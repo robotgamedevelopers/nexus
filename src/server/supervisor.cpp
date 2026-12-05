@@ -1630,6 +1630,10 @@ void Supervisor::startDriver(Millis now) {
             }
             effect(Effect::What::Notice, reason + config_.name +
                 " starts afresh, given a summary of it with the next prompt.");
+            // nexus's own housekeeping of the driver: the log has it and the AI's next send carries the summary; the
+            // person is shown nothing (AGENTS.md "The server writes nothing of its own into a conversation"; the owner,
+            // 2026-12-04: "Plesae don't show me thing s like this").
+            out_.effects.back().logOnly = true;
             problem(std::string(kSessionFreshCode), "the harness session cannot be resumed here");     // log only
         }
         state_.session.clear();

@@ -1237,6 +1237,9 @@ void testPlace() {
     CHECK(o.effects.size() == 2 && o.effects[1].what == What::Notice);
     CHECK(contains(o.effects[1].text, "ada now works in /v, and the conversation so far was held in /w"));
     CHECK(contains(o.effects[1].text, "starts afresh, given a summary of it with the next prompt"));
+    // Logged only, never shown to the person: red with logOnly taken off the notice in Supervisor (the owner,
+    // 2026-12-04: "Plesae don't show me thing s like this").
+    CHECK(o.effects[1].logOnly && !shownInTranscript(o.effects[1]));
     CHECK(summaries == 0);
     o = s.message(Hello{1, "h"}, kStart + 8);
     CHECK((written(o) == std::vector<ServerMessage>{Send{2, "SUM two"}}));
