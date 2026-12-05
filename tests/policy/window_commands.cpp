@@ -81,12 +81,12 @@ std::vector<std::string> commands(nexus::policy::Host& host) {
 int main() {
     using nexus::policy::Delivery;
     nexus::policy::Host host("client");
-    const std::vector<std::string> window{"/help", "/account", "/logout", "/quiet",
+    const std::vector<std::string> window{"/help", "/account", "/select", "/logout", "/quiet",
                                           "/loud", "/secrets", "/stop", "/close", "/restart", "/quit"};
     for (const char* key : {"Enter", "Command+Enter"}) {
         // The account commands reach prompt_key only when their keys are not bound (a picker is open): never a
         // prompt, one short line, no noise.
-        for (const char* text : {"/account a@example.test", "/account", "/account a b"}) {
+        for (const char* text : {"/account a@example.test", "/account", "/account a b", "/select", "/select a@example.test"}) {
             const auto p = plan(host, key, text);
             CHECK(!sent(p) && p.delivery == Delivery::None && !p.text);
             CHECK(p.notices.size() == 1 && quiet(p));
@@ -105,7 +105,7 @@ int main() {
     // and /login with it ("Maybe there is no need to have two separate commands. They both need to the same thing
     // exactly"), and /select is /account (2026-12-04: change "/switch" to "/account", "which is a much better name"):
     // typed, none is ever sent, and one line says what to type instead. Plant: take "/select" out of _REMOVED_COMMANDS.
-    for (const char* text : {"/select", "/select glenn@example.test", "/switch", "/switch glenn@example.test", "/login",
+    for (const char* text : {"/switch", "/switch glenn@example.test", "/login",
                              "/login glenn@example.test"}) {
         const auto p = plan(host, "Enter", text);
         CHECK(!sent(p) && p.notices.size() == 1 && p.notices.front() == "Use /account <email>.");
@@ -166,9 +166,9 @@ int main() {
     CHECK(all == listed);
     if (all != listed)
         for (const auto& c : all) std::fprintf(stderr, "listed: %s\n", c.c_str());
-    for (const char* unlisted : {"/secrets", "/restart", "/close", "/quit"}) all.push_back(unlisted);
-    // /select, /switch and /login are gone: none is listed nor run, and each answers with the one form to use.
-    for (const auto& c : all) CHECK(c != "/switch" && c != "/select" && c != "/login");
+    for (const char* unlisted : {"/select", "/secrets", "/restart", "/close", "/quit"}) all.push_back(unlisted);
+    // The /select alias stays off the help sheet. The retired commands only give a redirect.
+    for (const auto& c : all) CHECK(c != "/switch" && c != "/login");
     for (const auto& name : window) {
         bool inSheet = false;   // not `listed`, the vector above (MSVC C4456)
         for (const auto& c : all) inSheet |= c == name;

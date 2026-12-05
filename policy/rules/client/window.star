@@ -100,13 +100,13 @@ _COMMAND_HELP = [
 # YOUR AI", "using nexus via slash and hotkeys is great", "but we don't configure it that way, TALKING WITH YOUR AI is
 # the UI"; "Secrets are handled by talking with you. That's configuration." "Same with fleet."). /secrets opens the
 # vault (a secret is still entered only in the vault's own field, never in the chat): configuration.
-_UNLISTED_COMMANDS = ["/secrets"]
+_UNLISTED_COMMANDS = ["/secrets", "/select"]
 
 # Commands taken out, and the one line a person who types one is told instead (never sent to the AI). Glenn,
 # 2026-12-02: "Standardize on /select <account>", "remove switch"; of /login and /select, "Maybe there is no need to
 # have two separate commands. They both need to the same thing exactly"; 2026-12-04, the one account command renamed:
 # "change \"/switch\" to \"/account\" which is a much better name".
-_REMOVED_COMMANDS = {"/select": "Use /account <email>.", "/switch": "Use /account <email>.",
+_REMOVED_COMMANDS = {"/switch": "Use /account <email>.",
                      "/login": "Use /account <email>."}
 
 # Forms the sheet leaves out because what they show is already on the screen (Glenn, 2026-12-02: "show goal is not
@@ -154,7 +154,7 @@ def _command_problem(words):
     name = words[0]
     if name in _COMMAND_PROBLEMS:
         return _COMMAND_PROBLEMS[name]
-    if name == "/account":
+    if name in ["/account", "/select"]:
         # Their keys bind whenever the prompt is open and no picker is (handle, "window"): a picker is up.
         return "Close the open picker first, then press Enter on " + name + "."
     usage = _command_usage(name)
@@ -184,6 +184,7 @@ _COMMANDS = {
     "/agents": ("server", False),
     # The way out: another account (signed in, or signed in to first: /account), a sign-out.
     "/account": ("window", False),
+    "/select": ("window", False),
     "/logout": ("window", False),
     # The conversation's own settings. /model and /effort alone open the window's picker, whose choice the server sets.
     # /goal <text> stores the goal (a setting), and its text then goes as the person's own prompt, as any prompt does.
@@ -1158,7 +1159,7 @@ def handle(event, state, config):
             # in server order (ui.login_accounts, src/view.cpp).
             accounts = ui.get("login_accounts", [])
             completions = [("/model ", order), ("/effort ", efforts),
-                           ("/account ", accounts)]
+                           ("/account ", accounts), ("/select ", accounts)]
             if len(words) >= 2 and words[0] == "/model" and words[1] in models:
                 completions.append(("/model " + words[1] + " ", models[words[1]]))
             for command, choices in completions:
@@ -1197,7 +1198,7 @@ def handle(event, state, config):
             # first when it is signed out (src/view.cpp AccountMenu, FrameHost::startLogin); /account alone opens the
             # card of every linked account.
             verb = command.split()[:1]
-            if verb == ["/account"]:
+            if verb in [["/account"], ["/select"]]:
                 for chord in ["Enter", "Command+Enter"]:
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_menu", "select"])
         if state["tab"] == "ai" and state["prompt_open"] and not state.get("account_picker_open") and not window.get("account_items") and not state.get("ui", {}).get("choice_kind"):

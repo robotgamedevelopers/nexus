@@ -5488,6 +5488,9 @@ struct Builder {
             items.pieces.back().count == 1;     // a whole item, not a long one
         declareItems(column, tab, items, atEnd, offset, viewport, columnInset, fromTop);
         lightMatches(tab, items);
+        // Track what this frame declares after the transcript. The tree's child queries describe the previous
+        // committed frame, so they cannot tell us what the current frame has just drawn.
+        bool afterTranscript = false;
         const bool drawnInItem = growingJoins && !items.declared.empty() &&
             items.declared.back().first + 1 == items.first.size();
         growingJoins = false;
@@ -5502,10 +5505,12 @@ struct Builder {
             // then taken away. A question that ends its turn shows once it closes and the turn is over (itemsOf).
             const bool folded = view.hideMode && look.transcriptStyle.hideModeFoldsPeerTalk && view.growingPeer &&
                 view.growingPeer(tab.id);
-            if (!folded)
+            if (!folded) {
                 message(element(element(column, continued ? Part::ContinuedReply : Part::ReplyRow), Part::AssistantMessage),
                     std::string_view(*growing).substr(0, shownGrowing), EntryKind::AI, 1, &reply, &tab,
                     tab.transcript.size());
+                afterTranscript = true;
+            }
         }
         if (auto target = view.selection.reveal) {
             if (auto node = view.selection.visible(*target)) {
@@ -5521,6 +5526,7 @@ struct Builder {
             const bool lastIsCompaction = !items.first.empty() && tab.transcript[items.first.back()].compaction &&
                 compactionAtFoot(tab);
             if (!lastIsCompaction) {
+                afterTranscript = true;
                 const auto bubble = element(element(column, Part::ReplyRow), Part::CompactionBubble);
                 ink(label(bubble, look.transcriptStyle.compaction.running, textStyle(PrKitTextRole_Strong, kChatTone)),
                     look.transcriptStyle.compaction.ink);
@@ -5528,15 +5534,20 @@ struct Builder {
         }
         // Keep the reason alongside the conversation if a prompt could not be sent.
         if (!view.problem.empty()) {
+            afterTranscript = true;
             message(element(element(column, Part::ReplyRow), Part::CaptionBubble), view.problem, EntryKind::Notice);
         }
         if (view.signInFeedback && view.windowApp.signInAccount.name.empty()) {
             const auto feedback = view.signInFeedback(tab.id);
-            if (!feedback.empty()) message(element(element(column, Part::ReplyRow), Part::CaptionBubble), feedback, EntryKind::Notice);
+            if (!feedback.empty()) {
+                afterTranscript = true;
+                message(element(element(column, Part::ReplyRow), Part::CaptionBubble), feedback, EntryKind::Notice);
+            }
         }
         // How much text was cut to fit the prompt, on the tab it was cut on, there too: the transcript went to its end
         // to show it, so it stands just above the prompt.
         if (!view.cut.empty() && view.cutTab == tab.id) {
+            afterTranscript = true;
             caption(element(column, Part::ReplyRow), view.cut, textStyle(PrKitTextRole_Body, kNoticeTone));
         }
         // Out of credits: one bubble under everything the transcript shows, in hide mode too, on the AI's left edge as a
@@ -5544,6 +5555,7 @@ struct Builder {
         // (credits_bubble.h, models/OutOfCredits.tla). "Out of credits" bold white, the account that ran out regular
         // white under it, and the reset, when the harness gave one, regular white under that.
         if (const auto credits = view.outOfCredits ? view.outOfCredits(tab.id) : std::nullopt) {
+            afterTranscript = true;
             const auto bubble = element(element(column, Part::ReplyRow), Part::CreditsBubble);
             auto line = [&](std::string_view text, PrKitTextRole role) {
                 ink(label(bubble, text, textStyle(role, kChatTone)), look.colors.credits_ink);
@@ -5770,9 +5782,14 @@ struct Builder {
             // share (ui_style scanner_share_percent) takes a line of its own under them instead: the person's bubbles
             // go first, above it.
             const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
+            // The strip's row is reserved (Glenn, 2026-12-05: "Nothing should go under or over it, for AI text, bubbles
+            // or notifications"): it leaves the flow to share its line only with the person's bubbles on the right, so
+            // only when the last thing above it is the person's own message. Whatever was drawn after the transcript
+            // (a growing reply, "Compacting…", a problem, credits, sign-in feedback, a cut) ends the column on the AI's
+            // side, and the strip takes its own line under it, as it does under an AI reply.
             const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
-                (!growing || growing->empty()) && view.problem.empty() && (view.cut.empty() || view.cutTab != tab.id);
-            const bool ownLine = fit.above && (pending || lastIsPerson);
+                !afterTranscript;
+            const bool ownLine = (pending && afterTranscript) || (fit.above && (pending || lastIsPerson));
             if (ownLine) {
                 personBubbles();
                 bubblesDrawn = true;
@@ -5931,6 +5948,29 @@ struct Builder {
         PrLayoutRect box = prLayoutNodeBounds(tree, text, PrLayoutCoordinates_Layout);
         float lines = std::round(prLayoutUnitToPx(box.bottom - box.top) / (look.ui.line_pitch * k()));
         return uint32_t(std::clamp(lines, 1.0f, look.prompt.maxLines));
+    }
+
+    PromptCommands::Position commandPosition(const Tab& tab, std::uint64_t session) const {
+        const auto inFlight = std::count_if(view.outgoing.begin(), view.outgoing.end(), [&](const auto& bubble) {
+            return !bubble.hidden && bubble.tab == tab.id && bubble.session == session;
+        });
+        return PromptCommands::position(tab, std::size_t(inFlight));
+    }
+
+    // Only the prompt's own submit keys go here. A picker may dispatch a generated command through promptKey too.
+    void submitPromptKey(std::size_t active, const char* key) {
+        const auto& tab = model.tab(active);
+        const auto session = view.promptSession(tab);
+        if (!session || !view.windowApp.surface.promptCommand) {
+            promptKey(active, key);
+            return;
+        }
+        const auto id = tab.id;
+        const auto text = tab.draft;
+        const auto at = commandPosition(tab, session);
+        promptKey(active, key);
+        if (model.tab(active).draft != text)
+            view.promptCommands.add(id, session, at, text, View::goalSetText(text));
     }
 
     void promptKey(std::size_t active, const char* key) {
@@ -7101,11 +7141,11 @@ struct Builder {
         }
         if (!pickerInput && !composing && asking == nullptr) {
             if (send)
-                promptKey(active, "Enter");
+                submitPromptKey(active, "Enter");
             if (queue)
-                promptKey(active, "Command+Enter");
+                submitPromptKey(active, "Command+Enter");
             if (forceSend)
-                promptKey(active, "Command+Shift+Enter");
+                submitPromptKey(active, "Command+Shift+Enter");
         }
         // An AI's draft comes back with the caret at its end.
         if (pickerInput) {
@@ -7125,7 +7165,7 @@ struct Builder {
         if (!pickerInput && !prUiTextEditIsComposing(ui, edit)) {
             const auto selection = prUiTextEditSelection(ui, edit);
             const auto& draft = model.tab(active).draft;
-            view.promptHistory.observe({model.tab(active).id, view.shownSession ? view.shownSession() : 0, draft,
+            view.promptHistory.observe({model.tab(active).id, view.promptSession(model.tab(active)), draft,
                 selection.anchor == selection.caret && selection.caret == promptShownOf(view, draft).text.size()});
         }
     }
@@ -8424,7 +8464,12 @@ struct Builder {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    if (command != "/account") break;
+                    if (command != "/account" && command != "/select") break;
+                    const auto& tab = model.tab(model.active());
+                    const auto session = view.promptSession(tab);
+                    const auto remember = [&] {
+                        view.promptCommands.add(tab.id, session, commandPosition(tab, session), tab.draft);
+                    };
                     if (!address.empty()) {
                         // /account <account> switches to it, signing in to it first when it is signed out, the same as
                         // the /account card's row (FrameHost::startLogin), and the card shows it as the one signing in.
@@ -8438,10 +8483,16 @@ struct Builder {
                             break;
                         }
                         view.problem.clear();
+                        remember();
                         model.set_draft(model.active(), {});
                         act(*match);
                         break;
                     }
+                    if (openAccountDialog(view, Dialog::Select)) {
+                        remember();
+                        model.set_draft(model.active(), {});
+                    }
+                    break;
                 }
                 const auto dialog = key.type == "select" ? Dialog::Select : key.type == "logout" ? Dialog::Logout : Dialog::Account;
                 if (openAccountDialog(view, dialog) && model.tab_count()) model.set_draft(model.active(), {});
@@ -9750,7 +9801,7 @@ bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event) {
     const auto end = promptShownOf(view, draft).text.size();
     // A draft this round has not shown yet (a recall a moment ago) comes back with the caret at its end.
     const bool caretAtEnd = view.prompted != tab.id || (selection.anchor == selection.caret && selection.caret == end);
-    const PromptHistory::Place at{tab.id, view.shownSession ? view.shownSession() : 0, draft, caretAtEnd};
+    const PromptHistory::Place at{tab.id, view.promptSession(tab), draft, caretAtEnd};
     const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
     const auto is = [&](const std::string& name) {
         PrAppKey k{};
@@ -9773,7 +9824,7 @@ bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event) {
         history.observe(at);
         return history.browsing();
     }
-    auto step = history.key(older ? PromptHistory::Key::Older : PromptHistory::Key::Newer, at, promptHistoryOf(tab));
+    auto step = history.key(older ? PromptHistory::Key::Older : PromptHistory::Key::Newer, at, view.promptCommands.entries(tab, at.session));
     if (step.changed) {
         // The text shows in this frame, the caret at its end (the build takes the draft back as quoteIntoPrompt's does).
         // No cue: a step plays nothing, and a press that changes nothing changes nothing.

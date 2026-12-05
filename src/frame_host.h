@@ -519,6 +519,16 @@ private:
         std::string target;     // empty: nothing to show ahead of the server (a relative command, a sign-out)
     };
     std::map<sync::SessionId, AccountSelection> accountSelections_;
+    // Follow the person's most recent pick through the first provider reply. A receipt can still exist for
+    // a grant the provider has revoked. Each pick can start at most one sign-in.
+    struct PickedLogin {
+        sync::SessionId session;
+        std::string previous, target;
+        std::uint64_t action, nextEntry;
+        bool switched = false;
+    };
+    std::optional<PickedLogin> pickedLogin_;
+    void settlePickedLogin();
     // The account the window shows for `session`: the one a switch in flight goes to, else the server's.
     const std::string& shownAccount(const sync::SessionView& session) const;
     // /model and /effort sent and not yet answered: what the window shows for the session's model and effort from the
@@ -589,6 +599,7 @@ private:
     std::uint64_t claimAccount(sync::SessionId session, const std::string& account, const std::string& ai,
                                bool offMachine);
     void startLogin(const std::string& account, bool select = false);
+    void startSessionLogin(sync::SessionId session, const std::string& account, bool select);
     void settleLogin();
     void settleLogin(sync::SessionId id);
     // The email a sign-in of this account asks Claude's page for before it authorizes, or empty for the address as it
