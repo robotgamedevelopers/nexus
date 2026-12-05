@@ -5424,20 +5424,18 @@ struct Builder {
         const bool busy = drawn == CursorLook::Pulse;
         const bool outline = drawn == CursorLook::Outline;
         view.breathing = busy && idleAnimation(view.lastInput);
-        // The tabs not showing: when each AI starts and stops working, so its sweep keeps its time whichever tab shows
-        // (View::scanners). Its strip is drawn settled when it shows again: spread out while working, one cell when not.
-        for (std::size_t i = 0; view.cursor && i < model.tab_count(); ++i) {
-            const auto id = model.tab(i).id;
-            if (id == tab.id) continue;
-            const CursorLook away = cursorLook(view.cursor(id));
+        // The sessions not showing, in a tab behind or in none: when each one's AI starts and stops working, so its
+        // sweep keeps its own time whichever session or tab shows (View::scanners, by session). Its strip is drawn
+        // settled when it shows again: spread out while working, one cell when not.
+        const auto follow = [&](std::uint64_t key, CursorLook away, unsigned agents) {
             // As the showing tab's strip, which only these looks move: working, stopped, unknown.
-            if (away != CursorLook::Pulse && away != CursorLook::Grey && away != CursorLook::Outline) continue;
+            if (away != CursorLook::Pulse && away != CursorLook::Grey && away != CursorLook::Outline) return;
             const bool working = away == CursorLook::Pulse;
-            auto [entry, fresh] = view.scanners.try_emplace(id);
+            auto [entry, fresh] = view.scanners.try_emplace(key);
             auto& other = entry->second;
             // Its count waits out the same hold as the showing tab's (ScannerCount), so a strip shown again draws the
             // count that held, never one that came and went while it was away.
-            const unsigned heard = working ? std::max(1u, view.activeAgents ? view.activeAgents(id) : 1u) : 1u;
+            const unsigned heard = working ? std::max(1u, agents) : 1u;
             if (working && (fresh || !other.busy)) other.held.reset(heard, view.time);
             if (working) {
                 other.count = other.held.hear(heard, view.time, look.transcriptStyle.scannerCountHold);
@@ -5454,8 +5452,47 @@ struct Builder {
                 if (!working) other.count = 1;
             }
             other.time = view.time;
+        };
+        const std::uint64_t shownKey = view.scannerKey(tab.id);
+        // Command-N's page, its strip the tab's own until the server makes the session: the new session takes it on,
+        // so its sweep goes on from the press with nothing restarted (AGENTS.md "Sessions", Command-N).
+        if (const auto before = view.scannerTabKeys.find(tab.id); before != view.scannerTabKeys.end() &&
+                before->second == std::uint64_t(tab.id) && shownKey != before->second && !view.scanners.contains(shownKey))
+            if (const auto page = view.scanners.find(before->second); page != view.scanners.end()) {
+                view.scanners.emplace(shownKey, std::move(page->second));
+                view.scanners.erase(page);
+            }
+        std::unordered_set<std::uint64_t> live{shownKey};
+        for (std::size_t i = 0; view.cursor && i < model.tab_count(); ++i) {
+            const auto id = model.tab(i).id;
+            const std::uint64_t key = view.scannerKey(id);
+            view.scannerTabKeys[id] = key;
+            live.insert(key);
+            if (key == shownKey) continue;
+            follow(key, cursorLook(view.cursor(id)), view.activeAgents ? view.activeAgents(id) : 1u);
         }
-        auto [scannerEntry, scannerFresh] = view.scanners.try_emplace(tab.id);
+        if (view.sessionScanners) {
+            for (const auto& session : view.sessionScanners()) {
+                const std::uint64_t key = session.id | View::kSessionScanner;
+                if (!live.insert(key).second) continue;     // shown in a tab: followed there
+                follow(key, cursorLook(session.state), session.agents);
+            }
+            // A session no longer live (archived, or gone from the server) keeps no strip: the memory stays bounded.
+            std::erase_if(view.scanners, [&](const auto& kept) {
+                return (kept.first & View::kSessionScanner) != 0 && !live.contains(kept.first);
+            });
+        }
+        if (view.cursor) {
+            std::erase_if(view.scannerTabKeys, [&](const auto& kept) {
+                for (std::size_t i = 0; i < model.tab_count(); ++i) if (model.tab(i).id == kept.first) return false;
+                return true;
+            });
+            // A tab key's strip whose tab now shows a session, or is gone, is no one's.
+            std::erase_if(view.scanners, [&](const auto& kept) {
+                return (kept.first & View::kSessionScanner) == 0 && !live.contains(kept.first);
+            });
+        }
+        auto [scannerEntry, scannerFresh] = view.scanners.try_emplace(shownKey);
         auto& scanner = scannerEntry->second;
         if (outline) {
             // Nothing of a pulse carries over: the strip is one steady cell, and whatever shows after it starts afresh.
@@ -5973,7 +6010,7 @@ struct Builder {
     // its strip is drawn at while it works, and running on when it stops. A tab with no scanner yet: the frame's time.
     double scannerClock() const {
         if (model.tab_count() == 0) return view.time;
-        const auto found = view.scanners.find(model.tab(model.active()).id);
+        const auto found = view.scanners.find(view.scannerKey(model.tab(model.active()).id));
         return found == view.scanners.end() ? view.time
             : view.time - scannerNudge(!idleAnimation(view.lastInput)).origin(found->second.started, found->second.nudged, view.time);
     }

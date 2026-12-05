@@ -142,6 +142,7 @@ struct Window {
     std::size_t extra = 0;      // more sessions each of stella and claude holds, besides their first
     sync::Readiness readiness = sync::Readiness::Unknown;   // rowan's, as the server's health check last found it
     std::map<sync::SessionId, sync::Activity> activity;     // a session's AI's, where not idle
+    std::map<sync::SessionId, std::uint32_t> agents;        // a session's agents at work, where any
 
     explicit Window(std::vector<std::pair<sync::SessionId, std::string>> sessions, PrVec2 size = {1600, 1000},
                     const char* idiom = "desktop")
@@ -193,6 +194,7 @@ struct Window {
             v->id = id;
             v->info = {"rowan", "claude", "", "", ""};
             if (const auto a = activity.find(id); a != activity.end()) v->activity = a->second;
+            if (const auto n = agents.find(id); n != agents.end()) v->activeAgents = n->second;
             if (const auto whole = history.find(id); whole != history.end()) {
                 v->first = tailFrom.contains(id) ? tailFrom[id] : 0;
                 for (std::size_t k = v->first; k < whole->second.size(); ++k)
@@ -1137,6 +1139,60 @@ void commandNSendsTheOpeningPrompt() {
     }
 }
 
+// Glenn, 2026-12-05: "when I switch between sessions, each session should have its own knight rider bar, position and
+// pip count, and it's not the knight rider bar that is shared across all and changes with the selection OK?": two
+// sessions of one AI at work, A started 0.6 of a cycle before B, so A is 0.3 into its sweep when B is 0.7, with 2 and
+// 3 agents. Shown A, then B, then A: each shows its own phase and count, kept on its own clock while the other
+// showed; nothing restarts. Archived, a session's strip is dropped. Plants: key View::scanners by the tab (B shows
+// A's phase); drop the sessionScanners follow (B starts its sweep only when shown).
+void eachSessionHasItsOwnScanner() {
+    Window w({{1, "first"}, {2, "second"}});
+    w.layer(R"({"ui_text":{"session_new_prompt":""}})");
+    const double cycle = w.look.transcriptStyle.scannerSeconds;
+    const auto tab = w.ai().id;
+    w.view.showSession(1);
+    w.frames(2);
+    CHECK(w.mirrorSession() == 1);
+    w.agents[1] = 2;
+    w.agents[2] = 3;
+    w.activity[1] = sync::Activity::Working;
+    w.publish();
+    w.frame();
+    const double aStart = w.time;
+    while (w.time < aStart + 0.6 * cycle) w.frame();
+    w.activity[2] = sync::Activity::Working;     // B, not shown, begins working: its own clock starts now
+    w.publish();
+    w.frame();
+    const double bStart = w.time;
+    while (w.time < aStart + 1.3 * cycle) w.frame();
+    const auto phase = [&](const View::Scanner* s) {
+        const double c = s ? (w.time - s->started) / cycle : -1;
+        return c - std::floor(c);
+    };
+    const auto near = [](double a, double b) { return std::abs(a - b) < 0.05; };
+    const View::Scanner* a = w.view.scannerOf(tab);
+    CHECK(a && a->busy && a->count == 2 && near(a->started, aStart) && near(phase(a), 0.3));
+    const double checked = w.time;
+    w.view.showSession(2);
+    w.frame();
+    const View::Scanner* b = w.view.scannerOf(tab);
+    CHECK(w.mirrorSession() == 2 && b && b != a);
+    CHECK(b && b->busy && b->count == 3 && near(b->started, bStart) && near(phase(b), 0.7));
+    w.frames(3);
+    w.view.showSession(1);
+    w.frame();
+    a = w.view.scannerOf(tab);
+    CHECK(w.mirrorSession() == 1 && a && a->busy && a->count == 2 && near(a->started, aStart));
+    CHECK(a && near(phase(a), std::fmod(0.3 + (w.time - checked) / cycle, 1.0)));
+    CHECK(w.view.scanners.contains(2 | View::kSessionScanner) &&
+          near(w.view.scanners.at(2 | View::kSessionScanner).started, bStart));
+    // Archived (gone from the server's live sessions): its strip goes.
+    w.open.erase(std::remove_if(w.open.begin(), w.open.end(), [](const auto& o) { return o.first == 2; }), w.open.end());
+    w.publish();
+    w.frames(2);
+    CHECK(!w.view.scanners.contains(2 | View::kSessionScanner) && w.view.scannerOf(tab) != nullptr);
+}
+
 // Glenn, 2026-12-04: "Please always go to activity of the AI in the knight rider pip while you are loading that AI in
 // the new session. always flashing like active. otherwise, seems like not working, doing anything.": from Command-N's
 // press until the window hears its create answered, the tab's cursor is the AI at work (FrameHost::cursorShown,
@@ -1155,11 +1211,11 @@ void commandNShowsTheAIAtWork() {
         CHECK(w.view.cursor(tab) != CursorState::Busy);
         w.pressN();
         w.frame();                                         // the press's own frame
-        CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scanners[tab].busy);
-        const double started = w.view.scanners[tab].started;
+        CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scannerOf(tab) && w.view.scannerOf(tab)->busy);
+        const double started = w.view.scannerOf(tab) ? w.view.scannerOf(tab)->started : -1;
         for (int i = 0; i < 6; ++i) {                      // no server answer yet: at work, every frame
             w.frame();
-            CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scanners[tab].busy);
+            CHECK(w.view.cursor(tab) == CursorState::Busy && w.view.scannerOf(tab) && w.view.scannerOf(tab)->busy);
         }
         // The server makes it, its driver starting (busy): the same look, the same sweep.
         w.open.push_back({3, "made"});
@@ -1167,7 +1223,7 @@ void commandNShowsTheAIAtWork() {
         w.publish();
         w.frames(2);
         CHECK(w.mirrorSession() == 3 && w.view.cursor(tab) == CursorState::Busy);
-        CHECK(w.view.scanners[tab].busy && w.view.scanners[tab].started == started);
+        CHECK(w.view.scannerOf(tab) && w.view.scannerOf(tab)->busy && w.view.scannerOf(tab)->started == started);
         // Its real state from then on: idle shows idle.
         w.activity[3] = sync::Activity::Idle;
         w.publish();
@@ -2252,6 +2308,7 @@ int main(int argc, char** argv) {
     heldCommandNMakesOne();
     commandNSendsTheOpeningPrompt();
     commandNShowsTheAIAtWork();
+    eachSessionHasItsOwnScanner();
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();

@@ -1786,6 +1786,19 @@ void FrameHost::wire() {
     };
     view->activeAgents = [this](std::size_t id) { return mirror.activeAgents(id); };
     view->cursor = [this](std::size_t id) { return cursorShown(id); };
+    // Each session's own scanner (View::scanners; Glenn, 2026-12-05: "each session should have its own knight rider
+    // bar, position and pip count"): the session a tab shows, none while Command-N's page waits for its session; and
+    // every live session's look, as the session menu's lights read it, so a session no tab shows keeps its own time.
+    view->sessionOf = [this](std::size_t id) -> std::uint64_t { return mirror.pending(id) ? 0 : mirror.session(id); };
+    view->sessionScanners = [this] {
+        std::vector<View::SessionLook> out;
+        for (const auto& s : accountState_.sessions()) {
+            if (!s || mirror.archived(s->id)) continue;
+            out.push_back({s->id, sync::withCredits(sync::cursorFrom(phase, heardMsAgo, &s->activity), s->credits),
+                           std::max(1u, unsigned(s->activeAgents))});
+        }
+        return out;
+    };
     view->serverCursor = [this](std::size_t id) { return sync::cursorOf(phase, heardMsAgo, mirror, id); };
     view->outOfCredits = [this](std::size_t id) -> std::optional<CreditsShown> {
         sync::Credits credits = mirror.credits(id);
