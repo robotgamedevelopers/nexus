@@ -16,7 +16,9 @@ bool newSession(const Sessions& state, std::string_view ai, SessionId shown, Ses
     };
     if (ai == kPrimaryChat) return refuse("The primary conversation is one session.");
     if (shown == 0 || ai.empty()) return refuse("This tab shows no session to make another of yet.");
-    if (awaiting != 0) return refuse("A new session with " + std::string(ai) + " is being made.");
+    // A second press while the new one is on its way makes none, and says nothing: its page and prompt are there
+    // already (Glenn, 2026-12-04: "Do not even show \"a new session with rowan is being made\"").
+    if (awaiting != 0) return refuse(std::string());
     if (state.sessions().size() >= Limits{}.sessions)
         return refuse("nexus keeps at most " + std::to_string(Limits{}.sessions) + " sessions open; close one first.");
     SessionId highest = shown;

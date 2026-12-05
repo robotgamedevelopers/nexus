@@ -726,6 +726,84 @@ void commandNRequestsTheNewSessionCueOnce() {
     CHECK(!w.menuShows() && w.link.sent.size() == sent + 1 && (w.names == std::vector<std::string>{"new"}));
 }
 
+// Glenn, 2026-12-04: "Do not even show \"a new session with rowan is being made\" just queue up anything i type and
+// enter in prompt the end.", and of the line, "never print this"): Command-N shows the new session's page and an
+// empty prompt in the frame of the press (the old session's contents kept), says nothing, and a second press says
+// nothing and sounds nothing; Enter queues as anywhere, and what is sent before the server makes the session shows
+// sending and goes to it, in order, once it does, with no flicker after; a refused create
+// puts the tab back on the old session, as it was, and what was entered back in the held bubble, saying so. Plants:
+// awaitNew in place of awaitNewShown in FrameHost's newSession (the old page stays, the bubble goes to the old
+// session); drop the pending branch of submit (the same); restore the "being made" refusal text; each fails here.
+void newSessionIsInstant() {
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        w.model.set_draft(w.model.active(), "half written");
+        const auto sent = w.link.sent.size();
+        w.commandN();                             // the press and its frame
+        CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create);
+        CHECK(!w.transcriptHas("first") && w.ai().transcript.empty() && w.ai().draft.empty());
+        CHECK(w.view.problem.empty() && w.mirrorSession() == 0);
+        const auto news = w.heardOf("new");
+        w.commandN();                             // a second press: nothing sent, nothing said, no cue
+        CHECK(w.link.sent.size() == sent + 1 && w.view.problem.empty() && w.heardOf("new") == news);
+        // Enter queues (the held bubble, the locked rule), on the new page as anywhere; nothing goes.
+        for (const char c : std::string("hello")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        for (const char c : std::string("more")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        CHECK(w.ai().held == "hello\nmore" && w.link.sent.size() == sent + 1 && w.view.problem.empty());
+        // The empty Enter sends the bubble: shown sending, held until the session exists, never to the old one.
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        CHECK(w.ai().held.empty() && w.ai().draft.empty() && w.link.sent.size() == sent + 1 && w.view.problem.empty());
+        CHECK(std::any_of(w.view.outgoing.begin(), w.view.outgoing.end(),
+                          [](const auto& b) { return b.text == "hello\nmore" && b.action == 0; }));
+        for (const char c : std::string("after")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);   // queued again, before the session comes
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.open.push_back({3, "Session made."});  // the server makes it
+        w.clean = {3};
+        w.publish();
+        w.frame();
+        CHECK(w.mirrorSession() == 3 && !w.transcriptHas("first"));
+        // The prompts, in order, to the new session, each as the empty Enter sends a bubble (a queue action); besides
+        // them only the window's view of the session it shows.
+        std::vector<sync::Action> prompts;
+        for (std::size_t k = sent + 1; k < w.link.sent.size(); ++k)
+            if (w.link.sent[k].kind == sync::ActionKind::Queue || w.link.sent[k].kind == sync::ActionKind::Send)
+                prompts.push_back(w.link.sent[k]);
+            else
+                CHECK(w.link.sent[k].kind == sync::ActionKind::View && w.link.sent[k].session == 3);
+        CHECK(prompts.size() == 2);
+        if (prompts.size() == 2)
+            CHECK(prompts[0].session == 3 && prompts[0].text == "hello\nmore" && prompts[1].session == 3 &&
+                  prompts[1].text == "after");
+        CHECK(std::none_of(w.view.outgoing.begin(), w.view.outgoing.end(), [](const auto& b) { return b.action == 0; }));
+        const auto generation = w.ai().transcriptGeneration;
+        const auto size = w.ai().transcript.size();
+        w.frames(5);                              // still
+        CHECK(w.ai().transcriptGeneration == generation && w.ai().transcript.size() == size);
+        // The old one, back through the menu: its contents at once.
+        w.click(w.tabNode("rowan"));
+        if (w.view.sessionMenu.rowNodes.size() == 3) w.click(w.view.sessionMenu.rowNodes[2]);
+        w.frame();
+        CHECK(w.mirrorSession() == 1 && w.transcriptHas("first") && w.ai().draft == "half written");
+    }
+    {   // Refused: back on the old session, what was entered back in the held bubble, said plainly.
+        Window w({{1, "first"}, {2, "second"}});
+        w.commandN();
+        for (const char c : std::string("keep me")) w.type(c);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);   // sent: waits for the session
+        CHECK(w.ai().held.empty());
+        w.publish();                              // the create answered, no session made
+        w.frame();
+        CHECK(w.mirrorSession() == 1 && w.transcriptHas("first"));
+        CHECK(w.ai().held == "keep me" && w.view.problem.find("not made") != std::string::npos);
+        CHECK(std::none_of(w.view.outgoing.begin(), w.view.outgoing.end(),
+                           [](const auto& b) { return b.text == "keep me"; }));
+    }
+}
+
 // Command-Down opens the menu under the AI's tab in the frame of the press, before the key is let go: the shown session
 // lit, nothing shown yet, aligned left under the tab as a click opens it, the tab's text the AI's name alone, the caret
 // still in the prompt. Command-Up opens it the same way. Plants: open on the lift (KeyUp) rather than the press; light
@@ -1524,6 +1602,7 @@ int main(int argc, char** argv) {
     aiStepIsStill();
     archiveAsksFirst();
     cleanArchivesWithoutAsking();
+    newSessionIsInstant();
     switchBackIsInstant();
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();

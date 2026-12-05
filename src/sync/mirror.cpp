@@ -81,16 +81,16 @@ void Mirror::forget(std::size_t id) {
     session_.erase(id);
     seen_.erase(id);
     awaiting_.erase(id);
+    waitEnds_.erase(id);
     std::erase_if(kept_, [&](const auto& k) { return k.first.first == id; });
 }
 
-void Mirror::restart(Model& model, std::size_t i, const SessionView& view) {
+void Mirror::keep(Model& model, std::size_t i, SessionId from) {
     const std::size_t id = model.tab(i).id;
-    // The session it leaves keeps its contents (setKept), the least recently left of the tab's going past the bound.
-    if (const auto from = session_.find(id); from != session_.end() && from->second != view.id && keptPerTab_ > 0) {
+    if (keptPerTab_ > 0) {
         auto shown = seen_.find(id);
         Kept leaving{model.tab(i).transcript, shown == seen_.end() ? Shown{} : std::move(shown->second), ++switches_};
-        kept_[{id, from->second}] = std::move(leaving);
+        kept_[{id, from}] = std::move(leaving);
         std::size_t count = 0;
         for (const auto& [key, k] : kept_) count += key.first == id;
         while (count > keptPerTab_) {
@@ -102,6 +102,13 @@ void Mirror::restart(Model& model, std::size_t i, const SessionView& view) {
             --count;
         }
     }
+}
+
+void Mirror::restart(Model& model, std::size_t i, const SessionView& view, bool keepLeaving) {
+    const std::size_t id = model.tab(i).id;
+    // The session it leaves keeps its contents (setKept), the least recently left of the tab's going past the bound.
+    if (const auto from = session_.find(id); keepLeaving && from != session_.end() && from->second != view.id)
+        keep(model, i, from->second);
     session_[id] = view.id;
     model.clear_output(i);  // the transcript only: what the person holds to send stays
     // One it kept comes back as it was, in this frame, and the next apply goes on from where it left off; never a
@@ -129,13 +136,34 @@ void Mirror::swapDraft(Model& model, std::size_t i, SessionId to) {
     if (kept != drafts_.end()) drafts_.erase(kept);
 }
 
+void Mirror::leaveNewPage(Model& model, std::size_t i, SessionId to) {
+    // Off the new session's page before it came: the draft `to` kept comes back, and what was typed on the page
+    // after it, so neither is lost.
+    std::string draft;
+    if (const auto kept = drafts_.find(to); kept != drafts_.end()) {
+        draft = std::move(kept->second);
+        drafts_.erase(kept);
+    }
+    const std::string& typed = model.tab(i).draft;
+    if (!typed.empty()) draft = draft.empty() ? typed : draft + "\n" + typed;
+    model.set_draft(i, std::move(draft));
+}
+
 bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& state) {
     if (i >= model.tab_count()) return false;
     const Tab& tab = model.tab(i);
     if (tab.kind != TabKind::AI || tab.primaryChat()) return false;
     const SessionView* view = state.find(id);
     if (view == nullptr || view->info.aiName != tab.name) return false;
+    const bool wasPending = pending(tab.id);
     awaiting_.erase(tab.id);
+    if (wasPending) {
+        // The page it leaves is the new session's, blank; the one it showed before was kept at the press.
+        waitEnds_[tab.id] = {WaitEnd::Left, 0};
+        leaveNewPage(model, i, id);
+        restart(model, i, *view, false);
+        return true;
+    }
     if (session(tab.id) == id) return false;
     swapDraft(model, i, id);
     restart(model, i, *view);
@@ -144,6 +172,35 @@ bool Mirror::show(Model& model, std::size_t i, SessionId id, const Sessions& sta
 
 void Mirror::awaitNew(std::size_t tabId, SessionId above, std::uint64_t action) {
     if (above != 0) awaiting_[tabId] = Awaited{above, action};
+}
+
+void Mirror::awaitNewShown(Model& model, std::size_t i, SessionId above, std::uint64_t action) {
+    if (above == 0 || i >= model.tab_count()) return;
+    const std::size_t tabId = model.tab(i).id;
+    awaitNew(tabId, above, action);
+    awaiting_[tabId].pending = true;
+    waitEnds_.erase(tabId);
+    // The new session's page at once: the one it leaves keeps its contents and its draft, and the prompt is empty.
+    if (const SessionId from = session(tabId); from != 0) {
+        keep(model, i, from);
+        if (!model.tab(i).draft.empty()) drafts_[from] = model.tab(i).draft;
+    }
+    model.set_draft(i, std::string());
+    model.clear_output(i);
+    seen_[tabId] = {};
+}
+
+bool Mirror::pending(std::size_t tabId) const {
+    const auto it = awaiting_.find(tabId);
+    return it != awaiting_.end() && it->second.pending;
+}
+
+std::pair<Mirror::WaitEnd, SessionId> Mirror::takeWaitEnd(std::size_t tabId) {
+    const auto it = waitEnds_.find(tabId);
+    if (it == waitEnds_.end()) return {WaitEnd::None, 0};
+    const auto end = it->second;
+    waitEnds_.erase(it);
+    return end;
 }
 
 SessionId Mirror::awaiting(std::size_t tabId) const {
@@ -217,7 +274,15 @@ bool Mirror::apply(Model& model, const Sessions& state) {
             for (const auto& s : state.sessions()) {
                 if (s->id > awaited.above && s->info.aiName == tab.name) {
                     came = true;
-                    if (session(tab.id) != s->id) {
+                    if (awaited.pending) {
+                        // Its page and prompt were there from the press: it takes the tab with nothing cleared or
+                        // swapped, so what was typed meanwhile stays and the page does not flicker.
+                        session_[tab.id] = s->id;
+                        seen_[tab.id] = {};
+                        seen_[tab.id].epoch = s->info.contextEpoch;
+                        waitEnds_[tab.id] = {WaitEnd::Made, s->id};
+                        changed = true;
+                    } else if (session(tab.id) != s->id) {
                         swapDraft(model, i, s->id);
                         restart(model, i, *s);
                         changed = true;
@@ -225,8 +290,18 @@ bool Mirror::apply(Model& model, const Sessions& state) {
                     break;
                 }
             }
-            if (came || (awaited.action != 0 && state.nextAction() > awaited.action)) awaiting_.erase(wanted);
+            const bool ended = came || (awaited.action != 0 && state.nextAction() > awaited.action);
+            if (ended) awaiting_.erase(wanted);
+            if (ended && !came && awaited.pending) {
+                // The create was refused: the tab goes back to the session it showed, as it kept it, with its draft
+                // and what was typed after it; what was entered goes to the held bubble (FrameHost).
+                waitEnds_[tab.id] = {WaitEnd::Refused, 0};
+                leaveNewPage(model, i, session(tab.id));
+                if (const SessionView* back = state.find(session(tab.id))) restart(model, i, *back, false);
+                changed = true;
+            }
         }
+        if (pending(tab.id)) continue;      // the new session's page, blank until the session comes
         auto shows = session_.find(tab.id);
         if (shows != session_.end()) {
             view = state.find(shows->second);

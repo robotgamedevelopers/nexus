@@ -77,6 +77,20 @@ public:
     void awaitNew(std::size_t tabId, SessionId above, std::uint64_t action);
     // The id above which the tab (by Tab::id) awaits a new session; 0 when it awaits none.
     SessionId awaiting(std::size_t tabId) const;
+    // Command-N as the window does it (Glenn, 2026-12-04: "Do not even show \"a new session with rowan is being made\"
+    // just queue up anything i type and enter in prompt the end."): awaitNew, and the new session's page at once, in
+    // the frame of the press: the tab at index `i` keeps the contents and draft of the session it shows (setKept), and
+    // its transcript and prompt are empty. session() still names the session it showed until the new one comes; the
+    // tab is pending meanwhile. When it comes it takes the tab with nothing cleared or swapped (what was typed stays);
+    // a refused create puts the tab back on the session it showed, as it kept it.
+    void awaitNewShown(Model& model, std::size_t i, SessionId above, std::uint64_t action);
+    // Whether the tab (by Tab::id) shows a new session's page that the server has not made yet.
+    bool pending(std::size_t tabId) const;
+    // How a pending tab's wait ended, once, for FrameHost to send or give back what was typed meanwhile: Made with the
+    // new session's id, Refused (the create answered with none), Left (the person picked another session); None while
+    // it waits, or when there was no pending wait.
+    enum class WaitEnd { None, Made, Refused, Left };
+    std::pair<WaitEnd, SessionId> takeWaitEnd(std::size_t tabId);
 
     // Forgets the tab (by Tab::id) whose AI left the server's list (sync/client.h applyAIs): the session it
     // showed and what it showed of it. Ids are never reused, so an AI that comes back has a new tab, which starts
@@ -118,7 +132,14 @@ private:
     };
     static bool reconcileBus(Model& model, std::size_t tab, Shown& seen, const SessionView& view);
     // The tab at index i shows `view` from its start: the transcript only goes, what the person holds to send stays.
-    void restart(Model& model, std::size_t i, const SessionView& view);
+    // `keepLeaving`: the session it leaves keeps its contents (keep).
+    void restart(Model& model, std::size_t i, const SessionView& view, bool keepLeaving = true);
+    // The tab at index i keeps the contents of `from`, the session it leaves, the least recently left going past the
+    // bound.
+    void keep(Model& model, std::size_t i, SessionId from);
+    // The tab at index i leaves the new session's page before the session came, for `to`: its draft comes back with
+    // what was typed on the page after it.
+    void leaveNewPage(Model& model, std::size_t i, SessionId to);
     // The tab at index i goes to session `to` by the person's choice (show, Command-N): its draft is kept for the
     // session it leaves, and `to`'s comes back.
     void swapDraft(Model& model, std::size_t i, SessionId to);
@@ -126,7 +147,9 @@ private:
     struct Awaited {
         SessionId above = 0;        // the tab awaits the AI's first session above this id (Command-N)
         std::uint64_t action = 0;   // the create's action number; 0 when not known
+        bool pending = false;       // the tab shows the new session's page already (awaitNewShown)
     };
+    std::map<std::size_t, std::pair<WaitEnd, SessionId>> waitEnds_;
     std::map<std::size_t, Awaited> awaiting_;  // tab id -> the new session it awaits
     std::map<SessionId, std::string> drafts_;  // the drafts of sessions no tab shows now, kept for their return
     std::map<std::size_t, Shown> seen_;

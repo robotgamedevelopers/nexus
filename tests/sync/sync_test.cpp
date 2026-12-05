@@ -2961,9 +2961,9 @@ void mirror_awaits_a_new_session() {
     CHECK(create.kind == ActionKind::Create && create.aiName == "ada" && create.session == 1 && mark == 3);
     mirror.awaitNew(ada, mark, 7);
     CHECK(mirror.awaiting(ada) == 3);
-    // A second press before the new session comes makes no second one.
-    CHECK(!newSession(one, "ada", mirror.session(ada), mirror.awaiting(ada), &create, &mark, &why) &&
-          why == "A new session with ada is being made.");
+    // A second press before the new session comes makes no second one, and says nothing.
+    why = "left over";
+    CHECK(!newSession(one, "ada", mirror.session(ada), mirror.awaiting(ada), &create, &mark, &why) && why.empty());
     // As many sessions as the server keeps open: none more is asked for (the server would refuse it).
     std::vector<SessionRef> full;
     for (SessionId id = 1; id <= Limits{}.sessions; ++id) full.push_back(view(id, "ada", "s"));
