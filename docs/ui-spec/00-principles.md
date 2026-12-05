@@ -195,6 +195,14 @@ alone (glossary, "Working").
 
 Example: the keys in the prompt (see 5.7).
 
+### 0.2.17 Everything in a session's output window belongs to that session
+
+Every piece of state shown in a session's output window is that session's own (R216): the knight rider bar's sweep,
+position and lamp count, the scroll position, the selection, find, folds, the composer (draft and held bubble) and the
+cursor. Switching to another session and back restores each exactly as it was.
+
+Example: the knight rider bar (see 6.2) and the transcript column (see 4.2).
+
 ## 0.3 The AI vs human colour scheme
 
 Colour says whose a thing is and what state it is in (R030):

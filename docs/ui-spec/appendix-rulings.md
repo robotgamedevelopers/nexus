@@ -1176,6 +1176,12 @@ customization may change anything here (R209, R018).
 - Words: "This is a rule for vanilla nexus."
 - Rule: R213 and R214 describe vanilla nexus; a fork or a person's customization may add settings screens or configuring commands.
 
+### R216 — A session's output window is its own
+
+- Date: 2026-12-05. Source: live, to Rowan.
+- Words: "Everything inside the output window of a session, belongs to that session." Said of the knight rider bar: "each session should have its own knight rider bar, position and pip count".
+- Rule: Every piece of state shown in a session's output window belongs to that session, and switching sessions restores it exactly.
+
 
 ## Sound
 

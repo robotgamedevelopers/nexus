@@ -30,7 +30,8 @@ sent (R096). A broken session is a red cursor (R033).
 
 ## 4.2 The column
 
-One scrolling column of items, newest at the bottom, the prompt under it, inside a dark rounded panel the prompt's
+Everything in the column belongs to the session it shows: scroll position, selection, find, folds and the bar are that
+session's own, restored exactly when the person switches back (R216; 0.2.17). One scrolling column of items, newest at the bottom, the prompt under it, inside a dark rounded panel the prompt's
 width. The AI's text starts on the panel's left edge (shared with the bar's first lamp and the prompt's text); the
 person's messages end on its right edge. Every size in points is multiplied by k.
 

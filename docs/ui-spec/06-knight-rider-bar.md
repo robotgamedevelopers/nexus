@@ -45,7 +45,8 @@ so the window never looks dead after a send.
 ## 6.2 Where the bar stands
 
 The bar stands in the AI's conversation column, on its own row under the last text, its first cell on the AI's left
-edge, where the reply text and the caret start (R078). It never shows on a terminal or dashboard tab. Every cell is
+edge, where the reply text and the caret start (R078). It never shows on a terminal or dashboard tab. Each session has its own
+bar: its sweep, position and lamp count belong to that session, and switching sessions restores them (R216; 0.2.17). Every cell is
 the caret's size and shape (05's keys): about 17.3 by 28 points with 3.36 point corners shipped; none is square.
 
 Vertical place is 5.2's: the working row, the grey cell and the Lost outline stand the caret's room above (28.6 points

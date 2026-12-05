@@ -192,6 +192,7 @@ Line numbers are v1.0.19 (tag v1.0.19, commit 8ed00239) throughout. The body of 
 
 ## 06 Knight rider bar
 
+- 6.2 (R216): the bar's state (sweep clock, nudge, spans, held count) is kept per tab, not per session, so every session of a tab shares one bar (`View::scanners`, keyed by `Tab::id`, src/view.h:783-796).
 - 6.2: the person's bubbles always stand beside the pinned bar, however far it reaches; they never move to the line above at half the row (R076; rule owned by 05) (src/view.cpp:5518-5545)
 - 6.3: a broken session shows Busy while an automatic recovery is owed (backoffs 5, 30, 120 s) and turns red only after three recoveries in ten minutes, not in the step it breaks (src/server/supervisor.cpp:555-557); fixed on main by #987
 - 6.3: Command-N has no pressed look: the tab keeps the old session's cursor until a state holds the new one (src/frame_host.cpp:1044-1054, :1919-1935); fixed on main by #996
