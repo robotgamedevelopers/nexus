@@ -17,7 +17,7 @@ using StepSeen = void (*)(int step, void* context);
 // called with each step the code completes, in the order it completes them: what the model walk records, so a step
 // the code skipped is a step missing from the trace.
 Status durable_replace_until(const std::string& path, const void* data, std::size_t size, int stop_after,
-                             StepSeen seen = nullptr, void* context = nullptr);
+                             StepSeen seen = nullptr, void* context = nullptr, bool executable = false);
 
 // The name of the temporary file durable_replace writes for `path`.
 std::string temp_path(const std::string& path);

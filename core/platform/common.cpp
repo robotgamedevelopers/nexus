@@ -17,8 +17,8 @@ const char* code_name(Code code) {
     return "unknown";
 }
 
-Status durable_replace(const std::string& path, const void* data, std::size_t size) {
-    return internal::durable_replace_until(path, data, size, 0);
+Status durable_replace(const std::string& path, const void* data, std::size_t size, bool executable) {
+    return internal::durable_replace_until(path, data, size, 0, nullptr, nullptr, executable);
 }
 
 Lock& Lock::operator=(Lock&& other) noexcept {

@@ -169,11 +169,24 @@ std::wstring parent_of(const std::wstring& path) {
     return dir;
 }
 
+// Flushes the directory `path` is in: opened with backup semantics, FlushFileBuffers commits NTFS's log, the entries
+// in it.
+Status flush_parent(const std::string& call, const std::wstring& path) {
+    const std::wstring wdir = parent_of(path);
+    if (wdir.empty()) return from_last(call + ": the directory it is in");
+    Handle dir(as_native(CreateFileW(wdir.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                     FILE_FLAG_BACKUP_SEMANTICS, nullptr)));
+    if (!dir.valid()) return from_last(call + ": open the directory to flush it");
+    if (!FlushFileBuffers(as_handle(dir.get()))) return from_last(call + ": flush the directory");
+    return Status{};
+}
+
 // FlushFileBuffers puts the temporary's bytes on stable storage. MoveFileExW's MOVEFILE_WRITE_THROUGH is documented
 // only for a move that copies, so the rename is made durable as on POSIX: the directory is opened (backup semantics)
 // and flushed, which commits NTFS's log, the rename in it.
 Status durable_replace_until(const std::string& path, const void* data, std::size_t size, int stop_after,
-                             StepSeen seen, void* context) {
+                             StepSeen seen, void* context, bool /*executable: Windows has no such bit*/) {
     const std::string call = "durable_replace " + path;
     std::wstring wpath, wtemp;
     Status s = file_path(call, path, wpath);
@@ -220,18 +233,27 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
         return r;
     }
     if (reached(rename_temp)) return stopped(rename_temp);
-    const std::wstring wdir = parent_of(wpath);
-    if (wdir.empty()) return from_last(call + ": the directory it is in");
-    Handle dir(as_native(CreateFileW(wdir.c_str(), GENERIC_READ | GENERIC_WRITE,
-                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                     FILE_FLAG_BACKUP_SEMANTICS, nullptr)));
-    if (!dir.valid()) return from_last(call + ": open the directory to flush it");
-    if (!FlushFileBuffers(as_handle(dir.get()))) return from_last(call + ": flush the directory");
+    s = flush_parent(call, wpath);
+    if (!s.ok()) return s;
     if (reached(sync_dir)) return stopped(sync_dir);
     return Status{};
 }
 
 }  // namespace internal
+
+Status durable_make_directory(const std::string& path) {
+    const std::string call = "durable_make_directory " + path;
+    std::wstring wpath;
+    if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a directory path");
+    while (wpath.size() > 1 && (wpath.back() == L'/' || wpath.back() == L'\\')) wpath.pop_back();
+    if (!CreateDirectoryW(wpath.c_str(), nullptr)) {
+        DWORD err = GetLastError();
+        if (err != ERROR_ALREADY_EXISTS) return refuse(code_for(err), err, call + ": CreateDirectory");
+        if (!is_directory(wpath)) return refuse(Code::exists, 0, call + ": something that is not a directory is there");
+    }
+    // Found or made, the parent is flushed: one that died between making it and this flush left the entry unflushed.
+    return internal::flush_parent(call, wpath);
+}
 
 Status read_file(const std::string& path, std::size_t limit, std::string& out) {
     const std::string call = "read_file " + path;
@@ -589,6 +611,13 @@ Status self_path(std::string& out) {
         }
         path.resize(path.size() * 2);
     }
+}
+
+native_handle standard_handle(int which) {
+    static const DWORD ids[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
+    if (which < 0 || which > 2) return invalid_handle;
+    HANDLE h = GetStdHandle(ids[which]);
+    return h == INVALID_HANDLE_VALUE ? invalid_handle : as_native(h);
 }
 
 // ---- Local connections: named pipes ----
