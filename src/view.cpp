@@ -5488,6 +5488,9 @@ struct Builder {
             items.pieces.back().count == 1;     // a whole item, not a long one
         declareItems(column, tab, items, atEnd, offset, viewport, columnInset, fromTop);
         lightMatches(tab, items);
+        // The column's last node once the transcript is declared: anything after it (a growing reply, "Compacting…", a
+        // problem, credits, sign-in feedback, a cut) stands on the AI's side, so the strip may not share its line.
+        const PrLayoutNode transcriptEnd = prLayoutNodeLastChild(tree, column);
         const bool drawnInItem = growingJoins && !items.declared.empty() &&
             items.declared.back().first + 1 == items.first.size();
         growingJoins = false;
@@ -5770,8 +5773,13 @@ struct Builder {
             // share (ui_style scanner_share_percent) takes a line of its own under them instead: the person's bubbles
             // go first, above it.
             const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
+            // The strip's row is reserved (Glenn, 2026-12-05: "Nothing should go under or over it, for AI text, bubbles
+            // or notifications"): it leaves the flow to share its line only with the person's bubbles on the right, so
+            // only when the last thing above it is the person's own message. Whatever was drawn after the transcript
+            // (a growing reply, "Compacting…", a problem, credits, sign-in feedback, a cut) ends the column on the AI's
+            // side, and the strip takes its own line under it, as it does under an AI reply.
             const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
-                (!growing || growing->empty()) && view.problem.empty() && (view.cut.empty() || view.cutTab != tab.id);
+                prLayoutNodeLastChild(tree, column) == transcriptEnd;
             const bool ownLine = fit.above && (pending || lastIsPerson);
             if (ownLine) {
                 personBubbles();

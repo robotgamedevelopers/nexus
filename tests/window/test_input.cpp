@@ -6028,6 +6028,85 @@ void compactionRunIsOneBubble() {
     }
 }
 
+// The knight rider bar's row is reserved (Glenn, 2026-12-05, with a screenshot of "Compacting…" under the lamps:
+// "Please don't put compacting underneath your knight rider bar. It should be above it. Nothing should go under or over
+// it, for AI text, bubbles or notifications..."): with the person's message last and the AI working, the strip shares
+// its line with the person's bubbles on the right; a notice drawn after the transcript ("Compacting…", out of credits,
+// sign-in feedback, a problem) stands above the strip, and no text or bubble in the column meets the lamps' row. With
+// no notice the person's message still shares the strip's line. Plant: lastIsPerson that ignores what was drawn after
+// the transcript (as it did for "Compacting…"), and the notice lies under the lamps.
+void nothingDrawsUnderTheScanner() {
+    enum class Notice { None, Compacting, Credits, SignIn, Problem };
+    for (const Notice notice : {Notice::None, Notice::Compacting, Notice::Credits, Notice::SignIn, Notice::Problem}) {
+        Harness h;
+        h.model.append(0, Entry{EntryKind::AI, "Working on it."});
+        h.model.append(0, Entry{EntryKind::Person, "Please compact."});
+        h.view.cursor = [](std::size_t) { return CursorState::Busy; };
+        h.view.compacting = [&](std::size_t) { return notice == Notice::Compacting; };
+        h.view.outOfCredits = [&](std::size_t) {
+            return notice == Notice::Credits ? std::optional<CreditsShown>{CreditsShown{0, "ada@example.com"}} : std::nullopt;
+        };
+        h.view.signInFeedback = [&](std::size_t) { return notice == Notice::SignIn ? std::string_view("Signing in…") : std::string_view(); };
+        if (notice == Notice::Problem) h.view.problem = "The prompt could not be sent.";
+        for (int i = 0; i < 3; ++i) h.frame();
+        // The strip: the column's last child, its lamps the row's children.
+        const PrLayoutNode strip = prLayoutNodeLastChild(h.tree, h.view.conversation);
+        CHECK(strip != kPrLayoutNodeNone && prLayoutNodeFirstChild(h.tree, strip) != kPrLayoutNodeNone);
+        if (strip == kPrLayoutNodeNone) continue;
+        PrRect bar{1e9f, 1e9f, -1e9f, -1e9f};
+        for (auto n = prLayoutNodeFirstChild(h.tree, strip); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n)) {
+            const PrRect b = h.bounds(n);
+            bar = {std::min(bar.left, b.left), std::min(bar.top, b.top), std::max(bar.right, b.right), std::max(bar.bottom, b.bottom)};
+        }
+        CHECK(bar.right > bar.left && bar.bottom > bar.top);
+        // Every text in the column outside the strip, and the box it is set in, clear of the lamps.
+        const auto meets = [&](const PrRect& r) {
+            return r.right - r.left > 0.5f && r.bottom - r.top > 0.5f &&
+                r.left < bar.right && r.right > bar.left && r.top < bar.bottom && r.bottom > bar.top;
+        };
+        int texts = 0;
+        std::vector<PrLayoutNode> stack;
+        for (auto n = prLayoutNodeFirstChild(h.tree, h.view.conversation); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n))
+            if (n != strip) stack.push_back(n);
+        while (!stack.empty()) {
+            const PrLayoutNode node = stack.back();
+            stack.pop_back();
+            if (prLayoutNodeKind(h.tree, node) == PrLayoutNodeKind_Text) {
+                ++texts;
+                const PrStringView t = prLayoutNodeText(h.tree, node);
+                for (PrLayoutNode box : {node, prLayoutNodeParent(h.tree, node)}) {
+                    if (!meets(h.bounds(box))) continue;
+                    std::fprintf(stderr, "nothingDrawsUnderTheScanner (notice %d): \"%.*s\" meets the bar\n",
+                        int(notice), int(t.size), t.data ? t.data : "");
+                    CHECK(false);
+                    break;
+                }
+            }
+            for (auto c = prLayoutNodeFirstChild(h.tree, node); c != kPrLayoutNodeNone; c = prLayoutNodeNextSibling(h.tree, c))
+                stack.push_back(c);
+        }
+        CHECK(texts >= 2);
+        const PrRect person = h.bounds(h.findText(h.window(), "Please compact."));
+        if (notice == Notice::None) {
+            // Beside it, on the person's message's line.
+            CHECK(person.top < bar.bottom && person.bottom > bar.top);
+        } else {
+            // Under the notice, which stands above it.
+            CHECK(person.bottom <= bar.top + 0.5f);
+            const char* words = notice == Notice::Compacting ? "Compacting…" : notice == Notice::Credits ? "Out of credits" :
+                notice == Notice::SignIn ? "Signing in…" : "The prompt could not be sent.";
+            const PrLayoutNode shown = h.findText(h.window(), words);
+            CHECK(shown);
+            // Its whole row in the column, the bubble and all, above the lamps.
+            PrLayoutNode row = shown;
+            while (row != kPrLayoutNodeNone && prLayoutNodeParent(h.tree, row) != h.view.conversation)
+                row = prLayoutNodeParent(h.tree, row);
+            CHECK(row != kPrLayoutNodeNone);
+            if (row != kPrLayoutNodeNone) CHECK(h.bounds(row).bottom <= bar.top + 0.5f);
+        }
+    }
+}
+
 // transcript_style.compaction is read from the profile: its colours (oklch or #rrggbb) and its two lines of words; a
 // field left out keeps the default, and a malformed one is refused with the reason.
 void compactionStyleIsPolicy() {
@@ -13473,6 +13552,7 @@ const InputCase kInputCases[] = {
     {"switchRunIsOneBubble", [] { switchRunIsOneBubble(); }},
     {"compactionBubble", [] { compactionBubble(); }},
     {"compactionRunIsOneBubble", [] { compactionRunIsOneBubble(); }},
+    {"nothingDrawsUnderTheScanner", [] { nothingDrawsUnderTheScanner(); }},
     {"compactionStyleIsPolicy", [] { compactionStyleIsPolicy(); }},
     {"noAttentionDotOnTabs", [] { noAttentionDotOnTabs(); }},
     {"driverErrorShowsItsDetailOneClickAway", [] { driverErrorShowsItsDetailOneClickAway(); }},
