@@ -34,7 +34,7 @@ guess. It tells the AI and the sender that the message may have arrived.
    by tar `--exclude-caches`, borg and restic `--exclude-caches`), plus the exclusion in nexus's backup docs. A
    whole-machine restore therefore has no binding.
 3. **A store opens writable only if** a binding on this machine matches its GUID and path, its last record is not
-   `retired`, and its `next` check passes (1.2). Otherwise it opens **read-only**, one outcome everywhere. A
+   `retired` (unless it is mid-activation, 0.4), and its `next` check passes (1.2). Otherwise it opens **read-only**, one outcome everywhere. A
    read-only store keeps the GUID, says `read-only` in `who` and `/info`, and never mints, delivers, moves mail or
    fires timers.
 4. **Retire and take-home.**
@@ -42,10 +42,18 @@ guess. It tells the AI and the sender that the message may have arrived.
      capability** in its excluded binding directory: a random handover id, the store path, and the machine id.
    - **Retire.** The old home server's last act is a `retired` record naming exactly one target: its `next`, the
      target's machine id and store path, and that handover id. The same act deletes the old binding.
-   - **Take.** `nexus-server take-home` keeps the GUID only where a capability on this machine matches the marker. It
-     writes and fsyncs the binding, recording that the handover id was consumed, then deletes and fsyncs the
-     capability. If a crash leaves both files, the next open deletes the capability, because the binding says it was
-     consumed.
+   - **Take.** `nexus-server take-home` keeps the GUID only where a capability on this machine matches the marker.
+     Activation is four durable steps, each fsynced, in this order:
+     1. mark the capability consumed;
+     2. write the binding, recording the consumed handover id;
+     3. append an `activated` record, with the handover id, to the journal;
+     4. delete the capability.
+   - **Restart mid-activation.** An open on this machine finishes that exact activation, idempotently, before it
+     serves anything. A consumed capability with no binding resumes at step 2. A store whose last record is `retired`,
+     with a binding that records this marker's handover id as consumed, is **mid-activation, not retired**, and step 3
+     is appended. A leftover capability whose handover id is already activated is deleted. After step 4 the store
+     opens as an ordinary home store, before its first mint too. `take-home` on a store already activated here
+     answers "already home" and changes nothing, so a repeat never rotates the GUID.
    - **Otherwise a new GUID.** With no matching capability, `take-home` mints a **new** GUID (1.4). That covers a
      replayed copy of the retired snapshot, a second copy, and the same machine and path after the binding
      directory is lost. The capability is never in a backup or a store copy, so replaying a snapshot cannot bring
@@ -187,8 +195,8 @@ question 3):
 | record | fields |
 |---|---|
 | A2 install record | `server_guid`, `predecessors [](guid, next)`, `next_ai_uid` |
-| handover capability (file in the binding directory, never in the store) | handover id, store path, machine id |
-| journal | `retired`: `next`, target machine id and path, handover id, time |
+| handover capability (file in the binding directory, never in the store) | handover id, store path, machine id, `consumed` |
+| journal | `retired`: `next`, target machine id and path, handover id, time; `activated`: handover id, time |
 | home binding (file, not in the store) | GUID, machine id, store path, high-water `next`, consumed handover id |
 | `Snapshot` | `next_session` (exists) |
 | A2 AI record | `ai_uid`, `removed` |
@@ -217,7 +225,8 @@ every store, and its accepts become visible late.
 - **Actions:** `Open`, `Name`, `AddAI`, `RemoveAI`, `RosterAdd`, `Send`, `Reply`, `SetTimer`, `Fire`, `Take`,
   `Offer` (two offers may race), `EndProcess`, `VendorAccept` (can fire after `EndProcess`), `VendorFence`,
   `MakeVisible`, `RecordTurn`, `Reconcile`, `MarkUnknown`, `Archive`, `Load`, `Compact`, `Swap`, `Retire`, `Copy`,
-  `ReplayMarker`, `PrepareHome`, `LoseBindingDir`, `RestoreMachine` (a whole machine, without its binding),
+  `ReplayMarker`, `PrepareHome`, the four activation steps (`ConsumeCap`, `WriteBinding`, `AppendActivated`,
+  `DeleteCap`), `RepeatTakeHome`, `LoseBindingDir`, `RestoreMachine` (a whole machine, without its binding),
   `OpenStore`, `TakeHome`, and `Crash` between any two writes. `Reconcile` may fire late, after `Archive`, a change
   of continuing session, or `RemoveAI`.
 - **Invariants:**
@@ -237,6 +246,8 @@ every store, and its accepts become visible late.
   - `UsedOnlyCommitted`.
   - `OneHandover`: a retired GUID is kept at most once, and only where a matching capability was consumed.
   - `NoOfferToArchived`: no message is ever offered in an archived session.
+  - `ActivationCompletes` (liveness, with `OpenStore` fair): a store whose capability was consumed is eventually
+    writable under the same GUID, and is never stuck read-only or given a new GUID by a restart or a repeated take.
   - `RemovedInert`: a removed AI gets no new message, timer or Load.
 - **Liveness** (with the fair actions): every inbox message is eventually taken; every pending attempt of a capable
   driver whose vendor session is reachable is eventually settled; every timer eventually fires.
@@ -246,6 +257,8 @@ every store, and its accepts become visible late.
   - A retry after `EndProcess` without `VendorFence`, or any retry by an incapable driver, breaks `OneTurn`.
   - A reconcile while the previous driver still runs breaks `OneDriver`.
   - A late negative offered back to the archived session breaks `NoOfferToArchived`.
+  - An activation with no `activated` record, or an open that treats a retired-last store with a consumed binding as
+    retired, breaks `ActivationCompletes`. A repeated take that mints breaks `IdOnce` through `predecessors` churn.
   - A same-GUID `TakeHome` that trusts a `used_handovers` list kept in the store, rather than the capability, breaks
     `IdOnce` when the original snapshot is replayed after the binding directory is lost.
   - A `retired` store that opens writable, a `TakeHome` off the named target, a replayed marker, a binding carried
@@ -264,8 +277,10 @@ every store, and its accepts become visible late.
   - a crash between the store commit and the binding update;
   - two copies racing `take-home`;
   - the same machine and path after a take, then a mint, then loss of the binding directory, then a replay of the
-    original retired snapshot (it must take a new GUID), and a crash between writing the binding and deleting the
-    capability;
+    original retired snapshot (it must take a new GUID);
+  - a restart after each activation step (capability consumed, binding written, `activated` appended, capability
+    deleted), including after the final cleanup but before any mint, each opening writable under the same GUID, and
+    a repeated `take-home` at each point answering "already home";
   - a late negative after archive, after a change of continuing session, and after `RemoveAI` with no `Load`;
   - a whole-machine restore.
 
