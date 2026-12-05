@@ -107,6 +107,7 @@
 #include "board.h"
 #include "paste_read.h"
 #include "client_home.h"
+#include "client_home_keep.h"
 #include "client_lock.h"
 #include "client_restart.h"
 #include "client_lock_platform.h"
@@ -230,11 +231,8 @@ struct App {
     unsigned bench = 0;     // with --bench, frames to draw back to back before stopping
     FrameStats stats;
     FrameTrace frameTrace;
-    // Kept across launches (tab_order.h); a screenshot keeps nothing. The terminal tabs reopened at launch, by Tab::id,
-    // with the directory each starts in, are opened with the window.
-    bool keep = false;
-    const TabOrderStore* terminalStore = nullptr;
-    const TabOrderStore* selectionStore = nullptr;
+    // The terminal tabs reopened at launch (client_home_keep.h), by Tab::id, with the directory each starts in, are
+    // opened with the window.
     std::vector<std::pair<std::size_t, std::string>> reopen;
     std::atomic<bool> browserMissing{false};   // the opener's thread found no browser (url_opener.h unopened)
     std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
@@ -1787,51 +1785,21 @@ int nexusClientMain(int argc, char** argv) {
         else
             std::fprintf(stderr, "nexus: %s\n", machines.error.c_str());
     }
-    // The order the person last left the AI tabs in (tab_order.h), which the server's AIs take as they arrive.
-    // The stores of what the window keeps across launches are each a file in its home, which a screenshot of a state
-    // file never reads. They are read here, before the window shows, and written by the writer's thread, so that no
-    // frame waits on the disk; the writer makes every waiting write before nexus exits.
+    // What the window keeps across launches (client_home_keep.h): the AIs' order, the layout, the selected tab, the
+    // terminals, the text scale, hide mode, and the server's kept drafts and held messages, each a file in its home,
+    // which a screenshot of a state file never reads. They are read here, before the window shows, and written by the
+    // writer's thread, so that no frame waits on the disk; the writer makes every waiting write before nexus exits.
     static StoreWriter writer;
-    static TabOrderStore order;
-    static TabOrderStore terminalStore;
-    static TabOrderStore selection;
-    static TabOrderStore scale;
-    static TabOrderStore hideStore;
-    static KeptDraftsStore keptDrafts;
-    static ComposerStore composerStore;
-    std::vector<std::string> savedOrder;
-    sync::KeptDrafts kept;
-    bool keptReadable = false;
-    std::map<std::string, Composer> composers;
-    bool composersReadable = false;
+    static ClientHome clientHomeKept;
+    const bool live = shot == nullptr;
     if (!fromState) {
-        order = writer.wrap(fileTabOrderStore());
-        terminalStore = writer.wrap(fileTerminalsStore());
-        selection = writer.wrap(fileSelectedTabStore());
-        scale = writer.wrap(fileTextScaleStore());
-        hideStore = writer.wrap(fileHideModeStore());
-        keptDrafts = writer.wrap(fileKeptDraftsStore());
-        composerStore = writer.wrap(fileComposerStore());
-        std::string orderWarning;
-        savedOrder = loadTabOrderNames(order, &orderWarning);
-        if (!orderWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", orderWarning.c_str());
-        // The drafts kept for this window's server only: a draft goes back to an AI of that name on that server.
-        if (server != nullptr && keptServer(server)) {
-            std::string keptWarning;
-            kept = loadKeptDrafts(keptDrafts, server, &keptReadable, &keptWarning);
-            if (!keptWarning.empty())
-                std::fprintf(stderr, "nexus: %s\n", keptWarning.c_str());
-            // Every AI tab's held message and draft as the last window on this server left them (tab_order.h
-            // ComposerKeeper), given back as each AI's tab arrives.
-            std::string composerWarning;
-            composers = loadComposers(composerStore, server, &composersReadable, &composerWarning);
-            if (!composerWarning.empty())
-                std::fprintf(stderr, "nexus: %s\n", composerWarning.c_str());
-        } else if (server != nullptr) {
-            std::fprintf(stderr, "nexus: the server \"%s\" holds a space or a control character, so the drafts of "
-                "AIs taken off it are kept in this window only, until it quits\n", loggable(server).c_str());
-        }
+        clientHomeKept.openStores(writer, home);
+        ClientHomeRead what;
+        what.layout = live;
+        what.tabGiven = tabGiven;
+        what.terminals = live;
+        if (server != nullptr) what.server = server;
+        for (const std::string& line : clientHomeKept.read(what)) std::fprintf(stderr, "nexus: %s\n", line.c_str());
     }
     // What the window being restarted showed (client_restart.h): its drafts are given back with the kept ones (once
     // each), and the file goes once read.
@@ -1841,7 +1809,7 @@ int nexusClientMain(int argc, char** argv) {
         std::string text, why;
         RestartState saved;
         if (fileTabOrderStore(path).read(&text, &why) && parseRestartState(text, &saved, &why)) {
-            carryRestartDrafts(&kept, saved.drafts);
+            carryRestartDrafts(&clientHomeKept.keptDrafts(), saved.drafts);
             restored = std::move(saved);
         } else if (!why.empty()) {
             std::fprintf(stderr, "nexus: %s could not be restored (%s)\n", path.c_str(), why.c_str());
@@ -1861,39 +1829,19 @@ int nexusClientMain(int argc, char** argv) {
         if (!tabGiven) tab = model.active() + 1;
     }
 #endif
-    const bool live = shot == nullptr;
-    TabOrderStore layoutStore;
-    SavedLayout savedLayout;
-    bool haveLayout = false;
-    bool layoutReadable = true;
-    if (live) {
-        layoutStore = writer.wrap(fileLayoutStore());
-        std::string text, error;
-        if (layoutStore.read(&text, &error)) {
-            haveLayout = parseLayout(text, &savedLayout);
-            if (!haveLayout) error = "unrecognized or malformed layout";
-        }
-        if (!error.empty()) {
-            layoutReadable = false;
-            std::fprintf(stderr, "nexus: %s could not be restored (%s); leaving the file in place\n",
-                         layoutStore.where.c_str(), error.c_str());
-        }
-    }
-    TabLayout layout(std::move(savedLayout));
-    if (tabGiven) layout.personSelected();
+    // The terminals the window reopens: the saved layout's, or where there is none, the terminals' file's.
     std::vector<std::pair<std::size_t, std::string>> reopen;
+    const bool haveLayout = clientHomeKept.kept().haveLayout;
     if (haveLayout) {
+        TabLayout& layout = clientHomeKept.layout();
         reopen = layout.reopenTerminals(model);
         const auto savedTerminals = std::count_if(layout.saved().tabs.begin(), layout.saved().tabs.end(),
             [](const auto& row) { return row.key.starts_with("terminal:"); });
         if (static_cast<std::size_t>(savedTerminals) > reopen.size())
             std::fprintf(stderr, "nexus: the saved layout contains %zu terminals; reopening the first %zu\n",
                          static_cast<std::size_t>(savedTerminals), reopen.size());
-    } else if (live) {
-        std::string terminalsWarning;
-        for (const std::string& dir : loadTerminals(terminalStore, &terminalsWarning))
-            reopen.emplace_back(model.add_terminal(), dir);
-        if (!terminalsWarning.empty()) std::fprintf(stderr, "nexus: %s\n", terminalsWarning.c_str());
+    } else {
+        for (const std::string& dir : clientHomeKept.kept().terminals) reopen.emplace_back(model.add_terminal(), dir);
     }
     App a;  // Destroy the embedded VM before process-level thread-local teardown.
 #if defined(__linux__)
@@ -1922,16 +1870,15 @@ int nexusClientMain(int argc, char** argv) {
             if (!note.log.empty()) std::fprintf(stderr, "nexus: %s\n", note.log.c_str());
             if (!note.transcript.empty()) a.view.problem = note.transcript;
         }
-        a.host.layout = std::move(layout);
-        a.host.layoutStore = layoutReadable ? &layoutStore : nullptr;
-        a.view.restoreTabLayout = [&a] {
-            if (!a.view.windowApp.layoutGeneration) return;
-            a.host.groupPolicyReady = true;
-            a.host.restoreLayout();
-        };
         a.view.windowApp.update(*a.view.application, "dashboard", {}, false, false, 0, model.tab_count(), {});
         model.set_tab_groups(a.view.windowApp.groups);
         model.select_tab(savedTabPosition(model, SavedTab{}));
+        // The client home kept (client_home_keep.h): the AI strip, the layout, the text scale (the policy's range,
+        // now in) and hide mode, and each change of them, the selected tab, the terminals, the kept drafts and every
+        // AI tab's held message and draft saved as it happens, so a quit of any kind leaves them saved. A screenshot
+        // saves nothing. A saved AI's tab is selected when the server's AIs arrive; until then nothing overwrites it.
+        clientHomeKept.keep(a.host, false);
+        a.reopen = std::move(reopen);
         a.view.restoreTabLayout();
         if (haveLayout && !tabGiven) tab = model.active() + 1;
     }
@@ -1946,15 +1893,7 @@ int nexusClientMain(int argc, char** argv) {
     // selected once the server's AIs arrive (sync/ai_strip.h). A --tab past the tabs there at launch, with a
     // server, is judged once the server's AIs have arrived (below, after the link starts). A screenshot without
     // --tab uses the state file's primary chat when present, or the first tab.
-    SavedTab savedTab;
-    bool savedSelection = haveLayout && !a.host.layout.saved().selected.empty();
-    if (!tabGiven && live && !haveLayout) {
-        std::string selectionWarning;
-        savedTab = loadSavedTab(selection, &selectionWarning, &savedSelection);
-        if (!selectionWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", selectionWarning.c_str());
-        tab = savedTabPosition(model, savedTab) + 1;
-    }
+    if (!tabGiven && live && !haveLayout) tab = savedTabPosition(model, clientHomeKept.kept().savedTab) + 1;
     const bool tabWaits = sync::tabWaitsForAIs(tabGiven, server != nullptr, tab, model.tab_count());
     if ((model.tab_count() != 0 || tabGiven) && !tabWaits) {
         if (tab < 1 || !model.select_tab(tab - 1)) {
@@ -1973,61 +1912,10 @@ int nexusClientMain(int argc, char** argv) {
     // Escape hides the overlay, as the hotkey does; a normal window has nothing to hide.
     if (a.overlay)
         a.view.hide = [&a] { carryOut(a, a.rules.escape(overlayVisible(a))); };
-    // The AIs' order is saved as the person moves a tab, once the server's AIs are in the strip: a move before
-    // them (a terminal's) leaves the saved order as it was.
-    if (!fromState) {
-        a.view.moved = [&a] {
-            a.host.keepTerminals();
-            if (!a.host.strip.taken()) {
-                return;
-            }
-            std::string error;
-            if (!saveTabOrder(order, model, &error))
-                std::fprintf(stderr, "nexus: %s\n", error.c_str());
-        };
-    }
-    // Each change of the selected tab, and of the terminal tabs, is saved as it happens, so a quit of any kind leaves
-    // them saved. A screenshot saves nothing.
-    // A saved AI's tab is selected when the server's AIs arrive; until then nothing overwrites it. The drafts
-    // kept for AIs without a tab are saved as they change, unless their file did not read (tab_order.h).
-    const bool waitForSaved = live && server != nullptr && savedTab.kind == TabKind::AI;
-    a.host.strip = sync::AIStrip(std::move(savedOrder), waitForSaved ? savedTab.name : std::string(),
-        std::move(kept));
-    if (tabGiven || (savedSelection && !waitForSaved)) a.host.strip.personSelected();
-    if (live) {
-        a.host.keep = true;
-        a.host.terminalStore = &terminalStore;
-        a.host.selectionStore = &selection;
-        a.host.keptStore = keptReadable ? &keptDrafts : nullptr;
-        a.host.composers = ComposerKeeper(std::move(composers));
-        a.host.composerStore = composersReadable ? &composerStore : nullptr;
-        a.reopen = std::move(reopen);
-        a.view.selected = [&a] { a.host.personSelected(); };
-    }
-    // The text scale the person last chose, applied at the first frame, and each change saved as it is applied. A
-    // screenshot draws at the default scale and saves nothing.
-    if (live) {
-        std::string scaleWarning;
-        a.view.askedTextSteps = loadTextScale(scale, -a.view.windowApp.surface.ui.stepsDown(), a.view.windowApp.surface.ui.stepsUp(), &scaleWarning,
-            a.view.windowApp.surface.ui.defaultSteps(false));
-        if (!scaleWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", scaleWarning.c_str());
-        a.view.scaled = [&a] {
-            std::string error;
-            if (!saveTextScale(scale, a.look.textSteps, &error))
-                std::fprintf(stderr, "nexus: %s\n", error.c_str());
-        };
-        // Hide mode (Command-H, docs/policy.md "Hide mode"): on unless the person last turned it off, and each change
-        // saved as it is made. A screenshot shows every entry and saves nothing.
-        std::string hideWarning;
-        a.view.hideMode = loadHideMode(hideStore, &hideWarning);
-        if (!hideWarning.empty())
-            std::fprintf(stderr, "nexus: %s\n", hideWarning.c_str());
-        a.view.hideModeChanged = [&a] {
-            std::string error;
-            if (!saveHideMode(hideStore, a.view.hideMode, &error))
-                std::fprintf(stderr, "nexus: %s\n", error.c_str());
-        };
+    // A screenshot's strip: the state file's AIs, or the saved order; it keeps nothing.
+    if (!live) {
+        a.host.strip = clientHomeKept.strip();
+        if (tabGiven) a.host.strip.personSelected();
     }
     a.host.hitch = &a.hitch;
     a.restartFrom = std::move(restartFrom);

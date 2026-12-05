@@ -324,6 +324,8 @@ for line in sys.stdin:
         assert p["sessionId"] == session and isinstance(p["commandId"], str) and isinstance(p["reason"], str)
         with open(home / "closed.jsonl", "a") as f:
             f.write(json.dumps(p["subagentId"]) + "\n")
+        with open(home / "close-reasons.jsonl", "a") as f:
+            f.write(json.dumps(p["reason"]) + "\n")
         result = {"commandId": p["commandId"], "status": "accepted"}
     elif m == "mcpServer/reconnect" and mode == "muse":
         # The driver's answer to a forfeit (tool_link): recorded for the test; refused while reconnect-refuse exists.
@@ -396,6 +398,9 @@ for line in sys.stdin:
             began = False
         texts = [x["text"] for x in parts if x.get("type") == "text"]
         prompt = texts[-1].split(" incoming/")[0]
+        if prompt.startswith("(nexus: if Antigravity told you"):
+            # The driver's note on agy's restart notice (backends.reload_note), ahead of the server's prompt.
+            prompt = prompt.split("\n\n", 1)[1]
         assert prompt in ("Example?", "hold", "hold-tool", "steer-wait", "steer-refuse") or (home / "any-prompt").exists()
         prompts += 1
         # The pasted images given with the prompt, as the harness took them, and the text it read.

@@ -85,7 +85,9 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // Action.opening reads through: an older server skips it, shows Command-N's opening prompt as the person's entry and
 // names the session from it (the window then labels it from the prompts it holds, past that one), and an older window
 // leaves it false.
-constexpr std::uint64_t kSchemaBuild = 0x5725ee0ee854c38eull;
+// SessionInfo.clean (a session with nothing in it yet but notices, docs/formats.md "Clean sessions") reads
+// through: an older window skips it and asks before it archives; an older server leaves it false.
+constexpr std::uint64_t kSchemaBuild = 0xd14ed5c1f4d38f87ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
 // the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from

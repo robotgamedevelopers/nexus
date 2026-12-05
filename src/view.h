@@ -712,6 +712,7 @@ struct View {
     std::vector<PrLayoutNode> sessionInfoLabels, sessionInfoValues;
     std::string lastHighlightedAccount;
     uint64_t tabGroupGeneration = 0;
+    uint64_t policyRefusals = 0;               // WindowApplication::refusals as last said on screen (View::problem)
     uint64_t draggingTab = 0;
     std::function<std::string(const std::string& service, const std::string& text)> requestService;
     std::string extensionProblem;
@@ -764,9 +765,9 @@ struct View {
     // shownSession names the session the tab in front shows (0 for none, or the primary's), for Command-W's modal.
     std::function<std::uint64_t()> shownSession;
     std::function<void(std::uint64_t)> archiveSession;
-    // Whether the window can tell that session `id` of the tab in front holds nothing yet: every entry it holds of its
-    // transcript is a notice, from its first, and nothing is queued (sync::SessionView). False when it cannot tell (not
-    // in the state, or its transcript's start not held); unset, always false. For Command-W's no-question archive.
+    // Whether session `id` of the tab in front holds nothing yet, as far as the state tells (sync::archivesWithoutAsking:
+    // the server holds it clean, or every entry from its transcript's start is a notice and nothing is queued). False
+    // when it cannot tell (not in the state); unset, always false. For Command-W's no-question archive.
     std::function<bool(std::uint64_t)> sessionLooksClean;
     // Command-W on a new session's page the server has not made yet: closed at once (FrameHost); false for none.
     std::function<bool()> closeNewSession;

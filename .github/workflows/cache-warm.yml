@@ -9,7 +9,7 @@
 # build. Slots that named no runner were placed by GitHub, which promises nothing: idle runners took several slots each
 # and others none (amd-3-2 took four of six, run 46542756324), and on 2026-12-03 linux-window ran cold on vision-1 (2 min
 # 0 s) and on #816's runner (cut at 2 minutes). The list is the nexus-pr Linux runners of nova-config's machine records
-# (amd-1, amd-2 and amd-3, 2 each; vision, 8). A runner added to or taken from nexus is added to or taken from this list
+# (amd-1, amd-2 and amd-3, 2 each; vision, 8; intel, 2; hetzner2, 4), with captain's. A runner added to or taken from nexus is added to or taken from this list
 # in the same change, or its job queues with no runner to take it. Each job checks that it ran on the runner it names.
 # macOS (the macbook, 3) and Windows (captain, 2) still take slots by label. The Tailscale shim's key directory is per
 # machine (tailscale.yml, prime).

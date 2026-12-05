@@ -83,7 +83,7 @@ constexpr PrColor kBackground = rgb(0x181818);
 // The overlay window (macOS, the default; --windowed gives a normal opaque window instead): borderless, over the whole
 // screen that has the pointer (menu bar included), above other apps and their fullscreen Spaces, shown and hidden by a
 // global hotkey, in the manner of iTerm2's hotkey window.
-constexpr float kOverlayOpacity = 0.60f;    // alpha of the window background; what is behind shows through, dimmed
+constexpr float kOverlayOpacity = 1.0f;     // alpha of the window background: fully opaque (Glenn, 2026-12-04: "100% opacity the end. go.")
 constexpr float kOverlayStripFill = 1.0f;     // alpha of the tab strip's fill over that background
 // Command and Option, by key position, so that the overlay's keys are the same on every keyboard (AGENTS.md): Command
 // is the key directly left of the space bar, which is Command on a Mac and Alt on a PC keyboard (never Control, which
