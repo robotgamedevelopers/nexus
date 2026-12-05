@@ -161,8 +161,8 @@ int main() {
     auto all = commands(host);
     // /load sits in Conversation after Command-L's row (Glenn, 2026-12-05: "cmd-L and /load are the same!").
     // /help is listed first, in Essentials, since the help key went (2026-12-05).
-    const std::vector<std::string> listed{"/help", "/quiet", "/loud", "/load", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
-                                          "/model", "/effort", "/logout", "/usage", "/update", "/agents", "/info"};   // Sound: column one
+    const std::vector<std::string> listed{"/help", "/update", "/quiet", "/loud", "/load", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
+                                          "/model", "/effort", "/logout", "/usage", "/agents", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)
         for (const auto& c : all) std::fprintf(stderr, "listed: %s\n", c.c_str());

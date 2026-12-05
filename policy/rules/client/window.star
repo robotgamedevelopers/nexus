@@ -411,7 +411,7 @@ _HELP_SECTIONS = [
 _HELP_GROUPS = [
     {"title": "Essentials", "items": ["overlay", "escape", "/help", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
+     "items": ["model", "effort", "/update", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
                "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page",
                "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
                "find_bar_close"]},
@@ -425,7 +425,7 @@ _HELP_GROUPS = [
                "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
-    {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/update", "/agents", "/info"]},
+    {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
 ]
 
 # The sheet's look and layout (docs/ui-configuration.md, "The help sheet"). Sizes are points at the reference window,
