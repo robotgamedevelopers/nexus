@@ -102,6 +102,7 @@ struct Driver {
     std::vector<std::uint64_t> waiting_goals{};
     bool goal_turn = false;
     std::vector<std::uint64_t> queued_goals{};
+    std::vector<std::string> turn_mail{};   // the Nexus AIs' messages written in the open turn (tag 0xAA)
     bool operator==(const Driver&) const = default;
 };
 

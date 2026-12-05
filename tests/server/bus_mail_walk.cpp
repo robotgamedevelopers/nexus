@@ -21,7 +21,7 @@
 //   end                bo's turn ends
 //   restart            the server restarts with bo's turn open: the store is opened again under a new hub, and bo's
 //                      supervisor is made again over its state as Drivers::startSession makes it, after
-//                      Hub::putBackCutTurn; the turn it opens first to tell bo to go on carries no message, and is run
+//                      Hub::cutTurnMail; the turn it opens first to tell bo to go on carries no message, and is run
 //                      to its end within the next `hello` (the model has no such turn)
 // The driver's own steps that change none of that (an idle driver exiting, the next start) are not records.
 //
@@ -255,6 +255,10 @@ private:
     // Drivers::run's part for the hub: each text written is delivered (Hub::busWritten), and a start that failed with
     // messages waiting met them (Hub::busWakeFailed).
     void took(const Output& o) {
+        // What Drivers::changes keeps of the step in the store, with the turn's messages (Hub::turnMailAfter).
+        DriverState next = sup_->state();
+        next.turnMail = Hub::turnMailAfter(committed_, next, o.busWritten);
+        committed_ = std::move(next);
         for (const auto& text : o.busWritten) {
             const auto ids = idsIn(text);
             if (ids.size() > 1) batched_ = true;
@@ -266,7 +270,7 @@ private:
                                       text.compare(line + 7, 2, "20") == 0 ? "sent" : "arrival";
                 written_.push_back(number(id));
             }
-            if (!untracked_) hub_->busWritten(bo_, text, sup_->state().openTurn);
+            if (!untracked_ && !hub_->busWritten(bo_, text)) fail("the store refused a delivered mark");
         }
         const bool failed = std::any_of(o.effects.begin(), o.effects.end(),
                                         [](const Effect& e) { return !e.problemCode.empty(); });
@@ -464,11 +468,11 @@ private:
     }
 
     // The server restarts with bo's turn open: what the store holds is opened again under a new hub, and bo's
-    // supervisor is made again over its state (as committed: the walk's supervisor is the store's driver state), as
-    // Drivers::startSession makes it: Hub::putBackCutTurn first, then the supervisor, which cuts the turn.
+    // supervisor is made again over its state as committed (committed_), as Drivers::startSession makes it:
+    // Hub::cutTurnMail and Hub::putBack first, then the supervisor, which cuts the turn.
     void restart() {
         ++restarts_;
-        DriverState state = sup_->state();
+        DriverState state = committed_;
         std::string why;
         hub_.reset();
         if (!ds_.open(fs_, "store", &why, {})) fail("open again: " + why);
@@ -476,7 +480,13 @@ private:
         hub_->useAccounts(registry_, nullptr);
         hub_->goalsWith([this] { return clock_; });
         hub_->reportSignedIn("w", signedIn_);
-        if (!keepCut_) hub_->putBackCutTurn(bo_, state, isServerPrompt);
+        if (!keepCut_) {
+            const auto cut = hub_->cutTurnMail(bo_, state);
+            if (!cut) fail("the store refused a step of the cut turn");
+            std::vector<std::string> replay;
+            for (const auto& c : *cut) replay.push_back(Hub::replayPrompt(c.prompt));
+            Hub::putBack(state, replay, isServerPrompt);
+        }
         Output o;
         sup_.emplace(config(), state, now_, &o);
         took(o);
@@ -517,6 +527,7 @@ private:
     std::size_t writtenBefore_ = 0;
     std::uint64_t openBefore_ = 0;
     Output pending_;
+    DriverState committed_;     // the supervisor's state as the store would hold it, with the open turn's messages
     std::string giving_;
     bool pendingBus_ = false;
     View view_;

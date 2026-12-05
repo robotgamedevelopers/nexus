@@ -56,8 +56,8 @@
 (*                                                                         *)
 (* A restart (Crash) cuts the open turn: each message written in it goes   *)
 (* back to wait, ahead of what waits and in its order, and its id says     *)
-(* queued until it is written again (Hub::putBackCutTurn, called by        *)
-(* Drivers::startSession before the supervisor recovers the cut turn).     *)
+(* queued until it is written again (Hub::cutTurnMail, from the turn's    *)
+(* messages kept in the record that opened it; Drivers::startSession).    *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -211,7 +211,7 @@ End == /\ turn /\ turn' = FALSE /\ clean' = (Fault # "kill") /\ inTurn' = <<>>
 
 \* A real restart or crash: the open turn is cut and the harness ends unclean. What was written in the cut turn may
 \* never have reached the driver (written to the store before the flush, given to the driver after it): it goes back to
-\* wait, ahead of what waits, and is queued again until a turn writes it again (Hub::putBackCutTurn).
+\* wait, ahead of what waits, and is queued again until a turn writes it again (Hub::cutTurnMail).
 Crash == /\ crashes < MaxCrashes /\ crashes' = crashes + 1 /\ turn' = FALSE /\ clean' = FALSE
          /\ cutOnly' = cutOnly \cup Range(inTurn) /\ inTurn' = <<>>
          /\ IF Fault = "keepCut"

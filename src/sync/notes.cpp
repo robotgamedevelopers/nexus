@@ -326,12 +326,23 @@ std::string dropWakeGone(Notes& notes, const std::string& id, std::uint64_t now,
     }
     const std::string what = gone.every == 0 ? "timed message " : "timer (every " + durationText(gone.every) + ", key " +
                                                                       gone.key + ") ";
-    Wake w{numbered(notes, "nw-"), kNexusAuthor, gone.author, now, now,
-           "Your " + what + gone.id + " to " + gone.to + " was dropped",
-           "Your " + what + gone.id + " to " + gone.to + " (\"" + subject + "\") was dropped, undelivered: " + gone.to +
-               " is no longer an AI of this nexus. Nothing of it will come again; set it anew to another AI if it is "
-               "still wanted.",
-           {}, 0, 0, 0};
+    return postNexusNote(notes, gone.author, "Your " + what + gone.id + " to " + gone.to + " was dropped",
+                         "Your " + what + gone.id + " to " + gone.to + " (\"" + subject + "\") was dropped, undelivered: " +
+                             gone.to + " is no longer an AI of this nexus. Nothing of it will come again; set it anew "
+                             "to another AI if it is still wanted.",
+                         now);
+}
+
+std::string postNexusNote(Notes& notes, const std::string& to, const std::string& subject, const std::string& body,
+                          std::uint64_t now) {
+    std::string text = body;
+    if (characters(subject) + characters(text) > kMaxNoteChars) {
+        std::size_t cut = std::min(text.size(), kMaxNoteChars > characters(subject) + 3 ?
+                                                    kMaxNoteChars - characters(subject) - 3 : std::size_t{0});
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
+        text = text.substr(0, cut) + "...";
+    }
+    Wake w{numbered(notes, "nw-"), kNexusAuthor, to, now, now, subject, text, {}, 0, 0, 0};
     notes.wakes.push_back(w);
     return w.id;
 }

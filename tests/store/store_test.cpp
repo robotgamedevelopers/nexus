@@ -1780,6 +1780,34 @@ void test_instance() {
     }
 }
 
+// The open turn's messages (Driver::turn_mail, the trailing tag 0xAA): kept in a SetDriver record and in a snapshot,
+// through a crash; a record without it reads none.
+void test_turn_mail() {
+    for (const bool compact : {false, true}) {
+        StoreOptions options;
+        if (compact) options.compact_bytes = 1;
+        MemFs fs;
+        {
+            Opened o = open_store(fs, options);
+            CHECK_OK(o.st);
+            CHECK_OK(o.s->commit(1, made("ada")));
+            Change d = setDriver(3, 2, "s-1", {});
+            d.driver.working = true;
+            d.driver.turn_mail = {"nx-1-aa", "nx-1-bb"};
+            CHECK_OK(o.s->commit(1, std::vector<Change>{d}));
+        }
+        fs.crash(fs.plan_all(false));
+        {
+            Opened o = open_store(fs, options);
+            CHECK_OK(o.st);
+            CHECK(o.s != nullptr && o.s->session(1)->driver.turn_mail == std::vector<std::string>({"nx-1-aa", "nx-1-bb"}) &&
+                  o.s->session(1)->driver.working && o.s->session(1)->driver.open_turn == 2);
+            CHECK_OK(o.s->commit(1, std::vector<Change>{setDriver(3, 0, "s-1", {})}));
+            CHECK(o.s->session(1)->driver.turn_mail.empty());
+        }
+    }
+}
+
 // A closed session (Info::closed, the trailing tag 0xA5): its SetInfo record is main's record with the tag after every
 // other, at the frame's end, so a reader from before skips it (and reads the session open) as it skips what any later
 // frame adds; neither format's number nor its reader byte changes. A frame without it reads open. The closed session is
@@ -2217,6 +2245,7 @@ const Group kGroups[] = {
     {"dequeue", test_dequeue},
     {"instance", test_instance},
     {"closed", test_closed},
+    {"turn_mail", test_turn_mail},
     {"names", test_names},
     {"formats", test_formats},
     {"lock", test_lock},

@@ -16,7 +16,7 @@
 (* drivers/rpc's tests check it. A server restart with a turn open         *)
 (* (`restart`: the store opened again, a new hub, and the supervisor made  *)
 (* again over its state as Drivers::startSession makes it, after           *)
-(* Hub::putBackCutTurn; its own turn to go on, which carries no message,   *)
+(* Hub::cutTurnMail; its own turn to go on, which carries no message,   *)
 (* run to its end in the same record) is the model's Crash. TraceMatches   *)
 (* holds on every state, and the model's invariants are checked on the     *)
 (* trace.                                                                  *)

@@ -1000,7 +1000,7 @@ std::vector<Undelivered> Hub::undelivered(std::uint64_t now) {
         if (!prompt.starts_with(head) || open == prompt.npos || close == prompt.npos || close < open) return;
         const std::string id = prompt.substr(open + 5, close - open - 5);
         const auto* s = store_.find(session);
-        if (!s || mailDelivered(session, id)) return;
+        if (!s || mailDelivered(session, id) || store_.applied(returnedKey(session, id))) return;
         seen.insert(id);
         const auto [at, fresh] = stuckSeen_.try_emplace(id, now);
         (void)fresh;
@@ -1289,8 +1289,8 @@ std::string Hub::againKey(SessionId session, const std::string& id) {
     return "nexus:mail-again:" + std::to_string(session) + ":" + id;
 }
 
-std::string Hub::turnMailKey(SessionId session, std::uint64_t turn, const std::string& id) {
-    return "nexus:mail-turn:" + std::to_string(session) + ":" + std::to_string(turn) + ":" + id;
+std::string Hub::returnedKey(SessionId session, const std::string& id) {
+    return "nexus:mail-returned:" + std::to_string(session) + ":" + id;
 }
 
 bool Hub::mailDelivered(SessionId session, const std::string& id) const {
@@ -1466,55 +1466,95 @@ bool Hub::deliverHeld() {
     return any;
 }
 
-void Hub::busWritten(SessionId id, const std::string& text, std::uint64_t turn) {
+bool Hub::busWritten(SessionId id, const std::string& text) {
     const auto now = goalClock_();
+    bool ok = true;
     for (const auto& mail : nativeIdsIn(text)) {
         if (!store_.applied(mailKey(id, mail))) continue;
         mailTimes_[std::to_string(id) + ":" + mail].delivered = now;
         // Delivered once more than it was put back (a message given again after a restart cut its turn counts on).
         if (!mailDelivered(id, mail)) {
             const std::string key = deliveredKey(id, mail);
-            store_.commit(0, {}, key, store_.applied(key) + 1, nullptr);
+            ok = store_.commit(0, {}, key, store_.applied(key) + 1, nullptr) && ok;
         }
-        if (turn != 0 && !store_.applied(turnMailKey(id, turn, mail)))
-            store_.commit(0, {}, turnMailKey(id, turn, mail), 1, nullptr);
     }
+    return ok;
 }
 
-std::size_t Hub::putBackCutTurn(SessionId id, DriverState& state,
-                                const std::function<bool(const std::string&)>& keepFirst) {
+std::vector<std::string> Hub::mailIds(const std::string& text) { return nativeIdsIn(text); }
+
+std::vector<std::string> Hub::turnMailAfter(const DriverState& before, const DriverState& after,
+                                            const std::vector<std::string>& written) {
+    if (after.openTurn == 0) return {};
+    std::vector<std::string> mail = before.openTurn == after.openTurn ? before.turnMail : std::vector<std::string>{};
+    for (const auto& text : written)
+        for (auto& id : nativeIdsIn(text))
+            if (std::find(mail.begin(), mail.end(), id) == mail.end()) mail.push_back(std::move(id));
+    return mail;
+}
+
+std::optional<std::vector<Hub::CutMail>> Hub::cutTurnMail(SessionId id, const DriverState& state) {
+    std::vector<CutMail> out;
     const auto* s = store_.find(id);
-    if (s == nullptr || state.openTurn == 0) return 0;
-    std::vector<std::string> again;
-    std::set<std::string> seen;
-    for (const auto& [index, prompt] : s->busPrompts) {
-        (void)index;
-        const auto ids = nativeIdsIn(prompt.substr(0, prompt.find('\n')));
-        if (ids.size() != 1 || seen.contains(ids[0])) continue;
-        const std::string& mail = ids[0];
-        if (!store_.applied(mailKey(id, mail)) || !store_.applied(turnMailKey(id, state.openTurn, mail))) continue;
-        // Back already (a restart before this one put it back, and its supervisor's step was kept): not twice.
-        if (std::find(state.waiting.begin(), state.waiting.end(), prompt) != state.waiting.end()) continue;
-        seen.insert(mail);
-        // Queued again in what its id says; a restart again before this step is kept finds it put back already
-        // (delivered no more than put back) and puts it back without counting it twice.
+    if (s == nullptr || state.openTurn == 0) return out;
+    for (const auto& mail : state.turnMail) {
+        if (!store_.applied(mailKey(id, mail)) || store_.applied(returnedKey(id, mail))) continue;
+        const std::string* prompt = nullptr;
+        for (const auto& [index, p] : s->busPrompts) {
+            (void)index;
+            const auto ids = nativeIdsIn(p.substr(0, p.find('\n')));
+            if (ids.size() == 1 && ids[0] == mail) {
+                prompt = &p;
+                break;
+            }
+        }
+        if (prompt == nullptr) continue;
+        // Queued again in what its id says; a restart again before the supervisor's step is kept finds it put back
+        // already (delivered no more than put back) and does not count it twice.
         if (mailDelivered(id, mail)) {
             const std::string key = againKey(id, mail);
-            store_.commit(0, {}, key, store_.applied(key) + 1, nullptr);
+            if (!store_.commit(0, {}, key, store_.applied(key) + 1, nullptr)) return std::nullopt;
         }
-        again.push_back(prompt);
+        CutMail c{mail, {}, {}, *prompt};
+        const auto line = prompt->substr(0, prompt->find('\n'));
+        if (line.starts_with("Nexus message from ")) c.sender = line.substr(19, line.find(" (id ") - 19);
+        if (const auto at = prompt->find("\nSubject: "); at != prompt->npos) {
+            const auto end = prompt->find('\n', at + 1);
+            c.subject = prompt->substr(at + 10, (end == prompt->npos ? prompt->size() : end) - at - 10);
+        }
+        out.push_back(std::move(c));
     }
-    if (again.empty()) return 0;
+    if (!out.empty() && goalLog_)
+        goalLog_("session " + std::to_string(id) + ": " + std::to_string(out.size()) + " message" +
+                 (out.size() == 1 ? "" : "s") + " from other AIs written in turn " + std::to_string(state.openTurn) +
+                 ", which a restart cut, given again");
+    return out;
+}
+
+std::string Hub::replayPrompt(const std::string& prompt) {
+    return prompt + "\n\n(From nexus: this message is given to you again. A restart of nexus cut the turn it was first "
+                    "given in, so you may already have read it and acted on it. Check what you did before you act on "
+                    "it again, above all before anything that goes outside nexus.)";
+}
+
+std::size_t Hub::putBack(DriverState& state, const std::vector<std::string>& replay,
+                         const std::function<bool(const std::string&)>& keepFirst) {
+    std::vector<std::string> in;
+    for (const auto& p : replay)
+        if (std::find(state.waiting.begin(), state.waiting.end(), p) == state.waiting.end() &&
+                std::find(in.begin(), in.end(), p) == in.end())
+            in.push_back(p);
+    if (in.empty()) return 0;
     const std::size_t at = !state.waiting.empty() && keepFirst && keepFirst(state.waiting.front()) ? 1 : 0;
-    state.waiting.insert(state.waiting.begin() + static_cast<std::ptrdiff_t>(at), again.begin(), again.end());
-    // Goals are named by their place in what waits: each at or after the insertion moves on by as many.
+    state.waiting.insert(state.waiting.begin() + static_cast<std::ptrdiff_t>(at), in.begin(), in.end());
     for (auto& pos : state.waitingGoals)
-        if (pos >= at) pos += again.size();
-    if (goalLog_)
-        goalLog_("session " + std::to_string(id) + ": " + std::to_string(again.size()) + " message" +
-                 (again.size() == 1 ? "" : "s") + " from other AIs written in turn " +
-                 std::to_string(state.openTurn) + ", which a restart cut, put back to wait and given again");
-    return again.size();
+        if (pos >= at) pos += in.size();
+    return in.size();
+}
+
+bool Hub::mailReturned(SessionId id, const std::string& mail) {
+    if (store_.applied(returnedKey(id, mail))) return true;
+    return store_.commit(0, {}, returnedKey(id, mail), 1, nullptr);
 }
 
 void Hub::busWakeFailed(SessionId id, const std::vector<std::string>& waiting) {
@@ -1554,6 +1594,9 @@ std::string Hub::busDelivery(SessionId from, const std::string& id) const {
             }
         const auto times = mailTimes_.find(std::to_string(session) + ":" + id);
         const MailTimes at = times == mailTimes_.end() ? MailTimes{} : times->second;
+        if (store_.applied(returnedKey(session, id)))
+            return "RETURNED: " + name + " is no longer an AI of this nexus, and a restart of nexus cut the turn it was "
+                   "given in, so " + name + " may never have read it; nexus sent it back to you.";
         if (mailDelivered(session, id))
             return "DELIVERED " + timeOf(at.delivered) + ": " + name + " was given it in a turn.";
         if (!given) {
@@ -4549,7 +4592,7 @@ LedgerView Hub::ledgerView(SessionId id, const std::vector<std::string>* waiting
             if (ids.size() != 1 || !prompt.starts_with("Nexus message from " + ai + " (id ")) continue;
             const bool given = store_.applied(mailKey(other, ids[0])) != 0;
             const bool held = !given && store_.applied(heldKey(other, ids[0])) != 0;
-            if (!held && (!given || mailDelivered(other, ids[0]))) continue;
+            if (!held && (!given || mailDelivered(other, ids[0]) || store_.applied(returnedKey(other, ids[0])))) continue;
             const auto h = busHeaderOf(prompt);
             view.sent.push_back({s->info.aiName, h ? h->subject : std::string(), h ? h->sent : "a time not known",
                                  busDelivery(id, ids[0])});

@@ -454,7 +454,9 @@ private:
     std::vector<sync::SessionChange> preparePrompt(sync::SessionId id, const std::string& prompt, std::string* busRefusal,
                                                    bool person, bool goalCommand = false);
     // `id` given (the driver's own step, commit): a failure is told in plain words (plainEntry); else as it is.
-    std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0) const;
+    // `session`: the session whose stored state the step follows (its turnMail; 0: `id`).
+    std::vector<sync::SessionChange> changes(const Output& out, const Supervisor& sup, sync::SessionId id = 0,
+                                             sync::SessionId session = 0) const;
     bool hiddenFailure(sync::SessionId id, const Effect& e) const;
     sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
     bool showOpen(sync::SessionId id, const Slot& t);
@@ -596,6 +598,8 @@ private:
     std::string postWake(sync::SessionId id, const driver::BusSend& m, std::string* why);
     // Due wakes, each delivered once at a turn boundary of its recipient. True when any went.
     bool serveWakes(bool* changed);
+    // A cut turn's message to `to`, an AI no longer of this nexus, returned to its sender by a note from nexus.
+    void returnToSender(const sync::Hub::CutMail& c, const std::string& to);
     // The cursor of `ai`'s sessions again, after its wakes changed (a pending wake for itself shows it waiting).
     void showWaiting(const std::string& ai, bool* changed);
     // Native sends to AIs outside Nexus, sent on the message bus; each answer goes back to its driver if it lives.

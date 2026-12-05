@@ -141,6 +141,10 @@ std::string deliveryId(const Wake& w);
 bool removeWake(Notes& notes, const std::string& id);
 // The author of the notes nexus itself sets (dropWakeGone): never an AI's name, so cancel by its recipient alone.
 inline constexpr const char* kNexusAuthor = "nexus";
+// A note from nexus itself to AI `to` (author kNexusAuthor), due now, delivered once as a turn of its own; the
+// subject and text are nexus's words, cut to the note limit. Its id.
+std::string postNexusNote(Notes& notes, const std::string& to, const std::string& subject, const std::string& body,
+                          std::uint64_t now);
 // A wake whose recipient is gone for good (no longer an AI of this nexus): removed, timer or not. With `tellAuthor` (its
 // author is another AI, still here), a note from nexus to that author takes its place in the same write, due now, so
 // that the author is told once, as a turn of its own and never into one that runs, and never in the person's transcript
