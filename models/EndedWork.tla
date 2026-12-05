@@ -7,7 +7,7 @@
 (* alive, and would starting it again do it twice?").                     *)
 (*                                                                         *)
 (* A session's driver runs (alive) or not. Two durable things are kept in *)
-(* its driver record (store tag 0xAA): the mark live, set in the step     *)
+(* its driver record (store tag 0xAE): the mark live, set in the step     *)
 (* that starts a driver and cleared in the step that sees it end          *)
 (* (Supervisor::startDriver, exited), and the facts owed to the AI (seen  *)
 (* and unknown, each a count of lines; Supervisor::noteEndedWork). A      *)

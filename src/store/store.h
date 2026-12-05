@@ -102,7 +102,7 @@ struct Driver {
     std::vector<std::uint64_t> waiting_goals{};
     bool goal_turn = false;
     std::vector<std::uint64_t> queued_goals{};
-    // What ended with the session's last driver, owed to the AI once (tag 0xAA), and whether a driver was started that
+    // What ended with the session's last driver, owed to the AI once (tag 0xAE), and whether a driver was started that
     // nexus has not yet seen end (sync::DriverState::endedWork, driverLive).
     std::vector<std::string> ended_work{};
     bool driver_live = false;

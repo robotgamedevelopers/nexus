@@ -525,8 +525,9 @@ void Drivers::sweep(Millis now, bool all) {
         // A read that failed (no rows) is no evidence: nothing is killed on it, and what the AI was told stays
         // "outcome unknown" (endedWorkLines).
         if (table.empty()) {
-            log(it->id, describeEnded(it->plan.targets) + ": the process table could not be read; their outcome is "
-                "unknown");
+            if (!all)
+                log(it->id, describeEnded(it->plan.targets) + ": the process table could not be read; their outcome "
+                    "is unknown");
             it = sweeps_.erase(it);
             continue;
         }
@@ -569,7 +570,7 @@ void Drivers::sweep(Millis now, bool all) {
                 next.deadline = now + kKillLookMs;
                 again.push_back(std::move(next));
             }
-        } else if (!left.empty()) {
+        } else if (!left.empty() && !all) {
             log(it->id, describeEnded(left) + " still running after SIGKILL: their outcome is unknown");
         }
         it = sweeps_.erase(it);

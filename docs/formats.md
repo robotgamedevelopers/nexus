@@ -283,7 +283,7 @@ server's state is.
   their count and sorted zero-based positions (all `u32`). Identical neighboring prompts can have different origins.
   Absent `0xA7`, every prompt is ordinary input. Absent `0xA8`, every held prompt is ordinary input.
 - What became of the background work of a session's last driver, owed to its AI until its driver confirms it, and
-  whether a driver was started that nexus has not seen end: tag `0xAA`, then the driver-alive flag (`u8`, 0 or 1),
+  whether a driver was started that nexus has not seen end: tag `0xAE`, then the driver-alive flag (`u8`, 0 or 1),
   the count (`u32`) and each line (`str`), the notice's id (`u64`: the session's next turn number when it was made;
   0, no notice pending), the turn that carried it (`u64`, 0: not yet written to a driver) and why it is being sent
   again (`u8`: 0 it is not, 1 nexus restarted, 2 its driver ended, before that turn was confirmed); last in a
@@ -299,6 +299,8 @@ server's state is.
   so a record without one reads in a build before them; one with one is refused there and the swap goes back), and
   no alive mark: the adopting image takes a driver alive from its phase. Not in `schema/Nexus.schema` (the store is
   not on schema's tables yet, as `0xA6` to `0xA9` are not): `sync::kSchemaBuild` does not move.
+  The tag is `0xAE`, not the next free byte: `0xAA` was taken by other changes in flight at the same time (a
+  session archived, a turn's mail), and `0xAC` and `0xAD` are left for them, so no byte ever has two meanings.
 - Absent summary flag: **none owed**. An absent session account means the owner of the harness ID is unknown.
   The server starts a new harness session and provides recent transcript entries on its first send. An explicitly
   empty account identifies the accountless harness. A known account may resume in the same working directory,

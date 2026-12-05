@@ -329,7 +329,7 @@ void get_names(Reader& r, Info& info) {
 // (u8), the lines (u32 count, each str), the notice's id (u64), the turn that carried it (u64, 0: not yet written) and
 // why it is sent again (u8: 0 not, 1 a restart, 2 its driver ended). Absent: no driver alive, nothing owed, no notice
 // ever (every older record). Older readers skip it.
-constexpr std::uint8_t kEndedWork = 0xAA;
+constexpr std::uint8_t kEndedWork = 0xAE;
 void put_ended_work(Writer& w, const Driver& d) {
     if (d.ended_work.empty() && !d.driver_live && d.ended_work_id == 0) return;
     w.u8(kEndedWork);

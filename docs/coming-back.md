@@ -122,7 +122,7 @@ sub-agent (by the name its harness gave), and says no more than nexus has eviden
   end (the server crashed, was killed, lost power, or a swap failed): "your previous driver, and the background
   programs and sub-agents it ran: unknown". nexus never says that such work ended.
 
-The notice is kept in the server's store (the driver record's tag `0xAA`, docs/formats.md) from the step that ends
+The notice is kept in the server's store (the driver record's tag `0xAE`, docs/formats.md) from the step that ends
 the driver until your driver confirms the turn that carried it (it says anything about that turn). A restart or a
 driver's end before that confirmation sends it again with your next prompt, with the same id, labelled "possibly
 repeated (nexus restarted before it was confirmed)" or "(its driver ended before it was confirmed)": it may reach you

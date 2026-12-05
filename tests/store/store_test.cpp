@@ -1781,7 +1781,7 @@ void test_instance() {
 }
 
 // What ended with a session's last driver, owed to its AI, and whether a driver is alive that nexus has not seen end
-// (Driver::ended_work, driver_live; the trailing tag 0xAA): last in a SetDriver change, after every other tag, so a
+// (Driver::ended_work, driver_live; the trailing tag 0xAE): last in a SetDriver change, after every other tag, so a
 // reader from before skips it as any later field; absent, nothing owed and no driver alive. Kept across a crash, in the
 // journal and through a snapshot.
 void test_ended_work() {
@@ -1810,7 +1810,7 @@ void test_ended_work() {
         driverFrame.u8(0);
         driverFrame.str("");
         driverFrame.u8(0xA6);
-        driverFrame.u8(0xAA);     // after every other tag
+        driverFrame.u8(0xAE);     // after every other tag
         driverFrame.u8(1);
         driverFrame.u32(2);
         driverFrame.str("zsh (pid 102): ended by nexus at 2026-12-05T03:12:00Z");
