@@ -6038,6 +6038,7 @@ void compactionRunIsOneBubble() {
 void nothingDrawsUnderTheScanner() {
     enum class Notice { None, Compacting, Credits, SignIn, Problem };
     for (const Notice notice : {Notice::None, Notice::Compacting, Notice::Credits, Notice::SignIn, Notice::Problem}) {
+      for (const bool held : {false, true}) {
         Harness h;
         h.model.append(0, Entry{EntryKind::AI, "Working on it."});
         h.model.append(0, Entry{EntryKind::Person, "Please compact."});
@@ -6048,6 +6049,10 @@ void nothingDrawsUnderTheScanner() {
         };
         h.view.signInFeedback = [&](std::size_t) { return notice == Notice::SignIn ? std::string_view("Signing in…") : std::string_view(); };
         if (notice == Notice::Problem) h.view.problem = "The prompt could not be sent.";
+        if (held) {
+            h.model.set_draft(0, "Waiting in the queue.");
+            h.model.hold_draft(0);
+        }
         for (int i = 0; i < 3; ++i) h.frame();
         // The strip: the column's last child, its lamps the row's children.
         const PrLayoutNode strip = prLayoutNodeLastChild(h.tree, h.view.conversation);
@@ -6087,10 +6092,10 @@ void nothingDrawsUnderTheScanner() {
         }
         CHECK(texts >= 2);
         const PrRect person = h.bounds(h.findText(h.window(), "Please compact."));
-        if (notice == Notice::None) {
+        if (notice == Notice::None && !held) {
             // Beside it, on the person's message's line.
             CHECK(person.top < bar.bottom && person.bottom > bar.top);
-        } else {
+        } else if (notice != Notice::None) {
             // Under the notice, which stands above it.
             CHECK(person.bottom <= bar.top + 0.5f);
             const char* words = notice == Notice::Compacting ? "Compacting…" : notice == Notice::Credits ? "Out of credits" :
@@ -6103,7 +6108,13 @@ void nothingDrawsUnderTheScanner() {
                 row = prLayoutNodeParent(h.tree, row);
             CHECK(row != kPrLayoutNodeNone);
             if (row != kPrLayoutNodeNone) CHECK(h.bounds(row).bottom <= bar.top + 0.5f);
+            if (held) {
+                const PrLayoutNode queued = h.findText(h.window(), "Waiting in the queue.");
+                CHECK(queued != kPrLayoutNodeNone);
+                if (queued != kPrLayoutNodeNone) CHECK(h.bounds(queued).bottom <= bar.top + 0.5f);
+            }
         }
+      }
     }
 }
 

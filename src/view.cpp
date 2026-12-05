@@ -5778,9 +5778,10 @@ struct Builder {
             // only when the last thing above it is the person's own message. Whatever was drawn after the transcript
             // (a growing reply, "Compacting…", a problem, credits, sign-in feedback, a cut) ends the column on the AI's
             // side, and the strip takes its own line under it, as it does under an AI reply.
+            const bool afterTranscript = prLayoutNodeLastChild(tree, column) != transcriptEnd;
             const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
-                prLayoutNodeLastChild(tree, column) == transcriptEnd;
-            const bool ownLine = fit.above && (pending || lastIsPerson);
+                !afterTranscript;
+            const bool ownLine = (pending && afterTranscript) || (fit.above && (pending || lastIsPerson));
             if (ownLine) {
                 personBubbles();
                 bubblesDrawn = true;
