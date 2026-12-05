@@ -1101,32 +1101,57 @@ def handle(event, state, config):
             lists = {"model": order, "effort": efforts}
             if not kind and len(words) == 1 and words[0] in ["/model", "/effort"] and not window.get("account_items") and not state.get("account_picker_open"):
                 window["shortcuts"] = _bind(window["shortcuts"], "Enter", ["account_action", "picker:" + words[0][1:]])
-            if kind in lists:
-                values = lists[kind]
-                current_effort = ui.get("effort") or catalog.get("default_efforts", {}).get(model)
-                selected = ui.get("choice_value") or (model if kind == "model" else current_effort)
-                index = values.index(selected) if selected in values else 0
-                targets = catalog.get("resolved", {}) if kind == "model" else {}
-                items = [{"text": "Model" if kind == "model" else "Effort"}]
-                if not values:
-                    items.append({"text": "No choices reported yet"})
+            # One selector for every choice list: the model and effort pickers and Command-L's Load (Glenn, 2026-12-05:
+            # "It should just be a standard selection dialog, like with models, and for the current AI only"; "it should
+            # scroll and wrap around"; "up/down"). Plain Up and Down move the highlight, wrapping at the ends
+            # (ui_flags.selector_wrap); the window scrolls past message_card.visible_rows.
+            if kind in lists or kind == "load":
+                text = config.get("ui_text", {})
+                wrap = config.get("ui_flags", {}).get("selector_wrap", True)
+                if kind == "load":
+                    # The tab's AI's archived sessions, newest first, by name alone. The empty line only when the list is
+                    # known to be empty; a server that could not answer shows nothing more (the window logs it).
+                    sessions = ui.get("archived", [])
+                    values = [row["id"] for row in sessions]
+                    texts = [row["label"] for row in sessions]
+                    selected = ui.get("choice_value")
+                    index = values.index(selected) if selected in values else 0
+                    items = [{"text": text.get("load_title", "Load")}]
+                    if not values and ui.get("archived_end", False) and not ui.get("archived_failed", False):
+                        items.append({"text": text.get("load_empty", "No archived sessions")})
+                    # Wrapping past the end waits for the whole list: until then Down stops at the last row held.
+                    wrap = wrap and ui.get("archived_end", False)
+                else:
+                    values = lists[kind]
+                    current_effort = ui.get("effort") or catalog.get("default_efforts", {}).get(model)
+                    selected = ui.get("choice_value") or (model if kind == "model" else current_effort)
+                    index = values.index(selected) if selected in values else 0
+                    targets = catalog.get("resolved", {}) if kind == "model" else {}
+                    texts = []
+                    for value in values:
+                        target = targets.get(value)
+                        texts.append(value + (" → " + target if target and target != value else ""))
+                    items = [{"text": "Model" if kind == "model" else "Effort"}]
+                    if not values:
+                        items.append({"text": "No choices reported yet"})
                 for i, value in enumerate(values):
-                    target = targets.get(value)
-                    items.append({"text": value + (" → " + target if target and target != value else ""),
-                                  "action": "choose:" + value, "selected": i == index})
+                    items.append({"text": texts[i], "action": "choose:" + value, "selected": i == index})
                 window["account_items"] = items
                 window["panels"] = ["transcript", "account", "prompt"]
                 window["shortcuts"] = [b for b in window["shortcuts"] if b[1] == "select_tab"]
                 keys = {"Escape": "picker:close"}
                 # The picker's own key steps to its next choice, wrapping; the other picker's key changes to it.
-                for chord, other in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
-                    if other == kind and values:
-                        keys[chord] = "point:" + values[(index+1) % len(values)]
-                    elif other in ["model", "effort"]:
-                        keys[chord] = "picker:" + other
+                if kind != "load":
+                    for chord, other in config.get("model_effort_keys", _MODEL_EFFORT_KEYS).items():
+                        if other == kind and values:
+                            keys[chord] = "point:" + values[(index+1) % len(values)]
+                        elif other in ["model", "effort"]:
+                            keys[chord] = "picker:" + other
                 if values:
-                    keys.update({"ArrowUp": "point:" + values[(index-1) % len(values)],
-                                 "ArrowDown": "point:" + values[(index+1) % len(values)], "Enter": "choose:" + values[index]})
+                    n = len(values)
+                    up = values[(index-1) % n] if wrap or index > 0 else values[index]
+                    down = values[(index+1) % n] if wrap or index + 1 < n else values[index]
+                    keys.update({"ArrowUp": "point:" + up, "ArrowDown": "point:" + down, "Enter": "choose:" + values[index]})
                 for chord, operation in keys.items():
                     window["shortcuts"] = _bind(window["shortcuts"], chord, ["account_action", operation])
             # Tab completes an account's email after /account from this AI's linked accounts, the /account card's rows

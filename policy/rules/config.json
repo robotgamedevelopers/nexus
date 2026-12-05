@@ -102,6 +102,7 @@
     "selected_opacity": 0.5,
     "selected_radius": 8,
     "selector_width_em": 16,
+    "visible_rows": 10,
     "side_extension": 20,
     "text_size": 34,
     "unselected_weight": 400,
@@ -562,6 +563,8 @@
     "logout_failed": "Could not log out. Your account is unchanged.",
     "session_new_prompt": "Let's begin",
     "session_unnamed": "new session",
+    "load_title": "Load",
+    "load_empty": "No archived sessions",
     "no_linked_accounts": "No accounts are linked to this AI.",
     "no_signed_in_account": "{ai} has no signed-in account.",
     "sign_in_another": "Log in to a new account…",
@@ -694,7 +697,8 @@
     "prompt_history": true,
     "prompt_history_repeat": true,
     "paste_as_quote": true,
-    "paste_link_plain": true
+    "paste_link_plain": true,
+    "selector_wrap": true
   },
   "ui_fonts": {
     "ui": "",

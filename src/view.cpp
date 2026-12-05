@@ -3,6 +3,7 @@
 #include "view.h"
 
 #include <algorithm>
+#include <charconv>
 #include <condition_variable>
 #include <thread>
 #include <mutex>
@@ -914,6 +915,10 @@ bool openArchivedSessions(View& view, Model& model) {
     view.archived.tab = tab.id;
     view.archived.ai = tab.name;
     view.archived.asking = true;
+    // Drawn and keyed as the model picker is: the selector the window policy declares for choice_kind "load".
+    view.choiceKind = "load";
+    view.choiceTab = tab.id;
+    view.choiceValue.clear();
     view.askArchived(tab.name, 0);
     return true;
 }
@@ -1379,10 +1384,25 @@ struct Builder {
             if (typed == "/model" || typed == "/effort")
                 model.set_draft(active, {});
         } else if (action == "picker:close") {
+            if (view.choiceKind == "load") view.archived.close();
             view.choiceKind.clear();
             view.choiceValue.clear();
         } else if (action.starts_with("point:") && !view.choiceKind.empty()) {
             view.choiceValue = action.substr(6);
+            // Command-L's list: its highlight follows, so the next page is asked when it reaches the last row held.
+            if (view.choiceKind == "load")
+                for (std::size_t i = 0; i < view.archived.rows.size(); ++i)
+                    if (std::to_string(view.archived.rows[i].id) == view.choiceValue) view.archived.highlight = i;
+        } else if (action.starts_with("choose:") && view.choiceKind == "load") {
+            // Command-L's pick: the load of that session (View::loadSession), the list gone.
+            view.chirp(view.windowApp.surface.confirmChirp);
+            const std::string id = action.substr(std::string_view("choose:").size());
+            view.archived.close();
+            view.choiceKind.clear();
+            view.choiceValue.clear();
+            std::uint64_t session = 0;
+            const auto parsed = std::from_chars(id.data(), id.data() + id.size(), session);
+            if (parsed.ec == std::errc{} && session != 0 && view.loadSession) view.loadSession(session);
         } else if (action.starts_with("choose:") && !view.choiceKind.empty()) {
             view.chirp(view.windowApp.surface.confirmChirp);
             const std::string kept = model.tab(active).draft;
@@ -1540,7 +1560,28 @@ struct Builder {
         else modalOutline(element(card, Part::SelectorBackground));
         const float lineHeight = kit->theme.types[PrKitTextRole_Body].lineHeight;
         bool afterHeading = false;
+        // More choices than fit (message_card.visible_rows): the rows scroll, the first shown moved only as far as keeps
+        // the highlighted one in sight.
+        std::size_t choices = 0, selectedChoice = 0;
         for (const auto& item : items) {
+            if (item.action.empty()) continue;
+            if (item.selected) selectedChoice = choices;
+            ++choices;
+        }
+        const std::size_t shownRows = std::max<std::size_t>(1, std::size_t(look.messageCard.visibleRows));
+        auto& top = view.selectorTop;
+        if (choices <= shownRows) top = 0;
+        else {
+            if (selectedChoice < top) top = selectedChoice;
+            if (selectedChoice >= top + shownRows) top = selectedChoice + 1 - shownRows;
+            top = std::min(top, choices - shownRows);
+        }
+        std::size_t choice = 0;
+        for (const auto& item : items) {
+            if (!item.action.empty()) {
+                const std::size_t at = choice++;
+                if (at < top || at >= top + shownRows) continue;
+            }
             if (item.action.empty()) {
                 label(card, item.text, textStyle(PrKitTextRole_Display, PrKitTone_Inverse, PrKitTextAlign_Center));
                 afterHeading = true;
@@ -7969,72 +8010,18 @@ struct Builder {
         // "There is not any YES or NO buttons.").
     }
 
-    // Command-L's list (AGENTS.md "Sessions"; view.h ArchivedListView): a modal of Prax's over the dimmed window, the
-    // AI's archived sessions newest first, kShown rows at a time from `top`, each its label and when it was archived,
-    // the highlighted one a primary button. A click on a row loads it (view.loadSession); the keys are routed in
-    // frame_host.cpp (Up, Down, Enter; Escape through dismissModal), and so is the wheel.
-    void archivedDialog(PrLayoutNode window) {
+    // Command-L's list (AGENTS.md "Sessions"; view.h ArchivedListView) is the selector the window policy declares for
+    // choice_kind "load" (window.star), drawn and keyed as the model picker is (accountSelector; Glenn, 2026-12-05: "It
+    // should just be a standard selection dialog, like with models, and for the current AI only"). Here, only its life:
+    // it goes when its tab goes or a card comes over it, and the selector goes with it.
+    void archivedDialog(PrLayoutNode) {
         auto& list = view.archived;
-        if (list.open() && (!model.tab_count() || model.tab(model.active()).id != list.tab || asking != nullptr))
-            list.tab = ~std::size_t(0);     // its tab went, or a card came over it: it goes, nothing sent
-        list.rowNodes.clear();
-        if (!list.open()) {
-            if (list.shown) prKitSetOpen(kit, window, false);
-            list.shown = false;
-            return;
-        }
-        if (!list.shown) {
-            prKitSetOpen(kit, window, true);
-            list.shown = true;
-        }
-        PrKitDialog dialog{};
-        dialog.key = prHashString(sv("archived-sessions"), 0);
-        dialog.title = sv("Archived sessions");
-        const PrLayoutNode body = prKitDialog(kit, window, dialog, typedDialogStyle());
-        dimDialogBackdrop(body);
-        if (body == kPrLayoutNodeNone) {
-            // Prax's own dismissal: closed, nothing sent.
-            list = ArchivedListView{};
-            return;
-        }
-        popupShown("archived", prLayoutNodeParent(tree, body));
-        modalOutline(prLayoutNodeParent(tree, body));
-        const auto muted = textStyle(PrKitTextRole_BodySmall, PrKitTone_Muted);
-        if (list.rows.empty()) {
-            label(body, !list.problem.empty() ? std::string_view(list.problem)
-                        : list.asking ? std::string_view("Loading archived sessions\u2026")
-                        : std::string_view("No archived sessions."), muted);
-            return;
-        }
-        PrKitBoxStyle column{};
-        column.direction = PrKitDirection_Column;
-        const auto stack = prKitStack(kit, body, {.key = prHashString(sv("archived-rows"), 0)}, column);
-        const auto& s = view.windowApp.surface.accountMenu;
-        const float room = std::max(0.0f, std::min(s.dialogTextEm * kit->theme.types[kDialogRowRole].size,
-                                                   view.extent.x - 2 * look.ui.dialog_margin));
-        std::optional<std::uint64_t> picked;
-        const std::size_t last = std::min(list.rows.size(), list.top + ArchivedListView::kShown);
-        for (std::size_t i = list.top; i < last; ++i) {
-            const auto& row = list.rows[i];
-            std::string text = row.label;
-            if (const std::string when = resetsAtLine(row.archivedMs / 1000,
-                    "archived {weekday} {day} {month}, {hour12}:{minute} {ampm}",
-                    view.windowApp.surface.clockNames); !when.empty())
-                text += " \u00b7 " + when;
-            const std::string shown = ellipsize(text, room,
-                                                [&](std::string_view t) { return menuTextWidth(t, kDialogRowRole); });
-            const auto button = prKitButton(kit, stack, {.key = prHashString(sv("archived-row"), row.id),
-                                                         .text = sv(shown)},
-                {.variant = PrKitButtonVariant(i == list.highlight ? PrKitButtonVariant_Primary : PrKitButtonVariant_Ghost),
-                 .size = PrKitControlSize_Sm});
-            list.rowNodes.push_back(button);
-            if (prKitActivated(kit, button)) picked = row.id;
-        }
-        if (list.asking) label(body, "Loading more\u2026", muted);
-        else if (!list.problem.empty()) label(body, list.problem, muted);
-        if (picked) {
+        if (list.open() && (!model.tab_count() || model.tab(model.active()).id != list.tab || asking != nullptr ||
+                            view.choiceKind != "load"))
             list.close();
-            if (view.loadSession) view.loadSession(*picked);
+        if (!list.open() && view.choiceKind == "load") {
+            view.choiceKind.clear();
+            view.choiceValue.clear();
         }
     }
 
@@ -8184,12 +8171,33 @@ struct Builder {
         // The draft goes to WindowApplication::update on its own (ui.draft there), so a plain keystroke re-runs no rules.
         prJsonWriterKey(w, sv("logout"));
         prJsonWriterBool(w, active && active->draft == "/logout");
+        if (active && active->kind == TabKind::AI) {
+            field("choice_kind", view.choiceKind);
+            field("choice_value", view.choiceValue);
+        }
+        // Command-L's list (the load selector, window.star): the AI's archived sessions held so far, newest first, and
+        // whether more are coming, the list is complete, or the server could not say.
+        if (active && active->kind == TabKind::AI && view.choiceKind == "load" && view.archived.open()) {
+            prJsonWriterKey(w, sv("archived"));
+            prJsonWriterBeginArray(w);
+            for (const auto& row : view.archived.rows) {
+                prJsonWriterBeginObject(w);
+                field("id", std::to_string(row.id));
+                field("label", row.label);
+                prJsonWriterEndObject(w);
+            }
+            prJsonWriterEndArray(w);
+            prJsonWriterKey(w, sv("archived_asking"));
+            prJsonWriterBool(w, view.archived.asking);
+            prJsonWriterKey(w, sv("archived_end"));
+            prJsonWriterBool(w, view.archived.end);
+            prJsonWriterKey(w, sv("archived_failed"));
+            prJsonWriterBool(w, !view.archived.problem.empty());
+        }
         if (active && active->kind == TabKind::AI && view.sessionCapabilities) {
             std::string modelName, effort, catalog;
             view.sessionCapabilities(modelName, effort, catalog);
             field("effort", effort);
-            field("choice_kind", view.choiceKind);
-            field("choice_value", view.choiceValue);
             field("model", modelName);
             std::unique_ptr<PrJson, decltype(&prJsonDestroy)> parsed(prJsonCreate(), prJsonDestroy);
             if (!catalog.empty() && prJsonParse(parsed.get(), sv(catalog), nullptr) && prJsonKind(parsed.get(), 0) == PrJsonKind_Object) {
@@ -10453,6 +10461,8 @@ bool dismissModal(View& view, PrUi* ui) {
         answerModal(view, false, false);            // no: nothing is done (its cue played above)
     } else if (k == "archived") {
         view.archived.close();                      // closed, nothing loaded
+        view.choiceKind.clear();
+        view.choiceValue.clear();
     } else if (k == "secret") {
         view.secrets->cancel();                     // the request is cancelled, as Prax's close did
     } else if (k == "server") {

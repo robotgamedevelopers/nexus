@@ -187,6 +187,9 @@ struct MessageCardStyle {
     float backdropOpacity = 0.5f;
     float sideExtension = 0, verticalExtension = 10, selectorWidthEm = 16, askWidthEm = 40;
     float rowHeight = 1.45f, rowGap = 0.15f, headingGap = 0.8f;
+    // The most choice rows a selector shows at once (visible_rows): past it, the rows scroll, the highlighted one always
+    // in sight (View::selectorTop).
+    float visibleRows = 10;
     float emailWeight = 700, unselectedWeight = 400, selectedRadius = 8, selectedOpacity = 0.5f;
     unsigned selectedFill = 0x86c5ff, selectedInk = 0xffffff;
     bool operator==(const MessageCardStyle&) const = default;
