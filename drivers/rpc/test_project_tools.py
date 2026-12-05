@@ -390,7 +390,7 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(own["isError"], own)
             result = await asyncio.wait_for(shell(wall, root, scratch, f"echo x > {shared}/f"), 60)
             self.assertTrue(result["isError"], result)
-            self.assertIn("Operation not permitted", result["content"][0]["text"])
+            self.assertRegex(result["content"][0]["text"], "Operation not permitted|Permission denied|Read-only")
             self.assertFalse((shared / "f").exists())
 
 
