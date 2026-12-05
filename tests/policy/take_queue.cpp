@@ -66,19 +66,20 @@ int main() {
     CHECK(plan("Enter", "", 2, false, false) == Delivery::None && nudged);
     CHECK(plan("Enter", "more", 2, true, false) == Delivery::Hold && !nudged);
     // Command-Enter on nothing is the same nudge (Glenn, 2026-12-03: "cmd-enter on nothing." "--> cosmetic nudge.").
-    CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::None && nudged && !interrupted);
+    CHECK(plan("Command+Enter", "", 2, true, false) == Delivery::TakeQueue && nudged && !interrupted);
     CHECK(plan("Command+Enter", "", 0, true, false) == Delivery::None && nudged && !interrupted);
     CHECK(plan("Command+Enter", "", 0, false, false) == Delivery::None && nudged && !interrupted);
-    CHECK(plan("Command+Enter", " ", 2, false, false) == Delivery::None && nudged && !interrupted);
+    CHECK(plan("Command+Enter", " ", 2, false, false) == Delivery::TakeQueue && nudged && !interrupted);
     // The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is send the
     // queue + interrupt (one step)"): working, Command-Enter with a bubble or a draft releases and takes, with the
     // nudge; idle, the nudge is cosmetic (Glenn, 2026-12-02: "If there is NOTHING to interrupt the AI for. play the
     // fucking sound and thing and make it cosmetic."; "i did a full send on a queue of 3 bubbles. no nudge."). There is
     // no silent full send.
     CHECK(plan("Command+Enter", "", 0, true, true) == Delivery::Release && nudged && interrupted);
+    CHECK(plan("Command+Enter", "more", 2, true, false) == Delivery::Release && nudged && interrupted);
     // No queue: an ordinary send ("when i go cmd-enter, but there is no *queue*, ... it just means send normally").
     CHECK(plan("Command+Enter", "more", 0, true, false) == Delivery::Release && !nudged && !interrupted);
-    CHECK(plan("Command+Enter", "", 0, false, true) == Delivery::Release && nudged && !interrupted);
+    CHECK(plan("Command+Enter", "", 0, false, true) == Delivery::Release && nudged && interrupted);
     CHECK(plan("Enter", "", 0, true, true) == Delivery::Release && !nudged && !interrupted);
     // The force full send (Glenn, 2026-12-02: "if i have no queued bubbles and i go cmd-shift-enter, that is force
     // full send"): working, the typed prompt is sent and interrupts; idle, the cosmetic nudge with the send.
@@ -94,7 +95,7 @@ int main() {
         CHECK(plan("Enter", text, 0, true, false) == Delivery::Hold && !nudged && !interrupted);
         CHECK(plan("Enter", text, 0, false, true) == Delivery::Hold && !nudged && !interrupted);
         CHECK(plan("Command+Enter", text, 0, true, true) == Delivery::Release && nudged && interrupted);
-        CHECK(plan("Command+Enter", text, 0, false, true) == Delivery::Release && nudged && !interrupted);
+        CHECK(plan("Command+Enter", text, 0, false, true) == Delivery::Release && nudged && interrupted);
         CHECK(plan("Command+Enter", text, 0, true, false) == Delivery::Release && !nudged && !interrupted);
         CHECK(plan("Command+Shift+Enter", text, 0, true, false) == Delivery::Release && nudged && interrupted);
         CHECK(plan("Command+Shift+Enter", text, 0, false, false) == Delivery::Release && nudged && !interrupted);
@@ -118,8 +119,8 @@ int main() {
                 for (bool busy : {false, true})
                     for (bool held : {false, true}) {
                         const Delivery d = plan(key, text, queued, busy, held);
-                        const bool sent = std::string(key) == "Enter" && text.find_first_not_of(" \n") == std::string::npos &&
-                            queued > 0 && busy && !held;
+                        const bool sent = text.find_first_not_of(" \n") == std::string::npos && queued > 0 && !held &&
+                            (busy || std::string(key) == "Command+Enter");
                         CHECK((d == Delivery::TakeQueue) == sent);
                         CHECK(d != Delivery::Stop);
                     }

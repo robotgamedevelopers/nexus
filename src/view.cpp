@@ -6006,6 +6006,10 @@ struct Builder {
         policy::MessageState state{tab.draft, aiName, tab.model, tab.queue.size(),
             now == CursorState::Busy || now == CursorState::Working || now == CursorState::CreditsCheck,
             {}, {}, {}, !view.windowApp.signInAccount.name.empty()};
+        if (std::string_view(key) == "Command+Enter" &&
+                std::any_of(view.outgoing.begin(), view.outgoing.end(), [&](const auto& bubble) {
+                    return !bubble.hidden && view.showsOutgoing(bubble, tab.id);
+                })) ++state.queued;
         state.held = !tab.held.empty() || (view.attachments && view.attachments->readyIn(tab.id));
         if (!policy::messagePlan(*view.application, {}, true, key, state, plan, why) ||
                 (plan.text && plan.text->size() > kPromptBytes)) {
@@ -6147,15 +6151,13 @@ struct Builder {
                 if (view.submit) view.submit(active, true);
                 else model.send(active);
                 if (tab.draft.empty()) {
+                    if (plan.interrupt && view.takeQueue) view.takeQueue();
                     if (look.transcriptStyle.personFlashPeak > 1)
                         view.sentFlashes.push_back({tab.id, tab.transcript.size(), tab.transcriptGeneration, tab.held, view.time});
                     model.pop_held(active);
                 }
             }
             model.set_draft(active, draft);
-            // The full send (Glenn, 2026-12-02: "if i have a bubble, and I go cmd-enter, that's a "full send" which is
-            // send the queue + interrupt (one step)"): the take follows the queue action on the link, in order.
-            if (plan.interrupt && view.takeQueue) view.takeQueue();
             return;
         }
         if (plan.delivery != policy::Delivery::None) {

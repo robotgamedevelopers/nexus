@@ -5549,6 +5549,31 @@ struct PressWindow {
     bool scannerBusy() { return h.view.scannerOf(tab) != nullptr && h.view.scannerOf(tab)->busy; }
 };
 
+// One full send must reach the busy turn before the server has echoed the bubble.
+void commandEnterNudgesBeforeQueueEcho() {
+    PressWindow w;
+    auto& h = w.h;
+    w.activity = sync::Activity::Working;
+    w.publish();
+    h.type("first");
+    h.enter();
+    h.enter();
+    CHECK(w.sent() == 1 && w.link.sent.back().kind == sync::ActionKind::Queue);
+    CHECK(h.active().held.empty() && h.active().queue.empty());
+    w.played.clear();
+    h.enter(style::kCommand);
+    CHECK(w.sent() == 2 && w.link.sent.back().kind == sync::ActionKind::TakeQueue);
+    CHECK(w.link.sent.back().session == w.session);
+    CHECK((w.played == std::vector<std::string>{"nudge"}));
+    h.type("also this");
+    h.enter(style::kCommand);
+    CHECK(w.sent() == 4);
+    if (w.sent() == 4) {
+        CHECK(w.link.sent[w.base + 2].kind == sync::ActionKind::Queue && w.link.sent[w.base + 2].text == "also this");
+        CHECK(w.link.sent.back().kind == sync::ActionKind::TakeQueue);
+    }
+}
+
 // "/goal <text>" is a send: the sent bubble and the send blip on the press, and the gold goal overlay with them, before
 // any server state. The server taking it is silent and the overlay stays; a goal the server refuses goes. "/goal" alone
 // and "/goal clear" are commands: no bubble, no blip. Plant: drop the goal from the blip's test in view.cpp promptKey, or
@@ -5728,14 +5753,14 @@ void busyStartsOnThePress() {
     CHECK(w.cursor() == CursorState::Busy);
     h.frame();
     CHECK(w.scannerBusy());
-    // The keys read the server's state, never the look (AGENTS.md "Prompts and sending", LOCKED): Command-Enter on a
-    // bubble before the server has the send is the idle row's full send, the cosmetic one (nothing taken, nothing
-    // interrupted; the nudge sound and no send sound, #724), never the working row's take and interrupt.
+    // Another full send before the first server echo must let the server decide
+    // whether its turn is already open.
     w.played.clear();
     h.type("more");
     h.enter();
     h.enter(style::kCommand);
-    CHECK(w.sent() == 2 && w.link.sent.back().kind == sync::ActionKind::Queue);
+    CHECK(w.sent() == 3 && w.link.sent.back().kind == sync::ActionKind::TakeQueue);
+    CHECK(w.link.sent[w.base + 1].kind == sync::ActionKind::Queue);
     CHECK((w.played == std::vector<std::string>{"hold", "nudge"}));
     w.publish();                                            // a state from before the server applied it
     CHECK(w.cursor() == CursorState::Busy);
@@ -10955,6 +10980,7 @@ void sendCarriesTheLoadingOnesOver() {
     CHECK(host.stageFile("shot.png", png));
     CHECK(host.stageFile("notes.txt", "still loading"));
     loader.run(host, 0);                      // shot.png ready; notes.txt still loading
+    const auto sentBeforeUpload = link.sent.size();
     h.type("hello");
     h.enter(style::kCommand);
     // The upload of shot.png is the one job waiting; the strip keeps notes.txt, loading, above an empty prompt.
@@ -10970,9 +10996,13 @@ void sendCarriesTheLoadingOnesOver() {
     CHECK(h.view.sentPictures.size() == 1);
     host.finishUpload();
     CHECK(uploaded == std::vector<std::string>{"shot.png"});
-    CHECK(!link.sent.empty() && link.sent.back().session == 17 && link.sent.back().text == "incoming/u1/shot.png\nhello");
-    // The image shows in the person's message once the server has it, from the window's own copy.
-    h.model.append(h.model.active(), Entry{EntryKind::Person, link.sent.back().text});
+    CHECK(link.sent.size() == sentBeforeUpload + 2);
+    if (link.sent.size() != sentBeforeUpload + 2) return;
+    const auto& uploadedPrompt = link.sent[sentBeforeUpload];
+    CHECK(uploadedPrompt.kind == sync::ActionKind::Queue && uploadedPrompt.session == 17 &&
+          uploadedPrompt.text == "incoming/u1/shot.png\nhello");
+    CHECK(link.sent.back().kind == sync::ActionKind::TakeQueue && link.sent.back().session == 17);
+    h.model.append(h.model.active(), Entry{EntryKind::Person, uploadedPrompt.text});
     h.frame();
     h.frame();
     const auto shown = h.view.sentPictures.find({h.active().id, "incoming/u1/shot.png"});
@@ -11014,7 +11044,7 @@ void sendCarriesTheLoadingOnesOver() {
     loader.run(host, 0);
     host.finishUpload();
     // The upload failed: nothing sent, the attachment back above the prompt, the text held again, and why shown.
-    CHECK(link.sent.back().text == "incoming/u1/shot.png\nhello");
+    CHECK(link.sent.size() == sentBeforeUpload + 2);
     list = host.attachments().of(h.active().id);
     CHECK(list.size() == 1 && list[0]->name == "notes.txt" && list[0]->state == AttachmentState::Ready);
     CHECK(h.active().held == "next");
@@ -11026,7 +11056,11 @@ void sendCarriesTheLoadingOnesOver() {
     CHECK(loader.jobs.size() == 1);
     loader.run(host, 0);
     host.finishUpload();
-    CHECK(link.sent.back().text == "incoming/u3/notes.txt");
+    CHECK(link.sent.size() == sentBeforeUpload + 4);
+    if (link.sent.size() == sentBeforeUpload + 4) {
+        CHECK(link.sent[sentBeforeUpload + 2].text == "incoming/u3/notes.txt");
+        CHECK(link.sent.back().kind == sync::ActionKind::TakeQueue && link.sent.back().session == 17);
+    }
     CHECK(host.attachments().of(h.active().id).empty());
 }
 
@@ -11415,9 +11449,11 @@ void attachmentsNeverWaitAndLoadOnce() {
     loader.run(host);
     host.finishUpload();
     CHECK(uploaded == std::vector<std::string>{"pasted-image.png"});
-    CHECK(!link.sent.empty() && link.sent.back().text == "incoming/u1/pasted-image.png\nlook");
-    // The server's entry, by the path in incoming/: still the same picture, still one load.
-    h.model.append(h.model.active(), Entry{EntryKind::Person, link.sent.back().text});
+    CHECK(link.sent.size() >= 2 && link.sent.back().kind == sync::ActionKind::TakeQueue);
+    if (link.sent.size() < 2) return;
+    const auto& uploadedPrompt = link.sent[link.sent.size() - 2];
+    CHECK(uploadedPrompt.kind == sync::ActionKind::Queue && uploadedPrompt.text == "incoming/u1/pasted-image.png\nlook");
+    h.model.append(h.model.active(), Entry{EntryKind::Person, uploadedPrompt.text});
     for (int i = 0; i < 3; ++i) h.frame();
     CHECK(loads() == 1 && pictures.jobs.empty());
     const auto sent = h.view.sentPictures.find({tab, "incoming/u1/pasted-image.png"});
@@ -13620,6 +13656,7 @@ const InputCase kInputCases[] = {
     {"longUnbrokenTextWraps", [] { longUnbrokenTextWraps(); }},
     {"noAIsShowsTheNotice", [] { noAIsShowsTheNotice(); }},
     {"primaryChatUsesTheOrdinaryComposer", [] { primaryChatUsesTheOrdinaryComposer(); }},
+    {"commandEnterNudgesBeforeQueueEcho", [] { commandEnterNudgesBeforeQueueEcho(); }},
     {"sentWhileWorkingShowsQueuedThenTheSecondEnterNudges", [] { sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); }},
     {"goalShowsOnThePress", [] { goalShowsOnThePress(); }},
     {"stopShowsNoGreyAheadOfTheServer", [] { stopShowsNoGreyAheadOfTheServer(); }},
@@ -13817,7 +13854,7 @@ int main(int argc, char** argv) {
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
     if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--queue-shot") return queueShot(argv[2], argc == 4);
-    if (argc == 2 && std::string(argv[1]) == "--nudge") { emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); idleNudgeFlashesTheStoppedCell(); sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
+    if (argc == 2 && std::string(argv[1]) == "--nudge") { commandEnterNudgesBeforeQueueEcho(); emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); idleNudgeFlashesTheStoppedCell(); sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--immediate") {
         goalShowsOnThePress();
         stopShowsNoGreyAheadOfTheServer();

@@ -137,11 +137,12 @@ In the shipped profile, ordinary text typed on an AI tab can be held on the clie
 |---|---|---|
 | Ordinary text | Enter | Hold the text locally. You can add another line before sending. |
 | Empty, with text held locally | Enter | Release the held message. |
-| A draft, with nothing held locally | Command-Enter | Send the draft normally. |
+| A draft, with no held, sending or unread messages | Command-Enter | Send the draft normally. |
 | Text held locally, with or without a new draft | Command-Enter | Release the combined message. If the AI is working, interrupt for it. |
 | A draft for immediate attention | Command-Shift-Enter | Send the draft and any held text, interrupting if the AI is working. |
 | Empty, nothing held locally | Enter | If the AI is busy with unread messages in its server queue, interrupt and take the queue. Otherwise give the visual and sound nudge. |
-| Empty, nothing held locally | Command-Enter | Give the nudge only, even when messages are queued. |
+| A message is sending or queued on the server | Command-Enter | Send any new draft last and wake the working AI to read the queue. |
+| Empty, with nothing waiting | Command-Enter | Play the nudge sound and flash the scanner. |
 
 Use Shift-Enter for a newline. On a PC, see [Mac mode](#mac-mode) for the modifier mapping. Slash commands have their own handlers. Type `/help` in an AI tab for the active keyboard reference. [Client window policy](../policy/rules/client/window.star)
 

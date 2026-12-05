@@ -577,18 +577,31 @@ void LinkSignIn::step() {
     }
 }
 
+void FrameHost::sendTakeQueue(sync::SessionId session) {
+    sync::Action action;
+    action.kind = sync::ActionKind::TakeQueue;
+    action.session = session;
+    takes_.insert(session);
+    blipped_.erase(session);
+    link->send(std::move(action));
+}
+
 void FrameHost::finishUpload() {
     if (!upload_.valid() || upload_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     auto result = upload_.get();
     auto bubble = std::find_if(view->outgoing.begin(), view->outgoing.end(),
-        [&](const auto& b) { return b.tab == result.tab && b.action == 0 && !b.hidden; });
+        [&](const auto& b) { return b.tab == result.tab && b.session == result.action.session && b.text == result.original && b.action == 0 && !b.hidden; });
     if (result.error.empty()) {
         attachments_.uploaded(result.attachments);     // sent: no longer held for the budget
         view->attachmentLabels[{result.tab, result.action.text}] = result.original;
         // An image sent shows in the person's message, from the window's own copy.
         for (auto& [path, bytes] : result.placed) view->keepSentPicture(result.tab, path, std::move(bytes));
+        const auto session = result.action.session;
         const auto number = link->send(std::move(result.action));
-        if (bubble != view->outgoing.end()) bubble->action = number;
+        if (bubble != view->outgoing.end()) {
+            bubble->action = number;
+            if (bubble->wakeOnSend) sendTakeQueue(session);
+        }
         return;
     }
     // Not sent: the attachments go back above the prompt in paste order, and the text typed with them is held again,
@@ -1028,7 +1041,10 @@ void FrameHost::sendAfterChoice(const sync::Sessions& state) {
             });
             if (landed && link) {
                 const auto number = link->send(sync::Action(action));
-                if (bubble != view->outgoing.end()) bubble->action = number;
+                if (bubble != view->outgoing.end()) {
+                    bubble->action = number;
+                    if (bubble->wakeOnSend) sendTakeQueue(it->first);
+                }
                 continue;
             }
             if (bubble != view->outgoing.end()) view->outgoing.erase(bubble);
@@ -1127,7 +1143,8 @@ void FrameHost::sendAfterCreate() {
             const auto number = link->send(sync::Action(action));
             if (bubble != view->outgoing.end()) {
                 bubble->action = number;
-                bubble->session = made;     // the page's bubble is the session's now
+                bubble->session = made;
+                if (bubble->wakeOnSend) sendTakeQueue(made);
             }
         }
         // The opening is the window's own: its hidden entry goes, and it never goes into the person's held bubble.
@@ -2189,15 +2206,17 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     // names it; the server gives the AI every queued prompt as one message. Its one sound is the nudge the view played
     // (view.cpp plan.nudge): the merged prompt that shows after it makes no send blip (takes_, pollLink).
     view->takeQueue = [this] {
-        sync::SessionId session = 0;
-        if (sync::stopTarget(*model, model->active(), mirror, &session)) {
-            sync::Action action;
-            action.kind = sync::ActionKind::TakeQueue;
-            action.session = session;
-            takes_.insert(session);
-            blipped_.erase(session);    // the take merges every queued prompt into one entry: the nudge was its sound
-            link->send(std::move(action));
+        const auto tab = model->tab(model->active()).id;
+        // An upload or a pending session/choice can delay the queue action. Follow that
+        // bubble to its original session even if the user changes tabs before it is sent.
+        for (auto it = view->outgoing.rbegin(); it != view->outgoing.rend(); ++it) {
+            if (it->action == 0 && !it->hidden && view->showsOutgoing(*it, tab)) {
+                it->wakeOnSend = true;
+                return;
+            }
         }
+        sync::SessionId session = 0;
+        if (sync::stopTarget(*model, model->active(), mirror, &session)) sendTakeQueue(session);
     };
     // Command-N: a create of a session with the AI of the tab in front, copying the session it shows; the tab shows the
     // new one as soon as a state holds it (Mirror::awaitNew). The server decides (its limit on sessions, the AI).
