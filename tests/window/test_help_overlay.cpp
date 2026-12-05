@@ -1114,12 +1114,12 @@ void shippedEssentialsAndNoReload() {
     // No account-switch row: no key is bound to it by default (Glenn, 2026-12-02: no fast up/down switching).
     // Plants: the old Essentials; "Reading the conversation" back; a section heading back.
     const std::vector<std::pair<std::string, std::vector<std::string>>> groups{
-        {"Essentials", {"overlay", "escape"}},
-        {"AI", {"model", "effort", "stop", "/stop", "prompt_history", "hide_mode", "scroll_top", "scroll_bottom"}},
+        {"Essentials", {"overlay", "escape", "/help"}},
+        {"AI", {"model", "effort", "stop", "prompt_history", "hide_mode", "scroll_top", "scroll_bottom"}},
         {"Sound", {"/quiet", "/loud"}},
         {"Prompt", {"hold", "send_now", "force_send", "newline", "clear_draft", "quote_click"}},
         {"Tabs", {"tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close", "tab_move"}},
-        {"Conversation", {"session_load", "/load", "/clear", "/compact", "/goal", "/goal", "/name"}},
+        {"Conversation", {"session_load", "/load", "/clear", "/compact", "/goal", "/goal", "/name", "/stop"}},
         {"Model and account", {"/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"}},
     };
     std::vector<std::pair<std::string, std::vector<std::string>>> drawn;
@@ -1141,7 +1141,9 @@ void shippedEssentialsAndNoReload() {
     // Nothing closes or quits but the terminal's row (Glenn: "like closing session, quit window -- these are just ESC",
     // "there is no close tab!", "only the fucking terminal", "cmd-w"): no Window commands; ⌘W "Close terminal" sits
     // with the terminal's rows. Plants: the Window group back; "Close tab".
-    for (const char* gone : {"/help", "/restart", "/close", "/quit"}) CHECK(rowOf(sheet, gone) == nullptr);
+    for (const char* gone : {"/restart", "/close", "/quit"}) CHECK(rowOf(sheet, gone) == nullptr);
+    // /help is Essentials' "show help" since the help key went (2026-12-05): the one way to open the sheet, listed.
+    CHECK(rowOf(sheet, "/help") != nullptr && rowOf(sheet, "help") == nullptr);
     for (const auto& group : sheet.sections.at(0).groups) CHECK(group.title != "Window");
     CHECK(text.find("Close tab") == std::string::npos && text.find("Close session") == std::string::npos &&
           text.find("Quit") == std::string::npos);

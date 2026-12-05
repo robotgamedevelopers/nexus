@@ -640,14 +640,14 @@ What the sheet lists, and how it names keys:
   Glenn, 2026-12-02: "since that will be common path"), `/account <email>` (Glenn, 2026-12-04: change "/switch" to "/account", "which is a much better name"; it was
   `/select`; its row reads "Switch account", and after the switch the AI is sent "Switched to another account. Please
   continue" by itself: docs/accounts.md). `/select`, `/switch` and `/login` are gone (`/login`: Glenn, 2026-12-02, "Maybe there is no need to have
-  two separate commands"): typed, each answers "Use /account <email>." and is never sent. `/help`, `/restart`, `/close` and `/quit` work typed and are
-  left off (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
+  two separate commands"): typed, each answers "Use /account <email>." and is never sent. `/restart`, `/close` and `/quit` work typed and are
+  left off; `/help` is listed in Essentials, the one way to open the sheet since its key went on 2026-12-05 (Glenn, 2026-12-02: "like closing session, quit window -- these are just ESC"); the one row that closes
   anything is ⌘W "Close terminal", with the terminal's rows (Glenn: "there is no close tab!", "only the fucking
   terminal", "cmd-w").
 - **Seven groups in one section, no section heading** (Glenn, 2026-12-02: "OK so maybe essentials are just window
   things then. hotkey and ESC and show help.", "So maybe \"Prompt\" and \"AI\" is better.", "Yeah the balance is
-  challenging"). Essentials: `` ⌘` `` show or hide nexus, esc (no help key since 2026-12-05: `/help` opens the sheet). AI: ⌘M, ⌘E, ⌘ esc
-  stop and `/stop` beside it, ⌘H hide or show
+  challenging"). Essentials: `` ⌘` `` show or hide nexus, esc, `/help` show help (no help key since 2026-12-05). AI: ⌘M, ⌘E, ⌘ esc
+  stop, ⌘H hide or show
   AI chatter, ↑↓ switch account while it is bound. Sound: `/quiet`, `/loud`. Prompt: return, ⌘ return, ⇧ return,
   ⌘ delete, double-click quotes a paragraph in the prompt, click-drag selects text (across paragraphs; ⌘C copies it).
   Tabs. Conversation and Model and account (the slash commands). In that order they flow into three columns of nearly

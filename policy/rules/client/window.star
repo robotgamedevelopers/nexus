@@ -404,12 +404,12 @@ _HELP_SECTIONS = [
 # "So maybe \"Prompt\" and \"AI\" is better.", "the essentials of keys are... how to work with prompts and quote and
 # send your shit"). In this order they fall into three columns of nearly one height: Essentials, AI and Sound; Prompt
 # and Tabs; Conversation and Model and account. The rows a fork may list back (help.unlisted) keep a place in the group
-# they belong to. With the help key gone (2026-12-05) Essentials is a row shorter, so /stop sits beside Stop AI in the AI
-# group, keeping the three columns within two rows of each other (help_overlay_unit popupOverADimmedWindow).
+# they belong to. With the help key gone (2026-12-05), Essentials' "show help" is /help's row, which keeps the owner's
+# "hotkey and ESC and show help" and the three columns' balance (help_overlay_unit popupOverADimmedWindow).
 _HELP_GROUPS = [
-    {"title": "Essentials", "items": ["overlay", "escape", "hide_app", "zoom_in", "zoom_out"]},
+    {"title": "Essentials", "items": ["overlay", "escape", "/help", "hide_app", "zoom_in", "zoom_out"]},
     {"title": "AI",
-     "items": ["model", "effort", "stop", "/stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
+     "items": ["model", "effort", "stop", "prompt_history", "hide_mode", "account_switch", "account_shortcut",
                "account_picker_shortcut", "picker", "complete", "limit_account", "limit_model", "scroll_page",
                "scroll_top", "scroll_bottom", "find_open", "find_next", "find_previous", "find_bar_step",
                "find_bar_close"]},
@@ -421,7 +421,7 @@ _HELP_GROUPS = [
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close",
                "tab_move", "dashboard_reload", "tab_type"]},
-    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/goal", "/name"]},
+    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
 ]
@@ -665,14 +665,15 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
 # sir."). In the output only ⌘H and double-click are listed (Glenn, 2026-12-02: "Remove the shift up/down,
 # return/esc, copy message. all dumb.", "cmd-H and double click are the only real things to do in output window mate";
 # his "and click drag." was taken back the same evening: "Remove click drag from help. that's obvious."); the window
-# commands are left out ("like closing session, quit window -- these are just ESC").
+# commands are left out ("like closing session, quit window -- these are just ESC"), but for /help, listed in Essentials
+# as the one way to open the sheet since its key went (2026-12-05).
 # help.unlisted replaces the list. The transcript's top and bottom are listed again since they moved from Command-Up/Down
 # (which open the session menu now) to Command-Option-Up/Down, a chord nobody would guess.
 _HELP_UNLISTED = [
     "picker", "complete", "limit_account", "limit_model", "scroll_page", "find_open",
     "find_next", "find_previous", "find_bar_step", "find_bar_close", "select_edge", "word_move", "word_delete",
     "line_move", "clipboard", "remove_attachment", "zoom_in", "zoom_out", "hide_app", "select_message",
-    "quote_selected", "copy_message", "/help", "/restart", "/close", "/quit",
+    "quote_selected", "copy_message", "/restart", "/close", "/quit",
 ]
 
 def _help_sheet(config, platform = "macos", version = ""):

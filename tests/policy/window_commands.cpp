@@ -142,7 +142,7 @@ int main() {
         std::string why;
         const auto sheet = host.decide({}, "app.help", "{}", why);
         CHECK(why.empty() && sheet.find("\"id\": \"help\"") == std::string::npos &&
-              sheet.find("\"id\":\"help\"") == std::string::npos && sheet.find("Show help") == std::string::npos);
+              sheet.find("\"id\":\"help\"") == std::string::npos);
     }
     // A server command goes up as the person's text: the server answers it and hands it to no driver.
     CHECK(sent(plan(host, "Enter", "/info")));
@@ -155,18 +155,18 @@ int main() {
     // The sweep: every command the help sheet lists, alone and with one or two words after it, on every key the
     // prompt sends: the client policy never says the noise, and a window command is never sent.
     // The exact sets, so a change to either is deliberate: what the sheet lists, in its order, and what is accepted
-    // but unlisted (/secrets still works; configuring is done by talking with your AI; /help, /restart,
+    // but unlisted (/secrets still works; configuring is done by talking with your AI; /restart,
     // /close and /quit still work, and are left off: Glenn, 2026-12-02, "like closing session, quit window -- these are
     // just ESC").
     auto all = commands(host);
     // /load sits in Conversation after Command-L's row (Glenn, 2026-12-05: "cmd-L and /load are the same!").
-    // /stop sits in AI beside Stop AI since the help key left Essentials (2026-12-05: the columns' balance).
-    const std::vector<std::string> listed{"/stop", "/quiet", "/loud", "/load", "/clear", "/compact", "/goal", "/name", "/account",
+    // /help is listed first, in Essentials, since the help key went (2026-12-05).
+    const std::vector<std::string> listed{"/help", "/quiet", "/loud", "/load", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
                                           "/model", "/effort", "/logout", "/usage", "/agents", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)
         for (const auto& c : all) std::fprintf(stderr, "listed: %s\n", c.c_str());
-    for (const char* unlisted : {"/secrets", "/help", "/restart", "/close", "/quit"}) all.push_back(unlisted);
+    for (const char* unlisted : {"/secrets", "/restart", "/close", "/quit"}) all.push_back(unlisted);
     // /select, /switch and /login are gone: none is listed nor run, and each answers with the one form to use.
     for (const auto& c : all) CHECK(c != "/switch" && c != "/select" && c != "/login");
     for (const auto& name : window) {
