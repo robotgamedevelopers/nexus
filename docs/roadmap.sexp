@@ -946,8 +946,9 @@
      ("t-fh-model-context" "done" "t-fh-model-context")
      ("t-fh-tier-check" "done" "t-fh-tier-check")
      ))
-  (:id "t-fh-prefix" :type :task :title "Measure the fixed prompt and tool prefix each AI starts with, in tokens per driver, then trim" :state :todo
-   :note "Paper arXiv 2612.02442 (2026-12-01): Freehand's prefix is about 0.35K tokens, Claude Code's 8.5K, Codex's 15.1K, and the smaller prefix scored better at lower cost. Count what each driver sends before the first user word: harness text, nexus startup text, bus and sprint prompts, MCP tool schemas. Measure: tokens per driver before and after each cut.")
+  (:id "t-fh-prefix" :type :task :title "Measure the fixed prompt and tool prefix each AI starts with, in tokens per driver, then trim" :state :done
+   :note "Paper arXiv 2612.02442 (2026-12-01): Freehand's prefix is about 0.35K tokens, Claude Code's 8.5K, Codex's 15.1K, and the smaller prefix scored better at lower cost. Count what each driver sends before the first user word: harness text, nexus startup text, bus and sprint prompts, MCP tool schemas. Measure: tokens per driver before and after each cut."
+   :evidence ("drivers/rpc/prefix_table.py and test_prefix.py (python3 prefix_table.py prints the table: tokens as ceil(UTF-8 bytes / 4), a local approximation, per rpc harness, with budgets)" "drivers/claude/test/unit/prefix.test.ts (the same for Claude; budgets)" "docs/accounts.md, What an AI starts with: before and after table"))
   (:id "t-fh-polling" :type :task :title "Measure polling: wait and poll loops per task, from driver and tool logs" :state :todo
    :note "Paper arXiv 2612.02442 (2026-12-01): a fixed 30 s timeout turned one wait into 334 polling calls; Codex averaged 11.6 terminal polls per task, Freehand 0. Count wait and poll calls per task for each driver and tool, then fix the worst. Measure: polls per task, before and after.")
   (:id "t-fh-own-timeout" :type :task :title "The AI sets its own timeout on long-running tools, up to a high ceiling" :state :done

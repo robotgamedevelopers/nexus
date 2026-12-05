@@ -1,0 +1,44 @@
+// The fixed prefix the Claude driver's AI starts with, in tokens (roadmap t-fh-prefix): what the driver adds to the
+// startup context (the setup guide, the file-access rule, the bus lines) and every tool its MCP server lists with
+// every binding on (name, description, input schema). A token is estimated as a fourth of a UTF-8 byte, rounded up: a
+// local approximation, deterministic, not a vendor's tokenizer; drivers/rpc/prefix_table.py counts the same way for
+// Codex, Grok, Antigravity and Muse, and prints the launcher's text (the nova tool table, the same for every harness)
+// that this table leaves out, with the project's AGENTS.md, counted apart. Claude Code's own system prompt and built-in
+// tools are Anthropic's and not counted. No network: the tools are listed over an in-memory transport.
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import { busHookLine, kPeerLine } from '../../src/startup-text.js';
+import { listedTools } from '../../src/tool-check.js';
+
+/** The approximate tokens of `text`: ceil(UTF-8 bytes / 4). */
+const tokens = (text: string): number => Math.ceil(Buffer.byteLength(text, 'utf8') / 4);
+
+const read = (name: string): string => readFileSync(new URL(`../../src/${name}`, import.meta.url), 'utf8').trim();
+
+// Budgets: the measured numbers (2026-12-04, after the trim) plus about 3 percent of slack. Lower them when the prefix
+// is cut; raise them only with the reason in the change.
+const kBudget = { startup: 420, tools: 7110 };
+
+void test('the estimate is a fourth of the bytes, rounded up', () => {
+    assert.deepEqual(['', 'a', 'abcd', 'abcde', 'é'].map(tokens), [0, 1, 1, 2, 1]);
+});
+
+void test('the Claude prefix stays inside its budget', async () => {
+    const parts = {
+        'driver: AI setup guide': read('ai-setup.txt'),
+        'driver: file access rule': read('file-access-rule.txt'),
+        'driver: bus hook': busHookLine('/d/bin/nova-bus', 'ai'),
+        'driver: peer messages': kPeerLine,
+    };
+    const startup = Object.values(parts).reduce((n, text) => n + tokens(text), 0);
+    const listed = (await listedTools()).filter((t) => t.listing === 'every-binding');
+    assert.ok(listed.length > 10, 'the every-binding listing is missing');
+    const tools = listed.reduce((n, t) => n + tokens(JSON.stringify({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema })), 0);
+    console.log(`fixed prefix, Claude, approximate tokens (ceil(UTF-8 bytes / 4)), every binding on: startup ${String(startup)} tools ${String(tools)} total ${String(startup + tools)}`);
+    console.log('startup parts: ' + Object.entries(parts).map(([name, text]) => `${name} ${String(tokens(text))}`).join(', '));
+    assert.ok(startup <= kBudget.startup, `the startup prefix is ${String(startup)} tokens, past ${String(kBudget.startup)}`);
+    assert.ok(tools <= kBudget.tools, `the tool prefix is ${String(tools)} tokens, past ${String(kBudget.tools)}`);
+});

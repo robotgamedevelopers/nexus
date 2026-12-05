@@ -122,7 +122,7 @@
     }
   },
   "nexus_bus_send": {
-    "description": "Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an AI outside nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original chat, include its message ID. A turn another AI's message opens is peer talk: the person does not see it at all, so answer that AI with this tool, and you may end the turn with no text at all. To ask the person something from it, end the turn with the question. To have it arrive later, as a turn at that time (never inside a turn), give at (a UTC time, such as 2026-12-02T16:45Z) or in (a duration, such as 40m, 2h or 1h30m), at most 30 days ahead: to yourself (a wake, a note to your future self) or to one AI of this nexus; nexus_bus_status scheduled lists them. With key (a slug, such as ci-watch), it replaces a pending one of yours with that key: set a timer again rather than stacking them. With every (a duration, 5m to 30d) and a key it repeats, first at at or in if given, else one every from now, then on that cadence (times missed while you were busy come as one): every 1d with at 2026-12-05T08:00Z is a timer each day at 08:00 UTC; cancel with its id stops it.",
+    "description": "Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an AI outside nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original chat, include its message ID. A turn another AI's message opens is peer talk: the person does not see it at all, so answer that AI with this tool, and you may end the turn with no text at all. To ask the person something from it, end the turn with the question. To have it arrive later, as a turn at that time (never inside a turn), give at (a UTC time, such as 2026-12-02T16:45Z) or in (a duration, such as 40m, 2h or 1h30m), at most 30 days ahead: to yourself (a wake, a note to your future self) or to one AI of this nexus. With key (a slug, such as ci-watch), it replaces a pending one of yours with that key: set a timer again rather than stacking them. With every (a duration, 5m to 30d) and a key it repeats, first at at or in if given, else one every from now, then on that cadence (times missed while you were busy come as one): every 1d with at 2026-12-05T08:00Z is a timer each day at 08:00 UTC.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -426,7 +426,7 @@
     }
   },
   "nexus_reserve": {
-    "description": "Coordinate cooperating builds and profiling on this nexus host, in the nexus server's own pool (nova-reserve in a shell keeps a separate one; they do not exclude each other). Acquire before starting work; status answers capacity and available, the slots free now. If busy, wait and try again. Renew before expiry or release, with lease set to your_lease.lease. Run an argv in the bound project with run (reserved) or sandbox (unreserved), without network. Every AI may run; the packaged wall is the gate. slots is the number of slots to take on acquire or run (default 1; the host's capacity is its own, set with set). A run's result is the command's own exit; no slot within waitSeconds is a distinct error (helper exit 75, a no-slot line).",
+    "description": "Coordinate cooperating builds and profiling on this nexus host, in the nexus server's own pool (nova-reserve in a shell keeps a separate one; they do not exclude each other). Acquire before starting work; status answers capacity and available, the slots free now. If busy, wait and try again. Renew before expiry or release, with lease set to your_lease.lease. Run an argv in the bound project with run (reserved) or sandbox (unreserved), without network. Every AI may run; the packaged wall is the gate. A run's result is the command's own exit; no slot within waitSeconds is a distinct error (helper exit 75, a no-slot line).",
     "timeoutSeconds": {
       "run": 10815,
       "sandbox": 10815,
@@ -547,7 +547,7 @@
     }
   },
   "nexus_sprint": {
-    "description": "Run a nova-sprint verb as yourself: action is the verb (any verb `nova-sprint help` lists, e.g. take, finish, next, land, \"stream add\"; run, worker and dash are the server's services), args the rest of its command line without --as (nexus adds your name). It runs on the host with the sprint's own bus and store access, and returns nova-sprint's output and exit status unchanged. It runs only the verb you ask for and never hooks you in, takes a seat or picks a role for you, and keeps a hook you made, in its role, when nexus starts your bus hook again (a server restart): when a verb needs your sprint hook and yours is not current (you unhooked), it is refused with the hook call to make yourself if you mean to act; show, queue, check and next need no hook. A file argument (a brief, a policy, a backup directory) is a path inside your own directory; a relative one is taken from it. stdin is the bus message for wake. show (no record) and queue return a summary unless full is true; identity with no flags reads the sprint's identity for any AI.",
+    "description": "Run a nova-sprint verb as yourself: action is the verb (any verb `nova-sprint help` lists, e.g. take, finish, next, land, \"stream add\"; run, worker and dash are the server's services), args the rest of its command line without --as (nexus adds your name). It runs on the host with the sprint's own bus and store access, and returns nova-sprint's output and exit status unchanged. It runs only the verb you ask for and never hooks you in, takes a seat or picks a role for you, and keeps a hook you made, in its role, when nexus starts your bus hook again (a server restart): when a verb needs your sprint hook and yours is not current (you unhooked), it is refused with the hook call to make yourself if you mean to act; show, queue, check and next need no hook. A file argument (a brief, a policy, a backup directory) is a path inside your own directory; a relative one is taken from it. identity with no flags reads the sprint's identity for any AI.",
     "timeoutSeconds": {
       "*": 615
     },
@@ -576,7 +576,7 @@
         },
         "full": {
           "type": "boolean",
-          "description": "show and queue: return nova-sprint's whole output; without it they return a summary of at most 16 KB"
+          "description": "show (no record) and queue: return nova-sprint's whole output; without it they return a summary of at most 16 KB"
         }
       }
     }
@@ -667,8 +667,7 @@
           "items": {
             "type": "string"
           },
-          "minItems": 1,
-          "description": "nova-config's arguments"
+          "minItems": 1
         },
         "timeoutSeconds": {
           "type": "integer",
@@ -767,7 +766,7 @@
     }
   },
   "nexus_roadmap": {
-    "description": "Generate an example roadmap, render Markdown, or check a page for drift. Give each document as contents (data, page) or by its path in your project (dataPath, pagePath, relative to it): render with pagePath writes the page there; otherwise save rendered Markdown with your project file tools.",
+    "description": "Generate an example roadmap, render Markdown, or check a page for drift. Without pagePath, render returns the Markdown: save it with your project file tools.",
     "timeoutSeconds": {
       "*": 15
     },
