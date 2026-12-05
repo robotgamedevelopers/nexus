@@ -102,6 +102,7 @@ class RefreshCatalog(unittest.TestCase):
     def test_manual_refresh_reports_changes_in_the_servers_picker_directory(self):
         with self.account("antigravity") as (root, home, fake):
             (home / "acp-config-options").touch()
+            (home / "catalog-only").touch()
             directory = root / "other-server" / "catalogs"
             argv = ["antigravity", str(fake), "--account", "sample", "--catalog-dir", str(directory)]
             for expected in ("Model list updated.", "Model list is current."):
