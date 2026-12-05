@@ -2072,11 +2072,10 @@ struct Builder {
     // A dialog that is typed into: at the window's top where the view asks for it (View::dialogsAtTop, iOS), where the
     // on-screen keyboard never covers it; centred otherwise. A modal is placed over the whole window, which knows
     // nothing of the keyboard's room.
-    PrKitDialogStyle typedDialogStyle() const {
-        PrKitDialogStyle style{};
-        style.width = look.ui.dialog_width * k();
-        style.modal.inset = look.ui.dialog_inset * k();
-        if (view.dialogsAtTop) style.modal.placement = PrKitModalPlacement_Top;
+    PrKitModalStyle modalStyle() const {
+        PrKitModalStyle style{};
+        style.inset = look.ui.dialog_inset * k();
+        if (view.dialogsAtTop) style.placement = PrKitModalPlacement_Top;
         return style;
     }
 
@@ -8165,11 +8164,11 @@ struct Builder {
     // THE modal builder: every modal card nexus draws is made here and nowhere else (tests/window/dialog_guard_scan.cmake
     // fails a toolkit dialog, or Prax's modal called anywhere but here: Glenn, 2026-12-05, "I want these to stop being
     // created. They are gross.", "They do not match the style of nexus."). Prax's modal, centred on the whole window (or at
-    // its top where the view asks, typedDialogStyle: iOS, above the on-screen keyboard), over the dimmed window; no title
+    // its top where the view asks, modalStyle: iOS, above the on-screen keyboard), over the dimmed window; no title
     // bar, no close box. Its content is the rounded modal's (modalCard) or the selection dialog's (selectionCard). Returns
     // the card, or none once Prax's own dismissal (a press outside) closed it.
     PrLayoutNode modalLayer(PrLayoutNode window, PrUiKey key) {
-        const PrLayoutNode card = prKitModal(kit, window, {.key = key}, typedDialogStyle().modal);
+        const PrLayoutNode card = prKitModal(kit, window, {.key = key}, modalStyle());
         dimDialogBackdrop(card);
         return card;
     }
@@ -9018,7 +9017,7 @@ struct Builder {
     // (popupLayer, the help sheet) and names itself with popupShown, which records the layer it stands in; the popup
     // test (tests/window/test_popups.cpp) fails a popup whose layer is not one of these, or not the whole window.
     // The modals made by modalLayer (the policy's modals, the secret, server and account dialogs) are placed by Prax's
-    // modal, centred over the whole window by typedDialogStyle; popupShown records Prax's overlay for them and the same
+    // modal, centred over the whole window by modalStyle; popupShown records Prax's overlay for them and the same
     // test holds them to it.
     void centreOverWholeWindow(PrLayoutNode layer, bool passThrough) {
         auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, layer));

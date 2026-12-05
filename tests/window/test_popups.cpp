@@ -361,7 +361,7 @@ void signIn() {
     }
 }
 
-// The signed-in accounts dialog, the /account modal, the secret dialog, the server dialog and the policy's modals: centred. Plant: typedDialogStyle at the top
+// The signed-in accounts dialog, the /account modal, the secret dialog, the server dialog and the policy's modals: centred. Plant: modalStyle at the top
 // on the desktop (PrKitModalPlacement_Top).
 void dialogs() {
     for (const auto size : kSizes) {
@@ -495,7 +495,7 @@ void askHidesTheSelector() {
 
 // The card is the /account card's (Part::SelectorCard: its fill and corners), wide, one centred line and one pill, and
 // nothing else: no title bar, no close button, no "asked by", no reveal, no quote marks. Plants: draw it as Prax's
-// dialog (typedDialogStyle) again; put back the reveal or the "asked by" line; quote the line.
+// dialog (modalStyle) again; put back the reveal or the "asked by" line; quote the line.
 void askCardLook() {
     for (const auto size : kSizes) {
         Window w(size);
