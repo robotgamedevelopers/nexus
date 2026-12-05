@@ -313,8 +313,8 @@ voice, `ui.voice` (`listening` and `speaking`, booleans). On a phone the stock `
   - not a list, or more than 8 rows;
   - a row that is not an object with exactly the two string fields `title` and `command`;
   - a `title` that is empty, longer than 128 bytes, or holds a control character (one line only);
-  - a `command` that is not a window command taking no argument: `open_terminal`, `close_terminal`, `close_tab`,
-    `invoke_service`, `clear_composer`, `stop`, `copy_message`, `hide_mode`, `reload_dashboard` or `help`.
+  - a `command` that is not a window command taking no argument: `open_terminal`, `reopen_terminal`, `close_terminal`,
+    `close_tab`, `invoke_service`, `clear_composer`, `stop`, `copy_message`, `hide_mode`, `reload_dashboard` or `help`.
 
   `open_terminal` is Command-T's command: on iOS it opens a terminal on the server (docs/terminals.md).
 
