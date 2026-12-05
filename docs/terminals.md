@@ -36,7 +36,10 @@ of input; a window sends more as several, in order.
 
 A terminal is **running** from its create until its shell ends, then **ended** (its last line, and the state's `ended`,
 say how: `exited with code N` or `ended by signal N`) until a window closes it. A close of a running terminal sends its
-shell's process group SIGHUP and the server reaps it. A server that stops ends every shell (SIGHUP, then SIGKILL to what
+shell's process group SIGHUP and the server reaps it. A window's Command-W does not close it at once: the window keeps
+the tab's terminal for `terminal_undo_close_seconds` (600 as shipped), out of every tab, and Command-Shift-T brings it
+back in its place; once that time is past the window sends the close (`src/terminal_undo.h`). The server sees nothing new:
+the kept terminal runs as any other does, so every rule below holds for it unchanged. A server that stops ends every shell (SIGHUP, then SIGKILL to what
 is left 200 ms later).
 
 Each run of the server has a random nonzero **epoch**, and a terminal's id holds it in its high 32 bits: an action

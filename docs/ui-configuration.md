@@ -683,12 +683,14 @@ What the sheet lists, and how it names keys:
 `window_keys` is the window's own keys on every tab, by action (the whole map; default below). Actions: `tab_1` to
 `tab_10`, `zoom_in`, `zoom_out`, `open_terminal`, `new_session` (a new session with the AI in front),
 `previous_session` and `next_session` (open the AI's session menu under its tab with the light one step from the shown session, the previous or the next, then move the light up or down a row, wrapping at the ends unless `ui_flags.session_menu_wrap_sessions` is off; Enter shows the lit session, Escape closes it with no change), `close_tab` (closes the front tab where its group can be closed: a
-terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab),
+terminal, or a tab type that declares `close`; nothing on the dashboard or an AI's tab), `reopen_terminal` (the newest
+terminal `close_tab` closed comes back in its place, its shell as it was, while `terminal_undo_close_seconds` have not
+passed: 600 by default, `0` ends a closed terminal's shell at once),
 `archived_sessions` (on an AI's tab: the modal of its archived sessions, to load one), `stop`.
 
 ```
 {"Command+1": "tab_1", ..., "Command+0": "tab_10", "Command+=": "zoom_in", "Command+Shift++": "zoom_in",
- "Command+-": "zoom_out", "Command+T": "open_terminal", "Command+N": "new_session",
+ "Command+-": "zoom_out", "Command+T": "open_terminal", "Command+Shift+T": "reopen_terminal", "Command+N": "new_session",
  "Command+ArrowUp": "previous_session", "Command+ArrowDown": "next_session", "Command+W": "close_tab",
  "Command+L": "archived_sessions", "Command+Escape": "stop"}
 ```
