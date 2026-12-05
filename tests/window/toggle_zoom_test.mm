@@ -89,16 +89,23 @@ std::vector<std::uint8_t> pixelsOf(CGWindowID wid) {
 }
 
 // Whether a capture is nexus's frame at `alpha`: the window server hands a window's pixels back with its alpha applied
-// (premultiplied), so each byte is the frame's times alpha, within rounding. Prints the worst byte when not.
+// (premultiplied), so each byte is the frame's times alpha, within rounding, and with its zoom applied, which moves the
+// block's edges by a sample of the small capture. So: at least 95% of the pixels match; a blank frame, or another
+// frame, misses by far more. Prints how many missed when too many did.
 bool isFrameAt(const std::vector<std::uint8_t>& got, const std::vector<std::uint8_t>& frame, double alpha) {
     if (got.size() != frame.size() || got.empty()) return false;
-    int worst = 0;
-    for (std::size_t i = 0; i < got.size(); ++i) {
-        const int want = int(std::lround(frame[i] * alpha));
-        worst = std::max(worst, std::abs(int(got[i]) - want));
+    std::size_t missed = 0;
+    for (std::size_t i = 0; i < got.size(); i += 4) {
+        bool same = true;
+        for (std::size_t c = 0; c < 4; ++c)
+            same = same && std::abs(int(got[i + c]) - int(std::lround(frame[i + c] * alpha))) <= 4;
+        missed += !same;
     }
-    if (worst > 3) std::fprintf(stderr, "  the capture at alpha %.3f is off nexus's frame by %d in a byte\n", alpha, worst);
-    return worst <= 3;
+    const std::size_t pixels = got.size() / 4;
+    if (missed * 20 > pixels)
+        std::fprintf(stderr, "  the capture at alpha %.3f misses nexus's frame at %zu of %zu pixels\n", alpha, missed,
+            pixels);
+    return missed * 20 <= pixels;
 }
 
 int failures = 0;
