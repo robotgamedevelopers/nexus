@@ -97,6 +97,7 @@ prompt's foot. At k = 1 with the shipped values every one of these is 24.6 point
   the transcript, the state cell's row is taken out of the flow and pinned to the panel's foot, its bottom one caret
   inset up (`src/view.cpp:5519-5545`). It then stands beside your last bubble, not under it, and takes no height. A
   bubble that comes or goes does not push the cell, and the cell does not push the bubbles.
+  Newest ruling, Glenn, 2026-12-05 (live): "I guess, maybe if you go past 50% then we need to put the human bubbles above it? That's OK when you do that." So the person's bubbles that share the bar's row stay beside it until the bar passes 50% of the row (a configurable share), then move to the line above the bar. v1.0.19 does not do this: the bubbles always stand beside the bar, whatever its length. In progress.
 - Bubbles at the foot stand in this order, top to bottom: the server's queued bubbles (oldest first), the sending
   bubbles, then the held bubble last (`src/view.cpp:5679-5698`). Each is its own entry, `ui_style.entry_gap` apart
   (`Part::Column` row gap, `:646-652`). The held bubble is always the lowest, nearest the prompt.
@@ -756,9 +757,11 @@ place only.
 7. "Nothing a person typed is lost silently" (AGENTS.md:112, owner) vs code: the draft of each session a tab is not
    showing lives only in memory (`Mirror::drafts_`, `src/sync/mirror.h:121`, `src/sync/mirror.cpp:94-100`); a quit or
    crash loses it. Only the shown session's draft and the tab's held bubble go to `composers.txt`.
+8. Bubbles beside a long bar: v1.0.19 keeps the person's bubbles beside the state row however far the bar reaches (`src/view.cpp:5519-5545`), against Glenn, 2026-12-05 (live): "I guess, maybe if you go past 50% then we need to put the human bubbles above it? That's OK when you do that." The ruling: above the bar once it passes 50% of the row (configurable). Fix in progress.
 
 ## Merged, not yet live
 
+- In progress (not merged): The person's bubbles that share the bar's row stay beside it until the bar passes 50% of the row (a configurable share), then move to the line above the bar. v1.0.19 does not do this: the bubbles always stand beside the bar, whatever its length. (Glenn, 2026-12-05 (live): "I guess, maybe if you go past 50% then we need to put the human bubbles above it? That's OK when you do that.")
 - Prompt history (PR #996, merged after v1.0.19): in an empty prompt, Up recalls what was sent in this session, newest
   first, Down goes back; no wrap; repeats step on the OS's repeat. Keys `ui_keys.history_previous` / `history_next`,
   switches `ui_flags.prompt_history` / `prompt_history_repeat`, help row `prompt_history` (AGENTS.md:128;

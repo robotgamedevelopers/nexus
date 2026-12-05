@@ -125,6 +125,7 @@ Vertical place (shipped values, k = 1):
 - When the last entry is the person's own bubble, or a sending, queued or held bubble shows, the strip row is lifted
   out of the flow and pinned to the foot of the column, its bottom the caret's inset under the prompt line, beside the
   bubbles on the right; the bubbles stack in front of it (`src/view.cpp:5518-5545`). Part 04 owns the bubbles' side.
+  Newest ruling, Glenn, 2026-12-05 (live): "I guess, maybe if you go past 50% then we need to put the human bubbles above it? That's OK when you do that." So the person's bubbles that share the bar's row stay beside it until the bar passes 50% of the row (a configurable share), then move to the line above the bar. v1.0.19 does not do this: the bubbles always stand beside the bar, whatever its length. In progress.
 
 ```
   The AI's last line of reply text ends here.
@@ -688,9 +689,11 @@ No element or action of the bar lacks a keyboard path.
    counts the rest in `+N`, against Glenn, 2026-12-05 (live): "there is no need to limit the knight rider bar like
    this" / "Unless you are truly at the right of the screen, then you do :)". The ruling: the full width, `+N` only at
    the right edge. Fix in progress.
+12. Bubbles beside a long bar: v1.0.19 keeps the person's bubbles beside the bar however far it reaches (`src/view.cpp:5518-5545`), against Glenn, 2026-12-05 (live): "I guess, maybe if you go past 50% then we need to put the human bubbles above it? That's OK when you do that." The ruling: above the bar once it passes 50% of the row (configurable). Fix in progress.
 
 ## Merged, not yet live
 
+- In progress (not merged): The person's bubbles that share the bar's row stay beside it until the bar passes 50% of the row (a configurable share), then move to the line above the bar. v1.0.19 does not do this: the bubbles always stand beside the bar, whatever its length. (Glenn, 2026-12-05 (live): "I guess, maybe if you go past 50% then we need to put the human bubbles above it? That's OK when you do that.")
 - #987 (server, merged after v1.0.19): a broken session shows Down in the step it breaks and while its recovery is owed;
   the work the recovery starts shows Busy; a recovery still owed once the break is mended shows Busy
   (`Supervisor::activity`, `BrokenNeverBusy` in `models/Supervisor.tla`). Needs a new server.
