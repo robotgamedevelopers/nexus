@@ -1067,7 +1067,7 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/load <anything>` | one line: it takes nothing after it |
 | `/close <anything>` | one line: type `/close` alone, it asks first |
 | `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
-| `/select`, `/select <email>` | Alias for the account picker and direct account selection. The window handles both forms. |
+| `/select`, `/select <email>` | Retired. Shows "Use /account <email>." in the window. |
 | `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /account <email>.", never sent |
 | `/login <anything>` | removed (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the same thing exactly"): one line, "Use /account <email>.", never sent |
 

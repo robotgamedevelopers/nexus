@@ -8464,7 +8464,7 @@ struct Builder {
                     std::istringstream input(model.tab(model.active()).draft);
                     std::string command, address, extra;
                     input >> command >> address;
-                    if (command != "/account" && command != "/select") break;
+                    if (command != "/account") break;
                     const auto& tab = model.tab(model.active());
                     const auto session = view.promptSession(tab);
                     const auto remember = [&] {
