@@ -323,6 +323,11 @@ std::string tabLine(const Options& o) {
     return "tab: " + (product.empty() ? o.harness : std::string(product)) + " (no name given)";
 }
 
+unsigned testJobs(long online, long allowed) {
+    const long n = allowed > 0 && (online <= 0 || allowed < online) ? allowed : online;
+    return n > 0 ? static_cast<unsigned>(n) : 4;
+}
+
 std::size_t testsPassed(const std::string& output, std::string* why) {
     // ctest's summary: "100% tests passed, 0 tests failed out of 276" or "100% tests passed out of 276".
     const std::string mark = "100% tests passed";
@@ -374,8 +379,12 @@ std::string lowered(std::string text) {
 // XDG_CURRENT_DESKTOP, lowered: the one line or the one place to add Alt-` running `toggle`. Pure.
 std::string hotkeyStep(const std::string& desktop, const std::string& toggle) {
     const auto is = [&](const char* name) { return desktop.find(name) != std::string::npos; };
+    // sway reads ~/.config/sway/config in place of its own /etc/sway/config, not as well: with no such file, the one
+    // line made into one would be all of sway's config (no keys, no bar), so the step copies sway's own first.
     if (is("sway"))
-        return "add `bindsym Mod1+grave exec " + toggle + "` to ~/.config/sway/config, then `swaymsg reload`";
+        return "add `bindsym Mod1+grave exec " + toggle + "` to ~/.config/sway/config, then `swaymsg reload` (with no "
+               "such file yet, first `mkdir -p ~/.config/sway && cp /etc/sway/config ~/.config/sway/config`: sway reads "
+               "yours in place of its own)";
     if (is("hyprland"))
         return "add `bind = ALT, grave, exec, " + toggle + "` to ~/.config/hypr/hyprland.conf (Hyprland reloads it)";
     if (is("kde"))
@@ -791,6 +800,24 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 "cannot load, so setup changes nothing. Either run setup from Terminal in the person's own desktop "
                 "session on this Mac, or pass --no-login-item (the server is started from this session and does not "
                 "come back after a restart) and open " + dir + "/current/Nexus.app yourself later");
+    }
+    // check (Linux): the login item is a systemd user unit, so a user manager must answer `systemctl --user`. In a
+    // container, over `su`, or on a machine booted without systemd, systemctl is there and its user manager is not:
+    // the cold run of 2026-12-04 found it only at the login item, after the tests and the placing, with a unit file
+    // left behind. Refused before anything is written; --no-login-item registers nothing. (No systemctl at all is
+    // named with the other missing programs below.)
+    if (!ctx.macos && o.loginItem && !(ctx.wsl && !ctx.systemd)) {
+        const std::string systemctl = ports.which("systemctl");
+        if (!systemctl.empty()) {
+            const Run m = ports.run({systemctl, "--user", "show-environment"}, "/", true);
+            if (m.code != 0)
+                return s.fail(kExitRefused,
+                    "no systemd user manager answers here (`systemctl --user show-environment`: " +
+                    (firstLine(m.out).empty() ? "exit " + std::to_string(m.code) : firstLine(m.out)) +
+                    "), and the server's login item is a systemd user unit, so setup changes nothing. Either run "
+                    "setup in your own login session (a desktop, or ssh as yourself, not su), or pass --no-login-item "
+                    "(the server is started from this session and does not come back after a restart)");
+        }
     }
 
     // check: a build tree.

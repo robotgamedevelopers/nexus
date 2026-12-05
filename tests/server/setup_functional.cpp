@@ -230,6 +230,8 @@ Ports fakePorts(const Context& ctx, Fakes& f, const std::string& dir) {
             return Run{0, f.session + "\n"};
         }
         if (name == "launchctl") return Run{1, "launchctl is faked here"};
+        // The user manager the Linux login item needs (setup asks it before anything is done): it answers.
+        if (argv[0] == f.root + "/fake/systemctl") return Run{0, "HOME=" + f.root + "\n"};
         if (argv[0] == f.root + "/fake/ctest") {
             ++f.ctest;
             return Run{0, "Test project\n100% tests passed out of 3\n"};
@@ -870,11 +872,13 @@ int docs(const std::string& program, const std::string& page, const std::string&
             const int exit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
             // setup's dry run may find a prerequisite missing on this machine (4), or this machine's own server
             // loaded under the login item's name (3, "another server's"), or (macOS) a run outside a desktop session
-            // (3, "desktop session"); never a usage error or another refusal. The --window line's Windows build is
+            // (3, "desktop session"), or (Linux) no systemd user manager for the login item (3, a runner started as a
+            // service, or a container); never a usage error or another refusal. The --window line's Windows build is
             // the stand-in above on every host, so a usage error about it is a real one.
             const bool ok = setupVerb ? (exit == kExitOk || exit == kExitMissing ||
                                          (exit == kExitRefused && (has(said, "another server's") ||
-                                                                   has(said, "desktop session"))))
+                                                                   has(said, "desktop session") ||
+                                                                   has(said, "no systemd user manager"))))
                                       : exit == 0 || exit == 1;   // a verb that ran (1: no server in that directory)
             if (!ok) std::fprintf(stderr, "%s", said.c_str());
             if (!ok) std::fprintf(stderr, "docs/setup.md: `%s` exited %d\n", line.c_str(), exit);
@@ -1032,6 +1036,8 @@ int window(const std::string& program, const std::string& root) {
         if (!has(joined(named.out), line)) std::fprintf(stderr, "%s: no line %s in\n%s", name.c_str(), line.c_str(),
                                                         joined(named.out).c_str());
         CHECK(has(joined(named.out), line));
+        // sway's own config copied first where there is none: a file of that one line would be all of sway's config.
+        if (name == "sway") CHECK(has(joined(named.out), "cp /etc/sway/config ~/.config/sway/config"));
     }
     // GNOME by name binds as before (Ubuntu says "ubuntu:GNOME").
     ctx.desktop = "ubuntu:GNOME";
