@@ -143,6 +143,25 @@ if(Python3_Interpreter_FOUND)
         list(APPEND e2e_dirs ${e2e_dir}-${suffix})
     endforeach()
 endif()
+# A swap keeps both kinds of AI's work (link_e2e.cpp swapKeepsWork): ada on the fake driver playing the Claude driver
+# (never retired), bo on the real rpc driver (drivers/rpc, harness codex) over the offline Codex fake replaying a
+# sub-agent that outlives its turn (swap_rpc_driver.py). Each with a turn open and a background agent at the swap: the
+# same server and driver processes, both turns done with every word after it, both agents' wakes answered on the new
+# image, nothing written again, then bo's driver retired at idle and started fresh from the second build, ada's kept.
+# And the swap refused (a target whose formats state no server-swap): the install defers (exit 6), nothing is cut.
+# The test build of the server: the refused case shortens the drain (NEXUS_DRAIN_MS).
+if(Python3_Interpreter_FOUND)
+    foreach(case swap_keeps_work swap_refused_keeps_work)
+        string(REPLACE "_" "-" suffix ${case})
+        add_test(NAME link_e2e_${case} COMMAND link_e2e ${seams} ${e2e_dir}-${suffix} ${case}
+            $<TARGET_FILE:nexus_fake_driver> ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/drivers/rpc
+            ${CMAKE_CURRENT_SOURCE_DIR}/swap_rpc_driver.py)
+        list(APPEND e2e_tests link_e2e_${case})
+        list(APPEND e2e_dirs ${e2e_dir}-${suffix})
+    endforeach()
+endif()
+# Seen by tests/tiers.txt's conditions, which are read at the top level after every test directory.
+set(NEXUS_LINK_PYTHON ${Python3_Interpreter_FOUND} CACHE INTERNAL "A Python 3.11 or later for the link's functional tests")
 if(NEXUS_E2E_TAILNET)
     add_test(NAME link_e2e_tailnet COMMAND link_e2e ${server} ${e2e_dir}-tailnet roundtrip ${NEXUS_E2E_TAILNET}
         $<TARGET_FILE:nexus_fake_driver>)

@@ -826,6 +826,19 @@ as well, on a thread (it drains a child serving another build than the one it sp
 deadline), and installs mid-turn: no swap, the drain outlasted by the turn, exit 6, the same server and driver, the turn
 done with every word, and that supervisor never drains or kills anything.
 
+`link_e2e_swap_keeps_work` (every pull request) holds the swap to both kinds of AI at once, each with a turn open and a
+background agent running at the swap: one on the real rpc driver (`drivers/rpc`, harness `codex`) over the offline
+Codex fake replaying Codex's own recording of a sub-agent that outlives its turn (`tests/link/swap_rpc_driver.py`),
+and one on the fake driver playing the Claude driver's `child-agents`, `busy` and `wake` (the real Claude driver runs
+offline only over a scripted query with no background task, and only once built with Node). It checks the same server
+and driver processes, both turns done with every word after the swap, both agents' results arriving as wakes whose
+turns the new image opens on the adopted drivers, each driver's whole input holding the prompt once and the wake's send
+and nothing else (no settings line, no "please continue"), the person's entries only the prompts sent, and then the
+rpc driver retired at idle, its next prompt on a fresh driver started from the target's `bin/`, while the Claude one is
+kept (`nexus-server stale` says why) and answers its next prompt on the same process. `link_e2e_swap_refused_keeps_work`
+(nightly) does the same toward a target whose formats state no `server-swap`: the server is drained, not swapped, the
+turns and agents outlast the drain, install exits 6, and the same processes finish both turns and both wakes.
+
 ## Supervision
 
 Layer 4 (`docs/roadmap.sexp`, `takeover-supervision`; `src/server/supervision.h`, `src/server/supervise_state.h`,
