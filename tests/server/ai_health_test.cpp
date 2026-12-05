@@ -142,7 +142,7 @@ void providerChecks() {
     run(kReady);                    // added, as at a server start: one
     CHECK(deep == 1);
     hour(kReady);                   // an hour of rechecks: none
-    CHECK(deep == 1 && b.find("muse")->shown == Readiness::Ready);
+    CHECK(deep == 1 && b.find("muse")->shown == Readiness::Ready);  // behaviour: no-provider-contact-on-recheck-timer
     b.changed("muse");              // a sign-in, the drivers file, its entry: one each
     run(kReady);
     CHECK(deep == 2);
@@ -693,7 +693,7 @@ void cursor() {
     CHECK(shown() == nexus::sync::Activity::Idle);
     const std::size_t entries = store.find(1)->transcript.size();
     CHECK(hub.setHealth("juno", {Readiness::NotReady, "juno's home cannot be listed", "grant access"}));
-    CHECK(shown() == nexus::sync::Activity::Down);
+    CHECK(shown() == nexus::sync::Activity::Down);  // behaviour: not-ready-ai-shows-red-cursor
     CHECK(store.find(1)->transcript.size() == entries);
     CHECK(!hub.setHealth("juno", {Readiness::NotReady, "juno's home cannot be listed", "grant access"}));
     CHECK(hub.setHealth("rowan", {Readiness::NotReady, "no driver", "add one"}) == false);
@@ -722,8 +722,8 @@ void table() {
 void defaults() {
     // An AI added in a window with every default: an instance on this machine, in ~/NexusWorkspaces/<name>, limited.
     const accounts::AI added = nexus::sync::addedAI("nova", "studio", "/Users/me");
-    CHECK(added.limit);
-    CHECK(added.instances.size() == 1 && added.instances[0].dir == "/Users/me/NexusWorkspaces/nova");
+    CHECK(added.limit);  // behaviour: new-ai-is-limited-by-default
+    CHECK(added.instances.size() == 1 && added.instances[0].dir == "/Users/me/NexusWorkspaces/nova");  // behaviour: new-ai-gets-its-own-workspace-home
     CHECK(added.instances[0].machine == "studio");
     CHECK(nexus::sync::addedAI("nova", "", "/Users/me").instances.empty());
     CHECK(health::defaultHome("/home/me", "nova") == "/home/me/NexusWorkspaces/nova");

@@ -123,7 +123,7 @@ void aPipComesAndGoesWhole() {
             changed.spans = &spans;
             const auto was = sweep(before, 0.35).lights(running), is = changed.lights(running);
             CHECK(changed.span(running) == before && changed.span(running + 1.5) == after);
-            for (unsigned i = 0; i < std::min(before, after); ++i) CHECK(was[i] == is[i]);
+            for (unsigned i = 0; i < std::min(before, after); ++i) CHECK(was[i] == is[i]);  // behaviour: scanner-other-pips-unmoved-when-one-comes
             // The next cycle, at its far end, the head is on the last lamp there is.
             const auto next = changed.lights(1.5 * 3.5);
             CHECK(level(next[after - 1]) == 255);

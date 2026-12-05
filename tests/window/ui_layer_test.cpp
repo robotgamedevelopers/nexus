@@ -89,7 +89,7 @@ int main() {
     const auto locked = call(change("set", R"(,"key":"overlay_hotkey","value":{"code":"KeyJ","modifiers":"Command"})"));
     CHECK(has(locked, R"("ok":false)") && has(locked, "locked") && has(locked, "Command-backtick"));
     const auto shown = call(R"({"verb":"show","key":"overlay_hotkey"})");
-    CHECK(has(shown, R"("ok":true)") && has(shown, "Backquote") && has(shown, "Command-backtick"));
+    CHECK(has(shown, R"("ok":true)") && has(shown, "Backquote") && has(shown, "Command-backtick"));  // behaviour: hotkey-is-chosen-by-key-position
     CHECK(read("ui-layer.json") == good);
 
     // Show gives the effective value, the person's and the shipped one.

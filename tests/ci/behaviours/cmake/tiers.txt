@@ -1,0 +1,2 @@
+# planted: moves one functional test to every pull request
+happy_path  pr  ALWAYS

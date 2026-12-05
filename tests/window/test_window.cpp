@@ -111,7 +111,7 @@ std::string namesOf(const std::vector<AIInfo>& ais) {
 void savedOrderIsApplied() {
     const std::vector<AIInfo> loaded = named({"a", "b", "c", "d"});
     CHECK(namesOf(applyTabOrder(loaded, {})) == "a b c d");                       // nothing saved: loaded order
-    CHECK(namesOf(applyTabOrder(loaded, {"c", "a", "d", "b"})) == "c a d b");
+    CHECK(namesOf(applyTabOrder(loaded, {"c", "a", "d", "b"})) == "c a d b");  // behaviour: saved-ai-order-is-restored
     CHECK(namesOf(applyTabOrder(loaded, {"c", "a"})) == "c a b d");              // unsaved AIs follow, in order
     CHECK(namesOf(applyTabOrder(loaded, {"gone", "d", "old"})) == "d a b c");     // vanished names dropped
     CHECK(namesOf(applyTabOrder(loaded, {"b", "b", "a", "b"})) == "b a c d");     // a duplicate counts once
@@ -293,7 +293,7 @@ void selectedTabComesBackByIdentity() {
     std::string warning;
     Model again(loadTabOrder(order.store(), loaded, &warning), {"sprint"});
     CHECK(again.tab(3).name == "alex");
-    CHECK(loadSelectedTab(selection.store(), again, &warning) == 3 && warning.empty());
+    CHECK(loadSelectedTab(selection.store(), again, &warning) == 3 && warning.empty());  // behaviour: selected-tab-comes-back-by-ai-name
     // The sprint tab saved, with alex last: the sprint tab, never the last AI.
     CHECK(model.select_tab(0) && saveSelectedTab(selection.store(), model, &error));
     CHECK(loadSelectedTab(selection.store(), again, &warning) == 0 && warning.empty());
@@ -321,7 +321,7 @@ void selectedTabFallsBackToTheSprintTab() {
     selection.text = "nexus selected tab 2\nterminal 2\n";
     CHECK(loadSelectedTab(selection.store(), again, &warning) == 0 && warning.empty());
     selection.text = "nexus selected tab 1\nai gone\n";
-    CHECK(loadSelectedTab(selection.store(), again, &warning) == 0 && warning.empty());
+    CHECK(loadSelectedTab(selection.store(), again, &warning) == 0 && warning.empty());  // behaviour: selected-tab-falls-back-to-the-sprint-tab
     selection.text = "a\n";
     CHECK(loadSelectedTab(selection.store(), again, &warning) == 0);
     CHECK(has(warning, "/fake/tab-order.txt") && has(warning, "first line") && has(warning, "deleting it"));
@@ -359,7 +359,7 @@ void textScaleLoadsClampsAndWarns() {
     CHECK(loadTextScale(mem.store(), -5, 10, &warning) == 0 && warning.empty());
     std::string error;
     CHECK(saveTextScale(mem.store(), 3, &error) && mem.text == "nexus text scale 1\n3\n");
-    CHECK(loadTextScale(mem.store(), -5, 10, &warning) == 3 && warning.empty());
+    CHECK(loadTextScale(mem.store(), -5, 10, &warning) == 3 && warning.empty());  // behaviour: text-scale-comes-back-after-a-relaunch
     CHECK(saveTextScale(mem.store(), -5, &error) && loadTextScale(mem.store(), -5, 10, &warning) == -5);
     CHECK(warning.empty());
     mem.text = "nexus text scale 1\n40\n";
@@ -398,7 +398,7 @@ void hideModeIsKeptAndDefaultsOn() {
     CHECK(!parseHideMode(std::string("nexus hide mode 1\nshow\0\n", 24), &hide, &error) && has(error, "NUL"));
     MemoryStore mem;
     std::string warning;
-    CHECK(loadHideMode(mem.store(), &warning) && warning.empty());
+    CHECK(loadHideMode(mem.store(), &warning) && warning.empty());  // behaviour: hide-mode-is-on-by-default
     CHECK(saveHideMode(mem.store(), false, &error) && mem.text == "nexus hide mode 1\nshow\n");
     CHECK(!loadHideMode(mem.store(), &warning) && warning.empty());
     CHECK(saveHideMode(mem.store(), true, &error) && loadHideMode(mem.store(), &warning) && warning.empty());
@@ -455,7 +455,7 @@ void terminalsLoadAndFallBack() {
     CHECK(loadTerminals(mem.store(), &warning).empty() && warning.empty());
     std::string error;
     CHECK(saveTerminals(mem.store(), {"/b", "", "/a"}, &error));
-    CHECK(loadTerminals(mem.store(), &warning) == (std::vector<std::string>{"/b", "", "/a"}) && warning.empty());
+    CHECK(loadTerminals(mem.store(), &warning) == (std::vector<std::string>{"/b", "", "/a"}) && warning.empty());  // behaviour: terminals-reopen-in-their-order
     mem.text = "nexus terminals 1\n";
     for (std::size_t i = 0; i < kMaxSavedTerminals + 3; ++i)
         mem.text += "terminal /" + std::to_string(i) + "\n";
@@ -653,7 +653,7 @@ void keptDraftsAcrossARestart() {
     CHECK(model.tab_count() == 1 && strip.kept().size() == 1);
     sync::StripTake back = strip.take(model, list({"ada", "bo"}));
     CHECK(back.keptChanged && model.tab_count() == 2 && model.tab(1).name == "bo");
-    CHECK(model.tab(1).draft == "a prompt\nfor bo" && strip.kept().empty());
+    CHECK(model.tab(1).draft == "a prompt\nfor bo" && strip.kept().empty());  // behaviour: removed-ais-draft-is-kept-and-given-back
     CHECK(back.put.empty() && back.taken.size() == 1 && back.taken[0].second == "a prompt\nfor bo");
     CHECK(saveKeptChange(mem.store(), KeptChange{"studio", std::move(back.put), std::move(back.taken)}, &error));
     CHECK(loadKeptDrafts(mem.store(), "studio", &readable, &warning).empty());
@@ -771,7 +771,7 @@ void composersComeBackAfterAQuit() {
     strip.take(model, aiList({"ada", "bo"}));
     keepStep(keeper, model, mem.store());
     const Tab& ada = model.tab(tabNamed(model, "ada"));
-    CHECK(ada.held == "first line\nsecond line");
+    CHECK(ada.held == "first line\nsecond line");  // behaviour: held-message-and-draft-come-back-after-a-quit
     CHECK(ada.draft == "still typing");
     CHECK(model.tab(tabNamed(model, "bo")).held.empty() && model.tab(tabNamed(model, "bo")).draft.empty());
     CHECK(mem.writes == writes);            // given back as saved: nothing to write
@@ -863,7 +863,7 @@ void aCrashLosesAtMostTheLastChange() {
     ComposerKeeper keeper(loadComposers(mem.store(), "studio", &readable, &warning));
     strip.take(model, aiList({"ada"}));
     keepStep(keeper, model, mem.store());
-    CHECK(model.tab(0).held == "saved" && model.tab(0).draft == "also saved");
+    CHECK(model.tab(0).held == "saved" && model.tab(0).draft == "also saved");  // behaviour: a-crash-loses-at-most-the-last-change
 }
 
 // A tab that goes (its AI taken off the server) and comes back gets its held message back, and a kept draft given

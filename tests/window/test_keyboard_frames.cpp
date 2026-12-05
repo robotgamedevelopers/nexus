@@ -474,11 +474,11 @@ void hardwareKeyboardFirst(const Device& d) {
         std::fprintf(stderr, "%s, hardware keyboard: the prompt's foot is at %g, the safe area's at %g\n", d.name,
             p.bottom, w.extent.y - w.safe.bottom);
     CHECK(p.bottom >= w.extent.y - w.safe.bottom - 40);  // at the foot: the bar took no room
-    CHECK(w.view.extent.y == w.extent.y - w.safe.top - w.safe.bottom);
+    CHECK(w.view.extent.y == w.extent.y - w.safe.top - w.safe.bottom);  // behaviour: hardware-keyboard-keeps-full-height
     w.tap(w.transcriptPoint(), false);
     for (int i = 0; i < 5; ++i) w.frame(bar);
     CHECK(w.editing);
-    CHECK(prUiFocus(w.ui) == w.view.prompt);
+    CHECK(prUiFocus(w.ui) == w.view.prompt);  // behaviour: hardware-keyboard-tap-keeps-editing
     CHECK(w.model.tab(w.tabOf("rowan")).draft == "typed on the keys");
 }
 

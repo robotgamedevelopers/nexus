@@ -1404,6 +1404,9 @@ include(cmake/one_program.cmake)
 # Each test's tier (tier_pr or tier_nightly, cmake/tiers.cmake and tests/tiers.txt), given once every test above is
 # registered.
 include(cmake/tiers.cmake)
+# Each person-visible behaviour held by a per-pull-request test (cmake/behaviours.cmake and tests/behaviours.txt),
+# checked once the tiers are given.
+include(cmake/behaviours.cmake)
 # With NEXUS_TLC_UNCAPPED=ON, the nightly's configure: no test has a time limit (cmake/no_test_timeouts.cmake).
 include(cmake/no_test_timeouts.cmake)
 # What every test's environment holds (cmake/test_env.cmake): no test server keeps house on its own.

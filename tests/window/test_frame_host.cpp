@@ -1240,12 +1240,12 @@ void attentionReportsViewsAndNotifies() {
     // A mark on the session in view posts nothing (the server would not set one; a state in flight may).
     adaMark = {sync::AttentionLevel::NeedsYou, sync::AttentionReason::Finished, 7, ""};
     publish();
-    CHECK(posted.size() == 1);
+    CHECK(posted.size() == 1);  // behaviour: no-notification-for-the-session-in-view
     adaMark = {};
     // Read on another window: bo's mark clears, and its notification is withdrawn.
     boMark = {};
     publish();
-    CHECK((withdrawn == std::vector<sync::SessionId>{12}));
+    CHECK((withdrawn == std::vector<sync::SessionId>{12}));  // behaviour: a-read-mark-withdraws-its-notification
     // The server restarted: it believes nothing, having applied everything: mended once.
     believed = 0;
     publish();
@@ -1255,7 +1255,7 @@ void attentionReportsViewsAndNotifies() {
     publish();
     // A click on a notification of bo's: bo's tab, and the window views it.
     CHECK(w.host.showSession(12));
-    CHECK(w.model.tab(w.model.active()).name == "bo");
+    CHECK(w.model.tab(w.model.active()).name == "bo");  // behaviour: clicking-a-notification-shows-that-ais-tab
     w.host.stepAttention(2000);
     CHECK(views().back() == 12);
     CHECK(!w.host.showSession(99));
@@ -1365,7 +1365,7 @@ void queuedBubbleSentByTheEmptyEnterSoundsOneSend() {
         std::printf("take of %zu queued, one state: played %zu:", queued, s.played.size());
         for (const auto& p : s.played) std::printf(" %s", p.c_str());
         std::printf("\n");
-        CHECK(s.played.empty());                    // the take's one sound was the nudge
+        CHECK(s.played.empty());                    // the take's one sound was the nudge  // behaviour: take-queue-echo-silent
 
         // Over several polls: the take applied first (a driver that does not steer stops the turn, and the prompt
         // goes at its end), then the queue leaves, then the merged prompt lands.
@@ -1391,7 +1391,7 @@ void queuedBubbleSentByTheEmptyEnterSoundsOneSend() {
         t.w.view.submit(t.w.model.active(), false);
         t.persons = 2;
         t.publish(t.applied());
-        CHECK(t.played.empty());
+        CHECK(t.played.empty());  // behaviour: server-echo-of-sent-prompt-silent
     }
 }
 
@@ -1403,7 +1403,7 @@ void queuedBubbleSentAtTheTurnsEndSoundsOneSend() {
     s.queue.clear();
     s.persons = 1;
     s.publish(s.applied());
-    CHECK((s.played == std::vector<std::string>{"send"}));
+    CHECK((s.played == std::vector<std::string>{"send"}));  // behaviour: queue-sent-at-turn-end-one-send-sound
     // and the next queued prompt at the next turn's end, over several polls (the queue first, then the entry).
     s.played.clear();
     s.queue = {"q2"};

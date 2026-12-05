@@ -1,0 +1,3 @@
+# Planted table for .github/behaviours-check.sh --selftest: two behaviours, each marked in test_planted.cpp.
+overlay-opacity  stock_window_unit  ALWAYS  # the overlay's background opacity
+person-bold      window_input       ALWAYS  # the person's text weight

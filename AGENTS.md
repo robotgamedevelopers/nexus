@@ -76,7 +76,7 @@ Glenn, 2026-11-25: "I am changing the settings for users to have when they start
 
 ## How nexus behaves (the owner's decisions: a change keeps every one of these behaviours unless the owner says otherwise; the text is edited like any other when he rules)
 
-Each rule here has a test or a model behind it. A change that breaks one is a regression, not a redesign. Only the owner changes a rule, and the change is recorded here in the same pull request.
+Each rule here has a test or a model behind it. A change that breaks one is a regression, not a redesign. Only the owner changes a rule, and the change is recorded here in the same pull request. `tests/behaviours.txt` names the per-pull-request test that holds each behaviour a person sees, and the line holding it is marked `behaviour: <id>`; a pull request that removes a row or changes a marked line fails CI (`.github/behaviours-check.sh`) unless its body carries the owner's words, `Owner: "<his words>" (<id>)`, and says plainly what the person loses.
 
 Launch and the overlay
 - nexus is an overlay: a borderless panel above other apps, on every Space and beside fullscreen apps. Its dark background is fully opaque, 100% (`overlay_opacity` 1, shipped and as the fallback when a profile omits it) (Glenn, 2026-12-04: "100% opacity the end. go."), configurable by client policy (`policy_unit_overlay_opacity`). It covers the whole screen including the menu bar, and runs as an Accessory app with no Dock icon. `--windowed` gives an ordinary opaque window instead, in which Escape does nothing.

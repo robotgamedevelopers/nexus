@@ -143,7 +143,7 @@ void aTapMovesExactlyOneLine() {
     r.frames(0.06);
     r.up(1);
     r.settle();
-    CHECK(r.page.y == 440 && !r.s.busy());
+    CHECK(r.page.y == 440 && !r.s.busy());  // behaviour: scroll-tap-moves-one-line
     // Two taps: two lines.
     r.down(1);
     r.frames(0.03);
@@ -165,14 +165,14 @@ void aHoldScrollsWhileHeldAndCoastsToRest() {
         r.frame();
         // The OS's repeats: ignored, and the page never sees them.
         if (i % 4 == 0)
-            CHECK(!r.down(1, true));
+            CHECK(!r.down(1, true));  // behaviour: scroll-key-repeats-never-reach-the-page
         ys.push_back(r.page.y);
     }
     for (std::size_t i = 1; i < ys.size(); ++i)
         CHECK(ys[i] >= ys[i - 1]);
     // At the hold's speed after its ramp: kHoldPixelsPerSecond, 2000 px/s, some 17 px a frame.
     const double late = ys[119] - ys[59];
-    CHECK(near(late, kHoldPixelsPerSecond / 2, 15));
+    CHECK(near(late, kHoldPixelsPerSecond / 2, 15));  // behaviour: scroll-hold-at-2000-px-per-second
     // Held for 1 s: the line, then 2000 px/s from the tap window on, less the follow's lag (the speed over k, 200 px).
     CHECK(ys.back() > 1580 && ys.back() < 1780);
     // Up: it coasts on, at the speed it had, to rest.
@@ -283,7 +283,7 @@ void theEndsBounceAndSpringBack() {
             CHECK(r.page.y == r.page.range && r.s.overscroll() >= 0);
             peak = std::max(peak, r.s.overscroll());
         }
-        CHECK(peak > 2 && peak < kBumpPixels);
+        CHECK(peak > 2 && peak < kBumpPixels);  // behaviour: scroll-bounces-at-an-end
         CHECK(!r.s.busy() && r.s.overscroll() == 0 && r.page.y == r.page.range);
     }
     // At the top, the other way.
@@ -343,7 +343,7 @@ void aFingerPansAsSafariDoes() {
         r.s.pan(r.page, r.now, PanPhase::Begin, 0);
         CHECK(r.s.panning() == Pan::Drag);
         r.s.pan(r.page, r.now, PanPhase::Drag, 100);
-        CHECK(r.page.y == 600 && r.s.overscroll() == 0);
+        CHECK(r.page.y == 600 && r.s.overscroll() == 0);  // behaviour: finger-pan-follows-finger-one-to-one
         r.s.pan(r.page, r.now, PanPhase::End, 0);
         CHECK(r.s.panning() == Pan::Coast && !r.s.busy());
         r.s.pan(r.page, r.now + kFrame, PanPhase::Coast, 30);

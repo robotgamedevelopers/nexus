@@ -70,8 +70,8 @@ int main() {
         describe(host, window, std::string(R"("signed_in_accounts":["a1","a2"],"current":"a1","ai_selection":false,"draft":")") +
             draft + "\"");
         CHECK(!window.shortcuts.empty());
-        CHECK(is(bound(window, "Command+M"), WindowCommand::AccountAction, "picker:model"));
-        CHECK(is(bound(window, "Command+E"), WindowCommand::AccountAction, "picker:effort"));
+        CHECK(is(bound(window, "Command+M"), WindowCommand::AccountAction, "picker:model"));  // behaviour: command-m-opens-the-model-picker
+        CHECK(is(bound(window, "Command+E"), WindowCommand::AccountAction, "picker:effort"));  // behaviour: command-e-opens-the-effort-picker
         CHECK(is(bound(window, "Command+Escape"), WindowCommand::Stop, ""));
     }
     // The travel keys are untouched: ArrowUp/Down are bound to nothing on an empty prompt (no fast account switch,
@@ -95,7 +95,7 @@ int main() {
     {
         nexus::WindowApplication window;
         describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model","choice_value":"haiku")");
-        CHECK(is(bound(window, "Command+M"), WindowCommand::AccountAction, "point:opus"));
+        CHECK(is(bound(window, "Command+M"), WindowCommand::AccountAction, "point:opus"));  // behaviour: a-picker-key-repeat-steps-and-wraps
     }
     // The effort picker open on sonnet's high: Command+E wraps to low; Command+M changes to the model picker.
     {

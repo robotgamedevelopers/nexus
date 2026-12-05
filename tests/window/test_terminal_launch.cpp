@@ -81,7 +81,7 @@ void windowsIsAWsl2LoginBashInTheWsl2Home() {
 #if defined(_WIN32)
     CHECK(isFullPath(t.program) && t.program.ends_with("\\wsl.exe"));
 #endif
-    CHECK(t.arguments == wslArguments("~"));
+    CHECK(t.arguments == wslArguments("~"));  // behaviour: windows-terminal-is-a-wsl2-login-bash
     CHECK(t.directory.empty());
     for (const std::string& a : t.arguments) {
         CHECK(a.find("cmd") == std::string::npos);

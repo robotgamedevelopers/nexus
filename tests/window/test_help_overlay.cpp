@@ -792,7 +792,7 @@ void everyBindingOnTheSheet() {
                     if (!found)
                         std::fprintf(stderr, "%s tab, %s%s: key %d modifiers %u (command %d) is not on the help sheet\n",
                             tab, extra, picker ? ", picker open" : "", int(s.key), unsigned(s.modifiers), int(s.command));
-                    CHECK(found);
+                    CHECK(found);  // behaviour: help-sheet-lists-every-bound-key
                 }
             }
 }
