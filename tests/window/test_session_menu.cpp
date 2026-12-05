@@ -1744,6 +1744,48 @@ int aiShot(const char* path) {
     return shot.write(path, false) ? 0 : 1;
 }
 
+// An offscreen render draws as the live window does: a card's text in message_card.ink (white), never the kit's default
+// ink (black). The offscreen frame makes a kit of its own; it is given the window's configured theme when it is made
+// (offscreen.cpp), since the window pushes its theme only when its settings change, and nothing changes between a
+// test's frames and its shot. Plant: make the offscreen kit with windowTheme's defaults again (the heading reads dark).
+void offscreenDrawsTheCardInk() {
+    Window w({{1, "first"}, {9, "now"}});
+    w.view.sessionCapabilities = [](std::string& model, std::string& effort, std::string& catalog) {
+        model = "opus";
+        effort = "high";
+        catalog = R"({"models":{"opus":["low","high"],"sonnet":["low"]},"order":["opus","sonnet"]})";
+    };
+    w.frames(2);
+    w.view.choiceKind = "model";
+    w.view.choiceTab = w.model.tab(w.model.active()).id;
+    w.frames(4);
+    CHECK(w.view.look->messageCard.ink == 0xffffff);
+    OffscreenFrame shot(w.view, w.fonts, w.extent, 1, false);
+    for (int i = 0; i < 6; ++i) shot.frame();
+    PrLayoutTree* tree = prUiTree(shot.ui());
+    PrLayoutNode card = kPrLayoutNodeNone;
+    for (const auto& p : w.view.popups)
+        if (p.kind == "account_selector") card = p.card;
+    CHECK(card != kPrLayoutNodeNone && !w.view.accountRows.empty());
+    if (card == kPrLayoutNodeNone || w.view.accountRows.empty()) return;
+    const PrRect box = prLayoutRectToPx(prLayoutNodeBounds(tree, card, PrLayoutCoordinates_Viewport));
+    const PrRect row = prLayoutRectToPx(prLayoutNodeBounds(tree, w.view.accountRows.front(), PrLayoutCoordinates_Viewport));
+    std::vector<uint8_t> rgba;
+    CHECK(shot.pixels(rgba, false));
+    const int width = int(w.extent.x);
+    // The heading ("Model"), between the card's top and its first row, inside the modal outline: its brightest pixel,
+    // as the least of its three channels (white is high in all three; the orange outline and the grey card are not).
+    int brightest = 0;
+    for (int y = int(box.top) + 20; y < int(row.top) - 2; ++y)
+        for (int x = int(box.left) + 20; x < int(box.right) - 20; ++x) {
+            const std::size_t at = (std::size_t(y) * std::size_t(width) + std::size_t(x)) * 4;
+            if (at + 3 >= rgba.size()) continue;
+            brightest = std::max(brightest, int(std::min({rgba[at], rgba[at + 1], rgba[at + 2]})));
+        }
+    if (brightest <= 200) std::fprintf(stderr, "  the card's heading is at most %d bright\n", brightest);
+    CHECK(brightest > 200);
+}
+
 // `--step-shot FILE`: rowan with three sessions after Command-Down, at 2x as the window draws it (offscreen.h).
 int stepShot(const char* path) {
     Window w({{1, "first: plan the release"}, {2, "second: review the session menu"}, {3, "third: fix the nightly"}});
@@ -2983,6 +3025,7 @@ int main(int argc, char** argv) {
     lastSessionKeepsCommandW();
     everyCloseRequestsTheCloseCueOnce();
     archivedListLoads();
+    offscreenDrawsTheCardInk();
     loadListIsTheModelSelector();
     loadEmptyLineOnlyWhenEmpty();
     loadWrapsAndScrolls();
