@@ -5933,6 +5933,29 @@ struct Builder {
         return uint32_t(std::clamp(lines, 1.0f, look.prompt.maxLines));
     }
 
+    PromptCommands::Position commandPosition(const Tab& tab, std::uint64_t session) const {
+        const auto inFlight = std::count_if(view.outgoing.begin(), view.outgoing.end(), [&](const auto& bubble) {
+            return !bubble.hidden && bubble.tab == tab.id && bubble.session == session;
+        });
+        return PromptCommands::position(tab, std::size_t(inFlight));
+    }
+
+    // Only the prompt's own submit keys go here. A picker may dispatch a generated command through promptKey too.
+    void submitPromptKey(std::size_t active, const char* key) {
+        const auto& tab = model.tab(active);
+        const auto session = view.promptSession(tab);
+        if (!session || !view.windowApp.surface.promptCommand) {
+            promptKey(active, key);
+            return;
+        }
+        const auto id = tab.id;
+        const auto text = tab.draft;
+        const auto at = commandPosition(tab, session);
+        promptKey(active, key);
+        if (model.tab(active).draft != text)
+            view.promptCommands.add(id, session, at, text, View::goalSetText(text));
+    }
+
     void promptKey(std::size_t active, const char* key) {
         const Tab& tab = model.tab(active);
         if (!tab.draft.empty() || !tab.held.empty()) view.followEndTab = tab.id;
@@ -7101,11 +7124,11 @@ struct Builder {
         }
         if (!pickerInput && !composing && asking == nullptr) {
             if (send)
-                promptKey(active, "Enter");
+                submitPromptKey(active, "Enter");
             if (queue)
-                promptKey(active, "Command+Enter");
+                submitPromptKey(active, "Command+Enter");
             if (forceSend)
-                promptKey(active, "Command+Shift+Enter");
+                submitPromptKey(active, "Command+Shift+Enter");
         }
         // An AI's draft comes back with the caret at its end.
         if (pickerInput) {
@@ -7125,7 +7148,7 @@ struct Builder {
         if (!pickerInput && !prUiTextEditIsComposing(ui, edit)) {
             const auto selection = prUiTextEditSelection(ui, edit);
             const auto& draft = model.tab(active).draft;
-            view.promptHistory.observe({model.tab(active).id, view.shownSession ? view.shownSession() : 0, draft,
+            view.promptHistory.observe({model.tab(active).id, view.promptSession(model.tab(active)), draft,
                 selection.anchor == selection.caret && selection.caret == promptShownOf(view, draft).text.size()});
         }
     }
@@ -8425,6 +8448,11 @@ struct Builder {
                     std::string command, address, extra;
                     input >> command >> address;
                     if (command != "/account") break;
+                    const auto& tab = model.tab(model.active());
+                    const auto session = view.promptSession(tab);
+                    const auto remember = [&] {
+                        view.promptCommands.add(tab.id, session, commandPosition(tab, session), tab.draft);
+                    };
                     if (!address.empty()) {
                         // /account <account> switches to it, signing in to it first when it is signed out, the same as
                         // the /account card's row (FrameHost::startLogin), and the card shows it as the one signing in.
@@ -8438,10 +8466,16 @@ struct Builder {
                             break;
                         }
                         view.problem.clear();
+                        remember();
                         model.set_draft(model.active(), {});
                         act(*match);
                         break;
                     }
+                    if (openAccountDialog(view, Dialog::Select)) {
+                        remember();
+                        model.set_draft(model.active(), {});
+                    }
+                    break;
                 }
                 const auto dialog = key.type == "select" ? Dialog::Select : key.type == "logout" ? Dialog::Logout : Dialog::Account;
                 if (openAccountDialog(view, dialog) && model.tab_count()) model.set_draft(model.active(), {});
@@ -9750,7 +9784,7 @@ bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event) {
     const auto end = promptShownOf(view, draft).text.size();
     // A draft this round has not shown yet (a recall a moment ago) comes back with the caret at its end.
     const bool caretAtEnd = view.prompted != tab.id || (selection.anchor == selection.caret && selection.caret == end);
-    const PromptHistory::Place at{tab.id, view.shownSession ? view.shownSession() : 0, draft, caretAtEnd};
+    const PromptHistory::Place at{tab.id, view.promptSession(tab), draft, caretAtEnd};
     const auto modifiers = PrAppModifierFlags(event.modifiers & ~PrAppModifierFlag_CapsLock);
     const auto is = [&](const std::string& name) {
         PrAppKey k{};
@@ -9773,7 +9807,7 @@ bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event) {
         history.observe(at);
         return history.browsing();
     }
-    auto step = history.key(older ? PromptHistory::Key::Older : PromptHistory::Key::Newer, at, promptHistoryOf(tab));
+    auto step = history.key(older ? PromptHistory::Key::Older : PromptHistory::Key::Newer, at, view.promptCommands.entries(tab, at.session));
     if (step.changed) {
         // The text shows in this frame, the caret at its end (the build takes the draft back as quoteIntoPrompt's does).
         // No cue: a step plays nothing, and a press that changes nothing changes nothing.

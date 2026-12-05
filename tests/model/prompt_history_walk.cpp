@@ -50,6 +50,7 @@ int main(int argc, char** argv) {
         else return 2;
     }
     PromptHistory history;
+    PromptCommands commands;
     std::array<std::vector<Entry>, 3> transcripts;  // by session, 1 and 2
     Tab tab{};
     tab.id = 7;
@@ -61,7 +62,7 @@ int main(int argc, char** argv) {
     bool first = true;
     const auto record = [&](const char* op, const std::string& text, std::uint64_t to) {
         tab.transcript = transcripts[session];
-        const auto list = promptHistoryOf(tab);
+        const auto list = commands.entries(tab, session);
         out << (first ? "" : ",\n") << "[op |-> \"" << op << "\", text |-> \"" << modelName(text) << "\", session |-> "
             << to << ", draft |-> \"" << modelName(draft) << "\", hist |-> <<";
         for (std::size_t k = 0; k < list.size(); ++k) out << (k ? ", " : "") << '"' << modelName(list[k]) << '"';
@@ -78,7 +79,7 @@ int main(int argc, char** argv) {
             auto at = place();
             if (faultyOverwrite && !history.browsing()) at.draft = {};
             const auto s = history.key(older ? PromptHistory::Key::Older : PromptHistory::Key::Newer, at,
-                                       promptHistoryOf(tab));
+                                       commands.entries(tab, session));
             if (s.changed) {
                 draft = s.draft;
                 caretAtEnd = true;
@@ -104,9 +105,13 @@ int main(int argc, char** argv) {
             history.observe(place());
             record("end", "", session);
         } else if (pick < 88) {
-            const auto list = promptHistoryOf(tab);
+            const auto list = commands.entries(tab, session);
             if (draft.empty() || (list.size() >= kMaxHist && list.front() != draft)) continue;
-            transcripts[session].push_back(Entry{EntryKind::Person, draft});
+            // A submitted command and a Person entry are both the model's Send. Exercise both histories.
+            if (draft == kTexts[1].second)
+                commands.add(tab.id, session, PromptCommands::position(tab, 0), draft);
+            else
+                transcripts[session].push_back(Entry{EntryKind::Person, draft});
             draft.clear();
             caretAtEnd = true;
             history.observe(place());

@@ -543,6 +543,10 @@ struct View {
     SessionMenuView sessionMenu;
     // The prompt's history browse (prompt_history.h): Up and Down in an empty AI prompt (routePromptHistory).
     PromptHistory promptHistory;
+    PromptCommands promptCommands;
+    std::uint64_t promptSession(const Tab& tab) const {
+        return tabSession ? tabSession(tab.id) : shownSession ? shownSession() : 0;
+    }
     // What the menu shows, decided from the server's state (frame_host.cpp). Unset, there is no menu and the commands
     // say why.
     // The active AI's menu rows (its signed-in accounts and the sign-in row); none while it has no accounts, the link is
