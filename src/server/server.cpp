@@ -592,6 +592,7 @@ private:
     bool houseRefresh(std::int64_t now);
     bool houseStart(const std::string& reason, bool dryRun, std::string* why);
     void houseEnd();
+    void houseAdopt(std::int64_t now);
     int houseWaitMs() const;
     std::string machine_, host_;
     bool healthServe(Millis now);
@@ -1895,6 +1896,8 @@ bool Server::houseRefresh(std::int64_t now) {
 }
 
 bool Server::houseStart(const std::string& reason, bool dryRun, std::string* why) {
+    // A run asked for (`nexus-server housekeep`) before the first pass: one going from the image before is found first.
+    if (!houseSchedule_) houseAdopt(static_cast<std::int64_t>(std::time(nullptr)));
     if (housePid_ > 0) {
         *why = "a run is going now (process " + std::to_string(housePid_) + "); `nexus-server housekeeping` shows it";
         return false;
@@ -1937,16 +1940,36 @@ bool Server::houseStart(const std::string& reason, bool dryRun, std::string* why
     }
     housePid_ = pid;
     const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
-    if (!houseSchedule_) houseSchedule_.emplace(now);
     houseSchedule_->started(now, reason.rfind("pressure", 0) == 0);
     std::fprintf(stderr, "nexus-server: housekeeping: %s started (%s), process %d; `nexus-server housekeeping` shows "
         "what it does\n", dryRun ? "a dry run" : "a run", reason.c_str(), static_cast<int>(pid));
     return true;
 }
 
+// A run the image before a swap started is still this process's child (the swap is an exec): the image swapped to
+// adopts it, by the process its status names, rather than start a second beside it. At most one run at a time, across
+// swaps (2026-12-05: four runs at once on the Studio, one left by each swap of the day). A run that is not this
+// process's child (another server's, or one gone) is not adopted: waitpid says so.
+void Server::houseAdopt(std::int64_t now) {
+    houseSchedule_.emplace(now);
+    std::ifstream in(paths_.dir + "/" + housekeeping::kStatusName);
+    if (!in) return;
+    std::stringstream text;
+    text << in.rdbuf();
+    const auto run = housekeeping::runningFrom(text.str());
+    if (!run) return;
+    int status = 0;
+    if (::waitpid(static_cast<pid_t>(run->pid), &status, WNOHANG) != 0) return;   // not ours, or ended (and reaped)
+    housePid_ = static_cast<pid_t>(run->pid);
+    houseSchedule_->adopt(*run);
+    std::fprintf(stderr, "nexus-server: housekeeping: the run going since %s (%s), process %ld, is this server's: "
+        "adopted, and no second one starts beside it\n", housekeeping::timeText(run->started).c_str(),
+        run->reason.c_str(), run->pid);
+}
+
 bool Server::houseServe() {
     const std::int64_t now = static_cast<std::int64_t>(std::time(nullptr));
-    if (!houseSchedule_) houseSchedule_.emplace(now);
+    if (!houseSchedule_) houseAdopt(now);
     if (housePid_ > 0) {
         int status = 0;
         const pid_t r = ::waitpid(housePid_, &status, WNOHANG);

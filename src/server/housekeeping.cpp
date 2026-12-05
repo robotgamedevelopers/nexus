@@ -426,7 +426,7 @@ void Schedule::started(std::int64_t now, bool pressure) {
 }
 
 void Schedule::adopt(const Running& run) {
-    (void)run;  // red first: the rule's test before the rule
+    started(run.started, run.reason.rfind("pressure", 0) == 0);
 }
 
 std::int64_t Schedule::waitSeconds(std::int64_t now, const Settings& settings) const {
