@@ -312,7 +312,7 @@ int main(int argc, char** argv) {
     std::uint64_t val_counter = 1;
     for (int s = 0; s < steps; ++s) {
         if (faulty_dup && s == 0) {
-            win->send_command("bump", bytes_of("first"), nullptr);
+            (void)win->send_command("bump", bytes_of("first"), nullptr);
             pump_sync();
             ++exec_fault_offset;  // faulty server fails to dedup retried cmd!
             emit("dedup");

@@ -630,6 +630,59 @@ void test_functional_session_cursor_restart_handover_and_sync() {
 
 }  // namespace
 
+void test_r243_seal_before_command_and_r245_knight_rider_cap() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "r243", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    CHECK(srv.start().is_ok());
+
+    sync_ns::SessionCursorEngine cur(*store);
+    CHECK(cur.open(false).is_ok());
+    CHECK(cur.register_session("emma", 7, true).is_ok());
+
+    sync_ns::SessionActivityInputs in;
+    in.session_id = 7;
+    in.ai = "emma";
+    in.open_turn = true;
+    in.child_agents = 19;  // 20 total active agents -> exceeds 1/2 row width on narrow row!
+    CHECK(cur.set_session_state(in).is_ok());
+
+    sync_ns::SessionTranscriptSequencer seq(*store);
+    CHECK(seq.append_streaming_ai(7, 100, "Growing streaming chunk ").is_ok());
+    CHECK(seq.seal_growing_text_before_command(7, "/usage: 12k tokens").is_ok());
+    CHECK(seq.append_streaming_ai(7, 100, "Continuation below notice").is_ok());
+
+    sync_ns::WindowSync win(ch.window_side());
+    pump(srv, win);
+
+    std::uint32_t entry_cnt = 0;
+    CHECK(sync_ns::verify_replicated_r243_sealed(win, 7, &entry_cnt));
+    CHECK(entry_cnt == 3u);
+    const auto entries = seq.entries_for(7);
+    CHECK(entries.size() == 3u);
+    CHECK(entries[0].kind == sync_ns::SyncedTranscriptKind::Ai && entries[0].sealed && !entries[0].continues);
+    CHECK(entries[1].kind == sync_ns::SyncedTranscriptKind::CommandNotice && entries[1].sealed);
+    CHECK(entries[0].entry_seq < entries[1].entry_seq);
+    CHECK(entries[2].kind == sync_ns::SyncedTranscriptKind::Ai && !entries[2].sealed && entries[2].continues);
+    CHECK(entries[1].entry_seq < entries[2].entry_seq);
+
+    // R245: 20 active agents on a 200pt row (half_row = 100pt) -> capped at <= 100pt with overflow!
+    sync_ns::CursorState cstate = sync_ns::CursorState::None;
+    const auto cap = sync_ns::replicated_knight_rider_cap(win, 7, sync_ns::LinkPhase::Connected, 0, 200.0f, &cstate);
+    CHECK(sync_ns::cursor_look(cstate) == sync_ns::CursorLook::Pulse);
+    CHECK(cap.requested_agents == 20u);
+    CHECK(cap.clipped);
+    CHECK(cap.rendered_lamps < 20u && cap.rendered_lamps >= 1u);
+    CHECK(cap.rendered_lamps + cap.overflow_agents == 20u);
+    CHECK(cap.bar_width_pt <= 100.0f);
+
+    srv.stop();
+    CHECK(store->close().is_ok());
+}
+
 int main(int argc, char** argv) {
     bool do_unit = true, do_func = true;
     if (argc > 1) {
@@ -643,6 +696,7 @@ int main(int argc, char** argv) {
         test_handover_zero_resync_and_idempotent_commands();
         test_blobs_and_version_mismatch_refusals();
         test_session_cursor_pending_waits();
+        test_r243_seal_before_command_and_r245_knight_rider_cap();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

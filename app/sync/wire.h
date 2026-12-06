@@ -31,8 +31,10 @@ struct FrameHeader {
     MsgType type = MsgType::WindowHello;
 };
 
-store::Bytes encode_frame(const SyncVersion& ver, MsgType type, store::ByteSpan body);
-Status pop_frame(std::vector<std::uint8_t>& rx_buf, FrameHeader& out_hdr, store::Bytes& out_body, bool& out_got);
+[[nodiscard]] store::Bytes encode_frame(const SyncVersion& ver, MsgType type, store::ByteSpan body);
+void encode_frame_into(store::Bytes& out_frame, store::Bytes& scratch_inner,
+                       const SyncVersion& ver, MsgType type, store::ByteSpan body);
+[[nodiscard]] Status pop_frame(std::vector<std::uint8_t>& rx_buf, FrameHeader& out_hdr, store::Bytes& out_body, bool& out_got);
 
 void write_version(store::Writer& w, const SyncVersion& v);
 bool read_version(store::Reader& r, SyncVersion& v);
@@ -42,7 +44,7 @@ store::Bytes encode_window_handover(const SyncVersion& ver, const std::string& c
                                     const std::map<store::RecordKey, store::Record>& records,
                                     const std::vector<SyncCommand>& pending_cmds,
                                     const std::map<std::string, store::Bytes>& blobs);
-Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_local, SyncVersion& out_ver,
+[[nodiscard]] Status decode_window_handover(store::ByteSpan data, const SyncVersion& expected_local, SyncVersion& out_ver,
                               std::string& out_client_id, std::uint64_t& out_applied_seq,
                               std::uint64_t& out_next_cmd_seq, std::map<std::string, store::SchemaVersion>& out_kinds,
                               std::map<store::RecordKey, store::Record>& out_records,

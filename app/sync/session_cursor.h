@@ -14,6 +14,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nexus::app::sync {
@@ -22,6 +23,7 @@ class WindowSync;
 
 inline constexpr const char* kKindSessionWaits = "session_waits";
 inline constexpr const char* kKindSessionCursor = "session_cursor";
+inline constexpr const char* kKindSessionTranscript = "session_transcript";
 inline constexpr std::uint64_t kQuietMs = 6000;
 
 enum class LinkPhase : std::uint8_t {
@@ -159,7 +161,7 @@ CursorState compute_cursor_state(LinkPhase phase,
 
 // Binary serialization helpers for A2 Store ("session_cursor" and "session_waits" records).
 store::Bytes encode_session_cursor_record(const SessionCursorRecord& rec);
-bool decode_session_cursor_record(store::ByteSpan data, SessionCursorRecord& out);
+[[nodiscard]] bool decode_session_cursor_record(store::ByteSpan data, SessionCursorRecord& out);
 
 // Replicated window-side lookup from WindowSync's A2 replica ("session_cursor" kind).
 std::optional<SessionCursorRecord> read_replicated_session_cursor(const WindowSync& win, std::uint64_t session_id);
@@ -181,30 +183,30 @@ public:
     // process fields (open_turn, driver_starting, harness_busy, child_agents, turn_errored, crashed)
     // are cleared while durable pending waits, wakes, ownerships, uncollected ssh jobs, queued items,
     // goals, model_limit_pending, and credits_out are retained verbatim.
-    Status open(bool reset_ephemeral = false);
+    [[nodiscard]] Status open(bool reset_ephemeral = false);
     bool eager_notes_loaded() const;
 
-    Status register_session(const std::string& ai, std::uint64_t session_id, bool is_primary);
-    Status close_session(std::uint64_t session_id);
-    Status set_session_state(const SessionActivityInputs& in);
+    [[nodiscard]] Status register_session(const std::string& ai, std::uint64_t session_id, bool is_primary);
+    [[nodiscard]] Status close_session(std::uint64_t session_id);
+    [[nodiscard]] Status set_session_state(const SessionActivityInputs& in);
 
-    Status schedule_wake(const WakeRecord& wake);
-    Status set_wake_retry(const std::string& wake_id, bool retry_pending);
-    Status mark_wake_delivered(const std::string& wake_id);
+    [[nodiscard]] Status schedule_wake(const WakeRecord& wake);
+    [[nodiscard]] Status set_wake_retry(const std::string& wake_id, bool retry_pending);
+    [[nodiscard]] Status mark_wake_delivered(const std::string& wake_id);
 
-    Status declare_ownership(const OwnershipRecord& own);
-    Status release_ownership(const std::string& own_id);
+    [[nodiscard]] Status declare_ownership(const OwnershipRecord& own);
+    [[nodiscard]] Status release_ownership(const std::string& own_id);
 
-    Status start_ssh_job(const SshJobRecord& job);
-    Status finish_ssh_job(const std::string& job_id);
-    Status collect_ssh_job(const std::string& job_id);
+    [[nodiscard]] Status start_ssh_job(const SshJobRecord& job);
+    [[nodiscard]] Status finish_ssh_job(const std::string& job_id);
+    [[nodiscard]] Status collect_ssh_job(const std::string& job_id);
 
     Activity activity_for(std::uint64_t session_id) const;
     CursorState cursor_for(std::uint64_t session_id, LinkPhase phase, std::uint64_t heard_ms_ago) const;
     std::optional<SessionCursorRecord> record_for(std::uint64_t session_id) const;
 
-    Status save_handover(store::Bytes& out) const;
-    Status restore_handover(store::ByteSpan data);
+    [[nodiscard]] Status save_handover(store::Bytes& out) const;
+    [[nodiscard]] Status restore_handover(store::ByteSpan data);
 
 private:
     store::Status flush_session_unlocked(store::Transaction& tx, const SessionActivityInputs& in);
@@ -218,6 +220,88 @@ private:
     mutable std::mutex mu_;
     PendingWaitLedger ledger_;
     std::map<std::uint64_t, SessionActivityInputs> sessions_;
+};
+
+
+// ---- R245: Knight Rider <= 1/2 Row Width Cap Metadata ----
+
+struct KnightRiderCapMetadata {
+    std::uint32_t requested_agents = 0;
+    std::uint32_t rendered_lamps = 0;
+    std::uint32_t overflow_agents = 0;
+    bool clipped = false;
+    float bar_width_pt = 0.0f;
+    float max_bar_width_pt = 0.0f;
+};
+
+[[nodiscard]] KnightRiderCapMetadata compute_knight_rider_cap(std::uint32_t active_agents,
+                                                              float row_width_pt,
+                                                              float cell_width_pt = 17.3f,
+                                                              float gap_pt = 4.0f) noexcept;
+
+[[nodiscard]] KnightRiderCapMetadata replicated_knight_rider_cap(const WindowSync& win,
+                                                                 std::uint64_t session_id,
+                                                                 LinkPhase phase,
+                                                                 std::uint64_t heard_ms_ago,
+                                                                 float row_width_pt,
+                                                                 CursorState* out_state = nullptr) noexcept;
+
+// ---- R243: Seal Growing Streaming Text Before Command Execution ----
+
+enum class SyncedTranscriptKind : std::uint8_t {
+    Person = 0,
+    Ai = 1,
+    CommandNotice = 2,
+};
+
+struct SyncedTranscriptEntry {
+    std::uint64_t entry_seq = 0;
+    std::uint64_t turn_id = 0;
+    SyncedTranscriptKind kind = SyncedTranscriptKind::Ai;
+    bool sealed = true;
+    bool continues = false;
+    std::string text;
+};
+
+[[nodiscard]] store::Bytes encode_synced_transcript(std::uint64_t session_id,
+                                                    std::uint64_t open_turn_id,
+                                                    const std::vector<SyncedTranscriptEntry>& entries);
+[[nodiscard]] bool decode_synced_transcript(store::ByteSpan data,
+                                            std::uint64_t& out_session_id,
+                                            std::uint64_t& out_open_turn_id,
+                                            std::vector<SyncedTranscriptEntry>& out_entries);
+
+// Zero-allocation window-side check verifying R243 (every entry before any CommandNotice is sealed,
+// strictly monotonic entry_seq, and post-command streaming resumes as continues=true).
+[[nodiscard]] bool verify_replicated_r243_sealed(const WindowSync& win,
+                                                 std::uint64_t session_id,
+                                                 std::uint32_t* out_entry_count = nullptr) noexcept;
+
+class SessionTranscriptSequencer {
+public:
+    explicit SessionTranscriptSequencer(store::Store& store);
+
+    [[nodiscard]] Status append_streaming_ai(std::uint64_t session_id,
+                                             std::uint64_t turn_id,
+                                             std::string_view delta);
+    // R243: Atomically seals any growing unsealed AI text chunk BEFORE committing the command notice.
+    [[nodiscard]] Status seal_growing_text_before_command(std::uint64_t session_id,
+                                                          std::string_view command_notice);
+    [[nodiscard]] Status finish_turn(std::uint64_t session_id, std::uint64_t turn_id);
+    [[nodiscard]] std::vector<SyncedTranscriptEntry> entries_for(std::uint64_t session_id) const;
+
+private:
+    struct SessionState {
+        std::uint64_t next_seq = 1;
+        std::uint64_t open_turn_id = 0;
+        bool next_chunk_continues = false;
+        std::vector<SyncedTranscriptEntry> entries;
+    };
+    store::Status persist_unlocked(store::Transaction& tx, std::uint64_t session_id, const SessionState& st);
+
+    store::Store& store_;
+    mutable std::mutex mu_;
+    std::map<std::uint64_t, SessionState> states_;
 };
 
 }  // namespace nexus::app::sync

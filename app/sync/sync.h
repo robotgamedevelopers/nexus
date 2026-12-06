@@ -17,6 +17,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nexus::app::sync {
@@ -77,6 +78,7 @@ public:
 // In-memory bidirectional named-channel pair supporting outage/drop/partial-read simulation for tests and walks.
 class MemoryChannelPair {
 public:
+    MemoryChannelPair();
     ChannelTransport& server_side() { return server_ep_; }
     ChannelTransport& window_side() { return window_ep_; }
 
@@ -98,11 +100,21 @@ private:
         bool server_side_;
     };
 
+    struct ChannelRing {
+        std::vector<std::uint8_t> buf;
+        std::size_t head = 0;
+        std::size_t available() const noexcept { return buf.size() - head; }
+        void reset_keep_cap() noexcept {
+            buf.clear();
+            head = 0;
+        }
+    };
+
     mutable std::mutex mu_;
     bool outage_ = false;
     std::size_t max_read_chunk_ = 0;
-    std::map<std::string, std::deque<std::uint8_t>> w2s_;
-    std::map<std::string, std::deque<std::uint8_t>> s2w_;
+    std::map<std::string, ChannelRing> w2s_;
+    std::map<std::string, ChannelRing> s2w_;
     Endpoint server_ep_{*this, true};
     Endpoint window_ep_{*this, false};
 };
@@ -165,13 +177,13 @@ public:
     ServerSync& operator=(const ServerSync&) = delete;
 
     void set_command_handler(CommandHandler handler);
-    Status start();
+    [[nodiscard]] Status start();
     void stop();
-    Status tick();
+    [[nodiscard]] Status tick();
 
-    Status put_blob(const std::string& blob_id, store::ByteSpan data);
-    Status save_handover(store::Bytes& out) const;
-    Status restore_handover(store::ByteSpan data);
+    [[nodiscard]] Status put_blob(const std::string& blob_id, store::ByteSpan data);
+    [[nodiscard]] Status save_handover(store::Bytes& out) const;
+    [[nodiscard]] Status restore_handover(store::ByteSpan data);
 
     bool has_client(const std::string& client_id) const;
     std::uint64_t client_stream_seq(const std::string& client_id) const;
@@ -236,16 +248,19 @@ public:
     WindowSync(const WindowSync&) = delete;
     WindowSync& operator=(const WindowSync&) = delete;
 
-    Status send_hello(bool force_resync = false);
-    Status send_command(const std::string& name, store::ByteSpan payload, std::uint64_t* out_cmd_seq = nullptr);
-    Status request_blob(const std::string& blob_id);
-    Status tick();
+    [[nodiscard]] Status send_hello(bool force_resync = false);
+    [[nodiscard]] Status send_command(const std::string& name, store::ByteSpan payload, std::uint64_t* out_cmd_seq = nullptr);
+    [[nodiscard]] Status request_blob(const std::string& blob_id);
+    [[nodiscard]] Status tick();
     void on_link_reconnected();
 
     std::uint64_t applied_seq() const;
     bool ready() const;
     Status last_error() const;
     std::optional<store::Record> get(const std::string& kind, const std::string& key) const;
+    // Zero-allocation read view over a replicated record's raw value bytes.
+    bool read_record_span(std::string_view kind, std::string_view key,
+                          bool (*fn)(store::ByteSpan, void*), void* ctx) const;
     std::vector<store::Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
     std::map<std::string, store::SchemaVersion> kinds() const;
     std::optional<store::Bytes> get_blob(const std::string& blob_id) const;
@@ -256,8 +271,8 @@ public:
     std::vector<CommandResult> take_command_results();
     std::size_t pending_command_count() const;
 
-    Status save_handover(store::Bytes& out) const;
-    Status restore_handover(store::ByteSpan data);
+    [[nodiscard]] Status save_handover(store::Bytes& out) const;
+    [[nodiscard]] Status restore_handover(store::ByteSpan data);
 
     std::uint64_t out_of_order_refusals() const;
     std::uint64_t snapshots_applied() const;
@@ -325,6 +340,9 @@ private:
     StagingSnapshot staging_;
     std::vector<Watcher> watchers_;
     std::map<std::string, std::vector<std::uint8_t>> rx_frames_;
+    store::Bytes rx_body_scratch_;
+    mutable store::RecordKey lookup_scratch_;
+    void init_scratch_unlocked();
     std::uint64_t out_of_order_refusals_ = 0;
     std::uint64_t snapshots_applied_ = 0;
     std::uint64_t deltas_applied_ = 0;
