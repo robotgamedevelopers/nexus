@@ -269,7 +269,7 @@ private:
     void fail_checking_candidate(const std::string& reason, Step obs_step, std::int64_t now);
     void fail_restart_last_good(const std::string& reason, std::int64_t now);
     void begin_restart_last_good(const std::string& reason, std::int64_t now);
-    void transition_rescue(const std::string& build_id, const std::string& reason);
+    void transition_rescue(const std::string& build_id, const std::string& reason, bool persist = true);
     void record_lg_crash(std::int64_t now);
     bool crash_loop_reached(std::int64_t now);
     void emit(Step s, const std::string& id, bool flag = true, const std::string& detail = {});

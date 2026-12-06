@@ -17,7 +17,7 @@ using platform::read_file;
 namespace {
 
 constexpr std::size_t kMaxAppBinaryBytes = std::size_t(256) << 20;
-constexpr std::size_t kMaxRecordBytes = std::size_t(4) << 20;
+constexpr std::size_t kMaxRecordBytes = std::size_t(8) << 20;
 constexpr std::size_t kMaxHandoverBytes = std::size_t(2) << 20;
 constexpr std::size_t kMaxManifestBytes = 4096;
 
@@ -411,6 +411,9 @@ Status FileRecordStore::save(const SupervisorRecord& record) {
     out += "handover " +
            (record.handover.empty() ? std::string("-") : hex_encode(record.handover.data(), record.handover.size())) +
            "\n";
+    if (out.size() > kMaxRecordBytes) {
+        return refuse(Code::too_long, "supervisor save: encoded record exceeds max size");
+    }
     return durable_replace(sup_dir + "/record", out.data(), out.size());
 }
 

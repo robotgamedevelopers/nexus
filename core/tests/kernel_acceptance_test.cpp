@@ -40,8 +40,8 @@ int run_held_worker(int argc, char** argv) {
     platform::environment_value(held::held_env_name, token);
     char buf[256];
     while (std::fgets(buf, sizeof buf, stdin) != nullptr) {
-        if (std::strcmp(buf, "quit\n") == 0) break;
-        if (std::strcmp(buf, "ping\n") == 0) {
+        if (std::strcmp(buf, "quit\n") == 0 || std::strcmp(buf, "quit\r\n") == 0) break;
+        if (std::strcmp(buf, "ping\n") == 0 || std::strcmp(buf, "ping\r\n") == 0) {
             std::string reply = "pong:" + token + "\n";
             std::fwrite(reply.data(), 1, reply.size(), stdout);
             std::fflush(stdout);
@@ -341,6 +341,7 @@ void verify_held_alive(const supervisor::CoreHeldHostAdapter& held_host, supervi
         std::size_t got = 0;
         CHECK_OK(platform::read_some((*handles)[1], &ch, 1, got));
         if (got == 0) break;
+        if (ch == '\r') continue;
         reply.push_back(ch);
         if (ch == '\n') break;
     }
@@ -672,6 +673,26 @@ void run_kernel_acceptance() {
     srv_sock.close();
     cli_port.first.close();
     cli_port.second.close();
+    // Verify CoreRecordStoreAdapter 2 MiB handover round-trip & NoClobberUnreadable!
+    {
+        supervisor::SupervisorRecord max_ho;
+        max_ho.last_good = b_v2;
+        max_ho.handover.assign(2u << 20, std::uint8_t(0x3Cu));
+        CHECK_OK(rec_store.save(max_ho));
+        supervisor::SupervisorRecord got_ho;
+        CHECK_OK(rec_store.load(got_ho));
+        CHECK(got_ho.handover == max_ho.handover);
+
+        const std::string bad_bytes = "UNREADABLE-CORE-RECORD-V99";
+        CHECK_OK(platform::durable_replace((root / "record").string(), bad_bytes.data(), bad_bytes.size()));
+        supervisor::Supervisor bad_sup(root.string(), rec_store, held_host, peer, clock, sopt);
+        CHECK(bad_sup.start().code == Code::invalid);
+        CHECK(bad_sup.snapshot().phase == supervisor::Phase::rescue);
+        std::string preserved;
+        CHECK_OK(platform::read_file((root / "record").string(), 4096, preserved));
+        CHECK(preserved == bad_bytes);
+    }
+
     fs::remove_all(root);
 }
 

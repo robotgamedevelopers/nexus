@@ -590,6 +590,32 @@ void test_power_loss_and_rescue() {
     CHECK_OK(empty_sup.start());
     CHECK(empty_sup.snapshot().phase == supervisor::Phase::rescue);
     CHECK(!empty_sup.snapshot().rescue_reason.empty());
+
+    // Corrupt / unreadable record must enter Rescue in memory WITHOUT clobbering disk (NoClobberUnreadable)!
+    const std::string corrupt_root = fs::absolute("t_corrupt_rescue").string();
+    fs::remove_all(corrupt_root);
+    CHECK_OK(platform::durable_make_directory(corrupt_root));
+    CHECK_OK(platform::durable_make_directory(corrupt_root + "/supervisor"));
+    const std::string sentinel = "CORRUPT-NXSUP-FUTURE-V99\n";
+    CHECK_OK(platform::durable_replace(corrupt_root + "/supervisor/record", sentinel.data(), sentinel.size()));
+    supervisor::FileRecordStore corrupt_store(corrupt_root);
+    supervisor::Supervisor corrupt_sup(corrupt_root, corrupt_store, empty_held, empty_peer, e.clock, e.opts);
+    CHECK_REFUSED(corrupt_sup.start(), Code::invalid);
+    CHECK(corrupt_sup.snapshot().phase == supervisor::Phase::rescue);
+    std::string disk_after;
+    CHECK_OK(platform::read_file(corrupt_root + "/supervisor/record", 4096, disk_after));
+    CHECK(disk_after == sentinel);
+
+    // Full 2 MiB (kMaxHandoverBytes) handover round-trips cleanly through FileRecordStore!
+    supervisor::SupervisorRecord max_rec;
+    max_rec.last_good = e.base_id;
+    max_rec.handover.assign(2u << 20, std::uint8_t(0x5Au));
+    CHECK_OK(empty_store.save(max_rec));
+    supervisor::SupervisorRecord max_loaded;
+    CHECK_OK(empty_store.load(max_loaded));
+    CHECK(max_loaded.handover == max_rec.handover);
+    max_rec.handover.push_back(1);
+    CHECK_REFUSED(empty_store.save(max_rec), Code::too_long);
 }
 
 }  // namespace

@@ -89,7 +89,7 @@ bool Supervisor::crash_loop_reached(std::int64_t) {
     return static_cast<int>(lg_crash_times_.size()) >= options_.crash_loop_limit;
 }
 
-void Supervisor::transition_rescue(const std::string& build_id, const std::string& reason) {
+void Supervisor::transition_rescue(const std::string& build_id, const std::string& reason, bool persist) {
     if (cand_pair_ != 0) {
         peer_.stop_pair(cand_pair_);
         held_.revoke(cand_pair_);
@@ -111,7 +111,7 @@ void Supervisor::transition_rescue(const std::string& build_id, const std::strin
     record_.probation.clear();
     record_.rescue_build = build_id;
     record_.rescue_reason = reason;
-    store_.save(record_);
+    if (persist) store_.save(record_);
     phase_ = Phase::rescue;
 }
 
@@ -126,7 +126,7 @@ Status Supervisor::start() {
     Status s = store_.load(loaded);
     if (!s.ok()) {
         record_ = SupervisorRecord{};
-        transition_rescue("", "failed to load supervisor record: " + s.what);
+        transition_rescue("", "failed to load supervisor record: " + s.what, false);
         return s;
     }
     record_ = std::move(loaded);
