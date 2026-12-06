@@ -5855,6 +5855,42 @@ void replyImagesShowThroughTheServer() {
     host.stepImages();
     h.frame();
     CHECK(link.asked.size() == 3);
+
+    // Chat reopened from store with staged generated poster ahead of follow-up text: inline image renders again.
+    {
+        Harness h2(std::vector<AIInfo>{});
+        ImageLink link2;
+        FrameHost host2;
+        host2.model = &h2.model;
+        host2.view = &h2.view;
+        host2.connect(&link2, "test");
+        link2.ais({});
+        host2.pollLink();
+        const std::string poster = "/ai/alex/incoming/generated/exec-9fccb86c-e28c-40ff-beee-cb56d32e5f83.png";
+        link2.answers[poster] = {{}, ImageAnswer::Bytes, png};
+        auto reopened = std::make_shared<sync::SessionView>();
+        reopened->id = 42;
+        reopened->info.aiName = kPrimaryChat;
+        reopened->info.harness = "codex";
+        reopened->entries = {
+            std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::Person, "draw a poster", true}),
+            std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI, "![a poster](" + poster + ")", true}),
+            std::make_shared<const sync::SessionEntry>(sync::SessionEntry{EntryKind::AI, "Here is your poster.", true})};
+        sync::Sessions reopenedState({reopened});
+        reopenedState.setAIs({});
+        host2.showState(reopenedState, false);
+        h2.frame();
+        h2.frame();
+        host2.stepImages();
+        host2.stepImages();
+        h2.frame();
+        h2.frame();
+        CHECK(h2.hasText(h2.window(), "Here is your poster."));
+        CHECK(!h2.hasText(h2.window(), "[Image not shown:"));
+        std::vector<PrLayoutNode> reopenedImages;
+        imageNodes(h2, h2.window(), reopenedImages);
+        CHECK(reopenedImages.size() == 1);
+    }
 }
 
 // A long URL or token with no break opportunity wraps inside the column, the bubble and the prompt.
