@@ -46,7 +46,7 @@ add_a13_tlc_test(a13_witness_torn_bundle AppStarlark witnesses/WAppStarlarkTornB
 
 foreach(seed IN ITEMS 1 2 3)
     add_a13_tlc_test(a13_trace_seed_${seed} AppStarlarkTrace AppStarlarkTrace.cfg pass
-        WALK nexus_a13_walk DATA AppStarlarkTraceData SEED ${seed} STEPS 35 NODEADLOCK ON)
+        WALK nexus_a13_walk DATA AppStarlarkTraceData SEED ${seed} STEPS 35)
 endforeach()
 
 add_a13_tlc_test(a13_trace_faulty_activate_untested AppStarlarkTrace AppStarlarkTrace.cfg deadlock
