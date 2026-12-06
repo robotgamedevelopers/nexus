@@ -1,0 +1,587 @@
+#if !defined(_WIN32)
+
+#include "fs.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <dirent.h>
+#include <fcntl.h>
+#include <map>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/mount.h>
+#include <sys/param.h>
+#else
+#include <sys/statfs.h>
+#endif
+
+namespace nexus::app::store {
+
+namespace {
+
+constexpr std::uint64_t kLockRetryMs = 20;
+
+Status os_error(const char* what, const std::string& path) {
+    const int e = errno;
+    const std::string msg = std::string(what) + " " + path + ": " + std::strerror(e);
+    if (e == ENOENT) {
+        return Status::not_found(msg);
+    }
+    if (e == ENOSPC || e == EDQUOT) {
+        return Status::failed(msg + " (free disk space, then reopen the store)");
+    }
+    if (e == ELOOP
+#ifdef EMLINK
+        || e == EMLINK
+#endif
+#ifdef EFTYPE
+        || e == EFTYPE
+#endif
+    ) {
+        return Status::failed(path + " is a symbolic link; store files must be regular files");
+    }
+    return Status::failed(msg);
+}
+
+class Fd {
+public:
+    explicit Fd(int fd = -1) : fd_(fd) {}
+    ~Fd() { reset(); }
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+    Fd(Fd&& other) noexcept : fd_(other.release()) {}
+    Fd& operator=(Fd&& other) noexcept {
+        if (this != &other) {
+            reset(other.release());
+        }
+        return *this;
+    }
+
+    int get() const { return fd_; }
+    void reset(int fd = -1) {
+        if (fd_ >= 0) {
+            ::close(fd_);
+        }
+        fd_ = fd;
+    }
+    int release() {
+        const int f = fd_;
+        fd_ = -1;
+        return f;
+    }
+
+private:
+    int fd_ = -1;
+};
+
+Status full_sync(int fd, const std::string& path) {
+#ifdef F_FULLFSYNC
+    if (::fcntl(fd, F_FULLFSYNC) == 0) {
+        return Status::ok();
+    }
+    if (errno != ENOTSUP && errno != EINVAL && errno != ENOTTY) {
+        return os_error("F_FULLFSYNC", path);
+    }
+#endif
+    if (::fsync(fd) != 0) {
+        return os_error("fsync", path);
+    }
+    return Status::ok();
+}
+
+Status write_all(int fd, ByteSpan data, const std::string& path) {
+    std::size_t done = 0;
+    while (done < data.size()) {
+        const ssize_t w = ::write(fd, data.data() + done, data.size() - done);
+        if (w < 0 && errno == EINTR) {
+            continue;
+        }
+        if (w < 0) {
+            return os_error("write", path);
+        }
+        done += static_cast<std::size_t>(w);
+    }
+    return Status::ok();
+}
+
+std::string unlockable_name(const std::string& type) {
+    static const std::pair<const char*, const char*> kNames[] = {
+        {"nfs", "NFS network filesystem"},
+        {"smb", "SMB network filesystem"},
+        {"cifs", "CIFS network filesystem"},
+        {"smb2", "SMB2 network filesystem"},
+        {"fuse", "FUSE userspace filesystem"},
+        {"9p", "9p virtual filesystem"},
+        {"ncp", "NCP network filesystem"},
+        {"afs", "AFS network filesystem"},
+        {"kafs", "kAFS network filesystem"},
+        {"ceph", "Ceph network filesystem"},
+        {"gpfs", "GPFS cluster filesystem"},
+        {"lustre", "Lustre cluster filesystem"},
+        {"beegfs", "BeeGFS cluster filesystem"},
+        {"coda", "Coda network filesystem"},
+        {"vboxsf", "vboxsf shared folder"},
+    };
+    for (const auto& [name, label] : kNames) {
+        if (type == name) {
+            return label;
+        }
+    }
+    return {};
+}
+
+std::string unlockable_filesystem(int dirfd, const std::string& forced_type) {
+    if (!forced_type.empty()) {
+        const std::string forced = unlockable_name(forced_type);
+        return forced.empty() ? (forced_type + " (forced unlockable)") : forced;
+    }
+    struct statfs fs{};
+    if (::fstatfs(dirfd, &fs) != 0) {
+        return {};
+    }
+#if defined(__APPLE__)
+    const std::string type = fs.f_fstypename;
+    if ((fs.f_flags & MNT_LOCAL) == 0) {
+        return type + ", not a local disk";
+    }
+    if (type.rfind("macfuse", 0) == 0 || type.rfind("osxfuse", 0) == 0 || type == "fuse") {
+        return unlockable_name("fuse");
+    }
+    return unlockable_name(type);
+#else
+    switch (static_cast<unsigned long>(fs.f_type)) {
+    case 0x6969UL: return unlockable_name("nfs");
+    case 0x517BUL: return unlockable_name("smb");
+    case 0xFF534D42UL: return unlockable_name("cifs");
+    case 0xFE534D42UL: return unlockable_name("smb2");
+    case 0x65735546UL: return unlockable_name("fuse");
+    case 0x01021997UL: return unlockable_name("9p");
+    case 0x564CUL: return unlockable_name("ncp");
+    case 0x5346414FUL: return unlockable_name("afs");
+    case 0x6B414653UL: return unlockable_name("kafs");
+    case 0x00C36400UL: return unlockable_name("ceph");
+    case 0x47504653UL: return unlockable_name("gpfs");
+    case 0x0BD00BD0UL: return unlockable_name("lustre");
+    case 0x19830326UL: return unlockable_name("beegfs");
+    case 0x73757245UL: return unlockable_name("coda");
+    case 0x786F4256UL: return unlockable_name("vboxsf");
+    default: return {};
+    }
+#endif
+}
+
+// Verifies on a second independent open file description that our exclusive flock actually blocks competitors.
+Status verify_lock_enforced(int dirfd, const std::string& dir, bool test_ignored) {
+    if (test_ignored) {
+        return Status::failed("lock on " + dir + " is not enforced by the filesystem");
+    }
+    Fd probe(::openat(dirfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (probe.get() < 0) {
+        return os_error("openat(.)", dir);
+    }
+    if (::flock(probe.get(), LOCK_EX | LOCK_NB) == 0) {
+        return Status::failed("flock on " + dir + " allowed a second exclusive lock; filesystem cannot guard single writer");
+    }
+    if (errno != EWOULDBLOCK) {
+        return os_error("flock(probe)", dir);
+    }
+    return Status::ok();
+}
+
+using Roots = std::map<std::string, int>;
+
+class PosixAppendFile : public AppendFile {
+public:
+    PosixAppendFile(Fd fd, std::string path) : fd_(std::move(fd)), path_(std::move(path)) {}
+    Status append(ByteSpan data) override { return write_all(fd_.get(), data, path_); }
+    Status sync() override { return full_sync(fd_.get(), path_); }
+
+private:
+    Fd fd_;
+    std::string path_;
+};
+
+class PosixLock : public FileLock {
+public:
+    PosixLock(Fd fd, std::shared_ptr<Roots> roots, std::string dir)
+        : fd_(std::move(fd)), roots_(std::move(roots)), dir_(std::move(dir)) {
+        roots_->emplace(dir_, fd_.get());
+    }
+
+    ~PosixLock() override { erase_root(); }
+
+    Status alive() const override {
+        if (fd_.get() < 0) {
+            return Status::failed("store " + dir_ + ": lock was released");
+        }
+        struct stat st{};
+        if (::fstat(fd_.get(), &st) != 0) {
+            return os_error("fstat", dir_);
+        }
+        bool gone = st.st_nlink == 0;
+#if defined(__APPLE__)
+        char path[MAXPATHLEN] = {};
+        struct stat now{};
+        if (!gone && ::fcntl(fd_.get(), F_GETPATH, path) == 0) {
+            gone = ::stat(path, &now) != 0 || now.st_dev != st.st_dev || now.st_ino != st.st_ino;
+        }
+#endif
+        if (gone) {
+            return Status::failed("store " + dir_ + ": directory was removed while held");
+        }
+        return Status::ok();
+    }
+
+    int descriptor() const override { return fd_.get(); }
+
+    void abandon_for_test() override {
+        erase_root();
+        fd_.reset();
+    }
+
+private:
+    void erase_root() {
+        auto it = roots_->find(dir_);
+        if (it != roots_->end() && it->second == fd_.get()) {
+            roots_->erase(it);
+        }
+    }
+
+    Fd fd_;
+    std::shared_ptr<Roots> roots_;
+    std::string dir_;
+};
+
+class PosixFs : public Fs {
+public:
+    explicit PosixFs(PosixFsOptions options)
+        : options_(std::move(options)), roots_(std::make_shared<Roots>()) {
+        if (!options_.now_ms) {
+            options_.now_ms = [] {
+                return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+            };
+        }
+        if (!options_.sleep_ms) {
+            options_.sleep_ms = [](std::uint64_t ms) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            };
+        }
+    }
+
+    Status make_dir(const std::string& dir) override {
+        if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+            return os_error("mkdir", dir);
+        }
+        return Status::ok();
+    }
+
+    Status list(const std::string& dir, std::vector<std::string>& names) override {
+        names.clear();
+        Fd dirfd;
+        int raw = AT_FDCWD;
+        auto it = roots_->find(dir);
+        if (it != roots_->end()) {
+            raw = ::openat(it->second, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        } else {
+            raw = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        }
+        if (raw < 0) {
+            return os_error("opendir", dir);
+        }
+        dirfd.reset(raw);
+        DIR* d = ::fdopendir(dirfd.get());
+        if (d == nullptr) {
+            return os_error("fdopendir", dir);
+        }
+        dirfd.release();
+        while (struct dirent* e = ::readdir(d)) {
+            if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) {
+                continue;
+            }
+            names.emplace_back(e->d_name);
+        }
+        ::closedir(d);
+        std::sort(names.begin(), names.end());
+        return Status::ok();
+    }
+
+    Status read_whole(const std::string& path, Bytes& out) override {
+        out.clear();
+        Fd opened;
+        Status s = open_pinned(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0, opened);
+        if (!s.is_ok()) {
+            return s;
+        }
+        struct stat st{};
+        if (::fstat(opened.get(), &st) != 0) {
+            return os_error("fstat", path);
+        }
+        if (!S_ISREG(st.st_mode)) {
+            return Status::failed(path + " is not a regular file");
+        }
+        if (st.st_size <= 0) {
+            return Status::ok();
+        }
+        out.resize(static_cast<std::size_t>(st.st_size));
+        std::size_t got = 0;
+        while (got < out.size()) {
+            const ssize_t r = ::pread(opened.get(), out.data() + got, out.size() - got, static_cast<off_t>(got));
+            if (r < 0 && errno == EINTR) {
+                continue;
+            }
+            if (r < 0) {
+                return os_error("pread", path);
+            }
+            if (r == 0) {
+                break;
+            }
+            got += static_cast<std::size_t>(r);
+        }
+        out.resize(got);
+        return Status::ok();
+    }
+
+    Status write_new(const std::string& path, ByteSpan data) override {
+        Fd opened;
+        Status s = open_pinned(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600, opened);
+        if (!s.is_ok()) {
+            return s;
+        }
+        Status w = write_all(opened.get(), data, path);
+        if (!w.is_ok()) {
+            return w;
+        }
+        return full_sync(opened.get(), path);
+    }
+
+    Status rename(const std::string& from, const std::string& to) override {
+        const std::string fd_dir = dir_of(from);
+        const std::string td_dir = dir_of(to);
+        if (fd_dir != td_dir) {
+            return Status::refused("cross-directory rename not supported: " + from);
+        }
+        Fd temp;
+        int dfd = dir_handle(fd_dir, temp);
+        if (dfd < 0) {
+            return os_error("open", fd_dir);
+        }
+        if (::renameat(dfd, name_of(from).c_str(), dfd, name_of(to).c_str()) != 0) {
+            return os_error("renameat", from + " -> " + to);
+        }
+        return Status::ok();
+    }
+
+    Status remove(const std::string& path) override {
+        Fd temp;
+        const std::string d = dir_of(path);
+        int dfd = dir_handle(d, temp);
+        if (dfd < 0) {
+            return os_error("open", d);
+        }
+        if (::unlinkat(dfd, name_of(path).c_str(), 0) != 0) {
+            return os_error("unlinkat", path);
+        }
+        return Status::ok();
+    }
+
+    Status sync_dir(const std::string& dir) override {
+        auto it = roots_->find(dir);
+        if (it != roots_->end()) {
+            return full_sync(it->second, dir);
+        }
+        Fd dfd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        if (dfd.get() < 0) {
+            return os_error("open", dir);
+        }
+        return full_sync(dfd.get(), dir);
+    }
+
+    Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
+                       std::uint64_t* size_out) override {
+        out.reset();
+        Fd opened;
+        Status s = open_pinned(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600, opened);
+        if (!s.is_ok()) {
+            return s;
+        }
+        struct stat st{};
+        if (::fstat(opened.get(), &st) != 0) {
+            return os_error("fstat", path);
+        }
+        if (!S_ISREG(st.st_mode)) {
+            return Status::failed(path + " is not a regular file");
+        }
+        if (size_out != nullptr) {
+            *size_out = st.st_size > 0 ? static_cast<std::uint64_t>(st.st_size) : 0;
+        }
+        out = std::make_unique<PosixAppendFile>(std::move(opened), path);
+        return Status::ok();
+    }
+
+    Status truncate_and_sync(const std::string& path, std::uint64_t bytes) override {
+        Fd opened;
+        Status s = open_pinned(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0, opened);
+        if (!s.is_ok()) {
+            return s;
+        }
+        if (::ftruncate(opened.get(), static_cast<off_t>(bytes)) != 0) {
+            return os_error("ftruncate", path);
+        }
+        return full_sync(opened.get(), path);
+    }
+
+    Status lock(const std::string& dir, LockMode mode, std::unique_ptr<FileLock>& out) override {
+        out.reset();
+        Fd fd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        if (fd.get() < 0) {
+            return os_error("open", dir);
+        }
+        const std::string bad_fs = unlockable_filesystem(fd.get(), options_.test_fs_type);
+        if (!bad_fs.empty()) {
+            return Status::failed(dir + " is on " + bad_fs + "; keep nexus store on a local disk");
+        }
+        const bool exclusive = mode == LockMode::Exclusive;
+        const std::uint64_t start = options_.now_ms();
+        Fd gate;
+        if (!options_.test_no_gate) {
+            int gfd = ::openat(fd.get(), kGateName, (exclusive ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_CLOEXEC);
+            for (int tries = 0; exclusive && gfd < 0 && errno == ENOENT && tries < 64; ++tries) {
+                gfd = ::openat(fd.get(), kGateName, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+                if (gfd < 0 && errno == EEXIST) {
+                    gfd = ::openat(fd.get(), kGateName, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+                }
+            }
+            if (gfd < 0 && (exclusive || errno != ENOENT)) {
+                return os_error("openat(gate)", dir);
+            }
+            gate.reset(gfd);
+        }
+        if (gate.get() >= 0 && !exclusive) {
+            while (::flock(gate.get(), LOCK_SH | LOCK_NB) != 0) {
+                if (errno == EINTR) continue;
+                if (errno == EWOULDBLOCK) {
+                    return Status::refused(dir + " has a writer waiting for the store lock");
+                }
+                return os_error("flock(gate)", dir);
+            }
+        }
+        if (exclusive && gate.get() >= 0) {
+            for (;;) {
+                if (::flock(gate.get(), LOCK_EX | LOCK_NB) == 0) {
+                    break;
+                }
+                if (errno == EINTR) continue;
+                if (errno != EWOULDBLOCK) return os_error("flock(gate)", dir);
+                if (::flock(gate.get(), LOCK_SH | LOCK_NB) != 0) {
+                    return Status::busy(dir + " is being opened by another writer holding its gate");
+                }
+                ::flock(gate.get(), LOCK_UN);
+                if (options_.now_ms() - start >= options_.reader_wait_ms) {
+                    return Status::busy(dir + " is held by readers past timeout");
+                }
+                options_.sleep_ms(kLockRetryMs);
+            }
+        }
+        const int want = exclusive ? LOCK_EX : LOCK_SH;
+        for (;;) {
+            if (::flock(fd.get(), want | LOCK_NB) == 0) {
+                break;
+            }
+            if (errno == EINTR) continue;
+            if (errno != EWOULDBLOCK) {
+                return os_error("flock", dir);
+            }
+            bool shared_free = false;
+            if (exclusive && ::flock(fd.get(), LOCK_SH | LOCK_NB) == 0) {
+                shared_free = true;
+                ::flock(fd.get(), LOCK_UN);
+            }
+            if (!exclusive || !shared_free) {
+                return Status::busy(dir + " is locked by another writer");
+            }
+            if (options_.now_ms() - start >= options_.reader_wait_ms) {
+                return Status::busy(dir + " is held by readers past timeout");
+            }
+            options_.sleep_ms(kLockRetryMs);
+        }
+        if (exclusive) {
+            Status kept = verify_lock_enforced(fd.get(), dir, options_.test_locks_ignored);
+            if (!kept.is_ok()) {
+                return kept;
+            }
+        }
+        out = std::make_unique<PosixLock>(std::move(fd), roots_, dir);
+        return Status::ok();
+    }
+
+    Status adopt_lock(const std::string& dir, int descriptor, std::unique_ptr<FileLock>& out) override {
+        out.reset();
+        struct stat held{};
+        struct stat named{};
+        if (descriptor < 0 || ::fstat(descriptor, &held) != 0 || !S_ISDIR(held.st_mode)) {
+            return Status::failed("handed lock descriptor for " + dir + " is not an open directory");
+        }
+        if (::stat(dir.c_str(), &named) != 0 || named.st_dev != held.st_dev || named.st_ino != held.st_ino) {
+            return Status::failed("handed lock descriptor does not match " + dir);
+        }
+        if (::flock(descriptor, LOCK_EX | LOCK_NB) != 0) {
+            return Status::busy("store " + dir + " is held by another process");
+        }
+        Status kept = verify_lock_enforced(descriptor, dir, options_.test_locks_ignored);
+        if (!kept.is_ok()) {
+            return kept;
+        }
+        const int copy = ::fcntl(descriptor, F_DUPFD_CLOEXEC, 0);
+        if (copy < 0) {
+            return os_error("fcntl F_DUPFD_CLOEXEC", dir);
+        }
+        out = std::make_unique<PosixLock>(Fd(copy), roots_, dir);
+        return Status::ok();
+    }
+
+private:
+    int dir_handle(const std::string& dir, Fd& owned_temp) const {
+        auto it = roots_->find(dir);
+        if (it != roots_->end()) {
+            return it->second;
+        }
+        owned_temp.reset(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        return owned_temp.get();
+    }
+
+    Status open_pinned(const std::string& path, int flags, mode_t mode, Fd& out) const {
+        Fd temp;
+        const std::string d = dir_of(path);
+        const int dfd = dir_handle(d, temp);
+        if (dfd < 0) {
+            return os_error("open", d);
+        }
+        const int r = (flags & O_CREAT) != 0
+            ? ::openat(dfd, name_of(path).c_str(), flags, mode)
+            : ::openat(dfd, name_of(path).c_str(), flags);
+        if (r < 0) {
+            return os_error("openat", path);
+        }
+        out.reset(r);
+        return Status::ok();
+    }
+
+    PosixFsOptions options_;
+    std::shared_ptr<Roots> roots_;
+};
+
+} // namespace
+
+std::unique_ptr<Fs> make_os_fs(PosixFsOptions options) {
+    return std::make_unique<PosixFs>(std::move(options));
+}
+
+} // namespace nexus::app::store
+
+#endif // !_WIN32
