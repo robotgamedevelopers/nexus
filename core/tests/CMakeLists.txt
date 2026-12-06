@@ -120,7 +120,7 @@ file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_load_bench)
 add_test(NAME core_load_bench_quick COMMAND core_load_bench --quick
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_load_bench)
 set_tests_properties(core_load_bench_quick PROPERTIES LABELS functional TIMEOUT 60)
-set_tests_properties(core_chaos_network_test core_fs_torture_test core_load_bench_quick core_dst_torture PROPERTIES COST 100)
+set_tests_properties(core_chaos_network_test core_fs_torture_test core_load_bench_quick core_dst_torture core_chaos_process_test core_all_layers_integration_test PROPERTIES COST 100)
 
 core_test(core_fuzz_corpus_test fuzz_corpus_test.cpp functional)
 target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/fuzz)

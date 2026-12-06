@@ -351,7 +351,12 @@ void timed_io() {
         std::string drained;
         std::thread reader([&] {
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
-            drained = receive(a, total);
+            char rbuf[16384];
+            while (drained.size() < total) {
+                std::size_t n = 0;
+                if (!read_some(a, rbuf, std::min(sizeof rbuf, total - drained.size()), n).ok() || n == 0) break;
+                drained.append(rbuf, n);
+            }
         });
         CHECK_OK(write_all_timeout(b, payload.data(), payload.size(), 3000));
         reader.join();

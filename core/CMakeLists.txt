@@ -39,6 +39,7 @@ endif()
 option(NEXUS_TLC_UNCAPPED "No ctest TIMEOUT on a model check (the nightly)" OFF)
 
 if(MSVC)
+    add_compile_options(/MP)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set(core_warnings /W4 /WX /permissive- /utf-8 -Wswitch-enum)
         set(schema_warnings /W4 /WX /permissive- /utf-8 /wd4305 -Wno-switch-enum)

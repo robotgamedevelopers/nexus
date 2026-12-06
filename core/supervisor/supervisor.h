@@ -24,8 +24,8 @@ inline constexpr std::size_t kMaxGoodRing = 3;
 struct SchemaVersion {
     std::uint32_t major = 1, minor = 0, min_minor = 0;
     SchemaVersion() = default;
-    SchemaVersion(std::uint32_t maj, std::uint32_t min) : major(maj), minor(min), min_minor(min) {}
-    SchemaVersion(std::uint32_t maj, std::uint32_t min_m, std::uint32_t cur_m) : major(maj), minor(cur_m), min_minor(min_m) {}
+    SchemaVersion(std::uint32_t maj, std::uint32_t min) { this->major = maj; this->minor = min; min_minor = min; }
+    SchemaVersion(std::uint32_t maj, std::uint32_t min_m, std::uint32_t cur_m) { this->major = maj; this->minor = cur_m; min_minor = min_m; }
     bool accepts(const SchemaVersion& app) const { return major == app.major && app.min_minor <= app.minor && app.min_minor <= minor; }
     std::string str() const { return std::to_string(major) + "." + std::to_string(minor); }
     std::string req_str() const { return std::to_string(major) + "." + std::to_string(min_minor); }
