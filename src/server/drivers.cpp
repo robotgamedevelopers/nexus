@@ -592,7 +592,9 @@ void Drivers::sweep(Millis now, bool all) {
 
 std::string Drivers::aiOf(sync::SessionId id) const {
     const sync::StoredSession* stored = store_.find(id);
-    return stored == nullptr ? std::string() : stored->info.aiName;
+    if (stored == nullptr) return std::string();
+    sessionAIs_[id] = stored->info.aiName;
+    return stored->info.aiName;
 }
 
 // With no registry held (the committed files did not read at the start) no AI is known to be in ais.json, so
@@ -1577,14 +1579,19 @@ void Drivers::present(sync::SessionId id, bool present) {
 
 void Drivers::closed(sync::SessionId id) {
     unresolved_.erase(id);
-    auto it = slots_.find(id);
-    if (it == slots_.end()) {
-        return;
+    std::string ai = aiOf(id);
+    if (ai.empty()) {
+        if (const auto s = sessionAIs_.find(id); s != sessionAIs_.end()) ai = s->second;
     }
-    log(id, "the session was closed: its driver is ended");
-    const Millis now = options_.clock();
-    closedAt_[id] = now;
-    run(id, it->second.sup.shutdown(now), now, false);
+    sessionAIs_.erase(id);
+    auto it = slots_.find(id);
+    if (it != slots_.end()) {
+        log(id, "the session was closed: its driver is ended");
+        const Millis now = options_.clock();
+        closedAt_[id] = now;
+        run(id, it->second.sup.shutdown(now), now, false);
+    }
+    if (!ai.empty()) showWaiting(ai, nullptr);
 }
 
 void Drivers::loaded(sync::SessionId id) {
@@ -1634,7 +1641,8 @@ bool Drivers::showResolved(sync::SessionId id, const ResolvedDriver& driver) {
         const sync::StoredSession* stored = store_.find(id);
         const bool listedNow = listed(id);
         if (!driver.problem.empty() || !listedNow || stored == nullptr || stored->queue.empty()) {
-            hub_->setActivity(id, driver.problem.empty() && listedNow ? sync::Activity::Idle : sync::Activity::Down);
+            const sync::Activity base = driver.problem.empty() && listedNow ? sync::Activity::Idle : sync::Activity::Down;
+            hub_->setActivity(id, sessionActivity(id, base));
             hub_->setTurnOpen(id, false);
             return true;
         }
@@ -1795,7 +1803,8 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
         } else {
             unresolved_.insert(id);
         }
-        hub_->setActivity(id, r.problem.empty() && listed(id) ? sync::Activity::Idle : sync::Activity::Down);
+        const sync::Activity base = r.problem.empty() && listed(id) ? sync::Activity::Idle : sync::Activity::Down;
+        hub_->setActivity(id, sessionActivity(id, base));
         hub_->setTurnOpen(id, false);
     }
     for (const auto& [id, t] : slots_) {
@@ -2023,21 +2032,33 @@ sync::EntryRef Drivers::plainEntry(sync::SessionId id, const Effect& e) const {
 
 // The AI's text still growing, as the session's open entry, and what the AI is doing (the window's state
 // cursor): in memory only, never in the store. True when either changed.
+bool Drivers::waitingInSession(sync::SessionId id) {
+    if (hub_ == nullptr) return false;
+    const sync::StoredSession* stored = store_.find(id);
+    if (stored == nullptr || store_.closed(id)) return false;
+    const std::string& ai = stored->info.aiName;
+    sessionAIs_[id] = ai;
+    // Open notes lazily so persisted self-wakes keep the cursor blue on cold start and swap before serveWakes().
+    if (NoteStore* book = noteBook()) {
+        for (const sync::Wake& w : book->notes().wakes)
+            if (w.author == ai && w.to == ai && w.every == 0 && hub_->wakeSession(ai, w.session) == id) return true;
+    }
+    // Unreleased ledger declarations (`nexus_own`, including auto-declared `nexus_ssh` jobs) keep the target
+    // session pulsing blue until released (docs/coming-back.md; Glenn, 2026-12-06).
+    for (const sync::Ownership& own : hub_->ownedBy(ai))
+        if (hub_->wakeSession(ai, own.session) == id) return true;
+    return std::any_of(fileJobs_.begin(), fileJobs_.end(), [id](const FileJob& j) { return j.id == id; });
+}
+
+sync::Activity Drivers::sessionActivity(sync::SessionId id, sync::Activity base) {
+    return base == sync::Activity::Idle && waitingInSession(id) ? sync::Activity::Working : base;
+}
+
 bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     const bool open = hub_->setOpen(id, t.sup.gathered(), t.sup.continuing(), t.sup.peerTurn());
     // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
     // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
-    sync::Activity shown = t.sup.shownActivity();
-    // Waiting on a wake it set for itself: not stopped (docs/notes.md; Glenn, 2026-12-02). Only the session the wake
-    // comes back to (Hub::wakeSession): another session of the AI that waits on nothing stays idle, and closes.
-    if (shown == sync::Activity::Idle && notes_) {
-        const std::string ai = aiOf(id);
-        for (const sync::Wake& w : notes_->notes().wakes)
-            if (w.author == ai && w.to == ai && w.every == 0 && hub_->wakeSession(ai, w.session) == id) {
-                shown = sync::Activity::Working;
-                break;
-            }
-    }
+    const sync::Activity shown = sessionActivity(id, t.sup.shownActivity());
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
     hub_->setTurnOpen(id, t.sup.turnOpen());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
@@ -2332,7 +2353,7 @@ void Drivers::flushInput(Process& p, Millis now) {
 }
 
 // Up to `limit` bytes of the driver's output, as messages to its supervisor.
-void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std::size_t limit) {
+void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std::size_t limit, bool* changed) {
     Process& p = *t.proc;
     std::vector<driver::DriverReader::Item> items;
     char buffer[16 * 1024];
@@ -2380,7 +2401,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                     // sub-agents too.
                     result = hub_->busStatus(id, query->action, t.sup.held(now));
                     // `who`: an AI idle with a wake of its own pending is waiting, until its time (docs/notes.md).
-                    if (query->action == "who" && notes_) {
+                    if (query->action == "who" && noteBook() != nullptr) {
                         std::string shown;
                         std::size_t at = 0;
                         while (at <= result.size()) {
@@ -2423,6 +2444,9 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                     ask->nonce.find_first_not_of("0123456789abcdef") == std::string::npos) {
                 answer = hub_->ledgerAsk(id, sync::Hub::LedgerAsk{ask->action, ask->id, ask->what, ask->until,
                                                                   ask->howToStop, ask->state, ask->note}, why);
+                if (!answer.empty() && (ask->action == "declare" || ask->action == "release")) {
+                    showWaiting(aiOf(id), changed);
+                }
             } else {
                 why = "Ask from a live nexus session, after its last turn and not while it is being stopped.";
             }
@@ -2821,7 +2845,7 @@ bool Drivers::serve(Millis now, bool* changed) {
             if (!holding_) {
                 flushInput(*t.proc, now);
             }
-            readSome(id, t, out, now, kReadChunk);
+            readSome(id, t, out, now, kReadChunk, changed);
         }
         if (t.proc) {
             collect(id, t, out, now);
@@ -2967,7 +2991,7 @@ bool Drivers::serve(Millis now, bool* changed) {
     }
     mail_.clear();
     if (!serveWakes(changed)) return false;
-    serveFileJobs(now);
+    serveFileJobs(now, changed);
     // The sends on the message bus that ended: each answer to its driver, if the driver that asked still lives.
     for (const BusRelay::Answer& a : relay_.answers()) {
         auto sender = slots_.find(a.session);
@@ -3175,7 +3199,8 @@ void Drivers::startFileJob(sync::SessionId id, const std::string& nonce, std::fu
     else fileWorkers_.push_back(std::async(std::launch::async, std::move(work)));
 }
 
-void Drivers::serveFileJobs(Millis now) {
+void Drivers::serveFileJobs(Millis now, bool* changed) {
+    std::vector<std::string> doneAIs;
     for (auto job = fileJobs_.begin(); job != fileJobs_.end();) {
         if (!job->done->load()) {
             ++job;
@@ -3187,8 +3212,10 @@ void Drivers::serveFileJobs(Millis now) {
         if (const auto it = slots_.find(job->id); it != slots_.end() && it->second.proc && it->second.proc->pid == job->pid)
             tell(*it->second.proc, driver::encode(driver::BusResult{job->nonce, answer, answer.empty() && why.empty() ?
                 "The board's files could not be handled." : why}).line, now);
+        if (const std::string ai = aiOf(job->id); !ai.empty()) doneAIs.push_back(ai);
         job = fileJobs_.erase(job);
     }
+    for (const std::string& ai : doneAIs) showWaiting(ai, changed);
     std::erase_if(fileWorkers_, [](std::future<void>& f) {
         return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     });
@@ -3263,10 +3290,18 @@ bool Drivers::serveWakes(bool* changed) {
 }
 
 void Drivers::showWaiting(const std::string& ai, bool* changed) {
-    if (hub_ == nullptr) return;
-    for (auto& [id, t] : slots_) {
+    if (hub_ == nullptr || ai.empty()) return;
+    for (const sync::SessionId id : store_.ids()) {
         if (aiOf(id) != ai) continue;
-        if (showOpen(id, t) && changed) *changed = true;
+        const auto before = hub_->state().find(id);
+        const std::optional<sync::Activity> prev = before ? std::optional(before->activity) : std::nullopt;
+        if (const auto it = slots_.find(id); it != slots_.end()) {
+            if (showOpen(id, it->second) && changed) *changed = true;
+        } else {
+            (void)showResolved(id, resolve(id));
+            const auto after = hub_->state().find(id);
+            if (changed && after && (!prev || after->activity != *prev)) *changed = true;
+        }
     }
 }
 

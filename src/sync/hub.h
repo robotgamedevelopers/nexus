@@ -519,6 +519,7 @@ public:
     std::string ledgerAsk(SessionId from, const LedgerAsk& ask, std::string& why);
     // The presence AI `ai` last set: on duty when it never set one.
     Presence presenceOf(const std::string& ai) const;
+    std::vector<Ownership> ownedBy(const std::string& ai) const;
     // What is in flight for session `id`'s AI, as the server holds it now (nexus_own list, the return summary).
     // `waiting`, when given, is what waits in session id's driver now, in place of what the store last kept.
     // The mail held is read from the store first, so the ledger is whole from a server's first moment.
@@ -1215,7 +1216,6 @@ private:
     std::set<std::string> askedUntil_;
     mutable std::map<std::string, std::pair<std::uint64_t, Presence>> presence_;
     void owe(SessionId id, std::string said, bool hard);
-    std::vector<Ownership> ownedBy(const std::string& ai) const;
     std::string setDuty(SessionId from, const std::string& ai, const LedgerAsk& ask, std::string& why);
 
     std::map<SessionId, std::deque<std::uint64_t>> askTimes_;   // each asker's asks in the last kSecretAskWindowMs
