@@ -417,6 +417,13 @@ target_include_directories(nexus_scanner_glow_tests PRIVATE ${PROJECT_SOURCE_DIR
 add_test(NAME scanner_glow_unit COMMAND nexus_scanner_glow_tests)
 set_tests_properties(scanner_glow_unit PROPERTIES LABELS unit)
 
+# Per-bubble dashed outline geometry for the queued/held bubble (src/pending_dash.h). Pure math.
+add_executable(nexus_pending_dash_tests test_pending_dash.cpp)
+target_compile_options(nexus_pending_dash_tests PRIVATE ${NEXUS_WARNINGS})
+target_include_directories(nexus_pending_dash_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME pending_dash_unit COMMAND nexus_pending_dash_tests)
+set_tests_properties(pending_dash_unit PROPERTIES LABELS unit)
+
 # One Command-V's two clipboard reads (src/paste_read.h): forms and text asked together on the press, joined in either
 # order. Pure logic: no clipboard, no clock.
 add_executable(nexus_paste_read_tests test_paste_read.cpp)

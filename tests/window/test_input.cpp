@@ -23,6 +23,9 @@
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
 #include "pr/png.h"
+#include "pr/draw.h"
+#include "pr/path.h"
+#include "pr/path_stroke.h"
 #include "pr/text.h"
 #include "pr/ui.h"
 #include "pr/ui_text_edit.h"
@@ -39,6 +42,7 @@
 #include "bus_line.h"
 #include "peer_talk.h"
 #include "credits_bubble.h"
+#include "pending_dash.h"
 #ifdef NEXUS_TAKE_QUEUE_SHOT
 #include "policy/host.h"
 #include "server/supervisor.h"
@@ -11211,6 +11215,155 @@ void sentImageStandsInFromTheCorner() {
 //   files queued up are removed."), the layout back to the empty prompt's, and the server's queue untouched.
 // Plants: the grey tray back (a fill behind the stamps); the row at the footer's start; the old 6-point gap; the click
 // that removes; Command-Delete that leaves the attachments.
+
+// The held/queued bubble's dashed outline snaps a whole number of cycles to each bubble's rounded-rect perimeter so
+// (left + r, top) never spawns a partial stub dash across the 64-step march, and pending_dash_length / gap bust the
+// painter revision (src/pending_dash.h, view.cpp paintBubbleOutline).
+void queuedBubbleDashOutlineUniformAcrossSteps() {
+    struct SizeCase {
+        float w, h, scale, dashUnits, gapUnits;
+    };
+    const std::vector<SizeCase> cases = {
+        {263.f, 180.f, 2.0f, 3.f, 2.f},
+        {263.f, 180.f, 2.222f, 3.f, 2.f},
+        {80.f, 48.f, 1.5f, 3.f, 2.f},
+        {160.f, 56.f, 2.0f, 3.f, 2.f},
+        {480.f, 120.f, 2.0f, 3.f, 2.f},
+        {900.f, 320.f, 2.0f, 5.f, 1.f},
+        {263.f, 180.f, 2.0f, 1.f, 1.f},
+    };
+
+    PrPath* path = prPathCreate();
+    PrPath* poly = prPathCreate();
+    for (const auto& c : cases) {
+        const float sw = 3.f * c.scale;
+        const float outerR = 12.f * c.scale;
+        for (unsigned step = 0; step < 64; ++step) {
+            const auto d = pendingDashPattern(c.w, c.h, sw, outerR, c.dashUnits, c.gapUnits, step);
+            CHECK(d.draw && d.dashed);
+            prPathClear(path);
+            prPathAddCornerRect(path,
+                prCornerRectRound(PrRect{d.inset, d.inset, c.w - d.inset, c.h - d.inset}, d.radius));
+            const float pat[2] = {d.dash, d.gap};
+            auto stroke = prPathStrokeDefault();
+            stroke.width = d.width;
+            stroke.dashes = pat;
+            stroke.dashCount = 2;
+            stroke.dashOffset = d.dashOffset;
+            PrPathPolyline outline{};
+            prPathStrokeOutline(path, &stroke, 0.01f, &outline);
+            prPathClear(poly);
+            prPathAddPolyline(poly, &outline, prAffine2Identity());
+            prPathPolylineReset(&outline);
+
+            const uint32_t vc = prPathVerbCount(poly);
+            const PrPathVerb* verbs = prPathVerbs(poly);
+            const PrVec2* pts = prPathPoints(poly);
+            unsigned contours = 0;
+            float minDash = 1e9f, maxDash = 0.f;
+            uint32_t pi = 0;
+            bool inContour = false;
+            PrVec2 first{}, prev{};
+            float perim = 0.f;
+            for (uint32_t vi = 0; vi < vc; ++vi) {
+                switch (verbs[vi]) {
+                    case PrPathVerb_Move:
+                        first = prev = pts[pi++];
+                        perim = 0.f;
+                        inContour = true;
+                        break;
+                    case PrPathVerb_Line: {
+                        const PrVec2 cur = pts[pi++];
+                        perim += std::hypot(cur.x - prev.x, cur.y - prev.y);
+                        prev = cur;
+                        break;
+                    }
+                    case PrPathVerb_Close:
+                        if (inContour) {
+                            perim += std::hypot(first.x - prev.x, first.y - prev.y);
+                            const float est = 0.5f * (perim - 2.f * d.width);
+                            minDash = std::min(minDash, est);
+                            maxDash = std::max(maxDash, est);
+                            ++contours;
+                            inContour = false;
+                        }
+                        break;
+                    default: break;
+                }
+            }
+            CHECK(contours == unsigned(d.count));
+            // Every dash ribbon matches target dash length cleanly (zero chopped partial stub dash at (left + r, top)).
+            CHECK(minDash >= 0.95f * d.dash && maxDash <= d.dash + 0.6f * d.width + 0.25f);
+        }
+    }
+    prPathDestroy(poly);
+    prPathDestroy(path);
+
+    // Painter cache invalidation & offscreen render of a held bubble via Harness + OffscreenFrame.
+    Harness h;
+    h.type("queued bubble outline check");
+    h.enter();
+    const auto currentHeld = [&]() -> std::pair<PrLayoutNode, PrLayoutNode> {
+        const auto entries = h.entries();
+        if (entries.size() != 1) return {kPrLayoutNodeNone, kPrLayoutNodeNone};
+        const auto bubble = prLayoutNodeFirstChild(h.tree, entries.back());
+        const auto border = bubble != kPrLayoutNodeNone ? prLayoutNodeLastChild(h.tree, bubble) : kPrLayoutNodeNone;
+        return {bubble, border};
+    };
+    const auto frameStill = [&](float dashLen, float dashGap) -> std::uint64_t {
+        // Set before beginWindowFrame() because buildWindow's updateApplication() refreshes windowApp after painting.
+        h.view.windowApp.transcriptStyle.pendingDashSeconds = 0;
+        h.view.windowApp.transcriptStyle.pendingTextPulse = 0;
+        h.view.windowApp.surface.ui.pending_dash_length = dashLen;
+        h.view.windowApp.surface.ui.pending_dash_gap = dashGap;
+        h.frame();
+        CHECK(h.view.pendingDashStep == 0);
+        const auto [bubble, border] = currentHeld();
+        CHECK(bubble != kPrLayoutNodeNone && h.hasText(bubble, "queued bubble outline check"));
+        CHECK(border != kPrLayoutNodeNone && prLayoutNodeKind(h.tree, border) == PrLayoutNodeKind_Replaced);
+        return border != kPrLayoutNodeNone ? prLayoutNodeContent(h.tree, border).revision : 0;
+    };
+
+    const auto revDefault = frameStill(3.f, 2.f);
+    if (revDefault == 0) return;
+    const auto revLen = frameStill(4.f, 2.f);
+    CHECK(revLen != revDefault);
+    const auto revGap = frameStill(4.f, 1.f);
+    CHECK(revGap != revLen);
+
+    // Real OffscreenFrame render confirms alternating lit dashes and gaps on the top edge of the held bubble.
+    frameStill(3.f, 2.f);
+    const auto [heldNode, borderNode] = currentHeld();
+    CHECK(heldNode != kPrLayoutNodeNone && borderNode != kPrLayoutNodeNone);
+    if (heldNode == kPrLayoutNodeNone) return;
+    const PrRect b = h.bounds(heldNode);
+    const float k = h.look.ui.scale(h.look.textSteps);
+    const auto d = pendingDashPattern(b.right - b.left, b.bottom - b.top,
+        h.look.transcriptStyle.pendingOutlineWidth * k, h.look.transcriptStyle.radius * k, 3.f, 2.f, 0);
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2.f, false);
+    shot.frame();
+    shot.frame();
+    std::vector<uint8_t> rgba;
+    CHECK(shot.pixels(rgba, false));
+    CHECK(rgba.size() == size_t(h.extent.x * 2) * size_t(h.extent.y * 2) * 4);
+    const uint32_t stride = uint32_t(h.extent.x * 2);
+    const uint32_t yPx = uint32_t(std::lround((b.top + d.inset) * 2.f));
+    const uint32_t xStart = uint32_t(std::ceil((b.left + d.inset + d.radius) * 2.f));
+    const uint32_t xEnd = uint32_t(std::floor((b.right - d.inset - d.radius) * 2.f));
+    const uint32_t caret = h.look.prompt.caretInk;
+    const int cr = int((caret >> 16) & 0xff), cg = int((caret >> 8) & 0xff), cb = int(caret & 0xff);
+    int lit = 0, dark = 0, transitions = 0;
+    bool prevLit = false;
+    for (uint32_t x = xStart; x <= xEnd; ++x) {
+        const uint8_t* px = &rgba[(size_t(yPx) * stride + x) * 4];
+        const bool isLit = std::abs(int(px[0]) - cr) + std::abs(int(px[1]) - cg) + std::abs(int(px[2]) - cb) < 48;
+        if (x > xStart && isLit != prevLit) ++transitions;
+        prevLit = isLit;
+        if (isLit) ++lit; else ++dark;
+    }
+    CHECK(lit > 0 && dark > 0 && transitions >= 4);
+}
+
 void pendingImagesAreTheirOwnBubbles() {
     Harness h;
     FrameHost host;
@@ -13579,6 +13732,7 @@ const InputCase kInputCases[] = {
     {"sendCarriesTheLoadingOnesOver", [] { sendCarriesTheLoadingOnesOver(); }},
     {"sentImageStandsInFromTheCorner", [] { sentImageStandsInFromTheCorner(); }},
     {"pendingImagesAreTheirOwnBubbles", [] { pendingImagesAreTheirOwnBubbles(); }},
+    {"queuedBubbleDashOutlineUniformAcrossSteps", [] { queuedBubbleDashOutlineUniformAcrossSteps(); }},
     {"attachmentsNeverWaitAndLoadOnce", [] { attachmentsNeverWaitAndLoadOnce(); }},
     {"problemStaysWithItsTab", [] { problemStaysWithItsTab(); }},
     {"escapeHidesAndCommandEscapeStops", [] { escapeHidesAndCommandEscapeStops(); }},
