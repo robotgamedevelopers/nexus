@@ -186,6 +186,7 @@ public:
     void clear() noexcept { slots_.clear(); }
 private:
     struct Slot {
+        bool active = false;
         std::uint64_t id = 0, last_seen = 0;
         bool has_total = false;
         std::uint16_t total = 0, got = 0;
@@ -267,6 +268,7 @@ private:
         bool open_local = false, open_sent = false, open_acked = false;
         std::uint64_t open_state = 0, tx_base_offset = 0, tx_send_cursor = 0;
         std::vector<std::uint8_t> tx_buf, rx_ready;
+        std::size_t tx_buf_head = 0, rx_ready_head = 0;
         std::uint32_t peer_window = 65536;
         bool local_closed = false, close_sent = false, close_acked = false, rx_eof_seen = false;
         std::uint64_t close_state = 0, rx_contiguous = 0, rx_eof_offset = 0, ack_state = 0, ack_sent_offset = 0;
@@ -293,11 +295,24 @@ private:
     std::uint64_t next_fragment_id_ = 1, tx_state_num_ = 0, rx_state_num_ = 0, peer_acked_state_ = 0;
     std::uint32_t next_channel_num_ = 0;
     std::size_t tx_rr_cursor_ = 0;
-    std::int64_t srtt_ms_ = 0, rto_ms_ = 200, last_tx_ms_ = -1, last_rx_ms_ = -1, next_tx_ms_ = 0;
+    std::int64_t srtt_ms_ = 0, rto_ms_ = 200, last_tx_ms_ = -1, last_rx_ms_ = -1, next_tx_ms_ = 0, ack_progress_ms_ = 0;
     std::uint64_t roams_ = 0, replay_drops_ = 0, auth_drops_ = 0;
     FragmentAssembly assembly_;
     std::map<ChannelId, Channel> channels_;
+    std::vector<ChannelId> tx_ids_;
+    WireDiff rx_diff_, tx_diff_;
+    WireInstruction rx_inst_, tx_inst_;
+    std::vector<std::vector<std::uint8_t>> chunk_stash_, tx_frame_pool_, tx_frames_;
+    std::vector<std::uint8_t> rx_pkt_, rx_plain_, rx_msg_, tx_payload_, tx_pkt_;
 };
+
+namespace detail {
+Status decode_diff_cached(const std::uint8_t* data, std::size_t size, WireDiff& out,
+                          std::vector<std::vector<std::uint8_t>>& stash);
+Status slice_fragments_cached(std::uint64_t fragment_id, std::uint16_t timestamp_ms, std::uint16_t timestamp_reply_ms,
+                              const std::vector<std::uint8_t>& payload, std::size_t max_frag_payload,
+                              std::vector<std::vector<std::uint8_t>>& out_frames, std::vector<std::vector<std::uint8_t>>& pool);
+}  // namespace detail
 
 Status resolve_executable(const std::string& program, std::string& out_path);
 Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& child, Clock& clock,

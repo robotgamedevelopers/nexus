@@ -168,6 +168,7 @@ private:
     Side peer_side_ = Side::server;
     Hello peer_hello_;
     std::uint64_t hello_count_ = 0, delivered_count_ = 0;
+    std::vector<std::uint8_t> send_buf_, recv_buf_, decode_region_;
 };
 
 }  // namespace nexus::core::interface

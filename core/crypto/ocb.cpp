@@ -366,7 +366,7 @@ Status AesOcb::open(const std::uint8_t* nonce, std::size_t nonce_len, const std:
 
     // Decrypted plaintext stays in a scrubbed staging buffer until constant-time tag verification succeeds,
     // ensuring zero plaintext output is ever written on authentication failure.
-    std::array<std::uint8_t, 4096> stack_plain{};
+    std::array<std::uint8_t, 16384> stack_plain{};
     std::vector<std::uint8_t> heap_plain;
     std::uint8_t* plain_ptr = stack_plain.data();
     if (ct_len > stack_plain.size()) {
@@ -524,9 +524,30 @@ Status OcbSession::seal_mosh(std::uint64_t direction_seq, const std::uint8_t* pt
 
     std::uint8_t nonce[kOcbNonceSize] = {};
     make_mosh_nonce(direction_seq, nonce);
-    std::vector<std::uint8_t> pkt(kMoshWireNonceSize + pt_len + kOcbTagSize);
-    internal::store_be64(direction_seq, pkt.data());
+    if (has_tx_nonce_ && !nonce_strictly_greater(nonce, last_tx_nonce_.data())) {
+        return {Code::nonce_reused, "ocb session seal: transmit nonce must strictly increase"};
+    }
+    const std::uint64_t msg_blocks = blocks_for_plaintext(pt_len);
+    if (msg_blocks > kMaxSessionBlocks || blocks_encrypted_ > kMaxSessionBlocks - msg_blocks) {
+        return {Code::limit_exceeded, "ocb session seal: session block limit (2^47) reached"};
+    }
+    const std::size_t total_len = kMoshWireNonceSize + pt_len + kOcbTagSize;
+    const bool alias = (pt != nullptr && pt_len > 0 && !out_packet.empty() &&
+                        internal::ranges_overlap(pt, pt_len, out_packet.data(), out_packet.size()));
+    if (!alias) {
+        out_packet.resize(total_len);
+        internal::store_be64(direction_seq, out_packet.data());
+        const Status s = seal(nonce, nullptr, 0, pt, pt_len, out_packet.data() + kMoshWireNonceSize,
+                              out_packet.data() + kMoshWireNonceSize + pt_len);
+        if (!s.ok()) {
+            secure_zero(out_packet.data(), out_packet.size());
+            return s;
+        }
+        return {Code::ok, {}};
+    }
 
+    std::vector<std::uint8_t> pkt(total_len);
+    internal::store_be64(direction_seq, pkt.data());
     const Status s = seal(nonce, nullptr, 0, pt, pt_len, pkt.data() + kMoshWireNonceSize,
                           pkt.data() + kMoshWireNonceSize + pt_len);
     if (!s.ok()) {
@@ -548,13 +569,37 @@ Status OcbSession::open_mosh(const std::uint8_t* packet, std::size_t packet_len,
     std::uint8_t nonce[kOcbNonceSize] = {};
     make_mosh_nonce(packet, nonce);
     const std::size_t body_len = packet_len - kMoshWireNonceSize - kOcbTagSize;
+    const std::size_t prev_size = out_pt.size();
+    const bool alias = (!out_pt.empty() &&
+                        internal::ranges_overlap(packet, packet_len, out_pt.data(), out_pt.size()));
+    if (!alias && prev_size <= body_len) {
+        out_pt.resize(body_len);
+        const Status s = open(nonce, nullptr, 0, packet + kMoshWireNonceSize, body_len,
+                              packet + kMoshWireNonceSize + body_len, out_pt.data());
+        if (!s.ok()) {
+            out_pt.resize(prev_size);
+            return s;
+        }
+        out_direction_seq = internal::load_be64(packet);
+        return {Code::ok, {}};
+    }
+
+    if (body_len <= 16384) {
+        std::array<std::uint8_t, 16384> stack_buf{};
+        ScrubGuard guard_stack(stack_buf.data(), body_len);
+        const Status s = open(nonce, nullptr, 0, packet + kMoshWireNonceSize, body_len,
+                              packet + kMoshWireNonceSize + body_len, stack_buf.data());
+        if (!s.ok()) return s;
+        out_direction_seq = internal::load_be64(packet);
+        out_pt.assign(stack_buf.data(), stack_buf.data() + body_len);
+        return {Code::ok, {}};
+    }
+
     std::vector<std::uint8_t> plain(body_len);
     ScrubGuard guard_plain(plain.data(), plain.size());
-
     const Status s = open(nonce, nullptr, 0, packet + kMoshWireNonceSize, body_len,
                           packet + kMoshWireNonceSize + body_len, plain.data());
     if (!s.ok()) return s;
-
     out_direction_seq = internal::load_be64(packet);
     out_pt.assign(plain.begin(), plain.end());
     return {Code::ok, {}};

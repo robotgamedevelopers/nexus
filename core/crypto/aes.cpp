@@ -31,9 +31,18 @@ const char* code_name(Code code) noexcept {
 void secure_zero(void* data, std::size_t size) noexcept {
     if (data == nullptr || size == 0) return;
     volatile unsigned char* p = static_cast<volatile unsigned char*>(data);
+    while (size > 0 && (reinterpret_cast<std::uintptr_t>(p) & (sizeof(std::uint64_t) - 1u)) != 0u) {
+        *p++ = 0;
+        --size;
+    }
+    volatile std::uint64_t* pw = reinterpret_cast<volatile std::uint64_t*>(p);
+    while (size >= sizeof(std::uint64_t)) {
+        *pw++ = 0;
+        size -= sizeof(std::uint64_t);
+    }
+    p = reinterpret_cast<volatile unsigned char*>(pw);
     while (size-- > 0) {
-        *p = 0;
-        ++p;
+        *p++ = 0;
     }
 }
 
@@ -129,7 +138,12 @@ Status AesBlockCipher::transform_blocks(const std::uint8_t* in, std::uint8_t* ou
     while (offset < num_blocks) {
         const std::size_t remaining = num_blocks - offset;
         const std::size_t chunk = remaining < 4 ? remaining : 4;
-        secure_zero(q, sizeof(q));
+        if (chunk < 4) {
+            for (std::size_t i = chunk; i < 4; ++i) {
+                q[i] = 0;
+                q[i + 4] = 0;
+            }
+        }
         for (std::size_t i = 0; i < chunk; ++i) {
             const std::uint8_t* src = in + (offset + i) * kAesBlockSize;
             w[0] = internal::load_le32(src);
