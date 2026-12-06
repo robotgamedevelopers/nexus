@@ -1,0 +1,501 @@
+// nexus engine, layer A12: Work Edges (docs/design/nexus-2-layers.md A12).
+// Plain C++17 over app layer A6 (jobs) and core layers 1 & 5; held to its rules by app/edges/models/AppEdges.tla
+// and bound via app/edges/tests/edges_walk.cpp (AppEdgesTrace.tla). Zero UI, zero Prax, 100% PQ crypto.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "jobs/jobs.h"
+
+namespace nexus::app::edges {
+
+using core::platform::Code;
+using core::platform::ExitStatus;
+using core::platform::Status;
+using jobs::AuditKind;
+using jobs::AuditLog;
+using jobs::AuditRecord;
+using jobs::CapabilityChecker;
+using jobs::Clock;
+using jobs::JobManager;
+using jobs::JobRecord;
+using jobs::JobSpec;
+using jobs::JobState;
+using jobs::OwnedEntry;
+using jobs::OwnedLedger;
+using jobs::ReserveLease;
+using jobs::ReservePool;
+using jobs::ReserveReply;
+using jobs::ReserveRequest;
+using jobs::WallSpec;
+
+// ---- Post-Quantum Crypto, Secret Redaction & Shared Helpers ----
+
+struct PqTlsPolicy {
+    std::string required_version = "TLSv1.3";
+    std::vector<std::string> allowed_kex = {"X25519MLKEM768"};
+    std::vector<std::string> allowed_ciphers = {"TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256"};
+    bool require_peer_verified = true;
+};
+
+struct TlsHandshakeInfo {
+    std::string tls_version;
+    std::string kex_group;
+    std::string cipher_suite;
+    bool peer_verified = false;
+};
+
+bool validate_pq_tls_handshake(const TlsHandshakeInfo& hs, const PqTlsPolicy& policy, std::string& out_why);
+
+struct PqSshPolicy {
+    std::string kex_algorithms = "mlkem768x25519-sha256";
+    std::string ciphers = "aes256-gcm@openssh.com,chacha20-poly1305@openssh.com";
+    std::string macs = "hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com";
+    bool identities_only = true;
+    bool forward_agent = false;
+    bool strict_host_key_checking = true;
+    std::string user_known_hosts_file;
+};
+
+bool validate_pq_ssh_policy(const PqSshPolicy& policy, std::string& out_why);
+Status build_pq_ssh_options(const PqSshPolicy& policy, const std::string& identity_file,
+                            std::vector<std::string>& out_opts);
+Status build_git_ssh_command(const std::string& pinned_ssh_path, const PqSshPolicy& policy,
+                             const std::string& identity_file, std::string& out_cmd);
+
+class Redactor {
+public:
+    void add_secret(std::string secret);
+    std::string redact(const std::string& input) const;
+    static bool contains_secret_shape(const std::string& input);
+
+private:
+    std::vector<std::string> secrets_;
+};
+
+bool is_hex40(const std::string& s);
+bool is_absolute_executable_path(const std::string& path);
+bool is_safe_git_ref(const std::string& ref);
+bool is_safe_rel_path(const std::string& path);
+std::string shell_quote_posix(const std::string& arg);
+bool path_matches_allowed_patterns(const std::string& rel_path, const std::vector<std::string>& allowed);
+
+struct CommandResult {
+    std::uint64_t job_id = 0;
+    int exit_code = -1;
+    bool signaled = false;
+    bool timed_out = false;
+    std::string output;
+};
+
+// Runs a pinned executable via A6 JobManager, drains lent handles without sleep, and enforces deadline.
+Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& principal, const std::string& name,
+                          const std::string& session_id, const std::vector<std::string>& argv,
+                          const std::string& directory, const WallSpec& wall,
+                          const std::vector<std::string>& env_entries, std::int64_t deadline_seconds,
+                          const Redactor* redactor, CommandResult& out);
+
+// ---- Domain-Scoped Walled Git Engine ----
+
+enum class AccessDomain { robot = 1, mas = 2 };
+enum class AiOwner { patrick = 1, glenn = 2 };
+
+const char* access_domain_name(AccessDomain d);
+const char* ai_owner_name(AiOwner owner);
+
+struct RepoRef {
+    std::string org;
+    std::string name;
+    bool valid() const { return !org.empty() && !name.empty(); }
+};
+
+struct DomainGrant {
+    std::string org;
+    AccessDomain domain = AccessDomain::robot;
+};
+
+struct MirrorDomainConfig {
+    AccessDomain domain = AccessDomain::robot;
+    std::string mirror_root;
+    std::string cache_user;
+    std::string bundle_uri_prefix;
+};
+
+struct CallerIdentity {
+    std::string principal;
+    std::string ssh_key_prefix;
+    AiOwner owner = AiOwner::patrick;
+    std::string session_id;
+    std::string workspace_org;
+};
+
+struct PushGuardConfig {
+    bool enabled = true;
+    std::vector<std::string> protected_branches = {"main", "master", "release/*"};
+    bool allow_force_push = false;
+    bool allow_branch_delete = false;
+    std::vector<std::string> guarded_author_emails;
+    std::string push_guard_dir;  // optional root holding git-hooks/
+};
+
+struct GitPolicy {
+    std::string pinned_git_path;
+    std::string pinned_ssh_path;
+    WallSpec wall;
+    PqSshPolicy ssh_policy;
+    PushGuardConfig push_guard;
+    std::vector<DomainGrant> domain_grants = {{"robotgamedevelopers", AccessDomain::robot},
+                                              {"mas-bandwidth", AccessDomain::mas}};
+    std::vector<MirrorDomainConfig> mirrors;
+    std::vector<std::pair<std::string, RepoRef>> local_repo_grants;
+    std::string ssh_keys_dir;
+    std::string git_home_dir;
+    std::int64_t default_deadline_seconds = 300;
+};
+
+struct DomainDecision {
+    AccessDomain repo_domain = AccessDomain::robot;
+    std::string cache_user;
+    std::string mirror_root;
+    std::vector<std::string> key_names;
+    std::string identity_key_path;
+};
+
+struct CloneRequest {
+    std::string remote_url;
+    RepoRef repo;
+    std::string dest_dir;
+    std::string branch;
+    std::string mirror_reference_path;
+    std::string bundle_uri;
+};
+
+struct CloneResult {
+    std::string head_sha;
+    std::string output;
+    DomainDecision domain;
+};
+
+struct PushRequest {
+    std::string repo_dir;
+    RepoRef repo;
+    std::string remote = "origin";
+    std::string remote_url;
+    std::string branch;
+    bool force = false;
+    bool delete_branch = false;
+};
+
+struct PushResult {
+    std::string head_sha;
+    std::string output;
+    DomainDecision domain;
+};
+
+class GitEngine {
+public:
+    GitEngine(JobManager& jobs, Clock& clock, AuditLog& audit, GitPolicy policy, const Redactor* redactor = nullptr);
+
+    Status parse_repo(const std::string& remote_url, RepoRef& out) const;
+    Status authorize_domain(const CallerIdentity& caller, const RepoRef& repo,
+                            const std::string& requested_mirror_path, DomainDecision& out) const;
+
+    Status clone(const CallerIdentity& caller, const CloneRequest& req, CloneResult& out);
+    Status fetch(const CallerIdentity& caller, const std::string& repo_dir, const RepoRef& repo,
+                 const std::string& remote = "origin", const std::string& refspec = {});
+    Status checkout_branch(const CallerIdentity& caller, const std::string& repo_dir, const std::string& branch,
+                           const std::string& start_point = {}, bool create = false);
+    Status create_worktree(const CallerIdentity& caller, const std::string& repo_dir, const std::string& worktree_dir,
+                           const std::string& branch, const std::string& base_ref, const std::string& ro_mirror = {});
+    Status remove_worktree(const CallerIdentity& caller, const std::string& repo_dir, const std::string& worktree_dir);
+    Status merge(const CallerIdentity& caller, const std::string& repo_dir, const std::string& source_ref,
+                 bool ff_only = false);
+    Status push(const CallerIdentity& caller, const PushRequest& req, PushResult& out);
+
+    Status head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40);
+    Status diff_names(const CallerIdentity& caller, const std::string& repo_dir, const std::string& base_ref,
+                      const std::string& head_ref, std::vector<std::string>& out_files);
+    Status dirty_files(const CallerIdentity& caller, const std::string& repo_dir, std::vector<std::string>& out_files);
+
+private:
+    JobManager& jobs_;
+    Clock& clock_;
+    AuditLog& audit_;
+    GitPolicy policy_;
+    Redactor owned_redactor_;
+    const Redactor* redactor_;
+
+    Status prepare_env(const CallerIdentity& caller, const DomainDecision* decision, const std::string& remote_url,
+                       bool with_push_guard, std::vector<std::string>& out_env,
+                       std::vector<std::string>& extra_ro_paths) const;
+    Status verify_push_guard_commits(const CallerIdentity& caller, const PushRequest& req,
+                                     const DomainDecision& decision, const WallSpec& wall);
+    Status run_git(const CallerIdentity& caller, const std::string& op_name, const std::string& work_dir,
+                   const std::vector<std::string>& git_args, const std::vector<std::string>& extra_rw,
+                   const std::vector<std::string>& extra_ro, const DomainDecision* decision,
+                   const std::string& remote_url, bool with_push_guard, CommandResult& out);
+};
+
+// ---- Native C++ Forge Client (Zero Python/gh shell-out, PQ TLS Required) ----
+
+struct HttpRequest {
+    std::string method;
+    std::string url;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string body;
+};
+
+struct HttpResponse {
+    int status_code = 0;
+    std::string body;
+    TlsHandshakeInfo tls;
+};
+
+class PqHttpsClient {
+public:
+    virtual ~PqHttpsClient() = default;
+    virtual Status request(const HttpRequest& req, HttpResponse& resp) = 0;
+};
+
+class ForgeCredentialProvider {
+public:
+    virtual ~ForgeCredentialProvider() = default;
+    virtual Status token_for(const CallerIdentity& caller, const RepoRef& repo, std::string& out_token) const = 0;
+};
+
+enum class MergeMethod { merge = 1, squash, rebase };
+
+struct ForgeConfig {
+    std::string api_base_url = "https://api.github.com";
+    PqTlsPolicy tls_policy;
+    std::vector<DomainGrant> domain_grants = {{"robotgamedevelopers", AccessDomain::robot},
+                                              {"mas-bandwidth", AccessDomain::mas}};
+};
+
+struct CreatePrRequest {
+    RepoRef repo;
+    std::string title;
+    std::string body;
+    std::string head;
+    std::string base = "main";
+    bool draft = false;
+};
+
+struct PullRequestInfo {
+    int number = 0;
+    std::string url;
+    std::string state;
+    std::string title;
+    std::string head_ref;
+    std::string base_ref;
+    std::string head_sha;
+    bool mergeable = true;
+};
+
+struct CheckRunStatus {
+    std::string name;
+    std::string status;
+    std::string conclusion;
+};
+
+struct CiStatusReport {
+    std::string head_sha;
+    std::string overall_state;  // "success", "pending", "failure"
+    std::vector<CheckRunStatus> checks;
+    bool all_passed = false;
+};
+
+struct MergePrRequest {
+    RepoRef repo;
+    int pr_number = 0;
+    std::string expected_head_sha;
+    MergeMethod method = MergeMethod::squash;
+    std::string commit_title;
+    bool require_ci_green = true;
+    std::vector<std::string> required_checks;
+};
+
+struct MergeResult {
+    bool merged = false;
+    std::string sha;
+    std::string message;
+};
+
+class ForgeClient {
+public:
+    ForgeClient(PqHttpsClient& http, ForgeCredentialProvider& creds, AuditLog& audit, ForgeConfig cfg = {});
+
+    Status create_pr(const CallerIdentity& caller, const CreatePrRequest& req, PullRequestInfo& out);
+    Status view_pr(const CallerIdentity& caller, const RepoRef& repo, int pr_number, PullRequestInfo& out);
+    Status list_prs(const CallerIdentity& caller, const RepoRef& repo, const std::string& state,
+                    std::vector<PullRequestInfo>& out);
+    Status ci_status(const CallerIdentity& caller, const RepoRef& repo, const std::string& head_sha40,
+                     CiStatusReport& out);
+    Status merge_pr(const CallerIdentity& caller, const MergePrRequest& req, MergeResult& out);
+
+private:
+    PqHttpsClient& http_;
+    ForgeCredentialProvider& creds_;
+    AuditLog& audit_;
+    ForgeConfig cfg_;
+
+    Status call_json(const CallerIdentity& caller, const RepoRef& repo, const std::string& audit_op,
+                     const std::string& method, const std::string& path, const std::string& body, HttpResponse& out);
+};
+
+// ---- Headless Bench Worker Server ----
+
+enum class Verdict { pass = 1, fail, busy, refused };
+const char* verdict_name(Verdict v);
+
+struct BenchConfig {
+    std::string machine_name;
+    WallSpec worker_wall;
+    PqTlsPolicy channel_tls_policy;
+    std::int64_t default_deadline_seconds = 600;
+};
+
+struct WorkDealRequest {
+    std::string deal_id;
+    std::string card_id;
+    CallerIdentity caller;
+    TlsHandshakeInfo channel_tls;
+    RepoRef repo;
+    std::string source_repo_dir;
+    std::string mirror_path;
+    std::string base_ref = "HEAD";
+    std::string branch;
+    std::string work_root;
+    std::vector<std::string> command_argv;
+    std::vector<std::string> allowed_paths;
+    int required_slots = 1;
+    bool exclusive = false;
+    std::int64_t deadline_seconds = 0;
+};
+
+struct WorkDealResult {
+    Verdict verdict = Verdict::refused;
+    std::string deal_id;
+    std::string head_sha;
+    int exit_code = -1;
+    int reserve_exit_hint = 0;
+    std::vector<std::string> touched_files;
+    std::vector<std::string> violated_paths;
+    std::string log_tail;
+    std::string reason;
+};
+
+class BenchWorker {
+public:
+    BenchWorker(GitEngine& git, JobManager& jobs, ReservePool& reserve, Clock& clock, AuditLog& audit,
+                BenchConfig cfg, const Redactor* redactor = nullptr);
+
+    Status run_deal(const WorkDealRequest& req, WorkDealResult& out);
+
+private:
+    GitEngine& git_;
+    JobManager& jobs_;
+    ReservePool& reserve_;
+    Clock& clock_;
+    AuditLog& audit_;
+    BenchConfig cfg_;
+    Redactor owned_redactor_;
+    const Redactor* redactor_;
+};
+
+// ---- Pinned Plays Runner ----
+
+struct FleetHostRecord {
+    std::string name;
+    std::string ansible_host;
+    std::string ansible_user;
+    int ssh_port = 22;
+    std::vector<std::string> groups;
+    AccessDomain domain = AccessDomain::robot;
+    std::string identity_key_path;
+};
+
+struct PlaySpec {
+    std::string run_id;
+    CallerIdentity caller;
+    std::string playbook_repo_dir;
+    std::string playbook_path;
+    std::vector<FleetHostRecord> hosts;
+    std::vector<std::pair<std::string, std::string>> extra_vars;
+    std::vector<std::string> limit_hosts;
+    bool check_mode = false;
+    bool require_clean_git = true;
+    std::string scratch_dir;
+    std::int64_t deadline_seconds = 600;
+};
+
+struct PlayRunResult {
+    std::string run_id;
+    std::string spec_fingerprint;
+    std::string state;  // "completed", "failed", "cancelled"
+    bool idempotent_replay = false;
+    bool check_mode = false;
+    int exit_code = -1;
+    std::uint64_t job_id = 0;
+    std::string playbook_head_sha;
+    std::string inventory_path;
+    std::string log_tail;
+    std::string reason;
+};
+
+class PlayRunStore {
+public:
+    virtual ~PlayRunStore() = default;
+    virtual Status load_all(std::vector<PlayRunResult>& out) = 0;
+    virtual Status upsert(const PlayRunResult& rec) = 0;
+};
+
+class MemoryPlayRunStore : public PlayRunStore {
+public:
+    Status load_all(std::vector<PlayRunResult>& out) override;
+    Status upsert(const PlayRunResult& rec) override;
+
+private:
+    std::vector<PlayRunResult> records_;
+};
+
+struct PlaysConfig {
+    std::string ansible_playbook_bin;
+    std::string pinned_ssh_bin;
+    WallSpec wall;
+    PqSshPolicy ssh_policy;
+    std::int64_t default_deadline_seconds = 600;
+};
+
+class PlaysRunner {
+public:
+    PlaysRunner(JobManager& jobs, GitEngine& git, Clock& clock, AuditLog& audit, PlaysConfig cfg,
+                PlayRunStore* store = nullptr, const Redactor* redactor = nullptr);
+
+    Status load();
+    Status run(const PlaySpec& spec, PlayRunResult& out);
+    Status cancel(const std::string& run_id, PlayRunResult& out);
+    Status inspect(const std::string& run_id, PlayRunResult& out) const;
+
+private:
+    JobManager& jobs_;
+    GitEngine& git_;
+    Clock& clock_;
+    AuditLog& audit_;
+    PlaysConfig cfg_;
+    MemoryPlayRunStore fallback_store_;
+    PlayRunStore* store_;
+    Redactor owned_redactor_;
+    const Redactor* redactor_;
+    std::vector<PlayRunResult> runs_;
+
+    PlayRunResult* find_run(const std::string& run_id);
+    const PlayRunResult* find_run(const std::string& run_id) const;
+};
+
+}  // namespace nexus::app::edges

@@ -1,0 +1,211 @@
+#include "edges/edges.h"
+
+#include <algorithm>
+
+namespace nexus::app::edges {
+
+const char* verdict_name(Verdict v) {
+    switch (v) {
+        case Verdict::pass: return "PASS";
+        case Verdict::fail: return "FAIL";
+        case Verdict::busy: return "BUSY";
+        case Verdict::refused: return "REFUSED";
+    }
+    return "REFUSED";
+}
+
+namespace {
+
+struct ReserveGuard {
+    ReservePool& pool;
+    std::string owner;
+    std::string lease;
+    ~ReserveGuard() {
+        if (!lease.empty()) {
+            ReserveRequest rel;
+            rel.action = "release";
+            rel.owner = owner;
+            rel.lease = lease;
+            rel.job = true;
+            ReserveReply ignored;
+            pool.execute(rel, ignored);
+        }
+    }
+};
+
+void append_unique(std::vector<std::string>& dst, const std::vector<std::string>& src) {
+    for (const std::string& s : src) {
+        if (std::find(dst.begin(), dst.end(), s) == dst.end()) dst.push_back(s);
+    }
+}
+
+}  // namespace
+
+BenchWorker::BenchWorker(GitEngine& git, JobManager& jobs, ReservePool& reserve, Clock& clock, AuditLog& audit,
+                         BenchConfig cfg, const Redactor* redactor)
+    : git_(git), jobs_(jobs), reserve_(reserve), clock_(clock), audit_(audit), cfg_(std::move(cfg)),
+      redactor_(redactor != nullptr ? redactor : &owned_redactor_) {}
+
+Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
+    out = WorkDealResult{};
+    out.deal_id = req.deal_id;
+
+    if (req.deal_id.empty() || !is_safe_rel_path(req.deal_id) ||
+        !is_absolute_executable_path(req.source_repo_dir) ||
+        !is_absolute_executable_path(req.work_root) ||
+        req.command_argv.empty() || !is_absolute_executable_path(req.command_argv[0]) ||
+        !is_safe_git_ref(req.base_ref) || !is_safe_git_ref(req.branch) || req.required_slots < 1) {
+        out.verdict = Verdict::refused;
+        out.reason = "bench: invalid work deal arguments";
+        return Status{Code::invalid, 0, out.reason};
+    }
+
+    // 1. Channel MUST negotiate post-quantum TLS.
+    std::string tls_why;
+    if (!validate_pq_tls_handshake(req.channel_tls, cfg_.channel_tls_policy, tls_why)) {
+        out.verdict = Verdict::refused;
+        out.reason = tls_why;
+        audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:pq-tls:" + req.deal_id,
+                      "refused", tls_why);
+        return Status{Code::invalid, 0, tls_why};
+    }
+
+    // 2. Domain & mirror authorization MUST succeed before claiming slots or cloning.
+    DomainDecision dom;
+    Status ds = git_.authorize_domain(req.caller, req.repo, req.mirror_path, dom);
+    if (!ds.ok()) {
+        out.verdict = Verdict::refused;
+        out.reason = ds.what;
+        return ds;
+    }
+
+    // 3. Enforce non-admin wall profile.
+    if (cfg_.worker_wall.admin_unwalled || cfg_.worker_wall.profile_id.empty()) {
+        out.verdict = Verdict::refused;
+        out.reason = "bench: worker requires non-admin WallSpec.profile_id";
+        audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:wall:" + req.deal_id,
+                      "refused", out.reason);
+        return Status{Code::invalid, 0, out.reason};
+    }
+
+    // 4. Acquire A6 ReservePool slots before spawning any work.
+    const std::int64_t deadline = req.deadline_seconds > 0 ? req.deadline_seconds : cfg_.default_deadline_seconds;
+    int minutes = static_cast<int>((deadline + 59) / 60);
+    if (minutes < jobs::kMinReserveMinutes) minutes = jobs::kMinReserveMinutes;
+    if (minutes > jobs::kMaxReserveMinutes) minutes = jobs::kMaxReserveMinutes;
+
+    ReserveRequest acq;
+    acq.action = "acquire";
+    acq.owner = req.caller.principal;
+    acq.has_minutes = true;
+    acq.minutes = minutes;
+    acq.job = true;
+    if (req.exclusive) {
+        acq.has_exclusive = true;
+        acq.exclusive = true;
+    } else {
+        acq.has_slots = true;
+        acq.slots = req.required_slots;
+    }
+
+    ReserveReply acq_rep;
+    Status rs = reserve_.execute(acq, acq_rep);
+    if (!rs.ok()) {
+        out.verdict = Verdict::refused;
+        out.reason = rs.what;
+        return rs;
+    }
+    if (acq_rep.state != "held") {
+        out.verdict = Verdict::busy;
+        out.reserve_exit_hint = acq_rep.exit_code_hint;
+        out.reason = "bench: reserve pool busy";
+        return Status{Code::busy, acq_rep.exit_code_hint, out.reason};
+    }
+
+    ReserveGuard lease_guard{reserve_, req.caller.principal, acq_rep.your_lease.token};
+
+    // 5. Stage isolated per-deal worktree with domain-only read-only mirror mount.
+    Status mk = core::platform::durable_make_directory(req.work_root);
+    if (!mk.ok()) return mk;
+    const std::string worktree = req.work_root + "/deal-" + req.deal_id;
+    Status ws = git_.create_worktree(req.caller, req.source_repo_dir, worktree, req.branch, req.base_ref, req.mirror_path);
+    if (!ws.ok()) {
+        out.verdict = Verdict::refused;
+        out.reason = ws.what;
+        return ws;
+    }
+
+    // 6. Execute deal command inside A5/A6 wall (zero ambient env/SSH keys, zero ungranted network).
+    WallSpec wall = cfg_.worker_wall;
+    wall.admin_unwalled = false;
+    wall.allow_network = false;
+    wall.rw_paths.push_back(worktree);
+    if (!req.mirror_path.empty()) wall.ro_paths.push_back(req.mirror_path);
+
+    const std::vector<std::string> env = {
+        "HOME=" + worktree,
+        "PATH=/usr/bin:/bin",
+        "NEXUS_DEAL_ID=" + req.deal_id,
+        "NEXUS_CARD_ID=" + req.card_id,
+    };
+
+    CommandResult cr;
+    Status exec_s = run_walled_command(jobs_, clock_, req.caller.principal, "bench-" + req.deal_id,
+                                       req.caller.session_id, req.command_argv, worktree, wall, env, deadline,
+                                       redactor_, cr);
+    out.exit_code = cr.exit_code;
+    out.log_tail = cr.output;
+    if (!exec_s.ok()) {
+        git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+        out.verdict = Verdict::refused;
+        out.reason = exec_s.what;
+        return exec_s;
+    }
+
+    // 7. Capture exact 40-hex HEAD SHA and enforce PATHS confinement.
+    std::string head40;
+    Status hs = git_.head_sha(req.caller, worktree, head40);
+    if (hs.ok()) out.head_sha = head40;
+
+    std::vector<std::string> diff_list;
+    std::vector<std::string> dirty_list;
+    Status ds_diff = git_.diff_names(req.caller, worktree, req.base_ref, "HEAD", diff_list);
+    Status ds_dirty = git_.dirty_files(req.caller, worktree, dirty_list);
+    append_unique(out.touched_files, diff_list);
+    append_unique(out.touched_files, dirty_list);
+
+    if (!req.allowed_paths.empty()) {
+        for (const std::string& rel : out.touched_files) {
+            if (!path_matches_allowed_patterns(rel, req.allowed_paths)) {
+                out.violated_paths.push_back(rel);
+            }
+        }
+    }
+
+    git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+
+    if (cr.timed_out) {
+        out.verdict = Verdict::fail;
+        out.reason = "bench: job timed out past deadline";
+    } else if (cr.signaled || cr.exit_code != 0) {
+        out.verdict = Verdict::fail;
+        out.reason = "bench: command exited non-zero";
+    } else if (!hs.ok() || !ds_diff.ok() || !ds_dirty.ok() || !is_hex40(out.head_sha)) {
+        out.verdict = Verdict::fail;
+        out.reason = "bench: missing or invalid 40-hex Head SHA";
+    } else if (!out.violated_paths.empty()) {
+        out.verdict = Verdict::fail;
+        out.reason = "bench: PATHS escape detected (" + out.violated_paths[0] + ")";
+        audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:paths:" + req.deal_id,
+                      "refused", out.violated_paths[0]);
+    } else {
+        out.verdict = Verdict::pass;
+        out.reason = "ok";
+    }
+
+    audit_.record(AuditKind::job_exit, req.caller.principal, "edge:bench:" + req.deal_id,
+                  verdict_name(out.verdict), "head=" + out.head_sha);
+    return Status{};
+}
+
+}  // namespace nexus::app::edges

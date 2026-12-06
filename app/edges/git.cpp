@@ -1,0 +1,550 @@
+#include "edges/edges.h"
+
+#include <algorithm>
+#include <cctype>
+#include <sstream>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace nexus::app::edges {
+
+const char* access_domain_name(AccessDomain d) {
+    return d == AccessDomain::mas ? "mas" : "robot";
+}
+
+const char* ai_owner_name(AiOwner owner) {
+    return owner == AiOwner::glenn ? "glenn" : "patrick";
+}
+
+namespace {
+
+std::string lower_ascii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string trim_dot_git(std::string s) {
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    if (s.size() > 4 && s.compare(s.size() - 4, 4, ".git") == 0) {
+        s.erase(s.size() - 4);
+    }
+    return s;
+}
+
+bool starts_with_path_dir(const std::string& path, const std::string& root) {
+    if (root.empty() || !is_absolute_executable_path(path) || !is_absolute_executable_path(root)) return false;
+    std::string base = root;
+    while (base.size() > 1 && base.back() == '/') base.pop_back();
+    if (path == base) return true;
+    return path.size() > base.size() && path.compare(0, base.size(), base) == 0 && path[base.size()] == '/';
+}
+
+bool has_dotdot_component(const std::string& p) {
+    std::size_t i = 0;
+    while (i <= p.size()) {
+        std::size_t slash = p.find('/', i);
+        if (slash == std::string::npos) slash = p.size();
+        if (p.substr(i, slash - i) == "..") return true;
+        if (slash == p.size()) break;
+        i = slash + 1;
+    }
+    return false;
+}
+
+bool lookup_domain_grant(const std::vector<DomainGrant>& grants, const std::string& org, AccessDomain& out) {
+    const std::string want = lower_ascii(org);
+    for (const DomainGrant& g : grants) {
+        if (lower_ascii(g.org) == want) {
+            out = g.domain;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string strip_refs_heads(std::string branch) {
+    const std::string pfx = "refs/heads/";
+    if (branch.compare(0, pfx.size(), pfx) == 0) branch.erase(0, pfx.size());
+    return branch;
+}
+
+bool branch_is_protected(const std::string& raw_branch, const std::vector<std::string>& patterns) {
+    const std::string branch = strip_refs_heads(raw_branch);
+    for (const std::string& raw_pat : patterns) {
+        const std::string pat = strip_refs_heads(raw_pat);
+        if (pat == branch) return true;
+        if (!pat.empty() && pat.back() == '*') {
+            const std::string pfx = pat.substr(0, pat.size() - 1);
+            if (branch.compare(0, pfx.size(), pfx) == 0) return true;
+        }
+    }
+    return false;
+}
+
+bool is_ssh_remote_url(const std::string& url) {
+    if (url.empty()) return false;
+    if (url.compare(0, 6, "ssh://") == 0) return true;
+    if (url.compare(0, 7, "http://") == 0 || url.compare(0, 8, "https://") == 0 ||
+        url.compare(0, 7, "file://") == 0 || url[0] == '/') {
+        return false;
+    }
+    // SCP-style git@host:org/repo.git
+    return url.find(':') != std::string::npos;
+}
+
+std::vector<std::string> split_lines(const std::string& s) {
+    std::vector<std::string> lines;
+    std::istringstream iss(s);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) lines.push_back(std::move(line));
+    }
+    return lines;
+}
+
+#if !defined(_WIN32)
+Status check_push_guard_dir(const std::string& guard_dir, std::string& out_hooks_dir) {
+    if (!is_absolute_executable_path(guard_dir) || has_dotdot_component(guard_dir)) {
+        return Status{Code::invalid, 0, "push_guard: guard dir must be a clean absolute path"};
+    }
+    const std::string hooks = guard_dir + "/git-hooks";
+    const uid_t me = ::getuid();
+    for (const std::string& p : {guard_dir, hooks}) {
+        struct stat st {};
+        if (::stat(p.c_str(), &st) != 0) {
+            return Status{Code::not_found, errno, "push_guard: missing " + p};
+        }
+        if (!S_ISDIR(st.st_mode) || st.st_uid != me || (st.st_mode & 0022) != 0) {
+            return Status{Code::invalid, 0, "push_guard: " + p + " must be a user-owned dir not writable by group/other"};
+        }
+    }
+    out_hooks_dir = hooks;
+    return Status{};
+}
+#else
+Status check_push_guard_dir(const std::string& guard_dir, std::string& out_hooks_dir) {
+    out_hooks_dir = guard_dir + "/git-hooks";
+    return Status{};
+}
+#endif
+
+}  // namespace
+
+GitEngine::GitEngine(JobManager& jobs, Clock& clock, AuditLog& audit, GitPolicy policy, const Redactor* redactor)
+    : jobs_(jobs), clock_(clock), audit_(audit), policy_(std::move(policy)),
+      redactor_(redactor != nullptr ? redactor : &owned_redactor_) {}
+
+Status GitEngine::parse_repo(const std::string& remote_url, RepoRef& out) const {
+    out = RepoRef{};
+    if (remote_url.empty()) return Status{Code::invalid, 0, "git parse_repo: empty URL"};
+    for (const auto& entry : policy_.local_repo_grants) {
+        if (entry.first == remote_url && entry.second.valid()) {
+            out = entry.second;
+            return Status{};
+        }
+    }
+    std::string path_part;
+    if (remote_url.compare(0, 8, "https://") == 0 || remote_url.compare(0, 6, "ssh://") == 0) {
+        const std::size_t scheme_end = remote_url.find("://") + 3;
+        const std::size_t slash = remote_url.find('/', scheme_end);
+        if (slash == std::string::npos) return Status{Code::invalid, 0, "git parse_repo: missing repo path"};
+        path_part = remote_url.substr(slash + 1);
+    } else {
+        const std::size_t colon = remote_url.find(':');
+        if (colon != std::string::npos && remote_url[0] != '/') {
+            path_part = remote_url.substr(colon + 1);
+        } else {
+            return Status{Code::invalid, 0, "git parse_repo: ungranted or unrecognized repository URL"};
+        }
+    }
+    path_part = trim_dot_git(path_part);
+    const std::size_t sep = path_part.find('/');
+    if (sep == std::string::npos || path_part.find('/', sep + 1) != std::string::npos) {
+        return Status{Code::invalid, 0, "git parse_repo: expected <org>/<repo>"};
+    }
+    out.org = path_part.substr(0, sep);
+    out.name = path_part.substr(sep + 1);
+    if (!out.valid() || has_dotdot_component(out.org) || has_dotdot_component(out.name)) {
+        out = RepoRef{};
+        return Status{Code::invalid, 0, "git parse_repo: invalid <org>/<repo>"};
+    }
+    return Status{};
+}
+
+Status GitEngine::authorize_domain(const CallerIdentity& caller, const RepoRef& repo,
+                                   const std::string& requested_mirror_path, DomainDecision& out) const {
+    out = DomainDecision{};
+    if (caller.principal.empty()) {
+        return Status{Code::invalid, 0, "git domain: caller principal is required"};
+    }
+    AccessDomain repo_dom = AccessDomain::robot;
+    if (!lookup_domain_grant(policy_.domain_grants, repo.org, repo_dom)) {
+        audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
+                      "ungranted org");
+        return Status{Code::invalid, 0, "git domain: org '" + repo.org + "' is not granted"};
+    }
+    if (repo_dom == AccessDomain::mas) {
+        if (caller.owner != AiOwner::glenn) {
+            audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
+                          "non-glenn owner denied mas access");
+            return Status{Code::invalid, 0, "git domain: robot/patrick owner cannot read mas-bandwidth"};
+        }
+        if (!caller.workspace_org.empty()) {
+            AccessDomain ws_dom = AccessDomain::robot;
+            if (!lookup_domain_grant(policy_.domain_grants, caller.workspace_org, ws_dom) ||
+                ws_dom != AccessDomain::mas) {
+                audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
+                              "robot/unknown workspace denied mas access");
+                return Status{Code::invalid, 0, "git domain: robot workspace cannot cross into mas-bandwidth"};
+            }
+        }
+    }
+
+    const MirrorDomainConfig* domain_mirror = nullptr;
+    for (const MirrorDomainConfig& mc : policy_.mirrors) {
+        if (mc.domain == repo_dom) {
+            domain_mirror = &mc;
+            break;
+        }
+    }
+
+    if (!requested_mirror_path.empty()) {
+        if (has_dotdot_component(requested_mirror_path) || !is_absolute_executable_path(requested_mirror_path)) {
+            return Status{Code::invalid, 0, "git mirror: requested mirror path must be clean and absolute"};
+        }
+        for (const MirrorDomainConfig& mc : policy_.mirrors) {
+            if (mc.domain != repo_dom && starts_with_path_dir(requested_mirror_path, mc.mirror_root)) {
+                audit_.record(AuditKind::capability_refused, caller.principal, "git:mirror", "refused",
+                              "cross-domain mirror " + std::string(access_domain_name(mc.domain)));
+                return Status{Code::invalid, 0, "git mirror: cross-domain mirror cache refused"};
+            }
+        }
+        if (domain_mirror != nullptr && !domain_mirror->mirror_root.empty() &&
+            !starts_with_path_dir(requested_mirror_path, domain_mirror->mirror_root)) {
+            audit_.record(AuditKind::capability_refused, caller.principal, "git:mirror", "refused",
+                          "mirror outside domain root");
+            return Status{Code::invalid, 0, "git mirror: cache path outside authorized domain mirror root"};
+        }
+    }
+
+    out.repo_domain = repo_dom;
+    if (domain_mirror != nullptr) {
+        out.cache_user = domain_mirror->cache_user;
+        out.mirror_root = domain_mirror->mirror_root;
+    }
+
+    std::string prefix = caller.ssh_key_prefix.empty() ? caller.principal : caller.ssh_key_prefix;
+    for (char& c : prefix) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const std::string key_name =
+        repo_dom == AccessDomain::mas ? ("ID_" + prefix + "_MAS") : ("ID_" + prefix);
+    out.key_names.push_back(key_name);
+    if (!policy_.ssh_keys_dir.empty()) {
+        out.identity_key_path = policy_.ssh_keys_dir + "/" + key_name;
+    }
+    return Status{};
+}
+
+Status GitEngine::prepare_env(const CallerIdentity& caller, const DomainDecision* decision,
+                              const std::string& remote_url, bool with_push_guard,
+                              std::vector<std::string>& out_env,
+                              std::vector<std::string>& extra_ro_paths) const {
+    out_env.clear();
+    out_env.push_back("PATH=/usr/bin:/bin");
+    out_env.push_back("GIT_TERMINAL_PROMPT=0");
+    out_env.push_back("GIT_CONFIG_NOSYSTEM=1");
+    if (!policy_.git_home_dir.empty()) {
+        out_env.push_back("HOME=" + policy_.git_home_dir);
+    }
+
+    if (is_ssh_remote_url(remote_url)) {
+        const std::string key_path = decision != nullptr ? decision->identity_key_path : std::string{};
+        std::string ssh_cmd;
+        Status ss = build_git_ssh_command(policy_.pinned_ssh_path, policy_.ssh_policy, key_path, ssh_cmd);
+        if (!ss.ok()) {
+            audit_.record(AuditKind::capability_refused, caller.principal, "git:pq-ssh", "refused", ss.what);
+            return ss;
+        }
+        out_env.push_back("GIT_SSH_COMMAND=" + ssh_cmd);
+    }
+
+    if (with_push_guard && policy_.push_guard.enabled && !policy_.push_guard.push_guard_dir.empty()) {
+        std::string hooks;
+        Status gs = check_push_guard_dir(policy_.push_guard.push_guard_dir, hooks);
+        if (!gs.ok()) {
+            audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard", "refused", gs.what);
+            return gs;
+        }
+        out_env.push_back("GIT_CONFIG_COUNT=1");
+        out_env.push_back("GIT_CONFIG_KEY_0=core.hooksPath");
+        out_env.push_back("GIT_CONFIG_VALUE_0=" + hooks);
+        extra_ro_paths.push_back(policy_.push_guard.push_guard_dir);
+    }
+    return Status{};
+}
+
+Status GitEngine::run_git(const CallerIdentity& caller, const std::string& op_name, const std::string& work_dir,
+                          const std::vector<std::string>& git_args, const std::vector<std::string>& extra_rw,
+                          const std::vector<std::string>& extra_ro, const DomainDecision* decision,
+                          const std::string& remote_url, bool with_push_guard, CommandResult& out) {
+    if (!is_absolute_executable_path(policy_.pinned_git_path)) {
+        return Status{Code::invalid, 0, "git: pinned_git_path must be an exact absolute path"};
+    }
+    WallSpec wall = policy_.wall;
+    for (const std::string& p : extra_rw) wall.rw_paths.push_back(p);
+    std::vector<std::string> ro_with_guard = extra_ro;
+    std::vector<std::string> env;
+    Status es = prepare_env(caller, decision, remote_url, with_push_guard, env, ro_with_guard);
+    if (!es.ok()) return es;
+    for (const std::string& p : ro_with_guard) wall.ro_paths.push_back(p);
+
+    std::vector<std::string> argv;
+    argv.push_back(policy_.pinned_git_path);
+    for (const std::string& a : git_args) argv.push_back(a);
+
+    Status rs = run_walled_command(jobs_, clock_, caller.principal, "git-" + op_name, caller.session_id,
+                                   argv, work_dir, wall, env, policy_.default_deadline_seconds, redactor_, out);
+    if (!rs.ok()) return rs;
+    if (out.timed_out || out.signaled || out.exit_code != 0) {
+        return Status{Code::os, out.exit_code, "git " + op_name + " failed: " + out.output};
+    }
+    return Status{};
+}
+
+Status GitEngine::clone(const CallerIdentity& caller, const CloneRequest& req, CloneResult& out) {
+    out = CloneResult{};
+    if (!is_absolute_executable_path(req.dest_dir) || req.remote_url.empty()) {
+        return Status{Code::invalid, 0, "git clone: remote_url and absolute dest_dir are required"};
+    }
+    RepoRef repo = req.repo;
+    if (!repo.valid()) {
+        Status ps = parse_repo(req.remote_url, repo);
+        if (!ps.ok()) return ps;
+    }
+    DomainDecision dec;
+    Status ds = authorize_domain(caller, repo, req.mirror_reference_path, dec);
+    if (!ds.ok()) return ds;
+
+    std::vector<std::string> args = {"clone", "--quiet"};
+    std::vector<std::string> ro;
+    if (!req.mirror_reference_path.empty()) {
+        args.push_back("--reference-if-able");
+        args.push_back(req.mirror_reference_path);
+        ro.push_back(req.mirror_reference_path);
+    }
+    if (!req.bundle_uri.empty()) {
+        args.push_back("--bundle-uri=" + req.bundle_uri);
+    }
+    if (!req.branch.empty()) {
+        if (!is_safe_git_ref(req.branch)) return Status{Code::invalid, 0, "git clone: unsafe branch"};
+        args.push_back("--branch");
+        args.push_back(req.branch);
+    }
+    args.push_back("--");
+    args.push_back(req.remote_url);
+    args.push_back(req.dest_dir);
+
+    CommandResult cr;
+    Status rs = run_git(caller, "clone", {}, args, {req.dest_dir}, ro, &dec, req.remote_url, false, cr);
+    audit_.record(AuditKind::job_spawn, caller.principal, "edge:git:clone:" + repo.org + "/" + repo.name,
+                  rs.ok() ? "ok" : "failed",
+                  "domain=" + std::string(access_domain_name(dec.repo_domain)) +
+                  ",owner=" + ai_owner_name(caller.owner) +
+                  ",keys=" + (dec.key_names.empty() ? "none" : dec.key_names[0]) +
+                  (dec.cache_user.empty() ? "" : ",cache_user=" + dec.cache_user));
+    if (!rs.ok()) return rs;
+
+    out.domain = std::move(dec);
+    out.output = std::move(cr.output);
+    return head_sha(caller, req.dest_dir, out.head_sha);
+}
+
+Status GitEngine::fetch(const CallerIdentity& caller, const std::string& repo_dir, const RepoRef& repo,
+                        const std::string& remote, const std::string& refspec) {
+    if (!is_safe_git_ref(remote) || (!refspec.empty() && !is_safe_git_ref(refspec))) {
+        return Status{Code::invalid, 0, "git fetch: unsafe remote or refspec"};
+    }
+    DomainDecision dec;
+    Status ds = authorize_domain(caller, repo, {}, dec);
+    if (!ds.ok()) return ds;
+
+    std::vector<std::string> args = {"-C", repo_dir, "fetch", "--quiet", remote};
+    if (!refspec.empty()) args.push_back(refspec);
+    CommandResult cr;
+    return run_git(caller, "fetch", repo_dir, args, {repo_dir}, {}, &dec, {}, false, cr);
+}
+
+Status GitEngine::checkout_branch(const CallerIdentity& caller, const std::string& repo_dir,
+                                  const std::string& branch, const std::string& start_point, bool create) {
+    if (!is_safe_git_ref(branch) || (!start_point.empty() && !is_safe_git_ref(start_point))) {
+        return Status{Code::invalid, 0, "git checkout: unsafe ref"};
+    }
+    std::vector<std::string> args = {"-C", repo_dir, "checkout", "--quiet"};
+    if (create) args.push_back("-B");
+    args.push_back(branch);
+    if (!start_point.empty()) args.push_back(start_point);
+    CommandResult cr;
+    return run_git(caller, "checkout", repo_dir, args, {repo_dir}, {}, nullptr, {}, false, cr);
+}
+
+Status GitEngine::create_worktree(const CallerIdentity& caller, const std::string& repo_dir,
+                                  const std::string& worktree_dir, const std::string& branch,
+                                  const std::string& base_ref, const std::string& ro_mirror) {
+    if (!is_absolute_executable_path(worktree_dir) || !is_safe_git_ref(branch) || !is_safe_git_ref(base_ref)) {
+        return Status{Code::invalid, 0, "git worktree add: invalid worktree_dir or ref"};
+    }
+    std::vector<std::string> args = {"-C", repo_dir, "worktree", "add", "--quiet", "-B", branch, worktree_dir, base_ref};
+    std::vector<std::string> ro;
+    if (!ro_mirror.empty()) ro.push_back(ro_mirror);
+    CommandResult cr;
+    return run_git(caller, "worktree-add", {}, args, {repo_dir, worktree_dir}, ro, nullptr, {}, false, cr);
+}
+
+Status GitEngine::remove_worktree(const CallerIdentity& caller, const std::string& repo_dir,
+                                  const std::string& worktree_dir) {
+    CommandResult cr;
+    return run_git(caller, "worktree-rm", {}, {"-C", repo_dir, "worktree", "remove", "--force", worktree_dir},
+                   {repo_dir, worktree_dir}, {}, nullptr, {}, false, cr);
+}
+
+Status GitEngine::merge(const CallerIdentity& caller, const std::string& repo_dir, const std::string& source_ref,
+                        bool ff_only) {
+    if (!is_safe_git_ref(source_ref)) return Status{Code::invalid, 0, "git merge: unsafe source_ref"};
+    std::vector<std::string> args = {"-C", repo_dir, "merge", "--quiet", "--no-edit"};
+    if (ff_only) args.push_back("--ff-only");
+    args.push_back(source_ref);
+    CommandResult cr;
+    return run_git(caller, "merge", repo_dir, args, {repo_dir}, {}, nullptr, {}, false, cr);
+}
+
+Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const PushRequest& req,
+                                            const DomainDecision&, const WallSpec&) {
+    if (policy_.push_guard.guarded_author_emails.empty()) return Status{};
+    std::vector<std::string> args = {"-C", req.repo_dir, "log", "--format=%H|%ae|%ce", "HEAD", "--not",
+                                     "--remotes=" + req.remote};
+    CommandResult cr;
+    Status rs = run_git(caller, "push-guard-inspect", req.repo_dir, args, {}, {req.repo_dir}, nullptr, {}, false, cr);
+    if (!rs.ok()) return rs;
+
+    for (const std::string& line : split_lines(cr.output)) {
+        const std::size_t p1 = line.find('|');
+        const std::size_t p2 = p1 == std::string::npos ? std::string::npos : line.find('|', p1 + 1);
+        if (p1 == std::string::npos || p2 == std::string::npos) continue;
+        const std::string sha = line.substr(0, p1);
+        const std::string ae = lower_ascii(line.substr(p1 + 1, p2 - p1 - 1));
+        const std::string ce = lower_ascii(line.substr(p2 + 1));
+        for (const std::string& guarded_raw : policy_.push_guard.guarded_author_emails) {
+            const std::string guarded = lower_ascii(guarded_raw);
+            if (ae == guarded || ce == guarded) {
+                audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + sha, "refused",
+                              "guarded email " + guarded);
+                return Status{Code::invalid, 0,
+                              "push_guard: refusing commit " + sha + " authored/committed as guarded address"};
+            }
+        }
+    }
+    return Status{};
+}
+
+Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, PushResult& out) {
+    out = PushResult{};
+    if (!is_safe_git_ref(req.branch) || !is_safe_git_ref(req.remote)) {
+        return Status{Code::invalid, 0, "git push: invalid remote or branch"};
+    }
+    RepoRef repo = req.repo;
+    if (!repo.valid() && !req.remote_url.empty()) {
+        Status ps = parse_repo(req.remote_url, repo);
+        if (!ps.ok()) return ps;
+    }
+    DomainDecision dec;
+    Status ds = authorize_domain(caller, repo, {}, dec);
+    if (!ds.ok()) return ds;
+
+    if (policy_.push_guard.enabled) {
+        if (req.delete_branch && !policy_.push_guard.allow_branch_delete) {
+            audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
+                          "branch delete forbidden");
+            return Status{Code::invalid, 0, "push_guard: branch deletion is forbidden"};
+        }
+        if (req.force && !policy_.push_guard.allow_force_push) {
+            audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
+                          "force push forbidden");
+            return Status{Code::invalid, 0, "push_guard: force push is forbidden"};
+        }
+        if (branch_is_protected(req.branch, policy_.push_guard.protected_branches)) {
+            audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
+                          "protected branch");
+            return Status{Code::invalid, 0, "push_guard: direct push to protected branch '" + req.branch + "' refused"};
+        }
+        Status cs = verify_push_guard_commits(caller, req, dec, policy_.wall);
+        if (!cs.ok()) return cs;
+    }
+
+    std::vector<std::string> args = {"-C", req.repo_dir, "push"};
+    if (req.force) args.push_back("--force-with-lease");
+    args.push_back(req.remote);
+    args.push_back(req.delete_branch ? (":" + req.branch) : ("HEAD:" + req.branch));
+
+    CommandResult cr;
+    Status rs = run_git(caller, "push", req.repo_dir, args, {req.repo_dir}, {}, &dec, req.remote_url, true, cr);
+    audit_.record(AuditKind::job_spawn, caller.principal, "edge:git:push:" + repo.org + "/" + repo.name,
+                  rs.ok() ? "ok" : "failed", "branch=" + req.branch);
+    if (!rs.ok()) return rs;
+
+    out.domain = std::move(dec);
+    out.output = std::move(cr.output);
+    return head_sha(caller, req.repo_dir, out.head_sha);
+}
+
+Status GitEngine::head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40) {
+    out_sha40.clear();
+    CommandResult cr;
+    Status rs = run_git(caller, "rev-parse", repo_dir, {"-C", repo_dir, "rev-parse", "HEAD"}, {}, {repo_dir}, nullptr,
+                        {}, false, cr);
+    if (!rs.ok()) return rs;
+    const auto lines = split_lines(cr.output);
+    if (lines.empty() || !is_hex40(lines.back())) {
+        return Status{Code::invalid, 0, "git head_sha: expected 40-hex commit SHA"};
+    }
+    out_sha40 = lines.back();
+    return Status{};
+}
+
+Status GitEngine::diff_names(const CallerIdentity& caller, const std::string& repo_dir, const std::string& base_ref,
+                             const std::string& head_ref, std::vector<std::string>& out_files) {
+    out_files.clear();
+    if (!is_safe_git_ref(base_ref) || !is_safe_git_ref(head_ref)) {
+        return Status{Code::invalid, 0, "git diff_names: unsafe ref"};
+    }
+    CommandResult cr;
+    Status rs = run_git(caller, "diff-names", repo_dir,
+                        {"-C", repo_dir, "diff", "--name-only", base_ref + ".." + head_ref}, {}, {repo_dir}, nullptr,
+                        {}, false, cr);
+    if (!rs.ok()) return rs;
+    out_files = split_lines(cr.output);
+    return Status{};
+}
+
+Status GitEngine::dirty_files(const CallerIdentity& caller, const std::string& repo_dir,
+                              std::vector<std::string>& out_files) {
+    out_files.clear();
+    CommandResult cr;
+    Status rs = run_git(caller, "status-porcelain", repo_dir,
+                        {"-C", repo_dir, "status", "--porcelain", "--untracked-files=all"}, {}, {repo_dir}, nullptr,
+                        {}, false, cr);
+    if (!rs.ok()) return rs;
+    for (const std::string& line : split_lines(cr.output)) {
+        if (line.size() > 3) {
+            std::string p = line.substr(3);
+            const std::size_t arrow = p.find(" -> ");
+            if (arrow != std::string::npos) p = p.substr(arrow + 4);
+            if (!p.empty()) out_files.push_back(std::move(p));
+        }
+    }
+    return Status{};
+}
+
+}  // namespace nexus::app::edges
