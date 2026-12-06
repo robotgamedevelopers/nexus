@@ -144,7 +144,12 @@ void kill_group() {
     Child z;
     CHECK_OK(start({"exit", "7"}, z));
     CHECK(read_all(z.output).empty());
-#if !defined(_WIN32)
+#if defined(_WIN32)
+    HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(z.process.pid()));
+    CHECK(proc != nullptr);
+    CHECK(WaitForSingleObject(proc, 5000) == WAIT_OBJECT_0);
+    CloseHandle(proc);
+#else
     for (int i = 0; i < 1000; ++i) {
         siginfo_t si = {};
         if (::waitid(P_PID, static_cast<id_t>(z.process.pid()), &si, WEXITED | WNOHANG | WNOWAIT) == 0 &&
