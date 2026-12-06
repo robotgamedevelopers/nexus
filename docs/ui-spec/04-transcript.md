@@ -372,6 +372,11 @@ wrapping, selectable:
 `ui_text.image_named` formats (alt, then the path in parentheses), Body. A non-path destination is the alt text then
 " (url)".
 
+**Build this (R237, #1098):**
+- **Double-click to quote an image.** Double-clicking a displayed reply image (or pressing `Enter` when that image is the active output selection) quotes the actual picture into the current prompt draft (05) without disturbing existing draft text or overwriting the system clipboard; on send, the recipient receives the image itself.
+- **Right-click `Copy Image` at original resolution.** Right-clicking a displayed reply image (or sent picture in 4.4.9) offers `Copy Image`, which places the decoded/original-resolution image bytes onto the system clipboard rather than the display-scaled thumbnail. When the Nexus window runs on a different machine from the AI, the window fetches and preserves the full original-resolution bytes over `A10` `sync.blob` so pasting into an app outside Nexus keeps original pixels.
+- **Mixed text + image selection copy.** Selecting from text above a picture through text below it and copying once (`Command-C` / `Control-C`) populates rich clipboard targets (HTML/RTF on desktop, `NSPasteboard` on macOS, Wayland rich MIME targets on Linux, Win32 `CF_HTML`/`CF_RTF` on Windows) with the text and images in reading order, and populates plain-text targets with readable text keeping the image description (`alt` / `ui_text.image_named`) in place.
+
 **4.4.9 Pictures the person sent.** In the message's entry above its text bubble, right aligned, each its own
 picture, `ui_style.footer_padding` apart and above the text; as wide as a person bubble at its widest where the pixels
 allow; height cap and corners as 4.4.8. The window keeps the last 32 (fixed); an older message shows its marker text.
@@ -539,8 +544,8 @@ Windows. Bindings are part 10's.
 | Hide mode on / off | Command-H (R097) | `hide_mode_keys` |
 
 Build this: Shift-Up in an empty prompt starts a selection on the newest block, so no pointer is needed to select.
-Build this: the selection steps over every quotable block (AI text, the person's messages, notices, bus messages, work
-groups), and Enter quotes the selected one as a double-click would (R064, R065). Opening its links, quoting
+Build this: the selection steps over every quotable block (AI text, displayed reply images, the person's messages, notices, bus messages, work
+groups), and Enter quotes the selected one (including quoting a reply image into the draft as an image, R237) as a double-click would (R064, R065). Opening its links, quoting
 one table cell, selecting part of it and toggling its Details have no key (R210, R211; 10.10). The goal
 and lone lines are displays and need no key.
 

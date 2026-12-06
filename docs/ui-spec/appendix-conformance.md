@@ -393,6 +393,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 - Tables: `markdownTablesKeepColumns`, `markdownTableRowsMeetAndWrap`, `markdownTablesSizeColumnsToContent`, `markdownTablesKeepFormattingAndCopy`, `markdownTablesFitANarrowWindow`, `bigTable` (test_frames.cpp). Manual: a table's outer corners are rounded.
 - Links: `linkShapes`, `markdownInTheSource`, `shownWhileGrowing` (test_chat_links.cpp).
 - Images: `replyImagesShowThroughTheServer`, `imageNodes`, `pendingImagesAreTheirOwnBubbles`.
+- Build this (#1098, R237): using one `paragraph–image–paragraph` fixture (including remote window/server via `sync.blob` and pasting into an app outside Nexus): (1) double-click the reply image -> quotes actual picture into the current draft without disturbing draft or clipboard and sends the image itself; (2) right-click `Copy Image` -> pastes into an external app at original pixel resolution even across machines; (3) select from the top paragraph through the bottom paragraph and copy once -> rich clipboard targets (`NSPasteboard`/HTML/RTF/Wayland/Win32) receive reading-order text and image while plain-text targets receive readable text with the image description in place.
 
 ### 4.5
 - `usageReportBubble`, `sessionInfoRows` (reading_test.cpp), `commandAnswersShowInHideMode`.
@@ -443,6 +444,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 - `scanner_glow_test` `caretIsTheOppositePip` (tests/window/scanner_glow_test.cpp): the caret's phase; `window_input` `promptSegmentTracksInsertionAndUsesHeadroom`: its place and HDR peak.
 - Manual (S2): with the AI idle, the caret keeps pulsing; with Reduce Motion on, it is held fully lit.
 - `arrowsStepOverAQuote` (tests/model/prompt_quotes_test.cpp); `window_input` `quoteSelectionIntoPrompt`: a quote is one unit.
+- Build this (#1098, R237): double-clicking a displayed reply image in the `paragraph–image–paragraph` fixture stages the picture into the draft while preserving pre-existing draft text and clipboard contents, and sending delivers the image itself.
 - `sync_unit` `drafts_outlive_their_tabs`, `mirror_queue_keeps_draft`, `mirror_marks_entries_not_received` (tests/sync/sync_test.cpp): drafts and the held bubble are kept.
 - Manual (target, R060): type a draft in a session the tab does not show, quit and relaunch; the draft is there.
 - Manual: Command-Z in the prompt changes nothing (no undo).
@@ -758,6 +760,7 @@ Test names are v1.0.35's (`tests/window/*`, `tests/model/*`, `tests/policy/*`, `
 ### 10.4
 - test_input `copyMarkdownConversation`, `copyButtons`, `quoteSelectionIntoPrompt`, `outputParagraphSelection`,
   `findInTranscript`, `aFingerDragSelectsNothing`, `doubleClick`, `copySoundsOncePerPress`.
+- Build this (#1098, R237): run all three #1098 gestures on the `paragraph–image–paragraph` fixture (double-click image quote, right-click `Copy Image` at original resolution including remote server->window `sync.blob`, and single copy of text+image+text selection to rich and plain external-app targets).
 - Manual: Command-Option-Up and Control-Up go to the oldest entry; Shift-Down with a selection steps; Enter quotes it.
 
 ### 10.5

@@ -143,9 +143,10 @@ holds a command.
 | PageUp, PageDown | the same | finger drag | a page (`ui_style.scroll_page_fraction`, 08) | `transcript_scroll_keys` |
 | Shift-Up, Shift-Down, Escape, Enter | the same | none | previous, next AI message; drop the selection, prompt focused; quote it at the caret | `output_selection_keys` |
 | Command-Shift-C | Alt-Shift-C | none | copy the selected AI message, else the newest reply, as Markdown (a reply arriving: as far as it came) | `copy_message_keys` |
-| Command-C or Control-C | Alt-C (mac mode on), Ctrl-C (off) | none | copy the AI selection as Markdown; copy cue once; repeats nothing | (fixed) |
-| drag; click on AI text | the same | none: a finger drag scrolls (R015) | select text; a click makes an AI selection and the prompt loses the focus | (fixed) |
-| double-click | the same | double tap | quote the paragraph (10.17, R064) | (fixed) |
+| Command-C or Control-C | Alt-C (mac mode on), Ctrl-C (off) | none | copy the AI selection (Build this, R237: for selections crossing text + image + text, rich clipboard gets reading-order text & images; plain text gets readable text with image description in place); copy cue once; repeats nothing | (fixed) |
+| drag; click on AI text | the same | none: a finger drag scrolls (R015) | select text (and spanned images); a click makes an AI selection and the prompt loses the focus | (fixed) |
+| double-click | the same | double tap | quote the paragraph or work group (10.17, R064); Build this (R237, #1098): double-clicking a displayed reply image quotes the actual picture into the draft, preserving existing draft and clipboard | (fixed) |
+| right-click on an image | the same | long press | Build this (R237, #1098): open context action `Copy Image` to copy original-resolution bytes to clipboard (fetching via `sync.blob` when remote from the AI) | (fixed) |
 | click on a link | the same | tap | open an `http` or `https` link | (fixed) |
 
 Typing or pasting drops an AI selection. Starting a selection by key: 4.10.
