@@ -100,7 +100,7 @@ Status decode_diff(const std::uint8_t* data, std::size_t size, WireDiff& out) {
 
 Status encode_instruction(const WireInstruction& inst, std::vector<std::uint8_t>& out) {
     out.clear();
-    if (inst.diff.size() + inst.chaff.size() > kMaxInstructionBytes) return Status{Code::protocol, 0, "too large"};
+    if (inst.diff.size() > kMaxInstructionBytes || inst.chaff.size() > kMaxInstructionBytes - inst.diff.size()) return Status{Code::protocol, 0, "too large"};
     corelink::InstructionBuilder b;
     corelink::Instruction* root = b.GetRoot();
     if (!root) return Status{Code::os, 0, "alloc failed"};
@@ -142,7 +142,7 @@ Status slice_fragments(std::uint64_t fragment_id, std::uint16_t timestamp_ms, st
                        std::vector<std::vector<std::uint8_t>>& out_frames) {
     out_frames.clear();
     if (max_frag_payload == 0) return Status{Code::invalid, 0, "zero fragment limit"};
-    std::size_t count = payload.empty() ? 1 : ((payload.size() + max_frag_payload - 1) / max_frag_payload);
+    std::size_t count = payload.empty() ? 1 : ((payload.size() - 1) / max_frag_payload + 1);
     if (count > kMaxFragmentsPerMessage) return Status{Code::protocol, 0, "exceeds max fragments"};
     out_frames.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
@@ -203,7 +203,7 @@ Status FragmentAssembly::feed(const DecodedFragment& frag, bool& complete, std::
         slot.total = needed;
     }
     if (frag.fragment_num < slot.have.size() && slot.have[frag.fragment_num]) return Status{};
-    if (slot.total_bytes + frag.payload_len > kMaxInstructionBytes) { slots_.erase(it); return Status{Code::protocol, 0, "message too large"}; }
+    if (frag.payload_len > kMaxInstructionBytes - slot.total_bytes) { slots_.erase(it); return Status{Code::protocol, 0, "message too large"}; }
     if (slot.have.size() <= frag.fragment_num) { slot.have.resize(frag.fragment_num + 1, false); slot.parts.resize(frag.fragment_num + 1); }
     slot.have[frag.fragment_num] = true;
     slot.parts[frag.fragment_num].assign(frag.payload, frag.payload + frag.payload_len);

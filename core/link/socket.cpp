@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 #include "link/link.h"
 
@@ -57,7 +58,13 @@ using sock_len_t = socklen_t;
 using native_sock_t = int;
 native_sock_t as_sock(std::intptr_t fd) noexcept { return static_cast<int>(fd); }
 bool init_sockets(Status&) noexcept { return true; }
-Status sock_error(const std::string& call) { return Status{Code::os, errno, call + ": " + std::strerror(errno)}; }
+[[maybe_unused]] inline std::string pick_sock_err(int rc, const char* buf, int e) { return rc == 0 ? std::string(buf) : ("errno " + std::to_string(e)); }
+[[maybe_unused]] inline std::string pick_sock_err(const char* msg, const char*, int) { return msg != nullptr ? std::string(msg) : std::string(); }
+Status sock_error(const std::string& call) {
+    int e = errno;
+    char buf[128] = {};
+    return Status{Code::os, e, call + ": " + pick_sock_err(::strerror_r(e, buf, sizeof buf), buf, e)};
+}
 #endif
 
 bool fill_sockaddr(const std::string& host, std::uint16_t port, sockaddr_storage& ss, sock_len_t& len, bool& v6) {
@@ -301,8 +308,8 @@ Status resolve_executable(const std::string& program, std::string& out_path) {
         out_path = program;
         return Status{};
     }
-    const char* raw = std::getenv("PATH");
-    std::string env = (raw && raw[0]) ? raw : "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+    std::string env;
+    if (!platform::environment_value("PATH", env) || env.empty()) env = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
     for (std::size_t pos = 0; pos <= env.size();) {
         std::size_t c = env.find(':', pos);
         std::string dir = env.substr(pos, c == std::string::npos ? c : c - pos);
@@ -323,7 +330,11 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
     char buf[4096];
     auto fail_limit = [&]() { child.kill_group(); platform::ExitStatus st; child.wait(st); return Status{Code::protocol, 0, "output too large"}; };
     for (;;) {
-        std::int64_t elapsed = clock.now_ms() - start;
+        const std::int64_t now_ms = clock.now_ms();
+        const std::uint64_t elapsed_u = now_ms >= start ? static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start) : 0ULL;
+        const std::int64_t elapsed = elapsed_u > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+                                         ? std::numeric_limits<std::int64_t>::max()
+                                         : static_cast<std::int64_t>(elapsed_u);
         if (timeout_ms > 0 && elapsed >= timeout_ms) {
             child.kill_group();
             platform::ExitStatus st;
@@ -356,7 +367,7 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
         platform::Status ps = platform::read_some(read_end, buf, sizeof(buf), got);
         if (!ps.ok()) return Status{Code::os, ps.os_error, ps.what};
         if (got == 0) break;
-        if (out_output.size() + got > max_bytes) return fail_limit();
+        if (got > max_bytes || out_output.size() > max_bytes - got) return fail_limit();
         out_output.append(buf, got);
     }
     platform::ExitStatus st;

@@ -247,13 +247,17 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     if (report(Step::spawnfirst, current)) return stopped(Step::spawnfirst);
     std::string why;  // why it is refused, once it has ended without its mark
     bool seen = false;
-    const std::int64_t deadline = clock.now_ms() + options.deadline_ms;
+    const std::int64_t start_ms = clock.now_ms();
     if (!started.ok()) {
         why = "it could not be started: " + started.what;
         if (report(Step::ended, current)) return stopped(Step::ended);
     }
     while (why.empty() && !seen) {
         bool done = false;
+        const std::int64_t now_ms = clock.now_ms();
+        const bool timed_out = now_ms >= start_ms &&
+            (static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start_ms)) >=
+                static_cast<std::uint64_t>(options.deadline_ms);
         if (good(root, current)) {
             seen = true;
             if (report(Step::seen, current)) return stopped(Step::seen);
@@ -262,7 +266,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         } else if (done) {
             why = "it ended (" + describe(ended) + ") before its first-start-good mark";
             if (report(Step::ended, current)) return stopped(Step::ended);
-        } else if (clock.now_ms() >= deadline) {
+        } else if (timed_out) {
             // Killed and reaped before it is judged: a build refused while it still runs could mark itself good.
             if (!(s = process.kill_group()).ok() || !(s = process.wait(ended)).ok()) return s;
             why = "no first-start-good mark within " + std::to_string(options.deadline_ms) + " ms";

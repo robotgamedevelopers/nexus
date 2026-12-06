@@ -4,6 +4,7 @@
 // application window can ever receive or swallow the rescue chord. Bound to core/models/CoreInterface.tla.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -143,13 +144,15 @@ Status decode_message(const void* data, std::size_t size, Message& out);
 class Session {
 public:
     explicit Session(Role role, Limits limits = Limits{});
+    Session(Session&& o) noexcept;
+    Session& operator=(Session&& o) noexcept;
 
-    Phase phase() const { return phase_; }
-    bool has_peer() const { return has_peer_; }
-    Side peer_side() const { return peer_side_; }
+    Phase phase() const { return phase_.load(std::memory_order_acquire); }
+    bool has_peer() const { return has_peer_.load(std::memory_order_acquire); }
+    Side peer_side() const { return peer_side_.load(std::memory_order_acquire); }
     const Hello& peer_hello() const { return peer_hello_; }
-    std::uint64_t hello_count() const { return hello_count_; }
-    std::uint64_t delivered_count() const { return delivered_count_; }
+    std::uint64_t hello_count() const { return hello_count_.load(std::memory_order_acquire); }
+    std::uint64_t delivered_count() const { return delivered_count_.load(std::memory_order_acquire); }
 
     Status send(const platform::Handle& connection, const Message& message);
     Status recv(const platform::Handle& connection, Message& out);
@@ -163,11 +166,11 @@ private:
 
     Role role_;
     Limits limits_;
-    Phase phase_ = Phase::awaiting_hello;
-    bool has_peer_ = false, hello_sent_ = false, refusal_sent_ = false;
-    Side peer_side_ = Side::server;
+    std::atomic<Phase> phase_{Phase::awaiting_hello};
+    std::atomic<bool> has_peer_{false}, hello_sent_{false}, refusal_sent_{false};
+    std::atomic<Side> peer_side_{Side::server};
     Hello peer_hello_;
-    std::uint64_t hello_count_ = 0, delivered_count_ = 0;
+    std::atomic<std::uint64_t> hello_count_{0}, delivered_count_{0};
 };
 
 }  // namespace nexus::core::interface
