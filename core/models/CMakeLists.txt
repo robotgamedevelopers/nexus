@@ -85,3 +85,18 @@ foreach(seed 1 2 3)
 endforeach()
 core_tlc(core_tlc_boot_trace_faulty CoreBootTrace CoreBootTrace.cfg invariant PROPERTY Matches
          WALK core_boot_walk DATA CoreBootTraceData SEED 1 STEPS 1 FAULTY earlypromote)
+
+# Core/application interface (CoreInterface.tla, layer 6).
+core_tlc(core_tlc_interface CoreInterface CoreInterface.cfg pass)
+core_tlc(core_tlc_interface_badmajor CoreInterface witnesses/WInterfaceBadMajor.cfg invariant PROPERTY VersionSafe)
+core_tlc(core_tlc_interface_badminor CoreInterface witnesses/WInterfaceNewerMinor.cfg invariant PROPERTY VersionSafe)
+core_tlc(core_tlc_interface_prehello CoreInterface witnesses/WInterfacePreHello.cfg invariant PROPERTY HandshakeFirst)
+core_tlc(core_tlc_interface_duphello CoreInterface witnesses/WInterfaceDupHello.cfg invariant PROPERTY HandshakeFirst)
+core_tlc(core_tlc_interface_rescueleak CoreInterface witnesses/WInterfaceRescueLeak.cfg invariant PROPERTY RescueNeverDelivered)
+core_tlc(core_tlc_interface_badframe CoreInterface witnesses/WInterfaceBadFrame.cfg invariant PROPERTY FramesBounded)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_interface_trace_${seed} CoreInterfaceTrace CoreInterfaceTrace.cfg pass
+             WALK core_interface_walk DATA CoreInterfaceTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_interface_trace_faulty CoreInterfaceTrace CoreInterfaceTrace.cfg invariant PROPERTY Matches
+         WALK core_interface_walk DATA CoreInterfaceTraceData SEED 1 STEPS 10 FAULTY rescueleak)

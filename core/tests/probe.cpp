@@ -4,9 +4,11 @@
 #include <cstdio>
 
 #include "boot/boot.h"
+#include "interface/interface.h"
 #include "platform/platform.h"
 
 using namespace nexus::core::platform;
+namespace iface = nexus::core::interface;
 
 int main(int argc, char**) {
     const std::uintptr_t parts[] = {
@@ -20,6 +22,10 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::verb), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::launch),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::install), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::install_boot),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::mark_good), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::service_text),
+        reinterpret_cast<std::uintptr_t>(&iface::schema_build), reinterpret_cast<std::uintptr_t>(&iface::check_manifest),
+        reinterpret_cast<std::uintptr_t>(&iface::encode_manifest), reinterpret_cast<std::uintptr_t>(&iface::decode_manifest),
+        reinterpret_cast<std::uintptr_t>(&iface::encode_message), reinterpret_cast<std::uintptr_t>(&iface::decode_message),
+        reinterpret_cast<std::uintptr_t>(&iface::is_rescue_chord),
     };
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
@@ -36,7 +42,14 @@ int main(int argc, char**) {
         Handle h;
         listener.accept(h);
         nexus::core::boot::system_clock().now_ms();
+        iface::Session session(iface::Role::core);
+        iface::Message msg;
+        session.send(h, msg);
+        session.recv(h, msg);
+        iface::Hello hello;
+        session.accept_hello(h, hello);
+        session.client_handshake(h, hello);
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
-    return present == 20 ? 0 : 1;
+    return present == 27 ? 0 : 1;
 }

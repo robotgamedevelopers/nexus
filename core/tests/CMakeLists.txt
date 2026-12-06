@@ -26,16 +26,30 @@ core_test(core_process_test process_test.cpp functional)
 core_test(core_local_test local_test.cpp functional)
 core_test(core_boot_test boot_test.cpp unit)
 core_test(core_launch_test launch_test.cpp functional)
-# The full-duplex test reads on one thread and writes on another.
+
+# The full-duplex and interface tests use threads.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(core_local_test PRIVATE Threads::Threads)
 
+add_executable(core_interface_test interface_test.cpp)
+target_compile_definitions(core_interface_test PRIVATE ${test_definitions})
+target_link_libraries(core_interface_test PRIVATE nexus_core_interface Threads::Threads)
+target_include_directories(core_interface_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(core_interface_test PRIVATE ${core_warnings})
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_interface_test)
+add_test(NAME core_interface_unit_test COMMAND core_interface_test unit
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_interface_test)
+add_test(NAME core_interface_test COMMAND core_interface_test functional
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_interface_test)
+set_tests_properties(core_interface_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+set_tests_properties(core_interface_test PROPERTIES LABELS functional TIMEOUT 60)
+
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk boot_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk interface_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
-    target_link_libraries(core_${walk} PRIVATE nexus_core_boot)
+    target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_interface)
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()

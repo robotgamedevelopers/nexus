@@ -28,7 +28,7 @@ option(NEXUS_CORE_MODELS "Register core's TLA+ model checks (needs java and TLA2
 option(NEXUS_TLC_UNCAPPED "No ctest TIMEOUT on a model check (the nightly)" OFF)
 
 if(MSVC)
-    set(core_warnings /W4 /WX /permissive-)
+    set(core_warnings /W4 /WX /permissive- /utf-8)
 else()
     set(core_warnings -Wall -Wextra -Wpedantic -Werror)
 endif()
@@ -54,14 +54,31 @@ add_library(nexus_core_boot STATIC boot/boot.h boot/boot.cpp)
 target_link_libraries(nexus_core_boot PUBLIC nexus_core_platform)
 target_compile_options(nexus_core_boot PRIVATE ${core_warnings})
 
+# ---- Generated schema tables (core/schema/Core.schema -> core/gen/) ----
+
+add_library(nexus_core_schema STATIC gen/CoreTable.cpp gen/NexuscoreView.cpp)
+target_include_directories(nexus_core_schema PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/gen)
+target_compile_options(nexus_core_schema PRIVATE ${core_warnings})
+if(MSVC)
+    target_compile_options(nexus_core_schema PRIVATE /wd4305)
+endif()
+
+# ---- Layer 6: core/application interface ----
+
+add_library(nexus_core_interface STATIC interface/interface.h interface/interface.cpp)
+target_link_libraries(nexus_core_interface PUBLIC nexus_core_platform nexus_core_schema)
+target_compile_options(nexus_core_interface PRIVATE ${core_warnings})
+
 # Every library core links, by platform. Anything else, and Prax above all, fails the build.
 include(cmake/core_inputs.cmake)
 core_check_link_libraries(nexus_core_platform)
 core_check_link_libraries(nexus_core_boot)
+core_check_link_libraries(nexus_core_schema)
+core_check_link_libraries(nexus_core_interface)
 
 # The probe: one program that calls every part of core, so the libraries it loads are core's whole closure.
 add_executable(nexus_core_probe tests/probe.cpp)
-target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot)
+target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot nexus_core_interface)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
 core_add_inputs_check(nexus_core_probe)
 
