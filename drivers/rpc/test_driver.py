@@ -2804,7 +2804,7 @@ class SessionMeterDriverTests(unittest.TestCase):
         recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-steer-late.json").read_text())
         root_sid = recorded["session"]
         turn, args = self._turn("codex", sid=root_sid)
-        for method, params in recorded["notifications"]:
+        for method, params in recorded["messages"]:
             if method == "thread/tokenUsage/updated" and params.get("threadId") == root_sid:
                 backends.codex_usage(turn, params.get("tokenUsage"))
             elif method == "account/rateLimits/updated":

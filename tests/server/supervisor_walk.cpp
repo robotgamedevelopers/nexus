@@ -854,9 +854,16 @@ private:
                     fail("the supervisor wrote a line that does not decode: " + d.error);
                 }
                 if (const driver::Send* send = std::get_if<driver::Send>(&*d.message)) {
-                    // The summary, if any; then a continuation's prefix, then the prompt (Supervisor.tla
-                    // WriteNextWith, cont).
+                    // Ended-work notice (if any), then the summary, if any; then a continuation's prefix, then the
+                    // prompt (Supervisor::writeNext, Supervisor.tla WriteNextWith, cont).
                     std::string text = send->prompt;
+                    if (text.rfind("[nexus: notice ended-work-", 0) == 0) {
+                        const std::size_t end = text.find("]\n\n");
+                        if (end == std::string::npos) {
+                            fail("an ended-work send without the end of its notice");
+                        }
+                        text = text.substr(end + 3);
+                    }
                     const bool sum = text.rfind(kSummary, 0) == 0;
                     if (sum) {
                         text = text.substr(std::string(kSummary).size());

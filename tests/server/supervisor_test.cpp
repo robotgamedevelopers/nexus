@@ -3083,6 +3083,25 @@ void testCreditsResetAutoWake() {
         s3.resetContext(false, kStart + 12);
         CHECK(!s3.limitWake());
     }
+
+    // 4. Server prompt arriving right at resetAt before tick() does not stack ahead of or behind limitWake_.
+    {
+        wall = 1796090000ull * 1000;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("work", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart + 10);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 11);
+        s.rotationExhausted();
+        wall = 1796090400ull * 1000;
+        o = s.prompt("from the bus", kStart + 400'000, false);
+        CHECK(o.effects.empty() && o.commands.empty() && s.state().waiting.empty() && s.limitWake());
+        o = s.tick(kStart + 400'001);
+        CHECK(!s.limitWake() && sends(o, 2, kInterruptedPrompt) && s.state().waiting.empty());
+        s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 400'002);
+        o = s.prompt("from the bus", kStart + 400'003, false);
+        CHECK(sends(o, 3, "from the bus"));
+    }
 }
 
 // Held (the owner, 2026-11-30; Supervisor::creditsHeld, models/OutOfCredits.tla NothingSentWhileHeld): out of credits

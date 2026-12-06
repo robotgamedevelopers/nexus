@@ -767,8 +767,8 @@ std::optional<Millis> Supervisor::forgetDue() const {
 
 Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool goalCommand, bool peer) {
     lastNow_ = now;
-    if (!person && creditsHeld()) {
-        return finish();    // not taken: the caller tries it again after the reset time (OutOfCredits.tla Held)
+    if (!person && (creditsHeld() || limitWake_)) {
+        return finish();    // not taken: the caller tries it again after the reset time / limit wake (OutOfCredits.tla Held)
     }
     auto send = sendOf(state_.nextTurn, text);
     send.goalCommand = goalCommand;

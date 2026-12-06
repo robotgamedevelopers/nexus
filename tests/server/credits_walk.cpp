@@ -743,7 +743,7 @@ int main(int argc, char** argv) {
                     // The person stops the work a model limit holds.
                     take(sup->stop(now), wasOut);
                     ++heldStops;
-                } else if (idle() && !(sup->limitWake() && !sup->outHeld()) && rng.below(3) == 0) {
+                } else if (idle() && rng.below(3) == 0 && !(sup->limitWake() && !sup->outHeld())) {
                     heldRestarts += sup->state().modelLimitPending;
                     const sync::DriverState durable = sup->state();
                     // The credits book as Drivers keeps it (server/credits_book.h): out with a reset time puts the
