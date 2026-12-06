@@ -267,8 +267,8 @@ void test('Claude gets the account\'s directory, none it inherited, and its toke
 // needs reaches it through the server's tools.
 void test('a walled AI\'s commands get no credential from the server\'s environment, and keep the rest', () => {
     for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'HCLOUD_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'AWS_PROFILE', 'OPENAI_API_KEY',
-        'NPM_TOKEN', 'DB_PASSWORD', 'SIGNING_PASSPHRASE', 'GOOGLE_APPLICATION_CREDENTIALS', 'SSH_AUTH_SOCK', 'my_secret',
-        'DEPLOY_PRIVATE_KEY', 'NOVA_SECRETS_STORE']) {
+        'NPM_TOKEN', 'DB_PASSWORD', 'SIGNING_PASSPHRASE', 'GOOGLE_APPLICATION_CREDENTIALS', 'SSH_AUTH_SOCK', 'SSH_AGENT_PID',
+        'my_secret', 'DEPLOY_PRIVATE_KEY', 'NOVA_SECRETS_STORE']) {
         assert.ok(isCredentialVariable(name), name);
     }
     const kept = withoutCredentials({ PATH: '/usr/bin', HOME: '/h', LANG: 'C', TMPDIR: '/t', GOPATH: '/g', GIT_CONFIG_COUNT: '1',

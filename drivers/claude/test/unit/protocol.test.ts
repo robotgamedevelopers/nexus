@@ -149,16 +149,19 @@ void test('the lines the driver writes', () => {
     }
 });
 
-void test('the environment loses every API-key and inherited login variable', () => {
+void test('the environment loses every API-key, inherited login, and ssh-agent variable', () => {
     const { env, removed } = scrub({
         ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't', ANTHROPIC_BASE_URL: 'u', CLAUDE_CODE_USE_BEDROCK: '1',
         AWS_BEARER_TOKEN_BEDROCK: 'b', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', VERTEX_API_KEY: 'v',
-        CLAUDE_CODE_OAUTH_TOKEN: 'o', CLAUDE_CONFIG_DIR: '/c', PATH: '/bin', HOME: '/h', SSH_AUTH_SOCK: '/s',
+        CLAUDE_CODE_OAUTH_TOKEN: 'o', CLAUDE_CONFIG_DIR: '/c', PATH: '/bin', HOME: '/h',
+        SSH_AUTH_SOCK: '/s', SSH_AGENT_PID: '123',
     });
-    assert.deepEqual(env, { PATH: '/bin', HOME: '/h', SSH_AUTH_SOCK: '/s' });
+    assert.deepEqual(env, { PATH: '/bin', HOME: '/h' });
     assert.deepEqual(removed, ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'AWS_BEARER_TOKEN_BEDROCK',
         'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CONFIG_DIR',
-        'VERTEX_API_KEY']);
+        'SSH_AGENT_PID', 'SSH_AUTH_SOCK', 'VERTEX_API_KEY']);
     assert.ok(isApiKeyVariable('ANTHROPIC_FOUNDRY_API_KEY'));
+    assert.ok(isApiKeyVariable('SSH_AUTH_SOCK'));
+    assert.ok(isApiKeyVariable('SSH_AGENT_PID'));
     assert.ok(!isApiKeyVariable('GITHUB_TOKEN'));
 });

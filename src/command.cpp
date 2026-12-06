@@ -4,6 +4,18 @@
 #include <condition_variable>
 #include <mutex>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 #include "launch_paths.h"
 #include "pr/process.h"
 
@@ -82,8 +94,35 @@ Command receiveCommand(const std::string& host, bool local, const std::string& w
     return Command{kSystemSsh, {"-T", "-o", "BatchMode=yes", "--", host, receive}, "attachment upload"};
 }
 
+bool ipv6LoopbackAvailable() {
+#if defined(_WIN32)
+    static const bool started = [] {
+        WSADATA data;
+        return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    }();
+    if (!started) return false;
+    const SOCKET s = ::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return false;
+    sockaddr_in6 addr{};
+    addr.sin6_family = AF_INET6;
+    addr.sin6_addr = in6addr_loopback;
+    const bool ok = ::bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
+    ::closesocket(s);
+    return ok;
+#else
+    const int s = ::socket(AF_INET6, SOCK_STREAM, 0);
+    if (s < 0) return false;
+    sockaddr_in6 addr{};
+    addr.sin6_family = AF_INET6;
+    addr.sin6_addr = in6addr_loopback;
+    const bool ok = ::bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
+    ::close(s);
+    return ok;
+#endif
+}
+
 bool signInForwardCommand(const std::string& host, unsigned port, bool codexCallback, const std::string& wsl,
-    Command* out) {
+    Command* out, std::optional<bool> ipv6Loopback) {
     if (port < 1024 || port > 65535 || host.empty() || host.front() == '-') return false;
     const std::string address = "127.0.0.1:" + std::to_string(port);
     // LocalCommand runs after authentication and successful listener setup. An occupied local
@@ -96,10 +135,12 @@ bool signInForwardCommand(const std::string& host, unsigned port, bool codexCall
         "-L", address + ":" + address};
     if (codexCallback) {
         // The unmodified Codex CLI owns this callback on the server. Its response also serves
-        // the browser's final success page. Bind both localhost families before opening the browser.
-        for (const auto* loopback : {"127.0.0.1", "[::1]"}) {
+        // the browser's final success page. Bind localhost (and IPv6 loopback when available) before opening the browser.
+        args.emplace_back("-L");
+        args.emplace_back("127.0.0.1:1455:127.0.0.1:1455");
+        if (ipv6Loopback.value_or(ipv6LoopbackAvailable())) {
             args.emplace_back("-L");
-            args.push_back(std::string(loopback) + ":1455:127.0.0.1:1455");
+            args.emplace_back("[::1]:1455:127.0.0.1:1455");
         }
     }
     // The SSH session ends on stdin EOF, including when the client process disappears.

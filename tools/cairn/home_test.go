@@ -118,3 +118,114 @@ func TestMcpCallTakesSessionAndPrevious(t *testing.T) {
 	require.FileExists(t, filepath.Join(store, "entries", "nexus-3", "a.json"))
 	require.Equal(t, 2, run([]string{"mcp-call", store, "a", "b", "c"}, strings.NewReader("{}"), &o, &e))
 }
+
+func TestMcpCallRefusesSymlinksInStore(t *testing.T) {
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.md")
+	require.NoError(t, os.WriteFile(secret, []byte("# Secret\n\nPrivate host secret token alpha.\n"), 0o600))
+	secretJSON := filepath.Join(outside, "entry.json")
+	require.NoError(t, os.WriteFile(secretJSON, []byte(`{"session":"nexus-1","id":"leak","stamp":"2026-12-01T00:00:00Z","source":"Nexus","publish":"never","text":"secret token alpha"}`), 0o600))
+	secretLog := filepath.Join(outside, "log.jsonl")
+	require.NoError(t, os.WriteFile(secretLog, []byte("untouched\n"), 0o600))
+
+	// 1. Symlinked store root itself.
+	home1 := t.TempDir()
+	linkStore := filepath.Join(home1, "cairns")
+	require.NoError(t, os.Symlink(outside, linkStore))
+	for _, args := range []map[string]any{
+		{"action": "open"},
+		{"action": "append", "entry": "e1", "text": "payload"},
+		{"action": "index"},
+		{"action": "search", "query": "secret"},
+		{"action": "stats"},
+	} {
+		_, err := ownCall(linkStore, "nexus-1", "", args)
+		require.Error(t, err, args["action"])
+	}
+
+	// 2. Missing nested store under a symlinked parent directory inside home.
+	home2 := t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(home2, "sub")))
+	nestedStore := filepath.Join(home2, "sub", "cairns")
+	_, err := ownCall(nestedStore, "nexus-1", "", map[string]any{"action": "open"})
+	require.Error(t, err)
+	_, err = os.Stat(filepath.Join(outside, "cairns"))
+	require.True(t, os.IsNotExist(err))
+
+	// 3. Symlinked .md note (flat or under sessions/) inside <ai_home>/cairns.
+	home3 := t.TempDir()
+	store3 := filepath.Join(home3, "cairns")
+	_, err = ownCall(store3, "nexus-1", "", map[string]any{"action": "append", "entry": "ok", "text": "harbor brass lantern"})
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(secret, filepath.Join(store3, "leak.md")))
+	for _, args := range []map[string]any{
+		{"action": "search", "query": "secret token alpha"},
+		{"action": "document-search", "query": "secret"},
+		{"action": "stats"},
+		{"action": "check", "text": "Private host secret token alpha."},
+		{"action": "verify"},
+		{"action": "index"},
+		{"action": "receipt", "entry": "x"},
+	} {
+		// Force receipt check on flat "leak" too.
+		if args["action"] == "receipt" {
+			args = map[string]any{"action": "receipt", "entry": "a1"}
+			_, err = ownCall(store3, "leak", "", args)
+		} else {
+			_, err = ownCall(store3, "nexus-1", "", args)
+		}
+		require.Error(t, err, args["action"])
+	}
+
+	// 4. Symlinked entries/ entry JSON inside <ai_home>/cairns.
+	home4 := t.TempDir()
+	store4 := filepath.Join(home4, "cairns")
+	_, err = ownCall(store4, "nexus-1", "", map[string]any{"action": "append", "entry": "ok", "text": "harbor brass lantern"})
+	require.NoError(t, err)
+	require.NoError(t, os.Symlink(secretJSON, filepath.Join(store4, "entries", "nexus-1", "leak.json")))
+	for _, args := range []map[string]any{
+		{"action": "search", "query": "secret"},
+		{"action": "document-search", "query": "secret"},
+		{"action": "stats"},
+		{"action": "index"},
+		{"action": "receipt", "entry": "leak"},
+	} {
+		_, err = ownCall(store4, "nexus-1", "", args)
+		require.Error(t, err, args["action"])
+	}
+
+	// 5. Symlinked log.jsonl and symlinked sessions/ inside <ai_home>/cairns.
+	home5 := t.TempDir()
+	store5 := filepath.Join(home5, "cairns")
+	require.NoError(t, os.MkdirAll(store5, 0o700))
+	require.NoError(t, os.Symlink(secretLog, filepath.Join(store5, "log.jsonl")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(store5, "sessions")))
+	for _, args := range []map[string]any{
+		{"action": "open"},
+		{"action": "append", "entry": "e1", "text": "payload"},
+		{"action": "index"},
+		{"action": "search", "query": "payload"},
+	} {
+		_, err = ownCall(store5, "nexus-1", "", args)
+		require.Error(t, err, args["action"])
+	}
+	gotLog, err := os.ReadFile(secretLog)
+	require.NoError(t, err)
+	require.Equal(t, "untouched\n", string(gotLog))
+
+	// 6. Own store supplied-corpus inspection uses os.TempDir(), never writing under AI home.
+	home6 := t.TempDir()
+	store6 := filepath.Join(home6, "cairns")
+	_, err = ownCall(store6, "nexus-1", "", map[string]any{"action": "append", "entry": "ok", "text": "ok"})
+	require.NoError(t, err)
+	if os.Geteuid() != 0 {
+		require.NoError(t, os.Chmod(home6, 0o555))
+		defer os.Chmod(home6, 0o755)
+		out, err := ownCall(store6, "nexus-1", "", map[string]any{
+			"action": "stats",
+			"files":  map[string]string{"note.md": "# N\n\nBody with words.\n"},
+		})
+		require.NoError(t, err)
+		require.Contains(t, out, "STATS OK")
+	}
+}

@@ -141,6 +141,26 @@ export function nativeBusTool(send: NativeSend, legacy?: ReturnType<typeof busSe
         });
 }
 
+export function busErrorWords(stderr: string): string {
+    for (const raw of stderr.split(/\r?\n/)) {
+        if (!raw.startsWith('nova-bus') && !raw.startsWith('nova-secrets') && !raw.startsWith('SEND FAILED')) continue;
+        let clean = '';
+        for (const ch of raw) {
+            const code = ch.charCodeAt(0);
+            clean += (code < 0x20 || code === 0x7f) ? ' ' : ch;
+        }
+        clean = clean.slice(0, 200).trim();
+        if (clean) return clean;
+    }
+    return '';
+}
+
+export function busSendFailureText(code: number | null, signal: NodeJS.Signals | null, stderr: string): string {
+    const words = busErrorWords(stderr);
+    const detail = words || (signal ? `nova-bus send stopped by ${signal}` : `nova-bus send exited ${code ?? 'unknown'} (transient failure)`);
+    return `Bus send failed: ${detail}. Send it again shortly.`;
+}
+
 export function busSendTool(grant: string) {
     const parts = grant.split('@');
     const [ai, endpoint] = parts;
@@ -158,13 +178,15 @@ export function busSendTool(grant: string) {
                     ...(reply_to ? ['--re', reply_to] : []), '--', subject, '-'], {
                     cwd: home, env: {HOME: home, PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin',
                         NOVA_BUS_USER: 'bus', NOVA_BUS_REDIS: endpoint}, timeout: 15000,
-                    stdio: ['pipe', 'pipe', 'ignore']});
+                    stdio: ['pipe', 'pipe', 'pipe']});
                 let output = '';
+                let stderr = '';
                 child.stdout.on('data', (chunk: Buffer) => { output = (output + chunk.toString()).slice(-4096); });
-                child.once('error', reject);
-                child.once('close', code => {
+                child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-4096); });
+                child.once('error', err => { reject(new Error(`Bus send could not start (${err.message}). Send it again shortly.`)); });
+                child.once('close', (code, signal) => {
                     if (code === 0) resolve(output.trim());
-                    else reject(new Error('Send returned no receipt. Check bus presence for the sender and recipient.'));
+                    else reject(new Error(busSendFailureText(code, signal, stderr)));
                 });
                 child.stdin.on('error', () => { /* close supplies the authoritative command result */ });
                 child.stdin.end(body + '\n');

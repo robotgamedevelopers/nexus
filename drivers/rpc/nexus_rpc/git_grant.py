@@ -130,6 +130,51 @@ def socket_root(given, environ=None, shared=None):
 
 
 SOCKET_ROOT = socket_root(os.environ.get("NEXUS_SOCKET_ROOT"))
+CODEX_SOCKET_ROOT_MAX = 52
+
+
+def _ensure_private_dir(path):
+    """Ensure `path` is a real non-symlink directory owned by this user with mode 0700."""
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise ValueError(f"Codex socket directory {str(path)!r} is not a real directory: {error}") from error
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid():
+            raise ValueError(f"Codex socket directory {str(path)!r} is not owned by this user (uid {os.getuid()})")
+        if (info.st_mode & 0o777) != 0o700:
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+
+
+def codex_socket_root(environ=None, home=None):
+    """Socket root for Codex's GitGrant: a configured NEXUS_SOCKET_ROOT outside /tmp and /var/tmp, or ~/.nexus/git.
+
+    Codex's macOS Seatbelt profile denies /tmp/** and /private/var/tmp/** with glob rules that override specific grants,
+    so Codex's GitGrant cannot live under /var/tmp. ~/.nexus carries only a plain "none", so specific "read" entries on
+    ~/.nexus/git/nexus-git-* win while staying within unix socket sun_path limits (< 104 bytes)."""
+    env = os.environ if environ is None else environ
+    given = env.get("NEXUS_SOCKET_ROOT")
+    if given:
+        candidate = socket_root(given, environ=env)
+        real = Path(candidate).resolve()
+        tmp_roots = {Path(p).resolve() for p in ("/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp")}
+        if not any(real == root or real.is_relative_to(root) for root in tmp_roots):
+            return candidate
+    base_home = (Path(home) if home is not None else Path.home()).resolve()
+    nexus_dir = base_home / ".nexus"
+    git_dir = nexus_dir / "git"
+    if len(str(git_dir)) > CODEX_SOCKET_ROOT_MAX:
+        return SOCKET_ROOT
+    _ensure_private_dir(nexus_dir)
+    _ensure_private_dir(git_dir)
+    return str(git_dir)
 
 
 def _install_helper(directory):

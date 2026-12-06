@@ -7265,7 +7265,7 @@ struct Builder {
         label(body, askLine(*asking), line);
         const bool enter = uiKey(body, view.windowApp.surface.keys.confirm);
         PrKitTextField field{};
-        field.key = prHashString(sv("secret-field"), 0);
+        field.key = prHashString(sv("secret-field"), asking->id);
         const std::string_view typed = view.secrets->typed();
         field.text = sv(typed);
         field.inputKind = PrAppTextInputKind_Password;

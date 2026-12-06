@@ -153,6 +153,7 @@ func truncate(s string, n int) string {
 
 type roots struct {
 	root, exclude multi
+	noSymlinks    bool
 }
 
 func badGlob(g string) bool {
@@ -178,9 +179,17 @@ func (r *roots) load(root string) (files []string, texts map[string]string, size
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	var rs *rootStore
+	if r.noSymlinks {
+		rs, err = openRootStore(root, false, false)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		defer rs.close()
+	}
 	texts = map[string]string{}
 	for _, f := range files {
-		raw, err := readFile(root, f)
+		raw, err := readFileIn(rs, root, f)
 		if err != nil {
 			return nil, nil, 0, &fileError{root, f, err}
 		}
@@ -192,11 +201,33 @@ func (r *roots) load(root string) (files []string, texts map[string]string, size
 
 // walk lists what memory reads under root, as sorted slash paths: the markdown notes, and the
 // entry files of any store in the tree (a store's sessions/<session>.md is not a note). It skips .git and
-// excluded paths. A root, note or entry that is a symlink is read through it; a linked directory below the root is not walked.
+// excluded paths. When noSymlinks is false (CLI memory), symlinked roots/notes/entries are followed;
+// when noSymlinks is true (mcp-call), any symlink in the tree is refused.
 func (r *roots) walk(root string) (notes, entries []string, err error) {
-	dir, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return nil, nil, err
+	var dir string
+	var rs *rootStore
+	if r.noSymlinks {
+		info, lerr := os.Lstat(root)
+		if lerr != nil {
+			return nil, nil, lerr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, nil, fmt.Errorf("%w: %s", errSymlink, root)
+		}
+		if !info.IsDir() {
+			return nil, nil, fmt.Errorf("%s is not a directory", root)
+		}
+		dir = filepath.Clean(root)
+		rs, err = openRootStore(dir, false, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer rs.close()
+	} else {
+		dir, err = filepath.EvalSymlinks(root)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(dir, p)
@@ -212,9 +243,15 @@ func (r *roots) walk(root string) (notes, entries []string, err error) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
+		case r.noSymlinks && d.Type()&fs.ModeSymlink != 0:
+			return &fileError{root, rel, fmt.Errorf("%w: %s", errSymlink, rel)}
 		case d.IsDir() || !(d.Type().IsRegular() || d.Type()&fs.ModeSymlink != 0):
 		case strings.HasSuffix(rel, ".md"):
-			if !storeRecord(root, rel) {
+			isRec, rerr := storeRecordIn(rs, root, rel)
+			if rerr != nil {
+				return &fileError{root, rel, rerr}
+			}
+			if !isRec {
 				notes = append(notes, rel)
 			}
 		case entryRel(rel) != nil:
@@ -245,16 +282,26 @@ func entryRel(rel string) []string {
 	return []string{strings.Join(parts[:n-3], "/"), parts[n-2], id}
 }
 
-// storeRecord reports a store's readable record, <prefix>sessions/<session>.md
+// storeRecordIn reports a store's readable record, <prefix>sessions/<session>.md
 // beside an entries/ directory: its words are in the entries, so it is not a note.
-func storeRecord(root, rel string) bool {
+func storeRecordIn(rs *rootStore, root, rel string) (bool, error) {
 	dir, _ := path.Split(rel)
 	prefix, ok := strings.CutSuffix(dir, "sessions/")
 	if !ok {
-		return false
+		return false, nil
+	}
+	if rs != nil {
+		info, err := rs.lstat(path.Join(strings.TrimSuffix(prefix, "/"), "entries"))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		return info.IsDir(), nil
 	}
 	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(prefix), "entries"))
-	return err == nil && info.IsDir()
+	return err == nil && info.IsDir(), nil
 }
 
 // fileError is a file under a root that could not be read; the remedy excludes it.
@@ -265,8 +312,14 @@ type fileError struct {
 
 func (e *fileError) Error() string { return e.err.Error() }
 
-func readFile(root, rel string) (string, error) {
-	f, err := os.Open(filepath.Join(root, rel))
+func readFileIn(rs *rootStore, root, rel string) (string, error) {
+	var f *os.File
+	var err error
+	if rs != nil {
+		f, err = rs.openFile(filepath.ToSlash(rel), os.O_RDONLY, 0)
+	} else {
+		f, err = os.Open(filepath.Join(root, rel))
+	}
 	if err != nil {
 		return "", err
 	}
@@ -309,13 +362,21 @@ func (c *corpus) add(ch chunk, text string, min int) {
 func (r *roots) build() (*corpus, error) {
 	c := &corpus{df: map[string]int{}, post: map[string][]int{}, byClass: map[string]int{}}
 	for _, root := range r.root {
+		var rs *rootStore
+		if r.noSymlinks {
+			var rerr error
+			rs, rerr = openRootStore(root, false, false)
+			if rerr != nil {
+				return nil, fmt.Errorf("building the index over %s: %w", root, rerr)
+			}
+		}
 		notes, entries, err := r.walk(root)
 		for _, f := range append(slices.Clone(notes), entries...) {
 			if err != nil {
 				break
 			}
 			var raw string
-			if raw, err = readFile(root, f); err != nil {
+			if raw, err = readFileIn(rs, root, f); err != nil {
 				err = &fileError{root, f, err}
 				break
 			}
@@ -326,8 +387,27 @@ func (r *roots) build() (*corpus, error) {
 			if e := entryRel(f); e != nil {
 				var ef entryFile
 				store := filepath.Join(root, filepath.FromSlash(e[0]))
-				if json.Unmarshal([]byte(raw), &ef) != nil && regular(sessionFile(store, e[1])) {
-					if _, _, err := readEntry(store, e[1], e[2]); err != nil { // an entry of a store that does not decode is corrupt
+				var hasSession bool
+				if rs != nil {
+					var serr error
+					hasSession, serr = rs.regular(path.Join(e[0], "sessions", e[1]+".md"))
+					if serr != nil {
+						rs.close()
+						return nil, serr
+					}
+				} else {
+					hasSession = regular(sessionFile(store, e[1]))
+				}
+				if json.Unmarshal([]byte(raw), &ef) != nil && hasSession {
+					subRS, rerr := openRootStore(store, false, !r.noSymlinks)
+					if rerr != nil {
+						rs.close()
+						return nil, rerr
+					}
+					_, _, err := readEntryIn(subRS, e[1], e[2])
+					subRS.close()
+					if err != nil { // an entry of a store that does not decode is corrupt
+						rs.close()
 						return nil, err
 					}
 				}
@@ -349,8 +429,10 @@ func (r *roots) build() (*corpus, error) {
 			c.add(ch, strings.Repeat("\n", strings.Count(text[:end], "\n"))+text[end:], minTerms) // keep line numbers
 		}
 		if err != nil {
+			rs.close()
 			return nil, fmt.Errorf("building the index over %s: %w", root, err)
 		}
+		rs.close()
 	}
 	if len(c.chunks) == 0 {
 		return nil, fmt.Errorf("the corpus holds no indexable paragraph (a note's needs at least %d terms); point --root at notes or a store with words in it", minTerms)
@@ -430,6 +512,10 @@ func (c *corpus) printHits(w io.Writer, head, prefix string, hits []hit) {
 }
 
 func runMemory(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return runMemoryWith(args, stdin, stdout, stderr, false)
+}
+
+func runMemoryWith(args []string, stdin io.Reader, stdout, stderr io.Writer, noSymlinks bool) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		if len(args) == 0 {
 			return refused(stderr, "memory", "no verb given; the verbs are search, check, stats, verify", "nova-cairn help memory")
@@ -444,7 +530,7 @@ func runMemory(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	path := "memory " + verb
 	// Each verb takes only its own flags: any other is refused as unknown.
 	fs := flags()
-	var r roots
+	r := roots{noSymlinks: noSymlinks}
 	var coverage, front, exempt multi
 	channels, links, k, failMax := new(string), new(string), new(int), new(int)
 	fs.Var(&r.root, "root", "a directory to read, repeatable")
@@ -498,7 +584,14 @@ func runMemory(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return verify(&r, *links, coverage, front, exempt, *failMax, refuse, fail, stdout, stderr)
 	}
 	for _, root := range r.root {
-		if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+		var fi os.FileInfo
+		var err error
+		if noSymlinks {
+			fi, err = os.Lstat(root)
+		} else {
+			fi, err = os.Stat(root)
+		}
+		if err != nil || !fi.IsDir() || (noSymlinks && fi.Mode()&os.ModeSymlink != 0) {
 			return refused(stderr, path, fmt.Sprintf("--root %s is not a readable directory; name a directory of notes", root), shell("ls", "-ld", root))
 		}
 	}

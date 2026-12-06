@@ -24,6 +24,10 @@ const runFlags = `  --read <dir>          readable and executable, recursively. 
                         not exist. macOS: denied in the profile. Linux cannot take a
                         directory out of a grant, so a --deny inside any grant or
                         system root refuses the start (exit 125). Repeatable.
+  --deny-write <dir>    never writable, even inside a --write (keeps read access where
+                        granted). It need not exist. macOS: denied file-write* in the
+                        profile. Linux cannot take a directory out of a --write grant
+                        (refuses exit 125). Repeatable.
   --deny-sockets <dir>  no unix socket inside it is reachable, even inside a --write;
                         its files keep their grant. For a directory others share, such
                         as /tmp, where tmux's and the ssh agent's sockets are. It need
@@ -257,7 +261,7 @@ func beforeDashes(args []string) []string {
 }
 
 // usageReasons are the refusals that mean the invocation itself is malformed.
-var usageReasons = []string{"bad_flag", "bad_value", "no_command", "bad_read", "bad_write", "bad_net", "bad_gpu", "bad_env", "bad_deny", "bad_exec", "bad_dial"}
+var usageReasons = []string{"bad_flag", "bad_value", "no_command", "bad_read", "bad_write", "bad_net", "bad_gpu", "bad_env", "bad_deny", "bad_deny_write", "bad_exec", "bad_dial"}
 
 // malformedUse reports whether any refusal in bad is one of usageReasons.
 func malformedUse(bad []refusal) bool {
@@ -335,11 +339,11 @@ func parseArgs(args []string) (s spec, bad []refusal) {
 			continue
 		}
 		var dial []string
-		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--deny": &s.denies, "--deny-sockets": &s.denySockets, "--net-allow": &s.netAllow, "--env": &s.passEnv,
+		dst := map[string]*[]string{"--read": &s.reads, "--write": &s.writes, "--deny": &s.denies, "--deny-write": &s.denyWrites, "--deny-sockets": &s.denySockets, "--net-allow": &s.netAllow, "--env": &s.passEnv,
 			"--exec": &s.execs, "--net-tcp": &s.netTCP, "--dial-fd": &dial}[a]
 		switch {
 		case dst == nil:
-			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --deny --deny-sockets --net-deny --net-allow --net-tcp --exec --dial-fd --gpu --env", a))
+			bad = append(bad, refuse("bad_flag", "unknown flag %s; the flags are --read --write --deny --deny-write --deny-sockets --net-deny --net-allow --net-tcp --exec --dial-fd --gpu --env", a))
 		case i+1 >= len(args):
 			bad = append(bad, refuse("bad_flag", "%s wants a value", a))
 		case strings.HasPrefix(args[i+1], "--"):

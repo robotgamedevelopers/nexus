@@ -205,6 +205,30 @@ class RefreshCatalog(unittest.TestCase):
             self.assertIn("listed no models", str(raised.exception.code))
             self.assertFalse((root / ".nexus/server/catalogs/grok.json").exists())
 
+    def test_account_lock_times_out_when_lock_is_held(self):
+        import fcntl
+
+        async def exercise(lock_path):
+            with open(lock_path, "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    async with catalog.account_lock(lock_path, timeout=0.05):
+                        self.fail("expected TimeoutError while lock held")
+                finally:
+                    fcntl.flock(held, fcntl.LOCK_UN)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(TimeoutError):
+                asyncio.run(exercise(Path(tmp) / "provider.lock"))
+
+    def test_refresh_catalog_handles_missing_catalog_after_account_catalog(self):
+        with self.account("grok") as (root, _, fake):
+            catalog_dir = root / "missing-catalogs"
+            with mock.patch.object(refresh_catalog, "account_catalog", mock.AsyncMock(return_value="gemini-4-neon")):
+                with self.assertRaises(SystemExit) as raised:
+                    refresh_catalog.main(["grok", str(fake), "--account", "sample", "--catalog-dir", str(catalog_dir)])
+            self.assertIn("was not written", str(raised.exception.code))
+
 
 
 class PrivateFolders(unittest.TestCase):

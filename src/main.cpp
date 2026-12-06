@@ -161,7 +161,6 @@
 #include "sync/client.h"
 #include "sync/hub.h"
 #include "sync/mirror.h"
-#include "sync/wire.h"
 #endif
 
 #if defined(__APPLE__)
@@ -943,6 +942,10 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
     }
     a.host.keepTerminals();
     a.host.keepComposers();     // the last keys typed before a quit
+#if NEXUS_MACOS
+    stopForwarding(a.keyForward);
+    a.keyForward = nullptr;
+#endif
 #if defined(__APPLE__)
     a.reload.stop();
 #endif

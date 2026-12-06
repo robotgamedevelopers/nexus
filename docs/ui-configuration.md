@@ -496,13 +496,11 @@ checks every row of this table with the setting on and off for Linux and Windows
 | `connect_sign_out` | `"Connect to the nexus server to log out."` |
 | `enable_sign_out` | `"Enable the sign_out operation in the client prompt policy to use /logout."` |
 | `combined_message_limit` | `"The combined message exceeds 32 KB. Shorten the current line before adding it."` |
-| `logout_needs_sign_in` | `"{ai} will ask you to sign in."` |
 | `account_switch_pending` | `"{ai} has no accounts on this server, or a switch is on its way."` |
 | `account_title` | `"Account"` |
 | `sign_in_title` | `"Sign in"` |
 | `sign_out_title` | `"Sign out"` |
 | `cancel` | `"Cancel"` |
-| `logout_confirmation` | `"Log {ai} out of {account}? This deletes its saved login."` |
 | `logout_failed` | `"Could not log out. Your account is unchanged."` |
 | `session_new_prompt` | `"Let's begin"` (the prompt the window sends by itself to a session Command-N made, first, as if typed and sent: it goes to the AI only, never shown in the window, and names no session; `""` sends nothing) |
 | `session_unnamed` | `"new session"` (the name a session has in its AI's session menu until it has one: the person's `/name`, the harness's, or the person's first typed prompt) |

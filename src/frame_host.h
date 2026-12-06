@@ -96,6 +96,7 @@ public:
     std::function<Binding()> activeVault;
     bool openVault(std::string_view action, std::string_view name) override;
     void closeVault();
+    void lock() { closeVault(); prompt.lost(); }
     const SecretAsk* showing() override;
     std::string_view typed() override;
     void type(std::string_view text) override;
