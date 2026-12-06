@@ -193,6 +193,10 @@ public:
             in_out_geom.width_px = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(r.size.width * s));
             in_out_geom.height_px = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(r.size.height * s));
             in_out_geom.scale = s; in_out_geom.focused = window_.isKeyWindow != NO;
+            if (@available(macOS 12.0, *)) {
+                const NSEdgeInsets ins = window_.contentView.safeAreaInsets;
+                in_out_geom.safe_area = {static_cast<float>(ins.top), static_cast<float>(ins.left), static_cast<float>(ins.bottom), static_cast<float>(ins.right)};
+            }
             while (out_count < cap) {
                 NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:nil inMode:NSDefaultRunLoopMode dequeue:YES];
                 if (!ev) break;

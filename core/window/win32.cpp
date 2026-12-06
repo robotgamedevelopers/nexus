@@ -223,6 +223,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         WindowEvent we{};
         we.kind = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) ? interface::InputKind::key_down : interface::InputKind::key_up;
         we.modifiers = current_win32_mods(); we.key_code = static_cast<std::uint32_t>(wp); we.key_sym = static_cast<std::uint32_t>(wp);
+        if (we.kind == interface::InputKind::key_down) we.repeated = (lp & (static_cast<LPARAM>(1) << 30)) != 0;
         self->queue_from_wndproc(we);
     } else if (self && msg == WM_CHAR && wp >= 0x20u && wp < 0x80u) {
         WindowEvent we{}; we.kind = interface::InputKind::text; we.modifiers = current_win32_mods();

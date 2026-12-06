@@ -17,6 +17,13 @@ bool is_valid_dim(std::uint32_t w, std::uint32_t h) noexcept {
 bool surface_matches_window(const SurfaceDesc& d, const WindowGeometry& g) noexcept {
     return d.width_px == g.width_px && d.height_px == g.height_px;
 }
+bool safe_area_changed(const SafeAreaInsets& a, const SafeAreaInsets& b) noexcept {
+    return a.top != b.top || a.right != b.right || a.bottom != b.bottom || a.left != b.left;
+}
+bool layout_geometry_changed(const WindowGeometry& a, const WindowGeometry& b) noexcept {
+    return a.width_px != b.width_px || a.height_px != b.height_px || a.scale != b.scale ||
+           safe_area_changed(a.safe_area, b.safe_area);
+}
 std::uint32_t normalize_mods(std::uint32_t m) noexcept { return m & ~interface::mod::caps_lock; }
 
 }  // namespace
@@ -73,14 +80,16 @@ void to_interface_input(const WindowEvent& src, interface::Input& dst) noexcept 
 Presenter::Presenter(TraceObserver* observer) : observer_(observer) {}
 Presenter::~Presenter() { close(); }
 
-Status Presenter::open(const WindowOptions& opts) {
+Status Presenter::open(const WindowOptions& opts) { return open_with_host(opts, nullptr); }
+
+Status Presenter::open_with_host(const WindowOptions& opts, std::unique_ptr<BackendHost> host) {
     close();
     Status st = validate_geometry(opts.initial);
     if (!st.ok()) return st;
     if (!is_valid_dim(opts.rescue_width_px, opts.rescue_height_px)) return Status{Code::invalid, 0, "window open: invalid rescue dimensions"};
     opts_ = opts;
     geom_ = opts.initial;
-    host_ = opts.headless ? make_headless_backend_host() : make_backend_host();
+    host_ = host ? std::move(host) : (opts.headless ? make_headless_backend_host() : make_backend_host());
     if (!host_) return Status{Code::os, 0, "window open: backend alloc failed"};
     st = host_->open(opts_, geom_);
     if (!st.ok()) { host_.reset(); return st; }
@@ -88,7 +97,7 @@ Status Presenter::open(const WindowOptions& opts) {
     if (!st.ok()) { host_->close(); host_.reset(); return st; }
 
     open_ = true;
-    active_owner_ = presented_owner_ = pending_owner_ = 0;
+    active_owner_ = presented_owner_ = pending_owner_ = pre_rescue_owner_ = 0;
     presented_frame_ = frame_counter_ = commit_seq_ = switch_count_ = rescue_intercept_count_ = 0;
     presented_w_ = presented_h_ = suppressed_code_ = suppressed_sym_ = 0;
     presented_kind_ = interface::SurfaceKind::shm;
@@ -105,6 +114,8 @@ void Presenter::close() {
     release_stream(rescue_stream_);
     if (host_) { host_->close(); host_.reset(); }
     open_ = false;
+    active_owner_ = presented_owner_ = pending_owner_ = pre_rescue_owner_ = 0;
+    rescue_active_ = swap_pending_ = stretched_ = false;
 }
 
 BackendKind Presenter::backend() const noexcept { return host_ ? host_->kind() : BackendKind::headless; }
@@ -132,7 +143,7 @@ Presenter::OwnerStream* Presenter::alloc_stream(OwnerId owner) {
     for (std::size_t i = 0; i < 2; ++i) if (streams_[i].owner == 0) { streams_[i].owner = owner; streams_[i].alive = true; return &streams_[i]; }
     for (int pass = 0; pass < 2; ++pass) {
         for (std::size_t i = 0; i < 2; ++i) {
-            if (streams_[i].owner != presented_owner_ && streams_[i].owner != active_owner_ && (pass == 1 || !streams_[i].alive)) {
+            if (streams_[i].owner != presented_owner_ && streams_[i].owner != active_owner_ && streams_[i].owner != pre_rescue_owner_ && (pass == 1 || !streams_[i].alive)) {
                 release_stream(streams_[i]);
                 streams_[i].owner = owner; streams_[i].alive = true;
                 return &streams_[i];
@@ -178,19 +189,20 @@ Status Presenter::set_geometry(const WindowGeometry& geom) {
     if (!open_) return Status{Code::closed, 0, "set_geometry: window not open"};
     Status st = validate_geometry(geom);
     if (!st.ok()) return st;
-    const bool dim_changed = geom.width_px != geom_.width_px || geom.height_px != geom_.height_px || geom.scale != geom_.scale;
-    geom_ = geom;
+    const bool layout_changed = layout_geometry_changed(geom, geom_);
+    bool next_stretched = stretched_;
     if (presented_owner_ != 0) {
         const OwnerStream* ps = find_stream_const(presented_owner_);
         if (ps && ps->presented_idx >= 0) {
             const auto& slot = ps->ring[ps->presented_idx];
-            const bool want_stretch = !surface_matches_window(slot.desc, geom_);
-            stretched_ = want_stretch;
-            Status pst = host_->present_surface(slot.backing.get(), slot.desc, geom_, want_stretch);
+            next_stretched = (presented_owner_ != kRescueOwner) && !surface_matches_window(slot.desc, geom);
+            Status pst = host_->present_surface(slot.backing.get(), slot.desc, geom, next_stretched);
             if (!pst.ok()) return pst;
         }
     }
-    if (dim_changed) {
+    geom_ = geom;
+    stretched_ = next_stretched;
+    if (layout_changed) {
         WindowEvent ev{}; ev.kind = interface::InputKind::resize;
         ev.width_px = geom_.width_px; ev.height_px = geom_.height_px; ev.scale = geom_.scale; ev.focused = geom_.focused;
         enqueue_event(ev);
@@ -250,6 +262,32 @@ Status Presenter::commit_stream_slot(OwnerStream& stream, bool& out_stretched) {
     return Status{};
 }
 
+Status Presenter::switch_presented_stream(OwnerStream& next, OwnerId next_owner) {
+    Status st = commit_stream_slot(next, stretched_);
+    if (!st.ok()) return st;
+    if (presented_owner_ != 0 && presented_owner_ != next_owner) {
+        if (OwnerStream* prev = find_stream(presented_owner_)) demote_presented(*prev);
+    }
+    active_owner_ = presented_owner_ = next_owner;
+    return Status{};
+}
+
+Status Presenter::refresh_presented_stream(OwnerStream& cur, bool layout_changed, bool switch_owner) {
+    if (cur.ready_idx >= 0) {
+        return switch_owner ? switch_presented_stream(cur, cur.owner) : commit_stream_slot(cur, stretched_);
+    }
+    if (cur.presented_idx >= 0) {
+        const auto& slot = cur.ring[cur.presented_idx];
+        const bool want_stretch = !surface_matches_window(slot.desc, geom_);
+        if (want_stretch != stretched_ || layout_changed) {
+            Status hst = host_->present_surface(slot.backing.get(), slot.desc, geom_, want_stretch);
+            if (!hst.ok()) return hst;
+            stretched_ = want_stretch;
+        }
+    }
+    return Status{};
+}
+
 Status Presenter::submit_surface(OwnerId owner, const SurfaceDesc& desc, const std::uint8_t* rgba_pixels, platform::Handle native_handle) {
     if (!open_) return Status{Code::closed, 0, "submit_surface: window not open"};
     if (owner == kRescueOwner) return Status{Code::invalid, 0, "submit_surface: reserved rescue owner"};
@@ -284,12 +322,9 @@ Status Presenter::rollback_to(OwnerId fallback_owner) {
     if (!open_) return Status{Code::closed, 0, "rollback_to: window not open"};
     OwnerStream* fb = find_stream(fallback_owner);
     if (!fb || !fb->has_ready_surface) return Status{Code::not_found, 0, "rollback_to: fallback has no surface"};
-    if (fb->ready_idx < 0 && fb->presented_idx >= 0) fb->ready_idx = fb->presented_idx;
-    if (auto* old = find_stream(presented_owner_)) if (old->owner != fallback_owner) demote_presented(*old);
-    rescue_active_ = swap_pending_ = false; pending_owner_ = 0;
-    active_owner_ = presented_owner_ = fallback_owner;
-    Status st = commit_stream_slot(*fb, stretched_);
+    Status st = switch_presented_stream(*fb, fallback_owner);
     if (!st.ok()) return st;
+    rescue_active_ = swap_pending_ = false; pending_owner_ = 0; pre_rescue_owner_ = 0;
     ++switch_count_;
     emit(TraceOp::rollback_owner, fallback_owner, presented_w_, presented_h_, stretched_);
     return Status{};
@@ -322,13 +357,13 @@ Status Presenter::enter_rescue_impl(bool emit_trace) {
         Status sst = submit_rescue_rgba(16u, 16u, 64u, fallback.data());
         if (!sst.ok()) return sst;
     }
-    if (presented_owner_ != 0 && presented_owner_ != kRescueOwner) {
-        if (auto* prev = find_stream(presented_owner_)) demote_presented(*prev);
-    }
-    rescue_active_ = true; active_owner_ = presented_owner_ = kRescueOwner;
-    if (rescue_stream_.ready_idx < 0) rescue_stream_.ready_idx = rescue_stream_.presented_idx;
-    Status st = commit_stream_slot(rescue_stream_, stretched_);
+    const OwnerId prior_owner = rescue_active_ ? pre_rescue_owner_
+        : ((presented_owner_ != 0 && presented_owner_ != kRescueOwner) ? presented_owner_
+            : (active_owner_ != kRescueOwner ? active_owner_ : 0));
+    Status st = switch_presented_stream(rescue_stream_, kRescueOwner);
     if (!st.ok()) return st;
+    pre_rescue_owner_ = prior_owner;
+    rescue_active_ = true;
     if (emit_trace) emit(TraceOp::commit_frame, kRescueOwner, presented_w_, presented_h_, true);
     return Status{};
 }
@@ -340,14 +375,9 @@ Status Presenter::exit_rescue_impl(OwnerId recovered_owner, bool emit_trace) {
     if (recovered_owner == kRescueOwner) return Status{Code::invalid, 0, "exit_rescue: owner must be non-zero"};
     OwnerStream* st = find_stream(recovered_owner);
     if (!st || !st->has_ready_surface) return Status{Code::not_found, 0, "exit_rescue: owner has no ready surface"};
-    if (st->ready_idx < 0 && st->presented_idx >= 0) st->ready_idx = st->presented_idx;
-    if (presented_owner_ != 0 && presented_owner_ != recovered_owner) {
-        if (auto* prev = find_stream(presented_owner_)) demote_presented(*prev);
-    }
-    rescue_active_ = swap_pending_ = false; pending_owner_ = 0;
-    active_owner_ = presented_owner_ = recovered_owner;
-    Status pst = commit_stream_slot(*st, stretched_);
+    Status pst = switch_presented_stream(*st, recovered_owner);
     if (!pst.ok()) return pst;
+    rescue_active_ = swap_pending_ = false; pending_owner_ = 0; pre_rescue_owner_ = 0;
     if (emit_trace) emit(TraceOp::exit_rescue, recovered_owner, presented_w_, presented_h_, stretched_);
     return Status{};
 }
@@ -363,24 +393,26 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
     WindowGeometry pg = geom_;
     Status pst = host_->poll_events(polled.data(), polled.size(), n_polled, pg);
     if (!pst.ok()) return pst;
-    if (validate_geometry(pg).ok() && (pg.width_px != geom_.width_px || pg.height_px != geom_.height_px ||
-                                       pg.scale != geom_.scale || pg.focused != geom_.focused)) {
-        const bool dim_changed = pg.width_px != geom_.width_px || pg.height_px != geom_.height_px || pg.scale != geom_.scale;
-        geom_ = pg;
-        if (dim_changed) {
-            WindowEvent rev{}; rev.kind = interface::InputKind::resize;
-            rev.width_px = geom_.width_px; rev.height_px = geom_.height_px; rev.scale = geom_.scale; rev.focused = geom_.focused;
-            enqueue_event(rev);
+    bool layout_changed = false;
+    if (validate_geometry(pg).ok()) {
+        layout_changed = layout_geometry_changed(pg, geom_);
+        if (layout_changed || pg.focused != geom_.focused) {
+            geom_ = pg;
+            if (layout_changed) {
+                WindowEvent rev{}; rev.kind = interface::InputKind::resize;
+                rev.width_px = geom_.width_px; rev.height_px = geom_.height_px; rev.scale = geom_.scale; rev.focused = geom_.focused;
+                enqueue_event(rev);
+            }
         }
     }
     for (std::size_t i = 0; i < n_polled; ++i) enqueue_event(polled[i]);
 
     if (rescue_active_) {
-        active_owner_ = presented_owner_ = kRescueOwner;
         if (rescue_stream_.has_ready_surface || rescue_stream_.presented_idx >= 0) {
-            if (rescue_stream_.ready_idx < 0) rescue_stream_.ready_idx = rescue_stream_.presented_idx;
-            Status cst = commit_stream_slot(rescue_stream_, stretched_);
+            Status cst = switch_presented_stream(rescue_stream_, kRescueOwner);
             if (!cst.ok()) return cst;
+        } else {
+            active_owner_ = presented_owner_ = kRescueOwner;
         }
     } else if (swap_pending_) {
         OwnerStream* cand = find_stream(pending_owner_);
@@ -390,28 +422,16 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
             swap_pending_ = false; pending_owner_ = 0; blank_on_swap_ = true;
             host_->clear_surface();
         } else if (cand && cand->alive && cand->has_ready_surface && (cand->ready_idx >= 0 || cand->presented_idx >= 0)) {
-            if (cand->ready_idx < 0) cand->ready_idx = cand->presented_idx;
-            if (auto* prev = find_stream(presented_owner_)) if (prev->owner != cand->owner) demote_presented(*prev);
-            active_owner_ = presented_owner_ = cand->owner; pending_owner_ = 0; swap_pending_ = false; ++switch_count_;
-            Status cst = commit_stream_slot(*cand, stretched_);
+            Status cst = switch_presented_stream(*cand, cand->owner);
             if (!cst.ok()) return cst;
+            pending_owner_ = 0; swap_pending_ = false; ++switch_count_;
         } else if (OwnerStream* cur = find_stream(presented_owner_)) {
-            if (cur->ready_idx >= 0) { Status cst = commit_stream_slot(*cur, stretched_); if (!cst.ok()) return cst; }
+            Status cst = refresh_presented_stream(*cur, layout_changed, false);
+            if (!cst.ok()) return cst;
         }
     } else if (OwnerStream* cur = find_stream(presented_owner_ != 0 ? presented_owner_ : active_owner_)) {
-        if (cur->ready_idx >= 0) {
-            active_owner_ = presented_owner_ = cur->owner;
-            Status cst = commit_stream_slot(*cur, stretched_);
-            if (!cst.ok()) return cst;
-        } else if (cur->presented_idx >= 0) {
-            const auto& slot = cur->ring[cur->presented_idx];
-            const bool want_stretch = !surface_matches_window(slot.desc, geom_);
-            if (want_stretch != stretched_) {
-                stretched_ = want_stretch;
-                Status hst = host_->present_surface(slot.backing.get(), slot.desc, geom_, stretched_);
-                if (!hst.ok()) return hst;
-            }
-        }
+        Status cst = refresh_presented_stream(*cur, layout_changed, true);
+        if (!cst.ok()) return cst;
     }
 
     out_tick = {frame_counter_, geom_.width_px, geom_.height_px,
@@ -446,19 +466,32 @@ bool Presenter::pop_input(interface::Message& scratch_msg, OwnerId& out_target, 
             }
             if (ev.kind == interface::InputKind::key_down) {
                 suppress_rescue_release_ = true; suppressed_code_ = ev.key_code; suppressed_sym_ = ev.key_sym;
-                ++rescue_intercept_count_; out_is_rescue_toggle = true;
-                OwnerId toggle_target = kRescueOwner;
-                if (!rescue_active_) { if (!enter_rescue_impl(false).ok()) return false; }
-                else if (presented_owner_ == kRescueOwner) {
-                    OwnerStream* back = nullptr;
-                    for (std::size_t i = 0; i < 2; ++i) {
-                        if (streams_[i].owner != 0 && streams_[i].has_ready_surface && streams_[i].alive) { back = &streams_[i]; break; }
+                if (ev.repeated) continue;
+                ++rescue_intercept_count_;
+                if (!rescue_active_) {
+                    if (!enter_rescue_impl(false).ok()) {
+                        emit(TraceOp::input_event, active_owner_, 0, 0, true);
+                        continue;
                     }
-                    if (back) { if (!exit_rescue_impl(back->owner, false).ok()) return false; toggle_target = back->owner; }
+                    out_is_rescue_toggle = true;
+                    emit(TraceOp::input_event, kRescueOwner, 0, 0, true);
+                    return false;
                 }
-                emit(TraceOp::input_event, toggle_target, 0, 0, true);
-                return false;
+                if (presented_owner_ == kRescueOwner && pre_rescue_owner_ != 0) {
+                    OwnerStream* back = find_stream(pre_rescue_owner_);
+                    if (back && back->alive && back->has_ready_surface && (back->ready_idx >= 0 || back->presented_idx >= 0)) {
+                        const OwnerId target_owner = back->owner;
+                        if (exit_rescue_impl(target_owner, false).ok()) {
+                            out_is_rescue_toggle = true;
+                            emit(TraceOp::input_event, target_owner, 0, 0, true);
+                            return false;
+                        }
+                    }
+                }
+                emit(TraceOp::input_event, rescue_active_ ? kRescueOwner : active_owner_, 0, 0, true);
+                continue;
             }
+            if (ev.kind == interface::InputKind::key_up) suppress_rescue_release_ = false;
             continue;
         }
         if (suppress_rescue_release_) {

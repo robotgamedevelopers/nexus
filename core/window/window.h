@@ -107,6 +107,7 @@ public:
     Presenter& operator=(const Presenter&) = delete;
 
     Status open(const WindowOptions& opts);
+    Status open_with_host(const WindowOptions& opts, std::unique_ptr<BackendHost> host);
     void close();
     bool is_open() const noexcept { return open_; }
     BackendKind backend() const noexcept;
@@ -152,6 +153,8 @@ private:
     OwnerStream* alloc_stream(OwnerId owner);
     Status write_stream_slot(OwnerStream& stream, const SurfaceDesc& desc, const std::uint8_t* rgba_pixels, platform::Handle native_handle);
     Status commit_stream_slot(OwnerStream& stream, bool& out_stretched);
+    Status switch_presented_stream(OwnerStream& next, OwnerId next_owner);
+    Status refresh_presented_stream(OwnerStream& cur, bool layout_changed, bool switch_owner);
     void demote_presented(OwnerStream& stream) noexcept;
     void release_stream(OwnerStream& stream) noexcept;
     void enqueue_event(const WindowEvent& ev) noexcept;
@@ -166,7 +169,7 @@ private:
     bool open_ = false;
     OwnerStream streams_[2]{};
     OwnerStream rescue_stream_{};
-    OwnerId active_owner_ = 0, presented_owner_ = 0, pending_owner_ = 0;
+    OwnerId active_owner_ = 0, presented_owner_ = 0, pending_owner_ = 0, pre_rescue_owner_ = 0;
     std::uint64_t presented_frame_ = 0, frame_counter_ = 0, commit_seq_ = 0, switch_count_ = 0, rescue_intercept_count_ = 0;
     std::uint32_t presented_w_ = 0, presented_h_ = 0, suppressed_code_ = 0, suppressed_sym_ = 0;
     interface::SurfaceKind presented_kind_ = interface::SurfaceKind::shm;

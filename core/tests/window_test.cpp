@@ -18,6 +18,7 @@
 #endif
 
 #include "check.h"
+#include "window/internal.h"
 #include "window/window.h"
 
 namespace iface = nexus::core::interface;
@@ -60,6 +61,72 @@ std::vector<std::uint8_t> solid_rgba(std::uint32_t w, std::uint32_t h,
         out[i + 0u] = r; out[i + 1u] = g; out[i + 2u] = b; out[i + 3u] = a;
     }
     return out;
+}
+
+struct FaultControl {
+    bool fail_present = false;
+    bool inject_geom = false;
+    win::WindowGeometry next_geom{};
+};
+
+class MockBackendHost final : public win::BackendHost {
+public:
+    MockBackendHost(std::unique_ptr<win::BackendHost> inner, FaultControl* ctrl)
+        : inner_(std::move(inner)), ctrl_(ctrl) {}
+    win::BackendKind kind() const noexcept override { return inner_->kind(); }
+    bool has_native_display() const noexcept override { return inner_->has_native_display(); }
+    win::Status open(const win::WindowOptions& opts, win::WindowGeometry& in_out_geom) override {
+        return inner_->open(opts, in_out_geom);
+    }
+    void close() override { inner_->close(); }
+    win::Status upload_surface(std::unique_ptr<win::SurfaceBacking>& backing, const win::SurfaceDesc& desc,
+                               const std::uint8_t* rgba_pixels, platform::Handle native_handle) override {
+        return inner_->upload_surface(backing, desc, rgba_pixels, std::move(native_handle));
+    }
+    win::Status present_surface(const win::SurfaceBacking* backing, const win::SurfaceDesc& desc,
+                                const win::WindowGeometry& geom, bool stretch) override {
+        if (ctrl_ && ctrl_->fail_present) return win::Status{win::Code::os, 0, "injected present failure"};
+        return inner_->present_surface(backing, desc, geom, stretch);
+    }
+    void clear_surface() noexcept override { inner_->clear_surface(); }
+    win::Status poll_events(win::WindowEvent* out, std::size_t cap, std::size_t& out_count,
+                            win::WindowGeometry& in_out_geom) override {
+        win::Status st = inner_->poll_events(out, cap, out_count, in_out_geom);
+        if (st.ok() && ctrl_ && ctrl_->inject_geom) {
+            in_out_geom = ctrl_->next_geom;
+            ctrl_->inject_geom = false;
+        }
+        return st;
+    }
+    win::Status readback(const win::SurfaceBacking* backing, const win::SurfaceDesc& desc,
+                         std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) override {
+        return inner_->readback(backing, desc, out_w, out_h, out_rgba);
+    }
+
+private:
+    std::unique_ptr<win::BackendHost> inner_;
+    FaultControl* ctrl_;
+};
+
+win::WindowEvent make_rescue_chord(iface::InputKind kind, bool repeated = false) {
+    win::WindowEvent ev{};
+    ev.kind = kind;
+    ev.modifiers = iface::mod::super | iface::mod::control | iface::mod::shift;
+    ev.key_code = win::mac_keycode_for_ascii('R');
+    ev.key_sym = 'R';
+    ev.repeated = repeated;
+    return ev;
+}
+
+win::OwnerId pop_one_normal_target(win::Presenter& p, iface::Message& scratch) {
+    win::WindowEvent ev{};
+    ev.kind = iface::InputKind::key_down;
+    ev.key_sym = 'k';
+    if (!p.inject_event(ev).ok()) return 9999;
+    win::OwnerId target = 9999;
+    bool tog = true;
+    if (!p.pop_input(scratch, target, tog) || tog) return 9999;
+    return target;
 }
 
 iface::SurfaceKind native_kind_for_os() {
@@ -430,11 +497,240 @@ void test_zero_alloc_10000_frames_240hz() {
 
 }  // namespace
 
+void test_present_failure_atomicity() {
+    phase("test_present_failure_atomicity");
+    FaultControl ctrl;
+    win::Presenter p;
+    win::WindowOptions opts;
+    opts.headless = true;
+    opts.initial = {16, 16, 1.0f, {}, true};
+    CHECK_OK(p.open_with_host(opts, std::make_unique<MockBackendHost>(win::make_headless_backend_host(), &ctrl)));
+    CHECK_OK(p.activate_initial(1));
+
+    auto px_a = solid_rgba(16, 16, 0xAAu, 0x10u, 0x20u, 0xFFu);
+    auto px_b = solid_rgba(16, 16, 0x10u, 0xBBu, 0x30u, 0xFFu);
+    auto px_r = solid_rgba(16, 16, 0xF0u, 0x70u, 0x10u, 0xFFu);
+    iface::Message scratch;
+    scratch.input.text.reserve(win::kInputTextMaxBytes);
+    iface::FrameTick tick{};
+    std::uint32_t rw = 0, rh = 0;
+    std::vector<std::uint8_t> rb;
+
+    // Initial frame present failure keeps presented_owner at 0.
+    CHECK_OK(p.submit_surface(1, {1, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8}, px_a.data()));
+    ctrl.fail_present = true;
+    CHECK_REFUSED(p.tick_frame(tick), platform::Code::os);
+    CHECK(p.snapshot().presented_owner == 0 && p.snapshot().active_owner == 1);
+    ctrl.fail_present = false;
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(p.snapshot().presented_owner == 1 && p.snapshot().active_owner == 1);
+
+    // 1. Candidate swap failure in tick_frame preserves owner 1, frame, input routing, and pixels.
+    CHECK_OK(p.request_swap(2));
+    CHECK_OK(p.submit_surface(2, {2, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8}, px_b.data()));
+    ctrl.fail_present = true;
+    CHECK_REFUSED(p.tick_frame(tick), platform::Code::os);
+    {
+        const auto s = p.snapshot();
+        CHECK(s.active_owner == 1 && s.presented_owner == 1 && s.pending_owner == 2 && s.swap_pending && s.switch_count == 0);
+    }
+    CHECK(pop_one_normal_target(p, scratch) == 1);
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rb == px_a);
+    ctrl.fail_present = false;
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(p.snapshot().presented_owner == 2 && p.snapshot().active_owner == 2 && p.snapshot().switch_count == 1);
+
+    // 2. rollback_to failure preserves owner 2, switch_count, input routing, and pixels.
+    ctrl.fail_present = true;
+    CHECK_REFUSED(p.rollback_to(1), platform::Code::os);
+    {
+        const auto s = p.snapshot();
+        CHECK(s.active_owner == 2 && s.presented_owner == 2 && s.switch_count == 1);
+    }
+    CHECK(pop_one_normal_target(p, scratch) == 2);
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rb == px_b);
+
+    // 3. Rescue entry failure (both enter_rescue() and chord toggle) preserves owner 2 and pixels.
+    CHECK_OK(p.submit_rescue_rgba(16, 16, 64, px_r.data()));
+    CHECK_REFUSED(p.enter_rescue(), platform::Code::os);
+    CHECK(!p.snapshot().rescue_active && p.snapshot().active_owner == 2 && p.snapshot().presented_owner == 2);
+    CHECK(pop_one_normal_target(p, scratch) == 2);
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rb == px_b);
+
+    CHECK_OK(p.inject_event(make_rescue_chord(iface::InputKind::key_down)));
+    win::OwnerId tgt = 0; bool tog = false;
+    CHECK(!p.pop_input(scratch, tgt, tog));
+    CHECK(!tog && !p.snapshot().rescue_active && p.snapshot().presented_owner == 2);
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rb == px_b);
+
+    ctrl.fail_present = false;
+    CHECK_OK(p.enter_rescue());
+    CHECK(p.snapshot().rescue_active && p.snapshot().presented_owner == win::kRescueOwner);
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rb == px_r);
+
+    // 4. Rescue exit failure (both exit_rescue() and chord toggle) preserves rescue ownership and pixels.
+    ctrl.fail_present = true;
+    CHECK_REFUSED(p.exit_rescue(2), platform::Code::os);
+    CHECK(p.snapshot().rescue_active && p.snapshot().active_owner == win::kRescueOwner &&
+          p.snapshot().presented_owner == win::kRescueOwner);
+    CHECK(pop_one_normal_target(p, scratch) == win::kRescueOwner);
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rb == px_r);
+
+    CHECK_OK(p.inject_event(make_rescue_chord(iface::InputKind::key_down)));
+    CHECK(!p.pop_input(scratch, tgt, tog));
+    CHECK(!tog && p.snapshot().rescue_active && p.snapshot().presented_owner == win::kRescueOwner);
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rb == px_r);
+
+    ctrl.fail_present = false;
+    CHECK_OK(p.inject_event(make_rescue_chord(iface::InputKind::key_down)));
+    CHECK(!p.pop_input(scratch, tgt, tog));
+    CHECK(tog && !p.snapshot().rescue_active && p.snapshot().presented_owner == 2);
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rb == px_b);
+}
+
+void test_rescue_preserves_pre_rescue_owner_and_ignores_repeats() {
+    phase("test_rescue_preserves_pre_rescue_owner_and_ignores_repeats");
+    win::Presenter p;
+    win::WindowOptions opts;
+    opts.headless = true;
+    opts.initial = {16, 16, 1.0f, {}, true};
+    CHECK_OK(p.open(opts));
+    CHECK_OK(p.activate_initial(1));
+
+    auto px_a = solid_rgba(16, 16, 0xC1u, 0x11u, 0x22u, 0xFFu);
+    auto px_b = solid_rgba(16, 16, 0x11u, 0xC2u, 0x33u, 0xFFu);
+    CHECK_OK(p.submit_surface(1, {1, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8}, px_a.data()));
+    iface::FrameTick tick{};
+    CHECK_OK(p.tick_frame(tick));
+
+    // Swap A(1) -> B(2) while A stays alive & warm in probation.
+    CHECK_OK(p.request_swap(2));
+    CHECK_OK(p.submit_surface(2, {2, 16, 16, 1.0f, iface::SurfaceKind::shm, 64, win::PixelFormat::rgba8}, px_b.data()));
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(p.snapshot().active_owner == 2 && p.snapshot().presented_owner == 2);
+
+    // 1 physical press + 5 key repeats + key release = exactly 1 transition (into rescue).
+    iface::Message msg;
+    msg.input.text.reserve(win::kInputTextMaxBytes);
+    win::OwnerId target = 0;
+    bool rescue_toggle = false;
+
+    CHECK_OK(p.inject_event(make_rescue_chord(iface::InputKind::key_down, false)));
+    for (int rep = 0; rep < 5; ++rep) {
+        CHECK_OK(p.inject_event(make_rescue_chord(iface::InputKind::key_down, true)));
+        win::WindowEvent txt{};
+        txt.kind = iface::InputKind::text;
+        txt.text[0] = 'R';
+        txt.text_len = 1;
+        CHECK_OK(p.inject_event(txt));
+    }
+    CHECK_OK(p.inject_event(make_rescue_chord(iface::InputKind::key_up, false)));
+    win::WindowEvent after_ev{};
+    after_ev.kind = iface::InputKind::key_down;
+    after_ev.key_sym = 'z';
+    CHECK_OK(p.inject_event(after_ev));
+
+    CHECK(!p.pop_input(msg, target, rescue_toggle));
+    CHECK(rescue_toggle && p.snapshot().rescue_active && p.snapshot().presented_owner == win::kRescueOwner);
+    CHECK(p.pop_input(msg, target, rescue_toggle));
+    CHECK(!rescue_toggle && target == win::kRescueOwner && msg.input.key_sym == 'z');
+    CHECK(p.snapshot().rescue_active && p.snapshot().rescue_intercept_count == 1 && !p.snapshot().rescue_leaked);
+
+    // Chord exit returns to pre_rescue_owner_ B(2), never A(1), even with 5 repeats + release.
+    CHECK_OK(p.inject_event(make_rescue_chord(iface::InputKind::key_down, false)));
+    for (int rep = 0; rep < 5; ++rep) {
+        CHECK_OK(p.inject_event(make_rescue_chord(iface::InputKind::key_down, true)));
+    }
+    CHECK_OK(p.inject_event(make_rescue_chord(iface::InputKind::key_up, false)));
+    CHECK(!p.pop_input(msg, target, rescue_toggle));
+    CHECK(rescue_toggle && !p.snapshot().rescue_active && p.snapshot().active_owner == 2 && p.snapshot().presented_owner == 2);
+    CHECK(!p.pop_input(msg, target, rescue_toggle));
+    CHECK(!rescue_toggle && !p.snapshot().rescue_active && p.snapshot().presented_owner == 2 &&
+          p.snapshot().rescue_intercept_count == 2 && !p.snapshot().rescue_leaked);
+    std::uint32_t rw = 0, rh = 0;
+    std::vector<std::uint8_t> rb;
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rb == px_b);
+
+    // If pre_rescue_owner_ B(2) dies while in rescue, chord toggle stays in rescue (never jumps to A(1)).
+    CHECK_OK(p.inject_event(make_rescue_chord(iface::InputKind::key_down, false)));
+    CHECK(!p.pop_input(msg, target, rescue_toggle));
+    CHECK(rescue_toggle && p.snapshot().rescue_active);
+    CHECK_OK(p.notify_owner_fault(2, false));
+
+    CHECK_OK(p.inject_event(make_rescue_chord(iface::InputKind::key_down, false)));
+    CHECK_OK(p.inject_event(after_ev));
+    CHECK(p.pop_input(msg, target, rescue_toggle));
+    CHECK(!rescue_toggle && target == win::kRescueOwner && msg.input.key_sym == 'z' &&
+          p.snapshot().rescue_active && p.snapshot().presented_owner == win::kRescueOwner);
+
+    // Explicit fallback to A(1) exits rescue cleanly.
+    CHECK_OK(p.exit_rescue(1));
+    CHECK(!p.snapshot().rescue_active && p.snapshot().active_owner == 1 && p.snapshot().presented_owner == 1);
+    CHECK_OK(p.readback_presented(rw, rh, rb));
+    CHECK(rb == px_a);
+}
+
+void test_safe_area_insets_in_tick_frame() {
+    phase("test_safe_area_insets_in_tick_frame");
+    FaultControl ctrl;
+    win::Presenter p;
+    win::WindowOptions opts;
+    opts.headless = true;
+    opts.initial = {128, 96, 2.0f, {0.0f, 0.0f, 0.0f, 0.0f}, true};
+    CHECK_OK(p.open_with_host(opts, std::make_unique<MockBackendHost>(win::make_headless_backend_host(), &ctrl)));
+    CHECK_OK(p.activate_initial(1));
+    auto px = solid_rgba(128, 96, 0x30u, 0x50u, 0x70u, 0xFFu);
+    CHECK_OK(p.submit_surface(1, {1, 128, 96, 2.0f, iface::SurfaceKind::shm, 512, win::PixelFormat::rgba8}, px.data()));
+
+    iface::FrameTick tick{};
+    CHECK_OK(p.tick_frame(tick));
+
+    iface::Message msg;
+    msg.input.text.reserve(win::kInputTextMaxBytes);
+    win::OwnerId tgt = 0;
+    bool tog = false;
+
+    const std::array<win::SafeAreaInsets, 4> cases{{
+        {44.0f, 0.0f, 0.0f, 0.0f},
+        {44.0f, 0.0f, 0.0f, 16.0f},
+        {44.0f, 0.0f, 34.0f, 16.0f},
+        {44.0f, 12.0f, 34.0f, 16.0f},
+    }};
+    for (const auto& ins : cases) {
+        ctrl.next_geom = {128, 96, 2.0f, ins, true};
+        ctrl.inject_geom = true;
+        CHECK_OK(p.tick_frame(tick));
+        const auto& g = p.geometry();
+        CHECK(g.safe_area.top == ins.top && g.safe_area.right == ins.right &&
+              g.safe_area.bottom == ins.bottom && g.safe_area.left == ins.left);
+        CHECK(p.pop_input(msg, tgt, tog));
+        CHECK(!tog && tgt == 1 && msg.input.kind == iface::InputKind::resize &&
+              msg.input.width_px == 128 && msg.input.height_px == 96 && msg.input.scale == 2.0f);
+        CHECK(!p.pop_input(msg, tgt, tog));
+    }
+
+    // Constant safe_area on subsequent tick produces no duplicate resize notification.
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(!p.pop_input(msg, tgt, tog));
+}
+
 int main() {
     test_geometry_and_refusals();
     test_surface_ring_and_pixel_readback();
     test_atomic_swap_crash_hang_and_resize();
     test_input_translation_and_rescue_chord();
+    test_present_failure_atomicity();
+    test_rescue_preserves_pre_rescue_owner_and_ignores_repeats();
+    test_safe_area_insets_in_tick_frame();
     test_zero_alloc_10000_frames_240hz();
     return check::finish("window");
 }

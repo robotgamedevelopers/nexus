@@ -33,6 +33,7 @@ VARIABLES
     surfSize,          \* [AppOwners -> {0, 1, 2}] latest ready surface size
     rescueSurface,     \* BOOLEAN: rescue pixel buffer initialized
     rescueMode,        \* BOOLEAN: kernel rescue view active
+    preRescueOwner,    \* "none", "lg", or "cand" (recorded on rescue entry)
     stretched,         \* BOOLEAN: presented app surface scaled to new window size
     everPresented,     \* BOOLEAN: at least one frame has been presented
     blankOnSwap,       \* sticky fault latch
@@ -42,7 +43,7 @@ VARIABLES
 vars == <<
     activeOwner, presentedSurface, presentedSize, swapPending, pendingOwner,
     surfaceReady, alive, winSize, surfSize, rescueSurface,
-    rescueMode, stretched, everPresented, blankOnSwap, rescueLeaked, crashDropped
+    rescueMode, preRescueOwner, stretched, everPresented, blankOnSwap, rescueLeaked, crashDropped
 >>
 
 Init ==
@@ -57,6 +58,7 @@ Init ==
     /\ surfSize = [o \in AppOwners |-> 0]
     /\ rescueSurface = FALSE
     /\ rescueMode = FALSE
+    /\ preRescueOwner = "none"
     /\ stretched = FALSE
     /\ everPresented = FALSE
     /\ blankOnSwap = FALSE
@@ -69,7 +71,7 @@ ActivateInitial(o) ==
     /\ activeOwner' = IF activeOwner = "none" THEN o ELSE activeOwner
     /\ UNCHANGED <<
         presentedSurface, presentedSize, swapPending, pendingOwner, surfaceReady,
-        winSize, surfSize, rescueSurface, rescueMode, stretched,
+        winSize, surfSize, rescueSurface, rescueMode, preRescueOwner, stretched,
         everPresented, blankOnSwap, rescueLeaked, crashDropped
        >>
 
@@ -81,7 +83,7 @@ SubmitSurface(o, sz) ==
     /\ surfSize' = [surfSize EXCEPT ![o] = sz]
     /\ UNCHANGED <<
         activeOwner, presentedSurface, presentedSize, swapPending, pendingOwner,
-        winSize, rescueSurface, rescueMode, stretched,
+        winSize, rescueSurface, rescueMode, preRescueOwner, stretched,
         everPresented, blankOnSwap, rescueLeaked, crashDropped
        >>
 
@@ -93,7 +95,7 @@ RequestSwap(o) ==
     /\ pendingOwner' = o
     /\ UNCHANGED <<
         activeOwner, presentedSurface, presentedSize, surfaceReady,
-        winSize, surfSize, rescueSurface, rescueMode, stretched,
+        winSize, surfSize, rescueSurface, rescueMode, preRescueOwner, stretched,
         everPresented, blankOnSwap, rescueLeaked, crashDropped
        >>
 
@@ -107,7 +109,7 @@ CommitFrame ==
         /\ everPresented' = TRUE
         /\ UNCHANGED <<
             swapPending, pendingOwner, surfaceReady, alive, winSize,
-            surfSize, rescueMode, blankOnSwap, rescueLeaked, crashDropped
+            surfSize, rescueMode, preRescueOwner, blankOnSwap, rescueLeaked, crashDropped
            >>
     ELSE IF swapPending THEN
         IF Mode = "blankswap" THEN
@@ -120,7 +122,7 @@ CommitFrame ==
             /\ stretched' = FALSE
             /\ UNCHANGED <<
                 surfaceReady, alive, winSize, surfSize, rescueSurface,
-                rescueMode, everPresented, rescueLeaked, crashDropped
+                rescueMode, preRescueOwner, everPresented, rescueLeaked, crashDropped
                >>
         ELSE IF pendingOwner \in AppOwners /\ alive[pendingOwner] /\ surfaceReady[pendingOwner] THEN
             /\ activeOwner' = pendingOwner
@@ -132,7 +134,7 @@ CommitFrame ==
             /\ everPresented' = TRUE
             /\ UNCHANGED <<
                 surfaceReady, alive, winSize, surfSize, rescueSurface,
-                rescueMode, blankOnSwap, rescueLeaked, crashDropped
+                rescueMode, preRescueOwner, blankOnSwap, rescueLeaked, crashDropped
                >>
         ELSE IF presentedSurface \in AppOwners /\ surfaceReady[presentedSurface] THEN
             /\ presentedSize' = surfSize[presentedSurface]
@@ -141,14 +143,14 @@ CommitFrame ==
             /\ UNCHANGED <<
                 activeOwner, presentedSurface, swapPending, pendingOwner,
                 surfaceReady, alive, winSize, surfSize, rescueSurface,
-                rescueMode, blankOnSwap, rescueLeaked, crashDropped
+                rescueMode, preRescueOwner, blankOnSwap, rescueLeaked, crashDropped
                >>
         ELSE
             /\ stretched' = FALSE
             /\ UNCHANGED <<
                 activeOwner, presentedSurface, presentedSize, swapPending, pendingOwner,
                 surfaceReady, alive, winSize, surfSize, rescueSurface,
-                rescueMode, everPresented, blankOnSwap, rescueLeaked, crashDropped
+                rescueMode, preRescueOwner, everPresented, blankOnSwap, rescueLeaked, crashDropped
                >>
     ELSE
         LET tgt == IF presentedSurface \in AppOwners THEN presentedSurface
@@ -162,7 +164,7 @@ CommitFrame ==
             /\ everPresented' = TRUE
             /\ UNCHANGED <<
                 swapPending, pendingOwner, surfaceReady, alive, winSize,
-                surfSize, rescueSurface, rescueMode, blankOnSwap,
+                surfSize, rescueSurface, rescueMode, preRescueOwner, blankOnSwap,
                 rescueLeaked, crashDropped
                >>
         ELSE
@@ -172,6 +174,7 @@ Rollback(o) ==
     /\ o \in AppOwners
     /\ surfaceReady[o]
     /\ rescueMode' = FALSE
+    /\ preRescueOwner' = "none"
     /\ swapPending' = FALSE
     /\ pendingOwner' = "none"
     /\ activeOwner' = o
@@ -194,10 +197,11 @@ OwnerCrash(o) ==
            /\ presentedSize' = 0
            /\ crashDropped' = TRUE
            /\ stretched' = FALSE
-           /\ UNCHANGED <<activeOwner, rescueSurface, rescueMode, everPresented>>
+           /\ UNCHANGED <<activeOwner, rescueSurface, rescueMode, preRescueOwner, everPresented>>
        ELSE IF presentedSurface = "none" /\ ~rescueMode THEN
            /\ rescueMode' = TRUE
            /\ rescueSurface' = TRUE
+           /\ preRescueOwner' = IF activeOwner \in AppOwners THEN activeOwner ELSE "none"
            /\ activeOwner' = "rescue"
            /\ presentedSurface' = "rescue"
            /\ presentedSize' = 0
@@ -205,7 +209,7 @@ OwnerCrash(o) ==
            /\ everPresented' = TRUE
            /\ UNCHANGED crashDropped
        ELSE
-           /\ UNCHANGED <<activeOwner, presentedSurface, presentedSize, rescueSurface, rescueMode, stretched, everPresented, crashDropped>>
+           /\ UNCHANGED <<activeOwner, presentedSurface, presentedSize, rescueSurface, rescueMode, preRescueOwner, stretched, everPresented, crashDropped>>
     /\ UNCHANGED <<surfaceReady, winSize, surfSize, blankOnSwap, rescueLeaked>>
 
 Resize(sz) ==
@@ -216,7 +220,7 @@ Resize(sz) ==
                     ELSE FALSE
     /\ UNCHANGED <<
         activeOwner, presentedSurface, presentedSize, swapPending, pendingOwner,
-        surfaceReady, alive, surfSize, rescueSurface, rescueMode,
+        surfaceReady, alive, surfSize, rescueSurface, rescueMode, preRescueOwner,
         everPresented, blankOnSwap, rescueLeaked, crashDropped
        >>
 
@@ -225,11 +229,14 @@ RescueChordEnter ==
     /\ IF Mode = "rescueleak" THEN
            /\ rescueLeaked' = TRUE
            /\ UNCHANGED <<
-                activeOwner, presentedSurface, presentedSize, rescueSurface, rescueMode, stretched, everPresented
+                activeOwner, presentedSurface, presentedSize, rescueSurface, rescueMode, preRescueOwner, stretched, everPresented
               >>
        ELSE
            /\ rescueMode' = TRUE
            /\ rescueSurface' = TRUE
+           /\ preRescueOwner' = IF presentedSurface \in AppOwners THEN presentedSurface
+                                ELSE IF activeOwner \in AppOwners THEN activeOwner
+                                ELSE "none"
            /\ activeOwner' = "rescue"
            /\ presentedSurface' = "rescue"
            /\ presentedSize' = 0
@@ -244,15 +251,17 @@ RescueChordEnter ==
 RescueChordToggleExit(o) ==
     /\ rescueMode
     /\ o \in AppOwners
+    /\ o = preRescueOwner
     /\ alive[o]
     /\ surfaceReady[o]
     /\ IF Mode = "rescueleak" THEN
            /\ rescueLeaked' = TRUE
-           /\ UNCHANGED <<activeOwner, presentedSurface, presentedSize, swapPending, pendingOwner, rescueMode, stretched, everPresented>>
+           /\ UNCHANGED <<activeOwner, presentedSurface, presentedSize, swapPending, pendingOwner, rescueMode, preRescueOwner, stretched, everPresented>>
        ELSE
            /\ rescueMode' = FALSE
            /\ swapPending' = FALSE
            /\ pendingOwner' = "none"
+           /\ preRescueOwner' = "none"
            /\ activeOwner' = o
            /\ presentedSurface' = o
            /\ presentedSize' = surfSize[o]
@@ -270,6 +279,7 @@ ExitRescue(o) ==
     /\ rescueMode' = FALSE
     /\ swapPending' = FALSE
     /\ pendingOwner' = "none"
+    /\ preRescueOwner' = "none"
     /\ activeOwner' = o
     /\ presentedSurface' = o
     /\ presentedSize' = surfSize[o]
@@ -310,6 +320,7 @@ TypeOK ==
     /\ surfSize \in [AppOwners -> {0, 1, 2}]
     /\ rescueSurface \in BOOLEAN
     /\ rescueMode \in BOOLEAN
+    /\ preRescueOwner \in {"none", "lg", "cand"}
     /\ stretched \in BOOLEAN
     /\ everPresented \in BOOLEAN
     /\ blankOnSwap \in BOOLEAN
@@ -332,4 +343,7 @@ RescueOwnsScreen ==
 
 ResizeStretchedUntilMatch ==
     (presentedSurface \in AppOwners) => (stretched <=> (presentedSize # winSize))
+
+PreRescueOwnerValid ==
+    (~rescueMode => preRescueOwner = "none")
 =============================================================================
