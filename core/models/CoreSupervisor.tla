@@ -432,7 +432,7 @@ FrameRollback ==
     /\ UNCHANGED <<placedMem, placedDisk, lastGood, promoted, liveCands, lgAlive, connUp, heldAlive, recordUnreadable, clobberedUnreadable, crashes>>
 
 LastGoodIdleCrash ==
-    /\ phase \in {"checking", "readytoswitch", "probation"}
+    /\ phase \in {"checking", "readytoswitch", "probation", "rollbackpending"}
     /\ lgAlive
     /\ lgAlive' = FALSE
     /\ active' = IF active = "lg" THEN "none" ELSE active

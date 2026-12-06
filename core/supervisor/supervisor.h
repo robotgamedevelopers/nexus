@@ -204,8 +204,10 @@ struct Options {
     std::int64_t probation_ms = kProbationMs;
     std::int64_t heartbeat_timeout_ms = 5000;
     std::int64_t crash_loop_window_ms = 300000;
+    std::int64_t max_frame_wait_ms = 32;
     int crash_loop_limit = 3;
     bool monitor_running_heartbeats = true;
+    bool has_window = true;
 };
 
 struct StatusSnapshot {
@@ -274,6 +276,9 @@ private:
     void record_lg_crash(std::int64_t now);
     bool crash_loop_reached(std::int64_t now);
     void emit(Step s, const std::string& id, bool flag = true, const std::string& detail = {});
+    void perform_frame_switch(std::int64_t now);
+    void perform_frame_rollback(std::int64_t now);
+    void perform_restart_present(std::int64_t now);
     bool handle_check_event(const AppEvent& ev, CheckState& st, bool is_candidate, std::int64_t now,
                             Step& fail_step, std::string& fail_reason);
 
@@ -303,6 +308,8 @@ private:
     std::int64_t cand_srv_hb_ms_ = 0;
     std::int64_t cand_win_hb_ms_ = 0;
     std::int64_t probation_deadline_ms_ = 0;
+    std::int64_t frame_wait_since_ms_ = 0;
+    std::vector<std::uint8_t> candidate_handover_;
     CheckState check_{};
     bool restart_ready_to_present_ = false;
     bool swap_from_running_ = false;
