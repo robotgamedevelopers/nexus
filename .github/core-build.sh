@@ -50,7 +50,7 @@ rm -rf "$dir"
 start=$(date +%s)
 cmake -S core -B "$dir" "${args[@]}"
 cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
-for made in libnexus_core_platform.a libnexus_core_boot.a nexus_core_probe; do
+for made in libnexus_core_platform.a libnexus_core_boot.a libnexus_core_schema.a libnexus_core_interface.a nexus_core_probe; do
   if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
     echo "::error::core-build.sh $target: the build made no $made" >&2
     exit 1
