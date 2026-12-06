@@ -91,8 +91,21 @@ app_check_test(app_inputs_planted_ssl "forbidden in app runtime A1"
 app_check_test(app_inputs_planted_other "not on app A1 list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libgtk-4.so.1 -P ${inputs_script})
 
+app_check_test(app_inputs_planted_prax_san "links no Prax"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libprax.so -P ${inputs_script})
+app_check_test(app_inputs_planted_san_unflagged "not on app A1 list"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs_script})
+
 add_test(NAME app_inputs_allowed
     COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libstdc++.so.6,libdl.so.2,libm.so.6 -P ${inputs_script})
+add_test(NAME app_inputs_allowed_san_linux
+    COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON
+    -DLIBRARIES=libc.so.6,libstdc++.so.6,libdl.so.2,libm.so.6,libasan.so.8,libubsan.so.1 -P ${inputs_script})
+add_test(NAME app_inputs_allowed_san_macos
+    COMMAND ${CMAKE_COMMAND} -DPLATFORM=apple -DSANITIZED=ON
+    -DLIBRARIES=/usr/lib/libsystem.b.dylib,/usr/lib/libc++.1.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib
+    -P ${inputs_script})
 add_test(NAME app_inputs_command_allowed
     COMMAND ${CMAKE_COMMAND} "-DCHECK_COMMAND=nexus_app_host server" -P ${inputs_script})
-set_tests_properties(app_inputs_allowed app_inputs_command_allowed PROPERTIES LABELS check)
+set_tests_properties(app_inputs_allowed app_inputs_allowed_san_linux app_inputs_allowed_san_macos
+    app_inputs_command_allowed PROPERTIES LABELS check)

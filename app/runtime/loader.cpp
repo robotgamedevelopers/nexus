@@ -103,7 +103,17 @@ Status open_native_library(const std::string& path, void*& out_handle) {
     return Status{};
 #else
     ::dlerror();
-    void* mod = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+#if defined(__APPLE__) && defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+    // Apple ASan keeps __asan_globals shadow across dlclose when a later dlopen reuses the VM address.
+    const int dlopen_flags = RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE;
+#  else
+    const int dlopen_flags = RTLD_NOW | RTLD_LOCAL;
+#  endif
+#else
+    const int dlopen_flags = RTLD_NOW | RTLD_LOCAL;
+#endif
+    void* mod = ::dlopen(path.c_str(), dlopen_flags);
     if (mod == nullptr) {
         const char* err = ::dlerror();
         const std::string detail = err != nullptr ? err : "unknown dlopen failure";
