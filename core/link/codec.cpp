@@ -1,7 +1,14 @@
 #include <algorithm>
 #include <cstring>
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4305)
+#endif
 #include "gen/LinkTable.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 #include "link/link.h"
 
 namespace nexus::core::link {

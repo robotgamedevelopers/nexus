@@ -32,7 +32,7 @@ option(NEXUS_CORE_MODELS "Register core's TLA+ model checks (needs java and TLA2
 option(NEXUS_TLC_UNCAPPED "No ctest TIMEOUT on a model check (the nightly)" OFF)
 
 if(MSVC)
-    set(core_warnings /W4 /WX /permissive-)
+    set(core_warnings /W4 /WX /permissive- /utf-8)
 else()
     set(core_warnings -Wall -Wextra -Wpedantic -Werror)
 endif()
