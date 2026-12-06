@@ -1,0 +1,169 @@
+#pragma once
+
+#include "codec.h"
+#include "status.h"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace nexus::app::store {
+
+inline constexpr const char* kGateName = "gate";
+
+class AppendFile {
+public:
+    virtual ~AppendFile() = default;
+    virtual Status append(ByteSpan data) = 0;
+    virtual Status sync() = 0;
+};
+
+class FileLock {
+public:
+    virtual ~FileLock() = default;
+    virtual Status alive() const { return Status::ok(); }
+    virtual int descriptor() const { return -1; }
+    // Test hook: drops the lock without normal close/cleanup steps to simulate process death.
+    virtual void abandon_for_test() {}
+};
+
+enum class LockMode { Shared, Exclusive };
+
+struct PosixFsOptions {
+    std::string test_fs_type;       // test seam: force filesystem name rejection (e.g. "nfs", "fuse")
+    bool test_locks_ignored = false;
+    bool test_no_gate = false;
+    std::uint64_t reader_wait_ms = 2000;
+    std::function<std::uint64_t()> now_ms;
+    std::function<void(std::uint64_t)> sleep_ms;
+};
+
+// Virtual filesystem boundary (PosixFs, Win32Fs, MemFs) enforcing single-writer locks,
+// descriptor-pinned O_NOFOLLOW file operations, explicit durability flushes, and crash simulation.
+class Fs {
+public:
+    virtual ~Fs() = default;
+
+    virtual Status make_dir(const std::string& dir) = 0;
+    virtual Status list(const std::string& dir, std::vector<std::string>& names) = 0;
+    virtual Status read_whole(const std::string& path, Bytes& out) = 0;
+    virtual Status write_new(const std::string& path, ByteSpan data) = 0;
+    virtual Status rename(const std::string& from, const std::string& to) = 0;
+    virtual Status remove(const std::string& path) = 0;
+    virtual Status sync_dir(const std::string& dir) = 0;
+    virtual Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
+                               std::uint64_t* size_out = nullptr) = 0;
+    virtual Status truncate_and_sync(const std::string& path, std::uint64_t bytes) = 0;
+
+    virtual Status lock(const std::string& dir, LockMode mode, std::unique_ptr<FileLock>& out) = 0;
+    virtual Status adopt_lock(const std::string& dir, int descriptor, std::unique_ptr<FileLock>& out) = 0;
+};
+
+std::unique_ptr<Fs> make_os_fs(PosixFsOptions options = {});
+
+// Deterministic splitmix64 PRNG for unit tests and trace walks (zero OS/clock dependence).
+class Rng {
+public:
+    explicit Rng(std::uint64_t seed = 1) : s_(seed) {}
+    std::uint64_t next();
+    std::uint64_t below(std::uint64_t n) { return n == 0 ? 0 : (next() % n); }
+
+private:
+    std::uint64_t s_;
+};
+
+// In-memory crash-simulating filesystem: models pending vs durable bytes/directory entries,
+// partial torn tail writes, arbitrary mid-file disk corruption, I/O errors, and lock races.
+class MemFs : public Fs {
+public:
+    struct DirOp {
+        std::string dir;
+        std::string from;
+        std::string to;
+        int inode = 0;
+    };
+
+    enum class TailFate { Revert, KeepTornPrefix, CorruptTornTail };
+
+    struct CrashPlan {
+        std::vector<bool> keep_dir_ops;
+        TailFate tail_fate = TailFate::Revert;
+        std::uint64_t keep_unsynced_bytes = 0;
+        std::uint64_t corrupt_offset_from_durable = 0;
+    };
+
+    Status make_dir(const std::string& dir) override;
+    Status list(const std::string& dir, std::vector<std::string>& names) override;
+    Status read_whole(const std::string& path, Bytes& out) override;
+    Status write_new(const std::string& path, ByteSpan data) override;
+    Status rename(const std::string& from, const std::string& to) override;
+    Status remove(const std::string& path) override;
+    Status sync_dir(const std::string& dir) override;
+    Status open_append(const std::string& path, std::unique_ptr<AppendFile>& out,
+                       std::uint64_t* size_out = nullptr) override;
+    Status truncate_and_sync(const std::string& path, std::uint64_t bytes) override;
+
+    Status lock(const std::string& dir, LockMode mode, std::unique_ptr<FileLock>& out) override;
+    Status adopt_lock(const std::string& dir, int descriptor, std::unique_ptr<FileLock>& out) override;
+
+    // Fault & simulation controls
+    void crash(const CrashPlan& plan);
+    void clean_reboot() { crash(CrashPlan{}); }
+    void corrupt_durable(const std::string& path, std::uint64_t offset, std::uint8_t xor_mask = 0x5Au);
+    void fail_next_write(int count = 1) { fail_write_ = count; }
+    void fail_sync_at(std::uint64_t call_no) { fail_sync_at_ = call_no; }
+    void fail_next_sync(int count = 1) { fail_sync_ = count; }
+    void fail_next_truncate(bool fail = true) { fail_truncate_ = fail; }
+    void mark_dir_removed(const std::string& dir);
+    void set_unlockable(bool v) { unlockable_ = v; }
+    void clear_faults();
+    void set_step_observer(std::function<void(const char*, const std::string&)> cb) { on_step_ = std::move(cb); }
+
+    std::uint64_t durable_size(const std::string& path) const;
+    std::uint64_t pending_dir_op_count() const { return pending_ops_.size(); }
+    bool is_locked_exclusive(const std::string& dir) const;
+
+    struct Inode {
+        Bytes live;
+        Bytes durable;
+        bool sync_pending = false;
+    };
+
+    struct DirState {
+        std::map<std::string, int> live_entries;
+        std::map<std::string, int> durable_entries;
+        bool unlinked = false;
+        int exclusive_holders = 0;
+        int shared_holders = 0;
+    };
+
+private:
+    friend class MemAppendFile;
+    friend class MemLock;
+
+    Status step(const char* what, const std::string& path);
+    int new_inode(Bytes initial_live, Bytes initial_dur, bool pending);
+    int resolve_live_inode(const std::string& path) const;
+
+    int next_inode_ = 1;
+    std::map<int, Inode> inodes_;
+    std::map<std::string, DirState> dirs_;
+    std::vector<DirOp> pending_ops_;
+
+    bool dead_ = false;
+    bool unlockable_ = false;
+    int fail_write_ = 0;
+    int fail_sync_ = 0;
+    std::uint64_t calls_ = 0;
+    std::uint64_t fail_sync_at_ = 0;
+    bool fail_truncate_ = false;
+    std::function<void(const char*, const std::string&)> on_step_;
+};
+
+std::string dir_of(const std::string& path);
+std::string name_of(const std::string& path);
+
+} // namespace nexus::app::store
