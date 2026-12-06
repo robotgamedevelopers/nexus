@@ -649,6 +649,15 @@ void house() {
     House ui{7, nonce, "ui", "", "", "", "", "", "", "", "", "set", "ui_colors.clock_ink", "\"#ffcc00\"", "sam"};
     CHECK(roundTrips(DriverMessage{ui}));
     CHECK(encode(DriverMessage{ui}).line.find("\"verb\":\"set\"") != std::string::npos);
+
+    // nexus_bsky (roadmap t-v1-bsky-min): server line lists "bsky", driver writes BskyCall.
+    CHECK(roundTrips(ServerMessage{ServerInfo{{"bsky"}}}));
+    BskyCall timeline{7, nonce, "timeline", "", "", "", "", 20};
+    CHECK(roundTrips(DriverMessage{timeline}));
+    BskyCall reply{8, nonce, "reply", "hello", "at://did:plc:a/app.bsky.feed.post/1", "bafy1", "", std::nullopt};
+    CHECK(roundTrips(DriverMessage{reply}));
+    CHECK(!decodeDriverMessage("{\"kind\":\"bsky\",\"turn\":3,\"nonce\":\"" + nonce + "\",\"action\":\"timeline\",\"limit\":51}").error.empty());
+    CHECK(!decodeDriverMessage("{\"kind\":\"bsky\",\"turn\":3,\"action\":\"timeline\"}").error.empty());
 }
 
 // ---- the secret dialog's kinds (docs/secrets.md) ----

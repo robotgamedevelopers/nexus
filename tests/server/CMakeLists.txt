@@ -2029,6 +2029,18 @@ target_compile_options(github_call_test PRIVATE ${warnings})
 add_test(NAME server_unit_github_call COMMAND github_call_test)
 set_tests_properties(server_unit_github_call PROPERTIES LABELS unit TIMEOUT 30)
 
+# nexus_bsky in the server (src/server/bsky_call.h over policy/rules/server/credentials.star, roadmap t-v1-bsky-min):
+# pure unit validation, cross-AI refusal, credential resolution, and loopback HTTP functional test of all 5 verbs.
+add_executable(bsky_call_test bsky_call_test.cpp)
+target_link_libraries(bsky_call_test PRIVATE nexus_bsky_call)
+target_compile_options(bsky_call_test PRIVATE ${warnings})
+add_test(NAME server_unit_bsky_call COMMAND bsky_call_test unit)
+set_tests_properties(server_unit_bsky_call PROPERTIES LABELS unit TIMEOUT 30)
+if(NOT WIN32)
+    add_test(NAME server_functional_bsky_call COMMAND bsky_call_test functional)
+    set_tests_properties(server_functional_bsky_call PROPERTIES LABELS functional TIMEOUT 30)
+endif()
+
 # One home (src/server/one_home.h, docs/one-home.md): the plan `nexus-server home` follows through a fake disk (unit),
 # and `home make`, `moved` and `plan` on a real disk in the test's own directory, with git on a local repository
 # (functional: no network).
