@@ -1,8 +1,6 @@
 // nexus core, layer 1: the parts of the platform that are the same on every OS.
 #include "internal.h"
 #include <algorithm>
-#include <cstdlib>
-#include <cstring>
 
 namespace nexus::core::platform {
 
@@ -48,58 +46,6 @@ Listener::~Listener() { close(); }
 namespace internal {
 
 std::string temp_path(const std::string& path) { return path + ".tmp"; }
-
-namespace {
-constexpr std::size_t kTableSegmentBytes = std::size_t(1) << 22;
-struct ThreadSlabCache {
-    std::uint8_t* seg = nullptr;
-    bool in_use = false;
-    std::size_t dirty = kTableSegmentBytes;
-    std::uint8_t* aux[4] = {};
-    std::size_t aux_cap[4] = {};
-    std::uint32_t aux_mask = 0;
-    ~ThreadSlabCache() { std::free(seg); for (auto* p : aux) std::free(p); }
-};
-ThreadSlabCache& slab_cache() { thread_local ThreadSlabCache c; return c; }
-}  // namespace
-
-void* table_slab_alloc(void*, std::int64_t bytes) {
-    if (bytes <= 0) return nullptr;
-    const auto sz = static_cast<std::size_t>(bytes);
-    auto& c = slab_cache();
-    if (sz == kTableSegmentBytes && !c.in_use) {
-        if (!c.seg) c.seg = static_cast<std::uint8_t*>(std::calloc(1, kTableSegmentBytes));
-        else if (c.dirty > 0) std::memset(c.seg, 0, c.dirty);
-        if (!c.seg) return nullptr;
-        c.in_use = true;
-        c.dirty = kTableSegmentBytes;
-        return c.seg;
-    }
-    for (int i = 0; i < 4 && sz <= 65536u; ++i) {
-        if ((c.aux_mask & (1u << i)) != 0u) continue;
-        const std::size_t cap = std::max<std::size_t>(sz, 32768u);
-        if (c.aux_cap[i] < sz) {
-            std::free(c.aux[i]);
-            c.aux[i] = static_cast<std::uint8_t*>(std::calloc(1, cap));
-            c.aux_cap[i] = c.aux[i] ? cap : 0;
-        } else std::memset(c.aux[i], 0, sz);
-        if (c.aux[i]) { c.aux_mask |= (1u << i); return c.aux[i]; }
-    }
-    return std::calloc(1, sz);
-}
-
-void table_slab_free(void*, void* pointer) {
-    if (!pointer) return;
-    auto& c = slab_cache();
-    if (pointer == c.seg) { c.in_use = false; return; }
-    for (int i = 0; i < 4; ++i) if (pointer == c.aux[i]) { c.aux_mask &= ~(1u << i); return; }
-    std::free(pointer);
-}
-
-void table_slab_mark_used(void* segment0, std::size_t used_bytes) {
-    auto& c = slab_cache();
-    if (segment0 && segment0 == c.seg && c.in_use) c.dirty = std::min(kTableSegmentBytes, used_bytes);
-}
 
 }  // namespace internal
 Status EmergencyFdReserve::reserve(std::size_t count) {

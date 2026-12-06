@@ -12,7 +12,6 @@
 
 namespace nexus::core::crypto {
 
-using platform::Status;
 using Bytes = std::vector<std::uint8_t>;
 
 inline constexpr std::size_t kSha256Bytes = 32;
@@ -53,25 +52,25 @@ bool ed25519_verify(const std::uint8_t* msg, std::size_t msg_len,
                     const std::uint8_t* sig, std::size_t sig_len,
                     const std::uint8_t* pk, std::size_t pk_len);
 
-Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedBytes>& xi,
+platform::Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedBytes>& xi,
                                  Bytes& pk_out, Bytes& sk_out);
-Status mldsa65_sign(const std::uint8_t* msg, std::size_t msg_len,
+platform::Status mldsa65_sign(const std::uint8_t* msg, std::size_t msg_len,
                     const std::uint8_t* sk, std::size_t sk_len, Bytes& sig_out);
 bool mldsa65_verify(const std::uint8_t* msg, std::size_t msg_len,
                     const std::uint8_t* sig, std::size_t sig_len,
                     const std::uint8_t* pk, std::size_t pk_len);
 
-Status parse_trusted_keys(const std::string& text, const std::string& source, std::vector<TrustedKey>& out);
-Status load_trusted_keys(const std::string& root, std::vector<TrustedKey>& out);
+platform::Status parse_trusted_keys(const std::string& text, const std::string& source, std::vector<TrustedKey>& out);
+platform::Status load_trusted_keys(const std::string& root, std::vector<TrustedKey>& out);
 
 Bytes build_app_signing_payload(std::string_view content_hash, std::uint32_t schema_major, std::uint32_t schema_minor,
                                 std::uint64_t min_epoch, std::uint64_t cur_epoch,
                                 const Bytes& server_sha256, const Bytes& window_sha256);
 
-Status sign_app_signature(std::string_view key_id, const Bytes& payload,
+platform::Status sign_app_signature(std::string_view key_id, const Bytes& payload,
                           const std::array<std::uint8_t, kEd25519SecretKeyBytes>& ed_sk,
                           const Bytes& mldsa_sk, std::string& out_sig);
 
-Status verify_app_signature(const std::vector<TrustedKey>& keys, const Bytes& payload, std::string_view signature);
+platform::Status verify_app_signature(const std::vector<TrustedKey>& keys, const Bytes& payload, std::string_view signature);
 
 }  // namespace nexus::core::crypto

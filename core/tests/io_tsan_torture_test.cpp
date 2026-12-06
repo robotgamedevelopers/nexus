@@ -119,7 +119,7 @@ void torture_one_byte_drip_and_eintr_storm() {
         iface::Session core_s(iface::Role::core), srv(iface::Role::application);
 
         std::thread client_t([&] {
-            (void)srv.client_handshake(as, iface::Hello{iface::Side::window, 1, 0, 0, iface::schema_build(), {1}});
+            (void)srv.client_handshake(as, iface::Hello{iface::Side::window, 1, 0, 0, iface::schema_build(), 1, 1});
         });
         iface::Hello hello;
         CHECK_OK(core_s.accept_hello(cs, hello));
@@ -462,12 +462,16 @@ void torture_integer_overflow_and_bounds(const std::string& self_exe) {
             void poll_events(std::vector<supervisor::AppEvent>& out) override { out.swap(evs); }
         } peer;
 
+        struct AcceptVerifier final : public supervisor::PackageVerifier {
+            platform::Status verify(const std::string&, const supervisor::AppPackage&) override { return {}; }
+        } accept_v;
         fs::create_directories("work/int_sup/apps/0123456789abcdef");
         const std::string adir = "work/int_sup/apps/0123456789abcdef";
-        CHECK_OK(platform::durable_replace(adir + "/placed", "1", 1));
+        const char* placed_str = "0123456789abcdef\n";
+        CHECK_OK(platform::durable_replace(adir + "/placed", placed_str, std::strlen(placed_str)));
         CHECK_OK(platform::durable_replace(adir + "/server", "s", 1));
         CHECK_OK(platform::durable_replace(adir + "/window", "w", 1));
-        const char* man = "NXAPP1\nschema 1 0\n";
+        const char* man = "NXAPP1\nhash 0123456789abcdef\nschema 1 0 0\nstate_epoch 1 1\nsignature -\n";
         CHECK_OK(platform::durable_replace(adir + "/manifest", man, std::strlen(man)));
 
         ExtremeClock sclk(std::numeric_limits<std::int64_t>::max() - 10);
@@ -475,7 +479,7 @@ void torture_integer_overflow_and_bounds(const std::string& self_exe) {
         sopts.probation_ms = 5000;
         sopts.check_timeout_ms = 5000;
         sopts.heartbeat_timeout_ms = 5000;
-        supervisor::Supervisor sup("work/int_sup", store, held, peer, sclk, sopts);
+        supervisor::Supervisor sup("work/int_sup", store, held, peer, sclk, sopts, accept_v);
         CHECK_OK(sup.start());
         CHECK_OK(sup.swap("0123456789abcdef"));
         CHECK_OK(sup.step());
@@ -485,7 +489,7 @@ void torture_integer_overflow_and_bounds(const std::string& self_exe) {
         ExtremeClock min_clk(std::numeric_limits<std::int64_t>::min() + 10);
         supervisor::Options sopts2;
         sopts2.crash_loop_window_ms = 5000;
-        supervisor::Supervisor sup2("work/int_sup", store, held, peer, min_clk, sopts2);
+        supervisor::Supervisor sup2("work/int_sup", store, held, peer, min_clk, sopts2, accept_v);
         CHECK_OK(sup2.start());
         CHECK_OK(sup2.enter_rescue("done"));
     }
@@ -551,7 +555,7 @@ void torture_multithreaded_tsan_hammer(const std::string& self_exe) {
                 else {
                     iface::Session s_core(iface::Role::core), s_app(iface::Role::application);
                     std::thread hs_t([&] {
-                        (void)s_app.client_handshake(as, iface::Hello{iface::Side::window, 1, 0, 0, iface::schema_build(), {1}});
+                        (void)s_app.client_handshake(as, iface::Hello{iface::Side::window, 1, 0, 0, iface::schema_build(), 1, 1});
                     });
                     iface::Hello hello;
                     if (!s_core.accept_hello(cs, hello).ok()) ++fail;

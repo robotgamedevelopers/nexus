@@ -744,7 +744,7 @@ void bench_interface(const std::string& self_exe, bool quick, std::size_t cap_fr
     {
         platform::Status hs;
         std::thread ht([&] {
-            hs = app_srv.client_handshake(srv_a, iface::Hello{iface::Side::server, 1, 0, 0, iface::schema_build(), {1}});
+            hs = app_srv.client_handshake(srv_a, iface::Hello{iface::Side::server, 1, 0, 0, iface::schema_build(), 1, 1});
             iface::Message rdy;
             rdy.kind = iface::MessageKind::ready;
             rdy.ready = {iface::Side::server, "srv-ready"};
@@ -827,7 +827,7 @@ void bench_interface(const std::string& self_exe, bool quick, std::size_t cap_fr
     {
         platform::Status hs;
         std::thread ht([&] {
-            hs = app_win.client_handshake(win_a, iface::Hello{iface::Side::window, 1, 0, 0, iface::schema_build(), {1}});
+            hs = app_win.client_handshake(win_a, iface::Hello{iface::Side::window, 1, 0, 0, iface::schema_build(), 1, 1});
             iface::Message rdy;
             rdy.kind = iface::MessageKind::ready;
             rdy.ready = {iface::Side::window, "win-ready"};

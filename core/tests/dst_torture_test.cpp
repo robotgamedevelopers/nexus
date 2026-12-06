@@ -770,14 +770,10 @@ void run_real_io_check(const std::string& seed_dir, Rng& rng) {
         interface::Session s_win(interface::Role::application);
         interface::Message hello;
         hello.kind = interface::MessageKind::hello;
-        hello.hello = {interface::Side::window, 1, 0, 0, interface::schema_build(), {1}};
+        hello.hello = {interface::Side::window, 1, 0, 0, interface::schema_build(), 1, 1};
         if (!s_win.send(h_win, hello).ok()) std::abort();
         interface::Hello peer_h;
         if (!s_core.accept_hello(h_core, peer_h).ok()) std::abort();
-        interface::Message reply;
-        reply.kind = interface::MessageKind::hello_reply;
-        reply.hello_reply = {true, 1, 0, ""};
-        if (!s_core.send(h_core, reply).ok()) std::abort();
         interface::Message got_reply;
         if (!s_win.recv(h_win, got_reply).ok()) std::abort();
         // Rescue chord MUST be refused by Session::send!
@@ -911,7 +907,7 @@ bool run_seed(std::uint64_t seed, int worker_id, int steps, bool real_io, bool t
 
     supervisor::SupervisorRecord init_rec;
     init_rec.last_good = v0_id;
-    CHECK_OK(store.save(init_rec));
+    if (!store.save(init_rec).ok()) { out_fail = {seed, 0, "InitSave", "failed initial save"}; return false; }
 
     supervisor::Options sup_opts;
     sup_opts.core_version = {1, 2};
@@ -1046,7 +1042,7 @@ bool run_seed(std::uint64_t seed, int worker_id, int steps, bool real_io, bool t
         if (rng.chance(8)) {
             char msg[16];
             std::snprintf(msg, sizeof(msg), "m%llu;", static_cast<unsigned long long>(++expected_msgs));
-            link_client.write_channel(link_ch, msg, std::strlen(msg));
+            (void)link_client.write_channel(link_ch, msg, std::strlen(msg));
         }
         if (rng.chance(12)) net.roam_client();
         if (rng.chance(8)) net.outage = !net.outage;
@@ -1057,8 +1053,8 @@ bool run_seed(std::uint64_t seed, int worker_id, int steps, bool real_io, bool t
         if (rng.chance(10) && !net.outage && !net.replay_buf.empty()) {
             net.to_server.push_back(net.replay_buf[rng.u32(static_cast<std::uint32_t>(net.replay_buf.size()))]);
         }
-        link_client.tick();
-        link_server.tick();
+        (void)link_client.tick();
+        (void)link_server.tick();
         us_link += now_us() - t_a;
 
         // Advance time with occasional hostile clock warps!
@@ -1149,7 +1145,7 @@ bool run_seed(std::uint64_t seed, int worker_id, int steps, bool real_io, bool t
             // Then operator repairs record & recovers back to v0
             store.repair_corrupt_for_recovery();
             init_rec.last_good = v0_id;
-            store.save(init_rec);
+            (void)store.save(init_rec);
             (void)sup->start();
             if (!check_invariants(step)) return false;
             continue;
@@ -1211,8 +1207,8 @@ bool run_seed(std::uint64_t seed, int worker_id, int steps, bool real_io, bool t
     store.inject_power_cut_step = 0;
     for (int t = 0; t < 15; ++t) {
         clock.warp(1000);
-        link_client.tick();
-        link_server.tick();
+        (void)link_client.tick();
+        (void)link_server.tick();
         peer.emit_step_events(sup->snapshot());
         (void)sup->step();
         sup->on_frame_tick();
@@ -1247,8 +1243,8 @@ bool run_seed(std::uint64_t seed, int worker_id, int steps, bool real_io, bool t
         std::string rx_all;
         for (int i = 0; i < 12; ++i) {
             clock.warp(500);
-            link_client.tick();
-            link_server.tick();
+            (void)link_client.tick();
+            (void)link_server.tick();
             std::string chunk;
             if (link_server.read_channel_string(link_ch, 4096, chunk).ok() && !chunk.empty()) rx_all += chunk;
         }

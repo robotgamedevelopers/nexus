@@ -414,7 +414,7 @@ void func_accept_hello_phase_guard_and_send_transport_failure() {
         platform::Handle c, a;
         CHECK_OK(platform::local_pair(c, a));
         Session core(Role::core), app(Role::application);
-        Hello h{Side::window, 1, 0, 0, schema_build(), {1}};
+        Hello h{Side::window, 1, 0, 0, schema_build(), 1, 1};
         platform::Status hs;
         std::thread t([&] { hs = app.client_handshake(a, h); });
         Hello acc;
@@ -472,7 +472,7 @@ void func_accept_hello_phase_guard_and_send_transport_failure() {
         platform::Handle c, a;
         CHECK_OK(platform::local_pair(c, a));
         Session core(Role::core), app(Role::application);
-        Hello h{Side::server, 1, 0, 0, schema_build(), {1}};
+        Hello h{Side::server, 1, 0, 0, schema_build(), 1, 1};
         platform::Status hs;
         std::thread ht([&] { hs = app.client_handshake(a, h); });
         Hello acc;
@@ -511,7 +511,7 @@ void func_accept_hello_phase_guard_and_send_transport_failure() {
         platform::Handle c, a;
         CHECK_OK(platform::local_pair(c, a));
         Session core(Role::core), app(Role::application);
-        Hello h{Side::server, 1, 0, 0, schema_build(), {1}};
+        Hello h{Side::server, 1, 0, 0, schema_build(), 1, 1};
         platform::Status hs;
         std::thread ht([&] { hs = app.client_handshake(a, h); });
         Hello acc;

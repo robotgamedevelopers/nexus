@@ -7,6 +7,7 @@
 namespace nexus::core::crypto {
 
 using platform::Code;
+using platform::Status;
 
 namespace {
 
@@ -20,8 +21,8 @@ struct ByteSpan {
     std::size_t size() const { return n; }
     bool empty() const { return n == 0; }
 };
-Status ok_status() { return Status{}; }
-Status refused_status(Code c, const std::string& w) { return {c, 0, w}; }
+platform::Status ok_status() { return platform::Status{}; }
+platform::Status refused_status(Code c, const std::string& w) { return {c, 0, w}; }
 
 // ---- Helpers ----
 
@@ -1247,7 +1248,7 @@ bool ed25519_verify(const std::uint8_t* msg, std::size_t msg_len,
     return diff == 0;
 }
 
-Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedBytes>& xi,
+platform::Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedBytes>& xi,
                                  Bytes& pk_out, Bytes& sk_out) {
     KeccakSponge sp(136);
     sp.absorb(xi.data(), xi.size());
@@ -1306,7 +1307,7 @@ Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedByte
     return ok_status();
 }
 
-Status mldsa65_sign(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk, std::size_t sk_len, Bytes& sig_out) {
+platform::Status mldsa65_sign(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk, std::size_t sk_len, Bytes& sig_out) {
     if (sk == nullptr || sk_len != kMlDsa65SecretKeyBytes) {
         return refused_status(Code::invalid, "invalid ML-DSA-65 secret key length");
     }
@@ -1555,7 +1556,7 @@ bool valid_key_id(std::string_view id) {
 
 }  // namespace
 
-Status parse_trusted_keys(const std::string& text, const std::string& source, std::vector<TrustedKey>& out) {
+platform::Status parse_trusted_keys(const std::string& text, const std::string& source, std::vector<TrustedKey>& out) {
     out.clear();
     if (text.size() > kMaxTrustedKeysBytes) {
         return {Code::too_long, 0, source + ": trusted_keys exceeds limit"};
@@ -1597,12 +1598,12 @@ Status parse_trusted_keys(const std::string& text, const std::string& source, st
     return Status{};
 }
 
-Status load_trusted_keys(const std::string& root, std::vector<TrustedKey>& out) {
+platform::Status load_trusted_keys(const std::string& root, std::vector<TrustedKey>& out) {
     out.clear();
     if (root.empty()) return {Code::invalid, 0, "load_trusted_keys: empty root"};
     const std::string path = root + "/trusted_keys";
     std::string text;
-    Status s = platform::read_file(path, kMaxTrustedKeysBytes, text);
+    platform::Status s = platform::read_file(path, kMaxTrustedKeysBytes, text);
     if (!s.ok()) {
         if (s.code == Code::not_found) {
             return {Code::not_found, s.os_error, "trusted_keys missing at " + path + "; refusing unsigned/unpinned builds"};
@@ -1642,13 +1643,13 @@ Bytes build_app_signing_payload(std::string_view content_hash, std::uint32_t sch
     return out;
 }
 
-Status sign_app_signature(std::string_view key_id, const Bytes& payload,
+platform::Status sign_app_signature(std::string_view key_id, const Bytes& payload,
                           const std::array<std::uint8_t, kEd25519SecretKeyBytes>& ed_sk,
                           const Bytes& mldsa_sk, std::string& out_sig) {
     if (!valid_key_id(key_id)) return {Code::invalid, 0, "sign_app_signature: invalid key_id"};
     const Bytes ed_sig = ed25519_sign(payload.data(), payload.size(), ed_sk);
     Bytes pq_sig;
-    Status s = mldsa65_sign(payload.data(), payload.size(), mldsa_sk.data(), mldsa_sk.size(), pq_sig);
+    platform::Status s = mldsa65_sign(payload.data(), payload.size(), mldsa_sk.data(), mldsa_sk.size(), pq_sig);
     if (!s.ok()) return s;
     out_sig = "NXSIG1 " + std::string(key_id) + " " +
               bytes_to_hex(ed_sig.data(), ed_sig.size()) + " " +
@@ -1656,7 +1657,7 @@ Status sign_app_signature(std::string_view key_id, const Bytes& payload,
     return Status{};
 }
 
-Status verify_app_signature(const std::vector<TrustedKey>& keys, const Bytes& payload, std::string_view signature) {
+platform::Status verify_app_signature(const std::vector<TrustedKey>& keys, const Bytes& payload, std::string_view signature) {
     if (keys.empty()) return {Code::invalid, 0, "verify_app_signature: no trusted keys loaded"};
     const std::string_view trimmed = trim_ws(signature);
     if (trimmed.empty() || trimmed == "-") {

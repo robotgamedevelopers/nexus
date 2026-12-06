@@ -200,13 +200,6 @@ Status save_packet_table(const wire::PacketBuilder& b, std::size_t limit, std::v
         [](const wire::PacketBuilder& x, std::uint8_t* p, std::int64_t n) { return wire::PacketSave(x, p, n); },
         limit, out, "encode_message");
 }
-const wire::Packet* load_packet_table(const std::uint8_t* bytes, std::size_t size, std::vector<std::uint8_t>& region,
-                                      wire::TableReport& report) {
-    const std::int64_t need = wire::PacketLoadMeasure(bytes, static_cast<std::int64_t>(size));
-    if (need <= 0) return nullptr;
-    region.resize(static_cast<std::size_t>(need));
-    return wire::PacketLoad(region.data(), need, bytes, static_cast<std::int64_t>(size), &report);
-}
 NEXUS_POP_GEN_SWITCH
 
 Status decode_packet_into(const void* data, std::size_t size, std::vector<std::uint8_t>& scratch_reg, Message& out) {
@@ -628,7 +621,7 @@ Status Session::poll_recv(const Handle& connection, Message& out, bool& ready) {
             return refuse(Code::invalid, std::string("interface recv: unexpected ") + kind_name(decoded.kind) +
                                              (has_handle_flag ? " with handle" : "") + " before handshake");
         }
-    } else {
+    } else if (decoded.kind != MessageKind::hello && decoded.kind != MessageKind::hello_reply) {
         const Role sender_role = (role_ == Role::core) ? Role::application : Role::core;
         if (!direction_ok(sender_role, peer_side_.load(std::memory_order_acquire), decoded.kind)) {
             phase_.store(Phase::refused, std::memory_order_release);
@@ -638,6 +631,9 @@ Status Session::poll_recv(const Handle& connection, Message& out, bool& ready) {
             phase_.store(Phase::refused, std::memory_order_release);
             return refuse(Code::invalid, std::string("interface recv: handle mismatch on ") + kind_name(decoded.kind));
         }
+    } else if (has_handle_flag) {
+        phase_.store(Phase::refused, std::memory_order_release);
+        return refuse(Code::invalid, std::string("interface recv: handle mismatch on ") + kind_name(decoded.kind));
     }
 
     Handle attached;

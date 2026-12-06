@@ -58,7 +58,7 @@ struct KeySet {
             ps[i] = static_cast<std::uint8_t>(salt + 0x50 + i);
         }
         crypto::ed25519_keypair_from_seed(es, ed_pk, ed_sk);
-        crypto::mldsa65_keypair_from_seed(ps, pq_pk, pq_sk);
+        CHECK_OK(crypto::mldsa65_keypair_from_seed(ps, pq_pk, pq_sk));
     }
 
     std::string line() const {

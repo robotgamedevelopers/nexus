@@ -275,7 +275,7 @@ struct TestSigner {
             pq_seed[i] = static_cast<std::uint8_t>(0x60 + i);
         }
         crypto::ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
-        crypto::mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk);
+        CHECK_OK(crypto::mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk));
     }
 
     void install_trusted_keys(const std::string& root) const {

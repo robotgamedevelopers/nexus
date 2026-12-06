@@ -146,9 +146,7 @@ public:
 
 class AcceptVerifier final : public supervisor::PackageVerifier {
 public:
-    Status verify_placed(const std::string&, const std::string&, const supervisor::AppPackage&) const override {
-        return Status{};
-    }
+    Status verify(const std::string&, const supervisor::AppPackage&) override { return Status{}; }
 };
 
 void symlink_fifo_hardlink_platform_matrix(const std::string& base) {
@@ -383,6 +381,9 @@ void crash_cuts_truncation_and_bitflips(const std::string& base) {
     supervisor::AppPackage p2{{1, 0}, 1, 1, "s2", "w2", {}};
     std::string id1, id2;
     CHECK_OK(supervisor::place_package(sroot, store, accept_v, p1, id1));
+    supervisor::SupervisorRecord keep1;
+    keep1.last_good = id1;
+    CHECK_OK(store.save(keep1));
     CHECK_OK(supervisor::place_package(sroot, store, accept_v, p2, id2));
 
     supervisor::SupervisorRecord srec;

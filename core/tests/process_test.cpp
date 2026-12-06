@@ -409,31 +409,37 @@ volatile std::sig_atomic_t g_usr1_hits = 0;
 void on_usr1(int) { ++g_usr1_hits; }
 
 void read_file_eintr_retry() {
-    CHECK(::mkfifo("work/eintr_fifo", 0600) == 0);
+    Handle r_sock, w_sock;
+    CHECK_OK(local_pair(r_sock, w_sock));
     struct sigaction sa{}, old_sa{};
     sa.sa_handler = on_usr1;
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;  // Ensure SA_RESTART is clear so read() returns EINTR
+    sa.sa_flags = 0;  // Ensure SA_RESTART is clear so recv/recvmsg returns EINTR
     CHECK(::sigaction(SIGUSR1, &sa, &old_sa) == 0);
     g_usr1_hits = 0;
     pid_t pid = ::fork();
     CHECK(pid >= 0);
     if (pid == 0) {
-        int wfd = ::open("work/eintr_fifo", O_WRONLY);
-        if (wfd >= 0) {
-            struct timespec ts{0, 3000000};
-            ::nanosleep(&ts, nullptr);
-            ::kill(::getppid(), SIGUSR1);
-            ::nanosleep(&ts, nullptr);
-            const char msg[] = "eintr-ok";
-            ssize_t ignored = ::write(wfd, msg, sizeof(msg) - 1);
-            (void)ignored;
-            ::close(wfd);
-        }
+        r_sock.reset();
+        struct timespec ts{0, 3000000};
+        ::nanosleep(&ts, nullptr);
+        ::kill(::getppid(), SIGUSR1);
+        ::nanosleep(&ts, nullptr);
+        const char msg[] = "eintr-ok";
+        (void)write_all(w_sock, msg, sizeof(msg) - 1);
+        w_sock.reset();
         ::_exit(0);
     }
+    w_sock.reset();
+    char buf[32] = {};
     std::string out;
-    Status rs = read_file("work/eintr_fifo", 1024, out);
+    Status rs;
+    for (;;) {
+        std::size_t got = 0;
+        rs = read_some(r_sock, buf, sizeof buf, got);
+        if (!rs.ok() || got == 0) break;
+        out.append(buf, got);
+    }
     int raw = 0;
     while (::waitpid(pid, &raw, 0) < 0 && errno == EINTR) {}
     ::sigaction(SIGUSR1, &old_sa, nullptr);

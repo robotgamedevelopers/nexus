@@ -1165,8 +1165,9 @@ Status local_pair(Handle& a, Handle& b) {
 namespace {
 
 Status recv_with_cmsg(const char* op, int fd, void* data, std::size_t capacity, std::size_t& got,
-                      std::vector<Handle>& handles, bool& truncated, int extra_flags = 0) {
-    got = 0; handles.clear(); truncated = false;
+                      Handle* first_handle, std::size_t& handle_count, bool& truncated, int extra_flags = 0) {
+    got = 0; handle_count = 0; truncated = false;
+    if (first_handle) first_handle->reset();
     iovec io{data, capacity};
     union { cmsghdr align; char bytes[CMSG_SPACE(sizeof(int) * 512)]; } control{};
     msghdr message{};
@@ -1183,11 +1184,19 @@ Status recv_with_cmsg(const char* op, int fd, void* data, std::size_t capacity, 
         ssize_t n = ::recvmsg(fd, &message, flags);
         if (n < 0 && errno == ENOTSOCK) {
             while ((n = ::read(fd, data, capacity)) < 0 && errno == EINTR) {}
-            if (n < 0) return errno == ECONNRESET ? Status{} : from_errno(op);
+            if (n < 0) {
+                if ((extra_flags & MSG_DONTWAIT) != 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                    return Status{Code::busy, errno, "busy"};
+                }
+                return errno == ECONNRESET ? Status{} : from_errno(op);
+            }
             got = static_cast<std::size_t>(n); return Status{};
         }
         if (n >= 0) { got = static_cast<std::size_t>(n); break; }
         if (errno == ECONNRESET) return Status{};
+        if ((extra_flags & MSG_DONTWAIT) != 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            return Status{Code::busy, errno, "busy"};
+        }
         if (errno != EINTR) return from_errno(op);
     }
     truncated = (message.msg_flags & MSG_CTRUNC) != 0;
@@ -1205,7 +1214,12 @@ Status recv_with_cmsg(const char* op, int fd, void* data, std::size_t capacity, 
             if (claimed > avail) truncated = true;
             for (std::size_t i = 0; i < std::min(avail, claimed) / sizeof(int); ++i) {
                 int rfd = -1; std::memcpy(&rfd, data_ptr + i * sizeof(int), sizeof rfd);
-                if (rfd >= 0) { set_cloexec(rfd); handles.emplace_back(rfd); }
+                if (rfd >= 0) {
+                    set_cloexec(rfd);
+                    if (handle_count == 0 && first_handle != nullptr) first_handle->reset(rfd);
+                    else Handle extra(rfd);
+                    ++handle_count;
+                }
             }
         }
         if (overflows_buf) { truncated = true; break; }
@@ -1239,11 +1253,11 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
     if (!connection.valid()) return refuse(Code::closed, 0, "read: closed");
     if (capacity == 0 || data == nullptr) return refuse(Code::invalid, 0, "read: invalid buffer");
     const std::size_t cap = std::min<std::size_t>(capacity, 1u << 30);
-    std::vector<Handle> unexpected;
+    std::size_t unexpected = 0;
     bool truncated = false;
-    Status s = recv_with_cmsg("read", static_cast<int>(connection.get()), data, cap, got, unexpected, truncated);
+    Status s = recv_with_cmsg("read", static_cast<int>(connection.get()), data, cap, got, nullptr, unexpected, truncated);
     if (!s.ok()) return s;
-    if (!unexpected.empty() || truncated) {
+    if (unexpected > 0 || truncated) {
         got = 0;
         return refuse(Code::invalid, 0, "read: unexpected ancillary descriptors (closed)");
     }
@@ -1251,6 +1265,8 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
 }
 
 Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms) {
+    if (!connection.valid()) return refuse(Code::os, EBADF, "write: invalid handle");
+    if (size > 0 && data == nullptr) return refuse(Code::invalid, 0, "write: null data");
     if (timeout_ms < 0) return write_all(connection, data, size);
     const int fd = static_cast<int>(connection.get());
     const char* bytes = static_cast<const char*>(data);
@@ -1266,7 +1282,7 @@ Status write_all_timeout(const Handle& connection, const void* data, std::size_t
             if (errno == EINTR) continue;
             return from_errno("write: poll");
         }
-        if (pr == 0) return refuse(Code::busy, EAGAIN, "write: timed out");
+        if (pr == 0) return timeout_ms == 0 ? Status{Code::busy, EAGAIN, "busy"} : refuse(Code::busy, EAGAIN, "write: timed out");
         if ((pfd.revents & (POLLERR | POLLNVAL)) != 0 && (pfd.revents & POLLOUT) == 0) {
             return refuse(Code::closed, EPIPE, "write: connection error");
         }
@@ -1275,7 +1291,8 @@ Status write_all_timeout(const Handle& connection, const void* data, std::size_t
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                if (timeout_ms == 0 || elapsed >= timeout_ms) return refuse(Code::busy, errno, "write: timed out");
+                if (timeout_ms == 0) return Status{Code::busy, errno, "busy"};
+                if (elapsed >= timeout_ms) return refuse(Code::busy, errno, "write: timed out");
                 continue;
             }
             return from_errno("write");
@@ -1304,16 +1321,17 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
             if (errno == EINTR) continue;
             return from_errno("read: poll");
         }
-        if (pr == 0) return refuse(Code::busy, EAGAIN, "read: timed out");
-        std::vector<Handle> unexpected;
+        if (pr == 0) return timeout_ms == 0 ? Status{Code::busy, EAGAIN, "busy"} : refuse(Code::busy, EAGAIN, "read: timed out");
+        std::size_t unexpected = 0;
         bool truncated = false;
-        Status s = recv_with_cmsg("read", fd, data, cap, got, unexpected, truncated, MSG_DONTWAIT);
+        Status s = recv_with_cmsg("read", fd, data, cap, got, nullptr, unexpected, truncated, MSG_DONTWAIT);
         if (s.code == Code::busy) {
-            if (timeout_ms == 0 || elapsed >= timeout_ms) return refuse(Code::busy, s.os_error, "read: timed out");
+            if (timeout_ms == 0) return Status{Code::busy, s.os_error, "busy"};
+            if (elapsed >= timeout_ms) return refuse(Code::busy, s.os_error, "read: timed out");
             continue;
         }
         if (!s.ok()) return s;
-        if (!unexpected.empty() || truncated) {
+        if (unexpected > 0 || truncated) {
             got = 0;
             return refuse(Code::invalid, 0, "read: unexpected ancillary descriptors (closed)");
         }
@@ -1357,16 +1375,17 @@ Status recv_handle(const Handle& connection, Handle& out) {
     if (!connection.valid()) return refuse(Code::closed, 0, "recv_handle: closed");
     char byte = 0;
     std::size_t n = 0;
-    std::vector<Handle> received;
+    Handle received;
+    std::size_t received_count = 0;
     bool truncated = false;
-    Status s = recv_with_cmsg("recv_handle", static_cast<int>(connection.get()), &byte, 1, n, received, truncated);
+    Status s = recv_with_cmsg("recv_handle", static_cast<int>(connection.get()), &byte, 1, n, &received, received_count, truncated);
     if (!s.ok()) return s;
-    if (n == 0 && received.empty()) return refuse(Code::closed, 0, "recv_handle: the other end closed");
-    if (truncated || received.size() != 1 || byte != 'H') {
-        return refuse(Code::invalid, 0, "recv_handle: the message carried " + std::to_string(received.size()) +
+    if (n == 0 && received_count == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
+    if (truncated || received_count != 1 || byte != 'H') {
+        return refuse(Code::invalid, 0, "recv_handle: the message carried " + std::to_string(received_count) +
                                             " descriptors, not one (every one closed)");
     }
-    out = std::move(received[0]);
+    out = std::move(received);
     return Status{};
 }
 

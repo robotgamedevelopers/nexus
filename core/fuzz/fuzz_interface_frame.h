@@ -117,7 +117,7 @@ inline void fuzz_interface_frame_one(const std::uint8_t* data, std::size_t size)
         Message hello_msg;
         hello_msg.kind = (role == Role::core) ? MessageKind::hello : MessageKind::hello_reply;
         hello_msg.hello = {(mode_byte & 0x10u) ? Side::window : Side::server, kInterfaceMajor, 0, kInterfaceMinor,
-                           schema_build(), {1, 2}};
+                           schema_build(), 1, 2};
         hello_msg.hello_reply = {true, kInterfaceMajor, kInterfaceMinor, {}};
         if (role == Role::application) {
             // Prime application session so it expects hello_reply first.
@@ -125,7 +125,7 @@ inline void fuzz_interface_frame_one(const std::uint8_t* data, std::size_t size)
             if (local_pair(sink_a, sink_b).ok()) {
                 Message app_hello;
                 app_hello.kind = MessageKind::hello;
-                app_hello.hello = {Side::window, kInterfaceMajor, 0, kInterfaceMinor, schema_build(), {1}};
+                app_hello.hello = {Side::window, kInterfaceMajor, 0, kInterfaceMinor, schema_build(), 1, 1};
                 (void)sess.send(sink_b, app_hello);
             }
         }
@@ -167,7 +167,7 @@ inline void fuzz_interface_frame_one(const std::uint8_t* data, std::size_t size)
         const std::uint8_t kidx = static_cast<std::uint8_t>(1u + (r.u8() % 11u));
         Message m;
         m.kind = static_cast<MessageKind>(kidx);
-        m.hello = {Side::window, kInterfaceMajor, 0, kInterfaceMinor, schema_build(), {1}};
+        m.hello = {Side::window, kInterfaceMajor, 0, kInterfaceMinor, schema_build(), 1, 1};
         m.hello_reply = {(mode_byte & 0x10u) != 0, kInterfaceMajor, kInterfaceMinor, "reason"};
         m.ready = {Side::window, "ok"};
         m.heartbeat = {Side::window, r.u64()};

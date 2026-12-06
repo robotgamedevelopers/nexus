@@ -1,18 +1,11 @@
 // nexus core, layer 7: paired (app server, app window) swap state machine and survival recovery.
 #include "supervisor/supervisor.h"
-#include <limits>
 
 #include "interface/interface.h"
 
 namespace nexus::core::supervisor {
 
 namespace {
-
-std::int64_t saturating_add(std::int64_t a, std::int64_t b) {
-    if (b > 0 && a > std::numeric_limits<std::int64_t>::max() - b) return std::numeric_limits<std::int64_t>::max();
-    if (b < 0 && a < std::numeric_limits<std::int64_t>::min() - b) return std::numeric_limits<std::int64_t>::min();
-    return a + b;
-}
 
 bool elapsed_at_least(std::int64_t now, std::int64_t since, std::int64_t threshold) {
     if (threshold <= 0) return true;

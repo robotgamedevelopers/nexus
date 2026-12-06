@@ -43,7 +43,7 @@ Step(r) ==
                                                                  cand, candCompat, candHello, candSelfCheck, candReady,
                                                                  candHasSurface, candAlive, liveCands, candHbOk, probReady,
                                                                  swapFromRunning, connUp, heldAlive, diskFull, ballast,
-                                                                 enospcBricked, crashes>>
+                                                                 enospcBricked, recordUnreadable, clobberedUnreadable, crashes>>
       [] r.op = "power_loss"              -> PowerLoss
       [] OTHER                            -> FALSE
 

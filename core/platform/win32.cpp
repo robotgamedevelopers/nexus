@@ -1369,6 +1369,8 @@ bool overlapped_timeout(HANDLE h, Start start, DWORD timeout_ms, DWORD& done, bo
 }  // namespace
 
 Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms) {
+    if (!connection.valid()) return refuse(Code::os, ERROR_INVALID_HANDLE, "write: invalid handle");
+    if (size > 0 && data == nullptr) return refuse(Code::invalid, 0, "write: null data");
     if (timeout_ms < 0) return write_all(connection, data, size);
     const char* bytes = static_cast<const char*>(data);
     HANDLE h = as_handle(connection.get());

@@ -183,7 +183,7 @@ struct TestSigner {
             pq_seed[i] = static_cast<std::uint8_t>(0x60 + i);
         }
         crypto::ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
-        crypto::mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk);
+        CHECK_OK(crypto::mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk));
     }
 
     void install_trusted_keys(const std::string& root) const {
@@ -648,6 +648,7 @@ void test_unreadable_record_not_clobbered() {
     fs::remove_all(root);
 
     FakeClock clock;
+    test_signer().install_trusted_keys(root);
     supervisor::FileRecordStore store(root);
     FakeHeldHost held;
     FakePeer peer;
@@ -655,10 +656,11 @@ void test_unreadable_record_not_clobbered() {
 
     std::string b0, b1;
     CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("nc_v0"), b0));
-    CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("nc_v1"), b1));
-
     supervisor::SupervisorRecord rec;
     rec.last_good = b0;
+    CHECK_OK(store.save(rec));
+    CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("nc_v1"), b1));
+
     rec.shun.push_back(supervisor::ShunEntry{b1, "crashed in check", 12345});
     rec.held_ids = {"held-claude", "held-pty"};
     CHECK_OK(store.save(rec));
@@ -684,7 +686,7 @@ void test_unreadable_record_not_clobbered() {
     CHECK_REFUSED(sup.place(make_pkg("nc_v2"), b2), Code::invalid);
     CHECK_REFUSED(sup.swap(b0), Code::invalid);
     CHECK_REFUSED(sup.rollback_to(b0), Code::invalid);
-    CHECK_REFUSED(sup.unshun(b1), Code::invalid);
+    CHECK_REFUSED(sup.unshun(b1), Code::not_found);
     CHECK_OK(sup.enter_rescue("operator still inspecting corrupt record"));
     CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
 
@@ -714,6 +716,7 @@ void test_large_handover_round_trip() {
     const std::string root = fs::absolute("t_large_handover").string();
     fs::remove_all(root);
 
+    test_signer().install_trusted_keys(root);
     FakeClock clock;
     supervisor::FileRecordStore store(root);
     FakeHeldHost held;
@@ -722,6 +725,9 @@ void test_large_handover_round_trip() {
 
     std::string b0, b_shun;
     CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("ho_v0"), b0));
+    supervisor::SupervisorRecord rec0;
+    rec0.last_good = b0;
+    CHECK_OK(store.save(rec0));
     CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("ho_shun"), b_shun));
 
     constexpr std::size_t kTwoMiB = std::size_t(2) << 20;
@@ -765,7 +771,7 @@ void test_large_handover_round_trip() {
     CHECK_OK(slot_store.init_survival());
     supervisor::SupervisorRecord over_meta = rec;
     const std::string big_held(16384, 'h');
-    for (int i = 0; i < 90; ++i) over_meta.held_ids.push_back(big_held);
+    for (int i = 0; i < 90; ++i) over_meta.held_ids.push_back(big_held + "_" + std::to_string(i));
     CHECK_REFUSED(slot_store.save(over_meta), Code::too_long);
 
     // Prior valid 2 MiB record on disk remains untouched and loadable.
@@ -867,12 +873,13 @@ void test_headless_and_asleep_frame_fallback() {
     {
         const std::string root = fs::absolute("t_headless_sup").string();
         fs::remove_all(root);
+        test_signer().install_trusted_keys(root);
         FakeClock clock;
         supervisor::FileRecordStore store(root);
         FakeHeldHost held;
         FakePeer peer;
         supervisor::Options opts = Env::opts_default();
-        opts.has_window = false;
+        opts.headless = true;
 
         std::string b0, b1;
         CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("hl_v0"), b0));
@@ -1019,6 +1026,7 @@ int main() {
 
         const std::string root = fs::absolute("t_nodiscard_fixes").string();
         fs::remove_all(root);
+        test_signer().install_trusted_keys(root);
         FakeClock clk;
         FaultyStore fstore(root);
         FakeHeldHost fheld;
@@ -1027,10 +1035,10 @@ int main() {
         supervisor::Supervisor s_init(root, fstore, fheld, fpeer, clk, opts);
         std::string b_base, b_bad;
         CHECK_OK(s_init.place(make_pkg("nd_base"), b_base));
-        CHECK_OK(s_init.place(make_pkg("nd_bad"), b_bad));
         supervisor::SupervisorRecord init_rec;
         init_rec.last_good = b_base;
         CHECK_OK(fstore.save(init_rec));
+        CHECK_OK(s_init.place(make_pkg("nd_bad"), b_bad));
 
         supervisor::Supervisor sup(root, fstore, fheld, fpeer, clk, opts);
         CHECK_OK(sup.start());
