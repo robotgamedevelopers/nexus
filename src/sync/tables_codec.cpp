@@ -115,7 +115,7 @@ std::string writeTables(const SessionsChange& change) {
     // secret this writer ever puts in a table: the builder then wipes its memory as an actions diff with a value does.
     bool url = false;
     for (const SignInOffer& o : change.offers) {
-        url = url || !o.url.empty();
+        url = url || !o.url.empty() || !o.pasteUrl.empty();
     }
     const wire::TableAllocator wipes = wiping();
     wire::SessionsDiffBuilder b(url ? wipes : wire::TableDefaultAllocator());

@@ -255,6 +255,10 @@ void RelayPort::run() {
                 changed_.notify_all();
                 wake();
             }
+            {
+                volatile char* p = buf;
+                for (std::size_t i = 0; i < sizeof buf; ++i) p[i] = 0;
+            }
             // The relay has ended only once its process has: RelayLife hears of it after, never before.
             WaitForSingleObject(process.info.hProcess, INFINITE);
             DWORD code = 0;

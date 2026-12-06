@@ -839,6 +839,63 @@ void testPinnedClaude() {
     CHECK(std::find(other.begin(), other.end(), "--claude") == other.end());
 }
 
+void testVersionFeatureAndRouting() {
+    auto collectBusResults = [](const FakeHost::Proc& proc) {
+        std::vector<driver::BusResult> out;
+        for (const auto& m : proc.got) {
+            if (const auto* b = std::get_if<driver::BusResult>(&m)) out.push_back(*b);
+        }
+        return out;
+    };
+    auto serverFeatures = [](const FakeHost::Proc& proc) {
+        for (const auto& m : proc.got) {
+            if (const auto* s = std::get_if<driver::ServerInfo>(&m)) return s->features;
+        }
+        return std::vector<std::string>{};
+    };
+
+    // With Drivers::Options::version set (even without source/house/ui), "version" is advertised and answered.
+    {
+        Run r;
+        int calls = 0;
+        r.image.version = [&](const driver::House& h) {
+            ++calls;
+            CHECK(h.action == "version");
+            return driver::BusResult{h.nonce, "server: 1.0.27\nclient: 1.0.27 (w1)", ""};
+        };
+        r.begin();
+        const auto feats = serverFeatures(r.proc());
+        CHECK(std::find(feats.begin(), feats.end(), "version") != feats.end());
+        const std::string nonce(32, 'v');
+        driver::House req;
+        req.turn = r.turn;
+        req.nonce = nonce;
+        req.action = "version";
+        r.proc().out += driver::encode(req).line;
+        CHECK(r.image.serve());
+        CHECK(calls == 1);
+        const auto got = collectBusResults(r.proc());
+        CHECK(got.size() == 1 && got[0] == (driver::BusResult{nonce, "server: 1.0.27\nclient: 1.0.27 (w1)", ""}));
+    }
+
+    // Without Drivers::Options::version, "version" is not advertised and a house version request is refused cleanly.
+    {
+        Run r;
+        r.begin();
+        const auto feats = serverFeatures(r.proc());
+        CHECK(std::find(feats.begin(), feats.end(), "version") == feats.end());
+        const std::string nonce(32, 'u');
+        driver::House req;
+        req.turn = r.turn;
+        req.nonce = nonce;
+        req.action = "version";
+        r.proc().out += driver::encode(req).line;
+        CHECK(r.image.serve());
+        const auto got = collectBusResults(r.proc());
+        CHECK(got.size() == 1 && got[0].nonce == nonce && got[0].receipt.empty() && !got[0].error.empty());
+    }
+}
+
 int main(int argc, char** argv) {
     struct Group {
         const char* name;
@@ -848,7 +905,8 @@ int main(int argc, char** argv) {
                             {"presentfirst", testPresentFirst}, {"relay", testRelay}, {"newconfig", testNewConfig},
                             {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}, {"queued_goal", testQueuedGoal},
                             {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld},
-                            {"pinned_claude", testPinnedClaude}, {"archived", testArchived}};
+                            {"pinned_claude", testPinnedClaude}, {"archived", testArchived},
+                            {"version", testVersionFeatureAndRouting}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;

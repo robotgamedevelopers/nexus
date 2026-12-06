@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <limits>
 
 #include "sync/codec.h"
 
@@ -55,6 +56,11 @@ std::string firstLine(const std::string& text) {
     return line;
 }
 
+bool plainName(const std::string& name) {
+    return !name.empty() && name != "." && name != ".." && name.find('/') == name.npos && name.size() <= 255 &&
+           name.find('\0') == name.npos;
+}
+
 std::string numbered(Notes& notes, const char* prefix) {
     return prefix + (notes.epoch.empty() ? std::string() : notes.epoch + "-") + std::to_string(notes.next++);
 }
@@ -78,9 +84,13 @@ struct Fields {
     bool done() const { return at >= s.size(); }
     std::string str() {
         const auto colon = s.find(':', at);
+        if (!ok || colon == s.npos || colon == at) {
+            ok = false;
+            return {};
+        }
         std::size_t n = 0;
-        if (!ok || colon == s.npos || colon == at ||
-                std::from_chars(s.data() + at, s.data() + colon, n).ptr != s.data() + colon || colon + 1 + n > s.size()) {
+        const auto r = std::from_chars(s.data() + at, s.data() + colon, n);
+        if (r.ec != std::errc{} || r.ptr != s.data() + colon || n > s.size() - colon - 1) {
             ok = false;
             return {};
         }
@@ -91,7 +101,12 @@ struct Fields {
     std::uint64_t num() {
         const std::string v = str();
         std::uint64_t n = 0;
-        if (!ok || v.empty() || std::from_chars(v.data(), v.data() + v.size(), n).ptr != v.data() + v.size()) ok = false;
+        if (!ok || v.empty()) {
+            ok = false;
+            return 0;
+        }
+        const auto r = std::from_chars(v.data(), v.data() + v.size(), n);
+        if (r.ec != std::errc{} || r.ptr != v.data() + v.size()) ok = false;
         return n;
     }
 };
@@ -147,13 +162,16 @@ std::optional<std::uint64_t> parseDuration(const std::string& s) {
     while (at < s.size()) {
         std::uint64_t n = 0;
         const auto r = std::from_chars(s.data() + at, s.data() + s.size(), n);
-        if (r.ptr == s.data() + at || r.ptr == s.data() + s.size() || n > 1'000'000) return std::nullopt;
+        if (r.ec != std::errc{} || r.ptr == s.data() + at || r.ptr == s.data() + s.size() || n > 1'000'000)
+            return std::nullopt;
         at = static_cast<std::size_t>(r.ptr - s.data());
         const char unit = s[at++];
         const std::uint64_t scale = unit == 's' ? 1000 : unit == 'm' ? 60'000 : unit == 'h' ? 3'600'000 :
                                     unit == 'd' ? 86'400'000 : 0;
         if (scale == 0) return std::nullopt;
-        total += n * scale;
+        const std::uint64_t term = n * scale;
+        if (term > std::numeric_limits<std::uint64_t>::max() - total) return std::nullopt;
+        total += term;
     }
     if (total == 0) return std::nullopt;
     return total;
@@ -586,18 +604,23 @@ std::optional<Notes> decodeNotes(const std::string& text) {
         } else if (kind == "note") {
             BoardNote n;
             n.id = f.str();
+            if (!f.ok || !plainName(n.id)) return std::nullopt;
             n.author = f.str();
             n.to = f.str();
             n.posted = f.num();
             n.text = f.str();
             n.takenBy = f.str();
             const std::string at = f.str();
-            if (!at.empty()) std::from_chars(at.data(), at.data() + at.size(), n.takenAt);
+            if (!at.empty()) {
+                const auto r = std::from_chars(at.data(), at.data() + at.size(), n.takenAt);
+                if (r.ec != std::errc{} || r.ptr != at.data() + at.size()) return std::nullopt;
+            }
             const std::uint64_t count = f.num();
             if (count > kMaxFilesPerNote) return std::nullopt;   // never a note this build would post
             for (std::uint64_t i = 0; f.ok && i < count; ++i) {
                 NoteFile file;
                 file.name = f.str();
+                if (!f.ok || !plainName(file.name)) return std::nullopt;
                 file.size = f.num();
                 n.files.push_back(std::move(file));
             }

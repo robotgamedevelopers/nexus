@@ -1149,5 +1149,13 @@
       ],
       "additionalProperties": false
     }
+  },
+  "nexus_version": {
+    "description": "Show the running nexus server and connected client build versions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
   }
 }

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -138,6 +139,10 @@ inline void* wipingAlloc(void*, int64_t bytes) {
         return nullptr;
     }
     const std::size_t size = static_cast<std::size_t>(bytes);
+    if (size > std::numeric_limits<std::size_t>::max() - kWipeHeader ||
+        size > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) - kWipeHeader) {
+        return nullptr;
+    }
     auto* block = static_cast<unsigned char*>(std::calloc(1, size + kWipeHeader));
     if (block == nullptr) {
         return nullptr;

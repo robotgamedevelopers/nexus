@@ -1528,7 +1528,11 @@ namespace {
 Run runReal(const std::vector<std::string>& argv, const std::string& cwd, bool capture) {
     Run out;
     int fds[2] = {-1, -1};
-    if (capture && ::pipe(fds) != 0) return out;
+    if (capture) {
+        if (::pipe(fds) != 0) return out;
+        (void)::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+        (void)::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    }
     const pid_t pid = ::fork();
     if (pid < 0) {
         if (capture) {
@@ -1547,7 +1551,10 @@ Run runReal(const std::vector<std::string>& argv, const std::string& cwd, bool c
             ::dup2(2, 1);
         }
         const int devnull = ::open("/dev/null", O_RDONLY);
-        if (devnull >= 0) ::dup2(devnull, 0);
+        if (devnull >= 0) {
+            ::dup2(devnull, 0);
+            if (devnull > 2) ::close(devnull);
+        }
         if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) _exit(127);
         std::vector<char*> args;
         for (const std::string& a : argv) args.push_back(const_cast<char*>(a.c_str()));
@@ -1599,10 +1606,14 @@ bool startDetached(const std::string& dir, std::string* why) {
         if (::fork() != 0) _exit(0);
         const int devnull = ::open("/dev/null", O_RDONLY);
         const int out = ::open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
-        if (devnull >= 0) ::dup2(devnull, 0);
+        if (devnull >= 0) {
+            ::dup2(devnull, 0);
+            if (devnull > 2) ::close(devnull);
+        }
         if (out >= 0) {
             ::dup2(out, 1);
             ::dup2(out, 2);
+            if (out > 2) ::close(out);
         }
         ::execl(program.c_str(), program.c_str(), "supervise", "--start", "--dir", dir.c_str(), static_cast<char*>(nullptr));
         _exit(127);

@@ -35,37 +35,79 @@ namespace nexus::housekeeping {
 
 namespace {
 
-bool isDir(const std::string& path) {
-    struct stat st{};
-    return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
-}
-
-bool exists(const std::string& path, struct stat* out = nullptr) {
-    struct stat st{};
-    if (::lstat(path.c_str(), &st) != 0) return false;
-    if (out) *out = st;
-    return true;
-}
+struct ScopedFd {
+    int fd = -1;
+    ScopedFd() = default;
+    explicit ScopedFd(int f) : fd(f) {}
+    ~ScopedFd() { reset(); }
+    ScopedFd(const ScopedFd&) = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+    ScopedFd(ScopedFd&& o) noexcept : fd(o.fd) { o.fd = -1; }
+    ScopedFd& operator=(ScopedFd&& o) noexcept {
+        if (this != &o) {
+            reset();
+            fd = o.fd;
+            o.fd = -1;
+        }
+        return *this;
+    }
+    void reset(int f = -1) {
+        if (fd >= 0) ::close(fd);
+        fd = f;
+    }
+    int release() {
+        const int f = fd;
+        fd = -1;
+        return f;
+    }
+    explicit operator bool() const { return fd >= 0; }
+};
 
 std::string resolve(const std::string& path) {
     char buf[PATH_MAX];
     return ::realpath(path.c_str(), buf) ? std::string(buf) : std::string();
 }
 
-std::string readHead(const std::string& path, std::size_t max) {
-    std::ifstream in(path, std::ios::binary);
+std::string resolveFd(int fd, const std::string& fallback) {
+#if defined(__APPLE__)
+    char buf[PATH_MAX];
+    if (::fcntl(fd, F_GETPATH, buf) == 0) return std::string(buf);
+#else
+    char buf[PATH_MAX];
+    const std::string proc = "/proc/self/fd/" + std::to_string(fd);
+    const ssize_t n = ::readlink(proc.c_str(), buf, sizeof buf);
+    if (n > 0 && n < static_cast<ssize_t>(sizeof buf)) return std::string(buf, static_cast<std::size_t>(n));
+#endif
+    return resolve(fallback);
+}
+
+std::string readHeadAt(int dirfd, const char* name, uid_t uid, std::size_t max) {
+    ScopedFd fd(::openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    if (!fd) return {};
+    struct stat st{};
+    if (::fstat(fd.fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != uid) return {};
     std::string text(max, '\0');
-    in.read(text.data(), static_cast<std::streamsize>(max));
-    text.resize(static_cast<std::size_t>(in.gcount()));
+    std::size_t total = 0;
+    while (total < max) {
+        const ssize_t n = ::read(fd.fd, text.data() + total, max - total);
+        if (n > 0) total += static_cast<std::size_t>(n);
+        else if (n < 0 && errno == EINTR) continue;
+        else break;
+    }
+    text.resize(total);
     return text;
 }
 
-std::string cmakeHomeOf(const std::string& cache) {
-    std::ifstream in(cache);
+std::string cmakeHomeOfAt(int dirfd, uid_t uid) {
+    const std::string text = readHeadAt(dirfd, "CMakeCache.txt", uid, 1024 * 1024);
+    if (text.empty()) return {};
+    std::istringstream in(text);
     std::string line;
     const std::string key = "CMAKE_HOME_DIRECTORY:INTERNAL=";
-    while (std::getline(in, line))
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.rfind(key, 0) == 0) return line.substr(key.size());
+    }
     return {};
 }
 
@@ -123,29 +165,100 @@ std::vector<std::string> processPaths() {
     return out;
 }
 
-// The tree's newest file time and size on disk, links not followed, staying on one volume.
-thread_local std::int64_t treeNewest = 0;
-thread_local std::int64_t treeBytes = 0;
-int sumEntry(const char*, const struct stat* st, int type, struct FTW*) {
-    if (type != FTW_D && type != FTW_DP && type != FTW_DNR) treeNewest = std::max<std::int64_t>(treeNewest, st->st_mtime);
-    if (type != FTW_NS) treeBytes += static_cast<std::int64_t>(st->st_blocks) * 512;
-    return 0;
-}
-
-int openUp(const char* path, const struct stat* st, int type, struct FTW*) {
-    if (type == FTW_D || type == FTW_DNR) ::chmod(path, (st->st_mode & 07777) | S_IRWXU);
-    return 0;
-}
-
-thread_local int eraseErrno = 0;
-thread_local std::string eraseFailed;
-int eraseEntry(const char* path, const struct stat*, int type, struct FTW*) {
-    const int rc = (type == FTW_DP || type == FTW_D || type == FTW_DNR) ? ::rmdir(path) : ::unlink(path);
-    if (rc != 0 && eraseErrno == 0) {
-        eraseErrno = errno;
-        eraseFailed = path;
+void sumTreeAt(int rawFd, const struct stat& rootSt, dev_t expectedDev, uid_t uid,
+               std::int64_t* newest, std::int64_t* bytes) {
+    *bytes += static_cast<std::int64_t>(rootSt.st_blocks) * 512;
+    DIR* d = ::fdopendir(rawFd);
+    if (!d) {
+        ::close(rawFd);
+        return;
     }
-    return 0;
+    const int dFd = ::dirfd(d);
+    std::vector<std::string> subdirs;
+    while (dirent* e = ::readdir(d)) {
+        if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+        struct stat st{};
+        if (::fstatat(dFd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (st.st_uid != uid) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (st.st_dev == expectedDev) subdirs.emplace_back(e->d_name);
+        } else {
+            *newest = std::max<std::int64_t>(*newest, st.st_mtime);
+            *bytes += static_cast<std::int64_t>(st.st_blocks) * 512;
+        }
+    }
+    for (const std::string& sub : subdirs) {
+        struct stat st{};
+        ScopedFd child(::openat(dFd, sub.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (!child || ::fstat(child.fd, &st) != 0 || !S_ISDIR(st.st_mode) ||
+            st.st_uid != uid || st.st_dev != expectedDev)
+            continue;
+        sumTreeAt(child.release(), st, expectedDev, uid, newest, bytes);
+    }
+    ::closedir(d);
+}
+
+bool eraseDirAt(int parentFd, const char* name, dev_t expectedDev, uid_t uid,
+                const std::string& displayPath, int* errOut, std::string* failedOut) {
+    auto fail = [&](int e, const std::string& where) {
+        if (*errOut == 0) {
+            *errOut = e;
+            *failedOut = where;
+        }
+        return false;
+    };
+    struct stat st{};
+    if (::fstatat(parentFd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return fail(errno, displayPath);
+    if (!S_ISDIR(st.st_mode)) return fail(ENOTDIR, displayPath);
+    if (st.st_uid != uid) return fail(EPERM, displayPath);
+    if (st.st_dev != expectedDev) return fail(EXDEV, displayPath);
+
+    ScopedFd dirFd(::openat(parentFd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (!dirFd) return fail(errno, displayPath);
+    if (::fstat(dirFd.fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid || st.st_dev != expectedDev)
+        return fail(EPERM, displayPath);
+    // Open up read-only directories (e.g. Go module caches) on the pinned O_NOFOLLOW fd so entries inside can go.
+    if ((st.st_mode & S_IRWXU) != S_IRWXU) {
+        (void)::fchmod(dirFd.fd, (st.st_mode & 07777) | S_IRWXU);
+    }
+
+    DIR* d = ::fdopendir(dirFd.release());
+    if (!d) {
+        return fail(errno, displayPath);
+    }
+    const int dFd = ::dirfd(d);
+    std::vector<std::string> dirs;
+    std::vector<std::string> files;
+    while (dirent* e = ::readdir(d)) {
+        if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+        struct stat cst{};
+        const std::string childPath = displayPath + "/" + e->d_name;
+        if (::fstatat(dFd, e->d_name, &cst, AT_SYMLINK_NOFOLLOW) != 0) {
+            fail(errno, childPath);
+            continue;
+        }
+        if (cst.st_uid != uid) {
+            fail(EPERM, childPath);
+            continue;
+        }
+        if (S_ISDIR(cst.st_mode)) {
+            if (cst.st_dev != expectedDev) fail(EXDEV, childPath);
+            else dirs.emplace_back(e->d_name);
+        } else {
+            files.emplace_back(e->d_name);
+        }
+    }
+    for (const std::string& file : files) {
+        if (::unlinkat(dFd, file.c_str(), 0) != 0) fail(errno, displayPath + "/" + file);
+    }
+    for (const std::string& sub : dirs) {
+        eraseDirAt(dFd, sub.c_str(), expectedDev, uid, displayPath + "/" + sub, errOut, failedOut);
+    }
+    ::closedir(d);
+    if (*errOut == 0 && ::unlinkat(parentFd, name, AT_REMOVEDIR) != 0) {
+        fail(errno, displayPath);
+    }
+    return *errOut == 0;
 }
 
 // Runs git with `args` in `dir`, taking no lock and asking nothing; its output, or nullopt when it did not succeed.
@@ -153,12 +266,25 @@ std::optional<std::string> git(const std::string& dir, std::vector<std::string> 
     args.insert(args.begin(), {"git", "-C", dir});
     int fds[2];
     if (::pipe(fds) != 0) return std::nullopt;
+    if (::fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 || ::fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+        ::close(fds[0]);
+        ::close(fds[1]);
+        return std::nullopt;
+    }
     posix_spawn_file_actions_t files;
     posix_spawn_file_actions_init(&files);
     posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_adddup2(&files, fds[1], 1);
     posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
     posix_spawn_file_actions_addclose(&files, fds[0]);
+    posix_spawn_file_actions_addclose(&files, fds[1]);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+#if defined(__APPLE__)
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+#else
+    posix_spawn_file_actions_addclosefrom_np(&files, 3);
+#endif
     std::vector<std::string> env;
     for (char** e = environ; e && *e; ++e)
         if (std::strncmp(*e, "GIT_", 4) != 0) env.emplace_back(*e);
@@ -170,7 +296,8 @@ std::optional<std::string> git(const std::string& dir, std::vector<std::string> 
     for (auto& e : env) envp.push_back(e.data());
     envp.push_back(nullptr);
     pid_t pid = -1;
-    const int rc = posix_spawnp(&pid, "git", &files, nullptr, argv.data(), envp.data());
+    const int rc = posix_spawnp(&pid, "git", &files, &attr, argv.data(), envp.data());
+    posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&files);
     ::close(fds[1]);
     std::string out;
@@ -190,16 +317,21 @@ std::optional<std::string> git(const std::string& dir, std::vector<std::string> 
 
 class PosixFs : public Fs {
 public:
-    explicit PosixFs(std::vector<std::string> busy) : busy_(std::move(busy)) {}
+    PosixFs(std::vector<std::string> busy, std::vector<std::string> roots)
+        : busy_(std::move(busy)), roots_(sortLongestFirst(std::move(roots))), uid_(::geteuid()) {}
 
     std::vector<std::string> dirs(const std::string& dir) override {
         std::vector<std::string> out;
-        DIR* d = ::opendir(dir.c_str());
+        ScopedFd dfd = openAnchoredDir(dir, false);
+        if (!dfd) return out;
+        DIR* d = ::fdopendir(dfd.release());
         if (!d) return out;
+        const int rawFd = ::dirfd(d);
         while (dirent* e = ::readdir(d)) {
-            const std::string name = e->d_name;
-            if (name == "." || name == "..") continue;
-            if (e->d_type == DT_DIR || (e->d_type == DT_UNKNOWN && isDir(dir + "/" + name))) out.push_back(name);
+            if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+            struct stat st{};
+            if (::fstatat(rawFd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+            if (S_ISDIR(st.st_mode) && st.st_uid == uid_) out.emplace_back(e->d_name);
         }
         ::closedir(d);
         std::sort(out.begin(), out.end());
@@ -208,59 +340,108 @@ public:
 
     Facts facts(const std::string& path, bool deep, bool withGit) override {
         Facts f;
+        ScopedFd parentFd;
+        std::string leaf;
+        if (!openPinnedParent(path, &parentFd, &leaf)) return f;
         struct stat st{};
-        if (!exists(path, &st) || !S_ISDIR(st.st_mode)) return f;
+        if (::fstatat(parentFd.fd, leaf.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode) ||
+            st.st_uid != uid_)
+            return f;
+        ScopedFd targetFd(::openat(parentFd.fd, leaf.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (!targetFd) return f;
+        if (::fstat(targetFd.fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid_) return f;
         f.exists = true;
-        f.resolved = resolve(path);
+        f.resolved = resolveFd(targetFd.fd, path);
         f.newest = st.st_mtime;
         struct stat cache{};
-        if (exists(path + "/CMakeCache.txt", &cache) && S_ISREG(cache.st_mode)) {
+        if (::fstatat(targetFd.fd, "CMakeCache.txt", &cache, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(cache.st_mode) &&
+            cache.st_uid == uid_) {
             f.cmakeCache = true;
-            const std::string home = cmakeHomeOf(path + "/CMakeCache.txt");
+            const std::string home = cmakeHomeOfAt(targetFd.fd, uid_);
             const std::string real = home.empty() ? std::string() : resolve(home);
             f.cmakeHome = real.empty() ? home : real;
         }
-        f.cachedirTag = readHead(path + "/CACHEDIR.TAG", 43) == "Signature: 8a477f597d28d172789f06886806bc55";
-        f.goCache = exists(path + "/trim.txt") &&
-            readHead(path + "/README", 64).rfind("This directory holds cached build artifacts from the Go", 0) == 0;
-        f.git = exists(path + "/.git");
-        f.keepMark = exists(path + "/" + std::string(kKeepMark));
-        const auto slash = path.rfind('/');
-        const std::string parent = slash == std::string::npos ? "." : path.substr(0, slash);
+        f.cachedirTag = readHeadAt(targetFd.fd, "CACHEDIR.TAG", uid_, 43) ==
+                        "Signature: 8a477f597d28d172789f06886806bc55";
+        struct stat trimSt{};
+        f.goCache = ::fstatat(targetFd.fd, "trim.txt", &trimSt, AT_SYMLINK_NOFOLLOW) == 0 &&
+            trimSt.st_uid == uid_ &&
+            readHeadAt(targetFd.fd, "README", uid_, 64)
+                .rfind("This directory holds cached build artifacts from the Go", 0) == 0;
+        struct stat gitSt{};
+        f.git = ::fstatat(targetFd.fd, ".git", &gitSt, AT_SYMLINK_NOFOLLOW) == 0 && gitSt.st_uid == uid_;
+        struct stat keepSt{};
+        f.keepMark = ::fstatat(targetFd.fd, std::string(kKeepMark).c_str(), &keepSt, AT_SYMLINK_NOFOLLOW) == 0;
         for (const char* lock : {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb",
-                 "bun.lock"})
-            if (exists(parent + "/" + lock)) f.lockBeside = true;
+                 "bun.lock"}) {
+            struct stat lst{};
+            if (::fstatat(parentFd.fd, lock, &lst, AT_SYMLINK_NOFOLLOW) == 0) {
+                f.lockBeside = true;
+                break;
+            }
+        }
         struct stat collected{};
-        if (exists(path + "/collected", &collected)) {
+        if (::fstatat(targetFd.fd, "collected", &collected, AT_SYMLINK_NOFOLLOW) == 0 && collected.st_uid == uid_) {
             f.collected = true;
             f.collectedAt = collected.st_mtime;
         }
         if (deep) {
-            treeNewest = 0;
-            treeBytes = 0;
-            ::nftw(path.c_str(), sumEntry, 64, FTW_PHYS | FTW_MOUNT);
-            f.newest = treeNewest;
-            f.bytes = treeBytes;
-            // A lone empty directory has no file to date it: its own time.
-            if (f.newest == 0) f.newest = st.st_mtime;
+            const int dupFd = ::fcntl(targetFd.fd, F_DUPFD_CLOEXEC, 0);
+            if (dupFd >= 0) {
+                std::int64_t newest = 0;
+                std::int64_t bytes = 0;
+                sumTreeAt(dupFd, st, st.st_dev, uid_, &newest, &bytes);
+                f.newest = newest;
+                f.bytes = bytes;
+                // A lone empty directory has no file to date it: its own time.
+                if (f.newest == 0) f.newest = st.st_mtime;
+            }
         }
-        f.busy = busy(path, f.resolved);
+        const std::string resolved = f.resolved;
+        targetFd.reset();
+        parentFd.reset();
+        f.busy = busy(path, resolved);
         if (withGit && f.git) {
-            const auto status = git(path, {"status", "--porcelain", "--untracked-files=normal"});
-            const auto stash = git(path, {"stash", "list"});
+            const std::string& gitDir = resolved.empty() ? path : resolved;
+            const auto status = git(gitDir, {"status", "--porcelain", "--untracked-files=normal"});
+            const auto stash = git(gitDir, {"stash", "list"});
             f.clean = status && status->empty() && stash && stash->empty();
-            const auto unpushed = git(path, {"rev-list", "-n", "1", "HEAD", "--branches", "--not", "--remotes"});
+            const auto unpushed = git(gitDir, {"rev-list", "-n", "1", "HEAD", "--branches", "--not", "--remotes"});
             f.pushed = unpushed && unpushed->empty();
         }
         return f;
     }
 
     bool setAside(const std::string& path, const std::string& aside, std::string* why) override {
-        if (exists(aside)) {
+        ScopedFd srcParent, dstParent;
+        std::string srcLeaf, dstLeaf;
+        if (!openPinnedParent(path, &srcParent, &srcLeaf)) {
+            *why = "source parent cannot be anchored";
+            return false;
+        }
+        if (!openPinnedParent(aside, &dstParent, &dstLeaf)) {
+            *why = "aside parent cannot be anchored";
+            return false;
+        }
+        struct stat st{};
+        if (::fstatat(srcParent.fd, srcLeaf.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            *why = std::strerror(errno);
+            return false;
+        }
+        if (!S_ISDIR(st.st_mode) || st.st_uid != uid_) {
+            *why = path + " is not an owned directory";
+            return false;
+        }
+        struct stat ast{};
+        if (::fstatat(dstParent.fd, dstLeaf.c_str(), &ast, AT_SYMLINK_NOFOLLOW) == 0) {
             *why = aside + " already exists";
             return false;
         }
-        if (::rename(path.c_str(), aside.c_str()) != 0) {
+        if (errno != ENOENT) {
+            *why = std::strerror(errno);
+            return false;
+        }
+        if (::renameat(srcParent.fd, srcLeaf.c_str(), dstParent.fd, dstLeaf.c_str()) != 0) {
             *why = std::strerror(errno);
             return false;
         }
@@ -268,24 +449,101 @@ public:
     }
 
     bool erase(const std::string& path, std::string* why) override {
-        if (!isDir(path)) {
+        ScopedFd parentFd;
+        std::string leaf;
+        if (!openPinnedParent(path, &parentFd, &leaf)) {
+            *why = path + " cannot be anchored safely";
+            return false;
+        }
+        struct stat st{};
+        if (::fstatat(parentFd.fd, leaf.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode)) {
             *why = path + " is not a directory";
             return false;
         }
-        // Read-only directories (a Go module cache's) are opened up first, so that what is in them can go.
-        ::nftw(path.c_str(), openUp, 64, FTW_PHYS | FTW_MOUNT);
-        eraseErrno = 0;
-        eraseFailed.clear();
-        ::nftw(path.c_str(), eraseEntry, 64, FTW_PHYS | FTW_MOUNT | FTW_DEPTH);
-        if (eraseErrno != 0 || exists(path)) {
-            *why = eraseFailed.empty() ? std::string("it is still there") :
-                eraseFailed + ": " + std::strerror(eraseErrno);
+        if (st.st_uid != uid_) {
+            *why = path + " is not owned by this user";
+            return false;
+        }
+        int err = 0;
+        std::string failed;
+        if (!eraseDirAt(parentFd.fd, leaf.c_str(), st.st_dev, uid_, path, &err, &failed)) {
+            *why = failed.empty() ? std::string("it is still there") : failed + ": " + std::strerror(err);
+            return false;
+        }
+        struct stat checkSt{};
+        if (::fstatat(parentFd.fd, leaf.c_str(), &checkSt, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) {
+            *why = "it is still there";
             return false;
         }
         return true;
     }
 
 private:
+    static std::vector<std::string> sortLongestFirst(std::vector<std::string> roots) {
+        roots.erase(std::remove_if(roots.begin(), roots.end(), [](const std::string& r) { return r.empty(); }),
+                    roots.end());
+        std::sort(roots.begin(), roots.end(), [](const std::string& a, const std::string& b) {
+            return a.size() > b.size();
+        });
+        return roots;
+    }
+
+    ScopedFd openAnchoredDir(const std::string& dir, bool requireOwnerOnWholePath) const {
+        if (dir.empty()) return {};
+        if (roots_.empty()) {
+            const int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | (requireOwnerOnWholePath ? O_NOFOLLOW : 0);
+            ScopedFd fd(::open(dir.c_str(), flags));
+            if (!fd) return {};
+            struct stat st{};
+            if (::fstat(fd.fd, &st) != 0 || !S_ISDIR(st.st_mode)) return {};
+            if (requireOwnerOnWholePath && st.st_uid != uid_) return {};
+            return fd;
+        }
+        const std::string* matched = nullptr;
+        for (const auto& root : roots_) {
+            if (within(dir, root)) {
+                matched = &root;
+                break;
+            }
+        }
+        if (!matched) return {};
+        ScopedFd cur(::open(matched->c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+        if (!cur) return {};
+        struct stat st{};
+        if (::fstat(cur.fd, &st) != 0 || !S_ISDIR(st.st_mode)) return {};
+        // Everything strictly below the root (where untrusted AI/tmp entries live) must not be symlinks and must share UID.
+        std::size_t pos = matched->size();
+        if (pos < dir.size() && dir[pos] == '/') ++pos;
+        while (pos < dir.size()) {
+            const std::size_t nextSlash = dir.find('/', pos);
+            const std::size_t end = nextSlash == std::string::npos ? dir.size() : nextSlash;
+            const std::string part = dir.substr(pos, end - pos);
+            if (part.empty() || part == "." || part == "..") return {};
+            ScopedFd next(::openat(cur.fd, part.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            if (!next || ::fstat(next.fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != uid_) return {};
+            cur = std::move(next);
+            pos = end + 1;
+        }
+        return cur;
+    }
+
+    bool openPinnedParent(const std::string& path, ScopedFd* parentFd, std::string* leaf) const {
+        if (path.empty() || path == "/" || path.back() == '/') return false;
+        const std::size_t slash = path.rfind('/');
+        if (slash == std::string::npos) return false;
+        const std::string parent = slash == 0 ? std::string("/") : path.substr(0, slash);
+        *leaf = path.substr(slash + 1);
+        if (leaf->empty() || *leaf == "." || *leaf == "..") return false;
+        if (!roots_.empty()) {
+            const bool insideRoot = std::any_of(roots_.begin(), roots_.end(), [&](const std::string& r) {
+                return path != r && within(path, r);
+            });
+            if (!insideRoot) return false;
+        }
+        *parentFd = openAnchoredDir(parent, roots_.empty());
+        return static_cast<bool>(*parentFd);
+    }
+
     bool busy(const std::string& path, const std::string& resolved) {
         // Looked at afresh each time: the judgement at a removal must see what runs now, not at the scan.
         const std::vector<std::string> now = processPaths();
@@ -296,6 +554,8 @@ private:
     }
 
     std::vector<std::string> busy_;
+    std::vector<std::string> roots_;
+    uid_t uid_ = 0;
 };
 
 bool writeWhole(const std::string& path, const std::string& text) {
@@ -310,7 +570,9 @@ bool writeWhole(const std::string& path, const std::string& text) {
 
 } // namespace
 
-std::unique_ptr<Fs> makePosixFs(std::vector<std::string> busy) { return std::make_unique<PosixFs>(std::move(busy)); }
+std::unique_ptr<Fs> makePosixFs(std::vector<std::string> busy, std::vector<std::string> roots) {
+    return std::make_unique<PosixFs>(std::move(busy), std::move(roots));
+}
 
 std::vector<Space> spaces(const std::vector<std::string>& paths) {
     std::vector<Space> out;
@@ -378,7 +640,10 @@ int runMain(const std::vector<std::string>& given, const std::string& dir, std::
     // A run is background work: it yields to everything else on the machine.
     ::setpriority(PRIO_PROCESS, 0, 10);
     if (holdMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
-    const auto fs = makePosixFs(busy);
+    std::vector<std::string> roots = settings.roots;
+    roots.insert(roots.end(), settings.temps.begin(), settings.temps.end());
+    if (!settings.jobsDir.empty()) roots.push_back(settings.jobsDir);
+    const auto fs = makePosixFs(busy, std::move(roots));
     const std::int64_t started = static_cast<std::int64_t>(std::time(nullptr));
     Run run(*fs, settings, started, dryRun, reason);
     const std::string status = dir + "/" + kStatusName;

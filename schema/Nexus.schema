@@ -16,8 +16,9 @@
 package nexuswire
 
 // Sent first on a link, each way, before any state (src/link/bootstrap.h): the protocol this end speaks (its state
-// format, src/sync/formats.h), the oldest protocol of the other end it still works with, and schema's build version of
-// this file as this end was built from it (sync::kSchemaBuild; absent, 0, from an end before it). An end refuses the
+// format, src/sync/formats.h), the oldest protocol of the other end it still works with, schema's build version of
+// this file as this end was built from it (sync::kSchemaBuild; absent, 0, from an end before it), and the nexus
+// build version that sent it (NEXUS_VERSION; absent from older ends). An end refuses the
 // link only when the other's `proto` is below its `min_peer`; otherwise the link speaks the older of the two protos,
 // and two build versions that differ are compatible (schema's read rule), which each end logs.
 table Hello
@@ -25,6 +26,7 @@ table Hello
     proto    uint32
     min_peer uint32
     schema   uint64
+    version  *string
 }
 
 // ---- The sessions state, server to window (src/sync/sessions.h) ----
