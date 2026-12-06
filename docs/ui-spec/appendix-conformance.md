@@ -482,6 +482,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 ### 6.3
 - tests/server/supervisor_test.cpp `testActivity` (states from the server), `testCreditsCursor`, `testOutOfCredits`, `testCreditsSwitch` (no cursor out of credits; back on switch).
 - tests/server/grey_cursor_walk.cpp, models/GreyCursor.tla (grey only when stopped).
+- app/sync/tests/sync_test.cpp `test_session_cursor_pending_waits`, `test_functional_session_cursor_restart_handover_and_sync`; app/sync/models/AppSyncCursor.tla (`GreyMeansStopped`, `WaitingNeverGrey`, `BrokenRedWhenNotRunning`, `LostAlwaysOutline`, `CreditsHidesNonBroken`), 6 witnesses (`WAppSyncCursor*.cfg`), and `AppSyncCursorTrace.tla` (`app_sync_walk --cursor`) enforcing R239 across restarts and swaps.
 - tests/window/pressed_look_walk.cpp, models/PressedLook.tla `PressedIsNeverGrey` (pressed look); on main also `PendingIsActive` (Command-N).
 - tests/window/test_input.cpp `busyStartsOnThePress`, `stopShowsNoGreyAheadOfTheServer`.
 - tests/sync/disconnected_test.cpp `lostShowsAfterTheGrace`, `shownNeverBlinks` (Lost, then the card).

@@ -126,10 +126,14 @@ Never write "queued" for the server's queue. The code's `queue` and the `Queue` 
 
 The cursor states:
 
-- **Idle, or stopped**: the turn is closed and the AI waits for the person. It draws one solid cell in the prompt's
-  grey. Grey means this and nothing else (R032).
-- **Busy**: a turn is open, starting or stopping. It draws the working strip.
-- **Working**: the harness waits on tools or child agents. It draws exactly as busy.
+- **Idle, or stopped**: the turn is closed and the AI waits on nothing (no pending turn, driver/child work, queued
+  turn/wakeable message, self-wake/`wakeRetry`, unreleased `nexus_own`, running/uncollected `nexus_ssh`, or active
+  `/goal`). It draws one solid cell in the prompt's grey. Grey means this and nothing else (R032, R239).
+- **Busy**: a turn is open, starting, recovering, or stopping, or prompts/continuations/wakeable bus messages await. It
+  draws the pulsing blue working strip.
+- **Working**: the harness waits on tools or child agents, or any pending session operation (`self-wake` / `wakeRetry`,
+  unreleased `nexus_own`, running/uncollected `nexus_ssh`, or active `/goal`, R239). It draws pulsing blue, identical to
+  busy.
 - **Down**: broken. The driver crashed or will not start, there is no login, the last turn ended in an error, or a
   limit waits on the person's choice. It draws one steady red cell.
 - **Lost**: the window has lost its server, or no state holds the session. It draws a hollow grey outline, never

@@ -15,7 +15,8 @@ tab's pulse part 03's. Wheel, trackpad and touch handling inside the toolkit is 
 3. the machine is not saving power (low power mode, or on battery), or `battery_animation_idle_seconds` is 0, or the
    person's last input came less than that many seconds ago. Vanilla's 0 means power never stops animation.
 
-When it may not, each pulse holds its lit level and nothing moves. Glyph birth and the person flash ignore the idle
+When it may not, each pulse holds its lit level and nothing moves (suppressing animation holds a Busy/Working blue
+state cursor lit and never converts it to Grey — see part 06, R239). Glyph birth and the person flash ignore the idle
 rule and power, and read only Reduce Motion (fixed).
 
 **Reduce Motion per platform** (11.11): macOS and iOS read the system's Reduce Motion setting; Windows treats it as on

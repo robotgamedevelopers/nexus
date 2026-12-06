@@ -16,8 +16,14 @@ are lightness, chroma and hue in degrees.
 Under the last thing an AI said there is one small rounded cell, the size and shape of the prompt's caret. It tells the
 person, at a glance, what that AI is doing, and nothing else.
 
-When the AI is stopped and waiting for the person, the cell is a still block in the prompt box's grey. The person must
-be able to trust it: grey means stopped and waiting, never anything else (R032).
+When the AI has stopped and is waiting on nothing, the cell is a still block in the prompt box's grey. The person must
+be able to trust it: grey means stopped and waiting on nothing, never anything else (R032, R239).
+
+Whenever the AI is running or waiting on pending operations — an open turn, a starting or recovering driver, busy
+harness or active child agents/programs, queued turns/continuations/wakeable bus mail, a scheduled self-wake or retry
+wake, an unreleased `nexus_own` declaration, a running/uncollected `nexus_ssh` job, or an active `/goal` loop — the
+cell stays pulsing blue (Busy/Working) and never falls back to grey prematurely, including across server restarts or
+live engine swaps (R239).
 
 When the AI works, the cell opens into a row of small blue lamps, one for each agent at work: the AI itself during its
 turn, plus each child agent it runs. A light sweeps across the row and back, as the scanner on the front of KITT, the
@@ -91,9 +97,9 @@ window's side: a lost link, a prompt just pressed (and a session just asked for)
 
 | State | When | Drawn |
 |---|---|---|
-| Busy | a turn is open, starting or stopping; a driver starting; a prompt waiting to be taken | the working row |
-| Working | the AI's harness waits on tools or child agents | the working row, identical to Busy |
-| Idle | stopped, waiting for the person | one solid cell in the prompt's grey |
+| Busy | a turn is open, starting, recovering, or stopping; a driver starting; prompts, continuations, or deliverable wakeable bus messages waiting to be taken | the working row (pulsing blue) |
+| Working | the AI's harness waits on tools or child agents (`childAgents > 0`), or any pending session operation (self-wake / `wakeRetry`, unreleased `nexus_own`, running/uncollected `nexus_ssh` job, or active `/goal` loop, R239) | the working row (pulsing blue), identical to Busy |
+| Idle | stopped and waiting on nothing (all five pending-operation classes false, R032, R239) | one solid cell in the prompt's grey |
 | Down | broken: driver crashed or keeps failing to start, no login, the last turn ended in an error, a limit waiting on the person's choice, no driver configured, the AI's place gone | one solid red cell |
 | Lost | not connected, or nothing heard from the server for the Lost silence, or no state holds the session | one hollow cell |
 | Credits check | out of credits, and a turn runs to check | nothing |
@@ -115,11 +121,29 @@ a dark blue housing, not grey.
   [.] [o] [O] [@] [.]          . dark housing   o cooling   O bright   @ head, white core
 ```
 
-### Idle: one prompt-grey cell
+### Idle: one prompt-grey cell (`CursorState::Idle` → `CursorLook::Grey`)
 
 One solid cell, steady, in `prompt_style.fill`, with the cursor glow in that grey (`ui_style.cursor_glow_radius`,
 `cursor_glow_strength`). It is the working row settled: activity 0 makes every lamp the prompt's fill, and the row has
 folded to one cell. It does not breathe.
+
+**Grey vs. Pulsing Blue pending-wait rule (R239).** `Idle` (`CursorLook::Grey`) means the AI has stopped and is waiting
+on nothing. Unless the session is broken (`Red`), out of credits (`None` / `CreditsCheck`), or link-lost (`Outline`),
+the session MUST remain `Busy` / `Working` (`CursorLook::Pulse`) — never falling back to `Grey`, including across
+server restarts and live engine swaps — whenever ANY of the following holds:
+
+1. **Active turn / driver / children:** a turn is open (`openTurn != 0`), the driver is starting or has a runnable
+   recovery owed, or the harness reports busy or active background child agents / background programs
+   (`childAgents > 0`).
+2. **Queued inputs:** prompts, saved continuations, or deliverable wakeable bus messages are queued for the session.
+3. **Self-wakes and retry wakes:** a scheduled self-wake (`nexus_bus_send` to self with `in`/`at`, `every == 0`) or
+   active retry wake (`wakeRetry`) targets this session (`wakeSession(ai, w.session) == id`), eagerly loaded from
+   durable notes at server startup before any new tool call.
+4. **Ownership ledger (`nexus_own`):** an unreleased `nexus_own` declaration (`Ownership` in the AI's ledger) targets
+   this session (`wakeSession(ai, own.session) == id`), updating immediately on `declare` and `release` and persisting
+   across restarts.
+5. **SSH jobs and `/goal`:** a background `nexus_ssh` job started by this session is still running or uncollected, or
+   an active `/goal` continuation loop (`info.goal` non-empty) is pending for this session.
 
 ```
   [#]      solid, still, the prompt box's grey
