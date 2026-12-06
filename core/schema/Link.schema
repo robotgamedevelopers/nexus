@@ -1,0 +1,52 @@
+package corelink
+
+// Transport Instruction over schema (replaces mosh's protobuf Instruction).
+table Instruction
+{
+    protocol_version uint32
+    old_num          uint64
+    new_num          uint64
+    ack_num          uint64
+    throwaway_num    uint64
+    diff             *bytes
+    chaff            *bytes
+}
+
+// A named channel opened at or before Instruction.new_num.
+table ChannelOpen
+{
+    id   uint32
+    name *string
+}
+
+// Contiguous ordered byte slice on a channel (offset in channel stream).
+table ChannelChunk
+{
+    id     uint32
+    offset uint64
+    data   *bytes
+}
+
+// Half-close / EOF marker on a channel at eof_offset.
+table ChannelClose
+{
+    id         uint32
+    eof_offset uint64
+}
+
+// Receiver flow-control and cumulative acknowledgement per channel.
+table ChannelAck
+{
+    id       uint32
+    received uint64
+    window   uint32
+}
+
+// SSP state diff carried inside Instruction.diff.
+table LinkDiff
+{
+    opens  []ChannelOpen
+    chunks []ChannelChunk
+    closes []ChannelClose
+    acks   []ChannelAck
+}

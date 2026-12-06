@@ -68,6 +68,7 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&nexus::core::link::bootstrap),
         reinterpret_cast<std::uintptr_t>(&nexus::core::link::encode_instruction),
         reinterpret_cast<std::uintptr_t>(&nexus::core::link::decode_diff),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::link::Aes256OcbCipher::create),
     };
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
@@ -95,5 +96,5 @@ int main(int argc, char**) {
         sock.close();
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
-    return present == 29 ? 0 : 1;
+    return present == 30 ? 0 : 1;
 }
