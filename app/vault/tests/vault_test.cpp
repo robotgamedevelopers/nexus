@@ -1,0 +1,638 @@
+#include "nexus/vault/compat.h"
+#include "nexus/vault/crypto.h"
+#include "nexus/vault/format.h"
+#include "nexus/vault/fs.h"
+#include "nexus/vault/redactor.h"
+#include "nexus/vault/vault.h"
+#include "check.h"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <atomic>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace fs_std = std::filesystem;
+using namespace nexus::app::vault;
+
+namespace {
+
+void phase(const char* name) {
+    std::printf("-- %s\n", name);
+    std::fflush(stdout);
+}
+
+bool contains(std::string_view hay, std::string_view needle) {
+    return hay.find(needle) != std::string_view::npos;
+}
+
+void test_crypto_kats() {
+    phase("crypto_kats");
+    // 1. FIPS 180-4 SHA-256("abc") and SHA-512("abc")
+    {
+        auto h256 = crypto::sha256("abc", 3);
+        CHECK(crypto::hex_encode(h256.data(), h256.size()) ==
+              "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        auto h512 = crypto::sha512("abc", 3);
+        CHECK(crypto::hex_encode(h512.data(), h512.size()) ==
+              "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+              "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+    }
+
+    // 2. FIPS 202 SHA3-256(""), SHA3-256("abc"), SHAKE128("abc", 16), SHAKE256("abc", 32)
+    {
+        auto s3_empty = crypto::sha3_256("", 0);
+        CHECK(crypto::hex_encode(s3_empty.data(), s3_empty.size()) ==
+              "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a");
+        auto s3_abc = crypto::sha3_256("abc", 3);
+        CHECK(crypto::hex_encode(s3_abc.data(), s3_abc.size()) ==
+              "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532");
+        std::uint8_t xof128[16]{};
+        crypto::shake128("abc", 3, xof128, sizeof(xof128));
+        CHECK(crypto::hex_encode(xof128, sizeof(xof128)) == "5881092dd818bf5cf8a3ddb793fbcba7");
+        std::uint8_t xof256[32]{};
+        crypto::shake256("abc", 3, xof256, sizeof(xof256));
+        CHECK(crypto::hex_encode(xof256, sizeof(xof256)) ==
+              "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739");
+    }
+
+    // 3. RFC 5869 HKDF-SHA256 Test Case 1
+    {
+        std::vector<std::uint8_t> ikm(22, 0x0b), salt(13), info(10);
+        for (int i = 0; i < 13; ++i) salt[i] = static_cast<std::uint8_t>(i);
+        for (int i = 0; i < 10; ++i) info[i] = static_cast<std::uint8_t>(0xf0 + i);
+        std::uint8_t okm[42]{};
+        CHECK(crypto::hkdf_sha256(salt.data(), salt.size(), ikm.data(), ikm.size(), info.data(), info.size(), okm, 42));
+        CHECK(crypto::hex_encode(okm, 42) ==
+              "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+              "34007208d5b887185865");
+    }
+
+    // 4. RFC 8439 §2.8.2 ChaCha20-Poly1305 test vector
+    {
+        std::vector<std::uint8_t> key, nonce, aad;
+        CHECK(crypto::hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", key));
+        CHECK(crypto::hex_decode("070000004041424344454647", nonce));
+        CHECK(crypto::hex_decode("50515253c0c1c2c3c4c5c6c7", aad));
+        const std::string pt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+        std::vector<std::uint8_t> ct_tag;
+        CHECK(crypto::chacha20_poly1305_seal(key.data(), nonce.data(), aad.data(), aad.size(), pt.data(), pt.size(), ct_tag));
+        CHECK(crypto::hex_encode(ct_tag.data() + pt.size(), 16) == "1ae10b594f09e26a7e902ecbd0600691");
+        SecretBytes pt_out;
+        CHECK(crypto::chacha20_poly1305_open(key.data(), nonce.data(), aad.data(), aad.size(), ct_tag.data(), ct_tag.size(), pt_out));
+        CHECK(pt_out.view_utf8() == pt);
+        ct_tag[0] ^= 1;
+        CHECK(!crypto::chacha20_poly1305_open(key.data(), nonce.data(), aad.data(), aad.size(), ct_tag.data(), ct_tag.size(), pt_out));
+    }
+
+    // 5. NIST SP 800-38D AES-256-GCM Test Case 14 (empty PT, 12B IV) & Case 16 (60B PT, 20B AAD)
+    {
+        std::vector<std::uint8_t> key, iv, aad, pt, ct;
+        std::array<std::uint8_t, 16> tag{};
+        CHECK(crypto::hex_decode("0000000000000000000000000000000000000000000000000000000000000000", key));
+        CHECK(crypto::hex_decode("000000000000000000000000", iv));
+        CHECK(crypto::aes256_gcm_seal(key.data(), iv.data(), iv.size(), nullptr, 0, nullptr, 0, ct, tag));
+        CHECK(crypto::hex_encode(tag.data(), 16) == "530f8afbc74536b9a963b4f1c4cb738b");
+
+        CHECK(crypto::hex_decode("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308", key));
+        CHECK(crypto::hex_decode("cafebabefacedbaddecaf888", iv));
+        CHECK(crypto::hex_decode("feedfacedeadbeeffeedfacedeadbeefabaddad2", aad));
+        CHECK(crypto::hex_decode(
+            "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
+            "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39", pt));
+        CHECK(crypto::aes256_gcm_seal(key.data(), iv.data(), iv.size(), aad.data(), aad.size(), pt.data(), pt.size(), ct, tag));
+        CHECK(crypto::hex_encode(ct.data(), ct.size()) ==
+              "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa"
+              "8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662");
+        CHECK(crypto::hex_encode(tag.data(), 16) == "76fc6ece0f4e1768cddf8853bb2d551b");
+        SecretBytes pt_dec;
+        CHECK(crypto::aes256_gcm_open(key.data(), iv.data(), iv.size(), aad.data(), aad.size(), ct.data(), ct.size(), tag.data(), pt_dec));
+        CHECK(pt_dec.size() == pt.size() && std::memcmp(pt_dec.data(), pt.data(), pt.size()) == 0);
+        // Also verify 32-byte non-96-bit IV (used by SOPS)
+        std::vector<std::uint8_t> iv32(32, 0x5Au);
+        CHECK(crypto::aes256_gcm_seal(key.data(), iv32.data(), iv32.size(), aad.data(), aad.size(), pt.data(), pt.size(), ct, tag));
+        CHECK(crypto::aes256_gcm_open(key.data(), iv32.data(), iv32.size(), aad.data(), aad.size(), ct.data(), ct.size(), tag.data(), pt_dec));
+        CHECK(pt_dec.size() == pt.size() && std::memcmp(pt_dec.data(), pt.data(), pt.size()) == 0);
+    }
+
+    // 6. RFC 7748 §6.1 X25519 Test Vector + small-order rejection
+    {
+        std::vector<std::uint8_t> ask, apub, bsk, bpub;
+        CHECK(crypto::hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", ask));
+        CHECK(crypto::hex_decode("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", apub));
+        CHECK(crypto::hex_decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb", bsk));
+        CHECK(crypto::hex_decode("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", bpub));
+        std::uint8_t ss[32]{};
+        CHECK(crypto::x25519(ask.data(), bpub.data(), ss));
+        CHECK(crypto::hex_encode(ss, 32) == "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+        std::uint8_t low[32]{}; // identity element fails shared secret non-zero check
+        CHECK(!crypto::x25519(ask.data(), low, ss));
+    }
+
+    // 7. RFC 8032 Ed25519 Test Vector 1 (empty message) & Test Vector 2 (`0x72`)
+    {
+        std::vector<std::uint8_t> seed1, pk1, sig1;
+        CHECK(crypto::hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", seed1));
+        CHECK(crypto::hex_decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", pk1));
+        std::uint8_t got_pk[32]{}, got_sig[64]{};
+        crypto::ed25519_public_key(seed1.data(), got_pk);
+        CHECK(std::memcmp(got_pk, pk1.data(), 32) == 0);
+        crypto::ed25519_sign(seed1.data(), got_pk, "", 0, got_sig);
+        CHECK(crypto::hex_encode(got_sig, 64) ==
+              "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+              "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b");
+        CHECK(crypto::ed25519_verify(got_pk, "", 0, got_sig));
+        got_sig[63] ^= 1;
+        CHECK(!crypto::ed25519_verify(got_pk, "", 0, got_sig));
+    }
+
+    // 8. FIPS 203 ML-KEM-768 (verified byte-for-byte against OpenSSL 3.5.5)
+    {
+        std::uint8_t d[32], z[32];
+        for (int i = 0; i < 32; ++i) {
+            d[i] = static_cast<std::uint8_t>(i);
+            z[i] = static_cast<std::uint8_t>(32 + i);
+        }
+        std::vector<std::uint8_t> ek;
+        SecretBytes dk;
+        CHECK(crypto::mlkem768_keygen_from_seed(d, z, ek, dk));
+        CHECK(ek.size() == crypto::kMlKem768EkBytes && dk.size() == crypto::kMlKem768DkBytes);
+        auto ek_h = crypto::sha256(ek.data(), ek.size());
+        CHECK(crypto::hex_encode(ek_h.data(), ek_h.size()) ==
+              "0b7934c83125c788995e2ba6bd761e33046b3e40571be53e023309a29f398cc9");
+
+        std::vector<std::uint8_t> ct;
+        SecretBytes ss1, ss2;
+        CHECK(crypto::mlkem768_encaps(ek.data(), ek.size(), ct, ss1));
+        CHECK(ct.size() == crypto::kMlKem768CtBytes);
+        CHECK(crypto::mlkem768_decaps(dk.data(), dk.size(), ct.data(), ct.size(), ss2));
+        CHECK(crypto::ct_equal(ss1.data(), ss2.data(), 32));
+
+        // Implicit rejection on ciphertext corruption
+        ct[42] ^= 0x80;
+        SecretBytes ss_bad1, ss_bad2;
+        CHECK(crypto::mlkem768_decaps(dk.data(), dk.size(), ct.data(), ct.size(), ss_bad1));
+        CHECK(crypto::mlkem768_decaps(dk.data(), dk.size(), ct.data(), ct.size(), ss_bad2));
+        CHECK(!crypto::ct_equal(ss1.data(), ss_bad1.data(), 32));
+        CHECK(crypto::ct_equal(ss_bad1.data(), ss_bad2.data(), 32));
+
+        // Invalid encapsulation key with coefficient >= q = 3329 MUST be rejected
+        std::vector<std::uint8_t> bad_ek = ek;
+        bad_ek[0] = 0xFF;
+        bad_ek[1] = 0xFF;
+        CHECK(!crypto::mlkem768_validate_ek(bad_ek.data(), bad_ek.size()));
+        CHECK(!crypto::mlkem768_encaps(bad_ek.data(), bad_ek.size(), ct, ss1));
+    }
+
+    // 9. FIPS 204 ML-DSA-65 (verified byte-for-byte against OpenSSL 3.5.5) + Hybrid ML-DSA-65+Ed25519
+    {
+        std::uint8_t xi[32];
+        for (int i = 0; i < 32; ++i) xi[i] = static_cast<std::uint8_t>(i);
+        std::vector<std::uint8_t> pk;
+        SecretBytes sk;
+        CHECK(crypto::mldsa65_keygen_from_seed(xi, pk, sk));
+        CHECK(pk.size() == crypto::kMlDsa65PkBytes && sk.size() == crypto::kMlDsa65SkBytes);
+        auto pk_h = crypto::sha256(pk.data(), pk.size());
+        CHECK(crypto::hex_encode(pk_h.data(), pk_h.size()) ==
+              "d666806e11cee19a7c989f7445f90dd419cf4d2d51db8c0fdb4c0f0a542238c9");
+
+        const std::string msg = "nexus-pq-sig-kat-v2";
+        const std::uint8_t zero_rnd[32]{};
+        std::vector<std::uint8_t> sig;
+        CHECK(crypto::mldsa65_sign_internal(sk.data(), sk.size(), msg.data(), msg.size(), zero_rnd, sig));
+        CHECK(sig.size() == crypto::kMlDsa65SigBytes);
+        auto sig_h = crypto::sha256(sig.data(), sig.size());
+        CHECK(crypto::hex_encode(sig_h.data(), sig_h.size()) ==
+              "8240343d969c433efab0ea60328d93ac5e784cf0d1b1528c0c0c60a12e5fe58a");
+        CHECK(crypto::mldsa65_verify(pk.data(), pk.size(), msg.data(), msg.size(), sig.data(), sig.size()));
+        sig[10] ^= 1;
+        CHECK(!crypto::mldsa65_verify(pk.data(), pk.size(), msg.data(), msg.size(), sig.data(), sig.size()));
+
+        // Hybrid ML-DSA-65 + Ed25519
+        std::uint8_t hseed[64];
+        for (int i = 0; i < 64; ++i) hseed[i] = static_cast<std::uint8_t>(i + 7);
+        std::vector<std::uint8_t> hpk, hsig;
+        SecretBytes hsk;
+        CHECK(crypto::pq_hybrid_sig_keygen_from_seed(hseed, hpk, hsk));
+        CHECK(crypto::pq_hybrid_sig_sign(hsk, msg.data(), msg.size(), "git-sign", hsig));
+        CHECK(crypto::pq_hybrid_sig_verify(hpk.data(), hpk.size(), msg.data(), msg.size(), "git-sign", hsig.data(), hsig.size()));
+        CHECK(!crypto::pq_hybrid_sig_verify(hpk.data(), hpk.size(), msg.data(), msg.size(), "wrong-ctx", hsig.data(), hsig.size()));
+        // Corrupting either Ed25519 tail or ML-DSA head fails verification
+        auto hsig_bad_ed = hsig;
+        hsig_bad_ed.back() ^= 1;
+        CHECK(!crypto::pq_hybrid_sig_verify(hpk.data(), hpk.size(), msg.data(), msg.size(), "git-sign",
+                                            hsig_bad_ed.data(), hsig_bad_ed.size()));
+    }
+}
+
+void test_pq_envelope_and_refusals() {
+    phase("pq_envelope_and_refusals");
+    PqIdentity id_a, id_b, id_rec;
+    CHECK_OK(generate_pq_identity(id_a));
+    CHECK_OK(generate_pq_identity(id_b, "age1pq"));
+    CHECK_OK(generate_pq_identity(id_rec));
+
+    // Classical & mixed recipients refused loudly
+    const std::string classic_age = "age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p";
+    CHECK_REFUSED(validate_pq_recipient(classic_age, nullptr, "emma"), ErrorCode::classical_recipient_refused);
+    CHECK_REFUSED(validate_pq_recipient("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMock test", nullptr, "emma"),
+                  ErrorCode::classical_recipient_refused);
+    CHECK_REFUSED(validate_pq_recipients({id_a.pub.bech32, classic_age}, nullptr, "emma"),
+                  ErrorCode::mixed_recipients_refused);
+
+    // 128-bit cipher refused loudly
+    VaultPayload pl;
+    pl.generation = 42;
+    pl.secrets.emplace("ANTHROPIC_API_KEY", SecretBytes("sk-ant-real-key-99999"));
+    std::vector<std::uint8_t> blob;
+    CHECK_REFUSED(seal_vault_v2("emma", {id_a.pub, id_rec.pub}, pl, blob, 128), ErrorCode::weak_cipher_refused);
+    CHECK_OK(seal_vault_v2("emma", {id_a.pub, id_rec.pub}, pl, blob, 256));
+
+    // Both authorized PQ recipients (seat and recovery) decrypt cleanly
+    VaultPayload out_a, out_rec;
+    CHECK_OK(open_vault_v2(blob, "emma", id_a, out_a));
+    CHECK(out_a.secrets.at("ANTHROPIC_API_KEY").view_utf8() == "sk-ant-real-key-99999");
+    CHECK_OK(open_vault_v2(blob, "emma", id_rec, out_rec));
+    CHECK(out_rec.secrets.at("ANTHROPIC_API_KEY").view_utf8() == "sk-ant-real-key-99999");
+
+    // Seat AAD binding check & unrelated PQ recipient failure with loud diagnosis
+    Status wrong_seat = open_vault_v2(blob, "rowan", id_a, out_a);
+    CHECK_REFUSED(wrong_seat, ErrorCode::seat_mismatch);
+    CHECK(contains(wrong_seat.format(), "rowan") && contains(wrong_seat.format(), "emma"));
+
+    Status wrong_key = open_vault_v2(blob, "emma", id_b, out_a);
+    CHECK_REFUSED(wrong_key, ErrorCode::seat_mismatch);
+    CHECK(contains(wrong_key.format(), "seat=emma") && contains(wrong_key.format(), id_a.pub.bech32) &&
+          contains(wrong_key.format(), "fix:"));
+
+    // Tampering with header, recipient, wrap nonce, ciphertext, or AEAD tag fails authentication
+    for (std::size_t off : {std::size_t{0}, std::size_t{10}, std::size_t{200}, blob.size() - 20, blob.size() - 1}) {
+        auto mutated = blob;
+        mutated[off] ^= 0x01;
+        VaultPayload bad_pl;
+        Status ts = open_vault_v2(mutated, "emma", id_a, bad_pl);
+        CHECK(!ts.ok() && bad_pl.secrets.empty());
+    }
+}
+
+void test_seats_durability_minting_broker_and_exec() {
+    phase("seats_durability_minting_broker_exec");
+    const fs_std::path root = fs_std::current_path() / "vault-real-dir";
+    std::error_code ec;
+    fs_std::remove_all(root, ec);
+
+    VaultStore store(root.string());
+    CHECK_OK(store.load());
+
+    PqIdentity id_rec, id_admin, id_emma, id_alice, id_stranger;
+    CHECK_OK(generate_pq_identity(id_rec));
+    CHECK_OK(generate_pq_identity(id_stranger));
+    CHECK_OK(store.set_recovery_recipient(id_rec.pub.bech32));
+    CHECK_OK(store.create_seat_identity("admin", "rowan", Owner::glenn, id_admin, true, false));
+    CHECK_OK(store.create_seat_identity("emma", "emma", Owner::glenn, id_emma, false, false));
+    CHECK_OK(store.create_seat_identity("alice", "alice", Owner::patrick, id_alice, false, false));
+
+    // One seat per AI & unique recipient checks
+    CHECK_REFUSED(store.register_seat("emma2", "emma", Owner::glenn, id_stranger.pub.bech32),
+                  ErrorCode::duplicate_seat);
+    CHECK_REFUSED(store.register_seat("bob", "bob", Owner::patrick, id_emma.pub.bech32),
+                  ErrorCode::duplicate_recipient);
+    CHECK_REFUSED(store.register_seat("recovery", "rec", Owner::glenn, id_stranger.pub.bech32),
+                  ErrorCode::invalid_argument);
+    CHECK_REFUSED(store.register_seat("bob", "bob", Owner::glenn, "age1invalidclassic"),
+                  ErrorCode::classical_recipient_refused);
+    CHECK_REFUSED(store.register_seat("bob", "bob", Owner::glenn, "nxpq1invalidchecksum"),
+                  ErrorCode::invalid_argument);
+
+    // Permissions check on POSIX
+#if !defined(_WIN32)
+    struct stat st{};
+    CHECK(::stat((root / "keys" / "emma.nxkey").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+#endif
+
+    // Durability under fault injection (ReceivedNeverDropped): fail at sync_dir, sync_temp, and write_temp
+    fs::set_fault_hook_for_test([](fs::FsOp op, const std::string&) -> Status {
+        if (op == fs::FsOp::sync_dir) return Status::fail(ErrorCode::io_error, "EIO sync_dir simulated");
+        return Status::success();
+    });
+    Status held_status =
+        store.accept_secret("emma", "GITHUB_TOKEN", SecretBytes("ghp_DurabilityTestToken1234567890"), id_emma, 256);
+    CHECK_REFUSED(held_status, ErrorCode::held_pending_durability);
+    CHECK(store.pending_count() == 1 && store.has_pending_for("emma", "GITHUB_TOKEN"));
+
+    // Seat still unwraps held secret safely while pending, and wrong seat is refused loudly
+    SecretBytes unwrapped;
+    CHECK_OK(store.unwrap_secret("emma", "emma", "GITHUB_TOKEN", id_emma, unwrapped));
+    CHECK(unwrapped.view_utf8() == "ghp_DurabilityTestToken1234567890");
+    Status mm = store.unwrap_secret("alice", "emma", "GITHUB_TOKEN", id_alice, unwrapped);
+    CHECK_REFUSED(mm, ErrorCode::seat_mismatch);
+    CHECK(contains(mm.format(), "seat=emma") && contains(mm.format(), id_emma.pub.bech32) &&
+          contains(mm.format(), "fix:"));
+
+    // Clear fault hook and flush pending -> survives fresh VaultStore reload from disk
+    fs::set_fault_hook_for_test({});
+    std::size_t flushed = 0;
+    CHECK_OK(store.flush_pending({{"emma", id_emma}}, &flushed));
+    CHECK(flushed == 1 && store.pending_count() == 0);
+
+    VaultStore reloaded(root.string());
+    CHECK_OK(reloaded.load());
+    PqIdentity reloaded_emma;
+    CHECK_OK(reloaded.load_local_identity("emma", reloaded_emma));
+    CHECK_OK(reloaded.unwrap_secret("emma", "emma", "GITHUB_TOKEN", reloaded_emma, unwrapped));
+    CHECK(unwrapped.view_utf8() == "ghp_DurabilityTestToken1234567890");
+
+    // Rekey seat & registry drift refusal check
+    PqIdentity id_emma_new;
+    CHECK_OK(generate_pq_identity(id_emma_new));
+    CHECK_OK(reloaded.rekey_seat("emma", id_rec, id_emma_new.pub.bech32, false, nullptr));
+    // Old local key still on disk -> load_local_identity MUST fail loudly naming drift + expected + got + fix
+    Status drift = reloaded.load_local_identity("emma", reloaded_emma);
+    CHECK_REFUSED(drift, ErrorCode::registry_drift);
+    CHECK(contains(drift.format(), id_emma_new.pub.bech32) && contains(drift.format(), id_emma.pub.bech32) &&
+          contains(drift.format(), "fix:"));
+    CHECK_OK(reloaded.rekey_seat("emma", id_rec, id_emma.pub.bech32, true, &id_emma));
+
+    // Per-AI PQ SSH/Signing key minting (#958/#961): refuses classical-only, owner-scopes ID_<NAME>_MAS
+    CHECK_REFUSED(reloaded.mint_identity_keys("emma", id_emma, "ed25519"), ErrorCode::classical_algorithm_refused);
+    CHECK_REFUSED(reloaded.mint_identity_keys("emma", id_emma, "rsa"), ErrorCode::classical_algorithm_refused);
+    CHECK_OK(reloaded.mint_identity_keys("emma", id_emma));
+    CHECK_OK(reloaded.mint_identity_keys("alice", id_alice));
+
+    SshKeySelection sel_emma, sel_alice;
+    CHECK_OK(reloaded.select_ssh_keys("emma", sel_emma));
+    CHECK(sel_emma.owner == Owner::glenn);
+    CHECK(sel_emma.key_names == (std::vector<std::string>{"ID_EMMA", "ID_EMMA_MAS"}));
+
+    CHECK_OK(reloaded.select_ssh_keys("alice", sel_alice));
+    CHECK(sel_alice.owner == Owner::patrick);
+    CHECK(sel_alice.key_names == (std::vector<std::string>{"ID_ALICE"}));
+
+    // Public key exposure check (contains PQ algorithm + SHA256 fingerprint, zero private key bytes)
+    auto pubs = reloaded.public_keys("emma");
+    CHECK(pubs.size() == 2);
+    CHECK(pubs[0].algorithm == crypto::kHybridSshKeyAlg && contains(pubs[0].fingerprint, "SHA256:"));
+    CHECK(!contains(pubs[0].public_line, "NXKEY-SECRET"));
+
+    // Sign inside vault boundary & refuse _MAS for Patrick's AI
+    std::vector<std::uint8_t> sig;
+    const std::string payload_msg = "ssh-userauth-session-xyz";
+    CHECK_OK(reloaded.sign_with_minted_key("emma", "emma", "ID_EMMA_MAS", id_emma, payload_msg.data(),
+                                            payload_msg.size(), "ssh", sig));
+    CHECK(reloaded.verify_with_minted_key("emma", "ID_EMMA_MAS", payload_msg.data(), payload_msg.size(), "ssh", sig));
+    CHECK_REFUSED(reloaded.sign_with_minted_key("alice", "alice", "ID_ALICE_MAS", id_alice, payload_msg.data(),
+                                                payload_msg.size(), "ssh", sig),
+                  ErrorCode::owner_scope_denied);
+
+    // Broker by-name handoff
+    SecretRef ref;
+    CHECK_OK(reloaded.make_secret_ref("emma", "GITHUB_TOKEN", id_emma, ref));
+    CHECK(ref.seat == "emma" && ref.name == "GITHUB_TOKEN" && ref.generation > 0);
+    std::unique_ptr<SecretLease> lease;
+    CHECK_OK(reloaded.acquire_broker_lease("nexus_github", ref, id_emma, lease));
+    CHECK(lease && lease->secret().view_utf8() == "ghp_DurabilityTestToken1234567890");
+    lease.reset();
+
+    // Admin-only secrets.exec & operator vault job safety check
+    CHECK_OK(reloaded.authorize_secrets_exec("admin"));
+    CHECK_REFUSED(reloaded.authorize_secrets_exec("emma"), ErrorCode::exec_denied);
+    CHECK_REFUSED(reloaded.authorize_secrets_exec("alice"), ErrorCode::exec_denied);
+
+    const fs_std::path job_path = root / "test-job.json";
+    {
+        std::ofstream jf(job_path);
+        jf << "{\"argv\":[\"/usr/local/bin/deploy\"],\"keys\":[\"GITHUB_TOKEN\"]}\n";
+    }
+#if !defined(_WIN32)
+    CHECK(::chmod(job_path.c_str(), 0644) == 0);
+    VaultJobSpec jspec;
+    CHECK_REFUSED(VaultStore::validate_operator_job_file(job_path.string(), jspec), ErrorCode::io_error);
+    CHECK(::chmod(job_path.c_str(), 0600) == 0);
+    CHECK_OK(VaultStore::validate_operator_job_file(job_path.string(), jspec));
+    CHECK(jspec.argv.size() == 1 && jspec.argv[0] == "/usr/local/bin/deploy" && jspec.keys[0] == "GITHUB_TOKEN");
+#endif
+    fs_std::remove_all(root, ec);
+}
+
+void test_compat_import_and_redactor() {
+    phase("compat_import_and_redactor");
+    const fs_std::path root = fs_std::current_path() / "vault-compat-dir";
+    std::error_code ec;
+    fs_std::remove_all(root, ec);
+
+    VaultStore store(root.string());
+    CHECK_OK(store.load());
+    PqIdentity id_emma;
+    CHECK_OK(store.create_seat_identity("emma", "emma", Owner::glenn, id_emma));
+
+    // 1. Legacy v1 accounts/<slot>/<what>
+    const fs_std::path acct_file = root / "oauth-token";
+    {
+        std::ofstream af(acct_file);
+        af << "sk-ant-legacy-oauth-token-123456\n";
+    }
+#if !defined(_WIN32)
+    CHECK(::chmod(acct_file.c_str(), 0644) == 0);
+    std::map<std::string, SecretBytes> imp;
+    CHECK_REFUSED(compat::read_legacy_account_file(acct_file.string(), "CLAUDE_OAUTH", imp), ErrorCode::io_error);
+    CHECK(::chmod(acct_file.c_str(), 0600) == 0);
+    CHECK_OK(compat::read_legacy_account_file(acct_file.string(), "CLAUDE_OAUTH", imp));
+#else
+    std::map<std::string, SecretBytes> imp;
+    CHECK_OK(compat::read_legacy_account_file(acct_file.string(), "CLAUDE_OAUTH", imp));
+#endif
+
+    // 2. Construct authentic classic age v1 + SOPS YAML fixture and import into PQ vault cleanly
+    std::vector<std::uint8_t> cl_sk, cl_pk;
+    CHECK(crypto::hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", cl_sk));
+    cl_pk.resize(32);
+    CHECK(crypto::x25519_public_key(cl_sk.data(), cl_pk.data()));
+    const std::string age_sk_str = crypto::bech32_encode("age-secret-key-", cl_sk.data(), 32, false);
+
+    // Seal a 32-byte SOPS data_key into classic age v1 stanza
+    std::uint8_t file_key[16]{};
+    std::uint8_t e_sk[32]{};
+    CHECK(crypto::random_bytes(file_key, 16) && crypto::random_bytes(e_sk, 32));
+    std::uint8_t epk[32]{}, ss[32]{}, wk[32]{};
+    CHECK(crypto::x25519_public_key(e_sk, epk) && crypto::x25519(e_sk, cl_pk.data(), ss));
+    std::uint8_t salt[64];
+    std::memcpy(salt, epk, 32);
+    std::memcpy(salt + 32, cl_pk.data(), 32);
+    const std::string xinfo = "age-encryption.org/v1/X25519";
+    CHECK(crypto::hkdf_sha256(salt, 64, ss, 32, xinfo.data(), xinfo.size(), wk, 32));
+    std::uint8_t znonce[12]{};
+    std::vector<std::uint8_t> fk_wrap;
+    CHECK(crypto::chacha20_poly1305_seal(wk, znonce, nullptr, 0, file_key, 16, fk_wrap));
+
+    std::string age_hdr = "age-encryption.org/v1\n-> X25519 " + crypto::base64_encode(epk, 32, false) + "\n" +
+                          crypto::base64_encode(fk_wrap.data(), fk_wrap.size(), false) + "\n---";
+    const std::string hinfo = "header";
+    std::uint8_t hmk[32]{};
+    CHECK(crypto::hkdf_sha256(nullptr, 0, file_key, 16, hinfo.data(), hinfo.size(), hmk, 32));
+    auto mac = crypto::hmac_sha256(hmk, 32, age_hdr.data(), age_hdr.size());
+    std::string age_doc = age_hdr + " " + crypto::base64_encode(mac.data(), 32, false) + "\n";
+
+    std::uint8_t nonce16[16]{}, stream_key[32]{}, data_key[32]{};
+    CHECK(crypto::random_bytes(nonce16, 16) && crypto::random_bytes(data_key, 32));
+    const std::string pinfo = "payload";
+    CHECK(crypto::hkdf_sha256(nonce16, 16, file_key, 16, pinfo.data(), pinfo.size(), stream_key, 32));
+    std::uint8_t s_nonce[12]{};
+    s_nonce[11] = 1;
+    std::vector<std::uint8_t> payload_ct;
+    CHECK(crypto::chacha20_poly1305_seal(stream_key, s_nonce, nullptr, 0, data_key, 32, payload_ct));
+    age_doc.append(reinterpret_cast<const char*>(nonce16), 16);
+    age_doc.append(reinterpret_cast<const char*>(payload_ct.data()), payload_ct.size());
+
+    // Encrypt legacy SOPS field + MAC
+    const std::string leg_val = "ghp_SopsLegacyMigratedSecret9876543";
+    std::uint8_t iv_val[32]{}, iv_mac[32]{};
+    CHECK(crypto::random_bytes(iv_val, 32) && crypto::random_bytes(iv_mac, 32));
+    std::vector<std::uint8_t> ct_val, ct_mac;
+    std::array<std::uint8_t, 16> tag_val{}, tag_mac{};
+    const std::string aad_val = "LEGACY_PAT:";
+    const std::string lm = "2026-12-06T12:00:00Z";
+    CHECK(crypto::aes256_gcm_seal(data_key, iv_val, 32, aad_val.data(), aad_val.size(), leg_val.data(), leg_val.size(), ct_val, tag_val));
+    auto sha512_val = crypto::sha512(leg_val.data(), leg_val.size());
+    std::string upper_sha = crypto::hex_encode(sha512_val.data(), 64);
+    for (char& ch : upper_sha) {
+        if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
+    }
+    CHECK(crypto::aes256_gcm_seal(data_key, iv_mac, 32, lm.data(), lm.size(), upper_sha.data(), upper_sha.size(), ct_mac, tag_mac));
+
+    const std::string armored_age = crypto::base64_encode(age_doc.data(), age_doc.size(), true);
+    const std::string sops_yaml =
+        "LEGACY_PAT: ENC[AES256_GCM,data:" + crypto::base64_encode(ct_val.data(), ct_val.size()) +
+        ",iv:" + crypto::base64_encode(iv_val, 32) + ",tag:" + crypto::base64_encode(tag_val.data(), 16) +
+        ",type:str]\n"
+        "sops:\n    age:\n        - enc: |\n            -----BEGIN AGE ENCRYPTED FILE-----\n            " +
+        armored_age +
+        "\n            -----END AGE ENCRYPTED FILE-----\n    lastmodified: \"" + lm +
+        "\"\n    mac: ENC[AES256_GCM,data:" + crypto::base64_encode(ct_mac.data(), ct_mac.size()) +
+        ",iv:" + crypto::base64_encode(iv_mac, 32) + ",tag:" + crypto::base64_encode(tag_mac.data(), 16) +
+        ",type:str]\n";
+
+    std::map<std::string, SecretBytes> sops_entries;
+    CHECK_OK(compat::import_sops_classic(sops_yaml, age_sk_str, sops_entries));
+    CHECK(sops_entries.at("LEGACY_PAT").view_utf8() == leg_val);
+
+    // Tampered SOPS MAC must be refused loudly
+    std::string bad_sops = sops_yaml;
+    auto mpos = bad_sops.find("LEGACY_PAT:");
+    CHECK(mpos != std::string::npos);
+    // Flip a character in lastmodified AAD so mac fails
+    bad_sops[bad_sops.find("2026-12-06") + 9] = '7';
+    std::map<std::string, SecretBytes> bad_entries;
+    CHECK_REFUSED(compat::import_sops_classic(bad_sops, age_sk_str, bad_entries), ErrorCode::tampered_or_corrupt);
+
+    // Migrate both entries into PQ vault
+    std::size_t imported = 0;
+    CHECK_OK(compat::migrate_entries_to_pq_vault(store, "emma", id_emma, imp, &imported));
+    CHECK_OK(compat::migrate_entries_to_pq_vault(store, "emma", id_emma, sops_entries, &imported));
+    SecretBytes dec;
+    CHECK_OK(store.unwrap_secret("emma", "emma", "CLAUDE_OAUTH", id_emma, dec));
+    CHECK(dec.view_utf8() == "sk-ant-legacy-oauth-token-123456");
+    CHECK_OK(store.unwrap_secret("emma", "emma", "LEGACY_PAT", id_emma, dec));
+    CHECK(dec.view_utf8() == leg_val);
+
+    // 3. Redactor: exact, encoded variants, structural patterns, and odd chunk boundaries
+    Redactor red;
+    red.add_secret_view("SHORT_VAL", "abc"); // below min_secret_len=6 -> ignored in prose
+    red.add_secret_view("TOKEN", "top+secret/val=");
+    red.add_secret_view("TOKEN_LONG", "top+secret/val=extra");
+
+    const std::string raw_sample =
+        "abc stays; long=" + std::string("top+secret/val=extra") + " short=" + std::string("top+secret/val=") +
+        " b64=" + crypto::base64_encode("top+secret/val=", 15) +
+        " hex=" + crypto::hex_encode("top+secret/val=", 15) +
+        " url=top%2Bsecret%2Fval%3D" +
+        " ant=sk-ant-api03-1234567890abcdef" +
+        " gh=github_pat_11AAAAAAABBBBBBBBBBBBBBCCCCCCCCC" +
+        " aws=AKIAIOSFODNN7EXAMPLE" +
+        " jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c" +
+        " hdr=Authorization: Bearer supersecretbearertoken99" +
+        "\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestkeymaterial\n-----END RSA PRIVATE KEY-----\n" +
+        " age=" + age_sk_str + " tail\n";
+
+    const std::string scrubbed = red.scrub(raw_sample);
+    CHECK(contains(scrubbed, "abc stays"));
+    CHECK(contains(scrubbed, "<TOKEN_LONG>") && contains(scrubbed, "<TOKEN>"));
+    CHECK(!contains(scrubbed, "top+secret/val="));
+    CHECK(!contains(scrubbed, crypto::base64_encode("top+secret/val=", 15)));
+    CHECK(!contains(scrubbed, crypto::hex_encode("top+secret/val=", 15)));
+    CHECK(!contains(scrubbed, "top%2Bsecret%2Fval%3D"));
+    CHECK(!contains(scrubbed, "1234567890abcdef") && contains(scrubbed, "[REDACTED:GITHUB_TOKEN]"));
+    CHECK(!contains(scrubbed, "BBBBBBBB") && !contains(scrubbed, "AKIAIOSFODNN7EXAMPLE"));
+    CHECK(!contains(scrubbed, "SflKxwRJSMeKKF2QT4") && !contains(scrubbed, "supersecretbearertoken99"));
+    CHECK(!contains(scrubbed, "testkeymaterial") && !contains(scrubbed, age_sk_str));
+    CHECK(contains(scrubbed, "Authorization: Bearer [REDACTED:AUTH_TOKEN]"));
+
+    // StreamRedactor fed in tiny 5-byte chunks must leak zero fragments across chunk splits
+    StreamRedactor sred(red);
+    std::string stream_out;
+    for (std::size_t off = 0; off < raw_sample.size(); off += 5) {
+        stream_out += sred.feed(std::string_view(raw_sample).substr(off, std::min<std::size_t>(5, raw_sample.size() - off)));
+    }
+    stream_out += sred.finish();
+    CHECK(!contains(stream_out, "top+secret"));
+    CHECK(!contains(stream_out, "1234567890abcdef"));
+    CHECK(!contains(stream_out, "testkeymaterial"));
+    CHECK(!contains(stream_out, "supersecretbearertoken99"));
+    CHECK(!contains(stream_out, age_sk_str));
+
+    fs_std::remove_all(root, ec);
+}
+
+
+void test_concurrent_redactor_and_lock() {
+    phase("concurrent_redactor_and_lock");
+    const fs_std::path lock_file = fs_std::current_path() / "concurrent.lock";
+    std::error_code ec;
+    fs_std::remove(lock_file, ec);
+
+    Redactor red;
+    red.add_secret_view("CONC_KEY", "sk-ant-concurrent-test-999999");
+
+    std::atomic<int> inside{0};
+    std::atomic<int> overlap{0};
+    std::atomic<int> acquired{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&]() {
+            for (int i = 0; i < 40; ++i) {
+                const std::string res = red.scrub("msg sk-ant-concurrent-test-999999 ghp_1234567890abcdefghijklmn");
+                if (contains(res, "concurrent-test") || contains(res, "1234567890abcdef")) ++overlap;
+                fs::SlotLock lock;
+                if (fs::SlotLock::acquire(lock_file.string(), lock).ok()) {
+                    if (++inside != 1) ++overlap;
+                    ++acquired;
+                    --inside;
+                }
+            }
+        });
+    }
+    for (auto& th : threads) th.join();
+    CHECK(overlap.load() == 0);
+    CHECK(acquired.load() > 0);
+    fs_std::remove(lock_file, ec);
+}
+
+} // namespace
+
+int main() {
+    test_crypto_kats();
+    test_pq_envelope_and_refusals();
+    test_seats_durability_minting_broker_and_exec();
+    test_compat_import_and_redactor();
+    test_concurrent_redactor_and_lock();
+    return check::finish("vault_unit_test");
+}

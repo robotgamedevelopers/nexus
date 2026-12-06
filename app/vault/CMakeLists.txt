@@ -1,0 +1,67 @@
+# Engine Layer A3: Post-Quantum C++ Vault (n2-app-3-vault, docs/design/nexus-2-layers.md).
+# Standalone fast-building C++17 subtree with zero UI, zero Python/Go/sops/age CLI dependency,
+# and zero external crypto library dependency.
+cmake_minimum_required(VERSION 3.20)
+project(nexus_app_vault LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(CMAKE_CROSSCOMPILING)
+    set(tests_default OFF)
+else()
+    set(tests_default ON)
+endif()
+option(NEXUS_VAULT_TESTS "Build and register A3 vault unit and functional tests" ${tests_default})
+option(NEXUS_VAULT_MODELS "Register A3 vault TLA+ model and trace checks (requires java and TLA2TOOLS_JAR)" OFF)
+option(NEXUS_TLC_UNCAPPED "Disable ctest TIMEOUT on TLA+ checks" OFF)
+
+if(MSVC)
+    set(vault_warnings /W4 /WX /permissive-)
+else()
+    set(vault_warnings -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+add_library(nexus_app_vault STATIC
+    src/crypto_hash.cpp
+    src/crypto_aead.cpp
+    src/crypto_curve25519.cpp
+    src/crypto_mlkem768.cpp
+    src/crypto_mldsa65.cpp
+    src/fs_durable.cpp
+    src/vault_format.cpp
+    src/vault_seat.cpp
+    src/vault_compat.cpp
+    src/redactor.cpp
+)
+add_library(nexus::app::vault ALIAS nexus_app_vault)
+add_library(n2_app_3_vault ALIAS nexus_app_vault)
+target_include_directories(nexus_app_vault PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_options(nexus_app_vault PRIVATE ${vault_warnings})
+if(WIN32)
+    target_link_libraries(nexus_app_vault PUBLIC bcrypt)
+endif()
+
+include(cmake/vault_inputs.cmake)
+vault_check_link_libraries(nexus_app_vault)
+
+add_executable(nexus_vault_probe tests/probe.cpp)
+target_link_libraries(nexus_vault_probe PRIVATE nexus_app_vault)
+target_compile_options(nexus_vault_probe PRIVATE ${vault_warnings})
+if(NOT CMAKE_CXX_FLAGS MATCHES "fsanitize" AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "fsanitize")
+    vault_add_inputs_check(nexus_vault_probe)
+endif()
+
+add_custom_target(build_unit_vault_size ALL
+    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/vault_size.cmake
+    COMMENT "build_unit_vault_size: A3 vault line budget check"
+    VERBATIM)
+
+if(NEXUS_VAULT_TESTS OR NEXUS_VAULT_MODELS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+if(NEXUS_VAULT_MODELS)
+    add_subdirectory(models)
+endif()
