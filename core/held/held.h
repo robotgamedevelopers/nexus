@@ -150,6 +150,7 @@ private:
         Epoch lent_epoch = 0;
         bool exit_delivered = false;
         bool from_prior_core = false;
+        bool dirty = false;
         std::vector<Channel> channels;
         platform::Process process;
     };
@@ -167,7 +168,7 @@ private:
     const Entry* find(HeldId id) const;
     Status lookup(const char* op, HeldId id, Entry*& out);
     void notify(Step step, HeldId id, const Entry* e) const;
-    Status persist(const Entry& e);
+    Status persist(Entry& e);
     Status poll_entry(Entry& e);
     std::string next_token(HeldId id);
     static HeldInfo info_of(const Entry& e);

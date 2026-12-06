@@ -97,7 +97,15 @@ void Manager::notify(Step step, HeldId id, const Entry* e) const {
     observer_->seen(step, id, &info);
 }
 
-Status Manager::persist(const Entry& e) { return table_ == nullptr ? Status{} : table_->upsert(e.record); }
+Status Manager::persist(Entry& e) {
+    if (table_ == nullptr) {
+        e.dirty = false;
+        return Status{};
+    }
+    Status s = table_->upsert(e.record);
+    e.dirty = !s.ok();
+    return s;
+}
 
 std::string Manager::next_token(HeldId id) {
     ++token_seq_;
@@ -149,6 +157,7 @@ Status Manager::open(HeldTable* table, Observer* observer) {
             // A running row from a prior core incarnation cannot be safely re-attached by raw PID.
             e.record.state = State::lost;
             e.record.has_exit_status = false;
+            e.dirty = true;
             if (!(s = persist(e)).ok()) return s;
             notify(Step::reconcile, e.record.id, &e);
         }
@@ -167,6 +176,10 @@ Status Manager::shutdown() {
             e.record.state = State::exited;
             e.record.has_exit_status = ws.ok();
             if (ws.ok()) e.record.exit_status = st;
+            e.dirty = true;
+            Status ps = persist(e);
+            if (!ps.ok() && first_err.ok()) first_err = ps;
+        } else if (e.dirty) {
             Status ps = persist(e);
             if (!ps.ok() && first_err.ok()) first_err = ps;
         }
@@ -264,26 +277,30 @@ Status Manager::spawn(SpawnRequest& request, HeldInfo& out) {
 }
 
 Status Manager::poll_entry(Entry& e) {
-    if (e.record.state != State::running) return Status{};
-    bool ended = false;
-    ExitStatus st;
-    Status s = e.process.poll(ended, st);
-    if (!s.ok() || !ended) return s;
-    e.record.state = State::exited;
-    e.record.has_exit_status = true;
-    e.record.exit_status = st;
-    return persist(e);
+    if (e.record.state == State::running) {
+        bool ended = false;
+        ExitStatus st;
+        Status s = e.process.poll(ended, st);
+        if (!s.ok() || !ended) return s;
+        e.record.state = State::exited;
+        e.record.has_exit_status = true;
+        e.record.exit_status = st;
+        e.dirty = true;
+    }
+    if (e.dirty) return persist(e);
+    return Status{};
 }
 
 Status Manager::poll(HeldId id, HeldInfo& out) {
     Entry* e = nullptr;
     Status s = lookup("poll", id, e);
     if (!s.ok()) return s;
-    if (e->record.state == State::running) {
+    if (e->record.state == State::retired || e->record.state == State::lost) {
+        return refuse(Code::closed, "poll held " + std::to_string(id) + ": " + state_name(e->record.state));
+    }
+    if (e->record.state == State::running || e->dirty) {
         if (!(s = poll_entry(*e)).ok()) return s;
         notify(e->record.state == State::exited ? Step::poll_exited : Step::poll_alive, id, e);
-    } else if (e->record.state == State::retired || e->record.state == State::lost) {
-        return refuse(Code::closed, "poll held " + std::to_string(id) + ": " + state_name(e->record.state));
     }
     out = info_of(*e);
     return Status{};
@@ -291,7 +308,7 @@ Status Manager::poll(HeldId id, HeldInfo& out) {
 
 Status Manager::poll_all() {
     for (Entry& e : entries_) {
-        if (e.record.state != State::running) continue;
+        if (e.record.state != State::running && !e.dirty) continue;
         Status s = poll_entry(e);
         if (!s.ok()) return s;
         notify(e.record.state == State::exited ? Step::poll_exited : Step::poll_alive, e.record.id, &e);
@@ -383,6 +400,7 @@ Status Manager::stop(HeldId id, ExitStatus& out) {
     e->record.state = State::exited;
     e->record.has_exit_status = true;
     e->record.exit_status = st;
+    e->dirty = true;
     out = st;
     Status ps = persist(*e);
     notify(Step::stop, id, e);
@@ -400,6 +418,7 @@ Status Manager::retire(HeldId id) {
     e->exit_delivered = false;
     e->record.state = State::retired;
     s = table_ != nullptr ? table_->remove(id) : Status{};
+    if (s.ok()) e->dirty = false;
     notify(Step::retire, id, e);
     return s;
 }

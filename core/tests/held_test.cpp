@@ -44,6 +44,7 @@ class MemoryTable : public held::HeldTable {
 public:
     held::HeldSnapshot snap;
     int remove_calls = 0;
+    int fail_upsert_calls = 0;
 
     Status load(held::HeldSnapshot& out) override {
         out = snap;
@@ -55,6 +56,10 @@ public:
         return Status{};
     }
     Status upsert(const held::HeldRecord& record) override {
+        if (fail_upsert_calls > 0) {
+            --fail_upsert_calls;
+            return Status{Code::os, 5, "upsert: simulated transient failure"};
+        }
         for (held::HeldRecord& r : snap.records) {
             if (r.id == record.id) {
                 r = record;
@@ -597,6 +602,81 @@ int main(int argc, char** argv) {
     stop_twice_refused_and_retire_guards();
     restart_reconcile_rejects_stale_pid_and_checks_token();
     open_q4_install_guard_inside_held_process();
+    // Regression: transient upsert failure on child exit marks entry dirty and retries on subsequent poll / poll_all.
+    {
+        phase("upsert_failure_retries_until_persisted");
+        MemoryTable table;
+        held::Manager mgr;
+        CHECK_OK(mgr.open(&table));
+        held::Epoch ep = 0;
+        CHECK_OK(mgr.begin_app(ep));
+
+        auto wait_notify = [](platform::Listener& notify) {
+            Handle conn;
+            CHECK_OK(notify.accept(conn));
+            char dummy = 0;
+            std::size_t got = 0;
+            CHECK_OK(platform::read_some(conn, &dummy, 1, got));
+            CHECK(got == 0);
+        };
+
+        // Case 1: mgr.poll() fails upsert transiently, preserves exited status in memory, then persists on retry.
+        platform::Listener n1;
+        const std::string ep1 = endpoint("retry-poll");
+        CHECK_OK(platform::Listener::listen(ep1, n1));
+        held::SpawnRequest req1;
+        req1.kind = "driver";
+        req1.argv = {self, "held-bye", ep1, "7"};
+        held::HeldInfo i1;
+        CHECK_OK(mgr.spawn(req1, i1));
+        wait_notify(n1);
+        n1.close();
+
+        table.fail_upsert_calls = 1;
+        for (;;) {
+            Status ps = mgr.poll(i1.record.id, i1);
+            if (!ps.ok()) {
+                CHECK(ps.code == Code::os);
+                break;
+            }
+        }
+        CHECK(table.snap.records.size() == 1 && table.snap.records[0].state == held::State::running);
+        CHECK_OK(mgr.get(i1.record.id, i1));
+        CHECK(i1.record.state == held::State::exited && i1.record.has_exit_status && !i1.record.exit_status.signaled &&
+              i1.record.exit_status.code == 7);
+        CHECK_OK(mgr.poll(i1.record.id, i1));
+        CHECK(table.snap.records[0].state == held::State::exited && table.snap.records[0].has_exit_status &&
+              table.snap.records[0].exit_status.code == 7);
+        CHECK_OK(mgr.retire(i1.record.id));
+
+        // Case 2: mgr.poll_all() fails upsert transiently across 2 failures, then persists on retry.
+        platform::Listener n2;
+        const std::string ep2 = endpoint("retry-poll-all");
+        CHECK_OK(platform::Listener::listen(ep2, n2));
+        held::SpawnRequest req2;
+        req2.kind = "driver";
+        req2.argv = {self, "held-bye", ep2, "9"};
+        held::HeldInfo i2;
+        CHECK_OK(mgr.spawn(req2, i2));
+        wait_notify(n2);
+        n2.close();
+
+        table.fail_upsert_calls = 2;
+        for (;;) {
+            Status ps = mgr.poll_all();
+            if (!ps.ok()) {
+                CHECK(ps.code == Code::os);
+                break;
+            }
+        }
+        CHECK(table.snap.records.size() == 1 && table.snap.records[0].state == held::State::running);
+        CHECK_REFUSED(mgr.poll_all(), Code::os);
+        CHECK(table.snap.records[0].state == held::State::running);
+        CHECK_OK(mgr.poll_all());
+        CHECK(table.snap.records[0].state == held::State::exited && table.snap.records[0].has_exit_status &&
+              table.snap.records[0].exit_status.code == 9);
+        CHECK_OK(mgr.retire(i2.record.id));
+    }
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif
