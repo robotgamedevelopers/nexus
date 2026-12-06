@@ -7,6 +7,7 @@
 #include <climits>
 #include <csignal>
 #include <cstring>
+#include <ctime>
 
 #include <fcntl.h>
 #include <signal.h>
@@ -527,9 +528,35 @@ Status Process::kill_group() {
     if (!running()) return refuse(Code::closed, 0, "kill group " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
     // Unreaped, the child's id is still its own (a zombie keeps it), so the group it leads is still ours. The child
     // itself is killed by its id too: one that left the group (setsid, setpgid) is not in it, and a wait for it would
-    // never end.
+    // never end. On macOS/XNU, kill(-pgid, SIGKILL) returns EPERM while the leader is mid-exit (P_LEXIT) or a zombie
+    // (SZOMB) with no live members left; wait briefly for exit1() to settle and accept EPERM only when waitid(WNOWAIT)
+    // confirms our child exited (without reaping it) or a retry reaches ESRCH/0.
     if (::kill(-static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) {
-        return from_errno("kill group " + std::to_string(pid_));
+        int err = errno;
+        bool settled = false;
+        if (err == EPERM) {
+            const struct timespec pause = {0, 100000};  // 100 us
+            for (int attempt = 0; attempt < 200; ++attempt) {
+                siginfo_t si = {};
+                if (::waitid(P_PID, static_cast<id_t>(pid_), &si, WEXITED | WNOHANG | WNOWAIT) == 0 &&
+                    si.si_pid == static_cast<pid_t>(pid_)) {
+                    settled = true;
+                    break;
+                }
+                if (attempt > 0) {
+                    if (::kill(-static_cast<pid_t>(pid_), SIGKILL) == 0 || errno == ESRCH) {
+                        settled = true;
+                        break;
+                    }
+                    if (errno != EPERM) {
+                        err = errno;
+                        break;
+                    }
+                }
+                ::nanosleep(&pause, nullptr);
+            }
+        }
+        if (!settled) return refuse(code_for(err), err, "kill group " + std::to_string(pid_));
     }
     if (::kill(static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) {
         return from_errno("kill process " + std::to_string(pid_));

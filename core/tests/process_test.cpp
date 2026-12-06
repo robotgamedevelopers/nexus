@@ -139,6 +139,38 @@ void kill_group() {
     CHECK_OK(g.process.wait(status));
     CHECK(status.signaled);
     CHECK(gone(grandchild));
+
+    // A child that already exited into a zombie before kill_group (without polling/waiting first): on macOS/XNU,
+    // kill(-pgid, SIGKILL) returns EPERM when only a zombie remains in the group; kill_group and wait must succeed.
+    Child z;
+    CHECK_OK(start({"exit", "7"}, z));
+    CHECK(read_all(z.output).empty());
+#if defined(_WIN32)
+    HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(z.process.pid()));
+    CHECK(proc != nullptr);
+    CHECK(WaitForSingleObject(proc, 5000) == WAIT_OBJECT_0);
+    CloseHandle(proc);
+#else
+    for (int i = 0; i < 1000; ++i) {
+        siginfo_t si = {};
+        if (::waitid(P_PID, static_cast<id_t>(z.process.pid()), &si, WEXITED | WNOHANG | WNOWAIT) == 0 &&
+            si.si_pid == static_cast<pid_t>(z.process.pid())) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+#endif
+    CHECK_OK(z.process.kill_group());
+    CHECK_OK(z.process.wait(status));
+    CHECK(!status.signaled && status.code == 7);
+
+    // Rapid exit vs kill_group race (exercises mid-exit P_LEXIT EPERM on XNU as well as SZOMB).
+    for (int i = 0; i < 100; ++i) {
+        Child r;
+        CHECK_OK(start({"exit", "0"}, r));
+        CHECK_OK(r.process.kill_group());
+        CHECK_OK(r.process.wait(status));
+    }
 }
 
 // A child that left its group (setpgid into its parent's) is still killed by kill_group, and a drop of it ends (it once waited forever:

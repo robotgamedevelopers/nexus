@@ -94,6 +94,16 @@ void install_refusals(const std::string& root) {
         CHECK_REFUSED(boot::install(root, "build-b", id), Code::busy);
     }
     CHECK_OK(boot::install(root, "build-b", id));
+    // Empty executable refused.
+    { std::ofstream("empty-build", std::ios::binary); }
+    CHECK_REFUSED(boot::install(root, "empty-build", id), Code::invalid);
+    CHECK_REFUSED(boot::install_boot(root, "empty-build"), Code::invalid);
+    // install_boot also respects install.lock.
+    {
+        platform::Lock other;
+        CHECK_OK(platform::Lock::try_acquire(root + "/install.lock", other));
+        CHECK_REFUSED(boot::install_boot(root, "build-a"), Code::busy);
+    }
     // Past 256 MiB.
     { std::ofstream("huge", std::ios::binary); }
     fs::resize_file("huge", (std::uintmax_t(256) << 20) + 1);
