@@ -1,0 +1,136 @@
+# Engine Layer A2 (app/store): fast (< 2m) multi-OS CI across Linux, macOS, and Windows on fleet self-hosted runners.
+# Runs no TLC model checks per #966 (models run in the nightly); builds nexus_app_store + app_store_probe with warnings
+# as errors, checks build_unit_app_store_inputs, and runs app_store_unit + app_store_functional.
+
+name: app-store
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-store-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            cxx: g++
+          - name: linux-clang
+            cxx: clang++
+    name: app-store (${{ matrix.name }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/store
+            .github
+      - name: Build app/store (${{ matrix.name }})
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/app-store-${{ matrix.name }}"
+          rm -rf "$dir"
+          cmake -S app/store -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" -DAPP_STORE_MODELS=OFF
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          for made in libnexus_app_store.a app_store_probe; do
+            if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
+              echo "::error::app-store (${{ matrix.name }}): missing $made" >&2
+              exit 1
+            fi
+          done
+      - name: app/store tests
+        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-store-${{ matrix.name }}" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  apple:
+    name: app-store (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/store
+            .github
+      - name: Build app/store (macos)
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/app-store-macos"
+          rm -rf "$dir"
+          cmake -S app/store -B "$dir" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DAPP_STORE_MODELS=OFF
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          for made in libnexus_app_store.a app_store_probe; do
+            if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
+              echo "::error::app-store (macos): missing $made" >&2
+              exit 1
+            fi
+          done
+      - name: app/store tests
+        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-store-macos" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [msvc, clang-cl]
+    name: app-store (windows-${{ matrix.compiler }})
+    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/store
+            .github
+      - name: Build app/store (windows-${{ matrix.compiler }})
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:RUNNER_TEMP\app-store-$env:COMPILER"
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
+          cmake -S app/store -B $dir -A x64 @toolset -DAPP_STORE_MODELS=OFF
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
+          cmake --build $dir --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          foreach ($made in @('nexus_app_store.lib', 'app_store_probe.exe')) {
+            if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
+          }
+          "APP_STORE_BUILD=$dir" >> $env:GITHUB_ENV
+      - name: app/store tests
+        run: |
+          & ./.github/ctest.ps1 --test-dir "$env:APP_STORE_BUILD" -C Release -j 4 --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
+
+  app-store-everywhere:
+    needs: [linux, apple, windows]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every target built
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.apple.result }} ${{ needs.windows.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then echo "::error::an app-store-everywhere job did not pass ($RESULTS)"; exit 1; fi
+          done
+          echo "app-store-everywhere: every target passed ($RESULTS)"

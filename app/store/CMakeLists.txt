@@ -20,7 +20,7 @@ option(APP_STORE_MODELS "Register app/store TLA+ model and trace checks (require
 option(APP_STORE_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
 
 if(MSVC)
-    set(app_store_warnings /W4 /WX /permissive-)
+    set(app_store_warnings /W4 /WX /permissive- /utf-8)
 else()
     set(app_store_warnings -Wall -Wextra -Wpedantic -Werror)
 endif()

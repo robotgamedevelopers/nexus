@@ -38,9 +38,10 @@ function(app_store_check_link_libraries target)
 endfunction()
 
 function(app_store_add_inputs_check program)
-    string(FIND "${CMAKE_CXX_FLAGS}" "-fsanitize=" has_san)
-    if(NOT has_san EQUAL -1)
-        return()
+    set(sanitized OFF)
+    string(CONCAT san_flags "${CMAKE_CXX_FLAGS}" " " "${CMAKE_EXE_LINKER_FLAGS}")
+    if(san_flags MATCHES "(-|/)fsanitize=")
+        set(sanitized ON)
     endif()
     if(APPLE)
         find_program(app_store_inputs_tool NAMES otool llvm-otool REQUIRED)
@@ -57,7 +58,7 @@ function(app_store_add_inputs_check program)
         set(fmt elf)
     endif()
     add_custom_target(build_unit_app_store_inputs ALL
-        COMMAND ${CMAKE_COMMAND} -DPLATFORM=${app_store_platform} -DFORMAT=${fmt}
+        COMMAND ${CMAKE_COMMAND} -DPLATFORM=${app_store_platform} -DFORMAT=${fmt} -DSANITIZED=${sanitized}
                 -DTOOL=${app_store_inputs_tool} -DBINARY=$<TARGET_FILE:${program}>
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/app_store_inputs_check.cmake
         DEPENDS ${program}
