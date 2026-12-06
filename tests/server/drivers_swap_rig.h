@@ -182,6 +182,10 @@ struct Image {
     std::string harness = "claude";
     std::string driverLine;      // the drivers file's `driver` line for `harness`; "/fake/driver" when empty
     std::string toolkit;         // its helper, told to each driver at its hello (Options::toolkit)
+    std::function<Millis()> clockFn;
+    std::function<Millis()> wallFn;
+    std::function<bool(std::string*, std::string*)> tableReader;
+    std::string notesDir;
     std::function<driver::BusResult(const driver::House&)> version;
     std::function<driver::BusResult(const std::string&, const driver::House&)> discord;
     std::function<void(std::function<void()>)> runFiles;
@@ -208,10 +212,12 @@ struct Image {
         o.table = "/drivers";
         o.home = "/home";
         o.timing = Timing{kFar, kFar, kFar, kFar};
-        o.clock = [] { return kNow; };
+        o.clock = clockFn ? clockFn : [] { return kNow; };
+        o.wall = wallFn;
+        o.notesDir = notesDir;
         o.machine = "box";
         o.host = &host;
-        o.readTable = [this](std::string* text, std::string*) {
+        o.readTable = tableReader ? tableReader : [this](std::string* text, std::string*) {
             *text = "driver " + harness + " " + (driverLine.empty() ? "/fake/driver" : driverLine) + "\nai ada " + harness +
                     " /work\n";
             return true;

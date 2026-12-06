@@ -1044,17 +1044,27 @@ void test_friend_notes() {
         more.pips = 1;                     // a child ending: no change told
         more.children = {};
         CHECK(kinds(now, more).empty());
-        auto idle = now;
+        auto idle = more;
         idle.state = "idle";
         CHECK(kinds(now, idle) == "stopped: ada stopped working.\n");
         auto down = idle;
         down.state = "down";
-        CHECK(kinds(idle, down) == "stopped: ada is down: its session broke.\n");
-        CHECK(kinds(down, idle) == "online: ada is back online.\n");
+        CHECK(kinds(idle, down) == "stopped: Ada offline (driver down); zero children running.\n");
+        CHECK(kinds(down, idle) == "online: Ada is back online.\n");
         auto out = idle;
         out.outOfCredits = true;
-        CHECK(kinds(idle, out) == "credits: ada is out of credits on a@example.com, no reset time known.\n");
-        CHECK(kinds(out, idle) == "online: ada has credits again.\n");
+        CHECK(kinds(idle, out) ==
+              "credits: Ada offline for credits; zero children running, on a@example.com, no reset time known.\n");
+        CHECK(kinds(out, idle) == "online: Ada is back online (has credits again).\n");
+        auto withKids = out;
+        withKids.children = {"worker-1", "worker-2"};
+        CHECK(kinds(idle, withKids) ==
+              "credits: Ada offline for credits; 2 children running, on a@example.com, no reset time known.\n");
+        auto signedOut = idle;
+        signedOut.offline = "signed out of a@example.com";
+        CHECK(kinds(idle, signedOut) ==
+              "stopped: Ada offline (signed out of a@example.com); zero children running.\n");
+        CHECK(kinds(signedOut, idle) == "online: Ada is back online.\n");
         auto low = idle;
         low.leastLeft = 7;
         CHECK(kinds(idle, low) == "credits-low: ada has 7% of its credits left on a@example.com.\n");
@@ -1164,10 +1174,60 @@ void test_friend_notes() {
         }
         CHECK(kindsHeld("bo") == "credits compaction stopped ");
         const auto flips = notes.ready("bo", now + sync::kCoalesceMs);
-        CHECK(flips.size() == 2 && flips[1].find("\n- dee is out of credits on a@example.com") != std::string::npos &&
+        CHECK(flips.size() == 2 &&
+              flips[1].find("\n- Dee offline for credits; zero children running, on a@example.com") != std::string::npos &&
               flips[1].find("\n- dee's context was compacted") != std::string::npos &&
               flips[1].ends_with("\n- dee is idle since 1970-01-01T00:16:48Z (it went between working and idle 60 times "
                                  "since your last turn)."));
+        // Immediate delivery (0 ms coalesce) for hard availability changes, and relied-on overrides for muted routine
+        // stopped chatter (keeping unrelated fleet chatter quiet).
+        {
+            FriendNotes immediate;
+            auto emma = ai("emma", "idle"), stella = ai("stella", "idle"), frank = ai("frank", "idle");
+            std::uint64_t t = 5'000'000;
+            const auto offStella = [](const std::string& to) {
+                return to == "stella" ? (sync::bit(NoteKind::Working) | sync::bit(NoteKind::Stopped)) : sync::KindsOff{0};
+            };
+            const auto relies = [](const std::string& to, const std::string& about) {
+                return to == "stella" && about == "emma";
+            };
+            immediate.observe(t, {emma, stella, frank}, {}, offStella, {}, relies);
+            // Routine flip from emma or unrelated frank: stella muted Working+Stopped, so routine flips stay quiet.
+            emma.state = "working";
+            frank.state = "working";
+            immediate.observe(t += 1000, {emma, stella, frank}, {}, offStella, {}, relies);
+            emma.state = "idle";
+            frank.state = "idle";
+            immediate.observe(t += 1000, {emma, stella, frank}, {}, offStella, {}, relies);
+            CHECK(!immediate.held().contains("stella"));
+            // Unrelated frank going down stays muted when stella turned Stopped off, while relied-on emma breaks through!
+            frank.state = "down";
+            immediate.observe(t += 500, {emma, stella, frank}, {}, offStella, {}, relies);
+            CHECK(!immediate.held().contains("stella"));
+            // Hard offline (driver down) for relied-on emma breaks through muted Stopped at 0 ms coalesce!
+            emma.state = "down";
+            immediate.observe(t += 500, {emma, stella, frank}, {}, offStella, {}, relies);
+            const auto downNow = immediate.ready("stella", t);
+            CHECK(downNow.size() == 1 &&
+                  downNow[0].find("Emma offline (driver down); zero children running") != std::string::npos);
+            immediate.given("stella", t);
+            CHECK(!immediate.held().contains("stella"));
+            CHECK(immediate.ready("stella", t).empty());
+            // Recovery pushes immediately once.
+            emma.state = "idle";
+            immediate.observe(t += 500, {emma, stella, frank}, {}, offStella, {}, relies);
+            const auto backNow = immediate.ready("stella", t);
+            CHECK(backNow.size() == 1 && backNow[0].find("Emma is back online.") != std::string::npos);
+            immediate.given("stella", t);
+            CHECK(immediate.ready("stella", t).empty());
+            // Credits out pushes immediately (0 ms delay, not waiting 30s).
+            emma.outOfCredits = true;
+            emma.resetAt = 1'796'005'000;
+            immediate.observe(t += 500, {emma, stella, frank}, {}, offStella, {}, relies);
+            const auto credsNow = immediate.ready("stella", t);
+            CHECK(credsNow.size() == 1 &&
+                  credsNow[0].find("Emma offline for credits; zero children running") != std::string::npos);
+        }
         // At most kMaxHeld held, and the note says how many went: real news past the cap (flips can no longer fill it).
         for (int i = 0; i < 60; ++i) {
             dee.goal = "goal " + std::to_string(i);
@@ -1246,39 +1306,53 @@ void test_friend_notes_hub() {
         hub.observeFriends();
         now += sync::kCoalesceMs;
         CHECK(hub.friendNotes().held().at("bo").events.size() == 1);
-        // Never into a turn that runs (models/FriendPush.tla NoMidTurn): bo working, a person's prompt (a steer) and a
-        // message from ada both go in without the note, which stays held. Busy (a child at work, no turn) is working.
-        for (const auto activity : {Activity::Working, Activity::Busy}) {
-            CHECK(hub.setActivity(bo, activity, 1));
+        // Never into an open turn (models/FriendPush.tla NoMidTurn): bo working in a turn, a person's prompt (a steer)
+        // and a message from ada both go in without the note, which stays held. Background children running between turns
+        // (openTurn == false) DO receive the note!
+        {
+            CHECK(hub.setActivity(bo, Activity::Working, 3));
+            hub.setChildren(bo, 2, {"child-1", "child-2"});
+            hub.setTurnOpen(bo, true);
             driver.sends.clear();
             driver.buses.clear();
-            CHECK(hub.apply(act(3 + (activity == Activity::Busy), ActionKind::Send, bo, "steer"), &why, "w"));
-            CHECK(!hub.sendBus(ada, std::string(31, '0') + (activity == Activity::Busy ? "1" : "2"), "bo", "hi", "hello",
-                               {}, why).empty());
+            CHECK(hub.apply(act(3, ActionKind::Send, bo, "steer"), &why, "w"));
+            CHECK(!hub.sendBus(ada, std::string(31, '0') + "1", "bo", "hi", "hello", {}, why).empty());
             CHECK(driver.sends == std::vector<std::string>{"steer"});
             CHECK(driver.buses.size() == 1 && driver.buses[0].find("nexus friend status") == std::string::npos);
             CHECK(hub.friendNotes().held().contains("bo"));
             CHECK(busText(hub, bo).find("nexus/friends") == std::string::npos);
+            // Turn closes while children keep running: notes ARE now deliverable!
+            hub.setTurnOpen(bo, false);
+            CHECK(hub.setActivity(bo, Activity::Working, 2));
+            driver.buses.clear();
+            CHECK(!hub.sendBus(ada, std::string(31, '0') + "2", "bo", "between-turns", "check", {}, why).empty());
+            CHECK(driver.buses.size() == 1 && has(driver.buses[0], "\n\nnexus friend status") &&
+                  has(driver.buses[0], "- ada started working."));
+            CHECK(!hub.friendNotes().held().contains("bo"));
+            // Re-stage an immediate note to exercise refused-delivery below with open turn=false and idle=true.
+            CHECK(hub.setActivity(ada, Activity::Down, 0));
+            hub.observeFriends();
+            CHECK(hub.setActivity(bo, Activity::Idle, 0));
+            hub.setChildren(bo, 0, {});
+            hub.observeFriends();
         }
-        CHECK(hub.setActivity(bo, Activity::Idle, 0));
-        hub.observeFriends();
         // A refused delivery keeps the notes (FriendNotes::given only once committed).
         driver.refuseBus = true;
         driver.buses.clear();
         CHECK(hub.sendBus(ada, std::string(31, '0') + "3", "bo", "hi", "hello", {}, why).empty());
         driver.refuseBus = false;
         CHECK(driver.buses.size() == 1 && has(driver.buses[0], "\n\nnexus friend status") &&
-              has(driver.buses[0], "- ada started working."));   // offered, after the message, and refused
+              has(driver.buses[0], "- Ada offline (driver down); zero children running"));   // offered, after the message, and refused
         CHECK(hub.friendNotes().held().contains("bo"));
         // A person's prompt never waits behind a note: the note rides on the turn the prompt starts, after its text, in
         // one send; the transcript shows the person's own words alone, nothing of the note (AGENTS.md "The server writes
         // nothing of its own into a conversation"): red with the friends entry planted back in Hub::applyMessage.
         driver.sends.clear();
         driver.buses.clear();
-        CHECK(hub.apply(act(5, ActionKind::Send, bo, "hello"), &why, "w"));
+        CHECK(hub.apply(act(4, ActionKind::Send, bo, "hello"), &why, "w"));
         CHECK(driver.buses.empty() && driver.sends.size() == 1);
         CHECK(driver.sends.size() == 1 && driver.sends[0].starts_with("hello\n\nnexus friend status") &&
-              has(driver.sends[0], "- ada started working."));
+              has(driver.sends[0], "- Ada offline (driver down); zero children running"));
         CHECK(has(entries(hub, bo), "person:hello\n") && !has(entries(hub, bo), "nexus/friends"));
         CHECK(!hub.friendNotes().held().contains("bo"));
         // ada typed to by a person: bo hears it at its next turn; bo turns human off, kept in the store.
@@ -1314,6 +1388,46 @@ void test_friend_notes_hub() {
         CHECK(has(busText(hub, bo), "nexus/friends\nNew AI joined: cy. Say hello.\n"));
         CHECK(busText(hub, ada).find("New AI joined") == std::string::npos);
         CHECK(hub.friendNotes().joined().contains("ada"));
+    }
+    // Baseline seed on Hub startup: if an AI starts already out of credits (creditsBook / outAtStart), initial
+    // observeFriends records that baseline cleanly, returnSummary restores it on restart, predicted resetAt passing
+    // never marks it online, and real recovery emits a single Online note once.
+    {
+        store::MemFs restartFs;
+        accounts::Registry reg;
+        reg.accounts.push_back({"acct-emma", "claude", accounts::Billing::Subscription});
+        reg.accounts.push_back({"acct-stella", "claude", accounts::Billing::Subscription});
+        reg.ais.push_back({"stella", {"acct-stella"}, "acct-stella", {}});
+        reg.ais.push_back({"emma", {"acct-emma"}, "acct-emma", {}});
+        server::DurableStore ds;
+        CHECK(openOn(restartFs, ds));
+        std::uint64_t t = 1'796'000'000'000;
+        Hub hub(ds, Limits{}, &driver);
+        hub.goalsWith([&] { return t; });
+        hub.useAccounts(reg, nullptr);
+        CHECK(hub.apply(ensure(1, "stella"), &why, "w"));
+        CHECK(hub.apply(ensure(2, "emma"), &why, "w"));
+        CHECK(ds.commit(1, {SessionChange{entry(EntryKind::AI, "Started."), {}}}, "", 0, &why));
+        const std::uint64_t resetSec = t / 1000 + 600;
+        CHECK(hub.setCredits(2, sync::Credits{true, resetSec, "acct-emma"}));
+        hub.observeFriends();   // seed baseline with emma already out of credits
+        CHECK(hub.friendNotes().held().empty());
+        hub.noteDriverRestart(1);
+        const std::string resumed = hub.returnSummary(1);
+        CHECK(has(resumed, "Emma offline for credits; zero children running"));
+        // Predicted resetAt passes without real turn completion: NO online recovery.
+        t = (resetSec + 60) * 1000;
+        hub.creditsTick();
+        hub.observeFriends();
+        CHECK(hub.friendNotes().ready("stella", t).empty());
+        // Real turn succeeds (credits cleared): Stella gets ONE immediate online recovery.
+        CHECK(hub.setCredits(2, sync::Credits{}));
+        t += sync::kFriendsEveryMs;
+        CHECK(!hub.serveFriendNotes());
+        const auto notes = hub.friendNotes().ready("stella", t);
+        CHECK(notes.size() == 1 && has(notes[0], "Emma is back online (has credits again)."));
+        hub.friendNotesGiven(1, t);
+        CHECK(hub.friendNotes().ready("stella", t + 1000).empty());
     }
 }
 

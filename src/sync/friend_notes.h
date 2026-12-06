@@ -51,6 +51,7 @@ struct FriendStatus {
     // build"), "" when none has in this server's run (who <name>, docs/continuity.md).
     std::string lastEnd;
     std::optional<std::uint64_t> lastOnlineMs;   // when this server last saw it online (in memory: since its start)
+    bool offDuty = false;                  // Nexus presence is off duty (Hub::presenceOf)
     bool operator==(const FriendStatus&) const = default;
 };
 
@@ -97,6 +98,7 @@ struct FriendEvent {
     std::string line;
     std::string only{};
     bool flip = false;
+    bool immediate = false;                // hard availability changes (credits, blocked, recovery) go without delay
     std::uint64_t since = 0;               // held: when its latest flip came
     std::size_t flips = 0;                 // held: the flips it stands for
     std::size_t returned = 0;              // a removal: the recipient's messages to it returned (FriendNotes::returned)
@@ -109,6 +111,14 @@ struct Undelivered {
     bool operator==(const Undelivered&) const = default;
 };
 
+// Shared collaborator availability helpers (used by FriendNotes and Ledger/returnSummary).
+std::string displayAiName(std::string_view name);
+std::string childrenCountText(std::size_t count);
+bool friendSignedOut(const FriendStatus& f);
+bool friendBlocked(const FriendStatus& f);
+bool friendUnavailable(const FriendStatus& f);
+std::string friendUnavailableLine(const FriendStatus& f, std::string_view dutyText = {});
+
 class FriendNotes {
 public:
     // The changes between two readings of every AI, in their order: what each kind says (the coordinator's list,
@@ -119,8 +129,11 @@ public:
     // the one it is about (a delivery only to its sender), that has not turned its kind off (`off`), held for it.
     // `landed`: messages told stuck that have since reached their turn; each sender is told so, once (Johnny,
     // 2026-12-05: notes "sat queued for hours with no signal when they landed").
+    // `reliesOn(recipient, about)`: when true, hard offline changes (`down`, signed out, off duty) still deliver even if
+    // routine `stopped` fleet chatter was turned off.
     void observe(std::uint64_t now, const std::vector<FriendStatus>& after, const std::vector<Undelivered>& stuck,
-                 const std::function<KindsOff(const std::string&)>& off, const std::vector<Undelivered>& landed = {});
+                 const std::function<KindsOff(const std::string&)>& off, const std::vector<Undelivered>& landed = {},
+                 const std::function<bool(const std::string&, const std::string&)>& reliesOn = {});
 
     // What `recipient` would be given now: the new AIs first (each its own note), then the changes held since at least
     // kCoalesceMs as one note. Empty: nothing to give. Whether its turn runs is the hub's to know (Hub::notesGivable):

@@ -474,6 +474,16 @@ public:
     // /agents).
     void setChildren(SessionId id, std::uint32_t count, const std::vector<std::string>& labels,
         const std::vector<std::string>& models = {}, const std::vector<std::string>& efforts = {});
+    // Whether session `id`'s turn is open right now (openTurn != 0 or harness-driven turn; separates mid-turn from
+    // idle background children).
+    void setTurnOpen(SessionId id, bool open);
+    // Session `id` started or restarted a driver process: marks the session so its returnSummary restores relevant
+    // collaborator availability on resume.
+    void noteDriverRestart(SessionId id);
+    // Ready friend notes block formatted for session `id`'s next turn opening (`*at` carries the timestamp to pass to
+    // friendNotesGiven after commit), flushing dirty friend observations first.
+    std::string takeNotesCheck(SessionId id, std::uint64_t* at = nullptr);
+    void friendNotesGiven(SessionId id, std::uint64_t at);
     // Why session `id`'s AI shows down now (Supervisor::downWhy; "" when it does not), and how its last driver ended
     // ("exited with status 0: its harness had no login it can use"; "" when none has): what nexus_bus_status who says of
     // a driver down (docs/continuity.md, "Why a driver is down"). In memory only.
@@ -1073,6 +1083,8 @@ private:
     std::map<std::string, std::set<std::string>> busSenders_;
     std::map<SessionId, EntryRef> open_;     // each session's open entry, if it has one
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle
+    std::map<SessionId, bool> turnOpen_;     // explicit open-turn state from supervisor (separates Busy/Working w/ children)
+    std::set<SessionId> driverRestarted_;    // sessions whose driver restarted, awaiting returnSummary availability restore
     // When each session's shown state (0 idle, 1 working, 2 down) last changed, and its newest tool entry came (refresh,
     // goalClock_): what friends() says of how long.
     std::map<SessionId, std::pair<int, std::uint64_t>> activitySince_;
@@ -1094,14 +1106,16 @@ private:
     std::uint64_t friendsReadMs_ = 0;
     bool friendsRead_ = false;
     // Whether the friend notes held for session `id`'s AI may go into a turn starting in it now: its AI configured, the
-    // session open, its turn not running and no child of it at work (Busy counts as working), nothing queued or
-    // waiting for its driver, nothing held back from it. The one guard against a note inside a turn (NoMidTurn).
+    // session open, its turn not running, nothing queued or waiting for its driver, nothing held back from it. The one
+    // guard against a note inside a turn (NoMidTurn).
     bool notesGivable(SessionId id) const;
     // The notes as the block that rides on a prompt (after its text: a message's own header stays its first line).
     static std::string notesBlock(const std::vector<std::string>& notes);
     // A new AI's note, in a turn of its own through the Nexus message path, to session `id` (wakeFriends).
     bool wakeWithNotes(SessionId id);
     bool sessionWorking(SessionId id) const;
+    bool turnWorking(SessionId id) const;
+    bool reliesOn(const std::string& ai, const std::string& collaborator) const;
     // The messages stuck now; into `landed`, those reported stuck before that have since reached their turn.
     std::vector<Undelivered> undelivered(std::uint64_t now, std::vector<Undelivered>* landed = nullptr);
     // The messages AI `sender` sent AI `to` (newest first, at most `most`): each one's id and the stages it reached,

@@ -209,7 +209,8 @@ int muse(int argc, char** argv, const std::string& home) {
 }
 
 int antigravity(int argc, char** argv, const std::string& home) {
-    if (argc != 6 || !words(argc, argv, {"acp", "--disable-telemetry", "--gemini-dir", argv[4], "--login"}))
+    if (argc != 7 || !words(argc, argv, {"acp", "--disable-telemetry", "--gemini-dir", argv[4], "--cli_dir_name=.",
+                                         "--login"}))
         return refuse("antigravity: not the login command of antigravity_account.login_command");
     const std::string data = argv[4];
     if (real(data) != real(home + "/.gemini") || env("TMPDIR") != home + "/tmp")
