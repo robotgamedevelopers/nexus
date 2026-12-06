@@ -13,6 +13,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -27,6 +28,7 @@
 #include "sync/actions.h"
 #include "sync/client.h"
 #include "sync/codec.h"
+#include "sync/tables_shared.h"
 #include "sync/ai_strip.h"
 #include "sync/hub.h"
 #include "sync/mirror.h"
@@ -2304,6 +2306,19 @@ void format4_read_fuzz() {
             held.opener = "claim-test";
             held.url = SecretValue("https://sign-in.test/authorize?state=test-state");
             to.setOffers({everyone, held});
+            if (seed == 1) {
+                // SEC-16: pasteUrl-only SignInOffer exercises wiping() arena and wipingAlloc guards integer overflow.
+                SignInOffer pasteOnly = everyone;
+                pasteOnly.id = seed + 2;
+                pasteOnly.opener = "claim-paste";
+                pasteOnly.pasteUrl = SecretValue("https://sign-in.test/paste?state=test-paste");
+                codec::SessionsChange pasteOnlyChange;
+                pasteOnlyChange.offers = {pasteOnly};
+                int pasteUnknown = 0;
+                CHECK(codec::readTables(codec::writeTables(pasteOnlyChange), &pasteUnknown).offers ==
+                      std::vector<SignInOffer>{pasteOnly});
+                CHECK(codec::shared::wipingAlloc(nullptr, std::numeric_limits<int64_t>::max()) == nullptr);
+            }
         }
         const std::string diff = to.diff_from(from);
         Sessions check = from;

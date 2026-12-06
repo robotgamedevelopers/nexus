@@ -129,7 +129,7 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
 // anywhere but its server's builds and harness directories, or is ~/.config/nova-bus, in it or above it (nova-bus's mark there says its
 // caller is nexus-server). Each dropped path goes to `dropped`.
 std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const std::string& home,
-    std::vector<std::string>* dropped = nullptr);
+    std::vector<std::string>* dropped = nullptr, bool forWrite = false);
 // The temporary directory of the AI working in `cwd`, inside `tmpRoot` (the server's TMPDIR, resolved): a directory of
 // its own, `nexus-ai-<cwd's name>-<8 hex of cwd>`, never /tmp, /private/tmp or the login's whole temporary directory,
 // which every process of the login writes and other AIs' and the person's files sit in (owner's security sweep,

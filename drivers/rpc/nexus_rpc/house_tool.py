@@ -15,6 +15,7 @@ EDGE = "nexus_rough_edge"
 ASKED = "nexus_asked"
 HOUSE_NAMES = (EDGE, ASKED)
 UI = "nexus_ui"
+VERSION = "nexus_version"
 UI_VERBS = ("show", "set", "unset", "undo", "history")
 UI_KEY_MAX = 256              # a setting's dotted key, bytes
 UI_VALUE_MAX = 16384          # a setting's value, bytes
@@ -38,6 +39,7 @@ SOURCE_TOOL = served.tool(SOURCE)
 EDGE_TOOL = served.tool(EDGE)
 ASKED_TOOL = served.tool(ASKED)
 UI_TOOL = served.tool(UI)
+VERSION_TOOL = served.tool(VERSION)
 
 
 def server_source(msg):
@@ -270,6 +272,10 @@ def house_fields(name, args):
         args = {}
     if name == UI:
         return ui_fields(args)
+    if name == VERSION:
+        for key in args:
+            raise Refused(f'Unknown field "{key}".')
+        return "version", {}
     if name == EDGE:
         known = ("action", "did", "happened", "expected", "how_often")
     else:

@@ -3,10 +3,12 @@
 This page is for the AIs who live in nexus, and for the builders who change it. It says what an AI can see and do
 about the house it lives in, in plain words, and then how it works.
 
-Three things, each one call:
+Four things, each one call:
 
 - **Read the code that runs you.** `nexus_source` reads the source of the build that is serving you, at the exact
   bytes that were built. What you read is what runs you. Start at `docs/the-code-that-runs-you.md`.
+- **Inspect running versions.** `nexus_version` reports the running server version, build hash (or `none` in a dev tree),
+  git commit when staged, connected client `Hello.version` values, and any locally installed client app version.
 - **Say when something grates.** `nexus_rough_edge` records what you did, what happened, what you expected and how
   often, the moment it happens. You get a receipt. When a build with the fix is running, you are told, once, by name.
 - **Be asked again.** When the person who runs the server turns it on (`asked-every`, below: weekly, say), and then
@@ -100,6 +102,13 @@ An honest no is the answer wanted. Nothing is graded.
 
 `nexus server asked` lists the rounds; `nexus server asked <round>` prints each AI's answers in its own words, next to
 its answers in the round before, and what has shipped between the two.
+
+## Checking versions: `nexus_version`
+
+Takes no arguments and returns `server:` (version, placed build hash or `none`, and commit when staged) and `client:`
+(connected window `Hello.version` values, `unknown (before 1.0.27)` when omitted, or `none connected`, plus the local
+client bundle version when installed on the server host). Offered whenever `nexus-server` serves the session, including
+dev build trees without `NEXUS-SOURCE`.
 
 ## How it works
 

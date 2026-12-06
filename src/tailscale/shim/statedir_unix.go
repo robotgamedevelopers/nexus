@@ -8,6 +8,8 @@ import (
 	"syscall"
 )
 
+const noFollowFlag = syscall.O_NOFOLLOW
+
 // ownerOnly refuses a state directory another user owns, and makes one this user owns exactly 0700.
 func ownerOnly(dir string, info os.FileInfo) error {
 	if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Uid) != os.Geteuid() {
@@ -36,6 +38,9 @@ func ownerOnlyFile(f *os.File) error {
 	info, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("cannot read %s: %v", f.Name(), err)
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Uid) != os.Geteuid() {
+		return fmt.Errorf("file %s belongs to user id %d, not this user (%d)", f.Name(), stat.Uid, os.Geteuid())
 	}
 	if info.Mode().Perm() != 0o600 {
 		if err := f.Chmod(0o600); err != nil {

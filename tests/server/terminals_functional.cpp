@@ -204,6 +204,29 @@ void testClose() {
     CHECK(gone);
     CHECK(host.apply(on(ActionKind::TerminalClose, id), true).find("no terminal") != std::string::npos);
     CHECK(!host.apply(on(ActionKind::TerminalInput, id, "x"), true).empty());
+
+    // BUG-04: a process trapping SIGHUP and SIGTERM is still escalated to SIGKILL and reaped, leaving waitMs() == -1.
+    const sync::TerminalId stubborn = start(host);
+    CHECK(host.apply(on(ActionKind::TerminalInput, stubborn,
+                        "trap '' HUP TERM; echo $$ > " + work + "/stubborn; echo stubborn-$((40+2)); sleep 60\r"),
+                     true)
+              .empty());
+    CHECK(until(host, stubborn, [](const sync::TerminalView& t) {
+              return screen(t).find("stubborn-42") != std::string::npos;
+          }) != nullptr);
+    FILE* sf = std::fopen((work + "/stubborn").c_str(), "r");
+    int spid = 0;
+    CHECK(sf != nullptr && std::fscanf(sf, "%d", &spid) == 1);
+    if (sf) std::fclose(sf);
+    CHECK(host.apply(on(ActionKind::TerminalClose, stubborn), true).empty());
+    const auto send = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool sgone = false;
+    while (!sgone && std::chrono::steady_clock::now() < send) {
+        host.serve();
+        sgone = spid > 0 && ::kill(spid, 0) != 0 && host.waitMs() == -1;
+        ::usleep(20 * 1000);
+    }
+    CHECK(sgone);
 }
 
 void testEnv() {

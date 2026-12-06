@@ -13,7 +13,7 @@ from nexus_rpc import codex_account, house_tool, project_tools
 from nexus_rpc.driver import Turn
 from test_tool_cases import make_source
 
-NAMES = {"nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui"}
+NAMES = {"nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui", "nexus_version"}
 
 
 def names(**bindings):
@@ -28,7 +28,8 @@ class Offered(unittest.TestCase):
         self.assertEqual(names(house=True) & NAMES, {"nexus_rough_edge", "nexus_asked"})
         # nexus_ui (docs/ui-configuration.md): when the server line names "ui".
         self.assertEqual(names(ui=True) & NAMES, {"nexus_ui"})
-        self.assertEqual(names(source={"source": "/s"}, house=True, ui=True) & NAMES, NAMES)
+        self.assertEqual(names(version=True) & NAMES, {"nexus_version"})
+        self.assertEqual(names(source={"source": "/s"}, house=True, ui=True, version=True) & NAMES, NAMES)
 
     def test_codex_approves_each(self):
         # Codex runs with approval_policy never and refuses a tool it was not told to approve.
@@ -43,8 +44,9 @@ class Offered(unittest.TestCase):
             source = {"source": "/s"}
             house = True
             ui = True
+            version = True
         self.assertEqual(served_methods(T()) & NAMES, NAMES)
-        T.source, T.house, T.ui = None, False, False
+        T.source, T.house, T.ui, T.version = None, False, False, False
         self.assertEqual(served_methods(T()) & NAMES, set())
 
 
@@ -88,6 +90,7 @@ class Lines(unittest.IsolatedAsyncioTestCase):
              {"action": "ui", "verb": "set", "key": "ui_colors.clock_ink", "value": "\"#ffcc00\"", "who": "sam"}),
             ("nexus_ui", {"action": "show"}, {"action": "ui", "verb": "show"}),
             ("nexus_ui", {"action": "undo", "who": "sam"}, {"action": "ui", "verb": "undo", "who": "sam"}),
+            ("nexus_version", {}, {"action": "version"}),
         )
         for name, args, line in cases:
             with self.subTest(args=args):
@@ -124,6 +127,7 @@ class Lines(unittest.IsolatedAsyncioTestCase):
             ("nexus_ui", {"action": "set", "key": "x" * 257}, "key is 257 bytes; at most 256."),
             ("nexus_ui", {"action": "set", "key": "a", "value": 3}, "value is text."),
             ("nexus_ui", {"action": "show", "ai": "other"}, "Unknown field \"ai\"."),
+            ("nexus_version", {"ai": "other"}, "Unknown field \"ai\"."),
         )
         for name, args, why in cases:
             with self.subTest(why=why):

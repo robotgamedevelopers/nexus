@@ -38,8 +38,13 @@ std::string text(const PrJson* doc, PrJsonValueIndex i) {
 // The exit status, or -1 when it could not run or ended on a signal.
 int run(const std::vector<std::string>& args, std::string* out) {
     int pipeFds[2] = {-1, -1};
-    if (out != nullptr && ::pipe(pipeFds) != 0) {
-        return -1;
+    if (out != nullptr) {
+        if (::pipe(pipeFds) != 0) return -1;
+        if (::fcntl(pipeFds[0], F_SETFD, FD_CLOEXEC) != 0 || ::fcntl(pipeFds[1], F_SETFD, FD_CLOEXEC) != 0) {
+            ::close(pipeFds[0]);
+            ::close(pipeFds[1]);
+            return -1;
+        }
     }
     posix_spawn_file_actions_t files;
     posix_spawn_file_actions_init(&files);
@@ -52,6 +57,13 @@ int run(const std::vector<std::string>& args, std::string* out) {
         posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
     }
     posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+#if defined(__APPLE__)
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+#else
+    posix_spawn_file_actions_addclosefrom_np(&files, 3);
+#endif
     std::vector<std::string> owned = args;
     std::vector<char*> argv;
     for (std::string& a : owned) {
@@ -59,7 +71,8 @@ int run(const std::vector<std::string>& args, std::string* out) {
     }
     argv.push_back(nullptr);
     pid_t pid = -1;
-    const int rc = ::posix_spawn(&pid, owned[0].c_str(), &files, nullptr, argv.data(), environ);
+    const int rc = ::posix_spawn(&pid, owned[0].c_str(), &files, &attr, argv.data(), environ);
+    posix_spawnattr_destroy(&attr);
     posix_spawn_file_actions_destroy(&files);
     if (out != nullptr) {
         ::close(pipeFds[1]);

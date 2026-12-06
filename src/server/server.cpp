@@ -12,6 +12,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+#include <libproc.h>
+#endif
+
 #include <algorithm>
 #include <charconv>
 #include <ctime>
@@ -402,6 +406,7 @@ bool positive(const std::string& num, std::size_t digits, std::uint64_t* out) {
 struct Link {
     std::uint64_t id;
     std::string client;     // empty: a session that did not name its client
+    std::string version;    // Hello.version stated on connect; empty if before 1.0.27 or no Hello
     std::unique_ptr<link::ServerSession> link;
     std::string signIn;     // the claim token its window claims sign-ins by (sync/signin.h): its state carries their URLs
     // Made by the server's owner: true only when the `new` that asked for it came over the control socket from a
@@ -609,10 +614,13 @@ private:
     Millis nextHousePass_ = 0;
     static constexpr Millis kHousePassMs = 60'000;
     driver::BusResult houseCall(const std::string& ai, const std::string& harness, const driver::House& h);
+    driver::BusResult versionCall(const driver::House& h) const;
     bool housePass(Millis now);
     std::set<std::string> houseRefused_;   // the messages whose wait is logged, once each
+    std::string sourceCommit_;
     ServerSettings settings_;
     std::vector<Link> links_;
+    std::vector<SwapClient> swappedClients_;
     std::uint64_t nextId_ = 1;
     int listen_ = -1;
     bool stopping_ = false;
@@ -775,11 +783,13 @@ bool Server::restoreAll(std::string* why) {
                 houseWhy.c_str());
             house_.reset();
         }
+        sourceCommit_ = source.commit;
         if (!source.dir.empty()) {
             driverOptions.source = source.dir;
             driverOptions.sourceBuild = source.build;
             driverOptions.sourceVersion = source.version;
         }
+        driverOptions.version = [this](const driver::House& h) { return versionCall(h); };
         if (house_) {
             driverOptions.house = [this](sync::SessionId, const std::string& ai, const std::string& harness,
                                          const driver::House& h) { return houseCall(ai, harness, h); };
@@ -997,6 +1007,7 @@ bool Server::restoreAll(std::string* why) {
     }
     services_ = std::make_unique<ServiceProcesses>(paths_.self, [this] { return dirNow("service-leases"); });
     if (adopting_) {
+        swappedClients_ = adopting_->clients;
         // The swap: every driver and service taken back as the image before left them; nothing started, written or
         // shown as anyone's act (Drivers::adopt). Services as configured go on as they are (configure keeps a slot
         // whose service is unchanged).
@@ -1079,6 +1090,15 @@ void Server::swapNow() {
     bus_->listeners.release();
     bus_.reset();
     shutDownLinks();
+    std::vector<SwapClient> swappedClients;
+    if (!links_.empty()) {
+        swappedClients.reserve(links_.size());
+        for (const Link& s : links_) {
+            swappedClients.push_back(SwapClient{s.client, s.version});
+        }
+    } else {
+        swappedClients = swappedClients_;
+    }
     for (Link& s : links_) {
         hub_->signInWindowGone(s.signIn);
         hub_->windowGone(s.client);
@@ -1091,6 +1111,7 @@ void Server::swapNow() {
     record.dir = dirFd_;
     record.sessions = std::move(sessions);
     record.services = services_->snapshot();
+    record.clients = std::move(swappedClients);
     std::string why;
     const int fd = writeSwapFile(paths_.dir, encodeSwapRecord(record), &why);
     if (fd >= 0 && closeOnExec(record.descriptors(), false, &why) && closeOnExec({fd}, false, &why)) {
@@ -1100,6 +1121,7 @@ void Server::swapNow() {
     // The exec failed: everything it would have carried is this image's again, as it was. Each descriptor is made
     // close-on-exec again on its own, and one that cannot be is said (audit SWAP-23): drivers and services start with
     // only the descriptors they are given, but nothing about it is silent.
+    swappedClients_ = std::move(record.clients);
     for (const int held : record.descriptors()) {
         std::string restoreWhy;
         if (!closeOnExec({held}, true, &restoreWhy)) {
@@ -1688,7 +1710,8 @@ void Server::control(int fd) {
         // The link's format: the newer one both ends read, the older of the two protos (a window below kMinPeer was
         // refused above). The server's Hello goes back to a window that stated one.
         const std::uint32_t format = sync::linkFormat(helloOf(client).proto, sync::kStateFormat);
-        Link s{nextId_++, client.id,
+        const std::string clientVersion = client.hasHello ? client.hello.version : std::string();
+        Link s{nextId_++, client.id, clientVersion,
             std::make_unique<link::ServerSession>(hub_->state(), applied, client.next, format, client.udp),
             std::string(), uid == getuid()};
         const std::string line = link::connectLine(s.link->port(), s.link->key(),
@@ -1705,6 +1728,14 @@ void Server::control(int fd) {
             s.client.empty() ? "" : ", client ",
             s.client.c_str(), static_cast<unsigned long long>(client.next), static_cast<unsigned long long>(applied));
         links_.push_back(std::move(s));
+        if (!client.id.empty()) {
+            swappedClients_.erase(std::remove_if(swappedClients_.begin(), swappedClients_.end(),
+                [&](const SwapClient& c) { return c.id == client.id; }), swappedClients_.end());
+        } else {
+            const auto anon = std::find_if(swappedClients_.begin(), swappedClients_.end(),
+                [](const SwapClient& c) { return c.id.empty(); });
+            if (anon != swappedClients_.end()) swappedClients_.erase(anon);
+        }
         // A window from before sign-ins, and none newer: the accounts waiting on a sign-in are asked for by a paste.
         hub_->signInWindowsChanged();
         for (Link& l : links_) {
@@ -1970,8 +2001,15 @@ void Server::houseAdopt(std::int64_t now) {
     const auto run = housekeeping::runningFrom(text.str());
     if (!run) return;
     int status = 0;
-    if (::waitpid(static_cast<pid_t>(run->pid), &status, WNOHANG) != 0) return;   // not ours, or ended (and reaped)
-    housePid_ = static_cast<pid_t>(run->pid);
+    const pid_t pid = static_cast<pid_t>(run->pid);
+    if (::waitpid(pid, &status, WNOHANG) != 0) return;   // not ours, or ended (and reaped)
+    const auto procStarted = processStartUnixSeconds(pid);
+    if (!procStarted || !housePidMatches(run->started, *procStarted)) {
+        std::fprintf(stderr, "nexus-server: housekeeping: skipping stale status for pid %ld (start time mismatch)\n",
+                     run->pid);
+        return;
+    }
+    housePid_ = pid;
     houseSchedule_->adopt(*run);
     std::fprintf(stderr, "nexus-server: housekeeping: the run going since %s (%s), process %ld, is this server's: "
         "adopted, and no second one starts beside it\n", housekeeping::timeText(run->started).c_str(),
@@ -2085,6 +2123,52 @@ driver::BusResult Server::houseCall(const std::string& ai, const std::string& ha
     r.receipt = reply.receipt;
     r.error = reply.error;
     return r;
+}
+
+namespace {
+
+std::string installedClientVersion(const std::string& home) {
+#if defined(__APPLE__)
+    const auto readPlist = [](const std::string& path) -> std::string {
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return {};
+        std::string xml;
+        char buf[4096];
+        for (;;) {
+            const ssize_t n = ::read(fd, buf, sizeof buf);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            if (xml.size() + static_cast<std::size_t>(n) > 64 * 1024) break;
+            xml.append(buf, static_cast<std::size_t>(n));
+        }
+        ::close(fd);
+        return plistShortVersion(xml);
+    };
+    if (!home.empty()) {
+        const std::string userApp = readPlist(home + "/Applications/Nexus.app/Contents/Info.plist");
+        if (!userApp.empty()) return userApp;
+    }
+    return readPlist("/Applications/Nexus.app/Contents/Info.plist");
+#else
+    (void)home;
+    return {};
+#endif
+}
+
+} // namespace
+
+driver::BusResult Server::versionCall(const driver::House& h) const {
+#ifndef NEXUS_VERSION
+#define NEXUS_VERSION "unknown"
+#endif
+    std::vector<SwapClient> active;
+    active.reserve(links_.size());
+    for (const Link& l : links_) {
+        active.push_back(SwapClient{l.client, l.version});
+    }
+    return driver::BusResult{h.nonce,
+        formatVersionReply(NEXUS_VERSION, paths_.build, sourceCommit_, active, swappedClients_,
+            installedClientVersion(paths_.home)), {}};
 }
 
 // Each kHousePassMs: the edges the running build fixes noted, a round started when one is due, and what is owed sent
@@ -3830,6 +3914,115 @@ int storeCommand(const Paths& p, const std::vector<std::string>& args) {
                 static_cast<unsigned long long>(s->next_session()), static_cast<unsigned long long>(r.records),
                 r.records == 1 ? "" : "s", static_cast<unsigned long long>(r.cut_bytes), skippedText.c_str());
     return 0;
+}
+
+std::optional<std::int64_t> processStartUnixSeconds(pid_t pid) {
+    if (pid <= 0) return std::nullopt;
+#if defined(__APPLE__)
+    proc_bsdinfo info{};
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != static_cast<int>(sizeof info)) return std::nullopt;
+    return static_cast<std::int64_t>(info.pbi_start_tvsec);
+#else
+    const long ticksPerSec = ::sysconf(_SC_CLK_TCK);
+    if (ticksPerSec <= 0) return std::nullopt;
+    std::int64_t bootTime = -1;
+    {
+        std::ifstream statIn("/proc/stat");
+        std::string line;
+        while (std::getline(statIn, line)) {
+            if (line.rfind("btime ", 0) == 0) {
+                std::int64_t v = 0;
+                const char* p = line.c_str() + 6;
+                const auto r = std::from_chars(p, line.data() + line.size(), v);
+                if (r.ec == std::errc{} && r.ptr == line.data() + line.size()) bootTime = v;
+                break;
+            }
+        }
+    }
+    if (bootTime < 0) return std::nullopt;
+    const int fd = ::open(("/proc/" + std::to_string(pid) + "/stat").c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return std::nullopt;
+    char bytes[1024];
+    const ssize_t n = ::read(fd, bytes, sizeof bytes);
+    ::close(fd);
+    if (n <= 0) return std::nullopt;
+    std::string_view stat(bytes, static_cast<std::size_t>(n));
+    const auto paren = stat.rfind(')');
+    if (paren == std::string_view::npos) return std::nullopt;
+    stat.remove_prefix(paren + 1);
+    for (int field = 3; field <= 22; ++field) {
+        while (!stat.empty() && stat.front() == ' ') stat.remove_prefix(1);
+        const auto end = std::min(stat.find(' '), stat.size());
+        if (field == 22) {
+            std::uint64_t ticks = 0;
+            const auto token = stat.substr(0, end);
+            const auto r = std::from_chars(token.data(), token.data() + token.size(), ticks);
+            if (r.ec != std::errc{} || r.ptr != token.data() + token.size()) return std::nullopt;
+            return bootTime + static_cast<std::int64_t>(ticks / static_cast<std::uint64_t>(ticksPerSec));
+        }
+        stat.remove_prefix(end);
+    }
+    return std::nullopt;
+#endif
+}
+
+bool housePidMatches(std::int64_t recordedStartedSec, std::int64_t procStartedSec) {
+    if (recordedStartedSec <= 0 || procStartedSec <= 0) return false;
+    const std::int64_t diff = recordedStartedSec > procStartedSec ? recordedStartedSec - procStartedSec
+                                                                 : procStartedSec - recordedStartedSec;
+    return diff <= 5;
+}
+
+std::string plistShortVersion(std::string_view xml) {
+    constexpr std::string_view kKey = "<key>CFBundleShortVersionString</key>";
+    const std::size_t key = xml.find(kKey);
+    if (key == std::string_view::npos) return {};
+    std::size_t at = key + kKey.size();
+    while (at < xml.size() && (xml[at] == ' ' || xml[at] == '\t' || xml[at] == '\r' || xml[at] == '\n')) ++at;
+    constexpr std::string_view kOpen = "<string>";
+    if (xml.substr(at, kOpen.size()) != kOpen) return {};
+    const std::size_t start = at + kOpen.size();
+    const std::size_t close = xml.find("</string>", start);
+    if (close == std::string_view::npos) return {};
+    std::string value(xml.substr(start, close - start));
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t' || value.front() == '\r' || value.front() == '\n'))
+        value.erase(value.begin());
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r' || value.back() == '\n'))
+        value.pop_back();
+    for (unsigned char c : value) {
+        if (c < 0x20 || c == 0x7f || c == '<') return {};
+    }
+    return value;
+}
+
+std::string formatVersionReply(std::string_view serverVersion, const std::string& build,
+    const std::string& commit, const std::vector<SwapClient>& activeLinks,
+    const std::vector<SwapClient>& swappedLinks, const std::string& installedClientVersion) {
+    std::string serverLine = "server: " + std::string(serverVersion.empty() ? std::string_view("unknown") : serverVersion) +
+        " (build " + (build.empty() ? std::string("none") : build);
+    if (!commit.empty()) serverLine += ", commit " + commit;
+    serverLine += ")";
+    const auto describe = [](const std::vector<SwapClient>& clients) {
+        std::string out;
+        for (const SwapClient& c : clients) {
+            if (!out.empty()) out += ", ";
+            out += c.version.empty() ? std::string("unknown (before 1.0.27)") : c.version;
+            if (!c.id.empty()) out += " (" + c.id + ")";
+        }
+        return out;
+    };
+    std::string clientLine = "client: ";
+    if (!activeLinks.empty()) {
+        clientLine += describe(activeLinks);
+    } else if (!swappedLinks.empty()) {
+        clientLine += "none connected (last before swap: " + describe(swappedLinks) + ")";
+    } else {
+        clientLine += "none connected";
+    }
+    if (!installedClientVersion.empty()) {
+        clientLine += "; installed Nexus.app " + installedClientVersion;
+    }
+    return serverLine + "\n" + clientLine;
 }
 
 sync::Hello helloOf(const Client& client) {

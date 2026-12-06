@@ -401,6 +401,7 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
         w.num("ended-work-turn", s.state.endedWorkTurn);
         w.num("ended-work-repeat", s.state.endedWorkRepeat);
     }
+    if (!s.driverReads.empty()) w.list("driver-read", s.driverReads);
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -482,7 +483,8 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.listIfThere("ended-work-later", &s->state.endedWorkLater) &&
            (!r.next("ended-work-id") ||
             (r.num("ended-work-id", &s->state.endedWorkId) && r.num("ended-work-turn", &s->state.endedWorkTurn) &&
-             r.small("ended-work-repeat", &s->state.endedWorkRepeat, 2)));
+             r.small("ended-work-repeat", &s->state.endedWorkRepeat, 2))) &&
+           r.listIfThere("driver-read", &s->driverReads);
 }
 
 void putProcess(Writer& w, const SwapProcess& p) {
@@ -611,6 +613,13 @@ std::string encodeSwapRecord(const SwapRecord& record) {
     }
     w.num("services", record.services.size());
     for (const SwapService& s : record.services) putService(w, s);
+    if (!record.clients.empty()) {
+        w.num("clients", record.clients.size());
+        for (const SwapClient& c : record.clients) {
+            w.put("client-id", c.id);
+            w.put("client-version", c.version);
+        }
+    }
     return w.take() + "end\n";
 }
 
@@ -665,6 +674,15 @@ bool decodeSwapRecord(std::string_view text, SwapRecord* out, std::string* why) 
         ok = getService(r, &s);
         if (ok && !names.insert(s.name).second) ok = r.fail("service " + escape(s.name) + " is named twice");
         if (ok) rec.services.push_back(std::move(s));
+    }
+    if (ok && r.next("clients")) {
+        std::size_t clientCount = 0;
+        ok = r.count("clients", &clientCount);
+        for (std::size_t i = 0; ok && i < clientCount; ++i) {
+            SwapClient c;
+            ok = r.str("client-id", &c.id) && r.str("client-version", &c.version);
+            if (ok) rec.clients.push_back(std::move(c));
+        }
     }
     ok = ok && r.end();
     if (ok) {

@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -443,7 +444,7 @@ void posix() {
     Settings s;
     s.home = "/nonexistent-home";
     s.roots = {root};
-    const auto real = makePosixFs({});
+    const auto real = makePosixFs({}, {root});
     Run run(*real, s, kNow, false, "test");
     while (run.step()) {}
     for (const auto& l : run.lines()) std::fprintf(stderr, "  %s\n", lineText(l, kNow).c_str());
@@ -452,6 +453,36 @@ void posix() {
     check(fs::exists(base / "root/ada/busy/build/big.o"), "a build tree with a file open in it stays");
     check(fs::exists(base / "root/ada/kept/build"), "a build tree holding the keep mark stays");
     check(!fs::exists(base / "root/ada/ro/build"), "a read-only tree is erased too");
+
+    // SEC-06: symlinks at the target or along intermediate workspace components are never traversed, chmod'd, or erased.
+    const fs::path victim = base / "victim";
+    fs::create_directories(victim);
+    write(victim / "secret.txt", "keep me");
+    ::chmod(victim.c_str(), 0555);
+    fs::create_directories(base / "root/ada/evil");
+    fs::create_directory_symlink(victim, base / "root/ada/evil/build");
+    fs::create_directory_symlink(victim, base / "root/ada/evil_dir");
+    const std::string evilBuild = root + "/ada/evil/build";
+    const std::string evilNested = root + "/ada/evil_dir/.nexus-housekeeping-aside-1";
+    const auto dirsListed = real->dirs(root + "/ada");
+    check(std::find(dirsListed.begin(), dirsListed.end(), "evil_dir") == dirsListed.end(),
+          "symlink directories are excluded from dirs()");
+    check(!real->facts(evilBuild, true, false).exists, "facts refuses a symlink leaf");
+    check(!real->facts(evilNested, true, false).exists, "facts refuses traversal through an intermediate symlink");
+    std::string why;
+    check(!real->setAside(evilBuild, root + "/ada/evil/aside", &why), "setAside refuses a symlink leaf");
+    check(!real->erase(evilBuild, &why), "erase refuses a symlink leaf");
+    check(!real->erase(evilNested, &why), "erase refuses traversal through an intermediate symlink");
+    check(fs::exists(victim / "secret.txt"), "victim outside managed root is untouched");
+    struct stat victimSt{};
+    check(::lstat(victim.c_str(), &victimSt) == 0 && (victimSt.st_mode & 0777) == 0555,
+          "victim permissions were not modified through symlink");
+    ::chmod(victim.c_str(), 0755);
+
+    // Even when makePosixFs is constructed without roots, unpinned symlinks at parent or target are still refused.
+    const auto unrooted = makePosixFs({});
+    check(!unrooted->facts(evilBuild, false, false).exists && !unrooted->erase(evilNested, &why),
+          "unrooted PosixFs also refuses symlink parent or leaf");
     // In use at the scan, it was never listed; the real Fs sees the open file, and the judgement says so.
     check(!lineOf(run.lines(), root + "/ada/busy/build"), "the busy one is not listed");
     const Facts busyFacts = real->facts(root + "/ada/busy/build", true, false);

@@ -239,7 +239,7 @@ void test_hello() {
     // declare (skipped and counted), and no build (this build never writes one).
     const wiretest::ReadHello ours = wiretest::nextReadHello(unhex(helloText(kHello)));
     CHECK(ours.loaded && ours.unknown == 1 && !ours.buildPresent);
-    CHECK(ours.proto == kStateFormat && ours.minPeer == kMinPeer);
+    CHECK(ours.proto == kStateFormat && ours.minPeer == kMinPeer && ours.version == kHello.version);
 }
 
 void test_bus() {

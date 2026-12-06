@@ -980,8 +980,9 @@ class Turn:
             source = getattr(self, "source", None)
             house = getattr(self, "house", False)
             ui = getattr(self, "ui", False)
+            version = getattr(self, "version", False)
             if (project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint
-                    or nova or asker or source or house or ui):
+                    or nova or asker or source or house or ui or version):
                 from .project_tools import project_tools
                 self.tool_link = ToolLink(self.harness).carry(replaced)
                 # A harness walled whole on Linux reaches no unix socket: its MCP command is nexus-sandbox dial, over
@@ -991,7 +992,7 @@ class Turn:
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None,
                     ledger=self.ask_ledger if getattr(self, "ledger_ask", False) else None,
-                    source=source, house=self.house_request if house else None, ui=self.house_request if ui else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    source=source, house=self.house_request if house else None, ui=self.house_request if ui else None, version=self.house_request if version else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
@@ -1469,6 +1470,7 @@ async def serve(args, reader=None):
                 args.source = server_source(msg)
                 args.house = "house" in msg["features"]
                 args.ui = "ui" in msg["features"]          # nexus_ui (docs/ui-configuration.md)
+                args.version = "version" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
         error("protocol", "The server sent an invalid driver message.", **invalid_turn)
