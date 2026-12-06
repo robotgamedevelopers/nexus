@@ -412,6 +412,7 @@ void posix() {
         return;
     }
     const fs::path base = fs::absolute(fixture);
+    std::ofstream(base / ".metadata_never_index");
     fs::create_directories(base / "root/ada/proj/build/sub");
     fs::create_directories(base / "root/ada/proj/src");
     fs::create_directories(base / "root/ada/busy/build");
@@ -502,6 +503,8 @@ void posix() {
         check(e.path().filename().string().rfind(std::string(kAsidePrefix), 0) != 0, "no leftover",
             e.path().string());
     ::close(held);
+    ::chmod((base / "root/ada/ro/build/mod").c_str(), 0755);
+    ::chmod((base / "root/ada/ro/build/mod/pkg").c_str(), 0755);
     std::error_code ec;
     fs::remove_all(base, ec);
     check(!ec, "remove the private housekeeping fixture", ec.message());
