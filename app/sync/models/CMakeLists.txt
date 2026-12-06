@@ -7,7 +7,7 @@ if(NOT app_sync_java AND "$ENV{JAVA}" STREQUAL "")
 endif()
 
 function(app_sync_tlc name module cfg expect)
-    cmake_parse_arguments(T "NODEADLOCK" "PROPERTY;WALK;DATA;SEED;STEPS;FAULTY" "" ${ARGN})
+    cmake_parse_arguments(T "NODEADLOCK" "PROPERTY;WALK;DATA;SEED;STEPS;FAULTY;MODE" "" ${ARGN})
     set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/work/${name} -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}
              -DMODULE=${module} -DCFG=${cfg} -DEXPECT=${expect})
     if(T_PROPERTY)
@@ -20,6 +20,9 @@ function(app_sync_tlc name module cfg expect)
         list(APPEND defs -DWALK=$<TARGET_FILE:${T_WALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
         if(T_FAULTY)
             list(APPEND defs -DFAULTY=${T_FAULTY})
+        endif()
+        if(T_MODE)
+            list(APPEND defs -DMODE=${T_MODE})
         endif()
     endif()
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${PROJECT_SOURCE_DIR}/cmake/tlc.cmake)
@@ -39,10 +42,22 @@ app_sync_tlc(app_sync_tlc_losthandover AppSync witnesses/WAppSyncLostHandover.cf
 app_sync_tlc(app_sync_tlc_uncommittedsync AppSync witnesses/WAppSyncUncommittedSync.cfg invariant PROPERTY OnlyCommittedSynced)
 app_sync_tlc(app_sync_tlc_versionmismatch AppSync witnesses/WAppSyncVersionMismatch.cfg invariant PROPERTY VersionGate)
 
+app_sync_tlc(app_sync_cursor_tlc_model AppSyncCursor AppSyncCursor.cfg pass)
+app_sync_tlc(app_sync_cursor_tlc_lazynotes AppSyncCursor witnesses/WAppSyncCursorLazyNotes.cfg invariant PROPERTY WaitingNeverGrey)
+app_sync_tlc(app_sync_cursor_tlc_wakegrey AppSyncCursor witnesses/WAppSyncCursorWakeGrey.cfg invariant PROPERTY WaitingNeverGrey)
+app_sync_tlc(app_sync_cursor_tlc_retrygrey AppSyncCursor witnesses/WAppSyncCursorRetryGrey.cfg invariant PROPERTY WaitingNeverGrey)
+app_sync_tlc(app_sync_cursor_tlc_owngrey AppSyncCursor witnesses/WAppSyncCursorOwnGrey.cfg invariant PROPERTY WaitingNeverGrey)
+app_sync_tlc(app_sync_cursor_tlc_sshgrey AppSyncCursor witnesses/WAppSyncCursorSshGrey.cfg invariant PROPERTY WaitingNeverGrey)
+app_sync_tlc(app_sync_cursor_tlc_goalgrey AppSyncCursor witnesses/WAppSyncCursorGoalGrey.cfg invariant PROPERTY WaitingNeverGrey)
+
 foreach(seed 1 2 3)
     app_sync_tlc(app_sync_tlc_trace_${seed} AppSyncTrace AppSyncTrace.cfg pass
                  WALK app_sync_walk DATA AppSyncTraceData SEED ${seed} STEPS 120)
+    app_sync_tlc(app_sync_cursor_trace_${seed} AppSyncCursorTrace AppSyncCursorTrace.cfg pass
+                 WALK app_sync_walk DATA AppSyncCursorTraceData SEED ${seed} STEPS 100 MODE --cursor)
 endforeach()
 
 app_sync_tlc(app_sync_tlc_trace_faulty AppSyncTrace AppSyncTrace.cfg invariant PROPERTY Matches NODEADLOCK
              WALK app_sync_walk DATA AppSyncTraceData SEED 1 STEPS 1 FAULTY dupcmd)
+app_sync_tlc(app_sync_cursor_trace_faulty AppSyncCursorTrace AppSyncCursorTrace.cfg invariant PROPERTY Matches NODEADLOCK
+             WALK app_sync_walk DATA AppSyncCursorTraceData SEED 1 STEPS 1 FAULTY pendinggrey MODE --cursor)

@@ -331,3 +331,5 @@ private:
 };
 
 }  // namespace nexus::app::sync
+
+#include "session_cursor.h"

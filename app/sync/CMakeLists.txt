@@ -31,6 +31,8 @@ endif()
 
 add_library(nexus_app_sync STATIC
     sync.h
+    session_cursor.h
+    session_cursor.cpp
     wire.h
     wire.cpp
     server_sync.cpp

@@ -327,6 +327,307 @@ void test_functional_posix_or_win32_store_sync() {
     std::filesystem::remove_all(dir);
 }
 
+
+void test_session_cursor_pending_waits() {
+    using sync_ns::Activity;
+    using sync_ns::CursorLook;
+    using sync_ns::CursorState;
+    using sync_ns::LinkPhase;
+
+    sync_ns::PendingWaitLedger ledger;
+    ledger.eager_notes_loaded = true;
+    ledger.primary_sessions["stella"] = 1;
+    ledger.open_sessions = {1, 2};
+
+    auto idle_inputs = [](std::uint64_t sid) {
+        sync_ns::SessionActivityInputs in;
+        in.session_id = sid;
+        in.ai = "stella";
+        return in;
+    };
+
+    auto look_of = [&](const sync_ns::SessionActivityInputs& in,
+                       LinkPhase ph = LinkPhase::Connected,
+                       std::uint64_t heard_ms = 0) {
+        return sync_ns::cursor_look(sync_ns::compute_cursor_state(ph, heard_ms, in, ledger, true));
+    };
+
+    // Baseline: stopped and waiting on nothing -> Idle (Grey)
+    {
+        auto s1 = idle_inputs(1);
+        CHECK(sync_ns::compute_activity(s1, ledger) == Activity::Idle);
+        CHECK(!sync_ns::has_pending_wait(s1, ledger));
+        CHECK(look_of(s1) == CursorLook::Grey);
+        CHECK(sync_ns::compute_active_agents(s1, Activity::Idle) == 0);
+    }
+
+    // 1. Live turn, starting/recovering driver, harness busy, child agents > 0
+    {
+        auto s = idle_inputs(1);
+        s.open_turn = true;
+        CHECK(sync_ns::compute_activity(s, ledger) == Activity::Busy);
+        CHECK(look_of(s) == CursorLook::Pulse);
+        s.child_agents = 2;
+        CHECK(sync_ns::compute_active_agents(s, sync_ns::compute_activity(s, ledger)) == 3);
+
+        s = idle_inputs(1);
+        s.driver_starting = true;
+        CHECK(sync_ns::compute_activity(s, ledger) == Activity::Busy);
+        CHECK(look_of(s) == CursorLook::Pulse);
+
+        s = idle_inputs(1);
+        s.recovery_owed = true;
+        CHECK(sync_ns::compute_activity(s, ledger) == Activity::Busy);
+        CHECK(look_of(s) == CursorLook::Pulse);
+
+        s = idle_inputs(1);
+        s.harness_busy = true;
+        CHECK(sync_ns::compute_activity(s, ledger) == Activity::Busy);
+        CHECK(look_of(s) == CursorLook::Pulse);
+
+        s = idle_inputs(1);
+        s.child_agents = 1;
+        CHECK(sync_ns::compute_activity(s, ledger) == Activity::Working);
+        CHECK(look_of(s) == CursorLook::Pulse);
+        CHECK(sync_ns::compute_active_agents(s, Activity::Working) == 1);
+    }
+
+    // 2. Queued prompts, saved continuations, deliverable wakeable bus messages
+    {
+        for (int which = 0; which < 3; ++which) {
+            auto s = idle_inputs(1);
+            if (which == 0) s.queued_prompts = true;
+            else if (which == 1) s.queued_continuations = true;
+            else s.queued_wakeable_bus = true;
+            CHECK(sync_ns::compute_activity(s, ledger) == Activity::Busy);
+            CHECK(look_of(s) == CursorLook::Pulse);
+        }
+    }
+
+    // 3. Scheduled self-wake (every_ms == 0) and active wakeRetry + wakeSession fallback
+    {
+        auto s1 = idle_inputs(1);
+        auto s2 = idle_inputs(2);
+        // Periodic (every_ms > 0) without retry does not keep Grey busy.
+        ledger.wakes.push_back({"wk-periodic", "stella", "stella", 0, 60000, false, false});
+        CHECK(look_of(s1) == CursorLook::Grey);
+
+        // One-shot self-wake targeting primary (session == 0) turns primary Pulse, leaves secondary Grey.
+        ledger.wakes.push_back({"wk-self", "stella", "stella", 0, 0, false, false});
+        CHECK(sync_ns::compute_activity(s1, ledger) == Activity::Working);
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        CHECK(look_of(s2) == CursorLook::Grey);
+        ledger.wakes.back().delivered = true;
+        CHECK(look_of(s1) == CursorLook::Grey);
+
+        // Self-wake targeting open secondary s2 keeps s2 Pulse, s1 Grey; closing s2 falls back to primary s1!
+        ledger.wakes.push_back({"wk-sec", "stella", "stella", 2, 0, false, false});
+        CHECK(look_of(s1) == CursorLook::Grey);
+        CHECK(look_of(s2) == CursorLook::Pulse);
+        ledger.open_sessions.erase(2);
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        ledger.open_sessions.insert(2);
+        ledger.wakes.back().delivered = true;
+
+        // Active wakeRetry (e.g. Stella's queued benchmark retry) keeps primary Pulse until delivered.
+        ledger.wakes.push_back({"wk-retry", "emma", "stella", 99, 5000, true, false});
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        ledger.wakes.back().retry_pending = false;
+        CHECK(look_of(s1) == CursorLook::Grey);
+        ledger.wakes.clear();
+    }
+
+    // 4. Unreleased nexus_own declaration (immediate declare/release & secondary fallback)
+    {
+        auto s1 = idle_inputs(1);
+        auto s2 = idle_inputs(2);
+        ledger.ownerships.push_back({"own-1", "stella", 0, "inky-benchmark", false});
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        CHECK(look_of(s2) == CursorLook::Grey);
+        ledger.ownerships.back().released = true;
+        CHECK(look_of(s1) == CursorLook::Grey);
+
+        ledger.ownerships.push_back({"own-2", "stella", 2, "sub-bench", false});
+        CHECK(look_of(s2) == CursorLook::Pulse);
+        CHECK(look_of(s1) == CursorLook::Grey);
+        ledger.open_sessions.erase(2);
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        ledger.open_sessions.insert(2);
+        ledger.ownerships.clear();
+    }
+
+    // 5. Running / uncollected nexus_ssh job & active /goal
+    {
+        auto s1 = idle_inputs(1);
+        auto s2 = idle_inputs(2);
+        ledger.ssh_jobs.push_back({"ssh-1", 1, false, false});
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        CHECK(look_of(s2) == CursorLook::Grey);
+        ledger.ssh_jobs.back().finished = true;  // finished, not yet collected -> still Pulse!
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        ledger.ssh_jobs.back().collected = true;
+        CHECK(look_of(s1) == CursorLook::Grey);
+        ledger.ssh_jobs.clear();
+
+        s1.goal = "run 60m ABBA benchmark";
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        s1.goal.clear();
+        CHECK(look_of(s1) == CursorLook::Grey);
+    }
+
+    // Exceptions: broken -> Red, credits_out -> None/CreditsCheck, link lost -> Outline
+    {
+        auto s = idle_inputs(1);
+        s.goal = "pending goal";
+        s.crashed = true;
+        CHECK(look_of(s) == CursorLook::Red);
+        s.crashed = false;
+        s.model_limit_pending = true;
+        CHECK(look_of(s) == CursorLook::Red);
+
+        s.model_limit_pending = false;
+        s.credits_out = true;
+        CHECK(sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger) == CursorState::CreditsCheck);
+        CHECK(look_of(s) == CursorLook::None);
+
+        s.goal.clear();
+        CHECK(sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger) == CursorState::None);
+        CHECK(look_of(s) == CursorLook::None);
+
+        s.credits_out = false;
+        s.goal = "pending goal";
+        // Quiet < kQuietMs stays Pulse; >= kQuietMs or Disconnected -> Lost (Outline)
+        CHECK(look_of(s, LinkPhase::Connected, sync_ns::kQuietMs - 1) == CursorLook::Pulse);
+        CHECK(sync_ns::compute_cursor_state(LinkPhase::Connected, sync_ns::kQuietMs, s, ledger) == CursorState::Lost);
+        CHECK(look_of(s, LinkPhase::Connected, sync_ns::kQuietMs) == CursorLook::Outline);
+        CHECK(look_of(s, LinkPhase::Failed, 0) == CursorLook::Outline);
+    }
+}
+
+void test_functional_session_cursor_restart_handover_and_sync() {
+    auto dir = std::filesystem::current_path() / "a10_sync_func_cursor";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    auto fs = store_ns::make_os_fs();
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(*fs, dir.string(), store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    CHECK(srv->start().is_ok());
+    auto win = std::make_unique<sync_ns::WindowSync>(channels.window_side());
+
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->eager_notes_loaded());
+    CHECK(engine->register_session("stella", 1, true).is_ok());
+    CHECK(engine->register_session("stella", 2, false).is_ok());
+
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Grey);
+
+    // Immediate declare / release updates replicated cursor cleanly.
+    CHECK(engine->declare_ownership({"own-inky", "stella", 0, "inky benchmark", false}).is_ok());
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Pulse);
+    CHECK(engine->release_ownership("own-inky").is_ok());
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Grey);
+
+    // Stella's repro: self-wake + wakeRetry + nexus_own + ssh job + /goal + queued continuation.
+    sync_ns::SessionActivityInputs s1;
+    s1.session_id = 1;
+    s1.ai = "stella";
+    s1.open_turn = true;
+    s1.queued_continuations = true;
+    s1.goal = "run inky wide benchmark";
+    CHECK(engine->set_session_state(s1).is_ok());
+    CHECK(engine->schedule_wake({"wk-stella", "stella", "stella", 0, 0, true, false}).is_ok());
+    CHECK(engine->declare_ownership({"own-bench", "stella", 0, "inky", false}).is_ok());
+    CHECK(engine->start_ssh_job({"ssh-bench", 1, false, false}).is_ok());
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Pulse);
+
+    // Live Engine swap handover preserves Pulse seamlessly with zero Grey gap.
+    store_ns::Bytes eng_ho, srv_ho, win_ho;
+    CHECK(engine->save_handover(eng_ho).is_ok());
+    CHECK(srv->save_handover(srv_ho).is_ok());
+    CHECK(win->save_handover(win_ho).is_ok());
+    {
+        store_ns::Bytes bad = eng_ho;
+        bad[bad.size() / 2] ^= 0x33u;
+        sync_ns::SessionCursorEngine bad_eng(*store);
+        CHECK(bad_eng.restore_handover(bad).code == sync_ns::Code::Failed);
+    }
+    srv->stop();
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->restore_handover(eng_ho).is_ok());
+    srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    CHECK(srv->restore_handover(srv_ho).is_ok());
+    CHECK(srv->start().is_ok());
+    win = std::make_unique<sync_ns::WindowSync>(channels.window_side());
+    CHECK(win->restore_handover(win_ho).is_ok());
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Pulse);
+
+    // Full server + Store restart (ephemeral open_turn cleared, durable waits eagerly loaded BEFORE any tool call!).
+    srv->stop();
+    engine.reset();
+    srv.reset();
+    CHECK(store->close().is_ok());
+    store.reset();
+
+    CHECK(store_ns::Store::open(*fs, dir.string(), store_ns::OpenOptions{}, store).is_ok());
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(true).is_ok());
+    CHECK(engine->eager_notes_loaded());
+    // Right at startup before any new tool call, primary cursor MUST still be Pulse!
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Pulse);
+    srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    CHECK(srv->start().is_ok());
+    win->on_link_reconnected();
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Pulse);
+
+    // Clearing conditions one by one keeps Pulse until the very last pending item clears!
+    s1.open_turn = false;
+    s1.queued_continuations = false;
+    CHECK(engine->set_session_state(s1).is_ok());
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Pulse);
+
+    CHECK(engine->release_ownership("own-bench").is_ok());
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Pulse);
+
+    CHECK(engine->finish_ssh_job("ssh-bench").is_ok());
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Pulse);
+    CHECK(engine->collect_ssh_job("ssh-bench").is_ok());
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Pulse);
+
+    CHECK(engine->mark_wake_delivered("wk-stella").is_ok());
+    // Still has active /goal -> STILL Pulse!
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Pulse);
+
+    // Now clear /goal -> every condition is false -> Grey!
+    s1.goal.clear();
+    CHECK(engine->set_session_state(s1).is_ok());
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Grey);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Grey);
+
+    srv->stop();
+    CHECK(store->close().is_ok());
+    std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -341,9 +642,11 @@ int main(int argc, char** argv) {
         test_outage_catchup_and_compaction_snapshot_fallback();
         test_handover_zero_resync_and_idempotent_commands();
         test_blobs_and_version_mismatch_refusals();
+        test_session_cursor_pending_waits();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();
+        test_functional_session_cursor_restart_handover_and_sync();
     }
     if (g_checks.load() == 0) return 1;
     std::printf("sync: %d checks, 0 failed\n", g_checks.load());

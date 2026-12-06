@@ -40,10 +40,10 @@ bool verify_replica_matches(const store_ns::Store& store, const sync_ns::WindowS
     return true;
 }
 
-bool write_trace(const std::string& path, const std::vector<std::string>& records) {
+bool write_trace(const std::string& path, const std::string& mod_name, const std::vector<std::string>& records) {
     std::FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) return false;
-    std::fprintf(f, "---- MODULE AppSyncTraceData ----\nEXTENDS Sequences, Integers\nTrace == <<\n");
+    std::fprintf(f, "---- MODULE %s ----\nEXTENDS Sequences, Integers\nTrace == <<\n", mod_name.c_str());
     for (std::size_t i = 0; i < records.size(); ++i) {
         std::fprintf(f, "  %s%s\n", records[i].c_str(), (i + 1 < records.size()) ? "," : "");
     }
@@ -53,6 +53,186 @@ bool write_trace(const std::string& path, const std::vector<std::string>& record
     return ok;
 }
 
+int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, const std::string& faulty) {
+    bool faulty_pending_grey = faulty == "pendinggrey";
+    if (!faulty.empty() && !faulty_pending_grey) return 2;
+
+    Rng rng(seed);
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    if (!store_ns::Store::open(fs, "cursor-walk", store_ns::OpenOptions{}, store).is_ok()) return 1;
+
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    if (!engine->open(false).is_ok()) return 1;
+    if (!engine->register_session("stella", 1, true).is_ok()) return 1;
+    if (!engine->register_session("stella", 2, false).is_ok()) return 1;
+
+    sync_ns::MemoryChannelPair channels;
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    if (!srv->start().is_ok()) return 1;
+    auto win = std::make_unique<sync_ns::WindowSync>(channels.window_side());
+
+    auto pump = [&]() -> bool {
+        for (int i = 0; i < 6; ++i) {
+            if (!win->tick().is_ok()) return false;
+            if (!srv->tick().is_ok()) return false;
+            if (!win->tick().is_ok()) return false;
+        }
+        return true;
+    };
+
+    sync_ns::SessionActivityInputs s1{};
+    s1.session_id = 1;
+    s1.ai = "stella";
+
+    bool sec_open = true;
+    int self_wake_target = 0;  // 0=none, 1=primary(0), 2=secondary(2)
+    bool wake_retry = false;
+    int own_target = 0;        // 0=none, 1=primary(0), 2=secondary(2)
+    int ssh_stage = 0;         // 0=none, 1=running, 2=uncollected
+    bool link_drop = false;
+
+    std::vector<std::string> records;
+    auto emit_cursor = [&](const std::string& op, bool force_fault_grey = false) -> bool {
+        if (!link_drop && !pump()) return false;
+        const bool broken = s1.held || s1.broken_config || s1.crashed || s1.turn_errored || s1.model_limit_pending;
+        const bool live_work = s1.open_turn || s1.harness_busy || s1.child_agents > 0;
+        const bool pending = live_work || s1.driver_starting || (s1.recovery_owed && !s1.credits_out) ||
+                             s1.queued_prompts || s1.queued_continuations || s1.queued_wakeable_bus ||
+                             (self_wake_target == 1 || (self_wake_target == 2 && !sec_open)) || wake_retry ||
+                             (own_target == 1 || (own_target == 2 && !sec_open)) || ssh_stage != 0 ||
+                             !s1.goal.empty();
+        sync_ns::Activity act = force_fault_grey ? sync_ns::Activity::Idle : engine->activity_for(1);
+        sync_ns::CursorLook srv_look = sync_ns::cursor_look(
+            sync_ns::with_credits(sync_ns::cursor_from(sync_ns::LinkPhase::Connected, 0, &act), s1.credits_out));
+        sync_ns::CursorState win_cs = force_fault_grey
+            ? sync_ns::CursorState::Idle
+            : sync_ns::replicated_cursor_of(*win, 1, link_drop ? sync_ns::LinkPhase::Failed : sync_ns::LinkPhase::Connected,
+                                            link_drop ? sync_ns::kQuietMs : 50);
+        sync_ns::CursorLook win_look = sync_ns::cursor_look(win_cs);
+        auto bstr = [](bool b) { return b ? "TRUE" : "FALSE"; };
+        records.push_back(
+            "[op |-> \"" + op + "\", pending |-> " + bstr(pending) + ", broken |-> " + bstr(broken) +
+            ", liveWork |-> " + bstr(live_work) + ", credits |-> " + bstr(s1.credits_out) +
+            ", linkLost |-> " + bstr(link_drop) + ", eagerLoaded |-> " + bstr(engine->eager_notes_loaded()) +
+            ", act |-> \"" + sync_ns::activity_name(act) + "\", srvLook |-> \"" +
+            sync_ns::cursor_look_name(srv_look) + "\", winLook |-> \"" + sync_ns::cursor_look_name(win_look) + "\"]");
+        return true;
+    };
+
+    if (!emit_cursor("start")) return 1;
+
+    for (int s = 0; s < steps; ++s) {
+        if (faulty_pending_grey && s == 0) {
+            self_wake_target = 1;
+            if (!engine->schedule_wake({"wk-fault", "stella", "stella", 0, 0, false, false}).is_ok()) return 1;
+            if (!emit_cursor("wake", true)) return 1;
+            break;
+        }
+        unsigned act = rng.below(13);
+        if (act < 3) {
+            unsigned field = rng.below(9);
+            if (field == 0) s1.open_turn = !s1.open_turn;
+            else if (field == 1) s1.driver_starting = !s1.driver_starting;
+            else if (field == 2) s1.recovery_owed = !s1.recovery_owed;
+            else if (field == 3) s1.harness_busy = !s1.harness_busy;
+            else if (field == 4) s1.child_agents = s1.child_agents ? 0u : 2u;
+            else if (field == 5) s1.queued_prompts = !s1.queued_prompts;
+            else if (field == 6) s1.queued_continuations = !s1.queued_continuations;
+            else if (field == 7) s1.queued_wakeable_bus = !s1.queued_wakeable_bus;
+            else s1.goal = s1.goal.empty() ? "benchmark-run" : "";
+            if (!engine->set_session_state(s1).is_ok()) return 1;
+            if (!emit_cursor("state")) return 1;
+        } else if (act == 3) {
+            self_wake_target = (self_wake_target + 1) % 3;
+            if (self_wake_target == 0) {
+                if (!engine->mark_wake_delivered("wk-1").is_ok()) return 1;
+                wake_retry = false;
+            } else {
+                std::uint64_t ts = (self_wake_target == 1) ? 0u : 2u;
+                if (!engine->schedule_wake({"wk-1", "stella", "stella", ts, 0, wake_retry, false}).is_ok()) return 1;
+            }
+            if (!emit_cursor("wake")) return 1;
+        } else if (act == 4) {
+            if (self_wake_target == 0) {
+                if (!engine->schedule_wake({"wk-retry", "emma", "stella", 0, 1000, !wake_retry, wake_retry}).is_ok()) return 1;
+                wake_retry = !wake_retry;
+            } else {
+                wake_retry = !wake_retry;
+                if (!engine->set_wake_retry("wk-1", wake_retry).is_ok()) return 1;
+            }
+            if (!emit_cursor("retry")) return 1;
+        } else if (act == 5) {
+            own_target = (own_target + 1) % 3;
+            if (own_target == 0) {
+                if (!engine->release_ownership("own-1").is_ok()) return 1;
+                if (!emit_cursor("own_release")) return 1;
+            } else {
+                std::uint64_t ts = (own_target == 1) ? 0u : 2u;
+                if (!engine->declare_ownership({"own-1", "stella", ts, "inky-bench", false}).is_ok()) return 1;
+                if (!emit_cursor("own_declare")) return 1;
+            }
+        } else if (act == 6) {
+            ssh_stage = (ssh_stage + 1) % 3;
+            if (ssh_stage == 1) {
+                if (!engine->start_ssh_job({"ssh-1", 1, false, false}).is_ok()) return 1;
+                if (!emit_cursor("ssh_start")) return 1;
+            } else if (ssh_stage == 2) {
+                if (!engine->finish_ssh_job("ssh-1").is_ok()) return 1;
+                if (!emit_cursor("ssh_finish")) return 1;
+            } else {
+                if (!engine->collect_ssh_job("ssh-1").is_ok()) return 1;
+                if (!emit_cursor("ssh_collect")) return 1;
+            }
+        } else if (act == 7 && sec_open) {
+            sec_open = false;
+            if (!engine->close_session(2).is_ok()) return 1;
+            if (!emit_cursor("close_sec")) return 1;
+        } else if (act == 8) {
+            s1.crashed = !s1.crashed;
+            if (!engine->set_session_state(s1).is_ok()) return 1;
+            if (!emit_cursor("fault")) return 1;
+        } else if (act == 9) {
+            s1.credits_out = !s1.credits_out;
+            if (!engine->set_session_state(s1).is_ok()) return 1;
+            if (!emit_cursor("credits")) return 1;
+        } else if (act == 10) {
+            link_drop = !link_drop;
+            channels.set_outage(link_drop);
+            if (!emit_cursor("link")) return 1;
+        } else if (act == 11) {
+            // Restart server & reopen durable engine state eagerly (zeroing transient process fields).
+            s1.open_turn = false;
+            s1.driver_starting = false;
+            s1.harness_busy = false;
+            s1.child_agents = 0;
+            s1.turn_errored = false;
+            s1.crashed = false;
+            srv->stop();
+            engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+            if (!engine->open(true).is_ok()) return 1;
+            srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+            if (!srv->start().is_ok()) return 1;
+            win->on_link_reconnected();
+            if (!emit_cursor("restart")) return 1;
+        } else {
+            store_ns::Bytes eng_ho, srv_ho, win_ho;
+            if (!engine->save_handover(eng_ho).is_ok() || !srv->save_handover(srv_ho).is_ok() ||
+                !win->save_handover(win_ho).is_ok()) return 1;
+            srv->stop();
+            engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+            if (!engine->restore_handover(eng_ho).is_ok()) return 1;
+            srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+            if (!srv->restore_handover(srv_ho).is_ok() || !srv->start().is_ok()) return 1;
+            win = std::make_unique<sync_ns::WindowSync>(channels.window_side());
+            if (!win->restore_handover(win_ho).is_ok()) return 1;
+            if (!emit_cursor("handover")) return 1;
+        }
+    }
+
+    return write_trace(out_path, "AppSyncCursorTraceData", records) ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -60,7 +240,15 @@ int main(int argc, char** argv) {
     std::uint32_t seed = static_cast<std::uint32_t>(std::strtoul(argv[1], nullptr, 10));
     int steps = std::atoi(argv[2]);
     std::string out_path = argv[3];
-    std::string faulty = (argc > 4 && std::strncmp(argv[4], "--faulty-", 9) == 0) ? (argv[4] + 9) : "";
+    bool cursor_mode = false;
+    std::string faulty;
+    for (int i = 4; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--cursor") == 0) cursor_mode = true;
+        else if (std::strncmp(argv[i], "--faulty-", 9) == 0) faulty = argv[i] + 9;
+        else return 2;
+    }
+    if (cursor_mode) return run_cursor_walk(seed, steps, out_path, faulty);
+
     bool faulty_dup = faulty == "dupcmd";
     if (!faulty.empty() && !faulty_dup) return 2;
 
@@ -203,5 +391,5 @@ int main(int argc, char** argv) {
     if (!verify_replica_matches(*store, *win)) return 1;
     emit("sync");
 
-    return write_trace(out_path, records) ? 0 : 1;
+    return write_trace(out_path, "AppSyncTraceData", records) ? 0 : 1;
 }

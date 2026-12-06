@@ -1,0 +1,223 @@
+// Engine Layer A10: Session Activity & State Cursor (docs/ui-spec/06-knight-rider-bar.md, R239).
+// Computes authoritative server Activity and window CursorState/CursorLook for every AI session,
+// retaining pulsing blue (Busy/Working -> CursorLook::Pulse) whenever any turn, driver, child agent,
+// queued prompt/continuation/wakeable bus message, scheduled self-wake or retry wake, unreleased
+// nexus_own declaration, running/uncollected nexus_ssh job, or active /goal loop is pending,
+// and persisting/loading durable wait records eagerly across restarts and Engine swaps via A2 Store.
+#pragma once
+
+#include "store.h"
+
+#include <cstdint>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace nexus::app::sync {
+
+class WindowSync;
+
+inline constexpr const char* kKindSessionWaits = "session_waits";
+inline constexpr const char* kKindSessionCursor = "session_cursor";
+inline constexpr std::uint64_t kQuietMs = 6000;
+
+enum class LinkPhase : std::uint8_t {
+    Connecting,
+    Connected,
+    Failed,
+};
+
+enum class Activity : std::uint8_t {
+    Idle,
+    Busy,
+    Working,
+    Down,
+};
+
+enum class CursorState : std::uint8_t {
+    None,
+    Busy,
+    Working,
+    Idle,
+    Down,
+    Lost,
+    CreditsCheck,
+};
+
+enum class CursorLook : std::uint8_t {
+    None,
+    Grey,
+    Pulse,
+    Red,
+    Outline,
+};
+
+const char* activity_name(Activity a) noexcept;
+const char* cursor_state_name(CursorState s) noexcept;
+const char* cursor_look_name(CursorLook l) noexcept;
+
+struct WakeRecord {
+    std::string id;
+    std::string author;
+    std::string to;
+    std::uint64_t session = 0;      // 0 targets AI primary session
+    std::uint64_t every_ms = 0;     // 0 means one-shot self-wake (in/at)
+    bool retry_pending = false;
+    bool delivered = false;
+};
+
+struct OwnershipRecord {
+    std::string id;
+    std::string ai;
+    std::uint64_t session = 0;      // 0 targets AI primary session
+    std::string what;
+    bool released = false;
+};
+
+struct SshJobRecord {
+    std::string id;
+    std::uint64_t session = 0;
+    bool finished = false;
+    bool collected = false;
+};
+
+struct SessionActivityInputs {
+    std::uint64_t session_id = 0;
+    std::string ai;
+
+    // 1. Live turn, starting/recovering driver, harness busy, child agents / background programs.
+    bool open_turn = false;
+    bool driver_starting = false;
+    bool recovery_owed = false;
+    bool harness_busy = false;
+    std::uint32_t child_agents = 0;
+
+    // 2. Queued prompts, saved continuations, deliverable wakeable bus messages.
+    bool queued_prompts = false;
+    bool queued_continuations = false;
+    bool queued_wakeable_bus = false;
+
+    // 5 (session field). Active /goal continuation loop.
+    std::string goal;
+
+    // Fault / hold / limit states (Red = Down unless live work opens or running).
+    bool held = false;
+    bool broken_config = false;
+    bool crashed = false;
+    bool turn_errored = false;
+    bool model_limit_pending = false;
+
+    // Account credits exhaustion.
+    bool credits_out = false;
+};
+
+struct PendingWaitLedger {
+    std::vector<WakeRecord> wakes;
+    std::vector<OwnershipRecord> ownerships;
+    std::vector<SshJobRecord> ssh_jobs;
+    std::map<std::string, std::uint64_t> primary_sessions;
+    std::set<std::uint64_t> open_sessions;
+    bool eager_notes_loaded = false;
+};
+
+struct SessionCursorRecord {
+    std::uint64_t session_id = 0;
+    std::string ai;
+    Activity activity = Activity::Idle;
+    std::uint32_t active_agents = 0;
+    bool credits_out = false;
+};
+
+// Resolves target_session for an AI: an open non-zero target session resolves to itself;
+// 0 or an absent/closed session falls back to primary_session.
+std::uint64_t wake_session(std::uint64_t primary_session,
+                           std::uint64_t target_session,
+                           const std::set<std::uint64_t>& open_sessions) noexcept;
+
+// True iff any pending wait condition (1)-(5) applies to this session.
+bool has_pending_wait(const SessionActivityInputs& in, const PendingWaitLedger& ledger) noexcept;
+
+// Computes authoritative server Activity per R032/R033/R239: Idle iff stopped and waiting on nothing.
+Activity compute_activity(const SessionActivityInputs& in, const PendingWaitLedger& ledger) noexcept;
+
+// Computes active agent lamp count for the working bar (0 when Idle/Down).
+std::uint32_t compute_active_agents(const SessionActivityInputs& in, Activity act) noexcept;
+
+bool link_lost(LinkPhase phase, std::uint64_t heard_ms_ago) noexcept;
+CursorState cursor_from(LinkPhase phase, std::uint64_t heard_ms_ago, const Activity* activity) noexcept;
+CursorState with_credits(CursorState state, bool credits_out) noexcept;
+CursorLook cursor_look(CursorState state) noexcept;
+
+CursorState compute_cursor_state(LinkPhase phase,
+                                 std::uint64_t heard_ms_ago,
+                                 const SessionActivityInputs& in,
+                                 const PendingWaitLedger& ledger,
+                                 bool has_session_state = true) noexcept;
+
+// Binary serialization helpers for A2 Store ("session_cursor" and "session_waits" records).
+store::Bytes encode_session_cursor_record(const SessionCursorRecord& rec);
+bool decode_session_cursor_record(store::ByteSpan data, SessionCursorRecord& out);
+
+// Replicated window-side lookup from WindowSync's A2 replica ("session_cursor" kind).
+std::optional<SessionCursorRecord> read_replicated_session_cursor(const WindowSync& win, std::uint64_t session_id);
+CursorState replicated_cursor_of(const WindowSync& win,
+                                 std::uint64_t session_id,
+                                 LinkPhase phase,
+                                 std::uint64_t heard_ms_ago,
+                                 std::uint32_t* out_active_agents = nullptr);
+
+// Server-side durable wait & cursor coordinator backed by A2 Store.
+// Eagerly loads durable wakes, ownerships, ssh jobs, and session states at open() before any tool call,
+// and updates both durable waits and replicated "session_cursor" records atomically per mutation.
+class SessionCursorEngine {
+public:
+    explicit SessionCursorEngine(store::Store& store);
+
+    // Eagerly loads all persisted wait/session state from store_ (before any tool call).
+    // When reset_ephemeral is true (simulating process restart/handover reopen), transient in-memory
+    // process fields (open_turn, driver_starting, harness_busy, child_agents, turn_errored, crashed)
+    // are cleared while durable pending waits, wakes, ownerships, uncollected ssh jobs, queued items,
+    // goals, model_limit_pending, and credits_out are retained verbatim.
+    Status open(bool reset_ephemeral = false);
+    bool eager_notes_loaded() const;
+
+    Status register_session(const std::string& ai, std::uint64_t session_id, bool is_primary);
+    Status close_session(std::uint64_t session_id);
+    Status set_session_state(const SessionActivityInputs& in);
+
+    Status schedule_wake(const WakeRecord& wake);
+    Status set_wake_retry(const std::string& wake_id, bool retry_pending);
+    Status mark_wake_delivered(const std::string& wake_id);
+
+    Status declare_ownership(const OwnershipRecord& own);
+    Status release_ownership(const std::string& own_id);
+
+    Status start_ssh_job(const SshJobRecord& job);
+    Status finish_ssh_job(const std::string& job_id);
+    Status collect_ssh_job(const std::string& job_id);
+
+    Activity activity_for(std::uint64_t session_id) const;
+    CursorState cursor_for(std::uint64_t session_id, LinkPhase phase, std::uint64_t heard_ms_ago) const;
+    std::optional<SessionCursorRecord> record_for(std::uint64_t session_id) const;
+
+    Status save_handover(store::Bytes& out) const;
+    Status restore_handover(store::ByteSpan data);
+
+private:
+    store::Status flush_session_unlocked(store::Transaction& tx, const SessionActivityInputs& in);
+    Status flush_all_cursors_unlocked();
+    store::Status flush_ai_cursors_unlocked(store::Transaction& tx, const std::string& ai);
+    void upsert_wake_unlocked(const WakeRecord& w);
+    void upsert_own_unlocked(const OwnershipRecord& o);
+    void upsert_ssh_unlocked(const SshJobRecord& j);
+
+    store::Store& store_;
+    mutable std::mutex mu_;
+    PendingWaitLedger ledger_;
+    std::map<std::uint64_t, SessionActivityInputs> sessions_;
+};
+
+}  // namespace nexus::app::sync
