@@ -28,21 +28,21 @@ inline constexpr const char* kCredentialsRefused = "CREDENTIALS REFUSED";
 // One call: a GitHub call of `ai`'s on `target` (owner/name; `write` for a push or any other write), or an ssh call to
 // `target` (a host). `admin` is whether `ai` is the admin AI (ais.json, as the server decides it).
 struct CredentialAsk {
-    std::string op;  // "github" or "ssh"
+    std::string op;  // "github", "ssh", or "mail"
     std::string ai;
     bool admin = false;
     std::string target;
     bool write = false;
 };
 
-// The decision. outcome is "ran" (kind, name, account, secret and from set: the credential's entry, its GitHub account
-// or ssh user, the nova-secrets key's name, and "ai" or "default"), "refused-grant", "refused-credential",
-// "refused-config" (credentials.json does not parse: why names the place) or "refused-policy" (the policy failed or
-// answered something this check refuses: why says what). why starts with kCredentialsRefused whenever it does not run.
-// line is the decision as one line of the server's log, names only.
+// The decision. outcome is "ran" (kind, name, account, secret, from, plus host/imapPort/smtpPort/tls when kind is
+// "mail"), "refused-grant", "refused-credential", "refused-config" (credentials.json does not parse: why names the
+// place) or "refused-policy" (the policy failed or answered something this check refuses: why says what). why starts
+// with kCredentialsRefused whenever it does not run. line is the decision as one line of the server's log, names only.
 struct CredentialAnswer {
     std::string outcome;
     std::string kind, name, account, secret, from;
+    std::string host, imapPort, smtpPort, tls;
     std::string why;
     std::string line;
     bool ran() const { return outcome == "ran"; }

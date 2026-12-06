@@ -86,6 +86,37 @@ bool isNamePart(std::string_view s) {
     return true;
 }
 
+bool isMailHost(std::string_view s) {
+    if (s.empty() || s.size() > 253) return false;
+    if (!std::isalnum(static_cast<unsigned char>(s.front()))) return false;
+    for (const char c : s)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-') return false;
+    return true;
+}
+
+bool isEmailAddress(std::string_view s) {
+    if (s.size() < 3 || s.size() > 254) return false;
+    const auto at = s.find('@');
+    if (at == std::string_view::npos || at == 0 || at + 1 >= s.size() || s.find('@', at + 1) != std::string_view::npos)
+        return false;
+    const std::string_view local = s.substr(0, at);
+    const std::string_view dom = s.substr(at + 1);
+    if (local.size() > 64) return false;
+    for (const char c : local)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '_' && c != '+' && c != '-') return false;
+    return isMailHost(dom) && dom.find('.') != std::string_view::npos;
+}
+
+bool isPortStr(std::string_view s) {
+    if (s.empty() || s.size() > 5) return false;
+    int v = 0;
+    for (const char c : s) {
+        if (c < '0' || c > '9') return false;
+        v = v * 10 + (c - '0');
+    }
+    return v >= 1 && v <= 65535;
+}
+
 CredentialAnswer policyRefusal(const CredentialAsk& ask, const std::string& why) {
     CredentialAnswer a;
     a.outcome = "refused-policy";
@@ -148,7 +179,8 @@ bool readCredentialsFile(const std::string& path, std::string& text, bool& prese
 
 CredentialAnswer decideCredential(policy::Host& host, const std::string& bundlePath, const CredentialAsk& ask,
     std::string_view text, bool present) {
-    if (ask.op != "github" && ask.op != "ssh") return policyRefusal(ask, "no operation named " + ask.op);
+    if (ask.op != "github" && ask.op != "ssh" && ask.op != "mail")
+        return policyRefusal(ask, "no operation named " + ask.op);
     Writer w(prJsonWriterCreate(), prJsonWriterDestroy);
     std::string why;
     if (!w) return policyRefusal(ask, "out of memory");
@@ -186,12 +218,25 @@ CredentialAnswer decideCredential(policy::Host& host, const std::string& bundleP
     a.account = member(d, 0, "account", ok);
     a.secret = member(d, 0, "secret", ok);
     a.from = member(d, 0, "from", ok);
+    a.host = member(d, 0, "host", ok);
+    a.imapPort = member(d, 0, "imap_port", ok);
+    a.smtpPort = member(d, 0, "smtp_port", ok);
+    a.tls = member(d, 0, "tls", ok);
     a.why = member(d, 0, "why", ok);
     a.line = member(d, 0, "line", ok);
     if (!ok) return policyRefusal(ask, "its fields must be strings");
     if (a.line.empty() || a.line.size() > 4096 || !oneLine(a.line))
         return policyRefusal(ask, "its line must be one line of at most 4096 bytes");
     if (a.ran()) {
+        if (ask.op == "mail") {
+            const bool validTls = a.tls == "true" || (a.tls == "false" && a.host == "127.0.0.1");
+            if (a.kind != "mail" || !isNamePart(a.name) || !isEmailAddress(a.account) || !isSecretName(a.secret) ||
+                a.secret.rfind("MOX_", 0) != 0 || a.from != "ai" || !isMailHost(a.host) || !isPortStr(a.imapPort) ||
+                !isPortStr(a.smtpPort) || !validTls || !a.why.empty())
+                return policyRefusal(ask,
+                    "a mail call that runs must name its own AI mailbox, address, MOX_ secret, host, ports, and tls");
+            return a;
+        }
         if (a.kind != ask.op || !isNamePart(a.name) || !isNamePart(a.account) || !isSecretName(a.secret) ||
             (a.from != "ai" && a.from != "default") || !a.why.empty())
             return policyRefusal(ask, "a call that runs must name its " + ask.op +

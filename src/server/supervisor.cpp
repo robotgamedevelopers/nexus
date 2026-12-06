@@ -69,6 +69,8 @@ std::string kindOf(const DriverMessage& message) {
             return "compaction";
         } else if constexpr (std::is_same_v<M, SessionName>) {
             return "name";
+        } else if constexpr (std::is_same_v<M, MailCall>) {
+            return "mail";
         } else {
             return m.kind;
         }

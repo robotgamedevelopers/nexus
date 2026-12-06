@@ -25,7 +25,8 @@ def every_tool():
     """Every tool this driver can list: every binding on, the legacy bus send, and the bus tool's own server."""
     return (project_tools.listed_tools(shell=True, broker=_ON, toolkit_path=_ON, reserve=_ON, fleet_config=_ON,
                                        sprint=_ON, vault=_ON, cairn=_ON, roadmap=_ON, nova=_ON, sandbox=_ON,
-                                       query_bus=True, native_send=True)
+                                       query_bus=True, native_send=True, source={"source": _ON}, house=True, ui=True,
+                                       version=True, mail=True)
             + project_tools.listed_tools(sender="ada")
             + bus_tool.respond(_GRANT, {"method": "tools/list"})["tools"])
 

@@ -330,6 +330,15 @@ struct DriverEncoder {
         if (!m.state.empty()) w.str("state", m.state);
         if (!m.note.empty()) w.str("note", m.note);
     }
+    void operator()(const MailCall& m) {
+        w.str("kind", "mail").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
+        if (!m.folder.empty()) w.str("folder", m.folder);
+        if (!m.uid.empty()) w.str("uid", m.uid);
+        if (!m.to.empty()) w.strings("to", m.to);
+        if (!m.subject.empty()) w.str("subject", m.subject);
+        if (!m.body.empty()) w.str("body", m.body);
+        if (m.limit) w.num("limit", double(*m.limit));
+    }
     void operator()(const BusSend& m) {
         w.str("kind", "bus-send").turn(m.turn).str("nonce", m.nonce).str("to", m.to).str("subject", m.subject)
             .str("body", m.body).str("reply_to", m.replyTo);
@@ -873,6 +882,12 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         LedgerQuery m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("id", false),
                       f.str("what", false), f.str("until", false), f.str("how_to_stop", false), f.str("state", false),
                       f.str("note", false)};
+        return result<DriverMessage>(std::move(m), f);
+    }
+    if (kind == "mail") {
+        MailCall m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("folder", false),
+                   f.str("uid", false), f.strings("to", false), f.str("subject", false), f.str("body", false),
+                   f.integer("limit", false, 1, 50)};
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "bus-send") {
