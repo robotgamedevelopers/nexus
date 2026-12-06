@@ -40,7 +40,7 @@ app_sync_tlc(app_sync_tlc_uncommittedsync AppSync witnesses/WAppSyncUncommittedS
 app_sync_tlc(app_sync_tlc_versionmismatch AppSync witnesses/WAppSyncVersionMismatch.cfg invariant PROPERTY VersionGate)
 
 foreach(seed 1 2 3)
-    app_sync_tlc(app_sync_tlc_trace_${seed} AppSyncTrace AppSyncTrace.cfg pass NODEADLOCK
+    app_sync_tlc(app_sync_tlc_trace_${seed} AppSyncTrace AppSyncTrace.cfg pass
                  WALK app_sync_walk DATA AppSyncTraceData SEED ${seed} STEPS 120)
 endforeach()
 
