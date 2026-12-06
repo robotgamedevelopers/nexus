@@ -76,9 +76,32 @@ else()
 endif()
 
 function(core_add_inputs_check program)
+    set(sanitized OFF)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type_upper)
+    set(flag_vars
+        "${CMAKE_CXX_FLAGS}"
+        "${CMAKE_CXX_FLAGS_${build_type_upper}}"
+        "${CMAKE_EXE_LINKER_FLAGS}"
+        "${CMAKE_EXE_LINKER_FLAGS_${build_type_upper}}"
+        "$ENV{CXXFLAGS}"
+        "$ENV{LDFLAGS}"
+    )
+    get_target_property(target_compile_opts ${program} COMPILE_OPTIONS)
+    if(target_compile_opts)
+        list(APPEND flag_vars "${target_compile_opts}")
+    endif()
+    get_target_property(target_link_opts ${program} LINK_OPTIONS)
+    if(target_link_opts)
+        list(APPEND flag_vars "${target_link_opts}")
+    endif()
+    foreach(v IN LISTS flag_vars)
+        if(v MATCHES "(-|/)fsanitize=")
+            set(sanitized ON)
+        endif()
+    endforeach()
     add_custom_target(build_unit_core_inputs ALL
         COMMAND ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DFORMAT=${core_inputs_format} -DTOOL=${core_inputs_tool}
-                -DBINARY=$<TARGET_FILE:${program}> -P ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake
+                -DBINARY=$<TARGET_FILE:${program}> -DSANITIZED=${sanitized} -P ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake
         DEPENDS ${program}
         COMMENT "build_unit_core_inputs: what $<TARGET_FILE_NAME:${program}> loads, against core's list for ${core_platform}"
         VERBATIM)

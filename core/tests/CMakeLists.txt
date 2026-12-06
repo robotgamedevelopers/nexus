@@ -61,6 +61,17 @@ core_check_test(core_inputs_planted_empty "found no library"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES= -P ${inputs})
 # And pass what they must: the counting rules on a fixture of known count, and an allowed list.
 add_test(NAME core_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=7 -P ${size})
+core_check_test(core_inputs_planted_san "not on core's list"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs})
+core_check_test(core_inputs_planted_san_apple "not on core's list"
+    ${CMAKE_COMMAND} -DPLATFORM=apple -DLIBRARIES=/usr/lib/libSystem.B.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib -P ${inputs})
+core_check_test(core_inputs_planted_prax_san "core links no Prax"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libprax.so -P ${inputs})
 add_test(NAME core_inputs_allowed COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux
     -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6 -P ${inputs})
-set_tests_properties(core_size_counts core_inputs_allowed PROPERTIES LABELS check)
+add_test(NAME core_inputs_allowed_san_linux COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON
+    -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6,libasan.so.8,libubsan.so.1,libtsan.so.2,libresolv.so.2 -P ${inputs})
+add_test(NAME core_inputs_allowed_san_apple COMMAND ${CMAKE_COMMAND} -DPLATFORM=apple -DSANITIZED=ON
+    -DLIBRARIES=/usr/lib/libSystem.B.dylib,/usr/lib/libc++.1.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib,@rpath/libclang_rt.tsan_osx_dynamic.dylib -P ${inputs})
+set_tests_properties(core_size_counts core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple
+    PROPERTIES LABELS check)

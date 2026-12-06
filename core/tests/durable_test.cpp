@@ -154,6 +154,21 @@ void executables_and_directories() {
     // The process's own standard handles, for a child; none past 2.
     CHECK(standard_handle(3) == invalid_handle && standard_handle(-1) == invalid_handle);
     CHECK(standard_handle(2) != invalid_handle);
+#if defined(_WIN32)
+    const std::string drive_root = fs::current_path().root_name().string() + "\\";
+    if (!drive_root.empty() && drive_root != "\\") CHECK_OK(durable_make_directory(drive_root));
+    HANDLE saved_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    SetStdHandle(STD_OUTPUT_HANDLE, nullptr);
+    const bool null_invalid = standard_handle(1) == invalid_handle;
+    SetStdHandle(STD_OUTPUT_HANDLE, saved_out);
+    CHECK(null_invalid);
+    Handle pair_a, pair_b;
+    CHECK_OK(local_pair(pair_a, pair_b));
+    SetStdHandle(STD_OUTPUT_HANDLE, reinterpret_cast<HANDLE>(pair_a.get()));
+    const bool overlapped_invalid = standard_handle(1) == invalid_handle;
+    SetStdHandle(STD_OUTPUT_HANDLE, saved_out);
+    CHECK(overlapped_invalid);
+#endif
 }
 
 }  // namespace
