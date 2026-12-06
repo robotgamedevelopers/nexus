@@ -119,7 +119,7 @@ jobs:
           "CORE_BUILD=$dir" >> $env:GITHUB_ENV
       - name: Core's tests
         run: |
-          & ./.github/ctest.ps1 --test-dir "$env:CORE_BUILD" -C Release -j 4 --output-on-failure
+          & ./.github/ctest.ps1 --test-dir "$env:CORE_BUILD" -C Release -j 8 --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
   core-everywhere:

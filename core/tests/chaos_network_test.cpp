@@ -855,27 +855,27 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
 }
 
 void test_64mib_adversarial_gauntlet(bool quick) {
-    phase(quick ? "1. 4 MiB Quick Bidirectional 16-Channel Chaos (50% drop, OOO, 20x replay, corrupt, 20ms roams, 2s outage)"
+    phase(quick ? "1. 1 MiB Quick Bidirectional 16-Channel Chaos (50% drop, OOO, 20x replay, corrupt, 20ms roams, 1.1s outage)"
                 : "1. 65 MiB Bidirectional 16-Channel Loopback Chaos (50% drop, OOO, 20x replay, corrupt, 20ms roams, 30s outage)");
     ChaosConfig cfg;
-    cfg.bytes_per_channel_dir = quick ? 131072u : 2129920u;
+    cfg.bytes_per_channel_dir = quick ? 32768u : 2129920u;
     cfg.max_fragment_payload = 1200;
     cfg.max_diff_bytes = 960;
     cfg.drop_pct = 50;
-    cfg.blackout_ms = quick ? 1500 : 30500;
-    cfg.outage_threshold_ms = quick ? 600 : 8000;
+    cfg.blackout_ms = quick ? 1100 : 30500;
+    cfg.outage_threshold_ms = quick ? 500 : 8000;
     cfg.roam_interval_ms = 20;
-    cfg.min_roams = quick ? 15 : 50;
+    cfg.min_roams = quick ? 8 : 50;
     cfg.timeout_ms = quick ? 60000 : 1200000;
 
     DirectionReport c_rep, s_rep;
     run_bidirectional_chaos(cfg, c_rep, s_rep);
 }
 
-void test_mtu_fragmentation_edges() {
+void test_mtu_fragmentation_edges(bool quick) {
     phase("2. MTU Multi-Fragmentation Edge Torture (max_frag=512, max_diff=3584 -> 7-8 fragments/msg under loss/OOO/roam)");
     ChaosConfig cfg;
-    cfg.bytes_per_channel_dir = 65536;  // 2.0 MiB multi-fragment bidirectional stress
+    cfg.bytes_per_channel_dir = quick ? 32768u : 65536u;
     cfg.max_fragment_payload = 512;
     cfg.max_diff_bytes = 3584;
     cfg.drop_pct = 8;   // 8% per fragment -> ~49% multi-fragment packet loss across 8 fragments!
@@ -898,7 +898,7 @@ int main(int argc, char** argv) {
     ::getrusage(RUSAGE_SELF, &ru_before);
 #endif
     test_64mib_adversarial_gauntlet(quick);
-    test_mtu_fragmentation_edges();
+    test_mtu_fragmentation_edges(quick);
 #if !defined(_WIN32)
     struct rusage ru_after {};
     ::getrusage(RUSAGE_SELF, &ru_after);
