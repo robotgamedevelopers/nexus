@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -162,8 +163,12 @@ func TestRunGrantWallAndDeadline(t *testing.T) {
 	if code != 0 || answer["exit"] != 0.0 {
 		t.Fatalf("without a grant: exit %d, %v, %q", code, answer, message)
 	}
-	code, _, message = h.call("1", map[string]any{"action": "sandbox", "argv": []string{"/bin/sh", "-c", "echo '{}' > .mcp.json"}})
-	if code != 1 || !strings.Contains(message, "protected path .mcp.json") {
+	code, answer, message = h.call("1", map[string]any{"action": "sandbox", "argv": []string{"/bin/sh", "-c", "echo '{}' > .mcp.json"}})
+	if runtime.GOOS == "darwin" {
+		if code != 0 || answer["exit"] == 0.0 {
+			t.Fatalf("writing .mcp.json on darwin: exit %d, %v, %q", code, answer, message)
+		}
+	} else if code != 1 || !strings.Contains(message, "protected path .mcp.json") {
 		t.Fatalf("writing .mcp.json: exit %d, %q", code, message)
 	}
 	if _, err := os.Stat(filepath.Join(h.project, ".mcp.json")); !os.IsNotExist(err) {

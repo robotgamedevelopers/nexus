@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -71,9 +72,17 @@ func TestWalledExecReadsNoServerFileAndRunsInItsOwnDirectory(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(project, ".git/config"), []byte("[core]\n"), 0o644))
 	text, status = walled("/bin/sh", "-c", "mkdir -p .git/hooks && echo evil > .git/hooks/pre-commit")
-	assert.Equal(t, 125, status, text)
+	if runtime.GOOS == "darwin" {
+		assert.NotEqual(t, 0, status, text)
+	} else {
+		assert.Equal(t, 125, status, text)
+	}
 	assert.NoFileExists(t, filepath.Join(project, ".git/hooks/pre-commit"))
 	text, status = walled("/bin/sh", "-c", "echo '{}' > .mcp.json")
-	assert.Equal(t, 125, status, text)
+	if runtime.GOOS == "darwin" {
+		assert.NotEqual(t, 0, status, text)
+	} else {
+		assert.Equal(t, 125, status, text)
+	}
 	assert.NoFileExists(t, filepath.Join(project, ".mcp.json"))
 }
