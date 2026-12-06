@@ -62,6 +62,7 @@ VARIABLES
     lgAlive,           \* whether lastGood pair is running (active or idle)
     lgReadyToPresent,  \* whether restarting lastGood passed check + first surface
     lgCrashes,         \* recent lastGood crash count
+    swapFromRunning,   \* whether the active swap began while lastGood was running
     connUp,            \* core connection alive
     heldAlive,         \* held processes alive in core L5
     crashes            \* world power losses so far
@@ -70,7 +71,7 @@ vars == <<
     placedMem, placedDisk, lastGood, promoted, probation, shun, failed,
     phase, active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
     candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
-    lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+    lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
 >>
 
 ResetCand ==
@@ -83,6 +84,7 @@ ResetCand ==
     /\ candAlive' = FALSE
     /\ candHbOk' = TRUE
     /\ probReady' = FALSE
+    /\ swapFromRunning' = FALSE
 
 Init ==
     /\ placedMem = {First}
@@ -108,6 +110,7 @@ Init ==
     /\ lgAlive = TRUE
     /\ lgReadyToPresent = FALSE
     /\ lgCrashes = 0
+    /\ swapFromRunning = FALSE
     /\ connUp = TRUE
     /\ heldAlive = TRUE
     /\ crashes = 0
@@ -123,7 +126,7 @@ Place(a) ==
         lastGood, promoted, probation, shun, failed, phase, active, presentedSurface,
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
         candAlive, liveCands, candHbOk, probReady, lgAlive, lgReadyToPresent,
-        lgCrashes, connUp, heldAlive, crashes
+        lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 FlushPlace ==
@@ -133,7 +136,7 @@ FlushPlace ==
         placedMem, lastGood, promoted, probation, shun, failed, phase, active,
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 ----------------------------------------------------------------------------
@@ -155,6 +158,7 @@ StartSwap(a) ==
     /\ liveCands' = liveCands \cup {a}
     /\ candHbOk' = TRUE
     /\ probReady' = FALSE
+    /\ swapFromRunning' = lgAlive
     /\ UNCHANGED <<
         placedMem, placedDisk, lastGood, promoted, shun, failed, active,
         presentedSurface, lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
@@ -186,7 +190,7 @@ CandHelloPass ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 CandHelloAcceptBad ==
@@ -200,7 +204,7 @@ CandHelloAcceptBad ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 CandHelloReject ==
@@ -219,7 +223,7 @@ CandSelfCheckPass ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 CandSelfCheckFail ==
@@ -237,7 +241,7 @@ CandBecomeReady ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 CandRenderSurface ==
@@ -249,7 +253,7 @@ CandRenderSurface ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 CandCrashAtCheck ==
@@ -285,7 +289,7 @@ FinishCheck ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, active,
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 ----------------------------------------------------------------------------
@@ -300,7 +304,7 @@ FrameSwitch ==
     /\ UNCHANGED <<
         placedMem, placedDisk, promoted, probation, shun, failed, cand, candCompat,
         candHello, candSelfCheck, candReady, candHasSurface, candAlive, liveCands,
-        candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 CandCrashBeforeSwitch ==
@@ -331,7 +335,7 @@ ProbationAdvance ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, candHbOk, lgAlive,
-        lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 Promote ==
@@ -361,7 +365,7 @@ CandCrashProbation ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, active,
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes,
-        connUp, heldAlive, crashes
+        swapFromRunning, connUp, heldAlive, crashes
        >>
 
 CandHbStall ==
@@ -373,7 +377,7 @@ CandHbStall ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 ProbationHbTimeout ==
@@ -387,7 +391,7 @@ ProbationHbTimeout ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, active,
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes,
-        connUp, heldAlive, crashes
+        swapFromRunning, connUp, heldAlive, crashes
        >>
 
 FrameRollback ==
@@ -401,17 +405,22 @@ FrameRollback ==
               /\ presentedSurface' = lastGood
               /\ phase' = "running"
               /\ UNCHANGED <<lgCrashes, lgReadyToPresent>>
-         ELSE IF lgCrashes + 1 < CrashLimit \/ Mode = "norescue"
-                THEN /\ lgCrashes' = IF lgCrashes < CrashLimit THEN lgCrashes + 1 ELSE lgCrashes
-                     /\ active' = "none"
-                     /\ presentedSurface' = presentedSurface
-                     /\ phase' = "restarting"
-                     /\ lgReadyToPresent' = FALSE
-                ELSE /\ lgCrashes' = CrashLimit
-                     /\ active' = "none"
+         ELSE IF ~swapFromRunning \/ lastGood = None
+                THEN /\ active' = "none"
                      /\ presentedSurface' = None
                      /\ phase' = "rescue"
-                     /\ UNCHANGED lgReadyToPresent
+                     /\ UNCHANGED <<lgCrashes, lgReadyToPresent>>
+                ELSE IF lgCrashes + 1 < CrashLimit \/ Mode = "norescue"
+                       THEN /\ lgCrashes' = IF lgCrashes < CrashLimit THEN lgCrashes + 1 ELSE lgCrashes
+                            /\ active' = "none"
+                            /\ presentedSurface' = presentedSurface
+                            /\ phase' = "restarting"
+                            /\ lgReadyToPresent' = FALSE
+                       ELSE /\ lgCrashes' = CrashLimit
+                            /\ active' = "none"
+                            /\ presentedSurface' = None
+                            /\ phase' = "rescue"
+                            /\ UNCHANGED lgReadyToPresent
     /\ UNCHANGED <<placedMem, placedDisk, lastGood, promoted, liveCands, lgAlive, connUp, heldAlive, crashes>>
 
 LastGoodIdleCrash ==
@@ -423,7 +432,7 @@ LastGoodIdleCrash ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
         presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
-        lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 ----------------------------------------------------------------------------
@@ -445,7 +454,7 @@ RunningLgCrash ==
     /\ UNCHANGED <<
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed,
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
-        candAlive, liveCands, candHbOk, probReady, connUp, heldAlive, crashes
+        candAlive, liveCands, candHbOk, probReady, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 RestartLgReady ==
@@ -457,7 +466,7 @@ RestartLgReady ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
-        lgCrashes, connUp, heldAlive, crashes
+        lgCrashes, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 FrameRestartPresent ==
@@ -472,7 +481,7 @@ FrameRestartPresent ==
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed,
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
         candAlive, liveCands, candHbOk, probReady, lgAlive, lgCrashes,
-        connUp, heldAlive, crashes
+        swapFromRunning, connUp, heldAlive, crashes
        >>
 
 RestartLgFail ==
@@ -489,7 +498,7 @@ RestartLgFail ==
     /\ UNCHANGED <<
         placedMem, placedDisk, lastGood, promoted, probation, shun, failed, active,
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
-        candAlive, liveCands, candHbOk, probReady, connUp, heldAlive, crashes
+        candAlive, liveCands, candHbOk, probReady, swapFromRunning, connUp, heldAlive, crashes
        >>
 
 ----------------------------------------------------------------------------
@@ -566,6 +575,7 @@ TypeOK ==
     /\ candHbOk \in BOOLEAN /\ probReady \in BOOLEAN
     /\ lgAlive \in BOOLEAN /\ lgReadyToPresent \in BOOLEAN
     /\ lgCrashes \in 0..CrashLimit
+    /\ swapFromRunning \in BOOLEAN
     /\ connUp \in BOOLEAN /\ heldAlive \in BOOLEAN
     /\ crashes \in 0..MaxWorldCrashes
 
