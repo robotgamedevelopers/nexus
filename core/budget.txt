@@ -10,3 +10,4 @@ boot 400
 record 250
 held 600
 interface 650
+supervisor 2000
