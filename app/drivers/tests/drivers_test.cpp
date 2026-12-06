@@ -1,0 +1,1192 @@
+#include "sessions.h"
+
+#include <array>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace {
+
+using namespace nexus::app::drivers;
+namespace st = nexus::app::store;
+namespace fs = std::filesystem;
+
+std::atomic<int> g_checks{0};
+
+void fail_at(const char* expr, int line) {
+    std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", line, expr);
+    std::abort();
+}
+
+#define CHECK(expr)                                        \
+    do {                                                   \
+        g_checks.fetch_add(1, std::memory_order_relaxed);  \
+        if (!(expr)) {                                     \
+            fail_at(#expr, __LINE__);                      \
+        }                                                  \
+    } while (false)
+
+std::uint32_t current_pid() {
+#if defined(_WIN32)
+    return static_cast<std::uint32_t>(::GetCurrentProcessId());
+#else
+    return static_cast<std::uint32_t>(::getpid());
+#endif
+}
+
+struct TempDir {
+    fs::path path;
+    explicit TempDir(const std::string& tag) {
+        const fs::path base = fs::temp_directory_path();
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            const fs::path p = base / ("nexus-a8-" + tag + "-" + std::to_string(current_pid()) + "-" +
+                                       std::to_string(attempt));
+            std::error_code ec;
+            if (fs::create_directory(p, ec)) {
+                path = p;
+                return;
+            }
+        }
+        std::abort();
+    }
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+std::string read_text_file(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+void write_text_file(const fs::path& p, std::string_view text) {
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+}
+
+void test_json_parser_and_protocol() {
+    JsonValue doc;
+    CHECK(parse_json("{\"a\":1,\"b\":[true,null,\"hi\\n\\u0041\"]}", doc).is_ok());
+    CHECK(doc.get_i64("a") == 1);
+    const auto* arr = doc.get("b")->as_array();
+    CHECK(arr && arr->size() == 3);
+    CHECK((*arr)[2].as_string() && *(*arr)[2].as_string() == "hi\nA");
+
+    // Duplicate keys and bare surrogates must be refused.
+    CHECK(!parse_json("{\"k\":1,\"k\":2}", doc).is_ok());
+    CHECK(!parse_json("{\"s\":\"\\uD800\"}", doc).is_ok());
+    CHECK(!parse_json("{\"x\":1} trailing", doc).is_ok());
+
+    // Roundtrip all ServerMessage & DriverMessage variants.
+    const std::string send_line = proto::encode_server_message(proto::Send{7, "hello", true, false});
+    proto::ServerMessage sm;
+    CHECK(proto::decode_server_message(send_line, sm).is_ok());
+    CHECK(std::get<proto::Send>(sm).turn == 7);
+    CHECK(std::get<proto::Send>(sm).wake);
+
+    proto::DriverMessage dm;
+    const std::string ca_line = proto::encode_driver_message(
+        proto::ChildAgents{2, {"child\nline1", std::string(600, 'x')}});
+    CHECK(proto::decode_driver_message(ca_line, dm).is_ok());
+    const auto& ca = std::get<proto::ChildAgents>(dm);
+    CHECK(ca.count == 2);
+    CHECK(ca.labels.size() == 2);
+    CHECK(ca.labels[0] == "child line1");
+    CHECK(ca.labels[1].size() == proto::kMaxChildLabel);
+
+    proto::LineReader lr(32);
+    std::vector<std::string> lines;
+    CHECK(lr.feed("{\"kind\":", lines).is_ok() && lines.empty());
+    CHECK(lr.feed("\"ready\"}\r\n{\"a\":1}\n", lines).is_ok() && lines.size() == 2);
+    CHECK(lr.feed(std::string(40, 'z'), lines).code() == st::Status::Code::Refused);
+
+    std::printf("  PASS test_json_parser_and_protocol\n");
+}
+
+void test_pq_hybrid_ed25519_and_mldsa65() {
+    // 1. Official RFC 8032 Section 7.1 Ed25519 Test Vector 1 (empty message).
+    Bytes sk_hex, pk_hex, sig_hex;
+    CHECK(hex_to_bytes("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", sk_hex));
+    CHECK(hex_to_bytes("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", pk_hex));
+    CHECK(hex_to_bytes("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+                       "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b", sig_hex));
+    std::array<std::uint8_t, kEd25519SeedBytes> seed1{};
+    std::memcpy(seed1.data(), sk_hex.data(), 32);
+    std::array<std::uint8_t, kEd25519PublicKeyBytes> pk1{};
+    std::array<std::uint8_t, kEd25519SecretKeyBytes> sk1{};
+    ed25519_keypair_from_seed(seed1, pk1, sk1);
+    CHECK(std::memcmp(pk1.data(), pk_hex.data(), 32) == 0);
+    const Bytes sig1 = ed25519_sign(ByteSpan{}, sk1);
+    CHECK(sig1 == sig_hex);
+    CHECK(ed25519_verify(ByteSpan{}, ByteSpan(sig_hex), ByteSpan(pk_hex)));
+
+    // 2. RFC 8032 Section 7.1 Test Vector 2 (`0x72` 1-byte message).
+    Bytes sk2_hex, pk2_hex, sig2_hex;
+    CHECK(hex_to_bytes("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", sk2_hex));
+    CHECK(hex_to_bytes("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", pk2_hex));
+    CHECK(hex_to_bytes("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+                       "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00", sig2_hex));
+    std::array<std::uint8_t, kEd25519SeedBytes> seed2{};
+    std::memcpy(seed2.data(), sk2_hex.data(), 32);
+    std::array<std::uint8_t, kEd25519PublicKeyBytes> pk2{};
+    std::array<std::uint8_t, kEd25519SecretKeyBytes> sk2{};
+    ed25519_keypair_from_seed(seed2, pk2, sk2);
+    const std::uint8_t m2_byte = 0x72u;
+    CHECK(ed25519_sign(ByteSpan(&m2_byte, 1), sk2) == sig2_hex);
+    CHECK(ed25519_verify(ByteSpan(&m2_byte, 1), ByteSpan(sig2_hex), ByteSpan(pk2_hex)));
+
+    // 3. ML-DSA-65 + Ed25519 + SHA-256 Hybrid Release Signing & Tamper Refusals.
+    std::array<std::uint8_t, kMlDsa65SeedBytes> pq_seed{};
+    pq_seed[0] = 0x42; pq_seed[31] = 0x99;
+    Bytes pq_pk, pq_sk;
+    CHECK(mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk).is_ok());
+    CHECK(pq_pk.size() == kMlDsa65PublicKeyBytes);
+    CHECK(pq_sk.size() == kMlDsa65SecretKeyBytes);
+
+    const std::string bin_str = "ELF-or-MachO-vendor-cli-payload-v2.1.322";
+    const Bytes bin_bytes(reinterpret_cast<const std::uint8_t*>(bin_str.data()),
+                          reinterpret_cast<const std::uint8_t*>(bin_str.data()) + bin_str.size());
+    SignedReleaseManifest mf;
+    CHECK(sign_release_manifest("claude", "2.1.322", "linux-x64", ByteSpan(bin_bytes), sk1,
+                                ByteSpan(pq_sk), mf).is_ok());
+    CHECK(mf.mldsa65_sig.size() == kMlDsa65SignatureBytes);
+    HybridTrustedKeys keys{Bytes(pk1.begin(), pk1.end()), pq_pk};
+    CHECK(verify_hybrid_release(mf, ByteSpan(bin_bytes), keys).is_ok());
+
+    // Refuse classic-only (no ML-DSA-65), PQ-only (no Ed25519), unsigned, wrong hash, tampered sig!
+    auto classic_only = mf;
+    classic_only.mldsa65_sig.clear();
+    CHECK(verify_hybrid_release(classic_only, ByteSpan(bin_bytes), keys).code() == st::Status::Code::Refused);
+
+    auto pq_only = mf;
+    pq_only.ed25519_sig.clear();
+    CHECK(verify_hybrid_release(pq_only, ByteSpan(bin_bytes), keys).code() == st::Status::Code::Refused);
+
+    auto bad_bin = bin_bytes;
+    bad_bin[0] ^= 0x01u;
+    CHECK(verify_hybrid_release(mf, ByteSpan(bad_bin), keys).code() == st::Status::Code::Refused);
+
+    auto bad_pq = mf;
+    bad_pq.mldsa65_sig[10] ^= 0x80u;
+    CHECK(verify_hybrid_release(bad_pq, ByteSpan(bin_bytes), keys).code() == st::Status::Code::Refused);
+
+    auto wrong_ver = mf;
+    wrong_ver.version = "2.1.323";
+    CHECK(verify_hybrid_release(wrong_ver, ByteSpan(bin_bytes), keys).code() == st::Status::Code::Refused);
+
+    std::printf("  PASS test_pq_hybrid_ed25519_and_mldsa65\n");
+}
+
+void test_antigravity_settings_and_worker_eager_fix() {
+    TempDir tmp("agy");
+    const fs::path home = tmp.path / "agy-acct";
+    fs::create_directories(home);
+
+    AntigravityRoomConfig room;
+    room.home_dir = home.string();
+    room.project_dir = "/Users/glenn/NexusWorkspaces/emma";
+    room.instructions = "Standing rule: choose kindness.";
+    room.dial_fd = 7;
+    room.include_project_tools = true;
+    CHECK(write_antigravity_room(room).is_ok());
+
+    // Verify settings.json sets "useG1Credits": true + permission denials.
+    const std::string settings_txt = read_text_file(home / ".gemini/antigravity-cli/settings.json");
+    JsonValue sj;
+    CHECK(parse_json(settings_txt, sj).is_ok());
+    CHECK(sj.get_bool("useG1Credits") == true);
+    CHECK(sj.get("permissions")->get("deny")->as_array()->size() == 6);
+
+    // Verify re-fc59146b fix: nexus-worker has eagerTools: true, object-typed MCP tool defs, and standing instructions.
+    const std::string worker_md = read_text_file(home / "room/.agents/agents/nexus-worker/agent.md");
+    CHECK(worker_md.find("name: nexus-worker") != std::string::npos);
+    CHECK(worker_md.find("eagerTools: true") != std::string::npos);
+    CHECK(worker_md.find("type: mcp") != std::string::npos);
+    CHECK(worker_md.find("eager: true") != std::string::npos);
+    CHECK(worker_md.find("project_shell") != std::string::npos);
+    CHECK(worker_md.find("Standing rule: choose kindness.") != std::string::npos);
+    CHECK(worker_md.find(room.project_dir) != std::string::npos);
+
+    const std::string mcp_txt = read_text_file(home / "room/.agents/mcp_config.json");
+    JsonValue mj;
+    CHECK(parse_json(mcp_txt, mj).is_ok());
+    CHECK(mj.get("mcpServers")->get("nexus_project")->get_bool("eager") == true);
+
+    // Verify `--cli_dir_name=.` + `--gemini-dir` + `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` on Linux & macOS walls.
+    HarnessLaunchOptions linux_opts;
+    linux_opts.harness = Harness::Antigravity;
+    linux_opts.binary = "/opt/bin/agy";
+    linux_opts.account_home = home.string();
+    linux_opts.include_project_tools = true;
+    linux_opts.wall.use_linux_wall = true;
+    linux_opts.wall.linux_sandbox_bin = "/usr/bin/nexus-sandbox";
+    linux_opts.wall.cwd = room.project_dir;
+    linux_opts.wall.read_dirs = {"/opt/sdk"};
+    linux_opts.wall.write_dirs = {home.string() + "/.gemini", home.string() + "/tmp"};
+    linux_opts.wall.dial_fd = 7;
+
+    HarnessLaunchSpec lspec;
+    CHECK(build_launch_spec(linux_opts, lspec).is_ok());
+    CHECK(lspec.env.at("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "1");
+    auto has_arg = [&](const std::vector<std::string>& argv, std::string_view needle) {
+        for (const auto& a : argv) if (a == needle) return true;
+        return false;
+    };
+    CHECK(has_arg(lspec.argv, "--cli_dir_name=."));
+    CHECK(has_arg(lspec.argv, "--gemini-dir"));
+    CHECK(has_arg(lspec.argv, "--dial-fd"));
+    CHECK(has_arg(lspec.argv, "--read-dir"));
+    CHECK(has_arg(lspec.argv, "ephemeral"));
+
+    // Linux project tools without dial_fd refused.
+    linux_opts.wall.dial_fd.reset();
+    CHECK(build_launch_spec(linux_opts, lspec).code() == st::Status::Code::Refused);
+
+    // macOS sandbox-exec path also includes --cli_dir_name=.
+    HarnessLaunchOptions mac_opts;
+    mac_opts.harness = Harness::Antigravity;
+    mac_opts.binary = "/Applications/agy";
+    mac_opts.account_home = home.string();
+    mac_opts.wall.use_macos_sandbox = true;
+    mac_opts.wall.mcp_socket = "/tmp/sock";
+    HarnessLaunchSpec mspec;
+    CHECK(build_launch_spec(mac_opts, mspec).is_ok());
+    CHECK(mspec.argv.front() == "/usr/bin/sandbox-exec");
+    CHECK(has_arg(mspec.argv, "--cli_dir_name=."));
+
+    std::printf("  PASS test_antigravity_settings_and_worker_eager_fix\n");
+}
+
+void test_all_five_harness_wall_and_launch_specs() {
+    for (Harness h : {Harness::Claude, Harness::Codex, Harness::Antigravity, Harness::Grok, Harness::Muse}) {
+        CHECK(takes_read_dirs(h));
+    }
+
+    const std::map<std::string, std::string> dirty_env = {
+        {"PATH", "/usr/bin"},
+        {"ANTHROPIC_API_KEY", "sk-secret"},
+        {"CLAUDE_CODE_OAUTH_TOKEN", "oauth-secret"},
+        {"GH_TOKEN", "ghp_secret"},
+        {"SSH_AUTH_SOCK", "/tmp/agent.sock"},
+    };
+    const auto non_admin_env = build_process_env(Harness::Claude, "/srv/acct", dirty_env, false, 3);
+    CHECK(non_admin_env.find("ANTHROPIC_API_KEY") == non_admin_env.end());
+    CHECK(non_admin_env.find("GH_TOKEN") == non_admin_env.end());
+    CHECK(non_admin_env.find("SSH_AUTH_SOCK") == non_admin_env.end());
+    CHECK(non_admin_env.at("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR") == "3");
+    CHECK(non_admin_env.at("CLAUDE_CONFIG_DIR") == "/srv/acct/.claude");
+
+    // Codex wall & config overrides.
+    HarnessLaunchOptions codex_opts;
+    codex_opts.harness = Harness::Codex;
+    codex_opts.binary = "/usr/bin/codex";
+    codex_opts.account_home = "/srv/codex";
+    codex_opts.model = "gpt-5.3";
+    codex_opts.effort = "high";
+    codex_opts.wall.use_linux_wall = true;
+    codex_opts.wall.linux_sandbox_bin = "/usr/bin/nexus-sandbox";
+    codex_opts.wall.cwd = "/proj";
+    codex_opts.wall.read_dirs = {"/old/home"};
+    codex_opts.wall.deny_write = {"/proj/.git/hooks"};
+    HarnessLaunchSpec cspec;
+    CHECK(build_launch_spec(codex_opts, cspec).is_ok());
+    CHECK(cspec.env.at("CODEX_HOME") == "/srv/codex/.codex");
+    bool has_read = false, has_deny_write = false, has_proj_doc = false;
+    for (const auto& a : cspec.argv) {
+        if (a == "--read-dir") has_read = true;
+        if (a == "--deny-write") has_deny_write = true;
+        if (a == "project_doc_max_bytes=0") has_proj_doc = true;
+    }
+    CHECK(has_read && has_deny_write && has_proj_doc);
+
+    // Grok & Muse audited specs.
+    CHECK(grok_version_audited("grok 1.0.88 (2fe3608f7398) [stable]\n"));
+    CHECK(!grok_version_audited("grok 1.0.99 (unreviewed)"));
+    CHECK(render_grok_worker_md().find("GrokBuild:use_tool") != std::string::npos);
+
+    HarnessLaunchOptions muse_opts;
+    muse_opts.harness = Harness::Muse;
+    muse_opts.binary = "/usr/bin/muse";
+    muse_opts.account_home = "/srv/muse";
+    HarnessLaunchSpec mspec;
+    CHECK(build_launch_spec(muse_opts, mspec).is_ok());
+    CHECK(mspec.env.at("TBH_CREDENTIAL_BACKEND") == "file");
+    CHECK(muse_subagent_instructions().find("mcp__nexus__project_shell") != std::string::npos);
+
+    std::printf("  PASS test_all_five_harness_wall_and_launch_specs\n");
+}
+
+void test_harness_adapters_and_catalog_sweep() {
+    // 1. Claude adapter: init, stream delta, child Task start/end, rate_limit_event, result cost/usage.
+    HarnessAdapter claude(Harness::Claude);
+    std::vector<proto::DriverMessage> evs;
+    CHECK(claude.feed_vendor_line(R"({"type":"system","subtype":"init","session_id":"c-sid-1"})", 1, evs).is_ok());
+    CHECK(evs.size() == 1 && std::get<proto::Session>(evs[0]).id == "c-sid-1");
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Task","input":{"description":"Run audit"}}]}})",
+        1, evs).is_ok());
+    CHECK(claude.active_child_count() == 1);
+    CHECK(claude.active_child_labels()[0] == "Run audit");
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"rate_limit_event","rate_limit_info":{"status":"rejected","message":"5h limit","resetsAt":1900000000}})",
+        1, evs).is_ok());
+    CHECK(std::get<proto::Error>(evs[0]).code == proto::ErrorCode::UsageLimit);
+    CHECK(std::get<proto::Error>(evs[0]).resets_at == 1900000000ULL);
+    CHECK(claude.feed_vendor_line(
+        R"({"type":"result","is_error":false,"total_cost_usd":0.42,"usage":{"input_tokens":15400,"output_tokens":310},"context_used":40000,"context_window":200000})",
+        1, evs).is_ok());
+    CHECK(std::get<proto::Done>(evs[0]).session_cost_usd.value_or(0.0) > 0.41);
+
+    // 2. Grok permission refusal + background subagent Wake.
+    JsonValue g_params, g_outcome;
+    CHECK(parse_json(R"({"sessionId":"main","toolCall":{"rawInput":{"tool_name":"open_page","subagent_type":"nexus-worker"}},"_meta":{"x.ai/requestingSessionId":"sub-1"},"options":[]})", g_params).is_ok());
+    CHECK(parse_json(R"({"outcome":"rejected"})", g_outcome).is_ok());
+    const auto ref = format_grok_permission_refusal(g_params, g_outcome);
+    CHECK(ref.has_value() && ref->find("open_page") != std::string::npos && ref->find("sub-agent") != std::string::npos);
+
+    HarnessAdapter grok(Harness::Grok);
+    CHECK(grok.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_started","subagentSessionId":"sub1","description":"Shard A"}})",
+        0, evs).is_ok());
+    CHECK(grok.active_child_count() == 1);
+    CHECK(grok.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"type":"subagent_finished","subagentSessionId":"sub1","summary":"Done A"}})",
+        0, evs).is_ok());
+    CHECK(grok.active_child_count() == 0);
+    CHECK(std::get<proto::Wake>(evs.back()).prompt == "Done A");
+
+    // 3. Codex goal revision fence & 24h ModelCatalogStore persistence in app/store.
+    CodexGoalTracker goal{"thr-1", "", "", 0};
+    JsonValue gn, ga;
+    CHECK(parse_json(R"({"threadId":"thr-1","goal":{"threadId":"thr-1","objective":"ship a8","status":"active"}})", gn).is_ok());
+    CHECK(goal.on_notification("thread/goal/updated", gn).is_ok());
+    CHECK(goal.active() && goal.revision == 1);
+    // Stale answer from revision 0 must NOT overwrite newer notification!
+    CHECK(parse_json(R"({"goal":null})", ga).is_ok());
+    CHECK(goal.on_answer("thread/goal/get", ga, 0).is_ok());
+    CHECK(goal.active());
+
+    st::MemFs mem;
+    std::unique_ptr<st::Store> s;
+    CHECK(st::Store::open(mem, "cat", st::OpenOptions{}, s).is_ok());
+    JsonValue cat_doc;
+    CHECK(parse_json(R"({"data":[{"id":"gpt-5.3","defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}]})", cat_doc).is_ok());
+    HarnessCatalog cat;
+    CHECK(parse_codex_catalog(cat_doc, 1000, cat).is_ok());
+    CHECK(ModelCatalogStore::save(*s, cat).is_ok());
+    std::optional<HarnessCatalog> loaded;
+    CHECK(ModelCatalogStore::load(*s, Harness::Codex, loaded).is_ok() && loaded.has_value());
+    CHECK(!ModelCatalogStore::needs_refresh(loaded, 1000 + kCatalogSweepIntervalMs - 1));
+    CHECK(ModelCatalogStore::needs_refresh(loaded, 1000 + kCatalogSweepIntervalMs));
+
+    std::printf("  PASS test_harness_adapters_and_catalog_sweep\n");
+}
+
+void test_session_meter_and_nexus_health() {
+    CHECK(fmt_tokens(999) == "999");
+    CHECK(fmt_tokens(15400) == "15.4k");
+    CHECK(fmt_tokens(1200000) == "1.2M");
+    CHECK(fmt_cost(0.0) == "$0.00");
+    CHECK(fmt_cost(0.42) == "$0.42");
+    CHECK(fmt_cost(0.0002) == "$0.0002");
+    CHECK(fmt_cost(0.00004) == "<$0.0001");
+
+    SessionMeter m;
+    m.context_used = 40000;
+    m.context_window = 200000;
+    m.tokens = MeterTokens{15400, 1200, 8000, 0};
+    m.cost_usd = 0.42;
+    m.quota = {MeterQuota{10080, 40.0, "sonnet"}, MeterQuota{300, 100.0, ""}};
+
+    HealthBusStatus bus{HealthBusStatus::Kind::Query, false, "Waiting 2 (1 in driver)"};
+    const std::string ht = health_text({}, bus, "Subagents: 2 free of 3", m);
+    CHECK(ht.find("Tools: up (this call came over them).") != std::string::npos);
+    CHECK(ht.find("Bus: delivering; 2 messages waiting for this turn (1 in driver).") != std::string::npos);
+    CHECK(ht.find("Subagents: 2 free of 3") != std::string::npos);
+    CHECK(ht.find("Meter: context 40k/200k (20%); tokens 15.4k in (8k cached), 1.2k out; cost $0.42; quota 5h 0% left, 7d sonnet 60% left.") != std::string::npos);
+
+    // 0% quota refuses Codex adminStart without fallback, but Antigravity (`useG1Credits`) allows!
+    AdminStartCheckInput in;
+    in.is_requester_admin = true;
+    in.driver_down = true;
+    in.harness = Harness::Codex;
+    in.account_has_fallback = false;
+    in.quota = {MeterQuota{300, 100.0, ""}};
+    CHECK(can_admin_start(in).code() == st::Status::Code::Refused);
+
+    in.harness = Harness::Antigravity;
+    CHECK(can_admin_start(in).is_ok());
+
+    in.harness = Harness::Codex;
+    in.account_has_fallback = true;
+    CHECK(can_admin_start(in).is_ok());
+
+    std::printf("  PASS test_session_meter_and_nexus_health\n");
+}
+
+void test_credits_reset_at_hold_and_auto_wake() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "cred", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "srv1", "/srv", mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "10";
+    cfg.ai_name = "codex-ai";
+    cfg.harness = Harness::Mock;
+    cfg.account = "codex-acct";
+    cfg.binary = "/bin/mock";
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    CHECK(mgr->submit_prompt("10", "hello").is_ok());
+    // Report UsageLimit with reset_at = 2000s (2,000,000 ms).
+    {
+        proto::Error ue;
+        ue.cause = "Usage limit"; ue.fix = "Wait"; ue.turn = 1;
+        ue.code = proto::ErrorCode::UsageLimit; ue.resets_at = 2000ULL;
+        host.enqueue_stdout_all(proto::encode_driver_message(ue));
+    }
+    CHECK(mgr->poll_session("10", 0, 1000000ULL).is_ok());
+    CHECK(mgr->session("10")->credits.out());
+    CHECK(CreditsBook::until(*store, "codex-acct", 1000ULL) == 2000ULL);
+
+    // Before reset_at: automated wake refused (NothingSentWhileHeld) & reset wakeup fires nothing.
+    CHECK(mgr->send_automated_wake("10", "early-wake", 1500000ULL).code() == st::Status::Code::Refused);
+    CHECK(mgr->check_reset_auto_wakes(1999000ULL).empty());
+
+    // At now >= reset_at: hold lifts, CreditsBook expires, and session wakes automatically!
+    const auto woke = mgr->check_reset_auto_wakes(2000000ULL);
+    CHECK(woke.size() == 1 && woke[0] == "10");
+    CHECK(!mgr->session("10")->credits.out());
+    CHECK(mgr->session("10")->open_turn != 0);
+    CHECK(CreditsBook::until(*store, "codex-acct", 2000ULL) == 0);
+
+    std::printf("  PASS test_credits_reset_at_hold_and_auto_wake\n");
+}
+
+void test_one_turn_child_separation_and_ended_work_return() {
+    st::MemFs mem;
+    {
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "sess", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "guid-a", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "42";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->session("42")->global_id == "guid-a.42");
+
+        // Turn 1 opens; prompt 2 queues instead of overlapping (OneTurn).
+        std::uint64_t t1 = 0, t2 = 99;
+        CHECK(mgr->submit_prompt("42", "first", &t1).is_ok());
+        CHECK(t1 == 1 && mgr->session("42")->open_turn == 1);
+        CHECK(mgr->submit_prompt("42", "second", &t2).is_ok());
+        CHECK(t2 == 0 && mgr->session("42")->open_turn == 1 && mgr->session("42")->queue.size() == 1);
+        CHECK(!mgr->all_turns_quiet(Harness::Mock));
+
+        // Simulate abrupt server death while turn 1 is open and durable_live is TRUE!
+        store->abandon_lock_for_test();
+    }
+
+    // Reopen Store & DriverSessionManager: must detect durable_live/open_turn and record RETURNED notice!
+    mem.clean_reboot();
+    std::unique_ptr<st::Store> store2;
+    CHECK(st::Store::open(mem, "sess", st::OpenOptions{}, store2).is_ok());
+    MockProcessHost host2;
+    std::vector<std::string> seen_writes;
+    host2.set_reply_handler([&](std::string_view line) -> std::vector<std::string> {
+        seen_writes.emplace_back(line);
+        return {};
+    });
+    std::unique_ptr<DriverSessionManager> mgr2;
+    CHECK(DriverSessionManager::open(*store2, host2, "guid-a", "/srv", mgr2).is_ok());
+    const auto* snap = mgr2->session("42");
+    CHECK(snap != nullptr);
+    CHECK(snap->open_turn == 0 && snap->driver_down && snap->return_owed >= 1);
+
+    // Background child_agents between turns leave open_turn == 0 (`turn_open` separate from `child_count`).
+    CHECK(mgr2->admin_start("42", true, 1000).is_ok()); // Auto-dispatches queued "second" with RETURNED notice!
+    CHECK(seen_writes.size() == 1);
+    CHECK(seen_writes[0].find("RETURNED:") != std::string::npos);
+
+    // Second crash BEFORE Done(Ok) must keep return_owed & mark `(possibly repeated)` on next send!
+    CHECK(mgr2->handle_driver_crash("42", "killed mid turn").is_ok());
+    CHECK(mgr2->session("42")->return_owed >= 1);
+    CHECK(mgr2->admin_start("42", true, 2000).is_ok());
+    CHECK(mgr2->submit_prompt("42", "third").is_ok());
+    CHECK(seen_writes.back().find("possibly repeated") != std::string::npos);
+
+    // Explicit Done(Ok) confirms delivery and clears return_owed; background child stays non-turn.
+    host2.enqueue_stdout_all(proto::encode_driver_message(
+        proto::ChildAgents{1, {"bg-subagent"}}));
+    {
+        proto::Done dn;
+        dn.turn = mgr2->session("42")->open_turn; dn.outcome = proto::Outcome::Ok;
+        host2.enqueue_stdout_all(proto::encode_driver_message(dn));
+    }
+    CHECK(mgr2->poll_session("42", 0, 3000).is_ok());
+    CHECK(mgr2->session("42")->open_turn == 0);
+    CHECK(mgr2->session("42")->child_count == 1);
+    CHECK(mgr2->session("42")->return_owed == 0);
+    CHECK(mgr2->all_turns_quiet(Harness::Mock)); // Background child does NOT block quiet check!
+
+    std::printf("  PASS test_one_turn_child_separation_and_ended_work_return\n");
+}
+
+void test_harness_updater_pq_verify_canary_and_rollback() {
+    st::MemFs mem;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(mem, "upd", st::OpenOptions{}, store).is_ok());
+
+    std::array<std::uint8_t, kEd25519SeedBytes> ed_seed{};
+    ed_seed[0] = 0x11;
+    std::array<std::uint8_t, kEd25519PublicKeyBytes> ed_pk{};
+    std::array<std::uint8_t, kEd25519SecretKeyBytes> ed_sk{};
+    ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
+
+    std::array<std::uint8_t, kMlDsa65SeedBytes> pq_seed{};
+    pq_seed[0] = 0x22;
+    Bytes pq_pk, pq_sk;
+    CHECK(mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk).is_ok());
+    HybridTrustedKeys keys{Bytes(ed_pk.begin(), ed_pk.end()), pq_pk};
+
+    HarnessUpdaterEngine eng;
+    eng.use("claude", "/srv/bin/claude", "2.1.320");
+    // Unused harness ("muse") is never fetched or updated.
+    CHECK(!eng.is_used("muse"));
+    CHECK(eng.plan_next("muse", kUpdateDayMs, UpdatePolicy{}, true).kind == UpdateStep::Kind::None);
+
+    std::string active_binary = "2.1.320";
+    std::string backup_binary;
+    const Bytes v321{'c', 'l', 'i', '-', '3', '2', '1'};
+    const Bytes v322{'c', 'l', 'i', '-', '3', '2', '2'};
+    SignedReleaseManifest m321, m322;
+    CHECK(sign_release_manifest("claude", "2.1.321", "linux-x64", ByteSpan(v321), ed_sk, ByteSpan(pq_sk), m321).is_ok());
+    CHECK(sign_release_manifest("claude", "2.1.322", "linux-x64", ByteSpan(v322), ed_sk, ByteSpan(pq_sk), m322).is_ok());
+
+    UpdatePorts ports;
+    bool inject_classic_only = true;
+    bool canary_breaks = false;
+    ports.fetch_release = [&](const std::string&, const std::string& ver, Bytes& bin, SignedReleaseManifest& mf) {
+        if (ver == "2.1.321") {
+            bin = v321;
+            mf = m321;
+            if (inject_classic_only) mf.mldsa65_sig.clear();
+            return Status::ok();
+        }
+        bin = v322; mf = m322; return Status::ok();
+    };
+    ports.stage_backup_and_relink = [&](const std::string&, const std::string&, const std::string& from,
+                                        const std::string& to, ByteSpan, std::string& kept) {
+        backup_binary = from;
+        active_binary = to;
+        kept = "harness-keep/claude/" + from;
+        return Status::ok();
+    };
+    ports.restore_backup = [&](const std::string&, const std::string&) {
+        active_binary = backup_binary;
+        return Status::ok();
+    };
+    ports.run_canary = [&](const std::string&, const std::string&, std::vector<CanaryAiResult>& ais) {
+        ais.push_back(CanaryAiResult{"emma", !canary_breaks, canary_breaks ? "broken --check" : ""});
+        return Status::ok();
+    };
+
+    // 1. Refuse classic-only (no PQ signature) cleanly before touching active binary!
+    auto r1 = eng.apply_verified_update("claude", 1000, "2.1.321", keys, UpdatePolicy{}, true, ports);
+    CHECK(r1.end == UpdateResult::End::RefusedSignature && active_binary == "2.1.320");
+
+    // 2. Refuse swap when turn is active (`quiet == false`).
+    inject_classic_only = false;
+    auto r_busy = eng.apply_verified_update("claude", 1000, "2.1.321", keys, UpdatePolicy{}, false, ports);
+    CHECK(r_busy.end == UpdateResult::End::Nothing && active_binary == "2.1.320");
+
+    // 3. Broken canary on 2.1.321 triggers automatic rollback & BrokenOnce refusal.
+    canary_breaks = true;
+    auto r_fail = eng.apply_verified_update("claude", 2000, "2.1.321", keys, UpdatePolicy{}, true, ports);
+    CHECK(r_fail.end == UpdateResult::End::RolledBack);
+    CHECK(active_binary == "2.1.320");
+    CHECK(eng.book("claude")->refused_versions.count("2.1.321") == 1);
+
+    // Retrying 2.1.321 is skipped (`BrokenOnce`).
+    CHECK(eng.apply_verified_update("claude", 3000, "2.1.321", keys, UpdatePolicy{}, true, ports).end ==
+          UpdateResult::End::Kept);
+
+    // 4. Valid hybrid signature + passing canary promotes 2.1.322 and persists to app/store.
+    canary_breaks = false;
+    auto r_ok = eng.apply_verified_update("claude", 4000, "2.1.322", keys, UpdatePolicy{}, true, ports);
+    CHECK(r_ok.end == UpdateResult::End::Updated && active_binary == "2.1.322");
+    CHECK(eng.save_to_store(*store).is_ok());
+
+    HarnessUpdaterEngine eng2;
+    CHECK(eng2.load_from_store(*store).is_ok());
+    CHECK(eng2.book("claude")->installed_version == "2.1.322");
+    CHECK(eng2.book("claude")->refused_versions.count("2.1.321") == 1);
+
+    std::printf("  PASS test_harness_updater_pq_verify_canary_and_rollback\n");
+}
+
+void test_committed_head_instructions_and_memory_md() {
+    TempDir tmp("git");
+    const fs::path repo = tmp.path / "ai-home";
+    const fs::path server_home = tmp.path / "srv-home";
+    const fs::path mem_dir = server_home / ".nexus/server/ais/emma/memory";
+    fs::create_directories(repo);
+    fs::create_directories(mem_dir);
+
+    auto run_git_cmd = [&](const std::vector<std::string>& args) {
+        GitExecResult res;
+        CHECK(run_git_direct(repo.string(), args, res).is_ok());
+        CHECK(res.exit_status == 0);
+    };
+    run_git_cmd({"init"});
+    run_git_cmd({"config", "user.name", "Test"});
+    run_git_cmd({"config", "user.email", "test@example.com"});
+    write_text_file(repo / "README.md", "# Emma Home\nCommitted README.\n");
+    write_text_file(repo / "AGENTS.md", "COMMITTED_RULE_V1\n");
+    run_git_cmd({"add", "README.md", "AGENTS.md"});
+    run_git_cmd({"commit", "-m", "initial home"});
+
+    // Dirty the working-tree AGENTS.md without committing: MUST NEVER appear in read_committed_instructions!
+    write_text_file(repo / "AGENTS.md", "DIRTY_UNCOMMITTED_RULE_OVERRIDE\n");
+
+    CommittedInstructionsRequest req;
+    req.ai_name = "emma";
+    req.harness = "antigravity";
+    req.model = "gemini";
+    req.pronouns = "she/her";
+    req.home_repo_dir = repo.string();
+    req.prefix = "Prefix line.";
+    req.files = {"README.md", "AGENTS.md"};
+
+    CommittedInstructionsResult res;
+    CHECK(read_committed_instructions(req, res).is_ok());
+    CHECK(res.commit_sha.size() == 40);
+    CHECK(res.prompt_text.find("COMMITTED_RULE_V1") != std::string::npos);
+    CHECK(res.prompt_text.find("DIRTY_UNCOMMITTED_RULE_OVERRIDE") == std::string::npos);
+    CHECK(res.prompt_text.find("nova-config friend:") != std::string::npos);
+
+    // Test MEMORY.md safe read + path validation refusals.
+    write_text_file(mem_dir / "MEMORY.md", "Remember A2 store uses TXB2.");
+    std::string mem_txt;
+    CHECK(read_memory_markdown(mem_dir.string(), server_home.string(), {}, mem_txt).is_ok());
+    CHECK(mem_txt.find("TXB2") != std::string::npos);
+
+    CHECK(!validate_memory_dir("/", server_home.string(), {}).is_ok());
+    CHECK(!validate_memory_dir(server_home.string() + "/.ssh", server_home.string(), {}).is_ok());
+    CHECK(!validate_memory_dir(server_home.string() + "/.nexus/other", server_home.string(), {}).is_ok());
+    CHECK(!validate_memory_dir(mem_dir.string(), server_home.string(), {mem_dir.string()}).is_ok());
+
+    const std::string full = compose_startup_context(Harness::Antigravity, res.prompt_text, mem_txt,
+                                                     "/proj", true, true);
+    CHECK(full.find("# MEMORY.md") != std::string::npos);
+    CHECK(full.find("invoke_subagent") != std::string::npos);
+
+    std::printf("  PASS test_committed_head_instructions_and_memory_md\n");
+}
+
+void test_real_os_subprocess_cli() {
+    TempDir tmp("subproc");
+    const fs::path store_dir = tmp.path / "store";
+    fs::create_directories(store_dir);
+
+    auto os_fs = st::make_os_fs();
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(*os_fs, store_dir.string(), st::OpenOptions{}, store).is_ok());
+
+    auto host = make_os_process_host();
+    CHECK(host != nullptr);
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, *host, "real-guid", tmp.path.string(), mgr).is_ok());
+
+    const fs::path acp_home = tmp.path / "agy-real";
+    fs::create_directories(acp_home);
+
+    SessionConfig cfg;
+    cfg.session_id = "1";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Antigravity;
+    cfg.binary = FAKE_VENDOR_CLI_PATH;
+    cfg.account_home = acp_home.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->start_driver("1").is_ok());
+
+    CHECK(mgr->submit_prompt("1", "real subprocess ping").is_ok());
+    for (int i = 0; i < 50 && mgr->session("1")->open_turn != 0; ++i) {
+        CHECK(mgr->poll_session("1", 50, static_cast<std::uint64_t>(1000 + i)).is_ok());
+    }
+    CHECK(mgr->session("1")->open_turn == 0);
+    CHECK(mgr->session("1")->vendor_session_id == "fake-acp-sid-1");
+
+    // Verify canary runner works against compiled fake_vendor_cli --check!
+    HarnessLaunchOptions ck;
+    ck.harness = Harness::Mock;
+    ck.binary = FAKE_VENDOR_CLI_PATH;
+    ck.check = true;
+    ck.wall.cwd = tmp.path.string();
+    HarnessLaunchSpec cks;
+    CHECK(build_launch_spec(ck, cks).is_ok());
+    std::unique_ptr<ProcessHandle> cp;
+    CHECK(host->spawn(cks, {}, cp).is_ok());
+    std::vector<std::string> lines, collected;
+    bool eof = false;
+    for (int i = 0; i < 40 && !eof; ++i) {
+        CHECK(cp->read_lines(50, lines, eof).is_ok());
+        collected.insert(collected.end(), lines.begin(), lines.end());
+    }
+    CHECK(collected.size() >= 2);
+    proto::DriverMessage m1, m2;
+    CHECK(proto::decode_driver_message(collected[0], m1).is_ok() && std::holds_alternative<proto::Hello>(m1));
+    CHECK(proto::decode_driver_message(collected[1], m2).is_ok() && std::holds_alternative<proto::Ready>(m2));
+
+    std::printf("  PASS test_real_os_subprocess_cli\n");
+}
+
+
+std::string test_b64_encode(const std::vector<std::uint8_t>& bytes) {
+    static constexpr char kAlpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((bytes.size() + 2u) / 3u) * 4u);
+    for (std::size_t i = 0; i < bytes.size(); i += 3u) {
+        const std::uint32_t b0 = bytes[i];
+        const bool has1 = (i + 1u < bytes.size());
+        const bool has2 = (i + 2u < bytes.size());
+        const std::uint32_t b1 = has1 ? bytes[i + 1u] : 0u;
+        const std::uint32_t b2 = has2 ? bytes[i + 2u] : 0u;
+        const std::uint32_t n = (b0 << 16) | (b1 << 8) | b2;
+        out.push_back(kAlpha[(n >> 18) & 63u]);
+        out.push_back(kAlpha[(n >> 12) & 63u]);
+        out.push_back(has1 ? kAlpha[(n >> 6) & 63u] : '=');
+        out.push_back(has2 ? kAlpha[n & 63u] : '=');
+    }
+    return out;
+}
+
+void write_bytes_file(const fs::path& file, const std::vector<std::uint8_t>& data) {
+    fs::create_directories(file.parent_path());
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    CHECK(static_cast<bool>(out));
+    if (!data.empty()) {
+        out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    }
+    CHECK(static_cast<bool>(out));
+}
+
+std::vector<std::uint8_t> read_bytes_file(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    CHECK(static_cast<bool>(in));
+    return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::vector<std::uint8_t> make_png(std::uint32_t w, std::uint32_t h) {
+    auto push_be32 = [](std::vector<std::uint8_t>& v, std::uint32_t x) {
+        v.push_back(static_cast<std::uint8_t>((x >> 24) & 0xFFu));
+        v.push_back(static_cast<std::uint8_t>((x >> 16) & 0xFFu));
+        v.push_back(static_cast<std::uint8_t>((x >> 8) & 0xFFu));
+        v.push_back(static_cast<std::uint8_t>(x & 0xFFu));
+    };
+    std::vector<std::uint8_t> out = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    push_be32(out, 13u);
+    out.insert(out.end(), {'I', 'H', 'D', 'R'});
+    push_be32(out, w);
+    push_be32(out, h);
+    out.insert(out.end(), {8, 2, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82});
+    return out;
+}
+
+void test_codex_generated_image_staging_and_adapter() {
+    TempDir tmp("codeximg");
+    const std::vector<std::uint8_t> png_1x1 = make_png(1, 1);
+    const std::vector<std::uint8_t> png_2x2 = make_png(2, 2);
+    const std::vector<std::uint8_t> gif_1x1 = {
+        'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, '!', 0xF9, 4, 1, 0, 0, 0, 0,
+        ',', 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 'D', 1, 0, ';',
+    };
+    const std::vector<std::uint8_t> jpeg_1x1 = {
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
+    };
+    const std::vector<std::uint8_t> webp_vp8x = {
+        'R', 'I', 'F', 'F', 0x20, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'X',
+        0,   0,   0,   0,   0,    0, 0, 0, 9,   0,   0,   9,   0,   0,
+    };
+    const std::string png_1x1_b64 = test_b64_encode(png_1x1);
+    const std::string png_2x2_b64 = test_b64_encode(png_2x2);
+
+    const fs::path home = tmp.path / "acct";
+    const fs::path codex_gen = home / ".codex" / "generated_images" / "provider-session";
+    const fs::path gen_file = codex_gen / "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3.png";
+    write_bytes_file(gen_file, png_1x1);
+
+    const fs::path cwd = tmp.path / "workspace";
+    fs::create_directories(cwd);
+    std::string real_cwd;
+    CHECK(posix_realpath(cwd.string(), real_cwd).is_ok());
+
+    // 1. Authentic codex app-server wire flow: item/started -> item/completed -> agentMessage -> turn/completed.
+    HarnessAdapter adapter(Harness::Codex);
+    adapter.set_image_scope(CodexImageScope{cwd.string(), home.string(), {}});
+
+    auto make_img_line = [](const char* method, const std::string& id, const std::string& status,
+                            const std::string& prompt, const std::string& saved, const std::string& b64,
+                            bool fail_obj = false) {
+        JsonValue item = JsonValue::object();
+        (*item.as_object_mut())["type"] = "imageGeneration";
+        (*item.as_object_mut())["id"] = id;
+        (*item.as_object_mut())["status"] = status;
+        (*item.as_object_mut())["revisedPrompt"] = prompt;
+        (*item.as_object_mut())["result"] = b64;
+        (*item.as_object_mut())["failure"] = fail_obj ? JsonValue("quota") : JsonValue(nullptr);
+        if (!saved.empty()) (*item.as_object_mut())["savedPath"] = saved;
+
+        JsonValue params = JsonValue::object();
+        (*params.as_object_mut())["threadId"] = "provider-session";
+        (*params.as_object_mut())["turnId"] = "t1";
+        (*params.as_object_mut())["item"] = std::move(item);
+
+        JsonValue root = JsonValue::object();
+        (*root.as_object_mut())["method"] = method;
+        (*root.as_object_mut())["params"] = std::move(params);
+        return root.dump();
+    };
+
+    std::vector<proto::DriverMessage> collected;
+    auto feed = [&](const std::string& ln) {
+        std::vector<proto::DriverMessage> evs;
+        CHECK(adapter.feed_vendor_line(ln, 1, evs).is_ok());
+        for (auto& ev : evs) collected.push_back(std::move(ev));
+    };
+
+    feed(R"({"method":"turn/started","params":{"turn":{"id":"t1"}}})");
+    feed(make_img_line("item/started", "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3", "in_progress", "", "", ""));
+    const std::string completed_line = make_img_line(
+        "item/completed", "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3", "completed", "a poster", gen_file.string(),
+        png_1x1_b64);
+    feed(completed_line);
+    // Duplicate item/completed and different item id pointing to exact same savedPath are deduped.
+    feed(completed_line);
+    feed(make_img_line("item/completed", "exec-dup-path", "completed", "a poster", gen_file.string(), png_1x1_b64));
+    feed(R"({"method":"item/agentMessage/delta","params":{"delta":"Done."}})");
+    {
+        JsonValue item = JsonValue::object();
+        (*item.as_object_mut())["type"] = "imageGeneration";
+        (*item.as_object_mut())["id"] = "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3";
+        (*item.as_object_mut())["status"] = "completed";
+        (*item.as_object_mut())["revisedPrompt"] = "a poster";
+        (*item.as_object_mut())["savedPath"] = gen_file.string();
+
+        JsonValue items = JsonValue::array();
+        std::get<JsonValue::Array>(items.data).push_back(std::move(item));
+        JsonValue turn_obj = JsonValue::object();
+        (*turn_obj.as_object_mut())["id"] = "t1";
+        (*turn_obj.as_object_mut())["status"] = "completed";
+        (*turn_obj.as_object_mut())["items"] = std::move(items);
+        JsonValue params = JsonValue::object();
+        (*params.as_object_mut())["threadId"] = "provider-session";
+        (*params.as_object_mut())["turn"] = std::move(turn_obj);
+        JsonValue root = JsonValue::object();
+        (*root.as_object_mut())["method"] = "turn/completed";
+        (*root.as_object_mut())["params"] = std::move(params);
+        feed(root.dump());
+    }
+
+    const fs::path expected_staged =
+        fs::path(real_cwd) / "incoming" / "generated" / "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3.png";
+    CHECK(collected.size() == 5u);
+    CHECK(std::holds_alternative<proto::Text>(collected[0]));
+    CHECK(std::get<proto::Text>(collected[0]).delta ==
+          ("![a poster](" + expected_staged.generic_string() + ")"));
+    CHECK(std::holds_alternative<proto::TextEnd>(collected[1]));
+    CHECK(std::holds_alternative<proto::Text>(collected[2]));
+    CHECK(std::get<proto::Text>(collected[2]).delta == "Done.");
+    CHECK(std::holds_alternative<proto::TextEnd>(collected[3]));
+    CHECK(std::holds_alternative<proto::Done>(collected[4]));
+    CHECK(std::get<proto::Done>(collected[4]).outcome == proto::Outcome::Ok);
+    CHECK(read_bytes_file(expected_staged) == png_1x1);
+#if !defined(_WIN32)
+    {
+        struct stat st_out{};
+        CHECK(::lstat(expected_staged.c_str(), &st_out) == 0);
+        CHECK((st_out.st_mode & 0777) == 0644);
+        CHECK(st_out.st_nlink == 1);
+    }
+#endif
+
+    // 2. Fallback item in turn/completed items flushes open text block before Done, and maps turn.status cleanly.
+    collected.clear();
+    feed(R"({"method":"turn/started","params":{"turn":{"id":"t2"}}})");
+    feed(R"({"method":"item/agentMessage/delta","params":{"delta":"Rendered:"}})");
+    {
+        JsonValue item = JsonValue::object();
+        (*item.as_object_mut())["type"] = "imageGeneration";
+        (*item.as_object_mut())["id"] = "fallback-1";
+        (*item.as_object_mut())["status"] = "completed";
+        (*item.as_object_mut())["revisedPrompt"] = "late poster";
+        (*item.as_object_mut())["result"] = png_2x2_b64;
+
+        JsonValue items = JsonValue::array();
+        std::get<JsonValue::Array>(items.data).push_back(std::move(item));
+        JsonValue turn_obj = JsonValue::object();
+        (*turn_obj.as_object_mut())["id"] = "t2";
+        (*turn_obj.as_object_mut())["status"] = "failed";
+        (*turn_obj.as_object_mut())["items"] = std::move(items);
+        JsonValue params = JsonValue::object();
+        (*params.as_object_mut())["turn"] = std::move(turn_obj);
+        JsonValue root = JsonValue::object();
+        (*root.as_object_mut())["method"] = "turn/completed";
+        (*root.as_object_mut())["params"] = std::move(params);
+        feed(root.dump());
+    }
+    CHECK(collected.size() == 5u);
+    CHECK(std::get<proto::Text>(collected[0]).delta == "Rendered:");
+    CHECK(std::holds_alternative<proto::TextEnd>(collected[1]));
+    CHECK(std::get<proto::Text>(collected[2]).delta.find("incoming/generated/fallback-1.png") != std::string::npos);
+    CHECK(std::holds_alternative<proto::TextEnd>(collected[3]));
+    CHECK(std::get<proto::Done>(collected[4]).outcome == proto::Outcome::Error);
+
+    // 3. Preserve clean non-hidden cwd path vs hidden .codex/ dir staging vs keep_out refusal.
+    const fs::path direct = cwd / "outputs" / "direct.png";
+    write_bytes_file(direct, png_1x1);
+    const fs::path hidden_cwd = cwd / ".codex" / "hidden.png";
+    write_bytes_file(hidden_cwd, png_1x1);
+    const fs::path kept_out_dir = cwd / "kept-out";
+    const fs::path kept_out_img = kept_out_dir / "secret.png";
+    write_bytes_file(kept_out_img, png_1x1);
+
+    CodexTurnImages handler;
+    const CodexImageScope scope{cwd.string(), home.string(), {kept_out_dir.string()}};
+
+    auto item_obj = [](const std::string& id, const std::string& status, const std::string& saved,
+                       const std::string& result, const std::string& prompt = "") {
+        JsonValue it = JsonValue::object();
+        (*it.as_object_mut())["type"] = "imageGeneration";
+        (*it.as_object_mut())["id"] = id;
+        (*it.as_object_mut())["status"] = status;
+        (*it.as_object_mut())["savedPath"] = saved;
+        (*it.as_object_mut())["result"] = result;
+        if (!prompt.empty()) (*it.as_object_mut())["revisedPrompt"] = prompt;
+        return it;
+    };
+
+    std::string real_direct;
+    CHECK(posix_realpath(direct.string(), real_direct).is_ok());
+    const auto md_direct = handler.handle_item(item_obj("d1", "completed", direct.string(), "", "keep"), scope);
+    CHECK(md_direct.has_value() && *md_direct == ("![keep](" + real_direct + ")"));
+
+    const auto md_hidden = handler.handle_item(item_obj("h1", "completed", hidden_cwd.string(), "", "hid"), scope);
+    CHECK(md_hidden.has_value());
+    CHECK(md_hidden->find("incoming/generated/hidden.png") != std::string::npos);
+
+    CHECK(!handler.handle_item(item_obj("k1", "completed", kept_out_img.string(), "", "ko"), scope).has_value());
+
+    // 4. Hardlinks, outside paths, traversal, SVG, oversize, corrupt dimensions, and symlinks refused.
+    const fs::path outside = tmp.path / "outside.png";
+    write_bytes_file(outside, png_1x1);
+    const fs::path hard = codex_gen / "hard.png";
+    std::error_code ec;
+    fs::create_hard_link(outside, hard, ec);
+    if (!ec) {
+        CHECK(!handler.handle_item(item_obj("hl1", "completed", hard.string(), ""), scope).has_value());
+    }
+    CHECK(!handler.handle_item(item_obj("out1", "completed", outside.string(), ""), scope).has_value());
+    CHECK(!handler.handle_item(item_obj("tr1", "completed", (codex_gen / "../../outside.png").string(), ""), scope)
+               .has_value());
+#if !defined(_WIN32)
+    {
+        const fs::path sym_out = codex_gen / "sym-out.png";
+        fs::create_symlink(outside, sym_out);
+        CHECK(!handler.handle_item(item_obj("sy1", "completed", sym_out.string(), ""), scope).has_value());
+
+        const fs::path sym_in = cwd / "sym-in.png";
+        fs::create_symlink(direct, sym_in);
+        CHECK(!handler.handle_item(item_obj("sy2", "completed", sym_in.string(), ""), scope).has_value());
+
+        const fs::path sym_cwd = tmp.path / "sym-incoming-cwd";
+        const fs::path outside_inc = tmp.path / "outside-inc";
+        fs::create_directories(sym_cwd);
+        fs::create_directories(outside_inc);
+        fs::create_symlink(outside_inc, sym_cwd / "incoming");
+        CHECK(!handler.handle_item(item_obj("sy3", "completed", "", png_1x1_b64),
+                                   CodexImageScope{sym_cwd.string(), home.string(), {}}).has_value());
+        CHECK(!fs::exists(outside_inc / "generated"));
+    }
+#endif
+
+    const std::string svg_b64 = test_b64_encode({'<', 's', 'v', 'g', '/', '>'});
+    CHECK(!handler.handle_item(item_obj("bad1", "completed", "", svg_b64), scope).has_value());
+    CHECK(!handler.handle_item(item_obj("bad2", "completed", "", "data:image/svg+xml;base64," + svg_b64), scope)
+               .has_value());
+    CHECK(!handler.handle_item(item_obj("bad3", "completed", "", "not-base64!!!"), scope).has_value());
+    const std::vector<std::uint8_t> huge_png = make_png(9000u, 100u);
+    CHECK(!handler.handle_item(item_obj("bad4", "completed", "", test_b64_encode(huge_png)), scope).has_value());
+    const std::string oversize_b64(((kMaxGeneratedImageBytes + 4u) / 3u) * 4u + 8u, 'A');
+    CHECK(!handler.handle_item(item_obj("bad5", "completed", "", oversize_b64), scope).has_value());
+    CHECK(!handler.handle_item(item_obj("bad6", "in_progress", "", png_1x1_b64), scope).has_value());
+    CHECK(!handler.handle_item(item_obj("bad7", "failed", "", png_1x1_b64), scope).has_value());
+    {
+        JsonValue f = item_obj("bad8", "completed", "", png_1x1_b64);
+        (*f.as_object_mut())["failure"] = JsonValue("denied");
+        CHECK(!handler.handle_item(f, scope).has_value());
+    }
+
+    // 5. Spaces/parens in cwd, JPEG/GIF/WebP formats, collision hash suffix, and alt-text sanitization.
+    const fs::path space_cwd = tmp.path / "my work (2)";
+    fs::create_directories(space_cwd);
+    const CodexImageScope space_scope{space_cwd.string(), home.string(), {}};
+
+    const auto md_jpg =
+        handler.handle_item(item_obj("fmt1", "completed", "/bad/photo.txt", test_b64_encode(jpeg_1x1),
+                                     "A [poster]\nwith `bad` (parens) <tags>"),
+                            space_scope);
+    CHECK(md_jpg.has_value());
+    CHECK(md_jpg->rfind("![A poster with bad parens tags](<", 0) == 0);
+    CHECK(md_jpg->find("/incoming/generated/photo.txt.jpg>)") != std::string::npos);
+
+    const auto md_gif = handler.handle_item(
+        item_obj("fmt2", "completed", "", "data:image/gif;base64," + test_b64_encode(gif_1x1),
+                 std::string(100, 'x')),
+        space_scope);
+    CHECK(md_gif.has_value());
+    CHECK(md_gif->find("\xe2\x80\xa6](<") != std::string::npos);
+    CHECK(md_gif->find("/incoming/generated/fmt2.gif>)") != std::string::npos);
+
+    const auto md_webp = handler.handle_item(
+        item_obj("fmt3", "completed", "", "DATA:IMAGE/WEBP;BASE64," + test_b64_encode(webp_vp8x), ""),
+        space_scope);
+    CHECK(md_webp.has_value());
+    CHECK(md_webp->rfind("![Generated image](<", 0) == 0);
+    CHECK(md_webp->find("/incoming/generated/fmt3.webp>)") != std::string::npos);
+
+    // Collision handling: same basename with different content appends SHA-256 prefix without clobbering.
+    const auto md_col1 = handler.handle_item(
+        item_obj("col1", "completed", "/tmp/poster.png", png_1x1_b64, "c1"), space_scope);
+    const auto md_col_same = handler.handle_item(
+        item_obj("col2", "completed", "/tmp/poster.png", png_1x1_b64, "c2"), space_scope);
+    const auto md_col_diff = handler.handle_item(
+        item_obj("col3", "completed", "/tmp/poster.png", png_2x2_b64, "c3"), space_scope);
+    CHECK(md_col1.has_value() && md_col1->find("/incoming/generated/poster.png>)") != std::string::npos);
+    CHECK(md_col_same.has_value() && md_col_same->find("/incoming/generated/poster.png>)") != std::string::npos);
+    CHECK(md_col_diff.has_value() && md_col_diff->find("/incoming/generated/poster-") != std::string::npos);
+    CHECK(md_col_diff->find("/incoming/generated/poster.png>)") == std::string::npos);
+
+    // 6. DriverSessionManager end-to-end scope wiring through poll_session().
+    const fs::path store_dir = tmp.path / "store";
+    fs::create_directories(store_dir);
+    auto os_fs = st::make_os_fs();
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(*os_fs, store_dir.string(), st::OpenOptions{}, store).is_ok());
+
+    const fs::path mgr_img = codex_gen / "mgr-exec.png";
+    write_bytes_file(mgr_img, png_1x1);
+
+    MockProcessHost mock_host([&](std::string_view line) -> std::vector<std::string> {
+        if (line.find("\"thread/start\"") != std::string_view::npos) {
+            return {R"({"id":2,"result":{"thread":{"id":"thr-mgr"}}})"};
+        }
+        if (line.find("\"turn/start\"") != std::string_view::npos) {
+            JsonValue item = JsonValue::object();
+            (*item.as_object_mut())["type"] = "imageGeneration";
+            (*item.as_object_mut())["id"] = "mgr-exec";
+            (*item.as_object_mut())["status"] = "completed";
+            (*item.as_object_mut())["revisedPrompt"] = "wired";
+            (*item.as_object_mut())["savedPath"] = mgr_img.string();
+
+            JsonValue ip = JsonValue::object();
+            (*ip.as_object_mut())["threadId"] = "thr-mgr";
+            (*ip.as_object_mut())["item"] = std::move(item);
+            JsonValue ev_item = JsonValue::object();
+            (*ev_item.as_object_mut())["method"] = "item/completed";
+            (*ev_item.as_object_mut())["params"] = std::move(ip);
+
+            return {
+                R"({"method":"turn/started","params":{"turn":{"id":"t1"}}})",
+                ev_item.dump(),
+                R"({"method":"turn/completed","params":{"threadId":"thr-mgr","turn":{"id":"t1","status":"completed"}}})",
+            };
+        }
+        return {};
+    });
+
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, mock_host, "g-codex", tmp.path.string(), mgr).is_ok());
+    SessionConfig sc;
+    sc.session_id = "codex-1";
+    sc.ai_name = "stella";
+    sc.harness = Harness::Codex;
+    sc.binary = "/bin/codex";
+    sc.account_home = home.string();
+    sc.project_dir = cwd.string();
+    sc.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(sc).is_ok());
+    CHECK(mgr->submit_prompt("codex-1", "make a poster").is_ok());
+    CHECK(mgr->poll_session("codex-1", 0, 1000).is_ok());
+    CHECK(mgr->session("codex-1")->open_turn == 0);
+    const fs::path expected_mgr_staged = fs::path(real_cwd) / "incoming" / "generated" / "mgr-exec.png";
+    CHECK(fs::exists(expected_mgr_staged));
+    CHECK(read_bytes_file(expected_mgr_staged) == png_1x1);
+
+    std::printf("  PASS test_codex_generated_image_staging_and_adapter\n");
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    bool run_unit = true;
+    bool run_func = true;
+    if (argc > 1) {
+        if (std::strcmp(argv[1], "--unit") == 0) run_func = false;
+        else if (std::strcmp(argv[1], "--functional") == 0) run_unit = false;
+    }
+
+    if (run_unit) {
+        std::printf("Running app_drivers unit tests:\n");
+        test_json_parser_and_protocol();
+        test_pq_hybrid_ed25519_and_mldsa65();
+        test_antigravity_settings_and_worker_eager_fix();
+        test_all_five_harness_wall_and_launch_specs();
+        test_harness_adapters_and_catalog_sweep();
+        test_session_meter_and_nexus_health();
+        test_credits_reset_at_hold_and_auto_wake();
+        test_one_turn_child_separation_and_ended_work_return();
+        test_harness_updater_pq_verify_canary_and_rollback();
+        test_committed_head_instructions_and_memory_md();
+        test_codex_generated_image_staging_and_adapter();
+    }
+    if (run_func) {
+        std::printf("Running app_drivers functional tests:\n");
+        test_real_os_subprocess_cli();
+    }
+
+    CHECK(g_checks.load() > 0);
+    std::printf("ALL PASSED (%d assertions)\n", g_checks.load());
+    return 0;
+}

@@ -1,0 +1,85 @@
+# Engine Layer A8: Native C++ Drivers & Sessions (docs/design/nexus-2-layers.md, "A8 Drivers and sessions").
+# Standalone, fast-building C++17 static library linking Engine Layer A2 (app/store):
+# zero UI, zero Prax, zero Python, zero Node/TypeScript, zero OpenSSL libcrypto.
+cmake_minimum_required(VERSION 3.20)
+project(nexus_app_drivers LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(CMAKE_CROSSCOMPILING)
+    set(tests_default OFF)
+else()
+    set(tests_default ON)
+endif()
+option(APP_DRIVERS_TESTS "Build and register app/drivers unit and functional tests" ${tests_default})
+option(APP_DRIVERS_MODELS "Register app/drivers TLA+ model and trace checks (requires java and TLA2TOOLS_JAR)" OFF)
+option(APP_DRIVERS_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
+
+if(MSVC)
+    set(app_drivers_warnings /W4 /WX /permissive- /utf-8)
+else()
+    set(app_drivers_warnings -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+if(NOT TARGET nexus_app_store)
+    set(APP_STORE_TESTS OFF CACHE BOOL "" FORCE)
+    set(APP_STORE_MODELS OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../store" "${CMAKE_CURRENT_BINARY_DIR}/store" EXCLUDE_FROM_ALL)
+endif()
+
+if(WIN32)
+    set(drivers_os_process process_win32.cpp)
+else()
+    set(drivers_os_process process_posix.cpp)
+endif()
+
+add_library(nexus_app_drivers STATIC
+    status.h
+    json.h
+    json.cpp
+    protocol.h
+    protocol.cpp
+    pq_sign.h
+    pq_sign.cpp
+    meter.h
+    meter.cpp
+    wall_spec.h
+    wall_spec.cpp
+    memory_loader.h
+    memory_loader.cpp
+    codex_images.h
+    codex_images.cpp
+    adapters.h
+    adapters.cpp
+    credits.h
+    credits.cpp
+    harness_update.h
+    harness_update.cpp
+    process.h
+    process_mock.cpp
+    ${drivers_os_process}
+    sessions.h
+    sessions.cpp
+)
+target_include_directories(nexus_app_drivers PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nexus_app_drivers PUBLIC nexus_app_store)
+target_compile_options(nexus_app_drivers PRIVATE ${app_drivers_warnings})
+
+include(cmake/app_drivers_inputs.cmake)
+app_drivers_check_sources("${CMAKE_CURRENT_SOURCE_DIR}")
+app_drivers_check_link_libraries(nexus_app_drivers)
+
+add_executable(app_drivers_probe tests/probe.cpp)
+target_link_libraries(app_drivers_probe PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_probe PRIVATE ${app_drivers_warnings})
+app_drivers_add_inputs_check(app_drivers_probe)
+
+if(APP_DRIVERS_TESTS OR APP_DRIVERS_MODELS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+if(APP_DRIVERS_MODELS)
+    add_subdirectory(models)
+endif()
