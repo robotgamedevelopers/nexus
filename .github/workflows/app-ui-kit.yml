@@ -158,7 +158,7 @@ jobs:
           set -euo pipefail
           build="${NEXUS_BUILD//\\//}"
           bash .github/source-times.sh own "$build/.nexus-ci-times"
-      - name: Configure, build, verify inputs, and run app/ui_kit tests + bench
+      - name: Configure app/ui_kit
         env:
           COMPILER: ${{ matrix.compiler }}
         run: |
@@ -169,8 +169,14 @@ jobs:
             -DAPP_UI_KIT_MODELS=OFF `
             -DNEXUS_STARLARK_CARGO_OFFLINE=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
+      - name: Build and verify inputs
+        run: |
+          $ErrorActionPreference = 'Stop'
           cmake --build "$env:NEXUS_BUILD" --config Release --parallel -- /m
           if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+      - name: Run app/ui_kit tests and bench
+        run: |
+          $ErrorActionPreference = 'Stop'
           & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -C Release -j 4 --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
