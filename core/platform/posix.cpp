@@ -555,21 +555,16 @@ Status Lock::try_acquire(const std::string& path, Lock& out) {
         return refuse(Code::busy, 0, call + ": held" + (who.empty() ? std::string() : " by process " + who));
     }
     const std::string pid = std::to_string(::getpid()) + "\n";
-    int trc;
+    int trc = 0;
     while ((trc = ::ftruncate(fd, 0)) != 0 && errno == EINTR) {}
-    const int trunc_err = errno;
+    const int trunc_err = (trc != 0) ? errno : 0;
+    if (trc != 0 && trunc_err != ENOSPC && trunc_err != EDQUOT) return from_errno(call + ": write the holder's process id");
     ssize_t pw = 0;
-    int write_err = 0;
-    if (trc == 0 || trunc_err == ENOSPC || trunc_err == EDQUOT) {
-        while ((pw = ::pwrite(fd, pid.data(), pid.size(), 0)) < 0 && errno == EINTR) {}
-        write_err = errno;
-    } else {
+    while ((pw = ::pwrite(fd, pid.data(), pid.size(), 0)) < 0 && errno == EINTR) {}
+    const int wr_err = (pw < 0) ? errno : EIO;
+    if (pw != static_cast<ssize_t>(pid.size()) && wr_err != ENOSPC && wr_err != EDQUOT && trunc_err != ENOSPC && trunc_err != EDQUOT) {
+        errno = wr_err;
         return from_errno(call + ": write the holder's process id");
-    }
-    if ((trc == 0 && pw != static_cast<ssize_t>(pid.size())) && write_err != ENOSPC && write_err != EDQUOT) {
-        errno = write_err;
-        return from_errno(call + ": write the holder's process id");
-    }
     }
     out.release();
     out.file_ = std::move(file);
@@ -918,26 +913,16 @@ Status Process::wait(ExitStatus& status) {
 
 Status Process::kill_group() {
     if (!running()) return refuse(Code::closed, 0, "kill group " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
-    // Kill the direct child first (covers one that left the group and stops it forking more descendants), then signal
-    // the group. On macOS/XNU, a single kill(-pgid, SIGKILL) can race a grandchild mid-fork(), and kill(-pgid, SIGKILL)
-    // returns EPERM only when no live member remains (only zombie pid_) or while pid_ is mid-exit (P_LEXIT); drain until
-    // ESRCH or confirmed SZOMB with EPERM re-verified.
-    if (::kill(static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) {
-        return from_errno("kill process " + std::to_string(pid_));
-    }
+    if (::kill(static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) return from_errno("kill process " + std::to_string(pid_));
 #if defined(__APPLE__)
-    const struct timespec pause = {0, 100000};  // 100 us
+    const struct timespec pause = {0, 100000};
     for (int attempt = 0; attempt < 2000; ++attempt) {
-        if (::kill(-static_cast<pid_t>(pid_), SIGKILL) == 0) {
-            ::nanosleep(&pause, nullptr);
-            continue;
-        }
+        if (::kill(-static_cast<pid_t>(pid_), SIGKILL) == 0) { ::nanosleep(&pause, nullptr); continue; }
         int err = errno;
         if (err == ESRCH) return Status{};
         if (err != EPERM) return refuse(code_for(err), err, "kill group " + std::to_string(pid_));
         siginfo_t si = {};
-        if (::waitid(P_PID, static_cast<id_t>(pid_), &si, WEXITED | WNOHANG | WNOWAIT) == 0 &&
-            si.si_pid == static_cast<pid_t>(pid_)) {
+        if (::waitid(P_PID, static_cast<id_t>(pid_), &si, WEXITED | WNOHANG | WNOWAIT) == 0 && si.si_pid == static_cast<pid_t>(pid_)) {
             if (::kill(-static_cast<pid_t>(pid_), SIGKILL) == 0) { ::nanosleep(&pause, nullptr); continue; }
             if (errno == ESRCH || errno == EPERM) return Status{};
             return from_errno("kill group " + std::to_string(pid_));
@@ -946,9 +931,7 @@ Status Process::kill_group() {
     }
     return refuse(Code::os, ETIMEDOUT, "kill group " + std::to_string(pid_) + ": group members remained alive");
 #else
-    if (::kill(-static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) {
-        return from_errno("kill group " + std::to_string(pid_));
-    }
+    if (::kill(-static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) return from_errno("kill group " + std::to_string(pid_));
     ::kill(-static_cast<pid_t>(pid_), SIGKILL);
     return Status{};
 #endif
@@ -1235,38 +1218,28 @@ Status recv_with_cmsg(const char* op, int fd, void* data, std::size_t capacity, 
 
 void ensure_nosigpipe(int fd) {
 #if defined(SO_NOSIGPIPE)
-    int one = 1;
-    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+    int one = 1; ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #else
     (void)fd;
 #endif
 }
-
 ssize_t write_no_sigpipe(int fd, const void* buf, std::size_t len) {
     struct sigaction act {};
     if (::sigaction(SIGPIPE, nullptr, &act) == 0 && act.sa_handler != SIG_DFL) return ::write(fd, buf, len);
-    sigset_t pipe_set, old_mask, pending_before;
-    sigemptyset(&pipe_set);
-    sigaddset(&pipe_set, SIGPIPE);
-    ::sigpending(&pending_before);
+    sigset_t pipe_set, old_mask, pending_before, pending_after;
+    sigemptyset(&pipe_set); sigaddset(&pipe_set, SIGPIPE); ::sigpending(&pending_before);
     if (::pthread_sigmask(SIG_BLOCK, &pipe_set, &old_mask) != 0) return ::write(fd, buf, len);
-    ssize_t n = ::write(fd, buf, len);
-    int err = errno;
-    if (n < 0 && err == EPIPE && !sigismember(&old_mask, SIGPIPE) && !sigismember(&pending_before, SIGPIPE)) {
-        sigset_t pending_after;
-        if (::sigpending(&pending_after) == 0 && sigismember(&pending_after, SIGPIPE)) {
+    ssize_t n = ::write(fd, buf, len); int err = errno;
+    if (n < 0 && err == EPIPE && !sigismember(&old_mask, SIGPIPE) && !sigismember(&pending_before, SIGPIPE) &&
+        ::sigpending(&pending_after) == 0 && sigismember(&pending_after, SIGPIPE)) {
 #if defined(__linux__) || defined(__FreeBSD__)
-            const struct timespec zero = {0, 0};
-            while (::sigtimedwait(&pipe_set, nullptr, &zero) < 0 && errno == EINTR) {}
+        const struct timespec zero = {0, 0};
+        while (::sigtimedwait(&pipe_set, nullptr, &zero) < 0 && errno == EINTR) {}
 #else
-            int sig = 0;
-            ::sigwait(&pipe_set, &sig);
+        int sig = 0; ::sigwait(&pipe_set, &sig);
 #endif
-        }
     }
-    ::pthread_sigmask(SIG_SETMASK, &old_mask, nullptr);
-    errno = err;
-    return n;
+    ::pthread_sigmask(SIG_SETMASK, &old_mask, nullptr); errno = err; return n;
 }
 }  // namespace
 
@@ -1281,10 +1254,7 @@ Status write_all(const Handle& connection, const void* data, std::size_t size) {
         const std::size_t chunk = std::min<std::size_t>(size - done, 1u << 30);
         ssize_t n = ::send(fd, bytes + done, chunk, send_flags);
         if (n < 0 && errno == ENOTSOCK) n = write_no_sigpipe(fd, bytes + done, chunk);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return from_errno("write");
-        }
+        if (n < 0) { if (errno == EINTR) continue; return from_errno("write"); }
         if (n == 0) return refuse(Code::closed, 0, "write: zero bytes written");
         done += static_cast<std::size_t>(n);
     }
@@ -1300,10 +1270,7 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
     bool truncated = false;
     Status s = recv_with_cmsg("read", static_cast<int>(connection.get()), data, cap, got, nullptr, unexpected, truncated);
     if (!s.ok()) return s;
-    if (unexpected > 0 || truncated) {
-        got = 0;
-        return refuse(Code::invalid, 0, "read: unexpected ancillary descriptors (closed)");
-    }
+    if (unexpected > 0 || truncated) { got = 0; return refuse(Code::invalid, 0, "read: unexpected ancillary descriptors (closed)"); }
     return Status{};
 }
 
@@ -1322,14 +1289,9 @@ Status write_all_timeout(const Handle& connection, const void* data, std::size_t
         const int rem = timeout_ms == 0 ? 0 : static_cast<int>(std::max<std::int64_t>(0, timeout_ms - elapsed));
         struct pollfd pfd{fd, POLLOUT, 0};
         int pr = ::poll(&pfd, 1, rem);
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            return from_errno("write: poll");
-        }
+        if (pr < 0) { if (errno == EINTR) continue; return from_errno("write: poll"); }
         if (pr == 0) return timeout_ms == 0 ? Status{Code::busy, EAGAIN, "busy"} : refuse(Code::busy, EAGAIN, "write: timed out");
-        if ((pfd.revents & (POLLERR | POLLNVAL)) != 0 && (pfd.revents & POLLOUT) == 0) {
-            return refuse(Code::closed, EPIPE, "write: connection error");
-        }
+        if ((pfd.revents & (POLLERR | POLLNVAL)) != 0 && (pfd.revents & POLLOUT) == 0) return refuse(Code::closed, EPIPE, "write: connection error");
         const std::size_t chunk = std::min<std::size_t>(size - done, 1u << 30);
         ssize_t n = ::send(fd, bytes + done, chunk, send_flags | MSG_DONTWAIT);
         if (n < 0 && errno == ENOTSOCK) n = write_no_sigpipe(fd, bytes + done, chunk);

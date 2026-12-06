@@ -16,7 +16,7 @@
 namespace nexus::core::link {
 namespace {
 
-constexpr std::size_t kFrameHeaderBytes = kTimingBytes + kFragmentHeaderBytes, kMaxAssemblySlots = 32;
+constexpr std::size_t kFrameHeaderBytes = kTimingBytes + kFragmentHeaderBytes, kMaxAssemblySlots = 8;
 void put_u16_be(std::uint8_t* d, std::uint16_t v) noexcept { d[0] = static_cast<std::uint8_t>(v >> 8); d[1] = static_cast<std::uint8_t>(v); }
 void put_u64_be(std::uint8_t* d, std::uint64_t v) noexcept { for (int i = 7; i >= 0; --i) { d[i] = static_cast<std::uint8_t>(v); v >>= 8; } }
 std::uint16_t get_u16_be(const std::uint8_t* s) noexcept { return static_cast<std::uint16_t>((static_cast<std::uint16_t>(s[0]) << 8) | s[1]); }

@@ -277,7 +277,7 @@ private:
         std::map<std::uint64_t, std::vector<std::uint8_t>> rx_ooo;
         std::uint64_t dup_ack_base = 0;
         std::int64_t ack_tx_ms = -1, rto_deadline_ms = -1;
-        std::uint32_t dup_ack_count = 0;
+        std::uint32_t dup_ack_count = 0, ack_sent_window = 0;
         bool ack_sent_eof = false, ack_sent = false, ack_dirty = false, ack_ooo = false, fast_retransmit = false;
     };
 

@@ -35,9 +35,7 @@ namespace {
 class SystemClock final : public Clock {
 public:
     std::int64_t now_ms() override {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::steady_clock::now().time_since_epoch())
-            .count();
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 };
 
@@ -74,22 +72,14 @@ bool fill_sockaddr(const std::string& host, std::uint16_t port, sockaddr_storage
     in_addr a4 = {};
     if (::inet_pton(AF_INET, host.c_str(), &a4) == 1) {
         auto* sin = reinterpret_cast<sockaddr_in*>(&ss);
-        sin->sin_family = AF_INET;
-        sin->sin_port = htons(port);
-        sin->sin_addr = a4;
-        len = static_cast<sock_len_t>(sizeof(sockaddr_in));
-        v6 = false;
-        return true;
+        sin->sin_family = AF_INET; sin->sin_port = htons(port); sin->sin_addr = a4;
+        len = static_cast<sock_len_t>(sizeof(sockaddr_in)); v6 = false; return true;
     }
     in6_addr a6 = {};
     if (::inet_pton(AF_INET6, host.c_str(), &a6) == 1) {
         auto* sin6 = reinterpret_cast<sockaddr_in6*>(&ss);
-        sin6->sin6_family = AF_INET6;
-        sin6->sin6_port = htons(port);
-        sin6->sin6_addr = a6;
-        len = static_cast<sock_len_t>(sizeof(sockaddr_in6));
-        v6 = true;
-        return true;
+        sin6->sin6_family = AF_INET6; sin6->sin6_port = htons(port); sin6->sin6_addr = a6;
+        len = static_cast<sock_len_t>(sizeof(sockaddr_in6)); v6 = true; return true;
     }
     return false;
 }
@@ -99,14 +89,12 @@ bool format_sockaddr(const sockaddr_storage& ss, Endpoint& out) {
     if (ss.ss_family == AF_INET) {
         const auto* s = reinterpret_cast<const sockaddr_in*>(&ss);
         if (!::inet_ntop(AF_INET, const_cast<in_addr*>(&s->sin_addr), buf, sizeof(buf))) return false;
-        out = {buf, ntohs(s->sin_port)};
-        return true;
+        out = {buf, ntohs(s->sin_port)}; return true;
     }
     if (ss.ss_family == AF_INET6) {
         const auto* s = reinterpret_cast<const sockaddr_in6*>(&ss);
         if (!::inet_ntop(AF_INET6, const_cast<in6_addr*>(&s->sin6_addr), buf, sizeof(buf))) return false;
-        out = {buf, ntohs(s->sin6_port)};
-        return true;
+        out = {buf, ntohs(s->sin6_port)}; return true;
     }
     return false;
 }
@@ -174,23 +162,16 @@ Status resolve_host_address(const std::string& host, std::string& out_ip) {
     out_ip.clear();
     if (host.empty() || host.find('\0') != std::string::npos) return Status{Code::invalid, 0, "empty host"};
     if (udp_address_usable(host)) { out_ip = host; return Status{}; }
-    Status se;
-    if (!init_sockets(se)) return se;
-    addrinfo hints = {}, *res = nullptr;
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
+    Status se; if (!init_sockets(se)) return se;
+    addrinfo hints = {}, *res = nullptr; hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_DGRAM;
     int rc = ::getaddrinfo(host.c_str(), nullptr, &hints, &res);
     if (rc != 0 || !res) { if (res) ::freeaddrinfo(res); return Status{Code::not_found, rc, "host not resolved: " + host}; }
     std::string v6;
     for (addrinfo* cur = res; cur; cur = cur->ai_next) {
-        sockaddr_storage ss = {};
-        Endpoint ep;
+        sockaddr_storage ss = {}; Endpoint ep;
         if (cur->ai_addrlen >= sizeof(sockaddr_in)) {
             std::memcpy(&ss, cur->ai_addr, std::min<std::size_t>(cur->ai_addrlen, sizeof(ss)));
-            if (format_sockaddr(ss, ep)) {
-                if (cur->ai_family == AF_INET) { out_ip = ep.host; break; }
-                if (v6.empty()) v6 = ep.host;
-            }
+            if (format_sockaddr(ss, ep)) { if (cur->ai_family == AF_INET) { out_ip = ep.host; break; } if (v6.empty()) v6 = ep.host; }
         }
     }
     ::freeaddrinfo(res);
@@ -218,29 +199,20 @@ Status UdpSocket::open_client(bool ipv6) { return open_bound(ipv6 ? "::" : "0.0.
 
 Status UdpSocket::open_bound(const std::string& bind_host, std::uint16_t port) {
     close();
-    Status se;
-    if (!init_sockets(se)) return se;
-    sockaddr_storage ss = {};
-    sock_len_t len = 0;
-    bool v6 = false;
-    if (!fill_sockaddr(bind_host.empty() ? "0.0.0.0" : bind_host, port, ss, len, v6)) {
-        return Status{Code::invalid, 0, "invalid bind address"};
-    }
+    Status se; if (!init_sockets(se)) return se;
+    sockaddr_storage ss = {}; sock_len_t len = 0; bool v6 = false;
+    if (!fill_sockaddr(bind_host.empty() ? "0.0.0.0" : bind_host, port, ss, len, v6)) return Status{Code::invalid, 0, "invalid bind address"};
     native_sock_t s = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
 #if defined(_WIN32)
     if (s == INVALID_SOCKET) return sock_error("socket");
 #else
     if (s < 0) return sock_error("socket");
 #endif
-    fd_ = static_cast<std::intptr_t>(s);
-    ipv6_ = v6;
+    fd_ = static_cast<std::intptr_t>(s); ipv6_ = v6;
     if (!prep_udp_socket(fd_) || ::bind(s, reinterpret_cast<const sockaddr*>(&ss), len) != 0) {
-        Status err = sock_error("bind");
-        close();
-        return err;
+        Status err = sock_error("bind"); close(); return err;
     }
-    sock_len_t nlen = static_cast<sock_len_t>(sizeof(ss));
-    Endpoint local;
+    sock_len_t nlen = static_cast<sock_len_t>(sizeof(ss)); Endpoint local;
     if (::getsockname(s, reinterpret_cast<sockaddr*>(&ss), &nlen) == 0 && format_sockaddr(ss, local)) port_ = local.port;
     return Status{};
 }
@@ -248,12 +220,8 @@ Status UdpSocket::open_bound(const std::string& bind_host, std::uint16_t port) {
 Status UdpSocket::send(const Endpoint& to, const std::uint8_t* data, std::size_t size) {
     if (!valid()) return Status{Code::closed, 0, "socket closed"};
     if (!data && size > 0) return Status{Code::invalid, 0, "null data"};
-    sockaddr_storage ss = {};
-    sock_len_t len = 0;
-    bool v6 = false;
-    if (!to.valid() || !fill_sockaddr(to.host, to.port, ss, len, v6) || v6 != ipv6_) {
-        return Status{Code::invalid, 0, "bad endpoint"};
-    }
+    sockaddr_storage ss = {}; sock_len_t len = 0; bool v6 = false;
+    if (!to.valid() || !fill_sockaddr(to.host, to.port, ss, len, v6) || v6 != ipv6_) return Status{Code::invalid, 0, "bad endpoint"};
 #if defined(_WIN32)
     int n = ::sendto(as_sock(fd_), reinterpret_cast<const char*>(data), static_cast<int>(size), 0, reinterpret_cast<const sockaddr*>(&ss), len);
     if (n == SOCKET_ERROR) return (::WSAGetLastError() == WSAEWOULDBLOCK) ? Status{Code::busy, WSAEWOULDBLOCK, "busy"} : sock_error("sendto");
@@ -276,8 +244,7 @@ Status UdpSocket::receive(Endpoint& from, std::vector<std::uint8_t>& out_packet,
         int n = ::recvfrom(as_sock(fd_), reinterpret_cast<char*>(buf), static_cast<int>(sizeof(buf)), 0, reinterpret_cast<sockaddr*>(&ss), &len);
         if (n == SOCKET_ERROR) {
             int e = ::WSAGetLastError();
-            if (e == WSAEWOULDBLOCK) return Status{};
-            if (e == WSAEINTR) continue;
+            if (e == WSAEWOULDBLOCK) return Status{}; if (e == WSAEINTR) continue;
             if (e == WSAECONNRESET || e == WSAENETRESET || e == WSAEMSGSIZE) { ++drops; continue; }
             return sock_error("recvfrom");
         }
@@ -291,9 +258,7 @@ Status UdpSocket::receive(Endpoint& from, std::vector<std::uint8_t>& out_packet,
         }
 #endif
         if (!format_sockaddr(ss, from)) { ++drops; continue; }
-        out_packet.assign(buf, buf + static_cast<std::size_t>(n));
-        got = true;
-        return Status{};
+        out_packet.assign(buf, buf + static_cast<std::size_t>(n)); got = true; return Status{};
     }
     return Status{};
 }
@@ -350,13 +315,9 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
     for (;;) {
         const std::int64_t now_ms = clock.now_ms();
         const std::uint64_t elapsed_u = now_ms >= start ? static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start) : 0ULL;
-        const std::int64_t elapsed = elapsed_u > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
-                                         ? std::numeric_limits<std::int64_t>::max()
-                                         : static_cast<std::int64_t>(elapsed_u);
+        const std::int64_t elapsed = elapsed_u > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ? std::numeric_limits<std::int64_t>::max() : static_cast<std::int64_t>(elapsed_u);
         if (timeout_ms > 0 && elapsed >= timeout_ms) {
-            (void)child.kill_group();  // best-effort teardown on timeout
-            platform::ExitStatus st;
-            (void)child.wait(st);
+            (void)child.kill_group(); platform::ExitStatus st; (void)child.wait(st);
             return Status{Code::timeout, 0, "ssh timed out"};
         }
 #if defined(_WIN32)
@@ -371,20 +332,14 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
             if (child.poll(ended, ended_st).ok() && ended) {
                 child_ended = true;
                 if (!::PeekNamedPipe(reinterpret_cast<HANDLE>(read_end.get()), nullptr, 0, nullptr, &avail, nullptr) || avail == 0) {
-                    out_exit_code = ended_st.signaled ? -1 : ended_st.code;
-                    return Status{};
+                    out_exit_code = ended_st.signaled ? -1 : ended_st.code; return Status{};
                 }
-            } else {
-                ::Sleep(5);
-                continue;
-            }
+            } else { ::Sleep(5); continue; }
         }
 #else
         int wait_ms = timeout_ms > 0 ? static_cast<int>(std::clamp<std::int64_t>(timeout_ms - elapsed, 1, 100)) : 100;
-        pollfd pfd = {as_sock(read_end.get()), POLLIN | POLLHUP, 0};
-        int pr = ::poll(&pfd, 1, wait_ms);
-        if (pr < 0 && errno == EINTR) continue;
-        if (pr < 0) return sock_error("poll");
+        pollfd pfd = {as_sock(read_end.get()), POLLIN | POLLHUP, 0}; int pr = ::poll(&pfd, 1, wait_ms);
+        if (pr < 0) { if (errno == EINTR) continue; return sock_error("poll"); }
         if (pr == 0) continue;
 #endif
         std::size_t got = 0;
@@ -395,11 +350,9 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
         out_output.append(buf, got);
     }
     if (child_ended) { out_exit_code = ended_st.signaled ? -1 : ended_st.code; return Status{}; }
-    platform::ExitStatus st;
-    platform::Status ws = child.wait(st);
+    platform::ExitStatus st; platform::Status ws = child.wait(st);
     if (!ws.ok()) return Status{Code::os, ws.os_error, ws.what};
-    out_exit_code = st.signaled ? -1 : st.code;
-    return Status{};
+    out_exit_code = st.signaled ? -1 : st.code; return Status{};
 }
 
 }  // namespace nexus::core::link

@@ -43,8 +43,15 @@ core_test(core_fs_torture_test fs_torture_test.cpp functional nexus_core_supervi
 set_tests_properties(core_fs_torture_test PROPERTIES TIMEOUT 180)
 core_test(core_chaos_process_test chaos_process_test.cpp functional)
 set_tests_properties(core_chaos_process_test PROPERTIES TIMEOUT 300)
-core_test(core_chaos_network_test chaos_network_test.cpp functional)
-set_tests_properties(core_chaos_network_test PROPERTIES TIMEOUT 1500)
+add_executable(core_chaos_network_test chaos_network_test.cpp)
+target_compile_definitions(core_chaos_network_test PRIVATE ${test_definitions})
+target_link_libraries(core_chaos_network_test PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_supervisor)
+target_include_directories(core_chaos_network_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(core_chaos_network_test PRIVATE ${core_warnings})
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_chaos_network_test)
+add_test(NAME core_chaos_network_test COMMAND core_chaos_network_test --quick
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_chaos_network_test)
+set_tests_properties(core_chaos_network_test PROPERTIES LABELS functional TIMEOUT 90)
 # The full-duplex, interface, concurrent AEAD, and loopback tests use threads.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)

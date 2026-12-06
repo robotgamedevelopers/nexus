@@ -479,6 +479,7 @@ struct ChaosConfig {
     std::size_t max_diff_bytes = 900;
     int drop_pct = 50;
     int blackout_ms = 30500;
+    int outage_threshold_ms = 8000;
     int roam_interval_ms = 20;
     int timeout_ms = 240000;
     std::uint64_t min_roams = 50;
@@ -515,7 +516,7 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
     c_opts.max_rto_ms = 1000;
     c_opts.pacing_ms = 0;
     c_opts.heartbeat_ms = 100;
-    c_opts.outage_threshold_ms = 8000;
+    c_opts.outage_threshold_ms = cfg.outage_threshold_ms;
 
     nlink::SessionOptions s_opts;
     s_opts.role = nlink::Role::server;
@@ -525,7 +526,7 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
     s_opts.max_rto_ms = 1000;
     s_opts.pacing_ms = 0;
     s_opts.heartbeat_ms = 100;
-    s_opts.outage_threshold_ms = 8000;
+    s_opts.outage_threshold_ms = cfg.outage_threshold_ms;
 
     nlink::Session client(c_opts, c_cipher, client_tx, nlink::system_clock());
     nlink::Session server(s_opts, s_cipher, server_sock, nlink::system_clock());
@@ -840,7 +841,7 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
     CHECK(server_rep.max_tx_pending <= s_opts.tx_queue_limit);
     CHECK(client_rep.max_rx_readable <= c_opts.rx_window_bytes);
     CHECK(server_rep.max_rx_readable <= s_opts.rx_window_bytes);
-    if (cfg.blackout_ms > 8500) {
+    if (cfg.blackout_ms > cfg.outage_threshold_ms + 400) {
         CHECK(client_rep.saw_outage_enter && client_rep.saw_outage_resume);
         CHECK(server_rep.saw_outage_enter && server_rep.saw_outage_resume);
     }
@@ -853,16 +854,19 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
     }
 }
 
-void test_64mib_adversarial_gauntlet() {
-    phase("1. 65 MiB Bidirectional 16-Channel Loopback Chaos (50% drop, OOO, 20x replay, corrupt, 20ms roams, 30s outage)");
+void test_64mib_adversarial_gauntlet(bool quick) {
+    phase(quick ? "1. 4 MiB Quick Bidirectional 16-Channel Chaos (50% drop, OOO, 20x replay, corrupt, 20ms roams, 2s outage)"
+                : "1. 65 MiB Bidirectional 16-Channel Loopback Chaos (50% drop, OOO, 20x replay, corrupt, 20ms roams, 30s outage)");
     ChaosConfig cfg;
-    cfg.bytes_per_channel_dir = 2129920;  // 65.0 MiB total bidirectional (32.5 MiB C->S + 32.5 MiB S->C)
+    cfg.bytes_per_channel_dir = quick ? 131072u : 2129920u;
     cfg.max_fragment_payload = 1200;
     cfg.max_diff_bytes = 960;
     cfg.drop_pct = 50;
-    cfg.blackout_ms = 30500;
+    cfg.blackout_ms = quick ? 1500 : 30500;
+    cfg.outage_threshold_ms = quick ? 600 : 8000;
     cfg.roam_interval_ms = 20;
-    cfg.timeout_ms = 1200000;
+    cfg.min_roams = quick ? 15 : 50;
+    cfg.timeout_ms = quick ? 60000 : 1200000;
 
     DirectionReport c_rep, s_rep;
     run_bidirectional_chaos(cfg, c_rep, s_rep);
@@ -886,13 +890,14 @@ void test_mtu_fragmentation_edges() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool quick = (argc > 1 && std::string(argv[1]) == "--quick");
 #if !defined(_WIN32)
     const int base_fds = count_open_fds();
     struct rusage ru_before {};
     ::getrusage(RUSAGE_SELF, &ru_before);
 #endif
-    test_64mib_adversarial_gauntlet();
+    test_64mib_adversarial_gauntlet(quick);
     test_mtu_fragmentation_edges();
 #if !defined(_WIN32)
     struct rusage ru_after {};

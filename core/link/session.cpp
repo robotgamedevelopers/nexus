@@ -88,7 +88,8 @@ Status Session::read_channel(ChannelId id, void* data, std::size_t capacity, std
         if (ch.rx_ready_head == ch.rx_ready.size()) { ch.rx_ready_head = 0; ch.rx_ready.clear(); }
         out_got = take; ch.ack_dirty = true;
         const std::size_t rem_rx = buf_rem(ch.rx_ready, ch.rx_ready_head);
-        if (rem_rx <= opts_.rx_window_bytes / 2 && rem_rx + take > opts_.rx_window_bytes / 2) {
+        if ((ch.ack_sent_window == 0 && opts_.rx_window_bytes > rem_rx) ||
+            (rem_rx <= opts_.rx_window_bytes / 2 && rem_rx + take > opts_.rx_window_bytes / 2)) {
             ch.ack_sent = false; next_tx_ms_ = std::min(next_tx_ms_, monotonic_now_ms());
         }
     }
@@ -197,8 +198,10 @@ Status Session::apply_instruction(const WireInstruction& inst) {
         Channel& ch = kv.second;
         if (!ch.open_acked && ch.open_sent && ch.open_state > 0 && peer_acked_state_ >= ch.open_state) ch.open_acked = true;
         if (ch.local_closed && ch.close_sent && !ch.close_acked && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && ch.close_state > 0 && peer_acked_state_ >= ch.close_state) ch.close_acked = true;
+        std::size_t readable = buf_rem(ch.rx_ready, ch.rx_ready_head);
+        std::uint32_t cur_avail = opts_.rx_window_bytes > readable ? static_cast<std::uint32_t>(opts_.rx_window_bytes - readable) : 0u;
         if (ch.ack_dirty && ch.ack_sent && ch.ack_state > 0 && peer_acked_state_ >= ch.ack_state &&
-            ch.ack_sent_offset == ch.rx_contiguous && ch.ack_sent_eof == ch.rx_eof_seen) ch.ack_dirty = false;
+            ch.ack_sent_offset == ch.rx_contiguous && ch.ack_sent_eof == ch.rx_eof_seen && ch.ack_sent_window == cur_avail) ch.ack_dirty = false;
     }
     if (inst.new_num > rx_state_num_) rx_state_num_ = inst.new_num;
     if (!inst.diff.empty() && detail::decode_diff_cached(inst.diff.data(), inst.diff.size(), rx_diff_, chunk_stash_).ok()) { Status s = apply_diff(rx_diff_); if (!s.ok()) return s; }
@@ -330,23 +333,21 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
                 } else { ch.open_sent = false; ch.open_state = 0; }
             }
             const bool can_close = ch.open_acked || opened_this_tick;
-            if (ch.local_closed && !ch.close_acked && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && can_close) {
-                if (budget >= 24) {
-                    ch.close_state = ensure_fresh(); ch.close_sent = true; sent_payload = true;
-                    if (ch.rto_deadline_ms < 0) ch.rto_deadline_ms = add_ms(now, rto_ms_);
-                    tx_diff_.closes.push_back({ch.id, ch.tx_base_offset}); budget -= 24;
-                } else { ch.close_sent = false; ch.close_state = 0; }
-            }
-            const bool ack_changed = !ch.ack_sent || ch.ack_sent_offset != ch.rx_contiguous || ch.ack_sent_eof != ch.rx_eof_seen;
+            if (ch.local_closed && !ch.close_acked && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && can_close && budget >= 24) {
+                ch.close_state = ensure_fresh(); ch.close_sent = true; sent_payload = true;
+                if (ch.rto_deadline_ms < 0) ch.rto_deadline_ms = add_ms(now, rto_ms_);
+                tx_diff_.closes.push_back({ch.id, ch.tx_base_offset}); budget -= 24;
+            } else if (ch.local_closed && !ch.close_acked) { ch.close_sent = false; ch.close_state = 0; }
+            std::size_t readable = buf_rem(ch.rx_ready, ch.rx_ready_head);
+            std::uint32_t avail = opts_.rx_window_bytes > readable ? static_cast<std::uint32_t>(opts_.rx_window_bytes - readable) : 0u;
+            const bool ack_changed = !ch.ack_sent || ch.ack_sent_offset != ch.rx_contiguous || ch.ack_sent_eof != ch.rx_eof_seen || (ch.ack_sent_window == 0 && avail > 0);
             const bool ack_due = ch.ack_tx_ms < 0 || (now >= ch.ack_tx_ms && static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(ch.ack_tx_ms) >= 25);
             if (ch.ack_dirty && (ack_changed || ch.ack_ooo || ack_due) && budget >= 24) {
                 ch.ack_state = ensure_fresh(); ch.ack_sent = true; ch.ack_ooo = false; ch.ack_tx_ms = now;
                 if (ch.rto_deadline_ms < 0) ch.rto_deadline_ms = add_ms(now, rto_ms_);
-                ch.ack_sent_offset = ch.rx_contiguous; ch.ack_sent_eof = ch.rx_eof_seen;
-                std::size_t readable = buf_rem(ch.rx_ready, ch.rx_ready_head);
-                std::uint32_t avail = opts_.rx_window_bytes > readable ? static_cast<std::uint32_t>(opts_.rx_window_bytes - readable) : 0u;
+                ch.ack_sent_offset = ch.rx_contiguous; ch.ack_sent_eof = ch.rx_eof_seen; ch.ack_sent_window = avail;
                 tx_diff_.acks.push_back({ch.id, ch.rx_contiguous, avail}); budget -= 24;
-            }
+            } else if (ch.ack_dirty) { ch.ack_state = 0; }
         }
         tx_ids_.clear();
         for (const auto& kv : channels_) tx_ids_.push_back(kv.first);
