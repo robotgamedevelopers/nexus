@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 if sys.platform == "darwin":
     import fcntl
 
-from . import registry_tool
+from . import bus_tool, registry_tool
 from .git_grant import log
 
 GITHUB = "nexus_github"
@@ -920,7 +920,78 @@ async def ssh_checked(arguments, home, cwd, registry, tmp=()):
     return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp)
 
 
-async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job):
+def _clean_preview(text):
+    """Collapse control chars and whitespace to one printable line."""
+    if not isinstance(text, str):
+        return ""
+    cleaned = "".join(" " if (ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f or c in "\u2028\u2029") else c for c in text)
+    return " ".join(cleaned.split())
+
+
+def _cap_printable(text, limit=180):
+    """Cap `text` to at most `limit` characters and `limit` UTF-8 bytes."""
+    if len(text) <= limit and len(text.encode("utf-8")) <= limit:
+        return text
+    suffix = "..." if limit > 3 else ""
+    budget = limit - len(suffix)
+    kept = []
+    used_bytes = 0
+    for ch in text:
+        if len(kept) >= budget:
+            break
+        ch_bytes = len(ch.encode("utf-8"))
+        if used_bytes + ch_bytes > budget:
+            break
+        kept.append(ch)
+        used_bytes += ch_bytes
+    return "".join(kept) + suffix
+
+
+def _ssh_job_what(host, job_id, command):
+    prefix = f"nexus_ssh job {job_id} on {host}"
+    preview = _clean_preview(command)
+    return _cap_printable(f"{prefix}: {preview}" if preview else prefix, 180)
+
+
+def _result_text(result):
+    if not isinstance(result, dict):
+        return ""
+    return "\n".join(c.get("text", "") for c in result.get("content", ()) if isinstance(c, dict))
+
+
+async def _record_ssh_ledger(ledger, ssh_jobs, command, host, job_id, raw_command, result, completed):
+    """Best-effort return-brief tracking for unfinished nexus_ssh jobs (re-de245ee5): never fail nexus_ssh."""
+    if ledger is None:
+        return
+    text = _result_text(result)
+    try:
+        if command == "run" and f"Wait for it with nexus_ssh action wait, host {host}, job {job_id}" in text:
+            ans = await ledger(bus_tool.OWN, {
+                "action": "declare",
+                "what": _ssh_job_what(host, job_id, raw_command),
+                "how_to_stop": f"nexus_ssh action wait, host {host}, job {job_id}",
+            })
+            if isinstance(ans, dict) and not ans.get("isError"):
+                match = re.search(r"^Declared (own-[0-9]+):", _result_text(ans), re.M)
+                if match and ssh_jobs is not None:
+                    ssh_jobs[(host, job_id)] = match.group(1)
+        elif command == "wait" and completed and "Wait for it with nexus_ssh action wait" not in text:
+            own_id = ssh_jobs.pop((host, job_id), None) if ssh_jobs is not None else None
+            if own_id is None:
+                listed = await ledger(bus_tool.OWN, {"action": "list"})
+                if isinstance(listed, dict) and not listed.get("isError"):
+                    pattern = rf"^-\s+(own-[0-9]+):\s+nexus_ssh job {re.escape(job_id)} on {re.escape(host)}(?::|\s|$)"
+                    match = re.search(pattern, _result_text(listed), re.M)
+                    if match:
+                        own_id = match.group(1)
+            if own_id is not None:
+                await ledger(bus_tool.OWN, {"action": "release", "id": own_id})
+    except Exception:
+        pass
+
+
+async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
+                ledger=None, ssh_jobs=None, meta_out=None):
     """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
     fleet's machine list is read through (registry_tool); `tmp` the AI's temporary directories, which a copy may read
     from or land in besides its home. `job` names a new run's job (tests give a fixed one)."""
@@ -931,6 +1002,7 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
         # 2026-12-02: localPath and remotePath for path and remote got a bare refusal).
         log(ai, name, "-", "-", "refused")
         return refused(f"{name} takes {', '.join(SCHEMAS[name]['properties'])}; not {', '.join(unknown)}.")
+    raw_command = arguments.get("command")
     if name == SSH and arguments.get("action") == "run":
         arguments = {**arguments, "job": job()}
     with tempfile.TemporaryDirectory(prefix="nexus-broker-") as cwd:
@@ -952,8 +1024,15 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
             if name == SSH and command in ("run", "wait"):
                 _, job_id, seconds, _ = job_call(arguments)
                 code, output, truncated = await runner(argv, cwd, timeout=seconds + JOB_SLACK)
+                lines = output.split(b"\n")
+                head_line = next((line for line in lines[:8] if line.startswith((
+                    b"nexus-job-exit ", b"nexus-job-running ", b"nexus-job-unknown ", b"nexus-job-refused "))), None)
+                completed = bool(head_line is not None and head_line.startswith(b"nexus-job-exit "))
+                if meta_out is not None and command == "wait":
+                    meta_out["job_completed"] = completed
                 result, said = job_reply(target, job_id, seconds, code, output, truncated)
                 log(ai, name, target, command, said)
+                await _record_ssh_ledger(ledger, ssh_jobs, command, target, job_id, raw_command, result, completed)
                 return result
             seconds = limit_seconds(arguments, GH_SECONDS if name == GITHUB else COPY_SECONDS)
             code, output, truncated = await runner(argv, cwd, timeout=seconds)
@@ -980,6 +1059,12 @@ async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, 
     log(ai, name, target, command, f"exit {code}")
     output, truncated = output[:LIMIT], truncated or len(output) > LIMIT
     return text(code, output, truncated)
+
+
+async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
+               ledger=None, ssh_jobs=None):
+    return await _call(name, arguments, ai=ai, home=home, registry=registry, tmp=tmp, runner=runner, ssh=ssh, job=job,
+                       ledger=ledger, ssh_jobs=ssh_jobs)
 
 
 # The Claude driver's way in (drivers/claude/src/broker.ts): one call, as a JSON object on standard input
@@ -1009,10 +1094,16 @@ def mcp_call(stdin=None, stdout=None, *, call_tool=None):
     except ValueError as error:
         result = refused(str(error))
     else:
-        extra_kwargs = {"tmp": tuple(tmp)} if tmp is not None else {}
-        result = asyncio.run((call_tool or call)(
-            request["name"], request.get("arguments"), ai=ai, home=home or None,
-            registry=tuple(registry) if registry else None, **extra_kwargs))
+        meta = {}
+        kwargs = {"ai": ai, "home": home or None, "registry": tuple(registry) if registry else None}
+        if tmp is not None:
+            kwargs["tmp"] = tuple(tmp)
+        if call_tool is None:
+            result = asyncio.run(_call(request["name"], request.get("arguments"), **kwargs, meta_out=meta))
+            if "job_completed" in meta:
+                result = {**result, "jobCompleted": meta["job_completed"]}
+        else:
+            result = asyncio.run(call_tool(request["name"], request.get("arguments"), **kwargs))
     json.dump(result, stdout)
     stdout.flush()
     return 0

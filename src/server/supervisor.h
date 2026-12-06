@@ -591,6 +591,7 @@ public:
         std::string driverAccount;
         std::string driverCwd;
         bool driverLimited = false;
+        std::vector<std::string> driverReads;
         std::vector<std::string> driverKeepsOut;
         std::string driverModel;
         std::string driverEffort;

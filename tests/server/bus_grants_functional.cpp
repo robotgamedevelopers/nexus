@@ -88,6 +88,7 @@ int main() {
 
     CHECK(subscriptions.knownSenders().empty());
     CHECK(until(1, [&] { return subscriptions.addresses().size() == 3; }));
+    CHECK(subscriptions.lookupProblems().empty());
     CHECK(subscriptions.addresses().at("guard") == "127.0.0.1:6381");
     CHECK(subscriptions.addresses().at("review") == "127.0.0.1:6379");
     CHECK(subscriptions.addresses().at("writer") == "127.0.0.1:6380");
@@ -120,11 +121,13 @@ int main() {
     CHECK(subscriptions.sender("review", "202-0", "new-peer") == BusPeer::Pending);
     CHECK(until(31004, [&] { return !subscriptions.problem().empty(); }));
     CHECK(!subscriptions.addresses().contains("review"));
+    CHECK(subscriptions.lookupProblems().contains("review"));
     CHECK(subscriptions.knownSenders().at("review").contains("new-peer"));
     CHECK(subscriptions.sender("review", "202-0", "new-peer") == BusPeer::Pending);
     revision = Updated;
     CHECK(decision(37000, "review", "202-0", "new-peer", BusPeer::AI));
     CHECK(subscriptions.problem().empty());
+    CHECK(subscriptions.lookupProblems().empty());
 
     revision = Invalid;
     CHECK(subscriptions.sender("review", "203-0", "extra") == BusPeer::Pending);

@@ -110,6 +110,7 @@ public:
     std::string problem(std::size_t id) override;
     std::string title(std::size_t id) override;
     void setTextScale(float k) override;
+    void setFontFamily(const std::string& family) override;
     bool takeCloseAsked(std::size_t id) override { return closeAsked_.erase(id) != 0; }
 
 private:
@@ -133,7 +134,7 @@ private:
     void paint(Tab& t);
     void send(sync::Action action);
     void sendBytes(Tab& t, std::string bytes);
-    PrTextFontDesc font() const;
+    PrTextFontDesc font(const PrFontFamily& family) const;
 
     PrApp* app_;
     PrFontSet* fonts_;
@@ -141,6 +142,7 @@ private:
     LinkPort* link_ = nullptr;
     PrKit* kit_ = nullptr;
     float scale_ = 1;
+    std::string fontFamily_;
     TerminalKeys keys_;
     bool served_ = false, connected_ = false;
     std::size_t count_ = 0;                 // the terminals the state holds

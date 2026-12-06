@@ -54,6 +54,7 @@ struct ReadHello {
     int unknown = 0;
     std::uint32_t proto = 0;
     std::uint32_t minPeer = 0;
+    std::string version;
     bool buildPresent = false;
 };
 

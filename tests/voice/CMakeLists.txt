@@ -83,7 +83,7 @@ if(TARGET nexus_view)
     if(TARGET nexus)
         add_executable(phone_layout_test test_phone_layout.cpp ${PROJECT_SOURCE_DIR}/src/offscreen.cpp)
         target_link_libraries(phone_layout_test PRIVATE nexus_view prax::png prax::studio_app prax::gpu_select
-            prax::draw_select prax::image_select prax::compress_select)
+            prax::draw_select prax::image_select prax::compress_select prax::svg)
         target_compile_options(phone_layout_test PRIVATE ${NEXUS_WARNINGS})
         add_test(NAME phone_layout_unit COMMAND phone_layout_test)
         set_tests_properties(phone_layout_unit PROPERTIES LABELS unit TIMEOUT 30)

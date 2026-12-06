@@ -21,7 +21,8 @@ SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_f
 APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
                   "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
                   "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health",
-                  "nexus_own", "nexus_duty", "nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui")
+                  "nexus_own", "nexus_duty", "nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui",
+                  "nexus_version")
 # How long Codex waits for a nexus tool's answer: never less than the tool's own timeout, which the AI sets to any length
 # (no ceiling, Glenn 2026-12-05: "A tool timeout should be whatever length of time you want to set. There doesn't need
 # to be a limit."; roadmap t-fh-own-timeout). One value serves every tool, so it is served.FOREVER (about 68 years):
@@ -235,9 +236,9 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         # from the AI's shell). That one directory, never another AI's or the rest of ~/.nexus.
         access[str(Path(memory_dir).resolve(strict=True))] = "write"
     if git_grant:
-        access[str(git_grant.directory)] = "read"
+        access[str(Path(git_grant.directory).resolve())] = "read"
         if git_grant.helper:
-            access[str(git_grant.helper)] = "read"
+            access[str(Path(git_grant.helper).resolve())] = "read"
     # The push guard the launcher gave this driver (nexus_policy push_guard): Codex's git runs its hooks, so they and
     # what they run are read (docs/security.md, "The push guard").
     hooks = push_guard(os.environ if environ is None else environ)
@@ -266,7 +267,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )
-    unix_sockets = ", ".join(f'{json.dumps(str(path), ensure_ascii=False)}="allow"'
+    unix_sockets = ", ".join(f'{json.dumps(str(Path(path).resolve()), ensure_ascii=False)}="allow"'
                              for path in (git_grant.sockets if git_grant else ()))
     shell_env = {}
     if tmp_dir:

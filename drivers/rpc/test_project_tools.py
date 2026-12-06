@@ -864,6 +864,30 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
         for bad in ("", "1796003830024", "nx-0-" + "f" * 32, "-0", "a-1"):
             self.assertIsNone(re.fullmatch(pattern, bad), bad)
 
+    def test_transient_bus_send_failures_report_transient_causes_not_missing_config(self):
+        import subprocess
+        from unittest import mock
+        from nexus_rpc import bus_tool
+
+        args = {"to": "outside", "subject": "Check", "body": "Hi"}
+        req = {"method": "tools/call", "params": {"name": bus_tool.TOOL, "arguments": args}}
+        with mock.patch.object(bus_tool.subprocess, "run", side_effect=subprocess.TimeoutExpired(["nova-bus"], 15)):
+            ans = bus_tool.respond("ada@127.0.0.1:6379", req)
+            self.assertTrue(ans["isError"])
+            self.assertIn("timed out", ans["content"][0]["text"])
+            self.assertNotIn("Check the recipient", ans["content"][0]["text"])
+        err = subprocess.CalledProcessError(1, ["nova-bus"], stderr="token=secret\nnova-bus send: redis connection refused\n")
+        with mock.patch.object(bus_tool.subprocess, "run", side_effect=err):
+            ans = bus_tool.respond("ada@127.0.0.1:6379", req)
+            self.assertTrue(ans["isError"])
+            self.assertIn("nova-bus send: redis connection refused", ans["content"][0]["text"])
+            self.assertNotIn("secret", ans["content"][0]["text"])
+        err_plain = subprocess.CalledProcessError(2, ["nova-bus"], stderr="internal trace\n")
+        with mock.patch.object(bus_tool.subprocess, "run", side_effect=err_plain):
+            ans = bus_tool.respond("ada@127.0.0.1:6379", req)
+            self.assertTrue(ans["isError"])
+            self.assertIn("transient failure", ans["content"][0]["text"])
+
 class Roadmap(unittest.IsolatedAsyncioTestCase):
     async def test_roadmap_without_project_or_bus_grant(self):
         import asyncio

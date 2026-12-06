@@ -90,23 +90,26 @@ constexpr std::uint32_t kOldestServer = kActsFormat;
 // leaves it false.
 // SessionInfo.clean (a session with nothing in it yet but notices, docs/formats.md "Clean sessions") reads
 // through: an older window skips it and asks before it archives; an older server leaves it false.
-constexpr std::uint64_t kSchemaBuild = 0xf43b51b5072a9b96ull;
+// Hello.version (the nexus build version that sent Hello, docs/formats.md "Agreeing on a format when the window
+// connects: the Hello") reads through: an older peer skips it, and a newer peer reads its absence as empty.
+constexpr std::uint64_t kSchemaBuild = 0x39584af31757bb13ull;
 
 // What each end says first on a link (schema/Nexus.schema table Hello): the format it speaks (proto), the oldest of
-// the other end it works with (minPeer), and schema's build version of the tables it speaks (schema; 0: an end from
-// before it, which stated none). An end refuses the link only when the other's proto is below its own minPeer;
-// otherwise the link speaks the older of the two protos.
+// the other end it works with (minPeer), schema's build version of the tables it speaks (schema; 0: an end from before
+// it, which stated none), and the nexus build version (version; empty: an end before 1.0.27). An end refuses the link
+// only when the other's proto is below its own minPeer; otherwise the link speaks the older of the two protos.
 struct Hello {
     std::uint32_t proto = 0;
     std::uint32_t minPeer = 0;
     std::uint64_t schema = 0;
+    std::string version = {};
     bool operator==(const Hello&) const = default;
 };
 
 // This build's Hello as a server says it: it serves every window from kMinPeer.
-constexpr Hello kHello{kStateFormat, kMinPeer, kSchemaBuild};
+extern const Hello kHello;
 // This build's Hello as a window says it: it works with a server from kOldestServer.
-constexpr Hello kWindowHello{kStateFormat, kOldestServer, kSchemaBuild};
+extern const Hello kWindowHello;
 
 // The Hello of an end that sent none but stated a format, as an end from before Hello did: it speaks that format (0:
 // it stated none, so 1) and works with every older one.

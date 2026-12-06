@@ -76,7 +76,9 @@ int main(int argc, char **argv) {
         agent = (room / ".agents/agents/nexus-dialogue/agent.md").read_text()
         self.assertEqual(agent.split("\ntools:\n")[1].split("---")[0].splitlines(), ["  - send_message"])
         self.assertIn("inheritMcp: false", agent)
-        rules = json.loads((home / ".gemini/antigravity-cli/settings.json").read_text())["permissions"]
+        settings = json.loads((home / ".gemini/antigravity-cli/settings.json").read_text())
+        self.assertTrue(settings["useG1Credits"] is True)
+        rules = settings["permissions"]
         self.assertTrue({"read_file(*)", "write_file(*)", "command(*)", "mcp(*)"} <= set(rules["deny"]))
 
     def test_symlinked_config_directory_is_refused(self):

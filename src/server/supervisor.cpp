@@ -217,8 +217,9 @@ Supervisor::Snapshot Supervisor::snapshot() const {
     state.driverLive = false;
     return Snapshot{std::move(state), queue_, phase_, stage_, deadline_, openPrompt_, gathered_, childAgents_, harnessBusy_,
         wakeNext_, joinNext_, finished_, failed_, held_, noCredential_, turnErrored_, crashed_, down_, lastFailure_,
-        lastCause_, lastFix_, limitRefusal_, driverEmail_, driverAccount_, driverCwd_, driverLimited_, driverKeepsOut_,
-        driverModel_, driverEffort_, driverAdmin_, retiring_, driverSteers_, driverFollowsUp_, driverSettles_,
+        lastCause_, lastFix_, limitRefusal_, driverEmail_, driverAccount_, driverCwd_, driverLimited_, driverReads_,
+        driverKeepsOut_, driverModel_, driverEffort_, driverAdmin_, retiring_, driverSteers_, driverFollowsUp_,
+        driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
         owed_, owedWork_, recoverAt_, continuing_, signInHeld_, signInAccount_};
 }
@@ -254,6 +255,7 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.driverAccount_ = std::move(s.driverAccount);
     sup.driverCwd_ = std::move(s.driverCwd);
     sup.driverLimited_ = s.driverLimited;
+    sup.driverReads_ = std::move(s.driverReads);
     sup.driverKeepsOut_ = std::move(s.driverKeepsOut);
     sup.driverModel_ = std::move(s.driverModel);
     sup.driverEffort_ = std::move(s.driverEffort);
@@ -1478,6 +1480,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     driverAccount_.clear();
     driverCwd_.clear();
     driverLimited_ = false;
+    driverReads_.clear();
     driverKeepsOut_.clear();
     driverModel_.clear();
     driverEffort_.clear();

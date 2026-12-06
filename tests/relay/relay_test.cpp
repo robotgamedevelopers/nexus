@@ -120,6 +120,12 @@ void frame_refusals() {
     const std::string some = frameBytes(FrameKind::Action, "body").substr(0, 7);
     partial.feed(some.data(), some.size());
     CHECK(!partial.next(&f, &why) && why.empty() && !partial.failed());
+
+    // SEC-16: consuming a whole frame immediately wipes and clears consumed bytes from FrameReader.
+    FrameReader wiped;
+    const std::string full = frameBytes(FrameKind::Action, "secret-token-value");
+    wiped.feed(full.data(), full.size());
+    CHECK(wiped.next(&f, &why) && f.body == "secret-token-value" && wiped.bufferedBytes() == 0);
 }
 
 void hello_checks() {

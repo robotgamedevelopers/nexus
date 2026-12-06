@@ -8,6 +8,7 @@ import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
+import type {LedgerAsk} from './bus-sender.js';
 import {later, served, servedWait} from './served.js';
 import {kDriverDir} from './wall.js';
 
@@ -94,9 +95,91 @@ export const runBroker: BrokerRun = (body, timeoutMs) => new Promise(done => {
     child.stdin.end(body);
 });
 
+const kWaitPrompt = 'Wait for it with nexus_ssh action wait';
+
+function cleanPreview(text: unknown): string {
+    if (typeof text !== 'string') return '';
+    let cleaned = '';
+    for (const ch of text) {
+        const code = ch.charCodeAt(0);
+        cleaned += (code < 0x20 || (code >= 0x7f && code <= 0x9f) || ch === '\u2028' || ch === '\u2029') ? ' ' : ch;
+    }
+    return cleaned.replace(/\s+/g, ' ').trim();
+}
+
+function capPrintable(text: string, limit = 180): string {
+    if (text.length <= limit && Buffer.byteLength(text, 'utf8') <= limit) return text;
+    const suffix = limit > 3 ? '...' : '';
+    const budget = limit - suffix.length;
+    let out = '';
+    let bytes = 0;
+    for (const ch of text) {
+        if (out.length + ch.length > budget) break;
+        const chBytes = Buffer.byteLength(ch, 'utf8');
+        if (bytes + chBytes > budget) break;
+        out += ch;
+        bytes += chBytes;
+    }
+    return out + suffix;
+}
+
+function sshJobWhat(host: string, job: string, command: unknown): string {
+    const prefix = `nexus_ssh job ${job} on ${host}`;
+    const preview = cleanPreview(command);
+    return capPrintable(preview ? `${prefix}: ${preview}` : prefix, 180);
+}
+
+function escapeRegex(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function recordSshLedger(ledger: LedgerAsk | undefined, sshJobs: Map<string, string> | undefined,
+    args: unknown, result: Result, jobCompleted?: boolean): Promise<void> {
+    if (!ledger || !args || typeof args !== 'object') return;
+    const a = args as Record<string, unknown>;
+    const text = result.content.map(c => c.text).join('\n');
+    try {
+        if (a['action'] === 'run') {
+            const match = /Wait for it with nexus_ssh action wait, host ([^\s,]+), job ([0-9a-f]{16})/.exec(text);
+            const host = match?.[1];
+            const job = match?.[2];
+            if (!host || !job) return;
+            const ans = await ledger({
+                action: 'declare',
+                what: sshJobWhat(host, job, a['command']),
+                how_to_stop: `nexus_ssh action wait, host ${host}, job ${job}`,
+            });
+            if (!ans.error) {
+                const idMatch = /^Declared (own-[0-9]+):/m.exec(ans.receipt);
+                if (idMatch?.[1]) sshJobs?.set(`${host}\0${job}`, idMatch[1]);
+            }
+        } else if (a['action'] === 'wait') {
+            const host = typeof a['host'] === 'string' ? a['host'] : '';
+            const job = typeof a['job'] === 'string' ? a['job'] : '';
+            if (!host || !/^[0-9a-f]{16}$/.test(job)) return;
+            const finished = !text.includes(kWaitPrompt) &&
+                (jobCompleted ?? text.startsWith('Exit '));
+            if (!finished) return;
+            const key = `${host}\0${job}`;
+            let ownId = sshJobs?.get(key);
+            sshJobs?.delete(key);
+            if (!ownId) {
+                const listed = await ledger({action: 'list'});
+                if (!listed.error) {
+                    const pattern = new RegExp(
+                        `^- (own-[0-9]+): nexus_ssh job ${escapeRegex(job)} on ${escapeRegex(host)}(?::|\\s|$)`, 'm');
+                    ownId = pattern.exec(listed.receipt)?.[1];
+                }
+            }
+            if (ownId) await ledger({action: 'release', id: ownId});
+        }
+    } catch { /* best-effort: never fail nexus_ssh */ }
+}
+
 /** One call of `name`: the broker's result, its log line to `log` (the server's log), or an error that says why. */
 export async function callBroker(context: BrokerContext | undefined, name: string, args: unknown,
-    run: BrokerRun = runBroker, log: (text: string) => void = t => process.stderr.write(t)): Promise<Result> {
+    run: BrokerRun = runBroker, log: (text: string) => void = t => process.stderr.write(t),
+    ledger?: LedgerAsk, sshJobs?: Map<string, string>): Promise<Result> {
     const refused = (text: string): Result => ({isError: true, content: [{type: 'text', text}]});
     if (!context) return refused(`${name} needs a walled AI session`);
     const r = await run(JSON.stringify({name, arguments: args, ai: context.ai, home: context.home,
@@ -110,8 +193,15 @@ export async function callBroker(context: BrokerContext | undefined, name: strin
             return refused(`${name} failed: broker output exceeded ${kResultLimit} bytes`);
         }
         try {
-            const result = JSON.parse(r.stdout) as {isError?: unknown; content?: unknown};
-            if (Array.isArray(result.content)) return {isError: result.isError === true, content: result.content as Result['content']};
+            const result = JSON.parse(r.stdout) as {isError?: unknown; content?: unknown; jobCompleted?: unknown};
+            if (Array.isArray(result.content)) {
+                const out: Result = {isError: result.isError === true, content: result.content as Result['content']};
+                if (name === 'nexus_ssh') {
+                    const completed = typeof result.jobCompleted === 'boolean' ? result.jobCompleted : undefined;
+                    await recordSshLedger(ledger, sshJobs, args, out, completed);
+                }
+                return out;
+            }
         } catch { /* below */ }
     }
     log(`nexus-mcp: broker ${name} exit ${r.code}\n`);
@@ -121,7 +211,8 @@ export async function callBroker(context: BrokerContext | undefined, name: strin
 }
 
 /** nexus_github and nexus_ssh as tools of the in-process nexus MCP server. */
-export function brokerTools(getContext: () => BrokerContext | undefined, run: BrokerRun = runBroker) {
+export function brokerTools(getContext: () => BrokerContext | undefined, run: BrokerRun = runBroker, ledger?: LedgerAsk) {
+    const sshJobs = new Map<string, string>();
     return [tool(...served('nexus_github'), async args => callBroker(getContext(), 'nexus_github', args, run)),
-        tool(...served('nexus_ssh'), async args => callBroker(getContext(), 'nexus_ssh', args, run))];
+        tool(...served('nexus_ssh'), async args => callBroker(getContext(), 'nexus_ssh', args, run, undefined, ledger, sshJobs))];
 }

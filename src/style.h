@@ -78,7 +78,6 @@ constexpr PrColor rgb(unsigned hex) {
     return PrColor{float((hex >> 16) & 0xFF) / 255.0f, float((hex >> 8) & 0xFF) / 255.0f, float(hex & 0xFF) / 255.0f,
         1};
 }
-constexpr PrColor kBackground = rgb(0x181818);
 
 // The overlay window (macOS, the default; --windowed gives a normal opaque window instead): borderless, over the whole
 // screen that has the pointer (menu bar included), above other apps and their fullscreen Spaces, shown and hidden by a

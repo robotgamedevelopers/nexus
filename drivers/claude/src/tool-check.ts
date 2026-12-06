@@ -29,7 +29,7 @@ export async function listedTools(): Promise<Listed> {
     const ask = () => Promise.resolve('refused: malformed');
     // The ledger tools, nexus_health and the house tools, offered as a server naming "ledger", a source folder and "house" offers
     // them (bus-sender.ts ledgerTools, house.ts offerHouse).
-    const house: HouseBinding = { server: () => ({ source: '/x', house: true, ui: true }), watch: () => undefined, call: answer };
+    const house: HouseBinding = { server: () => ({ source: '/x', house: true, ui: true, versionTool: true }), watch: () => undefined, call: answer };
     const native = secretMcpServer(ask, kGrant, answer, () => true, () => undefined, never, never, () => undefined,
         never, never, answer, never, never, never, answer, house, () => Promise.resolve('the tools check calls nothing'));
     const legacy = secretMcpServer(ask, kGrant);

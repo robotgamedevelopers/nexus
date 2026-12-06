@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "pr/compress_select.h"
+#include "pr/draw_glyph.h"
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
@@ -16,6 +17,7 @@
 #include "pr/image.h"
 #include "pr/image_select.h"
 #include "pr/layout_scene.h"
+#include "pr/svg_glyph.h"
 #include "pr/text.h"
 #include "pr/texture_cache.h"
 
@@ -79,8 +81,11 @@ OffscreenFrame::OffscreenFrame(View& view, PrFontSet* fonts, PrVec2 extent, floa
     tree_ = prLayoutTreeCreate(&treeDesc);
     device_ = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
     if (device_ != nullptr) {
+        compress_ = prCompressCodecSetCreateDefault();
+        images_ = compress_ != nullptr ? prImageCodecSetCreateDefault(compress_) : nullptr;
         const PrTextureCacheDesc cache = prTextureCacheDescDefault(device_);
         textures_ = prTextureCacheCreate(&cache);
+        glyphs_ = images_ != nullptr ? prSvgGlyphDecoderCreate(images_, compress_, textures_) : nullptr;
         prLayoutTreeSetTextures(tree_, textures_);
     }
     // The window paints its fill once over the transparent canvas, as in the live overlay; at the text scale the view
@@ -116,7 +121,10 @@ OffscreenFrame::~OffscreenFrame() {
     prKitDestroy(kit_);
     destroyUi(ui_);
     prLayoutTreeDestroy(tree_);
+    prDrawGlyphDecoderDestroy(glyphs_);
     prTextureCacheDestroy(textures_);
+    prImageCodecSetDestroy(images_);
+    prCompressCodecSetDestroy(compress_);
     prGpuDeviceDestroy(device_);
     prTextShaperDestroy(shaper_);
 }
@@ -179,7 +187,9 @@ bool OffscreenFrame::render(std::vector<uint8_t>& bytes, bool stripes, PrPixelFo
     bool rendered = false;
     PrGpuDevice* device = device_;
     PrDrawRenderer* renderer = nullptr;
-    if (!device || prDrawRendererCreate(PrDrawRendererBackend_Cpu, device, nullptr, &renderer) != PrStatus_Ok) {
+    PrDrawRendererOptions rendererOptions = prDrawRendererOptionsDefault();
+    rendererOptions.glyphDecoder = glyphs_;
+    if (!device || prDrawRendererCreate(PrDrawRendererBackend_Cpu, device, &rendererOptions, &renderer) != PrStatus_Ok) {
         std::fprintf(stderr, "nexus: no GPU device or renderer for the screenshot\n");
     } else {
         PrUVec2 size{uint32_t(extent_.x * ratio_), uint32_t(extent_.y * ratio_)};
