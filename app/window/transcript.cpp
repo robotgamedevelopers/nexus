@@ -651,14 +651,25 @@ ClipboardBundle copy_image_at_original_resolution(const TranscriptBlock& image_b
 ClipboardBundle copy_mixed_selection(const TranscriptSelection& sel, const std::vector<TranscriptBlock>& blocks) {
     ClipboardBundle cb;
     if (!sel.active || blocks.empty()) return cb;
-    const std::size_t first = std::min(sel.start_block, sel.end_block);
-    const std::size_t last = std::min(blocks.size() - 1, std::max(sel.start_block, sel.end_block));
-    if (first > last) return cb;
 
-    cb.html = "<!DOCTYPE html><html><body>";
-    cb.rtf = "{\\rtf1\\ansi\\uc1 ";
+    std::size_t first_block = sel.start_block;
+    std::size_t first_char = sel.start_char;
+    std::size_t last_block = sel.end_block;
+    std::size_t last_char = sel.end_char;
+    if (first_block > last_block || (first_block == last_block && first_char > last_char)) {
+        std::swap(first_block, last_block);
+        std::swap(first_char, last_char);
+    }
+    if (first_block >= blocks.size()) return cb;
+    if (last_block >= blocks.size()) {
+        last_block = blocks.size() - 1;
+        last_char = blocks[last_block].rendered_text.size();
+    }
+
+    std::string html_body;
+    std::string rtf_body;
     bool any = false;
-    for (std::size_t i = first; i <= last; ++i) {
+    for (std::size_t i = first_block; i <= last_block; ++i) {
         const TranscriptBlock& blk = blocks[i];
         if (blk.kind == TranscriptBlockKind::ImagePoster) {
             const ClipboardBundle single = copy_image_at_original_resolution(blk);
@@ -666,43 +677,39 @@ ClipboardBundle copy_mixed_selection(const TranscriptSelection& sel, const std::
             cb.plain_text += single.plain_text;
             if (!cb.markdown.empty()) cb.markdown += "\n\n";
             cb.markdown += single.markdown;
-            cb.html += single.html;
+            html_body += single.html;
             if (!single.images.empty()) {
                 const auto& img = single.images.front();
                 const char* blip = (blk.image_header.format == ImageFormat::Jpeg) ? "\\jpegblip" : "\\pngblip";
-                cb.rtf += "{\\pict" + std::string(blip) + "\\picw" + std::to_string(img.width_px) + "\\pich" +
-                          std::to_string(img.height_px) + " " + hex_encode_bytes(img.original_bytes) + "}\\par ";
+                rtf_body += "{\\pict" + std::string(blip) + "\\picw" + std::to_string(img.width_px) + "\\pich" +
+                            std::to_string(img.height_px) + " " + hex_encode_bytes(img.original_bytes) + "}\\par ";
                 cb.images.push_back(img);
             } else {
-                cb.rtf += rtf_escape(single.plain_text) + "\\par ";
+                rtf_body += rtf_escape(single.plain_text) + "\\par ";
             }
             any = true;
             continue;
         }
-        std::string slice = blk.rendered_text;
-        std::size_t c0 = 0;
-        std::size_t c1 = slice.size();
-        if (i == first && first == last) {
-            c0 = std::min(sel.start_char, sel.end_char);
-            c1 = std::min(slice.size(), std::max(sel.start_char, sel.end_char));
-        } else if (i == first) {
-            c0 = std::min(slice.size(), sel.start_block <= sel.end_block ? sel.start_char : sel.end_char);
-        } else if (i == last) {
-            c1 = std::min(slice.size(), sel.start_block <= sel.end_block ? sel.end_char : sel.start_char);
-        }
+        const std::string& slice = blk.rendered_text;
+        const std::size_t c0 = (i == first_block) ? std::min(slice.size(), first_char) : 0;
+        std::size_t c1 = (i == last_block) ? std::min(slice.size(), last_char) : slice.size();
         if (c1 < c0) c1 = c0;
+        const bool is_full_block = (c0 == 0 && c1 == slice.size()) && (!slice.empty() || first_block < last_block);
         const std::string text_piece = slice.substr(c0, c1 - c0);
+        if (!is_full_block && text_piece.empty()) continue;
+
         if (!cb.plain_text.empty()) cb.plain_text += "\n";
         cb.plain_text += text_piece;
         if (!cb.markdown.empty()) cb.markdown += "\n\n";
-        cb.markdown += (i == first && first == last) ? text_piece : blk.raw_markdown;
-        cb.html += "<p>" + html_escape(text_piece) + "</p>";
-        cb.rtf += rtf_escape(text_piece) + "\\par ";
+        cb.markdown += (is_full_block && !blk.raw_markdown.empty()) ? blk.raw_markdown : text_piece;
+        html_body += "<p>" + html_escape(text_piece) + "</p>";
+        rtf_body += rtf_escape(text_piece) + "\\par ";
         any = true;
     }
-    cb.html += "</body></html>";
-    cb.rtf += "}";
-    cb.has_content = any;
+    if (!any) return ClipboardBundle{};
+    cb.html = "<!DOCTYPE html><html><body>" + html_body + "</body></html>";
+    cb.rtf = "{\\rtf1\\ansi\\uc1 " + rtf_body + "}";
+    cb.has_content = true;
     return cb;
 }
 

@@ -277,6 +277,91 @@ void test_issue_1098_image_quote_rich_copy_and_math() {
     for (char raw_ch : u_cb.rtf) {
         CHECK(static_cast<unsigned char>(raw_ch) < 0x80u);
     }
+
+    // Partial endpoint selection around an image in both directions (anchor < focus and anchor > focus):
+    // Markdown paste must emit text_piece for partially selected endpoints and never leak unselected text.
+    auto p_blocks = parse_transcript_markdown(
+        3,
+        "Unselected lead-in. Selected suffix\n\n![Arch](/tmp/arch_diagram.png)\n\nSelected prefix and unselected tail.",
+        false, false);
+    CHECK(p_blocks.size() == 3);
+    p_blocks[1].image_original_bytes = orig_png;
+    p_blocks[1].image_header = ImageHeader{ImageFormat::Png, 1920, 1080};
+    const std::size_t suffix_off = p_blocks[0].rendered_text.find("Selected suffix");
+    CHECK(suffix_off != std::string::npos && suffix_off > 0);
+    const std::size_t prefix_len = std::string("Selected prefix").size();
+    CHECK(prefix_len < p_blocks[2].rendered_text.size());
+
+    const ClipboardBundle p_fwd = copy_mixed_selection(
+        TranscriptSelection{true, 0, suffix_off, 2, prefix_len}, p_blocks);
+    const ClipboardBundle p_rev = copy_mixed_selection(
+        TranscriptSelection{true, 2, prefix_len, 0, suffix_off}, p_blocks);
+    for (const ClipboardBundle* bundle : {&p_fwd, &p_rev}) {
+        CHECK(bundle->has_content);
+        CHECK(bundle->images.size() == 1 && bundle->images[0].original_bytes == orig_png);
+        CHECK(bundle->plain_text == "Selected suffix\n\nArch (/tmp/arch_diagram.png)\nSelected prefix");
+        CHECK(bundle->markdown == "Selected suffix\n\n![Arch](/tmp/arch_diagram.png)\n\nSelected prefix");
+        CHECK(bundle->plain_text.find("Unselected") == std::string::npos);
+        CHECK(bundle->plain_text.find("unselected") == std::string::npos);
+        CHECK(bundle->markdown.find("Unselected") == std::string::npos);
+        CHECK(bundle->markdown.find("unselected") == std::string::npos);
+        CHECK(bundle->html.find("Unselected") == std::string::npos);
+        CHECK(bundle->html.find("unselected") == std::string::npos);
+        CHECK(bundle->rtf.find("Unselected") == std::string::npos);
+        CHECK(bundle->rtf.find("unselected") == std::string::npos);
+        const auto h_suf = bundle->html.find("<p>Selected suffix</p>");
+        const auto h_img = bundle->html.find("<img src=\"data:image/png;base64,");
+        const auto h_pre = bundle->html.find("<p>Selected prefix</p>");
+        CHECK(h_suf != std::string::npos && h_img != std::string::npos && h_pre != std::string::npos);
+        CHECK(h_suf < h_img && h_img < h_pre);
+        const auto r_suf = bundle->rtf.find("Selected suffix\\par ");
+        const auto r_img = bundle->rtf.find("{\\pict\\pngblip");
+        const auto r_pre = bundle->rtf.find("Selected prefix\\par ");
+        CHECK(r_suf != std::string::npos && r_img != std::string::npos && r_pre != std::string::npos);
+        CHECK(r_suf < r_img && r_img < r_pre);
+    }
+    CHECK(p_fwd.plain_text == p_rev.plain_text);
+    CHECK(p_fwd.markdown == p_rev.markdown);
+    CHECK(p_fwd.html == p_rev.html);
+    CHECK(p_fwd.rtf == p_rev.rtf);
+
+    // Fully selected interior text block still preserves raw_markdown while partial endpoints emit text_piece:
+    auto m_blocks = parse_transcript_markdown(
+        4,
+        "Drop lead. Keep tail\n"
+        "## Interior $x \\le 5$\n"
+        "![Arch](/tmp/arch_diagram.png)\n"
+        "Keep head and drop tail.",
+        false, false);
+    CHECK(m_blocks.size() == 4);
+    m_blocks[2].image_original_bytes = orig_png;
+    m_blocks[2].image_header = ImageHeader{ImageFormat::Png, 1920, 1080};
+    const std::size_t m_suf = m_blocks[0].rendered_text.find("Keep tail");
+    const std::size_t m_pre = std::string("Keep head").size();
+    CHECK(m_suf != std::string::npos && m_suf > 0);
+    const ClipboardBundle m_fwd = copy_mixed_selection(
+        TranscriptSelection{true, 0, m_suf, 3, m_pre}, m_blocks);
+    const ClipboardBundle m_rev = copy_mixed_selection(
+        TranscriptSelection{true, 3, m_pre, 0, m_suf}, m_blocks);
+    CHECK(m_fwd.markdown == "Keep tail\n\n## Interior $x \\le 5$\n\n![Arch](/tmp/arch_diagram.png)\n\nKeep head");
+    CHECK(m_rev.markdown == m_fwd.markdown);
+    CHECK(m_fwd.plain_text == m_rev.plain_text);
+    CHECK(m_fwd.html == m_rev.html);
+    CHECK(m_fwd.rtf == m_rev.rtf);
+    CHECK(m_fwd.markdown.find("Drop lead") == std::string::npos);
+    CHECK(m_fwd.markdown.find("drop tail") == std::string::npos);
+
+    // Single-block full vs partial selection in both directions:
+    const ClipboardBundle s_full_fwd = copy_mixed_selection(
+        TranscriptSelection{true, 1, 0, 1, m_blocks[1].rendered_text.size()}, m_blocks);
+    const ClipboardBundle s_full_rev = copy_mixed_selection(
+        TranscriptSelection{true, 1, m_blocks[1].rendered_text.size(), 1, 0}, m_blocks);
+    CHECK(s_full_fwd.markdown == "## Interior $x \\le 5$");
+    CHECK(s_full_rev.markdown == s_full_fwd.markdown);
+    const ClipboardBundle s_part_rev = copy_mixed_selection(
+        TranscriptSelection{true, 0, m_blocks[0].rendered_text.size(), 0, m_suf}, m_blocks);
+    CHECK(s_part_rev.markdown == "Keep tail");
+    CHECK(s_part_rev.plain_text == "Keep tail");
 }
 
 void test_r239_knight_rider_cursor_and_a10_sync() {
