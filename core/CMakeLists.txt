@@ -100,6 +100,41 @@ else()
     target_compile_options(nexus_core_bearssl PRIVATE -Wall -Wextra)
 endif()
 
+# ---- Vendored RFC 8032 Ed25519 + SHA-512 (Monocypher 4.0.3, BSD-2-Clause OR CC0-1.0) ----
+
+add_library(nexus_core_monocypher STATIC
+    vendor/monocypher/src/monocypher.c
+    vendor/monocypher/src/optional/monocypher-ed25519.c)
+target_include_directories(nexus_core_monocypher PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/monocypher/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/monocypher/src/optional)
+if(MSVC)
+    target_compile_options(nexus_core_monocypher PRIVATE /W2)
+else()
+    target_compile_options(nexus_core_monocypher PRIVATE -Wall -Wextra)
+endif()
+
+# ---- Vendored FIPS 204 ML-DSA-65 + FIPS 202 SHAKE/SHA3 (PQClean clean, CC0-1.0) ----
+
+add_library(nexus_core_pqclean STATIC
+    vendor/pqclean/common/fips202.c
+    vendor/pqclean/crypto_sign/ml-dsa-65/clean/ntt.c
+    vendor/pqclean/crypto_sign/ml-dsa-65/clean/packing.c
+    vendor/pqclean/crypto_sign/ml-dsa-65/clean/poly.c
+    vendor/pqclean/crypto_sign/ml-dsa-65/clean/polyvec.c
+    vendor/pqclean/crypto_sign/ml-dsa-65/clean/reduce.c
+    vendor/pqclean/crypto_sign/ml-dsa-65/clean/rounding.c
+    vendor/pqclean/crypto_sign/ml-dsa-65/clean/sign.c
+    vendor/pqclean/crypto_sign/ml-dsa-65/clean/symmetric-shake.c)
+target_include_directories(nexus_core_pqclean PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/pqclean/common
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/pqclean/crypto_sign/ml-dsa-65/clean)
+if(MSVC)
+    target_compile_options(nexus_core_pqclean PRIVATE /W2)
+else()
+    target_compile_options(nexus_core_pqclean PRIVATE -Wall -Wextra)
+endif()
+
 add_library(nexus_core_crypto STATIC
     crypto/pq_sign.h
     crypto/pq_sign.cpp
@@ -108,8 +143,13 @@ add_library(nexus_core_crypto STATIC
     crypto/aes.cpp
     crypto/ocb.cpp)
 target_include_directories(nexus_core_crypto PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(nexus_core_crypto PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/monocypher/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/monocypher/src/optional
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/pqclean/common
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/pqclean/crypto_sign/ml-dsa-65/clean)
 target_compile_options(nexus_core_crypto PRIVATE ${core_warnings})
-target_link_libraries(nexus_core_crypto PRIVATE nexus_core_bearssl)
+target_link_libraries(nexus_core_crypto PRIVATE nexus_core_bearssl nexus_core_monocypher nexus_core_pqclean)
 
 # ---- Layer 4: the connection (post-quantum AES-256-OCB + SSP over UDP + ssh PQ bootstrap) ----
 
@@ -149,6 +189,8 @@ core_check_link_libraries(nexus_core_crypto)
 core_check_link_libraries(nexus_core_boot)
 core_check_link_libraries(nexus_core_record)
 core_check_link_libraries(nexus_core_bearssl)
+core_check_link_libraries(nexus_core_monocypher)
+core_check_link_libraries(nexus_core_pqclean)
 core_check_link_libraries(nexus_core_link)
 core_check_link_libraries(nexus_core_held)
 core_check_link_libraries(nexus_core_schema)

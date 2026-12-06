@@ -32,9 +32,7 @@ const char* code_name(Code code) noexcept {
 void secure_zero(void* data, std::size_t size) noexcept {
     if (data == nullptr || size == 0) return;
     volatile unsigned char* p = static_cast<volatile unsigned char*>(data);
-    while (size-- > 0) {
-        *p++ = 0;
-    }
+    while (size-- > 0) *p++ = 0;
     std::atomic_signal_fence(std::memory_order_seq_cst);
 }
 
@@ -44,9 +42,7 @@ bool constant_time_equal(const void* a, const void* b, std::size_t size) noexcep
     const auto* pa = static_cast<const std::uint8_t*>(a);
     const auto* pb = static_cast<const std::uint8_t*>(b);
     std::uint8_t diff = 0;
-    for (std::size_t i = 0; i < size; ++i) {
-        diff = static_cast<std::uint8_t>(diff | static_cast<std::uint8_t>(pa[i] ^ pb[i]));
-    }
+    for (std::size_t i = 0; i < size; ++i) diff = static_cast<std::uint8_t>(diff | static_cast<std::uint8_t>(pa[i] ^ pb[i]));
     // Branchless zero-check: 1 iff diff == 0, 0 otherwise.
     return ((static_cast<std::uint32_t>(diff) - 1u) >> 31) != 0u;
 }
@@ -58,12 +54,8 @@ AesBlockCipher::AesBlockCipher(AesBlockCipher&& other) noexcept
 
 AesBlockCipher& AesBlockCipher::operator=(AesBlockCipher&& other) noexcept {
     if (this != &other) {
-        clear();
-        sk_exp_ = other.sk_exp_;
-        num_rounds_ = other.num_rounds_;
-        key_size_ = other.key_size_;
-        initialized_ = other.initialized_;
-        other.clear();
+        clear(); sk_exp_ = other.sk_exp_; num_rounds_ = other.num_rounds_;
+        key_size_ = other.key_size_; initialized_ = other.initialized_; other.clear();
     }
     return *this;
 }
@@ -72,18 +64,12 @@ AesBlockCipher::~AesBlockCipher() { clear(); }
 
 void AesBlockCipher::clear() noexcept {
     secure_zero(sk_exp_.data(), sk_exp_.size() * sizeof(std::uint64_t));
-    num_rounds_ = 0;
-    key_size_ = 0;
-    initialized_ = false;
+    num_rounds_ = 0; key_size_ = 0; initialized_ = false;
 }
 
 Status AesBlockCipher::init(const std::uint8_t* key, std::size_t key_len) {
-    if (key == nullptr) {
-        return {Code::invalid, "aes init: null key"};
-    }
-    if (key_len != kAes128KeySize && key_len != kAes256KeySize) {
-        return {Code::invalid, "aes init: key length must be 16 or 32 bytes"};
-    }
+    if (key == nullptr) return {Code::invalid, "aes init: null key"};
+    if (key_len != kAes128KeySize && key_len != kAes256KeySize) return {Code::invalid, "aes init: key length must be 16 or 32 bytes"};
 
     alignas(8) std::uint8_t key_copy[kAes256KeySize] = {};
     std::memcpy(key_copy, key, key_len);
@@ -105,24 +91,13 @@ Status AesBlockCipher::init(const std::uint8_t* key, std::size_t key_len) {
     return {Code::ok, {}};
 }
 
-Status AesBlockCipher::transform_blocks(const std::uint8_t* in, std::uint8_t* out, std::size_t num_blocks,
-                                        bool encrypt) const {
-    if (!initialized_) {
-        return {Code::invalid, "aes transform: cipher not initialized"};
-    }
-    if (num_blocks == 0) {
-        return {Code::ok, {}};
-    }
-    if (in == nullptr || out == nullptr) {
-        return {Code::invalid, "aes transform: null buffer"};
-    }
-    if (num_blocks > (std::numeric_limits<std::size_t>::max)() / kAesBlockSize) {
-        return {Code::invalid, "aes transform: block count overflow"};
-    }
+Status AesBlockCipher::transform_blocks(const std::uint8_t* in, std::uint8_t* out, std::size_t num_blocks, bool encrypt) const {
+    if (!initialized_) return {Code::invalid, "aes transform: cipher not initialized"};
+    if (num_blocks == 0) return {Code::ok, {}};
+    if (in == nullptr || out == nullptr) return {Code::invalid, "aes transform: null buffer"};
+    if (num_blocks > (std::numeric_limits<std::size_t>::max)() / kAesBlockSize) return {Code::invalid, "aes transform: block count overflow"};
     const std::size_t total_bytes = num_blocks * kAesBlockSize;
-    if (in != out && internal::ranges_overlap(in, total_bytes, out, total_bytes)) {
-        return {Code::invalid, "aes transform: partial buffer overlap"};
-    }
+    if (in != out && internal::ranges_overlap(in, total_bytes, out, total_bytes)) return {Code::invalid, "aes transform: partial buffer overlap"};
 
     std::uint64_t q[8] = {};
     std::uint32_t w[4] = {};
@@ -130,34 +105,22 @@ Status AesBlockCipher::transform_blocks(const std::uint8_t* in, std::uint8_t* ou
     while (offset < num_blocks) {
         const std::size_t remaining = num_blocks - offset;
         const std::size_t chunk = remaining < 4 ? remaining : 4;
-        if (chunk < 4) {
-            for (std::size_t i = chunk; i < 4; ++i) {
-                q[i] = 0;
-                q[i + 4] = 0;
-            }
-        }
+        for (std::size_t i = chunk; i < 4; ++i) { q[i] = 0; q[i + 4] = 0; }
         for (std::size_t i = 0; i < chunk; ++i) {
             const std::uint8_t* src = in + (offset + i) * kAesBlockSize;
-            w[0] = internal::load_le32(src);
-            w[1] = internal::load_le32(src + 4);
-            w[2] = internal::load_le32(src + 8);
-            w[3] = internal::load_le32(src + 12);
+            w[0] = internal::load_le32(src); w[1] = internal::load_le32(src + 4);
+            w[2] = internal::load_le32(src + 8); w[3] = internal::load_le32(src + 12);
             br_aes_ct64_interleave_in(&q[i], &q[i + 4], w);
         }
         br_aes_ct64_ortho(q);
-        if (encrypt) {
-            br_aes_ct64_bitslice_encrypt(num_rounds_, sk_exp_.data(), q);
-        } else {
-            br_aes_ct64_bitslice_decrypt(num_rounds_, sk_exp_.data(), q);
-        }
+        if (encrypt) br_aes_ct64_bitslice_encrypt(num_rounds_, sk_exp_.data(), q);
+        else br_aes_ct64_bitslice_decrypt(num_rounds_, sk_exp_.data(), q);
         br_aes_ct64_ortho(q);
         for (std::size_t i = 0; i < chunk; ++i) {
             br_aes_ct64_interleave_out(w, q[i], q[i + 4]);
             std::uint8_t* dst = out + (offset + i) * kAesBlockSize;
-            internal::store_le32(w[0], dst);
-            internal::store_le32(w[1], dst + 4);
-            internal::store_le32(w[2], dst + 8);
-            internal::store_le32(w[3], dst + 12);
+            internal::store_le32(w[0], dst); internal::store_le32(w[1], dst + 4);
+            internal::store_le32(w[2], dst + 8); internal::store_le32(w[3], dst + 12);
         }
         offset += chunk;
     }

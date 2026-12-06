@@ -5,11 +5,11 @@
 12000
 # Each layer's row: its directory under core/ and its share (Core Removals + 4 Survival Additions + L4 Link);
 # the same check fails a layer past its row.
-platform 2930
-crypto 2480
-boot 420
-record 710
-link 1575
-held 650
-interface 840
-supervisor 2260
+platform 2625
+crypto 1050
+boot 375
+record 675
+link 1560
+held 600
+interface 780
+supervisor 1685

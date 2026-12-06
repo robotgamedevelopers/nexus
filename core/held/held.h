@@ -85,8 +85,7 @@ struct HeldSnapshot {
 
 // Persistence adapter interface implemented by layer 3 (`core/record/`) over `held_processes`.
 class HeldTable {
-public:
-    virtual ~HeldTable() = default;
+public: virtual ~HeldTable() = default;
     virtual Status load(HeldSnapshot& out) = 0;
     virtual Status save_meta(HeldId next_id, Epoch core_epoch) = 0;
     virtual Status upsert(const HeldRecord& record) = 0;
@@ -107,19 +106,16 @@ struct AdoptRequest {
 
 enum class Step {
     open = 1, reconcile, app_begin, app_disconnect, spawn, poll_alive, poll_exited,
-    lend, lend_refused, reclaim, stop, stop_refused, retire, adopt_ok, adopt_refused,
-    install_allowed, install_refused,
+    lend, lend_refused, reclaim, stop, stop_refused, retire, adopt_ok, adopt_refused, install_allowed, install_refused,
 };
 
 class Observer {
-public:
-    virtual ~Observer() = default;
+public: virtual ~Observer() = default;
     virtual void seen(Step step, HeldId id, const HeldInfo* info) = 0;
 };
 
 class Manager {
-public:
-    Manager() = default;
+public: Manager() = default;
     ~Manager();
     Manager(const Manager&) = delete;
     Manager& operator=(const Manager&) = delete;
@@ -144,8 +140,7 @@ public:
     Status get(HeldId id, HeldInfo& out) const;
     std::vector<HeldInfo> list() const;
 
-private:
-    struct Channel { std::vector<int> target_fds; std::string name; Handle handle; };
+private: struct Channel { std::vector<int> target_fds; std::string name; Handle handle; };
     struct Entry {
         HeldRecord record;
         Epoch lent_epoch = 0;
@@ -172,6 +167,7 @@ private:
     void notify(Step step, HeldId id, const Entry* e) const;
     Status persist(const Entry& e);
     Status poll_entry(Entry& e);
+    static Status terminate_and_wait(Entry& e, ExitStatus* out_st);
     std::string next_token(HeldId id);
     static HeldInfo info_of(const Entry& e);
 };
@@ -181,7 +177,6 @@ Status check_install_origin(const std::string& marker, std::int64_t caller_pgid,
                             const HeldSnapshot* snapshot = nullptr, bool core_live = false,
                             const std::vector<std::int64_t>& ancestors = {}, std::int64_t core_pid = 0);
 Status install(const std::string& root, const std::string& executable, std::string& id,
-               HeldTable* table = nullptr, boot::Observer* boot_observer = nullptr,
-               Observer* held_observer = nullptr);
+               HeldTable* table = nullptr, boot::Observer* boot_observer = nullptr, Observer* held_observer = nullptr);
 
 }  // namespace nexus::core::held

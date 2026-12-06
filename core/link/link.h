@@ -35,8 +35,7 @@ const char* code_name(Code code) noexcept;
 void secure_zero(void* data, std::size_t size) noexcept;
 
 class Clock {
-public:
-    virtual ~Clock() = default;
+public: virtual ~Clock() = default;
     virtual std::int64_t now_ms() = 0;
 };
 Clock& system_clock();
@@ -51,8 +50,7 @@ struct Endpoint {
 };
 
 class PacketCipher {
-public:
-    virtual ~PacketCipher() = default;
+public: virtual ~PacketCipher() = default;
     virtual std::size_t key_size() const = 0;
     virtual Status seal(std::uint64_t direction_seq, const std::uint8_t* plaintext, std::size_t plaintext_len,
                         std::vector<std::uint8_t>& out_packet) = 0;
@@ -61,25 +59,21 @@ public:
 };
 
 class Aes256OcbCipher final : public PacketCipher {
-public:
-    static Status create(const std::vector<std::uint8_t>& key, Aes256OcbCipher& out);
+public: static Status create(const std::vector<std::uint8_t>& key, Aes256OcbCipher& out);
     std::size_t key_size() const override { return kAes256KeyBytes; }
     Status seal(std::uint64_t direction_seq, const std::uint8_t* pt, std::size_t pt_len, std::vector<std::uint8_t>& out) override;
     Status open(const std::uint8_t* pkt, std::size_t len, std::uint64_t& dseq, std::vector<std::uint8_t>& out) override;
-private:
-    nexus::core::crypto::OcbSession session_;
+private: nexus::core::crypto::OcbSession session_;
 };
 
 class DatagramTransport {
-public:
-    virtual ~DatagramTransport() = default;
+public: virtual ~DatagramTransport() = default;
     virtual Status send(const Endpoint& to, const std::uint8_t* data, std::size_t size) = 0;
     virtual Status receive(Endpoint& from, std::vector<std::uint8_t>& out_packet, bool& got) = 0;
 };
 
 class UdpSocket final : public DatagramTransport {
-public:
-    UdpSocket() = default;
+public: UdpSocket() = default;
     UdpSocket(UdpSocket&& other) noexcept;
     UdpSocket& operator=(UdpSocket&& other) noexcept;
     UdpSocket(const UdpSocket&) = delete;
@@ -93,8 +87,7 @@ public:
     std::uint16_t local_port() const noexcept { return port_; }
     Status send(const Endpoint& to, const std::uint8_t* data, std::size_t size) override;
     Status receive(Endpoint& from, std::vector<std::uint8_t>& out_packet, bool& got) override;
-private:
-    std::intptr_t fd_ = -1;
+private: std::intptr_t fd_ = -1;
     bool ipv6_ = false;
     std::uint16_t port_ = 0;
 };
@@ -117,8 +110,7 @@ struct ConnectInfo {
 };
 
 class CommandRunner {
-public:
-    virtual ~CommandRunner() = default;
+public: virtual ~CommandRunner() = default;
     virtual Status run(const std::vector<std::string>& argv, std::int64_t timeout_ms, Clock& clock, int& exit_code,
                        std::string& output) = 0;
 };
@@ -181,12 +173,10 @@ Status slice_fragments(std::uint64_t fragment_id, std::uint16_t timestamp_ms, st
 Status parse_fragment_frame(const std::uint8_t* frame, std::size_t size, DecodedFragment& out);
 
 class FragmentAssembly {
-public:
-    Status feed(const DecodedFragment& frag, bool& complete, std::vector<std::uint8_t>& out_payload);
+public: Status feed(const DecodedFragment& frag, bool& complete, std::vector<std::uint8_t>& out_payload);
     void clear() noexcept { slots_.clear(); }
     std::size_t retained_bytes() const noexcept;
-private:
-    struct Slot {
+private: struct Slot {
         bool active = false;
         std::uint64_t id = 0, last_seen = 0;
         bool has_total = false;
@@ -215,8 +205,7 @@ struct Event {
 };
 
 class Observer {
-public:
-    virtual ~Observer() = default;
+public: virtual ~Observer() = default;
     virtual void seen(const Event& event) = 0;
 };
 
@@ -237,8 +226,7 @@ struct ChannelStatus {
 };
 
 class Session {
-public:
-    Session(SessionOptions options, PacketCipher& cipher, DatagramTransport& transport, Clock& clock);
+public: Session(SessionOptions options, PacketCipher& cipher, DatagramTransport& transport, Clock& clock);
 
     Status open_channel(const std::string& name, ChannelId& out_id);
     Status write_channel(ChannelId id, const void* data, std::size_t size);
@@ -263,8 +251,7 @@ public:
     std::int64_t rto_ms() const noexcept { return rto_ms_; }
     std::int64_t srtt_ms() const noexcept { return srtt_ms_; }
 
-private:
-    struct Channel {
+private: struct Channel {
         ChannelId id = 0;
         std::string name;
         bool open_local = false, open_sent = false, open_acked = false;
@@ -314,8 +301,7 @@ private:
 };
 
 namespace detail {
-Status decode_diff_cached(const std::uint8_t* data, std::size_t size, WireDiff& out,
-                          std::vector<std::vector<std::uint8_t>>& stash);
+Status decode_diff_cached(const std::uint8_t* data, std::size_t size, WireDiff& out, std::vector<std::vector<std::uint8_t>>& stash);
 Status slice_fragments_cached(std::uint64_t fragment_id, std::uint16_t timestamp_ms, std::uint16_t timestamp_reply_ms,
                               const std::vector<std::uint8_t>& payload, std::size_t max_frag_payload,
                               std::vector<std::vector<std::uint8_t>>& out_frames, std::vector<std::vector<std::uint8_t>>& pool);

@@ -18,15 +18,13 @@ int b64_val(unsigned char c) noexcept {
 }
 
 class ProcessCommandRunner final : public CommandRunner {
-public:
-    Status run(const std::vector<std::string>& argv, std::int64_t timeout_ms, Clock& clock,
+public: Status run(const std::vector<std::string>& argv, std::int64_t timeout_ms, Clock& clock,
                int& exit_code, std::string& output) override {
         exit_code = -1;
         output.clear();
         if (argv.empty()) return Status{Code::invalid, 0, "command runner: empty argv"};
         std::string resolved;
-        Status rs = resolve_executable(argv[0], resolved);
-        if (!rs.ok()) return rs;
+        if (Status rs = resolve_executable(argv[0], resolved); !rs.ok()) return rs;
 
         platform::Handle in_a, in_b, out_a, out_b;
         platform::Status ps = platform::local_pair(in_a, in_b);
@@ -71,10 +69,7 @@ bool ssh_host_usable(const std::string& target) {
     for (std::size_t i = 0; i < target.size(); ++i) {
         unsigned char c = static_cast<unsigned char>(target[i]);
         if (c <= 0x20 || c >= 0x7f) return false;
-        if (c == '@') {
-            ++at_count;
-            at_pos = i;
-        }
+        if (c == '@') { ++at_count; at_pos = i; }
     }
     if (at_count > 1) return false;
     if (at_count == 1 && (at_pos == 0 || at_pos + 1 >= target.size())) return false;
@@ -161,8 +156,7 @@ Status parse_connect(const std::string& output, ConnectInfo& out) {
         }
         if (pv == 0) return Status{Code::protocol, 0, "zero port"};
         std::vector<std::uint8_t> key;
-        Status ks = decode_key(key_str, key);
-        if (!ks.ok()) return ks;
+        if (Status ks = decode_key(key_str, key); !ks.ok()) return ks;
         if (found) {
             secure_zero(key.data(), key.size());
             return Status{Code::protocol, 0, "duplicate NEXUS CONNECT line"};
@@ -174,28 +168,22 @@ Status parse_connect(const std::string& output, ConnectInfo& out) {
     return found ? Status{} : Status{Code::protocol, 0, "missing NEXUS CONNECT line"};
 }
 
-std::vector<std::string> resolve_host_argv(const BootstrapOptions& opts) {
+static std::vector<std::string> ssh_base_argv(const BootstrapOptions& opts, const char* flag, bool with_timeout) {
     std::vector<std::string> argv = {
-        opts.ssh_program, "-G", "-o", "BatchMode=yes",
-        "-o", std::string("KexAlgorithms=") + kPqKexAlgorithms,
+        opts.ssh_program, flag, "-o", "BatchMode=yes", "-o", std::string("KexAlgorithms=") + kPqKexAlgorithms,
         "-o", std::string("Ciphers=") + kPqSshCiphers,
     };
+    if (with_timeout) {
+        std::int64_t secs = opts.timeout_ms > 0 ? std::clamp<std::int64_t>((opts.timeout_ms + 999) / 1000, 1, 120) : 15;
+        argv.push_back("-o"); argv.push_back("ConnectTimeout=" + std::to_string(secs));
+    }
     if (opts.ssh_port > 0) { argv.push_back("-p"); argv.push_back(std::to_string(opts.ssh_port)); }
-    argv.push_back("--");
-    argv.push_back(opts.target);
+    argv.push_back("--"); argv.push_back(opts.target);
     return argv;
 }
-
+std::vector<std::string> resolve_host_argv(const BootstrapOptions& opts) { return ssh_base_argv(opts, "-G", false); }
 std::vector<std::string> bootstrap_argv(const BootstrapOptions& opts) {
-    std::int64_t secs = opts.timeout_ms > 0 ? std::clamp<std::int64_t>((opts.timeout_ms + 999) / 1000, 1, 120) : 15;
-    std::vector<std::string> argv = {
-        opts.ssh_program, "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=" + std::to_string(secs),
-        "-o", std::string("KexAlgorithms=") + kPqKexAlgorithms,
-        "-o", std::string("Ciphers=") + kPqSshCiphers,
-    };
-    if (opts.ssh_port > 0) { argv.push_back("-p"); argv.push_back(std::to_string(opts.ssh_port)); }
-    argv.push_back("--");
-    argv.push_back(opts.target);
+    auto argv = ssh_base_argv(opts, "-T", true);
     std::string cmd = opts.remote_command;
     if (!opts.bind_address.empty()) cmd += " --bind " + quote_shell_arg(opts.bind_address);
     for (const auto& extra : opts.extra_remote_args) cmd += " " + quote_shell_arg(extra);
@@ -210,8 +198,7 @@ Status resolve_host(const BootstrapOptions& opts, Clock& clock, CommandRunner& r
     }
     int code = -1;
     std::string out;
-    Status rs = runner.run(resolve_host_argv(opts), opts.timeout_ms, clock, code, out);
-    if (!rs.ok()) return rs;
+    if (Status rs = runner.run(resolve_host_argv(opts), opts.timeout_ms, clock, code, out); !rs.ok()) return rs;
     if (code != 0) return Status{Code::os, code, "ssh -G exited " + std::to_string(code)};
     std::istringstream iss(out);
     std::string line, host;
@@ -244,23 +231,19 @@ Status bootstrap(const BootstrapOptions& opts, Clock& clock, CommandRunner& runn
     }
     std::string target_host;
     if (opts.resolve_via_ssh) {
-        Status hs = resolve_host(opts, clock, runner, target_host);
-        if (!hs.ok()) return hs;
+        if (Status hs = resolve_host(opts, clock, runner, target_host); !hs.ok()) return hs;
     } else {
         std::size_t at = opts.target.find('@');
         target_host = (at == std::string::npos) ? opts.target : opts.target.substr(at + 1);
     }
     std::string ip;
-    Status ips = resolve_host_address(target_host, ip);
-    if (!ips.ok()) return ips;
+    if (Status ips = resolve_host_address(target_host, ip); !ips.ok()) return ips;
     int code = -1;
     std::string raw;
-    Status rs = runner.run(bootstrap_argv(opts), opts.timeout_ms, clock, code, raw);
-    if (!rs.ok()) return rs;
+    if (Status rs = runner.run(bootstrap_argv(opts), opts.timeout_ms, clock, code, raw); !rs.ok()) return rs;
     if (code != 0) return Status{Code::os, code, "ssh bootstrap exited " + std::to_string(code)};
     ConnectInfo ci;
-    Status cs = parse_connect(raw, ci);
-    if (!cs.ok()) return cs;
+    if (Status cs = parse_connect(raw, ci); !cs.ok()) return cs;
     out.host = std::move(ip);
     out.connect = std::move(ci);
     return Status{};

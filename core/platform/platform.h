@@ -53,8 +53,7 @@ using native_handle = std::intptr_t;
 constexpr native_handle invalid_handle = -1;
 
 class Handle {
-public:
-    Handle() = default;
+public: Handle() = default;
     explicit Handle(native_handle h) : h_(h) {}
     Handle(Handle&& other) noexcept : h_(other.release()) {}
     Handle& operator=(Handle&& other) noexcept {
@@ -74,8 +73,7 @@ public:
     }
     void reset(native_handle h = invalid_handle);
 
-private:
-    native_handle h_ = invalid_handle;
+private: native_handle h_ = invalid_handle;
 };
 
 // ---- Durable files ----
@@ -115,8 +113,7 @@ Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& p
 // The OS releases it when the holding process dies, however it dies; its descriptor is never inherited by a child.
 // While held, the file holds the holder's process id, for the refusal's message only.
 class Lock {
-public:
-    Lock() = default;
+public: Lock() = default;
     Lock(Lock&&) noexcept = default;
     Lock& operator=(Lock&& other) noexcept;
     Lock(const Lock&) = delete;
@@ -132,8 +129,7 @@ public:
     // Test only: closes the descriptor without the release steps, as the OS does when the holder dies.
     void abandon_for_test() { file_.reset(); }
 
-private:
-    Handle file_;
+private: Handle file_;
 };
 
 // ---- Processes ----
@@ -173,8 +169,7 @@ struct SpawnOptions {
 // SA_NOCLDWAIT): a child reaped behind this object's back frees its id for a stranger while the object still calls it
 // ours (CoreReap). spawn refuses when SIGCHLD's disposition says so; a waitpid(-1) elsewhere it cannot see.
 class Process {
-public:
-    Process() = default;
+public: Process() = default;
     Process(Process&& other) noexcept;
     Process& operator=(Process&& other) noexcept;
     Process(const Process&) = delete;
@@ -198,8 +193,7 @@ public:
     // child is reaped: after that its process id may name another process, so this refuses with closed.
     Status kill_group();
 
-private:
-    std::int64_t pid_ = 0;
+private: std::int64_t pid_ = 0;
     bool reaped_ = false;
 #if defined(_WIN32)
     Handle process_;
@@ -228,8 +222,7 @@ std::int64_t process_group_id();
 // A listening endpoint: a Unix domain socket at a path (POSIX), a named pipe \\.\pipe\<name> (Windows; `name` is
 // what follows the prefix). Only the same user may connect.
 class Listener {
-public:
-    Listener() = default;
+public: Listener() = default;
     Listener(Listener&&) noexcept = default;
     Listener& operator=(Listener&& other) noexcept;
     Listener(const Listener&) = delete;
@@ -245,8 +238,7 @@ public:
     Status accept(Handle& out);
     void close();
 
-private:
-    Handle handle_;
+private: Handle handle_;
     Handle spare_;  // Windows: a second pipe instance, so a client never finds the name with none listening
     Lock lock_;     // POSIX: `<name>.lock`, held while listening, so only a dead listener's socket is ever replaced
     std::string name_;
@@ -280,8 +272,7 @@ Status send_handle(const Handle& connection, native_handle handle);
 Status recv_handle(const Handle& connection, Handle& out);
 
 class EmergencyFdReserve {
-public:
-    EmergencyFdReserve() = default;
+public: EmergencyFdReserve() = default;
     EmergencyFdReserve(const EmergencyFdReserve&) = delete;
     EmergencyFdReserve& operator=(const EmergencyFdReserve&) = delete;
     ~EmergencyFdReserve() { clear(); }
@@ -293,18 +284,15 @@ public:
     std::size_t target() const { return target_; }
 
     class ScopedLoan {
-    public:
-        explicit ScopedLoan(EmergencyFdReserve& reserve, std::size_t need = 4);
+    public: explicit ScopedLoan(EmergencyFdReserve& reserve, std::size_t need = 4);
         ScopedLoan(const ScopedLoan&) = delete;
         ScopedLoan& operator=(const ScopedLoan&) = delete;
         ~ScopedLoan();
 
-    private:
-        EmergencyFdReserve& reserve_;
+    private: EmergencyFdReserve& reserve_;
     };
 
-private:
-    std::size_t target_ = 0;
+private: std::size_t target_ = 0;
     std::vector<Handle> fds_;
 };
 

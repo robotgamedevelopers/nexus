@@ -66,14 +66,11 @@ char** process_environment() {
 Code code_for(int err) {
     if (err == EAGAIN || err == EWOULDBLOCK) return Code::busy;
     switch (err) {
-        case ENOENT:
-        case ENOTDIR: return Code::not_found;
+        case ENOENT: case ENOTDIR: return Code::not_found;
         case ENAMETOOLONG: return Code::too_long;
         case EEXIST: return Code::exists;
-        case EISDIR:
-        case ELOOP: return Code::invalid;
-        case EPIPE:
-        case ECONNRESET: return Code::closed;
+        case EISDIR: case ELOOP: return Code::invalid;
+        case EPIPE: case ECONNRESET: return Code::closed;
         default: return Code::os;
     }
 }
@@ -95,6 +92,7 @@ Status from_errno(const std::string& what) {
 }
 
 bool has_nul(const std::string& s) { return s.find('\0') != std::string::npos; }
+bool bad_file_path(const std::string& p) { return p.empty() || has_nul(p) || p.back() == '/'; }
 
 void set_cloexec(int fd) { ::fcntl(fd, F_SETFD, FD_CLOEXEC); }
 
@@ -108,9 +106,17 @@ int sync_fd(int fd) {
 
 std::string directory_of(const std::string& path) {
     std::size_t slash = path.find_last_of('/');
-    if (slash == std::string::npos) return ".";
-    if (slash == 0) return "/";
-    return path.substr(0, slash);
+    return slash == std::string::npos ? "." : (slash == 0 ? "/" : path.substr(0, slash));
+}
+std::string trim_slashes(std::string p) { while (p.size() > 1 && p.back() == '/') p.pop_back(); return p; }
+Status sync_parent_dir(const std::string& path, const std::string& call, bool required) {
+    const std::string dir = directory_of(path);
+    int dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    while (dfd < 0 && errno == EINTR) dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0) return required ? from_errno(call + ": open directory " + dir) : Status{};
+    Handle dh(dfd);
+    if (sync_fd(dfd) != 0 && required) return from_errno(call + ": fsync directory " + dir);
+    return Status{};
 }
 
 }  // namespace
@@ -127,88 +133,46 @@ namespace internal {
 Status durable_replace_until(const std::string& path, const void* data, std::size_t size, int stop_after,
                              StepSeen seen, void* context, bool executable) {
     const std::string call = "durable_replace " + path;
-    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
+    if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
     struct stat st;
-    if (::lstat(path.c_str(), &st) == 0 && !S_ISREG(st.st_mode)) {
+    if (::lstat(path.c_str(), &st) == 0 && !S_ISREG(st.st_mode))
         return refuse(Code::invalid, 0, call + (S_ISDIR(st.st_mode) ? ": a directory" : ": not a regular file"));
-    }
-    auto reached = [&](int step) {
-        if (seen != nullptr) seen(step, context);
-        return stop_after == step;
-    };
+    auto reached = [&](int step) { if (seen != nullptr) seen(step, context); return stop_after == step; };
     auto stopped = [&](int step) { return refuse(Code::os, 0, call + ": stopped after step " + std::to_string(step)); };
     const std::string temp = temp_path(path);
     struct stat tst;
     if (::lstat(temp.c_str(), &tst) == 0) {
-        if (S_ISDIR(tst.st_mode)) {
-            if (::rmdir(temp.c_str()) != 0) return refuse(Code::exists, errno, call + ": unsafe temporary directory " + temp);
-        } else if (!S_ISREG(tst.st_mode) || tst.st_nlink != 1) {
-            return refuse(Code::exists, 0, call + ": unsafe temporary path " + temp);
-        } else {
-            ::unlink(temp.c_str());
-        }
+        if (S_ISDIR(tst.st_mode)) { if (::rmdir(temp.c_str()) != 0) return refuse(Code::exists, errno, call + ": unsafe temporary directory " + temp); }
+        else if (!S_ISREG(tst.st_mode) || tst.st_nlink != 1) return refuse(Code::exists, 0, call + ": unsafe temporary path " + temp);
+        else ::unlink(temp.c_str());
     }
-
     const mode_t mode = executable ? 0700 : 0600;
     int fd = open_eintr(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, mode);
-    if (fd < 0) {
-        if (errno == ENXIO) return refuse(Code::invalid, ENXIO, call + ": temporary path is a FIFO/device");
-        return from_errno(call + ": open " + temp);
-    }
+    if (fd < 0) return errno == ENXIO ? refuse(Code::invalid, ENXIO, call + ": temporary path is a FIFO/device") : from_errno(call + ": open " + temp);
     Handle file(fd);
     if (::fstat(fd, &tst) != 0 || !S_ISREG(tst.st_mode) || tst.st_nlink != 1) {
-        file.reset();
-        return refuse(Code::invalid, 0, call + ": temporary path is not an exclusive regular file");
+        file.reset(); return refuse(Code::invalid, 0, call + ": temporary path is not an exclusive regular file");
     }
-    // A leftover temporary keeps the mode it was made with; the replace gives the one asked for.
+    auto give_up = [&](const std::string& step) { Status s = from_errno(call + ": " + step); file.reset(); ::unlink(temp.c_str()); return s; };
     int chmod_rc;
     while ((chmod_rc = ::fchmod(fd, mode)) != 0 && errno == EINTR) {}
-    if (chmod_rc != 0) {
-        Status s = from_errno(call + ": fchmod " + temp);
-        file.reset();
-        ::unlink(temp.c_str());
-        return s;
-    }
+    if (chmod_rc != 0) return give_up("fchmod " + temp);
     if (reached(open_temp)) return stopped(open_temp);
-    auto give_up = [&](const std::string& step) {
-        Status s = from_errno(call + ": " + step);
-        file.reset();
-        ::unlink(temp.c_str());
-        return s;
-    };
-
     const char* bytes = static_cast<const char*>(data);
-    std::size_t done = 0;
-    while (done < size) {
+    for (std::size_t done = 0; done < size;) {
         ssize_t n = ::write(fd, bytes + done, std::min<std::size_t>(size - done, 1u << 30));
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return give_up("write " + temp);
-        }
+        if (n < 0) { if (errno == EINTR) continue; return give_up("write " + temp); }
         if (n == 0) return give_up("write " + temp);
         done += static_cast<std::size_t>(n);
     }
     if (reached(write_temp)) return stopped(write_temp);
     if (sync_fd(fd) != 0) return give_up("fsync " + temp);
     if (reached(sync_temp)) return stopped(sync_temp);
-    if (::close(static_cast<int>(file.release())) != 0 && errno != EINTR) {
-        Status s = from_errno(call + ": close " + temp);
-        ::unlink(temp.c_str());
-        return s;
-    }
+    if (::close(static_cast<int>(file.release())) != 0 && errno != EINTR) return give_up("close " + temp);
     if (reached(close_temp)) return stopped(close_temp);
-    if (::rename(temp.c_str(), path.c_str()) != 0) {
-        Status s = from_errno(call + ": rename " + temp);
-        ::unlink(temp.c_str());
-        return s;
-    }
+    if (::rename(temp.c_str(), path.c_str()) != 0) return give_up("rename " + temp);
     if (reached(rename_temp)) return stopped(rename_temp);
-    // The rename is in the directory; until the directory is flushed a power loss can undo it.
-    const std::string dir = directory_of(path);
-    int dfd = open_eintr(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dfd < 0) return from_errno(call + ": open directory " + dir);
-    Handle directory(dfd);
-    if (sync_fd(dfd) != 0) return from_errno(call + ": fsync directory " + dir);
+    if (Status ss = sync_parent_dir(path, call, true); !ss.ok()) return ss;
     if (reached(sync_dir)) return stopped(sync_dir);
     return Status{};
 }
@@ -218,23 +182,14 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
 Status durable_make_directory(const std::string& path) {
     const std::string call = "durable_make_directory " + path;
     if (path.empty() || has_nul(path)) return refuse(Code::invalid, 0, call + ": not a directory path");
-    std::string trimmed = path;
-    while (trimmed.size() > 1 && trimmed.back() == '/') trimmed.pop_back();
+    const std::string trimmed = trim_slashes(path);
     if (::mkdir(trimmed.c_str(), 0700) != 0) {
-        int err = errno;
-        struct stat st;
+        int err = errno; struct stat st;
         if (err != EEXIST) return refuse(code_for(err), err, call + ": mkdir");
-        if (::lstat(trimmed.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+        if (::lstat(trimmed.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
             return refuse(Code::exists, 0, call + ": something that is not a directory is there");
-        }
     }
-    // Found or made, the parent is flushed: one that died between its mkdir and this flush left the entry in memory only.
-    const std::string parent = directory_of(trimmed);
-    int dfd = open_eintr(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dfd < 0) return from_errno(call + ": open directory " + parent);
-    Handle directory(dfd);
-    if (sync_fd(dfd) != 0) return from_errno(call + ": fsync directory " + parent);
-    return Status{};
+    return sync_parent_dir(trimmed, call, true);
 }
 
 Status read_file(const std::string& path, std::size_t limit, std::string& out) {
@@ -245,30 +200,21 @@ Status read_file(const std::string& path, std::size_t limit, std::string& out) {
     Handle file(fd);
     struct stat st;
     if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
-    if (!S_ISREG(st.st_mode)) {
-        return refuse(Code::invalid, 0, call + (S_ISDIR(st.st_mode) ? ": a directory" : ": not a regular file"));
-    }
+    if (!S_ISREG(st.st_mode)) return refuse(Code::invalid, 0, call + (S_ISDIR(st.st_mode) ? ": a directory" : ": not a regular file"));
     std::string bytes;
     char buffer[65536];
     for (;;) {
         ssize_t n = ::read(fd, buffer, sizeof buffer);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return from_errno(call + ": read");
-        }
+        if (n < 0) { if (errno == EINTR) continue; return from_errno(call + ": read"); }
         if (n == 0) break;
-        if (static_cast<std::size_t>(n) > limit - bytes.size()) {
-            return refuse(Code::too_long, 0, call + ": larger than " + std::to_string(limit) + " bytes");
-        }
+        if (static_cast<std::size_t>(n) > limit - bytes.size()) return refuse(Code::too_long, 0, call + ": larger than " + std::to_string(limit) + " bytes");
         bytes.append(buffer, static_cast<std::size_t>(n));
     }
     out = std::move(bytes);
     return Status{};
 }
 
-bool is_no_space(const Status& status) {
-    return status.os_error == ENOSPC || status.os_error == EDQUOT;
-}
+bool is_no_space(const Status& status) { return status.os_error == ENOSPC || status.os_error == EDQUOT; }
 
 Status list_directory(const std::string& path, std::vector<std::string>& entries) {
     entries.clear();
@@ -287,31 +233,16 @@ Status list_directory(const std::string& path, std::vector<std::string>& entries
 Status remove_tree(const std::string& path) {
     const std::string call = "remove_tree " + path;
     if (path.empty() || has_nul(path) || path == "/") return refuse(Code::invalid, 0, call + ": invalid path");
-    std::string trimmed = path;
-    while (trimmed.size() > 1 && trimmed.back() == '/') trimmed.pop_back();
+    const std::string trimmed = trim_slashes(path);
     struct stat st{};
-    if (::lstat(trimmed.c_str(), &st) != 0) {
-        if (errno == ENOENT) return Status{};
-        return from_errno(call);
-    }
+    if (::lstat(trimmed.c_str(), &st) != 0) return errno == ENOENT ? Status{} : from_errno(call);
     if (S_ISDIR(st.st_mode)) {
         std::vector<std::string> children;
-        Status s = list_directory(trimmed, children);
-        if (!s.ok()) return s;
-        for (const std::string& name : children) {
-            s = remove_tree(trimmed + "/" + name);
-            if (!s.ok()) return s;
-        }
+        if (Status s = list_directory(trimmed, children); !s.ok()) return s;
+        for (const std::string& name : children) if (Status s = remove_tree(trimmed + "/" + name); !s.ok()) return s;
         if (::rmdir(trimmed.c_str()) != 0 && errno != ENOENT) return from_errno(call + ": rmdir");
-    } else if (::unlink(trimmed.c_str()) != 0 && errno != ENOENT) {
-        return from_errno(call + ": unlink");
-    }
-    int dfd = ::open(directory_of(trimmed).c_str(), O_RDONLY | O_CLOEXEC);
-    if (dfd >= 0) {
-        Handle dir_h(dfd);
-        (void)sync_fd(dfd);
-    }
-    return Status{};
+    } else if (::unlink(trimmed.c_str()) != 0 && errno != ENOENT) return from_errno(call + ": unlink");
+    return sync_parent_dir(trimmed, call, false);
 }
 
 Status file_size(const std::string& path, std::uint64_t& size_out) {
@@ -327,7 +258,7 @@ Status file_size(const std::string& path, std::uint64_t& size_out) {
 
 Status preallocate_file(const std::string& path, std::uint64_t bytes) {
     const std::string call = "preallocate_file " + path;
-    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
+    if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
     struct stat pre{};
     const bool existed = (::lstat(path.c_str(), &pre) == 0);
     if (existed && S_ISDIR(pre.st_mode)) return refuse(Code::invalid, 0, call + ": a directory");
@@ -354,16 +285,12 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
         }
     }
     if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
-    int dfd = ::open(directory_of(path).c_str(), O_RDONLY | O_CLOEXEC);
-    if (dfd < 0) return from_errno(call + ": open directory");
-    Handle dir_h(dfd);
-    if (sync_fd(dfd) != 0) return from_errno(call + ": fsync directory");
-    return Status{};
+    return sync_parent_dir(path, call, true);
 }
 
 Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size) {
     const std::string call = "overwrite_file_inplace " + path;
-    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
+    if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
     int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
     if (fd < 0) return from_errno(call);
     Handle file(fd);
@@ -374,13 +301,9 @@ Status overwrite_file_inplace(const std::string& path, const void* data, std::si
         return refuse(Code::too_long, 0, call + ": payload exceeds preallocated slot");
     }
     const auto* bytes = static_cast<const char*>(data);
-    std::size_t done = 0;
-    while (done < size) {
+    for (std::size_t done = 0; done < size;) {
         ssize_t n = ::pwrite(fd, bytes + done, std::min<std::size_t>(size - done, 1u << 30), static_cast<off_t>(done));
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return from_errno(call + ": pwrite");
-        }
+        if (n < 0) { if (errno == EINTR) continue; return from_errno(call + ": pwrite"); }
         done += static_cast<std::size_t>(n);
     }
     if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
@@ -389,33 +312,20 @@ Status overwrite_file_inplace(const std::string& path, const void* data, std::si
 
 Status truncate_file(const std::string& path, std::uint64_t size) {
     const std::string call = "truncate_file " + path;
-    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
+    if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
     int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
     if (fd < 0) return from_errno(call);
     Handle file(fd);
     if (::ftruncate(fd, static_cast<off_t>(size)) != 0) return from_errno(call + ": ftruncate");
     if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
-    int dfd = ::open(directory_of(path).c_str(), O_RDONLY | O_CLOEXEC);
-    if (dfd >= 0) {
-        Handle dir_h(dfd);
-        (void)sync_fd(dfd);
-    }
-    return Status{};
+    return sync_parent_dir(path, call, false);
 }
 
 Status remove_file(const std::string& path) {
     const std::string call = "remove_file " + path;
-    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": invalid path");
-    if (::unlink(path.c_str()) != 0) {
-        if (errno == ENOENT) return Status{};
-        return from_errno(call);
-    }
-    int dfd = ::open(directory_of(path).c_str(), O_RDONLY | O_CLOEXEC);
-    if (dfd >= 0) {
-        Handle dir_h(dfd);
-        (void)sync_fd(dfd);
-    }
-    return Status{};
+    if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": invalid path");
+    if (::unlink(path.c_str()) != 0) return errno == ENOENT ? Status{} : from_errno(call);
+    return sync_parent_dir(path, call, false);
 }
 
 bool directory_exists(const std::string& path) {
@@ -491,7 +401,7 @@ Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& p
     held = false;
     pid = 0;
     const std::string call = "read_lock_holder " + path;
-    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": invalid path");
+    if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": invalid path");
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT) return Status{};
@@ -531,7 +441,7 @@ Status open_spare_handle(Handle& out) {
 // (the "unlink" witness).
 Status Lock::try_acquire(const std::string& path, Lock& out) {
     const std::string call = "lock " + path;
-    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
+    if (bad_file_path(path)) return refuse(Code::invalid, 0, call + ": not a file path");
     struct stat lst;
     if (::lstat(path.c_str(), &lst) == 0 && (!S_ISREG(lst.st_mode) || lst.st_nlink != 1)) {
         return refuse(Code::invalid, 0, call + ": lock path is not an exclusive regular file");
@@ -591,9 +501,7 @@ ExitStatus decode(int raw) {
     if (WIFSIGNALED(raw)) {
         status.signaled = true;
         status.code = WTERMSIG(raw);
-    } else {
-        status.code = WEXITSTATUS(raw);
-    }
+    } else status.code = WEXITSTATUS(raw);
     return status;
 }
 
@@ -652,10 +560,9 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
 
     // Everything the child needs is made before it exists. Each handle the child gets is first copied above every
     // number the child gets, so no copy onto one number overwrites the source of another.
-    std::vector<char*> argv;
+    std::vector<char*> argv, envp;
     for (const auto& a : options.argv) argv.push_back(const_cast<char*>(a.c_str()));
     argv.push_back(nullptr);
-    std::vector<char*> envp;
     if (!options.inherit_environment) {
         for (const auto& e : options.environment) envp.push_back(const_cast<char*>(e.c_str()));
         envp.push_back(nullptr);
@@ -672,9 +579,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         options.limits.max_memory_bytes > 0 || options.limits.max_processes > 0 || options.limits.max_open_files > 0;
 #if defined(__APPLE__)
 #if !TARGET_OS_OSX
-    if (has_limits) {
-        return refuse(Code::invalid, 0, call + ": resource limits are not available on this OS");
-    }
+    if (has_limits) return refuse(Code::invalid, 0, call + ": resource limits are not available on this OS");
     const bool use_posix_spawn = true;
 #else
     const bool use_posix_spawn = options.limits.max_processes == 0 && options.limits.max_open_files == 0;
@@ -713,10 +618,8 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         if ((rc = posix_spawnattr_setsigmask(&attributes, &none)) != 0) return fail_spawn(rc, "setsigmask");
         if ((rc = posix_spawnattr_setsigdefault(&attributes, &all)) != 0) return fail_spawn(rc, "setsigdefault");
         if ((rc = posix_spawnattr_setpgroup(&attributes, 0)) != 0) return fail_spawn(rc, "setpgroup");
-        if ((rc = posix_spawnattr_setflags(&attributes, static_cast<short>(POSIX_SPAWN_SETPGROUP |
-                                                                          POSIX_SPAWN_CLOEXEC_DEFAULT |
-                                                                          POSIX_SPAWN_SETSIGMASK |
-                                                                          POSIX_SPAWN_SETSIGDEF))) != 0) {
+        if ((rc = posix_spawnattr_setflags(&attributes, static_cast<short>(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT |
+                                                                          POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))) != 0) {
             return fail_spawn(rc, "setflags");
         }
         pid_t pid = 0;
@@ -747,9 +650,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         dst.rl.rlim_max = want;
         return Status{};
     };
-    ClampedLimit lim_mem, lim_proc, lim_nofile;
-    (void)has_limits;
-    (void)lim_mem;
+    ClampedLimit lim_mem, lim_proc, lim_nofile; (void)has_limits; (void)lim_mem;
 #if !defined(__APPLE__) && defined(RLIMIT_AS)
     if (Status ls = clamp_lim(RLIMIT_AS, options.limits.max_memory_bytes, lim_mem); !ls.ok()) return ls;
 #endif
@@ -759,8 +660,6 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
 #ifdef RLIMIT_NOFILE
     if (Status ls = clamp_lim(RLIMIT_NOFILE, options.limits.max_open_files, lim_nofile); !ls.ok()) return ls;
 #endif
-    (void)has_limits;
-
     // fork and exec. The child reports a failure before exec (or exec's own) over a close-on-exec pipe.
     int report[2];
 #if defined(__APPLE__)
@@ -777,9 +676,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     Handle report_write(report_fd);
     struct rlimit limit;
     int open_max = ::getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY &&
-                           limit.rlim_cur < static_cast<rlim_t>(INT_MAX)
-                       ? static_cast<int>(limit.rlim_cur)
-                       : 65536;
+                           limit.rlim_cur < static_cast<rlim_t>(INT_MAX) ? static_cast<int>(limit.rlim_cur) : 65536;
     open_max = std::max(open_max, 4096);
 #if defined(F_MAXFD)
     int max_fd = ::fcntl(0, F_MAXFD);
@@ -808,16 +705,9 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     }
     if (pid == 0) {
         ::setpgid(0, 0);
-        for (std::size_t i = 0; i < targets.size(); ++i) {
-            while (::dup2(froms[i], targets[i]) < 0) {
-                if (errno != EINTR) child_fail(report_fd, errno);
-            }
-        }
-        for (int fd = 0; fd <= max_target; ++fd) {
-            if (std::find(targets.begin(), targets.end(), fd) == targets.end()) ::close(fd);
-        }
-        close_span(max_target + 1, report_fd - 1, open_max);
-        close_span(report_fd + 1, INT_MAX, open_max);
+        for (std::size_t i = 0; i < targets.size(); ++i) while (::dup2(froms[i], targets[i]) < 0) if (errno != EINTR) child_fail(report_fd, errno);
+        for (int fd = 0; fd <= max_target; ++fd) if (std::find(targets.begin(), targets.end(), fd) == targets.end()) ::close(fd);
+        close_span(max_target + 1, report_fd - 1, open_max); close_span(report_fd + 1, INT_MAX, open_max);
         if (directory != nullptr && ::chdir(directory) != 0) child_fail(report_fd, errno);
 #if !defined(__APPLE__) && defined(RLIMIT_AS)
         if (lim_mem.set && ::setrlimit(RLIMIT_AS, &lim_mem.rl) != 0) child_fail(report_fd, errno);
@@ -828,30 +718,18 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
 #ifdef RLIMIT_NOFILE
         if (lim_nofile.set && ::setrlimit(RLIMIT_NOFILE, &lim_nofile.rl) != 0) child_fail(report_fd, errno);
 #endif
-        struct sigaction defaults;
-        std::memset(&defaults, 0, sizeof defaults);
-        defaults.sa_handler = SIG_DFL;
-        sigemptyset(&defaults.sa_mask);
+        struct sigaction defaults{}; defaults.sa_handler = SIG_DFL; sigemptyset(&defaults.sa_mask);
         for (int sig = 1; sig <= last_signal; ++sig) ::sigaction(sig, &defaults, nullptr);
-        sigset_t none;
-        sigemptyset(&none);
-        ::sigprocmask(SIG_SETMASK, &none, nullptr);
+        sigset_t none; sigemptyset(&none); ::sigprocmask(SIG_SETMASK, &none, nullptr);
         ::execve(argv[0], argv.data(), env);
         child_fail(report_fd, errno);
     }
     ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
     ::setpgid(pid, pid);
     report_write.reset();
-    int child_err = 0;
-    ssize_t n;
-    while ((n = ::read(static_cast<int>(report_read.get()), &child_err, sizeof child_err)) < 0 && errno == EINTR) {
-    }
-    if (n > 0) {
-        int raw;
-        while (::waitpid(pid, &raw, 0) < 0 && errno == EINTR) {
-        }
-        return refuse(code_for(child_err), child_err, call);
-    }
+    int child_err = 0; ssize_t n;
+    while ((n = ::read(static_cast<int>(report_read.get()), &child_err, sizeof child_err)) < 0 && errno == EINTR) {}
+    if (n > 0) { int raw; while (::waitpid(pid, &raw, 0) < 0 && errno == EINTR) {} return refuse(code_for(child_err), child_err, call); }
     out = Process();
     out.pid_ = pid;
     return Status{};
@@ -887,28 +765,19 @@ void Process::drop() {
 Status Process::poll(bool& ended, ExitStatus& status) {
     ended = false;
     if (!running()) return refuse(Code::closed, 0, "poll process " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
-    int raw = 0;
-    pid_t r;
-    while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, WNOHANG)) < 0 && errno == EINTR) {
-    }
+    int raw = 0; pid_t r;
+    while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, WNOHANG)) < 0 && errno == EINTR) {}
     if (r < 0) return from_errno("poll process " + std::to_string(pid_));
     if (r == 0) return Status{};
-    reaped_ = true;
-    ended = true;
-    status = decode(raw);
-    return Status{};
+    reaped_ = ended = true; status = decode(raw); return Status{};
 }
 
 Status Process::wait(ExitStatus& status) {
     if (!running()) return refuse(Code::closed, 0, "wait process " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
-    int raw = 0;
-    pid_t r;
-    while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, 0)) < 0 && errno == EINTR) {
-    }
+    int raw = 0; pid_t r;
+    while ((r = ::waitpid(static_cast<pid_t>(pid_), &raw, 0)) < 0 && errno == EINTR) {}
     if (r < 0) return from_errno("wait process " + std::to_string(pid_));
-    reaped_ = true;
-    status = decode(raw);
-    return Status{};
+    reaped_ = true; status = decode(raw); return Status{};
 }
 
 Status Process::kill_group() {
@@ -962,8 +831,7 @@ Status self_path(std::string& out) {
     if (static_cast<std::size_t>(n) >= sizeof path) return refuse(Code::too_long, 0, "self_path: executable path truncated");
     std::string exe(path, static_cast<std::size_t>(n));
     static const std::string kDeleted = " (deleted)";
-    if (exe.size() > kDeleted.size() &&
-        exe.compare(exe.size() - kDeleted.size(), kDeleted.size(), kDeleted) == 0) {
+    if (exe.size() > kDeleted.size() && exe.compare(exe.size() - kDeleted.size(), kDeleted.size(), kDeleted) == 0) {
         return refuse(Code::not_found, 0, "self_path: executable was unlinked (" + exe + ")");
     }
     out = std::move(exe);
@@ -982,10 +850,7 @@ bool environment_value(const std::string& name, std::string& value) {
     if (env == nullptr) return false;
     const std::size_t n = name.size();
     for (char** p = env; *p != nullptr; ++p) {
-        if (std::strncmp(*p, name.c_str(), n) == 0 && (*p)[n] == '=') {
-            value = *p + n + 1;
-            return true;
-        }
+        if (std::strncmp(*p, name.c_str(), n) == 0 && (*p)[n] == '=') { value = *p + n + 1; return true; }
     }
     return false;
 }
@@ -1022,10 +887,7 @@ int make_socket(int type) {
     if (fd >= 0) set_cloexec(fd);
 #endif
 #if defined(SO_NOSIGPIPE)
-    if (fd >= 0) {
-        int one = 1;
-        ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
-    }
+    if (fd >= 0) { int one = 1; ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
 #endif
     return fd;
 }
@@ -1049,15 +911,11 @@ Status address(const std::string& call, const std::string& name, sockaddr_un& ou
 Status Listener::listen(const std::string& name, Listener& out) {
     const std::string call = "listen " + name;
     sockaddr_un addr;
-    Status s = address(call, name, addr);
-    if (!s.ok()) return s;
+    Status s = address(call, name, addr); if (!s.ok()) return s;
     Lock lock;
     s = Lock::try_acquire(name + ".lock", lock);
     if (s.code == Code::busy) return refuse(Code::busy, 0, call + ": a live listener has it (" + s.what + ")");
-    if (!s.ok()) {
-        s.what = call + ": " + s.what;
-        return s;
-    }
+    if (!s.ok()) { s.what = call + ": " + s.what; return s; }
     Handle socket(make_socket(SOCK_STREAM));
     if (!socket.valid()) return from_errno(call + ": socket");
     int fd = static_cast<int>(socket.get());
@@ -1116,8 +974,7 @@ void Listener::close() {
 Status connect_local(const std::string& name, Handle& out) {
     const std::string call = "connect " + name;
     sockaddr_un addr;
-    Status s = address(call, name, addr);
-    if (!s.ok()) return s;
+    if (Status s = address(call, name, addr); !s.ok()) return s;
     Handle socket(make_socket(SOCK_STREAM));
     if (!socket.valid()) return from_errno(call + ": socket");
     int r;
@@ -1183,9 +1040,7 @@ Status recv_with_cmsg(const char* op, int fd, void* data, std::size_t capacity, 
         }
         if (n >= 0) { got = static_cast<std::size_t>(n); break; }
         if (errno == ECONNRESET) return Status{};
-        if ((extra_flags & MSG_DONTWAIT) != 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            return Status{Code::busy, errno, "busy"};
-        }
+        if ((extra_flags & MSG_DONTWAIT) != 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return Status{Code::busy, errno, "busy"};
         if (errno != EINTR) return from_errno(op);
     }
     truncated = (message.msg_flags & MSG_CTRUNC) != 0;
@@ -1274,6 +1129,20 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
     return Status{};
 }
 
+static Status poll_fd_ready(int fd, short events, std::chrono::steady_clock::time_point start, int timeout_ms,
+                            const char* op, short& revents, std::int64_t& elapsed) {
+    for (;;) {
+        elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        const int rem = timeout_ms == 0 ? 0 : static_cast<int>(std::max<std::int64_t>(0, timeout_ms - elapsed));
+        struct pollfd pfd{fd, events, 0};
+        int pr = ::poll(&pfd, 1, rem);
+        if (pr < 0) { if (errno == EINTR) continue; return from_errno(std::string(op) + ": poll"); }
+        if (pr == 0) return timeout_ms == 0 ? Status{Code::busy, EAGAIN, "busy"} : refuse(Code::busy, EAGAIN, std::string(op) + ": timed out");
+        revents = pfd.revents;
+        return Status{};
+    }
+}
+
 Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms) {
     if (!connection.valid()) return refuse(Code::os, EBADF, "write: invalid handle");
     if (size > 0 && data == nullptr) return refuse(Code::invalid, 0, "write: null data");
@@ -1281,17 +1150,11 @@ Status write_all_timeout(const Handle& connection, const void* data, std::size_t
     const int fd = static_cast<int>(connection.get());
     ensure_nosigpipe(fd);
     const char* bytes = static_cast<const char*>(data);
-    std::size_t done = 0;
     const auto start = std::chrono::steady_clock::now();
-    while (done < size) {
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start).count();
-        const int rem = timeout_ms == 0 ? 0 : static_cast<int>(std::max<std::int64_t>(0, timeout_ms - elapsed));
-        struct pollfd pfd{fd, POLLOUT, 0};
-        int pr = ::poll(&pfd, 1, rem);
-        if (pr < 0) { if (errno == EINTR) continue; return from_errno("write: poll"); }
-        if (pr == 0) return timeout_ms == 0 ? Status{Code::busy, EAGAIN, "busy"} : refuse(Code::busy, EAGAIN, "write: timed out");
-        if ((pfd.revents & (POLLERR | POLLNVAL)) != 0 && (pfd.revents & POLLOUT) == 0) return refuse(Code::closed, EPIPE, "write: connection error");
+    for (std::size_t done = 0; done < size;) {
+        short rev = 0; std::int64_t elapsed = 0;
+        if (Status ps = poll_fd_ready(fd, POLLOUT, start, timeout_ms, "write", rev, elapsed); !ps.ok()) return ps;
+        if ((rev & (POLLERR | POLLNVAL)) != 0 && (rev & POLLOUT) == 0) return refuse(Code::closed, EPIPE, "write: connection error");
         const std::size_t chunk = std::min<std::size_t>(size - done, 1u << 30);
         ssize_t n = ::send(fd, bytes + done, chunk, send_flags | MSG_DONTWAIT);
         if (n < 0 && errno == ENOTSOCK) n = write_no_sigpipe(fd, bytes + done, chunk);
@@ -1319,18 +1182,9 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
     const int fd = static_cast<int>(connection.get());
     const auto start = std::chrono::steady_clock::now();
     for (;;) {
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start).count();
-        const int rem = timeout_ms == 0 ? 0 : static_cast<int>(std::max<std::int64_t>(0, timeout_ms - elapsed));
-        struct pollfd pfd{fd, POLLIN, 0};
-        int pr = ::poll(&pfd, 1, rem);
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            return from_errno("read: poll");
-        }
-        if (pr == 0) return timeout_ms == 0 ? Status{Code::busy, EAGAIN, "busy"} : refuse(Code::busy, EAGAIN, "read: timed out");
-        std::size_t unexpected = 0;
-        bool truncated = false;
+        short rev = 0; std::int64_t elapsed = 0;
+        if (Status ps = poll_fd_ready(fd, POLLIN, start, timeout_ms, "read", rev, elapsed); !ps.ok()) return ps;
+        std::size_t unexpected = 0; bool truncated = false;
         Status s = recv_with_cmsg("read", fd, data, cap, got, nullptr, unexpected, truncated, MSG_DONTWAIT);
         if (s.code == Code::busy) {
             if (timeout_ms == 0) return Status{Code::busy, s.os_error, "busy"};
@@ -1338,10 +1192,7 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
             continue;
         }
         if (!s.ok()) return s;
-        if (unexpected > 0 || truncated) {
-            got = 0;
-            return refuse(Code::invalid, 0, "read: unexpected ancillary descriptors (closed)");
-        }
+        if (unexpected > 0 || truncated) { got = 0; return refuse(Code::invalid, 0, "read: unexpected ancillary descriptors (closed)"); }
         return Status{};
     }
 }

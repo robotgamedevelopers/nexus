@@ -37,14 +37,14 @@ static_assert(int(ProcessNoticeOp::spawned) == int(wire::ProcessNoticeOp::Spawne
               int(ProcessNoticeOp::failed) == int(wire::ProcessNoticeOp::Failed));
 static_assert(int(SurfaceKind::iosurface) == int(wire::SurfaceKind::IOSurface) &&
               int(SurfaceKind::dxgi) == int(wire::SurfaceKind::Dxgi));
-static_assert(int(InputKind::key_down) == int(wire::InputKind::KeyDown) &&
-              int(InputKind::focus) == int(wire::InputKind::Focus));
+static_assert(int(InputKind::key_down) == int(wire::InputKind::KeyDown) && int(InputKind::focus) == int(wire::InputKind::Focus));
 
-Status refuse(Code code, const std::string& what) {
-    Status s;
-    s.code = code;
-    s.what = what;
-    return s;
+Status refuse(Code code, const std::string& what) { Status s; s.code = code; s.what = what; return s; }
+bool is_blocked_input(const Limits& lim, const Input& in) {
+    constexpr std::uint32_t chord_mask = mod::shift | mod::control | mod::alt | mod::super;
+    return is_rescue_chord(in, lim.rescue) ||
+           (in.kind == InputKind::text && !in.text.empty() && (lim.rescue.modifiers & chord_mask) != 0 &&
+            (in.modifiers & chord_mask) == (lim.rescue.modifiers & chord_mask));
 }
 
 template <typename Dst, typename Src, typename MaxEnum>
@@ -195,8 +195,7 @@ Status save_table(const Builder& b, MeasureFn measure, SaveFn save, std::size_t 
     return Status{};
 }
 Status save_packet_table(const wire::PacketBuilder& b, std::size_t limit, std::vector<std::uint8_t>& out) {
-    return save_table(
-        b, [](const wire::PacketBuilder& x) { return wire::PacketMeasure(x); },
+    return save_table( b, [](const wire::PacketBuilder& x) { return wire::PacketMeasure(x); },
         [](const wire::PacketBuilder& x, std::uint8_t* p, std::int64_t n) { return wire::PacketSave(x, p, n); },
         limit, out, "encode_message");
 }
@@ -262,8 +261,7 @@ Status check_version_pair(const char* subject, std::uint32_t major, std::uint32_
 Status check_state_epochs(const char* subject, std::uint64_t min_epoch, std::uint64_t cur_epoch) {
     if (min_epoch > cur_epoch) {
         return refuse(Code::invalid, std::string(subject) + ": min_readable_state_epoch " +
-                                         std::to_string(min_epoch) + " exceeds current_state_epoch " +
-                                         std::to_string(cur_epoch));
+                                         std::to_string(min_epoch) + " exceeds current_state_epoch " + std::to_string(cur_epoch));
     }
     return Status{};
 }
@@ -307,8 +305,7 @@ Status pump_bytes(const Handle& c, std::vector<std::uint8_t>& buf, std::size_t w
         std::uint8_t tmp[4096];
         const std::size_t chunk = std::min(sizeof tmp, want - buf.size());
         std::size_t got = 0;
-        Status s = read_some_timeout(c, tmp, chunk, timeout_ms, got);
-        if (!s.ok()) return s;
+        if (Status s = read_some_timeout(c, tmp, chunk, timeout_ms, got); !s.ok()) return s;
         if (got == 0) return refuse(Code::closed, std::string(what) + (buf.empty() ? ": closed" : ": truncated"));
         buf.insert(buf.end(), tmp, tmp + got);
     }
@@ -321,16 +318,11 @@ std::uint64_t schema_build() { return wire::BuildVersion; }
 
 const char* kind_name(MessageKind kind) {
     switch (kind) {
-        case MessageKind::hello: return "hello";
-        case MessageKind::hello_reply: return "hello_reply";
-        case MessageKind::ready: return "ready";
-        case MessageKind::heartbeat: return "heartbeat";
-        case MessageKind::handover: return "handover";
-        case MessageKind::channel: return "channel";
-        case MessageKind::process_request: return "process_request";
-        case MessageKind::process_notice: return "process_notice";
-        case MessageKind::frame_tick: return "frame_tick";
-        case MessageKind::surface: return "surface";
+        case MessageKind::hello: return "hello"; case MessageKind::hello_reply: return "hello_reply";
+        case MessageKind::ready: return "ready"; case MessageKind::heartbeat: return "heartbeat";
+        case MessageKind::handover: return "handover"; case MessageKind::channel: return "channel";
+        case MessageKind::process_request: return "process_request"; case MessageKind::process_notice: return "process_notice";
+        case MessageKind::frame_tick: return "frame_tick"; case MessageKind::surface: return "surface";
         case MessageKind::input: return "input";
     }
     return "unknown";
@@ -338,11 +330,8 @@ const char* kind_name(MessageKind kind) {
 
 const char* phase_name(Phase phase) {
     switch (phase) {
-        case Phase::awaiting_hello: return "awaiting_hello";
-        case Phase::accepted: return "accepted";
-        case Phase::ready: return "ready";
-        case Phase::refused: return "refused";
-        case Phase::closed: return "closed";
+        case Phase::awaiting_hello: return "awaiting_hello"; case Phase::accepted: return "accepted";
+        case Phase::ready: return "ready"; case Phase::refused: return "refused"; case Phase::closed: return "closed";
     }
     return "unknown";
 }
@@ -362,22 +351,12 @@ Status check_manifest(const Manifest& m, std::uint32_t core_major, std::uint32_t
     return check_state_epochs("manifest", m.min_readable_state_epoch, m.current_state_epoch);
 }
 
-Status check_state_epoch_compat(std::uint64_t cand_min, std::uint64_t cand_cur,
-                                std::uint64_t target_min, std::uint64_t target_cur) {
+Status check_state_epoch_compat(std::uint64_t cand_min, std::uint64_t cand_cur, std::uint64_t target_min, std::uint64_t target_cur) {
     if (Status s = check_state_epochs("candidate", cand_min, cand_cur); !s.ok()) return s;
     if (Status s = check_state_epochs("rollback_target", target_min, target_cur); !s.ok()) return s;
-    if (cand_min > target_cur) {
-        return refuse(Code::invalid, "state_epoch: candidate min_readable_state_epoch " + std::to_string(cand_min) +
-                                         " exceeds target current_state_epoch " + std::to_string(target_cur));
-    }
-    if (cand_cur > target_cur) {
-        return refuse(Code::invalid, "state_epoch: candidate current_state_epoch " + std::to_string(cand_cur) +
-                                         " exceeds rollback target current_state_epoch " + std::to_string(target_cur));
-    }
-    if (cand_cur < target_min) {
-        return refuse(Code::invalid, "state_epoch: candidate current_state_epoch " + std::to_string(cand_cur) +
-                                         " is below rollback target min_readable_state_epoch " + std::to_string(target_min));
-    }
+    if (cand_min > target_cur) return refuse(Code::invalid, "state_epoch: candidate min_readable_state_epoch " + std::to_string(cand_min) + " exceeds target current_state_epoch " + std::to_string(target_cur));
+    if (cand_cur > target_cur) return refuse(Code::invalid, "state_epoch: candidate current_state_epoch " + std::to_string(cand_cur) + " exceeds rollback target current_state_epoch " + std::to_string(target_cur));
+    if (cand_cur < target_min) return refuse(Code::invalid, "state_epoch: candidate current_state_epoch " + std::to_string(cand_cur) + " is below rollback target min_readable_state_epoch " + std::to_string(target_min));
     return Status{};
 }
 
@@ -446,14 +425,11 @@ Status decode_message(const void* data, std::size_t size, Message& out) {
 
 Session::Session(Role role, Limits limits) : role_(role), limits_(limits) {}
 Session::Session(Session&& o) noexcept
-    : rx_buf_(std::move(o.rx_buf_)), role_(o.role_), limits_(o.limits_),
-      phase_(o.phase_.load()), has_peer_(o.has_peer_.load()),
-      hello_sent_(o.hello_sent_.load()), hello_reply_sent_(o.hello_reply_sent_.load()),
-      refusal_sent_(o.refusal_sent_.load()),
+    : rx_buf_(std::move(o.rx_buf_)), role_(o.role_), limits_(o.limits_), phase_(o.phase_.load()), has_peer_(o.has_peer_.load()),
+      hello_sent_(o.hello_sent_.load()), hello_reply_sent_(o.hello_reply_sent_.load()), refusal_sent_(o.refusal_sent_.load()),
       peer_side_(o.peer_side_.load()), peer_hello_(std::move(o.peer_hello_)),
       hello_count_(o.hello_count_.load()), delivered_count_(o.delivered_count_.load()),
-      send_buf_(std::move(o.send_buf_)), recv_buf_(std::move(o.recv_buf_)),
-      decode_region_(std::move(o.decode_region_)) {}
+      send_buf_(std::move(o.send_buf_)), recv_buf_(std::move(o.recv_buf_)), decode_region_(std::move(o.decode_region_)) {}
 Session& Session::operator=(Session&& o) noexcept {
     if (this != &o) {
         rx_buf_ = std::move(o.rx_buf_);
@@ -501,13 +477,7 @@ Status Session::validate_send(const Message& m) const {
         if (hello_reply_sent_.load(std::memory_order_acquire)) return refuse(Code::invalid, "interface send: duplicate hello_reply after handshake");
         return Status{};
     }
-    auto blocks_rescue = [&](const Input& in) {
-        if (is_rescue_chord(in, limits_.rescue)) return true;
-        const std::uint32_t chord_mask = mod::shift | mod::control | mod::alt | mod::super;
-        return in.kind == InputKind::text && !in.text.empty() && (limits_.rescue.modifiers & chord_mask) != 0 &&
-               (in.modifiers & chord_mask) == (limits_.rescue.modifiers & chord_mask);
-    };
-    if (m.kind == MessageKind::input && blocks_rescue(m.input)) return refuse(Code::invalid, "interface send: rescue chord is never delivered to application window");
+    if (m.kind == MessageKind::input && is_blocked_input(limits_, m.input)) return refuse(Code::invalid, "interface send: rescue chord is never delivered to application window");
     if (!has_peer_.load(std::memory_order_acquire) || !direction_ok(role_, peer_side_.load(std::memory_order_acquire), m.kind)) return refuse(Code::invalid, std::string("interface send: wrong role or side for ") + kind_name(m.kind));
     return Status{};
 }
@@ -538,13 +508,7 @@ Status Session::validate_recv(const Message& m) {
         return Status{};
     }
     if (m.kind == MessageKind::hello || m.kind == MessageKind::hello_reply) return fail(refuse(Code::invalid, "interface recv: duplicate hello after handshake"));
-    auto blocks_rescue = [&](const Input& in) {
-        if (is_rescue_chord(in, limits_.rescue)) return true;
-        const std::uint32_t chord_mask = mod::shift | mod::control | mod::alt | mod::super;
-        return in.kind == InputKind::text && !in.text.empty() && (limits_.rescue.modifiers & chord_mask) != 0 &&
-               (in.modifiers & chord_mask) == (limits_.rescue.modifiers & chord_mask);
-    };
-    if (m.kind == MessageKind::input && blocks_rescue(m.input)) return fail(refuse(Code::invalid, "interface recv: rescue chord stripped; application window may never receive it"));
+    if (m.kind == MessageKind::input && is_blocked_input(limits_, m.input)) return fail(refuse(Code::invalid, "interface recv: rescue chord stripped; application window may never receive it"));
     if (!direction_ok(role_ == Role::core ? Role::application : Role::core, peer_side_.load(std::memory_order_acquire), m.kind)) return fail(refuse(Code::invalid, std::string("interface recv: disallowed ") + kind_name(m.kind) + " for peer side"));
     if (m.kind == MessageKind::ready) phase_.store(Phase::ready, std::memory_order_release);
     delivered_count_.fetch_add(1, std::memory_order_acq_rel);
@@ -591,16 +555,11 @@ Status Session::poll_recv(const Handle& connection, Message& out, bool& ready) {
         return hs;
     }
     const std::uint8_t* header = rx_buf_.data();
-    if (header[0] != kMagic0 || header[1] != kMagic1 || (header[2] & ~kFlagHandle) != 0 || header[3] != 0) {
-        phase_.store(Phase::refused, std::memory_order_release);
-        return refuse(Code::invalid, "interface recv: corrupt binary frame header");
-    }
+    auto fail_ref = [&](Code c, const std::string& w) { phase_.store(Phase::refused, std::memory_order_release); return refuse(c, w); };
+    if (header[0] != kMagic0 || header[1] != kMagic1 || (header[2] & ~kFlagHandle) != 0 || header[3] != 0) return fail_ref(Code::invalid, "interface recv: corrupt binary frame header");
     const std::uint32_t len = read_u32(header + 4);
-    if (len == 0) { phase_.store(Phase::refused, std::memory_order_release); return refuse(Code::invalid, "interface recv: zero-length frame"); }
-    if (len > limits_.max_frame_bytes) {
-        phase_.store(Phase::refused, std::memory_order_release);
-        return refuse(Code::too_long, "interface recv: frame size " + std::to_string(len) + " exceeds limit " + std::to_string(limits_.max_frame_bytes));
-    }
+    if (len == 0) return fail_ref(Code::invalid, "interface recv: zero-length frame");
+    if (len > limits_.max_frame_bytes) return fail_ref(Code::too_long, "interface recv: frame size " + std::to_string(len) + " exceeds limit " + std::to_string(limits_.max_frame_bytes));
     Status bs = pump_bytes(connection, rx_buf_, kHeaderBytes + len, 0, "interface frame body");
     if (bs.code == Code::busy) return Status{};
     if (!bs.ok()) { phase_.store(Phase::refused, std::memory_order_release); return bs; }
@@ -614,26 +573,16 @@ Status Session::poll_recv(const Handle& connection, Message& out, bool& ready) {
     bool h_req = false, h_allow = false;
     handle_policy(decoded, h_req, h_allow);
     if (phase() == Phase::awaiting_hello) {
-        if (has_handle_flag ||
-            (role_ == Role::core && decoded.kind != MessageKind::hello) ||
-            (role_ == Role::application && decoded.kind != MessageKind::hello_reply)) {
-            phase_.store(Phase::refused, std::memory_order_release);
-            return refuse(Code::invalid, std::string("interface recv: unexpected ") + kind_name(decoded.kind) +
-                                             (has_handle_flag ? " with handle" : "") + " before handshake");
-        }
+        if (has_handle_flag || (role_ == Role::core && decoded.kind != MessageKind::hello) || (role_ == Role::application && decoded.kind != MessageKind::hello_reply))
+            return fail_ref(Code::invalid, std::string("interface recv: unexpected ") + kind_name(decoded.kind) + (has_handle_flag ? " with handle" : "") + " before handshake");
     } else if (decoded.kind != MessageKind::hello && decoded.kind != MessageKind::hello_reply) {
         const Role sender_role = (role_ == Role::core) ? Role::application : Role::core;
-        if (!direction_ok(sender_role, peer_side_.load(std::memory_order_acquire), decoded.kind)) {
-            phase_.store(Phase::refused, std::memory_order_release);
-            return refuse(Code::invalid, std::string("interface recv: disallowed ") + kind_name(decoded.kind) + " for peer side");
-        }
-        if ((h_req && !has_handle_flag) || (!h_allow && has_handle_flag)) {
-            phase_.store(Phase::refused, std::memory_order_release);
-            return refuse(Code::invalid, std::string("interface recv: handle mismatch on ") + kind_name(decoded.kind));
-        }
+        if (!direction_ok(sender_role, peer_side_.load(std::memory_order_acquire), decoded.kind))
+            return fail_ref(Code::invalid, std::string("interface recv: disallowed ") + kind_name(decoded.kind) + " for peer side");
+        if ((h_req && !has_handle_flag) || (!h_allow && has_handle_flag))
+            return fail_ref(Code::invalid, std::string("interface recv: handle mismatch on ") + kind_name(decoded.kind));
     } else if (has_handle_flag) {
-        phase_.store(Phase::refused, std::memory_order_release);
-        return refuse(Code::invalid, std::string("interface recv: handle mismatch on ") + kind_name(decoded.kind));
+        return fail_ref(Code::invalid, std::string("interface recv: handle mismatch on ") + kind_name(decoded.kind));
     }
 
     Handle attached;
@@ -655,23 +604,18 @@ Status Session::recv(const Handle& connection, Message& out) {
         bool ready = false;
         Status s = poll_recv(connection, out, ready);
         if (!s.ok() || ready) return s;
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start).count();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>( std::chrono::steady_clock::now() - start).count();
         if (lim_ms == 0 || (lim_ms > 0 && elapsed >= lim_ms)) {
             phase_.store(Phase::refused, std::memory_order_release);
             return refuse(Code::busy, "interface recv: timed out waiting for complete frame");
         }
         const int wait_ms = lim_ms < 0 ? -1 : static_cast<int>(std::max<std::int64_t>(1, lim_ms - elapsed));
-        const std::size_t need = rx_buf_.size() < kHeaderBytes
-                                     ? kHeaderBytes
-                                     : kHeaderBytes + read_u32(rx_buf_.data() + 4);
+        const std::size_t need = rx_buf_.size() < kHeaderBytes ? kHeaderBytes : kHeaderBytes + read_u32(rx_buf_.data() + 4);
         Status ps = pump_bytes(connection, rx_buf_, need, wait_ms, "interface frame");
         if (!ps.ok()) {
             if (ps.code != Code::busy) {
                 phase_.store((ps.code == Code::closed && ps.what.find(": closed") != std::string::npos) ? Phase::closed : Phase::refused, std::memory_order_release);
-            } else {
-                phase_.store(Phase::refused, std::memory_order_release);
-            }
+            } else phase_.store(Phase::refused, std::memory_order_release);
             return ps;
         }
     }
@@ -683,9 +627,7 @@ Status Session::accept_hello(const Handle& connection, Hello& out_hello) {
     if (Status s = check_limits(); !s.ok()) return s;
     const Phase ap = phase();
     if (ap == Phase::closed) return refuse(Code::closed, "accept_hello: session closed");
-    if (ap != Phase::awaiting_hello) {
-        return refuse(Code::invalid, "accept_hello: duplicate hello or session already past handshake");
-    }
+    if (ap != Phase::awaiting_hello) return refuse(Code::invalid, "accept_hello: duplicate hello or session already past handshake");
     Message msg;
     Status s = recv(connection, msg);
     if (!s.ok()) {

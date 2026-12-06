@@ -33,8 +33,7 @@ namespace nexus::core::link {
 namespace {
 
 class SystemClock final : public Clock {
-public:
-    std::int64_t now_ms() override {
+public: std::int64_t now_ms() override {
         return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 };

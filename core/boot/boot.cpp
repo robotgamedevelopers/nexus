@@ -26,8 +26,7 @@ const char* const boot_name = "boot";
 const std::size_t max_build = std::size_t(256) << 20;  // a build or launcher past this is refused
 
 class SystemClock : public Clock {
-public:
-    std::int64_t now_ms() override {
+public: std::int64_t now_ms() override {
         using namespace std::chrono;
         return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
     }
@@ -81,9 +80,7 @@ std::string content_id(const std::string& bytes) {
     return crypto::bytes_to_hex(d.data(), 8);
 }
 
-std::string describe(const ExitStatus& e) {
-    return (e.signaled ? "signal " : "exit code ") + std::to_string(e.code);
-}
+std::string describe(const ExitStatus& e) { return (e.signaled ? "signal " : "exit code ") + std::to_string(e.code); }
 
 // Tells the observer each step; true when the call must stop there.
 struct Reporter {
@@ -132,14 +129,11 @@ Clock& system_clock() {
 }
 
 Status install(const std::string& root, const std::string& executable, std::string& id, Observer* observer) {
-    Status s = durable_make_directory(root);
-    if (!s.ok()) return s;
+    Status s = durable_make_directory(root); if (!s.ok()) return s;
     Lock lock;
-    s = Lock::try_acquire(root + "/install.lock", lock);
-    if (!s.ok()) return s;
+    if (!(s = Lock::try_acquire(root + "/install.lock", lock)).ok()) return s;
     std::string bytes;
-    s = read_file(executable, max_build, bytes);
-    if (!s.ok()) return s;
+    if (!(s = read_file(executable, max_build, bytes)).ok()) return s;
     if (bytes.empty()) return refuse(Code::invalid, "install " + executable + ": empty file");
     id = content_id(bytes);
     const std::string call = "install " + executable + " as " + id;
@@ -156,8 +150,7 @@ Status install(const std::string& root, const std::string& executable, std::stri
     }
     if (need_write) {
         if (!(s = durable_make_directory(root + "/cores")).ok() || !(s = durable_make_directory(build(root, id))).ok()) return s;
-        s = durable_replace(exe_path, bytes.data(), bytes.size(), true);
-        if (!s.ok()) return s;
+        if (!(s = durable_replace(exe_path, bytes.data(), bytes.size(), true)).ok()) return s;
     }
     bool is_good = false;
     Status ps;
@@ -166,21 +159,17 @@ Status install(const std::string& root, const std::string& executable, std::stri
     }
     Reporter report{observer};
     if (report(Step::place, id)) return stopped(Step::place);
-    s = write_text(root + "/current", id + "\n");
-    if (!s.ok()) return s;
+    if (!(s = write_text(root + "/current", id + "\n")).ok()) return s;
     if (report(Step::link, id)) return stopped(Step::link);
     return Status{};
 }
 
 Status install_boot(const std::string& root, const std::string& executable) {
-    Status s = durable_make_directory(root);
-    if (!s.ok()) return s;
+    Status s = durable_make_directory(root); if (!s.ok()) return s;
     Lock lock;
-    s = Lock::try_acquire(root + "/install.lock", lock);
-    if (!s.ok()) return s;
+    if (!(s = Lock::try_acquire(root + "/install.lock", lock)).ok()) return s;
     std::string bytes;
-    s = read_file(executable, max_build, bytes);
-    if (!s.ok()) return s;
+    if (!(s = read_file(executable, max_build, bytes)).ok()) return s;
     if (bytes.empty()) return refuse(Code::invalid, "install_boot " + executable + ": empty file");
     return durable_replace(root + "/" + boot_name, bytes.data(), bytes.size(), true);
 }
@@ -202,40 +191,25 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         return refuse(Code::invalid, "launch " + root + ": poll_ms must be positive and deadline_ms non-negative");
     }
     Lock lock;
-    Status s = Lock::try_acquire(root + "/boot.lock", lock);
-    if (!s.ok()) return s;
+    Status s = Lock::try_acquire(root + "/boot.lock", lock); if (!s.ok()) return s;
     Reporter report{observer};
     const std::string current = read_link(root, "current"), fallback = read_link(root, "fallback");
     Handle lifeline;  // the launcher's end; the build's standard input is the other
     Process process;
     auto spawn = [&](const std::string& id) {
-        Handle theirs;
-        Status r = local_pair(lifeline, theirs);
+        Handle theirs; Status r = local_pair(lifeline, theirs);
         if (!r.ok()) return r;
-        SpawnOptions o;
-        o.argv = {executable_of(root, id), "run", root, id};
-        o.handles = {{0, theirs.get()}};
-        for (int n : {1, 2}) {
-            native_handle h = standard_handle(n);
-            if (h != invalid_handle) o.handles.push_back({n, h});
-        }
+        SpawnOptions o{{executable_of(root, id), "run", root, id}, true, {}, "", {{0, theirs.get()}}, {}};
+        for (int n : {1, 2}) { native_handle h = standard_handle(n); if (h != invalid_handle) o.handles.push_back({n, h}); }
         return Process::spawn(o, process);
     };
-    auto finish = [&](const std::string& id) {
-        Status r = process.wait(ended);
-        if (!r.ok()) return r;
-        return report(Step::ended, id) ? stopped(Step::ended) : Status{};
-    };
+    auto finish = [&](const std::string& id) { Status r = process.wait(ended); return !r.ok() ? r : (report(Step::ended, id) ? stopped(Step::ended) : Status{}); };
     // The fallback in place of `current`: started only when it is good.
     auto start_fallback = [&](const std::string& why) {
         bool fallback_good = false;
-        Status r = probe_good(root, fallback, fallback_good);
-        if (!r.ok()) return r;
-        if (!fallback_good) {
-            return refuse(Code::not_found, "launch " + root + ": no bootable core: " + why + ", and no good fallback");
-        }
-        r = spawn(fallback);
-        if (!r.ok()) return r;
+        Status r = probe_good(root, fallback, fallback_good); if (!r.ok()) return r;
+        if (!fallback_good) return refuse(Code::not_found, "launch " + root + ": no bootable core: " + why + ", and no good fallback");
+        if (!(r = spawn(fallback)).ok()) return r;
         return report(Step::spawn, fallback) ? stopped(Step::spawn) : finish(fallback);
     };
     auto promote = [&](const std::string& id) {
@@ -267,9 +241,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     if (!s.ok()) return s;
     if (current_tried) {
         s = write_text(mark(root, current, "refused"), "its first start was cut short: the launcher or the host died\n");
-        if (!s.ok()) {
-            std::fprintf(stderr, "nexus core boot: refused mark write failed (%s); falling back\n", s.what.c_str());
-        }
+        if (!s.ok()) std::fprintf(stderr, "nexus core boot: refused mark write failed (%s); falling back\n", s.what.c_str());
         if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
         return start_fallback("current " + current + " was refused");
     }
@@ -294,8 +266,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     while (why.empty() && !seen) {
         bool done = false;
         const std::int64_t now_ms = clock.now_ms();
-        const bool timed_out = options.deadline_ms <= 0 ||
-            (now_ms >= start_ms &&
+        const bool timed_out = options.deadline_ms <= 0 || (now_ms >= start_ms &&
              (static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start_ms)) >=
                  static_cast<std::uint64_t>(options.deadline_ms));
         bool current_good_now = false;
@@ -313,9 +284,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
             if (!(s = process.kill_group()).ok() || !(s = process.wait(ended)).ok()) return s;
             why = "no first-start-good mark within " + std::to_string(options.deadline_ms) + " ms";
             if (report(Step::deadline, current)) return stopped(Step::deadline);
-        } else {
-            clock.sleep_ms(options.poll_ms);
-        }
+        } else clock.sleep_ms(options.poll_ms);
     }
     if (!seen) {
         Lock jlock;
@@ -331,9 +300,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         }
         if (report(Step::judge, current, "promote")) return stopped(Step::judge);
     }
-    if (!(s = promote(current)).ok()) {
-        std::fprintf(stderr, "nexus core boot: promote fallback failed (%s)\n", s.what.c_str());
-    }
+    if (!(s = promote(current)).ok()) std::fprintf(stderr, "nexus core boot: promote fallback failed (%s)\n", s.what.c_str());
     if (report(Step::promote, current)) return stopped(Step::promote);
     return process.running() ? finish(current) : Status{};
 }
@@ -346,20 +313,9 @@ Status service_text(Service kind, const std::string& boot, const std::string& ro
     }
     const std::string b = escaped(boot, kind), r = escaped(root, kind);
     if (kind == Service::launchd) {
-        out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-              "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-              "<plist version=\"1.0\">\n<dict>\n"
-              "\t<key>Label</key>\n\t<string>" + std::string(launchd_label) + "</string>\n"
-              "\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>" + b + "</string>\n\t\t<string>boot</string>\n"
-              "\t\t<string>" + r + "</string>\n\t</array>\n"
-              "\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n"
-              "\t<key>StandardOutPath</key>\n\t<string>" + r + "/boot.log</string>\n"
-              "\t<key>StandardErrorPath</key>\n\t<string>" + r + "/boot.log</string>\n"
-              "</dict>\n</plist>\n";
+        out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>" + std::string(launchd_label) + "</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>" + b + "</string>\n\t\t<string>boot</string>\n\t\t<string>" + r + "</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>KeepAlive</key>\n\t<true/>\n\t<key>StandardOutPath</key>\n\t<string>" + r + "/boot.log</string>\n\t<key>StandardErrorPath</key>\n\t<string>" + r + "/boot.log</string>\n</dict>\n</plist>\n";
     } else {
-        out = "[Unit]\nDescription=nexus core (the launcher)\nStartLimitIntervalSec=0\n\n"
-              "[Service]\nExecStart=\"" + b + "\" boot \"" + r + "\"\nRestart=always\nRestartSec=1\n\n"
-              "[Install]\nWantedBy=default.target\n";
+        out = "[Unit]\nDescription=nexus core (the launcher)\nStartLimitIntervalSec=0\n\n[Service]\nExecStart=\"" + b + "\" boot \"" + r + "\"\nRestart=always\nRestartSec=1\n\n[Install]\nWantedBy=default.target\n";
     }
     return Status{};
 }

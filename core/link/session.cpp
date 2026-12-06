@@ -21,10 +21,7 @@ void compact_buf(std::vector<std::uint8_t>& v, std::size_t& head) {
 
 std::int64_t Session::monotonic_now_ms() {
     const std::int64_t raw = clock_.now_ms();
-    if (!has_clock_ms_ || raw > last_clock_ms_) {
-        last_clock_ms_ = raw;
-        has_clock_ms_ = true;
-    }
+    if (!has_clock_ms_ || raw > last_clock_ms_) { last_clock_ms_ = raw; has_clock_ms_ = true; }
     return last_clock_ms_;
 }
 
@@ -132,8 +129,7 @@ bool Session::channel_status(ChannelId id, ChannelStatus& out) const {
     const Channel& ch = it->second;
     std::size_t rx_avail = buf_rem(ch.rx_ready, ch.rx_ready_head);
     out = {ch.id, ch.name, ch.open_local, ch.local_closed,
-           ch.rx_eof_seen && ch.rx_contiguous >= ch.rx_eof_offset && rx_avail == 0,
-           rx_avail, buf_rem(ch.tx_buf, ch.tx_buf_head)};
+           ch.rx_eof_seen && ch.rx_contiguous >= ch.rx_eof_offset && rx_avail == 0, rx_avail, buf_rem(ch.tx_buf, ch.tx_buf_head)};
     return true;
 }
 
@@ -400,8 +396,7 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
     }
     tx_inst_.protocol_version = kProtocolVersion; tx_inst_.old_num = peer_acked_state_; tx_inst_.new_num = tx_state_num_; tx_inst_.ack_num = rx_state_num_; tx_inst_.throwaway_num = peer_acked_state_; tx_inst_.diff.clear(); tx_inst_.chaff.clear();
     if (!tx_diff_.empty()) { Status s = encode_diff(tx_diff_, tx_inst_.diff); if (!s.ok()) return s; }
-    Status eis = encode_instruction(tx_inst_, tx_payload_);
-    if (!eis.ok()) return eis;
+    if (Status eis = encode_instruction(tx_inst_, tx_payload_); !eis.ok()) return eis;
     std::uint16_t ts16 = static_cast<std::uint16_t>(now & 0xFFFF);
     if (ts16 == 0) ts16 = 1;
     Status sfs = detail::slice_fragments_cached(next_fragment_id_++, ts16, has_peer_timestamp_ ? peer_timestamp_ms_ : 0,

@@ -23,10 +23,7 @@ Status durable_replace(const std::string& path, const void* data, std::size_t si
 }
 
 Lock& Lock::operator=(Lock&& other) noexcept {
-    if (this != &other) {
-        release();
-        file_ = std::move(other.file_);
-    }
+    if (this != &other) { release(); file_ = std::move(other.file_); }
     return *this;
 }
 
@@ -56,8 +53,7 @@ Status EmergencyFdReserve::reserve(std::size_t count) {
 Status EmergencyFdReserve::replenish() {
     while (fds_.size() < target_) {
         Handle h;
-        Status s = internal::open_spare_handle(h);
-        if (!s.ok()) return s;
+        if (Status s = internal::open_spare_handle(h); !s.ok()) return s;
         fds_.push_back(std::move(h));
     }
     while (fds_.size() > target_) fds_.pop_back();

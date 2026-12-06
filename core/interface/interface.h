@@ -137,8 +137,7 @@ bool is_rescue_chord(const Input& input, const RescueChord& rescue = RescueChord
 
 Status check_manifest(const Manifest& manifest, std::uint32_t core_major = kInterfaceMajor,
                       std::uint32_t core_minor = kInterfaceMinor);
-Status check_state_epoch_compat(std::uint64_t cand_min, std::uint64_t cand_cur,
-                                std::uint64_t target_min, std::uint64_t target_cur);
+Status check_state_epoch_compat(std::uint64_t cand_min, std::uint64_t cand_cur, std::uint64_t target_min, std::uint64_t target_cur);
 Status check_rollback_compat(const Manifest& candidate, const Manifest& rollback_target);
 Status encode_manifest(const Manifest& manifest, std::vector<std::uint8_t>& out);
 Status decode_manifest(const void* data, std::size_t size, Manifest& out);
@@ -147,8 +146,7 @@ Status encode_message(const Message& message, std::size_t max_frame_bytes, std::
 Status decode_message(const void* data, std::size_t size, Message& out);
 
 class Session {
-public:
-    explicit Session(Role role, Limits limits = Limits{});
+public: explicit Session(Role role, Limits limits = Limits{});
     Session(Session&& o) noexcept;
     Session& operator=(Session&& o) noexcept;
 
@@ -165,8 +163,7 @@ public:
     Status accept_hello(const platform::Handle& connection, Hello& out_hello);
     Status client_handshake(const platform::Handle& connection, const Hello& hello, HelloReply* out_reply = nullptr);
 
-private:
-    Status check_limits() const;
+private: Status check_limits() const;
     Status validate_send(const Message& message) const;
     Status validate_recv(const Message& message);
     std::vector<std::uint8_t> rx_buf_;

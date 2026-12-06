@@ -49,19 +49,15 @@ Status build_environment(bool inherit, const std::vector<std::string>& overrides
     }
     for (const std::string& e : overrides) {
         std::size_t eq = e.find('=');
-        if (has_nul(e) || eq == std::string::npos || eq == 0) {
-            return refuse(Code::invalid, "spawn held: an environment entry is not NAME=value");
-        }
+        if (has_nul(e) || eq == std::string::npos || eq == 0) return refuse(Code::invalid, "spawn held: an environment entry is not NAME=value");
         const std::string key = e.substr(0, eq);
-        if (is_held_key(key)) continue;  // held children always carry core's authoritative token
+        if (is_held_key(key)) continue;
         auto eq_env = [](const std::string& a, const std::string& b) {
 #if defined(_WIN32)
             if (a.size() != b.size()) return false;
             for (std::size_t i = 0; i < a.size(); ++i) {
-                char ca = a[i], cb = b[i];
-                if (ca >= 'a' && ca <= 'z') ca = static_cast<char>(ca - ('a' - 'A'));
-                if (cb >= 'a' && cb <= 'z') cb = static_cast<char>(cb - ('a' - 'A'));
-                if (ca != cb) return false;
+                auto up = [](char c) { return (c >= 'a' && c <= 'z') ? static_cast<char>(c - ('a' - 'A')) : c; };
+                if (up(a[i]) != up(b[i])) return false;
             }
             return true;
 #else
@@ -69,9 +65,7 @@ Status build_environment(bool inherit, const std::vector<std::string>& overrides
 #endif
         };
         bool replaced = false;
-        for (std::string& cur : out) {
-            if (eq_env(env_key(cur), key) && (replaced = true)) { cur = e; break; }
-        }
+        for (std::string& cur : out) if (eq_env(env_key(cur), key) && (replaced = true)) { cur = e; break; }
         if (!replaced) out.push_back(e);
     }
     out.push_back(std::string(held_env_name) + "=" + token);
@@ -127,33 +121,18 @@ std::string Manager::next_token(HeldId id) {
         }
     }
     static const char hex[] = "0123456789abcdef";
-    std::string out;
-    out.reserve(sizeof rnd * 2);
-    for (unsigned char b : rnd) {
-        out.push_back(hex[(b >> 4) & 0xfu]);
-        out.push_back(hex[b & 0xfu]);
-    }
+    std::string out; out.reserve(sizeof rnd * 2);
+    for (unsigned char b : rnd) { out.push_back(hex[(b >> 4) & 0xfu]); out.push_back(hex[b & 0xfu]); }
     return out;
 }
 
 Status Manager::open(HeldTable* table, Observer* observer) {
-    Status s = shutdown();
-    if (!s.ok()) return s;
-    entries_.clear();
-    retired_meta_.clear();
-    table_ = table;
-    observer_ = observer;
-    app_epoch_ = 0;
-    app_connected_ = false;
-    token_seq_ = 0;
-    if (table_ == nullptr) {
-        core_epoch_ = 1;
-        next_id_ = 1;
-        notify(Step::open, 0, nullptr);
-        return Status{};
-    }
+    if (Status s = shutdown(); !s.ok()) return s;
+    entries_.clear(); retired_meta_.clear(); table_ = table; observer_ = observer;
+    app_epoch_ = 0; app_connected_ = false; token_seq_ = 0;
+    if (table_ == nullptr) { core_epoch_ = 1; next_id_ = 1; notify(Step::open, 0, nullptr); return Status{}; }
     HeldSnapshot snap;
-    if (!(s = table_->load(snap)).ok()) return s;
+    Status s = table_->load(snap); if (!s.ok()) return s;
     core_epoch_ = snap.last_core_epoch + 1;
     HeldId max_id = 0;
     for (const HeldRecord& r : snap.records) {
@@ -171,34 +150,37 @@ Status Manager::open(HeldTable* table, Observer* observer) {
     }
     notify(Step::open, 0, nullptr);
     for (Entry& e : entries_) {
-        if (e.record.state == State::running) {
-            // A running row from a prior core incarnation cannot be safely re-attached by raw PID.
-            e.record.state = State::lost;
-            e.record.has_exit_status = false;
-            if (!(s = persist(e)).ok()) return s;
-            notify(Step::reconcile, e.record.id, &e);
-        }
+        if (e.record.state != State::running) continue;
+        // A running row from a prior core incarnation cannot be safely re-attached by raw PID.
+        e.record.state = State::lost;
+        e.record.has_exit_status = false;
+        if (!(s = persist(e)).ok()) return s;
+        notify(Step::reconcile, e.record.id, &e);
     }
     return Status{};
+}
+
+Status Manager::terminate_and_wait(Entry& e, ExitStatus* out_st) {
+    Status ks = e.process.kill_group();
+    ExitStatus st{};
+    Status ws = e.process.wait(st);
+    if (!ws.ok() && out_st != nullptr) return !ks.ok() ? ks : ws;
+    e.record.state = State::exited;
+    e.record.has_exit_status = ws.ok();
+    if (ws.ok()) { e.record.exit_status = st; if (out_st != nullptr) *out_st = st; }
+    return ws.ok() ? Status{} : (!ks.ok() ? ks : ws);
 }
 
 Status Manager::shutdown() {
     Status first_err;
     for (Entry& e : entries_) {
         if (e.record.state == State::running && e.process.running()) {
-            ExitStatus st;
-            Status ks = e.process.kill_group();
-            Status ws = e.process.wait(st);
-            if (!ws.ok() && first_err.ok()) first_err = !ks.ok() ? ks : ws;
-            e.record.state = State::exited;
-            e.record.has_exit_status = ws.ok();
-            if (ws.ok()) e.record.exit_status = st;
+            Status ts = terminate_and_wait(e, nullptr);
+            if (!ts.ok() && first_err.ok()) first_err = ts;
             Status ps = persist(e);
             if (!ps.ok() && first_err.ok()) first_err = ps;
         }
-        e.channels.clear();
-        e.lent_epoch = 0;
-        e.exit_delivered = false;
+        e.channels.clear(); e.lent_epoch = 0; e.exit_delivered = false;
     }
     app_connected_ = false;
     return first_err;
@@ -303,8 +285,7 @@ Status Manager::poll_entry(Entry& e) {
 
 Status Manager::poll(HeldId id, HeldInfo& out) {
     Entry* e = nullptr;
-    Status s = lookup("poll", id, e);
-    if (!s.ok()) return s;
+    Status s = lookup("poll", id, e); if (!s.ok()) return s;
     if (e->record.state == State::running) {
         if (!(s = poll_entry(*e)).ok()) return s;
         notify(e->record.state == State::exited ? Step::poll_exited : Step::poll_alive, id, e);
@@ -318,8 +299,7 @@ Status Manager::poll(HeldId id, HeldInfo& out) {
 Status Manager::poll_all() {
     for (Entry& e : entries_) {
         if (e.record.state != State::running) continue;
-        Status s = poll_entry(e);
-        if (!s.ok()) return s;
+        if (Status s = poll_entry(e); !s.ok()) return s;
         notify(e.record.state == State::exited ? Step::poll_exited : Step::poll_alive, e.record.id, &e);
     }
     return Status{};
@@ -348,8 +328,7 @@ Status Manager::adopt(const AdoptRequest& req, HeldInfo& out) {
         notify(Step::adopt_refused, req.id, e);
         return refuse(Code::invalid, "adopt held: process id mismatch");
     }
-    Status s = poll_entry(*e);
-    if (!s.ok()) return s;
+    if (Status s = poll_entry(*e); !s.ok()) return s;
     out = info_of(*e);
     notify(Step::adopt_ok, req.id, e);
     return Status{};
@@ -358,8 +337,7 @@ Status Manager::adopt(const AdoptRequest& req, HeldInfo& out) {
 Status Manager::reclaim(HeldId id) {
     if (!app_connected_) return refuse(Code::closed, "reclaim held: no active application server");
     Entry* e = nullptr;
-    Status s = lookup("reclaim", id, e);
-    if (!s.ok()) return s;
+    if (Status s = lookup("reclaim", id, e); !s.ok()) return s;
     if (e->record.state == State::retired || e->record.state == State::lost || e->lent_epoch != app_epoch_) {
         return refuse(Code::closed, "reclaim held: not lent to active application epoch");
     }
@@ -374,8 +352,7 @@ Status Manager::lend(HeldId id, const Handle& connection, LendResult& out) {
     if (!app_connected_) return refuse(Code::closed, "lend held: no active application server");
     if (!connection.valid()) return refuse(Code::invalid, "lend held: invalid connection handle");
     Entry* e = nullptr;
-    Status s = lookup("lend", id, e);
-    if (!s.ok()) return s;
+    Status s = lookup("lend", id, e); if (!s.ok()) return s;
     out.info = info_of(*e);
     if (e->record.state == State::retired || e->record.state == State::lost || e->from_prior_core) {
         notify(Step::lend_refused, id, e);
@@ -401,21 +378,13 @@ Status Manager::lend(HeldId id, const Handle& connection, LendResult& out) {
 
 Status Manager::stop(HeldId id, ExitStatus& out) {
     Entry* e = nullptr;
-    Status s = lookup("stop", id, e);
-    if (!s.ok()) return s;
+    if (Status s = lookup("stop", id, e); !s.ok()) return s;
     if (e->record.state != State::running) {
         if (e->record.has_exit_status) out = e->record.exit_status;
         notify(Step::stop_refused, id, e);
         return refuse(Code::closed, "stop held: already " + std::string(state_name(e->record.state)));
     }
-    Status ks = e->process.kill_group();
-    ExitStatus st;
-    Status ws = e->process.wait(st);
-    if (!ws.ok()) return !ks.ok() ? ks : ws;
-    e->record.state = State::exited;
-    e->record.has_exit_status = true;
-    e->record.exit_status = st;
-    out = st;
+    if (Status ts = terminate_and_wait(*e, &out); !ts.ok()) return ts;
     Status ps = persist(*e);
     notify(Step::stop, id, e);
     return ps;
@@ -426,17 +395,11 @@ Status Manager::retire(HeldId id) {
         if (rm.id == id) return refuse(Code::closed, "retire held: already retired");
     }
     Entry* e = nullptr;
-    Status s = lookup("retire", id, e);
-    if (!s.ok()) return s;
+    Status s = lookup("retire", id, e); if (!s.ok()) return s;
     if (e->record.state == State::running) return refuse(Code::busy, "retire held: child still running");
     if (e->record.state == State::retired) return refuse(Code::closed, "retire held: already retired");
-    e->channels.clear();
-    e->lent_epoch = 0;
-    e->exit_delivered = false;
-    e->record.state = State::retired;
-    e->record.token.clear();
-    e->record.kind.clear();
-    e->record.argv.clear();
+    e->channels.clear(); e->lent_epoch = 0; e->exit_delivered = false; e->record.state = State::retired;
+    e->record.token.clear(); e->record.kind.clear(); e->record.argv.clear();
     s = table_ != nullptr ? table_->remove(id) : Status{};
     notify(Step::retire, id, e);
     HeldRecord meta = e->record;
@@ -466,14 +429,10 @@ std::vector<HeldInfo> Manager::list() const {
 
 Status check_install_origin(const std::string& marker, std::int64_t caller_pgid, const HeldSnapshot* snapshot,
                             bool core_live, const std::vector<std::int64_t>& ancestors, std::int64_t core_pid) {
-    if (!marker.empty()) {
-        return refuse(Code::invalid, std::string(held_env_name) + " is set: core install refused inside held child");
-    }
+    if (!marker.empty()) return refuse(Code::invalid, std::string(held_env_name) + " is set: core install refused inside held child");
     if (core_live && core_pid > 0) {
         for (std::int64_t ap : ancestors) {
-            if (ap == core_pid) {
-                return refuse(Code::invalid, "caller descends from live nexus core process: core install refused");
-            }
+            if (ap == core_pid) return refuse(Code::invalid, "caller descends from live nexus core process: core install refused");
         }
     }
     if (core_live && snapshot != nullptr) {
@@ -483,9 +442,7 @@ Status check_install_origin(const std::string& marker, std::int64_t caller_pgid,
                 return refuse(Code::invalid, "process group matches live held nexus child: core install refused");
             }
             for (std::int64_t ap : ancestors) {
-                if (ap == rec.pid) {
-                    return refuse(Code::invalid, "caller descends from live held nexus child: core install refused");
-                }
+                if (ap == rec.pid) return refuse(Code::invalid, "caller descends from live held nexus child: core install refused");
             }
         }
     }

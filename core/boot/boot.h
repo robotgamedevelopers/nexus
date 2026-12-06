@@ -36,8 +36,7 @@ extern const char* const systemd_unit;   // the systemd user unit's file name
 
 // Time, passed in: the launcher's deadline is measured on it, and tests and the walk pass their own.
 class Clock {
-public:
-    virtual ~Clock() = default;
+public: virtual ~Clock() = default;
     virtual std::int64_t now_ms() = 0;
     virtual void sleep_ms(int ms) = 0;
 };
@@ -50,8 +49,7 @@ enum class Step { start = 1, prepromote, spawnfirst, spawn, seen, ended, deadlin
 // step ("prepromote", "spawn", "spawnfirst", "promote"). With stop_after n the call returns right after the n-th step,
 // as a process that died there would stop (its core is then killed and reaped as the lifeline would end it).
 class Observer {
-public:
-    virtual ~Observer() = default;
+public: virtual ~Observer() = default;
     virtual void seen(Step step, const std::string& id, const char* next) = 0;
     int stop_after = 0;
 };

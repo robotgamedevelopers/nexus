@@ -184,9 +184,7 @@ Status load_unlocked(const std::string& root, CoreRecord& out, LoadInfo* info, b
         }
         return {};
     }
-    if (sa.kind == SlotKind::corrupt || sb.kind == SlotKind::corrupt) {
-        return sa.kind == SlotKind::corrupt ? sa.err : sb.err;
-    }
+    if (sa.kind == SlotKind::corrupt || sb.kind == SlotKind::corrupt) return sa.kind == SlotKind::corrupt ? sa.err : sb.err;
     std::string bytes;
     Status s = platform::read_file(root + "/record", max_record_bytes, bytes);
     if (s.ok()) {
@@ -198,36 +196,25 @@ Status load_unlocked(const std::string& root, CoreRecord& out, LoadInfo* info, b
     return s;
 }
 
-Status write_slot_with_ballast(const std::string& root, const std::string& slot_path, const std::string& other_path,
-                               const std::string& frame) {
+template <typename Fn> Status with_ballast_retry(const std::string& root, Fn&& fn) {
+    Status s = fn();
+    if (platform::is_no_space(s)) { bool rel = false; if (release_ballast(root, &rel).ok() && rel) s = fn(); }
+    return s;
+}
+
+Status write_slot_with_ballast(const std::string& root, const std::string& slot_path, const std::string& other_path, const std::string& frame) {
     std::uint64_t cap = 0;
     Status cs = platform::file_size(slot_path, cap);
     if (cs.code == Code::not_found && !other_path.empty()) {
         std::uint64_t other_cap = 0;
         if (!platform::file_size(other_path, other_cap).ok()) return cs;
-        const std::uint64_t repair_cap = std::max<std::uint64_t>(other_cap, min_slot_bytes);
-        cs = platform::preallocate_file(slot_path, repair_cap);
-        if (platform::is_no_space(cs)) {
-            bool rel = false;
-            if (release_ballast(root, &rel).ok() && rel) cs = platform::preallocate_file(slot_path, repair_cap);
-        }
-        if (!cs.ok()) return cs;
-        cap = repair_cap;
-    } else if (!cs.ok()) {
-        return cs;
-    }
+        cap = std::max<std::uint64_t>(other_cap, min_slot_bytes);
+        if (Status s = with_ballast_retry(root, [&]() { return platform::preallocate_file(slot_path, cap); }); !s.ok()) return s;
+    } else if (!cs.ok()) return cs;
     if (frame.size() > cap) {
-        return refuse(Code::too_long, "record: encoded frame (" + std::to_string(frame.size()) +
-                                          " bytes) exceeds pre-allocated slot (" + std::to_string(cap) + " bytes)");
+        return refuse(Code::too_long, "record: encoded frame (" + std::to_string(frame.size()) + " bytes) exceeds pre-allocated slot (" + std::to_string(cap) + " bytes)");
     }
-    Status s = platform::overwrite_file_inplace(slot_path, frame.data(), frame.size());
-    if (platform::is_no_space(s)) {
-        bool rel = false;
-        if (release_ballast(root, &rel).ok() && rel) {
-            s = platform::overwrite_file_inplace(slot_path, frame.data(), frame.size());
-        }
-    }
-    return s;
+    return with_ballast_retry(root, [&]() { return platform::overwrite_file_inplace(slot_path, frame.data(), frame.size()); });
 }
 
 Status persist(const std::string& root, const std::function<Status(CoreRecord&)>& fn, const CoreRecord* direct, const WriteOptions& opts) {
@@ -252,10 +239,7 @@ Status persist(const std::string& root, const std::function<Status(CoreRecord&)>
     CoreRecord rec;
     LoadInfo li;
     s = load_unlocked(root, rec, &li, true, &any_slot, &active_slot, &max_gen, &sa_kind, &sb_kind);
-    if (!s.ok() && (!direct || !opts.allow_corrupt_overwrite ||
-                    sa_kind == SlotKind::io_err || sb_kind == SlotKind::io_err)) {
-        return s;
-    }
+    if (!s.ok() && (!direct || !opts.allow_corrupt_overwrite || sa_kind == SlotKind::io_err || sb_kind == SlotKind::io_err)) return s;
     if (s.ok() && (li.newer_minor || li.unknown_fields > 0) && !opts.allow_minor_downgrade) {
         return refuse(Code::invalid, "record: newer minor fields present; allow_minor_downgrade required");
     }
@@ -263,24 +247,15 @@ Status persist(const std::string& root, const std::function<Status(CoreRecord&)>
     else if (!(s = fn(rec)).ok()) return s;
 
     std::string bytes;
-    s = encode(rec, bytes);
-    if (!s.ok()) return s;
+    if (!(s = encode(rec, bytes)).ok()) return s;
     if (opts.stop_after_step == 0 && any_slot) {
         const bool write_b = (active_slot == 1) || (active_slot == 0 && sb_kind == SlotKind::missing);
         const std::string target = root + (write_b ? "/record.slot.b" : "/record.slot.a");
         const std::string other  = root + (write_b ? "/record.slot.a" : "/record.slot.b");
         return write_slot_with_ballast(root, target, other, build_slot_frame(max_gen + 1, bytes));
     }
-    s = platform::internal::durable_replace_until(root + "/record", bytes.data(), bytes.size(), opts.stop_after_step,
-                                                opts.step_seen, opts.step_context);
-    if (opts.stop_after_step == 0 && platform::is_no_space(s)) {
-        bool rel = false;
-        if (release_ballast(root, &rel).ok() && rel) {
-            s = platform::internal::durable_replace_until(root + "/record", bytes.data(), bytes.size(), 0,
-                                                        opts.step_seen, opts.step_context);
-        }
-    }
-    return s;
+    auto do_replace = [&]() { return platform::internal::durable_replace_until(root + "/record", bytes.data(), bytes.size(), opts.stop_after_step, opts.step_seen, opts.step_context); };
+    return opts.stop_after_step == 0 ? with_ballast_retry(root, do_replace) : do_replace();
 }
 
 }  // namespace
@@ -316,19 +291,13 @@ Status validate(const CoreRecord& rec) {
             return refuse(Code::invalid, "record: invalid or forbidden shun entry");
         }
     }
-    for (const auto& h : rec.held_processes) {
-        if (bad_str({h.id}, true) || bad_str({h.kind, h.tag}) || h.metadata.size() > max_handover_bytes) {
+    for (const auto& h : rec.held_processes)
+        if (bad_str({h.id}, true) || bad_str({h.kind, h.tag}) || h.metadata.size() > max_handover_bytes)
             return refuse(h.metadata.size() > max_handover_bytes ? Code::too_long : Code::invalid, "record: invalid held_process");
-        }
-    }
     const auto& p = rec.probation;
     if (p.active && (p.candidate.id.empty() || p.candidate.id == rec.last_good.id || is_shunned(rec, p.candidate.id) ||
-                     p.deadline_ms < p.started_at_ms || p.previous_last_good != rec.last_good.id)) {
-        return refuse(Code::invalid, "record: invalid probation state");
-    }
-    if (!p.active && (!p.candidate.id.empty() || !p.previous_last_good.empty())) {
-        return refuse(Code::invalid, "record: inactive probation has leftover fields");
-    }
+                     p.deadline_ms < p.started_at_ms || p.previous_last_good != rec.last_good.id)) return refuse(Code::invalid, "record: invalid probation state");
+    if (!p.active && (!p.candidate.id.empty() || !p.previous_last_good.empty())) return refuse(Code::invalid, "record: inactive probation has leftover fields");
     return {};
 }
 
@@ -487,19 +456,14 @@ Status init_survival_storage(const std::string& root, const SurvivalOptions& opt
     if (bad_str({root}, true) || opts.slot_bytes < min_slot_bytes || opts.slot_bytes > max_record_bytes) {
         return refuse(Code::invalid, "init_survival_storage: invalid root or slot_bytes");
     }
-    Status s = platform::durable_make_directory(root);
-    if (!s.ok()) return s;
+    Status s = platform::durable_make_directory(root); if (!s.ok()) return s;
     Lock lock;
-    s = Lock::try_acquire(root + "/record.lock", lock);
-    if (!s.ok()) return s;
+    if (!(s = Lock::try_acquire(root + "/record.lock", lock)).ok()) return s;
     if (opts.ballast_bytes > 0) {
-        s = platform::preallocate_file(root + "/ballast", opts.ballast_bytes);
-        if (!s.ok()) return s;
+        if (!(s = platform::preallocate_file(root + "/ballast", opts.ballast_bytes)).ok()) return s;
     }
-    s = platform::preallocate_file(root + "/record.slot.a", opts.slot_bytes);
-    if (!s.ok()) return s;
-    s = platform::preallocate_file(root + "/record.slot.b", opts.slot_bytes);
-    if (!s.ok()) return s;
+    if (!(s = platform::preallocate_file(root + "/record.slot.a", opts.slot_bytes)).ok()) return s;
+    if (!(s = platform::preallocate_file(root + "/record.slot.b", opts.slot_bytes)).ok()) return s;
     SlotData sa = read_slot(root + "/record.slot.a"), sb = read_slot(root + "/record.slot.b");
     if (sa.kind == SlotKind::empty && sb.kind == SlotKind::empty) {
         std::string legacy;
@@ -563,8 +527,7 @@ Status load_all_recoverable(const std::string& root, std::vector<CoreRecord>& ou
     if (bad_str({root}, true)) return refuse(Code::invalid, "load_all_recoverable: invalid root path");
     if (!platform::directory_exists(root)) return {};
     Lock lock;
-    Status s = Lock::try_acquire(root + "/record.lock", lock);
-    if (!s.ok()) return s;
+    if (Status s = Lock::try_acquire(root + "/record.lock", lock); !s.ok()) return s;
     SlotData sa, sb;
     (void)probe_slots(root, sa, sb);
     if (sa.kind == SlotKind::io_err) return sa.err;
@@ -577,9 +540,7 @@ Status load_all_recoverable(const std::string& root, std::vector<CoreRecord>& ou
         if (ls.ok()) {
             CoreRecord leg;
             if (decode(bytes, leg).ok()) out.push_back(std::move(leg));
-        } else if (ls.code != Code::not_found) {
-            return ls;
-        }
+        } else if (ls.code != Code::not_found) return ls;
     }
     return {};
 }
@@ -613,19 +574,17 @@ Status parse_config(const std::string& text, const std::string& source, Config& 
         std::int64_t* dst_num = nullptr; for (const auto& n : nums) if (key == n.name) dst_num = n.dst;
         std::uint64_t* dst_sz = nullptr; std::uint64_t min_sz = 0;
         for (const auto& sz : sizes) if (key == sz.name) { dst_sz = sz.dst; min_sz = sz.min_v; }
-        if (dst_num) {
-            std::int64_t v = 0; for (char c : val) if (c < '0' || c > '9') return refuse(Code::invalid, source + " line " + std::to_string(ln) + ": '" + key + "' must be positive integer");
-            const auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), v);
-            if (ec != std::errc{} || ptr != val.data() + val.size() || v <= 0 || v > 86400000LL) return refuse(Code::invalid, source + " line " + std::to_string(ln) + ": '" + key + "' out of range");
-            *dst_num = v;
-        } else if (dst_sz) {
-            std::uint64_t v = 0; for (char c : val) if (c < '0' || c > '9') return refuse(Code::invalid, source + " line " + std::to_string(ln) + ": '" + key + "' must be integer");
-            const auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), v);
-            if (ec != std::errc{} || ptr != val.data() + val.size() || v < min_sz || v > max_record_bytes * 16) {
+        auto parse_bound = [&](std::uint64_t lo, std::uint64_t hi, std::uint64_t& out_v) -> Status {
+            for (char c : val) if (c < '0' || c > '9') return refuse(Code::invalid, source + " line " + std::to_string(ln) + ": '" + key + "' must be integer");
+            const auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), out_v);
+            if (ec != std::errc{} || ptr != val.data() + val.size() || out_v < lo || out_v > hi)
                 return refuse(Code::invalid, source + " line " + std::to_string(ln) + ": '" + key + "' out of range");
-            }
-            *dst_sz = v;
-        } else ++cfg.unknown_keys;
+            return {};
+        };
+        std::uint64_t pv = 0;
+        if (dst_num) { if (Status ps = parse_bound(1, 86400000ULL, pv); !ps.ok()) return ps; *dst_num = static_cast<std::int64_t>(pv); }
+        else if (dst_sz) { if (Status ps = parse_bound(min_sz, max_record_bytes * 16, pv); !ps.ok()) return ps; *dst_sz = pv; }
+        else ++cfg.unknown_keys;
     }
     if (cfg.first_start_poll_ms > cfg.first_start_deadline_ms) return refuse(Code::invalid, source + ": first_start_poll_ms exceeds first_start_deadline_ms");
     out = std::move(cfg); return {};
