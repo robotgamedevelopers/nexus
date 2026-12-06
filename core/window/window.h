@@ -97,6 +97,7 @@ void to_interface_input(const WindowEvent& src, interface::Input& dst) noexcept;
 std::uint32_t mac_keycode_for_ascii(char ch) noexcept;
 
 struct BackendHost;
+struct SurfaceBacking;
 
 class Presenter {
 public:
@@ -136,7 +137,7 @@ private:
         SlotState state = SlotState::free;
         SurfaceDesc desc{};
         std::uint64_t commit_seq = 0;
-        std::unique_ptr<struct SurfaceBacking> backing;
+        std::unique_ptr<SurfaceBacking> backing;
     };
     struct OwnerStream {
         OwnerId owner = 0;

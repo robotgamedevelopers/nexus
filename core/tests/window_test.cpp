@@ -409,17 +409,17 @@ void test_zero_alloc_10000_frames_240hz() {
         AllocScope scope;
         for (int f = 1; f <= 10000; ++f) {
             const auto& src = (f & 1) ? px_a : px_b;
-            ok &= p.submit_surface(1, {static_cast<std::uint64_t>(f + 6), 64, 64, 2.0f, kind, 256, win::PixelFormat::rgba8},
-                                   src.data()).ok();
+            if (!p.submit_surface(1, {static_cast<std::uint64_t>(f + 6), 64, 64, 2.0f, kind, 256, win::PixelFormat::rgba8},
+                                  src.data()).ok()) ok = false;
             move_ev.x = static_cast<float>(f & 127);
-            ok &= p.inject_event(move_ev).ok();
-            ok &= p.inject_event(txt_ev).ok();
-            ok &= p.tick_frame(tick).ok();
+            if (!p.inject_event(move_ev).ok()) ok = false;
+            if (!p.inject_event(txt_ev).ok()) ok = false;
+            if (!p.tick_frame(tick).ok()) ok = false;
             win::OwnerId tgt = 0;
             bool tog = false;
             int drained = 0;
             while (p.pop_input(msg, tgt, tog)) ++drained;
-            ok &= (drained == 2);
+            if (drained != 2) ok = false;
         }
     }
     const std::uint64_t allocs = AllocScope::read();

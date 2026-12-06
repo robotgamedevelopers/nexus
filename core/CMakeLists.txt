@@ -178,7 +178,7 @@ if(APPLE)
             "-framework CoreGraphics" "-framework Foundation")
     endif()
 elseif(WIN32)
-    target_link_libraries(nexus_core_window PUBLIC user32 gdi32 dxgi dcomp)
+    target_link_libraries(nexus_core_window PUBLIC user32 gdi32)
 endif()
 
 # Check every library core links. Anything forbidden (including Prax) fails the build.
