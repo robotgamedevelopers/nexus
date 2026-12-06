@@ -351,6 +351,15 @@ int run_child_mode(int argc, char** argv) {
         return 0;
     }
 
+    if (mode == "drop-without-recv") {
+        if (argc < 4) return 60;
+        Handle conn;
+        if (!connect_local(argv[3], conn).ok()) return 61;
+        wait_stdin_eof();
+        conn.reset();  // deliberately disconnect without calling recv_handle
+        return 0;
+    }
+
     return 99;
 }
 
@@ -928,6 +937,104 @@ int main(int argc, char** argv) {
     torture_16proc_lock_durable_and_utf8();
     phase("torture_c02_handle_spoof_resistance");
     torture_c02_handle_spoof_resistance();
+    phase("torture_send_handle_unconsumed_disconnect_no_leak");
+    {
+        auto current_handle_count = []() -> std::uint64_t {
+#if defined(_WIN32)
+            DWORD cnt = 0;
+            return GetProcessHandleCount(GetCurrentProcess(), &cnt) ? static_cast<std::uint64_t>(cnt) : 0ULL;
+#else
+            std::uint64_t cnt = 0;
+            for (int fd = 0; fd < 1024; ++fd) cnt += (::fcntl(fd, F_GETFD) >= 0) ? 1ULL : 0ULL;
+            return cnt;
+#endif
+        };
+
+        // Warm up any one-time Win32 named-pipe / security descriptor allocations, then snapshot baseline.
+        {
+            Handle wa, wb, wp1, wp2;
+            CHECK_OK(local_pair(wa, wb));
+            CHECK_OK(local_pair(wp1, wp2));
+            CHECK_OK(send_handle(wa, wp2.get()));
+            wp2.reset();
+            wb.reset();
+            wa.reset();
+            std::string tmp;
+            CHECK(drain_to_string(wp1, tmp) && tmp.empty());
+        }
+        const std::uint64_t base_handles = current_handle_count();
+
+        // 6A: 200x intra-process send_handle -> receiver drops without recv_handle -> sender closes channel.
+        for (int i = 0; i < 200; ++i) {
+            Handle ch_a, ch_b, pay_a, pay_b;
+            CHECK_OK(local_pair(ch_a, ch_b));
+            CHECK_OK(local_pair(pay_a, pay_b));
+            CHECK_OK(send_handle(ch_a, pay_b.get()));
+            pay_b.reset();
+            ch_b.reset();  // receiver disconnects before recv_handle
+            ch_a.reset();  // sender closes channel: must close staged handle with zero leaks
+            char c = 0;
+            std::size_t got = 1;
+            CHECK_OK(read_some(pay_a, &c, 1, got));
+            CHECK(got == 0);
+        }
+        const std::uint64_t after_intra = current_handle_count();
+        CHECK(after_intra <= base_handles + 4);
+
+        // 6B: Disconnect observed while sender channel stays open (write_all returns Code::closed).
+        for (int i = 0; i < 32; ++i) {
+            Handle ch_a, ch_b, pay_a, pay_b;
+            CHECK_OK(local_pair(ch_a, ch_b));
+            CHECK_OK(local_pair(pay_a, pay_b));
+            CHECK_OK(send_handle(ch_a, pay_b.get()));
+            pay_b.reset();
+            ch_b.reset();
+            CHECK_REFUSED(write_all(ch_a, "x", 1), Code::closed);
+#if defined(_WIN32)
+            // On Win32, disconnect on ch_a already dropped staged handles even before ch_a.reset().
+            char c = 0;
+            std::size_t got = 1;
+            CHECK_OK(read_some(pay_a, &c, 1, got));
+            CHECK(got == 0);
+#endif
+            ch_a.reset();
+            char c2 = 0;
+            std::size_t got2 = 1;
+            CHECK_OK(read_some(pay_a, &c2, 1, got2));
+            CHECK(got2 == 0);
+        }
+        CHECK(current_handle_count() <= base_handles + 4);
+
+        // 6C: 16x cross-process send_handle -> child disconnects without recv_handle -> parent closes channel.
+        const std::string ep = endpoint("drop_no_recv");
+        Listener listener;
+        CHECK_OK(Listener::listen(ep, listener));
+        for (int i = 0; i < 16; ++i) {
+            Handle in_p, in_c, conn, pay_a, pay_b;
+            CHECK_OK(local_pair(in_p, in_c));
+            Process child_p;
+            SpawnOptions co;
+            co.argv = {self, "torture", "drop-without-recv", ep};
+            co.handles = {{0, in_c.get()}};
+            CHECK_OK(Process::spawn(co, child_p));
+            in_c.reset();
+            CHECK_OK(listener.accept(conn));
+            CHECK_OK(local_pair(pay_a, pay_b));
+            CHECK_OK(send_handle(conn, pay_b.get()));
+            pay_b.reset();
+            in_p.reset();  // release child to close conn without recv_handle and exit
+            ExitStatus st;
+            CHECK_OK(child_p.wait(st));
+            CHECK(!st.signaled && st.code == 0);
+            conn.reset();  // closes staged cross-process duplicate + ack event
+            char c = 0;
+            std::size_t got = 1;
+            CHECK_OK(read_some(pay_a, &c, 1, got));
+            CHECK(got == 0);
+        }
+        listener.close();
+        CHECK(current_handle_count() <= base_handles + 4);
+    }
 
     fs::remove_all("work");
     return check::finish("core_platform_torture_test");
