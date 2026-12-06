@@ -190,7 +190,7 @@ Status decode_packet_into(const void* data, std::size_t size, std::vector<std::u
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     const std::int64_t need = wire::PacketLoadMeasure(bytes, static_cast<std::int64_t>(size));
     if (need <= 0) return refuse(Code::invalid, "decode_message: corrupt or truncated packet");
-    std::array<std::uint8_t, 4096> stack_reg;
+    alignas(wire::kTableAlign) std::array<std::uint8_t, 4096> stack_reg;
     if (static_cast<std::size_t>(need) > stack_reg.size() && scratch_reg.size() < static_cast<std::size_t>(need)) scratch_reg.resize(static_cast<std::size_t>(need));
     std::uint8_t* reg_ptr = static_cast<std::size_t>(need) <= stack_reg.size() ? stack_reg.data() : scratch_reg.data();
     wire::TableReport report;

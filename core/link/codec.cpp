@@ -88,7 +88,7 @@ Status decode_diff_cached(const std::uint8_t* data, std::size_t size, WireDiff& 
     if (!data || size > kMaxInstructionBytes) return Status{Code::protocol, 0, "bad diff size"};
     const std::int64_t need = corelink::LinkDiffLoadMeasure(data, static_cast<std::int64_t>(size));
     if (need <= 0) return Status{Code::protocol, 0, "diff wire rejected"};
-    std::array<std::uint8_t, 16384> stack_reg; std::vector<std::uint8_t> heap_reg;
+    alignas(corelink::kTableAlign) std::array<std::uint8_t, 16384> stack_reg; std::vector<std::uint8_t> heap_reg;
     if (static_cast<std::size_t>(need) > stack_reg.size()) heap_reg.resize(static_cast<std::size_t>(need));
     std::uint8_t* rp = static_cast<std::size_t>(need) <= stack_reg.size() ? stack_reg.data() : heap_reg.data();
     corelink::TableReport report;
@@ -143,7 +143,7 @@ Status decode_instruction(const std::uint8_t* data, std::size_t size, WireInstru
     if (!data || size == 0 || size > kMaxInstructionBytes) return Status{Code::protocol, 0, "bad instruction size"};
     const std::int64_t need = corelink::InstructionLoadMeasure(data, static_cast<std::int64_t>(size));
     if (need <= 0) return Status{Code::protocol, 0, "instruction wire rejected"};
-    std::array<std::uint8_t, 16384> stack_reg; std::vector<std::uint8_t> heap_reg;
+    alignas(corelink::kTableAlign) std::array<std::uint8_t, 16384> stack_reg; std::vector<std::uint8_t> heap_reg;
     if (static_cast<std::size_t>(need) > stack_reg.size()) heap_reg.resize(static_cast<std::size_t>(need));
     std::uint8_t* rp = static_cast<std::size_t>(need) <= stack_reg.size() ? stack_reg.data() : heap_reg.data();
     corelink::TableReport report;
@@ -199,6 +199,17 @@ Status parse_fragment_frame(const std::uint8_t* frame, std::size_t size, Decoded
     return Status{};
 }
 
+void FragmentAssembly::Slot::release() noexcept {
+    active = false; has_total = false; total = 0; got = 0; total_bytes = 0;
+    std::size_t cap = 0; for (const auto& p : parts) cap += p.capacity();
+    if (parts.capacity() > 8u || cap > 8192u) { std::vector<bool>{}.swap(have); std::vector<std::vector<std::uint8_t>>{}.swap(parts); return; }
+    std::fill(have.begin(), have.end(), false);
+    for (auto& p : parts) p.clear();
+}
+std::size_t FragmentAssembly::retained_bytes() const noexcept {
+    std::size_t cap = 0; for (const auto& s : slots_) for (const auto& p : s.parts) cap += p.capacity();
+    return cap;
+}
 Status FragmentAssembly::feed(const DecodedFragment& frag, bool& complete, std::vector<std::uint8_t>& out_payload) {
     complete = false; out_payload.clear();
     if (frag.fragment_num >= kMaxFragmentsPerMessage || frag.payload_len > kMaxInstructionBytes) return Status{Code::protocol, 0, "fragment bounds exceeded"};
@@ -208,22 +219,21 @@ Status FragmentAssembly::feed(const DecodedFragment& frag, bool& complete, std::
     if (it == slots_.end()) {
         it = std::find_if(slots_.begin(), slots_.end(), [](const Slot& s) { return !s.active; });
         if (it == slots_.end()) {
-            if (slots_.size() >= kMaxAssemblySlots) it = std::min_element(slots_.begin(), slots_.end(), [](const Slot& a, const Slot& b) { return a.last_seen < b.last_seen; });
+            if (slots_.size() >= kMaxAssemblySlots) { it = std::min_element(slots_.begin(), slots_.end(), [](const Slot& a, const Slot& b) { return a.last_seen < b.last_seen; }); it->release(); }
             else { slots_.emplace_back(); it = slots_.end() - 1; }
         }
-        it->active = true; it->id = frag.fragment_id; it->has_total = false; it->total = 0; it->got = 0; it->total_bytes = 0;
-        std::fill(it->have.begin(), it->have.end(), false);
+        it->active = true; it->id = frag.fragment_id;
     }
     Slot& slot = *it; slot.last_seen = clock_;
-    if (slot.has_total && frag.fragment_num >= slot.total) { slot.active = false; return Status{Code::protocol, 0, "fragment past final"}; }
+    if (slot.has_total && frag.fragment_num >= slot.total) { slot.release(); return Status{Code::protocol, 0, "fragment past final"}; }
     if (frag.final) {
         std::uint16_t needed = static_cast<std::uint16_t>(frag.fragment_num + 1);
         std::size_t highest = 0; for (std::size_t i = 0; i < slot.have.size(); ++i) if (slot.have[i]) highest = i + 1;
-        if ((slot.has_total && slot.total != needed) || needed < highest) { slot.active = false; return Status{Code::protocol, 0, "inconsistent final"}; }
+        if ((slot.has_total && slot.total != needed) || needed < highest) { slot.release(); return Status{Code::protocol, 0, "inconsistent final"}; }
         slot.has_total = true; slot.total = needed;
     }
     if (frag.fragment_num < slot.have.size() && slot.have[frag.fragment_num]) return Status{};
-    if (slot.total_bytes + frag.payload_len > kMaxInstructionBytes) { slot.active = false; return Status{Code::protocol, 0, "message too large"}; }
+    if (slot.total_bytes + frag.payload_len > kMaxInstructionBytes) { slot.release(); return Status{Code::protocol, 0, "message too large"}; }
     if (slot.have.size() <= frag.fragment_num) { slot.have.resize(frag.fragment_num + 1, false); slot.parts.resize(frag.fragment_num + 1); }
     slot.have[frag.fragment_num] = true;
     slot.parts[frag.fragment_num].assign(frag.payload, frag.payload + frag.payload_len);
@@ -231,7 +241,7 @@ Status FragmentAssembly::feed(const DecodedFragment& frag, bool& complete, std::
     if (slot.has_total && slot.got == slot.total) {
         out_payload.reserve(slot.total_bytes);
         for (std::uint16_t i = 0; i < slot.total; ++i) out_payload.insert(out_payload.end(), slot.parts[i].begin(), slot.parts[i].end());
-        slot.active = false; complete = true;
+        slot.release(); complete = true;
     }
     return Status{};
 }

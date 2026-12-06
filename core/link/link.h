@@ -184,6 +184,7 @@ class FragmentAssembly {
 public:
     Status feed(const DecodedFragment& frag, bool& complete, std::vector<std::uint8_t>& out_payload);
     void clear() noexcept { slots_.clear(); }
+    std::size_t retained_bytes() const noexcept;
 private:
     struct Slot {
         bool active = false;
@@ -193,6 +194,7 @@ private:
         std::size_t total_bytes = 0;
         std::vector<bool> have;
         std::vector<std::vector<std::uint8_t>> parts;
+        void release() noexcept;
     };
     std::uint64_t clock_ = 0;
     std::vector<Slot> slots_;

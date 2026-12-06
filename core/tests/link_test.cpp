@@ -271,6 +271,60 @@ void test_codec_and_fragment_assembly() {
             CHECK(complete == (k + 1 == order.size()));
         }
         CHECK(reassembled == big);
+        CHECK(fa.retained_bytes() <= 8192u);
+    }
+
+    // Large fragmented assemblies release oversized buffers on completion, abort, and LRU eviction.
+    {
+        link::FragmentAssembly fa;
+        std::vector<std::uint8_t> huge(96u * 1024u, 0x5Du);
+        std::vector<std::vector<std::uint8_t>> huge_frames;
+        CHECK_LINK_OK(link::slice_fragments(700, 1, 2, huge, 1024, huge_frames));
+        CHECK(huge_frames.size() == 96u);
+        bool complete = false;
+        std::vector<std::uint8_t> out;
+        for (std::size_t i = 0; i < huge_frames.size(); ++i) {
+            link::DecodedFragment df;
+            CHECK_LINK_OK(link::parse_fragment_frame(huge_frames[i].data(), huge_frames[i].size(), df));
+            CHECK_LINK_OK(fa.feed(df, complete, out));
+        }
+        CHECK(complete && out == huge);
+        CHECK(fa.retained_bytes() == 0u);
+
+        // Partial 48 KiB fragments in 10 IDs force LRU eviction after 8 slots and must remain tightly bounded.
+        std::vector<std::uint8_t> part(4096, 0x3Au);
+        for (std::uint64_t id = 800; id < 810; ++id) {
+            for (std::uint16_t n = 0; n < 12; ++n) {
+                link::DecodedFragment df{1, 2, n, id, false, part.data(), part.size()};
+                CHECK_LINK_OK(fa.feed(df, complete, out));
+                CHECK(!complete);
+            }
+        }
+        CHECK(fa.retained_bytes() <= 8u * 48u * 1024u);
+
+        // 8 distinct concurrent small IDs force eviction of all 8 partial oversized slots, then complete cleanly.
+        for (std::uint64_t id = 900; id < 908; ++id) {
+            link::DecodedFragment d0{1, 2, 0, id, false, part.data(), 1024};
+            CHECK_LINK_OK(fa.feed(d0, complete, out));
+            CHECK(!complete);
+        }
+        for (std::uint64_t id = 900; id < 908; ++id) {
+            link::DecodedFragment d1{1, 2, 1, id, true, part.data(), 1024};
+            CHECK_LINK_OK(fa.feed(d1, complete, out));
+            CHECK(complete && out.size() == 2048u);
+        }
+        CHECK(fa.retained_bytes() <= 8u * 8192u);
+
+        // Error abort on an oversized partial slot releases retained buffers immediately.
+        link::FragmentAssembly fa2;
+        for (std::uint16_t n = 0; n < 3; ++n) {
+            link::DecodedFragment f{1, 2, n, 999, false, part.data(), 4096};
+            CHECK_LINK_OK(fa2.feed(f, complete, out));
+        }
+        CHECK(fa2.retained_bytes() >= 12u * 1024u);
+        link::DecodedFragment bad_dup{1, 2, 1, 999, true, part.data(), 10};
+        CHECK(!fa2.feed(bad_dup, complete, out).ok());
+        CHECK(fa2.retained_bytes() == 0u);
     }
 }
 

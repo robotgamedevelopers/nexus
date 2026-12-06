@@ -2,6 +2,7 @@
 #include "crypto/crypto.h"
 #include "crypto/internal.h"
 
+#include <atomic>
 #include <cstring>
 #include <limits>
 
@@ -31,19 +32,10 @@ const char* code_name(Code code) noexcept {
 void secure_zero(void* data, std::size_t size) noexcept {
     if (data == nullptr || size == 0) return;
     volatile unsigned char* p = static_cast<volatile unsigned char*>(data);
-    while (size > 0 && (reinterpret_cast<std::uintptr_t>(p) & (sizeof(std::uint64_t) - 1u)) != 0u) {
-        *p++ = 0;
-        --size;
-    }
-    volatile std::uint64_t* pw = reinterpret_cast<volatile std::uint64_t*>(p);
-    while (size >= sizeof(std::uint64_t)) {
-        *pw++ = 0;
-        size -= sizeof(std::uint64_t);
-    }
-    p = reinterpret_cast<volatile unsigned char*>(pw);
     while (size-- > 0) {
         *p++ = 0;
     }
+    std::atomic_signal_fence(std::memory_order_seq_cst);
 }
 
 bool constant_time_equal(const void* a, const void* b, std::size_t size) noexcept {
