@@ -207,7 +207,7 @@ jobs:
             $mutex.ReleaseMutex()
             $mutex.Dispose()
           }
-          & cargo metadata --offline --locked --manifest-path game/views/rust/Cargo.toml *> $null
+          & cargo fetch --locked --offline --manifest-path game/views/rust/Cargo.toml *> $null
           if ($LASTEXITCODE -ne 0) {
             & cargo fetch --locked --manifest-path game/views/rust/Cargo.toml
             if ($LASTEXITCODE -ne 0) { throw "cargo fetch exited $LASTEXITCODE" }
