@@ -22,7 +22,8 @@ const read = (name: string): string => readFileSync(new URL(`../../src/${name}`,
 // is cut; raise them only with the reason in the change. 2026-12-05: tools 7480 to 7680 for nexus_ui, a new tool
 // (configuration by talking with your AI, docs/ui-configuration.md), its description trimmed to about 190 tokens.
 // 2026-12-06: tools 7680 to 8040 for nexus_bsky (roadmap t-v1-bsky-min), measured 7806 tokens plus ~3 percent slack.
-const kBudget = { startup: 420, tools: 8040 };
+// 2026-12-06: tools 8040 to 8190 for nexus_mail (roadmap t-v1-mail-min) alongside nexus_bsky.
+const kBudget = { startup: 420, tools: 8190 };
 
 void test('the estimate is a fourth of the bytes, rounded up', () => {
     assert.deepEqual(['', 'a', 'abcd', 'abcde', 'é'].map(tokens), [0, 1, 1, 2, 1]);

@@ -20,7 +20,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 1.0.31 LANGUAGES C CXX)
+project(nexus VERSION 1.0.32 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -506,6 +506,13 @@ if(NEXUS_SERVER_PARTS)
     target_compile_options(nexus_credentials PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_credentials PUBLIC nexus_policy PRIVATE prax::json)
 
+    # Server-brokered minimal Mox email tool (src/server/mail_call.h, roadmap t-v1-mail-min): runs IMAP/SMTP
+    # commands off-loop with only the calling AI's own MOX_* secret injected via nova-secrets seat nexus-server.
+    add_library(nexus_mail_call STATIC src/server/mail_call.cpp)
+    target_include_directories(nexus_mail_call PUBLIC src)
+    target_compile_options(nexus_mail_call PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_mail_call PUBLIC nexus_credentials nexus_driver PRIVATE prax::json)
+
     # In-app sign-in's processes (src/server/signin_runner.h): `claude setup-token` under a pty, the helper's socket,
     # the callback's replay on loopback; and the helper itself, nexus-signin-open, which stands in for a browser: a mode
     # of the one program (src/launch_mode.h), linked into it below.
@@ -833,7 +840,7 @@ if(NEXUS_LINK)
         NEXUS_VERSION="${PROJECT_VERSION}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
-        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_bsky_call nexus_launch_mode
+        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_bsky_call nexus_mail_call nexus_launch_mode
         nexus_harness_update_posix nexus_terminal_host)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
@@ -913,7 +920,7 @@ if(NEXUS_LINK)
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}" NEXUS_VERSION="${PROJECT_VERSION}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
-        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_bsky_call nexus_launch_mode
+        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_bsky_call nexus_mail_call nexus_launch_mode
         nexus_harness_update_posix nexus_terminal_host)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})

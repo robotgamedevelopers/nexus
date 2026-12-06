@@ -1981,6 +1981,17 @@ target_link_libraries(credentials_walk PRIVATE nexus_credentials)
 target_compile_options(credentials_walk PRIVATE ${warnings})
 add_dependencies(model_checks credentials_test credentials_walk)
 
+# Server-brokered minimal Mox email tool (src/server/mail_call.h, roadmap t-v1-mail-min).
+add_executable(mail_call_test mail_call_test.cpp)
+target_link_libraries(mail_call_test PRIVATE nexus_mail_call)
+target_compile_options(mail_call_test PRIVATE ${warnings})
+add_test(NAME server_unit_mail_call COMMAND mail_call_test)
+set_tests_properties(server_unit_mail_call PROPERTIES LABELS unit TIMEOUT 30)
+if(NOT WIN32)
+    add_test(NAME server_functional_mail_call COMMAND mail_call_test functional)
+    set_tests_properties(server_functional_mail_call PROPERTIES LABELS functional TIMEOUT 60)
+endif()
+
 # Its model (models/Credentials.tla): the decision per commit, for an AI and for the admin; a reversed witness each
 # for a server that falls back to the person's own login (the server before this model), takes the default before
 # the AI's own, takes another AI's login, runs a call with no grant, and takes an ssh identity whatever its hosts;

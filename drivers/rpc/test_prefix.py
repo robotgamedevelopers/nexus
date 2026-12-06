@@ -11,8 +11,9 @@ import prefix_table
 # Tools rose about 190 tokens on 2026-12-05 for nexus_ui, a new tool (configuration by talking with your AI,
 # docs/ui-configuration.md), its description trimmed first.
 # Tools rose ~126 tokens on 2026-12-06 for nexus_bsky (roadmap t-v1-bsky-min): measured 7568 (codex) / 7780 (others) + ~3%.
-BUDGET = {"codex": {"startup": 565, "tools": 7800}, "grok": {"startup": 820, "tools": 8020},
-          "antigravity": {"startup": 740, "tools": 8020}, "muse": {"startup": 925, "tools": 8020}}
+# Tools rose ~140 tokens on 2026-12-06 for nexus_mail (t-v1-mail-min) alongside nexus_bsky; updated after measuring both.
+BUDGET = {"codex": {"startup": 565, "tools": 7950}, "grok": {"startup": 820, "tools": 8170},
+          "antigravity": {"startup": 740, "tools": 8170}, "muse": {"startup": 925, "tools": 8170}}
 
 
 class Prefix(unittest.TestCase):
