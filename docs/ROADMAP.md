@@ -65,6 +65,7 @@ possible in Starlark.
 | (d) Antigravity C++ driver parity (A8): isolated "useG1Credits": true, --gemini-dir <home>/.gemini --cli_dir_name=., accountHasFallbackCredits, and 24h model/effort cache | ❌ |
 | (b) Wall and broker parity through v1.0.35 (A5, A7, S2): wallFloor (SEC-09), codex_socket_root (~/.nexus/git), nexus_ssh automatic nexus_own ledger declare/release, --read-dir/--write-dir/--keep-out/--deny-write across all drivers, Linux --dial-fd, SSH_AUTH_SOCK strip, ssh_stand_ins, primary push guard, GitHub SEC-02 blocks, cairn SEC-01, per-AI TMPDIR, and unbounded timeoutSeconds | ❌ |
 | (d) 1.0 store and schema migration through v1.0.35 (A1, A2, A10): read 1.0 stores cleanly including tags 0xA9-0xAE, Nexus.schema kSchemaBuild (0x39584af31757bb13), credits book, and ui-layer.json | ❌ |
+| (d) Quote displayed reply images by double-click, copy images at original resolution across remote windows (Copy Image over A10 sync.blob), and copy paragraph-image-paragraph selections cleanly to rich and plain clipboard targets (GitHub #1098; A10, A11, S3) | ❌ |
 | complete | 1% |
 
 [Source data](roadmap.sexp)
