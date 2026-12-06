@@ -815,6 +815,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
             setup = {**setup, "path": f"{stand_ins}:{setup['path']}", "reads": [*setup["reads"], stand_ins]}
         socket =Path(ipc).resolve() / "mcp"
         clients = set()
+        ssh_jobs = {}
 
         async def respond(msg, send):
             reply = {"jsonrpc": "2.0", "id": msg["id"]}
@@ -838,7 +839,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
                     # A copy reads from or lands in the AI's work directory or its own tmp (its TMPDIR).
                     result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
-                                                     tmp=(scratch,))
+                                                     tmp=(scratch,), ledger=ledger, ssh_jobs=ssh_jobs)
                 elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
                     result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                 elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:

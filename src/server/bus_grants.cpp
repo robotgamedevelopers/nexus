@@ -109,6 +109,7 @@ void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs, const std:
 
     problem_.clear();
     addresses_.clear();
+    lookupProblems_.clear();
     for (auto it = queries_.begin(); it != queries_.end();) {
         const auto& command = it->first;
         Query& state = it->second;
@@ -163,7 +164,17 @@ void BusGrants::refresh(const DriverTable& table, std::int64_t nowMs, const std:
                 if (!problem_.empty()) problem_ += '\n';
                 problem_ += state.problem;
             }
-            if (state.problem.empty() && state.roster) {
+            if (!state.problem.empty()) {
+                for (const auto& [name, harness] : owners->second) {
+                    (void)harness;
+                    lookupProblems_.emplace(name, state.problem);
+                }
+            } else if (!state.roster) {
+                for (const auto& [name, harness] : owners->second) {
+                    (void)harness;
+                    lookupProblems_.emplace(name, "The message bus roster has not finished loading yet.");
+                }
+            } else {
                 for (const auto& [name, harness] : owners->second) {
                     auto grant = state.roster->find(name);
                     if (grant == state.roster->end() || grant->second.harness != harness) continue;

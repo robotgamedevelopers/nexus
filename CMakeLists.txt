@@ -20,7 +20,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 1.0.28 LANGUAGES C CXX)
+project(nexus VERSION 1.0.29 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -1315,6 +1315,9 @@ if(UNIX)
         -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_window_first_check.cmake")
     set_tests_properties(build_unit_deploy_window_first_detects_settings_first PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "deploy_window:FAIL")
+    add_test(NAME build_unit_deploy_source COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/deploy_source" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_source_check.cmake")
+    set_tests_properties(build_unit_deploy_source PROPERTIES LABELS unit TIMEOUT 30)
 endif()
 
 # The policy tool runs on the build machine, so the reload check runs in the desktop trees; an iOS tree builds for a
