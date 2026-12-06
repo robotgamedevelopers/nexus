@@ -10,8 +10,9 @@ import prefix_table
 # ends the turn of an agent whose call is refused, a sub-agent's too (Johnny's child calling open_page).
 # Tools rose about 190 tokens on 2026-12-05 for nexus_ui, a new tool (configuration by talking with your AI,
 # docs/ui-configuration.md), its description trimmed first.
-BUDGET = {"codex": {"startup": 565, "tools": 7510}, "grok": {"startup": 820, "tools": 7720},
-          "antigravity": {"startup": 740, "tools": 7720}, "muse": {"startup": 925, "tools": 7720}}
+# Tools rose ~126 tokens on 2026-12-06 for nexus_bsky (roadmap t-v1-bsky-min): measured 7568 (codex) / 7780 (others) + ~3%.
+BUDGET = {"codex": {"startup": 565, "tools": 7800}, "grok": {"startup": 820, "tools": 8020},
+          "antigravity": {"startup": 740, "tools": 8020}, "muse": {"startup": 925, "tools": 8020}}
 
 
 class Prefix(unittest.TestCase):

@@ -39,6 +39,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "driver/protocol.h"
@@ -195,6 +196,10 @@ public:
         std::function<driver::BusResult(const std::string& ai, const driver::House&)> ui{};
         // nexus_version: a `house` line with action "version", answered with the server and client build versions.
         std::function<driver::BusResult(const driver::House&)> version{};
+        // nexus_bsky (server/bsky_call.h): prepares an AT Protocol call synchronously (validating and checking
+        // credentials.json) and returns either an immediate BusResult refusal or an off-loop worker returning BusResult.
+        std::function<std::variant<driver::BusResult, std::function<driver::BusResult()>>(
+            const std::string& ai, const driver::BskyCall&)> bsky{};
         // The running build's source folder, its hash and Nexus's version (house::Source): each driver is told them,
         // and serves nexus_source from the folder. Empty: no source.
         std::string source{};
