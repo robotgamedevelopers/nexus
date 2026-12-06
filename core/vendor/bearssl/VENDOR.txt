@@ -1,0 +1,19 @@
+Upstream: BearSSL 0.6 (https://bearssl.org/)
+Archive:  https://bearssl.org/bearssl-0.6.tar.gz
+SHA-256:  6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14
+License:  MIT (see LICENSE.txt)
+
+Vendored unmodified subset (aes_ct64 constant-time bitsliced AES and its LE codec helpers):
+  LICENSE.txt
+  inc/*.h
+  src/config.h
+  src/inner.h
+  src/codec/dec32le.c
+  src/codec/enc32le.c
+  src/symcipher/aes_ct64.c
+  src/symcipher/aes_ct64_enc.c
+  src/symcipher/aes_ct64_dec.c
+  src/symcipher/aes_ct64_cbcenc.c
+  src/symcipher/aes_ct64_cbcdec.c
+  src/symcipher/aes_ct64_ctr.c
+  src/symcipher/aes_ct64_ctrcbc.c
