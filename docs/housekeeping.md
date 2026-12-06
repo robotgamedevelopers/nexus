@@ -40,7 +40,9 @@ removed by default; any of them can be switched to listing only.
   checks with `git status --porcelain`, `git stash list` and `git rev-list HEAD --branches --not --remotes`, with
   `GIT_OPTIONAL_LOCKS=0` so the check writes nothing.
 - **Anything in use.** nexus keeps a directory when any process has its working directory, its program or an open
-  file inside it (libproc on macOS, `/proc` on Linux). It also keeps anything touched within the quiet time
+  file inside it (libproc on macOS, `/proc` on Linux; on macOS Spotlight's background indexer
+  `/Metadata.framework/Versions/A/Support/mdworker` is ignored so transient indexing of newly created files never
+  blocks cleanup). It also keeps anything touched within the quiet time
   (`quiet_hours`, default 24; `clone_quiet_days`, default 7, for clones). The newest file's time counts, not the
   directory's.
 - **What a person marks.** A directory holding a `.nexus-keep` file is never removed, and nothing below it is
@@ -50,8 +52,11 @@ removed by default; any of them can be switched to listing only.
 
 ## How one run works
 
-1. **Scan.** nexus walks each root, up to 8 levels deep, never crossing into another file system or following a
-   link. It lists every directory of a removable class that passes the checks.
+1. **Scan.** nexus walks each root, up to 8 levels deep, using descriptor-anchored `openat(..., O_DIRECTORY |
+   O_NOFOLLOW)` traversal so it never crosses into another file system or follows symlinks at the target or along
+   intermediate workspace components (`SEC-06`), and checks child start times (`housePidMatches`, `BUG-10`) when
+   adopting or checking an existing `housekeeping.status` run across swaps. It lists every directory of a removable
+   class that passes the checks.
 2. **Claim, one directory at a time.** Each directory is checked again just before it is removed, because a build
    may have started in it since the scan. If it still passes, nexus renames it to
    `.nexus-housekeeping-aside-<time>-<n>-<name>` and then erases it. After the rename, nothing that still names the
@@ -79,7 +84,11 @@ process inside. nexus makes those directories again when it needs them.
 
 The run is a separate process, `nexus-server housekeep-run`, at nice 10, in its own process group. It inherits no
 descriptors, so it never holds the store's lock. The server reaps it and logs its exit. Only one run happens at a
-time.
+time, across swaps too: a swap is an exec of the same process, so the run its image before started is still its child,
+and the image swapped to adopts it by the process its status names (`housekeeping.status`, the line `process <pid>
+started <time> reason <why>`) rather than start a second beside it. While the adopted run goes nothing more is started;
+after it, the timer and the pressure repeat count from its start (2026-12-05: four runs at once on the Studio, one
+left by each swap of the day). A run from before this, whose status names no process, is not adopted.
 
 No run outlives what started it. When the server stops, it ends the run going and reaps it (it says so in its log).
 A run whose parent goes away some other way (a server killed outright, or a play's shell gone) ends itself at once.

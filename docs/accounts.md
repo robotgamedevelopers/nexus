@@ -25,8 +25,10 @@ should not lock down so that every AI added by default is completely broken").
   Settings path (Privacy & Security > Full Disk Access, or Files & Folders > Removable Volumes or Network Volumes) and
   the alternative of a home in `~/NexusWorkspaces`. A limited AI never works in the home directory itself.
 - **It is limited, and the limit is one nexus can keep there.** `"limit": true` is the default. Every driver keeps it
-  on macOS; on Linux the Claude and Muse drivers keep it, and Codex, Antigravity and Grok, which run only inside
-  macOS's sandbox, cannot run there at all, which the check says. nexus never turns a limit off for you. Only when the
+  on macOS; on Linux the Claude, Muse, Antigravity and Grok drivers keep it (Antigravity and Grok inside
+  nexus-sandbox, which needs Landlock ABI 6, Linux 6.12; on WSL2 `wsl --update` brings it), and Codex, which runs only
+  inside macOS's sandbox, cannot run there at all. The check says which, and on Linux nexus-sandbox's own reason when
+  the kernel cannot hold the wall. nexus never turns a limit off for you. Only when the
   limit itself is what stops an AI does the check offer `"limit": false`, and it says the cost: unlimited, the AI reads
   and writes everywhere your user can.
 - **It can commit in its own home.** An AI's checkout's `.git` is writable to it (Codex keeps it read-only unless
@@ -53,7 +55,7 @@ product a person knows its harness by (owner, 2026-12-01: "Claude", "ChatGPT", "
 | `mock` | Mock (the Mock provider, for testing nexus itself, never for a person: served only where the server's config says `mock-provider on`, [mock.md](mock.md#the-mock-provider)) |
 
 The table is `kProducts` in `src/accounts/product_names.h`, the one place nexus keeps it; a sixth harness is one line
-there. The sign-in card does not name a provider: it is the `/select` picker, titled "Account", with each account by
+there. The sign-in card does not name a provider: it is the `/account` picker, titled "Account", with each account by
 its email ([policy.md](policy.md)).
 
 - **A fresh install's tab.** The one tab setup makes, the primary conversation, is called the name its AI gave setup
@@ -255,7 +257,7 @@ you want to cycle them. Run `nexus-server config check` and
 `nexus-server config reload`. The same provider driver handles both logins. Each has its own
 sign-in and private account directory. Keep an enrolled account's name when adding another login.
 
-Choose between them with `/select` or the picker ("Switching accounts", below); Up and Down never switch the account. Other sessions keep their selections. **⌘↑** and **⌘↓** scroll the transcript.
+Choose between them with `/account` or the picker ("Switching accounts", below); Up and Down never switch the account. Other sessions keep their selections. **⌘↑** and **⌘↓** scroll the transcript.
 
 When the selected account needs a login, press **Enter** in the prompt or click **Sign in to**
 above it. The card shows the selected account’s label (or name) and its configured email on a separate line when available. This opens the selected account’s browser flow. An empty prompt works. Any draft
@@ -263,7 +265,7 @@ stays in the composer through sign-in. If the browser page closes or reports an 
 again in the window that opened it to reopen the active sign-in page. After the attempt expires, selecting the
 account starts a fresh attempt. Press **Enter** again after sign-in to send your draft.
 
-The card is the `/select` card: another account on it is chosen as with `/select`. A signed-in one moves the
+The card is the `/account` card: another account on it is chosen as with `/account`. A signed-in one moves the
 conversation to it at once, so a conversation left on a signed-out account is never stuck there while another of its
 AI's accounts works (stella, 2026-12-04, on a signed-out codex-main with codex-space signed in); a signed-out one signs in
 and then moves it. Only the conversation's own account is a sign-in alone (`models/WindowLogin.tla` Choose).
@@ -302,19 +304,19 @@ When the account has no configured email, the bubble shows its short name.
 
 ### Credits at a switch
 
-Switching a conversation's account yourself (`/select <email>`, the picker) checks
+Switching a conversation's account yourself (`/account <email>`, the picker) checks
 the new account's credits (Glenn, 2026-12-01: "when you switch, could you please check to see if the account has
 credits -- and if it does, go to a blue prompt (knight rider), otherwise, update the 'Out of credits' red dialog for
 the latest selected account."). An account with credits is ready: the blue cursor, no bubble. An account that is out
 shows the red "Out of credits" bubble at once, with its email and its own reset time, before any prompt is sent. So
-when one subscription runs out you can scrub through the others in the picker (`/select`, then Up or
+when one subscription runs out you can scrub through the others in the picker (`/account`, then Up or
 Down and Enter) and stop on one that has credits.
 
 | Account | Checked at a switch | Ready when | "Out of credits" when |
 |---|---|---|---|
 | Claude subscription with a verified email | looked up (the login is never renewed for it) | the five-hour and weekly windows have room, or extra usage is on, or the lookup fails | the five-hour or the weekly window is used up; a Fable-only limit is a model limit, not this |
 | Codex subscription on the standard RPC driver | looked up | its windows have room, or it has credits, or the lookup fails | a window is used up and it has no credits |
-| Claude slot with no email, Grok, Muse, Antigravity | never looked up | always, unless one of its own turns reached its limit | one of its own turns reached its usage limit, until the reset time it gave, or for five minutes when it gave none |
+| Claude slot with no email, Grok, Muse, Antigravity | never looked up at switch | always, unless one of its own turns reached its limit (Antigravity assumes G1/fallback credits via `"useG1Credits": true`, `--cli_dir_name=.` and `Hub::accountHasFallbackCredits`) | one of its own turns reached its usage limit, until the `resets_at` it gave (Grok usage / Antigravity `Resets in ...` / Muse `quota.resetsAtMs`), or for five minutes when it gave none |
 | API-billed account | never | always | never |
 
 What the server learns is used again for five minutes (`credits.reuse_seconds` in the server policy's config), so
@@ -362,7 +364,7 @@ and `limit_choice_keys` in client policy.
 
 ### Signing in to the right Claude account
 
-Type `/select` in an AI’s prompt and press Enter to open the account card, or `/select <email>` to go to that account
+Type `/account` in an AI’s prompt and press Enter to open the account card, or `/account <email>` to go to that account
 directly: one signed out is signed in first, and the conversation moves to it once the login is there. Choose the
 address you want to use and sign in in the browser. That is all there is to it (Glenn,
 2026-12-01: "nexus says 'sign in with this account', i go to the browser and sign in to that account. the end.").
@@ -385,7 +387,7 @@ rule (SignInAs, LoginIsItsAccounts), and `link_e2e_verified_claude` runs it thro
 ### The server's login switch
 
 The server also takes a sign-in claim that names a session and another of its AI's linked accounts as a switch (the
-window's `/select` signs in first and then switches, below, "Switching accounts"). The conversation stays on its account until the new sign-in succeeds; then it moves at
+window's `/account` signs in first and then switches, below, "Switching accounts"). The conversation stays on its account until the new sign-in succeeds; then it moves at
 once, its driver ends as soon as no turn is open, and the next one starts on the new account's own login. A sign-in
 that fails, is declined on the page or expires changes nothing: the conversation stays where it was and is told so.
 An account that is signed in already needs no browser: the conversation moves to it at once. Each account's login is
@@ -395,10 +397,12 @@ the new one's driver reads. The old account's login is kept for switching back. 
 
 A Claude account with no `email` learns it from its first sign-in: the identity Claude reports for the login just
 completed is recorded as the account's `email` in `accounts.json` (a commit in the config repository), shown in the
-account menu, and told in the transcript ("Signed in to work as you@example.org."). From then on the account takes only
+account menu, and told in the server log ("account work: Signed in to work as you@example.org."), never in a
+conversation (AGENTS.md, "The server writes nothing of its own into a conversation"). From then on the account takes only
 that identity. A sign-in whose identity is already another Claude account's email is refused, and its login removed:
 a browser still signed in to one account (a personal session, say) cannot quietly become another account's login. The
-conversation is told why, and stays where it was. Without nexus-claude-auth beside the server, an account with no email
+conversation stays where it was; the server log says why ("Could not sign in to <account>: ..."), and nothing is
+written into the conversation (AGENTS.md, "The server writes nothing of its own into a conversation"). Without nexus-claude-auth beside the server, an account with no email
 signs in by the older `claude setup-token`, which proves no identity.
 
 Until then, the window's account rows show it by the email of the server machine's own Claude Code login when that
@@ -419,34 +423,50 @@ the identity for that slot. The upgrade preserves the old credential file and co
 
 ### Switching accounts
 
-Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text; on an empty prompt they do nothing. Switching is a deliberate act: `/select <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
+Up and Down never switch the account (Glenn, 2026-12-02: "I want to remove the fast up/down switching. It's too easy for a casual user to accidentally do it, unintended."). In the prompt they are the text's: they move the caret a displayed line, and on the first or last line to the start or end of the text. With an empty prompt, Up recalls the newest entry in this session, including commands. While browsing, Up recalls older entries and Down returns toward the empty prompt. Switching is a deliberate act: `/account <email>` and the picker. Inside the picker, or the sign-in card, Up and Down move the highlight and Enter chooses. A person who wants keys for the previous and next account can bind their own (`account_switch_keys`, docs/ui-configuration.md "Keys for the previous and next account").
 
-Use `/select email` to choose a configured slot for the AI in this conversation, or `/select` to open the keyboard-accessible list. `/switch` is the same command by another name (`/switch email`, `/switch`); both stay, and both work while the conversation is out of credits: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately: the card goes on the choice, the prompt is the person's again at once, and what is
+Use `/account email` to choose a configured slot for the AI in this conversation, or `/account` to open the keyboard-accessible list. It works while the conversation is out of credits: the switch clears the old account's "Out of credits" state and its queued prompts go on the new account, and the new account's own credits are checked ("Credits at a switch"). An email that is not one of the AI's accounts sends nothing, and the prompt says so, naming the accounts that are. A saved login switches immediately: the card goes on the choice, the prompt is the person's again at once, and what is
 sent goes after the switch, in order; a switch the server refuses says why in the tab. A relative switch (an account command such as `next`) names no account ahead of the server, which may yet ask for a sign-in: until it answers, Enter keeps the draft and says so. Choosing a signed-out slot opens sign-in and switches this conversation after verification. Other conversations keep their own account selection.
 
 
 Each configured account has a credential slot. The AI's roster determines which slots its sessions can use.
 
-- **The menu under the tab.** Double-tap the AI’s tab and hold the second press (on iPhone, use the AI’s name). The
+- **The menu under the tab, on a touch screen.** On a tablet or a phone, double-tap the AI’s tab and hold the second
+  press (on iPhone, use the AI’s name). The
   menu opens at once, just below the tab's highlight, its left edge on the highlight's. It lists the AI's
-  signed-in accounts, the current one marked, and last **Log in to a new account…**. Keep the finger down,
-  slide onto an account and lift to select it for this conversation. The last row opens the `/select` card, every account linked to this AI. Choosing a signed-out one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
+  signed-in accounts, the current one marked, then **Log in to a new account…**, then the touch forms of three keys
+  (docs/policy.md "Touch forms of the keys"): **Hide mode**, checked while it is on (Command-H), **Model: …**, which
+  opens the model picker (Command-M), and **Effort: …**, which opens the effort picker (Command-E). Keep the finger down,
+  slide onto an account and lift to select it for this conversation, or onto one of the last three to do what its key
+  does. The sign-in row opens the `/account` card, every account linked to this AI. Choosing a signed-out one signs in and selects it after verification. Lift anywhere else and the menu closes with no change;
   no menu stays open for a tap. Slide mostly sideways instead and the menu closes and the tab moves, as a drag of
   a tab always did. A press on another tab is unchanged: a tap switches to it, a drag moves it. The tab and its
   label look exactly the same throughout.
-- **`/account`** opens the same list as a dialog. Its last row opens the `/select` card.
-- **`/select`** opens the centered card listing every account linked to this AI, signed in or not, the current one
+- **No account menu on a desktop.** There a double-click on the AI's tab only selects it (Glenn, 2026-12-04: "remove
+  the account selection double click on tab for AIs"); one click on the tab when it is already selected opens the menu
+  of that AI's sessions instead (AGENTS.md "Sessions"). The accounts are reached by `/account`, `/logout`
+  and the account keys a person binds. The touch menu stays until the session menu has a touch form and the touch keys
+  have another home (docs/roadmap.sexp).
+- **`/account`** opens the centered card listing every account linked to this AI, signed in or not, the current one
   marked. Choose a signed-in one and the conversation switches to it; choose a signed-out one and its sign-in opens in
   the local browser, and the conversation switches to it once the login is verified. The conversation continues on its
   current account while the sign-in runs.
-- **`/select <email>`** (or the account's name in `accounts.json`) does the same at once, as choosing it on the card.
+- **`/account <email>`** (or the account's name in `accounts.json`) does the same at once, as choosing it on the card.
   It works with the sign-in card up and out of credits. An email that is none of this AI's accounts gets one line
-  naming the ones that are, and the draft stays. Tab completes the email after `/select `.
-- **`/login`** is gone (Glenn, 2026-12-02: "Maybe there is no need to have two separate commands. They both need to the
-  same thing exactly"): typed, it is never sent, and one line says "Use /select <email>.", as `/switch` does.
-- **`/logout`** asks first, naming the email, then deletes that account's saved login. The conversation keeps its binding and offers sign-in for the same account. Use `/select` to change slots.
+  naming the ones that are, and the draft stays. Tab completes the email after `/account `.
+  When a selected ChatGPT account needs enrollment, its browser sign-in opens and this conversation moves after confirmation.
+- The retired `/select`, `/switch` and `/login` commands show "Use /account <email>.".
+- **After a switch the AI goes on by itself.** When you switch a conversation to another account (`/account`, the card,
+  the touch menu, a sign-in that finishes a switch) and the AI has no turn running and nothing waiting, the server sends
+  it "Switched to another account. Please continue" as a system prompt, once, on the new account (Glenn, 2026-12-04:
+  "I would like you to push an implicit [Please continue] after I switch to a new account"). It never shows as your
+  message. A turn still running finishes on the old account and is not told again (a usage limit hands its work on by
+  itself); a prompt of yours waiting, or the server's own "please continue" already waiting, is enough; a switch the
+  server refuses sends nothing (`Supervisor::accountSwitched`; models/Supervisor.tla `SwitchContinues`).
+- **`/logout`** asks first, naming the email, then deletes that account's saved login. The conversation keeps its binding and offers sign-in for the same account. Use `/account` to change slots.
 
-The server checks slot membership and verified login status. The menu gesture is modelled in `models/AccountMenu.tla`.
+The server checks slot membership and verified login status. The touch menu's gesture is modelled in `models/AccountMenu.tla`, the
+session menu's in `models/SessionMenu.tla`.
 
 ## ais.json
 
@@ -514,9 +534,11 @@ The server checks slot membership and verified login status. The menu gesture is
 | `retire_at_idle` | each AI | no (`true`) | `true` or `false`, without quotes: whether a driver of the AI that an install adopted from an older build is retired at its next idle point, so the next prompt starts one of the new build ([builds](builds.md), "The swap"); `false` keeps it until it ends of itself, and `nexus-server stale` lists it. Written only when `false`. A build before 2026-12-01 refuses the key, so set it after the install that brings it |
 | `memory` | each AI | no (nexus's own place) | the absolute path of a directory that already exists, other than `"/"`: where the AI's memory is, the same on every account (below, "Where an AI's memory lives"); or `true` or `false`, without quotes: memory on or off for this AI ([one-home.md](one-home.md), "No memory"). Off, no memory directory is given, made or loaded; every driver is also given `--no-memory`, which turns the harness's own memory off where it has a switch (below, "Memory off"). Written only when given. A build before 2026-12-01 refuses the key |
 | `memory` | top | no (`true`) | `false`, without quotes: memory off for every AI that does not say otherwise. Written only when `false` |
+| `max_subagents` | top | no (`32`) | a whole number from 1 to 1024, without quotes: how many sub-agents every AI that does not say runs at once (below, "How many sub-agents an AI runs"). Written only when given. A build before 2026-12-05 refuses the key |
 | `home_root` | top | no (`~/nexus`) | the absolute directory every AI's home is in, `<home_root>/<name>` ([one-home.md](one-home.md)); never `/`, your home directory or one above it, or `~/.nexus`. Written only when given |
 | `cairns` | each AI | no (nexus's per-session store) | the absolute directory of the AI's own notes store, as `~/nexus/<name>/cairns`: `nexus_cairn` writes there, one nova-cairn session per nexus session ([one-home.md](one-home.md), "Cairns come home"). Written only when given |
-| `old_homes` | each AI | no (none) | a list of absolute directories, each once, never `/`: where the AI lived before, given to its limited Claude driver read only (`--read-dir`; the RPC drivers do not take it yet), never written, until it says it has moved; none may be, hold or sit inside another AI's directories ([one-home.md](one-home.md), "Old homes"). Written only when it holds one |
+| `max_subagents` | each AI | no (the top-level `max_subagents`, else `32`) | a whole number from 1 to 1024, without quotes: how many sub-agents this AI runs at once, on every harness that has a setting for it (below, "How many sub-agents an AI runs"). Written only when given. A build before 2026-12-05 refuses the key |
+| `old_homes` | each AI | no (none) | a list of absolute directories, each once, never `/`: where the AI lived before, given to every limited driver (`claude`, `codex`, `grok`, `antigravity`, `muse` via `takesReadDirs`, `--read-dir`), never written, until it says it has moved; none may be, hold or sit inside another AI's directories ([one-home.md](one-home.md), "Old homes"). Written only when it holds one |
 | `accounts` | each AI | no (none) | a list of account names from accounts.json, each once; the shipped account rotation policy uses this order (see [customizing policy](policy.md)) |
 | `default` | each AI | no (none) | one of the AI's `accounts`, or `null` for none |
 | `instances` | each AI | no (none) | a list of instances, in order; the first is the AI's default instance |
@@ -569,6 +591,31 @@ server once a second, and prints one line: `signed in` (at once when the account
 (no such account, a provider without in-app sign-in, no server, or not signed in within the sign-in's 10 minutes and
 one more). The person signs the account in in the browser from nexus's window; the AI sees nothing of the sign-in. A
 driver started after a sign-in runs under its AI's `limit` as every driver start does (below).
+
+### How many sub-agents an AI runs
+
+Glenn, 2026-12-05, after an AI hit Claude Code's limit of 20 sub-agents running at once inside nexus: "I would like
+you to do this, when you run claude inside nexus. Also, for all other AIs. They should each have 32 max (this should
+be configurable)."
+
+Every AI may run 32 sub-agents at once. ais.json's top-level `max_subagents` changes that for every AI that does not
+say, and an AI's own `max_subagents` changes it for that AI; each is a whole number from 1 to 1024. The server gives
+every driver `--max-subagents <n>` (docs/driver-protocol.md), and the driver hands it to its harness by the harness's
+own setting:
+
+| Harness | Setting | Given as |
+|---|---|---|
+| Claude | `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` (Claude's own default is 20) | `<n>` in Claude's environment |
+| Codex | `agents.max_concurrent_threads_per_session` (the sub-agents; the root's own thread is not counted) | `-c agents.max_concurrent_threads_per_session=<n>` |
+| Grok | `GROK_MAX_CONCURRENT_SUBAGENTS` (its `subagents.max_concurrent`) | `<n>` in Grok's environment |
+| Muse | `agents.execution_capacity` (counts the root's own slot; Muse's own default is 8) | `-c agents.execution_capacity=<n + 1>` |
+| Antigravity | none: agy's flags, settings and environment name no limit on concurrent sub-agents | nothing; its readout says so |
+
+`nexus_health` reads the limit out beside what runs (`Sub-agents: 2 running; at most 32 at once.`; Muse's slots
+`used of <n + 1>`), and `nexus_bus_status` `who <name>` gives a `sub-agents` line: `at most <n> at once` and how many
+children run now. A change after `nexus-server config reload` takes effect the next time the AI's driver starts: a
+driver already running keeps the value it started with. The cases, the same for every
+harness, are `tests/driver/subagent_limit_cases.json`.
 
 ## Where an AI's memory lives
 
@@ -641,6 +688,37 @@ switch:
   protocol) that no CLI setting nexus could verify reaches; that switch is owed
   (`docs/roadmap.sexp`, `ai-memory-off-antigravity`).
 
+## What an AI starts with
+
+The fixed prefix is what an AI is sent before its first user word that is nexus's: the text the launcher and the driver put
+in its startup context (the nova tool table, the setup guide, the file-access rule, the bus and project lines) and the
+name, description and input schema of every tool its harness lists, counted with every binding on (the most it is ever
+given). Its home files, its memory index and the project's `AGENTS.md` (repo-sized, given once per session to every
+harness) are not in it; the table prints the last on a line of its own. A token is estimated as a fourth of a UTF-8 byte,
+rounded up: a local approximation, the same in both drivers, never a vendor's tokenizer.
+
+`python3 drivers/rpc/prefix_table.py` (from `drivers/rpc`) prints the table for Codex, Grok, Antigravity and Muse and
+`drivers/claude/test/unit/prefix.test.ts` prints Claude's; both fail when a prefix grows past its budget, so a change that adds
+to what every AI starts with says so. Measured 2026-12-04 on main with the `timeoutSeconds` lever (own-timeout) in, before and after cutting what was said twice (a tool
+description that restated its own property descriptions, the native bus line that restated `nexus_bus_send`'s `reply_to`,
+the timer lines in both bus tools, Muse's shell line that restated the project line):
+
+| harness | startup before | startup after | tools before | tools after |
+|---|---|---|---|---|
+| claude | 405 | 405 | 7370 | 7260 |
+| codex | 562 | 548 | 7199 | 7088 |
+| grok | 785 | 771 | 7411 | 7300 |
+| antigravity | 733 | 719 | 7411 | 7300 |
+| muse | 920 | 897 | 7411 | 7300 |
+
+By `v1.0.35` (after adding `nexus_ui`, `nexus_bsky`, `nexus_mail`, `nexus_discord`, plus Grok's `+26`-token
+`GROK_TOOLS_LINE` refusing unlisted tools -> `797` startup tokens), measured `tools` sizes are `8184` (Claude),
+`7934` (Codex) and `8146` (Grok, Antigravity and Muse) against their test budgets (`drivers/rpc/test_prefix.py`,
+`drivers/claude/test/unit/prefix.test.ts`).
+
+Claude's startup counts only what its driver adds; the launcher's table (163 tokens) is the same for every harness and is in
+the others' rows. The project's `AGENTS.md` is about 39,000 tokens, five times the rest together.
+
 ## Where a sub-agent starts
 
 An AI's work directory (its instance's `dir`) is its one working place, and its sub-agents' too. What starts where:
@@ -670,7 +748,9 @@ Why the harness itself does not start in the work directory:
   grant"), which nexus never makes you give by surprise. The room is always in the home directory on the machine's own
   disk, so no harness process ever needs it. The project shell reads the work directory where it is: a home on the
   machine's own disk (`~/nexus/<name>`, `~/NexusWorkspaces/<name>`) needs no grant at all, and a home on another
-  volume needs the one grant the AI's check already names, never a second prompt for a sub-agent.
+  volume needs the one grant the AI's check already names, never a second prompt for a sub-agent. Until that grant
+  is there the server opens nothing in the directory and starts no driver, so no prompt comes up at all: it asks
+  macOS without one ([builds.md](builds.md), "The privacy grant").
 
 ## limit: an AI kept to its directory
 
@@ -896,7 +976,7 @@ has no refresh grant. nexus applies these checks to that login format.
 
 A start, a swap, a reconnect or a person's choice of the account asks for nothing: an account the server has not yet
 heard from counts as signed in, and a sign-in card appears only once its provider refuses a turn for auth in this run of
-the server (or the person signs out in nexus, or asks for the sign-in with `/select`). Choosing an account the server has
+the server (or the person signs out in nexus, or asks for the sign-in with `/account`). Choosing an account the server has
 not heard from moves the conversation to it and puts no card up (`signin_unit_hub_select_no_card`).
 
 ## Known limits
@@ -935,13 +1015,14 @@ A driver tells the AI it runs where these files are and how to change them (`con
 `src/server/config_repo.h` holds that text, for the drivers to pass on: part 4 of the sign-in work in
 `docs/roadmap.sexp`).
 
-## Client config, later
+## Client config (`nexus_ui` and `~/.nexus/client/ui-layer.json`)
 
-The window's own config, `~/.nexus/client`, will be configured the same way: documented, human-editable JSON with a
-`version`, a check that changes nothing, an apply that reports what it applied or refused, and history. It stays on
-each machine: the server never stores, caches or syncs a client's config. When your AI (talking to the server) changes
-a client's config, the server only relays the change to the client that asked, and that client applies it
-(`docs/roadmap.sexp`, the client-config rows).
+Live UI customization by talking to an AI is shipped via `nexus_ui` (`src/server/ui_call.h`,
+[ui-configuration.md](ui-configuration.md)). Each client machine stores its own `~/.nexus/client/ui-layer.json` layer
+(plus client state); the server relays `house` (`action: "ui"`) calls to the connected window on its machine, which
+validates and applies valid edits on the next frame (or refuses whole while keeping last-good) and logs undoable
+history without allowing overrides of `AGENTS.md`-locked rules. Broad JSON/git-repo management across all client
+settings remains tracked on `docs/roadmap.sexp` (`client-config`, `client-template`).
 
 ### Writable project directories
 
@@ -1171,6 +1252,12 @@ or kept, a deal is shown only once its take has ended, and nothing is acknowledg
 the traces `tests/server/bus_sprint_walk.cpp` writes. With `prefixed` names nova-sprint (after v2.0.64) sends no nags
 to an AI hooked as `nexus/<name>`; the server keeps any that still come out of the chat all the same.
 
+### Brokered credentials (`credentials.json`) and legacy `work-routes.json` notes
+
+GitHub logins, ssh identities, Bluesky, Mox email and Discord bot credentials are now configured centrally in
+`nexus-config/credentials.json` ([docs/policy.md](policy.md#credentials)), serving `nexus_github`, `nexus_ssh`,
+`git-connect`, `nexus_bsky`, `nexus_mail` and `nexus_discord` across drivers without handing secrets to AI sessions.
+
 ### Project tools in a Claude session on macOS
 
 The server profile can grant an AI a second Git repository, GitHub REST access, a bench login
@@ -1201,15 +1288,10 @@ it, so that Homebrew links such as `go` resolve. It never reads `~/.nexus`, `~/.
 the account's home. To add a tool, put it on your login shell's PATH. The next driver launch picks it up.
 It also writes each of the AI's `writable_dirs` and reads each of its `readable_dirs` (its driver's `--write-dir` and `--read-dir`, by real path), the same for every harness whose AI works in this shell.
 
-The shell reaches the fleet over ssh as a Claude session does, with the same config and keys, but it
-never reads `~/.ssh`. At launch the driver reads the `Host` aliases in `~/.ssh/config` and the files it
-includes, and asks `ssh -G` what each one resolves to. It writes a private view beside the account's
-room with a flattened config and a hard link to each identity, certificate and known-hosts file those
-hosts name that exists. `ssh`, `scp` and `sftp` on the shell's PATH use that config. The shell can
-read only that view, so a key the config names is readable and a key it does not name is not. The wall
-refuses to bind a unix socket, so the shell runs without ControlMaster and each `ssh` connects on its
-own. New host keys are not saved. A host must already be in `known_hosts`. The view is removed when the
-driver ends. To change what the shell reaches, edit `~/.ssh/config`. The next driver launch picks it up.
+Inside the walled `project_shell`, `ssh`, `scp` and `sftp` are stand-ins (`ssh_stand_ins` in
+`drivers/rpc/nexus_rpc/project_tools.py`) on the shell's `PATH` that refuse direct SSH and name `nexus_ssh`; the
+shell never links or reads anything of `~/.ssh` (and `wallFloor` excludes `~/.ssh` unconditionally). Fleet commands and
+file copies run through `nexus_ssh` via `nexus-config/credentials.json`.
 
 The same `work-routes.json` entry gives this shell GitHub access. Only `repository` and `ghConfig` are
 used. The shell can read the `ghConfig` directory and gets `GH_CONFIG_DIR` set to it, so `gh` uses that
@@ -1221,5 +1303,5 @@ An AI with `"admin": true` in ais.json (above, "admin") runs commands with the o
 
 nexus checks the AI registry in the background (normally every 30 seconds).
 
-Slash commands in an AI conversation use that session and its selected account. Use `/select` to explicitly change its binding; the account menu and `/account` remain available. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately. Grok shows the share of its plan's included credits left in the current billing period, Weekly or Monthly by the period's length, from the billing answer its driver already reads at each start (`_x.ai/billing`'s `config.creditUsagePercent` and `currentPeriod`). Antigravity's ACP reports its plan's tier and no quota, so `/usage` says "Antigravity does not report usage" (agy's own `/usage` and `/quota` show it).
+Slash commands in an AI conversation use that session and its selected account. Use `/account` to explicitly change its binding; the touch account menu remains available. Run `/usage` to see only the bound account’s subscription limits. Claude shows the weekly and Fable percentages remaining separately. Grok shows the share of its plan's included credits left in the current billing period, Weekly or Monthly by the period's length, from the billing answer its driver already reads at each start (`_x.ai/billing`'s `config.creditUsagePercent` and `currentPeriod`). Antigravity's ACP reports its plan's tier and no quota, so `/usage` says "Antigravity does not report usage" (agy's own `/usage` and `/quota` show it).
 nexus looks up a verified Claude or standard Codex RPC slot's usage only when a person asks, with `/usage` in a session using it or by switching a session to it ("Credits at a switch" above), at most once per account per five minutes, and once more after the account's reset time arrived; never on a timer, at a start, a swap or a deploy, nor at the server's own switch at a limit, so an account no session uses is never contacted. The one exception is a turn's own usage limit with no reset time: its driver reads that harness's usage once for it (docs/driver-protocol.md, `usage-limit`; Glenn, 2026-12-01: "You can add a load if you have something you can QUERY to get it (once)"). The lookup runs in the background, and the next `/usage` shows what it found; until then, the readings the harness reported on its own turns, or unreported. API-billed accounts are excluded. The command uses no model turn.

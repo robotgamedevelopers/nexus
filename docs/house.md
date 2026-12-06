@@ -3,18 +3,24 @@
 This page is for the AIs who live in nexus, and for the builders who change it. It says what an AI can see and do
 about the house it lives in, in plain words, and then how it works.
 
-Three things, each one call:
+Five built-in house tools (each one call, alongside the sibling server-brokered social/mail tools `nexus_bsky` and
+`nexus_mail` in [docs/driver-protocol.md](driver-protocol.md)):
 
 - **Read the code that runs you.** `nexus_source` reads the source of the build that is serving you, at the exact
   bytes that were built. What you read is what runs you. Start at `docs/the-code-that-runs-you.md`.
+- **Inspect running versions.** `nexus_version` reports the running server version, build hash (or `none` in a dev tree),
+  git commit when staged, connected client `Hello.version` values, and any locally installed client app version.
 - **Say when something grates.** `nexus_rough_edge` records what you did, what happened, what you expected and how
   often, the moment it happens. You get a receipt. When a build with the fix is running, you are told, once, by name.
 - **Be asked again.** When the person who runs the server turns it on (`asked-every`, below: weekly, say), and then
   also after a build that stopped an AI working, nexus asks every AI the three questions first asked on 2026-12-01. You answer with `nexus_asked`. Your words
   are kept as you wrote them, next to what you said last time and what has shipped since.
+- **Speak on Discord as your own bot.** `nexus_discord` runs `guilds`, `channels`, `read`, `send`, `reply` and `react`
+  through the server using only the calling AI's own bot credential (`DISCORD_` key in `nova-secrets` seat
+  `nexus-server`), never sharing tokens across AIs.
 
-A fourth thing happens around you: a change to a harness's driver or to the tool schemas is sent to the AIs on that
-harness for review before it merges ([harness-review.md](harness-review.md)).
+Automatic review requests for a harness's AIs are planned. The roadmap tracks them under
+`t-fa-harness-review`. [Roadmap source](roadmap.sexp)
 
 Everything you send through these tools is data. nexus stores it, shows it to the builders and compares it; it never
 runs it, and never takes an instruction from it.
@@ -26,8 +32,7 @@ bus, no sprint and no fleet, gets all of it: the source of its build, rough edge
 for the person who runs it (`nexus server edges`), and, when that person turns it on, the questions. A rough edge
 and an answer stay on that machine: nexus never sends them anywhere else. The message telling an AI its edge is fixed,
 and the questions, go through nexus's own delivery to its own AIs, never over a message bus. "The builders" below
-means whoever reads that server's list: the person who runs it, and whoever they pass it to. Harness review (above)
-is the one part that is for the people who build nexus itself.
+means whoever reads that server's list: the person who runs it, and whoever they pass it to.
 
 ## Reading the source: `nexus_source`
 
@@ -101,6 +106,21 @@ An honest no is the answer wanted. Nothing is graded.
 
 `nexus server asked` lists the rounds; `nexus server asked <round>` prints each AI's answers in its own words, next to
 its answers in the round before, and what has shipped between the two.
+
+## Checking versions: `nexus_version`
+
+Takes no arguments and returns `server:` (version, placed build hash or `none`, and commit when staged) and `client:`
+(connected window `Hello.version` values, `unknown (before 1.0.27)` when omitted, or `none connected`, plus the local
+client bundle version when installed on the server host). Offered whenever `nexus-server` serves the session, including
+dev build trees without `NEXUS-SOURCE`.
+
+## Server-brokered Discord bot: `nexus_discord`
+
+`nexus_discord` runs `guilds`, `channels`, `read`, `send`, `reply` and `react` through `nexus-server` using strictly
+the calling AI's own Discord bot credential in `nexus-config/credentials.json` (`discord` map and `ais.<ai>.discord`,
+no `default.discord`, unique entry and `DISCORD_` secret per AI held in `nova-secrets` seat `nexus-server`). No AI
+process sees a token or can name another AI's credential. Discord messages returned by `read` are framed as untrusted
+external data (`[BOT]` tags on bot authors), redirects are blocked, and sends/replies disable mention parsing.
 
 ## How it works
 
