@@ -9,6 +9,11 @@
 
 #if !defined(_WIN32)
 #include <sys/stat.h>
+#include <unistd.h>
+#else
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 #endif
 
 using namespace nexus::core;
@@ -191,5 +196,39 @@ int main() {
     launcher_and_marks(root);
     service_files();
     verbs(root);
+    // Regression: an OS/read error probing `good` must not masquerade as `not_found` and write `refused`.
+    {
+        std::printf("-- good marker read error does not write refused\n");
+        write("build-unreadable", "build unreadable");
+        std::string gid;
+        CHECK_OK(boot::install(root, "build-unreadable", gid));
+        write(root + "/cores/" + gid + "/tried", "tried\n");
+        const std::string good_path = root + "/cores/" + gid + "/good";
+        write(good_path, "good\n");
+        platform::ExitStatus ended;
+#if !defined(_WIN32)
+        if (::geteuid() != 0) {
+            fs::permissions(good_path, fs::perms::none);
+            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::os);
+            CHECK(!fs::exists(root + "/cores/" + gid + "/refused"));
+            fs::permissions(good_path, fs::perms::owner_read | fs::perms::owner_write);
+        }
+#else
+        HANDLE hold = CreateFileW(fs::path(good_path).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(hold != INVALID_HANDLE_VALUE);
+        CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::busy);
+        CHECK(!fs::exists(root + "/cores/" + gid + "/refused"));
+        CloseHandle(hold);
+#endif
+        // Also verify non-not_found directory error on `good` never writes `refused` (even if running as root).
+        write("build-dir-good", "build dir good");
+        std::string did;
+        CHECK_OK(boot::install(root, "build-dir-good", did));
+        write(root + "/cores/" + did + "/tried", "tried\n");
+        fs::create_directory(root + "/cores/" + did + "/good");
+        CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::invalid);
+        CHECK(!fs::exists(root + "/cores/" + did + "/refused"));
+    }
     return check::finish("core_boot_test");
 }
