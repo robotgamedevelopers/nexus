@@ -51,6 +51,13 @@ def _is_account(s):
     # A GitHub login (or a repository's owner): [A-Za-z0-9][A-Za-z0-9-]{0,38}
     return _str(s) and len(s) >= 1 and len(s) <= 39 and s[0] in _ALNUM and _only(s, _ALNUM + "-")
 
+def _is_discord_api(s):
+    # Base API URL for Discord REST v10 (default https://discord.com/api/v10; loopback HTTP for offline tests).
+    return (_str(s) and len(s) >= 1 and len(s) <= 256 and
+            (s.startswith("https://") or s.startswith("http://127.0.0.1:")) and
+            not s.endswith("/") and ".." not in s and
+            _only(s, _ALNUM + ".:/-_~"))
+
 def _is_user(s):
     # The user an ssh key logs in as: [a-z_][a-z0-9_-]{0,31}
     return _str(s) and len(s) >= 1 and len(s) <= 32 and s[0] in _LOWER + "_" and _only(s, _LOWER + _DIGITS + "_-")
@@ -206,8 +213,12 @@ def _check_hosts(hosts, path):
             return _where(path) + ": " + repr(h) + " is not a host name or pattern"
     return None
 
-def _check_entry(c, e, path):
-    err = _fields(e, ["github", "ssh", "repos", "hosts"], path)
+def _check_entry(c, e, path, is_default=False):
+    if is_default and type(e) == "dict" and "discord" in e:
+        return (_where("default.discord") +
+                " is not allowed; every AI must have its own Discord bot account in ais.<ai>.discord")
+    allowed = ["github", "ssh", "repos", "hosts"] if is_default else ["github", "ssh", "discord", "repos", "hosts"]
+    err = _fields(e, allowed, path)
     if err:
         return err
     if "github" in e:
@@ -222,6 +233,12 @@ def _check_entry(c, e, path):
         for s in e["ssh"]:
             if s not in c["identities"]:
                 return _where(path + ".ssh") + " names " + repr(s) + ", which identities does not define"
+    if not is_default and "discord" in e:
+        d = e["discord"]
+        if not _str(d):
+            return _where(path + ".discord") + " must be a Discord bot's name (one bot per AI)"
+        if d not in c["discord"]:
+            return _where(path + ".discord") + " names " + repr(d) + ", which discord does not define"
     if "repos" in e:
         repos = e["repos"]
         if type(repos) != "dict":
@@ -242,12 +259,12 @@ def parse(file):
     (None, the error naming the place)."""
     if file == None:
         file = {}
-    err = _fields(file, ["logins", "identities", "default", "ais"], "the file")
+    err = _fields(file, ["logins", "identities", "discord", "default", "ais"], "the file")
     if err:
         return None, err
     c = {"logins": file.get("logins", {}), "identities": file.get("identities", {}),
-         "default": file.get("default", {}), "ais": file.get("ais", {})}
-    for key in ["logins", "identities", "ais"]:
+         "discord": file.get("discord", {}), "default": file.get("default", {}), "ais": file.get("ais", {})}
+    for key in ["logins", "identities", "discord", "ais"]:
         if type(c[key]) != "dict":
             return None, _where(key) + " must be an object of names"
     for n in c["logins"]:
@@ -266,15 +283,38 @@ def parse(file):
         err = _check_hosts(i["hosts"], "identities." + n + ".hosts")
         if err:
             return None, err
-    err = _check_entry(c, c["default"], "default")
+    seen_discord_secrets = {}
+    for n in c["discord"]:
+        d = c["discord"][n]
+        if (not _is_name(n) or _fields(d, ["bot", "secret", "api"], "discord." + n) != None or
+            not _is_name(d.get("bot")) or not _is_secret(d.get("secret"))):
+            return None, (_where("discord.") + n + " needs a name, \"bot\" (the bot name or id) and \"secret\" " +
+                          "(a nova-secrets key name starting with DISCORD_)")
+        sec = d["secret"]
+        if not sec.startswith("DISCORD_"):
+            return None, _where("discord." + n + ".secret") + " must be a nova-secrets key name starting with DISCORD_"
+        if "api" in d and not _is_discord_api(d["api"]):
+            return None, _where("discord." + n + ".api") + " must be an https:// URL (without a trailing slash)"
+        if sec in seen_discord_secrets:
+            return None, (_where("discord." + n + ".secret") + " shares nova-secrets key " + repr(sec) +
+                          " with discord." + seen_discord_secrets[sec] + " (every AI must have its own Discord bot token)")
+        seen_discord_secrets[sec] = n
+    err = _check_entry(c, c["default"], "default", True)
     if err:
         return None, err
+    seen_discord_entries = {}
     for ai in c["ais"]:
         if not _is_name(ai):
             return None, _where("ais") + ": " + repr(ai) + " is not an AI's name"
-        err = _check_entry(c, c["ais"][ai], "ais." + ai)
+        err = _check_entry(c, c["ais"][ai], "ais." + ai, False)
         if err:
             return None, err
+        if "discord" in c["ais"][ai]:
+            dn = c["ais"][ai]["discord"]
+            if dn in seen_discord_entries:
+                return None, (_where("ais." + ai + ".discord") + " shares Discord bot " + repr(dn) + " with ais." +
+                              seen_discord_entries[dn] + ".discord (every AI must have its own Discord bot account)")
+            seen_discord_entries[dn] = ai
     return c, None
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -302,6 +342,8 @@ def choice_text(ch):
     """A credential as the log line and show print it: names only."""
     if ch["kind"] == "ssh":
         return "ssh=" + ch["name"] + " user=" + ch["account"] + " key=" + ch["secret"] + " from=" + ch["from"]
+    if ch["kind"] == "discord":
+        return "discord=" + ch["name"] + " bot=" + ch["account"] + " key=" + ch["secret"] + " from=" + ch["from"]
     return "github=" + ch["name"] + " account=" + ch["account"] + " key=" + ch["secret"] + " from=" + ch["from"]
 
 def _own(c, ai):
@@ -397,6 +439,19 @@ def for_ssh(c, ai, admin, host):
         return refusal
     return ssh(c, ai, host)
 
+def for_discord(c, ai):
+    """The Discord bot ai's nexus_discord runs on: strictly its own entry in ais.<ai>.discord, never default."""
+    n = _own(c, ai).get("discord", "")
+    if n:
+        d = c["discord"][n]
+        ans = _ran("discord", n, d["bot"], d["secret"], "ai")
+        if "api" in d:
+            ans["api"] = d["api"]
+        return ans
+    return _no_credential("no Discord bot credential for " + ai + ": add a \"discord\" entry (secret starting " +
+                          "with DISCORD_) and set ais." + ai + ".discord in nexus-config/" + FILE +
+                          ", with the token in nova-secrets seat nexus-server")
+
 def _field(s):
     s = str(s)
     if s and _only(s, _ALNUM + "._-/:@*"):
@@ -442,6 +497,8 @@ def show(c, ais):
                                " for " + " ".join(i["hosts"]))
         if not seen:
             out.append("  ssh: no identity: name one in ais." + ai + ".ssh or default.ssh")
+        if _own(c, ai).get("discord", ""):
+            out.append("  " + choice_text(for_discord(c, ai)))
         if admin:
             out.append("  repos: every repository, write (admin)")
             out.append("  hosts: every host (admin)")
@@ -479,7 +536,9 @@ def credentials(context):
         answer = for_github(c, ai, context.get("admin", False), target, context.get("write", False))
     elif op == "ssh":
         answer = for_ssh(c, ai, context.get("admin", False), target)
+    elif op == "discord":
+        answer = for_discord(c, ai)
     else:
-        fail("credentials: no operation named " + repr(op) + " (github, ssh or show)")
+        fail("credentials: no operation named " + repr(op) + " (github, ssh, discord or show)")
     answer["line"] = log_line(op, ai, target, answer)
     return answer

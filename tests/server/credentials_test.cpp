@@ -328,6 +328,62 @@ void refusalCases() {
     check(answered > 0, "a credentials case");
 }
 
+void discordCredentialsArePerAiOnly() {
+    const std::string valid = R"({
+      "discord": {
+        "emma-bot": {"bot": "emma-bot", "secret": "DISCORD_EMMA_BOT"},
+        "stella-bot": {"bot": "stella-bot", "secret": "DISCORD_STELLA_BOT", "api": "http://127.0.0.1:8080/api/v10"}
+      },
+      "ais": {
+        "emma": {"discord": "emma-bot"},
+        "stella": {"discord": "stella-bot"}
+      }
+    })";
+    auto emma = call(valid, "discord", "emma", false, "guilds");
+    check(emma.ran() && emma.kind == "discord" && emma.name == "emma-bot" && emma.account == "emma-bot" &&
+        emma.secret == "DISCORD_EMMA_BOT" && emma.from == "ai" && emma.api.empty(),
+        "emma resolves her own Discord bot credential", said(emma));
+    auto stella = call(valid, "discord", "stella", false, "read");
+    check(stella.ran() && stella.secret == "DISCORD_STELLA_BOT" && stella.api == "http://127.0.0.1:8080/api/v10",
+        "stella resolves her own Discord bot credential and api", said(stella));
+    auto rowan = call(valid, "discord", "rowan", true, "guilds");
+    check(rowan.outcome == "refused-credential" && has(rowan.why, "ais.rowan.discord"),
+        "admin without own ais.<ai>.discord cannot borrow another AI's credential", said(rowan));
+
+    // show includes discord only when configured, without altering configs that do not use it.
+    std::string why;
+    const auto shown = nexus::server::showCredentials(*host, kBundle, valid, true, {{"emma", false}, {"rowan", true}}, why);
+    const auto rowanPos = shown.find("rowan (admin)\n");
+    const auto stellaPos = shown.find("stella (not in ais.json)\n");
+    const std::string rowanBlock = (rowanPos != std::string::npos && stellaPos != std::string::npos && stellaPos > rowanPos)
+        ? shown.substr(rowanPos, stellaPos - rowanPos) : std::string();
+    check(why.empty() &&
+        has(shown, "emma\n") &&
+        has(shown, "  discord=emma-bot bot=emma-bot key=DISCORD_EMMA_BOT from=ai\n") &&
+        has(shown, "  discord=stella-bot bot=stella-bot key=DISCORD_STELLA_BOT from=ai\n") &&
+        !rowanBlock.empty() && !has(rowanBlock, "discord="),
+        "show prints discord lines only for AIs that configure one", shown);
+
+    // Log line stays secret-free and names-only.
+    check(emma.line == "credentials discord ai=emma target=guilds ran discord=emma-bot bot=emma-bot key=DISCORD_EMMA_BOT from=ai",
+        "discord log line is names only", emma.line);
+
+    // Config rejections: default.discord forbidden, duplicate entry across AIs forbidden, duplicate secret forbidden,
+    // non-DISCORD_ secret forbidden, unknown entry forbidden, trailing slash or non-https API forbidden.
+    for (const auto& [what, raw] : std::vector<std::pair<std::string, std::string>>{
+             {"default.discord forbidden", R"({"discord":{"b":{"bot":"b","secret":"DISCORD_B"}},"default":{"discord":"b"}})"},
+             {"shared discord entry forbidden", R"({"discord":{"b":{"bot":"b","secret":"DISCORD_B"}},"ais":{"emma":{"discord":"b"},"rowan":{"discord":"b"}}})"},
+             {"shared discord secret forbidden", R"({"discord":{"b1":{"bot":"b1","secret":"DISCORD_SAME"},"b2":{"bot":"b2","secret":"DISCORD_SAME"}},"ais":{"emma":{"discord":"b1"},"rowan":{"discord":"b2"}}})"},
+             {"non DISCORD_ secret forbidden", R"({"discord":{"b":{"bot":"b","secret":"BOT_TOKEN"}}})"},
+             {"unknown discord entry", R"({"discord":{},"ais":{"emma":{"discord":"missing"}}})"},
+             {"bad api scheme", R"({"discord":{"b":{"bot":"b","secret":"DISCORD_B","api":"http://discord.com/api/v10"}}})"},
+             {"trailing slash api", R"({"discord":{"b":{"bot":"b","secret":"DISCORD_B","api":"https://discord.com/api/v10/"}}})"}}) {
+        const auto bad = call(raw, "discord", "emma", false, "guilds");
+        check(bad.outcome == "refused-config" && has(bad.why, "CREDENTIALS REFUSED: credentials.json"),
+            what + ": " + raw, said(bad));
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "file") == 0) {
         fileRead();
@@ -345,6 +401,7 @@ int main(int argc, char** argv) {
         largeFile();
         secretNames();
         refusalCases();
+        discordCredentialsArePerAiOnly();
     }
     if (failures) {
         std::fprintf(stderr, "%d failed\n", failures);

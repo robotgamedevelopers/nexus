@@ -55,6 +55,7 @@
 #include "server/harness_update.h"
 #include "server/home.h"
 #include "server/house.h"
+#include "server/discord_call.h"
 #include "server/ui_call.h"
 #include "launch_mode.h"
 #include "server/housekeeping_posix.h"
@@ -419,6 +420,8 @@ class Server : private StartSteps, private PassSteps {
 public:
     explicit Server(const Paths& p) : paths_(p) {}
     ~Server() override {
+        // Join background file/discord workers in drivers_ before closing dirFd_.
+        drivers_.reset();
         if (dirFd_ >= 0) {
             close(dirFd_);
         }
@@ -813,6 +816,14 @@ bool Server::restoreAll(std::string* why) {
             return uiCall(layer, place, ai, h, time);
         };
     }
+    // nexus_discord (server/discord_call.h): server-brokered Discord Bot REST v10 calls, using strictly the calling
+    // AI's own DISCORD_ token held in nova-secrets seat nexus-server (credentials.json).
+    driverOptions.discord = [this](const std::string& ai, const driver::House& h) {
+        DiscordEnvironment env = defaultDiscordEnvironment(dirNow(""), paths_.home, paths_.bin);
+        env.runner = runCommand;
+        env.log = [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); };
+        return discordCall(env, ai, h);
+    };
     drivers_ = std::make_unique<Drivers>(store_, std::move(driverOptions));
     hub_ = std::make_unique<sync::Hub>(store_, sync::Limits{}, drivers_.get(),
         [this] { return dirNow("policy.bundle.json"); });

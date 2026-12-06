@@ -1605,7 +1605,7 @@ add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
 foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal stale_kept_claude stale_held
-        pinned_claude archived)
+        pinned_claude archived discord)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
@@ -2028,6 +2028,18 @@ target_link_libraries(github_call_test PRIVATE nexus_github_call)
 target_compile_options(github_call_test PRIVATE ${warnings})
 add_test(NAME server_unit_github_call COMMAND github_call_test)
 set_tests_properties(server_unit_github_call PROPERTIES LABELS unit TIMEOUT 30)
+
+# nexus_discord in the server (src/server/discord_call.h): validation, cross-AI credential refusal, command construction,
+# and offline loopback HTTP REST v10 execution.
+add_executable(discord_call_test discord_call_test.cpp)
+target_link_libraries(discord_call_test PRIVATE nexus_discord_call prax::json)
+target_compile_options(discord_call_test PRIVATE ${warnings})
+add_test(NAME server_unit_discord_call COMMAND discord_call_test unit)
+set_tests_properties(server_unit_discord_call PROPERTIES LABELS unit TIMEOUT 30)
+if(NOT WIN32)
+    add_test(NAME server_functional_discord_loopback COMMAND discord_call_test loopback)
+    set_tests_properties(server_functional_discord_loopback PROPERTIES LABELS functional TIMEOUT 45)
+endif()
 
 # One home (src/server/one_home.h, docs/one-home.md): the plan `nexus-server home` follows through a fake disk (unit),
 # and `home make`, `moved` and `plan` on a real disk in the test's own directory, with git on a local repository

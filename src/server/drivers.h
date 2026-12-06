@@ -195,6 +195,10 @@ public:
         std::function<driver::BusResult(const std::string& ai, const driver::House&)> ui{};
         // nexus_version: a `house` line with action "version", answered with the server and client build versions.
         std::function<driver::BusResult(const driver::House&)> version{};
+        // nexus_discord (server/discord_call.h): a `house` line with action "discord", run off the loop via
+        // startFileJob with the AI's own Discord bot credential. Empty: no driver is told "discord" and every such line
+        // is refused.
+        std::function<driver::BusResult(const std::string& ai, const driver::House&)> discord{};
         // The running build's source folder, its hash and Nexus's version (house::Source): each driver is told them,
         // and serves nexus_source from the folder. Empty: no source.
         std::string source{};

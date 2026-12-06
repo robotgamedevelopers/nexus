@@ -569,6 +569,11 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_ui_call PUBLIC src)
     target_compile_options(nexus_ui_call PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_ui_call PUBLIC nexus_driver prax::json)
+    # nexus_discord (src/server/discord_call.h): server-brokered Discord Bot REST v10 calls per AI.
+    add_library(nexus_discord_call STATIC src/server/discord_call.cpp)
+    target_include_directories(nexus_discord_call PUBLIC src)
+    target_compile_options(nexus_discord_call PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_discord_call PUBLIC nexus_credentials nexus_driver PRIVATE prax::json)
 
     # Handover (src/server/handover.h, src/server/drain.h, docs/builds.md): durable, resumable handover state machine
     # under an OS lock, draining the old server and rolling back to previous when a target build fails to serve.
@@ -826,7 +831,7 @@ if(NEXUS_LINK)
         NEXUS_VERSION="${PROJECT_VERSION}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
-        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_launch_mode
+        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_discord_call nexus_launch_mode
         nexus_harness_update_posix nexus_terminal_host)
     find_program(NEXUS_GO go HINTS "$ENV{HOME}/sdk/bin" REQUIRED)
     set(roadmap_src ${CMAKE_CURRENT_SOURCE_DIR}/tools/roadmap)
@@ -906,7 +911,7 @@ if(NEXUS_LINK)
         NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}" NEXUS_VERSION="${PROJECT_VERSION}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
-        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_launch_mode
+        nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_discord_call nexus_launch_mode
         nexus_harness_update_posix nexus_terminal_host)
     add_library(nexus_server_main_leaky STATIC EXCLUDE_FROM_ALL src/server/main.cpp)
     target_compile_options(nexus_server_main_leaky PRIVATE ${NEXUS_WARNINGS})

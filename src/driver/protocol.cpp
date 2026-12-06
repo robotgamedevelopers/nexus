@@ -340,10 +340,13 @@ struct DriverEncoder {
     }
     void operator()(const House& m) {
         w.str("kind", "house").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
-        for (const auto& [key, value] : {std::pair{"did", &m.did}, {"happened", &m.happened}, {"expected", &m.expected},
+        for (const auto& [k, v] : {std::pair{"did", &m.did}, {"happened", &m.happened}, {"expected", &m.expected},
                  {"often", &m.often}, {"round", &m.round}, {"good", &m.good}, {"comfortable", &m.comfortable}, {"love", &m.love},
-                 {"verb", &m.verb}, {"key", &m.key}, {"value", &m.value}, {"who", &m.who}})
-            if (!value->empty()) w.str(key, *value);
+                 {"verb", &m.verb}, {"key", &m.key}, {"value", &m.value}, {"who", &m.who},
+                 {"guild_id", &m.guildId}, {"channel_id", &m.channelId}, {"message_id", &m.messageId},
+                 {"text", &m.text}, {"emoji", &m.emoji}})
+            if (!v->empty()) w.str(k, *v);
+        if (m.limit) w.num("limit", double(*m.limit));
     }
     void operator()(const AskSecret& m) {
         w.str("kind", "ask-secret").num("ask", double(m.ask)).str("account", m.account).str("what", m.what)
@@ -866,7 +869,9 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         House m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("did", false), f.str("happened", false),
                 f.str("expected", false), f.str("often", false), f.str("round", false), f.str("good", false),
                 f.str("comfortable", false), f.str("love", false), f.str("verb", false), f.str("key", false),
-                f.str("value", false), f.str("who", false)};
+                f.str("value", false), f.str("who", false),
+                f.str("guild_id", false), f.str("channel_id", false), f.str("message_id", false),
+                f.str("text", false), f.str("emoji", false), f.integer("limit", false, 0, kMaxInteger)};
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "ledger") {

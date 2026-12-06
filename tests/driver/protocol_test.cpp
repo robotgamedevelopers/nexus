@@ -649,6 +649,20 @@ void house() {
     House ui{7, nonce, "ui", "", "", "", "", "", "", "", "", "set", "ui_colors.clock_ink", "\"#ffcc00\"", "sam"};
     CHECK(roundTrips(DriverMessage{ui}));
     CHECK(encode(DriverMessage{ui}).line.find("\"verb\":\"set\"") != std::string::npos);
+    House discord;
+    discord.turn = 7;
+    discord.nonce = nonce;
+    discord.action = "discord";
+    discord.verb = "reply";
+    discord.guildId = "12345";
+    discord.channelId = "67890";
+    discord.messageId = "111222";
+    discord.text = "hello";
+    discord.emoji = "\xf0\x9f\x91\x8d";
+    discord.limit = 25;
+    CHECK(roundTrips(DriverMessage{discord}));
+    CHECK(encode(DriverMessage{discord}).line.find("\"channel_id\":\"67890\"") != std::string::npos);
+    CHECK(encode(DriverMessage{discord}).line.find("\"limit\":25") != std::string::npos);
 }
 
 // ---- the secret dialog's kinds (docs/secrets.md) ----
