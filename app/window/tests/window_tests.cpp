@@ -5,6 +5,7 @@
 #include "store.h"
 #include "sync.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>

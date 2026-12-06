@@ -200,9 +200,8 @@ void WindowShell::set_viewport(FormFactor ff, float width_pt, float height_pt, S
     safe_ = safe;
     phone_in_tab_ = phone_in_tab;
     const ResponsiveMetrics metrics = responsive_metrics();
-    for (auto& [sid, bar] : cursors_) {
-        (void)sid;
-        bar.set_row_width(metrics.panel_width, metrics.zoom_k);
+    for (auto& kv : cursors_) {
+        kv.second.set_row_width(metrics.panel_width, metrics.zoom_k);
     }
 }
 

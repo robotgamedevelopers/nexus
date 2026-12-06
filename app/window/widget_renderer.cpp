@@ -2,7 +2,6 @@
 #include "transcript.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <cmath>
 #include <new>
 
@@ -345,10 +344,18 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
             char* popup_buf = arena_.alloc_raw_array<char>(16);
             std::string_view popup_sv;
             if (popup_buf != nullptr) {
-                const int n_chars = std::snprintf(popup_buf, 16, "+%u", krl.overflow_count);
-                if (n_chars > 0) {
-                    popup_sv = std::string_view(popup_buf, static_cast<std::size_t>(std::min(n_chars, 15)));
+                char rev[12]{};
+                std::size_t rlen = 0;
+                std::uint32_t v = krl.overflow_count;
+                do {
+                    rev[rlen++] = static_cast<char>('0' + (v % 10u));
+                    v /= 10u;
+                } while (v > 0 && rlen < sizeof(rev));
+                popup_buf[0] = '+';
+                for (std::size_t k = 0; k < rlen; ++k) {
+                    popup_buf[1 + k] = rev[rlen - 1 - k];
                 }
+                popup_sv = std::string_view(popup_buf, 1u + rlen);
             }
             const float pill_w = std::max(28.0f * metrics.zoom_k,
                                           static_cast<float>(popup_sv.size()) * 9.0f * metrics.zoom_k + 12.0f * metrics.zoom_k);

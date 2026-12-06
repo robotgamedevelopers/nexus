@@ -23,9 +23,9 @@ const char* safe_secret_save_error(Status::Code code) noexcept {
     case Status::Code::Ok: return "";
     case Status::Code::Refused: return "Vault refused value. Press Enter to retry.";
     case Status::Code::NotFound: return "Vault destination unavailable. Press Enter to retry.";
-    case Status::Code::Failed: return "Could not save secret. Press Enter to retry.";
     case Status::Code::Busy: return "Vault busy. Press Enter to retry.";
     case Status::Code::Conflict: return "Vault state changed. Press Enter to retry.";
+    case Status::Code::Failed: break;
     }
     return "Could not save secret. Press Enter to retry.";
 }
