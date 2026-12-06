@@ -22,12 +22,26 @@ endfunction()
 
 core_test(core_durable_test durable_test.cpp unit)
 core_test(core_lock_test lock_test.cpp unit)
+core_test(core_crypto_test crypto_test.cpp unit)
 core_test(core_process_test process_test.cpp functional)
 core_test(core_local_test local_test.cpp functional)
-# The full-duplex test reads on one thread and writes on another.
+# The full-duplex and concurrent AEAD tests spawn threads.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(core_local_test PRIVATE Threads::Threads)
+
+add_library(core_bearssl_abi_check STATIC bearssl_abi_check.c)
+target_include_directories(core_bearssl_abi_check PRIVATE
+    ${PROJECT_SOURCE_DIR}/vendor/bearssl/inc
+    ${PROJECT_SOURCE_DIR}/vendor/bearssl/src)
+target_compile_definitions(core_bearssl_abi_check PRIVATE BR_LE_UNALIGNED=0 BR_BE_UNALIGNED=0)
+if(MSVC)
+    target_compile_options(core_bearssl_abi_check PRIVATE /W2)
+else()
+    target_compile_options(core_bearssl_abi_check PRIVATE -Wall -Wextra)
+endif()
+target_link_libraries(core_bearssl_abi_check PRIVATE nexus_core_bearssl)
+target_link_libraries(core_crypto_test PRIVATE nexus_core_crypto core_bearssl_abi_check Threads::Threads)
 
 # The model walks (core/models runs them).
 foreach(walk lock_walk durable_walk reap_walk)
