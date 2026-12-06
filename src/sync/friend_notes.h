@@ -43,6 +43,7 @@ struct FriendStatus {
     std::vector<std::string> seat;         // what its seat in ais.json grants, by name only: admin, limited
     unsigned maxSubagents = 32;            // the sub-agents it may run at once (ais.json max_subagents, Registry::maxSubagents)
     bool driven = false;                   // a person typed a prompt to it within kDrivenMs
+    bool blocked = false;                  // a prompt to the person (secret, sign-in, model-limit) holds it now
     unsigned contextResets = 0;            // its compactions and clears since the server started
     // Online, or offline and why (Glenn, 2026-12-02: "who is online, who is offline"): "" online; else "never started",
     // "driver down since <UTC>: <why>", "signed out of <account>", "out of credits, back <time>".
@@ -78,7 +79,7 @@ inline constexpr unsigned kLowCreditsPercent = 10;
 // work reads (whether timed notes from others wake it); no change is told by it.
 enum class NoteKind : std::uint8_t {
     Working, Stopped, Credits, CreditsLow, Online, Account, Model, Human, Goal, Compaction, AiAdded, AiRemoved,
-    Restart, Delivery, WakeFromOthers, Count
+    Restart, Delivery, WakeFromOthers, Blocked, Count
 };
 const char* kindName(NoteKind kind);
 std::optional<NoteKind> kindNamed(const std::string& name);
@@ -155,6 +156,8 @@ private:
     std::map<std::string, Held> held_;                       // by recipient: changes held for its next turn
     std::map<std::string, std::vector<FriendEvent>> joined_; // by recipient: new AIs to tell at once, each alone
     std::set<std::pair<std::string, std::string>> lowSaid_;  // (AI, account) told low until back above
+    std::set<std::pair<std::string, std::string>> zeroSaid_; // (AI, account) at 0% until back above
+    std::set<std::pair<std::string, std::string>> zeroTold_; // (AI, account) told 0% directly (suppresses outOfCredits double-fire)
     std::set<std::string> stuckSaid_;                        // message ids told stuck
 };
 

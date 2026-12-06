@@ -170,7 +170,7 @@ EntryKind entryKind(Effect::What what) {
 }
 
 Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Output* out, std::vector<std::string> queue)
-    : config_(std::move(config)), state_(std::move(state)), queue_(std::move(queue)) {
+    : config_(std::move(config)), state_(std::move(state)), queue_(std::move(queue)), lastNow_(now) {
     const bool interrupted = state_.working || state_.openTurn != 0;
     if (state_.openTurn != 0) {
         effect(Effect::What::Cut, "The reply was cut short: nexus-server restarted while " + config_.name +
@@ -209,7 +209,14 @@ Supervisor::Supervisor(Config config, sync::DriverState state, Millis now, Outpu
     if (config_.outAtStart.out && !config_.outAtStart.account.empty() && config_.outAtStart.account == config_.account) {
         credits_.limitReported(config_.outAtStart.resetAt, config_.outAtStart.account);
         credits_.exhausted();
-        if (outHeld()) held_ = true;
+        if (outHeld()) {
+            held_ = true;
+            creditsHold_ = true;
+            if ((interrupted || deliverable()) && credits_.shown().resetAt > lastWokeResetAt_) {
+                limitWake_ = true;
+                out_.durable = true;
+            }
+        }
     }
     advance(now);
     *out = finish();
@@ -225,7 +232,8 @@ Supervisor::Snapshot Supervisor::snapshot() const {
         driverKeepsOut_, driverModel_, driverEffort_, driverAdmin_, retiring_, driverSteers_, driverFollowsUp_,
         driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
-        owed_, owedWork_, recoverAt_, continuing_, signInHeld_, signInAccount_};
+        owed_, owedWork_, recoverAt_, continuing_, signInHeld_, signInAccount_,
+        creditsHold_, limitWake_, limitInterrupted_, lastWokeResetAt_, lastNow_};
 }
 
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
@@ -288,10 +296,16 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.continuing_ = s.continuing;
     sup.signInHeld_ = s.signInHeld;
     sup.signInAccount_ = std::move(s.signInAccount);
+    sup.creditsHold_ = s.creditsHold;
+    sup.limitWake_ = s.limitWake;
+    sup.limitInterrupted_ = s.limitInterrupted;
+    sup.lastWokeResetAt_ = s.lastWokeResetAt;
+    sup.lastNow_ = s.lastNow;
     return sup;
 }
 
 Output Supervisor::adopted(Millis now) {
+    lastNow_ = now;
     if (phase_ != Phase::Working || (config_.present && !weaker())) {
         return Output{};
     }
@@ -327,6 +341,7 @@ std::string Supervisor::staleKept() const {
 // The stale driver at an idle point, ended quietly (Supervisor.tla RetireStale): what follows every step goes on, so a
 // prompt queued is taken now and starts the driver of this build once the stale one has exited.
 Output Supervisor::retireStale(Millis now) {
+    lastNow_ = now;
     if (!staleQuiet()) {
         return finish();
     }
@@ -339,6 +354,7 @@ Output Supervisor::retireStale(Millis now) {
 }
 
 Output Supervisor::configure(std::vector<std::string> command, std::string cwd, std::string configured, Millis now) {
+    lastNow_ = now;
     config_.command = std::move(command);
     config_.cwd = std::move(cwd);
     config_.configured = std::move(configured);
@@ -347,6 +363,7 @@ Output Supervisor::configure(std::vector<std::string> command, std::string cwd, 
 }
 
 Output Supervisor::setPlace(std::string cwd, bool here, Millis now) {
+    lastNow_ = now;
     config_.cwd = std::move(cwd);
     config_.here = here;
     advance(now);
@@ -358,6 +375,7 @@ Output Supervisor::setPlace(std::string cwd, bool here, Millis now) {
 // the stop takes; once it is done the driver is ended (retire) and the next starts limited. Loosened: the open turn
 // finishes as it started. Models: models/Supervisor.tla SetLimit, NeverWeaker.
 Output Supervisor::setLimited(bool limited, Millis now) {
+    lastNow_ = now;
     config_.limited = limited;
     stopWeaker(now);
     advance(now);
@@ -368,6 +386,7 @@ Output Supervisor::setLimited(bool limited, Millis now) {
 // the driver, as Retire ends any driver while the AI is out); a driver still starting has no turn open, and is
 // ended at once, never counted as a failed start. Put back: what waits goes on.
 Output Supervisor::setPresent(bool present, Millis now) {
+    lastNow_ = now;
     if (present == config_.present) {
         return finish();
     }
@@ -385,6 +404,7 @@ Output Supervisor::setPresent(bool present, Millis now) {
 
 // More kept out is a tightening, as setLimited(true) is; fewer, a loosening. Each limited start passes them all.
 Output Supervisor::setKeepsOut(std::vector<std::string> keepsOut, Millis now) {
+    lastNow_ = now;
     config_.keepsOut = std::move(keepsOut);
     stopWeaker(now);
     advance(now);
@@ -393,6 +413,7 @@ Output Supervisor::setKeepsOut(std::vector<std::string> keepsOut, Millis now) {
 
 // Fewer old homes read is a tightening (the AI moved out, or the person took one away); more, a loosening.
 Output Supervisor::setReads(std::vector<std::string> reads, Millis now) {
+    lastNow_ = now;
     config_.reads = std::move(reads);
     stopWeaker(now);
     advance(now);
@@ -459,6 +480,7 @@ void Supervisor::stopWeaker(Millis now) {
 }
 
 Output Supervisor::setOptions(std::string model, std::string effort, Millis now) {
+    lastNow_ = now;
     config_.model = std::move(model);
     config_.effort = std::move(effort);
     retire(now);     // only: the change opens no turn and takes nothing
@@ -489,7 +511,11 @@ Output Supervisor::rotationExhausted() {
     // No account can take the work after a usage limit: the AI is out of credits (server/credits.h). Out already, it
     // stays so, with one bubble and nothing more in the transcript.
     credits_.exhausted();
-    if (awaitingRotation()) {
+    const bool awaiting = awaitingRotation();
+    const bool interrupted = std::exchange(limitInterrupted_, false);
+    const std::uint64_t resetAt = credits_.shown().resetAt;
+    const bool futureReset = outHeld();
+    if (awaiting) {
         if (!config_.autoAccount) {
             effect(Effect::What::Notice, "The selected account " + config_.account +
                 " already reached its limit on this request. The interrupted work stopped.");
@@ -497,16 +523,29 @@ Output Supervisor::rotationExhausted() {
         }
         clearContinuation();
         held_ = true;
+        creditsHold_ = futureReset;
+        out_.durable = true;
+    } else if (futureReset) {
+        held_ = true;
+        creditsHold_ = true;
+    }
+    if (futureReset && (awaiting || interrupted) && resetAt > lastWokeResetAt_) {
+        limitWake_ = true;
         out_.durable = true;
     }
     return finish();
 }
 
 Output Supervisor::resetContext(bool compact, Millis now) {
+    lastNow_ = now;
     if (!compact) {
         if (phase_ == Phase::Working) stopOpen(now);
         queue_.clear();
         joinNext_.reset();
+        heldWake_.reset();
+        limitWake_ = false;
+        limitInterrupted_ = false;
+        lastWokeResetAt_ = 0;
     }
     const auto next = state_.nextTurn;
     state_ = {};
@@ -528,6 +567,7 @@ Output Supervisor::resetContext(bool compact, Millis now) {
 // Taken away under an open turn on a driver started with no sandbox: that turn is stopped now, as a tightening of the
 // limit stops it (stopWeaker), and the next starts sandboxed. Given: the open turn finishes as it started.
 Output Supervisor::setAdmin(bool admin, Millis now) {
+    lastNow_ = now;
     config_.admin = admin;
     stopWeaker(now);
     advance(now);
@@ -535,6 +575,7 @@ Output Supervisor::setAdmin(bool admin, Millis now) {
 }
 
 Output Supervisor::retireIdleLogin(Millis now) {
+    lastNow_ = now;
     if (phase_ == Phase::Idle) {
         retiring_ = true;
         ending_ = "retired at idle to renew its account's login";
@@ -545,6 +586,7 @@ Output Supervisor::retireIdleLogin(Millis now) {
 
 Output Supervisor::setAccount(std::string account, Millis now, bool automatic,
                               const std::vector<std::string>* command) {
+    lastNow_ = now;
     // Changing the account may start queued work. Bind its verified launch arguments first.
     if (command) config_.command = *command;
     // A named selection can finish a pending handoff. advance() checks the new payer against
@@ -560,11 +602,16 @@ Output Supervisor::setAccount(std::string account, Millis now, bool automatic,
         if (credits_.out()) {
             if (held_ && !noCredential_) {
                 held_ = false;
+                creditsHold_ = false;
                 signInHeld_ = false;
                 failed_ = 0;
             }
             if (turnErrored_ && !turnErrorRecovers_) turnErrored_ = false;
         }
+        if (limitWake_) out_.durable = true;
+        limitWake_ = false;
+        limitInterrupted_ = false;
+        lastWokeResetAt_ = 0;
         credits_.accountChanged();
     }
     config_.account = std::move(account);
@@ -573,6 +620,7 @@ Output Supervisor::setAccount(std::string account, Millis now, bool automatic,
 }
 
 Output Supervisor::accountSwitched(Millis now) {
+    lastNow_ = now;
     if (state_.openTurn == 0 && state_.continuationPrompt.empty() && state_.waiting.empty() && !down_ &&
             config_.present) {
         putFirst(kSwitchedPrompt);
@@ -633,9 +681,44 @@ sync::Activity Supervisor::shownActivity() const {
     return a == sync::Activity::Down && !broken ? sync::Activity::Idle : a;
 }
 
+void Supervisor::liftCreditsHold() {
+    if (!creditsHold_ || !config_.wallMs || !credits_.resetExpired(config_.wallMs())) {
+        return;
+    }
+    held_ = false;
+    creditsHold_ = false;
+    if (turnErrored_ && limitErrored_) {
+        turnErrored_ = false;
+        limitErrored_ = false;
+    }
+    out_.durable = true;
+}
+
+bool Supervisor::tryLimitWake() const {
+    return limitWake_ && !creditsHeld() && !down_ && config_.here && config_.present && !config_.command.empty() &&
+        (phase_ == Phase::None || phase_ == Phase::Idle) && state_.openTurn == 0 && !held_ &&
+        !state_.modelLimitPending && !awaitingRotation() && state_.continuationPrompt.empty() && !owed_ && !crashed_;
+}
+
+std::optional<Millis> Supervisor::creditDeadline() const {
+    if (down_ || !config_.wallMs) {
+        return std::nullopt;
+    }
+    if (const std::optional<std::uint64_t> rem = credits_.holdRemainingMs(config_.wallMs())) {
+        if (creditsHold_ || limitWake_ || heldWake_ || owed_ || !queue_.empty() || !state_.waiting.empty()) {
+            return lastNow_ + *rem;
+        }
+        return std::nullopt;
+    }
+    if (creditsHold_ || tryLimitWake() || (heldWake_ && wakeable(*heldWake_))) {
+        return lastNow_;
+    }
+    return std::nullopt;
+}
+
 std::optional<Millis> Supervisor::deadline() const {
     std::optional<Millis> soonest = deadline_;
-    for (const std::optional<Millis> d : {recoveryDue(), forgetDue()}) {
+    for (const std::optional<Millis> d : {recoveryDue(), forgetDue(), creditDeadline()}) {
         if (d && (!soonest || *d < *soonest)) {
             soonest = d;
         }
@@ -685,8 +768,9 @@ std::optional<Millis> Supervisor::forgetDue() const {
 }
 
 Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool goalCommand, bool peer) {
-    if (!person && creditsHeld()) {
-        return finish();    // not taken: the caller tries it again after the reset time (OutOfCredits.tla Held)
+    lastNow_ = now;
+    if (!person && (creditsHeld() || limitWake_)) {
+        return finish();    // not taken: the caller tries it again after the reset time / limit wake (OutOfCredits.tla Held)
     }
     auto send = sendOf(state_.nextTurn, text);
     send.goalCommand = goalCommand;
@@ -707,8 +791,13 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
         out_.durable = true;
         if (held_) {
             held_ = false;
+            creditsHold_ = false;
             signInHeld_ = false;
             failed_ = 0;
+        }
+        if (person) {
+            limitWake_ = false;
+            limitInterrupted_ = false;
         }
         advance(now);
     }
@@ -716,6 +805,7 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
 }
 
 Output Supervisor::queued(const std::string& text, Millis now, bool goalCommand) {
+    lastNow_ = now;
     if (goalCommand) {
         state_.queuedGoals.push_back(queue_.size());
         out_.durable = true;
@@ -723,6 +813,7 @@ Output Supervisor::queued(const std::string& text, Millis now, bool goalCommand)
     queue_.push_back(text);
     if (held_) {
         held_ = false;
+        creditsHold_ = false;
         signInHeld_ = false;
         failed_ = 0;
     }
@@ -731,8 +822,10 @@ Output Supervisor::queued(const std::string& text, Millis now, bool goalCommand)
 }
 
 Output Supervisor::signedIn(Millis now) {
+    lastNow_ = now;
     if (held_) {
         held_ = false;
+        creditsHold_ = false;
         signInHeld_ = false;
         failed_ = 0;
         advance(now);
@@ -776,8 +869,10 @@ bool Supervisor::adminStartable() const {
 // models/Supervisor.tla AdminStart: the hold lifts as a sign-in lifts it, the failure shown is cleared as a recovery
 // clears it, and what follows every step goes on. A recovery owed stays owed, and runs at its time.
 Output Supervisor::adminStart(Millis now) {
+    lastNow_ = now;
     if (!adminStartable()) return finish();
     held_ = false;
+    creditsHold_ = false;
     failed_ = 0;
     crashed_ = false;
     turnErrored_ = false;
@@ -792,6 +887,7 @@ Output Supervisor::adminStart(Millis now) {
 // (stopWeaker), it takes back the prompt to go on that stop wrote: a turn the person stopped is never told to go on
 // (ResumeInterrupted.tla PersonStopNotResumed). While a turn is open only that stop puts the server's prompt first.
 Output Supervisor::stop(Millis now) {
+    lastNow_ = now;
     if (phase_ == Phase::Working) {
         stopOpen(now);
     } else if (phase_ == Phase::Stopping && state_.openTurn != 0 && !state_.waiting.empty() &&
@@ -815,6 +911,11 @@ Output Supervisor::stop(Millis now) {
         // (sequence rule 7).
         command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
         effect(Effect::What::Stopped, "Stopped.");
+        if (std::exchange(limitWake_, false)) out_.durable = true;
+        limitInterrupted_ = false;
+    } else if (state_.openTurn == 0 && (limitWake_ || limitInterrupted_)) {
+        if (std::exchange(limitWake_, false)) out_.durable = true;
+        limitInterrupted_ = false;
     }
     return finish();
 }
@@ -824,6 +925,7 @@ Output Supervisor::stop(Millis now) {
 // (fixtures/claude-2.1.322-interrupt-agent.jsonl; docs/driver-protocol.md rule 7). Nothing without a turn open or with
 // nothing queued.
 Output Supervisor::takeQueue(const std::string& join, Millis now) {
+    lastNow_ = now;
     if ((phase_ == Phase::Working || phase_ == Phase::Stopping) && state_.openTurn != 0 && !queue_.empty()) {
         if (phase_ == Phase::Working && queueIntoTurn(join, now)) {
             if (!queue_.empty()) {
@@ -884,6 +986,7 @@ void Supervisor::stopOpen(Millis now) {
 }
 
 Output Supervisor::message(const DriverMessage& message, Millis now) {
+    lastNow_ = now;
     if (phase_ == Phase::None) {
         return finish();    // no driver: nothing it says can arrive
     }
@@ -999,6 +1102,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
                 "ended. Sign the harness in with a subscription, then send a prompt to " + config_.name +
                 " again.", now);
             held_ = true;
+            creditsHold_ = false;
             if (c->billing == Billing::ApiKey) {
                 ending_ = "its harness was using an API key, and nexus uses subscription logins only";
             } else {
@@ -1031,7 +1135,8 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // An in-flight turn finishes on its original payer after a selection changes. A cap
         // reported by that turn hands the unfinished work to the payer already selected.
         const bool replacementSelected = !config_.account.empty() && config_.account != driverAccount_;
-        const bool checkpoint = current && phase_ == Phase::Working && !driverAccount_.empty() &&
+        const bool wasWorking = phase_ == Phase::Working;
+        const bool checkpoint = current && wasWorking && !driverAccount_.empty() &&
             !config_.account.empty() && (modelLimit || (accountLimit && (config_.autoAccount || replacementSelected)));
         if (checkpoint) {
             flush();
@@ -1074,6 +1179,9 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             out_.usageLimit = true;
             out_.limitResetAt = e->resetsAt.value_or(0);
             credits_.limitReported(e->resetsAt, driverAccount_);
+            if (wasWorking) {
+                limitInterrupted_ = true;
+            }
         }
         // A rate limit or an overload of the open turn: the wait the provider stated, if it did, holds what the person did
         // not ask for (Credits::throttled; OutOfCredits.tla Throttle).
@@ -1092,6 +1200,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             // It ends the open turn, if any, and exits (protocol rule 11): nothing more is written to it, and no
             // driver is started again until the person's next prompt.
             held_ = true;
+            creditsHold_ = false;
             noCredential_ = true;
             signInHeld_ = true;
             signInAccount_ = driverAccount_.empty() ? config_.account : driverAccount_;
@@ -1135,15 +1244,16 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // idle) is dropped: the driver gives that turn what it held (docs/driver-protocol.md, "Waking the AI").
         // models/RpcWake.tla, SReadWith("idle"): OneTurn and Woken; nothing waits on anyone remembering to check back
         // (docs/policy.md, "Nothing depends on remembering").
-        // While the credits are held (creditsHeld) it is dropped too: before the reset time the harness gave, a wake is
-        // no check of the credits, only the person's own prompt is (OutOfCredits.tla Held).
-        // While only a provider's stated wait holds the account (throttleHeld, after a rate limit), the wake is kept
-        // and sent once the wait passes (tick; OutOfCredits.tla Arrive, Deliver, HeldDeliversAfterWait): the AI's
-        // sub-agents did finish, and the wait says when to come back, not that the credits are gone.
-        if (wakeable(w->prompt)) {
-            if (outHeld()) {
-                // dropped, as above
-            } else if (throttleHeld()) {
+        // The driver's harness has work for the AI with no turn open (its sub-agents finished): the next turn is
+        // opened for it, ahead of anything waiting. One that crosses a send on the way (a turn open, or the driver not
+        // idle) is dropped: the driver gives that turn what it held (docs/driver-protocol.md, "Waking the AI").
+        // models/RpcWake.tla, SReadWith("idle"): OneTurn and Woken; nothing waits on anyone remembering to check back
+        // (docs/policy.md, "Nothing depends on remembering").
+        // While the credits are held (creditsHeld: outHeld() for a 5h/weekly reset time, or throttleHeld() for a
+        // provider's stated wait), the wake is kept and sent once the wait passes (tick; OutOfCredits.tla Arrive,
+        // Deliver, HeldDeliversAfterWait).
+        if (creditsHeld() ? wakeable(w->prompt, true) : wakeable(w->prompt)) {
+            if (creditsHeld()) {
                 heldWake_ = w->prompt;
             } else {
                 // No notice: the wake is the system's, not a word anyone said, so the transcript shows only the AI's
@@ -1186,6 +1296,10 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         // A turn answered with no error: the credits are back, and the bubble goes (OutOfCredits.tla Answered).
         if (done->outcome == Outcome::Ok && !turnErrored_) {
             credits_.answered();
+            creditsHold_ = false;
+            limitWake_ = false;
+            limitInterrupted_ = false;
+            lastWokeResetAt_ = 0;
             out_.answeredOn = driverAccount_;
         }
         close(now);
@@ -1348,14 +1462,17 @@ void Supervisor::clearSteering() {
 }
 
 Output Supervisor::steer(const std::string& text, Millis now, bool goalCommand) {
+    lastNow_ = now;
     return into(text, false, now, true, goalCommand);
 }
 
 Output Supervisor::followUp(const std::string& text, Millis now) {
+    lastNow_ = now;
     return into(text, true, now);
 }
 
 Output Supervisor::bus(const std::string& text, Millis now) {
+    lastNow_ = now;
     // Available or off duty (docs/coming-back.md): never into a turn the AI is in; it waits for the next.
     const bool onDuty = !config_.presence || config_.presence() == sync::Duty::On;
     if (phase_ == Phase::Working && driverSteers_ && state_.waiting.empty() && onDuty) {
@@ -1409,6 +1526,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
 }
 
 Output Supervisor::refused(const std::string& cause, Millis now) {
+    lastNow_ = now;
     if (phase_ != Phase::None && phase_ != Phase::Ending) {
         end(config_.name + "'s driver wrote a line the server refused (" + cause + "), so it was ended. Fix the "
             "driver: each line it writes must be one message of docs/driver-protocol.md.", now);
@@ -1418,6 +1536,7 @@ Output Supervisor::refused(const std::string& cause, Millis now) {
 }
 
 Output Supervisor::closed(const std::string& what, Millis now) {
+    lastNow_ = now;
     if (phase_ == Phase::Starting && !limitRefusal_.empty()) {
         end(std::exchange(limitRefusal_, {}), now);
     } else if (phase_ != Phase::None && phase_ != Phase::Ending) {
@@ -1429,6 +1548,7 @@ Output Supervisor::closed(const std::string& what, Millis now) {
 }
 
 Output Supervisor::exited(const std::string& how, Millis now) {
+    lastNow_ = now;
     // The sub-agents its harness reported ran inside it, so they ended with it: by nexus when nexus ended the driver,
     // else with the harness, which ended by itself (nexus saw it end, not how each of them stood).
     // The sub-agents its harness reported: the driver's exit is the only observation of them, which is no evidence of
@@ -1459,6 +1579,7 @@ Output Supervisor::exited(const std::string& how, Millis now) {
     childModels_.clear();
     childEfforts_.clear();
     harnessBusy_ = false;
+    heldWake_.reset();
     compactionCleared("its driver ended");
     if (phase_ == Phase::None) {
         return finish();
@@ -1505,29 +1626,55 @@ Output Supervisor::exited(const std::string& how, Millis now) {
             config_.name + " tries again.");
         problem("starts-held", lastCause_.empty() ? lastFailure_ : lastCause_);
         held_ = true;
+        creditsHold_ = false;
     }
     advance(now);
     return finish();
 }
 
-bool Supervisor::wakeable(const std::string& prompt) const {
+bool Supervisor::wakeable(const std::string& prompt, bool allowCreditsHold) const {
     return phase_ == Phase::Idle && state_.openTurn == 0 && state_.waiting.empty() &&
-        state_.continuationPrompt.empty() && !held_ && !down_ && config_.here && config_.present &&
-        encode(sendOf(state_.nextTurn, prompt)).error.empty();
+        state_.continuationPrompt.empty() && (!held_ || (allowCreditsHold && creditsHold_)) && !down_ &&
+        config_.here && config_.present && encode(sendOf(state_.nextTurn, prompt)).error.empty();
 }
 
 Output Supervisor::presenceSeen(Millis now) {
+    lastNow_ = now;
     const auto duty = config_.presence ? config_.presence() : sync::Duty::On;
     if (duty != std::exchange(lastDuty_, duty)) advance(now);
     return finish();
 }
 
 Output Supervisor::tick(Millis now) {
-    // A wake kept through a provider's stated wait goes once nothing holds the account (OutOfCredits.tla Deliver), as
-    // it would have when it came; until the AI is at rest for it, it stays kept, and the next turn sent takes it.
+    lastNow_ = now;
+    liftCreditsHold();
+    // A wake kept through a stated wait or 5h limit hold goes once nothing holds the account (OutOfCredits.tla
+    // Deliver), as it would have when it came; until the AI is at rest for it, it stays kept, and the next turn sent
+    // takes it.
     if (heldWake_ && !creditsHeld() && wakeable(*heldWake_)) {
+        if (credits_.shown().resetAt != 0) {
+            lastWokeResetAt_ = std::max(lastWokeResetAt_, credits_.shown().resetAt);
+        }
+        limitWake_ = false;
+        limitInterrupted_ = false;
         putFirst(*std::exchange(heldWake_, std::nullopt));
         wakeNext_ = true;
+        advance(now);
+        return finish();
+    }
+    if (tryLimitWake()) {
+        if (credits_.shown().resetAt != 0) {
+            lastWokeResetAt_ = std::max(lastWokeResetAt_, credits_.shown().resetAt);
+        }
+        limitWake_ = false;
+        if (turnErrored_ && limitErrored_) {
+            turnErrored_ = false;
+            limitErrored_ = false;
+        }
+        if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
+            putFirst(kInterruptedPrompt);
+        }
+        out_.durable = true;
         advance(now);
         return finish();
     }
@@ -1562,6 +1709,7 @@ Output Supervisor::tick(Millis now) {
 }
 
 Output Supervisor::shutdown(Millis now) {
+    lastNow_ = now;
     if (down_) {
         return finish();
     }
@@ -1898,8 +2046,10 @@ void Supervisor::writeNext() {
     send.wake = wake && prefix.empty() && !state_.goalTurn;
     send.goalCommand = state_.goalTurn;
     command(Command::Kind::Write, {}, encode(send).line);
-    // A wake kept through a stated wait is this turn's: the driver gives the turn what it held (heldWake_).
+    // A wake kept through a stated wait or limit recovery is settled once this turn opens.
     heldWake_.reset();
+    limitWake_ = false;
+    limitInterrupted_ = false;
     state_.nextTurn = turn + 1;
     state_.openTurn = turn;
     turnErrored_ = false;
@@ -2055,6 +2205,21 @@ void Supervisor::advance(Millis now) {
         (!state_.continuationPrompt.empty() && config_.command.empty())) {
         return;
     }
+    liftCreditsHold();
+    if (tryLimitWake()) {
+        if (credits_.shown().resetAt != 0) {
+            lastWokeResetAt_ = std::max(lastWokeResetAt_, credits_.shown().resetAt);
+        }
+        limitWake_ = false;
+        if (turnErrored_ && limitErrored_) {
+            turnErrored_ = false;
+            limitErrored_ = false;
+        }
+        if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
+            putFirst(kInterruptedPrompt);
+        }
+        out_.durable = true;
+    }
     if (state_.continuationPrompt.empty()) {
         take();
     }
@@ -2063,14 +2228,16 @@ void Supervisor::advance(Millis now) {
     writeNext();
 }
 
-// The durable mark of an AI at work (DriverState::working): a turn open, background agents its driver reports, or a
-// recovery owed for work its driver failed in (owe(true)). The recovery lives in memory only, so a server that stops
-// before its backoff runs it leaves the mark, and the next tells the AI to go on (found by the agents soak,
-// tests/link/agents_soak.cpp; models/Supervisor.tla OwedWorkSurvives). Kept as it is once the server is stopping, so
-// the stop's own ending of the driver leaves the mark the next server reads; a driver that ends while the server runs,
-// with no recovery owed for its work, clears it with its work.
+// The durable mark of an AI at work (DriverState::working): a turn open, background agents its driver reports, a
+// recovery owed for work its driver failed in (owe(true)), or interrupted work waiting for limit expiry (`limitWake_`,
+// so a restart during the wait keeps `state_.working` and resumes once `resetAt` passes). The recovery lives in memory
+// only, so a server that stops before its backoff runs it leaves the mark, and the next tells the AI to go on (found
+// by the agents soak, tests/link/agents_soak.cpp; models/Supervisor.tla OwedWorkSurvives). Kept as it is once the
+// server is stopping, so the stop's own ending of the driver leaves the mark the next server reads; a driver that ends
+// while the server runs, with no recovery owed for its work, clears it with its work.
 void Supervisor::markWorking() {
-    const bool working = state_.openTurn != 0 || childAgents_ != 0 || harnessBusy_ || (owed_ && owedWork_);
+    const bool working = state_.openTurn != 0 || childAgents_ != 0 || harnessBusy_ || (owed_ && owedWork_) ||
+        limitWake_;
     if (!down_ && working != state_.working) {
         state_.working = working;
         out_.durable = true;

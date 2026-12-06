@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from nexus_rpc import account_runtime, backends, driver, reach
@@ -2783,6 +2784,109 @@ class AccountFiles(unittest.TestCase):
             self.assertTrue(account_runtime.remove_receipt_if_current(home, "grok", second))
             self.assertFalse(pending.exists())
             self.assertIsNone(account_runtime.enrolled(home, "grok"))
+
+
+class SessionMeterDriverTests(unittest.TestCase):
+    """Real-fixture playback and unit coverage for nexus_health's live SessionMeter across Codex, Grok, Antigravity,
+    and Muse (roadmap t-fh-status-meter)."""
+
+    def _turn(self, harness, sid="sess-1", args=None):
+        if args is None:
+            args = SimpleNamespace(model="", effort="", cwd=".", bus_status=False, native_bus=False, bus_sender=None)
+        turn = driver.Turn(args, "hi", 1)
+        turn.harness = harness
+        turn.sid = sid
+        turn.agents = None
+        turn.slots = None
+        return turn, args
+
+    def test_codex_fixture_updates_context_window_total_tokens_and_ignores_subagents(self):
+        recorded = json.loads((HERE / "fixtures" / "codex-0.167.2-steer-late.json").read_text())
+        root_sid = recorded["session"]
+        turn, args = self._turn("codex", sid=root_sid)
+        for method, params in recorded["messages"]:
+            if method == "thread/tokenUsage/updated" and params.get("threadId") == root_sid:
+                backends.codex_usage(turn, params.get("tokenUsage"))
+            elif method == "account/rateLimits/updated":
+                backends.codex_quota(turn, params.get("rateLimits"))
+        # Ignored child thread must not overwrite root context or totals.
+        backends.codex_usage(turn, None)
+        snap = turn.current_meter().snapshot()
+        self.assertEqual(snap["context_window"], 258400)
+        self.assertGreater(snap["context_used"], 0)
+        self.assertNotIn("cost_usd", snap)
+        # Continuing on the next Turn with the same `args` preserves cumulative meter while resetting turn `done.usage`.
+        turn2, _ = self._turn("codex", sid=root_sid, args=args)
+        self.assertEqual(turn2.usage, {})
+        self.assertEqual(turn2.current_meter().snapshot()["context_window"], 258400)
+        line = asyncio.run(turn2.health())["content"][0]["text"].splitlines()[-1]
+        self.assertIn("context ", line)
+        self.assertIn("/258.4k ", line)
+        self.assertNotIn("cost ", line)
+
+    def test_grok_fixture_tracks_live_uncached_tokens_ignores_subagents_and_zero_total_and_replaces_cleanly(self):
+        recorded = json.loads((HERE / "fixtures" / "grok-1.0.92-goal-pause.json").read_text())
+        root_sid = recorded["session"]
+        turn, _ = self._turn("grok", sid=root_sid)
+        update = backends.acp_update(turn)
+        for method, params in recorded["messages"]:
+            if method == "session/update" and params.get("sessionId") == root_sid and params.get("update", {}).get("sessionUpdate") == "agent_message_chunk":
+                continue
+            update(method, params)
+        # Child subagent messages ran during the fixture; verify only root events populated model window and non-zero context.
+        snap_mid = turn.current_meter().snapshot()
+        self.assertEqual(snap_mid["context_window"], 256000)
+        self.assertEqual(snap_mid["context_used"], 36408)
+        # Now isolate a synthetic 2-call turn where response_completed.usage.input_tokens is already uncached, followed by
+        # _meta.usage inclusive of cachedReadTokens -> commit_live_tokens replaces turn_live cleanly without doubling!
+        turn_iso, _ = self._turn("grok", sid="s-grok")
+        up = backends.acp_update(turn_iso)
+        up("_x.ai/models/update", {"availableModels": [{"modelId": "grok-4.7", "_meta": {"totalContextTokens": 256000}}],
+                                   "currentModelId": "grok-4.7"})
+        up("session/update", {"sessionId": "s-grok", "_meta": {"totalTokens": 17943}, "update": {"sessionUpdate": "thought"}})
+        up("session/update", {"sessionId": "child-9", "_meta": {"totalTokens": 999999}, "update": {"sessionUpdate": "thought"}})
+        up("_x.ai/session_notification", {"sessionId": "s-grok", "update": {
+            "sessionUpdate": "response_completed",
+            "usage": {"input_tokens": 631, "cache_read_input_tokens": 34944, "cache_creation_input_tokens": 0, "output_tokens": 15}}})
+        up("_x.ai/session_notification", {"sessionId": "child-9", "update": {
+            "sessionUpdate": "response_completed",
+            "usage": {"input_tokens": 88888, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 99}}})
+        mid = turn_iso.current_meter().snapshot()
+        self.assertEqual(mid["context_used"], 17943)
+        self.assertEqual(mid["context_window"], 256000)
+        self.assertEqual(mid["tokens"], {"input": 631, "output": 15, "cached_read": 34944, "cached_write": 0})
+        # Session/prompt finishes with _meta.usage inclusive of cachedReadTokens (631 + 34944 = 35575) and _meta.totalTokens: 0.
+        backends.acp_usage(turn_iso, {"inputTokens": 35575, "outputTokens": 15, "cachedReadTokens": 34944, "cacheCreationTokens": 0},
+                           replace_live=True)
+        fin = turn_iso.current_meter().snapshot()
+        self.assertEqual(fin["context_used"], 17943)
+        self.assertEqual(fin["tokens"], {"input": 631, "output": 15, "cached_read": 34944, "cached_write": 0})
+        self.assertEqual(turn_iso.usage, {"input_tokens": 631, "output_tokens": 15, "cache_read_tokens": 34944, "cache_write_tokens": 0})
+
+    def test_antigravity_and_muse_fixtures_and_missing_session_reset(self):
+        ag = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-cancel.json").read_text())
+        turn_ag, _ = self._turn("antigravity", sid=ag["session"])
+        up_ag = backends.acp_update(turn_ag)
+        for method, params in ag["messages"]:
+            if method == "session/update" and params.get("update", {}).get("sessionUpdate") == "usage_update":
+                up_ag(method, params)
+        self.assertEqual(turn_ag.current_meter().snapshot(), {"context_used": 15, "context_window": 1000000})
+
+        ms = json.loads((HERE / "fixtures" / "muse-1.4.25-steer-late.json").read_text())
+        turn_ms, _ = self._turn("muse", sid=ms["session"])
+        for method, params in ms["messages"]:
+            if method == "session/tokenUsage" and params.get("sessionId") == ms["session"]:
+                backends.muse_usage(turn_ms, params)
+        turn_ms.quota(300, 12)
+        snap_ms = turn_ms.current_meter().snapshot()
+        self.assertNotIn("context_window", snap_ms)
+        self.assertGreater(snap_ms["context_used"], 0)
+        # Missing session resets conversation metrics while keeping quota!
+        with patch.object(driver, "error"):
+            turn_ms.missing()
+        after_missing = turn_ms.current_meter().snapshot()
+        self.assertEqual(list(after_missing.keys()), ["quota"])
+        self.assertEqual(after_missing["quota"], [{"minutes": 300, "used_percent": 12}])
 
 
 if __name__ == "__main__":

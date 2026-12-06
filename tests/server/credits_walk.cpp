@@ -518,15 +518,27 @@ int main(int argc, char** argv) {
                     ++resets;
                     // --faulty-reset: the hub that never looked at the reset times.
                     if (!resetFault) hub->creditsTick();
-                    // The server's next pass, as its own step: a wake kept through the wait goes now.
-                    if (sup->wakeHeld() && !sup->creditsHeld() && free() && rng.below(2) == 0) {
+                    // The server's next pass, as its own step: a wake or limit recovery kept through the wait goes now,
+                    // or a limit hold on starting lifts.
+                    if (!sup->creditsHeld() && sup->state().openTurn == 0 && !sup->state().modelLimitPending &&
+                        sup->phase() != Phase::Starting &&
+                        (sup->wakeHeld() || sup->limitWake() || sup->held() || !sup->state().waiting.empty())) {
                         pass();
                         trace.push_back(record());
+                        const bool keptWake = sup->wakeHeld();
                         take(sup->tick(now), wasOut);
                         ++keptTicks;
-                        if (sup->state().openTurn != 0) ++wakesDelivered;
+                        if (keptWake && !sup->wakeHeld() && sup->state().openTurn != 0) ++wakesDelivered;
                         settle();
                     }
+                } else if (sup->state().openTurn == 0 && !sup->state().modelLimitPending &&
+                           sup->phase() != Phase::Starting &&
+                           (sup->wakeHeld() || sup->limitWake() || sup->held() || !sup->state().waiting.empty())) {
+                    const bool keptWake = sup->wakeHeld();
+                    take(sup->tick(now), wasOut);
+                    ++keptTicks;
+                    if (keptWake && !sup->wakeHeld() && sup->state().openTurn != 0) ++wakesDelivered;
+                    settle();
                 }
                 break;
             case 9: case 10: case 11:
@@ -731,7 +743,7 @@ int main(int argc, char** argv) {
                     // The person stops the work a model limit holds.
                     take(sup->stop(now), wasOut);
                     ++heldStops;
-                } else if (idle() && rng.below(3) == 0) {
+                } else if (idle() && rng.below(3) == 0 && !(sup->limitWake() && !sup->outHeld())) {
                     heldRestarts += sup->state().modelLimitPending;
                     const sync::DriverState durable = sup->state();
                     // The credits book as Drivers keeps it (server/credits_book.h): out with a reset time puts the

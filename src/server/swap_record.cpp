@@ -402,6 +402,11 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
         w.num("ended-work-repeat", s.state.endedWorkRepeat);
     }
     if (!s.driverReads.empty()) w.list("driver-read", s.driverReads);
+    if (s.creditsHold) w.flag("credits-hold", true);
+    if (s.limitWake) w.flag("limit-wake", true);
+    if (s.limitInterrupted) w.flag("limit-interrupted", true);
+    if (s.lastWokeResetAt != 0) w.num("last-woke-reset-at", s.lastWokeResetAt);
+    if (s.lastNow != 0) w.num("last-now", s.lastNow);
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -484,7 +489,12 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            (!r.next("ended-work-id") ||
             (r.num("ended-work-id", &s->state.endedWorkId) && r.num("ended-work-turn", &s->state.endedWorkTurn) &&
              r.small("ended-work-repeat", &s->state.endedWorkRepeat, 2))) &&
-           r.listIfThere("driver-read", &s->driverReads);
+           r.listIfThere("driver-read", &s->driverReads) &&
+           r.flagIfThere("credits-hold", &s->creditsHold) &&
+           r.flagIfThere("limit-wake", &s->limitWake) &&
+           r.flagIfThere("limit-interrupted", &s->limitInterrupted) &&
+           (!r.next("last-woke-reset-at") || r.num("last-woke-reset-at", &s->lastWokeResetAt)) &&
+           (!r.next("last-now") || r.num("last-now", &s->lastNow));
 }
 
 void putProcess(Writer& w, const SwapProcess& p) {
