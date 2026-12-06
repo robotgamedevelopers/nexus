@@ -130,6 +130,12 @@ add_library(nexus_core_interface STATIC interface/interface.h interface/interfac
 target_link_libraries(nexus_core_interface PUBLIC nexus_core_platform nexus_core_schema)
 target_compile_options(nexus_core_interface PRIVATE ${core_warnings})
 
+# ---- Layer 7: application supervisor ----
+
+add_library(nexus_core_supervisor STATIC supervisor/supervisor.h supervisor/store.cpp supervisor/supervisor.cpp)
+target_link_libraries(nexus_core_supervisor PUBLIC nexus_core_boot)
+target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
+
 # Every library core links, by platform. Anything else, and Prax above all, fails the build.
 include(cmake/core_inputs.cmake)
 core_check_link_libraries(nexus_core_platform)
@@ -141,10 +147,11 @@ core_check_link_libraries(nexus_core_link)
 core_check_link_libraries(nexus_core_held)
 core_check_link_libraries(nexus_core_schema)
 core_check_link_libraries(nexus_core_interface)
+core_check_link_libraries(nexus_core_supervisor)
 
 # The probe: one program that calls every part of core, so the libraries it loads are core's whole closure.
 add_executable(nexus_core_probe tests/probe.cpp)
-target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface)
+target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
 core_add_inputs_check(nexus_core_probe)
 
