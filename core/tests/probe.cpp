@@ -7,11 +7,13 @@
 #include "boot/boot.h"
 #include "crypto/crypto.h"
 #include "held/held.h"
+#include "interface/interface.h"
 #include "link/link.h"
 #include "platform/platform.h"
 #include "record/record.h"
 
 using namespace nexus::core::platform;
+namespace iface = nexus::core::interface;
 
 namespace {
 
@@ -83,6 +85,13 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&nexus::core::held::state_name),
         reinterpret_cast<std::uintptr_t>(&nexus::core::held::check_install_origin),
         reinterpret_cast<std::uintptr_t>(&nexus::core::held::install),
+        reinterpret_cast<std::uintptr_t>(&iface::schema_build),
+        reinterpret_cast<std::uintptr_t>(&iface::check_manifest),
+        reinterpret_cast<std::uintptr_t>(&iface::encode_manifest),
+        reinterpret_cast<std::uintptr_t>(&iface::decode_manifest),
+        reinterpret_cast<std::uintptr_t>(&iface::encode_message),
+        reinterpret_cast<std::uintptr_t>(&iface::decode_message),
+        reinterpret_cast<std::uintptr_t>(&iface::is_rescue_chord),
     };
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
@@ -115,7 +124,14 @@ int main(int argc, char**) {
         manager.open();
         manager.begin_app(ep_held);
         manager.shutdown();
+        iface::Session session(iface::Role::core);
+        iface::Message msg;
+        session.send(h, msg);
+        session.recv(h, msg);
+        iface::Hello hello;
+        session.accept_hello(h, hello);
+        session.client_handshake(h, hello);
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
-    return present == 42 ? 0 : 1;
+    return present == 49 ? 0 : 1;
 }
