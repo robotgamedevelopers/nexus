@@ -1422,8 +1422,15 @@ Status send_handle(const Handle& connection, native_handle handle) {
 }
 
 Status recv_handle(const Handle& connection, Handle& out) {
+    unsigned char tag = 0;
+    std::size_t first_got = 0;
+    Status ts = read_some(connection, &tag, 1, first_got);
+    if (!ts.ok()) return ts;
+    if (first_got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
+    if (tag != 'S') return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
     unsigned char message[21];
-    std::size_t have = 0;
+    message[0] = tag;
+    std::size_t have = 1;
     while (have < sizeof message) {
         std::size_t got = 0;
         Status s = read_some(connection, message + have, sizeof message - have, got);
@@ -1431,7 +1438,6 @@ Status recv_handle(const Handle& connection, Handle& out) {
         if (got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
         have += got;
     }
-    if (message[0] != 'S') return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
     std::uint64_t value = 0, snonce = 0;
     std::uint32_t spid = 0;
     std::memcpy(&value, message + 1, 8);
