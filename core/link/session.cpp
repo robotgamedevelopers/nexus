@@ -7,7 +7,7 @@
 namespace nexus::core::link {
 namespace {
 
-constexpr std::size_t kMaxRxPacketsPerTick = 64, kMaxOooChunks = 256, kMaxChannelNameBytes = 256;
+constexpr std::size_t kMaxRxPacketsPerTick = 256, kMaxOooChunks = 256, kMaxChannelNameBytes = 256;
 constexpr std::uint64_t kDirBit = std::uint64_t{1} << 63, kSeqMask = kDirBit - 1, kMaxSafeSeq = std::uint64_t{1} << 62;
 std::uint64_t role_dir_bit(Role r) noexcept { return r == Role::client ? 0ULL : kDirBit; }
 std::uint64_t peer_dir_bit(Role r) noexcept { return r == Role::client ? kDirBit : 0ULL; }
@@ -30,7 +30,7 @@ std::int64_t Session::monotonic_now_ms() {
 
 Session::Session(SessionOptions options, PacketCipher& cipher, DatagramTransport& transport, Clock& clock)
     : opts_(std::move(options)), cipher_(cipher), transport_(transport), clock_(clock), peer_(opts_.peer),
-      rto_ms_(opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200) { next_tx_ms_ = ack_progress_ms_ = monotonic_now_ms(); }
+      rto_ms_(opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200) { rto_deadline_ms_ = next_tx_ms_ = ack_progress_ms_ = monotonic_now_ms(); }
 
 void Session::notify(Step step, std::uint64_t seq, ChannelId ch, std::uint64_t num, const Endpoint& ep, std::size_t bytes) {
     if (opts_.observer) opts_.observer->seen({step, seq, ch, num, ep, bytes});
@@ -86,7 +86,11 @@ Status Session::read_channel(ChannelId id, void* data, std::size_t capacity, std
     if (take > 0) {
         std::memcpy(data, ch.rx_ready.data() + ch.rx_ready_head, take); ch.rx_ready_head += take;
         if (ch.rx_ready_head == ch.rx_ready.size()) { ch.rx_ready_head = 0; ch.rx_ready.clear(); }
-        out_got = take; ch.ack_dirty = true; ch.ack_state = ++tx_state_num_; next_tx_ms_ = std::min(next_tx_ms_, monotonic_now_ms());
+        out_got = take; ch.ack_dirty = true;
+        const std::size_t rem_rx = buf_rem(ch.rx_ready, ch.rx_ready_head);
+        if (rem_rx <= opts_.rx_window_bytes / 2 && rem_rx + take > opts_.rx_window_bytes / 2) {
+            ch.ack_sent = false; next_tx_ms_ = std::min(next_tx_ms_, monotonic_now_ms());
+        }
     }
     return Status{};
 }
@@ -162,6 +166,7 @@ Status Session::process_packet(const Endpoint& from, const std::vector<std::uint
     last_rx_ms_ = now;
     if (in_outage_) {
         in_outage_ = false; rto_ms_ = opts_.initial_rto_ms; next_tx_ms_ = now;
+        for (auto& kv : channels_) if (kv.second.rto_deadline_ms > now) kv.second.rto_deadline_ms = now;
         notify(Step::outage_resume, seq, 0, 0, from, 0);
     }
     peer_timestamp_ms_ = frag.timestamp_ms;
@@ -177,7 +182,7 @@ Status Session::process_packet(const Endpoint& from, const std::vector<std::uint
     if (from.valid() && from != peer_ && (!peer_.valid() || seq >= last_roam_seq_)) {
         bool had = peer_.valid();
         peer_ = from; last_roam_seq_ = seq;
-        if (had) { ++roams_; notify(Step::roam, seq, 0, 0, from, 0); }
+        if (had) { ++roams_; rx_needs_ack_ = true; notify(Step::roam, seq, 0, 0, from, 0); }
     }
     notify(Step::rx, seq, 0, 0, from, raw.size());
     bool complete = false;
@@ -187,7 +192,7 @@ Status Session::process_packet(const Endpoint& from, const std::vector<std::uint
 
 Status Session::apply_instruction(const WireInstruction& inst) {
     bool ack_adv = inst.ack_num > peer_acked_state_;
-    if (ack_adv) { peer_acked_state_ = inst.ack_num; ack_progress_ms_ = clock_.now_ms(); }
+    if (ack_adv) { peer_acked_state_ = inst.ack_num; ack_progress_ms_ = monotonic_now_ms(); }
     for (auto& kv : channels_) {
         Channel& ch = kv.second;
         if (!ch.open_acked && ch.open_sent && ch.open_state > 0 && peer_acked_state_ >= ch.open_state) ch.open_acked = true;
@@ -205,6 +210,7 @@ Status Session::apply_instruction(const WireInstruction& inst) {
 }
 
 Status Session::apply_diff(const WireDiff& diff) {
+    if (!diff.opens.empty() || !diff.chunks.empty() || !diff.closes.empty()) rx_needs_ack_ = true;
     for (const auto& op : diff.opens) {
         if (op.id == 0 || op.name.empty() || op.name.size() > kMaxChannelNameBytes || channels_.count(op.id)) continue;
         Channel ch;
@@ -245,7 +251,9 @@ Status Session::apply_diff(const WireDiff& diff) {
             notify(Step::deliver, rx_highest_seq_, ch.id, ch.rx_contiguous, peer_, gained);
         } else if (ch.rx_ooo.size() < kMaxOooChunks) {
             auto ex = ch.rx_ooo.find(chunk.offset);
-            if (ex == ch.rx_ooo.end() || ex->second.size() < chunk.data.size()) ch.rx_ooo[chunk.offset] = chunk.data;
+            if (ex == ch.rx_ooo.end() || ex->second.size() < chunk.data.size()) {
+                ch.rx_ooo[chunk.offset] = chunk.data; ch.ack_ooo = true;
+            }
             ch.ack_dirty = true;
         }
     }
@@ -269,10 +277,19 @@ Status Session::apply_diff(const WireDiff& diff) {
             if (ch.tx_buf_head == ch.tx_buf.size()) { ch.tx_buf_head = 0; ch.tx_buf.clear(); }
             ch.tx_base_offset += trim;
             if (ch.tx_send_cursor < ch.tx_base_offset) ch.tx_send_cursor = ch.tx_base_offset;
+            ch.dup_ack_base = ch.tx_base_offset; ch.dup_ack_count = 0; ch.fast_retransmit = false;
             rto_ms_ = opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200;
-            std::int64_t now = monotonic_now_ms();
-            ack_progress_ms_ = now;
-            if (ch.tx_send_cursor < ch.tx_base_offset + buf_rem(ch.tx_buf, ch.tx_buf_head)) next_tx_ms_ = now;
+            std::int64_t snow = monotonic_now_ms();
+            ack_progress_ms_ = snow;
+            rto_deadline_ms_ = (snow > 0 && rto_ms_ > std::numeric_limits<std::int64_t>::max() - snow) ? std::numeric_limits<std::int64_t>::max() : (snow + rto_ms_);
+            const std::size_t rem_tx = buf_rem(ch.tx_buf, ch.tx_buf_head);
+            ch.rto_deadline_ms = rem_tx == 0 ? -1 : rto_deadline_ms_;
+            if (ch.tx_send_cursor < ch.tx_base_offset + rem_tx) next_tx_ms_ = snow;
+        } else if (ack.received == ch.tx_base_offset && buf_rem(ch.tx_buf, ch.tx_buf_head) > 0 && ch.tx_send_cursor > ch.tx_base_offset) {
+            if (ch.dup_ack_base != ack.received) { ch.dup_ack_base = ack.received; ch.dup_ack_count = 1; }
+            else if (++ch.dup_ack_count >= 2) {
+                ch.fast_retransmit = true; ch.dup_ack_count = 0; next_tx_ms_ = std::min(next_tx_ms_, monotonic_now_ms());
+            }
         }
         if (ch.local_closed && ch.close_sent && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && ack.received >= ch.tx_base_offset &&
             ch.close_state > 0 && peer_acked_state_ >= ch.close_state) ch.close_acked = true;
@@ -294,21 +311,37 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
     if (tx_seq_ >= kMaxSafeSeq) return Status{Code::nonce_exhausted, 0, "tx sequence limit reached"};
     for (auto& c : tx_diff_.chunks) if (c.data.capacity() > 0) chunk_stash_.push_back(std::move(c.data));
     tx_diff_.opens.clear(); tx_diff_.chunks.clear(); tx_diff_.closes.clear(); tx_diff_.acks.clear();
+    bool sent_payload = false;
+    auto add_ms = [](std::int64_t base, std::int64_t delta) noexcept {
+        return (base > 0 && delta > std::numeric_limits<std::int64_t>::max() - base) ? std::numeric_limits<std::int64_t>::max() : (base + delta);
+    };
     if (!heartbeat_only && !channels_.empty()) {
-        std::uint64_t batch_state = tx_state_num_;
-        auto ensure_fresh = [&]() -> std::uint64_t {
-            if (tx_state_num_ <= peer_acked_state_ || batch_state == peer_acked_state_) ++tx_state_num_;
-            return (batch_state = tx_state_num_);
-        };
+        bool bumped = false;
+        auto ensure_fresh = [&]() -> std::uint64_t { if (!bumped) { ++tx_state_num_; bumped = true; } return tx_state_num_; };
         std::size_t budget = opts_.max_diff_bytes > 0 ? opts_.max_diff_bytes : 4096;
         for (auto& kv : channels_) {
             Channel& ch = kv.second;
-            if (!ch.open_acked && budget >= ch.name.size() + 16) {
-                ch.open_state = ensure_fresh(); ch.open_sent = true;
-                tx_diff_.opens.push_back({ch.id, ch.name}); budget -= ch.name.size() + 16;
+            bool opened_this_tick = false;
+            if (!ch.open_acked) {
+                if (budget >= ch.name.size() + 16) {
+                    ch.open_state = ensure_fresh(); ch.open_sent = true; sent_payload = true;
+                    if (ch.rto_deadline_ms < 0) ch.rto_deadline_ms = add_ms(now, rto_ms_);
+                    tx_diff_.opens.push_back({ch.id, ch.name}); opened_this_tick = true; budget -= ch.name.size() + 16;
+                } else { ch.open_sent = false; ch.open_state = 0; }
             }
-            if (ch.ack_dirty && budget >= 24) {
-                ch.ack_state = ensure_fresh(); ch.ack_sent = true;
+            const bool can_close = ch.open_acked || opened_this_tick;
+            if (ch.local_closed && !ch.close_acked && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && can_close) {
+                if (budget >= 24) {
+                    ch.close_state = ensure_fresh(); ch.close_sent = true; sent_payload = true;
+                    if (ch.rto_deadline_ms < 0) ch.rto_deadline_ms = add_ms(now, rto_ms_);
+                    tx_diff_.closes.push_back({ch.id, ch.tx_base_offset}); budget -= 24;
+                } else { ch.close_sent = false; ch.close_state = 0; }
+            }
+            const bool ack_changed = !ch.ack_sent || ch.ack_sent_offset != ch.rx_contiguous || ch.ack_sent_eof != ch.rx_eof_seen;
+            const bool ack_due = ch.ack_tx_ms < 0 || (now >= ch.ack_tx_ms && static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(ch.ack_tx_ms) >= 25);
+            if (ch.ack_dirty && (ack_changed || ch.ack_ooo || ack_due) && budget >= 24) {
+                ch.ack_state = ensure_fresh(); ch.ack_sent = true; ch.ack_ooo = false; ch.ack_tx_ms = now;
+                if (ch.rto_deadline_ms < 0) ch.rto_deadline_ms = add_ms(now, rto_ms_);
                 ch.ack_sent_offset = ch.rx_contiguous; ch.ack_sent_eof = ch.rx_eof_seen;
                 std::size_t readable = buf_rem(ch.rx_ready, ch.rx_ready_head);
                 std::uint32_t avail = opts_.rx_window_bytes > readable ? static_cast<std::uint32_t>(opts_.rx_window_bytes - readable) : 0u;
@@ -318,34 +351,49 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
         tx_ids_.clear();
         for (const auto& kv : channels_) tx_ids_.push_back(kv.first);
         auto ch_limit = [](const Channel& c) noexcept { return std::min(c.tx_base_offset + buf_rem(c.tx_buf, c.tx_buf_head), c.tx_base_offset + c.peer_window); };
-        auto emit_chunk = [&](Channel& ch, std::size_t cap) {
-            ensure_fresh();
-            std::size_t rel = static_cast<std::size_t>(ch.tx_send_cursor - ch.tx_base_offset) + ch.tx_buf_head;
+        auto emit_chunk = [&](Channel& ch, std::uint64_t offset, std::size_t cap) {
+            ensure_fresh(); sent_payload = true;
+            std::size_t rel = static_cast<std::size_t>(offset - ch.tx_base_offset) + ch.tx_buf_head;
             std::vector<std::uint8_t> d;
             if (!chunk_stash_.empty()) { d = std::move(chunk_stash_.back()); chunk_stash_.pop_back(); }
             d.assign(ch.tx_buf.begin() + static_cast<std::ptrdiff_t>(rel), ch.tx_buf.begin() + static_cast<std::ptrdiff_t>(rel + cap));
-            tx_diff_.chunks.push_back({ch.id, ch.tx_send_cursor, std::move(d)});
-            ch.tx_send_cursor += cap; budget -= (cap + 24);
+            tx_diff_.chunks.push_back({ch.id, offset, std::move(d)});
+            budget -= (cap + 24);
         };
-        const std::size_t n_ids = tx_ids_.size(), small_start = tx_rr_cursor_ % n_ids;
+        const std::size_t n_ids = tx_ids_.size();
+        for (std::size_t step = 0; step < n_ids && budget > 32; ++step) {
+            std::size_t idx = (tx_rr_cursor_ + step) % n_ids; Channel& ch = channels_.at(tx_ids_[idx]);
+            std::size_t rem_tx = buf_rem(ch.tx_buf, ch.tx_buf_head);
+            if (ch.fast_retransmit && rem_tx > 0 && ch.peer_window > 0) {
+                std::size_t cap = std::min<std::size_t>(budget - 24, std::min<std::size_t>(rem_tx, ch.peer_window));
+                if (cap > 0) {
+                    ch.fast_retransmit = false;
+                    emit_chunk(ch, ch.tx_base_offset, cap);
+                    ch.tx_send_cursor = std::max(ch.tx_send_cursor, ch.tx_base_offset + cap);
+                    tx_rr_cursor_ = (idx + 1) % n_ids;
+                }
+            }
+        }
+        const std::size_t small_start = tx_rr_cursor_ % n_ids;
         std::size_t small_budget = budget / 2;
         for (std::size_t step = 0; step < n_ids && budget > 32 && small_budget > 32; ++step) {
             std::size_t idx = (small_start + step) % n_ids; Channel& ch = channels_.at(tx_ids_[idx]);
             std::uint64_t limit = ch_limit(ch), avail = ch.tx_send_cursor < limit ? (limit - ch.tx_send_cursor) : 0;
-            if (avail > 0 && avail <= 512 && avail + 24 <= small_budget && avail + 24 <= budget) { emit_chunk(ch, static_cast<std::size_t>(avail)); small_budget -= (static_cast<std::size_t>(avail) + 24); tx_rr_cursor_ = (idx + 1) % n_ids; }
+            if (avail > 0 && avail <= 512 && avail + 24 <= small_budget && avail + 24 <= budget) {
+                if (ch.rto_deadline_ms < 0 || ch.tx_send_cursor == ch.tx_base_offset) ch.rto_deadline_ms = add_ms(now, rto_ms_);
+                emit_chunk(ch, ch.tx_send_cursor, static_cast<std::size_t>(avail));
+                ch.tx_send_cursor += avail; small_budget -= (static_cast<std::size_t>(avail) + 24); tx_rr_cursor_ = (idx + 1) % n_ids;
+            }
         }
         const std::size_t bulk_start = tx_rr_cursor_ % n_ids;
         for (std::size_t step = 0; step < n_ids && budget > 32; ++step) {
             std::size_t idx = (bulk_start + step) % n_ids; Channel& ch = channels_.at(tx_ids_[idx]);
             std::uint64_t limit = ch_limit(ch);
             std::size_t cap = ch.tx_send_cursor < limit ? std::min<std::size_t>(budget - 24, static_cast<std::size_t>(limit - ch.tx_send_cursor)) : 0;
-            if (cap > 0) { emit_chunk(ch, cap); tx_rr_cursor_ = (idx + 1) % n_ids; }
-        }
-        for (auto& kv : channels_) {
-            Channel& ch = kv.second;
-            if (ch.local_closed && !ch.close_acked && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && budget >= 24) {
-                ch.close_state = ensure_fresh(); ch.close_sent = true;
-                tx_diff_.closes.push_back({ch.id, ch.tx_base_offset}); budget -= 24;
+            if (cap > 0) {
+                if (ch.rto_deadline_ms < 0 || ch.tx_send_cursor == ch.tx_base_offset) ch.rto_deadline_ms = add_ms(now, rto_ms_);
+                emit_chunk(ch, ch.tx_send_cursor, cap);
+                ch.tx_send_cursor += cap; tx_rr_cursor_ = (idx + 1) % n_ids;
             }
         }
     }
@@ -370,21 +418,23 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
     bool more = false;
     for (const auto& kv : channels_) {
         const Channel& ch = kv.second;
-        if (ch.tx_send_cursor < std::min(ch.tx_base_offset + buf_rem(ch.tx_buf, ch.tx_buf_head), ch.tx_base_offset + ch.peer_window)) { more = true; break; }
+        if (ch.fast_retransmit || ch.tx_send_cursor < std::min(ch.tx_base_offset + buf_rem(ch.tx_buf, ch.tx_buf_head), ch.tx_base_offset + ch.peer_window)) { more = true; break; }
     }
-    const std::int64_t delay = more ? std::max<std::int64_t>(1, opts_.pacing_ms) : (has_pending_tx() ? rto_ms_ : (opts_.heartbeat_ms > 0 ? opts_.heartbeat_ms : 2500));
-    next_tx_ms_ = (now > 0 && delay > std::numeric_limits<std::int64_t>::max() - now) ? std::numeric_limits<std::int64_t>::max() : (now + delay);
+    if (sent_payload || rto_deadline_ms_ <= now) rto_deadline_ms_ = add_ms(now, rto_ms_);
+    if (more) next_tx_ms_ = add_ms(now, std::max<std::int64_t>(0, opts_.pacing_ms));
+    else if (has_pending_tx()) next_tx_ms_ = rto_deadline_ms_;
+    else next_tx_ms_ = add_ms(now, opts_.heartbeat_ms > 0 ? opts_.heartbeat_ms : 2500);
     return Status{};
 }
 
 Status Session::tick() {
     if (cipher_.key_size() != kAes256KeyBytes) return Status{Code::invalid, 0, "post-quantum 256-bit cipher required"};
     std::uint64_t pre_rx = rx_state_num_;
-    bool got_any = false;
+    rx_needs_ack_ = false;
     Endpoint from; bool got = false;
     for (std::size_t i = 0; i < kMaxRxPacketsPerTick; ++i) {
         Status rs = transport_.receive(from, rx_pkt_, got); if (!rs.ok()) return rs; if (!got) break;
-        got_any = true; Status ps = process_packet(from, rx_pkt_); if (!ps.ok()) return ps;
+        Status ps = process_packet(from, rx_pkt_); if (!ps.ok()) return ps;
     }
     std::int64_t now = monotonic_now_ms();
     auto elapsed_ok = [](std::int64_t cur, std::int64_t prev, std::int64_t thr) -> bool {
@@ -395,16 +445,24 @@ Status Session::tick() {
         notify(Step::outage_enter, tx_seq_, 0, 0, peer_, 0);
     }
     if (!peer_.valid()) return Status{};
-    bool rx_needs_ack = got_any && rx_state_num_ != pre_rx, rto_fired = has_pending_tx() && now >= next_tx_ms_;
-    if (rto_fired && (!rx_needs_ack || (now - ack_progress_ms_) >= rto_ms_)) {
-        bool unsent = false;
-        for (const auto& kv : channels_) if (kv.second.tx_send_cursor < std::min(kv.second.tx_base_offset + buf_rem(kv.second.tx_buf, kv.second.tx_buf_head), kv.second.tx_base_offset + kv.second.peer_window)) { unsent = true; break; }
-        if (!unsent) {
-            for (auto& kv : channels_) kv.second.tx_send_cursor = kv.second.tx_base_offset;
-            ack_progress_ms_ = now;
-            const std::int64_t doubled = (rto_ms_ > std::numeric_limits<std::int64_t>::max() / 2) ? std::numeric_limits<std::int64_t>::max() : (rto_ms_ * 2);
-            rto_ms_ = std::min(opts_.max_rto_ms > 0 ? opts_.max_rto_ms : 3000, std::max<std::int64_t>(opts_.initial_rto_ms, doubled));
+    auto add_ms = [](std::int64_t base, std::int64_t delta) noexcept {
+        return (base > 0 && delta > std::numeric_limits<std::int64_t>::max() - base) ? std::numeric_limits<std::int64_t>::max() : (base + delta);
+    };
+    bool rx_needs_ack = (rx_state_num_ != pre_rx) || rx_needs_ack_, rto_fired = false;
+    for (auto& kv : channels_) {
+        Channel& ch = kv.second;
+        bool ch_pend = !ch.open_acked || buf_rem(ch.tx_buf, ch.tx_buf_head) > 0 || (ch.local_closed && !ch.close_acked) || ch.ack_dirty;
+        if (!ch_pend) { ch.rto_deadline_ms = -1; continue; }
+        if (ch.rto_deadline_ms >= 0 && now >= ch.rto_deadline_ms) {
+            rto_fired = true;
+            if (ch.tx_send_cursor > ch.tx_base_offset && !ch.fast_retransmit) ch.tx_send_cursor = ch.tx_base_offset;
+            ch.rto_deadline_ms = add_ms(now, rto_ms_);
         }
+    }
+    if (rto_fired && now >= rto_deadline_ms_) {
+        const std::int64_t doubled = (rto_ms_ > std::numeric_limits<std::int64_t>::max() / 2) ? std::numeric_limits<std::int64_t>::max() : (rto_ms_ * 2);
+        rto_ms_ = std::min(opts_.max_rto_ms > 0 ? opts_.max_rto_ms : 3000, std::max<std::int64_t>(opts_.initial_rto_ms, doubled));
+        rto_deadline_ms_ = add_ms(now, rto_ms_);
     }
     bool hb_due = opts_.heartbeat_ms > 0 && (last_tx_ms_ < 0 ? has_rx_ : elapsed_ok(now, last_tx_ms_, opts_.heartbeat_ms));
     if (rx_needs_ack || rto_fired || (has_pending_tx() && now >= next_tx_ms_)) return transmit(now, false);

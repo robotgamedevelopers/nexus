@@ -275,7 +275,10 @@ private:
         bool local_closed = false, close_sent = false, close_acked = false, rx_eof_seen = false;
         std::uint64_t close_state = 0, rx_contiguous = 0, rx_eof_offset = 0, ack_state = 0, ack_sent_offset = 0;
         std::map<std::uint64_t, std::vector<std::uint8_t>> rx_ooo;
-        bool ack_sent_eof = false, ack_sent = false, ack_dirty = false;
+        std::uint64_t dup_ack_base = 0;
+        std::int64_t ack_tx_ms = -1, rto_deadline_ms = -1;
+        std::uint32_t dup_ack_count = 0;
+        bool ack_sent_eof = false, ack_sent = false, ack_dirty = false, ack_ooo = false, fast_retransmit = false;
     };
 
     bool accept_replay(std::uint64_t seq) noexcept;
@@ -292,14 +295,14 @@ private:
     DatagramTransport& transport_;
     Clock& clock_;
     Endpoint peer_;
-    bool has_rx_ = false, has_peer_timestamp_ = false, in_outage_ = false;
+    bool has_rx_ = false, has_peer_timestamp_ = false, in_outage_ = false, rx_needs_ack_ = false;
     std::uint16_t peer_timestamp_ms_ = 0;
     std::uint64_t rx_highest_seq_ = 0, rx_replay_mask_ = 0, last_roam_seq_ = 0, tx_seq_ = 0;
     std::uint64_t next_fragment_id_ = 1, tx_state_num_ = 0, rx_state_num_ = 0, peer_acked_state_ = 0;
     std::uint32_t next_channel_num_ = 0;
     std::size_t tx_rr_cursor_ = 0;
     bool has_clock_ms_ = false;
-    std::int64_t last_clock_ms_ = 0, srtt_ms_ = 0, rto_ms_ = 200, last_tx_ms_ = -1, last_rx_ms_ = -1, next_tx_ms_ = 0, ack_progress_ms_ = 0;
+    std::int64_t last_clock_ms_ = 0, srtt_ms_ = 0, rto_ms_ = 200, last_tx_ms_ = -1, last_rx_ms_ = -1, next_tx_ms_ = 0, ack_progress_ms_ = 0, rto_deadline_ms_ = 0;
     std::uint64_t roams_ = 0, replay_drops_ = 0, auth_drops_ = 0;
     FragmentAssembly assembly_;
     std::map<ChannelId, Channel> channels_;
