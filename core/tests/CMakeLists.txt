@@ -39,6 +39,8 @@ core_test(core_held_test held_test.cpp functional nexus_core_held)
 core_test(core_supervisor_test supervisor_test.cpp unit nexus_core_supervisor)
 core_test(core_supervisor_functional_test supervisor_functional_test.cpp functional nexus_core_supervisor)
 core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
+core_test(core_window_test window_test.cpp functional nexus_core_window)
+core_test(core_rescue_test rescue_test.cpp unit nexus_core_rescue)
 core_test(core_fs_torture_test fs_torture_test.cpp functional nexus_core_supervisor)
 set_tests_properties(core_fs_torture_test PROPERTIES TIMEOUT 180)
 core_test(core_chaos_process_test chaos_process_test.cpp functional)
@@ -110,13 +112,18 @@ target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/f
 target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
 
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk held_walk interface_walk supervisor_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk held_walk interface_walk supervisor_walk window_walk rescue_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
-    target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor)
+    target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue)
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
+if(NEXUS_CORE_FUZZ)
+    add_executable(fuzz_rescue_vt fuzz_rescue_vt.cpp)
+    target_link_libraries(fuzz_rescue_vt PRIVATE nexus_core_rescue -fsanitize=fuzzer)
+    target_compile_options(fuzz_rescue_vt PRIVATE ${core_warnings})
+endif()
 
 # The checks refuse what they must, as planted. expect_refusal.cmake runs a command and passes only when it fails
 # with the message given.
@@ -188,4 +195,16 @@ core_check_test(core_nodiscard_planted "nodiscard"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_nodiscard_planted_obj ${planted_config_arg})
 core_check_test(core_switch_enum_planted "${expect_switch_msg}"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_switch_enum_planted_obj ${planted_config_arg})
-set_tests_properties(core_nodiscard_planted core_switch_enum_planted PROPERTIES RESOURCE_LOCK core_planted_build)
+add_library(core_rescue_nodiscard_planted_obj OBJECT EXCLUDE_FROM_ALL planted_rescue/nodiscard.cpp)
+target_include_directories(core_rescue_nodiscard_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(core_rescue_nodiscard_planted_obj PRIVATE ${core_warnings})
+target_compile_features(core_rescue_nodiscard_planted_obj PRIVATE cxx_std_17)
+add_library(core_rescue_switch_enum_planted_obj OBJECT EXCLUDE_FROM_ALL planted_rescue/switch_enum.cpp)
+target_include_directories(core_rescue_switch_enum_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(core_rescue_switch_enum_planted_obj PRIVATE ${core_warnings})
+target_compile_features(core_rescue_switch_enum_planted_obj PRIVATE cxx_std_17)
+core_check_test(core_rescue_nodiscard_planted "nodiscard"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_rescue_nodiscard_planted_obj ${planted_config_arg})
+core_check_test(core_rescue_switch_enum_planted "${expect_switch_msg}"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_rescue_switch_enum_planted_obj ${planted_config_arg})
+set_tests_properties(core_nodiscard_planted core_switch_enum_planted core_rescue_nodiscard_planted core_rescue_switch_enum_planted PROPERTIES RESOURCE_LOCK core_planted_build)

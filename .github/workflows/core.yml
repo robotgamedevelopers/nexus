@@ -113,7 +113,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
           cmake --build $dir --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
-          foreach ($made in @('nexus_core_platform.lib', 'nexus_core_boot.lib', 'nexus_core_record.lib', 'nexus_core_bearssl.lib', 'nexus_core_monocypher.lib', 'nexus_core_pqclean.lib', 'nexus_core_crypto.lib', 'nexus_core_link.lib', 'nexus_core_held.lib', 'nexus_core_schema.lib', 'nexus_core_interface.lib', 'nexus_core_supervisor.lib', 'core.exe', 'nexus_core_probe.exe')) {
+          foreach ($made in @('nexus_core_platform.lib', 'nexus_core_boot.lib', 'nexus_core_record.lib', 'nexus_core_bearssl.lib', 'nexus_core_monocypher.lib', 'nexus_core_pqclean.lib', 'nexus_core_crypto.lib', 'nexus_core_link.lib', 'nexus_core_held.lib', 'nexus_core_schema.lib', 'nexus_core_interface.lib', 'nexus_core_supervisor.lib', 'nexus_core_window.lib', 'nexus_core_rescue_font.lib', 'nexus_core_rescue.lib', 'core.exe', 'nexus_core_probe.exe')) {
             if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
           }
           "CORE_BUILD=$dir" >> $env:GITHUB_ENV

@@ -12,6 +12,9 @@
 #                      TLA2TOOLS_JAR; refused at configure when either is missing)
 cmake_minimum_required(VERSION 3.20)
 project(nexus_core LANGUAGES C CXX)
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -182,6 +185,56 @@ add_library(nexus_core_supervisor STATIC supervisor/supervisor.h supervisor/stor
 target_link_libraries(nexus_core_supervisor PUBLIC nexus_core_boot nexus_core_record nexus_core_held nexus_core_interface nexus_core_crypto)
 target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 
+# ---- Layer 8: OS window, input, surface presenter & frame-boundary switch ----
+
+set(window_sources window/window.h window/internal.h window/presenter.cpp window/headless.cpp)
+if(APPLE)
+    list(APPEND window_sources window/apple.mm)
+elseif(WIN32)
+    list(APPEND window_sources window/win32.cpp)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+    list(APPEND window_sources window/linux.cpp)
+endif()
+add_library(nexus_core_window STATIC ${window_sources})
+if(APPLE)
+    set_source_files_properties(window/apple.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+endif()
+target_link_libraries(nexus_core_window PUBLIC nexus_core_platform nexus_core_interface nexus_core_supervisor)
+target_include_directories(nexus_core_window PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(nexus_core_window PRIVATE ${core_warnings})
+if(APPLE)
+    if(IOS)
+        target_link_libraries(nexus_core_window PUBLIC
+            "-framework UIKit" "-framework QuartzCore" "-framework IOSurface"
+            "-framework CoreGraphics" "-framework Foundation")
+    else()
+        target_link_libraries(nexus_core_window PUBLIC
+            "-framework AppKit" "-framework QuartzCore" "-framework IOSurface"
+            "-framework CoreGraphics" "-framework Foundation")
+    endif()
+elseif(WIN32)
+    target_link_libraries(nexus_core_window PUBLIC user32 gdi32)
+endif()
+
+# ---- Vendored 8x16 VGA font table (MIT u_vga16 + box/block bitmaps) for Layer 9 ----
+
+add_library(nexus_core_rescue_font STATIC vendor/rescue_font/rescue_font.h vendor/rescue_font/rescue_font.c)
+target_include_directories(nexus_core_rescue_font PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(nexus_core_rescue_font PRIVATE /W2)
+else()
+    target_compile_options(nexus_core_rescue_font PRIVATE -Wall -Wextra)
+endif()
+
+# ---- Layer 9: minimal bare-metal rescue view (VT parser, cell grid, banner, 8x16 rasterizer) ----
+
+add_library(nexus_core_rescue STATIC rescue/rescue.h rescue/grid.cpp rescue/vt.cpp rescue/render.cpp)
+target_link_libraries(nexus_core_rescue PUBLIC nexus_core_platform nexus_core_interface nexus_core_supervisor nexus_core_rescue_font)
+target_compile_options(nexus_core_rescue PRIVATE ${core_warnings})
+if(MSVC)
+    target_compile_definitions(nexus_core_rescue PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 # Every library core links, by platform. Anything else, and Prax above all, fails the build.
 include(cmake/core_inputs.cmake)
 core_check_link_libraries(nexus_core_platform)
@@ -196,6 +249,9 @@ core_check_link_libraries(nexus_core_held)
 core_check_link_libraries(nexus_core_schema)
 core_check_link_libraries(nexus_core_interface)
 core_check_link_libraries(nexus_core_supervisor)
+core_check_link_libraries(nexus_core_window)
+core_check_link_libraries(nexus_core_rescue_font)
+core_check_link_libraries(nexus_core_rescue)
 
 # The core executable (boot & recovery CLI subcommands).
 add_executable(nexus_core supervisor/cli_main.cpp)
@@ -212,7 +268,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 endif()
 
 add_executable(nexus_core_probe tests/probe.cpp)
-target_link_libraries(nexus_core_probe PRIVATE nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor)
+target_link_libraries(nexus_core_probe PRIVATE nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     nexus_core_sign_program(nexus_core_probe)

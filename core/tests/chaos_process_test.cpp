@@ -46,12 +46,12 @@ namespace {
 
 std::string g_self;
 
+#if !defined(_WIN32)
+
 void phase(const char* name) {
     std::printf("-- [chaos_process] %s\n", name);
     std::fflush(stdout);
 }
-
-#if !defined(_WIN32)
 
 std::vector<int> list_open_fds() {
     std::vector<int> fds;

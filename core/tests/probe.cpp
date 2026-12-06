@@ -12,7 +12,9 @@
 #include "link/link.h"
 #include "platform/platform.h"
 #include "record/record.h"
-#include "supervisor/supervisor.h" 
+#include "rescue/rescue.h"
+#include "supervisor/supervisor.h"
+#include "window/window.h" 
 
 using namespace nexus::core::platform;
 namespace iface = nexus::core::interface;
@@ -123,6 +125,16 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::place_package),
         reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::recovery_verb),
         reinterpret_cast<std::uintptr_t>(&nexus::core::crypto::verify_app_signature),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::resolve_rgb),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::compute_layout),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::banner_from_snapshot),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::format_banner_lines),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::render_frame),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::encode_key),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::window::backend_name),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::window::validate_geometry),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::window::is_platform_rescue_chord),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::window::to_interface_input),
     };
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
@@ -170,7 +182,16 @@ int main(int argc, char**) {
         (void)sup.start();
         (void)sup.step();
         sup.on_frame_tick();
-        sup.snapshot();
+        auto snap = sup.snapshot();
+        nexus::core::rescue::RescueSession rs;
+        (void)rs.init(80, 24);
+        rs.sync_supervisor(snap);
+        std::vector<std::uint8_t> px(640u * 400u * 4u, 0);
+        nexus::core::rescue::RenderTarget rt{px.data(), 640, 400, 640 * 4u, 1, nexus::core::rescue::RenderTarget::PixelFormat::bgra8};
+        (void)rs.render(rt);
+        nexus::core::window::Presenter win_p;
+        (void)win_p.open(nexus::core::window::WindowOptions{});
+        win_p.close();
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
     return present == static_cast<int>(sizeof(parts) / sizeof(parts[0])) ? 0 : 1;

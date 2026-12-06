@@ -181,3 +181,29 @@ core_tlc(core_tlc_system_rescue_leak CoreSystem witnesses/WSystemRescueLeak.cfg 
 core_tlc(core_tlc_system_nodurable CoreSystem witnesses/WSystemNodurableRecord.cfg invariant PROPERTY AtomicRecordOnDisk)
 core_tlc(core_tlc_system_noplacesync CoreSystem witnesses/WSystemNoPlaceSync.cfg invariant PROPERTY BootLinksValid)
 core_tlc(core_tlc_system_early_promote CoreSystem witnesses/WSystemEarlyPromoteBoundary.cfg invariant PROPERTY LastGoodNotShunned)
+
+# Window presenter (WindowPresenter.tla, layer 8).
+core_tlc(core_tlc_window WindowPresenter WindowPresenter.cfg pass NODEADLOCK)
+core_tlc(core_tlc_window_blankswap WindowPresenter witnesses/WWindowBlankFrameOnSwap.cfg invariant PROPERTY NoBlankOnSwap NODEADLOCK)
+core_tlc(core_tlc_window_rescueleak WindowPresenter witnesses/WWindowRescueChordLeaked.cfg invariant PROPERTY RescueNeverLeaked NODEADLOCK)
+core_tlc(core_tlc_window_crashdrop WindowPresenter witnesses/WWindowCrashDropsSurface.cfg invariant PROPERTY SurfacePreservedOnCrash NODEADLOCK)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_window_trace_${seed} WindowPresenterTrace WindowPresenterTrace.cfg pass NODEADLOCK
+             WALK core_window_walk DATA WindowPresenterTraceData SEED ${seed} STEPS 250)
+endforeach()
+core_tlc(core_tlc_window_trace_faulty WindowPresenterTrace WindowPresenterTrace.cfg invariant PROPERTY Matches NODEADLOCK
+         WALK core_window_walk DATA WindowPresenterTraceData SEED 1 STEPS 10 FAULTY blankswap)
+
+# Rescue view (RescueView.tla, layer 9).
+core_tlc(core_tlc_rescue RescueView RescueView.cfg pass)
+core_tlc(core_tlc_rescue_chordleak RescueView witnesses/WRescueChordLeak.cfg invariant PROPERTY ChordNeverLeaks)
+core_tlc(core_tlc_rescue_scrolloverflow RescueView witnesses/WRescueScrollOverflow.cfg invariant PROPERTY ScrollbackBounded)
+core_tlc(core_tlc_rescue_oscunbounded RescueView witnesses/WRescueOscUnbounded.cfg invariant PROPERTY OscBounded)
+core_tlc(core_tlc_rescue_cursoroob RescueView witnesses/WRescueCursorOob.cfg invariant PROPERTY CursorInBounds)
+core_tlc(core_tlc_rescue_stuckactive RescueView witnesses/WRescueStuckActive.cfg temporal PROPERTY CanRecover)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_rescue_trace_${seed} RescueViewTrace RescueViewTrace.cfg pass
+             WALK core_rescue_walk DATA RescueViewTraceData SEED ${seed} STEPS 200)
+endforeach()
+core_tlc(core_tlc_rescue_trace_faulty RescueViewTrace RescueViewTrace.cfg deadlock
+         WALK core_rescue_walk DATA RescueViewTraceData SEED 1 STEPS 1 FAULTY earlyreturn)

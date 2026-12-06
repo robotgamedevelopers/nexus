@@ -13,3 +13,5 @@ link 1560
 held 600
 interface 780
 supervisor 1685
+window 1450
+rescue 900

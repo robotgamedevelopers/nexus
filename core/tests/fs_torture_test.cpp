@@ -231,6 +231,7 @@ void symlink_fifo_hardlink_platform_matrix(const std::string& base) {
 
 void layer_symlink_and_fifo_attacks(const std::string& base) {
     phase("layer_symlink_and_fifo_attacks");
+    (void)base;
 #if !defined(_WIN32)
     // Layer 2 (boot): install valid fallback `a`, then poison `current` with symlink / FIFO / symlink-to-good / symlink-to-core.
     const std::string broot = base + "/boot_sec";
