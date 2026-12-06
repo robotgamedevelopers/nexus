@@ -434,6 +434,41 @@ void test_session_aes256_ocb_roam_outage_and_security() {
     CHECK(server.replay_drops() == pre_rep + 1);
     CHECK(server.auth_drops() == pre_auth + 2);
     CHECK(server.peer() == saved_peer && server.roams() == 1);
+
+    // Exact 64-packet replay window edge (offset == 64 must be dropped)
+    {
+        SimNetwork enet;
+        SimPort ec_port(enet, true), es_port(enet, false);
+        link::Aes256OcbCipher ec_c, es_c;
+        CHECK_LINK_OK(link::Aes256OcbCipher::create(key, ec_c));
+        CHECK_LINK_OK(link::Aes256OcbCipher::create(key, es_c));
+        TestClock eclk(2000);
+        link::SessionOptions ec_opt = c_opt, es_opt = s_opt;
+        ec_opt.observer = nullptr;
+        es_opt.observer = nullptr;
+        ec_opt.peer = enet.server_ep;
+        es_opt.peer = link::Endpoint{};
+        link::Session ecli(ec_opt, ec_c, ec_port, eclk), esrv(es_opt, es_c, es_port, eclk);
+        link::ChannelId ech = 0;
+        CHECK_LINK_OK(ecli.open_channel("edge", ech));
+        CHECK_LINK_OK(ecli.tick());
+        CHECK_LINK_OK(esrv.tick());
+        CHECK(!enet.captured_c2s.empty() && esrv.rx_highest_seq() == 1);
+        const RelayPacket seq1_pkt = enet.captured_c2s[0];
+        for (int i = 0; i < 32; ++i) {
+            CHECK_LINK_OK(ecli.write_channel(ech, "x", 1));
+            eclk.advance(10);
+            CHECK_LINK_OK(ecli.tick());
+            CHECK_LINK_OK(esrv.tick());
+            std::string d; link::ChannelStatus cst;
+            if (esrv.channel_status(ech, cst)) (void)esrv.read_channel_string(ech, 256, d);
+        }
+        CHECK(esrv.rx_highest_seq() == 65);
+        const std::uint64_t pre = esrv.replay_drops();
+        enet.to_server.push_back(seq1_pkt);
+        CHECK_LINK_OK(esrv.tick());
+        CHECK(esrv.replay_drops() == pre + 1);
+    }
 }
 
 class SwitchingUdp final : public link::DatagramTransport {

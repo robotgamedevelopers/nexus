@@ -196,7 +196,7 @@ inline void fuzz_boot_and_supervisor_one(const std::uint8_t* data, std::size_t s
         const auto rec_bytes = r.take_bytes(std::min<std::size_t>(r.remaining(), 2048u));
         const auto man_bytes = r.take_bytes(std::min<std::size_t>(r.remaining(), 512u));
 
-        write_raw_file(sup_root + "/supervisor/record", rec_bytes.data(), rec_bytes.size());
+        write_raw_file(sup_root + "/record", rec_bytes.data(), rec_bytes.size());
         write_raw_file(sup_root + "/apps/" + bid_a + "/manifest", man_bytes.data(), man_bytes.size());
         write_raw_file(sup_root + "/apps/" + bid_a + "/placed", "ok\n", 3);
         write_raw_file(sup_root + "/apps/" + bid_a + "/server", "srv", 3);
@@ -221,12 +221,13 @@ inline void fuzz_boot_and_supervisor_one(const std::uint8_t* data, std::size_t s
             structured += "shun " + bid_b + " 100 626164\n";
             structured += "held 6831\n";
             structured += "handover 010203\n";
-            write_raw_file(sup_root + "/supervisor/record", structured.data(), structured.size());
+            write_raw_file(sup_root + "/record", structured.data(), structured.size());
             (void)store.load(parsed_rec);
         }
 
         if ((mode & 0x1Cu) == 0x04u) {
             sup::AppPackage pkg_a{{1u + (mode & 1u), (mode >> 2) & 3u},
+                                  1, 1,
                                   std::string(reinterpret_cast<const char*>(man_bytes.data()),
                                               std::min<std::size_t>(man_bytes.size(), 64u)),
                                   "window-a",
@@ -278,6 +279,7 @@ inline void fuzz_boot_and_supervisor_one(const std::uint8_t* data, std::size_t s
         if ((mode & 0x30u) == 0u) {
             const auto srv_bytes = r.take_bytes(std::min<std::size_t>(r.remaining(), 64u));
             sup::AppPackage pkg_b{{1u + ((mode >> 4) & 1u), (mode >> 5) & 3u},
+                                  1, 1,
                                   std::string(reinterpret_cast<const char*>(srv_bytes.data()), srv_bytes.size()),
                                   "window-b",
                                   {}};

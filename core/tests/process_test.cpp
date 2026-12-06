@@ -16,7 +16,10 @@
 
 #if !defined(_WIN32)
 #include <signal.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 using namespace nexus::core::platform;
@@ -401,6 +404,45 @@ void refusals() {
     CHECK_REFUSED(p.kill_group(), Code::closed);
 }
 
+#if !defined(_WIN32)
+volatile std::sig_atomic_t g_usr1_hits = 0;
+void on_usr1(int) { ++g_usr1_hits; }
+
+void read_file_eintr_retry() {
+    CHECK(::mkfifo("work/eintr_fifo", 0600) == 0);
+    struct sigaction sa{}, old_sa{};
+    sa.sa_handler = on_usr1;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;  // Ensure SA_RESTART is clear so read() returns EINTR
+    CHECK(::sigaction(SIGUSR1, &sa, &old_sa) == 0);
+    g_usr1_hits = 0;
+    pid_t pid = ::fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        int wfd = ::open("work/eintr_fifo", O_WRONLY);
+        if (wfd >= 0) {
+            struct timespec ts{0, 3000000};
+            ::nanosleep(&ts, nullptr);
+            ::kill(::getppid(), SIGUSR1);
+            ::nanosleep(&ts, nullptr);
+            const char msg[] = "eintr-ok";
+            ssize_t ignored = ::write(wfd, msg, sizeof(msg) - 1);
+            (void)ignored;
+            ::close(wfd);
+        }
+        ::_exit(0);
+    }
+    std::string out;
+    Status rs = read_file("work/eintr_fifo", 1024, out);
+    int raw = 0;
+    while (::waitpid(pid, &raw, 0) < 0 && errno == EINTR) {}
+    ::sigaction(SIGUSR1, &old_sa, nullptr);
+    CHECK_OK(rs);
+    CHECK(g_usr1_hits >= 1);
+    CHECK(out == "eintr-ok");
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -425,6 +467,8 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
     phase("exact_descriptors");
     exact_descriptors();
+    phase("read_file_eintr_retry");
+    read_file_eintr_retry();
 #endif
     phase("lock_across_processes");
     lock_across_processes();

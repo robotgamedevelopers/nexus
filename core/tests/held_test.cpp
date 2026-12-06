@@ -271,6 +271,31 @@ void spawn_env_marker_and_channel_eof() {
     CHECK(read_until_eof(handles[0]) == info.record.token);
     handles.clear();
 
+#if !defined(_WIN32)
+    // Spoofed NEXUS_CORE_HELD in actual parent process environment must be stripped when inherit_environment = true.
+    {
+        const char* prev_env = std::getenv(held::held_env_name);
+        const std::string saved_env = prev_env ? prev_env : "";
+        const bool had_env = (prev_env != nullptr);
+        CHECK(::setenv(held::held_env_name, "parent_spoofed_token", 1) == 0);
+        held::SpawnRequest preq;
+        preq.kind = "helper";
+        preq.argv = {self, "child", "env", held::held_env_name};
+        preq.inherit_environment = true;
+        preq.channels.push_back({{1}, "stdout", {}, {}});
+        held::HeldInfo pinfo;
+        Status sp = mgr.spawn(preq, pinfo);
+        if (had_env) ::setenv(held::held_env_name, saved_env.c_str(), 1);
+        else ::unsetenv(held::held_env_name);
+        CHECK_OK(sp);
+        std::vector<Handle> ph;
+        held::LendResult plr;
+        lend_and_recv(mgr, pinfo.record.id, ph, plr);
+        CHECK(ph.size() == 1);
+        CHECK(read_until_eof(ph[0]) == pinfo.record.token);
+    }
+#endif
+
     // Also verify inherit_environment = false stamps NEXUS_CORE_HELD and passes custom var.
     held::SpawnRequest isolated;
     isolated.argv = {self, "child", "env", held::held_env_name};
@@ -492,8 +517,9 @@ void restart_reconcile_rejects_stale_pid_and_checks_token() {
     CHECK_REFUSED(mgr2.lend(i1.record.id, pa, lr), Code::closed);
     CHECK_OK(mgr2.retire(i1.record.id));
 
-    // Exited row 2 from core_epoch 1 retains cached ExitStatus, refuses lend/stop, retires cleanly.
+    // Exited row 2 from core_epoch 1 retains cached ExitStatus, refuses adopt/lend/stop, retires cleanly.
     CHECK_OK(mgr2.get(i2.record.id, ex2));
+    CHECK_REFUSED(mgr2.adopt({i2.record.id, i2.record.token, i2.record.pid}, out), Code::closed);
     CHECK(ex2.record.state == held::State::exited && ex2.record.has_exit_status && ex2.record.exit_status.signaled);
     CHECK_REFUSED(mgr2.stop(i2.record.id, st2), Code::closed);
     CHECK_REFUSED(mgr2.lend(i2.record.id, pa, lr), Code::closed);

@@ -13,6 +13,22 @@
 #else
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <vector>
+#endif
+#endif
+
+#if defined(__linux__)
+static bool g_record_fsync = false;
+static std::vector<int> g_fsync_is_dir;
+extern "C" int fsync(int fd) {
+    if (g_record_fsync) {
+        struct stat st{};
+        g_fsync_is_dir.push_back((::fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0);
+    }
+    return static_cast<int>(::syscall(SYS_fsync, fd));
+}
 #endif
 
 using namespace nexus::core::platform;
@@ -171,6 +187,18 @@ void executables_and_directories() {
 #endif
 }
 
+void fsync_ordering() {
+#if defined(__linux__)
+    CHECK_OK(durable_make_directory("work/fsync_dir"));
+    g_fsync_is_dir.clear();
+    g_record_fsync = true;
+    Status s = durable_replace("work/fsync_dir/target", "payload", 7);
+    g_record_fsync = false;
+    CHECK_OK(s);
+    CHECK(g_fsync_is_dir == (std::vector<int>{0, 1}));
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -184,6 +212,8 @@ int main() {
     refusals();
     phase("executables_and_directories");
     executables_and_directories();
+    phase("fsync_ordering");
+    fsync_ordering();
     fs::remove_all("work");
     return check::finish("core_durable_test");
 }

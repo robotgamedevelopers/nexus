@@ -82,14 +82,14 @@ int main(int argc, char** argv) {
     {
         using namespace nexus::core::interface;
         const fs::path d = root / "interface_frame";
-        Manifest man{1, 0, 0, schema_build(), {1, 2}, 2};
+        Manifest man{1, 0, 0, schema_build(), 1, 2};
         std::vector<std::uint8_t> mb;
         (void)encode_manifest(man, mb);
         write_seed(d, "seed_manifest", mb);
 
         Message msg;
         msg.kind = MessageKind::hello;
-        msg.hello = {Side::window, 1, 0, 0, schema_build(), {1}};
+        msg.hello = {Side::window, 1, 0, 0, schema_build(), 1, 1};
         std::vector<std::uint8_t> hb;
         (void)encode_message(msg, kMaxFrameBytes, hb);
         write_seed(d, "seed_hello", hb);

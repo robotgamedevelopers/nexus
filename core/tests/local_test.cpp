@@ -50,6 +50,10 @@ std::string receive(const Handle& h, std::size_t want) {
 void pair() {
     Handle a, b;
     CHECK_OK(local_pair(a, b));
+#if !defined(_WIN32)
+    CHECK((::fcntl(static_cast<int>(a.get()), F_GETFD) & FD_CLOEXEC) != 0);
+    CHECK((::fcntl(static_cast<int>(b.get()), F_GETFD) & FD_CLOEXEC) != 0);
+#endif
     CHECK_OK(write_all(a, "ping", 4));
     CHECK(receive(b, 4) == "ping");
     CHECK_OK(write_all(b, "pong!", 5));
