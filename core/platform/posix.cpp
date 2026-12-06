@@ -568,6 +568,34 @@ native_handle standard_handle(int which) {
     return which >= 0 && which <= 2 && ::fcntl(which, F_GETFD) != -1 ? which : invalid_handle;
 }
 
+bool environment_value(const std::string& name, std::string& value) {
+    value.clear();
+    if (name.empty() || has_nul(name) || name.find('=') != std::string::npos) return false;
+    char** env = process_environment();
+    if (env == nullptr) return false;
+    const std::size_t n = name.size();
+    for (char** p = env; *p != nullptr; ++p) {
+        if (std::strncmp(*p, name.c_str(), n) == 0 && (*p)[n] == '=') {
+            value = *p + n + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> environment_entries() {
+    std::vector<std::string> out;
+    char** env = process_environment();
+    if (env == nullptr) return out;
+    for (char** p = env; *p != nullptr; ++p) {
+        const char* eq = std::strchr(*p, '=');
+        if (eq != nullptr && eq != *p) out.emplace_back(*p);
+    }
+    return out;
+}
+
+std::int64_t process_group_id() { return static_cast<std::int64_t>(::getpgrp()); }
+
 // ---- Local connections ----
 
 namespace {

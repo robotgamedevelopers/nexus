@@ -620,6 +620,44 @@ native_handle standard_handle(int which) {
     return h == INVALID_HANDLE_VALUE ? invalid_handle : as_native(h);
 }
 
+bool environment_value(const std::string& name, std::string& value) {
+    value.clear();
+    std::wstring wname;
+    if (name.empty() || has_nul(name) || name.find('=') != std::string::npos || !widen(name, wname)) return false;
+    for (;;) {
+        DWORD needed = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
+        if (needed == 0) {
+            if (GetLastError() == ERROR_ENVVAR_NOT_FOUND) return false;
+            value.clear();
+            return true;
+        }
+        std::wstring buf(needed, L'\0');
+        DWORD got = GetEnvironmentVariableW(wname.c_str(), &buf[0], needed);
+        if (got == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return false;
+        if (got < needed) {
+            buf.resize(got);
+            value = narrow(buf);
+            return true;
+        }
+    }
+}
+
+std::vector<std::string> environment_entries() {
+    std::vector<std::string> out;
+    LPWCH block = GetEnvironmentStringsW();
+    if (block == nullptr) return out;
+    for (const wchar_t* p = block; *p != L'\0';) {
+        std::wstring entry(p);
+        p += entry.size() + 1;
+        std::size_t eq = entry.find(L'=');
+        if (eq != std::wstring::npos && eq > 0) out.push_back(narrow(entry));
+    }
+    FreeEnvironmentStringsW(block);
+    return out;
+}
+
+std::int64_t process_group_id() { return 0; }
+
 // ---- Local connections: named pipes ----
 
 // Every pipe end core keeps is overlapped (FILE_FLAG_OVERLAPPED): Windows serializes the I/O of a synchronous handle,
