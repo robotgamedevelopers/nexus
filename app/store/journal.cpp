@@ -147,6 +147,7 @@ Status Journal::check_writable() const {
 
 Status Journal::fail_unsynced(Status cause) {
     failed_ = true;
+    log_.reset();
     Status cut = fs_.truncate_and_sync(path("log"), durable_bytes_);
     if (!cut.is_ok()) {
         return Status::failed(cause.message() + "; additionally failed to trim un-synced tail (" +
@@ -452,6 +453,7 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
         failed_ = true;
         return ln;
     }
+    log_.reset();
     Status rl = fs_.rename(path("log.new"), path("log"));
     if (!rl.is_ok()) {
         failed_ = true;
@@ -462,8 +464,6 @@ Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
         failed_ = true;
         return sd2;
     }
-
-    log_.reset();
     std::uint64_t opened_size = 0;
     Status oa = fs_.open_append(path("log"), log_, &opened_size);
     if (!oa.is_ok()) {

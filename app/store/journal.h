@@ -63,6 +63,7 @@ public:
     Status commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, std::uint32_t op_count,
                         ByteSpan payload);
     Status compact(std::uint64_t seq, std::uint16_t min_reader_major, ByteSpan payload);
+    void close() { log_.reset(); open_ = false; }
 
     void set_max_payload_for_test(std::uint64_t n) { max_payload_ = n; }
     std::uint64_t last_seq() const { return last_seq_; }

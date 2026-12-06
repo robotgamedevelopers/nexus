@@ -239,7 +239,7 @@ CompactWriteSnap(p) ==
     /\ ~pendingTx.present
     /\ logDur = logMem
     /\ memSeq > 0
-    /\ (~snapDur.present \/ memSeq > snapDur.seq)
+    /\ (~snapDur.present \/ memSeq > snapDur.seq \/ Len(logDur) > 0)
     /\ ~snapTmp.present
     /\ compactions < MaxCompact
     /\ LET hist == IF Bug = "losesnap" THEN <<>> ELSE memHistory

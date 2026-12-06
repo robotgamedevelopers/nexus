@@ -357,6 +357,7 @@ Status Store::close() {
     }
     closed_ = true;
     watchers_.clear();
+    journal_.close();
     lock_.reset();
     return Status::ok();
 }
