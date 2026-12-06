@@ -1,0 +1,57 @@
+# Engine Layer A10: Sync (docs/design/nexus-2-layers.md, "A10 Sync").
+# Streams A2 Store snapshots, committed incremental delta batches, idempotent client commands, named blobs,
+# and zero-drop Engine swap handover state over Core's named byte channels. Zero UI, zero Prax.
+cmake_minimum_required(VERSION 3.20)
+project(nexus_app_sync LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(CMAKE_CROSSCOMPILING)
+    set(tests_default OFF)
+else()
+    set(tests_default ON)
+endif()
+option(APP_SYNC_TESTS "Build and register app/sync unit and functional tests" ${tests_default})
+option(APP_SYNC_MODELS "Register app/sync TLA+ model and trace checks (requires java and TLA2TOOLS_JAR)" OFF)
+option(APP_SYNC_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
+
+if(MSVC)
+    set(app_sync_warnings /W4 /WX /permissive- /utf-8)
+else()
+    set(app_sync_warnings -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+if(NOT TARGET nexus_app_store)
+    set(APP_STORE_TESTS OFF CACHE BOOL "" FORCE)
+    set(APP_STORE_MODELS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../store store_build EXCLUDE_FROM_ALL)
+endif()
+
+add_library(nexus_app_sync STATIC
+    sync.h
+    wire.h
+    wire.cpp
+    server_sync.cpp
+    window_sync.cpp
+)
+target_include_directories(nexus_app_sync PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nexus_app_sync PUBLIC nexus_app_store)
+target_compile_options(nexus_app_sync PRIVATE ${app_sync_warnings})
+
+include(cmake/app_sync_inputs.cmake)
+app_sync_check_link_libraries(nexus_app_sync)
+
+add_executable(app_sync_probe tests/probe.cpp)
+target_link_libraries(app_sync_probe PRIVATE nexus_app_sync)
+target_compile_options(app_sync_probe PRIVATE ${app_sync_warnings})
+app_sync_add_inputs_check(app_sync_probe)
+
+if(APP_SYNC_TESTS OR APP_SYNC_MODELS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+if(APP_SYNC_MODELS)
+    add_subdirectory(models)
+endif()
