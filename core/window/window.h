@@ -154,7 +154,7 @@ private:
     Status write_stream_slot(OwnerStream& stream, const SurfaceDesc& desc, const std::uint8_t* rgba_pixels, platform::Handle native_handle);
     Status commit_stream_slot(OwnerStream& stream, bool& out_stretched);
     Status switch_presented_stream(OwnerStream& next, OwnerId next_owner);
-    Status refresh_presented_stream(OwnerStream& cur, bool layout_changed, bool switch_owner);
+    Status refresh_presented_stream(OwnerStream& cur, bool switch_owner);
     void demote_presented(OwnerStream& stream) noexcept;
     void release_stream(OwnerStream& stream) noexcept;
     void enqueue_event(const WindowEvent& ev) noexcept;
@@ -173,7 +173,7 @@ private:
     std::uint64_t presented_frame_ = 0, frame_counter_ = 0, commit_seq_ = 0, switch_count_ = 0, rescue_intercept_count_ = 0;
     std::uint32_t presented_w_ = 0, presented_h_ = 0, suppressed_code_ = 0, suppressed_sym_ = 0;
     interface::SurfaceKind presented_kind_ = interface::SurfaceKind::shm;
-    bool swap_pending_ = false, rescue_active_ = false, stretched_ = false;
+    bool swap_pending_ = false, rescue_active_ = false, stretched_ = false, pending_layout_present_ = false;
     bool blank_on_swap_ = false, rescue_leaked_ = false, crash_dropped_ = false;
     bool fault_blank_swap_ = false, fault_leak_rescue_ = false, fault_crash_drop_ = false, suppress_rescue_release_ = false;
     std::array<WindowEvent, kInputQueueCapacity> events_{};

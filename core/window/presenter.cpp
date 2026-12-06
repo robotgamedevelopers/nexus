@@ -101,7 +101,7 @@ Status Presenter::open_with_host(const WindowOptions& opts, std::unique_ptr<Back
     presented_frame_ = frame_counter_ = commit_seq_ = switch_count_ = rescue_intercept_count_ = 0;
     presented_w_ = presented_h_ = suppressed_code_ = suppressed_sym_ = 0;
     presented_kind_ = interface::SurfaceKind::shm;
-    swap_pending_ = rescue_active_ = stretched_ = blank_on_swap_ = rescue_leaked_ = crash_dropped_ = suppress_rescue_release_ = false;
+    swap_pending_ = rescue_active_ = stretched_ = pending_layout_present_ = blank_on_swap_ = rescue_leaked_ = crash_dropped_ = suppress_rescue_release_ = false;
     ev_head_ = ev_tail_ = ev_count_ = 0;
     rescue_stream_.owner = kRescueOwner;
     rescue_stream_.alive = true;
@@ -115,7 +115,7 @@ void Presenter::close() {
     if (host_) { host_->close(); host_.reset(); }
     open_ = false;
     active_owner_ = presented_owner_ = pending_owner_ = pre_rescue_owner_ = 0;
-    rescue_active_ = swap_pending_ = stretched_ = false;
+    rescue_active_ = swap_pending_ = stretched_ = pending_layout_present_ = false;
 }
 
 BackendKind Presenter::backend() const noexcept { return host_ ? host_->kind() : BackendKind::headless; }
@@ -191,6 +191,7 @@ Status Presenter::set_geometry(const WindowGeometry& geom) {
     if (!st.ok()) return st;
     const bool layout_changed = layout_geometry_changed(geom, geom_);
     bool next_stretched = stretched_;
+    bool presented = false;
     if (presented_owner_ != 0) {
         const OwnerStream* ps = find_stream_const(presented_owner_);
         if (ps && ps->presented_idx >= 0) {
@@ -198,10 +199,12 @@ Status Presenter::set_geometry(const WindowGeometry& geom) {
             next_stretched = (presented_owner_ != kRescueOwner) && !surface_matches_window(slot.desc, geom);
             Status pst = host_->present_surface(slot.backing.get(), slot.desc, geom, next_stretched);
             if (!pst.ok()) return pst;
+            presented = true;
         }
     }
     geom_ = geom;
     stretched_ = next_stretched;
+    pending_layout_present_ = !presented && (pending_layout_present_ || layout_changed);
     if (layout_changed) {
         WindowEvent ev{}; ev.kind = interface::InputKind::resize;
         ev.width_px = geom_.width_px; ev.height_px = geom_.height_px; ev.scale = geom_.scale; ev.focused = geom_.focused;
@@ -251,6 +254,7 @@ Status Presenter::commit_stream_slot(OwnerStream& stream, bool& out_stretched) {
     const bool want_stretch = !surface_matches_window(next_slot.desc, geom_);
     Status st = host_->present_surface(next_slot.backing.get(), next_slot.desc, geom_, want_stretch);
     if (!st.ok()) return st;
+    pending_layout_present_ = false;
     if (stream.presented_idx >= 0 && stream.presented_idx != target_idx && stream.ring[stream.presented_idx].state == SlotState::presented) {
         stream.ring[stream.presented_idx].state = SlotState::free;
     }
@@ -272,17 +276,18 @@ Status Presenter::switch_presented_stream(OwnerStream& next, OwnerId next_owner)
     return Status{};
 }
 
-Status Presenter::refresh_presented_stream(OwnerStream& cur, bool layout_changed, bool switch_owner) {
+Status Presenter::refresh_presented_stream(OwnerStream& cur, bool switch_owner) {
     if (cur.ready_idx >= 0) {
         return switch_owner ? switch_presented_stream(cur, cur.owner) : commit_stream_slot(cur, stretched_);
     }
     if (cur.presented_idx >= 0) {
         const auto& slot = cur.ring[cur.presented_idx];
         const bool want_stretch = !surface_matches_window(slot.desc, geom_);
-        if (want_stretch != stretched_ || layout_changed) {
+        if (want_stretch != stretched_ || pending_layout_present_) {
             Status hst = host_->present_surface(slot.backing.get(), slot.desc, geom_, want_stretch);
             if (!hst.ok()) return hst;
             stretched_ = want_stretch;
+            pending_layout_present_ = false;
         }
     }
     return Status{};
@@ -393,12 +398,12 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
     WindowGeometry pg = geom_;
     Status pst = host_->poll_events(polled.data(), polled.size(), n_polled, pg);
     if (!pst.ok()) return pst;
-    bool layout_changed = false;
     if (validate_geometry(pg).ok()) {
-        layout_changed = layout_geometry_changed(pg, geom_);
+        const bool layout_changed = layout_geometry_changed(pg, geom_);
         if (layout_changed || pg.focused != geom_.focused) {
             geom_ = pg;
             if (layout_changed) {
+                pending_layout_present_ = true;
                 WindowEvent rev{}; rev.kind = interface::InputKind::resize;
                 rev.width_px = geom_.width_px; rev.height_px = geom_.height_px; rev.scale = geom_.scale; rev.focused = geom_.focused;
                 enqueue_event(rev);
@@ -426,11 +431,11 @@ Status Presenter::tick_frame(interface::FrameTick& out_tick) {
             if (!cst.ok()) return cst;
             pending_owner_ = 0; swap_pending_ = false; ++switch_count_;
         } else if (OwnerStream* cur = find_stream(presented_owner_)) {
-            Status cst = refresh_presented_stream(*cur, layout_changed, false);
+            Status cst = refresh_presented_stream(*cur, false);
             if (!cst.ok()) return cst;
         }
     } else if (OwnerStream* cur = find_stream(presented_owner_ != 0 ? presented_owner_ : active_owner_)) {
-        Status cst = refresh_presented_stream(*cur, layout_changed, true);
+        Status cst = refresh_presented_stream(*cur, true);
         if (!cst.ok()) return cst;
     }
 
