@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -55,8 +56,8 @@ struct TraceRecord {
     std::string action;
     std::string fields_json;
 
-    std::string to_ndjson() const;
-    std::string to_tla_record() const;
+    [[nodiscard]] std::string to_ndjson() const;
+    [[nodiscard]] std::string to_tla_record() const;
 };
 
 struct JobSubmission {
@@ -73,29 +74,29 @@ public:
     CapabilityHost& operator=(const CapabilityHost&) = delete;
 
     void set_policy(CapabilitySet policy);
-    CapabilitySet policy() const;
-    bool is_dry_run() const { return dry_run_; }
+    [[nodiscard]] CapabilitySet policy() const;
+    [[nodiscard]] bool is_dry_run() const { return dry_run_; }
 
     void register_secret(std::string id, std::string scope, std::string raw_value);
-    std::optional<std::string> resolve_secret_for_host_only(const std::string& handle) const;
+    [[nodiscard]] std::optional<std::string> resolve_secret_for_host_only(const std::string& handle) const;
 
     void set_store_value(std::string key, std::string json_value);
-    std::optional<std::string> get_store_value(const std::string& key) const;
+    [[nodiscard]] std::optional<std::string> get_store_value(const std::string& key) const;
 
     void set_pin_value(std::string name, std::string json_value);
-    std::optional<std::string> get_pin_value(const std::string& name) const;
+    [[nodiscard]] std::optional<std::string> get_pin_value(const std::string& name) const;
 
     void set_trace_sink(std::function<void(const TraceRecord&)> sink);
 
-    bool dispatch(const std::string& capability, const std::string& args_json, std::string& out);
+    [[nodiscard]] bool dispatch(const std::string& capability, const std::string& args_json, std::string& out);
     void reset_dry_run_state();
-    std::unique_ptr<CapabilityHost> make_dry_run_sandbox() const;
+    [[nodiscard]] std::unique_ptr<CapabilityHost> make_dry_run_sandbox() const;
 
-    std::vector<AuditEntry> audit_log() const;
-    std::vector<TraceRecord> trace_records() const;
-    std::string trace_ndjson() const;
-    std::vector<JobSubmission> jobs() const;
-    size_t audit_count() const;
+    [[nodiscard]] std::vector<AuditEntry> audit_log() const;
+    [[nodiscard]] std::vector<TraceRecord> trace_records() const;
+    [[nodiscard]] std::string trace_ndjson() const;
+    [[nodiscard]] std::vector<JobSubmission> jobs() const;
+    [[nodiscard]] size_t audit_count() const;
 
 private:
     struct SecretSlot {
@@ -103,7 +104,7 @@ private:
         std::string raw_value;
     };
 
-    bool validate_key_locked(const std::string& key, std::string& err) const;
+    [[nodiscard]] bool validate_key_locked(const std::string& key, std::string& err) const;
     void record_audit_locked(const std::string& cap, bool allowed, const std::string& summary);
 
     mutable std::mutex mu_;
@@ -135,12 +136,13 @@ public:
     CompiledBundle(const CompiledBundle&) = delete;
     CompiledBundle& operator=(const CompiledBundle&) = delete;
 
-    const NexusA13Bundle* raw() const { return raw_; }
-    uint64_t generation() const { return generation_; }
-    size_t module_count() const { return module_count_; }
-    size_t test_count() const { return test_count_; }
-    const std::string& schemas_json() const { return schemas_json_; }
-    const std::string& pins_json() const { return pins_json_; }
+    [[nodiscard]] const NexusA13Bundle* raw() const { return raw_; }
+    [[nodiscard]] uint64_t generation() const { return generation_; }
+    [[nodiscard]] size_t module_count() const { return module_count_; }
+    [[nodiscard]] size_t test_count() const { return test_count_; }
+    [[nodiscard]] size_t frozen_heap_bytes() const;
+    [[nodiscard]] const std::string& schemas_json() const { return schemas_json_; }
+    [[nodiscard]] const std::string& pins_json() const { return pins_json_; }
 
 private:
     NexusA13Bundle* raw_ = nullptr;
@@ -151,7 +153,7 @@ private:
     std::string pins_json_;
 };
 
-struct ReloadResult {
+struct [[nodiscard]] ReloadResult {
     bool ok = false;
     uint64_t generation = 0;
     size_t module_count = 0;
@@ -160,7 +162,7 @@ struct ReloadResult {
     std::string error;
 };
 
-struct CallResult {
+struct [[nodiscard]] CallResult {
     bool ok = false;
     std::string result_json;
     std::string error;
@@ -174,31 +176,40 @@ public:
     StarlarkHost(const StarlarkHost&) = delete;
     StarlarkHost& operator=(const StarlarkHost&) = delete;
 
-    ReloadResult load_modules(
+    [[nodiscard]] ReloadResult load_modules(
         const std::vector<ModuleSource>& modules,
         std::optional<EvalLimits> compile_limits = std::nullopt);
 
-    ReloadResult load_from_directory(
+    [[nodiscard]] ReloadResult load_from_directory(
         const std::string& dir_path,
         const std::vector<std::string>& prelude_dirs = {},
         std::optional<EvalLimits> compile_limits = std::nullopt);
 
-    ReloadResult reload_if_changed(
+    [[nodiscard]] ReloadResult reload_if_changed(
         const std::string& dir_path,
         const std::vector<std::string>& prelude_dirs = {},
         bool* out_changed = nullptr,
         std::optional<EvalLimits> compile_limits = std::nullopt);
 
-    CallResult call(
+    [[nodiscard]] CallResult call(
         const std::string& module_name,
         const std::string& fn_name,
         const std::string& args_json = "[]",
         std::optional<EvalLimits> limits = std::nullopt) const;
 
-    std::shared_ptr<const CompiledBundle> live_bundle() const;
-    bool has_live() const;
-    uint64_t live_generation() const;
-    std::string last_error() const;
+    [[nodiscard]] bool call_into(
+        std::string_view module_name,
+        std::string_view fn_name,
+        std::string_view args_json,
+        std::string& out_result_json,
+        std::string& out_error,
+        EvalStats* out_stats = nullptr,
+        std::optional<EvalLimits> limits = std::nullopt) const;
+
+    [[nodiscard]] std::shared_ptr<const CompiledBundle> live_bundle() const;
+    [[nodiscard]] bool has_live() const;
+    [[nodiscard]] uint64_t live_generation() const;
+    [[nodiscard]] std::string last_error() const;
 
 private:
     CapabilityHost& host_;

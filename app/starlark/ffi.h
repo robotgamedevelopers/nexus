@@ -89,6 +89,28 @@ NexusA13CallResult nexus_a13_bundle_call(
     NexusA13EvalLimits limits,
     NexusA13HostCallbacks callbacks);
 
+typedef void (*NexusA13SliceResultFn)(
+    void* out_ctx,
+    int32_t ok,
+    const char* ptr,
+    size_t len,
+    NexusA13EvalStats stats);
+
+void nexus_a13_bundle_call_slice(
+    const NexusA13Bundle* bundle,
+    const char* module_ptr,
+    size_t module_len,
+    const char* fn_ptr,
+    size_t fn_len,
+    const char* args_json_ptr,
+    size_t args_json_len,
+    NexusA13EvalLimits limits,
+    NexusA13HostCallbacks callbacks,
+    void* out_ctx,
+    NexusA13SliceResultFn out_cb);
+
+size_t nexus_a13_bundle_frozen_heap_bytes(const NexusA13Bundle* bundle);
+
 #ifdef __cplusplus
 }
 #endif

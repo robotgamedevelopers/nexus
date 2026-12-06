@@ -283,7 +283,7 @@ impl EvalLimiter {
                 self.limits.max_steps
             );
         }
-        if self.started.elapsed() > self.limits.max_duration {
+        if (next & 63) == 1 && self.started.elapsed() > self.limits.max_duration {
             let _ = self.abort_kind.compare_exchange(
                 ABORT_NONE,
                 ABORT_DEADLINE,
@@ -1549,6 +1549,126 @@ pub unsafe extern "C" fn nexus_a13_bundle_pins_json(
         return NexusA13OwnedStr::empty();
     }
     NexusA13OwnedStr::from_string((*bundle).pins_json.clone())
+}
+
+pub type NexusA13SliceResultFn = unsafe extern "C" fn(
+    out_ctx: *mut c_void,
+    ok: i32,
+    ptr: *const c_char,
+    len: usize,
+    stats: NexusA13EvalStats,
+);
+
+unsafe fn slice_to_checked_str<'a>(
+    ptr: *const c_char,
+    len: usize,
+    name: &str,
+    max_bytes: usize,
+) -> Result<&'a str, String> {
+    if len == 0 {
+        return Ok("");
+    }
+    if ptr.is_null() {
+        return Err(format!("null pointer with non-zero length for {}", name));
+    }
+    if len > max_bytes {
+        return Err(format!("{} exceeds {} byte FFI limit", name, max_bytes));
+    }
+    let bytes = slice::from_raw_parts(ptr as *const u8, len);
+    if bytes.contains(&0) {
+        return Err(format!("embedded NUL byte in {}", name));
+    }
+    str::from_utf8(bytes).map_err(|_| format!("invalid UTF-8 in {}", name))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_a13_bundle_call_slice(
+    bundle: *const NexusA13Bundle,
+    module_ptr: *const c_char,
+    module_len: usize,
+    fn_ptr: *const c_char,
+    fn_len: usize,
+    args_json_ptr: *const c_char,
+    args_json_len: usize,
+    limits: NexusA13EvalLimits,
+    callbacks: NexusA13HostCallbacks,
+    out_ctx: *mut c_void,
+    out_cb: Option<NexusA13SliceResultFn>,
+) {
+    let Some(cb) = out_cb else {
+        return;
+    };
+    let zero_stats = NexusA13EvalStats {
+        steps: 0,
+        duration_us: 0,
+    };
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        if bundle.is_null() {
+            let msg = b"null bundle pointer";
+            cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len(), zero_stats);
+            return;
+        }
+        let mod_str = match slice_to_checked_str(module_ptr, module_len, "module_name", 1024) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => {
+                let msg = b"empty module_name";
+                cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len(), zero_stats);
+                return;
+            }
+            Err(e) => {
+                cb(out_ctx, 0, e.as_ptr() as *const c_char, e.len(), zero_stats);
+                return;
+            }
+        };
+        let fn_str = match slice_to_checked_str(fn_ptr, fn_len, "fn_name", 1024) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => {
+                let msg = b"empty fn_name";
+                cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len(), zero_stats);
+                return;
+            }
+            Err(e) => {
+                cb(out_ctx, 0, e.as_ptr() as *const c_char, e.len(), zero_stats);
+                return;
+            }
+        };
+        let args_opt = match slice_to_checked_str(
+            args_json_ptr,
+            args_json_len,
+            "args_json",
+            4 * 1024 * 1024,
+        ) {
+            Ok("") => None,
+            Ok(s) => Some(s),
+            Err(e) => {
+                cb(out_ctx, 0, e.as_ptr() as *const c_char, e.len(), zero_stats);
+                return;
+            }
+        };
+
+        let (res, stats) = bundle_call_impl(&*bundle, mod_str, fn_str, args_opt, limits, callbacks);
+        match res {
+            Ok(json) => cb(out_ctx, 1, json.as_ptr() as *const c_char, json.len(), stats),
+            Err(err) => cb(out_ctx, 0, err.as_ptr() as *const c_char, err.len(), stats),
+        }
+    }));
+
+    if outcome.is_err() {
+        let msg = b"panic inside nexus_a13_bundle_call_slice";
+        cb(out_ctx, 0, msg.as_ptr() as *const c_char, msg.len(), zero_stats);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nexus_a13_bundle_frozen_heap_bytes(bundle: *const NexusA13Bundle) -> usize {
+    if bundle.is_null() {
+        return 0;
+    }
+    (*bundle)
+        .modules
+        .values()
+        .map(|m| m.frozen_heap().allocated_bytes())
+        .sum()
 }
 
 #[cfg(test)]

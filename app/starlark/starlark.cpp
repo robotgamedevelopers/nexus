@@ -34,7 +34,8 @@ NexusA13EvalLimits to_ffi_limits(const EvalLimits& l) {
 
 uint64_t fnv1a_64(const std::string& s) {
     uint64_t h = 14695981039346656037ULL;
-    for (unsigned char c : s) {
+    for (char raw_c : s) {
+        const auto c = static_cast<unsigned char>(raw_c);
         h ^= static_cast<uint64_t>(c);
         h *= 1099511628211ULL;
     }
@@ -467,13 +468,17 @@ bool CapabilityHost::dispatch(
                     if (staged_it != staged.end()) {
                         if (staged_it->second.has_value()) {
                             std::string perr;
-                            detail::parse_json(*staged_it->second, current_val, perr);
+                            if (!detail::parse_json(*staged_it->second, current_val, perr)) {
+                                return fail_cap("store_txn corrupted staged JSON on '" + *key + "': " + perr);
+                            }
                         }
                     } else {
                         auto kv_it = kv_.find(*key);
                         if (kv_it != kv_.end()) {
                             std::string perr;
-                            detail::parse_json(kv_it->second, current_val, perr);
+                            if (!detail::parse_json(kv_it->second, current_val, perr)) {
+                                return fail_cap("store_txn corrupted stored JSON on '" + *key + "': " + perr);
+                            }
                         }
                     }
                     if (current_val != exp_it->second) {
@@ -679,6 +684,10 @@ CompiledBundle::~CompiledBundle() {
     }
 }
 
+size_t CompiledBundle::frozen_heap_bytes() const {
+    return raw_ ? nexus_a13_bundle_frozen_heap_bytes(raw_) : 0u;
+}
+
 // ---------------------------------------------------------------------------
 // StarlarkHost
 // ---------------------------------------------------------------------------
@@ -707,6 +716,14 @@ ReloadResult StarlarkHost::load_modules(
     std::vector<NexusA13ModuleInput> inputs;
     inputs.reserve(modules.size());
     for (const auto& m : modules) {
+        if (m.name.empty() || m.name.find('\0') != std::string::npos) {
+            last_error_ = "invalid module name (empty or embedded NUL)";
+            ReloadResult out{};
+            out.ok = false;
+            out.generation = prev_gen;
+            out.error = last_error_;
+            return out;
+        }
         NexusA13ModuleInput item{};
         item.name = m.name.c_str();
         item.source = m.source.data();
@@ -828,17 +845,79 @@ ReloadResult StarlarkHost::reload_if_changed(
     return res;
 }
 
-CallResult StarlarkHost::call(
-    const std::string& module_name,
-    const std::string& fn_name,
-    const std::string& args_json,
+namespace {
+
+struct SliceSinkCtx {
+    std::string* result_json = nullptr;
+    std::string* error = nullptr;
+    EvalStats* stats = nullptr;
+    bool ok = false;
+};
+
+extern "C" void slice_result_trampoline(
+    void* out_ctx,
+    int32_t ok,
+    const char* ptr,
+    size_t len,
+    NexusA13EvalStats stats) {
+    auto* sink = static_cast<SliceSinkCtx*>(out_ctx);
+    if (!sink) {
+        return;
+    }
+    sink->ok = (ok != 0);
+    if (sink->stats) {
+        sink->stats->steps = stats.steps;
+        sink->stats->duration_us = stats.duration_us;
+    }
+    if (ok != 0) {
+        if (sink->result_json) {
+            if (ptr && len > 0u) {
+                sink->result_json->assign(ptr, len);
+            } else {
+                sink->result_json->clear();
+            }
+        }
+        if (sink->error) {
+            sink->error->clear();
+        }
+    } else {
+        if (sink->result_json) {
+            sink->result_json->clear();
+        }
+        if (sink->error) {
+            if (ptr && len > 0u) {
+                sink->error->assign(ptr, len);
+            } else {
+                sink->error->assign("Starlark call failed");
+            }
+        }
+    }
+}
+
+} // namespace
+
+bool StarlarkHost::call_into(
+    std::string_view module_name,
+    std::string_view fn_name,
+    std::string_view args_json,
+    std::string& out_result_json,
+    std::string& out_error,
+    EvalStats* out_stats,
     std::optional<EvalLimits> limits) const {
-    std::shared_ptr<const CompiledBundle> snap = live_bundle();
-    if (!snap) {
-        CallResult out{};
-        out.ok = false;
-        out.error = "no active Starlark bundle loaded";
-        return out;
+    const CompiledBundle* bundle_ptr = nullptr;
+    std::shared_ptr<const CompiledBundle> snap_keepalive;
+    {
+        std::lock_guard<std::mutex> lock(live_mu_);
+        snap_keepalive = live_;
+        bundle_ptr = snap_keepalive.get();
+    }
+    if (!bundle_ptr) {
+        out_result_json.clear();
+        out_error.assign("no active Starlark bundle loaded");
+        if (out_stats) {
+            *out_stats = EvalStats{};
+        }
+        return false;
     }
 
     NexusA13HostCallbacks callbacks{};
@@ -846,21 +925,31 @@ CallResult StarlarkHost::call(
     callbacks.host_invoke = host_invoke_trampoline;
     callbacks.test_reset = nullptr;
 
-    EvalLimits eff = limits.value_or(default_limits_);
-    NexusA13CallResult res = nexus_a13_bundle_call(
-        snap->raw(),
-        module_name.c_str(),
-        fn_name.c_str(),
-        args_json.c_str(),
+    const EvalLimits eff = limits.value_or(default_limits_);
+    SliceSinkCtx sink{&out_result_json, &out_error, out_stats, false};
+    nexus_a13_bundle_call_slice(
+        bundle_ptr->raw(),
+        module_name.data(),
+        module_name.size(),
+        fn_name.data(),
+        fn_name.size(),
+        args_json.data(),
+        args_json.size(),
         to_ffi_limits(eff),
-        callbacks);
+        callbacks,
+        &sink,
+        slice_result_trampoline);
+    return sink.ok;
+}
 
+CallResult StarlarkHost::call(
+    const std::string& module_name,
+    const std::string& fn_name,
+    const std::string& args_json,
+    std::optional<EvalLimits> limits) const {
     CallResult out{};
-    out.ok = (res.ok != 0);
-    out.result_json = take_owned_str(res.result_json);
-    out.error = take_owned_str(res.error);
-    out.stats.steps = res.stats.steps;
-    out.stats.duration_us = res.stats.duration_us;
+    out.ok = call_into(
+        module_name, fn_name, args_json, out.result_json, out.error, &out.stats, limits);
     return out;
 }
 
