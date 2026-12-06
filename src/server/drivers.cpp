@@ -110,6 +110,7 @@ void append(Output& into, Output from) {
     // it, merged or not.
     for (std::string& text : from.busWritten) into.busWritten.push_back(std::move(text));
     for (std::string& id : from.busIds) into.busIds.push_back(std::move(id));
+    if (from.friendNotesAt) into.friendNotesAt = from.friendNotesAt;
 }
 
 // The temporary directories a process wall writes (Glenn, 2026-11-30: "and tmp dirs"): TMPDIR as given and resolved,
@@ -1002,6 +1003,7 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     if (hub_) {
         c.presence = [this, name = c.name] { return hub_->presenceOf(name).duty; };
         c.returnSummary = [this, id](const std::vector<std::string>& waiting) { return hub_->returnSummary(id, &waiting); };
+        c.readyFriendNotes = [this, id](std::uint64_t* at) { return hub_->takeNotesCheck(id, at); };
     }
     c.continuationContext = [this, id, name = c.name] {
         const sync::StoredSession* s = store_.find(id);
@@ -1045,6 +1047,7 @@ bool Drivers::start(Millis now) {
     for (sync::SessionId id : store_.ids()) {
         if (!startSession(id, now)) return false;
     }
+    if (hub_ && hub_->accounts()) hub_->observeFriends();
     return true;
 }
 
@@ -1632,6 +1635,7 @@ bool Drivers::showResolved(sync::SessionId id, const ResolvedDriver& driver) {
         const bool listedNow = listed(id);
         if (!driver.problem.empty() || !listedNow || stored == nullptr || stored->queue.empty()) {
             hub_->setActivity(id, driver.problem.empty() && listedNow ? sync::Activity::Idle : sync::Activity::Down);
+            hub_->setTurnOpen(id, false);
             return true;
         }
         // A driver at last for the prompts queued without one: a supervisor for the session, which takes the oldest.
@@ -1792,6 +1796,7 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             unresolved_.insert(id);
         }
         hub_->setActivity(id, r.problem.empty() && listed(id) ? sync::Activity::Idle : sync::Activity::Down);
+        hub_->setTurnOpen(id, false);
     }
     for (const auto& [id, t] : slots_) {
         if (t.proc) {
@@ -2034,6 +2039,7 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
             }
     }
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
+    hub_->setTurnOpen(id, t.sup.turnOpen());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
     hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels(), t.sup.childModels(),
         t.sup.childEfforts());
@@ -2135,6 +2141,7 @@ bool Drivers::run(sync::SessionId id, Output out, Millis now, bool committed, bo
                 log(id, "the store did not take a message's delivered mark");
                 return false;
             }
+            if (o.friendNotesAt) hub_->friendNotesGiven(id, *o.friendNotesAt);
             const bool failed = std::any_of(o.effects.begin(), o.effects.end(),
                 [](const Effect& e) { return !e.problemCode.empty(); });
             if (failed && sup.state().openTurn == 0 && !sup.state().waiting.empty()) {
@@ -2211,6 +2218,7 @@ void Drivers::carryOut(sync::SessionId id, Slot& t, const Command& c, std::vecto
             }
             if (options_.sessionStarted) options_.sessionStarted(sessionHarness(id));
             log(id, "driver " + std::to_string(proc->pid) + " started: " + c.argv[0]);
+            if (hub_ != nullptr && t.sup.state().nextTurn > 1) hub_->noteDriverRestart(id);
             t.proc = std::move(proc);
             return;
         }

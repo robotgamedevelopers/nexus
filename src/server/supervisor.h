@@ -180,6 +180,8 @@ struct Config {
     // the AI shows stopped meanwhile (activity).
     std::function<sync::Duty()> presence{};
     std::function<std::string(const std::vector<std::string>& waiting)> returnSummary{};
+    // Collaborator availability pushes ready at turn start (Hub::takeNotesCheck); empty when none.
+    std::function<std::string(std::uint64_t* at)> readyFriendNotes{};
     std::size_t maxEntryBytes = 32 * 1024;  // the hub's text limit: longer text is split into several entries
     // Recovery of a broken session (kMaxRecoveries): how many within a window, the window, and the wait before each,
     // by the number already run in the window (the last repeats). 0 recoveries turns it off.
@@ -281,6 +283,8 @@ struct Output {
     // What the step says in the server log alone, never in the transcript: a compaction that failed, or one left open
     // when its turn or its driver ended (models/Compaction.tla).
     std::vector<std::string> notes{};
+    // Timestamp of ready friend notes attached in Supervisor::writeNext, passed to Hub::friendNotesGiven after commit.
+    std::optional<std::uint64_t> friendNotesAt{};
     bool operator==(const Output&) const = default;
 };
 
@@ -562,6 +566,8 @@ public:
     bool holdsWork() const {
         return server::holdsWork(WorkSeen{state_.openTurn != 0, phase_ == Phase::Starting, childAgents_, harnessBusy_});
     }
+    // Whether a turn is actively running (excludes background child agents between turns).
+    bool turnOpen() const { return state_.openTurn != 0 || harnessBusy_; }
 
     // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap): everything this supervisor holds in
     // memory but its Config (which the adopting server builds again from the session, as Drivers::config does) and the

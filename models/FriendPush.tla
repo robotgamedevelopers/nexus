@@ -33,8 +33,8 @@
 (* for (JoinedGiven).                                                      *)
 (*                                                                         *)
 (* The reversed witnesses (models/witnesses/WFriendPush*.cfg), each a bug  *)
-(* the design rules out: a note given mid-turn (or while Busy), a pip     *)
-(* told while the turn runs, a                                            *)
+(* the design rules out: a note given mid-turn, a pip told while the turn  *)
+(* runs, a change told to its own AI, a note given before the window, a    *)
 (* change told to its own AI, a note given before the window, a kind held *)
 (* though turned off, flips held one by one. Bound to the code by FriendPushTrace.tla, whose      *)
 (* traces tests/model/friend_push_walk.cpp writes from the real class.     *)
@@ -161,11 +161,11 @@ Tick ==
 
 \* What waits for r is given it, when its turn is about to open or it is woken for a new AI: the new AIs, each its own
 \* note, and the held changes once the oldest is a window old (FriendNotes::ready, given). Never while its turn runs
-\* or a child of it works (Hub::notesGivable).
+\* (Hub::notesGivable); background children between turns do not block delivery.
 Aged(F, r) == held[r] /= <<>> /\ ("early" \in F \/ clock >= first[r] + Window)
 Give(F, r) ==
     /\ r \in present
-    /\ "mid" \in F \/ ~Shown(r)
+    /\ "mid" \in F \/ st[r] = "idle"
     /\ joined[r] /= <<>> \/ Aged(F, r)
     /\ joined' = [joined EXCEPT ![r] = <<>>]
     /\ held' = IF Aged(F, r) THEN [held EXCEPT ![r] = <<>>] ELSE held
@@ -202,7 +202,7 @@ Filtered ==
 \* r given a note: a new AI's note or its held changes leave it, by no change of the kinds it has off.
 Given(r) == off'[r] = off[r] /\ ((joined[r] /= <<>> /\ joined'[r] = <<>>) \/ (held[r] /= <<>> /\ held'[r] = <<>>))
 
-NoMidTurn == [][\A r \in AIs : Given(r) => ~Shown(r)]_vars
+NoMidTurn == [][\A r \in AIs : Given(r) => st[r] = "idle"]_vars
 
 Coalesced == [][\A r \in AIs : (off'[r] = off[r] /\ held[r] /= <<>> /\ held'[r] = <<>>) => clock >= first[r] + Window]_vars
 
@@ -214,7 +214,7 @@ OnePerFriend == \A r \in AIs : \A i, j \in 1..Len(held[r]) : i /= j => held[r][i
 \* A child coming or going that leaves what friends see as it was holds nothing.
 PipsQuiet == [][\A a \in AIs : (kids'[a] /= kids[a] /\ st[a] = "working") => (held' = held /\ joined' = joined)]_vars
 
-\* A new AI's note reaches every AI it waits for (given, or the AI turned ai-added off), once that AI is idle again and
-\* again: one whose turns and children never rest is never interrupted for it.
-JoinedGiven == \A r \in AIs : ([]<>~Shown(r)) => (joined[r] /= <<>> ~> joined[r] = <<>>)
+\* A new AI's note reaches every AI it waits for (given, or the AI turned ai-added off), once its turns return to
+\* idle (background children between turns do not starve delivery).
+JoinedGiven == \A r \in AIs : ([]<>(st[r] = "idle")) => (joined[r] /= <<>> ~> joined[r] = <<>>)
 =============================================================================

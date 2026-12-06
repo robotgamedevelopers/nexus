@@ -70,6 +70,9 @@ int main(int argc, char **argv) {
     def test_dialogue_and_vendor_permissions(self):
         home = self.home("example")
         room = home / "room"
+        for command in (agy.chat_command("/bin/cat", home, str(self.root)), agy.login_command("/bin/cat", home)):
+            self.assertIn("--cli_dir_name=.", command)
+            self.assertEqual(command[command.index("--gemini-dir") + 1], str(home / ".gemini"))
         command = agy.chat_command("/bin/cat", home, str(self.root))
         self.assertEqual(command[command.index("--agent") + 1], "nexus-dialogue")
         self.assertIn("--sandbox", command)
@@ -180,6 +183,29 @@ int main(int argc, char **argv) {
         self.assertIn("read_file(*)", json.loads((data / "settings.json").read_text())["permissions"]["deny"])
 
     @unittest.skipUnless(shutil.which("agy"), "requires the installed Antigravity binary")
+    def test_real_vendor_loads_cli_settings(self):
+        home = self.home("cli-settings")
+        cmd = agy.chat_command(shutil.which("agy"), home, str(self.root))
+        self.assertIn("--cli_dir_name=.", cmd)
+        data = home / ".gemini/antigravity-cli"
+        # Malformed JSON distinguishes loading <data>/settings.json from skipping settings when cliDir is empty.
+        (data / "settings.json").write_text("{malformed cli settings fixture")
+        (data / "antigravity-oauth-token").write_text("Z synthetic invalid token fixture")
+        room = home / "room"
+        with subprocess.Popen(cmd, cwd=room, env=process_env("antigravity", home), text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+            try:
+                p.stdin.write(json.dumps(dict(jsonrpc="2.0", id=0, method="initialize",
+                                              params={"protocolVersion": 1, "clientCapabilities": {}})) + "\n")
+                p.stdin.flush()
+                self.assertTrue(select.select([p.stdout], [], [], 12)[0])
+                p.stdout.readline()
+            finally:
+                p.terminate()
+        logs = "".join(f.read_text(errors="replace") for f in (data / "log").glob("*.log"))
+        self.assertIn("failed to load cli settings", logs.lower())
+
+    @unittest.skipUnless(shutil.which("agy"), "requires the installed Antigravity binary")
     def test_real_vendor_login_in_clean_home(self):
         home = self.home("fresh")
         result = subprocess.run(without_browser(agy.login_command(shutil.which("agy"), home)), cwd=home,
@@ -190,6 +216,32 @@ int main(int argc, char **argv) {
         self.assertTrue(b"https://accounts.google.com/" in text)
         self.assertTrue(b"paste the authorization code" in text.lower())
         self.assertNotEqual(result.returncode, 0)
+
+
+class AntigravityCommandFlags(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir(mode=0o700)
+
+    def test_command_passes_cli_dir_name_for_linux_and_macos(self):
+        fake_bin = self.root / "agy"
+        fake_bin.touch()
+        fake_bin.chmod(0o755)
+        fake_wall = self.root / "nexus-sandbox"
+        fake_wall.touch()
+        fake_wall.chmod(0o755)
+        with patch.object(agy, "LINUX", True), patch.object(agy, "linux_wall", lambda: fake_wall):
+            for cmd in (agy.login_command(fake_bin, self.home), agy.chat_command(fake_bin, self.home, str(self.root))):
+                self.assertIn("--cli_dir_name=.", cmd)
+                self.assertEqual(cmd[cmd.index("--gemini-dir") + 1], str(self.home / ".gemini"))
+        with patch.object(agy, "LINUX", False), patch.object(agy, "SUPPORTS_LIMIT", True):
+            for cmd in (agy.login_command(fake_bin, self.home), agy.chat_command(fake_bin, self.home, str(self.root))):
+                self.assertIn("--cli_dir_name=.", cmd)
+                self.assertEqual(cmd[cmd.index("--gemini-dir") + 1], str(self.home / ".gemini"))
+                self.assertIn("/usr/bin/sandbox-exec", cmd)
 
 
 if __name__ == "__main__":

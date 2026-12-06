@@ -2042,8 +2042,21 @@ void Supervisor::writeNext() {
     }
     // Who started its driver again, and why it was down (noteStartedBy): told once, first of all.
     if (!state_.goalTurn && !startedBy_.empty()) prefix = "[nexus: " + std::exchange(startedBy_, std::string()) + "]\n\n" + prefix;
-    driver::Send send = sendOf(turn, prefix + openPrompt_);
-    send.wake = wake && prefix.empty() && !state_.goalTurn;
+    // Friend availability updates ready for this turn (queued mail, nw-* wakes, sub-agent wakes, continuations, or
+    // prompts queued mid-turn), unless this turn already carries a notes block or is a native goal command.
+    std::string notes;
+    std::uint64_t notesAt = 0;
+    const bool carriesNotes = openPrompt_.find(sync::kNotesHeading) != std::string::npos ||
+        openPrompt_.starts_with("nexus friend status");
+    if (!state_.goalTurn && !carriesNotes && config_.readyFriendNotes) {
+        std::string candidate = config_.readyFriendNotes(&notesAt);
+        if (!candidate.empty() && encode(sendOf(turn, prefix + openPrompt_ + candidate)).error.empty()) {
+            notes = std::move(candidate);
+            out_.friendNotesAt = notesAt;
+        }
+    }
+    driver::Send send = sendOf(turn, prefix + openPrompt_ + notes);
+    send.wake = wake && prefix.empty() && notes.empty() && !state_.goalTurn;
     send.goalCommand = state_.goalTurn;
     command(Command::Kind::Write, {}, encode(send).line);
     // A wake kept through a stated wait or limit recovery is settled once this turn opens.

@@ -207,7 +207,7 @@ def _command(binary, home: Path, *, login, project_socket=None, cwd=None, dial_f
             reads.append(Path(cwd).resolve(strict=True))
         command = wall_command(wall, executable, reads=reads, writes=[data, home / "tmp"], net=["443", "ephemeral"],
                                dial_fd=dial_fd if project_socket else None)
-        command.extend(["acp", "--disable-telemetry", "--gemini-dir", str(data)])
+        command.extend(["acp", "--disable-telemetry", "--gemini-dir", str(data), "--cli_dir_name=."])
         if login:
             return [*command, "--login"]
         return [*command, "--agent", "nexus-project" if project_socket else "nexus-dialogue", "--sandbox"]
@@ -221,7 +221,7 @@ def _command(binary, home: Path, *, login, project_socket=None, cwd=None, dial_f
     for key, path in paths.items():
         command.extend(["-D", f"{key}={path}"])
     command.extend(["-p", profile, str(executable), "acp", "--disable-telemetry",
-                    "--gemini-dir", str(data)])
+                    "--gemini-dir", str(data), "--cli_dir_name=."])
     if login:
         return [*command, "--login"]
     return [*command, "--agent", "nexus-project" if project_socket else "nexus-dialogue", "--sandbox"]

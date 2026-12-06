@@ -38,7 +38,66 @@ std::string back(std::uint64_t resetAt) {
     return resetAt == 0 ? "no reset time known" : "back " + utc(resetAt * 1000);
 }
 
+bool heldReady(const FriendNotes::Held& held, std::uint64_t now) {
+    return std::any_of(held.events.begin(), held.events.end(), [](const FriendEvent& e) { return e.immediate; }) ||
+           now >= held.first + kCoalesceMs;
+}
+
 } // namespace
+
+std::string displayAiName(std::string_view name) {
+    std::string out(name);
+    if (!out.empty() && out[0] >= 'a' && out[0] <= 'z') out[0] = static_cast<char>(out[0] - 'a' + 'A');
+    return out;
+}
+
+std::string childrenCountText(std::size_t count) {
+    if (count == 0) return "zero children running";
+    if (count == 1) return "1 child running";
+    return std::to_string(count) + " children running";
+}
+
+bool friendSignedOut(const FriendStatus& f) {
+    return f.state != "configured" && f.offline.starts_with("signed out");
+}
+
+bool friendDownOrSignedOut(const FriendStatus& f) {
+    return f.state == "down" || friendSignedOut(f);
+}
+
+bool friendZeroCredits(const FriendStatus& f) {
+    return f.state != "configured" && !f.outOfCredits &&
+           ((f.leastLeft && *f.leastLeft == 0) || f.offline.starts_with("0% credits left"));
+}
+
+bool friendUnavailable(const FriendStatus& f) {
+    return f.outOfCredits || friendZeroCredits(f) || friendDownOrSignedOut(f) || f.offDuty || f.blocked;
+}
+
+std::string friendUnavailableLine(const FriendStatus& f, std::string_view dutyText) {
+    const std::string name = displayAiName(f.name);
+    const std::string kids = childrenCountText(f.children.size());
+    if (f.outOfCredits) {
+        return name + " offline for credits; " + kids + (f.account.empty() ? "" : ", on " + f.account) + ", " +
+            back(f.resetAt) + ".";
+    }
+    if (f.state == "down") {
+        return name + " offline (driver down); " + kids + (f.offline.empty() ? "" : " (" + f.offline + ")") + ".";
+    }
+    if (friendSignedOut(f)) {
+        return name + " offline (" + f.offline + "); " + kids + ".";
+    }
+    if (friendZeroCredits(f)) {
+        return name + " has 0% of its credits left" + (f.account.empty() ? "" : " on " + f.account) + "; " + kids + ".";
+    }
+    if (f.offDuty) {
+        return name + " is " + (dutyText.empty() ? std::string("off duty") : std::string(dutyText)) + "; " + kids + ".";
+    }
+    if (f.blocked) {
+        return name + " is waiting on a prompt; " + kids + ".";
+    }
+    return {};
+}
 
 const char* kindName(NoteKind kind) {
     const auto i = static_cast<std::size_t>(kind);
@@ -78,25 +137,40 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             say(NoteKind::Stopped, a, a + " stopped working.");
             out.back().flip = true;
         }
-        if (was->state != "down" && now.state == "down") say(NoteKind::Stopped, a, a + " is down: its session broke.");
-        if (was->state == "down" && now.state != "down") say(NoteKind::Online, a, a + " is back online.");
+        if (!friendDownOrSignedOut(*was) && friendDownOrSignedOut(now)) {
+            say(NoteKind::Stopped, a, friendUnavailableLine(now));
+            out.back().immediate = true;
+        }
+        if (!was->offDuty && now.offDuty) {
+            say(NoteKind::Stopped, a, friendUnavailableLine(now));
+            out.back().immediate = true;
+        }
         const auto low = std::pair{a, now.account};
-        if (!was->outOfCredits && now.outOfCredits && !zeroTold_.contains(low)) {
-            say(NoteKind::Credits, a, a + " is out of credits" + (now.account.empty() ? "" : " on " + now.account) +
-                ", " + back(now.resetAt) + ".");
+        if (!was->outOfCredits && now.outOfCredits) {
+            if (!zeroTold_.contains(low)) {
+                say(NoteKind::Credits, a, friendUnavailableLine(now));
+                out.back().immediate = true;
+            }
             if (now.leastLeft && *now.leastLeft == 0) zeroSaid_.insert(low);
         }
-        if (was->outOfCredits && !now.outOfCredits && now.state != "configured")
-            say(NoteKind::Online, a, a + " has credits again.");
         if (now.leastLeft && *now.leastLeft == 0 && !now.outOfCredits && !zeroSaid_.contains(low)) {
             zeroSaid_.insert(low);
             zeroTold_.insert(low);
             lowSaid_.insert(low);
-            say(NoteKind::Credits, a, a + " has 0% of its credits left" +
-                (now.account.empty() ? "" : " on " + now.account) + ".");
+            say(NoteKind::Credits, a,
+                displayAiName(a) + " has 0% of its credits left" + (now.account.empty() ? "" : " on " + now.account) +
+                    "; " + childrenCountText(now.children.size()) + ".");
+            out.back().immediate = true;
         } else if (!now.outOfCredits && ((now.leastLeft && *now.leastLeft > 0) || was->outOfCredits)) {
             zeroSaid_.erase(low);
             zeroTold_.erase(low);
+        }
+        const bool wasHardOut = was->outOfCredits || friendDownOrSignedOut(*was) || was->offDuty;
+        const bool nowHardOut = now.outOfCredits || friendDownOrSignedOut(now) || now.offDuty;
+        if (wasHardOut && !nowHardOut && now.state != "configured") {
+            say(NoteKind::Online, a,
+                displayAiName(a) + (was->outOfCredits ? " is back online (has credits again)." : " is back online."));
+            out.back().immediate = true;
         }
         if (now.leastLeft && *now.leastLeft < kLowCreditsPercent && !now.outOfCredits && !lowSaid_.contains(low)) {
             lowSaid_.insert(low);
@@ -118,10 +192,15 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
             say(NoteKind::Human, a, "A person is driving " + a + " now: hold back from piling in.");
         if (was->driven && !now.driven)
             say(NoteKind::Human, a, "The person driving " + a + " has typed nothing for 10 minutes.");
-        if (!was->blocked && now.blocked)
-            say(NoteKind::Blocked, a, a + " is waiting on a prompt.");
-        if (was->blocked && !now.blocked && now.state != "configured")
-            say(NoteKind::Blocked, a, a + " is past its prompt.");
+        if (!was->blocked && now.blocked) {
+            say(NoteKind::Blocked, a,
+                displayAiName(a) + " is waiting on a prompt; " + childrenCountText(now.children.size()) + ".");
+            out.back().immediate = true;
+        }
+        if (was->blocked && !now.blocked && now.state != "configured") {
+            say(NoteKind::Blocked, a, displayAiName(a) + " is past its prompt.");
+            out.back().immediate = true;
+        }
         if (was->state != "configured" && was->goal != now.goal)
             say(NoteKind::Goal, a, now.goal.empty() ? a + "'s goal was cleared." : a + " set its goal: " + now.goal);
         if (now.contextResets > was->contextResets)
@@ -137,7 +216,8 @@ std::vector<FriendEvent> FriendNotes::changes(const std::vector<FriendStatus>& b
 void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& after,
                           const std::vector<Undelivered>& stuck,
                           const std::function<KindsOff(const std::string&)>& off,
-                          const std::vector<Undelivered>& landed) {
+                          const std::vector<Undelivered>& landed,
+                          const std::function<bool(const std::string&, const std::string&)>& reliesOn) {
     std::vector<FriendEvent> events = read_ ? changes(last_, after) : std::vector<FriendEvent>{};
     if (!read_) {
         // The first reading: credits already low or at 0% are not news.
@@ -164,7 +244,11 @@ void FriendNotes::observe(std::uint64_t now, const std::vector<FriendStatus>& af
             const auto& to = f.name;
             if (to == event.about && event.kind != NoteKind::Delivery) continue;   // never to the AI it is about
             if (!event.only.empty() && to != event.only) continue;
-            if (off && (off(to) & bit(event.kind))) continue;                       // filtered before it is held
+            const bool muted = off && (off(to) & bit(event.kind)) != 0;
+            const bool reliedHardOffline =
+                ((event.kind == NoteKind::Stopped && !event.flip) || event.kind == NoteKind::Blocked) &&
+                reliesOn && reliesOn(to, event.about);
+            if (muted && !reliedHardOffline) continue;                             // filtered before it is held
             if (event.kind == NoteKind::AiAdded) {
                 joined_[to].push_back(event);
                 continue;
@@ -199,7 +283,7 @@ std::vector<std::string> FriendNotes::ready(const std::string& recipient, std::u
     std::vector<std::string> notes;
     if (const auto it = joined_.find(recipient); it != joined_.end())
         for (const auto& e : it->second) notes.push_back(e.line);
-    if (const auto it = held_.find(recipient); it != held_.end() && now >= it->second.first + kCoalesceMs) {
+    if (const auto it = held_.find(recipient); it != held_.end() && heldReady(it->second, now)) {
         std::string note = "Your friends since your last turn:";
         if (it->second.dropped) note += "\n- (" + std::to_string(it->second.dropped) + " earlier changes let go)";
         for (const auto& e : it->second.events) note += "\n- " + flipLine(e);
@@ -210,7 +294,7 @@ std::vector<std::string> FriendNotes::ready(const std::string& recipient, std::u
 
 void FriendNotes::given(const std::string& recipient, std::uint64_t now) {
     joined_.erase(recipient);
-    if (const auto it = held_.find(recipient); it != held_.end() && now >= it->second.first + kCoalesceMs)
+    if (const auto it = held_.find(recipient); it != held_.end() && heldReady(it->second, now))
         held_.erase(it);
 }
 

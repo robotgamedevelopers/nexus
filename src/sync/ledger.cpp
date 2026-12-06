@@ -240,6 +240,10 @@ std::string renderLedger(const LedgerView& view, std::string_view head, std::siz
         part("What changed while you were away:");
         for (const auto& line : view.changed) out += "\n- " + line;
     }
+    if (!view.unavailable.empty()) {
+        part("Collaborator availability:");
+        for (const auto& line : view.unavailable) out += "\n- " + line;
+    }
     if (!view.waiting.empty() || view.personQueued != 0) {
         part("Waiting for you, oldest first:");
         std::map<std::string, std::string> lastFrom;   // each sender's previous waiting message's sent time

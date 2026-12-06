@@ -8,6 +8,7 @@
 #
 # <start directory> <unittest id>
 drivers/rpc test_antigravity_account.AntigravityAccounts.test_real_vendor_uses_private_file_and_preserves_permission_denies
+drivers/rpc test_antigravity_account.AntigravityAccounts.test_real_vendor_loads_cli_settings
 drivers/rpc test_antigravity_account.AntigravityAccounts.test_real_vendor_login_in_clean_home
 drivers/rpc test_grok_account.NativeGrok.test_new_and_resumed_dialogues_have_no_local_tools
 drivers/rpc test_grok_account.NativeGrok.test_native_sandbox_denies_other_accounts

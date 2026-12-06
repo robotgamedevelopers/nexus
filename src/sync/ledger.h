@@ -101,6 +101,7 @@ struct LedgerView {
     // nexus_own list only: each notice of ended work not yet confirmed received by a driver of the AI's (its head,
     // then its lines), so the facts stay readable while they wait (Supervisor::noteEndedWork).
     std::vector<std::string> endedWork{};
+    std::vector<std::string> unavailable{}; // unavailable collaborators relevant to this AI (credits, down, signed out)
     Presence presence;
 };
 

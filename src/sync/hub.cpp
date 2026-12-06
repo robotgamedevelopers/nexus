@@ -455,12 +455,15 @@ bool Hub::apply(const Action& action, std::string* why, const std::string& clien
         // A person typing to the AI drives it (FriendStatus::driven). The friend notes held for it ride on the turn this
         // prompt starts, never in a turn of their own the prompt would wait behind, and never into one that runs
         // (models/FriendPush.tla Give, Open). A slash command opens no turn of its own.
+        const bool wasDirty = friendsDirty_;
         typed_[session->info.aiName] = goalClock_();
         friendsChanged();
         const auto start = action.text.find_first_not_of(" \t\r\n");
         if (action.kind == ActionKind::Send && (start == std::string::npos || action.text[start] != '/') &&
-                notesGivable(action.session))
+                notesGivable(action.session)) {
+            if (wasDirty) observeFriends();
             notes = friendNotes_.ready(session->info.aiName, goalClock_());
+        }
     }
     return applyMessage(action, *session, why, client, false, notes);
 }
@@ -625,6 +628,8 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
                                "closed; its transcript is kept on the server, its place free for a new session");
     open_.erase(id);
     activity_.erase(id);
+    turnOpen_.erase(id);
+    driverRestarted_.erase(id);
     activitySince_.erase(id);
     toolSince_.erase(id);
     children_.erase(id);
@@ -1137,6 +1142,7 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
                     f.toolMs = now - toolStart->second.second;
             }
         }
+        f.offDuty = presenceOf(ai.name).duty == Duty::Off;
         if (f.offline.empty()) lastOnline_[f.name] = now;
         if (const auto seen = lastOnline_.find(f.name); seen != lastOnline_.end()) f.lastOnlineMs = seen->second;
         out.push_back(std::move(f));
@@ -1162,12 +1168,100 @@ bool Hub::sessionWorking(SessionId id) const {
         (activity->second.first == Activity::Working || activity->second.first == Activity::Busy);
 }
 
+bool Hub::turnWorking(SessionId id) const {
+    const auto* stored = store_.find(id);
+    if (stored && stored->driver.openTurn != 0) return true;
+    if (const auto open = turnOpen_.find(id); open != turnOpen_.end()) return open->second;
+    return sessionWorking(id);
+}
+
+void Hub::setTurnOpen(SessionId id, bool open) {
+    if (store_.find(id) == nullptr) return;
+    turnOpen_[id] = open;
+}
+
+void Hub::noteDriverRestart(SessionId id) {
+    if (store_.find(id) != nullptr) driverRestarted_.insert(id);
+}
+
+bool Hub::reliesOn(const std::string& ai, const std::string& collaborator) const {
+    if (ai.empty() || collaborator.empty() || ai == collaborator) return false;
+    const auto mentions = [&](std::string_view text) {
+        const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c; };
+        const auto isId = [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        };
+        if (text.size() < collaborator.size()) return false;
+        for (std::size_t i = 0; i + collaborator.size() <= text.size(); ++i) {
+            bool match = true;
+            for (std::size_t j = 0; j < collaborator.size(); ++j) {
+                if (lower(text[i + j]) != lower(collaborator[j])) {
+                    match = false;
+                    break;
+                }
+            }
+            if (!match) continue;
+            const bool leftOk = i == 0 || !isId(text[i - 1]);
+            const bool rightOk = i + collaborator.size() == text.size() || !isId(text[i + collaborator.size()]);
+            if (leftOk && rightOk) return true;
+        }
+        return false;
+    };
+    for (const auto& own : ownedBy(ai))
+        if (mentions(own.what) || mentions(own.howToStop)) return true;
+    const std::string fromAi = "Nexus message from " + ai + " (id ";
+    const std::string fromPeer = "Nexus message from " + collaborator + " (id ";
+    for (const auto id : store_.ids()) {
+        const auto* s = store_.find(id);
+        if (!s || store_.closed(id)) continue;
+        if (s->info.aiName == collaborator) {
+            for (const auto& p : s->driver.waiting)
+                if (p.starts_with(fromAi)) return true;
+            for (const auto& [index, p] : s->busPrompts) {
+                (void)index;
+                if (p.starts_with(fromAi)) return true;
+            }
+        } else if (s->info.aiName == ai) {
+            for (const auto& p : s->driver.waiting)
+                if (p.starts_with(fromPeer)) return true;
+            for (const auto& [index, p] : s->busPrompts) {
+                (void)index;
+                if (p.starts_with(fromPeer)) return true;
+            }
+        }
+    }
+    for (const auto& h : held_) {
+        const auto* s = store_.find(h.session);
+        if (!s) continue;
+        if (s->info.aiName == collaborator && h.prompt.starts_with(fromAi)) return true;
+        if (s->info.aiName == ai && h.prompt.starts_with(fromPeer)) return true;
+    }
+    return false;
+}
+
 bool Hub::notesGivable(SessionId id) const {
     const auto* stored = store_.find(id);
     if (!stored || !accounts_ || !accounts_->aiNamed(stored->info.aiName) || store_.closed(id)) return false;
-    // Never into a turn that runs, nor while a child of it works (Busy shows as working: models/FriendPush.tla Give),
-    // nor behind anything queued or waiting for the driver, nor to a recipient held back now (holdReason).
-    return !sessionWorking(id) && stored->driver.waiting.empty() && stored->queue.empty() && holdReason(id).empty();
+    // Never into a turn that runs (openTurn / harnessBusy_), though background child agents between turns may receive
+    // updates; nor behind anything queued or waiting for the driver, nor to a recipient held back now (holdReason).
+    return !turnWorking(id) && stored->driver.waiting.empty() && stored->queue.empty() && holdReason(id).empty();
+}
+
+std::string Hub::takeNotesCheck(SessionId id, std::uint64_t* at) {
+    const auto* s = store_.find(id);
+    if (!s || !accounts_ || !accounts_->aiNamed(s->info.aiName) || store_.closed(id)) return {};
+    if (friendsDirty_) observeFriends();
+    const auto now = goalClock_();
+    const auto notes = friendNotes_.ready(s->info.aiName, now);
+    if (notes.empty()) return {};
+    if (at) *at = now;
+    return notesBlock(notes);
+}
+
+void Hub::friendNotesGiven(SessionId id, std::uint64_t at) {
+    const auto* s = store_.find(id);
+    if (!s) return;
+    friendNotes_.given(s->info.aiName, at);
 }
 
 std::string Hub::notesBlock(const std::vector<std::string>& notes) {
@@ -1256,7 +1350,8 @@ void Hub::observeFriends() {
     friendsReadMs_ = now;
     std::vector<Undelivered> landed;
     const auto stuck = undelivered(now, &landed);
-    friendNotes_.observe(now, friends(), stuck, [&](const std::string& ai) { return notifyOff(ai); }, landed);
+    friendNotes_.observe(now, friends(), stuck, [&](const std::string& ai) { return notifyOff(ai); }, landed,
+                         [&](const std::string& to, const std::string& about) { return reliesOn(to, about); });
 }
 
 bool Hub::wakeFriends() {
@@ -1272,7 +1367,7 @@ bool Hub::wakeFriends() {
     };
     const auto working = [&](const std::string& ai) {
         for (const auto& s : state_.sessions())
-            if (s->info.aiName == ai && sessionWorking(s->id)) return true;
+            if (s->info.aiName == ai && turnWorking(s->id)) return true;
         return false;
     };
     bool changed = false;
@@ -1414,8 +1509,10 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
     // The friend notes held for the recipient ride on the turn this message starts, after it (its header stays its first
     // line), never into a turn that runs (models/FriendPush.tla Give); given once the message is committed.
     std::vector<std::string> notes;
-    if (!givingNotes_ && notesGivable(sessionId))
+    if (!givingNotes_ && notesGivable(sessionId)) {
+        if (friendsDirty_) observeFriends();
         notes = friendNotes_.ready(store_.find(sessionId)->info.aiName, goalClock_());
+    }
     const std::string prompt = promptBody + notesBlock(notes);
     const auto& session = *store_.find(sessionId);
     const auto* account = accounts_->account(session.info.account);
@@ -5020,6 +5117,25 @@ LedgerView Hub::ledgerView(SessionId id, const std::vector<std::string>* waiting
                                     view.presence.duty == Duty::Off ? "held by nexus until you are back on duty"
                                                                     : "held by nexus"});
     }
+    const KindsOff muted = notifyOff(ai);
+    std::vector<std::string> watchedUnavailable;
+    for (const auto& f : friends()) {
+        if (f.name == ai || !friendUnavailable(f)) continue;
+        const bool relied = reliesOn(ai, f.name);
+        const bool hard = f.outOfCredits || friendZeroCredits(f) || friendDownOrSignedOut(f) || f.blocked;
+        const NoteKind kind = (f.outOfCredits || friendZeroCredits(f)) ? NoteKind::Credits
+            : (f.blocked && !friendDownOrSignedOut(f)) ? NoteKind::Blocked : NoteKind::Stopped;
+        if (!relied && (!hard || (muted & bit(kind)) != 0)) continue;
+        std::string line = f.offDuty && !f.outOfCredits && !friendZeroCredits(f) && !friendDownOrSignedOut(f)
+            ? friendUnavailableLine(f, presenceLine(presenceOf(f.name), view.now))
+            : friendUnavailableLine(f);
+        if (line.empty()) continue;
+        if (relied) view.unavailable.push_back(std::move(line));
+        else watchedUnavailable.push_back(std::move(line));
+    }
+    view.unavailable.insert(view.unavailable.end(),
+                            std::make_move_iterator(watchedUnavailable.begin()),
+                            std::make_move_iterator(watchedUnavailable.end()));
     return view;
 }
 
@@ -5027,6 +5143,7 @@ std::string Hub::returnSummary(SessionId id, const std::vector<std::string>* wai
     const auto* s = store_.find(id);
     if (!s) return {};
     readHeld();
+    const bool restarted = driverRestarted_.erase(id) > 0;
     const auto now = goalClock_();
     Owed owed;
     if (const auto it = owed_.find(id); it != owed_.end()) {
@@ -5053,9 +5170,14 @@ std::string Hub::returnSummary(SessionId id, const std::vector<std::string>* wai
         owed.said.push_back(own.id + " (" + own.what + ") is past its until time, " + utcOf(own.until) +
                             ": release it with nexus_own release, or declare it again with a later until.");
     }
-    if (fresh || owed.said.empty()) return {};
+    if (fresh) return {};
     auto view = ledgerView(id, waiting);
-    if (!owed.hard && !inFlight(view)) return {};
+    if (restarted && owed.said.empty() && !view.unavailable.empty()) {
+        owed.said.push_back("Your driver restarted; current collaborator availability was restored below.");
+        owed.hard = true;
+    }
+    if (owed.said.empty()) return {};
+    if (!owed.hard && !inFlight(view) && view.unavailable.empty()) return {};
     view.changed = std::move(owed.said);
     return renderLedger(view, kReturnHead, kReturnSentNamed) + "\n\n";
 }
@@ -5092,6 +5214,7 @@ std::string Hub::setDuty(SessionId from, const std::string& ai, const LedgerAsk&
         return {};
     }
     presence_[ai] = {n, next};
+    friendsChanged();
     const std::string set = "You are " + presenceLine(next, now) + ".";
     if (was.duty != Duty::Off || next.duty == Duty::Off) {
         if (next.duty == Duty::Off)
