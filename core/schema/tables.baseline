@@ -1,0 +1,251 @@
+schema-tables-baseline 7
+package nexuscorerecord
+
+table BuildInfo
+    field id id=0x08b72e07b55c3ac0 kind=17 type=string
+    field path id=0x03c52d0debd70676 kind=17 type=string
+    field iface_major id=0xe7294d41f6b1fe2b kind=8
+    field iface_minor id=0x9629d8ffa87f53b7 kind=8
+    field store_version id=0x42dacef01d0324bd kind=9
+    field min_store_version id=0xc8d458f11298dede kind=9
+
+table CoreRecord
+    field last_good id=0x5e18512b8a1d9b9b kind=13 type=BuildInfo
+    field shun id=0x46c77818e27bf42d kind=14 elem=13 type=ShunEntry array=unbounded
+    field probation id=0xce9f344d1741827f kind=13 type=ProbationState
+    field held_processes id=0xc4f62bfaa3aa87ec kind=14 elem=13 type=HeldProcess array=unbounded
+    field has_handover id=0x01e7f027f913629f kind=1
+    field handover id=0xd97e65c7c952bd0a kind=17 type=bytes
+
+table HeldProcess
+    field id id=0x08b72e07b55c3ac0 kind=17 type=string
+    field kind id=0xef9c96d721673243 kind=17 type=string
+    field pid id=0x77af701956600122 kind=9
+    field start_token id=0x5d3c2f218c43fbf5 kind=9
+    field generation id=0xe700a2848d46a857 kind=9
+    field tag id=0x56d7ab194448a4f3 kind=17 type=string
+    field metadata id=0x28475f88f42fd020 kind=17 type=bytes
+
+table ProbationState
+    field active id=0x6580790b036f0c6f kind=1
+    field candidate id=0xbd95e2529e216f1a kind=13 type=BuildInfo
+    field started_at_ms id=0xb8a6375fa23616e3 kind=5
+    field deadline_ms id=0x7e22c04b62d39d6e kind=5
+    field previous_last_good id=0xec6acfc6ed744a0b kind=17 type=string
+
+table ShunEntry
+    field id id=0x08b72e07b55c3ac0 kind=17 type=string
+    field reason id=0x65e8d7f3474f2639 kind=17 type=string
+    field at_ms id=0x41fdbf81bf00fdc1 kind=5
+    field count id=0xb1e5e28e4479a274 kind=8
+
+## history
+### 2026-12-06 (UTC) — core record initial schema
+- baseline created over 5 tables — data written BEFORE this point is not covered by it
+
+# --- Link.schema (corelink) ---
+package corelink
+
+table ChannelAck
+    field id id=0x08b72e07b55c3ac0 kind=8
+    field received id=0x05e1a3671457d992 kind=9
+    field window id=0x71f304ea62c01cbd kind=8
+
+table ChannelChunk
+    field id id=0x08b72e07b55c3ac0 kind=8
+    field offset id=0x0268b0f8129435ca kind=9
+    field data id=0x855b556730a34a05 kind=17 type=bytes
+
+table ChannelClose
+    field id id=0x08b72e07b55c3ac0 kind=8
+    field eof_offset id=0x13d2eb419376462d kind=9
+
+table ChannelOpen
+    field id id=0x08b72e07b55c3ac0 kind=8
+    field name id=0xc4bcadba8e631b86 kind=17 type=string
+
+table Instruction
+    field protocol_version id=0x9514ae50c5450622 kind=8
+    field old_num id=0x32950d9213637709 kind=9
+    field new_num id=0xb0e80955b13d1a42 kind=9
+    field ack_num id=0x4173f544b9542115 kind=9
+    field throwaway_num id=0x3132c1344851e6e2 kind=9
+    field diff id=0xc9fcc6675752105a kind=17 type=bytes
+    field chaff id=0xa75b6a764c2e81a5 kind=17 type=bytes
+
+table LinkDiff
+    field opens id=0x25af6184958155ae kind=14 elem=13 type=ChannelOpen array=unbounded
+    field chunks id=0x99034d67cbe5d3a3 kind=14 elem=13 type=ChannelChunk array=unbounded
+    field closes id=0x8553185090e84610 kind=14 elem=13 type=ChannelClose array=unbounded
+    field acks id=0x0739c183f5091b83 kind=14 elem=13 type=ChannelAck array=unbounded
+
+## history
+### 2026-12-06 (UTC) — core layer 4 Link.schema initial baseline
+- baseline created over 6 tables — data written BEFORE this point is not covered by it
+
+# --- Core.schema (nexuscore) ---
+package nexuscore
+
+table 3f5d229addf09477.894930843ebc9d7c
+    field value id=0x7ce4fd9430e80cea kind=12
+
+table 3f5d229addf09477.c2f01118f05367d4
+    field value id=0x7ce4fd9430e80cea kind=12
+
+table Channel
+    field op id=0x08b05607b556600a kind=7 enum=ChannelOp
+    field id id=0x08b72e07b55c3ac0 kind=9
+    field name id=0xc4bcadba8e631b86 kind=17 type=string
+    field payload id=0xcfb8a9d063b5e9e5 kind=17 type=bytes
+    field reason id=0x65e8d7f3474f2639 kind=17 type=string
+
+table FrameTick
+    field frame_number id=0x8b50e967d453049a kind=9
+    field width_px id=0x009020d4c0ed5f98 kind=8
+    field height_px id=0x24e3e0fced851837 kind=8
+    field width_logical id=0x8501aa610a17257b kind=10
+    field height_logical id=0x16fc7d3272214d76 kind=10
+    field scale id=0x6aacb9fbb71a1d91 kind=10
+
+table Handover
+    field side id=0x4e0c8a18e635803e kind=7 enum=Side
+    field generation id=0xe700a2848d46a857 kind=9
+    field payload id=0xcfb8a9d063b5e9e5 kind=17 type=bytes
+
+table Heartbeat
+    field side id=0x4e0c8a18e635803e kind=7 enum=Side
+    field round id=0x311418469f09741b kind=9
+
+table Hello
+    field side id=0x4e0c8a18e635803e kind=7 enum=Side
+    field major id=0xd52e23a5083356c2 kind=8
+    field min_minor id=0xde2d1759f9d39f69 kind=8
+    field minor id=0x81a1af62b7d5740e kind=8
+    field schema_build id=0xd1b497a7393c47a1 kind=9
+    field record_versions id=0x05c943e2b1183200 kind=14 elem=8 array=unbounded
+
+table HelloReply
+    field accepted id=0xcccea1532e9244a0 kind=1
+    field major id=0xd52e23a5083356c2 kind=8
+    field minor id=0x81a1af62b7d5740e kind=8
+    field reason id=0x65e8d7f3474f2639 kind=17 type=string
+
+table Input
+    field kind id=0xef9c96d721673243 kind=7 enum=InputKind
+    field modifiers id=0x38daeded343ba679 kind=8
+    field key_code id=0x17a08cf4c2ebe840 kind=8
+    field key_sym id=0xa610624230541d68 kind=8
+    field repeated id=0x030d2d09c307831b kind=1
+    field composing id=0xbfd5f6fa29adf974 kind=1
+    field text id=0xfa04f4ef1995407e kind=17 type=string
+    field x id=0xaf63f54c86021707 kind=10
+    field y id=0xaf63f44c86021554 kind=10
+    field dx id=0x08914807b53b97b1 kind=10
+    field dy id=0x08914707b53b95fe kind=10
+    field button id=0x1aa9c45c0f9ef371 kind=8
+    field scroll_phase id=0x72241fba2f15a3dc kind=8
+    field focused id=0x0340aa8ca23236d2 kind=1
+    field width_px id=0x009020d4c0ed5f98 kind=8
+    field height_px id=0x24e3e0fced851837 kind=8
+    field scale id=0x6aacb9fbb71a1d91 kind=10
+
+table Manifest
+    field major id=0xd52e23a5083356c2 kind=8
+    field min_minor id=0xde2d1759f9d39f69 kind=8
+    field minor id=0x81a1af62b7d5740e kind=8
+    field schema_build id=0xd1b497a7393c47a1 kind=9
+    field record_versions id=0x05c943e2b1183200 kind=14 elem=8 array=unbounded
+    field record_write id=0x108914d09e097e70 kind=8
+
+table Packet
+    field body id=0xcd4de79bc6c93295 kind=15 union=Body
+
+table ProcessNotice
+    field op id=0x08b05607b556600a kind=7 enum=ProcessNoticeOp
+    field process_id id=0xac4cdc292c823672 kind=9
+    field os_pid id=0xced13b42d3692425 kind=5
+    field signaled id=0x7edf7e999d1098e0 kind=1
+    field exit_code id=0x0bd3d4cba9c10d53 kind=4
+    field descriptor_slot id=0x33d14ee7c4b5e9b9 kind=8
+    field error id=0x9f7452dd75d54d31 kind=17 type=string
+
+table ProcessRequest
+    field op id=0x08b05607b556600a kind=7 enum=ProcessOp
+    field process_id id=0xac4cdc292c823672 kind=9
+    field executable id=0xbdd23af5501d326d kind=17 type=string
+    field args id=0x894930843ebc9d7c kind=14 elem=12 type=ProcessRequestArgsText array=unbounded
+    field env id=0xc2f01118f05367d4 kind=14 elem=12 type=ProcessRequestEnvText array=unbounded
+    field directory id=0xc4b1f4eb0734a1a8 kind=17 type=string
+    field held id=0x0a9904cc5fa248be kind=1
+    field descriptor_slot id=0x33d14ee7c4b5e9b9 kind=8
+
+table Ready
+    field side id=0x4e0c8a18e635803e kind=7 enum=Side
+    field detail id=0xa8a74aa141250df4 kind=17 type=string
+
+table Surface
+    field frame_number id=0x8b50e967d453049a kind=9
+    field width_px id=0x009020d4c0ed5f98 kind=8
+    field height_px id=0x24e3e0fced851837 kind=8
+    field scale id=0x6aacb9fbb71a1d91 kind=10
+    field kind id=0xef9c96d721673243 kind=7 enum=SurfaceKind
+    field stride id=0x706dded8faccdf58 kind=8
+    field format id=0x64db608eefff5c72 kind=8
+
+enum ChannelOp
+    variant Open id=0x1f7698c061c208c9
+    variant Data id=0xac8256732f2ee1e5
+    variant Close id=0x5e8250fb85d64c23
+
+enum InputKind
+    variant KeyDown id=0x0c6c9a21286af9d8
+    variant KeyUp id=0x8bb70afde97bd9b1
+    variant Text id=0x2492f5fb1b05b45e
+    variant PointerDown id=0x7e7152ddfdcb1742
+    variant PointerUp id=0x89fbdfd7e6a8d7e7
+    variant PointerMove id=0x4a0059a298acef47
+    variant PointerCancel id=0x179106241f470e78
+    variant Scroll id=0xa7698b3d20a6d1ec
+    variant Resize id=0xa9df513a8df776c1
+    variant Focus id=0x21905715d95b4173
+
+enum ProcessNoticeOp
+    variant Spawned id=0x26f939f11aa52bf9
+    variant Held id=0x352705d86112bc9e
+    variant Lent id=0xa5a881b4bb5f3908
+    variant Stopped id=0xc5fcb9351a03ab2e
+    variant Exited id=0x955656e78a18bdcc
+    variant Failed id=0xbf9c5c5a8e5efad4
+
+enum ProcessOp
+    variant Spawn id=0x02e8def1242371f8
+    variant Hold id=0x6ab6f7d87fdbe998
+    variant Lend id=0xa5a871b4bb5f1dd8
+    variant Stop id=0xd9ad53251f2330a5
+
+enum Side
+    variant Server id=0x5afcaa918bbb91b2
+    variant Window id=0x5c49cfa8045bc89d
+
+enum SurfaceKind
+    variant IOSurface id=0x63a66cc3594b3f68
+    variant DmaBuf id=0x097fa76a0702ef86
+    variant Shm id=0x984ec219faa39ce9
+    variant Dxgi id=0x72c237730f4accd1
+
+union Body
+    arm hello id=0xa430d84680aabd0b payload=Hello
+    arm hello_reply id=0xdfcc82ea1037e488 payload=HelloReply
+    arm ready id=0x8935baf305f374b4 payload=Ready
+    arm heartbeat id=0xff29a08298a13117 payload=Heartbeat
+    arm handover id=0xd97e65c7c952bd0a payload=Handover
+    arm channel id=0xa5013e9ad5caeda4 payload=Channel
+    arm process_request id=0x67fefe3f9d023ea0 payload=ProcessRequest
+    arm process_notice id=0xc951e31459719977 payload=ProcessNotice
+    arm frame_tick id=0x7bbc035f7b6d0112 payload=FrameTick
+    arm surface id=0x18260d59cf7e151c payload=Surface
+    arm input id=0x1ebbae8f5810b65b payload=Input
+
+## history
+### 2026-12-06 (UTC) — core layer 6 initial interface
+- baseline created over 15 tables — data written BEFORE this point is not covered by it
