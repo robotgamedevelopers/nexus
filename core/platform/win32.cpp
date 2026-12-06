@@ -169,6 +169,39 @@ std::wstring parent_of(const std::wstring& path) {
     return dir;
 }
 
+bool is_win_root(const std::wstring& p) {
+    return p == L"/" || p == L"\\" ||
+           (p.size() == 3 && ((p[0] >= L'A' && p[0] <= L'Z') || (p[0] >= L'a' && p[0] <= L'z')) &&
+            p[1] == L':' && (p[2] == L'\\' || p[2] == L'/'));
+}
+
+// Whether a handle was opened for overlapped I/O: a child's C runtime reads and writes its standard handles with no
+// OVERLAPPED, which on an overlapped handle can report a wrong count, so spawn refuses one. The OS says so through
+// NtQueryInformationFile's FileModeInformation (ntdll, always loaded; found by name, so no import is added). A handle
+// that is not a file (a console) cannot be asked, and is not overlapped.
+bool is_overlapped(HANDLE h) {
+    struct IoStatus {
+        void* pointer;
+        ULONG_PTR information;
+    };
+    using Query = LONG(WINAPI*)(HANDLE, IoStatus*, void*, ULONG, int);
+    static const Query query = [] {
+        Query q = nullptr;
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        FARPROC found = ntdll != nullptr ? GetProcAddress(ntdll, "NtQueryInformationFile") : nullptr;
+        static_assert(sizeof found == sizeof q, "function pointers of one size");
+        if (found != nullptr) std::memcpy(&q, &found, sizeof q);
+        return q;
+    }();
+    if (query == nullptr) return false;
+    IoStatus io = {};
+    ULONG mode = 0;
+    const int file_mode_information = 16;
+    if (query(h, &io, &mode, sizeof mode, file_mode_information) < 0) return false;
+    const ULONG synchronous = 0x10 | 0x20;  // FILE_SYNCHRONOUS_IO_ALERT, FILE_SYNCHRONOUS_IO_NONALERT
+    return (mode & synchronous) == 0;
+}
+
 // Flushes the directory `path` is in: opened with backup semantics, FlushFileBuffers commits NTFS's log, the entries
 // in it.
 Status flush_parent(const std::string& call, const std::wstring& path) {
@@ -245,14 +278,26 @@ Status durable_make_directory(const std::string& path) {
     const std::string call = "durable_make_directory " + path;
     std::wstring wpath;
     if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a directory path");
-    while (wpath.size() > 1 && (wpath.back() == L'/' || wpath.back() == L'\\')) wpath.pop_back();
+    while (wpath.size() > 1 && !internal::is_win_root(wpath) && (wpath.back() == L'/' || wpath.back() == L'\\')) {
+        wpath.pop_back();
+    }
+    if (internal::is_win_root(wpath)) {
+        return is_directory(wpath) ? Status{} : refuse(Code::not_found, 0, call + ": no such root directory");
+    }
+    bool existed = false;
     if (!CreateDirectoryW(wpath.c_str(), nullptr)) {
         DWORD err = GetLastError();
-        if (err != ERROR_ALREADY_EXISTS) return refuse(code_for(err), err, call + ": CreateDirectory");
-        if (!is_directory(wpath)) return refuse(Code::exists, 0, call + ": something that is not a directory is there");
+        if (err == ERROR_ALREADY_EXISTS || (err == ERROR_ACCESS_DENIED && is_directory(wpath))) {
+            if (!is_directory(wpath)) return refuse(Code::exists, 0, call + ": something that is not a directory is there");
+            existed = true;
+        } else {
+            return refuse(code_for(err), err, call + ": CreateDirectory");
+        }
     }
-    // Found or made, the parent is flushed: one that died between making it and this flush left the entry unflushed.
-    return internal::flush_parent(call, wpath);
+    // Found or made, the parent is flushed; if it already existed under a read-only parent, FlushFileBuffers denies GENERIC_WRITE.
+    Status s = internal::flush_parent(call, wpath);
+    if (!s.ok() && existed && s.os_error == ERROR_ACCESS_DENIED) return Status{};
+    return s;
 }
 
 Status read_file(const std::string& path, std::size_t limit, std::string& out) {
@@ -380,34 +425,6 @@ bool absolute(const std::string& p) {
 // The child is created suspended, put in a job object of its own (which kills every process in it when the job is
 // closed), and only then started, so nothing it starts escapes the group. It inherits exactly the handles named:
 // inheritable copies listed in PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
-namespace {
-// Whether a handle was opened for overlapped I/O: a child's C runtime reads and writes its standard handles with no
-// OVERLAPPED, which on an overlapped handle can report a wrong count, so spawn refuses one. The OS says so through
-// NtQueryInformationFile's FileModeInformation (ntdll, always loaded; found by name, so no import is added). A handle
-// that is not a file (a console) cannot be asked, and is not overlapped.
-bool is_overlapped(HANDLE h) {
-    struct IoStatus {
-        void* pointer;
-        ULONG_PTR information;
-    };
-    using Query = LONG(WINAPI*)(HANDLE, IoStatus*, void*, ULONG, int);
-    static const Query query = [] {
-        Query q = nullptr;
-        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        FARPROC found = ntdll != nullptr ? GetProcAddress(ntdll, "NtQueryInformationFile") : nullptr;
-        static_assert(sizeof found == sizeof q, "function pointers of one size");
-        if (found != nullptr) std::memcpy(&q, &found, sizeof q);
-        return q;
-    }();
-    if (query == nullptr) return false;
-    IoStatus io = {};
-    ULONG mode = 0;
-    const int file_mode_information = 16;
-    if (query(h, &io, &mode, sizeof mode, file_mode_information) < 0) return false;
-    const ULONG synchronous = 0x10 | 0x20;  // FILE_SYNCHRONOUS_IO_ALERT, FILE_SYNCHRONOUS_IO_NONALERT
-    return (mode & synchronous) == 0;
-}
-}  // namespace
 
 Status Process::spawn(const SpawnOptions& options, Process& out) {
     const std::string call = "spawn " + (options.argv.empty() ? std::string("(nothing)") : options.argv[0]);
@@ -452,7 +469,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
             return refuse(Code::invalid, GetLastError(), call + ": descriptor " + std::to_string(target) + " is given no open handle");
         }
         copies.emplace_back(as_native(copy));
-        if (is_overlapped(copy)) {
+        if (internal::is_overlapped(copy)) {
             return refuse(Code::invalid, 0, call + ": descriptor " + std::to_string(target) +
                                                 " is an overlapped handle (a child's runtime needs a synchronous one: local_pair's b)");
         }
@@ -617,7 +634,11 @@ native_handle standard_handle(int which) {
     static const DWORD ids[] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
     if (which < 0 || which > 2) return invalid_handle;
     HANDLE h = GetStdHandle(ids[which]);
-    return h == INVALID_HANDLE_VALUE ? invalid_handle : as_native(h);
+    DWORD info = 0;
+    if (h == nullptr || h == INVALID_HANDLE_VALUE || !GetHandleInformation(h, &info) || internal::is_overlapped(h)) {
+        return invalid_handle;
+    }
+    return as_native(h);
 }
 
 // ---- Local connections: named pipes ----
