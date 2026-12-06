@@ -109,6 +109,12 @@ if(WIN32)
     target_link_libraries(nexus_core_link PUBLIC ws2_32)
 endif()
 
+# ---- Layer 5: held processes ----
+
+add_library(nexus_core_held STATIC held/held.h held/held.cpp)
+target_link_libraries(nexus_core_held PUBLIC nexus_core_boot)
+target_compile_options(nexus_core_held PRIVATE ${core_warnings})
+
 # Every library core links, by platform. Anything else, and Prax above all, fails the build.
 include(cmake/core_inputs.cmake)
 core_check_link_libraries(nexus_core_platform)
@@ -117,10 +123,11 @@ core_check_link_libraries(nexus_core_record)
 core_check_link_libraries(nexus_core_bearssl)
 core_check_link_libraries(nexus_core_crypto)
 core_check_link_libraries(nexus_core_link)
+core_check_link_libraries(nexus_core_held)
 
 # The probe: one program that calls every part of core, so the libraries it loads are core's whole closure.
 add_executable(nexus_core_probe tests/probe.cpp)
-target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot nexus_core_record nexus_core_link)
+target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
 core_add_inputs_check(nexus_core_probe)
 
