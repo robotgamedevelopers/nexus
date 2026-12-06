@@ -1,0 +1,60 @@
+// nexus core, layer 3: core record and core config (docs/design/nexus-2.md, "Core record").
+// Plain C++17 over layer 1 (platform/platform.h) and schema's generated C++17 variable tables
+// (core/schema/CoreRecord.schema, checked in under core/gen/). Held to its rules by
+// core/models/CoreRecord.tla and bound to it by core/tests/record_walk.cpp (CoreRecordTrace.tla).
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+#include "platform/platform.h"
+
+namespace nexus::core::record {
+
+using platform::Status;
+inline constexpr std::uint16_t format_major = 1, format_minor = 0;
+inline constexpr std::size_t max_record_bytes = std::size_t(16) << 20, max_handover_bytes = std::size_t(4) << 20,
+                             max_config_bytes = std::size_t(64) << 10;
+
+struct BuildInfo {
+    std::string id, path; std::uint32_t iface_major = 0, iface_minor = 0;
+    std::uint64_t store_version = 0, min_store_version = 0;
+};
+struct ShunEntry { std::string id, reason; std::int64_t at_ms = 0; std::uint32_t count = 1; };
+struct Probation { bool active = false; BuildInfo candidate; std::int64_t started_at_ms = 0, deadline_ms = 0; std::string previous_last_good; };
+struct HeldProcess { std::string id, kind, tag; std::uint64_t pid = 0, start_token = 0, generation = 0; std::vector<std::uint8_t> metadata; };
+struct CoreRecord { BuildInfo last_good; std::vector<ShunEntry> shun; Probation probation; std::vector<HeldProcess> held_processes; bool has_handover = false; std::vector<std::uint8_t> handover; };
+struct LoadInfo { bool found = false; std::uint16_t major = 0, minor = 0; std::int32_t unknown_fields = 0; };
+struct WriteOptions { int stop_after_step = 0; void (*step_seen)(int, void*) = nullptr; void* step_context = nullptr; };
+struct Config {
+    bool found = false; std::size_t unknown_keys = 0;
+    std::int64_t first_start_deadline_ms = 60000, first_start_poll_ms = 100, probation_ms = 120000;
+    std::string rescue_cli_path;
+};
+
+// Pure validation, state transitions, and versioned envelope + schema wire codec.
+Status validate(const CoreRecord& rec);
+bool is_shunned(const CoreRecord& rec, const std::string& id);
+Status set_last_good(CoreRecord& rec, const BuildInfo& build);
+Status begin_probation(CoreRecord& rec, const BuildInfo& candidate, std::int64_t started_at_ms, std::int64_t deadline_ms);
+Status commit_probation(CoreRecord& rec);
+Status rollback_probation(CoreRecord& rec, const std::string& reason, std::int64_t at_ms);
+Status shun_build(CoreRecord& rec, const std::string& id, const std::string& reason, std::int64_t at_ms);
+Status unshun_build(CoreRecord& rec, const std::string& id);
+Status upsert_held(CoreRecord& rec, const HeldProcess& proc);
+Status remove_held(CoreRecord& rec, const std::string& id);
+Status set_handover(CoreRecord& rec, const std::vector<std::uint8_t>& bytes);
+bool take_handover(CoreRecord& rec, std::vector<std::uint8_t>& out);
+Status encode(const CoreRecord& rec, std::string& out);
+Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info = nullptr);
+
+// Locked atomic disk persistence (`<root>/record`, `<root>/record.lock`) and plain `key value` config (`<root>/config`).
+Status load(const std::string& root, CoreRecord& out, LoadInfo* info = nullptr, bool allow_missing = false);
+Status save(const std::string& root, const CoreRecord& rec, const WriteOptions& opts = {});
+Status update(const std::string& root, const std::function<Status(CoreRecord&)>& fn, const WriteOptions& opts = {});
+Status parse_config(const std::string& text, const std::string& source, Config& out);
+Status load_config(const std::string& root, Config& out);
+
+}  // namespace nexus::core::record
