@@ -35,6 +35,7 @@ public:
     std::set<supervisor::PairId> lent;
     supervisor::PairId active = 0;
     int drops = 0;
+    bool fail_activate = false;
 
     std::vector<std::string> list_held() const override { return ids; }
     platform::Status lend_to(supervisor::PairId pair) override {
@@ -42,6 +43,9 @@ public:
         return platform::Status{};
     }
     platform::Status activate(supervisor::PairId pair) override {
+        if (fail_activate) {
+            return platform::Status{Code::os, 0, "injected activate refusal"};
+        }
         if (lent.count(pair) == 0) ++drops;
         active = pair;
         return platform::Status{};
@@ -996,5 +1000,71 @@ int main() {
     test_large_handover_round_trip();
     test_headless_and_asleep_frame_fallback();
     test_candidate_handover_isolated_until_promotion();
+
+    // Checked-Status bug fixes:
+    // 1) rollback_to returns save failure and preserves rescue state;
+    // 2) held_.activate failure at ready_to_switch refuses swap BEFORE switching presentation;
+    // 3) fail_checking_candidate save failure enters Rescue instead of leaving stale probation on disk.
+    {
+        struct FaultyStore : public supervisor::RecordStore {
+            supervisor::FileRecordStore inner;
+            bool fail_next_save = false;
+            explicit FaultyStore(const std::string& root) : inner(root) {}
+            platform::Status load(supervisor::SupervisorRecord& out) override { return inner.load(out); }
+            platform::Status save(const supervisor::SupervisorRecord& rec) override {
+                if (fail_next_save) {
+                    fail_next_save = false;
+                    return platform::Status{Code::os, 0, "injected save failure"};
+                }
+                return inner.save(rec);
+            }
+        };
+
+        const std::string root = fs::absolute("t_nodiscard_fixes").string();
+        fs::remove_all(root);
+        FakeClock clk;
+        FaultyStore fstore(root);
+        FakeHeldHost fheld;
+        FakePeer fpeer;
+        supervisor::Options opts;
+        supervisor::Supervisor s_init(root, fstore, fheld, fpeer, clk, opts);
+        std::string b_base, b_bad;
+        CHECK_OK(s_init.place(make_pkg("nd_base"), b_base));
+        CHECK_OK(s_init.place(make_pkg("nd_bad"), b_bad));
+        supervisor::SupervisorRecord init_rec;
+        init_rec.last_good = b_base;
+        CHECK_OK(fstore.save(init_rec));
+
+        supervisor::Supervisor sup(root, fstore, fheld, fpeer, clk, opts);
+        CHECK_OK(sup.start());
+        const supervisor::PairId lgp = sup.snapshot().last_good_pair;
+        fpeer.pass_check(lgp, 100);
+        CHECK_OK(sup.step());
+        sup.on_frame_tick();
+        CHECK(sup.snapshot().phase == supervisor::Phase::running);
+
+        // Held activate refusal at ready_to_switch must keep last_good presented & shun candidate.
+        CHECK_OK(sup.swap(b_bad));
+        const supervisor::PairId cpair = sup.snapshot().candidate_pair;
+        fpeer.pass_check(cpair, 200);
+        CHECK_OK(sup.step());
+        CHECK(sup.snapshot().phase == supervisor::Phase::ready_to_switch);
+        const int switches_before = fpeer.switch_count;
+        fheld.fail_activate = true;
+        sup.on_frame_tick();
+        fheld.fail_activate = false;
+        CHECK(sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(fpeer.switch_count == switches_before);
+        CHECK(fpeer.presented_surface == 100);
+        CHECK(sup.is_shunned(b_bad));
+
+        // rollback_to save failure must fail transactionally without clearing rescue_reason.
+        CHECK_OK(sup.enter_rescue("rescue before rollback save fail"));
+        CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+        fstore.fail_next_save = true;
+        CHECK_REFUSED(sup.rollback_to(b_base), Code::os);
+        CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+        CHECK(!sup.snapshot().rescue_reason.empty());
+    }
     return check::finish("core_supervisor_test");
 }

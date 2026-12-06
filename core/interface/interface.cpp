@@ -8,7 +8,17 @@
 #include <cstring>
 #include <limits>
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#define NEXUS_PUSH_GEN_SWITCH __pragma(warning(push)) __pragma(warning(disable : 4061 4062))
+#define NEXUS_POP_GEN_SWITCH __pragma(warning(pop))
+#else
+#define NEXUS_PUSH_GEN_SWITCH _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wswitch-enum\"")
+#define NEXUS_POP_GEN_SWITCH _Pragma("GCC diagnostic pop")
+#endif
+
+NEXUS_PUSH_GEN_SWITCH
 #include "gen/CoreTable.h"
+NEXUS_POP_GEN_SWITCH
 
 namespace nexus::core::interface {
 
@@ -170,6 +180,8 @@ struct WireScratch {
 
 WireScratch& wire_scratch() { thread_local WireScratch s; return s; }
 
+// Generated CoreTable.h union serialization checks != BodyType::None before switching on body.type.
+NEXUS_PUSH_GEN_SWITCH
 template <typename Builder, typename MeasureFn, typename SaveFn>
 Status save_table(const Builder& b, MeasureFn measure, SaveFn save, std::size_t limit, std::vector<std::uint8_t>& out,
                   const char* label) {
@@ -182,6 +194,20 @@ Status save_table(const Builder& b, MeasureFn measure, SaveFn save, std::size_t 
     if (save(b, out.data(), need) != need) return refuse(Code::invalid, std::string(label) + ": save failed");
     return Status{};
 }
+Status save_packet_table(const wire::PacketBuilder& b, std::size_t limit, std::vector<std::uint8_t>& out) {
+    return save_table(
+        b, [](const wire::PacketBuilder& x) { return wire::PacketMeasure(x); },
+        [](const wire::PacketBuilder& x, std::uint8_t* p, std::int64_t n) { return wire::PacketSave(x, p, n); },
+        limit, out, "encode_message");
+}
+const wire::Packet* load_packet_table(const std::uint8_t* bytes, std::size_t size, std::vector<std::uint8_t>& region,
+                                      wire::TableReport& report) {
+    const std::int64_t need = wire::PacketLoadMeasure(bytes, static_cast<std::int64_t>(size));
+    if (need <= 0) return nullptr;
+    region.resize(static_cast<std::size_t>(need));
+    return wire::PacketLoad(region.data(), need, bytes, static_cast<std::int64_t>(size), &report);
+}
+NEXUS_POP_GEN_SWITCH
 
 Status decode_packet_into(const void* data, std::size_t size, std::vector<std::uint8_t>& scratch_reg, Message& out) {
     out = Message{};
@@ -198,6 +224,7 @@ Status decode_packet_into(const void* data, std::size_t size, std::vector<std::u
     const wire::Body& body = pkt->body;
     Decoder dec;
     switch (body.type) {
+        case wire::BodyType::None: dec.ok = false; break;
         case wire::BodyType::Hello: out.kind = MessageKind::hello; map_hello(dec, out.hello, body.hello); break;
         case wire::BodyType::HelloReply: out.kind = MessageKind::hello_reply; map_hello_reply(dec, out.hello_reply, body.hello_reply); break;
         case wire::BodyType::Ready: out.kind = MessageKind::ready; map_ready(dec, out.ready, body.ready); break;
@@ -300,16 +327,31 @@ Status pump_bytes(const Handle& c, std::vector<std::uint8_t>& buf, std::size_t w
 std::uint64_t schema_build() { return wire::BuildVersion; }
 
 const char* kind_name(MessageKind kind) {
-    static const char* const names[] = {"unknown", "hello", "hello_reply", "ready", "heartbeat", "handover", "channel",
-                                        "process_request", "process_notice", "frame_tick", "surface", "input"};
-    const auto i = static_cast<std::size_t>(kind);
-    return i >= 1 && i < sizeof names / sizeof names[0] ? names[i] : "unknown";
+    switch (kind) {
+        case MessageKind::hello: return "hello";
+        case MessageKind::hello_reply: return "hello_reply";
+        case MessageKind::ready: return "ready";
+        case MessageKind::heartbeat: return "heartbeat";
+        case MessageKind::handover: return "handover";
+        case MessageKind::channel: return "channel";
+        case MessageKind::process_request: return "process_request";
+        case MessageKind::process_notice: return "process_notice";
+        case MessageKind::frame_tick: return "frame_tick";
+        case MessageKind::surface: return "surface";
+        case MessageKind::input: return "input";
+    }
+    return "unknown";
 }
 
 const char* phase_name(Phase phase) {
-    static const char* const names[] = {"unknown", "awaiting_hello", "accepted", "ready", "refused", "closed"};
-    const auto i = static_cast<std::size_t>(phase);
-    return i >= 1 && i < sizeof names / sizeof names[0] ? names[i] : "unknown";
+    switch (phase) {
+        case Phase::awaiting_hello: return "awaiting_hello";
+        case Phase::accepted: return "accepted";
+        case Phase::ready: return "ready";
+        case Phase::refused: return "refused";
+        case Phase::closed: return "closed";
+    }
+    return "unknown";
 }
 
 bool valid_rescue_chord(const RescueChord& r) { return r.key_code != 0 || r.key_sym != 0; }
@@ -399,10 +441,7 @@ Status encode_message(const Message& m, std::size_t max_frame_bytes, std::vector
         case MessageKind::input: body.type = wire::BodyType::Input; body.input = {}; map_input(enc, m.input, body.input); break;
         default: enc.ok = false; break;
     }
-    Status st = !enc.ok ? refuse(Code::invalid, "encode_message: invalid field value") : save_table(
-        b, [](const wire::PacketBuilder& x) { return wire::PacketMeasure(x); },
-        [](const wire::PacketBuilder& x, std::uint8_t* p, std::int64_t n) { return wire::PacketSave(x, p, n); },
-        max_frame_bytes, out, "encode_message");
+    Status st = !enc.ok ? refuse(Code::invalid, "encode_message: invalid field value") : save_packet_table(b, max_frame_bytes, out);
     sc.trim(b);
     return st;
 }

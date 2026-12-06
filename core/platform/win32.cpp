@@ -965,9 +965,9 @@ Process::~Process() { drop(); }
 
 void Process::drop() {
     if (running()) {
-        kill_group();
+        (void)kill_group();  // best-effort cleanup in destructor/drop
         ExitStatus ignored;
-        wait(ignored);
+        (void)wait(ignored);
     }
     job_.reset();  // kills whatever is left in the group
     process_.reset();

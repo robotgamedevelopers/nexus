@@ -24,7 +24,7 @@ inline int run(int argc, char** argv) {
     const std::string root = argv[2], id = argv[3];
     if (std::filesystem::exists(root + "/cores/" + id + "/good")) return 0;
     std::string plan;
-    nexus::core::platform::read_file(root + "/plan", 64, plan);
+    if (!nexus::core::platform::read_file(root + "/plan", 64, plan).ok()) plan.clear();
     if (plan == "good") {
         // When driven by boot_walk.cpp, wait until Recorder has recorded Step::spawnfirst before writing `good`.
         if (std::filesystem::exists(root + "/walk_gate")) {

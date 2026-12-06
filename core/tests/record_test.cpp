@@ -41,7 +41,7 @@ void phase(const char* name) {
 
 std::string read_raw(const std::string& path) {
     std::string out;
-    platform::read_file(path, 1 << 24, out);
+    if (!platform::read_file(path, 1 << 24, out).ok()) out.clear();
     return out;
 }
 

@@ -144,3 +144,28 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         -P "${CMAKE_CURRENT_SOURCE_DIR}/macos_signing_check.cmake")
     set_tests_properties(core_macos_signing_check PROPERTIES LABELS unit TIMEOUT 60)
 endif()
+
+# Compile-time smart-C++ safety gates: verify ignoring a [[nodiscard]] Status or omitting an enum case refuses to build.
+add_library(core_nodiscard_planted_obj OBJECT EXCLUDE_FROM_ALL planted_nodiscard.cpp)
+target_include_directories(core_nodiscard_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(core_nodiscard_planted_obj PRIVATE ${core_warnings})
+target_compile_features(core_nodiscard_planted_obj PRIVATE cxx_std_17)
+
+add_library(core_switch_enum_planted_obj OBJECT EXCLUDE_FROM_ALL planted_switch_enum.cpp)
+target_include_directories(core_switch_enum_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(core_switch_enum_planted_obj PRIVATE ${core_warnings})
+target_compile_features(core_switch_enum_planted_obj PRIVATE cxx_std_17)
+
+set(planted_config_arg)
+if(CMAKE_CONFIGURATION_TYPES)
+    set(planted_config_arg --config $<CONFIG>)
+endif()
+set(expect_switch_msg "switch-enum")
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(expect_switch_msg "C4061")
+endif()
+core_check_test(core_nodiscard_planted "nodiscard"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_nodiscard_planted_obj ${planted_config_arg})
+core_check_test(core_switch_enum_planted "${expect_switch_msg}"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_switch_enum_planted_obj ${planted_config_arg})
+set_tests_properties(core_nodiscard_planted core_switch_enum_planted PROPERTIES RESOURCE_LOCK core_planted_build)

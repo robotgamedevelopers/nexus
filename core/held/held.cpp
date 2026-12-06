@@ -80,7 +80,7 @@ Status build_environment(bool inherit, const std::vector<std::string>& overrides
 
 }  // namespace
 
-Manager::~Manager() { shutdown(); }
+Manager::~Manager() { (void)shutdown(); }  // best-effort destructor cleanup
 
 Manager::Entry* Manager::find(HeldId id) {
     for (Entry& e : entries_) if (e.record.id == id) return &e;
@@ -277,9 +277,9 @@ Status Manager::spawn(SpawnRequest& request, HeldInfo& out) {
     entry.channels = std::move(core_channels);
     entry.process = std::move(process);
     if (!(s = persist(entry)).ok()) {
-        entry.process.kill_group();
+        (void)entry.process.kill_group();  // best-effort rollback on persist failure
         ExitStatus ignored;
-        entry.process.wait(ignored);
+        (void)entry.process.wait(ignored);
         entry.channels.clear();
         return s;
     }

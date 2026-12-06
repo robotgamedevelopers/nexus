@@ -143,7 +143,7 @@ int run_held_child(int argc, char** argv) {
         std::string id;
         Status s = held::install(argv[3], argv[4], id, argc > 5 ? &t : nullptr);
         const char res = s.ok() ? 'A' : (s.code == Code::invalid ? 'R' : 'E');
-        platform::write_all(conn, &res, 1);
+        if (!platform::write_all(conn, &res, 1).ok()) return 4;
         conn.reset();
         return s.ok() ? 0 : 3;
     }

@@ -27,17 +27,18 @@ int probe_crypto() {
     const std::uint8_t n[12] = {};
     std::uint8_t buf[16] = {};
     std::uint8_t tag[16] = {};
-    aes.init(k, sizeof(k));
-    aes.encrypt_block(buf, buf);
-    aes.decrypt_block(buf, buf);
-    ocb.init(k, sizeof(k));
-    ocb.seal(n, nullptr, 0, buf, 16, buf, tag);
-    ocb.open(n, nullptr, 0, buf, 16, tag, buf);
-    session.init(k, sizeof(k));
+    // Symbol-retention probe only; results intentionally discarded.
+    (void)aes.init(k, sizeof(k));
+    (void)aes.encrypt_block(buf, buf);
+    (void)aes.decrypt_block(buf, buf);
+    (void)ocb.init(k, sizeof(k));
+    (void)ocb.seal(n, nullptr, 0, buf, 16, buf, tag);
+    (void)ocb.open(n, nullptr, 0, buf, 16, tag, buf);
+    (void)session.init(k, sizeof(k));
     std::vector<std::uint8_t> pkt;
     std::uint64_t seq = 0;
-    session.seal_mosh(1, buf, 16, pkt);
-    session.open_mosh(pkt.data(), pkt.size(), seq, pkt);
+    (void)session.seal_mosh(1, buf, 16, pkt);
+    (void)session.open_mosh(pkt.data(), pkt.size(), seq, pkt);
     return 0;
 }
 
@@ -132,14 +133,15 @@ int main(int argc, char**) {
         Listener listener;
         ExitStatus status;
         bool ended = false;
-        process.poll(ended, status);
-        process.kill_group();
-        process.wait(status);
+        // Symbol-retention probe on unspawned/unconnected objects; results intentionally discarded.
+        (void)process.poll(ended, status);
+        (void)process.kill_group();
+        (void)process.wait(status);
         Handle h;
-        listener.accept(h);
+        (void)listener.accept(h);
         nexus::core::boot::system_clock().now_ms();
         nexus::core::record::CoreRecord rec;
-        nexus::core::record::validate(rec);
+        (void)nexus::core::record::validate(rec);
         nexus::core::link::UdpSocket sock;
         (void)sock.open_client();
         nexus::core::link::Endpoint ep{"127.0.0.1", 1};
@@ -151,22 +153,22 @@ int main(int argc, char**) {
         sock.close();
         nexus::core::held::Manager manager;
         nexus::core::held::Epoch ep_held = 0;
-        manager.open();
-        manager.begin_app(ep_held);
-        manager.shutdown();
+        (void)manager.open();
+        (void)manager.begin_app(ep_held);
+        (void)manager.shutdown();
         iface::Session session(iface::Role::core);
         iface::Message msg;
-        session.send(h, msg);
-        session.recv(h, msg);
+        (void)session.send(h, msg);
+        (void)session.recv(h, msg);
         iface::Hello hello;
-        session.accept_hello(h, hello);
-        session.client_handshake(h, hello);
+        (void)session.accept_hello(h, hello);
+        (void)session.client_handshake(h, hello);
         nexus::core::supervisor::FileRecordStore store(".");
         ProbeHeld held;
         ProbePeer peer;
         nexus::core::supervisor::Supervisor sup(".", store, held, peer, nexus::core::boot::system_clock());
-        sup.start();
-        sup.step();
+        (void)sup.start();
+        (void)sup.step();
         sup.on_frame_tick();
         sup.snapshot();
     }

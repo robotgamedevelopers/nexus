@@ -366,7 +366,7 @@ int main(int argc, char** argv) {
 
         if (cur == "alive") {
             if (choice == 0 && !s.signaled_exit) {
-                platform::write_all(s.ctl, "Q", 1);
+                if (!(ls = platform::write_all(s.ctl, "Q", 1)).ok()) return fail("write Q", ls);
                 s.ctl.reset();
                 s.signaled_exit = true;
             } else if (choice == 1 && !s.signaled_exit) {
@@ -469,7 +469,7 @@ int main(int argc, char** argv) {
         sl.ctl.reset();
         sl.lent_handles.clear();
     }
-    manager.shutdown();
+    if (!(ls = manager.shutdown()).ok()) return fail("shutdown", ls);
     ctl_listener.close();
     fs::remove_all("w");
 #if !defined(_WIN32)

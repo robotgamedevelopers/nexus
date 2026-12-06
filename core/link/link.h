@@ -24,7 +24,7 @@ inline constexpr std::size_t kDefaultMaxFragmentPayload = 1100, kMaxInstructionB
 
 enum class Code { ok, invalid, not_found, busy, timeout, closed, protocol, auth_failed, replay, nonce_exhausted, os };
 
-struct Status {
+struct [[nodiscard]] Status {
     Code code = Code::ok;
     int os_error = 0;
     std::string what;

@@ -30,7 +30,7 @@ enum class Code {
     limit_exceeded,  // stateful session reached 2^47 encrypted blocks (RFC 7253 / Mosh birthday bound)
 };
 
-struct Status {
+struct [[nodiscard]] Status {
     Code code = Code::ok;
     std::string what;
     bool ok() const noexcept { return code == Code::ok; }
