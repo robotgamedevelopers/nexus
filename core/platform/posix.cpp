@@ -70,7 +70,8 @@ Code code_for(int err) {
         case ENOTDIR: return Code::not_found;
         case ENAMETOOLONG: return Code::too_long;
         case EEXIST: return Code::exists;
-        case EISDIR: return Code::invalid;
+        case EISDIR:
+        case ELOOP: return Code::invalid;
         case EPIPE:
         case ECONNRESET: return Code::closed;
         default: return Code::os;
@@ -128,26 +129,37 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     const std::string call = "durable_replace " + path;
     if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
     struct stat st;
-    if (::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) return refuse(Code::invalid, 0, call + ": a directory");
-    // Each step, once done, is told to `seen` (the model walk's record of what the code did), then stopped after if asked.
+    if (::lstat(path.c_str(), &st) == 0 && !S_ISREG(st.st_mode)) {
+        return refuse(Code::invalid, 0, call + (S_ISDIR(st.st_mode) ? ": a directory" : ": not a regular file"));
+    }
     auto reached = [&](int step) {
         if (seen != nullptr) seen(step, context);
         return stop_after == step;
     };
     auto stopped = [&](int step) { return refuse(Code::os, 0, call + ": stopped after step " + std::to_string(step)); };
     const std::string temp = temp_path(path);
-
-    const mode_t mode = executable ? 0700 : 0600;
-    ::unlink(temp.c_str());
-    int fd = open_eintr(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
-    if (fd < 0 && (errno == EEXIST || errno == EISDIR)) {
-        struct stat lst{};
-        if (::lstat(temp.c_str(), &lst) == 0 && S_ISDIR(lst.st_mode) && ::rmdir(temp.c_str()) == 0) {
-            fd = open_eintr(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+    struct stat tst;
+    if (::lstat(temp.c_str(), &tst) == 0) {
+        if (S_ISDIR(tst.st_mode)) {
+            if (::rmdir(temp.c_str()) != 0) return refuse(Code::exists, errno, call + ": unsafe temporary directory " + temp);
+        } else if (!S_ISREG(tst.st_mode) || tst.st_nlink != 1) {
+            return refuse(Code::exists, 0, call + ": unsafe temporary path " + temp);
+        } else {
+            ::unlink(temp.c_str());
         }
     }
-    if (fd < 0) return from_errno(call + ": open " + temp);
+
+    const mode_t mode = executable ? 0700 : 0600;
+    int fd = open_eintr(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, mode);
+    if (fd < 0) {
+        if (errno == ENXIO) return refuse(Code::invalid, ENXIO, call + ": temporary path is a FIFO/device");
+        return from_errno(call + ": open " + temp);
+    }
     Handle file(fd);
+    if (::fstat(fd, &tst) != 0 || !S_ISREG(tst.st_mode) || tst.st_nlink != 1) {
+        file.reset();
+        return refuse(Code::invalid, 0, call + ": temporary path is not an exclusive regular file");
+    }
     // A leftover temporary keeps the mode it was made with; the replace gives the one asked for.
     int chmod_rc;
     while ((chmod_rc = ::fchmod(fd, mode)) != 0 && errno == EINTR) {}
@@ -193,7 +205,7 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     if (reached(rename_temp)) return stopped(rename_temp);
     // The rename is in the directory; until the directory is flushed a power loss can undo it.
     const std::string dir = directory_of(path);
-    int dfd = open_eintr(dir.c_str(), O_RDONLY | O_CLOEXEC);
+    int dfd = open_eintr(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dfd < 0) return from_errno(call + ": open directory " + dir);
     Handle directory(dfd);
     if (sync_fd(dfd) != 0) return from_errno(call + ": fsync directory " + dir);
@@ -212,13 +224,13 @@ Status durable_make_directory(const std::string& path) {
         int err = errno;
         struct stat st;
         if (err != EEXIST) return refuse(code_for(err), err, call + ": mkdir");
-        if (::stat(trimmed.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+        if (::lstat(trimmed.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
             return refuse(Code::exists, 0, call + ": something that is not a directory is there");
         }
     }
     // Found or made, the parent is flushed: one that died between its mkdir and this flush left the entry in memory only.
     const std::string parent = directory_of(trimmed);
-    int dfd = open_eintr(parent.c_str(), O_RDONLY | O_CLOEXEC);
+    int dfd = open_eintr(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dfd < 0) return from_errno(call + ": open directory " + parent);
     Handle directory(dfd);
     if (sync_fd(dfd) != 0) return from_errno(call + ": fsync directory " + parent);
@@ -228,12 +240,14 @@ Status durable_make_directory(const std::string& path) {
 Status read_file(const std::string& path, std::size_t limit, std::string& out) {
     const std::string call = "read_file " + path;
     if (path.empty() || has_nul(path)) return refuse(Code::invalid, 0, call + ": not a file path");
-    int fd = open_eintr(path.c_str(), O_RDONLY | O_CLOEXEC);
+    int fd = open_eintr(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return from_errno(call);
     Handle file(fd);
     struct stat st;
     if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
-    if (S_ISDIR(st.st_mode)) return refuse(Code::invalid, 0, call + ": a directory");
+    if (!S_ISREG(st.st_mode)) {
+        return refuse(Code::invalid, 0, call + (S_ISDIR(st.st_mode) ? ": a directory" : ": not a regular file"));
+    }
     std::string bytes;
     char buffer[65536];
     for (;;) {
@@ -518,9 +532,16 @@ Status open_spare_handle(Handle& out) {
 Status Lock::try_acquire(const std::string& path, Lock& out) {
     const std::string call = "lock " + path;
     if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
-    int fd = open_eintr(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    struct stat lst;
+    if (::lstat(path.c_str(), &lst) == 0 && (!S_ISREG(lst.st_mode) || lst.st_nlink != 1)) {
+        return refuse(Code::invalid, 0, call + ": lock path is not an exclusive regular file");
+    }
+    int fd = open_eintr(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     if (fd < 0) return from_errno(call);
     Handle file(fd);
+    if (::fstat(fd, &lst) != 0 || !S_ISREG(lst.st_mode) || lst.st_nlink != 1) {
+        return refuse(Code::invalid, 0, call + ": lock path is not an exclusive regular file");
+    }
     int flk;
     while ((flk = ::flock(fd, LOCK_EX | LOCK_NB)) != 0 && errno == EINTR) {}
     if (flk != 0) {

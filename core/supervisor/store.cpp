@@ -224,9 +224,11 @@ std::string FileRecordStore::app_dir(const std::string& build_id) const {
 }
 
 bool FileRecordStore::is_placed(const std::string& build_id) const {
-    return valid_build_id(build_id) && exists(app_dir(build_id) + "/placed") &&
-           exists(app_dir(build_id) + "/server") && exists(app_dir(build_id) + "/window") &&
-           exists(app_dir(build_id) + "/manifest");
+    std::string placed_bytes;
+    SchemaVersion ignored;
+    return valid_build_id(build_id) && read_file(app_dir(build_id) + "/placed", 128, placed_bytes).ok() &&
+           placed_bytes == build_id + "\n" && exists(app_dir(build_id) + "/server") &&
+           exists(app_dir(build_id) + "/window") && read_manifest_version(build_id, ignored).ok();
 }
 
 Status FileRecordStore::read_manifest_info(const std::string& build_id, ManifestInfo& out) const {
@@ -237,8 +239,11 @@ Status FileRecordStore::read_manifest_info(const std::string& build_id, Manifest
     std::string text;
     Status s = read_file(app_dir(build_id) + "/manifest", kMaxManifestBytes, text);
     if (!s.ok()) return s;
+    if (text.empty() || text.back() != '\n') {
+        return refuse(Code::invalid, "manifest " + build_id + ": truncated or missing newline");
+    }
     std::size_t start = 0;
-    bool saw_header = false, saw_schema = false;
+    bool saw_header = false, saw_hash = false, saw_schema = false, saw_sig = false;
     while (start <= text.size()) {
         std::size_t nl = text.find('\n', start);
         std::string line = nl == std::string::npos ? text.substr(start) : text.substr(start, nl - start);
@@ -250,6 +255,9 @@ Status FileRecordStore::read_manifest_info(const std::string& build_id, Manifest
                     return refuse(Code::invalid, "manifest " + build_id + ": bad header");
                 }
                 saw_header = true;
+            } else if (p.size() == 2 && p[0] == "hash") {
+                if (p[1] != build_id) return refuse(Code::invalid, "manifest " + build_id + ": hash mismatch");
+                saw_hash = true;
             } else if ((p.size() == 3 || p.size() == 4) && p[0] == "schema") {
                 if (!parse_u32(p[1], out.schema.major) || !parse_u32(p[2], out.schema.minor)) {
                     return refuse(Code::invalid, "manifest " + build_id + ": invalid schema version");
@@ -273,14 +281,17 @@ Status FileRecordStore::read_manifest_info(const std::string& build_id, Manifest
             } else if (p.size() >= 2 && p[0] == "signature") {
                 out.signature = line.substr(std::strlen("signature "));
                 if (out.signature == "-") out.signature.clear();
+                saw_sig = true;
+            } else {
+                return refuse(Code::invalid, "manifest " + build_id + ": unknown field");
             }
         }
         if (nl == std::string::npos) break;
         start = nl + 1;
     }
-    return (saw_header && saw_schema)
+    return (saw_header && saw_hash && saw_schema && saw_sig)
                ? Status{}
-               : refuse(Code::invalid, "manifest " + build_id + ": missing schema version");
+               : refuse(Code::invalid, "manifest " + build_id + ": truncated manifest");
 }
 
 Status FileRecordStore::read_manifest_version(const std::string& build_id, SchemaVersion& out) const {
@@ -429,7 +440,7 @@ Status place_package(const std::string& root, RecordStore& store, PackageVerifie
     if (!s.ok()) return s;
 
     const std::string dir = apps_root + "/" + out_id;
-    if (exists(dir + "/placed") && exists(dir + "/server") && exists(dir + "/window") && exists(dir + "/manifest")) {
+    if (FileRecordStore(root).is_placed(out_id)) {
         return Status{};
     }
 

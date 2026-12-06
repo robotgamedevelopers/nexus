@@ -39,6 +39,8 @@ core_test(core_held_test held_test.cpp functional nexus_core_held)
 core_test(core_supervisor_test supervisor_test.cpp unit nexus_core_supervisor)
 core_test(core_supervisor_functional_test supervisor_functional_test.cpp functional nexus_core_supervisor)
 core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
+core_test(core_fs_torture_test fs_torture_test.cpp functional nexus_core_supervisor)
+set_tests_properties(core_fs_torture_test PROPERTIES TIMEOUT 180)
 # The full-duplex, interface, concurrent AEAD, and loopback tests use threads.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)

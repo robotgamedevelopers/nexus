@@ -95,9 +95,20 @@ Status file_path(const std::string& call, const std::string& path, std::wstring&
     return Status{};
 }
 
+bool is_reparse(const std::wstring& path) {
+    DWORD a = GetFileAttributesW(path.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
 bool is_directory(const std::wstring& path) {
-    DWORD attributes = GetFileAttributesW(path.c_str());
-    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    DWORD a = GetFileAttributesW(path.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0 && (a & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+}
+
+bool is_regular_non_reparse(HANDLE h) {
+    BY_HANDLE_FILE_INFORMATION info = {};
+    return GetFileType(h) == FILE_TYPE_DISK && GetFileInformationByHandle(h, &info) != 0 &&
+           (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0;
 }
 
 // The user a process runs as (its token's TokenUser, which holds the SID), into `out`. False when the OS refuses.
@@ -273,10 +284,10 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     std::wstring wpath, wtemp;
     Status s = file_path(call, path, wpath);
     if (!s.ok()) return s;
-    if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
+    if (is_directory(wpath) || is_reparse(wpath)) return refuse(Code::invalid, 0, call + ": unsafe target");
     const std::string temp = temp_path(path);
     widen(temp, wtemp);
-    // Each step, once done, is told to `seen` (the model walk's record of what the code did), then stopped after if asked.
+    if (is_reparse(wtemp)) return refuse(Code::exists, 0, call + ": unsafe temporary path " + temp);
     auto reached = [&](int step) {
         if (seen != nullptr) seen(step, context);
         return stop_after == step;
@@ -293,8 +304,10 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
             DeleteFileW(wtemp.c_str());
         }
     }
-    Handle file(as_native(CreateFileW(wtemp.c_str(), GENERIC_WRITE, 0, owner.get(), CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)));
+    Handle file(as_native(CreateFileW(wtemp.c_str(), GENERIC_WRITE, 0, owner.get(), CREATE_NEW,
+                                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
     if (!file.valid()) return from_last(call + ": open " + temp);
+    if (!is_regular_non_reparse(as_handle(file.get()))) return refuse(Code::invalid, 0, call + ": not a regular file");
     if (reached(open_temp)) return stopped(open_temp);
     auto give_up = [&](const std::string& step) {
         Status r = from_last(call + ": " + step);
@@ -395,10 +408,11 @@ Status read_file(const std::string& path, std::size_t limit, std::string& out) {
     const std::string call = "read_file " + path;
     std::wstring wpath;
     if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a file path");
-    if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
+    if (is_directory(wpath) || is_reparse(wpath)) return refuse(Code::invalid, 0, call + ": unsafe path");
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
     if (!file.valid()) return from_last(call);
+    if (!is_regular_non_reparse(as_handle(file.get()))) return refuse(Code::invalid, 0, call + ": not a regular file");
     std::string bytes;
     char buffer[65536];
     for (;;) {
@@ -724,14 +738,16 @@ Status Lock::try_acquire(const std::string& path, Lock& out) {
     std::wstring wpath;
     Status s = file_path(call, path, wpath);
     if (!s.ok()) return s;
-    if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
+    if (is_directory(wpath) || is_reparse(wpath)) return refuse(Code::invalid, 0, call + ": unsafe lock path");
     // No FILE_SHARE_DELETE: while anyone has it open the file cannot be deleted or renamed away, so a second process
     // can never lock a new file at the same path (the "unlink" witness).
     OwnerOnly owner;
     if (owner.get() == nullptr) return from_last(call + ": owner security");
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                      owner.get(), OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)));
+                                      owner.get(), OPEN_ALWAYS,
+                                      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
     if (!file.valid()) return from_last(call);
+    if (!is_regular_non_reparse(as_handle(file.get()))) return refuse(Code::invalid, 0, call + ": lock path not regular");
     OVERLAPPED range = lock_range();
     if (!LockFileEx(as_handle(file.get()), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) {
         DWORD err = GetLastError();

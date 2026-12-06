@@ -50,6 +50,9 @@ bool probe_or(const std::string& path, Status& err) {
     std::string bytes;
     Status s = read_file(path, 0, bytes);
     if (s.ok() || s.code == Code::too_long) { err = Status{}; return true; }
+#if defined(ELOOP)
+    if (s.code == Code::invalid && s.os_error == ELOOP) { err = Status{}; return false; }
+#endif
     err = (s.code == Code::not_found) ? Status{} : std::move(s);
     return false;
 }
@@ -57,7 +60,7 @@ bool probe_or(const std::string& path, Status& err) {
 Status probe_good(const std::string& root, const std::string& id, bool& is_good) {
     is_good = false;
     Status s;
-    if (id.empty() || !probe_or(mark(root, id, "good"), s)) return s;
+    if (id.empty() || !probe_or(executable_of(root, id), s) || !probe_or(mark(root, id, "good"), s)) return s;
     bool has_refused = probe_or(mark(root, id, "refused"), s);
     if (s.ok()) is_good = !has_refused;
     return s;
@@ -252,9 +255,13 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     }
     bool current_refused = !current.empty() && probe_or(mark(root, current, "refused"), s);
     if (!s.ok()) return s;
-    if (current.empty() || current_refused) {
+    bool current_has_exe = !current.empty() && probe_or(executable_of(root, current), s);
+    if (!s.ok()) return s;
+    if (current.empty() || !current_has_exe || current_refused) {
         if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
-        return start_fallback(current.empty() ? "`current` names no build" : "current " + current + " is refused");
+        return start_fallback(current.empty() ? "`current` names no build"
+                                              : (!current_has_exe ? "current " + current + " is missing"
+                                                                  : "current " + current + " is refused"));
     }
     const bool current_tried = probe_or(mark(root, current, "tried"), s);
     if (!s.ok()) return s;
