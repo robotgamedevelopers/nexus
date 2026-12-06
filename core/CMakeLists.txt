@@ -67,16 +67,33 @@ add_library(nexus_core_held STATIC held/held.h held/held.cpp)
 target_link_libraries(nexus_core_held PUBLIC nexus_core_boot)
 target_compile_options(nexus_core_held PRIVATE ${core_warnings})
 
+# ---- Generated schema tables (core/schema/Core.schema -> core/gen/) ----
+
+add_library(nexus_core_schema STATIC gen/CoreTable.cpp gen/NexuscoreView.cpp)
+target_include_directories(nexus_core_schema PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/gen)
+target_compile_options(nexus_core_schema PRIVATE ${core_warnings})
+if(MSVC)
+    target_compile_options(nexus_core_schema PRIVATE /wd4305)
+endif()
+
+# ---- Layer 6: core/application interface ----
+
+add_library(nexus_core_interface STATIC interface/interface.h interface/interface.cpp)
+target_link_libraries(nexus_core_interface PUBLIC nexus_core_platform nexus_core_schema)
+target_compile_options(nexus_core_interface PRIVATE ${core_warnings})
+
 # Every library core links, by platform. Anything else, and Prax above all, fails the build.
 include(cmake/core_inputs.cmake)
 core_check_link_libraries(nexus_core_platform)
 core_check_link_libraries(nexus_core_boot)
 core_check_link_libraries(nexus_core_record)
 core_check_link_libraries(nexus_core_held)
+core_check_link_libraries(nexus_core_schema)
+core_check_link_libraries(nexus_core_interface)
 
 # The probe: one program that calls every part of core, so the libraries it loads are core's whole closure.
 add_executable(nexus_core_probe tests/probe.cpp)
-target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot nexus_core_record nexus_core_held)
+target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot nexus_core_record nexus_core_held nexus_core_interface)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
 core_add_inputs_check(nexus_core_probe)
 
