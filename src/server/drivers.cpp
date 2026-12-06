@@ -2433,14 +2433,19 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         if (const auto* house = std::get_if<driver::House>(&*item.message)) {
             // The house (docs/house.md): answered as a bus-send is, from the session's last turn; the server adds who
             // the AI is, its harness and the build. What the AI sent is data, kept and shown, never run.
-            // nexus_ui rides the same line (action "ui"), answered by the customization layer (server/ui_call.h).
+            // nexus_ui and nexus_version ride the same line (actions "ui" and "version").
             const bool ui = house->action == "ui";
-            const bool ok = (ui ? bool(options_.ui) : bool(options_.house)) && t.sup.takesBusSend(house->turn) &&
+            const bool version = house->action == "version";
+            const bool served = version ? bool(options_.version) : ui ? bool(options_.ui) : bool(options_.house);
+            const bool ok = served && t.sup.takesBusSend(house->turn) &&
                 house->nonce.size() == 32 && house->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
-            const driver::BusResult r = !ok ? driver::BusResult{house->nonce, {}, ui ?
-                    "Use nexus_ui from a live nexus session on a server that offers it." :
+            const driver::BusResult r = !ok ? driver::BusResult{house->nonce, {},
+                    version ? "Use nexus_version from a live nexus session on a server that offers it." :
+                    ui ? "Use nexus_ui from a live nexus session on a server that offers it." :
                     "Use the house from a live nexus session on a server that keeps it."} :
-                ui ? options_.ui(aiOf(id), *house) : options_.house(id, aiOf(id), p.harness, *house);
+                version ? options_.version(*house) :
+                ui ? options_.ui(aiOf(id), *house) :
+                options_.house(id, aiOf(id), p.harness, *house);
             tell(p, driver::encode(driver::BusResult{house->nonce, r.receipt, r.error}).line, now);
             continue;
         }
@@ -2495,6 +2500,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (::access(options_.nova.c_str(), X_OK) == 0) info.nova = options_.nova;
             if (options_.house) info.features.push_back("house");
             if (options_.ui) info.features.push_back("ui");
+            if (options_.version) info.features.push_back("version");
             if (!options_.source.empty()) {
                 info.source = options_.source;
                 info.build = options_.sourceBuild;
@@ -3220,7 +3226,7 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         // when its files are in.
         sync::Notes trial = notes;
         if (sync::postNote(trial, ai, to, q.text, staged->files, now, toIsAI, why).empty()) return std::string();
-        const std::string incoming = ".incoming-" + q.nonce;
+        const std::string incoming = ".incoming-" + std::to_string(++nextNoteStage_);
         auto done = std::make_shared<std::atomic<bool>>(false);
         auto failed = std::make_shared<std::string>();
         startFileJob(id, q.nonce, [book, staged, incoming, failed, done] {
@@ -3261,15 +3267,29 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         const std::string name = a == "board save" ? q.name : std::string();
         const bool save = a == "board save";
         // The taking: one step on the loop, after the copy, so that of two takers exactly one wins (models/Notes.tla
-        // OneTaker) and the other's copies are taken back.
-        const auto take = [this, id, ai, noteId = q.id](const std::string& files, const std::vector<std::string>& copied,
-                                                        const std::string& work, std::string* w) {
+        // OneTaker) and the other's copies are taken back through the pinned directory descriptor.
+        const auto take = [this, id, ai, noteId = q.id](
+                              const std::string& files, const std::vector<std::string>& copied,
+                              NoteStore::PinnedDir* workDir,
+                              const std::vector<std::pair<std::uint64_t, std::uint64_t>>& inodes, std::string* w) {
             NoteStore* store = noteBook();
             sync::Notes& ns = store->notes();
             const sync::Notes was = ns;
             const auto undo = [&] {
-                std::error_code ec;
-                for (const std::string& f : copied) std::filesystem::remove(std::filesystem::path(work) / f, ec);
+                if (workDir != nullptr && workDir->fd >= 0) {
+                    for (std::size_t i = 0; i < copied.size(); ++i) {
+                        if (i < inodes.size()) {
+                            struct stat st{};
+                            if (::fstatat(workDir->fd, copied[i].c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+                                S_ISLNK(st.st_mode) ||
+                                static_cast<std::uint64_t>(st.st_dev) != inodes[i].first ||
+                                static_cast<std::uint64_t>(st.st_ino) != inodes[i].second)
+                                continue;
+                        }
+                        ::unlinkat(workDir->fd, copied[i].c_str(), 0);
+                    }
+                    workDir->reset();
+                }
                 return std::string();
             };
             const std::uint64_t at = wallNow();
@@ -3281,11 +3301,12 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
                 *w = "Nothing changed: the notes could not be saved (" + unsaved + ").";
                 return undo();
             }
+            if (workDir != nullptr) workDir->reset();
             store->removeFiles(noteId);
             log(id, "note " + noteId + " taken by " + ai);
             return "Took " + noteId + " off the board" + files + ".";
         };
-        if (note.files.empty() && !save) return take("", {}, "", why);
+        if (note.files.empty() && !save) return take("", {}, nullptr, {}, why);
         ImageScope scope;
         std::string scopeWhy;
         if (!fileScope(id, &scope, &scopeWhy))
@@ -3293,20 +3314,27 @@ std::optional<std::string> Drivers::notesQuery(sync::SessionId id, const driver:
         const std::string work = scope.roots[0];
         auto done = std::make_shared<std::atomic<bool>>(false);
         auto copied = std::make_shared<std::vector<std::string>>();
+        auto workDir = std::make_shared<NoteStore::PinnedDir>();
+        auto inodes = std::make_shared<std::vector<std::pair<std::uint64_t, std::uint64_t>>>();
         auto failed = std::make_shared<std::string>();
-        startFileJob(id, q.nonce, [book, note, name, scope, copied, failed, done] {
+        startFileJob(id, q.nonce, [book, note, name, scope, copied, workDir, inodes, failed, done] {
             std::string w;
-            if (!book->copyOut(note, name, scope, copied.get(), &w)) *failed = w.empty() ? "nothing was copied" : w;
+            if (!book->copyOut(note, name, scope, copied.get(), &w, workDir.get(), inodes.get()))
+                *failed = w.empty() ? "nothing was copied" : w;
             done->store(true);
-        }, done, [save, take, copied, failed, work](std::string* w) {
+        }, done, [save, take, copied, workDir, inodes, failed, work](std::string* w) {
             if (!failed->empty()) {
+                workDir->reset();
                 *w = *failed;
                 return std::string();
             }
             const std::string files = copied->empty() ? std::string() :
                 " (" + std::to_string(copied->size()) + " file(s) copied into " + work + ")";
-            if (save) return "Saved" + files + ".";
-            return take(files, *copied, work, w);
+            if (save) {
+                workDir->reset();
+                return "Saved" + files + ".";
+            }
+            return take(files, *copied, workDir.get(), *inodes, w);
         });
         *later = true;
         return std::string();

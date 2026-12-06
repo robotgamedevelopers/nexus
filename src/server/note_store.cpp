@@ -121,6 +121,11 @@ NoteStore::Staged::~Staged() {
     for (const int fd : fds) ::close(fd);
 }
 
+void NoteStore::PinnedDir::reset(int f) {
+    if (fd >= 0) ::close(fd);
+    fd = f;
+}
+
 namespace {
 
 // The path of the file `fd` is open on, as the system holds it (every symbolic link resolved); empty if unknown.
@@ -359,7 +364,10 @@ bool NoteStore::adopt(const std::string& from, const std::string& id, std::strin
 }
 
 bool NoteStore::copyOut(const sync::BoardNote& n, const std::string& name, const ImageScope& scope,
-                        std::vector<std::string>* copied, std::string* why) const {
+                        std::vector<std::string>* copied, std::string* why, PinnedDir* workDir,
+                        std::vector<std::pair<std::uint64_t, std::uint64_t>>* copiedInodes) const {
+    if (workDir) workDir->reset();
+    if (copiedInodes) copiedInodes->clear();
     std::vector<std::string> names;
     for (const sync::NoteFile& f : n.files)
         if (name.empty() || f.name == name) names.push_back(f.name);
@@ -394,19 +402,26 @@ bool NoteStore::copyOut(const sync::BoardNote& n, const std::string& name, const
     for (const std::string& f : names) {
         const int in = ::open((fs::path(dir_) / "files" / n.id / f).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         struct stat st{};
+        struct stat dstSt{};
         const bool ok = in >= 0 && ::fstat(in, &st) == 0 && S_ISREG(st.st_mode) &&
-                        copyFd(in, dir, f, static_cast<std::uint64_t>(st.st_size), true, &failed);
+                        copyFd(in, dir, f, static_cast<std::uint64_t>(st.st_size), true, &failed) &&
+                        ::fstatat(dir, f.c_str(), &dstSt, AT_SYMLINK_NOFOLLOW) == 0;
         if (in >= 0) ::close(in);
         if (!ok) {
             if (why) *why = f + " could not be copied" + (failed.empty() ? std::string() : ": " + failed) + ".";
             for (const std::string& done : *copied) ::unlinkat(dir, done.c_str(), 0);
             copied->clear();
+            if (copiedInodes) copiedInodes->clear();
             ::close(dir);
             return false;
         }
         copied->push_back(f);
+        if (copiedInodes)
+            copiedInodes->emplace_back(static_cast<std::uint64_t>(dstSt.st_dev),
+                                       static_cast<std::uint64_t>(dstSt.st_ino));
     }
-    ::close(dir);
+    if (workDir) workDir->reset(dir);
+    else ::close(dir);
     return true;
 }
 

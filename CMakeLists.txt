@@ -20,7 +20,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 1.0.26 LANGUAGES C CXX)
+project(nexus VERSION 1.0.27 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -390,6 +390,7 @@ add_library(nexus_sync STATIC src/sync/wire.cpp src/sync/formats.cpp src/sync/ac
     src/sync/problem_lines.cpp src/sync/sign_in_notices.cpp src/sync/bus_envelope.cpp
     src/sync/ledger.cpp src/sync/terminal_state.cpp)
 target_include_directories(nexus_sync PUBLIC src)
+target_compile_definitions(nexus_sync PRIVATE NEXUS_VERSION="${PROJECT_VERSION}")
 target_compile_options(nexus_sync PRIVATE ${NEXUS_WARNINGS})
 target_link_libraries(nexus_sync PUBLIC nexus_model nexus_accounts nexus_wire nexus_policy)
 
@@ -821,7 +822,8 @@ if(NEXUS_LINK)
     target_link_libraries(nexus_test_seams_off PUBLIC nexus_store)
     add_library(nexus_server STATIC src/server/server.cpp src/server/one_home_command.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
-    target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
+    target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}"
+        NEXUS_VERSION="${PROJECT_VERSION}")
     target_link_libraries(nexus_server PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo nexus_builds
         nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
         nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_launch_mode
@@ -901,7 +903,7 @@ if(NEXUS_LINK)
     add_library(nexus_server_leaky STATIC EXCLUDE_FROM_ALL src/server/server.cpp src/server/one_home_command.cpp)
     target_compile_options(nexus_server_leaky PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server_leaky PRIVATE NEXUS_LEAKY_SIGNIN_WITNESS=1
-        NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}")
+        NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}" NEXUS_VERSION="${PROJECT_VERSION}")
     target_link_libraries(nexus_server_leaky PUBLIC nexus_bus nexus_policy nexus_link nexus_durable nexus_drivers nexus_config_repo
         nexus_builds nexus_signin_runner nexus_handover nexus_supervision nexus_services nexus_install nexus_setup nexus_ai_health
         nexus_test_seams_off nexus_house nexus_housekeeping nexus_ui_call nexus_launch_mode

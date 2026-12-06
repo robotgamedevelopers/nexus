@@ -105,10 +105,14 @@ def write_project_agents(config, mcp=None, *, instructions=None, project=None):
 
 
 # This private CLI settings file also guards file access if a saved session used another agent.
-_SETTINGS = json.dumps({"permissions": {"deny": [
-    "read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)",
-    "mcp(*)",
-]}}) + "\n"
+# Isolated agy cannot read global ~/.gemini IDE settings, so enable AI credits past the 5-hour window here.
+_SETTINGS = json.dumps({
+    "useG1Credits": True,
+    "permissions": {"deny": [
+        "read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)",
+        "mcp(*)",
+    ]},
+}) + "\n"
 
 # system.sb supplies dyld, system frameworks and certificate trust. No generic subprocess,
 # Keychain service, shared user home, or sibling account is granted. --login prints its URL

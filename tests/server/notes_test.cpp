@@ -81,7 +81,13 @@ void times() {
     CHECK(sync::parseDuration("40m") == 40 * kMin);
     CHECK(sync::parseDuration("1h30m") == 90 * kMin);
     CHECK(sync::parseDuration("2d") == 2 * 24 * 60 * kMin);
-    for (const char* bad : {"", "40", "m", "2w", "0m", "1 h", "-5m"}) CHECK(!sync::parseDuration(bad));
+    for (const char* bad : {"", "40", "m", "2w", "0m", "1 h", "-5m", "99999999999999999999s1m"}) CHECK(!sync::parseDuration(bad));
+    {
+        std::string huge;
+        huge.reserve(220000 * 8);
+        for (int i = 0; i < 220000; ++i) huge += "1000000d";
+        CHECK(!sync::parseDuration(huge));
+    }
     std::string why;
     CHECK(sync::wakeTime("", "40m", kT0, &why) == kT0 + 40 * kMin);
     CHECK(!sync::wakeTime("2026-12-02T16:45Z", "40m", kT0, &why) && has(why, "not both"));
@@ -304,6 +310,29 @@ void refusals() {
     CHECK(!sync::decodeNotes(sync::encodeNotes(many)));
     many.board[0].files.pop_back();
     CHECK(sync::decodeNotes(sync::encodeNotes(many)) == many);
+
+    // BUG-01: unsigned wrap in Fields::str(), overflowing numbers/takenAt, and unsafe note/file names are refused.
+    CHECK(!sync::decodeNotes("nexus-notes 2\n18446744073709551589:abc"));
+    CHECK(!sync::decodeNotes("nexus-notes 2\n4:next20:99999999999999999999"));
+    auto fieldStr = [](std::string_view v) { return std::to_string(v.size()) + ":" + std::string(v); };
+    const std::string badTakenAt = std::string("nexus-notes 1\n") + fieldStr("note") + fieldStr("nb-1") +
+        fieldStr("ada") + fieldStr("") + fieldStr("1") + fieldStr("hello") + fieldStr("bo") +
+        fieldStr("99999999999999999999") + fieldStr("0");
+    CHECK(!sync::decodeNotes(badTakenAt));
+    const std::string badTakenAtSuffix = std::string("nexus-notes 1\n") + fieldStr("note") + fieldStr("nb-1") +
+        fieldStr("ada") + fieldStr("") + fieldStr("1") + fieldStr("hello") + fieldStr("bo") +
+        fieldStr("123x") + fieldStr("0");
+    CHECK(!sync::decodeNotes(badTakenAtSuffix));
+    for (const char* badId : {"../etc", "a/b", ".", "..", ""}) {
+        const std::string badNoteId = std::string("nexus-notes 1\n") + fieldStr("note") + fieldStr(badId) +
+            fieldStr("ada") + fieldStr("") + fieldStr("1") + fieldStr("hello") + fieldStr("") +
+            fieldStr("") + fieldStr("0");
+        CHECK(!sync::decodeNotes(badNoteId));
+        const std::string badFile = std::string("nexus-notes 1\n") + fieldStr("note") + fieldStr("nb-1") +
+            fieldStr("ada") + fieldStr("") + fieldStr("1") + fieldStr("hello") + fieldStr("") +
+            fieldStr("") + fieldStr("1") + fieldStr(badId) + fieldStr("10");
+        CHECK(!sync::decodeNotes(badFile));
+    }
 }
 
 // Timers (docs/notes.md, "Timers"; models/RepeatWakes.tla): a wake with `every` and a key repeats on its cadence.
@@ -608,6 +637,22 @@ void storeRaces() {
         copied.clear();
         CHECK(!book.copyOut(note, "", ImageScope{{linked.string()}, {}}, &copied, &why) && has(why, "symbolic link"));
         CHECK(copied.empty() && !fs::exists(outside / "a.txt"));
+
+        // Pinned descriptor for caller undo stays anchored to the copied directory even if paths later swap.
+        const fs::path pinnedDir = here / "pinned-reader";
+        fs::create_directories(pinnedDir);
+        NoteStore::PinnedDir pd;
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> inodes;
+        copied.clear();
+        CHECK(book.copyOut(note, "", ImageScope{{pinnedDir.string()}, {}}, &copied, &why, &pd, &inodes));
+        CHECK(pd.fd >= 0 && copied.size() == 1 && inodes.size() == 1);
+        fs::rename(pinnedDir, here / "pinned-moved");
+        fs::create_directory_symlink(outside, pinnedDir);
+        ::unlinkat(pd.fd, copied[0].c_str(), 0);
+        pd.reset();
+        CHECK(!fs::exists(here / "pinned-moved" / "a.txt") && !fs::exists(outside / "a.txt"));
+        // Verify outside/secret.txt wasn't touched through the swapped symlink!
+        CHECK(readFile(outside / "secret.txt") == "secret");
     }
     fs::remove_all(here);
 }

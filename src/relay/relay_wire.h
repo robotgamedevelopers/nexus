@@ -56,11 +56,19 @@ std::string frameBytes(FrameKind kind, const std::string& body);
 // Cuts a byte stream into frames. Once it fails (a kind it does not know, a body over kMaxBody) it stays failed.
 class FrameReader {
 public:
+    FrameReader() = default;
+    ~FrameReader();
+    FrameReader(const FrameReader&) = delete;
+    FrameReader& operator=(const FrameReader&) = delete;
+    FrameReader(FrameReader&& other) noexcept;
+    FrameReader& operator=(FrameReader&& other) noexcept;
+
     void feed(const char* data, std::size_t size);
     // The next whole frame: true with it; false with nothing (`why` empty: wait for more bytes) or because the stream
     // is not frames (`why` says how).
     bool next(Frame* out, std::string* why);
     bool failed() const { return !failure_.empty(); }
+    std::size_t bufferedBytes() const { return buffer_.size(); }
 
 private:
     std::string buffer_;

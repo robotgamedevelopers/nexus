@@ -70,6 +70,13 @@ struct SwapService {
     bool operator==(const SwapService&) const = default;
 };
 
+// Connected window client at swap time, so nexus_version keeps its reported Hello.version across a swap.
+struct SwapClient {
+    std::string id;
+    std::string version;
+    bool operator==(const SwapClient&) const = default;
+};
+
 struct SwapRecord {
     std::string from;               // the build swapped from (its hash; empty for a server run from no placed build)
     // Its program (the one program's resolved path, or an older build's nexus-server), which a refusing image execs back
@@ -80,6 +87,7 @@ struct SwapRecord {
     int dir = -1;                   // the server's directory, held (Server::dirFd_)
     std::vector<SwapSession> sessions;
     std::vector<SwapService> services;
+    std::vector<SwapClient> clients;
     bool operator==(const SwapRecord&) const = default;
 
     // Every descriptor the record names, each once: what the image before clears close-on-exec on.

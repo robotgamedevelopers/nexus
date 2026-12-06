@@ -550,10 +550,22 @@ std::string accountAfterLimit(Host& host, const std::string& path, const std::st
 
 namespace nexus::policy {
 namespace {
-bool under(const std::string& path, const std::string& root) {
-    return path == root || (path.size() > root.size() && path.compare(0, root.size(), root) == 0 &&
-        (root == "/" || path[root.size()] == '/'));
+std::string foldCase(std::string_view s) {
+#if defined(__APPLE__)
+    std::string out(s);
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+#else
+    return std::string(s);
+#endif
 }
+
+bool under(const std::string& path, const std::string& root) {
+    const std::string p = foldCase(path);
+    const std::string r = foldCase(root);
+    return p == r || (p.size() > r.size() && p.compare(0, r.size(), r) == 0 && (r == "/" || p[r.size()] == '/'));
+}
+
 bool plain(const std::string& path) {
     if (path.size() < 2 || path[0] != '/' || path.back() == '/') return false;
     std::size_t start = 1;
@@ -565,21 +577,43 @@ bool plain(const std::string& path) {
     }
     return true;
 }
+
+std::string canonicalOrPlain(const std::string& path) {
+#ifdef _WIN32
+    std::string s = std::filesystem::path(path).lexically_normal().generic_string();
+#else
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::weakly_canonical(path, ec);
+    if (ec) p = std::filesystem::path(path).lexically_normal();
+    std::string s = p.string();
+#endif
+    while (s.size() > 1 && s.back() == '/') s.pop_back();
+    return s;
+}
 } // namespace
 
 std::vector<std::string> wallFloor(const std::vector<std::string>& paths, const std::string& home,
-    std::vector<std::string>* dropped) {
+    std::vector<std::string>* dropped, bool forWrite) {
     std::vector<std::string> kept;
     const bool homeOK = plain(home);
-    for (const auto& path : paths) {
-        const bool nexus = homeOK && under(path, home + "/.nexus");
-        const std::string builds = home + "/.nexus/server/builds";
-        const bool allowedNexus = homeOK && ((under(path, builds) && path != builds) ||
-            under(path, home + "/.nexus/server/harness"));
+    const std::string realHome = homeOK ? canonicalOrPlain(home) : std::string();
+    auto floorViolated = [forWrite](const std::string& p, const std::string& h) {
+        const std::string builds = h + "/.nexus/server/builds";
+        const std::string harness = h + "/.nexus/server/harness";
         // nova-bus's settings: its mark there says its caller is nexus-server, so no AI's wall reaches or holds them.
-        const std::string bus = home + "/.config/nova-bus";
-        const bool bad = !homeOK || !plain(path) || path.find(':') != std::string::npos || under(home, path) ||
-            under(path, home + "/.ssh") || (nexus && !allowedNexus) || under(path, bus) || under(bus, path);
+        const std::string bus = h + "/.config/nova-bus";
+        const bool nexus = under(p, h + "/.nexus");
+        const bool allowedNexus = (!forWrite && under(p, builds) && !under(builds, p)) || under(p, harness);
+        return under(h, p) || under(p, h + "/.ssh") || (nexus && !allowedNexus) || under(p, bus) || under(bus, p);
+    };
+    for (const auto& path : paths) {
+        bool bad = !homeOK || !plain(path) || path.find(':') != std::string::npos || floorViolated(path, home);
+        if (!bad) {
+            const std::string realPath = canonicalOrPlain(path);
+            if (!plain(realPath) || floorViolated(realPath, home) ||
+                (!realHome.empty() && floorViolated(realPath, realHome)))
+                bad = true;
+        }
         if (bad) {
             if (dropped) dropped->push_back(path);
         } else if (std::find(kept.begin(), kept.end(), path) == kept.end()) {
@@ -637,7 +671,7 @@ ProcessWall processWall(Host& host, const std::string& path, const WallContext& 
             raw.emplace_back(text.data, text.size);
         }
         std::vector<std::string> dropped;
-        *out = wallFloor(raw, context.home, &dropped);
+        *out = wallFloor(raw, context.home, &dropped, std::string_view(key) == "write");
         for (const auto& p : dropped)
             std::fprintf(stderr, "nexus-server: the process wall leaves out %s (%s): no policy grants the root, the "
                 "home directory or above it, ~/.ssh, ~/.config/nova-bus, or ~/.nexus but its builds and harness state\n", p.c_str(), key);

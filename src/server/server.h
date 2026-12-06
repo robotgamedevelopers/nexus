@@ -21,10 +21,15 @@
 
 #pragma once
 
+#include <sys/types.h>
+
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "server/swap_record.h"
 #include "sync/formats.h"
 
 namespace nexus::server {
@@ -151,5 +156,16 @@ int status(const Paths& p);
 int config(const Paths& p, const std::vector<std::string>& args);
 // nexus-server home (server/one_home.h): an AI's one home, on this server's machine.
 int home(const Paths& p, const std::vector<std::string>& args);
+
+// Parses CFBundleShortVersionString from an XML Info.plist; empty when absent or malformed.
+std::string plistShortVersion(std::string_view xml);
+// Reads a process's start time in Unix epoch seconds for houseAdopt PID-reuse checking; nullopt when unavailable.
+std::optional<std::int64_t> processStartUnixSeconds(pid_t pid);
+// True when the kernel's start time for a child PID plausibly matches the start time recorded in housekeeping.status.
+bool housePidMatches(std::int64_t recordedStartedSec, std::int64_t procStartedSec);
+// Formats the nexus_version response (`server:` and `client:` lines).
+std::string formatVersionReply(std::string_view serverVersion, const std::string& build,
+    const std::string& commit, const std::vector<SwapClient>& activeLinks,
+    const std::vector<SwapClient>& swappedLinks, const std::string& installedClientVersion);
 
 } // namespace nexus::server

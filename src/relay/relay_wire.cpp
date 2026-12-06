@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <exception>
+#include <utility>
 
 #include "sync/secrets.h"
 #include "sync/wire.h"
@@ -70,6 +71,26 @@ std::string frameBytes(FrameKind kind, const std::string& body) {
     return out;
 }
 
+FrameReader::~FrameReader() {
+    wipe(&buffer_);
+}
+
+FrameReader::FrameReader(FrameReader&& other) noexcept
+    : buffer_(std::move(other.buffer_)), at_(other.at_), failure_(std::move(other.failure_)) {
+    other.at_ = 0;
+}
+
+FrameReader& FrameReader::operator=(FrameReader&& other) noexcept {
+    if (this != &other) {
+        wipe(&buffer_);
+        buffer_ = std::move(other.buffer_);
+        at_ = other.at_;
+        failure_ = std::move(other.failure_);
+        other.at_ = 0;
+    }
+    return *this;
+}
+
 void FrameReader::feed(const char* data, std::size_t size) {
     if (failed()) return;
     // What earlier frames used goes before more is added, so the buffer holds at most one partial frame and the bytes
@@ -108,7 +129,15 @@ bool FrameReader::next(Frame* out, std::string* why) {
     if (buffer_.size() - at_ - kHeader < size) return false;
     out->kind = static_cast<FrameKind>(kind);
     out->body.assign(buffer_, at_ + kHeader, size);
+    {
+        volatile char* used = buffer_.data() + at_;
+        for (std::size_t i = 0; i < kHeader + size; ++i) used[i] = 0;
+    }
     at_ += kHeader + size;
+    if (at_ == buffer_.size()) {
+        buffer_.clear();
+        at_ = 0;
+    }
     return true;
 }
 
