@@ -36,7 +36,7 @@ file(GLOB_RECURSE sources RELATIVE "${ROOT}" "${ROOT}/*.h" "${ROOT}/*.hpp" "${RO
 set(total 0)
 set(counted_files 0)
 foreach(source IN LISTS sources)
-    if(source MATCHES "^(tests|models|cmake|vendor|gen)/")
+    if(source MATCHES "^(tests|models|cmake|vendor|gen|fuzz)/")
         continue()
     endif()
     file(READ "${ROOT}/${source}" text)

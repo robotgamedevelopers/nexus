@@ -81,6 +81,10 @@ add_test(NAME core_load_bench_quick COMMAND core_load_bench --quick
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_load_bench)
 set_tests_properties(core_load_bench_quick PROPERTIES LABELS functional TIMEOUT 60)
 
+core_test(core_fuzz_corpus_test fuzz_corpus_test.cpp functional)
+target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/fuzz)
+target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
+
 # The model walks (core/models runs them).
 foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk held_walk interface_walk supervisor_walk)
     add_executable(core_${walk} ${walk}.cpp)
