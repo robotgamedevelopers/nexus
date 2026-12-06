@@ -28,7 +28,7 @@ struct Refusal {
     std::string detail;
 };
 
-struct RefusalStatus {
+struct [[nodiscard]] RefusalStatus {
     bool ok = true;
     std::string code;
     std::string message;
@@ -62,29 +62,29 @@ private:
 
 class EnvArgvGuard {
 public:
-    static bool check(const std::vector<std::string>& argv, const std::vector<std::string>& env,
+    [[nodiscard]] static bool check(const std::vector<std::string>& argv, const std::vector<std::string>& env,
                       const SecretDetector& detector, std::vector<SecretFinding>& out_findings);
 };
 
 // Pre-flight wall floor for directory grants (`src/policy/host.cpp` `wallFloor` semantics).
-std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const std::string& ai_home,
+[[nodiscard]] std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const std::string& ai_home,
                                     const std::string& login_home, const std::vector<std::string>& extra_protected = {},
                                     std::vector<std::string>* dropped = nullptr);
 
 // Deterministic command & argv pre-flight floor blocking root, login home, parent walks, and mdfind before spawn.
-RefusalStatus check_command_line(const std::string& shell_line, const std::string& cwd, const std::string& ai_home,
+[[nodiscard]] RefusalStatus check_command_line(const std::string& shell_line, const std::string& cwd, const std::string& ai_home,
                                  const std::string& login_home, const std::string& tmp_dir = {});
-RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::string& cwd, const std::string& ai_home,
+[[nodiscard]] RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::string& cwd, const std::string& ai_home,
                               const std::string& login_home, const std::string& tmp_dir = {});
 
 // Writes 0700 executable stand-in scripts (ssh, scp, sftp, slogin, ssh-add, ssh-keygen, ssh-agent, ssh-keyscan)
 // that guide the AI to use nexus_ssh and exit 255.
-RefusalStatus write_ssh_stand_ins(const std::string& dir);
+[[nodiscard]] RefusalStatus write_ssh_stand_ins(const std::string& dir);
 std::string ssh_stand_in_script(const std::string& program);
 
 // Verifies push-guard directory integrity (real dir, safe permissions/owner) and wires GIT_CONFIG_* hooksPath
 // after existing git config entries plus a read-only grant.
-RefusalStatus wire_push_guard(const std::string& guard_dir, std::vector<std::string>& env,
+[[nodiscard]] RefusalStatus wire_push_guard(const std::string& guard_dir, std::vector<std::string>& env,
                               std::vector<std::string>& read_dirs, std::string& notice,
                               bool require_present = false);
 
@@ -100,7 +100,7 @@ struct HostCapabilities {
     std::string note;
 };
 
-HostCapabilities probe_host_wall();
+[[nodiscard]] HostCapabilities probe_host_wall();
 
 struct WallPolicySpec {
     SeatRole role = SeatRole::ai;
@@ -163,7 +163,7 @@ struct DarwinWallPlan {
     std::vector<std::string> params;
 };
 
-struct WallPlan {
+struct [[nodiscard]] WallPlan {
     SeatRole role = SeatRole::ai;
     bool unwalled = false;
     TargetOS os = TargetOS::linux_os;
@@ -206,14 +206,14 @@ public:
     virtual void on_step(WallStep step, const WallPlan* plan, const std::string& detail = {}) = 0;
 };
 
-WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host,
+[[nodiscard]] WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host,
                     const SecretDetector& detector = default_secret_detector(),
                     WallObserver* observer = nullptr);
 
 const std::vector<std::string>& darwin_system_roots();
 const std::vector<std::string>& linux_system_roots();
 
-struct RunResult {
+struct [[nodiscard]] RunResult {
     bool launched = false;
     int exit_code = -1;
     int signal = 0;
@@ -222,7 +222,7 @@ struct RunResult {
     WallPlan plan;
 };
 
-RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector = default_secret_detector(),
+[[nodiscard]] RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector = default_secret_detector(),
                      bool capture_output = true, WallObserver* observer = nullptr);
 
 }  // namespace nexus::app::wall

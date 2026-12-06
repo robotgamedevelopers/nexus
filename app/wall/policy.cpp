@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 #if !defined(_WIN32)
 #include <fcntl.h>
@@ -92,7 +93,8 @@ bool has_dot_dot_segment(const std::string& p) {
 
 bool plain_dir_token(const std::string& p) {
     if (!is_abs(p) || has_dot_dot_segment(p)) return false;
-    for (unsigned char c : p) {
+    for (char ch : p) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c < 0x20 || c == 0x7f) return false;
     }
     return true;
@@ -106,7 +108,8 @@ std::string bad_path_chars(TargetOS os, const std::string& p) {
             }
         }
     }
-    for (unsigned char c : p) {
+    for (char ch : p) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c < 0x20 || c == 0x7f) return "holds control characters";
     }
     return {};
@@ -160,7 +163,8 @@ bool env_name_ok(const std::string& name) {
     if (name.empty()) return false;
     unsigned char first = static_cast<unsigned char>(name[0]);
     if (!(std::isalpha(first) || first == '_')) return false;
-    for (unsigned char c : name) {
+    for (char ch : name) {
+        const auto c = static_cast<unsigned char>(ch);
         if (!(std::isalnum(c) || c == '_')) return false;
     }
     return true;
@@ -570,12 +574,20 @@ bool parse_host_port(const std::string& raw, std::string& host, std::uint16_t& p
     return true;
 }
 
+bool ascii_iequals_sv(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool is_loopback_host(const std::string& host) {
-    std::string low;
-    low.reserve(host.size());
-    for (unsigned char c : host) low.push_back(static_cast<char>(std::tolower(c)));
-    if (low == "localhost" || low == "::1" || low == "0:0:0:0:0:0:0:1") return true;
-    return low.rfind("127.", 0) == 0;
+    std::string_view h(host);
+    if (ascii_iequals_sv(h, "localhost") || h == "::1" || h == "0:0:0:0:0:0:0:1") return true;
+    return h.size() >= 4 && h.compare(0, 4, "127.") == 0;
 }
 
 // Landlock constants matching uapi/linux/landlock.h.
@@ -897,9 +909,10 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
                                     const std::string& login_home, const std::vector<std::string>& extra_protected,
                                     std::vector<std::string>* dropped) {
     std::vector<std::string> kept;
-    const bool ai_ok = plain_dir_token(ai_home);
-    const std::string c_login = login_home.empty() ? std::string{} : trim_trailing_slashes(lexically_clean_posix(login_home));
-    const std::string r_login = login_home.empty() ? std::string{} : real_if_exists(login_home);
+    const bool login_nul = login_home.find('\0') != std::string::npos;
+    const bool ai_ok = plain_dir_token(ai_home) && !login_nul;
+    const std::string c_login = (login_home.empty() || login_nul) ? std::string{} : trim_trailing_slashes(lexically_clean_posix(login_home));
+    const std::string r_login = (login_home.empty() || login_nul) ? std::string{} : real_if_exists(login_home);
 
     std::vector<std::string> protected_paths = extra_protected;
     for (const std::string& h : {c_login, r_login}) {
@@ -965,12 +978,26 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
 
 RefusalStatus check_command_line(const std::string& shell_line, const std::string& cwd, const std::string& ai_home,
                                  const std::string& login_home, const std::string& tmp_dir) {
+    if (shell_line.find('\0') != std::string::npos || cwd.find('\0') != std::string::npos ||
+        ai_home.find('\0') != std::string::npos || login_home.find('\0') != std::string::npos ||
+        tmp_dir.find('\0') != std::string::npos) {
+        return RefusalStatus{false, "nul_byte_refused", "command or path contains embedded NUL byte"};
+    }
     const auto cmds = tokenize_simple_commands(shell_line);
     return check_commands_impl(cmds, cwd, ai_home, login_home, tmp_dir);
 }
 
 RefusalStatus check_exec_argv(const std::vector<std::string>& argv, const std::string& cwd, const std::string& ai_home,
                               const std::string& login_home, const std::string& tmp_dir) {
+    if (cwd.find('\0') != std::string::npos || ai_home.find('\0') != std::string::npos ||
+        login_home.find('\0') != std::string::npos || tmp_dir.find('\0') != std::string::npos) {
+        return RefusalStatus{false, "nul_byte_refused", "path contains embedded NUL byte"};
+    }
+    for (const std::string& a : argv) {
+        if (a.find('\0') != std::string::npos) {
+            return RefusalStatus{false, "nul_byte_refused", "argv element contains embedded NUL byte"};
+        }
+    }
     if (argv.empty()) return RefusalStatus{true, {}, {}};
     if (is_shell_runner(argv[0]) && argv.size() >= 3 && (argv[1] == "-c" || argv[1] == "-lc")) {
         return check_command_line(argv[2], cwd, ai_home, login_home, tmp_dir);

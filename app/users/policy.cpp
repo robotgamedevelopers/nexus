@@ -10,17 +10,27 @@
 namespace nexus::app::users {
 namespace detail {
 
+std::string_view trim_slashes_sv(std::string_view p) noexcept {
+    while (p.size() > 1 && p.back() == '/') p.remove_suffix(1);
+    return p;
+}
+
 std::string trim_slashes(std::string p) {
     while (p.size() > 1 && p.back() == '/') p.pop_back();
     return p;
 }
 
-bool under_dir(const std::string& path, const std::string& dir) {
-    const std::string p = trim_slashes(path);
-    const std::string d = trim_slashes(dir);
+bool under_dir_sv(std::string_view path, std::string_view dir) noexcept {
+    if (path.find('\0') != std::string_view::npos || dir.find('\0') != std::string_view::npos) return false;
+    const std::string_view p = trim_slashes_sv(path);
+    const std::string_view d = trim_slashes_sv(dir);
     if (p.empty() || d.empty()) return false;
     if (d == "/") return p[0] == '/';
     return p == d || (p.size() > d.size() && p.compare(0, d.size(), d) == 0 && p[d.size()] == '/');
+}
+
+bool under_dir(const std::string& path, const std::string& dir) {
+    return under_dir_sv(path, dir);
 }
 
 std::string owner_ace(const std::string& owner_user) {
@@ -30,16 +40,25 @@ std::string owner_ace(const std::string& owner_user) {
            "file_inherit,directory_inherit";
 }
 
-bool has_dotdot_segment(const std::string& path) {
+bool has_bad_path_bytes(std::string_view s) noexcept {
+    for (char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c < 0x20 || c == 0x7f) return true;
+    }
+    return false;
+}
+
+bool has_dotdot_segment(std::string_view path) noexcept {
     if (path == "..") return true;
-    if (path.find("/../") != std::string::npos) return true;
+    if (path.find("/../") != std::string_view::npos) return true;
     if (path.size() >= 3 && path.compare(0, 3, "../") == 0) return true;
     if (path.size() >= 3 && path.compare(path.size() - 3, 3, "/..") == 0) return true;
     return false;
 }
 
 bool is_forbidden_home_root(const std::string& raw, const std::string& owner_home) {
-    const std::string d = trim_slashes(raw);
+    if (has_bad_path_bytes(raw) || has_bad_path_bytes(owner_home)) return true;
+    const std::string_view d = trim_slashes_sv(raw);
     if (d.empty() || d[0] != '/' || has_dotdot_segment(d)) return true;
     static const char* const kRoots[] = {
         "/", "/Users", "/Users/Shared", "/Volumes", "/Library", "/System", "/home",
@@ -49,7 +68,7 @@ bool is_forbidden_home_root(const std::string& raw, const std::string& owner_hom
     for (const char* r : kRoots) {
         if (d == r) return true;
     }
-    if (!owner_home.empty() && under_dir(d, owner_home)) return true;
+    if (!owner_home.empty() && under_dir_sv(d, owner_home)) return true;
     return false;
 }
 
@@ -77,11 +96,6 @@ bool is_system_reserved_name(const std::string& s) {
         if (s == r) return true;
     }
     return false;
-}
-
-std::string ascii_lower(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
 }
 
 const std::vector<std::string>& launch_env_allowlist() {
@@ -129,14 +143,24 @@ bool paths_overlap(const std::string& a, const std::string& b) {
 
 }  // namespace
 
+bool ascii_iequals(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool is_privileged_group(const std::string& group) {
-    const std::string g = ascii_lower(group);
-    static const char* const kPriv[] = {
+    const std::string_view g(group);
+    static constexpr std::string_view kPriv[] = {
         "root", "wheel", "sudo", "admin", "adm", "docker", "staff",
         "operator", "shadow", "disk", "kmem", "sys", "lpadmin", "netdev",
     };
-    for (const char* p : kPriv) {
-        if (g == p) return true;
+    for (std::string_view p : kPriv) {
+        if (ascii_iequals(g, p)) return true;
     }
     return false;
 }
@@ -344,6 +368,12 @@ ParsedHelperCall parse_helper_argv(const std::vector<std::string>& argv) {
         res.why = "empty helper argv";
         return res;
     }
+    for (const std::string& arg : argv) {
+        if (detail::has_bad_path_bytes(arg)) {
+            res.why = "helper argv contains NUL or control characters";
+            return res;
+        }
+    }
     const std::string& bin = argv[0];
     if (bin.empty() || bin[0] != '/' || detail::has_dotdot_segment(bin)) {
         res.why = "helper binary path must be normalized absolute path";
@@ -388,7 +418,7 @@ std::vector<std::string> sudo_launch_argv(const std::string& runtime, const std:
 std::string sudoers_text(const std::string& owner_user, const std::string& runtime,
                          const std::vector<std::string>& users) {
     if (!is_valid_owner_login(owner_user) || runtime.empty() || runtime[0] != '/' ||
-        detail::has_dotdot_segment(runtime) || users.empty()) {
+        detail::has_bad_path_bytes(runtime) || detail::has_dotdot_segment(runtime) || users.empty()) {
         return {};
     }
     for (const std::string& u : users) {
@@ -715,6 +745,197 @@ LaunchAsPlan plan_launch_as(const LaunchAsSpec& spec, const wall::HostCapabiliti
         plan.refusals.push_back({"wall:" + r.code, r.detail});
     }
     return plan;
+}
+
+
+namespace {
+
+bool is_admin_only_capability(std::string_view cap) noexcept {
+    return cap == "admin" || cap == "users.launch_as_owner" || cap == "users.root" ||
+           cap == "users.manage" || cap == "jobs.unwalled";
+}
+
+bool valid_cap_token(std::string_view s) noexcept {
+    if (s.empty() || s.size() > 64) return false;
+    for (char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+Status SeatCapabilityGate::configure(const RosterPlan& roster,
+                                     const std::vector<CapabilityGrant>& grants,
+                                     std::vector<Refusal>* out_refusals) {
+    if (out_refusals) out_refusals->clear();
+    if (!roster.ok()) {
+        return {false, "invalid_roster", "cannot configure capability gate from refused roster"};
+    }
+
+    std::string arena;
+    std::size_t est = 0;
+    for (const SeatAssignment& s : roster.seats) est += s.ai_name.size() + s.unix_slug.size();
+    for (const CapabilityGrant& g : grants) est += g.principal.size() + g.capability.size();
+    arena.reserve(est + 64);
+
+    auto intern = [&](std::string_view str) -> std::pair<std::size_t, std::size_t> {
+        const std::size_t off = arena.size();
+        arena.append(str.data(), str.size());
+        return {off, str.size()};
+    };
+
+    std::vector<IndexedSeat> seats;
+    seats.reserve(roster.seats.size());
+    for (const SeatAssignment& s : roster.seats) {
+        auto [no, nl] = intern(s.ai_name);
+        auto [so, sl] = intern(s.unix_slug);
+        seats.push_back(IndexedSeat{no, nl, so, sl, s.role, s.uid});
+    }
+    std::sort(seats.begin(), seats.end(), [&](const IndexedSeat& a, const IndexedSeat& b) {
+        return std::string_view(arena.data() + a.name_off, a.name_len) <
+               std::string_view(arena.data() + b.name_off, b.name_len);
+    });
+
+    auto find_seat = [&](std::string_view prin) -> const IndexedSeat* {
+        auto it = std::lower_bound(seats.begin(), seats.end(), prin,
+                                   [&](const IndexedSeat& s, std::string_view key) {
+                                       return std::string_view(arena.data() + s.name_off, s.name_len) < key;
+                                   });
+        if (it != seats.end() && std::string_view(arena.data() + it->name_off, it->name_len) == prin) {
+            return &(*it);
+        }
+        for (const IndexedSeat& s : seats) {
+            if (s.slug_len > 0 && std::string_view(arena.data() + s.slug_off, s.slug_len) == prin) {
+                return &s;
+            }
+        }
+        return nullptr;
+    };
+
+    std::vector<IndexedGrant> indexed_grants;
+    indexed_grants.reserve(grants.size());
+    std::vector<Refusal> local_refs;
+
+    for (const CapabilityGrant& g : grants) {
+        if (detail::has_bad_path_bytes(g.principal) || !valid_cap_token(g.capability)) {
+            local_refs.push_back({"invalid_capability_syntax",
+                                  "invalid principal or capability syntax for '" + g.principal + "'"});
+            continue;
+        }
+        const IndexedSeat* seat = find_seat(g.principal);
+        if (seat == nullptr) {
+            local_refs.push_back({"unknown_principal",
+                                  "capability grant references unknown seat '" + g.principal + "'"});
+            continue;
+        }
+        if (seat->role != wall::SeatRole::admin && is_admin_only_capability(g.capability)) {
+            local_refs.push_back({"non_admin_escalation",
+                                  "non-admin seat '" + g.principal + "' cannot hold '" + g.capability + "'"});
+            continue;
+        }
+        // Normalize grant under canonical ai_name so lookups by either ai_name or unix_slug resolve cleanly.
+        const std::string_view canon_name(arena.data() + seat->name_off, seat->name_len);
+        const std::string canon_copy(canon_name);
+        auto [po, pl] = intern(canon_copy);
+        auto [co, cl] = intern(g.capability);
+        indexed_grants.push_back(IndexedGrant{po, pl, co, cl});
+    }
+
+    if (!local_refs.empty()) {
+        if (out_refusals) *out_refusals = local_refs;
+        return {false, local_refs.front().code, local_refs.front().detail};
+    }
+
+    std::sort(indexed_grants.begin(), indexed_grants.end(), [&](const IndexedGrant& a, const IndexedGrant& b) {
+        const std::string_view pa(arena.data() + a.prin_off, a.prin_len);
+        const std::string_view pb(arena.data() + b.prin_off, b.prin_len);
+        if (pa != pb) return pa < pb;
+        return std::string_view(arena.data() + a.cap_off, a.cap_len) <
+               std::string_view(arena.data() + b.cap_off, b.cap_len);
+    });
+    indexed_grants.erase(
+        std::unique(indexed_grants.begin(), indexed_grants.end(), [&](const IndexedGrant& a, const IndexedGrant& b) {
+            return std::string_view(arena.data() + a.prin_off, a.prin_len) ==
+                       std::string_view(arena.data() + b.prin_off, b.prin_len) &&
+                   std::string_view(arena.data() + a.cap_off, a.cap_len) ==
+                       std::string_view(arena.data() + b.cap_off, b.cap_len);
+        }),
+        indexed_grants.end());
+
+    arena_ = std::move(arena);
+    seats_ = std::move(seats);
+    grants_ = std::move(indexed_grants);
+    return {true, {}, {}};
+}
+
+bool SeatCapabilityGate::seat_role(std::string_view principal, wall::SeatRole& out_role,
+                                   std::uint32_t* out_uid) const noexcept {
+    if (principal.empty()) return false;
+    auto it = std::lower_bound(seats_.begin(), seats_.end(), principal,
+                               [this](const IndexedSeat& s, std::string_view key) {
+                                   return sv(s.name_off, s.name_len) < key;
+                               });
+    if (it != seats_.end() && sv(it->name_off, it->name_len) == principal) {
+        out_role = it->role;
+        if (out_uid) *out_uid = it->uid;
+        return true;
+    }
+    for (const IndexedSeat& s : seats_) {
+        if (s.slug_len > 0 && sv(s.slug_off, s.slug_len) == principal) {
+            out_role = s.role;
+            if (out_uid) *out_uid = s.uid;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SeatCapabilityGate::granted(std::string_view principal, std::string_view capability) const noexcept {
+    if (principal.empty() || capability.empty()) return false;
+    std::string_view canon = principal;
+    wall::SeatRole role = wall::SeatRole::ai;
+    auto sit = std::lower_bound(seats_.begin(), seats_.end(), principal,
+                                [this](const IndexedSeat& s, std::string_view key) {
+                                    return sv(s.name_off, s.name_len) < key;
+                                });
+    if (sit != seats_.end() && sv(sit->name_off, sit->name_len) == principal) {
+        role = sit->role;
+        canon = sv(sit->name_off, sit->name_len);
+    } else {
+        bool found = false;
+        for (const IndexedSeat& s : seats_) {
+            if (s.slug_len > 0 && sv(s.slug_off, s.slug_len) == principal) {
+                role = s.role;
+                canon = sv(s.name_off, s.name_len);
+                found = true;
+                break;
+            }
+        }
+        if (!found) return false;
+    }
+
+    if (role == wall::SeatRole::admin) {
+        // First configured AI is admin seat; admin holds core admin capabilities unless invalid syntax.
+        if (capability == "admin" || capability == "jobs.unwalled" || capability == "reserve.set" ||
+            capability == "fleet.run" || capability == "users.manage" || capability == "users.launch_as_owner") {
+            return true;
+        }
+    } else if (is_admin_only_capability(capability)) {
+        return false;
+    }
+
+    auto git = std::lower_bound(
+        grants_.begin(), grants_.end(), std::pair<std::string_view, std::string_view>{canon, capability},
+        [this](const IndexedGrant& g, const std::pair<std::string_view, std::string_view>& key) {
+            const std::string_view gp = sv(g.prin_off, g.prin_len);
+            if (gp != key.first) return gp < key.first;
+            return sv(g.cap_off, g.cap_len) < key.second;
+        });
+    return git != grants_.end() && sv(git->prin_off, git->prin_len) == canon &&
+           sv(git->cap_off, git->cap_len) == capability;
 }
 
 }  // namespace nexus::app::users

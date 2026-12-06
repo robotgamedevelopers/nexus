@@ -81,7 +81,7 @@ struct WalkDirs {
             ::close(fd);
         }
 #endif
-        write_ssh_stand_ins(standin_dir);
+        if (!write_ssh_stand_ins(standin_dir).ok) std::exit(1);
         bind("parent", login_home);
         bind("sdk", sdk);
         bind("ssh_dir", ssh_dir);

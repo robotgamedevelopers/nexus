@@ -538,5 +538,41 @@ int main() {
     test_drop_sequence_and_wall_launch(base);
 
     fs::remove_all(base, ec);
+    {
+        SeatSpec s0;
+        s0.ai_name = "rowan";
+        s0.owner_user = "glenn";
+        s0.owner_uid = 501;
+        s0.owner_home = "/Users/glenn";
+        s0.home_dir = "/Volumes/nova/ai/rowan";
+        s0.tmp_dir = "/Volumes/nova/tmp/rowan";
+
+        SeatSpec s1;
+        s1.ai_name = "emma";
+        s1.unix_slug = "emma";
+        s1.owner_user = "glenn";
+        s1.owner_uid = 501;
+        s1.owner_home = "/Users/glenn";
+        s1.home_dir = "/Volumes/nova/ai/emma";
+        s1.tmp_dir = "/Volumes/nova/tmp/emma";
+
+        const RosterPlan rp = plan_roster({s0, s1});
+        CHECK(rp.ok());
+
+        SeatCapabilityGate gate;
+        CHECK(!gate.configure(rp, {{"emma", "jobs.unwalled"}}).ok);
+        CHECK(!gate.configure(rp, {{"unknown", "bus.send"}}).ok);
+        CHECK(gate.configure(rp, {{"emma", "bus.send"}, {"emma", "ssh.run"}}).ok);
+        CHECK(gate.granted("rowan", "admin"));
+        CHECK(gate.granted("rowan", "jobs.unwalled"));
+        CHECK(gate.granted("emma", "bus.send"));
+        CHECK(!gate.granted("emma", "admin"));
+        CHECK(!gate.granted("emma", "jobs.unwalled"));
+        CHECK(!gate.granted("stranger", "bus.send"));
+
+        std::string nul_bin("/usr/local/bin/nexus");
+        nul_bin.push_back('\0');
+        CHECK(!parse_helper_argv({nul_bin, "user-add", "emma"}).ok);
+    }
     return wall_check::finish("app_users_test");
 }

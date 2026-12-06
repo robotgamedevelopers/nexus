@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "wall.h"
@@ -36,7 +37,7 @@ struct Refusal {
     std::string detail;
 };
 
-struct Status {
+struct [[nodiscard]] Status {
     bool ok = true;
     std::string code;
     std::string message;
@@ -104,7 +105,7 @@ public:
     virtual Status verify_setuid0_fails(std::uint32_t expected_uid) = 0;
 };
 
-struct LaunchExecution {
+struct [[nodiscard]] LaunchExecution {
     bool ok = false;
     bool dropped = false;
     bool wall_entered = false;
@@ -147,12 +148,12 @@ public:
 
 // ---- Slug, UID, Group, and Roster Validation ----
 
-bool is_valid_owner_login(const std::string& name, std::string* out_why = nullptr);
-bool is_valid_unix_slug(const std::string& slug, const std::vector<std::string>& extra_reserved = {},
+[[nodiscard]] bool is_valid_owner_login(const std::string& name, std::string* out_why = nullptr);
+[[nodiscard]] bool is_valid_unix_slug(const std::string& slug, const std::vector<std::string>& extra_reserved = {},
                         std::string* out_why = nullptr);
-bool is_privileged_group(const std::string& group);
-bool is_safe_unpriv_uid(std::uint32_t uid, std::uint32_t owner_uid);
-std::uint32_t canonical_ai_uid(const std::string& slug);
+[[nodiscard]] bool is_privileged_group(const std::string& group);
+[[nodiscard]] bool is_safe_unpriv_uid(std::uint32_t uid, std::uint32_t owner_uid);
+[[nodiscard]] std::uint32_t canonical_ai_uid(const std::string& slug);
 
 struct SeatSpec {
     std::string ai_name;
@@ -183,26 +184,73 @@ struct SeatAssignment {
     std::string audit_note;
 };
 
-struct RosterPlan {
+struct [[nodiscard]] RosterPlan {
     std::vector<SeatAssignment> seats;
     std::vector<Refusal> refusals;
     bool ok() const { return refusals.empty(); }
 };
 
-RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std::uint32_t>& existing_uids = {});
+[[nodiscard]] RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std::uint32_t>& existing_uids = {});
+
+
+// ---- Fast Zero-Allocation Seat Capability Gate (A4 Hot Path) ----
+
+struct CapabilityGrant {
+    std::string principal;
+    std::string capability;
+};
+
+class SeatCapabilityGate {
+public:
+    SeatCapabilityGate() = default;
+    [[nodiscard]] Status configure(const RosterPlan& roster,
+                                   const std::vector<CapabilityGrant>& grants,
+                                   std::vector<Refusal>* out_refusals = nullptr);
+
+    // Zero steady-state heap allocation hot-path checks over flat contiguous storage.
+    [[nodiscard]] bool granted(std::string_view principal, std::string_view capability) const noexcept;
+    [[nodiscard]] bool seat_role(std::string_view principal, wall::SeatRole& out_role,
+                                 std::uint32_t* out_uid = nullptr) const noexcept;
+    [[nodiscard]] std::size_t seat_count() const noexcept { return seats_.size(); }
+    [[nodiscard]] std::size_t grant_count() const noexcept { return grants_.size(); }
+
+private:
+    struct IndexedSeat {
+        std::size_t name_off = 0;
+        std::size_t name_len = 0;
+        std::size_t slug_off = 0;
+        std::size_t slug_len = 0;
+        wall::SeatRole role = wall::SeatRole::ai;
+        std::uint32_t uid = 0;
+    };
+    struct IndexedGrant {
+        std::size_t prin_off = 0;
+        std::size_t prin_len = 0;
+        std::size_t cap_off = 0;
+        std::size_t cap_len = 0;
+    };
+
+    [[nodiscard]] std::string_view sv(std::size_t off, std::size_t len) const noexcept {
+        return std::string_view(arena_.data() + off, len);
+    }
+
+    std::string arena_;
+    std::vector<IndexedSeat> seats_;
+    std::vector<IndexedGrant> grants_;
+};
 
 // ---- Narrow Helper Verbs, Runtime Root & Sudoers ----
 
 enum class HelperVerb { invalid, user_add, ai_launch };
 
-struct ParsedHelperCall {
+struct [[nodiscard]] ParsedHelperCall {
     bool ok = false;
     HelperVerb verb = HelperVerb::invalid;
     std::string slug;
     std::string why;
 };
 
-ParsedHelperCall parse_helper_argv(const std::vector<std::string>& argv);
+[[nodiscard]] ParsedHelperCall parse_helper_argv(const std::vector<std::string>& argv);
 std::string runtime_root(const std::string& owner_user, bool macos);
 std::vector<std::string> sudo_launch_argv(const std::string& runtime, const std::string& slug);
 std::string sudoers_text(const std::string& owner_user, const std::string& runtime,
@@ -228,7 +276,7 @@ struct EnsureUserSpec {
     bool use_sysadminctl = false;
 };
 
-struct EnsureUserPlan {
+struct [[nodiscard]] EnsureUserPlan {
     bool already_exists = false;
     std::string slug;
     std::uint32_t uid = 0;
@@ -240,15 +288,15 @@ struct EnsureUserPlan {
     bool ok() const { return refusals.empty(); }
 };
 
-struct EnsureUserResult {
+struct [[nodiscard]] EnsureUserResult {
     bool ok = false;
     EnsureUserPlan plan;
     std::string audit_event;
     std::string detail;
 };
 
-EnsureUserPlan plan_ensure_user(const EnsureUserSpec& spec, const OsAccountBackend& os, const FsOps& fs);
-EnsureUserResult ensure_user(const EnsureUserSpec& spec, OsAccountBackend& os, FsOps& fs,
+[[nodiscard]] EnsureUserPlan plan_ensure_user(const EnsureUserSpec& spec, const OsAccountBackend& os, const FsOps& fs);
+[[nodiscard]] EnsureUserResult ensure_user(const EnsureUserSpec& spec, OsAccountBackend& os, FsOps& fs,
                              UserObserver* observer = nullptr);
 
 // ---- Privileged Launch & Permanent Drop (`ai-launch` / `launch_as`) ----
@@ -279,7 +327,7 @@ struct LaunchAsSpec {
     wall::TargetOS os = wall::TargetOS::macos;
 };
 
-struct LaunchAsPlan {
+struct [[nodiscard]] LaunchAsPlan {
     wall::SeatRole role = wall::SeatRole::ai;
     bool runs_as_owner = false;
     std::uint32_t target_uid = 0;
@@ -292,14 +340,14 @@ struct LaunchAsPlan {
     bool ok() const { return refusals.empty(); }
 };
 
-Status drop_privileges_forever(std::uint32_t target_uid, std::uint32_t target_gid,
+[[nodiscard]] Status drop_privileges_forever(std::uint32_t target_uid, std::uint32_t target_gid,
                                const std::vector<std::uint32_t>& sup_gids, PrivilegeOps& priv,
                                std::vector<std::string>* audit = nullptr, UserObserver* observer = nullptr);
 
-LaunchAsPlan plan_launch_as(const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os,
+[[nodiscard]] LaunchAsPlan plan_launch_as(const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os,
                             const FsOps& fs, const wall::SecretDetector& detector = wall::default_secret_detector());
 
-LaunchExecution launch_as(const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os,
+[[nodiscard]] LaunchExecution launch_as(const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os,
                           const FsOps& fs, PrivilegeOps& priv, LaunchExecutor& exec,
                           const wall::SecretDetector& detector = wall::default_secret_detector(),
                           UserObserver* observer = nullptr);

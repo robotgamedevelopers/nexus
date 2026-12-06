@@ -702,5 +702,14 @@ int main(int argc, char** argv) {
     fs::create_directories(live_base);
     test_live_kernel_wall_probes(live_base);
     fs::remove_all(live_base);
+    {
+        std::string smuggled = "/Users/glenn/NexusWorkspaces/emma/ok";
+        smuggled.push_back('\0');
+        smuggled += "/../../../../etc/passwd";
+        CHECK(!check_command_line("cat " + smuggled, "/Users/glenn/NexusWorkspaces/emma",
+                                  "/Users/glenn/NexusWorkspaces/emma", "/Users/glenn").ok);
+        CHECK(!check_exec_argv({"/bin/cat", smuggled}, "/Users/glenn/NexusWorkspaces/emma",
+                               "/Users/glenn/NexusWorkspaces/emma", "/Users/glenn").ok);
+    }
     return wall_check::finish("app_wall_test");
 }
