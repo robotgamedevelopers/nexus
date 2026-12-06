@@ -25,7 +25,7 @@ const char* const exe = "core";
 
 std::string text(const std::string& path) {
     std::string out;
-    platform::read_file(path, 1 << 20, out);
+    if (!platform::read_file(path, 1 << 20, out).ok()) out.clear();
     return out;
 }
 

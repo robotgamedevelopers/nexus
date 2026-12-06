@@ -122,3 +122,28 @@ add_test(NAME core_inputs_allowed_windows COMMAND ${CMAKE_COMMAND} -DPLATFORM=wi
     -DLIBRARIES=kernel32.dll,advapi32.dll,ws2_32.dll -P ${inputs})
 set_tests_properties(core_size_counts core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple core_inputs_allowed_windows
     PROPERTIES LABELS check)
+
+# Compile-time smart-C++ safety gates: verify ignoring a [[nodiscard]] Status or omitting an enum case refuses to build.
+add_library(core_nodiscard_planted_obj OBJECT EXCLUDE_FROM_ALL planted_nodiscard.cpp)
+target_include_directories(core_nodiscard_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(core_nodiscard_planted_obj PRIVATE ${core_warnings})
+target_compile_features(core_nodiscard_planted_obj PRIVATE cxx_std_17)
+
+add_library(core_switch_enum_planted_obj OBJECT EXCLUDE_FROM_ALL planted_switch_enum.cpp)
+target_include_directories(core_switch_enum_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(core_switch_enum_planted_obj PRIVATE ${core_warnings})
+target_compile_features(core_switch_enum_planted_obj PRIVATE cxx_std_17)
+
+set(planted_config_arg)
+if(CMAKE_CONFIGURATION_TYPES)
+    set(planted_config_arg --config $<CONFIG>)
+endif()
+set(expect_switch_msg "switch-enum")
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(expect_switch_msg "C4061")
+endif()
+core_check_test(core_nodiscard_planted "nodiscard"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_nodiscard_planted_obj ${planted_config_arg})
+core_check_test(core_switch_enum_planted "${expect_switch_msg}"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_switch_enum_planted_obj ${planted_config_arg})
+set_tests_properties(core_nodiscard_planted core_switch_enum_planted PROPERTIES RESOURCE_LOCK core_planted_build)

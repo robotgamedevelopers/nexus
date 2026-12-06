@@ -32,9 +32,13 @@ option(NEXUS_CORE_MODELS "Register core's TLA+ model checks (needs java and TLA2
 option(NEXUS_TLC_UNCAPPED "No ctest TIMEOUT on a model check (the nightly)" OFF)
 
 if(MSVC)
-    set(core_warnings /W4 /WX /permissive- /utf-8)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(core_warnings /W4 /WX /permissive- /utf-8 -Wswitch-enum)
+    else()
+        set(core_warnings /W4 /WX /permissive- /utf-8 /we4061 /we4062)
+    endif()
 else()
-    set(core_warnings -Wall -Wextra -Wpedantic -Werror)
+    set(core_warnings -Wall -Wextra -Wpedantic -Werror -Wswitch-enum)
 endif()
 
 # ---- Layer 1: the platform ----
@@ -121,7 +125,13 @@ add_library(nexus_core_schema STATIC gen/CoreTable.cpp gen/NexuscoreView.cpp)
 target_include_directories(nexus_core_schema PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/gen)
 target_compile_options(nexus_core_schema PRIVATE ${core_warnings})
 if(MSVC)
-    target_compile_options(nexus_core_schema PRIVATE /wd4305)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        target_compile_options(nexus_core_schema PRIVATE /wd4305 -Wno-switch-enum)
+    else()
+        target_compile_options(nexus_core_schema PRIVATE /wd4305 /wd4061 /wd4062)
+    endif()
+else()
+    target_compile_options(nexus_core_schema PRIVATE -Wno-switch-enum)
 endif()
 
 # ---- Layer 6: core/application interface ----

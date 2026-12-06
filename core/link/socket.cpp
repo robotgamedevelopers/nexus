@@ -328,7 +328,7 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
     out_exit_code = -1;
     std::int64_t start = clock.now_ms();
     char buf[4096];
-    auto fail_limit = [&]() { child.kill_group(); platform::ExitStatus st; child.wait(st); return Status{Code::protocol, 0, "output too large"}; };
+    auto fail_limit = [&]() { (void)child.kill_group(); platform::ExitStatus st; (void)child.wait(st); return Status{Code::protocol, 0, "output too large"}; };
     for (;;) {
         const std::int64_t now_ms = clock.now_ms();
         const std::uint64_t elapsed_u = now_ms >= start ? static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start) : 0ULL;
@@ -336,9 +336,9 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
                                          ? std::numeric_limits<std::int64_t>::max()
                                          : static_cast<std::int64_t>(elapsed_u);
         if (timeout_ms > 0 && elapsed >= timeout_ms) {
-            child.kill_group();
+            (void)child.kill_group();  // best-effort teardown on timeout
             platform::ExitStatus st;
-            child.wait(st);
+            (void)child.wait(st);
             return Status{Code::timeout, 0, "ssh timed out"};
         }
 #if defined(_WIN32)

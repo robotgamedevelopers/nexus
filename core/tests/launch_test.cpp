@@ -43,7 +43,7 @@ int salt = 0;
 
 std::string text(const std::string& path) {
     std::string out;
-    platform::read_file(path, 1 << 20, out);
+    if (!platform::read_file(path, 1 << 20, out).ok()) out.clear();
     return out;
 }
 std::string link(const char* name) { return text(root + "/" + name).substr(0, 16); }

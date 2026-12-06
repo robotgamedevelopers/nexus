@@ -188,19 +188,19 @@ int main(int argc, char** argv) {
             if (wire.delivered_c2s.size() < 32) wire.delivered_c2s.push_back(p);
             s_sock.push_rx(std::move(p));
         }
-        server.tick();
+        if (!server.tick().ok()) return "err";
         if (!drain_server()) return "err";
         while (!wire.s2c.empty()) {
             c_sock.push_rx(std::move(wire.s2c.front()));
             wire.s2c.pop_front();
         }
-        client.tick();
+        if (!client.tick().ok()) return "err";
         if (do_roam_check && server.roams() > before_roams) return "roam";
         return "sync";
     };
 
     // Initial packet establishes peer so replay/roam tests have a baseline.
-    client.tick();
+    if (!client.tick().ok()) return 1;
     pump_pair(false);
     emit("sync");
 
@@ -211,10 +211,10 @@ int main(int argc, char** argv) {
     for (int s = 0; s < args.steps; ++s) {
         if (faulty_noauth && s == 0) {
             std::vector<std::uint8_t> forged;
-            client_cipher.seal(777, reinterpret_cast<const std::uint8_t*>("\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x80\x00"), 14, forged);
+            if (!client_cipher.seal(777, reinterpret_cast<const std::uint8_t*>("\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x80\x00"), 14, forged).ok()) return 1;
             forged.back() ^= 0xFFu;
             s_sock.push_rx(QueuedPacket{{"198.51.100.99", 9999}, wire.server_ep, std::move(forged)});
-            server.tick();
+            if (!server.tick().ok()) return 1;
             drain_server();
             emit("authdrop");
             continue;
@@ -231,30 +231,30 @@ int main(int argc, char** argv) {
             QueuedPacket old_pkt = wire.delivered_c2s.back();
             std::uint64_t before_rep = server.replay_drops();
             s_sock.push_rx(old_pkt);
-            server.tick();
+            if (!server.tick().ok()) return 1;
             drain_server();
             emit(server.replay_drops() == before_rep + 1 ? "replaydrop" : "sync");
         } else if (act == 4 && server.peer().valid()) {
             std::vector<std::uint8_t> forged;
-            client_cipher.seal(99999, reinterpret_cast<const std::uint8_t*>("\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x80\x00"), 14, forged);
+            if (!client_cipher.seal(99999, reinterpret_cast<const std::uint8_t*>("\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x80\x00"), 14, forged).ok()) return 1;
             forged.back() ^= 0x42u;
             s_sock.push_rx(QueuedPacket{{"198.51.100.99", 9999}, wire.server_ep, std::move(forged)});
-            server.tick();
+            if (!server.tick().ok()) return 1;
             drain_server();
             emit("authdrop");
         } else if (act == 5) {
             wire.client_ep = roams[static_cast<std::size_t>(next_roam_idx)];
             next_roam_idx = (next_roam_idx + 1) % 3;
             clock.advance(250);
-            client.tick();
+            if (!client.tick().ok()) return 1;
             std::string op = pump_pair(true);
             if (op == "err") return 1;
             emit(op);
         } else if (act == 6) {
             wire.in_outage = !wire.in_outage;
             clock.advance(wire.in_outage ? 2000 : 300);
-            client.tick();
-            server.tick();
+            if (!client.tick().ok()) return 1;
+            if (!server.tick().ok()) return 1;
             if (!drain_server()) return 1;
             emit(wire.in_outage ? "outage" : "resume");
         } else {
@@ -264,7 +264,7 @@ int main(int argc, char** argv) {
                 wire.c2s.pop_front();
             }
             clock.advance(250);
-            client.tick();
+            if (!client.tick().ok()) return 1;
             std::string op = pump_pair(true);
             if (op == "err") return 1;
             emit(op);
@@ -274,7 +274,7 @@ int main(int argc, char** argv) {
     wire.in_outage = false;
     for (int i = 0; i < 64 && total_delivered < total_written; ++i) {
         clock.advance(250);
-        client.tick();
+        if (!client.tick().ok()) return 1;
         if (pump_pair(true) == "err") return 1;
         emit("sync");
     }

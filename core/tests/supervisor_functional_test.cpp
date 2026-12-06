@@ -30,7 +30,9 @@ int app_child_main(int argc, char** argv) {
     if (plan == "crash_start") return 7;
     auto mark = [&](const std::string& name) {
         const std::string ok = "ok\n";
-        platform::durable_replace(dir + "/" + pid_str + "." + role + "." + name, ok.data(), ok.size());
+        if (!platform::durable_replace(dir + "/" + pid_str + "." + role + "." + name, ok.data(), ok.size()).ok()) {
+            std::_Exit(8);
+        }
     };
     mark("hello");
     if (plan == "hang_start") {
@@ -138,9 +140,9 @@ public:
         s = spawn_role("window", lp.window, lp.win_life);
         if (!s.ok()) {
             lp.srv_life.reset();
-            lp.server.kill_group();
+            (void)lp.server.kill_group();  // best-effort teardown after partial start_pair failure
             platform::ExitStatus st;
-            lp.server.wait(st);
+            (void)lp.server.wait(st);
             return s;
         }
         pairs.emplace(pair, std::move(lp));
@@ -155,13 +157,13 @@ public:
         lp.win_life.reset();
         platform::ExitStatus st;
         if (lp.server.running()) {
-            lp.server.kill_group();
-            lp.server.wait(st);
+            (void)lp.server.kill_group();  // best-effort teardown; child may have already exited
+            (void)lp.server.wait(st);
             ++reaped_count;
         }
         if (lp.window.running()) {
-            lp.window.kill_group();
-            lp.window.wait(st);
+            (void)lp.window.kill_group();  // best-effort teardown; child may have already exited
+            (void)lp.window.wait(st);
             ++reaped_count;
         }
         pairs.erase(it);
@@ -181,8 +183,8 @@ public:
         auto it = pairs.find(active_pair);
         if (it != pairs.end()) {
             const std::string ok = "ok\n";
-            platform::durable_replace(it->second.ipc_dir + "/" + std::to_string(active_pair) + ".switched", ok.data(),
-                                      ok.size());
+            CHECK_OK(platform::durable_replace(it->second.ipc_dir + "/" + std::to_string(active_pair) + ".switched",
+                                               ok.data(), ok.size()));
         }
     }
 
@@ -268,7 +270,7 @@ supervisor::AppPackage pkg_with(const std::string& tag) {
 bool wait_until(supervisor::Supervisor& sup, supervisor::Phase target, int max_iters = 5000) {
     for (int i = 0; i < max_iters; ++i) {
         if (sup.snapshot().phase == target) return true;
-        sup.step();
+        if (!sup.step().ok()) return false;
         sup.on_frame_tick();
         if (sup.snapshot().phase == target) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -330,7 +332,7 @@ int main(int argc, char** argv) {
     peer.plans[hang_id] = "hang_start";
     CHECK_OK(sup.swap(hang_id));
     for (int i = 0; i < 5000; ++i) {
-        sup.step();
+        CHECK_OK(sup.step());
         if (sup.snapshot().phase == supervisor::Phase::checking) {
             auto it = peer.pairs.find(sup.snapshot().candidate_pair);
             if (it != peer.pairs.end() && it->second.sent_hello_s) break;

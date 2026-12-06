@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
                 pre.kind = MessageKind::heartbeat;
                 pre.heartbeat = {Side::server, 1};
                 std::vector<std::uint8_t> enc;
-                encode_message(pre, kWalkMaxFrame, enc);
+                if (!encode_message(pre, kWalkMaxFrame, enc).ok()) return 1;
                 if (!send_raw_frame(app_end, pre)) return 1;
                 t.emit("q_msg", "msg", "server", 0, 0, enc.size());
                 Message got;
@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
                 h.kind = MessageKind::hello;
                 h.hello = {Side::window, 1, 0, 0, schema_build(), {1}};
                 std::vector<std::uint8_t> enc;
-                encode_message(h, kWalkMaxFrame, enc);
+                if (!encode_message(h, kWalkMaxFrame, enc).ok()) return 1;
                 if (zero) {
                     std::uint8_t hdr[8] = {'N', 'I', 0, 0, 0, 0, 0, 0};
                     if (!platform::write_all(app_end, hdr, 8).ok()) return 1;
@@ -177,7 +177,7 @@ int main(int argc, char** argv) {
             h.kind = MessageKind::hello;
             h.hello = {side, maj, mmin, minor, schema_build(), {1}};
             std::vector<std::uint8_t> enc;
-            encode_message(h, kWalkMaxFrame, enc);
+            if (!encode_message(h, kWalkMaxFrame, enc).ok()) return 1;
             if (!app.send(app_end, h).ok()) return 1;
             const char* sd = side == Side::window ? "window" : "server";
             t.emit("q_hello", "hello", sd, maj, mmin, enc.size());
@@ -212,7 +212,7 @@ int main(int argc, char** argv) {
             r.kind = MessageKind::ready;
             r.ready = {peer, "ok"};
             std::vector<std::uint8_t> enc;
-            encode_message(r, kWalkMaxFrame, enc);
+            if (!encode_message(r, kWalkMaxFrame, enc).ok()) return 1;
             if (!app.send(app_end, r).ok()) return 1;
             t.emit("q_msg", "ready", peer == Side::window ? "window" : "server", 0, 0, enc.size());
             Message got;
@@ -225,7 +225,7 @@ int main(int argc, char** argv) {
             h.kind = MessageKind::hello;
             h.hello = {peer, 1, 0, 0, schema_build(), {}};
             std::vector<std::uint8_t> enc;
-            encode_message(h, kWalkMaxFrame, enc);
+            if (!encode_message(h, kWalkMaxFrame, enc).ok()) return 1;
             if (!send_raw_frame(app_end, h)) return 1;
             t.emit("q_hello", "hello", peer == Side::window ? "window" : "server", 1, 0, enc.size());
             Message got;
@@ -251,7 +251,7 @@ int main(int argc, char** argv) {
             in.input.modifiers = lim.rescue.modifiers;
             in.input.key_code = lim.rescue.key_code;
             std::vector<std::uint8_t> enc;
-            encode_message(in, kWalkMaxFrame, enc);
+            if (!encode_message(in, kWalkMaxFrame, enc).ok()) return 1;
             if (!send_raw_frame(core_end, in)) return 1;
             t.emit("q_msg", "input", "window", 0, 0, enc.size(), false, true, false);
             Message got;
@@ -282,7 +282,7 @@ int main(int argc, char** argv) {
             sf.surface = {1, 800, 600, 2.0f, SurfaceKind::shm, 3200, 1};
             sf.handle = std::move(s1);
             std::vector<std::uint8_t> enc;
-            encode_message(sf, kWalkMaxFrame, enc);
+            if (!encode_message(sf, kWalkMaxFrame, enc).ok()) return 1;
             if (!app.send(app_end, sf).ok()) return 1;
             t.emit("q_msg", "surface", "window", 0, 0, enc.size(), false, false, true);
             Message got;
@@ -296,7 +296,7 @@ int main(int argc, char** argv) {
             in.input.kind = InputKind::key_down;
             in.input.key_sym = 'a';
             std::vector<std::uint8_t> enc;
-            encode_message(in, kWalkMaxFrame, enc);
+            if (!encode_message(in, kWalkMaxFrame, enc).ok()) return 1;
             if (!core.send(core_end, in).ok()) return 1;
             t.emit("send_in", "input", "window", 0, 0, enc.size(), false, false);
             Message got;
@@ -330,7 +330,7 @@ int main(int argc, char** argv) {
                 m.channel = {ChannelOp::data, 9, "sync", {}, {0xAA, 0xBB}};
             }
             std::vector<std::uint8_t> enc;
-            encode_message(m, kWalkMaxFrame, enc);
+            if (!encode_message(m, kWalkMaxFrame, enc).ok()) return 1;
             if (!app.send(app_end, m).ok()) return 1;
             t.emit("q_msg", "msg", peer == Side::window ? "window" : "server", 0, 0, enc.size(), false, false,
                    m.handle.valid());
