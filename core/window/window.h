@@ -10,6 +10,7 @@
 
 #include "interface/interface.h"
 #include "platform/platform.h"
+#include "supervisor/supervisor.h"
 
 namespace nexus::core::window {
 
@@ -122,6 +123,7 @@ public:
     Status request_swap(OwnerId candidate);
     Status rollback_to(OwnerId fallback_owner);
     Status notify_owner_fault(OwnerId owner, bool enter_rescue_if_unbacked);
+    Status sync_supervisor(const supervisor::StatusSnapshot& snap);
     Status enter_rescue();
     Status exit_rescue(OwnerId recovered_owner);
 

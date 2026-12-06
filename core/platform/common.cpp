@@ -6,14 +6,9 @@ namespace nexus::core::platform {
 
 const char* code_name(Code code) {
     switch (code) {
-        case Code::ok: return "ok";
-        case Code::invalid: return "invalid";
-        case Code::not_found: return "not_found";
-        case Code::busy: return "busy";
-        case Code::exists: return "exists";
-        case Code::too_long: return "too_long";
-        case Code::closed: return "closed";
-        case Code::os: return "os";
+        case Code::ok: return "ok"; case Code::invalid: return "invalid"; case Code::not_found: return "not_found";
+        case Code::busy: return "busy"; case Code::exists: return "exists"; case Code::too_long: return "too_long";
+        case Code::closed: return "closed"; case Code::os: return "os";
     }
     return "unknown";
 }
@@ -28,27 +23,15 @@ Lock& Lock::operator=(Lock&& other) noexcept {
 }
 
 Listener& Listener::operator=(Listener&& other) noexcept {
-    if (this != &other) {
-        close();
-        handle_ = std::move(other.handle_);
-        spare_ = std::move(other.spare_);
-        lock_ = std::move(other.lock_);
-        name_ = std::move(other.name_);
-    }
+    if (this != &other) { close(); handle_ = std::move(other.handle_); spare_ = std::move(other.spare_); lock_ = std::move(other.lock_); name_ = std::move(other.name_); }
     return *this;
 }
 
 Listener::~Listener() { close(); }
 
-namespace internal {
+namespace internal { std::string temp_path(const std::string& path) { return path + ".tmp"; } }  // namespace internal
 
-std::string temp_path(const std::string& path) { return path + ".tmp"; }
-
-}  // namespace internal
-Status EmergencyFdReserve::reserve(std::size_t count) {
-    target_ = count;
-    return replenish();
-}
+Status EmergencyFdReserve::reserve(std::size_t count) { target_ = count; return replenish(); }
 
 Status EmergencyFdReserve::replenish() {
     while (fds_.size() < target_) {
@@ -60,10 +43,7 @@ Status EmergencyFdReserve::replenish() {
     return Status{};
 }
 
-void EmergencyFdReserve::clear() {
-    target_ = 0;
-    fds_.clear();
-}
+void EmergencyFdReserve::clear() { target_ = 0; fds_.clear(); }
 
 EmergencyFdReserve::ScopedLoan::ScopedLoan(EmergencyFdReserve& reserve, std::size_t need) : reserve_(reserve) {
     for (std::size_t i = 0; i < need && !reserve_.fds_.empty(); ++i) reserve_.fds_.pop_back();

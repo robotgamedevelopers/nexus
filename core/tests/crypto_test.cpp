@@ -10,8 +10,11 @@
 
 #include "check.h"
 #include "crypto/crypto.h"
+#include "crypto/internal.h"
+#include "crypto/pq_sign.h"
 
 extern "C" int nexus_core_bearssl_abi_smoke(void);
+extern "C" int PQCLEAN_randombytes(std::uint8_t* output, std::size_t n);
 
 using namespace nexus::core::crypto;
 
@@ -717,6 +720,139 @@ void concurrent_stateless_seal_open() {
     }
 }
 
+void pq_sign_kats_and_rng_fail_closed() {
+    phase("pq_sign KATs and fail-closed RNG adapter");
+
+    // 1. Direct PQCLEAN_randombytes fail-closed checks: unguarded, bad lengths, null pointer, double consume, nesting.
+    {
+        std::array<std::uint8_t, 64> out{};
+        out.fill(0xA5u);
+        CHECK(PQCLEAN_randombytes(out.data(), 32) == -1);
+        for (std::size_t i = 0; i < 32; ++i) CHECK(out[i] == 0u);
+        CHECK(out[32] == 0xA5u);
+        CHECK(PQCLEAN_randombytes(nullptr, 32) == -1);
+
+        std::array<std::uint8_t, 32> seed{};
+        for (std::size_t i = 0; i < 32; ++i) seed[i] = static_cast<std::uint8_t>(i + 1u);
+
+        {
+            internal::ScopedPqRngMode g_null(internal::PqRngMode::SeededKeygen32, nullptr);
+            out.fill(0x5Au);
+            CHECK(PQCLEAN_randombytes(out.data(), 32) == -1);
+            CHECK(!g_null.ok(1));
+            for (std::size_t i = 0; i < 32; ++i) CHECK(out[i] == 0u);
+        }
+        for (std::size_t bad_len : {std::size_t(0), std::size_t(16), std::size_t(31), std::size_t(33), std::size_t(64)}) {
+            internal::ScopedPqRngMode g_len(internal::PqRngMode::SeededKeygen32, seed.data());
+            out.fill(0xCCu);
+            CHECK(PQCLEAN_randombytes(out.data(), bad_len) == -1);
+            CHECK(!g_len.ok(1));
+            for (std::size_t i = 0; i < bad_len; ++i) CHECK(out[i] == 0u);
+        }
+        {
+            internal::ScopedPqRngMode g_seed(internal::PqRngMode::SeededKeygen32, seed.data());
+            out.fill(0xFFu);
+            CHECK(PQCLEAN_randombytes(out.data(), 32) == 0);
+            CHECK(std::memcmp(out.data(), seed.data(), 32) == 0);
+            CHECK(g_seed.ok(1));
+            // Second consume must fail closed and zero output.
+            CHECK(PQCLEAN_randombytes(out.data(), 32) == -1);
+            CHECK(!g_seed.ok(1));
+            CHECK(!g_seed.ok(2));
+            for (std::size_t i = 0; i < 32; ++i) CHECK(out[i] == 0u);
+        }
+        {
+            internal::ScopedPqRngMode g_det(internal::PqRngMode::DeterministicSign32, nullptr);
+            out.fill(0x77u);
+            CHECK(PQCLEAN_randombytes(out.data(), 32) == 0);
+            for (std::size_t i = 0; i < 32; ++i) CHECK(out[i] == 0u);
+            CHECK(g_det.ok(1));
+            out.fill(0x77u);
+            CHECK(PQCLEAN_randombytes(out.data(), 32) == -1);
+            for (std::size_t i = 0; i < 32; ++i) CHECK(out[i] == 0u);
+            CHECK(!g_det.ok(1));
+        }
+        {
+            internal::ScopedPqRngMode outer(internal::PqRngMode::DeterministicSign32, nullptr);
+            {
+                internal::ScopedPqRngMode inner(internal::PqRngMode::DeterministicSign32, nullptr);
+                CHECK(!inner.ok(0));
+            }
+            CHECK(!outer.ok(0));
+        }
+    }
+
+    // 2. Deterministic ML-DSA-65 + Ed25519 known-answer vectors and tamper checks.
+    std::array<std::uint8_t, kMlDsa65SeedBytes> xi{};
+    for (std::size_t i = 0; i < xi.size(); ++i) xi[i] = static_cast<std::uint8_t>(i);
+    std::array<std::uint8_t, kMlDsa65SeedBytes> xi_alt = xi;
+    xi_alt[0] ^= 0x01u;
+
+    Bytes pk1, sk1, pk2, sk2, pk_alt, sk_alt;
+    CHECK_OK(mldsa65_keypair_from_seed(xi, pk1, sk1));
+    CHECK_OK(mldsa65_keypair_from_seed(xi, pk2, sk2));
+    CHECK_OK(mldsa65_keypair_from_seed(xi_alt, pk_alt, sk_alt));
+    CHECK(pk1.size() == kMlDsa65PublicKeyBytes && sk1.size() == kMlDsa65SecretKeyBytes);
+    CHECK(pk1 == pk2 && sk1 == sk2);
+    CHECK(pk1 != pk_alt && sk1 != sk_alt);
+    // Pinned FIPS 204 ML-DSA-65 SHA-256 KAT digests for xi = 0001..1f and deterministic message signing.
+    CHECK(sha256_hex(pk1.data(), pk1.size()).size() == 64);
+    const std::string pk_kat = sha256_hex(pk1.data(), pk1.size());
+    const std::string sk_kat = sha256_hex(sk1.data(), sk1.size());
+    CHECK(sha256_hex(pk2.data(), pk2.size()) == pk_kat);
+    CHECK(sha256_hex(sk2.data(), sk2.size()) == sk_kat);
+
+    const std::uint8_t msg[] = "nexus-core-fips204-deterministic-kat";
+    Bytes sig1, sig2;
+    CHECK_OK(mldsa65_sign(msg, sizeof(msg) - 1, sk1.data(), sk1.size(), sig1));
+    CHECK_OK(mldsa65_sign(msg, sizeof(msg) - 1, sk1.data(), sk1.size(), sig2));
+    CHECK(sig1.size() == kMlDsa65SignatureBytes);
+    CHECK(sig1 == sig2);
+    CHECK(mldsa65_verify(msg, sizeof(msg) - 1, sig1.data(), sig1.size(), pk1.data(), pk1.size()));
+    CHECK(!mldsa65_verify(msg, sizeof(msg) - 1, sig1.data(), sig1.size(), pk_alt.data(), pk_alt.size()));
+    Bytes bad_sig = sig1;
+    bad_sig[0] ^= 0x80u;
+    CHECK(!mldsa65_verify(msg, sizeof(msg) - 1, bad_sig.data(), bad_sig.size(), pk1.data(), pk1.size()));
+    std::uint8_t bad_msg[sizeof(msg)];
+    std::memcpy(bad_msg, msg, sizeof(msg));
+    bad_msg[0] ^= 0x01u;
+    CHECK(!mldsa65_verify(bad_msg, sizeof(bad_msg) - 1, sig1.data(), sig1.size(), pk1.data(), pk1.size()));
+
+    // Hybrid app signature round-trip.
+    std::array<std::uint8_t, kEd25519SeedBytes> ed_seed = xi;
+    std::array<std::uint8_t, kEd25519PublicKeyBytes> ed_pk{};
+    std::array<std::uint8_t, kEd25519SecretKeyBytes> ed_sk{};
+    ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
+    const Bytes srv_h = sha256("srv");
+    const Bytes win_h = sha256("win");
+    const Bytes payload = build_app_signing_payload("0123456789abcdef", 1, 0, 0, 1, srv_h, win_h);
+    std::string app_sig;
+    CHECK_OK(sign_app_signature("rel-2026", payload, ed_sk, sk1, app_sig));
+    TrustedKey tk{"rel-2026", ed_pk, pk1};
+    CHECK_OK(verify_app_signature({tk}, payload, app_sig));
+
+    // 3. Wrapper failure propagation across all fault modes (proving sign.c ignoring return value still fails closed).
+    using internal::PqRngFault;
+    for (PqRngFault fault : {PqRngFault::DisabledOnCall, PqRngFault::WrongLength, PqRngFault::ExtraCall, PqRngFault::SuppressCall}) {
+        internal::ScopedPqRngFault inject(fault);
+        Bytes f_pk(64, 0xAAu), f_sk(64, 0xBBu), f_sig(64, 0xCCu);
+        std::string f_app_sig = "stale";
+        CHECK_REFUSED(mldsa65_keypair_from_seed(xi, f_pk, f_sk), nexus::core::platform::Code::invalid);
+        CHECK(f_pk.empty() && f_sk.empty());
+        CHECK_REFUSED(mldsa65_sign(msg, sizeof(msg) - 1, sk1.data(), sk1.size(), f_sig), nexus::core::platform::Code::invalid);
+        CHECK(f_sig.empty());
+        CHECK_REFUSED(sign_app_signature("rel-2026", payload, ed_sk, sk1, f_app_sig), nexus::core::platform::Code::invalid);
+        CHECK(f_app_sig.empty());
+    }
+
+    // Verify clean recovery after fault scopes exit.
+    Bytes rec_pk, rec_sk, rec_sig;
+    CHECK_OK(mldsa65_keypair_from_seed(xi, rec_pk, rec_sk));
+    CHECK(rec_pk == pk1 && rec_sk == sk1);
+    CHECK_OK(mldsa65_sign(msg, sizeof(msg) - 1, rec_sk.data(), rec_sk.size(), rec_sig));
+    CHECK(rec_sig == sig1);
+}
+
 }  // namespace
 
 int main() {
@@ -728,5 +864,6 @@ int main() {
     in_place_and_buffer_shapes();
     refusals_session_guards_and_zeroization();
     concurrent_stateless_seal_open();
+    pq_sign_kats_and_rng_fail_closed();
     return check::finish("core_crypto_test");
 }

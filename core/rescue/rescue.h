@@ -9,17 +9,14 @@
 #include "interface/interface.h"
 #include "platform/platform.h"
 #include "supervisor/supervisor.h"
+#include "window/internal.h"
+#include "window/window.h"
 
 namespace nexus::core::rescue {
 
 using nexus::core::platform::Code;
 
-struct [[nodiscard]] Status {
-    Code code = Code::ok;
-    int os_error = 0;
-    std::string what;
-    bool ok() const noexcept { return code == Code::ok; }
-};
+struct [[nodiscard]] Status { Code code = Code::ok; int os_error = 0; std::string what; bool ok() const noexcept { return code == Code::ok; } };
 
 inline constexpr std::uint16_t kMaxCols = 512, kMaxRows = 256, kDefaultScrollback = 2000;
 inline constexpr std::size_t kMaxOscBytes = 4096, kMaxCsiParams = 16;
@@ -73,28 +70,17 @@ public:
     Status init(std::uint16_t cols, std::uint16_t rows, std::uint16_t scrollback_cap = kDefaultScrollback);
     Status resize(std::uint16_t new_cols, std::uint16_t new_rows);
     void reset() noexcept;
-    void put_cp(std::uint32_t cp) noexcept;
-    void newline() noexcept;
-    void reverse_index() noexcept;
-    void carriage_return() noexcept;
-    void backspace() noexcept;
-    void tab() noexcept;
+    void put_cp(std::uint32_t cp) noexcept; void newline() noexcept; void reverse_index() noexcept;
+    void carriage_return() noexcept; void backspace() noexcept; void tab() noexcept;
     void move_cursor(std::int32_t row, std::int32_t col, bool clamp_to_region = false) noexcept;
     void move_cursor_rel(std::int32_t drow, std::int32_t dcol) noexcept;
     void set_scroll_region(std::uint16_t top, std::uint16_t bottom) noexcept;
     void scroll_up(std::uint16_t top, std::uint16_t bottom, std::uint16_t n) noexcept;
     void scroll_down(std::uint16_t top, std::uint16_t bottom, std::uint16_t n) noexcept;
-    void erase_in_display(std::uint16_t mode) noexcept;
-    void erase_in_line(std::uint16_t mode) noexcept;
-    void insert_lines(std::uint16_t n) noexcept;
-    void delete_lines(std::uint16_t n) noexcept;
-    void insert_chars(std::uint16_t n) noexcept;
-    void delete_chars(std::uint16_t n) noexcept;
-    void erase_chars(std::uint16_t n) noexcept;
-    void enter_alt_screen() noexcept;
-    void leave_alt_screen() noexcept;
-    void save_cursor() noexcept;
-    void restore_cursor() noexcept;
+    void erase_in_display(std::uint16_t mode) noexcept; void erase_in_line(std::uint16_t mode) noexcept;
+    void insert_lines(std::uint16_t n) noexcept; void delete_lines(std::uint16_t n) noexcept;
+    void insert_chars(std::uint16_t n) noexcept; void delete_chars(std::uint16_t n) noexcept; void erase_chars(std::uint16_t n) noexcept;
+    void enter_alt_screen() noexcept; void leave_alt_screen() noexcept; void save_cursor() noexcept; void restore_cursor() noexcept;
     void scroll_view(std::int32_t delta) noexcept;
     const Cell& cell(std::uint16_t col, std::uint16_t row) const noexcept;
     const Cell* view_row(std::uint16_t row) const noexcept;
@@ -139,22 +125,13 @@ public:
     std::uint64_t bytes_fed() const noexcept { return bytes_fed_; }
 
 private:
-    void clear_csi() noexcept;
-    void dispatch_esc(Grid& grid, std::uint8_t ch) noexcept;
-    void dispatch_csi(Grid& grid, std::uint8_t ch) noexcept;
-    void dispatch_sgr(Grid& grid) noexcept;
-    void dispatch_private_mode(Grid& grid, bool enable) noexcept;
+    void clear_csi() noexcept; void dispatch_esc(Grid& grid, std::uint8_t ch) noexcept; void dispatch_csi(Grid& grid, std::uint8_t ch) noexcept;
+    void dispatch_sgr(Grid& grid) noexcept; void dispatch_private_mode(Grid& grid, bool enable) noexcept;
     std::uint32_t param_or(std::size_t idx, std::uint32_t fallback) const noexcept;
-
-    VtState state_ = VtState::ground;
-    Utf8Decoder utf8_{};
-    std::uint32_t params_[kMaxCsiParams]{};
-    bool has_param_[kMaxCsiParams]{};
+    VtState state_ = VtState::ground; Utf8Decoder utf8_{}; std::uint32_t params_[kMaxCsiParams]{}; bool has_param_[kMaxCsiParams]{};
     std::uint8_t param_count_ = 0, intermediates_[4]{}, intermediate_count_ = 0;
     bool csi_private_ = false, subparam_skip_ = false, osc_overflow_ = false;
-    char osc_buf_[kMaxOscBytes]{};
-    std::size_t osc_len_ = 0;
-    std::uint64_t osc_truncated_count_ = 0, bytes_fed_ = 0;
+    char osc_buf_[kMaxOscBytes]{}; std::size_t osc_len_ = 0; std::uint64_t osc_truncated_count_ = 0, bytes_fed_ = 0;
 };
 
 struct RenderTarget {
@@ -199,24 +176,13 @@ public:
     Status render(const RenderTarget& target) const noexcept;
     void set_fault_mode(std::uint8_t fault_id) noexcept { fault_mode_ = fault_id; }
 
-    bool active() const noexcept { return active_; }
-    bool pty_open() const noexcept { return pty_open_; }
-    bool good_build_ready() const noexcept { return good_build_ready_; }
-    Trigger trigger() const noexcept { return trigger_; }
-    const Grid& grid() const noexcept { return grid_; }
-    const VtParser& parser() const noexcept { return parser_; }
+    bool active() const noexcept { return active_; } bool pty_open() const noexcept { return pty_open_; }
+    bool good_build_ready() const noexcept { return good_build_ready_; } Trigger trigger() const noexcept { return trigger_; }
+    const Grid& grid() const noexcept { return grid_; } const VtParser& parser() const noexcept { return parser_; }
     const BannerInfo& banner() const noexcept { return banner_; }
-
-private:
-    void emit(const char* action) const noexcept;
-    bool active_ = false, pty_open_ = false, good_build_ready_ = true;
-    Trigger trigger_ = Trigger::none;
-    std::uint8_t fault_mode_ = 0;
-    Grid grid_{};
-    VtParser parser_{};
-    BannerInfo banner_{};
-    Observer obs_ = nullptr;
-    void* obs_user_ = nullptr;
+private: void emit(const char* action) const noexcept;
+    bool active_ = false, pty_open_ = false, good_build_ready_ = true; Trigger trigger_ = Trigger::none; std::uint8_t fault_mode_ = 0;
+    Grid grid_{}; VtParser parser_{}; BannerInfo banner_{}; Observer obs_ = nullptr; void* obs_user_ = nullptr;
 };
 
 std::uint32_t resolve_rgb(const Color& c, bool is_fg) noexcept;
@@ -226,6 +192,21 @@ void format_banner_lines(const BannerInfo& info, std::uint16_t cols, char (&line
 Status render_frame(const Grid& grid, const BannerInfo& banner, const RenderTarget& target, bool show_cursor = true) noexcept;
 std::size_t encode_key(const KeyEvent& ev, std::uint8_t* out, std::size_t out_cap) noexcept;
 std::size_t encode_paste(const std::uint8_t* data, std::size_t len, bool bracketed, std::uint8_t* out, std::size_t out_cap) noexcept;
+
+class DisplayRuntime {
+public: platform::Status open(const window::WindowOptions& opts, std::uint32_t restart_budget = 3,
+                          std::unique_ptr<window::BackendHost> host = nullptr);
+    void close() noexcept;
+    platform::Status step_frame(supervisor::Supervisor& sup, interface::FrameTick& out_tick);
+    platform::Status route_next_input(bool& out_had_event, interface::Message& out_app_msg,
+                                      window::OwnerId& out_target, std::vector<std::uint8_t>& out_pty_bytes);
+    platform::Status recover_to_app(window::OwnerId recovered_owner);
+    void feed_pty(const std::uint8_t* data, std::size_t len) noexcept { session_.feed_pty(data, len); }
+    window::Presenter& presenter() noexcept { return presenter_; } const window::Presenter& presenter() const noexcept { return presenter_; }
+    RescueSession& rescue() noexcept { return session_; } const RescueSession& rescue() const noexcept { return session_; }
+private: window::Presenter presenter_; RescueSession session_; std::vector<std::uint8_t> rescue_rgba_;
+    std::uint32_t rescue_w_ = 640, rescue_h_ = 360, restart_budget_ = 3; std::uint8_t scale_ = 1; interface::RescueChord chord_{};
+};
 
 } // namespace nexus::core::rescue
 

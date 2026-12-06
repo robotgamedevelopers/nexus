@@ -373,6 +373,27 @@ Status Presenter::enter_rescue_impl(bool emit_trace) {
     return Status{};
 }
 
+Status Presenter::sync_supervisor(const supervisor::StatusSnapshot& snap) {
+    if (!open_) return Status{Code::closed, 0, "sync_supervisor: window not open"};
+    for (std::size_t i = 0; i < 2; ++i) {
+        const OwnerId own = streams_[i].owner;
+        if (own != 0 && streams_[i].alive && own != snap.last_good_pair && own != snap.candidate_pair) {
+            if (Status fs = notify_owner_fault(own, false); !fs.ok()) return fs;
+        }
+    }
+    if (snap.phase == supervisor::Phase::rescue) return rescue_active_ ? Status{} : enter_rescue();
+    if (snap.active_pair == 0) return Status{};
+    if (rescue_active_) { pre_rescue_owner_ = snap.active_pair; return Status{}; }
+    if (presented_owner_ == 0 && active_owner_ == 0) return activate_initial(snap.active_pair);
+    if (presented_owner_ != 0 && presented_owner_ != snap.active_pair) {
+        if (snap.active_slot == supervisor::ActiveSlot::last_good && snap.candidate_pair == 0) {
+            if (OwnerStream* fb = find_stream(snap.active_pair); fb && fb->has_ready_surface) return rollback_to(snap.active_pair);
+        }
+        if (pending_owner_ != snap.active_pair) return request_swap(snap.active_pair);
+    }
+    return Status{};
+}
+
 Status Presenter::enter_rescue() { return enter_rescue_impl(true); }
 
 Status Presenter::exit_rescue_impl(OwnerId recovered_owner, bool emit_trace) {

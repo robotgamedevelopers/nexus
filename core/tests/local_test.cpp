@@ -1,12 +1,17 @@
 // Functional tests of the local connections and handle passing (core/platform): a connected pair, a listener and
 // its clients, a handle passed within a process and to a child, and every refusal; on POSIX, that nothing leaks a
 // descriptor. Real sockets (Unix domain) and named pipes, so not a unit test; nothing touches the network.
+#include <chrono>
+#include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <thread>
 
 #include "check.h"
 #include "children.h"
+#include "platform/internal.h"
 
 #if !defined(_WIN32)
 #include <sys/socket.h>
@@ -258,6 +263,135 @@ void pass_refusals() {
 }
 #endif
 
+void timed_io() {
+    struct Watchdog {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+        std::thread worker;
+        explicit Watchdog(int limit_ms) : worker([this, limit_ms] {
+            std::unique_lock<std::mutex> lk(mu);
+            if (!cv.wait_for(lk, std::chrono::milliseconds(limit_ms), [this] { return done; })) {
+                std::fprintf(stderr, "WATCHDOG: timed_io blocked past %d ms\n", limit_ms);
+                std::fflush(stderr);
+                std::_Exit(2);
+            }
+        }) {}
+        ~Watchdog() {
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                done = true;
+            }
+            cv.notify_all();
+            if (worker.joinable()) worker.join();
+        }
+    } guard(8000);
+
+    Handle inv;
+    CHECK(!write_all_timeout(inv, "x", 1, 10).ok());
+    std::size_t got = 0;
+    char byte = 0;
+    CHECK_REFUSED(read_some_timeout(inv, &byte, 1, 10, got), Code::closed);
+
+    {
+        Handle a, b;
+        CHECK_OK(local_pair(a, b));
+        CHECK_REFUSED(write_all_timeout(a, nullptr, 4, 10), Code::invalid);
+        CHECK_REFUSED(read_some_timeout(a, nullptr, 4, 10, got), Code::invalid);
+        CHECK_REFUSED(read_some_timeout(a, &byte, 0, 10, got), Code::invalid);
+        CHECK_REFUSED(read_some_timeout(a, &byte, 1, 0, got), Code::busy);
+        CHECK_REFUSED(read_some_timeout(b, &byte, 1, 0, got), Code::busy);
+
+        CHECK_OK(write_all_timeout(a, "fast", 4, 0));
+        CHECK_OK(read_some_timeout(b, &byte, 1, 50, got));
+        CHECK(got == 1 && byte == 'f');
+        CHECK(receive(b, 3) == "ast");
+
+        CHECK_OK(write_all_timeout(b, "sync", 4, 40));
+        CHECK_OK(read_some_timeout(a, &byte, 1, 50, got));
+        CHECK(got == 1 && byte == 's');
+        CHECK(receive(a, 3) == "ync");
+    }
+
+    // Exercise buffer saturation + deadline enforcement on BOTH ends (overlapped `a` and synchronous `b` on Windows).
+    for (int which = 0; which < 2; ++which) {
+        Handle a, b;
+        CHECK_OK(local_pair(a, b));
+        Handle& writer = (which == 0) ? a : b;
+        const std::string chunk(16384, static_cast<char>('A' + which));
+        bool hit_busy = false;
+        const auto fill_start = std::chrono::steady_clock::now();
+        for (int i = 0; i < 2048; ++i) {
+            Status ws = write_all_timeout(writer, chunk.data(), chunk.size(), 0);
+            if (ws.code == Code::busy) {
+                hit_busy = true;
+                break;
+            }
+            CHECK_OK(ws);
+        }
+        CHECK(hit_busy);
+        const auto fill_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - fill_start).count();
+        CHECK(fill_ms < 2500);
+
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK_REFUSED(write_all_timeout(writer, chunk.data(), chunk.size(), 25), Code::busy);
+        const auto wait_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        CHECK(wait_ms < 1500);
+    }
+
+    // Synchronous end `b` unblocks cleanly when reader drains `a`, and reports `closed` when `a` closes while full.
+    {
+        Handle a, b;
+        CHECK_OK(local_pair(a, b));
+        const std::size_t total = 256u * 1024u;
+        std::string payload(total, '\0');
+        for (std::size_t i = 0; i < total; ++i) payload[i] = static_cast<char>('a' + (i % 26));
+        std::string drained;
+        std::thread reader([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            drained = receive(a, total);
+        });
+        CHECK_OK(write_all_timeout(b, payload.data(), payload.size(), 3000));
+        reader.join();
+        CHECK(drained == payload);
+    }
+    {
+        Handle a, b;
+        CHECK_OK(local_pair(a, b));
+        const std::string chunk(16384, 'z');
+        for (int i = 0; i < 2048; ++i) {
+            if (write_all_timeout(b, chunk.data(), chunk.size(), 0).code == Code::busy) break;
+        }
+        a.reset();
+        CHECK_REFUSED(write_all_timeout(b, "x", 1, 50), Code::closed);
+    }
+
+#if defined(_WIN32)
+    // Unsupported synchronous non-pipe handles must be rejected explicitly BEFORE writing any bytes.
+    {
+        Handle spare;
+        CHECK_OK(internal::open_spare_handle(spare));
+        CHECK_REFUSED(write_all_timeout(spare, "abc", 3, 0), Code::invalid);
+        CHECK_REFUSED(write_all_timeout(spare, "abc", 3, 25), Code::invalid);
+
+        HANDLE raw = CreateFileW(L"work\\sync_reject.bin", GENERIC_READ | GENERIC_WRITE,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+        CHECK(raw != INVALID_HANDLE_VALUE);
+        Handle sync_file(reinterpret_cast<native_handle>(raw));
+        CHECK_REFUSED(write_all_timeout(sync_file, "never-written", 13, 0), Code::invalid);
+        CHECK_REFUSED(write_all_timeout(sync_file, "never-written", 13, 25), Code::invalid);
+        CHECK_REFUSED(write_all_timeout(sync_file, "", 0, 10), Code::invalid);
+        sync_file.reset();
+        std::uint64_t fsz = 99;
+        CHECK_OK(file_size("work/sync_reject.bin", fsz));
+        CHECK(fsz == 0);
+    }
+#endif
+}
+
 // To another process: the child connects, receives one end of a pair, and writes into it.
 void pass_to_child() {
     const std::string name = endpoint("child");
@@ -301,6 +435,8 @@ int main(int argc, char** argv) {
     pass_within();
     phase("pass_refusals");
     pass_refusals();
+    phase("timed_io");
+    timed_io();
     phase("pass_to_child");
     pass_to_child();
 #if !defined(_WIN32)

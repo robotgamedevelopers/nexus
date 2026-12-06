@@ -20,11 +20,8 @@ namespace nexus::core::crypto {
 
 const char* code_name(Code code) noexcept {
     switch (code) {
-        case Code::ok: return "ok";
-        case Code::invalid: return "invalid";
-        case Code::auth_failed: return "auth_failed";
-        case Code::nonce_reused: return "nonce_reused";
-        case Code::limit_exceeded: return "limit_exceeded";
+        case Code::ok: return "ok"; case Code::invalid: return "invalid"; case Code::auth_failed: return "auth_failed";
+        case Code::nonce_reused: return "nonce_reused"; case Code::limit_exceeded: return "limit_exceeded";
     }
     return "unknown";
 }
@@ -82,12 +79,8 @@ Status AesBlockCipher::init(const std::uint8_t* key, std::size_t key_len) {
         return {Code::invalid, "aes init: key schedule failed"};
     }
 
-    clear();
-    br_aes_ct64_skey_expand(sk_exp_.data(), rounds, comp_skey);
-    secure_zero(comp_skey, sizeof(comp_skey));
-    num_rounds_ = rounds;
-    key_size_ = key_len;
-    initialized_ = true;
+    clear(); br_aes_ct64_skey_expand(sk_exp_.data(), rounds, comp_skey); secure_zero(comp_skey, sizeof(comp_skey));
+    num_rounds_ = rounds; key_size_ = key_len; initialized_ = true;
     return {Code::ok, {}};
 }
 

@@ -228,11 +228,8 @@ bool is_win_root(const std::wstring& p) {
 // OVERLAPPED, which on an overlapped handle can report a wrong count, so spawn refuses one. The OS says so through
 // NtQueryInformationFile's FileModeInformation (ntdll, always loaded; found by name, so no import is added). A handle
 // that is not a file (a console) cannot be asked, and is not overlapped.
-bool is_overlapped(HANDLE h) {
-    struct IoStatus {
-        void* pointer;
-        ULONG_PTR information;
-    };
+bool nt_query_file(HANDLE h, int info_class, void* out, ULONG out_size) {
+    struct IoStatus { void* pointer; ULONG_PTR information; };
     using Query = LONG(WINAPI*)(HANDLE, IoStatus*, void*, ULONG, int);
     static const Query query = [] {
         Query q = nullptr;
@@ -242,13 +239,28 @@ bool is_overlapped(HANDLE h) {
         if (found != nullptr) std::memcpy(&q, &found, sizeof q);
         return q;
     }();
-    if (query == nullptr) return false;
     IoStatus io = {};
+    return query != nullptr && query(h, &io, out, out_size, info_class) >= 0;
+}
+
+bool is_overlapped(HANDLE h) {
     ULONG mode = 0;
-    const int file_mode_information = 16;
-    if (query(h, &io, &mode, sizeof mode, file_mode_information) < 0) return false;
-    const ULONG synchronous = 0x10 | 0x20;  // FILE_SYNCHRONOUS_IO_ALERT, FILE_SYNCHRONOUS_IO_NONALERT
-    return (mode & synchronous) == 0;
+    if (!nt_query_file(h, 16, &mode, sizeof mode)) return false;
+    return (mode & (0x10u | 0x20u)) == 0;  // FILE_SYNCHRONOUS_IO_ALERT, FILE_SYNCHRONOUS_IO_NONALERT
+}
+
+void query_sync_pipe_write(HANDLE h, DWORD& avail, bool& closed, bool& supported) {
+    avail = 0; closed = false; supported = false;
+    if (GetFileType(h) != FILE_TYPE_PIPE) return;
+    struct PipeLocalInfo {
+        ULONG type, config, max_inst, cur_inst, in_quota, read_avail, out_quota, write_avail, state, end;
+    } info = {};
+    if (!nt_query_file(h, 24, &info, sizeof info)) return;
+    const ULONG quota = (info.end == 1u) ? info.out_quota : info.in_quota;
+    if (quota == 0 || (info.type & 1u) != 0) return;
+    supported = true;
+    if (info.state != 3u) { closed = true; return; }  // FILE_PIPE_CONNECTED_STATE == 3
+    avail = info.write_avail;
 }
 
 // Flushes the directory `path` is in: opened with backup semantics, FlushFileBuffers commits NTFS's log, the entries
@@ -1215,12 +1227,38 @@ Status write_all_timeout(const Handle& connection, const void* data, std::size_t
     if (timeout_ms < 0) return write_all(connection, data, size);
     const char* bytes = static_cast<const char*>(data);
     HANDLE h = as_handle(connection.get());
+    const bool async = internal::is_overlapped(h);
+    if (!async) {
+        DWORD avail = 0; bool closed = false, supported = false;
+        internal::query_sync_pipe_write(h, avail, closed, supported);
+        if (!supported) return refuse(Code::invalid, 0, "write: synchronous handle does not support timed writes");
+        if (closed) return refuse(Code::closed, ERROR_NO_DATA, "write: closed");
+    }
     const auto start = std::chrono::steady_clock::now();
     std::size_t done = 0;
     while (done < size) {
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>( std::chrono::steady_clock::now() - start).count();
+        if (!async) {
+            DWORD avail = 0; bool closed = false, supported = false;
+            for (;;) {
+                internal::query_sync_pipe_write(h, avail, closed, supported);
+                if (!supported) return refuse(Code::invalid, 0, "write: synchronous handle does not support timed writes");
+                if (closed) return refuse(Code::closed, ERROR_NO_DATA, "write: closed");
+                if (avail > 0) break;
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+                if (timeout_ms == 0) return Status{Code::busy, ERROR_TIMEOUT, "busy"};
+                if (elapsed >= timeout_ms) return refuse(Code::busy, ERROR_TIMEOUT, "write: timed out");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, std::min<std::size_t>(avail, pipe_buffer)));
+            DWORD wrote = 0;
+            if (!WriteFile(h, bytes + done, chunk, &wrote, nullptr)) return from_last("write");
+            if (wrote == 0) return refuse(Code::closed, 0, "write: zero progress");
+            done += wrote;
+            continue;
+        }
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        if (timeout_ms > 0 && elapsed >= timeout_ms) return refuse(Code::busy, ERROR_TIMEOUT, "write: timed out");
         const DWORD rem = timeout_ms == 0 ? 0u : static_cast<DWORD>(std::max<std::int64_t>(0, timeout_ms - elapsed));
-        if (!internal::is_overlapped(h)) return write_all(connection, bytes + done, size - done);
         DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, 1u << 24));
         DWORD wrote = 0;
         bool timed_out = false;
@@ -1238,6 +1276,8 @@ Status write_all_timeout(const Handle& connection, const void* data, std::size_t
 Status read_some_timeout(const Handle& connection, void* data, std::size_t capacity, int timeout_ms, std::size_t& got) {
     if (timeout_ms < 0) return read_some(connection, data, capacity, got);
     got = 0;
+    if (!connection.valid()) return refuse(Code::closed, 0, "read: closed");
+    if (capacity == 0 || data == nullptr) return refuse(Code::invalid, 0, "read: invalid buffer");
     HANDLE h = as_handle(connection.get());
     DWORD avail = 0;
     auto peek_or = [&]() -> Status {

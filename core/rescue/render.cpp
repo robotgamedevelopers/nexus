@@ -318,4 +318,56 @@ Status RescueSession::resize(std::uint16_t c, std::uint16_t r) noexcept { Status
 void RescueSession::scroll_view(std::int32_t delta) noexcept { grid_.scroll_view(delta); emit(delta >= 0 ? "ScrollViewUp" : "ScrollViewDown"); }
 Status RescueSession::render(const RenderTarget& target) const noexcept { return render_frame(grid_, banner_, target, active_); }
 
+platform::Status DisplayRuntime::open(const window::WindowOptions& opts, std::uint32_t restart_budget, std::unique_ptr<window::BackendHost> host) {
+    close();
+    if (auto s = host ? presenter_.open_with_host(opts, std::move(host)) : presenter_.open(opts); !s.ok()) return s;
+    rescue_w_ = opts.rescue_width_px; rescue_h_ = opts.rescue_height_px; restart_budget_ = restart_budget; chord_ = opts.interface_rescue;
+    scale_ = static_cast<std::uint8_t>(std::max(1.0f, std::min(4.0f, opts.initial.scale)));
+    FrameLayout ly = compute_layout(rescue_w_, rescue_h_, scale_);
+    if (Status rs = session_.init(std::max<std::uint16_t>(1, ly.total_cols), std::max<std::uint16_t>(1, ly.pty_rows)); !rs.ok()) {
+        presenter_.close(); return {rs.code, rs.os_error, rs.what};
+    }
+    rescue_rgba_.assign(static_cast<std::size_t>(rescue_w_) * rescue_h_ * 4u, 0); return {};
+}
+void DisplayRuntime::close() noexcept { presenter_.close(); rescue_rgba_.clear(); }
+platform::Status DisplayRuntime::step_frame(supervisor::Supervisor& sup, interface::FrameTick& out_tick) {
+    if (auto s = sup.step(); !s.ok()) return s;
+    sup.on_frame_tick(); const auto snap = sup.snapshot(); session_.sync_supervisor(snap, restart_budget_);
+    if (session_.active()) {
+        if (Status rs = session_.render({rescue_rgba_.data(), rescue_w_, rescue_h_, rescue_w_ * 4u, scale_, RenderTarget::PixelFormat::rgba8}); !rs.ok()) return {rs.code, rs.os_error, rs.what};
+        if (auto s = presenter_.submit_rescue_rgba(rescue_w_, rescue_h_, rescue_w_ * 4u, rescue_rgba_.data()); !s.ok()) return s;
+    }
+    if (auto s = presenter_.sync_supervisor(snap); !s.ok()) return s;
+    if (session_.active() && !presenter_.snapshot().rescue_active) { if (auto s = presenter_.enter_rescue(); !s.ok()) return s; }
+    return presenter_.tick_frame(out_tick);
+}
+
+platform::Status DisplayRuntime::route_next_input(bool& out_had_event, interface::Message& out_app_msg, window::OwnerId& out_target, std::vector<std::uint8_t>& out_pty_bytes) {
+    out_had_event = false; out_pty_bytes.clear(); bool toggled = false;
+    const bool popped = presenter_.pop_input(out_app_msg, out_target, toggled);
+    if (toggled) {
+        out_had_event = true; if (presenter_.snapshot().rescue_active) session_.activate_chord();
+        else if (Status rs = session_.try_return_to_app(); !rs.ok()) return {rs.code, rs.os_error, rs.what};
+        return {};
+    }
+    if (!popped) return {};
+    out_had_event = true;
+    if (out_target == window::kRescueOwner && session_.active()) {
+        std::uint8_t buf[64]{}; std::size_t off = 0;
+        do {
+            InputResult ir{};
+            if (Status rs = session_.on_input(out_app_msg.input, chord_, buf, sizeof(buf), ir, off); !rs.ok()) return {rs.code, rs.os_error, rs.what};
+            if (ir.bytes_written > 0) out_pty_bytes.insert(out_pty_bytes.end(), buf, buf + ir.bytes_written);
+            off += ir.text_consumed;
+            if (ir.consumed || ir.text_consumed == 0) break;
+        } while (off < out_app_msg.input.text.size());
+    }
+    return {};
+}
+
+platform::Status DisplayRuntime::recover_to_app(window::OwnerId recovered_owner) {
+    if (Status rs = session_.try_return_to_app(); !rs.ok()) return {rs.code, rs.os_error, rs.what};
+    return presenter_.exit_rescue(recovered_owner);
+}
+
 } // namespace nexus::core::rescue

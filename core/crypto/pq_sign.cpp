@@ -1,4 +1,5 @@
 #include "crypto/pq_sign.h"
+#include "crypto/internal.h"
 
 #include <algorithm>
 #include <array>
@@ -10,7 +11,6 @@ extern "C" {
 #include "monocypher.h"
 #include "monocypher-ed25519.h"
 
-// PQClean ML-DSA-65 calls randombytes(32) once for seedbuf (KeyGen) or rnd (Sign).
 int PQCLEAN_randombytes(std::uint8_t* output, std::size_t n);
 }
 
@@ -21,12 +21,37 @@ using platform::Status;
 
 namespace {
 
-thread_local const std::uint8_t* g_pq_seed_override = nullptr;
-
-struct SeedScope {
-    explicit SeedScope(const std::uint8_t* seed) noexcept { g_pq_seed_override = seed; }
-    ~SeedScope() { g_pq_seed_override = nullptr; }
+struct PqRngState {
+    internal::PqRngMode mode = internal::PqRngMode::Disabled;
+    const std::uint8_t* seed = nullptr;
+    std::size_t calls = 0;
+    bool active = false, faulted = false;
+    internal::PqRngFault fault = internal::PqRngFault::None;
 };
+thread_local PqRngState g_pq_rng{};
+
+int pq_rng_draw(std::uint8_t* output, std::size_t n) noexcept {
+    if (output != nullptr && n > 0) std::memset(output, 0, n);
+    ++g_pq_rng.calls;
+    if (!g_pq_rng.active || g_pq_rng.faulted || g_pq_rng.calls != 1 || output == nullptr || n != kMlDsa65SeedBytes) {
+        g_pq_rng.faulted = true;
+        return -1;
+    }
+    switch (g_pq_rng.mode) {
+        case internal::PqRngMode::Disabled:
+            g_pq_rng.faulted = true;
+            return -1;
+        case internal::PqRngMode::SeededKeygen32:
+            if (g_pq_rng.seed == nullptr) { g_pq_rng.faulted = true; return -1; }
+            std::memcpy(output, g_pq_rng.seed, kMlDsa65SeedBytes);
+            g_pq_rng.seed = nullptr;
+            return 0;
+        case internal::PqRngMode::DeterministicSign32:
+            return 0;
+    }
+    g_pq_rng.faulted = true;
+    return -1;
+}
 
 inline std::uint32_t load_be32(const std::uint8_t* p) noexcept {
     return (static_cast<std::uint32_t>(p[0]) << 24) | (static_cast<std::uint32_t>(p[1]) << 16) |
@@ -188,6 +213,7 @@ void ed25519_keypair_from_seed(const std::array<std::uint8_t, kEd25519SeedBytes>
                                std::array<std::uint8_t, kEd25519SecretKeyBytes>& sk) {
     auto seed_copy = seed;
     ::crypto_ed25519_key_pair(sk.data(), pk.data(), seed_copy.data());
+    ::crypto_wipe(seed_copy.data(), seed_copy.size());
 }
 
 Bytes ed25519_sign(const std::uint8_t* msg, std::size_t msg_len, const std::array<std::uint8_t, kEd25519SecretKeyBytes>& sk) {
@@ -205,24 +231,47 @@ bool ed25519_verify(const std::uint8_t* msg, std::size_t msg_len, const std::uin
     return ::crypto_ed25519_check(sig, pk, (msg != nullptr && msg_len > 0) ? msg : &kEmpty, msg_len) == 0;
 }
 
+namespace internal {
+
+ScopedPqRngMode::ScopedPqRngMode(PqRngMode mode, const std::uint8_t* seed) noexcept {
+    if (g_pq_rng.active) { nested_ = true; g_pq_rng.faulted = true; return; }
+    g_pq_rng.active = true; g_pq_rng.mode = mode; g_pq_rng.seed = seed; g_pq_rng.calls = 0;
+    g_pq_rng.faulted = (mode == PqRngMode::SeededKeygen32) ? (seed == nullptr) : (seed != nullptr);
+}
+ScopedPqRngMode::~ScopedPqRngMode() {
+    if (!nested_) { g_pq_rng.mode = PqRngMode::Disabled; g_pq_rng.seed = nullptr; g_pq_rng.calls = 0; g_pq_rng.active = g_pq_rng.faulted = false; }
+}
+bool ScopedPqRngMode::ok(std::size_t expected_calls) const noexcept {
+    return !nested_ && g_pq_rng.active && !g_pq_rng.faulted && g_pq_rng.calls == expected_calls;
+}
+ScopedPqRngFault::ScopedPqRngFault(PqRngFault fault) noexcept { g_pq_rng.fault = fault; }
+ScopedPqRngFault::~ScopedPqRngFault() { g_pq_rng.fault = PqRngFault::None; }
+
+}  // namespace internal
+
 platform::Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa65SeedBytes>& xi, Bytes& pk_out, Bytes& sk_out) {
     pk_out.assign(kMlDsa65PublicKeyBytes, 0);
     sk_out.assign(kMlDsa65SecretKeyBytes, 0);
-    SeedScope scope(xi.data());
-    if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_keypair(pk_out.data(), sk_out.data()) != 0) {
+    internal::ScopedPqRngMode rng(internal::PqRngMode::SeededKeygen32, xi.data());
+    if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_keypair(pk_out.data(), sk_out.data()) != 0 || !rng.ok(1)) {
+        ::crypto_wipe(sk_out.data(), sk_out.size()); sk_out.clear();
+        ::crypto_wipe(pk_out.data(), pk_out.size()); pk_out.clear();
         return {Code::invalid, 0, "mldsa65_keypair_from_seed failed"};
     }
     return Status{};
 }
 
 platform::Status mldsa65_sign(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk, std::size_t sk_len, Bytes& sig_out) {
-    if (sk == nullptr || sk_len != kMlDsa65SecretKeyBytes) return {Code::invalid, 0, "invalid ML-DSA-65 secret key length"};
+    if (sk == nullptr || sk_len != kMlDsa65SecretKeyBytes) { sig_out.clear(); return {Code::invalid, 0, "invalid ML-DSA-65 secret key length"}; }
     static constexpr std::uint8_t kEmpty = 0;
     sig_out.assign(kMlDsa65SignatureBytes, 0);
     std::size_t siglen = 0;
-    SeedScope scope(nullptr);  // Deterministic signing: rnd = 0^32 (FIPS 204 Section 5.2).
+    internal::ScopedPqRngMode rng(internal::PqRngMode::DeterministicSign32, nullptr);  // Deterministic signing: rnd = 0^32 (FIPS 204 Section 5.2).
     if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, (msg != nullptr && msg_len > 0) ? msg : &kEmpty, msg_len, sk) != 0 ||
-        siglen != kMlDsa65SignatureBytes) { return {Code::invalid, 0, "mldsa65_sign failed"}; }
+        siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
+        ::crypto_wipe(sig_out.data(), sig_out.size()); sig_out.clear();
+        return {Code::invalid, 0, "mldsa65_sign failed"};
+    }
     return Status{};
 }
 
@@ -230,7 +279,8 @@ bool mldsa65_verify(const std::uint8_t* msg, std::size_t msg_len, const std::uin
                     const std::uint8_t* pk, std::size_t pk_len) {
     static constexpr std::uint8_t kEmpty = 0;
     if (pk == nullptr || sig == nullptr || pk_len != kMlDsa65PublicKeyBytes || sig_len != kMlDsa65SignatureBytes) return false;
-    return ::PQCLEAN_MLDSA65_CLEAN_crypto_sign_verify(sig, sig_len, (msg != nullptr && msg_len > 0) ? msg : &kEmpty, msg_len, pk) == 0;
+    internal::ScopedPqRngMode rng(internal::PqRngMode::Disabled, nullptr);
+    return ::PQCLEAN_MLDSA65_CLEAN_crypto_sign_verify(sig, sig_len, (msg != nullptr && msg_len > 0) ? msg : &kEmpty, msg_len, pk) == 0 && rng.ok(0);
 }
 
 platform::Status parse_trusted_keys(const std::string& text, const std::string& source, std::vector<TrustedKey>& out) {
@@ -285,6 +335,7 @@ Bytes build_app_signing_payload(std::string_view content_hash, std::uint32_t sch
 platform::Status sign_app_signature(std::string_view key_id, const Bytes& payload,
                                       const std::array<std::uint8_t, kEd25519SecretKeyBytes>& ed_sk,
                                       const Bytes& mldsa_sk, std::string& out_sig) {
+    out_sig.clear();
     if (!valid_key_id(key_id)) return {Code::invalid, 0, "sign_app_signature: invalid key_id"};
     const Bytes ed_sig = ed25519_sign(payload.data(), payload.size(), ed_sk);
     Bytes pq_sig;
@@ -322,11 +373,21 @@ platform::Status verify_app_signature(const std::vector<TrustedKey>& keys, const
 }  // namespace nexus::core::crypto
 
 extern "C" int PQCLEAN_randombytes(std::uint8_t* output, std::size_t n) {
-    if (nexus::core::crypto::g_pq_seed_override != nullptr && n == 32) {
-        std::memcpy(output, nexus::core::crypto::g_pq_seed_override, 32);
-        nexus::core::crypto::g_pq_seed_override = nullptr;
-        return 0;
+    using nexus::core::crypto::internal::PqRngFault;
+    using nexus::core::crypto::internal::PqRngMode;
+    auto& st = nexus::core::crypto::g_pq_rng;
+    switch (st.fault) {
+        case PqRngFault::None: return nexus::core::crypto::pq_rng_draw(output, n);
+        case PqRngFault::DisabledOnCall: st.mode = PqRngMode::Disabled; st.seed = nullptr; return nexus::core::crypto::pq_rng_draw(output, n);
+        case PqRngFault::WrongLength:
+            if (output != nullptr && n > 0) std::memset(output, 0, n);
+            return nexus::core::crypto::pq_rng_draw(output, n == 32 ? 31 : 32);
+        case PqRngFault::ExtraCall:
+            (void)nexus::core::crypto::pq_rng_draw(output, n);
+            return nexus::core::crypto::pq_rng_draw(output, n);
+        case PqRngFault::SuppressCall:
+            if (output != nullptr && n > 0) std::memset(output, 0, n);
+            return -1;
     }
-    if (output != nullptr && n > 0) std::memset(output, 0, n);
-    return 0;
+    return -1;
 }

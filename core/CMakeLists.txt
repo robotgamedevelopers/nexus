@@ -229,7 +229,7 @@ endif()
 # ---- Layer 9: minimal bare-metal rescue view (VT parser, cell grid, banner, 8x16 rasterizer) ----
 
 add_library(nexus_core_rescue STATIC rescue/rescue.h rescue/grid.cpp rescue/vt.cpp rescue/render.cpp)
-target_link_libraries(nexus_core_rescue PUBLIC nexus_core_platform nexus_core_interface nexus_core_supervisor nexus_core_rescue_font)
+target_link_libraries(nexus_core_rescue PUBLIC nexus_core_platform nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue_font)
 target_compile_options(nexus_core_rescue PRIVATE ${core_warnings})
 if(MSVC)
     target_compile_definitions(nexus_core_rescue PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -253,19 +253,23 @@ core_check_link_libraries(nexus_core_window)
 core_check_link_libraries(nexus_core_rescue_font)
 core_check_link_libraries(nexus_core_rescue)
 
-# The core executable (boot & recovery CLI subcommands).
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    include(cmake/macos_signing.cmake)
+endif()
+
+# The core executable (production daemon `core run <root> <id>` + boot & recovery CLI subcommands).
 add_executable(nexus_core supervisor/cli_main.cpp)
 set_target_properties(nexus_core PROPERTIES OUTPUT_NAME core)
-target_link_libraries(nexus_core PRIVATE nexus_core_supervisor nexus_core_link)
+target_link_libraries(nexus_core PRIVATE nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue)
 target_compile_options(nexus_core PRIVATE ${core_warnings})
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    nexus_core_sign_program(nexus_core)
+endif()
 if(NOT NEXUS_CORE_FUZZ)
     core_add_inputs_check(nexus_core)
 endif()
 
-# The probe: one program that calls every part of core, so the libraries it loads are core's whole closure.
-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-    include(cmake/macos_signing.cmake)
-endif()
+# The probe: one program that calls every part of core and checks every Status.
 
 add_executable(nexus_core_probe tests/probe.cpp)
 target_link_libraries(nexus_core_probe PRIVATE nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue)

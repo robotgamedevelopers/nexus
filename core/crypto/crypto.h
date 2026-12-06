@@ -12,29 +12,12 @@
 
 namespace nexus::core::crypto {
 
-inline constexpr std::size_t kAesBlockSize = 16;
-inline constexpr std::size_t kAes128KeySize = 16;
-inline constexpr std::size_t kAes256KeySize = 32;
-inline constexpr std::size_t kOcbTagSize = 16;
-inline constexpr std::size_t kOcbNonceSize = 12;
-inline constexpr std::size_t kOcbMinNonceSize = 1;
-inline constexpr std::size_t kOcbMaxNonceSize = 15;
-inline constexpr std::size_t kMoshWireNonceSize = 8;
+inline constexpr std::size_t kAesBlockSize = 16, kAes128KeySize = 16, kAes256KeySize = 32;
+inline constexpr std::size_t kOcbTagSize = 16, kOcbNonceSize = 12, kOcbMinNonceSize = 1, kOcbMaxNonceSize = 15, kMoshWireNonceSize = 8;
 inline constexpr std::uint64_t kMaxSessionBlocks = std::uint64_t{1} << 47;
 
-enum class Code {
-    ok,
-    invalid,         // null pointer, bad key/nonce/buffer length, partial overlap, or uninitialized context
-    auth_failed,     // tag verification failed; zero plaintext bytes written
-    nonce_reused,    // stateful session refused non-increasing or repeated transmit nonce
-    limit_exceeded,  // stateful session reached 2^47 encrypted blocks (RFC 7253 / Mosh birthday bound)
-};
-
-struct [[nodiscard]] Status {
-    Code code = Code::ok;
-    std::string what;
-    bool ok() const noexcept { return code == Code::ok; }
-};
+enum class Code { ok, invalid, auth_failed, nonce_reused, limit_exceeded };
+struct [[nodiscard]] Status { Code code = Code::ok; std::string what; bool ok() const noexcept { return code == Code::ok; } };
 
 const char* code_name(Code code) noexcept;
 
@@ -54,10 +37,8 @@ std::uint64_t mosh_nonce_value(const std::uint8_t nonce[kOcbNonceSize]) noexcept
 // secret-dependent branches). Key material is explicitly zeroed on clear(), move-out, and destruction.
 class AesBlockCipher {
 public: AesBlockCipher() noexcept = default;
-    AesBlockCipher(AesBlockCipher&& other) noexcept;
-    AesBlockCipher& operator=(AesBlockCipher&& other) noexcept;
-    AesBlockCipher(const AesBlockCipher&) = delete;
-    AesBlockCipher& operator=(const AesBlockCipher&) = delete;
+    AesBlockCipher(AesBlockCipher&& other) noexcept; AesBlockCipher& operator=(AesBlockCipher&& other) noexcept;
+    AesBlockCipher(const AesBlockCipher&) = delete; AesBlockCipher& operator=(const AesBlockCipher&) = delete;
     ~AesBlockCipher();
 
     // `key_len` must be kAes128KeySize (16) or kAes256KeySize (32). On refusal, leaves prior state untouched.
@@ -77,10 +58,7 @@ public: AesBlockCipher() noexcept = default;
 
 private: Status transform_blocks(const std::uint8_t* in, std::uint8_t* out, std::size_t num_blocks, bool encrypt) const;
 
-    std::array<std::uint64_t, 120> sk_exp_{};
-    unsigned num_rounds_ = 0;
-    std::size_t key_size_ = 0;
-    bool initialized_ = false;
+    std::array<std::uint64_t, 120> sk_exp_{}; unsigned num_rounds_ = 0; std::size_t key_size_ = 0; bool initialized_ = false;
 };
 
 // Stateless (per-call nonce), constant-time RFC 7253 AES-OCB3 with 16-byte authentication tag.
@@ -88,14 +66,10 @@ private: Status transform_blocks(const std::uint8_t* in, std::uint8_t* out, std:
 // are safe to call concurrently across threads once initialized.
 class AesOcb {
 public: AesOcb() noexcept = default;
-    AesOcb(AesOcb&& other) noexcept;
-    AesOcb& operator=(AesOcb&& other) noexcept;
-    AesOcb(const AesOcb&) = delete;
-    AesOcb& operator=(const AesOcb&) = delete;
+    AesOcb(AesOcb&& other) noexcept; AesOcb& operator=(AesOcb&& other) noexcept;
+    AesOcb(const AesOcb&) = delete; AesOcb& operator=(const AesOcb&) = delete;
     ~AesOcb();
-
-    Status init(const std::uint8_t* key, std::size_t key_len);
-    void clear() noexcept;
+    Status init(const std::uint8_t* key, std::size_t key_len); void clear() noexcept;
 
     bool initialized() const noexcept { return cipher_.initialized(); }
     std::size_t key_size() const noexcept { return cipher_.key_size(); }
@@ -122,10 +96,7 @@ public: AesOcb() noexcept = default;
                         const std::uint8_t* ct_and_tag, std::size_t total_len, std::uint8_t* pt,
                         std::size_t* out_pt_len = nullptr) const;
 
-    struct Block {
-        std::uint64_t hi = 0;
-        std::uint64_t lo = 0;
-    };
+    struct Block { std::uint64_t hi = 0, lo = 0; };
 
 private: static constexpr std::size_t kLTableSize = 32;
 
@@ -139,10 +110,7 @@ private: static constexpr std::size_t kLTableSize = 32;
                  std::size_t ad_len, const std::uint8_t* in, std::size_t len, const std::uint8_t* in_tag,
                  std::uint8_t* out, std::uint8_t* out_tag) const;
 
-    AesBlockCipher cipher_;
-    Block l_star_{};
-    Block l_dollar_{};
-    std::array<Block, kLTableSize> l_table_{};
+    AesBlockCipher cipher_; Block l_star_{}, l_dollar_{}; std::array<Block, kLTableSize> l_table_{};
 };
 
 // Stateful AEAD session wrapper: enforces strictly increasing 12-byte big-endian transmit nonces (preventing
@@ -150,14 +118,10 @@ private: static constexpr std::size_t kLTableSize = 32;
 // (`8-byte BE direction_seq || ciphertext || 16-byte tag`).
 class OcbSession {
 public: OcbSession() noexcept = default;
-    OcbSession(OcbSession&& other) noexcept;
-    OcbSession& operator=(OcbSession&& other) noexcept;
-    OcbSession(const OcbSession&) = delete;
-    OcbSession& operator=(const OcbSession&) = delete;
+    OcbSession(OcbSession&& other) noexcept; OcbSession& operator=(OcbSession&& other) noexcept;
+    OcbSession(const OcbSession&) = delete; OcbSession& operator=(const OcbSession&) = delete;
     ~OcbSession();
-
-    Status init(const std::uint8_t* key, std::size_t key_len);
-    void clear() noexcept;
+    Status init(const std::uint8_t* key, std::size_t key_len); void clear() noexcept;
 
     bool initialized() const noexcept { return ocb_.initialized(); }
     std::size_t key_size() const noexcept { return ocb_.key_size(); }

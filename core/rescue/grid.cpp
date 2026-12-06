@@ -69,14 +69,10 @@ Status Grid::resize(std::uint16_t nc, std::uint16_t nr) {
     main_cells_.swap(nm); alt_cells_.swap(na);
     cols_ = nc; rows_ = nr; scroll_top_ = 0; scroll_bottom_ = static_cast<std::uint16_t>(nr - 1);
     std::uint16_t max_col = static_cast<std::uint16_t>(nc - 1);
-    cursor_col_ = clamp_val<std::uint16_t>(cursor_col_, 0, max_col);
-    cursor_row_ = translate_row(cursor_row_, alt_active_ ? ac : mc, nr);
-    decsc_[0].col = clamp_val<std::uint16_t>(decsc_[0].col, 0, max_col);
-    decsc_[0].row = translate_row(decsc_[0].row, mc, nr);
-    decsc_[1].col = clamp_val<std::uint16_t>(decsc_[1].col, 0, max_col);
-    decsc_[1].row = translate_row(decsc_[1].row, ac, nr);
-    main_return_.col = clamp_val<std::uint16_t>(main_return_.col, 0, max_col);
-    main_return_.row = translate_row(main_return_.row, mc, nr);
+    cursor_col_ = clamp_val<std::uint16_t>(cursor_col_, 0, max_col); cursor_row_ = translate_row(cursor_row_, alt_active_ ? ac : mc, nr);
+    decsc_[0].col = clamp_val<std::uint16_t>(decsc_[0].col, 0, max_col); decsc_[0].row = translate_row(decsc_[0].row, mc, nr);
+    decsc_[1].col = clamp_val<std::uint16_t>(decsc_[1].col, 0, max_col); decsc_[1].row = translate_row(decsc_[1].row, ac, nr);
+    main_return_.col = clamp_val<std::uint16_t>(main_return_.col, 0, max_col); main_return_.row = translate_row(main_return_.row, mc, nr);
     pending_wrap_ = false;
     viewport_offset_ = alt_active_ ? 0 : std::min<std::uint32_t>(viewport_offset_, scrollback_len_);
     return {};
@@ -170,16 +166,14 @@ void Grid::insert_lines(std::uint16_t n) noexcept { if (cursor_row_ >= scroll_to
 void Grid::delete_lines(std::uint16_t n) noexcept { if (cursor_row_ >= scroll_top_ && cursor_row_ <= scroll_bottom_) scroll_up(cursor_row_, scroll_bottom_, n); }
 void Grid::insert_chars(std::uint16_t n) noexcept {
     if (cols_ == 0 || rows_ == 0 || n == 0) return;
-    pending_wrap_ = false;
-    std::uint16_t cnt = std::min<std::uint16_t>(n, static_cast<std::uint16_t>(cols_ - cursor_col_));
+    pending_wrap_ = false; std::uint16_t cnt = std::min<std::uint16_t>(n, static_cast<std::uint16_t>(cols_ - cursor_col_));
     Cell* row = &active_buf()[static_cast<std::size_t>(cursor_row_) * cols_];
     if (cursor_col_ + cnt < cols_) std::copy_backward(row + cursor_col_, row + cols_ - cnt, row + cols_);
     clear_range(row + cursor_col_, cnt);
 }
 void Grid::delete_chars(std::uint16_t n) noexcept {
     if (cols_ == 0 || rows_ == 0 || n == 0) return;
-    pending_wrap_ = false;
-    std::uint16_t cnt = std::min<std::uint16_t>(n, static_cast<std::uint16_t>(cols_ - cursor_col_));
+    pending_wrap_ = false; std::uint16_t cnt = std::min<std::uint16_t>(n, static_cast<std::uint16_t>(cols_ - cursor_col_));
     Cell* row = &active_buf()[static_cast<std::size_t>(cursor_row_) * cols_];
     if (cursor_col_ + cnt < cols_) std::copy(row + cursor_col_ + cnt, row + cols_, row + cursor_col_);
     clear_range(row + cols_ - cnt, cnt);
@@ -196,15 +190,12 @@ void Grid::apply_slot(const CursorSlot& s) noexcept {
 }
 void Grid::enter_alt_screen() noexcept {
     if (alt_active_ || cols_ == 0 || rows_ == 0) return;
-    main_return_ = {cursor_col_, cursor_row_, cur_attrs_, cur_fg_, cur_bg_};
-    decsc_[1] = {}; alt_active_ = true; viewport_offset_ = 0; pending_wrap_ = false;
-    scroll_top_ = 0; scroll_bottom_ = static_cast<std::uint16_t>(rows_ - 1);
-    std::fill(alt_cells_.begin(), alt_cells_.end(), Cell{});
+    main_return_ = {cursor_col_, cursor_row_, cur_attrs_, cur_fg_, cur_bg_}; decsc_[1] = {}; alt_active_ = true; viewport_offset_ = 0;
+    pending_wrap_ = false; scroll_top_ = 0; scroll_bottom_ = static_cast<std::uint16_t>(rows_ - 1); std::fill(alt_cells_.begin(), alt_cells_.end(), Cell{});
 }
 void Grid::leave_alt_screen() noexcept {
     if (!alt_active_ || cols_ == 0 || rows_ == 0) return;
-    alt_active_ = false; scroll_top_ = 0; scroll_bottom_ = static_cast<std::uint16_t>(rows_ - 1);
-    apply_slot(main_return_);
+    alt_active_ = false; scroll_top_ = 0; scroll_bottom_ = static_cast<std::uint16_t>(rows_ - 1); apply_slot(main_return_);
     if (viewport_offset_ > scrollback_len_) viewport_offset_ = scrollback_len_;
 }
 void Grid::save_cursor() noexcept { decsc_[alt_active_ ? 1 : 0] = {cursor_col_, cursor_row_, cur_attrs_, cur_fg_, cur_bg_}; }

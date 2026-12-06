@@ -1155,17 +1155,24 @@ Status write_all_timeout(const Handle& connection, const void* data, std::size_t
         short rev = 0; std::int64_t elapsed = 0;
         if (Status ps = poll_fd_ready(fd, POLLOUT, start, timeout_ms, "write", rev, elapsed); !ps.ok()) return ps;
         if ((rev & (POLLERR | POLLNVAL)) != 0 && (rev & POLLOUT) == 0) return refuse(Code::closed, EPIPE, "write: connection error");
-        const std::size_t chunk = std::min<std::size_t>(size - done, 1u << 30);
+        const std::size_t chunk = std::min<std::size_t>(size - done, 4096u);
         ssize_t n = ::send(fd, bytes + done, chunk, send_flags | MSG_DONTWAIT);
-        if (n < 0 && errno == ENOTSOCK) n = write_no_sigpipe(fd, bytes + done, chunk);
+        int err = n < 0 ? errno : 0;
+        if (n < 0 && err == ENOTSOCK) {
+            const int fl = ::fcntl(fd, F_GETFL, 0);
+            if (fl >= 0 && (fl & O_NONBLOCK) == 0) (void)::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+            n = write_no_sigpipe(fd, bytes + done, chunk);
+            err = n < 0 ? errno : 0;
+            if (fl >= 0 && (fl & O_NONBLOCK) == 0) (void)::fcntl(fd, F_SETFL, fl);
+        }
         if (n < 0) {
-            if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                if (timeout_ms == 0) return Status{Code::busy, errno, "busy"};
-                if (elapsed >= timeout_ms) return refuse(Code::busy, errno, "write: timed out");
+            if (err == EINTR) continue;
+            if (err == EAGAIN || err == EWOULDBLOCK) {
+                if (timeout_ms == 0) return Status{Code::busy, err, "busy"};
+                if (elapsed >= timeout_ms) return refuse(Code::busy, err, "write: timed out");
                 continue;
             }
-            return from_errno("write");
+            return refuse(code_for(err), err, "write");
         }
         if (n == 0) return refuse(Code::closed, 0, "write: zero progress");
         done += static_cast<std::size_t>(n);

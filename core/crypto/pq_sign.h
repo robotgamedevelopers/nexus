@@ -14,17 +14,9 @@ namespace nexus::core::crypto {
 
 using Bytes = std::vector<std::uint8_t>;
 
-inline constexpr std::size_t kSha256Bytes = 32;
-inline constexpr std::size_t kSha512Bytes = 64;
-inline constexpr std::size_t kEd25519SeedBytes = 32;
-inline constexpr std::size_t kEd25519PublicKeyBytes = 32;
-inline constexpr std::size_t kEd25519SecretKeyBytes = 64;
-inline constexpr std::size_t kEd25519SignatureBytes = 64;
-
-inline constexpr std::size_t kMlDsa65SeedBytes = 32;
-inline constexpr std::size_t kMlDsa65PublicKeyBytes = 1952;
-inline constexpr std::size_t kMlDsa65SecretKeyBytes = 4032;
-inline constexpr std::size_t kMlDsa65SignatureBytes = 3309;
+inline constexpr std::size_t kSha256Bytes = 32, kSha512Bytes = 64;
+inline constexpr std::size_t kEd25519SeedBytes = 32, kEd25519PublicKeyBytes = 32, kEd25519SecretKeyBytes = 64, kEd25519SignatureBytes = 64;
+inline constexpr std::size_t kMlDsa65SeedBytes = 32, kMlDsa65PublicKeyBytes = 1952, kMlDsa65SecretKeyBytes = 4032, kMlDsa65SignatureBytes = 3309;
 inline constexpr std::size_t kMaxTrustedKeysBytes = std::size_t(256) << 10;
 
 struct TrustedKey {

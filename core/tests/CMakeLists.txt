@@ -58,6 +58,20 @@ set_tests_properties(core_chaos_network_test PROPERTIES LABELS functional TIMEOU
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(core_local_test PRIVATE Threads::Threads)
+
+add_executable(core_all_layers_integration_test all_layers_integration_test.cpp)
+target_compile_definitions(core_all_layers_integration_test PRIVATE ${test_definitions} NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>")
+target_link_libraries(core_all_layers_integration_test PRIVATE nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue Threads::Threads)
+target_include_directories(core_all_layers_integration_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(core_all_layers_integration_test PRIVATE ${core_warnings})
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
+add_test(NAME core_all_layers_integration_test COMMAND core_all_layers_integration_test
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
+set_tests_properties(core_all_layers_integration_test PROPERTIES LABELS functional TIMEOUT 60)
+
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_probe_test)
+add_test(NAME core_probe_test COMMAND nexus_core_probe WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_probe_test)
+set_tests_properties(core_probe_test PROPERTIES LABELS functional TIMEOUT 60)
 target_link_libraries(core_record_test PRIVATE Threads::Threads)
 target_link_libraries(core_platform_torture_test PRIVATE Threads::Threads)
 target_link_libraries(core_link_test PRIVATE Threads::Threads)
@@ -149,6 +163,8 @@ core_check_test(core_inputs_planted_empty "found no library"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES= -P ${inputs})
 # And pass what they must: the counting rules on a fixture of known count, and an allowed list.
 add_test(NAME core_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=7 -P ${size})
+add_test(NAME core_size_scanner_test COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_scanner_fixture -DEXPECT=16 -P ${size})
+set_tests_properties(core_size_scanner_test PROPERTIES LABELS check)
 core_check_test(core_inputs_planted_san "not on core's list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs})
 core_check_test(core_inputs_planted_san_apple "not on core's list"

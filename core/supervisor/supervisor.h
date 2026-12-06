@@ -22,64 +22,30 @@ inline constexpr std::int64_t kProbationMs = 120000;
 inline constexpr std::size_t kMaxGoodRing = 3;
 
 struct SchemaVersion {
-    std::uint32_t major = 1;
-    std::uint32_t minor = 0;
-    std::uint32_t min_minor = 0;
-
+    std::uint32_t major = 1, minor = 0, min_minor = 0;
     SchemaVersion() = default;
-    SchemaVersion(std::uint32_t maj, std::uint32_t min) { this->major = maj; this->minor = min; min_minor = min; }
-    SchemaVersion(std::uint32_t maj, std::uint32_t min_m, std::uint32_t cur_m) {
-        this->major = maj;
-        this->minor = cur_m;
-        min_minor = min_m;
-    }
-
-    bool accepts(const SchemaVersion& app) const {
-        return major == app.major && app.min_minor <= app.minor && app.min_minor <= minor;
-    }
-    std::string str() const {
-        return std::to_string(major) + "." + std::to_string(minor);
-    }
-    std::string req_str() const {
-        return std::to_string(major) + "." + std::to_string(min_minor);
-    }
+    SchemaVersion(std::uint32_t maj, std::uint32_t min) : major(maj), minor(min), min_minor(min) {}
+    SchemaVersion(std::uint32_t maj, std::uint32_t min_m, std::uint32_t cur_m) : major(maj), minor(cur_m), min_minor(min_m) {}
+    bool accepts(const SchemaVersion& app) const { return major == app.major && app.min_minor <= app.minor && app.min_minor <= minor; }
+    std::string str() const { return std::to_string(major) + "." + std::to_string(minor); }
+    std::string req_str() const { return std::to_string(major) + "." + std::to_string(min_minor); }
 };
 
 enum class AppRole { server, window };
 enum class ActiveSlot { none, last_good, candidate };
 
 struct AppPackage {
-    SchemaVersion schema{};
-    std::uint64_t min_readable_state_epoch = 0;
-    std::uint64_t current_state_epoch = 0;
-    std::string server_bytes;
-    std::string window_bytes;
-    std::string signature;
+    SchemaVersion schema{}; std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0;
+    std::string server_bytes, window_bytes, signature;
 };
-
-struct ManifestInfo {
-    SchemaVersion schema{};
-    std::uint64_t min_readable_state_epoch = 0;
-    std::uint64_t current_state_epoch = 0;
-    std::string signature;
-};
-
-struct ShunEntry {
-    std::string id;
-    std::string reason;
-    std::int64_t at_ms = 0;
-};
-
+struct ManifestInfo { SchemaVersion schema{}; std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0; std::string signature; };
+struct ShunEntry { std::string id, reason; std::int64_t at_ms = 0; };
 struct SupervisorRecord {
-    std::string last_good;
-    std::vector<std::string> good_ring;
-    std::string probation;
-    std::string rescue_build;
-    std::string rescue_reason;
+    std::string last_good, probation, rescue_build, rescue_reason;
+    std::vector<std::string> good_ring, held_ids;
     std::uint64_t next_frame_seq = 1;
     std::vector<ShunEntry> shun;
     std::vector<std::uint8_t> handover;
-    std::vector<std::string> held_ids;
 };
 
 // Narrow L3 trait: durable record of last_good, good_ring[0..2], probation, shun, held_ids, and opaque handover bytes.
@@ -107,17 +73,9 @@ struct AppEvent {
         hello, self_check_passed, self_check_failed, ready, surface_frame, heartbeat, handover, exited,
     };
 
-    PairId pair = 0;
-    AppRole role = AppRole::server;
-    Kind kind = Kind::heartbeat;
-    SchemaVersion version{};
-    std::uint64_t min_readable_state_epoch = 0;
-    std::uint64_t current_state_epoch = 0;
-    std::uint64_t surface_handle = 0;
-    std::uint64_t frame_number = 0;
-    std::vector<std::uint8_t> bytes;
-    platform::ExitStatus exit_status{};
-    std::string detail;
+    PairId pair = 0; AppRole role = AppRole::server; Kind kind = Kind::heartbeat; SchemaVersion version{};
+    std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0, surface_handle = 0, frame_number = 0;
+    std::vector<std::uint8_t> bytes; platform::ExitStatus exit_status{}; std::string detail;
 };
 
 // Narrow L6 trait: paired (app server, app window) lifecycle, framing, presentation, and event polling.
@@ -218,20 +176,13 @@ struct Options {
 
 struct StatusSnapshot {
     Phase phase = Phase::stopped;
-    std::string last_good;
+    std::string last_good, candidate, rescue_build, rescue_reason;
     std::vector<std::string> good_ring;
-    std::string candidate;
-    std::string rescue_build;
-    std::string rescue_reason;
     ActiveSlot active_slot = ActiveSlot::none;
-    PairId active_pair = 0;
-    PairId last_good_pair = 0;
-    PairId candidate_pair = 0;
-    std::uint64_t presented_surface = 0;
-    std::uint64_t next_frame_seq = 1;
+    PairId active_pair = 0, last_good_pair = 0, candidate_pair = 0;
+    std::uint64_t presented_surface = 0, next_frame_seq = 1;
     bool last_good_idle = false;
-    std::size_t shun_count = 0;
-    std::size_t lg_crashes_in_window = 0;
+    std::size_t shun_count = 0, lg_crashes_in_window = 0;
     std::vector<std::uint8_t> handover;
 };
 
@@ -256,18 +207,9 @@ public: Supervisor(std::string root, RecordStore& store, HeldHost& held, AppPeer
 
 private: struct CheckState {
         std::int64_t started_ms = 0;
-        bool server_hello = false;
-        bool window_hello = false;
-        bool self_check_ok = false;
-        bool server_ready = false;
-        bool window_ready = false;
-        bool has_surface = false;
-        std::uint64_t surface_handle = 0;
-        std::uint64_t frame_number = 0;
-        bool emitted_hello = false;
-        bool emitted_self_check = false;
-        bool emitted_ready = false;
-        bool emitted_surface = false;
+        bool server_hello = false, window_hello = false, self_check_ok = false, server_ready = false, window_ready = false, has_surface = false;
+        std::uint64_t surface_handle = 0, frame_number = 0;
+        bool emitted_hello = false, emitted_self_check = false, emitted_ready = false, emitted_surface = false;
         bool ready() const noexcept { return server_hello && window_hello && self_check_ok && server_ready && window_ready && has_surface; }
     };
 
