@@ -112,6 +112,10 @@ public:
     void setTextScale(float k) override;
     void setFontFamily(const std::string& family) override;
     bool takeCloseAsked(std::size_t id) override { return closeAsked_.erase(id) != 0; }
+    // Undo close (view.h Terminals): a tab bound to a terminal of this run that runs. A kept tab stays in tabs_, so the
+    // state's terminal is not adopted into a tab of its own while it is kept.
+    bool reopenable(std::size_t id) override;
+    bool rekey(std::size_t from, std::size_t to) override;
 
 private:
     struct Tab {

@@ -422,7 +422,7 @@ _HELP_GROUPS = [
                "copy_message"]},
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close",
-               "tab_move", "dashboard_reload", "tab_type"]},
+               "terminal_reopen", "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
@@ -600,6 +600,7 @@ def _help_key_rows(config, names, pc = False, platform = "macos"):
     # the sprint's (their groups are not closable, _BUILTINS). Glenn, 2026-12-02: "there is no close tab!", "only the
     # fucking terminal", "cmd-w".
     row("tab_close", window_keys.get("close_tab", []), "Close terminal")
+    row("terminal_reopen", window_keys.get("reopen_terminal", []), "Reopen terminal")
     row("session_archive", window_keys.get("close_tab", []), "Archive session")
     row("session_load", window_keys.get("archived_sessions", []), "Load session")
     move = _by_value(config.get("tab_reorder", {"Command+Shift+PageUp": -1, "Command+Shift+PageDown": 1}))
@@ -769,6 +770,10 @@ _WINDOW_KEYS = dict([("Command+" + digit, "tab_" + str(pos + 1)) for pos, digit 
     ("Command+Shift++", "zoom_in"),
     ("Command+-", "zoom_out"),
     ("Command+T", "open_terminal"),
+    # Undo close (Glenn, 2026-12-05: "Let's learn what we can from rex and incorporate its good ideas"; Rex binds Undo
+    # Close to the same chord): the newest terminal Command-W closed comes back in its place, its shell and scrollback as
+    # they were, while terminal_undo_close_seconds have not passed (src/terminal_undo.h). Nothing was bound to it before.
+    ("Command+Shift+T", "reopen_terminal"),
     # A new session of the AI whose tab is in front, shown in that tab (Glenn, 2026-12-04; AGENTS.md "Sessions";
     # src/sync/tab_sessions.h newSession). Nothing was bound to it before.
     ("Command+N", "new_session"),
@@ -807,6 +812,7 @@ def _window_command(action):
     if action.startswith("tab_") and action[4:].isdigit() and int(action[4:]) >= 1:
         return ["select_tab", int(action[4:]) - 1]
     return {"zoom_in": ["zoom", 1], "zoom_out": ["zoom", -1], "open_terminal": ["open_terminal"],
+            "reopen_terminal": ["reopen_terminal"],
             "new_session": ["new_session"],
             "previous_session": ["step_session", -1], "next_session": ["step_session", 1],
             "close_tab": ["close_tab"], "stop": ["stop"]}.get(action)
@@ -1255,6 +1261,9 @@ def handle(event, state, config):
         # Command-Up and Down, which open the session menu and move its light, are press-only: one step a press.
         window["repeating_keys"] = config.get("repeating_keys", [b[0] for b in window["shortcuts"] if b[1] == "select_tab"])
         window["session_menu_passes"] = config.get("session_menu_passes", _SESSION_MENU_PASSES)
+        # How long a terminal Command-W closed keeps its shell, for Command-Shift-T to bring it back; 0 ends it at once,
+        # as before (src/terminal_undo.h; Rex holds a closed block for at most 600 s, its undoable_for_secs).
+        window["terminal_undo_close_seconds"] = config.get("terminal_undo_close_seconds", 600)
         return window
     if event == "prompt_key":
         # Words after a window command do the obvious thing where there is one (/help anything opens help, /stop

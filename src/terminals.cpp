@@ -483,6 +483,39 @@ void PraxTerminals::close(std::size_t id) {
     terminals_.erase(it);
 }
 
+bool PraxTerminals::reopenable(std::size_t id) {
+    PrTerminal* terminal = find(id);
+    return terminal != nullptr && asked_.count(id) == 0 && awaitingSize_.count(id) == 0 && failed_.count(id) == 0 &&
+        problems_.count(id) == 0 && !ended(id);
+}
+
+// Every map keyed by the tab's id moves to the new id; the start thread's (the shells it watches) under its lock, so a
+// poll in flight for `from` commits nothing (it finds no such shell) and the next poll watches `to`.
+bool PraxTerminals::rekey(std::size_t from, std::size_t to) {
+    auto it = terminals_.find(from);
+    if (it == terminals_.end() || from == to || terminals_.count(to) != 0) return false;
+    auto move = [&](auto& map) {
+        if (auto found = map.find(from); found != map.end()) {
+            map.insert_or_assign(to, std::move(found->second));
+            map.erase(found);
+        }
+    };
+    move(terminals_);
+    move(labels_);
+    move(pids_);
+    move(seen_);
+    move(titles_);
+    move(dirs_);
+    move(scales_);
+    move(held_);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        move(shells_);
+        move(watch_);
+    }
+    return true;
+}
+
 // Sets the screen's background colour to the window's if it is not, under the screen's lock. Returns true if it was
 // not: Prax set it from the kit's theme (the terminal's first frame, or a palette change).
 bool PraxTerminals::applyBackground(PrTerminal* terminal) const {

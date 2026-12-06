@@ -2546,6 +2546,27 @@ struct Builder {
                 view.terminals->update(id);
             }
         }
+        serviceClosedTerminals();
+    }
+
+    // Each round: the terminals Command-W closed and whose shells are kept (terminal_undo.h) run on unseen, serviced as
+    // a hidden tab is; one whose shell ended, or whose terminal_undo_close_seconds are past, ends as a close ended it
+    // before. Time is the frame's (View::time).
+    void serviceClosedTerminals() {
+        if (view.terminals == nullptr || view.closedTerminals.empty())
+            return;
+        for (const std::size_t id : view.closedTerminals.ids()) {
+            if (view.terminals->ended(id)) {
+                view.closedTerminals.remove(id);
+                view.terminals->close(id);
+            }
+        }
+        for (const std::size_t id : view.closedTerminals.expire(view.time, view.windowApp.surface.terminalUndoCloseSeconds))
+            view.terminals->close(id);
+        for (const std::size_t id : view.closedTerminals.ids()) {
+            HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(id));
+            view.terminals->update(id);
+        }
     }
 
     // The AI's transcript as laid out (TranscriptItems), with the entries that arrived since grouped into items:
@@ -7399,6 +7420,7 @@ struct Builder {
                     view.terminals->update(tab.id);
                 }
             }
+            serviceClosedTerminals();
         }
         PrLayoutNode window = element(parent, Part::Window);
         popupParent_ = window;
@@ -8337,6 +8359,36 @@ struct Builder {
             model.close_tab(model.active());
     }
 
+    // Command-Shift-T: the newest terminal Command-W closed whose shell is still kept comes back in the place it stood
+    // among its group's tabs, shown and selected in this frame, its shell, screen and scrollback as they were (a tab of
+    // a new id, the shell rekeyed to it: Model's add_terminal and move_tab, which Window.tla models). One whose shell
+    // can no longer come back (it ended, or the server restarted) is ended and the next is tried; none kept, nothing.
+    void reopenTerminal() {
+        if (!view.terminals) return;
+        while (auto c = view.closedTerminals.takeNewest()) {
+            HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(c->id));
+            if (view.terminals->ended(c->id) || !view.terminals->reopenable(c->id)) {
+                view.terminals->close(c->id);
+                continue;
+            }
+            const auto id = model.add_terminal();
+            if (!view.terminals->rekey(c->id, id)) {
+                model.close_tab(model.active());
+                view.terminals->close(c->id);
+                continue;
+            }
+            const std::size_t at = model.active();
+            const std::string& group = model.tab(at).group;
+            if (group == c->group) {
+                std::size_t start = at;
+                while (start > 0 && model.tab(start - 1).group == group) --start;
+                const std::size_t to = start + std::min(c->slot, at - start);
+                if (to != at) model.move_tab(at, to);
+            }
+            return;
+        }
+    }
+
     void shortcut(const Shortcut& key) {
         switch (key.command) {
             case WindowCommand::OutputSelection:
@@ -8522,6 +8574,9 @@ struct Builder {
             case WindowCommand::OpenTerminal:
                 openTerminal();
                 break;
+            case WindowCommand::ReopenTerminal:
+                reopenTerminal();
+                break;
             case WindowCommand::OpenTab: {
                 auto found = view.windowApp.types.find(key.type);
                 if (found != view.windowApp.types.end()) {
@@ -8551,10 +8606,20 @@ struct Builder {
                     else if (closing + 1 < model.tab_count() && model.tab(closing + 1).group == tab.group)
                         model.select_tab(closing + 1);
                 }
+                // Undo close (terminal_undo.h): a running shell is kept, out of every tab, for Command-Shift-T to
+                // bring back in this place; its place is counted among its group's tabs before the tab goes.
+                std::size_t slot = 0;
+                for (std::size_t i = closing; i > 0 && model.tab(i - 1).group == tab.group; --i) ++slot;
+                const std::string group = tab.group;
                 model.dismiss_tab(closing);
                 if (terminal && view.terminals) {
                     HitchScope scope(view.hitch, Phase::TerminalTab, std::uint32_t(id));
-                    view.terminals->close(id);
+                    if (view.windowApp.surface.terminalUndoCloseSeconds > 0 && view.terminals->reopenable(id)) {
+                        for (const std::size_t end : view.closedTerminals.keep(ClosedTerminal{id, group, slot, view.time}))
+                            view.terminals->close(end);
+                    } else {
+                        view.terminals->close(id);
+                    }
                 }
                 view.extensionProblem.clear();
                 break;
