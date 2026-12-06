@@ -1,0 +1,17 @@
+[package]
+name = "nexus-game-fleet"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[[bin]]
+name = "nexus-game-fleet"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+blake3 = "1.8.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+starlark = "=0.14.3"
