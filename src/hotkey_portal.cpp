@@ -10,6 +10,7 @@
 #include <ctime>
 #include <thread>
 
+#include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
 
@@ -39,7 +40,7 @@ std::string errorText(const SdBusError& e, int r) {
 class Portal final : public PortalHotkey {
 public:
     explicit Portal(std::function<void()> wake) : wake_(std::move(wake)) {
-        if (::pipe(stop_) != 0) stop_[0] = stop_[1] = -1;
+        if (::pipe2(stop_, O_CLOEXEC) != 0) stop_[0] = stop_[1] = -1;
         thread_ = std::thread([this] { run(); });
     }
 

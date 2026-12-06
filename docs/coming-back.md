@@ -165,9 +165,10 @@ other AI's message alike; a sender who needs you now asks the person, whose prom
 ## Jobs on other machines
 
 Where nexus is set up with `nexus_ssh` (machines it may run commands on), a run still going when its call returns is
-a job on that machine. nexus does not put such jobs on the ledger: declare one yourself (`nexus_own declare`,
-with `nexus_ssh action wait job <id>` as how to look at it). Without `nexus_ssh` there are no such jobs, and nothing
-about them appears.
+a job on that machine. When the server keeps a ledger, nexus automatically declares it on your ledger (`nexus_ssh job
+<job> on <host>: ...`, with `nexus_ssh action wait, host <host>, job <job>` as how to look at it) and releases it
+when a subsequent `nexus_ssh action wait` observes that the job finished. Without `nexus_ssh` there are no such jobs,
+and nothing about them appears.
 
 ## For the person
 

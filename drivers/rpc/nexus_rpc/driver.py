@@ -965,10 +965,13 @@ class Turn:
                 # Every AI's git reaches GitHub through its driver (git_grant.py): the person's login unless the AI
                 # has its own ssh alias (--git-alias), never a key or token in the sandbox. The admin has no sandbox
                 # and runs git as the login itself.
-                from .git_grant import GitGrant
+                from .git_grant import GitGrant, codex_socket_root
                 ai = ai_name(self)
+                grant_kwargs = {"ai": ai}
+                if self.harness == "codex":
+                    grant_kwargs["base"] = codex_socket_root()
                 grant = await resources.enter_async_context(
-                    GitGrant(getattr(self, "git_alias", None) or "github.com", ai=ai))
+                    GitGrant(getattr(self, "git_alias", None) or "github.com", **grant_kwargs))
                 if self.harness == "codex":
                     options["git_grant"] = grant
             if (project or self.harness == "codex") and (getattr(self, "write_dir", []) or getattr(self, "read_dir", [])):

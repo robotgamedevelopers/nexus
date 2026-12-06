@@ -12,7 +12,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { busSendTool, ledgerTools, type LedgerArgs, nativeBusStatus, nativeBusTool, type NativeSend } from '../../src/bus-sender.js';
+import { busSendFailureText, busSendTool, ledgerTools, type LedgerArgs, nativeBusStatus, nativeBusTool, type NativeSend } from '../../src/bus-sender.js';
 import {
     Driver, type HarnessStart, kSecretMcpToolName, kSecretToolName, parseArguments, secretMcpServer, toolSummary,
 } from '../../src/driver.js';
@@ -1788,6 +1788,14 @@ void test('a reply to a nova-bus id goes back over the nova-bus, or natively wit
     await nativeBusTool(send, legacy, () => true).handler(native, {});
     assert.deepEqual(sent, [native]);
     assert.equal(legacyCalls.length, 1);
+});
+
+void test('transient legacy bus-send failures report sanitized diagnostics instead of blaming presence', () => {
+    const diag = busSendFailureText(1, null, 'secret=abc\nnova-bus send: redis connection refused\n');
+    assert.match(diag, /nova-bus send: redis connection refused/);
+    assert.ok(!diag.includes('abc'));
+    assert.match(busSendFailureText(null, 'SIGTERM', ''), /stopped by SIGTERM/);
+    assert.match(busSendFailureText(2, null, 'noise\n'), /transient failure/);
 });
 
 void test('nexus_bus_status delivery asks where a sent message is, by the id its send receipt gave', async () => {

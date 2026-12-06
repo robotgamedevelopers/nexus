@@ -27,7 +27,7 @@ import type { Account } from './account.js';
 import { modelAfterStart, startModel } from './catalog.js';
 import { catalogAccount, readAccountCatalog, refreshGeneration, sessionModel } from './discovery.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, type Harness, type HarnessStart } from './driver.js';
-import { cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
+import { brokerTmps, cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
 import { kDefaultMaxSubagents, withSubagentLimit } from './subagents.js';
 import { runProcess } from './run.js';
 import { realHomeFs, realToolsSystem, sandboxHomeFiles, sandboxTools } from './tools.js';
@@ -163,6 +163,11 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     const captured = refreshGeneration(directory);
     const model = startModel(start.model, readAccountCatalog(catalogAccount(directory, account.name)));
     const memorySettings = withMemory(wall?.settings, start.memoryDir, start.noMemory === true);
+    const baseBroker = start.broker;
+    const tmps = wall && baseBroker ? brokerTmps(env['TMPDIR'] ?? tmpdir(), aiTmp()) : undefined;
+    const mcpStart: HarnessStart = tmps && baseBroker
+        ? { ...start, broker: () => { const c = baseBroker(); return c ? { ...c, tmp: tmps } : undefined; } }
+        : start;
     const stream = query({
         prompt: start.prompts,
         options: {
@@ -187,7 +192,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             allowDangerouslySkipPermissions: true,
             canUseTool: (_name, input) => Promise.resolve({ behavior: 'allow', updatedInput: input }),
             includePartialMessages: true,
-            mcpServers: { nexus: nexusMcpServer(start) },
+            mcpServers: { nexus: nexusMcpServer(mcpStart) },
             toolAliases: {
                 [kSecretToolName]: kSecretMcpToolName,
                 ...(start.roadmap ? {nexus_roadmap: 'mcp__nexus__nexus_roadmap'} : {}),

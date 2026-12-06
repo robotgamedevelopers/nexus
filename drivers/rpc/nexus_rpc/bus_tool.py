@@ -209,6 +209,19 @@ def validate(grant):
     return ai, endpoint
 
 
+def _bus_error_words(stderr):
+    """First sanitized nova-bus/nova-secrets/SEND FAILED diagnostic line, without passing arbitrary secrets."""
+    if not stderr:
+        return ""
+    for raw in stderr.splitlines():
+        if not raw.startswith(("nova-bus", "nova-secrets", "SEND FAILED")):
+            continue
+        line = "".join(" " if (ord(c) < 0x20 or ord(c) == 0x7f) else c for c in raw)[:200].strip()
+        if line:
+            return line
+    return ""
+
+
 def send(grant, args):
     ai, endpoint = validate(grant)
     if not isinstance(args, dict) or set(args) - SCHEMA["properties"].keys():
@@ -223,7 +236,7 @@ def send(grant, args):
     bin_dir = home / ".local/bin"
     result = subprocess.run([bin_dir / "nova-secrets", "exec", "--only", "NOVA_BUS_PASSWORD", "--",
         bin_dir / "nova-bus", "send", "--as", ai, "--to", to, *(["--re", reply] if reply else []), "--", subject, "-"],
-        input=body + "\n", text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=home, timeout=15,
+        input=body + "\n", text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=home, timeout=15,
         env={"HOME": str(home), "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "NOVA_BUS_USER": "bus", "NOVA_BUS_REDIS": endpoint},
         check=True)
     return result.stdout.strip()
@@ -241,8 +254,17 @@ def respond(grant, msg):
     if method == "tools/call" and params.get("name") == TOOL:
         try:
             return {"content": [{"type": "text", "text": send(grant, params.get("arguments"))}]}
-        except (ValueError, OSError, subprocess.SubprocessError):
-            return {"isError": True, "content": [{"type": "text", "text": "Send returned no receipt. Check the recipient and bus connection."}]}
+        except ValueError as error:
+            return {"isError": True, "content": [{"type": "text", "text": f"Invalid bus send: {error}."}]}
+        except subprocess.TimeoutExpired:
+            return {"isError": True, "content": [{"type": "text", "text": "Bus send timed out waiting for nova-bus (transient delay). Send it again shortly."}]}
+        except subprocess.CalledProcessError as error:
+            words = _bus_error_words(error.stderr)
+            detail = words if words else f"nova-bus send exited {error.returncode} (transient failure)"
+            return {"isError": True, "content": [{"type": "text", "text": f"Bus send failed: {detail}. Send it again shortly."}]}
+        except OSError as error:
+            detail = error.strerror or type(error).__name__
+            return {"isError": True, "content": [{"type": "text", "text": f"Bus send could not start ({detail}). Send it again shortly."}]}
     raise ValueError("Unknown method")
 
 

@@ -74,7 +74,12 @@ func darwinProfile(w *wall) (text string, params []string, err error) {
 	for _, port := range w.netPorts {
 		netLines = append(netLines, fmt.Sprintf(`(allow network-outbound (remote ip "localhost:%d"))`, port))
 	}
-	// Last, so nothing above grants into it: a --deny is never read, written, run or connected to, even inside a grant.
+	// Last, so nothing above grants into it: a --deny-write stays readable where granted and denies writes; a --deny
+	// is never read, written, run or connected to, even inside a grant.
+	for i, p := range w.denyWrites {
+		denies = append(denies, fmt.Sprintf(`(deny file-write* (subpath (param "DENYWRITE%d")))`, i))
+		params = append(params, fmt.Sprintf("DENYWRITE%d=%s", i, p))
+	}
 	for i, p := range w.denies {
 		denies = append(denies, fmt.Sprintf(`(deny file-read* file-write* process-exec* network-outbound (subpath (param "DENY%d")))`, i))
 		params = append(params, fmt.Sprintf("DENY%d=%s", i, p))

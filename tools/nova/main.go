@@ -222,6 +222,10 @@ func mcpCall(ctx context.Context, tool string, context []string, raw []byte, sel
 		}
 	} else if len(context) != 0 {
 		return refuse(errors.New("takes no context"))
+	} else if tool == "go-cache-clean" {
+		if err := cacheWallHolds(cmd.Reads, cmd.Writes, env); err != nil {
+			return refuse(err)
+		}
 	}
 	if path == "" {
 		if path, err = resolve(cmd.Program, self, env); err != nil {

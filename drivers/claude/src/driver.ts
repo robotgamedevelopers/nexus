@@ -525,7 +525,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
         // so the harness never spills one where the wall hides it.
         tools: [
             ...(toolkit ? [toolkitTool(toolkit)] : []),
-            ...(broker ? brokerTools(broker) : []),
+            ...(broker ? brokerTools(broker, undefined, ledger) : []),
             ...(nova ? novaTools(nova) : []),
             ...(reserve ? [reserveTool(reserve)] : []),
             ...(cairn ? [cairnTool(cairn)] : []),

@@ -105,6 +105,55 @@ func TestExecWallFindsTheAIsOwnTemporaryDirectory(t *testing.T) {
 	assert.Equal(t, dir, ownTempOf([]string{"/no/such/root", root}, project))
 }
 
+func TestExecWallEnforcesWallEnvAndProtectsGitPaths(t *testing.T) {
+	s := newExecServer(t)
+	s.grants(t, "stella secrets.exec\n")
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	other, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	keep := filepath.Join(project, "keep")
+	require.NoError(t, os.MkdirAll(keep, 0o700))
+
+	callWall := func(goos string, wallEnv []string, cwd string) (string, error) {
+		raw, err := json.Marshal(map[string]any{"action": "exec", "only": []string{"API_KEY"}, "command": []string{"deploy"}, "cwd": cwd})
+		require.NoError(t, err)
+		var out bytes.Buffer
+		machine := func() (storeExecHost, error) {
+			h := execHost(s.h, "ok\n", 0, &s.runs)
+			h.sandboxPath = "/build/bin/nexus-sandbox"
+			h.wallEnv = wallEnv
+			h.goos = goos
+			return h, nil
+		}
+		err = mcpVaultOn(machine, []string{filepath.Join(s.root, "vault", "stella", "work"), project}, bytes.NewReader(raw), &out)
+		return out.String(), err
+	}
+
+	// Project outside NEXUS_WALL_WRITE is refused.
+	_, err = callWall("linux", []string{"NEXUS_WALL_READ=" + project, "NEXUS_WALL_WRITE=" + other}, project)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "NEXUS_WALL_WRITE")
+
+	// Cwd inside NEXUS_WALL_DENY is refused, and NEXUS_WALL_DENY enters --deny args.
+	_, err = callWall("linux", []string{"NEXUS_WALL_READ=" + project, "NEXUS_WALL_WRITE=" + project, "NEXUS_WALL_DENY=" + keep}, keep)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reason=wall")
+
+	// Darwin emits --deny-write for .git/hooks, .git/config, .git/commondir, .mcp.json, and .claude.
+	_, err = callWall("darwin", []string{"NEXUS_WALL_READ=" + project, "NEXUS_WALL_WRITE=" + project, "NEXUS_WALL_DENY=" + keep}, project)
+	require.NoError(t, err)
+	last := s.runs[len(s.runs)-1]
+	for _, rel := range protectedProjectPaths {
+		want := filepath.Join(project, rel)
+		idx := slices.Index(last.argv, want)
+		require.Positive(t, idx, "missing %s in %v", want, last.argv)
+		assert.Equal(t, "--deny-write", last.argv[idx-1])
+	}
+	assert.Contains(t, last.env, "NEXUS_WALL_WRITE="+project)
+	assert.NotContains(t, last.argv[:slices.Index(last.argv, "--")], "NEXUS_WALL_WRITE")
+}
+
 func fnvHex(s string) string {
 	h := uint32(2166136261)
 	for i := 0; i < len(s); i++ {

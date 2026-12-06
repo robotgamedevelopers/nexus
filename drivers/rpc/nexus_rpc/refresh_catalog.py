@@ -108,6 +108,13 @@ async def refresh(provider, binary, *, directory=None):
 SIGNED_IN = ("grok", "antigravity")
 
 
+def _read_bytes_or_none(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", choices=("codex", "claude", "muse", *SIGNED_IN))
@@ -118,10 +125,7 @@ def main(argv=None):
                         help="directory used by the running server's model picker")
     args = parser.parse_args(argv)
     catalog = args.catalog_dir / (args.provider + ".json")
-    try:
-        before = catalog.read_bytes()
-    except FileNotFoundError:
-        before = None
+    before = _read_bytes_or_none(catalog)
     binary = args.binary.resolve(strict=True)
     if args.provider not in SIGNED_IN:
         if args.account:
@@ -142,7 +146,10 @@ def main(argv=None):
             parser.error(f"the {args.provider} account {args.account} is not signed in: sign it in from the Nexus window")
         if asyncio.run(account_catalog(args.provider, binary, home, directory=args.catalog_dir)) is None:
             raise SystemExit(f"{args.provider} listed no models, so its catalog was not written")
-    print("Model list is current." if catalog.read_bytes() == before else "Model list updated.")
+    after = _read_bytes_or_none(catalog)
+    if after is None:
+        raise SystemExit(f"{args.provider} catalog was not written")
+    print("Model list is current." if after == before else "Model list updated.")
     return 0
 
 

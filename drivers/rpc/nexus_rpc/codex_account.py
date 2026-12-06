@@ -222,14 +222,13 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     if user_tmp:
         shared_tmp += [user_tmp, user_tmp.parent] if user_tmp.name == "T" else [user_tmp]
     # The AI commits in its own checkout: Codex keeps a workspace root's .git read-only unless the profile names it, so
-    # it is named writable; its hooks and config, which git runs or reads for the person outside any sandbox, stay
-    # read-only, so nothing the AI writes there runs as the person.
+    # it is named writable; its hooks, config and commondir, and Claude/MCP settings in the workspace, stay read-only
+    # unconditionally so nothing the AI writes there runs outside the sandbox.
     git = workspace / ".git"
     if git.is_dir() and not git.is_symlink():
         access[str(git)] = "write"
-        for part in ("hooks", "config"):
-            if (git / part).exists():
-                access[str(git / part)] = "read"
+    for rel in (".git/hooks", ".git/config", ".git/commondir", ".mcp.json", ".claude"):
+        access[str(workspace / rel)] = "read"
     access.update({str(path): "none" for path in sorted(resolved)})
     if memory_dir:
         # The AI's own memory directory (memory.open_memory_dir, which refused it on a floor or a keep-out): written,
@@ -237,9 +236,9 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         # from the AI's shell). That one directory, never another AI's or the rest of ~/.nexus.
         access[str(Path(memory_dir).resolve(strict=True))] = "write"
     if git_grant:
-        access[str(git_grant.directory)] = "read"
+        access[str(Path(git_grant.directory).resolve())] = "read"
         if git_grant.helper:
-            access[str(git_grant.helper)] = "read"
+            access[str(Path(git_grant.helper).resolve())] = "read"
     # The push guard the launcher gave this driver (nexus_policy push_guard): Codex's git runs its hooks, so they and
     # what they run are read (docs/security.md, "The push guard").
     hooks = push_guard(os.environ if environ is None else environ)
@@ -268,7 +267,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )
-    unix_sockets = ", ".join(f'{json.dumps(str(path), ensure_ascii=False)}="allow"'
+    unix_sockets = ", ".join(f'{json.dumps(str(Path(path).resolve()), ensure_ascii=False)}="allow"'
                              for path in (git_grant.sockets if git_grant else ()))
     shell_env = {}
     if tmp_dir:

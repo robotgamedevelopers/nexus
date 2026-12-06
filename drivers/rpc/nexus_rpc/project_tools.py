@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import pwd
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -358,7 +360,122 @@ def ssh_stand_ins(folder):
         path.chmod(0o700)
 
 
-def shell_command(wall, root, scratch, command, setup=None):
+PROTECTED_PROJECT_PATHS = (".git/hooks", ".git/config", ".git/commondir", ".mcp.json", ".claude")
+PROTECTED_SYMLINK_PATHS = (".git", *PROTECTED_PROJECT_PATHS)
+
+
+def _check_no_protected_symlinks(root):
+    root_path = Path(root)
+    for rel in PROTECTED_SYMLINK_PATHS:
+        target = root_path / rel
+        if target.is_symlink():
+            return rel
+    return None
+
+
+def _open_rel(root_fd, rel):
+    cur = os.dup(root_fd)
+    parts = [p for p in Path(rel).parts if p not in ("", ".")]
+    try:
+        for i, part in enumerate(parts):
+            flags = os.O_RDONLY | os.O_NOFOLLOW
+            if i < len(parts) - 1:
+                flags |= os.O_DIRECTORY
+            nxt = os.open(part, flags, dir_fd=cur)
+            os.close(cur)
+            cur = nxt
+        return cur
+    except Exception:
+        os.close(cur)
+        raise
+
+
+def _read_tree(root_fd, rel, out):
+    fd = _open_rel(root_fd, rel)
+    try:
+        info = os.fstat(fd)
+        if stat.S_ISLNK(info.st_mode):
+            out[rel] = ("link", stat.S_IMODE(info.st_mode), b"")
+            return
+        if stat.S_ISDIR(info.st_mode):
+            out[rel] = ("dir", stat.S_IMODE(info.st_mode), b"")
+            for name in os.listdir(fd):
+                _read_tree(root_fd, f"{rel}/{name}", out)
+            return
+        if stat.S_ISREG(info.st_mode):
+            with os.fdopen(os.dup(fd), "rb") as stream:
+                data = stream.read(4 * 1024 * 1024 + 1)
+            out[rel] = ("file", stat.S_IMODE(info.st_mode), data)
+            return
+        out[rel] = ("other", info.st_mode, b"")
+    finally:
+        os.close(fd)
+
+
+def _snapshot_protected(root):
+    snap = {}
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for rel in PROTECTED_PROJECT_PATHS:
+            tree = {}
+            try:
+                _read_tree(root_fd, rel, tree)
+                snap[rel] = tree
+            except FileNotFoundError:
+                snap[rel] = None
+    finally:
+        os.close(root_fd)
+    return snap
+
+
+def _remove_rel(root, rel):
+    target = Path(root) / rel
+    if target.is_symlink() or target.is_file():
+        target.unlink(missing_ok=True)
+    elif target.is_dir():
+        shutil.rmtree(target, ignore_errors=True)
+
+
+def _restore_protected(root, rel, want):
+    _remove_rel(root, rel)
+    if want is None:
+        return
+    base = Path(root)
+    for k in sorted(want, key=lambda s: (len(s), s)):
+        kind, mode, data = want[k]
+        target = base / k
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if kind == "dir":
+            target.mkdir(parents=True, exist_ok=True)
+            target.chmod(mode)
+        elif kind == "file":
+            target.write_bytes(data)
+            target.chmod(mode)
+
+
+def _verify_and_restore_protected(root, snap):
+    if snap is None:
+        return None
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for rel in PROTECTED_PROJECT_PATHS:
+            cur = {}
+            try:
+                _read_tree(root_fd, rel, cur)
+            except FileNotFoundError:
+                cur = None
+            except OSError:
+                _restore_protected(root, rel, snap[rel])
+                return rel
+            if cur != snap[rel]:
+                _restore_protected(root, rel, snap[rel])
+                return rel
+    finally:
+        os.close(root_fd)
+    return None
+
+
+def shell_command(wall, root, scratch, command, setup=None, platform=sys.platform):
     setup = setup or {"path": SYSTEM_PATH, "reads": [], "env": {}}
     if wall is None:
         # ais.json's admin (--no-sandbox): no wall, the login's own HOME and environment.
@@ -379,6 +496,9 @@ def shell_command(wall, root, scratch, command, setup=None):
     # The GitHub grant's sockets (git_grant): the wall reaches a unix socket only inside a --write.
     for write in setup.get("writes", []):
         argv += ["--write", str(write)]
+    if platform == "darwin":
+        for rel in PROTECTED_PROJECT_PATHS:
+            argv += ["--deny-write", str(Path(root) / rel)]
     # No shared temporary directory: the AI's own tmp (scratch, its TMPDIR) is the only one written, as in every other
     # harness's wall (owner's security sweep, 2026-11-30: tmp in every wall is a per-AI tmp, never /tmp).
     for name in dict.fromkeys([*caches, *setup["env"]]):
@@ -386,7 +506,7 @@ def shell_command(wall, root, scratch, command, setup=None):
     return [*argv, "--", "/bin/sh", "-c", command], env
 
 
-async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=None, limit=asyncio.timeout):
+async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=None, limit=asyncio.timeout, platform=sys.platform):
     """One command in the project. `timeout` is the call's own timeoutSeconds (SHELL_SECONDS when None); `limit` makes
     the deadline from it (asyncio.timeout; a test gives one it can fire at once, with no real time)."""
     if not isinstance(command, str) or not command.strip() or len(command.encode()) > 131072:
@@ -397,7 +517,12 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
     why = roots.refusal(command, str(root), str(root), os.environ.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir)
     if why is not None:
         return {"content": [{"type": "text", "text": why}], "isError": True}
-    argv, env = shell_command(wall, root, scratch, command, setup)
+    if wall is not None:
+        bad_link = _check_no_protected_symlinks(root)
+        if bad_link is not None:
+            return {"content": [{"type": "text", "text": f"Refused: protected path {bad_link} cannot be a symbolic link"}], "isError": True}
+    snap = _snapshot_protected(root) if (wall is not None and platform != "darwin") else None
+    argv, env = shell_command(wall, root, scratch, command, setup, platform=platform)
     proc = await asyncio.create_subprocess_exec(
         *argv, cwd=root, env=env, start_new_session=True,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
@@ -416,7 +541,10 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
         except ProcessLookupError:
             pass
         await proc.wait()
+    modified = _verify_and_restore_protected(root, snap) if snap is not None else None
     show = banner is None or banner.show(output.wall_line(), proc.returncode, output)
+    if modified is not None:
+        return {"content": [{"type": "text", "text": f"Refused: protected path {modified} cannot be modified inside the sandbox"}], "isError": True}
     if timed_out:
         said = (f"Timed out after {seconds} s (the limit), killed: the command was stopped, its process group with it, "
                 f"when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds if it needs longer (any "
@@ -817,6 +945,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
             setup = {**setup, "path": f"{stand_ins}:{setup['path']}", "reads": [*setup["reads"], stand_ins]}
         socket =Path(ipc).resolve() / "mcp"
         clients = set()
+        ssh_jobs = {}
 
         async def respond(msg, send):
             reply = {"jsonrpc": "2.0", "id": msg["id"]}
@@ -840,7 +969,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
                     # A copy reads from or lands in the AI's work directory or its own tmp (its TMPDIR).
                     result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
-                                                     tmp=(scratch,))
+                                                     tmp=(scratch,), ledger=ledger, ssh_jobs=ssh_jobs)
                 elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
                     result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                 elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:

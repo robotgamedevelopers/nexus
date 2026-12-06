@@ -112,51 +112,6 @@ std::string randomText(Rng& rng) {
     return s;
 }
 
-// ---- wire ----
-
-void wire_roundtrip() {
-    Writer w;
-    const std::vector<std::uint64_t> nums = {0, 1, 127, 128, 300, 1ull << 35, ~0ull};
-    for (std::uint64_t n : nums)
-        w.u64(n);
-    w.str("hello");
-    w.byte(7);
-    const std::string bytes = w.take();
-    Reader r(bytes);
-    for (std::uint64_t n : nums)
-        CHECK(r.u64() == n);
-    CHECK(r.str() == "hello");
-    CHECK(r.byte() == 7);
-    CHECK(r.done());
-}
-
-void wire_refuses_truncation() {
-    Writer w;
-    w.str("hello");
-    const std::string bytes = w.take();
-    for (std::size_t n = 0; n < bytes.size(); ++n) {
-        const std::string cut = bytes.substr(0, n);
-        Reader r(cut);
-        bool threw = false;
-        try {
-            r.str();
-        } catch (const BadDiff&) {
-            threw = true;
-        }
-        CHECK(threw);
-    }
-    // eleven bytes of continuation: past 64 bits
-    const std::string huge(11, '\xff');
-    Reader r(huge);
-    bool threw = false;
-    try {
-        r.u64();
-    } catch (const BadDiff&) {
-        threw = true;
-    }
-    CHECK(threw);
-}
-
 // ---- up: Actions ----
 
 Actions randomActions(Rng& rng, std::size_t n) {
@@ -327,17 +282,10 @@ void actions_malformed_refused_unchanged() {
         }
     }
     // an unknown kind
-    Writer w;
-    w.u64(1);
-    w.u64(1);
-    w.byte(9);
-    w.u64(1);
-    w.str("");
-    w.str("x");
     Actions a;
     bool threw = false;
     try {
-        a.apply_string(w.take());
+        a.apply_string(std::string("\x01\x01\x09\x01\x00\x01x", 7));
     } catch (const BadDiff&) {
         threw = true;
     }
@@ -1405,16 +1353,9 @@ void actions_session_kinds() {
     CHECK(parsed.size() == 5 && parsed[0].session == 3 && parsed[0].aiName == "ada");
     CHECK(parsed[1].kind == ActionKind::Ensure && parsed[1].aiName == "bo" && parsed[1].session == 0);
     CHECK(parsed[4].kind == ActionKind::SetEffort && parsed[4].text == "high");
-    Writer w;
-    w.u64(1);
-    w.u64(1);
-    w.byte(9);
-    w.u64(1);
-    w.str("");
-    w.str("");
     bool threw = false;
     try {
-        Actions::parse(w.take());
+        Actions::parse(std::string("\x01\x01\x09\x01\x00\x00", 6));
     } catch (const BadDiff&) {
         threw = true;
     }
@@ -4445,8 +4386,6 @@ constexpr Weight kHeavy = Weight::Heavy;
 constexpr Weight kSlow = Weight::Slow;
 
 const Case kCases[] = {
-    {"wire_roundtrip", wire_roundtrip},
-    {"wire_refuses_truncation", wire_refuses_truncation},
     {"actions_numbered_from_one", actions_numbered_from_one},
     {"actions_diff_apply_random_pairs", actions_diff_apply_random_pairs},
     {"actions_apply_is_idempotent_and_ignores_old", actions_apply_is_idempotent_and_ignores_old},

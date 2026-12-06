@@ -2,3 +2,13 @@
 /build-clean/
 __pycache__/
 /build*.log
+tools/secrets/secrets
+tools/cairn/cairn
+tools/config/config
+tools/nova/nova
+tools/reserve/reserve
+tools/roadmap/roadmap
+tools/sandbox/sandbox
+tools/schemacheck/schemacheck
+tools/sprint/sprint
+tools/toolkit/toolkit

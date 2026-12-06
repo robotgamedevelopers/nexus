@@ -266,7 +266,7 @@ bool tokenCommand(const TokenSource& source, const std::string& configDir, const
         const std::string name = variableName(entry);
         if (entry.find('=') == std::string::npos || startsWith(name, "GH_") || startsWith(name, "GITHUB_") ||
             name == source.key || name == "GH_TOKEN" || name == "XDG_DATA_HOME" ||
-            name == "XDG_STATE_HOME" || name == "NO_COLOR")
+            name == "XDG_STATE_HOME" || name == "NO_COLOR" || name == "BROWSER" || name == "EDITOR")
             continue;
         out.env.push_back(entry);
     }
@@ -275,6 +275,10 @@ bool tokenCommand(const TokenSource& source, const std::string& configDir, const
     out.env.push_back("XDG_DATA_HOME=" + configDir);
     out.env.push_back("XDG_STATE_HOME=" + configDir);
     out.env.push_back("GH_PROMPT_DISABLED=1");
+    out.env.push_back("GH_BROWSER=false");
+    out.env.push_back("BROWSER=/usr/bin/false");
+    out.env.push_back("GH_EDITOR=false");
+    out.env.push_back("EDITOR=/usr/bin/false");
     out.env.push_back("NO_COLOR=1");
     return true;
 }

@@ -73,6 +73,54 @@ for d in rpc codex-rpc; do
   [ -d "$P" ] || { echo "deploy: missing $P"; exit 1; }
   rsync -a --delete --exclude __pycache__ drivers/rpc/nexus_rpc/ "$P/"
 done
+# BEGIN stage_source (tests/build/deploy_source_check.cmake runs exactly this block)
+# stage_source <source dir> <stage dir>: replace <stage>/drivers/source with <source>'s existing git-tracked files
+# and NEXUS-SOURCE (matching src/server/setup.cpp stageSource), so rough-edges checks and nexus_source read this build.
+stage_source() {
+  local src=$1 stage=$2 dst="$2/drivers/source"
+  rm -rf "$dst"
+  mkdir -p "$dst"
+  python3 -I - "$src" "$dst" <<'EOF'
+import os, re, shutil, subprocess, sys
+src, dst = sys.argv[1], sys.argv[2]
+listed = subprocess.check_output(["git", "-C", src, "-c", "core.quotepath=off", "ls-files", "-z"])
+head = subprocess.check_output(["git", "-C", src, "rev-parse", "HEAD"], text=True).strip()
+if len(head) < 40:
+    sys.exit("deploy: invalid HEAD sha for drivers/source")
+dirty = subprocess.check_output(["git", "-C", src, "status", "--porcelain", "--untracked-files=no"], text=True).strip()
+count = 0
+for raw in listed.split(b"\0"):
+    if not raw:
+        continue
+    rel = raw.decode()
+    if rel.startswith("/") or ".." in rel.split("/"):
+        continue
+    from_p = os.path.join(src, rel)
+    if not os.path.lexists(from_p):
+        continue
+    to_p = os.path.join(dst, rel)
+    os.makedirs(os.path.dirname(to_p), exist_ok=True)
+    if os.path.islink(from_p):
+        os.symlink(os.readlink(from_p), to_p)
+    else:
+        shutil.copy2(from_p, to_p)
+    count += 1
+version = ""
+cmake_path = os.path.join(src, "CMakeLists.txt")
+if os.path.isfile(cmake_path):
+    cmake = open(cmake_path, encoding="utf-8").read()
+    m = re.search(r"project\(nexus VERSION ([^ )\n]+)", cmake)
+    if m:
+        version = m.group(1)
+meta = f"commit {head}\nchanges {'uncommitted' if dirty else 'none'}\nversion {version}\nfiles {count}\n"
+meta_path = os.path.join(dst, "NEXUS-SOURCE")
+with open(meta_path, "w", encoding="utf-8") as f:
+    f.write(meta)
+os.chmod(meta_path, 0o644)
+EOF
+}
+# END stage_source
+stage_source "$PWD" "$S"
 # the Go helpers beside the server are rebuilt from this commit (CMakeLists.txt flags), never carried over from the
 # current build; nexus-secrets, nexus-sops and nexus-age-keygen are staged by the repo's own tools/secrets/stage.py
 GO=/opt/homebrew/bin/go

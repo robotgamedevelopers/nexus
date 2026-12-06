@@ -20,7 +20,7 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_COMPILER AND NOT DE
     endif()
 endif()
 
-project(nexus VERSION 1.0.27 LANGUAGES C CXX)
+project(nexus VERSION 1.0.30 LANGUAGES C CXX)
 # Apple Watch builds the watch app alone, without Prax or the desktop's parts (cmake/watchos.cmake, docs/watch.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "watchOS")
     include(cmake/watchos.cmake)
@@ -382,7 +382,7 @@ target_link_libraries(nexus_accounts PUBLIC prax::json prax::core nexus_policy)
 # The two states mosh's transport keeps in step between the window and nexus-server (the person's actions up, the tabs
 # down), what the server does with an action, and what the window shows of the tabs. No OS, no time.
 # From state format 4 the bytes are schema's tables (nexus_wire, cmake/schema.cmake); before it the hand-written codecs.
-add_library(nexus_sync STATIC src/sync/wire.cpp src/sync/formats.cpp src/sync/actions.cpp src/sync/sessions.cpp
+add_library(nexus_sync STATIC src/sync/formats.cpp src/sync/actions.cpp src/sync/sessions.cpp
     src/sync/pacer.cpp
     src/sync/tables_codec.cpp src/sync/tables_actions.cpp
     src/sync/hub.cpp src/sync/friend_notes.cpp src/sync/mirror.cpp src/sync/tab_sessions.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp src/sync/notes.cpp
@@ -747,7 +747,7 @@ if(NEXUS_WINDOW_LOGIC)
     target_link_libraries(nexus_window_logic PUBLIC nexus_config nexus_model nexus_accounts nexus_sync nexus_scroll prax::app prax::json prax::process prax::core_cpp)
     if(WIN32)
         # /restart's new window's command line, quoted as the relay's is (src/relay/relay_words.h windowsCommandLine).
-        target_link_libraries(nexus_window_logic PUBLIC nexus_relay_wire)
+        target_link_libraries(nexus_window_logic PUBLIC nexus_relay_wire ws2_32)
     endif()
 endif()
 
@@ -1047,13 +1047,18 @@ if(NEXUS_PROGRAM_CLIENT)
     # The NEXUS_WSL_RELAY hook (main.cpp, Windows): compiled into a test build only, as the stand-in above is; a
     # release never reads the variable.
     if(NEXUS_TEST_WSL_RELAY)
-        if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
-            message(FATAL_ERROR "NEXUS_TEST_WSL_RELAY is ON in a Release or multi-config build "
+        if(CMAKE_CONFIGURATION_TYPES OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+            message(FATAL_ERROR "NEXUS_TEST_WSL_RELAY is ON in a non-Debug or multi-config build "
                 "(CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}): the hook runs whatever NEXUS_WSL_RELAY names and is never "
                 "shipped. Build it as Debug, or turn it off.")
         endif()
         message(WARNING "NEXUS_TEST_WSL_RELAY is ON: this nexus takes its relay from the environment. Never ship it.")
         target_compile_definitions(nexus PRIVATE NEXUS_TEST_WSL_RELAY=1)
+    else()
+        add_custom_command(TARGET nexus POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus>
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake
+            VERBATIM)
     endif()
     # The UI voice plays through a playback-only output (src/ui_audio_output.h): an AudioQueue on macOS, never Prax's
     # default-output unit, which asks macOS for the microphone; Prax's WASAPI backend on Windows; and on Linux a
@@ -1230,8 +1235,9 @@ add_test(NAME build_unit_socket_temp
     COMMAND ${CMAKE_COMMAND} -DCASES=${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_cases.txt
         -DRULE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/socket_temp.cmake -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/build/socket_temp_check.cmake)
 set_tests_properties(build_unit_socket_temp PROPERTIES LABELS unit TIMEOUT 30)
-# The shipped program reads none of the server's test seams (cmake/no_test_seams.cmake, src/server/test_seams.h).
-if(TARGET nexus AND NEXUS_LINK)
+# The shipped program reads none of the server's test seams (cmake/no_test_seams.cmake, src/server/test_seams.h) or
+# NEXUS_WSL_RELAY.
+if(TARGET nexus AND (NEXUS_LINK OR WIN32) AND NOT NEXUS_TEST_WSL_RELAY)
     add_test(NAME nexus_no_test_seams
         COMMAND ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:nexus> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/no_test_seams.cmake)
     set_tests_properties(nexus_no_test_seams PROPERTIES LABELS unit TIMEOUT 30)
@@ -1316,6 +1322,9 @@ if(UNIX)
         -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_window_first_check.cmake")
     set_tests_properties(build_unit_deploy_window_first_detects_settings_first PROPERTIES LABELS unit TIMEOUT 30
         PASS_REGULAR_EXPRESSION "deploy_window:FAIL")
+    add_test(NAME build_unit_deploy_source COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/deploy_source" -P "${PROJECT_SOURCE_DIR}/tests/build/deploy_source_check.cmake")
+    set_tests_properties(build_unit_deploy_source PROPERTIES LABELS unit TIMEOUT 30)
 endif()
 
 # The policy tool runs on the build machine, so the reload check runs in the desktop trees; an iOS tree builds for a
