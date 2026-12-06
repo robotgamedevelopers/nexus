@@ -457,6 +457,77 @@ def view_a(ctx):
 
 } // namespace
 
+void test_seed_defaults_json_unescape_and_handover() {
+    // Direct unit check on UiLocalStateMap JSON key/value unescaping & no-overwrite lookup.
+    UiLocalStateMap local;
+    local.seed_defaults_if_missing(
+        R"({"say \"hi\"":"line1\nline2","tab\\key":"a\tb\/c\u0021","rocket":"\uD83D\uDE80"})");
+
+    const KeyedWidgetState* quoted_k = local.find("say \"hi\"");
+    CHECK(quoted_k != nullptr);
+    CHECK(quoted_k->filter_text == "line1\nline2");
+
+    const KeyedWidgetState* tab_k = local.find("tab\\key");
+    CHECK(tab_k != nullptr);
+    CHECK(tab_k->filter_text == "a\tb/c!");
+
+    const KeyedWidgetState* rocket_k = local.find("rocket");
+    CHECK(rocket_k != nullptr);
+    CHECK(rocket_k->filter_text == "\xF0\x9F\x9A\x80");
+
+    // Re-seeding with an escaped key matching an already-present unescaped key MUST NOT overwrite!
+    local.seed_defaults_if_missing(R"({"\u0073ay \"hi\"":"overwritten","tab\\key":"overwritten2"})");
+    CHECK(local.find("say \"hi\"")->filter_text == "line1\nline2");
+    CHECK(local.find("tab\\key")->filter_text == "a\tb/c!");
+
+    // Invalid escape or unpaired surrogate fails cleanly without inserting corrupt state.
+    UiLocalStateMap bad;
+    bad.seed_defaults_if_missing(R"({"ok":"yes","bad":"\uD800"})");
+    CHECK(bad.find("ok") != nullptr && bad.find("ok")->filter_text == "yes");
+    CHECK(bad.find("bad") == nullptr);
+
+    // End-to-end Starlark UI surface + NXUIH1 handover round-trip with escaped/quoted keys and multiline defaults.
+    UiTestHarness h(NEXUS_UI_KIT_PRELUDE_DIR);
+    const std::string star = R"(
+load("ui.star", "ui")
+
+def view(ctx):
+    return ui.surface(
+        id = "unescape.panel",
+        local_defaults = {
+            "filter \"quoted\"": "line1\nline2",
+            "reply.box": "say \"hi\"\\ok\u0021",
+        },
+        root = ui.column([
+            ui.search_input(key = "filter \"quoted\"", value = ""),
+            ui.search_input(key = "reply.box", value = ""),
+        ]),
+    )
+)";
+    CHECK(h.reload_modules({ModuleSource{"esc.star", star}}));
+    CHECK(h.mount_panel("esc", "esc.star", "view"));
+    CHECK(h.find_by_key("esc", "filter \"quoted\"") != nullptr);
+    CHECK(h.find_by_key("esc", "filter \"quoted\"")->value == "line1\nline2");
+    CHECK(h.find_by_key("esc", "reply.box") != nullptr);
+    CHECK(h.find_by_key("esc", "reply.box")->value == "say \"hi\"\\ok!");
+
+    const std::vector<uint8_t> blob = h.export_handover("esc");
+    UiTestHarness swapped(NEXUS_UI_KIT_PRELUDE_DIR);
+    CHECK(swapped.reload_modules({ModuleSource{"esc.star", star}}));
+    CHECK(swapped.mount_panel("esc", "esc.star", "view"));
+    std::string h_err;
+    CHECK(swapped.import_handover("esc", blob, h_err));
+    CHECK(swapped.find_by_key("esc", "filter \"quoted\"")->value == "line1\nline2");
+    CHECK(swapped.find_by_key("esc", "reply.box")->value == "say \"hi\"\\ok!");
+
+    // Mutate filter after restore, then hot-reload: escaped-key lookup preserves user edit.
+    swapped.set_filter("esc", "filter \"quoted\"", "user\noverride");
+    CHECK(swapped.reload_modules({ModuleSource{"esc.star", star}}));
+    CHECK(swapped.find_by_key("esc", "filter \"quoted\"")->value == "user\noverride");
+
+    std::printf("[PASS] test_seed_defaults_json_unescape_and_handover\n");
+}
+
 int main() {
     test_all_32_widgets_and_responsive_viewport();
     test_watches_filtering_and_zero_unwatched_evals();
@@ -464,6 +535,7 @@ int main() {
     test_command_registry_capabilities_confirm_and_trace();
     test_keyed_reconciliation_virtualized_and_l6_handover();
     test_per_panel_fault_isolation_and_locked_policy();
+    test_seed_defaults_json_unescape_and_handover();
     std::printf("ALL APP/UI_KIT TESTS PASSED\n");
     return 0;
 }

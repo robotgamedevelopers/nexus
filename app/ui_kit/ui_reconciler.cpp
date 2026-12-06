@@ -93,6 +93,9 @@ bool read_json_key_view(std::string_view s, size_t& pos, std::string_view& out_k
     while (pos < s.size()) {
         const char c = s[pos];
         if (c == '\\') {
+            if (pos + 1 >= s.size()) {
+                return false;
+            }
             pos += 2;
             continue;
         }
@@ -104,6 +107,87 @@ bool read_json_key_view(std::string_view s, size_t& pos, std::string_view& out_k
         ++pos;
     }
     return false;
+}
+
+bool parse_hex4(std::string_view s, size_t pos, uint32_t& out) noexcept {
+    if (pos + 4 > s.size()) return false;
+    uint32_t v = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        const char ch = s[pos + i];
+        uint32_t d = 0;
+        if (ch >= '0' && ch <= '9') d = static_cast<uint32_t>(ch - '0');
+        else if (ch >= 'a' && ch <= 'f') d = 10u + static_cast<uint32_t>(ch - 'a');
+        else if (ch >= 'A' && ch <= 'F') d = 10u + static_cast<uint32_t>(ch - 'A');
+        else return false;
+        v = (v << 4) | d;
+    }
+    out = v;
+    return true;
+}
+
+void append_utf8_cp(std::string& out, uint32_t cp) {
+    if (cp <= 0x7Fu) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+bool decode_json_string_content(std::string_view raw, std::string& out) {
+    out.clear();
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size();) {
+        const unsigned char uc = static_cast<unsigned char>(raw[i]);
+        if (uc < 0x20u) return false;
+        if (uc != '\\') {
+            out.push_back(static_cast<char>(uc));
+            ++i;
+            continue;
+        }
+        if (i + 1 >= raw.size()) return false;
+        const char esc = raw[i + 1];
+        i += 2;
+        switch (esc) {
+        case '"': out.push_back('"'); break;
+        case '\\': out.push_back('\\'); break;
+        case '/': out.push_back('/'); break;
+        case 'b': out.push_back('\b'); break;
+        case 'f': out.push_back('\f'); break;
+        case 'n': out.push_back('\n'); break;
+        case 'r': out.push_back('\r'); break;
+        case 't': out.push_back('\t'); break;
+        case 'u': {
+            uint32_t u1 = 0;
+            if (!parse_hex4(raw, i, u1)) return false;
+            i += 4;
+            uint32_t cp = u1;
+            if (u1 >= 0xD800u && u1 <= 0xDBFFu) {
+                if (i + 6 > raw.size() || raw[i] != '\\' || raw[i + 1] != 'u') return false;
+                uint32_t u2 = 0;
+                if (!parse_hex4(raw, i + 2, u2) || u2 < 0xDC00u || u2 > 0xDFFFu) return false;
+                i += 6;
+                cp = 0x10000u + (((u1 - 0xD800u) << 10) | (u2 - 0xDC00u));
+            } else if (u1 >= 0xDC00u && u1 <= 0xDFFFu) {
+                return false;
+            }
+            append_utf8_cp(out, cp);
+            break;
+        }
+        default:
+            return false;
+        }
+    }
+    return true;
 }
 
 bool read_json_value_slice(std::string_view s, size_t& pos, std::string_view& out_slice) noexcept {
@@ -336,14 +420,24 @@ void UiLocalStateMap::seed_defaults_if_missing(std::string_view local_defaults_j
         if (!read_json_value_slice(local_defaults_json, pos, raw_val)) {
             return;
         }
-        // Zero allocation when the key is already present in steady state.
-        if (!key.empty() && states_.find(key) == states_.end()) {
+        std::string decoded_key;
+        std::string_view lookup_key = key;
+        if (key.find('\\') != std::string_view::npos) {
+            if (!decode_json_string_content(key, decoded_key)) {
+                return;
+            }
+            lookup_key = decoded_key;
+        }
+        // Zero allocation when an unescaped key is already present in steady state.
+        if (!lookup_key.empty() && states_.find(lookup_key) == states_.end()) {
             KeyedWidgetState st{};
             st.custom_json.assign(raw_val.data(), raw_val.size());
             if (raw_val.size() >= 2 && raw_val.front() == '"' && raw_val.back() == '"') {
-                st.filter_text.assign(raw_val.data() + 1, raw_val.size() - 2);
+                if (!decode_json_string_content(raw_val.substr(1, raw_val.size() - 2), st.filter_text)) {
+                    return;
+                }
             }
-            states_.emplace(std::string(key), std::move(st));
+            states_.emplace(std::string(lookup_key), std::move(st));
         }
         skip_ws(local_defaults_json, pos);
         if (pos < local_defaults_json.size() && local_defaults_json[pos] == ',') {
