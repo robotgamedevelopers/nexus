@@ -284,6 +284,7 @@ private:
     Status apply_diff(const WireDiff& diff);
     bool has_pending_tx() const noexcept;
     Status transmit(std::int64_t now, bool heartbeat_only);
+    std::int64_t monotonic_now_ms();
     void notify(Step step, std::uint64_t seq, ChannelId ch, std::uint64_t num, const Endpoint& ep, std::size_t bytes);
 
     SessionOptions opts_;
@@ -297,7 +298,8 @@ private:
     std::uint64_t next_fragment_id_ = 1, tx_state_num_ = 0, rx_state_num_ = 0, peer_acked_state_ = 0;
     std::uint32_t next_channel_num_ = 0;
     std::size_t tx_rr_cursor_ = 0;
-    std::int64_t srtt_ms_ = 0, rto_ms_ = 200, last_tx_ms_ = -1, last_rx_ms_ = -1, next_tx_ms_ = 0, ack_progress_ms_ = 0;
+    bool has_clock_ms_ = false;
+    std::int64_t last_clock_ms_ = 0, srtt_ms_ = 0, rto_ms_ = 200, last_tx_ms_ = -1, last_rx_ms_ = -1, next_tx_ms_ = 0, ack_progress_ms_ = 0;
     std::uint64_t roams_ = 0, replay_drops_ = 0, auth_drops_ = 0;
     FragmentAssembly assembly_;
     std::map<ChannelId, Channel> channels_;

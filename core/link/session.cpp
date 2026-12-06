@@ -19,9 +19,18 @@ void compact_buf(std::vector<std::uint8_t>& v, std::size_t& head) {
 
 }  // namespace
 
+std::int64_t Session::monotonic_now_ms() {
+    const std::int64_t raw = clock_.now_ms();
+    if (!has_clock_ms_ || raw > last_clock_ms_) {
+        last_clock_ms_ = raw;
+        has_clock_ms_ = true;
+    }
+    return last_clock_ms_;
+}
+
 Session::Session(SessionOptions options, PacketCipher& cipher, DatagramTransport& transport, Clock& clock)
     : opts_(std::move(options)), cipher_(cipher), transport_(transport), clock_(clock), peer_(opts_.peer),
-      rto_ms_(opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200) { next_tx_ms_ = ack_progress_ms_ = clock_.now_ms(); }
+      rto_ms_(opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200) { next_tx_ms_ = ack_progress_ms_ = monotonic_now_ms(); }
 
 void Session::notify(Step step, std::uint64_t seq, ChannelId ch, std::uint64_t num, const Endpoint& ep, std::size_t bytes) {
     if (opts_.observer) opts_.observer->seen({step, seq, ch, num, ep, bytes});
@@ -42,7 +51,7 @@ Status Session::open_channel(const std::string& name, ChannelId& out_id) {
     ch.id = id; ch.name = name; ch.open_local = true; ch.open_state = ++tx_state_num_;
     channels_.emplace(id, std::move(ch));
     out_id = id;
-    std::int64_t now = clock_.now_ms(); if (idle) ack_progress_ms_ = now; next_tx_ms_ = std::min(next_tx_ms_, now);
+    std::int64_t now = monotonic_now_ms(); if (idle) ack_progress_ms_ = now; next_tx_ms_ = std::min(next_tx_ms_, now);
     notify(Step::open, tx_seq_, id, tx_state_num_, peer_, name.size());
     return Status{};
 }
@@ -61,7 +70,7 @@ Status Session::write_channel(ChannelId id, const void* data, std::size_t size) 
     const auto* bytes = static_cast<const std::uint8_t*>(data);
     ch.tx_buf.insert(ch.tx_buf.end(), bytes, bytes + size);
     ++tx_state_num_;
-    std::int64_t now = clock_.now_ms(); if (idle) ack_progress_ms_ = now; next_tx_ms_ = std::min(next_tx_ms_, now);
+    std::int64_t now = monotonic_now_ms(); if (idle) ack_progress_ms_ = now; next_tx_ms_ = std::min(next_tx_ms_, now);
     return Status{};
 }
 
@@ -77,7 +86,7 @@ Status Session::read_channel(ChannelId id, void* data, std::size_t capacity, std
     if (take > 0) {
         std::memcpy(data, ch.rx_ready.data() + ch.rx_ready_head, take); ch.rx_ready_head += take;
         if (ch.rx_ready_head == ch.rx_ready.size()) { ch.rx_ready_head = 0; ch.rx_ready.clear(); }
-        out_got = take; ch.ack_dirty = true; ch.ack_state = ++tx_state_num_; next_tx_ms_ = std::min(next_tx_ms_, clock_.now_ms());
+        out_got = take; ch.ack_dirty = true; ch.ack_state = ++tx_state_num_; next_tx_ms_ = std::min(next_tx_ms_, monotonic_now_ms());
     }
     return Status{};
 }
@@ -97,7 +106,7 @@ Status Session::close_channel(ChannelId id) {
     if (!ch.local_closed) {
         bool idle = !has_pending_tx();
         ch.local_closed = true; ch.close_sent = false; ch.close_acked = false; ch.close_state = ++tx_state_num_;
-        std::int64_t now = clock_.now_ms();
+        std::int64_t now = monotonic_now_ms();
         if (idle) ack_progress_ms_ = now;
         next_tx_ms_ = std::min(next_tx_ms_, now);
         notify(Step::close, tx_seq_, id, ch.close_state, peer_, 0);
@@ -149,7 +158,7 @@ Status Session::process_packet(const Endpoint& from, const std::vector<std::uint
         rx_replay_mask_ |= (std::uint64_t{1} << (rx_highest_seq_ - seq));
     }
 
-    std::int64_t now = clock_.now_ms();
+    std::int64_t now = monotonic_now_ms();
     last_rx_ms_ = now;
     if (in_outage_) {
         in_outage_ = false; rto_ms_ = opts_.initial_rto_ms; next_tx_ms_ = now;
@@ -261,7 +270,7 @@ Status Session::apply_diff(const WireDiff& diff) {
             ch.tx_base_offset += trim;
             if (ch.tx_send_cursor < ch.tx_base_offset) ch.tx_send_cursor = ch.tx_base_offset;
             rto_ms_ = opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200;
-            std::int64_t now = clock_.now_ms();
+            std::int64_t now = monotonic_now_ms();
             ack_progress_ms_ = now;
             if (ch.tx_send_cursor < ch.tx_base_offset + buf_rem(ch.tx_buf, ch.tx_buf_head)) next_tx_ms_ = now;
         }
@@ -377,7 +386,7 @@ Status Session::tick() {
         Status rs = transport_.receive(from, rx_pkt_, got); if (!rs.ok()) return rs; if (!got) break;
         got_any = true; Status ps = process_packet(from, rx_pkt_); if (!ps.ok()) return ps;
     }
-    std::int64_t now = clock_.now_ms();
+    std::int64_t now = monotonic_now_ms();
     auto elapsed_ok = [](std::int64_t cur, std::int64_t prev, std::int64_t thr) -> bool {
         return thr > 0 && cur >= prev && static_cast<std::uint64_t>(cur) - static_cast<std::uint64_t>(prev) >= static_cast<std::uint64_t>(thr);
     };

@@ -11,6 +11,7 @@
 #pragma warning(pop)
 #endif
 #include "link/link.h"
+#include "platform/internal.h"
 
 namespace nexus::core::link {
 namespace {
@@ -86,14 +87,16 @@ Status decode_diff_cached(const std::uint8_t* data, std::size_t size, WireDiff& 
     out.opens.clear(); out.chunks.clear(); out.closes.clear(); out.acks.clear();
     if (size == 0) return Status{};
     if (!data || size > kMaxInstructionBytes) return Status{Code::protocol, 0, "bad diff size"};
-    const std::int64_t need = corelink::LinkDiffLoadMeasure(data, static_cast<std::int64_t>(size));
+    corelink::TableRefuseReason why = corelink::ok;
+    const std::int64_t sz64 = static_cast<std::int64_t>(size);
+    const std::int64_t need = corelink::LinkDiffLoadMeasure(data, sz64, nullptr, &why);
     if (need <= 0) return Status{Code::protocol, 0, "diff wire rejected"};
     alignas(corelink::kTableAlign) std::array<std::uint8_t, 16384> stack_reg; std::vector<std::uint8_t> heap_reg;
     if (static_cast<std::size_t>(need) > stack_reg.size()) heap_reg.resize(static_cast<std::size_t>(need));
     std::uint8_t* rp = static_cast<std::size_t>(need) <= stack_reg.size() ? stack_reg.data() : heap_reg.data();
     corelink::TableReport report;
-    const corelink::LinkDiff* root = corelink::LinkDiffLoad(rp, need, data, static_cast<std::int64_t>(size), &report);
-    if (!root || report.damaged || report.refused) return Status{Code::protocol, 0, "diff wire rejected"};
+    const corelink::LinkDiff* root = corelink::LinkDiffLoad(rp, need, data, sz64, &report);
+    if (!root || report.damaged || report.refused || report.missing_required > 0) return Status{Code::protocol, 0, "diff wire rejected"};
     const corelink::LinkDiff& src = *root;
     for (int32_t i = 0; i < src.opens.size(); ++i) {
         corelink::TableStringView s = corelink::TableStringAt(src.opens[i].name);
@@ -141,14 +144,16 @@ Status decode_instruction(const std::uint8_t* data, std::size_t size, WireInstru
     out.protocol_version = kProtocolVersion; out.old_num = out.new_num = out.ack_num = out.throwaway_num = 0;
     out.diff.clear(); out.chaff.clear();
     if (!data || size == 0 || size > kMaxInstructionBytes) return Status{Code::protocol, 0, "bad instruction size"};
-    const std::int64_t need = corelink::InstructionLoadMeasure(data, static_cast<std::int64_t>(size));
+    corelink::TableRefuseReason why = corelink::ok;
+    const std::int64_t sz64 = static_cast<std::int64_t>(size);
+    const std::int64_t need = corelink::InstructionLoadMeasure(data, sz64, nullptr, &why);
     if (need <= 0) return Status{Code::protocol, 0, "instruction wire rejected"};
     alignas(corelink::kTableAlign) std::array<std::uint8_t, 16384> stack_reg; std::vector<std::uint8_t> heap_reg;
     if (static_cast<std::size_t>(need) > stack_reg.size()) heap_reg.resize(static_cast<std::size_t>(need));
     std::uint8_t* rp = static_cast<std::size_t>(need) <= stack_reg.size() ? stack_reg.data() : heap_reg.data();
     corelink::TableReport report;
-    const corelink::Instruction* root = corelink::InstructionLoad(rp, need, data, static_cast<std::int64_t>(size), &report);
-    if (!root || report.damaged || report.refused) return Status{Code::protocol, 0, "instruction wire rejected"};
+    const corelink::Instruction* root = corelink::InstructionLoad(rp, need, data, sz64, &report);
+    if (!root || report.damaged || report.refused || report.missing_required > 0) return Status{Code::protocol, 0, "instruction wire rejected"};
     const corelink::Instruction& src = *root;
     if (src.protocol_version != kProtocolVersion) return Status{Code::protocol, 0, "unsupported protocol version"};
     out.protocol_version = src.protocol_version; out.old_num = src.old_num; out.new_num = src.new_num;

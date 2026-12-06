@@ -88,6 +88,11 @@ public:
     virtual ~RecordStore() = default;
     virtual Status load(SupervisorRecord& out) = 0;
     virtual Status save(const SupervisorRecord& record) = 0;
+    virtual bool build_placed(const std::string& root, const std::string& build_id) const;
+    virtual Status read_build_manifest(const std::string& root, const std::string& build_id, SchemaVersion& out) const;
+    virtual Status read_build_manifest_info(const std::string& root, const std::string& build_id, ManifestInfo& out) const;
+    virtual Status verify_build_placed(const std::string& root, const std::string& build_id,
+                                       class PackageVerifier& verifier) const;
 };
 
 // Narrow L5 trait: held child processes owned by core across application swaps and crashes.
@@ -172,6 +177,11 @@ public:
     Status load(SupervisorRecord& out) override;
     Status save(const SupervisorRecord& record) override;
     void set_fd_reserve(platform::EmergencyFdReserve* reserve) { fd_reserve_ = reserve; }
+    bool build_placed(const std::string& root, const std::string& build_id) const override;
+    Status read_build_manifest(const std::string& root, const std::string& build_id, SchemaVersion& out) const override;
+    Status read_build_manifest_info(const std::string& root, const std::string& build_id, ManifestInfo& out) const override;
+    Status verify_build_placed(const std::string& root, const std::string& build_id,
+                               PackageVerifier& verifier) const override;
 
     Status read_manifest_info(const std::string& build_id, ManifestInfo& out) const;
     Status read_manifest_version(const std::string& build_id, SchemaVersion& out) const;
@@ -306,6 +316,7 @@ private:
         bool emitted_surface = false;
     };
 
+    std::int64_t monotonic_now_ms();
     std::string app_dir(const std::string& build_id) const;
     bool placed_on_disk(const std::string& build_id) const;
     Status read_manifest(const std::string& build_id, ManifestInfo& out) const;
@@ -365,6 +376,8 @@ private:
     std::string pending_fail_id_;
     std::string pending_fail_reason_;
     std::vector<std::int64_t> lg_crash_times_;
+    bool has_clock_ms_ = false;
+    std::int64_t last_clock_ms_ = 0;
     bool fault_early_promote_ = false;
 };
 

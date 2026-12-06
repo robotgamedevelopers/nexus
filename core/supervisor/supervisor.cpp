@@ -26,12 +26,6 @@ Status refuse(Code code, const std::string& what) {
     return s;
 }
 
-bool exists(const std::string& path) {
-    std::string bytes;
-    Status s = platform::read_file(path, 0, bytes);
-    return s.ok() || s.code == Code::too_long;
-}
-
 std::string format_exit(const platform::ExitStatus& st) {
     return (st.signaled ? "signal " : "exit code ") + std::to_string(st.code);
 }
@@ -51,21 +45,25 @@ Supervisor::Supervisor(std::string root, RecordStore& store, HeldHost& held, App
       verifier_(verifier),
       observer_(observer) {}
 
-std::string Supervisor::app_dir(const std::string& build_id) const { return root_ + "/apps/" + build_id; }
-
-bool Supervisor::placed_on_disk(const std::string& build_id) const {
-    return valid_build_id(build_id) && exists(app_dir(build_id) + "/placed") && exists(app_dir(build_id) + "/server") &&
-           exists(app_dir(build_id) + "/window") && exists(app_dir(build_id) + "/manifest");
+std::int64_t Supervisor::monotonic_now_ms() {
+    const std::int64_t raw = clock_.now_ms();
+    if (!has_clock_ms_ || raw > last_clock_ms_) {
+        last_clock_ms_ = raw;
+        has_clock_ms_ = true;
+    }
+    return last_clock_ms_;
 }
 
+std::string Supervisor::app_dir(const std::string& build_id) const { return root_ + "/apps/" + build_id; }
+
+bool Supervisor::placed_on_disk(const std::string& build_id) const { return store_.build_placed(root_, build_id); }
+
 Status Supervisor::read_manifest(const std::string& build_id, ManifestInfo& out) const {
-    FileRecordStore fs_reader(root_);
-    return fs_reader.read_manifest_info(build_id, out);
+    return store_.read_build_manifest_info(root_, build_id, out);
 }
 
 Status Supervisor::verify_placed(const std::string& build_id) const {
-    FileRecordStore fs_reader(root_);
-    return fs_reader.verify_placed_package(build_id, verifier_);
+    return store_.verify_build_placed(root_, build_id, verifier_);
 }
 
 bool Supervisor::is_shunned(const std::string& build_id, std::string* reason) const {
@@ -79,9 +77,9 @@ bool Supervisor::is_shunned(const std::string& build_id, std::string* reason) co
 }
 
 void Supervisor::add_shun(const std::string& build_id, const std::string& reason, std::int64_t now) {
-    if (build_id.empty()) return;
+    if (build_id.empty() || build_id == record_.last_good) return;
     for (auto it = record_.good_ring.begin(); it != record_.good_ring.end();) {
-        if (*it == build_id && *it != record_.last_good) it = record_.good_ring.erase(it); else ++it;
+        if (*it == build_id) it = record_.good_ring.erase(it); else ++it;
     }
     for (ShunEntry& e : record_.shun) {
         if (e.id == build_id) {
@@ -253,15 +251,15 @@ Status Supervisor::start() {
     pending_fail_reason_.clear();
     lg_crash_times_.clear();
 
-    const std::int64_t now = clock_.now_ms();
+    has_clock_ms_ = false;
+    const std::int64_t now = monotonic_now_ms();
     if (!record_.probation.empty()) {
         const std::string interrupted = record_.probation;
         if (interrupted != record_.last_good) {
             add_shun(interrupted, "interrupted during swap/probation before promotion", now);
         }
         record_.probation.clear();
-        s = save_record_durable();
-        if (!s.ok()) return s;
+        (void)save_record_durable();
     }
 
     if (record_.last_good.empty()) {
@@ -362,8 +360,11 @@ Status Supervisor::swap(const std::string& build_id) {
     if (is_shunned(build_id, &shun_why)) {
         return refuse(Code::invalid, "swap " + build_id + ": build is shunned (" + shun_why + ")");
     }
-    if (phase_ == Phase::running && build_id == record_.last_good) {
-        return refuse(Code::exists, "swap " + build_id + ": already running as last_good");
+    if (build_id == record_.last_good) {
+        return refuse(Code::exists,
+                      phase_ == Phase::rescue
+                          ? "swap " + build_id + ": is already last_good (use rollback_to to restart from rescue)"
+                          : "swap " + build_id + ": already running as last_good");
     }
     if (!placed_on_disk(build_id)) {
         return refuse(Code::not_found, "swap " + build_id + ": build is not placed under apps/");
@@ -386,7 +387,7 @@ Status Supervisor::swap(const std::string& build_id) {
     s = verify_placed(build_id);
     if (!s.ok()) return s;
 
-    const std::int64_t now = clock_.now_ms();
+    const std::int64_t now = monotonic_now_ms();
     if (lg_pair_ != 0) {
         std::vector<std::uint8_t> ho;
         if (peer_.request_handover(lg_pair_, ho).ok() && !ho.empty()) {
@@ -471,7 +472,7 @@ Status Supervisor::rollback_to(const std::string& build_id) {
             return s;
         }
         lg_crash_times_.clear();
-        begin_restart_last_good("operator rollback to " + target, clock_.now_ms());
+        begin_restart_last_good("operator rollback to " + target, monotonic_now_ms());
         if (phase_ == Phase::rescue) {
             return refuse(Code::os, record_.rescue_reason.empty() ? "rollback_to failed into rescue" : record_.rescue_reason);
         }
@@ -615,7 +616,7 @@ bool Supervisor::handle_check_event(const AppEvent& ev, CheckState& st, bool is_
 }
 
 Status Supervisor::step() {
-    const std::int64_t now = clock_.now_ms();
+    const std::int64_t now = monotonic_now_ms();
     std::vector<AppEvent> events;
     peer_.poll_events(events);
 
@@ -693,8 +694,8 @@ Status Supervisor::step() {
                     return Status{};
                 }
                 if (ev.kind == AppEvent::Kind::self_check_failed) {
-                    fail_checking_candidate("candidate self-check failed before switch: " + ev.detail,
-                                            Step::cand_crash_before_switch, now);
+                    fail_checking_candidate("self-check failed before switch: " + ev.detail,
+                                            Step::cand_self_check, now);
                     return Status{};
                 }
                 if (ev.kind == AppEvent::Kind::heartbeat) {
@@ -1017,7 +1018,7 @@ void Supervisor::perform_restart_present(std::int64_t now) {
 }
 
 void Supervisor::on_frame_tick() {
-    const std::int64_t now = clock_.now_ms();
+    const std::int64_t now = monotonic_now_ms();
     switch (phase_) {
         case Phase::stopped:
         case Phase::rescue:

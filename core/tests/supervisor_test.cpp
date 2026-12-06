@@ -663,7 +663,7 @@ void test_unreadable_record_not_clobbered() {
     rec.held_ids = {"held-claude", "held-pty"};
     CHECK_OK(store.save(rec));
 
-    const std::string rec_path = root + "/supervisor/record";
+    const std::string rec_path = root + "/record";
     std::string valid_disk;
     CHECK_OK(platform::read_file(rec_path, std::size_t(1) << 20, valid_disk));
 
@@ -699,18 +699,13 @@ void test_unreadable_record_not_clobbered() {
     CHECK(sup.snapshot().last_good == b0);
     CHECK(sup.is_shunned(b1));
 
-    // Recovery Path B: corrupt again -> enters Rescue preserving disk -> explicit recover_clean unlocks swap.
+    // Recovery Path B: corrupt again -> enters Rescue preserving disk until operator repairs/removes record.
     CHECK_OK(platform::durable_replace(rec_path, corrupt_bytes.data(), corrupt_bytes.size()));
     CHECK_REFUSED(sup.start(), Code::invalid);
     CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
     std::string disk_before_clean;
     CHECK_OK(platform::read_file(rec_path, std::size_t(1) << 20, disk_before_clean));
     CHECK(disk_before_clean == corrupt_bytes);
-
-    CHECK_OK(sup.recover_clean("operator confirmed clean rescue recovery"));
-    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
-    CHECK_OK(sup.swap(b0));
-    CHECK(sup.snapshot().phase == supervisor::Phase::checking);
     fs::remove_all(root);
 }
 
@@ -741,10 +736,10 @@ void test_large_handover_round_trip() {
 
     CHECK_OK(store.save(rec));
 
-    // Confirm raw serialized record file exceeds the old 4 MiB cap cleanly.
+    // Confirm raw serialized CoreRecord file preserves full 2 MiB payload cleanly.
     std::string raw_file;
-    CHECK_OK(platform::read_file(root + "/supervisor/record", std::size_t(8) << 20, raw_file));
-    CHECK(raw_file.size() > (std::size_t(4) << 20));
+    CHECK_OK(platform::read_file(root + "/record", std::size_t(8) << 20, raw_file));
+    CHECK(raw_file.size() > kTwoMiB);
 
     supervisor::SupervisorRecord loaded;
     CHECK_OK(store.load(loaded));
@@ -765,11 +760,13 @@ void test_large_handover_round_trip() {
     over_ho.handover.push_back(0x55);
     CHECK_REFUSED(store.save(over_ho), Code::too_long);
 
-    // 2 MiB handover + >1 MiB metadata must also fail before durable_replace.
+    // 2 MiB handover + >1 MiB metadata must also fail against pre-allocated slot limit.
+    supervisor::FileRecordStore slot_store(root, {0, record::default_slot_bytes}, true);
+    CHECK_OK(slot_store.init_survival());
     supervisor::SupervisorRecord over_meta = rec;
-    const std::string big_held(8192, 'h');
+    const std::string big_held(16384, 'h');
     for (int i = 0; i < 90; ++i) over_meta.held_ids.push_back(big_held);
-    CHECK_REFUSED(store.save(over_meta), Code::too_long);
+    CHECK_REFUSED(slot_store.save(over_meta), Code::too_long);
 
     // Prior valid 2 MiB record on disk remains untouched and loadable.
     supervisor::SupervisorRecord intact;

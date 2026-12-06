@@ -168,3 +168,16 @@ foreach(seed 1 2 3)
 endforeach()
 core_tlc(core_tlc_supervisor_trace_faulty CoreSupervisorTrace CoreSupervisorTrace.cfg invariant PROPERTY Matches
          WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED 1 STEPS 1 FAULTY earlygood)
+
+# Composed cross-layer system (CoreSystem.tla, Pillar 2: Boot + Record + Link + Held + Interface + Supervisor).
+core_tlc(core_tlc_system CoreSystem CoreSystem.cfg pass)
+core_tlc(core_tlc_system_shun_last_good CoreSystem witnesses/WSystemShunLastGood.cfg invariant PROPERTY LastGoodNotShunned)
+core_tlc(core_tlc_system_stale_rollback_lg CoreSystem witnesses/WSystemStaleRollbackLg.cfg invariant PROPERTY PresentedSurfaceValid)
+core_tlc(core_tlc_system_redial_link CoreSystem witnesses/WSystemRedialLinkOnSwap.cfg invariant PROPERTY LinkPreservedAcrossSwaps)
+core_tlc(core_tlc_system_kill_held CoreSystem witnesses/WSystemKillHeldOnSwap.cfg invariant PROPERTY HeldPreservedAcrossSwaps)
+core_tlc(core_tlc_system_stale_pid CoreSystem witnesses/WSystemStalePidOnRestart.cfg invariant PROPERTY NoStaleHeldAdopt)
+core_tlc(core_tlc_system_clobber_corrupt CoreSystem witnesses/WSystemClobberCorrupt.cfg invariant PROPERTY NoClobberUnreadableRecord)
+core_tlc(core_tlc_system_rescue_leak CoreSystem witnesses/WSystemRescueLeak.cfg invariant PROPERTY RescueChordNeverLeaked)
+core_tlc(core_tlc_system_nodurable CoreSystem witnesses/WSystemNodurableRecord.cfg invariant PROPERTY AtomicRecordOnDisk)
+core_tlc(core_tlc_system_noplacesync CoreSystem witnesses/WSystemNoPlaceSync.cfg invariant PROPERTY BootLinksValid)
+core_tlc(core_tlc_system_early_promote CoreSystem witnesses/WSystemEarlyPromoteBoundary.cfg invariant PROPERTY LastGoodNotShunned)

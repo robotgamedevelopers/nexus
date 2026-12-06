@@ -223,6 +223,46 @@ std::string FileRecordStore::app_dir(const std::string& build_id) const {
     return root_ + "/apps/" + build_id;
 }
 
+bool RecordStore::build_placed(const std::string& root, const std::string& build_id) const {
+    return FileRecordStore(root).is_placed(build_id);
+}
+
+Status RecordStore::read_build_manifest(const std::string& root, const std::string& build_id, SchemaVersion& out) const {
+    return FileRecordStore(root).read_manifest_version(build_id, out);
+}
+
+bool FileRecordStore::build_placed(const std::string& root, const std::string& build_id) const {
+    return (root == root_) ? is_placed(build_id) : FileRecordStore(root).is_placed(build_id);
+}
+
+Status FileRecordStore::read_build_manifest(const std::string& root, const std::string& build_id, SchemaVersion& out) const {
+    return (root == root_) ? read_manifest_version(build_id, out) : FileRecordStore(root).read_manifest_version(build_id, out);
+}
+
+Status RecordStore::read_build_manifest_info(const std::string& root, const std::string& build_id,
+                                             ManifestInfo& out) const {
+    out = ManifestInfo{};
+    out.min_readable_state_epoch = 1;
+    out.current_state_epoch = 1;
+    return read_build_manifest(root, build_id, out.schema);
+}
+
+Status RecordStore::verify_build_placed(const std::string&, const std::string&, PackageVerifier&) const {
+    return Status{};
+}
+
+Status FileRecordStore::read_build_manifest_info(const std::string& root, const std::string& build_id,
+                                                 ManifestInfo& out) const {
+    return (root == root_) ? read_manifest_info(build_id, out)
+                           : FileRecordStore(root).read_manifest_info(build_id, out);
+}
+
+Status FileRecordStore::verify_build_placed(const std::string& root, const std::string& build_id,
+                                            PackageVerifier& verifier) const {
+    return (root == root_) ? verify_placed_package(build_id, verifier)
+                           : FileRecordStore(root).verify_placed_package(build_id, verifier);
+}
+
 bool FileRecordStore::is_placed(const std::string& build_id) const {
     std::string placed_bytes;
     SchemaVersion ignored;

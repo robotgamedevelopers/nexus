@@ -23,4 +23,9 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
 std::string temp_path(const std::string& path);
 Status open_spare_handle(Handle& out);
 
+// Thread-local 4 MiB schema arena segment cache matching schema TableAllocator contract (zeroed memory).
+void* table_slab_alloc(void* context, std::int64_t bytes);
+void table_slab_free(void* context, void* pointer);
+void table_slab_mark_used(void* segment0, std::size_t used_bytes);
+
 }  // namespace nexus::core::platform::internal

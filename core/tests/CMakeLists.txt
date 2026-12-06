@@ -51,6 +51,10 @@ target_link_libraries(core_link_test PRIVATE Threads::Threads)
 core_test(core_io_tsan_torture_test io_tsan_torture_test.cpp functional)
 target_link_libraries(core_io_tsan_torture_test PRIVATE nexus_core_held nexus_core_interface Threads::Threads)
 
+core_test(core_dst_torture dst_torture_test.cpp functional)
+target_include_directories(core_dst_torture PRIVATE ${PROJECT_SOURCE_DIR}/gen)
+target_link_libraries(core_dst_torture PRIVATE Threads::Threads)
+
 add_library(core_bearssl_abi_check STATIC bearssl_abi_check.c)
 target_include_directories(core_bearssl_abi_check PRIVATE
     ${PROJECT_SOURCE_DIR}/vendor/bearssl/inc

@@ -410,12 +410,12 @@ void crash_cuts_truncation_and_bitflips(const std::string& base) {
         supervisor::SupervisorRecord bad;
         CHECK(!store.load(bad).ok());
     }
-    // With a truncated record, Supervisor::start enters Rescue in memory ONLY (NoClobberUnreadable never overwrites disk!).
+    // With a truncated record, Supervisor::start fails & enters Rescue in memory ONLY (NoClobberUnreadable never overwrites disk!).
     const std::string half_bytes = sup_bytes.substr(0, sup_bytes.size() / 2);
     write_raw(sroot + "/record", half_bytes);
     {
         supervisor::Supervisor broken(sroot, store, dheld, dpeer, clock);
-        CHECK_OK(broken.start());
+        CHECK_REFUSED(broken.start(), Code::invalid);
         CHECK(broken.snapshot().phase == supervisor::Phase::rescue);
         CHECK(read_raw(sroot + "/record") == half_bytes);
     }
