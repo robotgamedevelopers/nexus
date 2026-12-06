@@ -10,13 +10,18 @@
 if(WIN32)
     set(core_platform windows)
     # advapi32: the owner-only security descriptor of the local endpoints (named pipes).
-    set(core_allowed_link_libraries advapi32 ws2_32)
+    # ws2_32: non-blocking UDP sockets for SSP.
+    # user32, gdi32, dxgi, dcomp: OS window, GDI DIB fallback, DXGI & DirectComposition presenter (docs/design/nexus-2.md, "Core dependencies").
+    set(core_allowed_link_libraries advapi32 ws2_32 user32 gdi32 dxgi dcomp)
 elseif(ANDROID)
     set(core_platform android)
     set(core_allowed_link_libraries)
 elseif(APPLE)
     set(core_platform apple)
-    set(core_allowed_link_libraries)
+    # System Apple frameworks for window core (docs/design/nexus-2.md, "Core dependencies").
+    set(core_allowed_link_libraries
+        "-framework appkit" "-framework uikit" "-framework quartzcore"
+        "-framework iosurface" "-framework coregraphics" "-framework foundation")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(core_platform linux)
     set(core_allowed_link_libraries)

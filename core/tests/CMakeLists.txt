@@ -29,6 +29,9 @@ core_test(core_held_test held_test.cpp functional)
 core_test(core_supervisor_test supervisor_test.cpp unit)
 core_test(core_supervisor_functional_test supervisor_functional_test.cpp functional)
 core_test(core_kernel_acceptance_test kernel_acceptance_test.cpp functional)
+core_test(core_window_test window_test.cpp functional)
+target_link_libraries(core_window_test PRIVATE nexus_core_window)
+target_compile_options(core_window_test PRIVATE ${core_strict_enum_warnings})
 
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
@@ -63,14 +66,15 @@ set_tests_properties(core_interface_unit_test PROPERTIES LABELS unit TIMEOUT 60)
 set_tests_properties(core_interface_test PROPERTIES LABELS functional TIMEOUT 60)
 
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk held_walk interface_walk supervisor_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk held_walk interface_walk supervisor_walk window_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
-    target_link_libraries(core_${walk} PRIVATE nexus_core_supervisor)
+    target_link_libraries(core_${walk} PRIVATE nexus_core_supervisor nexus_core_window)
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
 target_include_directories(core_record_walk PRIVATE ${PROJECT_SOURCE_DIR}/gen ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
+target_compile_options(core_window_walk PRIVATE ${core_strict_enum_warnings})
 
 # Check tests.
 set(expect ${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake)

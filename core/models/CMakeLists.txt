@@ -160,3 +160,15 @@ foreach(seed 1 2 3)
 endforeach()
 core_tlc(core_tlc_supervisor_trace_faulty CoreSupervisorTrace CoreSupervisorTrace.cfg invariant PROPERTY Matches
          WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED 1 STEPS 1 FAULTY earlygood)
+
+# L8: Window presenter, frame-boundary switch & rescue chord interception (WindowPresenter.tla).
+core_tlc(core_tlc_window WindowPresenter WindowPresenter.cfg pass NODEADLOCK)
+core_tlc(core_tlc_window_blankswap WindowPresenter witnesses/WWindowBlankFrameOnSwap.cfg invariant PROPERTY NoBlankOnSwap NODEADLOCK)
+core_tlc(core_tlc_window_rescueleak WindowPresenter witnesses/WWindowRescueChordLeaked.cfg invariant PROPERTY RescueNeverLeaked NODEADLOCK)
+core_tlc(core_tlc_window_crashdrop WindowPresenter witnesses/WWindowCrashDropsSurface.cfg invariant PROPERTY SurfacePreservedOnCrash NODEADLOCK)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_window_trace_${seed} WindowPresenterTrace WindowPresenterTrace.cfg pass NODEADLOCK
+             WALK core_window_walk DATA WindowPresenterTraceData SEED ${seed} STEPS 250)
+endforeach()
+core_tlc(core_tlc_window_trace_faulty WindowPresenterTrace WindowPresenterTrace.cfg invariant PROPERTY Matches NODEADLOCK
+         WALK core_window_walk DATA WindowPresenterTraceData SEED 1 STEPS 10 FAULTY blankswap)

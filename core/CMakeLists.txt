@@ -10,6 +10,9 @@
 #   NEXUS_CORE_MODELS  TLA+ model, witness, and trace checks (requires java and TLA2TOOLS_JAR)
 cmake_minimum_required(VERSION 3.20)
 project(nexus_core LANGUAGES C CXX)
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -30,8 +33,14 @@ option(NEXUS_TLC_UNCAPPED "No ctest TIMEOUT on a model check (the nightly)" OFF)
 
 if(MSVC)
     set(core_warnings /W4 /WX /permissive- /utf-8)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(core_strict_enum_warnings -Wswitch-enum)
+    else()
+        set(core_strict_enum_warnings /w44061 /w44062)
+    endif()
 else()
     set(core_warnings -Wall -Wextra -Wpedantic -Werror)
+    set(core_strict_enum_warnings -Wswitch-enum)
 endif()
 
 # ---- Layer 1: platform ----
@@ -141,18 +150,49 @@ target_link_libraries(nexus_core_supervisor PUBLIC
     nexus_core_link)
 target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 
+# ---- Layer 8: OS window, input, surface presenter & frame-boundary switch ----
+
+set(window_sources window/window.h window/internal.h window/presenter.cpp window/headless.cpp)
+if(APPLE)
+    list(APPEND window_sources window/apple.mm)
+elseif(WIN32)
+    list(APPEND window_sources window/win32.cpp)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+    list(APPEND window_sources window/linux.cpp)
+endif()
+add_library(nexus_core_window STATIC ${window_sources})
+if(APPLE)
+    set_source_files_properties(window/apple.mm PROPERTIES LANGUAGE OBJCXX COMPILE_OPTIONS "-fobjc-arc")
+endif()
+target_link_libraries(nexus_core_window PUBLIC nexus_core_platform nexus_core_interface nexus_core_supervisor)
+target_include_directories(nexus_core_window PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(nexus_core_window PRIVATE ${core_warnings} ${core_strict_enum_warnings})
+if(APPLE)
+    if(IOS)
+        target_link_libraries(nexus_core_window PUBLIC
+            "-framework UIKit" "-framework QuartzCore" "-framework IOSurface"
+            "-framework CoreGraphics" "-framework Foundation")
+    else()
+        target_link_libraries(nexus_core_window PUBLIC
+            "-framework AppKit" "-framework QuartzCore" "-framework IOSurface"
+            "-framework CoreGraphics" "-framework Foundation")
+    endif()
+elseif(WIN32)
+    target_link_libraries(nexus_core_window PUBLIC user32 gdi32 dxgi dcomp)
+endif()
+
 # Check every library core links. Anything forbidden (including Prax) fails the build.
 include(cmake/core_inputs.cmake)
 foreach(tgt
         nexus_core_platform nexus_core_boot nexus_core_record
         nexus_core_bearssl nexus_core_crypto nexus_core_link
-        nexus_core_held nexus_core_schema nexus_core_interface nexus_core_supervisor)
+        nexus_core_held nexus_core_schema nexus_core_interface nexus_core_supervisor nexus_core_window)
     core_check_link_libraries(${tgt})
 endforeach()
 
 # The probe: calls every layer L1-L7 of core.
 add_executable(nexus_core_probe tests/probe.cpp)
-target_link_libraries(nexus_core_probe PRIVATE nexus_core_supervisor)
+target_link_libraries(nexus_core_probe PRIVATE nexus_core_supervisor nexus_core_window)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
 core_add_inputs_check(nexus_core_probe)
 

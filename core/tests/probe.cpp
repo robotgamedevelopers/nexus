@@ -12,6 +12,7 @@
 #include "record/record.h"
 #include "supervisor/adapters.h"
 #include "supervisor/supervisor.h"
+#include "window/window.h"
 
 using namespace nexus::core::platform;
 namespace iface = nexus::core::interface;
@@ -74,6 +75,10 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::valid_build_id),
         reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::default_verifier),
         reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::place_package),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::window::backend_name),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::window::validate_geometry),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::window::is_platform_rescue_chord),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::window::to_interface_input),
     };
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
@@ -90,7 +95,10 @@ int main(int argc, char**) {
         nexus::core::supervisor::InterfaceAppPeer peer({}, {});
         nexus::core::supervisor::Supervisor sup(".", rec_store, held_host, peer, nexus::core::boot::system_clock());
         sup.start(); sup.step(); sup.on_frame_tick(); sup.snapshot();
+        nexus::core::window::Presenter win_p;
+        if (!win_p.open(nexus::core::window::WindowOptions{}).ok()) return 2;
+        win_p.close();
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
-    return present == 53 ? 0 : 1;
+    return present == 57 ? 0 : 1;
 }
