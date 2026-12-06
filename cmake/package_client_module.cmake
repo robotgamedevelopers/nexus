@@ -9,11 +9,15 @@ foreach(old IN LISTS previous)
 endforeach()
 file(COPY_FILE "${MODULE}" "${plugins}/${name}")
 file(COPY_FILE "${MARKER}" "${APP}/Contents/Resources/client-module.txt")
-execute_process(COMMAND /usr/bin/codesign --force --sign "${IDENTITY}" "${plugins}/${name}" COMMAND_ERROR_IS_FATAL ANY)
+set(kc_args)
+if(DEFINED KEYCHAIN AND NOT KEYCHAIN STREQUAL "")
+    set(kc_args --keychain "${KEYCHAIN}")
+endif()
+execute_process(COMMAND /usr/bin/codesign --force --sign "${IDENTITY}" ${kc_args} "${plugins}/${name}" COMMAND_ERROR_IS_FATAL ANY)
 # The app is the one program (docs/builds.md "One program"): signed with the one identifier and, with an identity, the
-# requirement of that identifier and the team alone (cmake/macos_signing.cmake), so a privacy grant to Nexus.app lasts
-# across builds and covers the window and the server alike.
-set(app_sign --force --sign "${IDENTITY}" --identifier "${SIGN_ID}" --timestamp=none)
+# requirement of that identifier and team/certificate root (cmake/macos_signing.cmake), so a privacy grant to
+# Nexus.app lasts across builds and covers the window, server, and interactive terminal shells alike.
+set(app_sign --force --sign "${IDENTITY}" ${kc_args} --identifier "${SIGN_ID}" --timestamp=none)
 if(NOT REQUIREMENT STREQUAL "")
     list(APPEND app_sign "-r=${REQUIREMENT}")
 endif()
