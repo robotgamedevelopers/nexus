@@ -48,10 +48,16 @@ if(WIN32)
     target_link_libraries(nexus_core_platform PUBLIC advapi32)
 endif()
 
+# ---- Crypto primitives (SHA-256/512, SHAKE, Ed25519, ML-DSA-65) ----
+
+add_library(nexus_core_crypto STATIC crypto/pq_sign.h crypto/pq_sign.cpp)
+target_include_directories(nexus_core_crypto PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(nexus_core_crypto PRIVATE ${core_warnings})
+
 # ---- Layer 2: boot and fallback core ----
 
 add_library(nexus_core_boot STATIC boot/boot.h boot/boot.cpp)
-target_link_libraries(nexus_core_boot PUBLIC nexus_core_platform)
+target_link_libraries(nexus_core_boot PUBLIC nexus_core_platform nexus_core_crypto)
 target_compile_options(nexus_core_boot PRIVATE ${core_warnings})
 
 # ---- Layer 3: core record ----
@@ -82,15 +88,16 @@ add_library(nexus_core_interface STATIC interface/interface.h interface/interfac
 target_link_libraries(nexus_core_interface PUBLIC nexus_core_platform nexus_core_schema)
 target_compile_options(nexus_core_interface PRIVATE ${core_warnings})
 
-# ---- Layer 7: application supervisor ----
+# ---- Layer 7: application supervisor & CLI ----
 
-add_library(nexus_core_supervisor STATIC supervisor/supervisor.h supervisor/store.cpp supervisor/supervisor.cpp)
-target_link_libraries(nexus_core_supervisor PUBLIC nexus_core_boot)
+add_library(nexus_core_supervisor STATIC supervisor/supervisor.h supervisor/store.cpp supervisor/supervisor.cpp supervisor/cli.cpp)
+target_link_libraries(nexus_core_supervisor PUBLIC nexus_core_boot nexus_core_record nexus_core_held nexus_core_interface nexus_core_crypto)
 target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 
 # Every library core links, by platform. Anything else, and Prax above all, fails the build.
 include(cmake/core_inputs.cmake)
 core_check_link_libraries(nexus_core_platform)
+core_check_link_libraries(nexus_core_crypto)
 core_check_link_libraries(nexus_core_boot)
 core_check_link_libraries(nexus_core_record)
 core_check_link_libraries(nexus_core_held)
@@ -98,9 +105,16 @@ core_check_link_libraries(nexus_core_schema)
 core_check_link_libraries(nexus_core_interface)
 core_check_link_libraries(nexus_core_supervisor)
 
+# The core executable (boot & recovery CLI subcommands).
+add_executable(nexus_core supervisor/cli_main.cpp)
+set_target_properties(nexus_core PROPERTIES OUTPUT_NAME core)
+target_link_libraries(nexus_core PRIVATE nexus_core_supervisor)
+target_compile_options(nexus_core PRIVATE ${core_warnings})
+core_add_inputs_check(nexus_core)
+
 # The probe: one program that calls every part of core, so the libraries it loads are core's whole closure.
 add_executable(nexus_core_probe tests/probe.cpp)
-target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot nexus_core_record nexus_core_held nexus_core_interface nexus_core_supervisor)
+target_link_libraries(nexus_core_probe PRIVATE nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_held nexus_core_interface nexus_core_supervisor)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
 core_add_inputs_check(nexus_core_probe)
 

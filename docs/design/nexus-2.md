@@ -54,7 +54,7 @@ Prax is the application layer's.
 5. **Application supervisor**: place, start beside, check, switch, roll back, last good.
 6. **The window**: the OS window, input, presenting the application window's surface; a rescue chord no application
    can take. Core does not draw application frames.
-7. **Rescue view**: a bare terminal and one AI session, drawn by core's own small renderer.
+7. **Rescue view**: a bare PTY terminal drawn by core's own small renderer; recovery commands (`status`, `logs`, `rollback`, `last-good`, `shun`) are plain `core` CLI subcommands usable inside it or over `ssh`.
 
 ### Process model
 
@@ -144,29 +144,21 @@ caller descends from a nexus process or arrives over the connection; it is run f
 ### Rescue view
 
 Drawn by core, with no application code and no Prax. It opens on the rescue chord, when no application build can
-run, or when the last-good build crash-loops. It holds a bare terminal (a pty held by the server's core, its bytes
-over the connection) and one AI session. From it Glenn and the AI read logs, roll back, and place a fixed build. It
-says which build failed and why.
+run, or when the last-good build crash-loops. It holds a bare PTY terminal only (held by the server's core, its bytes
+over the connection); no Rescue AI CLI (`claude`, `rescue_cli_path`) or per-OS sandbox profile lives in core. From
+the bare rescue PTY shell or over plain `ssh`, Glenn or any operator runs `core`'s plain CLI recovery subcommands
+(`status`, `logs`, `rollback`, `last-good`, `shun`), reads logs, and places a fixed build. It says which build failed
+and why.
 
 **Its renderer (proposed)**: one built-in monospace bitmap font (8x16 cells, ASCII, Latin-1, box drawing and block
 elements, about 400 glyphs and 7 KB of data; anything else shows as a box; doubled on high-density displays), a
 plain VT parser (CSI cursor and erase, SGR with 256 and true colour mapped down, alternate screen, bracketed paste,
 UTF-8), a cell grid with bounded scrollback, drawn into a pixel buffer that layer 8 presents with the platform's
-simplest 2D path (a CGBitmapContext into a CALayer, a `wl_shm` buffer, a GDI DIB section). Budget: 1,600 lines,
-inside core's line budget.
+simplest 2D path (a CGBitmapContext into a CALayer, a `wl_shm` buffer, a GDI DIB section).
 
-**Its AI session (proposed)**: core spawns the vendor's CLI (`claude`) directly in a second rescue terminal, with no
-nexus driver. That is the smallest dependency: a program already on the machine, run as any terminal program; no
-driver protocol, no Node or Python code of ours. If it is missing, the bare terminal remains.
-
-**What core adds for the rescue, and nothing more** (**proposed**; Glenn: "And the least we need to extend nexus
-core, the better."):
-
-| addition | what | lines |
-|---|---|---|
-| the rescue CLI's own login | core holds no credential at all. The rescue `claude` keeps its own login in its own config directory (the vendor's own file, signed in once from home); core only passes that directory to it, and never reads or writes a secret. The binary is the path in core's config, by default the newest verified copy in `harness-binaries`; core never updates it | 30 (layer 9) |
-| one fixed OS sandbox profile per platform | for the rescue CLI only, not a general sandbox: read-write its work directory and its config directory, read-only the rest it needs, outbound TCP 443 only, no listening. Seatbelt (macOS), Landlock and namespaces (Linux), AppContainer (Windows). The OS profiles restrict by port, not by host, so "the vendor only" is 443 outbound; a host allow-list would need a proxy, which core does not carry | 350 (layer 1, platform code) |
-| four recovery verbs in the rescue terminal | `status`, `logs`, `rollback`, `last-good`; no others | 200 (layer 9) |
+**CLI recovery subcommands** (decided, in layer 7 `core/supervisor/cli.cpp`): plain subcommands on the `core`
+executable (`core status`, `core logs`, `core rollback`, `core last-good`, `core shun`) usable both inside the bare
+rescue PTY shell and over plain `ssh`, replacing any in-window verb parser in layer 9.
 
 Any further extension of core needs Glenn's word.
 
@@ -183,7 +175,7 @@ each because core cannot work without it:
 | mosh's transport (mosh 1.4.0: `network.cc`, `transportfragment.cc`, `compressor.cc`, `crypto.cc`, `base64.cc`, `ocb_internal.cc`, `timestamp.cc`) | the connection: SSP over UDP with roaming, heartbeats, pacing, fragmentation | decided (Glenn) |
 | schema (mas-bandwidth/schema), its generated C++ checked in | every wire format core has: its record, the core/application interface, the handover bytes, and mosh's Instruction message in place of protobuf | decided (Glenn) |
 | a vendored AES block cipher under mosh's OCB | mosh's AES-128-OCB, with no OpenSSL, nettle or CommonCrypto | decided (Glenn) |
-| zlib, pinned and vendored | mosh's compressor, only if compression stays | **proposed**: drop it (below) |
+| zlib | permanently removed from core | dropped (decided) |
 | the OS's `ssh` and Tailscale, as external programs | `ssh` only to bootstrap the link, as today; Tailscale is the route home | `ssh` as today; Tailscale decided (Glenn) |
 
 Build and check time only, never shipped: the test framework, TLC, and the schema compiler (Go).
@@ -205,9 +197,8 @@ What core takes, each at the minimum mosh needs:
   the nettle choice over a small header of its own under nettle's names that calls BearSSL, as Instruction is done
   today, so mosh compiles unmodified. Unit tests: every RFC 7253 Appendix A test vector for AEAD_AES_128_OCB_TAGLEN128,
   and the FIPS-197 AES-128 vectors for the block alone. Nothing else of BearSSL is vendored.
-- **zlib** (**proposed**: dropped): `compressor.cc` is replaced, under its own header, by a pass-through, so core
-  carries no zlib. The cost is more bytes for large screens; measure the link's bytes on a terminal workload, and
-  bring zlib back (pinned, vendored, deflate and inflate only) if the measure says it is needed.
+- **zlib** (permanently removed, decided): core carries no `zlib`; `compressor.cc` is a pass-through, and the
+  application engine compresses its own channels if needed.
 - **ssh**: the OS's program bootstraps the link (starts the server's core and passes the key), as today.
 - **Tailscale** (decided): the OS's own Tailscale system service, outside nexus, so a nexus failure never cuts the
   route home. The embedded tsnet shim is an application-layer option only.
@@ -221,9 +212,9 @@ What core-like code uses today that goes:
 |---|---|
 | Prax (`pr/json.h` in 13 files of `src/server` and `src/policy`, `pr/vterm.h` in the terminal host, the window, fonts, text, drawing) | the application layer; core uses schema for its formats and has the rescue view's own VT parser |
 | starlark-rust and the Starlark host (`src/policy`) | the application layer; core's config is plain data, `key value` lines |
-| OpenSSL, CommonCrypto (for mosh's AES), zlib, libssh2 | the vendored AES; zlib dropped (proposed); libssh2 to the application layer (open question 2) |
+| OpenSSL, CommonCrypto (for mosh's AES), zlib, libssh2 | the vendored AES (and pure-C++ ML-DSA-65 + Ed25519 in `core/crypto`); zlib permanently removed; libssh2 to the application layer (open question 2) |
 | the Tailscale shim (Go, tsnet) | the application layer, as an option; the route home is the OS's Tailscale |
-| the Claude driver (Node), the rpc driver (Python), Go helpers, services | the application layer, run as held processes; the rescue AI is the vendor CLI in a terminal |
+| the Claude driver (Node), the rpc driver (Python), Go helpers, services | the application layer, run as held processes; rescue opens a bare PTY shell only |
 | parsing launchd plists and systemd units | core writes its two service files and never parses them |
 
 **The build check (`build_unit_core_inputs`)** lists core's allowed link inputs per platform, reads the link closure
@@ -298,9 +289,8 @@ nexus recoverable without it, it moves up.**
 | OS window, input, surface presenter | **yes** | "without ... reloading the window at all" |
 | supervisor, boot, fallback core, rescue view | **yes** | they are the recovery |
 
-**Line budget (proposed): 12,000 lines**, counted as non-blank, non-comment lines of C, C++ and Objective-C++ in
-core's own tree; tests, TLA+ models, the font table, vendored code (mosh, AES) and schema's generated code excluded.
-How: the estimate per layer below (11,780, the rescue additions included), plus 220 of margin. For scale, today's core-like code is about 33k lines
+**Line budget (decided): 12,000 lines**, counted as non-blank, non-comment lines of C, C++ and Objective-C++ in
+core's own tree; tests, TLA+ models, the font table, vendored code (mosh, AES) and schema's generated code excluded. For scale, today's core-like code is about 33k lines
 (sync 12.2k, builds, handover, install and supervision 8.9k, Tailscale 5.4k, store 3.0k, link 2.2k, policy 1.1k). A
 CI check (`build_unit_core_size`) fails when core grows past it; the number lives in one file, raised only in a
 commit citing Glenn's word.
@@ -314,15 +304,16 @@ run from core's first commit. The line estimates are proposed.
 
 | # | layer | owns | lines |
 |---|---|---|---|
-| 1 | Platform | durable file writes, a lock, process spawn and reap, sockets, descriptor passing (POSIX and Win32), the rescue CLI's fixed sandbox profile per OS, no Prax | 1,850 |
-| 2 | Boot and fallback core | the launcher, `current` and `fallback`, the first-start-good mark, booting back, the two service files | 400 |
-| 3 | Core record | last good, shun, probation, the held-process table, the handover bytes; schema, versioned | 250 |
-| 4 | Connection | ssh bootstrap, mosh's transport with roaming, Instruction over schema, the vendored AES under OCB, named channels; resumes by itself across a Tailscale update or restart, with no nexus restart | 1,500 |
-| 5 | Held processes | spawn, hold, lend and reap children that outlive an application swap | 600 |
-| 6 | Core/application interface | the versioned protocol over schema, its refusals, handover, health | 650 |
-| 7 | Application supervisor | place, start beside, check, switch, probation, roll back, last good, shun; server and window sides | 2,000 |
-| 8 | Window core | OS window, input, surface presenter, frame-boundary switch, rescue chord (macOS, Wayland, Windows) | 2,700 |
-| 9 | Rescue view | its own renderer (bitmap font, VT parser, grid), the bare terminal, the vendor CLI's terminal with its own config directory, the four recovery verbs | 1,830 |
+| 1 | Platform | durable file writes, ping-pong in-place I/O, ballast preallocation/truncation, a lock, process spawn with OS resource limits and reap, sockets, descriptor passing (POSIX and Win32), emergency FD reserve, no Prax | 2,800 |
+| 2 | Boot and fallback core | the launcher, `current` and `fallback`, the first-start-good mark, booting back (`ENOSPC`-safe), the two service files | 400 |
+| 3 | Core record | `good_ring[0..2]`, last good, shun, probation, the held-process table, ping-pong slots (`record.slot.a`/`b`) + ballast `ENOSPC` survival, the handover bytes; schema, versioned | 700 |
+| 4 | Connection | ssh bootstrap, mosh's transport with roaming, Instruction over schema, the vendored AES under OCB, named channels; resumes by itself across a Tailscale update or restart, with no nexus restart | 1,100 |
+| 5 | Held processes | spawn, hold, lend and reap children that outlive an application swap | 680 |
+| 6 | Core/application interface | the versioned protocol over schema (`min_readable_state_epoch` / `current_state_epoch`), bounded non-blocking framing, refusals, handover, health | 750 |
+| 7 | Application supervisor & CLI | place (PQ signed + `apps/` GC), start beside, check, switch, probation, `good_ring[0..2]` step-back, warm rollback, crash-loop rescue, `status`/`logs`/`rollback`/`last-good`/`shun` CLI | 2,200 |
+| — | Crypto (`core/crypto`) | self-contained zero-OpenSSL FIPS 204 `ML-DSA-65` + RFC 8032 `Ed25519` + SHA-256/512/SHAKE hybrid verifier (`trusted_keys`) | 1,650 |
+| 8 | Window core | OS window, input, surface presenter, frame-boundary switch, rescue chord (macOS, Wayland, Windows) | 1,070 |
+| 9 | Rescue view | bare PTY terminal renderer (bitmap font, VT parser, grid); recovery verbs moved to CLI | 650 |
 
 ### Layer notes
 
@@ -569,9 +560,9 @@ exists. No v2 work lands on main.
    the application window are one app updated by store builds, with the application's in-app ssh (libssh2) to
    bootstrap the link there; the remote safety the brief asks for is the server's core at home, which is where bricking would
    strand Glenn.
-3. **Store record changes and rollback.** A new build may write a record the last-good build cannot read.
-   *Recommend*: application record changes are additive only, and the manifest states the record versions a build
-   reads; core refuses a switch whose rollback target could not read what the new build writes.
+3. **Store record changes and rollback (decided).** Application manifests and `Hello` carry a monotonic
+   `(min_readable_state_epoch, current_state_epoch)` integer pair instead of named store-format strings; core refuses a
+   switch or ring step-back whose target could not read the writer's epoch.
 4. **Proving "from outside nexus".** *Recommend*: `core install` refuses from nexus's process tree and from the
    connection, and the fallback core covers a bad install; no stronger proof of physical presence.
 5. **Probation length, and keeping the old pair warm.** *Recommend*: 2 minutes with the old pair alive, set in
@@ -581,8 +572,8 @@ exists. No v2 work lands on main.
 7. **Windows.** mosh's transport is POSIX and has never built on Windows. *Recommend*: a small Winsock shim under
    the POSIX names it uses, so mosh compiles unmodified and the core window on Windows holds its own link (the OS's
    OpenSSH client to bootstrap, DirectComposition to present); until then the relay in WSL2 carries it, as today.
-8. **Compression.** *Recommend*: core without zlib, measured on a terminal workload before layer 4 is secured; zlib
-   back, vendored and pinned, only if the bytes say so.
+8. **Compression (decided).** `zlib` is permanently removed from nexus core; if needed, the application engine
+   compresses its own channels.
 9. **Ansible** (needs Glenn's decision; see nova-tools and nova-sprint). *Recommend*: Ansible stays an external
    program nexus runs, with its own pinned runtime in nexus's folder, never linked; the plays and "fleet = Ansible,
    always" stay.

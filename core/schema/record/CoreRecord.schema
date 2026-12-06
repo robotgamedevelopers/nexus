@@ -50,4 +50,8 @@ table CoreRecord | integrity = "crc32c"
     held_processes []HeldProcess
     has_handover   bool
     handover       *bytes
+    good_ring      []BuildInfo
+    rescue_build   *string
+    rescue_reason  *string
+    next_frame_seq uint64
 }

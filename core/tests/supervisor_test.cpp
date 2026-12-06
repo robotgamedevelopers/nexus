@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "check.h"
+#include "crypto/pq_sign.h"
 #include "supervisor/supervisor.h"
 
 #if !defined(_WIN32)
@@ -162,13 +163,57 @@ public:
     }
 };
 
+
+struct TestSigner {
+    std::string key_id = "testkey1";
+    std::array<std::uint8_t, crypto::kEd25519SecretKeyBytes> ed_sk{};
+    std::array<std::uint8_t, crypto::kEd25519PublicKeyBytes> ed_pk{};
+    crypto::Bytes pq_sk;
+    crypto::Bytes pq_pk;
+
+    TestSigner() {
+        std::array<std::uint8_t, 32> ed_seed{};
+        std::array<std::uint8_t, 32> pq_seed{};
+        for (std::size_t i = 0; i < 32; ++i) {
+            ed_seed[i] = static_cast<std::uint8_t>(0x10 + i);
+            pq_seed[i] = static_cast<std::uint8_t>(0x60 + i);
+        }
+        crypto::ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
+        crypto::mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk);
+    }
+
+    void install_trusted_keys(const std::string& root) const {
+        (void)platform::durable_make_directory(root);
+        const std::string line = key_id + " " + crypto::bytes_to_hex(ed_pk.data(), ed_pk.size()) + " " +
+                                 crypto::bytes_to_hex(pq_pk.data(), pq_pk.size()) + "\n";
+        (void)platform::durable_replace(root + "/trusted_keys", line.data(), line.size());
+    }
+
+    void sign(supervisor::AppPackage& pkg) const {
+        const std::string hash = supervisor::hash_package(pkg);
+        const auto srv_sha = crypto::sha256(reinterpret_cast<const std::uint8_t*>(pkg.server_bytes.data()),
+                                            pkg.server_bytes.size());
+        const auto win_sha = crypto::sha256(reinterpret_cast<const std::uint8_t*>(pkg.window_bytes.data()),
+                                            pkg.window_bytes.size());
+        const auto payload = crypto::build_app_signing_payload(
+            hash, pkg.schema.major, pkg.schema.minor, pkg.min_readable_state_epoch, pkg.current_state_epoch,
+            srv_sha, win_sha);
+        (void)crypto::sign_app_signature(key_id, payload, ed_sk, pq_sk, pkg.signature);
+    }
+};
+
+const TestSigner& test_signer() {
+    static const TestSigner s;
+    return s;
+}
 supervisor::AppPackage make_pkg(const std::string& tag, supervisor::SchemaVersion ver = {1, 0},
-                                const std::string& sig = "valid-sig") {
+                                const std::string& sig = "AUTO") {
     supervisor::AppPackage pkg;
     pkg.schema = ver;
     pkg.server_bytes = "server-" + tag;
     pkg.window_bytes = "window-" + tag;
-    pkg.signature = sig;
+    if (sig == "AUTO") test_signer().sign(pkg);
+    else pkg.signature = sig;
     return pkg;
 }
 
@@ -187,6 +232,7 @@ struct Env {
           store(root),
           sup(root, store, held, peer, clock, opts_default(), supervisor::default_verifier()) {
         fs::remove_all(root);
+        test_signer().install_trusted_keys(root);
         opts = opts_default();
         const supervisor::AppPackage p0 = make_pkg("v0");
         CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), p0, base_id));

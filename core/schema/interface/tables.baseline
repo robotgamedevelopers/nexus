@@ -37,7 +37,8 @@ table Hello
     field min_minor id=0xde2d1759f9d39f69 kind=8
     field minor id=0x81a1af62b7d5740e kind=8
     field schema_build id=0xd1b497a7393c47a1 kind=9
-    field record_versions id=0x05c943e2b1183200 kind=14 elem=8 array=unbounded
+    field min_readable_state_epoch id=0x949e2228ace408dc kind=9
+    field current_state_epoch id=0xb0db8de7b3dd4b2e kind=9
 
 table HelloReply
     field accepted id=0xcccea1532e9244a0 kind=1
@@ -69,8 +70,8 @@ table Manifest
     field min_minor id=0xde2d1759f9d39f69 kind=8
     field minor id=0x81a1af62b7d5740e kind=8
     field schema_build id=0xd1b497a7393c47a1 kind=9
-    field record_versions id=0x05c943e2b1183200 kind=14 elem=8 array=unbounded
-    field record_write id=0x108914d09e097e70 kind=8
+    field min_readable_state_epoch id=0x949e2228ace408dc kind=9
+    field current_state_epoch id=0xb0db8de7b3dd4b2e kind=9
 
 table Packet
     field body id=0xcd4de79bc6c93295 kind=15 union=Body
@@ -161,6 +162,18 @@ union Body
     arm surface id=0x18260d59cf7e151c payload=Surface
     arm input id=0x1ebbae8f5810b65b payload=Input
 
+## retired
+    field Hello.record_versions id=0x05c943e2b1183200 date=2026-12-06
+    field Manifest.record_versions id=0x05c943e2b1183200 date=2026-12-06
+    field Manifest.record_write id=0x108914d09e097e70 date=2026-12-06
+
 ## history
 ### 2026-12-06 (UTC) — core layer 6 initial interface
 - baseline created over 15 tables — data written BEFORE this point is not covered by it
+
+### 2026-12-06 (UTC) — core interface: monotonic min_readable_state_epoch/current_state_epoch pair
+- table Hello: record_versions removed and min_readable_state_epoch, current_state_epoch added in one edit — if that is a rename the wire id moved with the name and every stored value orphans: declare it `min_readable_state_epoch ... | was = "record_versions"`, and pair `json = "record_versions"` if the text key must survive (docs/SPEC-TABLES.md §5, §16.4) [warn]
+- table Manifest: record_versions, record_write removed and min_readable_state_epoch, current_state_epoch added in one edit — if that is a rename the wire id moved with the name and every stored value orphans: declare it `min_readable_state_epoch ... | was = "record_versions"`, and pair `json = "record_versions"` if the text key must survive (docs/SPEC-TABLES.md §5, §16.4) [warn]
+- retired field Hello.record_versions id=0x05c943e2b1183200 — a re-added name or id is refused until this entry is acknowledged (issue #441)
+- retired field Manifest.record_versions id=0x05c943e2b1183200 — a re-added name or id is refused until this entry is acknowledged (issue #441)
+- retired field Manifest.record_write id=0x108914d09e097e70 — a re-added name or id is refused until this entry is acknowledged (issue #441)

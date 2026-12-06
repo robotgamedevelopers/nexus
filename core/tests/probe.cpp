@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "boot/boot.h"
+#include "crypto/pq_sign.h"
 #include "held/held.h"
 #include "interface/interface.h" 
 #include "platform/platform.h"
@@ -67,6 +68,8 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::valid_build_id),
         reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::default_verifier),
         reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::place_package),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::recovery_verb),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::crypto::verify_app_signature),
     };
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
@@ -107,5 +110,5 @@ int main(int argc, char**) {
         sup.snapshot();
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
-    return present == 40 ? 0 : 1;
+    return present == 42 ? 0 : 1;
 }

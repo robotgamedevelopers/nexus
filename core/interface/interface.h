@@ -43,15 +43,16 @@ struct RescueChord { std::uint32_t modifiers = mod::control | mod::alt | mod::sh
 struct Manifest {
     std::uint32_t major = 0, min_minor = 0, minor = 0;
     std::uint64_t schema_build = 0;
-    std::vector<std::uint32_t> record_versions;
-    std::uint32_t record_write = 0;
+    std::uint64_t min_readable_state_epoch = 0;
+    std::uint64_t current_state_epoch = 0;
 };
 
 struct Hello {
     Side side = Side::server;
     std::uint32_t major = 0, min_minor = 0, minor = 0;
     std::uint64_t schema_build = 0;
-    std::vector<std::uint32_t> record_versions;
+    std::uint64_t min_readable_state_epoch = 0;
+    std::uint64_t current_state_epoch = 0;
 };
 
 struct HelloReply { bool accepted = false; std::uint32_t major = 0, minor = 0; std::string reason; };
@@ -124,6 +125,7 @@ struct Message {
 struct Limits {
     std::uint32_t major = kInterfaceMajor, minor = kInterfaceMinor;
     std::size_t max_frame_bytes = kMaxFrameBytes;
+    int io_timeout_ms = 5000;
     RescueChord rescue;
 };
 
@@ -134,6 +136,9 @@ bool is_rescue_chord(const Input& input, const RescueChord& rescue = RescueChord
 
 Status check_manifest(const Manifest& manifest, std::uint32_t core_major = kInterfaceMajor,
                       std::uint32_t core_minor = kInterfaceMinor);
+Status check_state_epoch_compat(std::uint64_t cand_min, std::uint64_t cand_cur,
+                                std::uint64_t target_min, std::uint64_t target_cur);
+Status check_rollback_compat(const Manifest& candidate, const Manifest& rollback_target);
 Status encode_manifest(const Manifest& manifest, std::vector<std::uint8_t>& out);
 Status decode_manifest(const void* data, std::size_t size, Manifest& out);
 
@@ -153,6 +158,7 @@ public:
 
     Status send(const platform::Handle& connection, const Message& message);
     Status recv(const platform::Handle& connection, Message& out);
+    Status poll_recv(const platform::Handle& connection, Message& out, bool& ready);
     Status accept_hello(const platform::Handle& connection, Hello& out_hello);
     Status client_handshake(const platform::Handle& connection, const Hello& hello, HelloReply* out_reply = nullptr);
 
@@ -160,11 +166,12 @@ private:
     Status check_limits() const;
     Status validate_send(const Message& message) const;
     Status validate_recv(const Message& message);
+    std::vector<std::uint8_t> rx_buf_;
 
     Role role_;
     Limits limits_;
     Phase phase_ = Phase::awaiting_hello;
-    bool has_peer_ = false, hello_sent_ = false, refusal_sent_ = false;
+    bool has_peer_ = false, hello_sent_ = false, hello_reply_sent_ = false, refusal_sent_ = false;
     Side peer_side_ = Side::server;
     Hello peer_hello_;
     std::uint64_t hello_count_ = 0, delivered_count_ = 0;

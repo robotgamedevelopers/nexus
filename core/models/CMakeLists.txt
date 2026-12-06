@@ -94,6 +94,8 @@ core_tlc(core_tlc_record_clobbercorrupt CoreRecord witnesses/WRecordClobbercorru
 core_tlc(core_tlc_record_shunlastgood CoreRecord witnesses/WRecordShunlastgood.cfg invariant PROPERTY LastGoodNotShunned NODEADLOCK)
 core_tlc(core_tlc_record_dropheld CoreRecord witnesses/WRecordDropheld.cfg invariant PROPERTY HeldPreserved NODEADLOCK)
 core_tlc(core_tlc_record_badcompat CoreRecord witnesses/WRecordBadcompat.cfg invariant PROPERTY AdditiveReadable NODEADLOCK)
+core_tlc(core_tlc_record_badring CoreRecord witnesses/WRecordBadring.cfg invariant PROPERTY RingConsistent NODEADLOCK)
+core_tlc(core_tlc_record_noballast CoreRecord witnesses/WRecordNoballast.cfg invariant PROPERTY EnospcRollbackSafe NODEADLOCK)
 foreach(seed 1 2 3)
     core_tlc(core_tlc_record_trace_${seed} CoreRecordTrace CoreRecordTrace.cfg pass
              WALK core_record_walk DATA CoreRecordTraceData SEED ${seed} STEPS 300)
@@ -141,6 +143,9 @@ core_tlc(core_tlc_supervisor_noheartbeatrollback CoreSupervisor witnesses/WSuper
 core_tlc(core_tlc_supervisor_norescue CoreSupervisor witnesses/WSupervisorNorescue.cfg invariant PROPERTY RescueBounds)
 core_tlc(core_tlc_supervisor_noplacesync CoreSupervisor witnesses/WSupervisorNoplacesync.cfg invariant PROPERTY PlacedValid)
 core_tlc(core_tlc_supervisor_killnoreap CoreSupervisor witnesses/WSupervisorKillnoreap.cfg invariant PROPERTY ShunnedNotAlive)
+core_tlc(core_tlc_supervisor_skipring CoreSupervisor witnesses/WSupervisorSkipring.cfg invariant PROPERTY RingStepBackBeforeRescue)
+core_tlc(core_tlc_supervisor_nosigverify CoreSupervisor witnesses/WSupervisorNosigverify.cfg invariant PROPERTY PlacedAlwaysSigned)
+core_tlc(core_tlc_supervisor_enospcfail CoreSupervisor witnesses/WSupervisorEnospcfail.cfg invariant PROPERTY EmergencyRollbackSucceeds)
 foreach(seed 1 2 3)
     core_tlc(core_tlc_supervisor_trace_${seed} CoreSupervisorTrace CoreSupervisorTrace.cfg pass
              WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED ${seed} STEPS 250)

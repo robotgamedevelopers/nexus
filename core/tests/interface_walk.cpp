@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
                 const std::uint32_t bad_len = zero ? 0u : (trunc ? 0u : static_cast<std::uint32_t>(kWalkMaxFrame + 1));
                 Message h;
                 h.kind = MessageKind::hello;
-                h.hello = {Side::window, 1, 0, 0, schema_build(), {1}};
+                h.hello = {Side::window, 1, 0, 0, schema_build(), 1, 1};
                 std::vector<std::uint8_t> enc;
                 encode_message(h, kWalkMaxFrame, enc);
                 if (zero) {
@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
             const std::uint32_t minor = mmin > 0 ? mmin : (rng.below(2) == 0 ? 0u : 2u);
             Message h;
             h.kind = MessageKind::hello;
-            h.hello = {side, maj, mmin, minor, schema_build(), {1}};
+            h.hello = {side, maj, mmin, minor, schema_build(), 1, 1};
             std::vector<std::uint8_t> enc;
             encode_message(h, kWalkMaxFrame, enc);
             if (!app.send(app_end, h).ok()) return 1;
@@ -223,7 +223,7 @@ int main(int argc, char** argv) {
             // Duplicate Hello must be refused.
             Message h;
             h.kind = MessageKind::hello;
-            h.hello = {peer, 1, 0, 0, schema_build(), {}};
+            h.hello = {peer, 1, 0, 0, schema_build(), 0, 0};
             std::vector<std::uint8_t> enc;
             encode_message(h, kWalkMaxFrame, enc);
             if (!send_raw_frame(app_end, h)) return 1;

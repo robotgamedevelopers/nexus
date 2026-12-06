@@ -54,9 +54,23 @@ Status build_environment(bool inherit, const std::vector<std::string>& overrides
         }
         const std::string key = e.substr(0, eq);
         if (is_held_key(key)) continue;  // held children always carry core's authoritative token
+        auto eq_env = [](const std::string& a, const std::string& b) {
+#if defined(_WIN32)
+            if (a.size() != b.size()) return false;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                char ca = a[i], cb = b[i];
+                if (ca >= 'a' && ca <= 'z') ca = static_cast<char>(ca - ('a' - 'A'));
+                if (cb >= 'a' && cb <= 'z') cb = static_cast<char>(cb - ('a' - 'A'));
+                if (ca != cb) return false;
+            }
+            return true;
+#else
+            return a == b;
+#endif
+        };
         bool replaced = false;
         for (std::string& cur : out) {
-            if (env_key(cur) == key && (replaced = true)) { cur = e; break; }
+            if (eq_env(env_key(cur), key) && (replaced = true)) { cur = e; break; }
         }
         if (!replaced) out.push_back(e);
     }
@@ -80,6 +94,9 @@ const Manager::Entry* Manager::find(HeldId id) const {
 
 Status Manager::lookup(const char* op, HeldId id, Entry*& out) {
     if ((out = find(id)) != nullptr) return Status{};
+    for (const auto& rm : retired_meta_) {
+        if (rm.id == id) return refuse(Code::closed, std::string(op) + " held " + std::to_string(id) + ": retired");
+    }
     return refuse(Code::not_found, std::string(op) + " held " + std::to_string(id) + ": not found");
 }
 
@@ -101,13 +118,21 @@ Status Manager::persist(const Entry& e) { return table_ == nullptr ? Status{} : 
 
 std::string Manager::next_token(HeldId id) {
     ++token_seq_;
-    std::uint64_t h = 14695981039346656037ull;
-    for (std::uint64_t v : {core_epoch_, id, token_seq_}) {
-        for (int b = 0; b < 8; ++b) h = (h ^ ((v >> (b * 8)) & 0xffu)) * 1099511628211ull;
+    unsigned char rnd[24] = {};
+    if (!platform::random_bytes(rnd, sizeof rnd).ok()) {
+        std::uint64_t mix = core_epoch_ * 0x9e3779b97f4a7c15ull ^ id ^ (token_seq_ << 17);
+        for (std::size_t i = 0; i < sizeof rnd; ++i) {
+            mix = (mix ^ (mix >> 30)) * 0xbf58476d1ce4e5b9ull;
+            rnd[i] = static_cast<unsigned char>(mix & 0xffu);
+        }
     }
-    char out[64];
-    std::snprintf(out, sizeof out, "%llx-%llx-%016llx", static_cast<unsigned long long>(core_epoch_),
-                  static_cast<unsigned long long>(id), static_cast<unsigned long long>(h));
+    static const char hex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(sizeof rnd * 2);
+    for (unsigned char b : rnd) {
+        out.push_back(hex[(b >> 4) & 0xfu]);
+        out.push_back(hex[b & 0xfu]);
+    }
     return out;
 }
 
@@ -115,6 +140,7 @@ Status Manager::open(HeldTable* table, Observer* observer) {
     Status s = shutdown();
     if (!s.ok()) return s;
     entries_.clear();
+    retired_meta_.clear();
     table_ = table;
     observer_ = observer;
     app_epoch_ = 0;
@@ -221,7 +247,7 @@ Status Manager::spawn(SpawnRequest& request, HeldInfo& out) {
     }
     const std::string token = next_token(id);
 
-    platform::SpawnOptions opts{request.argv, false, {}, request.directory, {}};
+    platform::SpawnOptions opts{request.argv, false, {}, request.directory, {}, {}};
     Status s = build_environment(request.inherit_environment, request.environment, token, opts.environment);
     if (!s.ok()) { cleanup(); return s; }
 
@@ -308,7 +334,13 @@ Status Manager::adopt(const AdoptRequest& req, HeldInfo& out) {
         notify(Step::adopt_refused, req.id, e);
         return refuse(Code::closed, "adopt held: stale or finalized held record");
     }
-    if (req.token.empty() || req.token != e->record.token) {
+    auto ct_eq = [](const std::string& a, const std::string& b) {
+        if (a.size() != b.size()) return false;
+        unsigned char diff = 0;
+        for (std::size_t i = 0; i < a.size(); ++i) diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+        return diff == 0;
+    };
+    if (req.token.empty() || !ct_eq(req.token, e->record.token)) {
         notify(Step::adopt_refused, req.id, e);
         return refuse(Code::invalid, "adopt held: identity token mismatch");
     }
@@ -390,6 +422,9 @@ Status Manager::stop(HeldId id, ExitStatus& out) {
 }
 
 Status Manager::retire(HeldId id) {
+    for (const auto& rm : retired_meta_) {
+        if (rm.id == id) return refuse(Code::closed, "retire held: already retired");
+    }
     Entry* e = nullptr;
     Status s = lookup("retire", id, e);
     if (!s.ok()) return s;
@@ -399,16 +434,27 @@ Status Manager::retire(HeldId id) {
     e->lent_epoch = 0;
     e->exit_delivered = false;
     e->record.state = State::retired;
+    e->record.token.clear();
+    e->record.kind.clear();
+    e->record.argv.clear();
     s = table_ != nullptr ? table_->remove(id) : Status{};
     notify(Step::retire, id, e);
+    HeldRecord meta = e->record;
+    for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+        if (&(*it) == e) { entries_.erase(it); break; }
+    }
+    retired_meta_.push_back(std::move(meta));
+    while (retired_meta_.size() > kMaxRetiredMeta) retired_meta_.pop_front();
     return s;
 }
 
 Status Manager::get(HeldId id, HeldInfo& out) const {
     const Entry* e = find(id);
-    if (e == nullptr) return refuse(Code::not_found, "held " + std::to_string(id) + ": not found");
-    out = info_of(*e);
-    return Status{};
+    if (e != nullptr) { out = info_of(*e); return Status{}; }
+    for (const auto& rm : retired_meta_) {
+        if (rm.id == id) { out = HeldInfo{rm, 0, false, {}}; return Status{}; }
+    }
+    return refuse(Code::not_found, "held " + std::to_string(id) + ": not found");
 }
 
 std::vector<HeldInfo> Manager::list() const {
@@ -419,14 +465,27 @@ std::vector<HeldInfo> Manager::list() const {
 }
 
 Status check_install_origin(const std::string& marker, std::int64_t caller_pgid, const HeldSnapshot* snapshot,
-                            bool core_live) {
+                            bool core_live, const std::vector<std::int64_t>& ancestors, std::int64_t core_pid) {
     if (!marker.empty()) {
         return refuse(Code::invalid, std::string(held_env_name) + " is set: core install refused inside held child");
     }
-    if (core_live && snapshot != nullptr && caller_pgid > 0) {
+    if (core_live && core_pid > 0) {
+        for (std::int64_t ap : ancestors) {
+            if (ap == core_pid) {
+                return refuse(Code::invalid, "caller descends from live nexus core process: core install refused");
+            }
+        }
+    }
+    if (core_live && snapshot != nullptr) {
         for (const HeldRecord& rec : snapshot->records) {
-            if (rec.core_epoch == snapshot->last_core_epoch && rec.state == State::running && rec.pid == caller_pgid) {
+            if (rec.core_epoch != snapshot->last_core_epoch || rec.state != State::running || rec.pid <= 0) continue;
+            if (caller_pgid > 0 && rec.pid == caller_pgid) {
                 return refuse(Code::invalid, "process group matches live held nexus child: core install refused");
+            }
+            for (std::int64_t ap : ancestors) {
+                if (ap == rec.pid) {
+                    return refuse(Code::invalid, "caller descends from live held nexus child: core install refused");
+                }
             }
         }
     }
@@ -437,15 +496,26 @@ Status install(const std::string& root, const std::string& executable, std::stri
                boot::Observer* boot_observer, Observer* held_observer) {
     std::string marker;
     platform::environment_value(held_env_name, marker);
+    bool boot_held = false, svc_held = false;
+    std::int64_t boot_pid = 0, svc_pid = 0;
+    (void)platform::read_lock_holder_pid(root + "/boot.lock", boot_held, boot_pid);
+    (void)platform::read_lock_holder_pid(root + "/service.lock", svc_held, svc_pid);
+    const bool core_live = boot_held || svc_held;
     HeldSnapshot snap;
-    bool has_snap = false, core_live = false;
-    if (table != nullptr) {
-        platform::Lock lock;
-        Status ls = platform::Lock::try_acquire(root + "/boot.lock", lock);
-        core_live = (!ls.ok() && ls.code == Code::busy);
-        if (core_live && table->load(snap).ok()) has_snap = true;
+    bool has_snap = false;
+    if (core_live && table != nullptr) {
+        Status ts = table->load(snap);
+        if (!ts.ok()) {
+            if (held_observer != nullptr) held_observer->seen(Step::install_refused, 0, nullptr);
+            return refuse(Code::busy, "install origin check failed closed while core live: " + ts.what);
+        }
+        has_snap = true;
     }
-    Status origin = check_install_origin(marker, platform::process_group_id(), has_snap ? &snap : nullptr, core_live);
+    std::vector<std::int64_t> ancestors;
+    (void)platform::ancestor_pids(ancestors);
+    const std::int64_t core_pid = svc_pid > 0 ? svc_pid : boot_pid;
+    Status origin = check_install_origin(marker, platform::process_group_id(), has_snap ? &snap : nullptr,
+                                         core_live, ancestors, core_pid);
     if (!origin.ok()) {
         if (held_observer != nullptr) held_observer->seen(Step::install_refused, 0, nullptr);
         return origin;

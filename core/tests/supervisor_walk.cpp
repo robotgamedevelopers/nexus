@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "crypto/pq_sign.h"
 #include "supervisor/supervisor.h"
 #include "walk.h"
 
@@ -374,18 +375,62 @@ public:
             "lg_restart_present",
             "lg_restart_fail",
             "power_loss",
+            "ring_step_back",
         };
         record(names[static_cast<int>(s)], id, flag);
         if (faulty_earlygood && s == supervisor::Step::frame_switch) faulted = true;
     }
 };
 
+
+struct TestSigner {
+    std::string key_id = "testkey1";
+    std::array<std::uint8_t, crypto::kEd25519SecretKeyBytes> ed_sk{};
+    std::array<std::uint8_t, crypto::kEd25519PublicKeyBytes> ed_pk{};
+    crypto::Bytes pq_sk;
+    crypto::Bytes pq_pk;
+
+    TestSigner() {
+        std::array<std::uint8_t, 32> ed_seed{};
+        std::array<std::uint8_t, 32> pq_seed{};
+        for (std::size_t i = 0; i < 32; ++i) {
+            ed_seed[i] = static_cast<std::uint8_t>(0x10 + i);
+            pq_seed[i] = static_cast<std::uint8_t>(0x60 + i);
+        }
+        crypto::ed25519_keypair_from_seed(ed_seed, ed_pk, ed_sk);
+        crypto::mldsa65_keypair_from_seed(pq_seed, pq_pk, pq_sk);
+    }
+
+    void install_trusted_keys(const std::string& root) const {
+        (void)platform::durable_make_directory(root);
+        const std::string line = key_id + " " + crypto::bytes_to_hex(ed_pk.data(), ed_pk.size()) + " " +
+                                 crypto::bytes_to_hex(pq_pk.data(), pq_pk.size()) + "\n";
+        (void)platform::durable_replace(root + "/trusted_keys", line.data(), line.size());
+    }
+
+    void sign(supervisor::AppPackage& pkg) const {
+        const std::string hash = supervisor::hash_package(pkg);
+        const auto srv_sha = crypto::sha256(reinterpret_cast<const std::uint8_t*>(pkg.server_bytes.data()),
+                                            pkg.server_bytes.size());
+        const auto win_sha = crypto::sha256(reinterpret_cast<const std::uint8_t*>(pkg.window_bytes.data()),
+                                            pkg.window_bytes.size());
+        const auto payload = crypto::build_app_signing_payload(
+            hash, pkg.schema.major, pkg.schema.minor, pkg.min_readable_state_epoch, pkg.current_state_epoch,
+            srv_sha, win_sha);
+        (void)crypto::sign_app_signature(key_id, payload, ed_sk, pq_sk, pkg.signature);
+    }
+};
+
+const TestSigner& test_signer() {
+    static const TestSigner s;
+    return s;
+}
 supervisor::AppPackage make_pkg(int salt) {
     supervisor::AppPackage pkg;
     pkg.schema = supervisor::SchemaVersion{1, 0};
     pkg.server_bytes = "server-bin-" + std::to_string(salt);
     pkg.window_bytes = "window-bin-" + std::to_string(salt);
-    pkg.signature = "sig-" + std::to_string(salt);
+    test_signer().sign(pkg);
     return pkg;
 }
 
@@ -398,6 +443,7 @@ int main(int argc, char** argv) {
 
     const std::string root = fs::absolute("sup_root").string();
     fs::remove_all(root);
+    test_signer().install_trusted_keys(root);
 
     WalkClock clock;
     supervisor::FileRecordStore store(root);
@@ -473,7 +519,7 @@ int main(int argc, char** argv) {
             }
             std::vector<std::string> swappable;
             for (const std::string& id : placed_ids) {
-                if (id != snap.last_good && !sup->is_shunned(id)) swappable.push_back(id);
+                if (id != snap.last_good && !sup->is_shunned(id) && store.is_placed(id)) swappable.push_back(id);
             }
             if (swappable.empty() || (!recorder.faulty_earlygood && random.below(3) == 0)) {
                 const supervisor::AppPackage pkg = make_pkg(salt++);

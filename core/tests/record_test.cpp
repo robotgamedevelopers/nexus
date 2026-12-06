@@ -56,13 +56,18 @@ bool same_build(const record::BuildInfo& a, const record::BuildInfo& b) {
 }
 
 bool same_record(const record::CoreRecord& a, const record::CoreRecord& b) {
-    if (!same_build(a.last_good, b.last_good) || a.shun.size() != b.shun.size() ||
+    if (!same_build(a.last_good, b.last_good) || a.good_ring.size() != b.good_ring.size() ||
+        a.rescue_build != b.rescue_build || a.rescue_reason != b.rescue_reason ||
+        a.next_frame_seq != b.next_frame_seq || a.shun.size() != b.shun.size() ||
         a.probation.active != b.probation.active || !same_build(a.probation.candidate, b.probation.candidate) ||
         a.probation.started_at_ms != b.probation.started_at_ms || a.probation.deadline_ms != b.probation.deadline_ms ||
         a.probation.previous_last_good != b.probation.previous_last_good ||
         a.held_processes.size() != b.held_processes.size() || a.has_handover != b.has_handover ||
         a.handover != b.handover) {
         return false;
+    }
+    for (std::size_t i = 0; i < a.good_ring.size(); ++i) {
+        if (!same_build(a.good_ring[i], b.good_ring[i])) return false;
     }
     for (std::size_t i = 0; i < a.shun.size(); ++i) {
         if (a.shun[i].id != b.shun[i].id || a.shun[i].reason != b.shun[i].reason ||
@@ -79,6 +84,7 @@ bool same_record(const record::CoreRecord& a, const record::CoreRecord& b) {
 record::CoreRecord sample_record() {
     record::CoreRecord rec;
     rec.last_good = {"app-good-1", "apps/app-good-1", 2, 1, 14, 10};
+    rec.good_ring = {rec.last_good};
     rec.shun = {{"app-bad-1", "crashed on start", 1700000100, 2}, {"app-bad-2", "missed heartbeat", 1700000200, 1}};
     rec.probation = {true, {"app-cand-3", "apps/app-cand-3", 2, 2, 15, 10}, 1700000300, 1700120300, "app-good-1"};
     rec.held_processes = {
@@ -365,23 +371,22 @@ void config_reader(const std::string& root) {
     record::Config cfg;
     CHECK_OK(record::load_config(dir, cfg));
     CHECK(!cfg.found && cfg.first_start_deadline_ms == 60000 && cfg.first_start_poll_ms == 100 &&
-          cfg.probation_ms == 120000 && cfg.rescue_cli_path.empty());
+          cfg.probation_ms == 120000 && cfg.ballast_bytes == record::default_ballast_bytes &&
+          cfg.slot_bytes == record::default_slot_bytes);
 
     write_raw(dir + "/config",
               "# core configuration\r\n"
               "\tfirst_start_deadline_ms 45000\r\n"
               "first_start_poll_ms\t250\n"
               "probation_ms 180000  \n"
+              "ballast_bytes 1048576\n"
+              "slot_bytes 65536\n"
               "rescue_cli_path /Applications/Claude Code/claude\n"
               "future_option enabled\n");
     CHECK_OK(record::load_config(dir, cfg));
     CHECK(cfg.found && cfg.first_start_deadline_ms == 45000 && cfg.first_start_poll_ms == 250 &&
-          cfg.probation_ms == 180000 && cfg.rescue_cli_path == "/Applications/Claude Code/claude" &&
-          cfg.unknown_keys == 1);
-
-    // Windows drive path accepted cleanly by parse_config.
-    CHECK_OK(record::parse_config("rescue_cli_path C:\\Program Files\\claude.exe\n", "win", cfg));
-    CHECK(cfg.rescue_cli_path == "C:\\Program Files\\claude.exe");
+          cfg.probation_ms == 180000 && cfg.ballast_bytes == 1048576 && cfg.slot_bytes == 65536 &&
+          cfg.unknown_keys == 2);
 
     // Refusals.
     CHECK_REFUSED(record::parse_config("probation_ms\n", "t", cfg), Code::invalid);
@@ -391,10 +396,83 @@ void config_reader(const std::string& root) {
     CHECK_REFUSED(record::parse_config("probation_ms -5\n", "t", cfg), Code::invalid);
     CHECK_REFUSED(record::parse_config("probation_ms 10ms\n", "t", cfg), Code::invalid);
     CHECK_REFUSED(record::parse_config("first_start_deadline_ms 100\nfirst_start_poll_ms 101\n", "t", cfg), Code::invalid);
-    CHECK_REFUSED(record::parse_config("rescue_cli_path relative/claude\n", "t", cfg), Code::invalid);
+    CHECK_REFUSED(record::parse_config("slot_bytes 100\n", "t", cfg), Code::invalid);
+    CHECK_REFUSED(record::parse_config("ballast_bytes -1\n", "t", cfg), Code::invalid);
     CHECK_REFUSED(record::parse_config(std::string("probation_ms 10\0x\n", 18), "t", cfg), Code::invalid);
     CHECK_REFUSED(record::parse_config(std::string(record::max_config_bytes + 1, ' '), "t", cfg), Code::too_long);
     CHECK_REFUSED(record::load_config("", cfg), Code::invalid);
+}
+
+void good_ring_and_ping_pong_slots(const std::string& root) {
+    phase("good_ring_and_ping_pong_slots");
+    const std::string dir = root + "-slots";
+    fs::remove_all(dir);
+
+    // 3-deep good_ring promotion, dedup, step_back, and validation refusals.
+    record::CoreRecord rec;
+    CHECK_OK(record::set_last_good(rec, {"b1", "apps/b1", 1, 0, 1, 1}));
+    for (const char* id : {"b2", "b3", "b4"}) {
+        CHECK_OK(record::begin_probation(rec, {id, std::string("apps/") + id, 1, 0, 1, 1}, 100, 200));
+        CHECK_OK(record::commit_probation(rec));
+    }
+    CHECK(rec.good_ring.size() == 3 && rec.last_good.id == "b4" &&
+          rec.good_ring[0].id == "b4" && rec.good_ring[1].id == "b3" && rec.good_ring[2].id == "b2");
+    // Re-promoting b2 moves it to front without duplicating.
+    CHECK_OK(record::begin_probation(rec, {"b2", "apps/b2", 1, 0, 1, 1}, 300, 400));
+    CHECK_OK(record::commit_probation(rec));
+    CHECK(rec.good_ring.size() == 3 && rec.good_ring[0].id == "b2" &&
+          rec.good_ring[1].id == "b4" && rec.good_ring[2].id == "b3");
+
+    // Step back b2 -> b4 -> b3 -> empty.
+    CHECK_OK(record::step_back_good_ring(rec, "crash-loop b2", 500));
+    CHECK(rec.last_good.id == "b4" && rec.good_ring.size() == 2 && record::is_shunned(rec, "b2"));
+    CHECK_OK(record::step_back_good_ring(rec, "crash-loop b4", 600));
+    CHECK(rec.last_good.id == "b3" && rec.good_ring.size() == 1 && record::is_shunned(rec, "b4"));
+    CHECK_OK(record::step_back_good_ring(rec, "crash-loop b3", 700));
+    CHECK(rec.last_good.id.empty() && rec.good_ring.empty() && record::is_shunned(rec, "b3"));
+    CHECK_REFUSED(record::step_back_good_ring(rec, "none", 800), Code::not_found);
+
+    // Pre-allocated ping-pong slots + ballast.
+    CHECK_OK(record::init_survival_storage(dir, {16384, 8192}));
+    record::StorageStatus st{};
+    CHECK_OK(record::inspect_storage(dir, st));
+    CHECK(st.slots_present && st.ballast_present && st.ballast_size == 16384 && st.generation == 0);
+
+    record::CoreRecord s1;
+    CHECK_OK(record::set_last_good(s1, {"g1", "apps/g1", 1, 0, 1, 1}));
+    CHECK_OK(record::save(dir, s1));
+    record::LoadInfo linfo;
+    record::CoreRecord loaded;
+    CHECK_OK(record::load(dir, loaded, &linfo));
+    CHECK(linfo.found && linfo.slot_generation == 1 && linfo.active_slot == 1 && loaded.last_good.id == "g1");
+
+    record::CoreRecord s2 = s1;
+    CHECK_OK(record::begin_probation(s2, {"g2", "apps/g2", 1, 0, 1, 1}, 10, 20));
+    CHECK_OK(record::commit_probation(s2));
+    CHECK_OK(record::save(dir, s2));
+    CHECK_OK(record::load(dir, loaded, &linfo));
+    CHECK(linfo.slot_generation == 2 && linfo.active_slot == 2 && loaded.good_ring.size() == 2 && loaded.last_good.id == "g2");
+
+    // Corrupting slot.b (gen=2) leaves intact slot.a (gen=1) readable!
+    std::string raw_b = read_raw(dir + "/record.slot.b");
+    raw_b[33] ^= 0xff;
+    write_raw(dir + "/record.slot.b", raw_b);
+    CHECK_OK(record::load(dir, loaded, &linfo));
+    CHECK(linfo.slot_generation == 1 && linfo.active_slot == 1 && loaded.last_good.id == "g1");
+
+    // Corrupting slot.a too refuses without clobbering.
+    std::string raw_a = read_raw(dir + "/record.slot.a");
+    raw_a[0] = 'X';
+    write_raw(dir + "/record.slot.a", raw_a);
+    CHECK_REFUSED(record::load(dir, loaded), Code::invalid);
+    CHECK_REFUSED(record::save(dir, s2), Code::invalid);
+
+    // Ballast release truncates ballast cleanly.
+    bool released = false;
+    CHECK_OK(record::release_ballast(dir, &released));
+    CHECK(released);
+    CHECK_OK(record::inspect_storage(dir, st));
+    CHECK(st.ballast_present && st.ballast_size == 0);
 }
 
 }  // namespace
@@ -413,5 +491,6 @@ int main() {
     lock_and_crash_recovery(root);
     transitions_and_refusals(root);
     config_reader(root);
+    good_ring_and_ping_pong_slots(root);
     return check::finish("core_record_test");
 }

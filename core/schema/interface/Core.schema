@@ -57,22 +57,23 @@ enum InputKind
 
 table Manifest
 {
-    major           uint32
-    min_minor       uint32
-    minor           uint32
-    schema_build    uint64
-    record_versions []uint32
-    record_write    uint32
+    major                    uint32
+    min_minor                uint32
+    minor                    uint32
+    schema_build             uint64
+    min_readable_state_epoch uint64
+    current_state_epoch      uint64
 }
 
 table Hello
 {
-    side            Side
-    major           uint32
-    min_minor       uint32
-    minor           uint32
-    schema_build    uint64
-    record_versions []uint32
+    side                     Side
+    major                    uint32
+    min_minor                uint32
+    minor                    uint32
+    schema_build             uint64
+    min_readable_state_epoch uint64
+    current_state_epoch      uint64
 }
 
 table HelloReply

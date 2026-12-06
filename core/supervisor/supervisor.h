@@ -1,26 +1,16 @@
 // nexus core, layer 7: application supervisor (docs/design/nexus-2.md, "Swapping the application layer" and
-// "Application supervisor"). Plain C++17 over layer 1 (platform/platform.h) and layer 2 (boot::Clock); held to its
+// "Application supervisor"). Plain C++17 over layers 1-6 (platform, boot, record, interface, crypto); held to its
 // rules by core/models/CoreSupervisor.tla and bound by core/tests/supervisor_walk.cpp (CoreSupervisorTrace.tla).
-//
-// Owns the paired (app server, app window) swap machine across six stages:
-//   1. Place            content-addressed under <root>/apps/<hash>/; shunned hashes refused; placing != running
-//   2. Start beside     spawns candidate pair beside last_good, lends held processes, passes opaque handover bytes
-//   3. Check            verifies Core.schema major.minor on both peers, ready, server self-check, first window surface
-//   4. Switch           at frame boundary only, presents candidate surface and activates held/input routing
-//   5. Probation        2 minutes (120,000 ms) keeping old pair alive and idle with its last surface; heartbeats checked
-//   6. Last good / Rollback & Rescue   promotes after probation, or rolls back at frame boundary, shuns broken build,
-//                       restarts crashed last_good up to crash-loop threshold before entering Rescue
-//
-// Narrow traits RecordStore (L3), HeldHost (L5), and AppPeer (L6) decouple the state machine so core/supervisor/
-// compiles standalone and binds cleanly to L3/L5/L6.
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
 #include "boot/boot.h"
 #include "platform/platform.h"
+#include "record/record.h"
 
 namespace nexus::core::supervisor {
 
@@ -29,16 +19,26 @@ using platform::Status;
 using PairId = std::uint64_t;
 
 inline constexpr std::int64_t kProbationMs = 120000;
+inline constexpr std::size_t kMaxGoodRing = 3;
 
 struct SchemaVersion {
     std::uint32_t major = 1;
     std::uint32_t minor = 0;
+    std::uint32_t min_minor = 0;
 
-    bool accepts(const SchemaVersion& app_min) const {
-        return major == app_min.major && app_min.minor <= minor;
+    SchemaVersion() = default;
+    SchemaVersion(std::uint32_t maj, std::uint32_t min) : major(maj), minor(min), min_minor(min) {}
+    SchemaVersion(std::uint32_t maj, std::uint32_t min_m, std::uint32_t cur_m)
+        : major(maj), minor(cur_m), min_minor(min_m) {}
+
+    bool accepts(const SchemaVersion& app) const {
+        return major == app.major && app.min_minor <= app.minor && app.min_minor <= minor;
     }
     std::string str() const {
         return std::to_string(major) + "." + std::to_string(minor);
+    }
+    std::string req_str() const {
+        return std::to_string(major) + "." + std::to_string(min_minor);
     }
 };
 
@@ -47,8 +47,17 @@ enum class ActiveSlot { none, last_good, candidate };
 
 struct AppPackage {
     SchemaVersion schema{};
+    std::uint64_t min_readable_state_epoch = 0;
+    std::uint64_t current_state_epoch = 0;
     std::string server_bytes;
     std::string window_bytes;
+    std::string signature;
+};
+
+struct ManifestInfo {
+    SchemaVersion schema{};
+    std::uint64_t min_readable_state_epoch = 0;
+    std::uint64_t current_state_epoch = 0;
     std::string signature;
 };
 
@@ -60,6 +69,7 @@ struct ShunEntry {
 
 struct SupervisorRecord {
     std::string last_good;
+    std::vector<std::string> good_ring;
     std::string probation;
     std::string rescue_build;
     std::string rescue_reason;
@@ -69,7 +79,7 @@ struct SupervisorRecord {
     std::vector<std::string> held_ids;
 };
 
-// Narrow L3 trait: durable record of last_good, probation, shun, held_ids, and opaque handover bytes.
+// Narrow L3 trait: durable record of last_good, good_ring[0..2], probation, shun, held_ids, and opaque handover bytes.
 class RecordStore {
 public:
     virtual ~RecordStore() = default;
@@ -103,6 +113,8 @@ struct AppEvent {
     AppRole role = AppRole::server;
     Kind kind = Kind::heartbeat;
     SchemaVersion version{};
+    std::uint64_t min_readable_state_epoch = 0;
+    std::uint64_t current_state_epoch = 0;
     std::uint64_t surface_handle = 0;
     std::uint64_t frame_number = 0;
     std::vector<std::uint8_t> bytes;
@@ -116,6 +128,12 @@ public:
     virtual ~AppPeer() = default;
     virtual Status start_pair(PairId pair, const std::string& build_id, const std::string& app_dir,
                               const std::vector<std::uint8_t>& handover) = 0;
+    virtual Status start_pair_limited(PairId pair, const std::string& build_id, const std::string& app_dir,
+                                      const std::vector<std::uint8_t>& handover,
+                                      const platform::ResourceLimits& limits) {
+        (void)limits;
+        return start_pair(pair, build_id, app_dir, handover);
+    }
     virtual Status stop_pair(PairId pair) = 0;
     virtual Status request_handover(PairId pair, std::vector<std::uint8_t>& out) = 0;
     virtual void send_frame_tick(PairId pair, std::uint64_t frame_seq) = 0;
@@ -124,36 +142,52 @@ public:
     virtual void poll_events(std::vector<AppEvent>& out) = 0;
 };
 
-// Signature/hash verification seam checked at placement under apps/<hash>/.
+// Signature/hash verification seam checked at placement and before launching placed builds under apps/<hash>/.
 class PackageVerifier {
 public:
     virtual ~PackageVerifier() = default;
     virtual Status verify(const std::string& content_hash, const AppPackage& pkg) = 0;
+    virtual Status verify_for_root(const std::string& root, const std::string& content_hash, const AppPackage& pkg) {
+        (void)root;
+        return verify(content_hash, pkg);
+    }
+    virtual Status verify_placed(const std::string& root, const std::string& build_id, const AppPackage& disk_pkg) {
+        return verify_for_root(root, build_id, disk_pkg);
+    }
 };
 
 PackageVerifier& default_verifier();
 std::string hash_package(const AppPackage& pkg);
 bool valid_build_id(const std::string& id);
 
-// Concrete durable L3/artifact store implemented purely over layer 1 (durable_replace, durable_make_directory, Lock).
+// Concrete durable L3/artifact store implemented over core/record (ping-pong slots + ballast) and core/platform.
 class FileRecordStore : public RecordStore {
 public:
-    explicit FileRecordStore(std::string root);
+    explicit FileRecordStore(std::string root, record::SurvivalOptions survival = {}, bool init_slots = false);
+    Status init_survival();
+    Status release_ballast(bool* released = nullptr);
     Status load(SupervisorRecord& out) override;
     Status save(const SupervisorRecord& record) override;
+    void set_fd_reserve(platform::EmergencyFdReserve* reserve) { fd_reserve_ = reserve; }
 
+    Status read_manifest_info(const std::string& build_id, ManifestInfo& out) const;
     Status read_manifest_version(const std::string& build_id, SchemaVersion& out) const;
+    Status load_placed_package(const std::string& build_id, AppPackage& out) const;
+    Status verify_placed_package(const std::string& build_id, PackageVerifier& verifier) const;
     bool is_placed(const std::string& build_id) const;
     std::string app_dir(const std::string& build_id) const;
-
     const std::string& root() const { return root_; }
 
 private:
     std::string root_;
+    record::SurvivalOptions survival_;
+    bool init_slots_ = false;
+    platform::EmergencyFdReserve* fd_reserve_ = nullptr;
 };
 
 Status place_package(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg,
                      std::string& out_id);
+Status gc_apps_dir(const std::string& root, const SupervisorRecord& rec, const std::string& keep_extra = {});
 
 enum class Phase {
     stopped,
@@ -190,6 +224,7 @@ enum class Step {
     lg_restart_present,
     lg_restart_fail,
     power_loss,
+    ring_step_back,
 };
 
 class Observer {
@@ -204,13 +239,18 @@ struct Options {
     std::int64_t probation_ms = kProbationMs;
     std::int64_t heartbeat_timeout_ms = 5000;
     std::int64_t crash_loop_window_ms = 300000;
+    std::int64_t max_frame_wait_ms = 32;
     int crash_loop_limit = 3;
     bool monitor_running_heartbeats = true;
+    bool headless = false;
+    platform::ResourceLimits candidate_limits{};
+    std::size_t emergency_fd_reserve = 8;
 };
 
 struct StatusSnapshot {
     Phase phase = Phase::stopped;
     std::string last_good;
+    std::vector<std::string> good_ring;
     std::string candidate;
     std::string rescue_build;
     std::string rescue_reason;
@@ -243,6 +283,7 @@ public:
     StatusSnapshot snapshot() const;
     const SupervisorRecord& record() const { return record_; }
     bool is_shunned(const std::string& build_id, std::string* reason = nullptr) const;
+    std::size_t emergency_fds_available() const { return fd_reserve_.available(); }
     void inject_early_promote_for_test(bool enable) { fault_early_promote_ = enable; }
 
 private:
@@ -264,12 +305,20 @@ private:
 
     std::string app_dir(const std::string& build_id) const;
     bool placed_on_disk(const std::string& build_id) const;
-    Status read_manifest(const std::string& build_id, SchemaVersion& out) const;
+    Status read_manifest(const std::string& build_id, ManifestInfo& out) const;
+    Status verify_placed(const std::string& build_id) const;
     void add_shun(const std::string& build_id, const std::string& reason, std::int64_t now);
+    void push_good_ring(const std::string& build_id);
+    Status save_record_durable();
     void fail_checking_candidate(const std::string& reason, Step obs_step, std::int64_t now);
     void fail_restart_last_good(const std::string& reason, std::int64_t now);
+    void advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now);
     void begin_restart_last_good(const std::string& reason, std::int64_t now);
-    void transition_rescue(const std::string& build_id, const std::string& reason);
+    Status validate_options() const;
+    void perform_frame_switch(std::int64_t now);
+    void perform_frame_rollback(std::int64_t now);
+    void perform_restart_present(std::int64_t now);
+    void transition_rescue(const std::string& build_id, const std::string& reason, bool persist_record = true);
     void record_lg_crash(std::int64_t now);
     bool crash_loop_reached(std::int64_t now);
     void emit(Step s, const std::string& id, bool flag = true, const std::string& detail = {});
@@ -285,6 +334,7 @@ private:
     PackageVerifier& verifier_;
     Observer* observer_ = nullptr;
 
+    platform::EmergencyFdReserve fd_reserve_;
     SupervisorRecord record_{};
     Phase phase_ = Phase::stopped;
     PairId next_pair_id_ = 1;
@@ -295,13 +345,17 @@ private:
     bool lg_idle_ = false;
     std::uint64_t presented_surface_ = 0;
     std::uint64_t lg_surface_ = 0;
+    std::uint64_t lg_pending_surface_ = 0;
+    bool lg_has_new_surface_ = false;
     std::uint64_t cand_pending_surface_ = 0;
     bool cand_has_new_surface_ = false;
+    std::vector<std::uint8_t> cand_handover_;
     std::int64_t lg_srv_hb_ms_ = 0;
     std::int64_t lg_win_hb_ms_ = 0;
     std::int64_t cand_srv_hb_ms_ = 0;
     std::int64_t cand_win_hb_ms_ = 0;
-    std::int64_t probation_deadline_ms_ = 0;
+    std::int64_t probation_started_ms_ = 0;
+    std::int64_t frame_wait_since_ms_ = 0;
     CheckState check_{};
     bool restart_ready_to_present_ = false;
     bool swap_from_running_ = false;
@@ -310,5 +364,9 @@ private:
     std::vector<std::int64_t> lg_crash_times_;
     bool fault_early_promote_ = false;
 };
+
+// Plain CLI recovery & boot subcommands (`status`, `logs`, `rollback`, `last-good`, `shun`, plus `boot` verbs).
+int recovery_verb(const std::vector<std::string>& args, std::FILE* out = stdout, std::FILE* err = stderr);
+int cli_main(int argc, char** argv, std::FILE* out = stdout, std::FILE* err = stderr);
 
 }  // namespace nexus::core::supervisor

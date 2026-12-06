@@ -56,9 +56,15 @@ std::string snap(const std::string& root, const std::string& op, int arg, const 
     std::set<int> shun, held;
     for (const auto& s : rec.shun) shun.insert(build_num(s.id));
     for (const auto& h : rec.held_processes) held.insert(held_num(h.id));
+    std::string ring_seq;
+    for (const auto& g : rec.good_ring) {
+        const int n = build_num(g.id);
+        if (n > 0) ring_seq += (ring_seq.empty() ? "" : ", ") + std::to_string(n);
+    }
     return "[op |-> \"" + op + "\", arg |-> " + std::to_string(arg) + ", state |-> \"" + st + "\", minor |-> " +
            std::to_string(info.minor) + ", lastGood |-> " + std::to_string(build_num(rec.last_good.id)) +
-           ", shun |-> " + int_set(shun) + ", probActive |-> " + walk::boolean(rec.probation.active) +
+           ", goodRing |-> <<" + ring_seq + ">>, shun |-> " + int_set(shun) +
+           ", probActive |-> " + walk::boolean(rec.probation.active) +
            ", probCand |-> " + std::to_string(build_num(rec.probation.candidate.id)) + ", probPrev |-> " +
            std::to_string(build_num(rec.probation.previous_last_good)) + ", held |-> " + int_set(held) +
            ", handover |-> " + std::to_string(ho_num(rec)) + "]";
@@ -81,6 +87,10 @@ bool write_next_minor(const std::string& root, const record::CoreRecord& rec) {
     put_s(r->last_good.id, rec.last_good.id);
     put_s(r->last_good.path, rec.last_good.path);
     put_s(r->last_good.note, "additive-minor");
+    for (const auto& g : rec.good_ring) {
+        auto* wg = next::CoreRecordGoodRingAdd(b.main, r->good_ring);
+        if (wg) { put_s(wg->id, g.id); put_s(wg->path, g.path); wg->iface_major = g.iface_major; wg->iface_minor = g.iface_minor; }
+    }
     for (const auto& sh : rec.shun) {
         auto* w = next::CoreRecordShunAdd(b.main, r->shun);
         put_s(w->id, sh.id);
@@ -196,6 +206,8 @@ int main(int argc, char** argv) {
         if (cur.probation.active) {
             choices.push_back({"commitprob", 0});
             choices.push_back({"rollbackprob", 0});
+        } else if (!cur.good_ring.empty() || !cur.last_good.id.empty()) {
+            choices.push_back({"stepbackring", 0});
         }
         for (int h = 1; h <= 2; ++h) {
             choices.push_back({"upsertheld", h});
@@ -222,6 +234,7 @@ int main(int argc, char** argv) {
                 if (op.name == "beginprob") return record::begin_probation(rec, {build_id(op.arg), "apps/b", 1, 0, 2, 1}, clock_ms, clock_ms + 1000);
                 if (op.name == "commitprob") return record::commit_probation(rec);
                 if (op.name == "rollbackprob") return record::rollback_probation(rec, "walk-rollback", clock_ms);
+                if (op.name == "stepbackring") return record::step_back_good_ring(rec, "walk-stepback", clock_ms);
                 if (op.name == "shun") return record::shun_build(rec, build_id(op.arg), "walk-shun", clock_ms);
                 if (op.name == "unshun") return record::unshun_build(rec, build_id(op.arg));
                 if (op.name == "upsertheld") return record::upsert_held(rec, {held_id(op.arg), "ai", "walk", 100, 200, 1, {}});

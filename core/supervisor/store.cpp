@@ -1,9 +1,13 @@
-// nexus core, layer 7: durable record store, SHA-256 content addressing, and package placement over layer 1.
+// nexus core, layer 7: durable record store over layer 3 (good_ring, ballast, ping-pong slots),
+// SHA-256 content addressing, hybrid ML-DSA-65 + Ed25519 manifest verification, and automatic apps/ GC.
 #include "supervisor/supervisor.h"
 
-#include <cstdio>
 #include <cerrno>
 #include <cstdlib>
+#include <cstring>
+
+#include "crypto/pq_sign.h"
+#include "interface/interface.h"
 
 namespace nexus::core::supervisor {
 
@@ -17,9 +21,7 @@ using platform::read_file;
 namespace {
 
 constexpr std::size_t kMaxAppBinaryBytes = std::size_t(256) << 20;
-constexpr std::size_t kMaxRecordBytes = std::size_t(4) << 20;
-constexpr std::size_t kMaxHandoverBytes = std::size_t(2) << 20;
-constexpr std::size_t kMaxManifestBytes = 4096;
+constexpr std::size_t kMaxManifestBytes = 32768;
 
 Status refuse(Code code, const std::string& what) {
     Status s;
@@ -33,179 +35,6 @@ bool exists(const std::string& path) {
     Status s = read_file(path, 0, bytes);
     return s.ok() || s.code == Code::too_long;
 }
-
-std::string hex_encode(const std::uint8_t* data, std::size_t len) {
-    static const char digits[] = "0123456789abcdef";
-    std::string out;
-    out.reserve(len * 2);
-    for (std::size_t i = 0; i < len; ++i) {
-        out.push_back(digits[(data[i] >> 4) & 0xf]);
-        out.push_back(digits[data[i] & 0xf]);
-    }
-    return out;
-}
-
-std::string hex_encode_str(const std::string& s) {
-    return hex_encode(reinterpret_cast<const std::uint8_t*>(s.data()), s.size());
-}
-
-int hex_nibble(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-    return -1;
-}
-
-bool hex_decode(const std::string& hex, std::vector<std::uint8_t>& out) {
-    if (hex == "-") {
-        out.clear();
-        return true;
-    }
-    if (hex.size() % 2 != 0) return false;
-    out.clear();
-    out.reserve(hex.size() / 2);
-    for (std::size_t i = 0; i < hex.size(); i += 2) {
-        int hi = hex_nibble(hex[i]);
-        int lo = hex_nibble(hex[i + 1]);
-        if (hi < 0 || lo < 0) return false;
-        out.push_back(static_cast<std::uint8_t>((hi << 4) | lo));
-    }
-    return true;
-}
-
-bool hex_decode_str(const std::string& hex, std::string& out) {
-    std::vector<std::uint8_t> bytes;
-    if (!hex_decode(hex, bytes)) return false;
-    out.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    return true;
-}
-
-class Sha256 {
-public:
-    Sha256() = default;
-
-    void update(const void* data, std::size_t len) {
-        const auto* p = static_cast<const std::uint8_t*>(data);
-        for (std::size_t i = 0; i < len; ++i) {
-            buf_[buf_len_++] = p[i];
-            total_bits_ += 8;
-            if (buf_len_ == 64) {
-                compress();
-                buf_len_ = 0;
-            }
-        }
-    }
-
-    void update_u32(std::uint32_t v) {
-        std::uint8_t b[4] = {
-            static_cast<std::uint8_t>((v >> 24) & 0xff),
-            static_cast<std::uint8_t>((v >> 16) & 0xff),
-            static_cast<std::uint8_t>((v >> 8) & 0xff),
-            static_cast<std::uint8_t>(v & 0xff),
-        };
-        update(b, 4);
-    }
-
-    void update_len_bytes(const std::string& s) {
-        update_u32(static_cast<std::uint32_t>(s.size()));
-        if (!s.empty()) update(s.data(), s.size());
-    }
-
-    std::string digest_hex() {
-        buf_[buf_len_++] = 0x80;
-        if (buf_len_ > 56) {
-            while (buf_len_ < 64) buf_[buf_len_++] = 0;
-            compress();
-            buf_len_ = 0;
-        }
-        while (buf_len_ < 56) buf_[buf_len_++] = 0;
-        for (int i = 7; i >= 0; --i) {
-            buf_[buf_len_++] = static_cast<std::uint8_t>((total_bits_ >> (i * 8)) & 0xff);
-        }
-        compress();
-        std::uint8_t out[32];
-        for (int i = 0; i < 8; ++i) {
-            out[i * 4 + 0] = static_cast<std::uint8_t>((h_[i] >> 24) & 0xff);
-            out[i * 4 + 1] = static_cast<std::uint8_t>((h_[i] >> 16) & 0xff);
-            out[i * 4 + 2] = static_cast<std::uint8_t>((h_[i] >> 8) & 0xff);
-            out[i * 4 + 3] = static_cast<std::uint8_t>(h_[i] & 0xff);
-        }
-        return hex_encode(out, sizeof(out));
-    }
-
-private:
-    static std::uint32_t rotr(std::uint32_t x, std::uint32_t n) { return (x >> n) | (x << (32 - n)); }
-
-    void compress() {
-        static constexpr std::uint32_t k[64] = {
-            0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-            0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-            0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-            0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-            0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-            0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-            0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-            0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
-        };
-        std::uint32_t w[64]{};
-        for (int i = 0; i < 16; ++i) {
-            w[i] = (std::uint32_t(buf_[i * 4]) << 24) | (std::uint32_t(buf_[i * 4 + 1]) << 16) |
-                   (std::uint32_t(buf_[i * 4 + 2]) << 8) | std::uint32_t(buf_[i * 4 + 3]);
-        }
-        for (int i = 16; i < 64; ++i) {
-            std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            std::uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-        }
-        std::uint32_t a = h_[0], b = h_[1], c = h_[2], d = h_[3], e = h_[4], f = h_[5], g = h_[6], hh = h_[7];
-        for (int i = 0; i < 64; ++i) {
-            std::uint32_t s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-            std::uint32_t ch = (e & f) ^ ((~e) & g);
-            std::uint32_t t1 = hh + s1 + ch + k[i] + w[i];
-            std::uint32_t s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-            std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-            std::uint32_t t2 = s0 + maj;
-            hh = g;
-            g = f;
-            f = e;
-            e = d + t1;
-            d = c;
-            c = b;
-            b = a;
-            a = t1 + t2;
-        }
-        h_[0] += a;
-        h_[1] += b;
-        h_[2] += c;
-        h_[3] += d;
-        h_[4] += e;
-        h_[5] += f;
-        h_[6] += g;
-        h_[7] += hh;
-    }
-
-    std::uint32_t h_[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-                           0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
-    std::uint8_t buf_[64]{};
-    std::size_t buf_len_ = 0;
-    std::uint64_t total_bits_ = 0;
-};
-
-class DefaultVerifier : public PackageVerifier {
-public:
-    Status verify(const std::string& content_hash, const AppPackage& pkg) override {
-        if (!valid_build_id(content_hash)) {
-            return refuse(Code::invalid, "verify package: invalid content hash");
-        }
-        if (pkg.server_bytes.empty() || pkg.window_bytes.empty()) {
-            return refuse(Code::invalid, "verify package " + content_hash + ": server or window payload is empty");
-        }
-        if (pkg.schema.major == 0) {
-            return refuse(Code::invalid, "verify package " + content_hash + ": schema major must be >= 1");
-        }
-        return Status{};
-    }
-};
 
 std::vector<std::string> split_spaces(const std::string& line) {
     std::vector<std::string> parts;
@@ -232,15 +61,6 @@ bool parse_u64(const std::string& s, std::uint64_t& out) {
     return true;
 }
 
-bool parse_i64(const std::string& s, std::int64_t& out) {
-    if (s.empty()) return false;
-    char* end = nullptr;
-    long long v = std::strtoll(s.c_str(), &end, 10);
-    if (end == nullptr || *end != '\0') return false;
-    out = static_cast<std::int64_t>(v);
-    return true;
-}
-
 bool parse_u32(const std::string& s, std::uint32_t& out) {
     std::uint64_t v = 0;
     if (!parse_u64(s, v) || v > 0xffffffffull) return false;
@@ -248,10 +68,126 @@ bool parse_u32(const std::string& s, std::uint32_t& out) {
     return true;
 }
 
+void push_be32(std::vector<std::uint8_t>& buf, std::uint32_t v) {
+    buf.push_back(static_cast<std::uint8_t>((v >> 24) & 0xffu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 16) & 0xffu));
+    buf.push_back(static_cast<std::uint8_t>((v >> 8) & 0xffu));
+    buf.push_back(static_cast<std::uint8_t>(v & 0xffu));
+}
+
+void push_be64(std::vector<std::uint8_t>& buf, std::uint64_t v) {
+    for (int i = 7; i >= 0; --i) buf.push_back(static_cast<std::uint8_t>((v >> (i * 8)) & 0xffu));
+}
+
+void push_len_bytes(std::vector<std::uint8_t>& buf, const std::string& s) {
+    push_be32(buf, static_cast<std::uint32_t>(s.size()));
+    buf.insert(buf.end(), reinterpret_cast<const std::uint8_t*>(s.data()),
+               reinterpret_cast<const std::uint8_t*>(s.data()) + s.size());
+}
+
+crypto::Bytes package_signing_payload(const std::string& content_hash, const AppPackage& pkg) {
+    const auto srv_sha = crypto::sha256(reinterpret_cast<const std::uint8_t*>(pkg.server_bytes.data()),
+                                        pkg.server_bytes.size());
+    const auto win_sha = crypto::sha256(reinterpret_cast<const std::uint8_t*>(pkg.window_bytes.data()),
+                                        pkg.window_bytes.size());
+    return crypto::build_app_signing_payload(content_hash, pkg.schema.major, pkg.schema.minor,
+                                             pkg.min_readable_state_epoch, pkg.current_state_epoch,
+                                             srv_sha, win_sha);
+}
+
+class HybridPackageVerifier : public PackageVerifier {
+public:
+    Status verify(const std::string& content_hash, const AppPackage& pkg) override {
+        if (!valid_build_id(content_hash)) {
+            return refuse(Code::invalid, "verify package: invalid content hash");
+        }
+        if (pkg.server_bytes.empty() || pkg.window_bytes.empty()) {
+            return refuse(Code::invalid, "verify package " + content_hash + ": server or window payload is empty");
+        }
+        if (pkg.schema.major == 0) {
+            return refuse(Code::invalid, "verify package " + content_hash + ": schema major must be >= 1");
+        }
+        if (pkg.min_readable_state_epoch > pkg.current_state_epoch) {
+            return refuse(Code::invalid, "verify package " + content_hash + ": inverted state_epoch");
+        }
+        if (pkg.signature.empty() || pkg.signature == "-") {
+            return refuse(Code::invalid, "verify package " + content_hash + ": unsigned package refused");
+        }
+        return Status{};
+    }
+
+    Status verify_for_root(const std::string& root, const std::string& content_hash, const AppPackage& pkg) override {
+        Status s = verify(content_hash, pkg);
+        if (!s.ok()) return s;
+        std::vector<crypto::TrustedKey> keys;
+        s = crypto::load_trusted_keys(root, keys);
+        if (!s.ok()) return s;
+        const crypto::Bytes payload = package_signing_payload(content_hash, pkg);
+        return crypto::verify_app_signature(keys, payload, pkg.signature);
+    }
+};
+
+record::BuildInfo make_build_info(const std::string& root, const std::string& id) {
+    if (id.empty()) return {};
+    record::BuildInfo bi;
+    bi.id = id;
+    bi.path = root + "/apps/" + id;
+    bi.iface_major = interface::kInterfaceMajor;
+    bi.iface_minor = interface::kInterfaceMinor;
+    return bi;
+}
+
+record::CoreRecord to_core_record(const std::string& root, const SupervisorRecord& s) {
+    record::CoreRecord r;
+    r.last_good = make_build_info(root, s.last_good);
+    for (const std::string& id : s.good_ring) {
+        if (!id.empty() && r.good_ring.size() < record::max_good_ring) r.good_ring.push_back(make_build_info(root, id));
+    }
+    if (!r.last_good.id.empty() && r.good_ring.empty()) r.good_ring.push_back(r.last_good);
+    if (!s.probation.empty()) {
+        r.probation.active = true;
+        r.probation.candidate = make_build_info(root, s.probation);
+        r.probation.previous_last_good = s.last_good;
+    }
+    for (const ShunEntry& sh : s.shun) {
+        r.shun.push_back({sh.id, sh.reason, sh.at_ms, 1});
+    }
+    for (const std::string& hid : s.held_ids) {
+        if (!hid.empty()) r.held_processes.push_back({hid, "held", "", 0, 0, 0, {}});
+    }
+    if (!s.handover.empty()) {
+        r.has_handover = true;
+        r.handover = s.handover;
+    }
+    r.rescue_build = s.rescue_build;
+    r.rescue_reason = s.rescue_reason;
+    r.next_frame_seq = s.next_frame_seq == 0 ? 1 : s.next_frame_seq;
+    return r;
+}
+
+SupervisorRecord from_core_record(const record::CoreRecord& r) {
+    SupervisorRecord s;
+    s.last_good = r.last_good.id;
+    for (const auto& g : r.good_ring) {
+        if (!g.id.empty() && s.good_ring.size() < kMaxGoodRing) s.good_ring.push_back(g.id);
+    }
+    if (!s.last_good.empty() && s.good_ring.empty()) s.good_ring.push_back(s.last_good);
+    if (r.probation.active) s.probation = r.probation.candidate.id;
+    for (const auto& sh : r.shun) s.shun.push_back({sh.id, sh.reason, sh.at_ms});
+    for (const auto& hp : r.held_processes) {
+        if (!hp.id.empty()) s.held_ids.push_back(hp.id);
+    }
+    if (r.has_handover) s.handover = r.handover;
+    s.rescue_build = r.rescue_build;
+    s.rescue_reason = r.rescue_reason;
+    s.next_frame_seq = r.next_frame_seq == 0 ? 1 : r.next_frame_seq;
+    return s;
+}
+
 }  // namespace
 
 PackageVerifier& default_verifier() {
-    static DefaultVerifier v;
+    static HybridPackageVerifier v;
     return v;
 }
 
@@ -260,15 +196,28 @@ bool valid_build_id(const std::string& id) {
 }
 
 std::string hash_package(const AppPackage& pkg) {
-    Sha256 h;
-    h.update_u32(pkg.schema.major);
-    h.update_u32(pkg.schema.minor);
-    h.update_len_bytes(pkg.server_bytes);
-    h.update_len_bytes(pkg.window_bytes);
-    return h.digest_hex();
+    std::vector<std::uint8_t> buf;
+    buf.reserve(32 + pkg.server_bytes.size() + pkg.window_bytes.size());
+    push_be32(buf, pkg.schema.major);
+    push_be32(buf, pkg.schema.minor);
+    push_be64(buf, pkg.min_readable_state_epoch);
+    push_be64(buf, pkg.current_state_epoch);
+    push_len_bytes(buf, pkg.server_bytes);
+    push_len_bytes(buf, pkg.window_bytes);
+    const crypto::Bytes d = crypto::sha256(buf.data(), buf.size());
+    return crypto::bytes_to_hex(d.data(), d.size());
 }
 
-FileRecordStore::FileRecordStore(std::string root) : root_(std::move(root)) {}
+FileRecordStore::FileRecordStore(std::string root, record::SurvivalOptions survival, bool init_slots)
+    : root_(std::move(root)), survival_(survival), init_slots_(init_slots) {}
+
+Status FileRecordStore::init_survival() {
+    return record::init_survival_storage(root_, survival_);
+}
+
+Status FileRecordStore::release_ballast(bool* released) {
+    return record::release_ballast(root_, released);
+}
 
 std::string FileRecordStore::app_dir(const std::string& build_id) const {
     return root_ + "/apps/" + build_id;
@@ -280,7 +229,8 @@ bool FileRecordStore::is_placed(const std::string& build_id) const {
            exists(app_dir(build_id) + "/manifest");
 }
 
-Status FileRecordStore::read_manifest_version(const std::string& build_id, SchemaVersion& out) const {
+Status FileRecordStore::read_manifest_info(const std::string& build_id, ManifestInfo& out) const {
+    out = ManifestInfo{};
     if (!valid_build_id(build_id)) {
         return refuse(Code::invalid, "manifest " + build_id + ": invalid build id");
     }
@@ -288,11 +238,11 @@ Status FileRecordStore::read_manifest_version(const std::string& build_id, Schem
     Status s = read_file(app_dir(build_id) + "/manifest", kMaxManifestBytes, text);
     if (!s.ok()) return s;
     std::size_t start = 0;
-    bool saw_header = false;
-    bool saw_schema = false;
+    bool saw_header = false, saw_schema = false;
     while (start <= text.size()) {
         std::size_t nl = text.find('\n', start);
         std::string line = nl == std::string::npos ? text.substr(start) : text.substr(start, nl - start);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
         if (!line.empty()) {
             std::vector<std::string> p = split_spaces(line);
             if (!saw_header) {
@@ -300,11 +250,29 @@ Status FileRecordStore::read_manifest_version(const std::string& build_id, Schem
                     return refuse(Code::invalid, "manifest " + build_id + ": bad header");
                 }
                 saw_header = true;
-            } else if (p.size() == 3 && p[0] == "schema") {
-                if (!parse_u32(p[1], out.major) || !parse_u32(p[2], out.minor)) {
+            } else if ((p.size() == 3 || p.size() == 4) && p[0] == "schema") {
+                if (!parse_u32(p[1], out.schema.major) || !parse_u32(p[2], out.schema.minor)) {
+                    return refuse(Code::invalid, "manifest " + build_id + ": invalid schema version");
+                }
+                if (p.size() == 4) {
+                    if (!parse_u32(p[3], out.schema.min_minor)) {
+                        return refuse(Code::invalid, "manifest " + build_id + ": invalid schema min_minor");
+                    }
+                } else {
+                    out.schema.min_minor = out.schema.minor;
+                }
+                if (out.schema.min_minor > out.schema.minor) {
                     return refuse(Code::invalid, "manifest " + build_id + ": invalid schema version");
                 }
                 saw_schema = true;
+            } else if (p.size() == 3 && p[0] == "state_epoch") {
+                if (!parse_u64(p[1], out.min_readable_state_epoch) || !parse_u64(p[2], out.current_state_epoch) ||
+                    out.min_readable_state_epoch > out.current_state_epoch) {
+                    return refuse(Code::invalid, "manifest " + build_id + ": invalid state_epoch");
+                }
+            } else if (p.size() >= 2 && p[0] == "signature") {
+                out.signature = line.substr(std::strlen("signature "));
+                if (out.signature == "-") out.signature.clear();
             }
         }
         if (nl == std::string::npos) break;
@@ -315,103 +283,93 @@ Status FileRecordStore::read_manifest_version(const std::string& build_id, Schem
                : refuse(Code::invalid, "manifest " + build_id + ": missing schema version");
 }
 
+Status FileRecordStore::read_manifest_version(const std::string& build_id, SchemaVersion& out) const {
+    ManifestInfo info;
+    Status s = read_manifest_info(build_id, info);
+    if (s.ok()) out = info.schema;
+    return s;
+}
+
+Status FileRecordStore::load_placed_package(const std::string& build_id, AppPackage& out) const {
+    out = AppPackage{};
+    ManifestInfo mf;
+    Status s = read_manifest_info(build_id, mf);
+    if (!s.ok()) return s;
+    const std::string dir = app_dir(build_id);
+    std::string srv, win;
+    s = read_file(dir + "/server", kMaxAppBinaryBytes, srv);
+    if (!s.ok()) return s;
+    s = read_file(dir + "/window", kMaxAppBinaryBytes, win);
+    if (!s.ok()) return s;
+    out.schema = mf.schema;
+    out.min_readable_state_epoch = mf.min_readable_state_epoch;
+    out.current_state_epoch = mf.current_state_epoch;
+    out.server_bytes = std::move(srv);
+    out.window_bytes = std::move(win);
+    out.signature = mf.signature;
+    return Status{};
+}
+
+Status FileRecordStore::verify_placed_package(const std::string& build_id, PackageVerifier& verifier) const {
+    AppPackage pkg;
+    Status s = load_placed_package(build_id, pkg);
+    if (!s.ok()) return s;
+    const std::string computed = hash_package(pkg);
+    if (computed != build_id) {
+        return refuse(Code::invalid, "verify placed " + build_id + ": content hash mismatch (got " + computed + ")");
+    }
+    return verifier.verify_placed(root_, build_id, pkg);
+}
+
 Status FileRecordStore::load(SupervisorRecord& out) {
     out = SupervisorRecord{};
-    const std::string path = root_ + "/supervisor/record";
-    std::string text;
-    Status s = read_file(path, kMaxRecordBytes, text);
-    if (s.code == Code::not_found) return Status{};
+    record::CoreRecord rec;
+    record::LoadInfo info;
+    Status s = record::load(root_, rec, &info, true);
     if (!s.ok()) return s;
-
-    std::size_t start = 0;
-    bool saw_header = false;
-    while (start <= text.size()) {
-        std::size_t nl = text.find('\n', start);
-        std::string line = nl == std::string::npos ? text.substr(start) : text.substr(start, nl - start);
-        if (!line.empty()) {
-            std::vector<std::string> p = split_spaces(line);
-            if (!saw_header) {
-                if (p.size() != 1 || p[0] != "NXSUP1") {
-                    return refuse(Code::invalid, "supervisor record " + path + ": bad header");
-                }
-                saw_header = true;
-            } else if (p.size() == 2 && p[0] == "last_good") {
-                if (p[1] != "-") {
-                    if (!valid_build_id(p[1])) return refuse(Code::invalid, "supervisor record: bad last_good id");
-                    out.last_good = p[1];
-                }
-            } else if (p.size() == 2 && p[0] == "probation") {
-                if (p[1] != "-") {
-                    if (!valid_build_id(p[1])) return refuse(Code::invalid, "supervisor record: bad probation id");
-                    out.probation = p[1];
-                }
-            } else if (p.size() == 2 && p[0] == "rescue_build") {
-                if (p[1] != "-") {
-                    if (!valid_build_id(p[1])) return refuse(Code::invalid, "supervisor record: bad rescue_build id");
-                    out.rescue_build = p[1];
-                }
-            } else if (p.size() == 2 && p[0] == "rescue_reason") {
-                if (!hex_decode_str(p[1], out.rescue_reason)) {
-                    return refuse(Code::invalid, "supervisor record: bad rescue_reason");
-                }
-            } else if (p.size() == 2 && p[0] == "next_frame_seq") {
-                if (!parse_u64(p[1], out.next_frame_seq)) {
-                    return refuse(Code::invalid, "supervisor record: bad next_frame_seq");
-                }
-            } else if (p.size() == 4 && p[0] == "shun") {
-                ShunEntry e;
-                e.id = p[1];
-                if (!valid_build_id(e.id) || !parse_i64(p[2], e.at_ms) || !hex_decode_str(p[3], e.reason)) {
-                    return refuse(Code::invalid, "supervisor record: bad shun entry");
-                }
-                out.shun.push_back(std::move(e));
-            } else if (p.size() == 2 && p[0] == "held") {
-                std::string hid;
-                if (!hex_decode_str(p[1], hid)) return refuse(Code::invalid, "supervisor record: bad held id");
-                out.held_ids.push_back(std::move(hid));
-            } else if (p.size() == 2 && p[0] == "handover") {
-                if (!hex_decode(p[1], out.handover)) return refuse(Code::invalid, "supervisor record: bad handover bytes");
-            } else {
-                return refuse(Code::invalid, "supervisor record: unknown record field");
-            }
-        }
-        if (nl == std::string::npos) break;
-        start = nl + 1;
-    }
-    return saw_header ? Status{} : refuse(Code::invalid, "supervisor record " + path + ": empty file");
+    if (info.found) out = from_core_record(rec);
+    return Status{};
 }
 
 Status FileRecordStore::save(const SupervisorRecord& record) {
-    if (record.handover.size() > kMaxHandoverBytes) {
-        return refuse(Code::too_long, "supervisor save: handover bytes exceed limit");
+    if (init_slots_) {
+        record::StorageStatus st;
+        Status is = record::inspect_storage(root_, st);
+        if (!is.ok()) return is;
+        if (!st.slots_present) {
+            is = init_survival();
+            if (!is.ok()) return is;
+        }
     }
-    Status s = durable_make_directory(root_);
-    if (!s.ok()) return s;
-    const std::string sup_dir = root_ + "/supervisor";
-    s = durable_make_directory(sup_dir);
-    if (!s.ok()) return s;
-    Lock lock;
-    s = Lock::try_acquire(sup_dir + "/store.lock", lock);
-    if (!s.ok()) return s;
+    record::CoreRecord rec = to_core_record(root_, record);
+    record::WriteOptions opts;
+    opts.fd_reserve = fd_reserve_;
+    return record::save(root_, rec, opts);
+}
 
-    std::string out = "NXSUP1\n";
-    out += "last_good " + (record.last_good.empty() ? std::string("-") : record.last_good) + "\n";
-    out += "probation " + (record.probation.empty() ? std::string("-") : record.probation) + "\n";
-    out += "rescue_build " + (record.rescue_build.empty() ? std::string("-") : record.rescue_build) + "\n";
-    out += "rescue_reason " + (record.rescue_reason.empty() ? std::string("-") : hex_encode_str(record.rescue_reason)) + "\n";
-    out += "next_frame_seq " + std::to_string(record.next_frame_seq) + "\n";
-    for (const ShunEntry& e : record.shun) {
-        if (!valid_build_id(e.id)) return refuse(Code::invalid, "supervisor save: invalid shun build id");
-        out += "shun " + e.id + " " + std::to_string(e.at_ms) + " " +
-               (e.reason.empty() ? std::string("-") : hex_encode_str(e.reason)) + "\n";
+Status gc_apps_dir(const std::string& root, const SupervisorRecord& rec, const std::string& keep_extra) {
+    const std::string apps_root = root + "/apps";
+    std::vector<std::string> entries;
+    Status s = platform::list_directory(apps_root, entries);
+    if (s.code == Code::not_found) return Status{};
+    if (!s.ok()) return s;
+    auto keep = [&](const std::string& name) {
+        if (name == "place.lock" || name == keep_extra || name == rec.last_good || name == rec.probation ||
+            name == rec.rescue_build) {
+            return true;
+        }
+        for (const std::string& g : rec.good_ring) {
+            if (name == g) return true;
+        }
+        return false;
+    };
+    for (const std::string& name : entries) {
+        if (!keep(name)) {
+            Status rs = platform::remove_tree(apps_root + "/" + name);
+            if (!rs.ok()) return rs;
+        }
     }
-    for (const std::string& h : record.held_ids) {
-        out += "held " + (h.empty() ? std::string("-") : hex_encode_str(h)) + "\n";
-    }
-    out += "handover " +
-           (record.handover.empty() ? std::string("-") : hex_encode(record.handover.data(), record.handover.size())) +
-           "\n";
-    return durable_replace(sup_dir + "/record", out.data(), out.size());
+    return Status{};
 }
 
 Status place_package(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg,
@@ -419,8 +377,11 @@ Status place_package(const std::string& root, RecordStore& store, PackageVerifie
     if (pkg.server_bytes.size() > kMaxAppBinaryBytes || pkg.window_bytes.size() > kMaxAppBinaryBytes) {
         return refuse(Code::too_long, "place package: payload exceeds 256 MiB limit");
     }
+    if (pkg.min_readable_state_epoch > pkg.current_state_epoch) {
+        return refuse(Code::invalid, "place package: min_readable_state_epoch exceeds current_state_epoch");
+    }
     out_id = hash_package(pkg);
-    Status s = verifier.verify(out_id, pkg);
+    Status s = verifier.verify_for_root(root, out_id, pkg);
     if (!s.ok()) return s;
 
     SupervisorRecord rec;
@@ -443,6 +404,9 @@ Status place_package(const std::string& root, RecordStore& store, PackageVerifie
     s = Lock::try_acquire(apps_root + "/place.lock", lock);
     if (!s.ok()) return s;
 
+    // Automatic apps/ GC before placing new package so unreferenced old builds never fill disk.
+    (void)gc_apps_dir(root, rec, out_id);
+
     const std::string dir = apps_root + "/" + out_id;
     if (exists(dir + "/placed") && exists(dir + "/server") && exists(dir + "/window") && exists(dir + "/manifest")) {
         return Status{};
@@ -457,8 +421,11 @@ Status place_package(const std::string& root, RecordStore& store, PackageVerifie
 
     std::string manifest = "NXAPP1\n";
     manifest += "hash " + out_id + "\n";
-    manifest += "schema " + std::to_string(pkg.schema.major) + " " + std::to_string(pkg.schema.minor) + "\n";
-    manifest += "signature " + (pkg.signature.empty() ? std::string("-") : hex_encode_str(pkg.signature)) + "\n";
+    manifest += "schema " + std::to_string(pkg.schema.major) + " " + std::to_string(pkg.schema.minor) + " " +
+                std::to_string(pkg.schema.min_minor) + "\n";
+    manifest += "state_epoch " + std::to_string(pkg.min_readable_state_epoch) + " " +
+                std::to_string(pkg.current_state_epoch) + "\n";
+    manifest += "signature " + (pkg.signature.empty() ? std::string("-") : pkg.signature) + "\n";
     s = durable_replace(dir + "/manifest", manifest.data(), manifest.size());
     if (!s.ok()) return s;
 

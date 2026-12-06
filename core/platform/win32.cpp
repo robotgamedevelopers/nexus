@@ -12,7 +12,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <mutex>
+#include <thread>
+#include <tlhelp32.h>
+#include <unordered_set>
 
 namespace nexus::core::platform {
 namespace {
@@ -234,7 +241,9 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     };
     auto stopped = [&](int step) { return refuse(Code::os, 0, call + ": stopped after step " + std::to_string(step)); };
 
-    Handle file(as_native(CreateFileW(wtemp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)));
+    OwnerOnly owner;
+    if (owner.get() == nullptr) return from_last(call + ": owner security");
+    Handle file(as_native(CreateFileW(wtemp.c_str(), GENERIC_WRITE, 0, owner.get(), CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)));
     if (!file.valid()) return from_last(call + ": open " + temp);
     if (reached(open_temp)) return stopped(open_temp);
     auto give_up = [&](const std::string& step) {
@@ -284,8 +293,10 @@ Status durable_make_directory(const std::string& path) {
     if (internal::is_win_root(wpath)) {
         return is_directory(wpath) ? Status{} : refuse(Code::not_found, 0, call + ": no such root directory");
     }
+    OwnerOnly owner;
+    if (owner.get() == nullptr) return from_last(call + ": owner security");
     bool existed = false;
-    if (!CreateDirectoryW(wpath.c_str(), nullptr)) {
+    if (!CreateDirectoryW(wpath.c_str(), owner.get())) {
         DWORD err = GetLastError();
         if (err == ERROR_ALREADY_EXISTS || (err == ERROR_ACCESS_DENIED && is_directory(wpath))) {
             if (!is_directory(wpath)) return refuse(Code::exists, 0, call + ": something that is not a directory is there");
@@ -323,6 +334,298 @@ Status read_file(const std::string& path, std::size_t limit, std::string& out) {
     return Status{};
 }
 
+bool is_no_space(const Status& status) {
+    return status.os_error == ERROR_DISK_FULL || status.os_error == ERROR_HANDLE_DISK_FULL;
+}
+
+Status list_directory(const std::string& path, std::vector<std::string>& entries) {
+    entries.clear();
+    const std::string call = "list_directory " + path;
+    std::wstring wpath;
+    if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a directory path");
+    while (wpath.size() > 1 && !internal::is_win_root(wpath) && (wpath.back() == L'/' || wpath.back() == L'\\')) {
+        wpath.pop_back();
+    }
+    if (!is_directory(wpath)) {
+        DWORD attrs = GetFileAttributesW(wpath.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) return from_last(call);
+        return refuse(Code::not_found, 0, call + ": not a directory");
+    }
+    WIN32_FIND_DATAW fd{};
+    HANDLE search = FindFirstFileW((wpath + L"\\*").c_str(), &fd);
+    if (search == INVALID_HANDLE_VALUE) return from_last(call);
+    do {
+        if (std::wcscmp(fd.cFileName, L".") == 0 || std::wcscmp(fd.cFileName, L"..") == 0) continue;
+        entries.push_back(narrow(fd.cFileName));
+    } while (FindNextFileW(search, &fd));
+    DWORD err = GetLastError();
+    FindClose(search);
+    if (err != ERROR_NO_MORE_FILES) return refuse(code_for(err), err, call);
+    return Status{};
+}
+
+namespace {
+Status remove_tree_wide(const std::wstring& wpath, const std::string& call) {
+    DWORD attrs = GetFileAttributesW(wpath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return Status{};
+        return refuse(code_for(err), err, call);
+    }
+    if ((attrs & FILE_ATTRIBUTE_READONLY) != 0) {
+        SetFileAttributesW(wpath.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
+    }
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+        WIN32_FIND_DATAW fd{};
+        HANDLE search = FindFirstFileW((wpath + L"\\*").c_str(), &fd);
+        if (search != INVALID_HANDLE_VALUE) {
+            do {
+                if (std::wcscmp(fd.cFileName, L".") == 0 || std::wcscmp(fd.cFileName, L"..") == 0) continue;
+                Status cs = remove_tree_wide(wpath + L"\\" + fd.cFileName, call);
+                if (!cs.ok()) {
+                    FindClose(search);
+                    return cs;
+                }
+            } while (FindNextFileW(search, &fd));
+            FindClose(search);
+        }
+        if (!RemoveDirectoryW(wpath.c_str())) {
+            DWORD err = GetLastError();
+            if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return refuse(code_for(err), err, call + ": RemoveDirectory");
+        }
+        return Status{};
+    }
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        if (!RemoveDirectoryW(wpath.c_str())) return from_last(call + ": RemoveDirectory");
+        return Status{};
+    }
+    if (!DeleteFileW(wpath.c_str())) {
+        DWORD err = GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return refuse(code_for(err), err, call + ": DeleteFile");
+    }
+    return Status{};
+}
+}  // namespace
+
+Status remove_tree(const std::string& path) {
+    const std::string call = "remove_tree " + path;
+    std::wstring wpath;
+    if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": invalid path");
+    while (wpath.size() > 1 && !internal::is_win_root(wpath) && (wpath.back() == L'/' || wpath.back() == L'\\')) {
+        wpath.pop_back();
+    }
+    if (internal::is_win_root(wpath)) return refuse(Code::invalid, 0, call + ": root path");
+    return remove_tree_wide(wpath, call);
+}
+
+Status file_size(const std::string& path, std::uint64_t& size_out) {
+    size_out = 0;
+    const std::string call = "file_size " + path;
+    std::wstring wpath;
+    Status s = file_path(call, path, wpath);
+    if (!s.ok()) return s;
+    if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &data)) return from_last(call);
+    ULARGE_INTEGER sz{};
+    sz.LowPart = data.nFileSizeLow;
+    sz.HighPart = data.nFileSizeHigh;
+    size_out = sz.QuadPart;
+    return Status{};
+}
+
+Status preallocate_file(const std::string& path, std::uint64_t bytes) {
+    const std::string call = "preallocate_file " + path;
+    std::wstring wpath;
+    Status s = file_path(call, path, wpath);
+    if (!s.ok()) return s;
+    if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
+    OwnerOnly owner;
+    if (owner.get() == nullptr) return from_last(call + ": owner security");
+    const bool existed = (GetFileAttributesW(wpath.c_str()) != INVALID_FILE_ATTRIBUTES);
+    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      owner.get(), OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)));
+    if (!file.valid()) return from_last(call);
+    LARGE_INTEGER cur{};
+    if (!GetFileSizeEx(as_handle(file.get()), &cur)) return from_last(call + ": GetFileSizeEx");
+    std::uint64_t off = static_cast<std::uint64_t>(cur.QuadPart);
+    if (off < bytes) {
+        LARGE_INTEGER pos{};
+        pos.QuadPart = static_cast<LONGLONG>(off);
+        if (!SetFilePointerEx(as_handle(file.get()), pos, nullptr, FILE_BEGIN)) return from_last(call + ": seek");
+        static constexpr char kZeros[16384]{};
+        while (off < bytes) {
+            const DWORD chunk = static_cast<DWORD>(std::min<std::uint64_t>(bytes - off, sizeof kZeros));
+            DWORD wrote = 0;
+            if (!WriteFile(as_handle(file.get()), kZeros, chunk, &wrote, nullptr) || wrote == 0) {
+                Status r = from_last(call + ": WriteFile");
+                file.reset();
+                if (!existed) DeleteFileW(wpath.c_str());
+                return r;
+            }
+            off += wrote;
+        }
+    }
+    if (!FlushFileBuffers(as_handle(file.get()))) return from_last(call + ": FlushFileBuffers");
+    return internal::flush_parent(call, wpath);
+}
+
+Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size) {
+    const std::string call = "overwrite_file_inplace " + path;
+    std::wstring wpath;
+    Status s = file_path(call, path, wpath);
+    if (!s.ok()) return s;
+    if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
+    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
+    if (!file.valid()) return from_last(call);
+    LARGE_INTEGER cur{};
+    if (!GetFileSizeEx(as_handle(file.get()), &cur)) return from_last(call + ": GetFileSizeEx");
+    if (static_cast<std::uint64_t>(size) > static_cast<std::uint64_t>(cur.QuadPart)) {
+        return refuse(Code::too_long, 0, call + ": payload exceeds preallocated slot");
+    }
+    LARGE_INTEGER zero{};
+    if (!SetFilePointerEx(as_handle(file.get()), zero, nullptr, FILE_BEGIN)) return from_last(call + ": seek");
+    const auto* bytes = static_cast<const char*>(data);
+    std::size_t done = 0;
+    while (done < size) {
+        const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, 1u << 24));
+        DWORD wrote = 0;
+        if (!WriteFile(as_handle(file.get()), bytes + done, chunk, &wrote, nullptr) || wrote == 0) {
+            return from_last(call + ": WriteFile");
+        }
+        done += wrote;
+    }
+    if (!FlushFileBuffers(as_handle(file.get()))) return from_last(call + ": FlushFileBuffers");
+    return Status{};
+}
+
+Status truncate_file(const std::string& path, std::uint64_t size) {
+    const std::string call = "truncate_file " + path;
+    std::wstring wpath;
+    Status s = file_path(call, path, wpath);
+    if (!s.ok()) return s;
+    if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
+    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
+    if (!file.valid()) return from_last(call);
+    LARGE_INTEGER pos{};
+    pos.QuadPart = static_cast<LONGLONG>(size);
+    if (!SetFilePointerEx(as_handle(file.get()), pos, nullptr, FILE_BEGIN) || !SetEndOfFile(as_handle(file.get()))) {
+        return from_last(call + ": SetEndOfFile");
+    }
+    if (!FlushFileBuffers(as_handle(file.get()))) return from_last(call + ": FlushFileBuffers");
+    return internal::flush_parent(call, wpath);
+}
+
+Status remove_file(const std::string& path) {
+    const std::string call = "remove_file " + path;
+    std::wstring wpath;
+    Status s = file_path(call, path, wpath);
+    if (!s.ok()) return s;
+    if (!DeleteFileW(wpath.c_str())) {
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return Status{};
+        return refuse(code_for(err), err, call);
+    }
+    return internal::flush_parent(call, wpath);
+}
+
+bool directory_exists(const std::string& path) {
+    std::wstring wpath;
+    if (path.empty() || has_nul(path) || !widen(path, wpath)) return false;
+    return is_directory(wpath);
+}
+
+Status random_bytes(void* dst, std::size_t count) {
+    if (count == 0) return Status{};
+    if (dst == nullptr) return refuse(Code::invalid, 0, "random_bytes: null destination");
+    using RtlGenRandomFn = BOOLEAN(WINAPI*)(PVOID, ULONG);
+    static const RtlGenRandomFn fn = [] {
+        RtlGenRandomFn r = nullptr;
+        HMODULE mod = LoadLibraryW(L"advapi32.dll");
+        FARPROC p = mod != nullptr ? GetProcAddress(mod, "SystemFunction036") : nullptr;
+        if (p != nullptr) std::memcpy(&r, &p, sizeof r);
+        return r;
+    }();
+    if (fn == nullptr) return refuse(Code::os, 0, "random_bytes: SystemFunction036 unavailable");
+    if (!fn(dst, static_cast<ULONG>(count))) return refuse(Code::os, 0, "random_bytes: RtlGenRandom failed");
+    return Status{};
+}
+
+Status ancestor_pids(std::vector<std::int64_t>& out) {
+    out.clear();
+    Handle snap(as_native(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)));
+    if (!snap.valid()) return from_last("ancestor_pids: CreateToolhelp32Snapshot");
+    std::vector<std::pair<DWORD, DWORD>> table;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof pe;
+    if (Process32FirstW(as_handle(snap.get()), &pe)) {
+        do {
+            table.emplace_back(pe.th32ProcessID, pe.th32ParentProcessID);
+        } while (Process32NextW(as_handle(snap.get()), &pe));
+    }
+    DWORD cur = GetCurrentProcessId();
+    for (int depth = 0; depth < 64 && cur != 0; ++depth) {
+        DWORD parent = 0;
+        for (const auto& entry : table) {
+            if (entry.first == cur) {
+                parent = entry.second;
+                break;
+            }
+        }
+        if (parent == 0 || parent == cur) break;
+        out.push_back(static_cast<std::int64_t>(parent));
+        cur = parent;
+    }
+    return Status{};
+}
+
+Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& pid) {
+    held = false;
+    pid = 0;
+    const std::string call = "read_lock_holder " + path;
+    std::wstring wpath;
+    Status s = file_path(call, path, wpath);
+    if (!s.ok()) return s;
+    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
+    if (!file.valid()) {
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return Status{};
+        return refuse(code_for(err), err, call);
+    }
+    OVERLAPPED range = {};
+    range.Offset = 0;
+    range.OffsetHigh = 1;
+    if (LockFileEx(as_handle(file.get()), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) {
+        UnlockFileEx(as_handle(file.get()), 0, 1, 0, &range);
+        return Status{};
+    }
+    DWORD err = GetLastError();
+    if (err != ERROR_LOCK_VIOLATION && err != ERROR_IO_PENDING) return refuse(code_for(err), err, call + ": LockFileEx");
+    held = true;
+    char holder[32] = {};
+    DWORD n = 0;
+    OVERLAPPED start = {};
+    if (ReadFile(as_handle(file.get()), holder, sizeof holder - 1, &n, &start) && n > 0) {
+        char* end = nullptr;
+        long parsed = std::strtol(holder, &end, 10);
+        if (end != holder && parsed > 0) pid = static_cast<std::int64_t>(parsed);
+    }
+    return Status{};
+}
+
+namespace internal {
+Status open_spare_handle(Handle& out) {
+    HANDLE h = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return from_last("reserve_fd: open NUL");
+    out = Handle(as_native(h));
+    return Status{};
+}
+}  // namespace internal
+
 // ---- The single-owner lock ----
 
 // LockFileEx on one byte at 4 GiB, past the holder's id at the start (a locked range cannot be read by others): the OS
@@ -344,8 +647,10 @@ Status Lock::try_acquire(const std::string& path, Lock& out) {
     if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
     // No FILE_SHARE_DELETE: while anyone has it open the file cannot be deleted or renamed away, so a second process
     // can never lock a new file at the same path (the "unlink" witness).
+    OwnerOnly owner;
+    if (owner.get() == nullptr) return from_last(call + ": owner security");
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                      nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)));
+                                      owner.get(), OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)));
     if (!file.valid()) return from_last(call);
     OVERLAPPED range = lock_range();
     if (!LockFileEx(as_handle(file.get()), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range)) {
@@ -362,10 +667,15 @@ Status Lock::try_acquire(const std::string& path, Lock& out) {
     const std::string pid = std::to_string(GetCurrentProcessId()) + "\n";
     DWORD wrote = 0;
     LARGE_INTEGER zero = {};
-    if (!SetFilePointerEx(as_handle(file.get()), zero, nullptr, FILE_BEGIN) || !SetEndOfFile(as_handle(file.get())) ||
-        !WriteFile(as_handle(file.get()), pid.data(), static_cast<DWORD>(pid.size()), &wrote, nullptr) ||
-        wrote != pid.size()) {
+    if (!SetFilePointerEx(as_handle(file.get()), zero, nullptr, FILE_BEGIN) || !SetEndOfFile(as_handle(file.get()))) {
         return from_last(call + ": write the holder's process id");
+    }
+    if (!WriteFile(as_handle(file.get()), pid.data(), static_cast<DWORD>(pid.size()), &wrote, nullptr) ||
+        wrote != pid.size()) {
+        const DWORD err = GetLastError();
+        if (err != ERROR_DISK_FULL && err != ERROR_HANDLE_DISK_FULL) {
+            return refuse(code_for(err), err, call + ": write the holder's process id");
+        }
     }
     out.release();
     out.file_ = std::move(file);
@@ -481,6 +791,17 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     if (!job.valid()) return from_last(call + ": CreateJobObject");
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (options.limits.max_memory_bytes > 0) {
+        if (options.limits.max_memory_bytes > std::numeric_limits<SIZE_T>::max()) {
+            return refuse(Code::invalid, 0, call + ": max_memory_bytes overflows SIZE_T");
+        }
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limits.ProcessMemoryLimit = static_cast<SIZE_T>(options.limits.max_memory_bytes);
+    }
+    if (options.limits.max_processes > 0) {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = static_cast<DWORD>(options.limits.max_processes);
+    }
     if (!SetInformationJobObject(as_handle(job.get()), JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
         return from_last(call + ": SetInformationJobObject");
     }
@@ -882,6 +1203,7 @@ Status write_all(const Handle& connection, const void* data, std::size_t size) {
         if (!overlapped(h, [&](OVERLAPPED* o) { return WriteFile(h, bytes + done, chunk, nullptr, o) != FALSE; }, wrote)) {
             return from_last("write");
         }
+        if (wrote == 0) return refuse(Code::closed, 0, "write: zero progress");
         done += wrote;
     }
     return Status{};
@@ -894,17 +1216,155 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
     DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(capacity, 1u << 30));
     if (!overlapped(h, [&](OVERLAPPED* o) { return ReadFile(h, data, chunk, nullptr, o) != FALSE; }, n)) {
         DWORD err = GetLastError();
-        if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_NO_DATA) return Status{};  // closed
+        if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_NO_DATA) return Status{};
         return refuse(code_for(err), err, "read");
     }
     got = n;
     return Status{};
 }
 
-// The handle is duplicated into the process at the other end of the pipe, and its value there sent as 'H' and eight
-// bytes. The other end is checked still connected once its process is open: a peer still alive keeps its id, so the
-// process opened is the peer and not a stranger given a reused id. If the value cannot be sent, the copy in the other
-// process is closed again.
+namespace {
+template <typename Start>
+bool overlapped_timeout(HANDLE h, Start start, DWORD timeout_ms, DWORD& done, bool& timed_out) {
+    done = 0;
+    timed_out = false;
+    HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (event == nullptr) return false;
+    OVERLAPPED o = {};
+    o.hEvent = event;
+    bool pending = false;
+    bool ok = start(&o) != FALSE;
+    if (!ok) {
+        DWORD err = GetLastError();
+        if (err == ERROR_IO_PENDING) {
+            pending = true;
+            DWORD w = WaitForSingleObject(event, timeout_ms);
+            if (w == WAIT_OBJECT_0) {
+                ok = GetOverlappedResult(h, &o, &done, TRUE) != FALSE;
+            } else {
+                if (w == WAIT_TIMEOUT) timed_out = true;
+                CancelIoEx(h, &o);
+                DWORD cancel_done = 0;
+                if (GetOverlappedResult(h, &o, &cancel_done, TRUE)) {
+                    done = cancel_done;
+                    ok = true;
+                    timed_out = false;
+                }
+            }
+        }
+    } else {
+        ok = GetOverlappedResult(h, &o, &done, TRUE) != FALSE;
+    }
+    DWORD err = GetLastError();
+    CloseHandle(event);
+    SetLastError(err);
+    (void)pending;
+    return ok;
+}
+}  // namespace
+
+Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms) {
+    if (timeout_ms < 0) return write_all(connection, data, size);
+    const char* bytes = static_cast<const char*>(data);
+    HANDLE h = as_handle(connection.get());
+    const auto start = std::chrono::steady_clock::now();
+    std::size_t done = 0;
+    while (done < size) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        const DWORD rem = timeout_ms == 0 ? 0u : static_cast<DWORD>(std::max<std::int64_t>(0, timeout_ms - elapsed));
+        if (!internal::is_overlapped(h)) return write_all(connection, bytes + done, size - done);
+        DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, 1u << 24));
+        DWORD wrote = 0;
+        bool timed_out = false;
+        if (!overlapped_timeout(h, [&](OVERLAPPED* o) { return WriteFile(h, bytes + done, chunk, nullptr, o); }, rem,
+                                wrote, timed_out)) {
+            if (timed_out) return refuse(Code::busy, ERROR_TIMEOUT, "write: timed out");
+            return from_last("write");
+        }
+        if (wrote == 0) return refuse(Code::closed, 0, "write: zero progress");
+        done += wrote;
+    }
+    return Status{};
+}
+
+Status read_some_timeout(const Handle& connection, void* data, std::size_t capacity, int timeout_ms, std::size_t& got) {
+    if (timeout_ms < 0) return read_some(connection, data, capacity, got);
+    got = 0;
+    HANDLE h = as_handle(connection.get());
+    DWORD avail = 0;
+    if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) {
+        DWORD err = GetLastError();
+        if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_NO_DATA) return Status{};
+        return refuse(code_for(err), err, "read");
+    }
+    if (avail == 0 && !internal::is_overlapped(h)) {
+        const auto start = std::chrono::steady_clock::now();
+        while (avail == 0) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start).count();
+            if (timeout_ms == 0 || elapsed >= timeout_ms) return refuse(Code::busy, ERROR_TIMEOUT, "read: timed out");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) {
+                DWORD err = GetLastError();
+                if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_NO_DATA) return Status{};
+                return refuse(code_for(err), err, "read");
+            }
+        }
+    }
+    if (!internal::is_overlapped(h)) return read_some(connection, data, capacity, got);
+    if (avail == 0 && timeout_ms == 0) return refuse(Code::busy, ERROR_TIMEOUT, "read: timed out");
+    DWORD n = 0;
+    DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(capacity, 1u << 24));
+    bool timed_out = false;
+    if (!overlapped_timeout(h, [&](OVERLAPPED* o) { return ReadFile(h, data, chunk, nullptr, o); },
+                            static_cast<DWORD>(timeout_ms), n, timed_out)) {
+        DWORD err = GetLastError();
+        if (timed_out) return refuse(Code::busy, ERROR_TIMEOUT, "read: timed out");
+        if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_NO_DATA) return Status{};
+        return refuse(code_for(err), err, "read");
+    }
+    got = n;
+    return Status{};
+}
+
+namespace {
+struct StashState {
+    std::mutex mu;
+    std::unordered_set<std::uintptr_t> local;
+    struct Remote {
+        HANDLE peer_proc;
+        HANDLE stash;
+    };
+    std::vector<Remote> remote;
+};
+
+StashState& stash_state() {
+    static StashState st;
+    return st;
+}
+
+void sweep_dead_remote_stashes(StashState& st) {
+    for (auto it = st.remote.begin(); it != st.remote.end();) {
+        if (WaitForSingleObject(it->peer_proc, 0) != WAIT_TIMEOUT) {
+            CloseHandle(it->stash);
+            CloseHandle(it->peer_proc);
+            it = st.remote.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+Status pipe_peer_pid(HANDLE pipe, ULONG& peer, const char* op) {
+    if (!GetNamedPipeClientProcessId(pipe, &peer)) return from_last(std::string(op) + ": the other end's process");
+    if (peer == GetCurrentProcessId() && !GetNamedPipeServerProcessId(pipe, &peer)) {
+        return from_last(std::string(op) + ": the other end's process");
+    }
+    return Status{};
+}
+}  // namespace
+
 Status send_handle(const Handle& connection, native_handle handle) {
     DWORD info = 0;
     if (handle == invalid_handle || handle == 0 || !GetHandleInformation(as_handle(handle), &info)) {
@@ -912,31 +1372,41 @@ Status send_handle(const Handle& connection, native_handle handle) {
     }
     ULONG peer = 0;
     HANDLE pipe = as_handle(connection.get());
-    if (!GetNamedPipeClientProcessId(pipe, &peer)) return from_last("send_handle: the other end's process");
-    if (peer == GetCurrentProcessId() && !GetNamedPipeServerProcessId(pipe, &peer)) {
-        return from_last("send_handle: the other end's process");
-    }
-    Handle target(as_native(OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, peer)));
+    Status ps = pipe_peer_pid(pipe, peer, "send_handle");
+    if (!ps.ok()) return ps;
+    Handle target(as_native(OpenProcess(SYNCHRONIZE, FALSE, peer)));
     if (!target.valid()) return from_last("send_handle: open process " + std::to_string(peer));
     if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) return from_last("send_handle: the other end");
-    // The process the pipe names as its other end has ended (its end may live on in a process it handed it to): its
-    // id may be another's by now, so nothing is sent.
     if (WaitForSingleObject(as_handle(target.get()), 0) != WAIT_TIMEOUT) {
         return refuse(Code::closed, 0, "send_handle: the process at the other end has ended");
     }
-    HANDLE copy = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), as_handle(target.get()), &copy, 0, FALSE,
+    HANDLE stash = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), GetCurrentProcess(), &stash, 0, FALSE,
                          DUPLICATE_SAME_ACCESS)) {
         return from_last("send_handle: DuplicateHandle");
     }
+    const bool same_proc = (peer == GetCurrentProcessId());
+    if (same_proc) {
+        std::lock_guard<std::mutex> lk(stash_state().mu);
+        stash_state().local.insert(reinterpret_cast<std::uintptr_t>(stash));
+    }
     unsigned char message[9];
-    message[0] = 'H';
-    std::uint64_t value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(copy));
+    message[0] = 'S';
+    std::uint64_t value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(stash));
     std::memcpy(message + 1, &value, sizeof value);
     Status s = write_all(connection, message, sizeof message);
     if (!s.ok()) {
-        DuplicateHandle(as_handle(target.get()), copy, nullptr, nullptr, 0, FALSE, DUPLICATE_CLOSE_SOURCE);
+        if (same_proc) {
+            std::lock_guard<std::mutex> lk(stash_state().mu);
+            stash_state().local.erase(reinterpret_cast<std::uintptr_t>(stash));
+        }
+        CloseHandle(stash);
         return s;
+    }
+    if (!same_proc) {
+        std::lock_guard<std::mutex> lk(stash_state().mu);
+        sweep_dead_remote_stashes(stash_state());
+        stash_state().remote.push_back({as_handle(target.release()), stash});
     }
     return Status{};
 }
@@ -951,14 +1421,32 @@ Status recv_handle(const Handle& connection, Handle& out) {
         if (got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
         have += got;
     }
+    if (message[0] != 'S') return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
     std::uint64_t value = 0;
     std::memcpy(&value, message + 1, sizeof value);
-    HANDLE h = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
-    DWORD info = 0;
-    if (message[0] != 'H' || h == nullptr || !GetHandleInformation(h, &info)) {
-        return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
+    if (value == 0) return refuse(Code::invalid, 0, "recv_handle: null handle token");
+    ULONG peer = 0;
+    HANDLE pipe = as_handle(connection.get());
+    Status ps = pipe_peer_pid(pipe, peer, "recv_handle");
+    if (!ps.ok()) return ps;
+    if (peer == GetCurrentProcessId()) {
+        std::lock_guard<std::mutex> lk(stash_state().mu);
+        auto it = stash_state().local.find(static_cast<std::uintptr_t>(value));
+        if (it == stash_state().local.end()) {
+            return refuse(Code::invalid, 0, "recv_handle: forged or unknown local handle");
+        }
+        stash_state().local.erase(it);
+        out = Handle(as_native(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value))));
+        return Status{};
     }
-    out = Handle(as_native(h));
+    Handle src_proc(as_native(OpenProcess(PROCESS_DUP_HANDLE, FALSE, peer)));
+    if (!src_proc.valid()) return from_last("recv_handle: open peer process");
+    HANDLE copy = nullptr;
+    if (!DuplicateHandle(as_handle(src_proc.get()), reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value)),
+                         GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+        return refuse(Code::invalid, static_cast<int>(GetLastError()), "recv_handle: invalid peer handle");
+    }
+    out = Handle(as_native(copy));
     return Status{};
 }
 

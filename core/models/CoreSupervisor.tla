@@ -2,37 +2,19 @@
 (***************************************************************************)
 (* nexus core, layer 7: application supervisor (core/supervisor/).         *)
 (* Paired (server, window) swap state machine with Core.schema versioning, *)
-(* durable placement & shun list, frame-boundary presentation switches,    *)
-(* 2-minute warm probation with old pair idle on its last surface,         *)
-(* automatic rollback on check/version/surface/crash/heartbeat failure,    *)
-(* held-process & connection preservation, and crash-loop transition to    *)
-(* Rescue mode.                                                            *)
-(*                                                                         *)
-(* Mode "supervisor" is the code. Reversed witnesses (witnesses/):         *)
-(*   "earlygood"           promotes candidate into lastGood at switch      *)
-(*                         before probation completes (LastGoodPromoted)   *)
-(*   "noswitchframe"       presents candidate before its first surface     *)
-(*                         frame is ready (SurfaceBeforePresent)           *)
-(*   "noshun"              forgets to shun failed candidates               *)
-(*                         (FailedBuildsShunned)                           *)
-(*   "badversion"          accepts incompatible Core.schema version        *)
-(*                         (ActiveVersionCompat)                           *)
-(*   "noheartbeatrollback" ignores stalled heartbeats during probation     *)
-(*                         (ProbationSettles)                              *)
-(*   "norescue"            restarts crash-looping lastGood past CrashLimit *)
-(*                         instead of entering Rescue (RescueBounds)       *)
-(*   "noplacesync"         writes durable pointer before dir sync          *)
-(*                         (PlacedValid)                                   *)
-(*   "killnoreap"          shuns failed candidate without reaping it first *)
-(*                         (ShunnedNotAlive)                               *)
+(* pinned ML-DSA-65 + Ed25519 signature verification, 3-deep good_ring     *)
+(* with automatic apps/ GC and automatic ring step-back, ping-pong slot +  *)
+(* ballast ENOSPC survival, frame-boundary presentation switches, 2-minute *)
+(* warm probation, and crash-loop transition to Rescue mode.               *)
 (***************************************************************************)
-EXTENDS Integers, FiniteSets
+EXTENDS Integers, FiniteSets, Sequences
 
 CONSTANTS Apps, Mode, CrashLimit, MaxWorldCrashes
 
 ASSUME Mode \in {
     "supervisor", "earlygood", "noswitchframe", "noshun",
-    "badversion", "noheartbeatrollback", "norescue", "noplacesync", "killnoreap"
+    "badversion", "noheartbeatrollback", "norescue", "noplacesync", "killnoreap",
+    "skipring", "nosigverify", "enospcfail"
 }
 
 None == 0
@@ -41,7 +23,9 @@ First == CHOOSE a \in Apps : \A b \in Apps : a <= b
 VARIABLES
     placedMem,         \* apps visible under apps/<hash>/
     placedDisk,        \* apps durably flushed under apps/<hash>/
+    placedSigned,      \* apps validly signed (Ed25519 + ML-DSA-65)
     lastGood,          \* persisted L3 last_good build
+    goodRing,          \* sequence of up to 3 promoted builds (Head = lastGood)
     promoted,          \* builds that legitimately completed probation (plus First)
     probation,         \* persisted L3 probation build (or None)
     shun,              \* persisted L3 shun set
@@ -65,14 +49,44 @@ VARIABLES
     swapFromRunning,   \* whether the active swap began while lastGood was running
     connUp,            \* core connection alive
     heldAlive,         \* held processes alive in core L5
+    diskFull,          \* whether non-slot disk writes currently hit ENOSPC
+    ballast,           \* whether emergency ballast file is available
+    enospcBricked,     \* ghost: emergency rollback bricked on ENOSPC
+    skippedRing,       \* ghost: dropped to rescue while fallback existed in goodRing
+    rescueBuild,       \* last build id saved into rescue_build (or None)
     crashes            \* world power losses so far
 
 vars == <<
-    placedMem, placedDisk, lastGood, promoted, probation, shun, failed,
+    placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed,
     phase, active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
     candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
-    lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+    lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
+    diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
 >>
+
+RingRange(r) == {r[i] : i \in 1..Len(r)}
+
+PushRing(r, a) ==
+    LET rest == SelectSeq(r, LAMBDA x : x # a)
+        comb == <<a >> \o rest
+        cap == IF Len(comb) > 3 THEN 3 ELSE Len(comb)
+    IN SubSeq(comb, 1, cap)
+
+ShunRing(r, bad, lg) ==
+    SelectSeq(r, LAMBDA g : g # bad \/ g = lg)
+
+KeepApps == {lastGood, probation, rescueBuild} \cup RingRange(goodRing)
+
+UsableTail(r, bad, sh, pl) ==
+    SelectSeq(r, LAMBDA g : g # bad /\ g \notin sh /\ g \in pl)
+
+EmergencyPersist ==
+    IF diskFull /\ Mode = "enospcfail"
+      THEN /\ enospcBricked' = TRUE
+           /\ UNCHANGED <<diskFull, ballast>>
+      ELSE /\ ballast' = IF diskFull THEN FALSE ELSE ballast
+           /\ diskFull' = FALSE
+           /\ enospcBricked' = enospcBricked
 
 ResetCand ==
     /\ cand' = None
@@ -89,7 +103,9 @@ ResetCand ==
 Init ==
     /\ placedMem = {First}
     /\ placedDisk = {First}
+    /\ placedSigned = {First}
     /\ lastGood = First
+    /\ goodRing = <<First>>
     /\ promoted = {First}
     /\ probation = None
     /\ shun = {}
@@ -113,37 +129,45 @@ Init ==
     /\ swapFromRunning = FALSE
     /\ connUp = TRUE
     /\ heldAlive = TRUE
+    /\ diskFull = FALSE
+    /\ ballast = IF Mode = "enospcfail" THEN FALSE ELSE TRUE
+    /\ enospcBricked = FALSE
+    /\ skippedRing = FALSE
+    /\ rescueBuild = None
     /\ crashes = 0
 
 ----------------------------------------------------------------------------
-\* Step 1: Place (does NOT run or reload running app).
+\* Step 1: Place (verifies signature and runs automatic apps/ GC).
 Place(a) ==
     /\ a \notin placedMem
     /\ a \notin shun
-    /\ placedMem' = placedMem \cup {a}
-    /\ placedDisk' = IF Mode = "noplacesync" THEN placedDisk ELSE placedDisk \cup {a}
+    /\ placedMem' = (placedMem \intersect KeepApps) \cup {a}
+    /\ placedDisk' = IF Mode = "noplacesync" THEN (placedDisk \intersect KeepApps)
+                     ELSE (placedDisk \intersect KeepApps) \cup {a}
+    /\ placedSigned' = IF Mode = "nosigverify" THEN placedSigned ELSE placedSigned \cup {a}
     /\ UNCHANGED <<
-        lastGood, promoted, probation, shun, failed, phase, active, presentedSurface,
+        lastGood, goodRing, promoted, probation, shun, failed, phase, active, presentedSurface,
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
         candAlive, liveCands, candHbOk, probReady, lgAlive, lgReadyToPresent,
-        lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 FlushPlace ==
     /\ placedDisk # placedMem
     /\ placedDisk' = placedMem
     /\ UNCHANGED <<
-        placedMem, lastGood, promoted, probation, shun, failed, phase, active,
+        placedMem, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, phase, active,
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 ----------------------------------------------------------------------------
-\* Step 2: Start beside (lastGood stays running & presented).
+\* Step 2: Start beside.
 StartSwap(a) ==
     /\ phase \in {"running", "rescue"}
     /\ a \in placedMem
+    /\ a \in placedSigned \/ Mode = "nosigverify"
     /\ a \notin shun
     /\ a # lastGood
     /\ probation' = a
@@ -160,12 +184,12 @@ StartSwap(a) ==
     /\ probReady' = FALSE
     /\ swapFromRunning' = lgAlive
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, shun, failed, active,
-        presentedSurface, lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, shun, failed, active,
+        presentedSurface, lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 ----------------------------------------------------------------------------
-\* Step 3: Check (hello version, self-check, ready, first surface, or fail/timeout).
+\* Step 3: Check.
 FailCheck ==
     /\ failed' = failed \cup {cand}
     /\ shun' = IF Mode = "noshun" THEN shun ELSE shun \cup {cand}
@@ -174,10 +198,13 @@ FailCheck ==
     /\ phase' = IF lgAlive THEN "running" ELSE "rescue"
     /\ active' = IF lgAlive THEN "lg" ELSE "none"
     /\ presentedSurface' = IF lgAlive THEN lastGood ELSE None
+    /\ EmergencyPersist
+    /\ rescueBuild' = IF lgAlive THEN rescueBuild ELSE cand
+    /\ goodRing' = IF Mode = "noshun" THEN goodRing ELSE ShunRing(goodRing, cand, lastGood)
     /\ ResetCand
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted,
-        lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        placedMem, placedDisk, placedSigned, lastGood, promoted,
+        lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, skippedRing, crashes
        >>
 
 CandHelloPass ==
@@ -187,10 +214,10 @@ CandHelloPass ==
     /\ candCompat' = TRUE
     /\ candHello' = TRUE
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 CandHelloAcceptBad ==
@@ -201,10 +228,10 @@ CandHelloAcceptBad ==
     /\ candCompat' = FALSE
     /\ candHello' = TRUE
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 CandHelloReject ==
@@ -220,10 +247,10 @@ CandSelfCheckPass ==
     /\ candSelfCheck = "none"
     /\ candSelfCheck' = "ok"
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 CandSelfCheckFail ==
@@ -238,10 +265,10 @@ CandBecomeReady ==
     /\ ~candReady
     /\ candReady' = TRUE
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 CandRenderSurface ==
@@ -250,10 +277,10 @@ CandRenderSurface ==
     /\ ~candHasSurface
     /\ candHasSurface' = TRUE
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 CandCrashAtCheck ==
@@ -266,10 +293,13 @@ CandCrashAtCheck ==
     /\ phase' = IF lgAlive THEN "running" ELSE "rescue"
     /\ active' = IF lgAlive THEN "lg" ELSE "none"
     /\ presentedSurface' = IF lgAlive THEN lastGood ELSE None
+    /\ EmergencyPersist
+    /\ rescueBuild' = IF lgAlive THEN rescueBuild ELSE cand
+    /\ goodRing' = IF Mode = "noshun" THEN goodRing ELSE ShunRing(goodRing, cand, lastGood)
     /\ ResetCand
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted,
-        lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        placedMem, placedDisk, placedSigned, lastGood, promoted,
+        lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, skippedRing, crashes
        >>
 
 TimeoutAtCheck ==
@@ -286,10 +316,10 @@ FinishCheck ==
     /\ candHasSurface \/ Mode = "noswitchframe"
     /\ phase' = "readytoswitch"
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, active,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, active,
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candAlive, liveCands, candHbOk, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 ----------------------------------------------------------------------------
@@ -301,10 +331,12 @@ FrameSwitch ==
     /\ presentedSurface' = cand
     /\ phase' = "probation"
     /\ lastGood' = IF Mode = "earlygood" THEN cand ELSE lastGood
+    /\ goodRing' = IF Mode = "earlygood" THEN PushRing(goodRing, cand) ELSE goodRing
     /\ UNCHANGED <<
-        placedMem, placedDisk, promoted, probation, shun, failed, cand, candCompat,
+        placedMem, placedDisk, placedSigned, promoted, probation, shun, failed, cand, candCompat,
         candHello, candSelfCheck, candReady, candHasSurface, candAlive, liveCands,
-        candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
+        diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 CandCrashBeforeSwitch ==
@@ -317,14 +349,17 @@ CandCrashBeforeSwitch ==
     /\ phase' = IF lgAlive THEN "running" ELSE "rescue"
     /\ active' = IF lgAlive THEN "lg" ELSE "none"
     /\ presentedSurface' = IF lgAlive THEN lastGood ELSE None
+    /\ EmergencyPersist
+    /\ rescueBuild' = IF lgAlive THEN rescueBuild ELSE cand
+    /\ goodRing' = IF Mode = "noshun" THEN goodRing ELSE ShunRing(goodRing, cand, lastGood)
     /\ ResetCand
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted,
-        lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, crashes
+        placedMem, placedDisk, placedSigned, lastGood, promoted,
+        lgAlive, lgReadyToPresent, lgCrashes, connUp, heldAlive, skippedRing, crashes
        >>
 
 ----------------------------------------------------------------------------
-\* Step 5 & 6: Probation (2 minutes warm) and Promotion / Automatic Rollback.
+\* Step 5 & 6: Probation & Promotion / Rollback / 3-deep Ring Step-Back.
 ProbationAdvance ==
     /\ phase = "probation"
     /\ candAlive
@@ -332,10 +367,10 @@ ProbationAdvance ==
     /\ ~probReady
     /\ probReady' = TRUE
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, candHbOk, lgAlive,
-        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 Promote ==
@@ -344,6 +379,7 @@ Promote ==
     /\ candHbOk
     /\ probReady
     /\ lastGood' = cand
+    /\ goodRing' = PushRing(goodRing, cand)
     /\ promoted' = promoted \cup {cand}
     /\ probation' = None
     /\ active' = "lg"
@@ -352,8 +388,10 @@ Promote ==
     /\ lgAlive' = TRUE
     /\ lgCrashes' = 0
     /\ phase' = "running"
+    /\ rescueBuild' = None
     /\ ResetCand
-    /\ UNCHANGED <<placedMem, placedDisk, shun, failed, lgReadyToPresent, connUp, heldAlive, crashes>>
+    /\ UNCHANGED <<placedMem, placedDisk, placedSigned, shun, failed, lgReadyToPresent, connUp, heldAlive,
+                   diskFull, ballast, enospcBricked, skippedRing, crashes>>
 
 CandCrashProbation ==
     /\ phase = "probation"
@@ -362,10 +400,10 @@ CandCrashProbation ==
     /\ liveCands' = liveCands \ {cand}
     /\ phase' = "rollbackpending"
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, active,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, active,
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes,
-        swapFromRunning, connUp, heldAlive, crashes
+        swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 CandHbStall ==
@@ -374,10 +412,10 @@ CandHbStall ==
     /\ candHbOk
     /\ candHbOk' = FALSE
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, probReady, lgAlive,
-        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 ProbationHbTimeout ==
@@ -388,40 +426,78 @@ ProbationHbTimeout ==
     /\ liveCands' = IF Mode = "killnoreap" THEN liveCands ELSE liveCands \ {cand}
     /\ phase' = "rollbackpending"
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, active,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, active,
         presentedSurface, cand, candCompat, candHello, candSelfCheck, candReady,
         candHasSurface, candHbOk, probReady, lgAlive, lgReadyToPresent, lgCrashes,
-        swapFromRunning, connUp, heldAlive, crashes
+        swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
+
+StepBackOrRescue(nextShun, nextFailed, nextActive, nextPresented) ==
+    LET baseShun == IF Mode = "noshun" THEN nextShun ELSE nextShun \cup {lastGood}
+        tail == UsableTail(goodRing, lastGood, baseShun, placedDisk) IN
+    IF Mode = "norescue"
+      THEN /\ lgCrashes' = lgCrashes + 1
+           /\ active' = "none"
+           /\ presentedSurface' = nextPresented
+           /\ phase' = "restarting"
+           /\ lgReadyToPresent' = FALSE
+           /\ UNCHANGED <<lastGood, goodRing, skippedRing, rescueBuild>>
+           /\ shun' = nextShun /\ failed' = nextFailed
+      ELSE IF Len(tail) >= 1 /\ Mode # "skipring"
+             THEN /\ shun' = baseShun
+                  /\ failed' = nextFailed \cup {lastGood}
+                  /\ goodRing' = tail
+                  /\ lastGood' = Head(tail)
+                  /\ lgCrashes' = 0
+                  /\ active' = "none"
+                  /\ presentedSurface' = nextPresented
+                  /\ phase' = "restarting"
+                  /\ lgReadyToPresent' = FALSE
+                  /\ skippedRing' = skippedRing
+                  /\ rescueBuild' = rescueBuild
+             ELSE /\ skippedRing' = IF Len(tail) >= 1 /\ Mode = "skipring" THEN TRUE ELSE skippedRing
+                  /\ shun' = baseShun
+                  /\ failed' = nextFailed \cup {lastGood}
+                  /\ goodRing' = IF Mode = "skipring" THEN tail ELSE <<>>
+                  /\ lastGood' = IF Mode = "skipring" THEN lastGood ELSE None
+                  /\ rescueBuild' = lastGood
+                  /\ lgCrashes' = CrashLimit
+                  /\ active' = "none"
+                  /\ presentedSurface' = None
+                  /\ phase' = "rescue"
+                  /\ lgReadyToPresent' = FALSE
 
 FrameRollback ==
     /\ phase = "rollbackpending"
-    /\ failed' = failed \cup {cand}
-    /\ shun' = IF Mode = "noshun" THEN shun ELSE shun \cup {cand}
     /\ probation' = None
+    /\ EmergencyPersist
     /\ ResetCand
-    /\ IF lgAlive
-         THEN /\ active' = "lg"
+    /\ LET sh1 == IF Mode = "noshun" THEN shun ELSE shun \cup {cand}
+           fl1 == failed \cup {cand} IN
+       LET ring1 == IF Mode = "noshun" THEN goodRing ELSE ShunRing(goodRing, cand, lastGood) IN
+       IF lgAlive
+         THEN /\ shun' = sh1 /\ failed' = fl1 /\ goodRing' = ring1
+              /\ active' = "lg"
               /\ presentedSurface' = lastGood
               /\ phase' = "running"
-              /\ UNCHANGED <<lgCrashes, lgReadyToPresent>>
+              /\ UNCHANGED <<lastGood, lgCrashes, lgReadyToPresent, skippedRing, rescueBuild>>
          ELSE IF ~swapFromRunning \/ lastGood = None
-                THEN /\ active' = "none"
+                THEN /\ shun' = sh1 /\ failed' = fl1 /\ goodRing' = ring1
+                     /\ active' = "none"
                      /\ presentedSurface' = None
                      /\ phase' = "rescue"
-                     /\ UNCHANGED <<lgCrashes, lgReadyToPresent>>
-                ELSE IF lgCrashes + 1 < CrashLimit \/ Mode = "norescue"
-                       THEN /\ lgCrashes' = IF lgCrashes < CrashLimit THEN lgCrashes + 1 ELSE lgCrashes
+                     /\ rescueBuild' = cand
+                     /\ UNCHANGED <<lastGood, lgCrashes, lgReadyToPresent, skippedRing>>
+                ELSE IF lgCrashes + 1 < CrashLimit
+                       THEN /\ shun' = sh1 /\ failed' = fl1 /\ goodRing' = ring1
+                            /\ lgCrashes' = lgCrashes + 1
                             /\ active' = "none"
                             /\ presentedSurface' = presentedSurface
                             /\ phase' = "restarting"
                             /\ lgReadyToPresent' = FALSE
-                       ELSE /\ lgCrashes' = CrashLimit
-                            /\ active' = "none"
-                            /\ presentedSurface' = None
-                            /\ phase' = "rescue"
-                            /\ UNCHANGED lgReadyToPresent
-    /\ UNCHANGED <<placedMem, placedDisk, lastGood, promoted, liveCands, lgAlive, connUp, heldAlive, crashes>>
+                            /\ UNCHANGED <<lastGood, skippedRing, rescueBuild>>
+                       ELSE StepBackOrRescue(sh1, fl1, active, presentedSurface)
+    /\ UNCHANGED <<placedMem, placedDisk, placedSigned, promoted, liveCands, lgAlive, connUp, heldAlive, crashes>>
 
 LastGoodIdleCrash ==
     /\ phase \in {"checking", "readytoswitch", "probation"}
@@ -429,30 +505,26 @@ LastGoodIdleCrash ==
     /\ lgAlive' = FALSE
     /\ active' = IF active = "lg" THEN "none" ELSE active
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, phase,
         presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
-        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
-----------------------------------------------------------------------------
-\* Post-probation crashes, restarts, and crash-loop -> Rescue.
 RunningLgCrash ==
     /\ phase = "running"
     /\ lgAlive
     /\ lgAlive' = FALSE
-    /\ active' = "none"
-    /\ IF lgCrashes + 1 < CrashLimit \/ Mode = "norescue"
-         THEN /\ lgCrashes' = IF lgCrashes < CrashLimit THEN lgCrashes + 1 ELSE lgCrashes
+    /\ IF lgCrashes + 1 < CrashLimit
+         THEN /\ lgCrashes' = lgCrashes + 1
+              /\ active' = "none"
               /\ phase' = "restarting"
               /\ lgReadyToPresent' = FALSE
-              /\ UNCHANGED presentedSurface
-         ELSE /\ lgCrashes' = CrashLimit
-              /\ phase' = "rescue"
-              /\ presentedSurface' = None
-              /\ UNCHANGED lgReadyToPresent
+              /\ UNCHANGED <<lastGood, goodRing, shun, failed, presentedSurface, skippedRing, rescueBuild, diskFull, ballast, enospcBricked>>
+         ELSE /\ EmergencyPersist
+              /\ StepBackOrRescue(shun, failed, "none", presentedSurface)
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed,
+        placedMem, placedDisk, placedSigned, promoted, probation,
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
         candAlive, liveCands, candHbOk, probReady, swapFromRunning, connUp, heldAlive, crashes
        >>
@@ -463,10 +535,10 @@ RestartLgReady ==
     /\ lgAlive' = TRUE
     /\ lgReadyToPresent' = TRUE
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, phase,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed, phase,
         active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
         candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
-        lgCrashes, swapFromRunning, connUp, heldAlive, crashes
+        lgCrashes, swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 FrameRestartPresent ==
@@ -478,31 +550,41 @@ FrameRestartPresent ==
     /\ phase' = "running"
     /\ lgReadyToPresent' = FALSE
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed,
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed,
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
         candAlive, liveCands, candHbOk, probReady, lgAlive, lgCrashes,
-        swapFromRunning, connUp, heldAlive, crashes
+        swapFromRunning, connUp, heldAlive, diskFull, ballast, enospcBricked, skippedRing, rescueBuild, crashes
        >>
 
 RestartLgFail ==
     /\ phase = "restarting"
     /\ lgAlive' = FALSE
     /\ lgReadyToPresent' = FALSE
-    /\ IF lgCrashes + 1 < CrashLimit \/ Mode = "norescue"
-         THEN /\ lgCrashes' = IF lgCrashes < CrashLimit THEN lgCrashes + 1 ELSE lgCrashes
+    /\ IF lgCrashes + 1 < CrashLimit
+         THEN /\ lgCrashes' = lgCrashes + 1
+              /\ active' = "none"
               /\ phase' = "restarting"
-              /\ UNCHANGED presentedSurface
-         ELSE /\ lgCrashes' = CrashLimit
-              /\ phase' = "rescue"
-              /\ presentedSurface' = None
+              /\ UNCHANGED <<lastGood, goodRing, shun, failed, presentedSurface, skippedRing, rescueBuild, diskFull, ballast, enospcBricked>>
+         ELSE /\ EmergencyPersist
+              /\ StepBackOrRescue(shun, failed, "none", presentedSurface)
     /\ UNCHANGED <<
-        placedMem, placedDisk, lastGood, promoted, probation, shun, failed, active,
+        placedMem, placedDisk, placedSigned, promoted, probation,
         cand, candCompat, candHello, candSelfCheck, candReady, candHasSurface,
         candAlive, liveCands, candHbOk, probReady, swapFromRunning, connUp, heldAlive, crashes
        >>
 
-----------------------------------------------------------------------------
-\* Power loss recovery & steady state.
+EnospcHit ==
+    /\ ~diskFull
+    /\ (ballast \/ Mode = "enospcfail")
+    /\ crashes < MaxWorldCrashes
+    /\ diskFull' = TRUE
+    /\ UNCHANGED <<
+        placedMem, placedDisk, placedSigned, lastGood, goodRing, promoted, probation, shun, failed,
+        phase, active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
+        candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
+        lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive, ballast, enospcBricked, skippedRing, rescueBuild, crashes
+       >>
+
 PowerLoss ==
     /\ crashes < MaxWorldCrashes
     /\ crashes' = crashes + 1
@@ -516,13 +598,17 @@ PowerLoss ==
     /\ IF probation # None
          THEN /\ failed' = failed \cup {probation}
               /\ shun' = IF Mode = "noshun" THEN shun ELSE shun \cup {probation}
+              /\ goodRing' = IF Mode = "noshun" THEN goodRing ELSE ShunRing(goodRing, probation, lastGood)
               /\ probation' = None
-         ELSE /\ UNCHANGED <<failed, shun, probation>>
+         ELSE /\ UNCHANGED <<failed, shun, goodRing, probation>>
     /\ ResetCand
     /\ IF lastGood \in placedDisk
-         THEN phase' = "restarting"
-         ELSE phase' = "rescue"
-    /\ UNCHANGED <<placedDisk, lastGood, promoted, connUp, heldAlive>>
+         THEN /\ phase' = "restarting"
+              /\ rescueBuild' = rescueBuild
+         ELSE /\ phase' = "rescue"
+              /\ rescueBuild' = None
+    /\ UNCHANGED <<placedDisk, placedSigned, lastGood, promoted, connUp, heldAlive,
+                   diskFull, ballast, enospcBricked, skippedRing>>
 
 SteadyStep ==
     /\ phase \in {"running", "rescue"}
@@ -537,7 +623,7 @@ Next ==
     \/ ProbationAdvance \/ Promote \/ CandCrashProbation \/ CandHbStall
     \/ ProbationHbTimeout \/ FrameRollback \/ LastGoodIdleCrash
     \/ RunningLgCrash \/ RestartLgReady \/ FrameRestartPresent \/ RestartLgFail
-    \/ PowerLoss \/ SteadyStep
+    \/ EnospcHit \/ PowerLoss \/ SteadyStep
 
 Fairness ==
     /\ WF_vars(FlushPlace)
@@ -556,11 +642,12 @@ Fairness ==
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 ----------------------------------------------------------------------------
-\* Properties & Reversed Witness Invariants
 
 TypeOK ==
     /\ placedDisk \subseteq placedMem /\ placedMem \subseteq Apps
+    /\ placedSigned \subseteq Apps
     /\ lastGood \in Apps \cup {None}
+    /\ Len(goodRing) <= 3 /\ RingRange(goodRing) \subseteq Apps
     /\ promoted \subseteq Apps
     /\ probation \in Apps \cup {None}
     /\ shun \subseteq Apps /\ failed \subseteq Apps
@@ -577,12 +664,15 @@ TypeOK ==
     /\ lgCrashes \in 0..CrashLimit
     /\ swapFromRunning \in BOOLEAN
     /\ connUp \in BOOLEAN /\ heldAlive \in BOOLEAN
+    /\ diskFull \in BOOLEAN /\ ballast \in BOOLEAN /\ enospcBricked \in BOOLEAN /\ skippedRing \in BOOLEAN /\ rescueBuild \in Apps \cup {None}
     /\ crashes \in 0..MaxWorldCrashes
 
 PlacedValid ==
     /\ (lastGood # None => lastGood \in placedDisk)
     /\ (probation # None => probation \in placedDisk)
+    /\ (\A g \in RingRange(goodRing) : g \in placedDisk)
 
+PlacedAlwaysSigned == placedMem \subseteq placedSigned
 LastGoodPromoted ==
     /\ (lastGood # None => lastGood \in promoted)
     /\ (phase = "probation" => lastGood # cand)
@@ -603,8 +693,9 @@ ShunnedNotAlive ==
 RescueBounds ==
     (phase = "restarting" \/ active = "lg") => lgCrashes < CrashLimit
 
-HeldAndConnPreserved ==
-    connUp /\ heldAlive
+RingStepBackBeforeRescue == ~skippedRing
+EmergencyRollbackSucceeds == ~enospcBricked
+HeldAndConnPreserved == connUp /\ heldAlive
 
 CheckingSettles == (phase = "checking") ~> (phase \in {"running", "probation", "rescue"})
 ProbationSettles == (phase = "probation") ~> (phase \in {"running", "rescue"})

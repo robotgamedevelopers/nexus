@@ -35,6 +35,7 @@ target_include_directories(core_record_test PRIVATE ${PROJECT_SOURCE_DIR}/gen ${
 core_test(core_held_test held_test.cpp functional nexus_core_held)
 core_test(core_supervisor_test supervisor_test.cpp unit nexus_core_supervisor)
 core_test(core_supervisor_functional_test supervisor_functional_test.cpp functional nexus_core_supervisor)
+core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
 # The full-duplex and interface tests use threads.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
@@ -76,6 +77,7 @@ core_check_test(core_size_planted "past its budget of 10" ${CMAKE_COMMAND} -DROO
 core_check_test(core_size_planted_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=boot=10 -P ${size})
 core_check_test(core_size_planted_record_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=record=10 -P ${size})
 core_check_test(core_size_planted_empty_row "counted no line" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=nosuchlayer=10 -P ${size})
+core_check_test(core_size_planted_unlisted "missing from" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_unlisted_fixture -P ${size})
 core_check_test(core_inputs_planted_prax "core links no Prax"
     ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DLIBRARIES=libc.so.6,libprax.so -P ${inputs})
 core_check_test(core_inputs_planted_other "not on core's list"

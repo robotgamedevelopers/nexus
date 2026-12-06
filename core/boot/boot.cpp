@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <thread>
 
+#include "crypto/pq_sign.h"
+
 namespace nexus::core::boot {
 
 using namespace platform;
@@ -54,7 +56,9 @@ bool exists(const std::string& path) {
     return s.ok() || s.code == Code::too_long;
 }
 
-bool good(const std::string& root, const std::string& id) { return !id.empty() && exists(mark(root, id, "good")); }
+bool good(const std::string& root, const std::string& id) {
+    return !id.empty() && exists(mark(root, id, "good")) && !exists(mark(root, id, "refused"));
+}
 
 Status write_text(const std::string& path, const std::string& text) { return durable_replace(path, text.data(), text.size()); }
 
@@ -67,11 +71,8 @@ std::string read_link(const std::string& root, const char* name) {
 }
 
 std::string content_id(const std::string& bytes) {
-    std::uint64_t h = 14695981039346656037ull;
-    for (unsigned char c : bytes) h = (h ^ c) * 1099511628211ull;
-    char out[17];
-    std::snprintf(out, sizeof out, "%016llx", static_cast<unsigned long long>(h));
-    return out;
+    const auto d = crypto::sha256(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
+    return crypto::bytes_to_hex(d.data(), 8);
 }
 
 std::string describe(const ExitStatus& e) {
@@ -143,13 +144,22 @@ Status install(const std::string& root, const std::string& executable, std::stri
     if (exists(mark(root, id, "refused"))) return refuse(Code::invalid, call + ": it failed its first start before");
     if (read_link(root, "current") == id) return refuse(Code::exists, call + ": it is current already");
     // Its directory reaches the disk before the build is written into it, and the build before `current` names it.
-    if (!exists(executable_of(root, id))) {
+    const std::string exe_path = executable_of(root, id);
+    bool need_write = !exists(exe_path);
+    if (!need_write) {
+        std::string existing;
+        if (!read_file(exe_path, max_build, existing).ok() || existing != bytes) need_write = true;
+    }
+    if (need_write) {
         for (const std::string& dir : {root + "/cores", build(root, id)}) {
             s = durable_make_directory(dir);
             if (!s.ok()) return s;
         }
-        s = durable_replace(executable_of(root, id), bytes.data(), bytes.size(), true);
+        s = durable_replace(exe_path, bytes.data(), bytes.size(), true);
         if (!s.ok()) return s;
+    }
+    if (!good(root, id) && exists(mark(root, id, "tried"))) {
+        (void)remove_file(mark(root, id, "tried"));
     }
     Reporter report{observer};
     if (report(Step::place, id)) return stopped(Step::place);
@@ -176,6 +186,9 @@ Status mark_good(const std::string& root, const std::string& id) {
     const std::string call = "mark_good " + id;
     if (!valid_id(id)) return refuse(Code::invalid, call + ": not a build id");
     if (!exists(executable_of(root, id))) return refuse(Code::not_found, call + ": no such build under " + root);
+    Lock jlock;
+    Status ls = Lock::try_acquire(build(root, id) + "/judge.lock", jlock);
+    if (!ls.ok()) return ls;
     if (exists(mark(root, id, "refused"))) return refuse(Code::invalid, call + ": the build was refused");
     return write_text(mark(root, id, "good"), "good\n");
 }
@@ -224,7 +237,9 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
 
     if (good(root, current)) {
         if (report(Step::start, current, "prepromote")) return stopped(Step::start);
-        if (!(s = promote(current)).ok()) return s;
+        if (!(s = promote(current)).ok()) {
+            std::fprintf(stderr, "nexus core boot: promote fallback failed (%s); booting good current\n", s.what.c_str());
+        }
         if (report(Step::prepromote, current)) return stopped(Step::prepromote);
         if (!(s = spawn(current)).ok()) return s;
         return report(Step::spawn, current) ? stopped(Step::spawn) : finish(current);
@@ -235,19 +250,25 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     }
     if (exists(mark(root, current, "tried"))) {
         s = write_text(mark(root, current, "refused"), "its first start was cut short: the launcher or the host died\n");
-        if (!s.ok()) return s;
+        if (!s.ok()) {
+            std::fprintf(stderr, "nexus core boot: refused mark write failed (%s); falling back\n", s.what.c_str());
+        }
         if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
         return start_fallback("current " + current + " was refused");
     }
 
     // The first start of `current`.
-    if (!(s = write_text(mark(root, current, "tried"), "tried\n")).ok()) return s;
+    if (!(s = write_text(mark(root, current, "tried"), "tried\n")).ok()) {
+        std::fprintf(stderr, "nexus core boot: tried mark write failed (%s); falling back\n", s.what.c_str());
+        if (good(root, fallback)) return start_fallback("tried mark write failed: " + s.what);
+        return s;
+    }
     if (report(Step::start, current, "spawnfirst")) return stopped(Step::start);
     Status started = spawn(current);
     if (report(Step::spawnfirst, current)) return stopped(Step::spawnfirst);
     std::string why;  // why it is refused, once it has ended without its mark
     bool seen = false;
-    const std::int64_t deadline = clock.now_ms() + options.deadline_ms;
+    const std::int64_t start_ms = clock.now_ms();
     if (!started.ok()) {
         why = "it could not be started: " + started.what;
         if (report(Step::ended, current)) return stopped(Step::ended);
@@ -262,7 +283,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         } else if (done) {
             why = "it ended (" + describe(ended) + ") before its first-start-good mark";
             if (report(Step::ended, current)) return stopped(Step::ended);
-        } else if (clock.now_ms() >= deadline) {
+        } else if (clock.now_ms() - start_ms >= options.deadline_ms) {
             // Killed and reaped before it is judged: a build refused while it still runs could mark itself good.
             if (!(s = process.kill_group()).ok() || !(s = process.wait(ended)).ok()) return s;
             why = "no first-start-good mark within " + std::to_string(options.deadline_ms) + " ms";
@@ -272,14 +293,20 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         }
     }
     if (!seen) {
+        Lock jlock;
+        (void)Lock::try_acquire(build(root, current) + "/judge.lock", jlock);
         if (!good(root, current)) {
-            if (!(s = write_text(mark(root, current, "refused"), why + "\n")).ok()) return s;
+            if (!(s = write_text(mark(root, current, "refused"), why + "\n")).ok()) {
+                std::fprintf(stderr, "nexus core boot: refused mark write failed (%s); falling back\n", s.what.c_str());
+            }
             if (report(Step::judge, current, "spawn")) return stopped(Step::judge);
             return start_fallback("current " + current + " failed its first start: " + why);
         }
         if (report(Step::judge, current, "promote")) return stopped(Step::judge);
     }
-    if (!(s = promote(current)).ok()) return s;
+    if (!(s = promote(current)).ok()) {
+        std::fprintf(stderr, "nexus core boot: promote fallback failed (%s)\n", s.what.c_str());
+    }
     if (report(Step::promote, current)) return stopped(Step::promote);
     return process.running() ? finish(current) : Status{};
 }
@@ -315,7 +342,18 @@ int verb(const std::vector<std::string>& args) {
     const std::string word = n > 0 ? args[0] : "";
     Status s;
     if (word == "boot" && n == 2) {
+        Lock service_lock;
+        (void)durable_make_directory(args[1]);
+        (void)Lock::try_acquire(args[1] + "/service.lock", service_lock);
         for (;;) {
+            std::uint64_t lsz = 0;
+            if (file_size(args[1] + "/boot.log", lsz).ok() && lsz > (std::uint64_t(4) << 20)) {
+                std::string tail;
+                if (read_file(args[1] + "/boot.log", std::size_t(4) << 20, tail).ok()) {
+                    (void)durable_replace(args[1] + "/boot.log.old", tail.data(), tail.size());
+                }
+                (void)truncate_file(args[1] + "/boot.log", 0);
+            }
             ExitStatus ended;
             s = launch(args[1], system_clock(), LaunchOptions{}, ended);
             std::fprintf(stderr, "nexus core boot: %s\n", s.ok() ? ("the core ended: " + describe(ended)).c_str() : s.what.c_str());

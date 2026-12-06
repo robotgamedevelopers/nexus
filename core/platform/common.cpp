@@ -47,4 +47,31 @@ namespace internal {
 std::string temp_path(const std::string& path) { return path + ".tmp"; }
 
 }  // namespace internal
+Status EmergencyFdReserve::reserve(std::size_t count) {
+    target_ = count;
+    return replenish();
+}
+
+Status EmergencyFdReserve::replenish() {
+    while (fds_.size() < target_) {
+        Handle h;
+        Status s = internal::open_spare_handle(h);
+        if (!s.ok()) return s;
+        fds_.push_back(std::move(h));
+    }
+    while (fds_.size() > target_) fds_.pop_back();
+    return Status{};
+}
+
+void EmergencyFdReserve::clear() {
+    target_ = 0;
+    fds_.clear();
+}
+
+EmergencyFdReserve::ScopedLoan::ScopedLoan(EmergencyFdReserve& reserve, std::size_t need) : reserve_(reserve) {
+    for (std::size_t i = 0; i < need && !reserve_.fds_.empty(); ++i) reserve_.fds_.pop_back();
+}
+
+EmergencyFdReserve::ScopedLoan::~ScopedLoan() { (void)reserve_.replenish(); }
+
 }  // namespace nexus::core::platform

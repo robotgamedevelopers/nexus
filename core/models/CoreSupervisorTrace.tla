@@ -26,12 +26,24 @@ Step(r) ==
       [] r.op = "cand_crash_probation"    -> CandCrashProbation
       [] r.op = "cand_hb_stall"           -> CandHbStall
       [] r.op = "probation_hb_timeout"    -> ProbationHbTimeout
-      [] r.op = "frame_rollback"          -> FrameRollback
+      [] r.op = "frame_rollback"          -> IF phase = "restarting" /\ lgCrashes = 0
+                                             THEN UNCHANGED vars ELSE FrameRollback
       [] r.op = "lg_idle_crash"           -> LastGoodIdleCrash
-      [] r.op = "lg_crash"                -> RunningLgCrash
+      [] r.op = "lg_crash"                -> IF r.app # lastGood
+                                             THEN UNCHANGED vars ELSE RunningLgCrash
       [] r.op = "lg_restart_ready"        -> RestartLgReady
       [] r.op = "lg_restart_present"      -> FrameRestartPresent
-      [] r.op = "lg_restart_fail"         -> RestartLgFail
+      [] r.op = "lg_restart_fail"         -> IF r.app # lastGood
+                                             THEN UNCHANGED vars ELSE RestartLgFail
+      [] r.op = "ring_step_back"          -> IF phase = "rollbackpending"
+                                             THEN FrameRollback
+                                             ELSE /\ StepBackOrRescue(shun, failed, "none", presentedSurface)
+                                                  /\ lgAlive' = FALSE
+                                                  /\ UNCHANGED <<placedMem, placedDisk, placedSigned, promoted, probation,
+                                                                 cand, candCompat, candHello, candSelfCheck, candReady,
+                                                                 candHasSurface, candAlive, liveCands, candHbOk, probReady,
+                                                                 swapFromRunning, connUp, heldAlive, diskFull, ballast,
+                                                                 enospcBricked, crashes>>
       [] r.op = "power_loss"              -> PowerLoss
       [] OTHER                            -> FALSE
 

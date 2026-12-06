@@ -650,7 +650,7 @@ inline int64_t TableLebBytes( uint64_t v )
 // nothing rides.
 struct TableIds
 {
-    static const int32_t kCapacity = 40;
+    static const int32_t kCapacity = 44;
     static const int32_t kBuckets = 128;
 
     uint64_t ids[kCapacity];
@@ -1973,14 +1973,14 @@ inline const uint8_t kTableAnnounce[kTableAnnounceBytes] = {
     0x01,
     0x01,
     0x09,
-    0x09,
     0x13,
-    0x4e,
-    0xbb,
+    0xac,
+    0x76,
     0x66,
-    0x38,
-    0xed,
-    0x27,
+    0x17,
+    0xe3,
+    0xd6,
+    0x0e,
     0x02,
     0x0e,
     0x02,
@@ -6197,7 +6197,7 @@ inline bool TableRetainRecordHere( const TableRetain & retain, const uint8_t * r
 // derived from. An id inside a retained record takes its trailer entry from
 // the GENERATED table when it is here and from the CALLER's list otherwise, so
 // no retained id ever enters the generated table and no id is written twice.
-static const int32_t kTableRetainKnownIds = 40;
+static const int32_t kTableRetainKnownIds = 44;
 // INLINE, not static: TableRetainNameable below is an inline function
 // and odr-uses this array, so it must name ONE entity across every unit
 // that includes this header rather than a per-unit copy - the same rule
@@ -6209,6 +6209,7 @@ inline const uint64_t kTableRetainKnown[kTableRetainKnownIds] = {
     0x0bd3d4cba9c10d53ull,
     0x28475f88f42fd020ull,
     0x2f2ec0474f1c4fe4ull,
+    0x3b70c0b4d2612c77ull,
     0x3bf8fbbad1587cddull,
     0x3c9b6837af9bc6ebull,
     0x41fdbf81bf00fdc1ull,
@@ -6225,6 +6226,7 @@ inline const uint64_t kTableRetainKnown[kTableRetainKnownIds] = {
     0x77af701956600122ull,
     0x792590b9f2859eadull,
     0x7e22c04b62d39d6eull,
+    0x8a3bc2486c434ef5ull,
     0x8faec580ac917c70ull,
     0x9629d8ffa87f53b7ull,
     0xb1e5e28e4479a274ull,
@@ -6240,8 +6242,10 @@ inline const uint64_t kTableRetainKnown[kTableRetainKnownIds] = {
     0xec6acfc6ed744a0bull,
     0xef9c96d721673243ull,
     0xf43db0a8af8e03d3ull,
+    0xf495d96b0c0bb4f2ull,
     0xfa766f1630faaf37ull,
     0xfc9697d1196e6ba6ull,
+    0xfd99bdaf556fdb8bull,
     0xffffffffffffffffull,
 };
 
@@ -8239,7 +8243,7 @@ namespace nexuscorerecordnext {
 // PROTOCOL ID is the type wire's and nothing else, and the BUILD VERSION is
 // what everything cooked or blocked is keyed by. A table edit moves this and
 // never the protocol id; a type edit moves both.
-static const uint64_t BuildVersion = 0x27ed3866bb4e1309ull;
+static const uint64_t BuildVersion = 0x0ed6e3176676ac13ull;
 
 } // namespace nexuscorerecordnext
 
@@ -8601,6 +8605,10 @@ struct CoreRecord
     TableList<HeldProcess> held_processes; // HeldProcess: the element array, empty until an Add
     bool has_handover = false;
     TableRef handover; // *bytes — a byte buffer at its used size, null until assigned
+    TableList<BuildInfo> good_ring; // BuildInfo: the element array, empty until an Add
+    TableRef rescue_build; // *string — a byte buffer at its used size, null until assigned
+    TableRef rescue_reason; // *string — a byte buffer at its used size, null until assigned
+    uint64_t next_frame_seq = 0;
     uint64_t epoch = 0;
     TableRef extra_label; // *string — a byte buffer at its used size, null until assigned
 };
@@ -8667,6 +8675,12 @@ inline void CoreRecordReset( CoreRecord & value )
     value.held_processes.padding = 0;
     value.has_handover = false;
     value.handover.value = 0; // *bytes — null
+    value.good_ring.elements.value = 0; // BuildInfo: empty
+    value.good_ring.count = 0;
+    value.good_ring.padding = 0;
+    value.rescue_build.value = 0; // *string — null
+    value.rescue_reason.value = 0; // *string — null
+    value.next_frame_seq = 0;
     value.epoch = 0;
     value.extra_label.value = 0; // *string — null
 }
@@ -8858,10 +8872,10 @@ inline int64_t BuildInfoMeasureBody( const Ctx & ctx, const TableNumbering & num
             bytes += TableLebBytes( ids.ref_at( 1, 0x03c52d0debd70676ull ) ) + 1 + TableLebBytes( index_path );
         }
     }
-    if ( value.iface_major != 0 ) { bytes += TableLebBytes( ids.ref_at( 33, 0xe7294d41f6b1fe2bull ) ) + 1 + 4; } // iface_major
-    if ( value.iface_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 23, 0x9629d8ffa87f53b7ull ) ) + 1 + 4; } // iface_minor
-    if ( value.store_version != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x42dacef01d0324bdull ) ) + 1 + 8; } // store_version
-    if ( value.min_store_version != 0 ) { bytes += TableLebBytes( ids.ref_at( 28, 0xc8d458f11298dedeull ) ) + 1 + 8; } // min_store_version
+    if ( value.iface_major != 0 ) { bytes += TableLebBytes( ids.ref_at( 35, 0xe7294d41f6b1fe2bull ) ) + 1 + 4; } // iface_major
+    if ( value.iface_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 25, 0x9629d8ffa87f53b7ull ) ) + 1 + 4; } // iface_minor
+    if ( value.store_version != 0 ) { bytes += TableLebBytes( ids.ref_at( 10, 0x42dacef01d0324bdull ) ) + 1 + 8; } // store_version
+    if ( value.min_store_version != 0 ) { bytes += TableLebBytes( ids.ref_at( 30, 0xc8d458f11298dedeull ) ) + 1 + 8; } // min_store_version
     {
         const TableBlob * blob_note = TableBlobAt( ctx, value.note ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -8872,7 +8886,7 @@ inline int64_t BuildInfoMeasureBody( const Ctx & ctx, const TableNumbering & num
         {
             uint64_t index_note = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_note, index_note ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 6, 0x3bf8fbbad1587cddull ) ) + 1 + TableLebBytes( index_note );
+            bytes += TableLebBytes( ids.ref_at( 7, 0x3bf8fbbad1587cddull ) ) + 1 + TableLebBytes( index_note );
         }
     }
     return bytes;
@@ -8905,22 +8919,22 @@ inline bool BuildInfoSaveBodyFields( const Ctx & ctx, const TableNumbering & num
     }
     if ( value.iface_major != 0 )
     {
-        w.header( ids.ref_at( 33, 0xe7294d41f6b1fe2bull ), 8 ); // iface_major
+        w.header( ids.ref_at( 35, 0xe7294d41f6b1fe2bull ), 8 ); // iface_major
         w.put32( uint32_t( value.iface_major ) );
     }
     if ( value.iface_minor != 0 )
     {
-        w.header( ids.ref_at( 23, 0x9629d8ffa87f53b7ull ), 8 ); // iface_minor
+        w.header( ids.ref_at( 25, 0x9629d8ffa87f53b7ull ), 8 ); // iface_minor
         w.put32( uint32_t( value.iface_minor ) );
     }
     if ( value.store_version != 0 )
     {
-        w.header( ids.ref_at( 9, 0x42dacef01d0324bdull ), 9 ); // store_version
+        w.header( ids.ref_at( 10, 0x42dacef01d0324bdull ), 9 ); // store_version
         w.put64( uint64_t( value.store_version ) );
     }
     if ( value.min_store_version != 0 )
     {
-        w.header( ids.ref_at( 28, 0xc8d458f11298dedeull ), 9 ); // min_store_version
+        w.header( ids.ref_at( 30, 0xc8d458f11298dedeull ), 9 ); // min_store_version
         w.put64( uint64_t( value.min_store_version ) );
     }
     {
@@ -8929,7 +8943,7 @@ inline bool BuildInfoSaveBodyFields( const Ctx & ctx, const TableNumbering & num
         {
             uint64_t index_note = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_note, index_note ) ) { return false; }
-            w.header( ids.ref_at( 6, 0x3bf8fbbad1587cddull ), 17 ); // note — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 7, 0x3bf8fbbad1587cddull ), 17 ); // note — a NODE INDEX into the flat node table
             w.putleb( index_note );
         }
     }
@@ -9281,11 +9295,11 @@ inline int64_t ShunEntryMeasureBody( const Ctx & ctx, const TableNumbering & num
         {
             uint64_t index_reason = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_reason, index_reason ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 16, 0x65e8d7f3474f2639ull ) ) + 1 + TableLebBytes( index_reason );
+            bytes += TableLebBytes( ids.ref_at( 17, 0x65e8d7f3474f2639ull ) ) + 1 + TableLebBytes( index_reason );
         }
     }
-    if ( value.at_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 8, 0x41fdbf81bf00fdc1ull ) ) + 1 + 8; } // at_ms
-    if ( value.count != 0 ) { bytes += TableLebBytes( ids.ref_at( 24, 0xb1e5e28e4479a274ull ) ) + 1 + 4; } // count
+    if ( value.at_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x41fdbf81bf00fdc1ull ) ) + 1 + 8; } // at_ms
+    if ( value.count != 0 ) { bytes += TableLebBytes( ids.ref_at( 26, 0xb1e5e28e4479a274ull ) ) + 1 + 4; } // count
     if ( value.exit_code != 0 ) { bytes += TableLebBytes( ids.ref_at( 3, 0x0bd3d4cba9c10d53ull ) ) + 1 + 4; } // exit_code
     return bytes;
 }
@@ -9311,18 +9325,18 @@ inline bool ShunEntrySaveBodyFields( const Ctx & ctx, const TableNumbering & num
         {
             uint64_t index_reason = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_reason, index_reason ) ) { return false; }
-            w.header( ids.ref_at( 16, 0x65e8d7f3474f2639ull ), 17 ); // reason — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 17, 0x65e8d7f3474f2639ull ), 17 ); // reason — a NODE INDEX into the flat node table
             w.putleb( index_reason );
         }
     }
     if ( value.at_ms != 0 )
     {
-        w.header( ids.ref_at( 8, 0x41fdbf81bf00fdc1ull ), 5 ); // at_ms
+        w.header( ids.ref_at( 9, 0x41fdbf81bf00fdc1ull ), 5 ); // at_ms
         w.put64( uint64_t( value.at_ms ) );
     }
     if ( value.count != 0 )
     {
-        w.header( ids.ref_at( 24, 0xb1e5e28e4479a274ull ), 8 ); // count
+        w.header( ids.ref_at( 26, 0xb1e5e28e4479a274ull ), 8 ); // count
         w.put32( uint32_t( value.count ) );
     }
     if ( value.exit_code != 0 )
@@ -9587,17 +9601,17 @@ inline int64_t ProbationStateMeasureBody( const Ctx & ctx, const TableNumbering 
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.active != false ) { bytes += TableLebBytes( ids.ref_at( 15, 0x6580790b036f0c6full ) ) + 1 + 1; } // active
+    if ( value.active != false ) { bytes += TableLebBytes( ids.ref_at( 16, 0x6580790b036f0c6full ) ) + 1 + 1; } // active
     {
         const int32_t mark_candidate = ids.count;
-        const uint64_t ref_candidate = ids.ref_at( 26, 0xbd95e2529e216f1aull );
+        const uint64_t ref_candidate = ids.ref_at( 28, 0xbd95e2529e216f1aull );
         const int64_t body_candidate = BuildInfoMeasureBody( ctx, numbering, ids, value.candidate );
         if ( body_candidate < 0 ) { return -1; }
         if ( body_candidate > 1 ) { bytes += TableLebBytes( ref_candidate ) + 1 + TableLebBytes( (uint64_t) ( body_candidate ) ) + ( body_candidate ); } // candidate
         else { ids.truncate( mark_candidate ); } // an all-default nested table elides, and costs no entry
     }
-    if ( value.started_at_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 25, 0xb8a6375fa23616e3ull ) ) + 1 + 8; } // started_at_ms
-    if ( value.deadline_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 21, 0x7e22c04b62d39d6eull ) ) + 1 + 8; } // deadline_ms
+    if ( value.started_at_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 27, 0xb8a6375fa23616e3ull ) ) + 1 + 8; } // started_at_ms
+    if ( value.deadline_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 22, 0x7e22c04b62d39d6eull ) ) + 1 + 8; } // deadline_ms
     {
         const TableBlob * blob_previous_last_good = TableBlobAt( ctx, value.previous_last_good ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -9608,10 +9622,10 @@ inline int64_t ProbationStateMeasureBody( const Ctx & ctx, const TableNumbering 
         {
             uint64_t index_previous_last_good = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_previous_last_good, index_previous_last_good ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 34, 0xec6acfc6ed744a0bull ) ) + 1 + TableLebBytes( index_previous_last_good );
+            bytes += TableLebBytes( ids.ref_at( 36, 0xec6acfc6ed744a0bull ) ) + 1 + TableLebBytes( index_previous_last_good );
         }
     }
-    if ( value.restart_count != 0 ) { bytes += TableLebBytes( ids.ref_at( 22, 0x8faec580ac917c70ull ) ) + 1 + 4; } // restart_count
+    if ( value.restart_count != 0 ) { bytes += TableLebBytes( ids.ref_at( 24, 0x8faec580ac917c70ull ) ) + 1 + 4; } // restart_count
     return bytes;
 }
 
@@ -9622,12 +9636,12 @@ inline bool ProbationStateSaveBodyFields( const Ctx & ctx, const TableNumbering 
     (void) numbering;
     if ( value.active != false )
     {
-        w.header( ids.ref_at( 15, 0x6580790b036f0c6full ), 1 ); // active
+        w.header( ids.ref_at( 16, 0x6580790b036f0c6full ), 1 ); // active
         w.put8( value.active ? 1 : 0 );
     }
     {
         const int32_t mark_candidate = ids.count;
-        const uint64_t ref_candidate = ids.ref_at( 26, 0xbd95e2529e216f1aull );
+        const uint64_t ref_candidate = ids.ref_at( 28, 0xbd95e2529e216f1aull );
         const int64_t body_candidate = BuildInfoMeasureBody( ctx, numbering, ids, value.candidate );
         if ( body_candidate < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_candidate > 1 ) // all-default nested elides
@@ -9640,12 +9654,12 @@ inline bool ProbationStateSaveBodyFields( const Ctx & ctx, const TableNumbering 
     }
     if ( value.started_at_ms != 0 )
     {
-        w.header( ids.ref_at( 25, 0xb8a6375fa23616e3ull ), 5 ); // started_at_ms
+        w.header( ids.ref_at( 27, 0xb8a6375fa23616e3ull ), 5 ); // started_at_ms
         w.put64( uint64_t( value.started_at_ms ) );
     }
     if ( value.deadline_ms != 0 )
     {
-        w.header( ids.ref_at( 21, 0x7e22c04b62d39d6eull ), 5 ); // deadline_ms
+        w.header( ids.ref_at( 22, 0x7e22c04b62d39d6eull ), 5 ); // deadline_ms
         w.put64( uint64_t( value.deadline_ms ) );
     }
     {
@@ -9654,13 +9668,13 @@ inline bool ProbationStateSaveBodyFields( const Ctx & ctx, const TableNumbering 
         {
             uint64_t index_previous_last_good = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_previous_last_good, index_previous_last_good ) ) { return false; }
-            w.header( ids.ref_at( 34, 0xec6acfc6ed744a0bull ), 17 ); // previous_last_good — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 36, 0xec6acfc6ed744a0bull ), 17 ); // previous_last_good — a NODE INDEX into the flat node table
             w.putleb( index_previous_last_good );
         }
     }
     if ( value.restart_count != 0 )
     {
-        w.header( ids.ref_at( 22, 0x8faec580ac917c70ull ), 8 ); // restart_count
+        w.header( ids.ref_at( 24, 0x8faec580ac917c70ull ), 8 ); // restart_count
         w.put32( uint32_t( value.restart_count ) );
     }
     return !w.overflow;
@@ -9975,12 +9989,12 @@ inline int64_t HeldProcessMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_kind = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_kind, index_kind ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 35, 0xef9c96d721673243ull ) ) + 1 + TableLebBytes( index_kind );
+            bytes += TableLebBytes( ids.ref_at( 37, 0xef9c96d721673243ull ) ) + 1 + TableLebBytes( index_kind );
         }
     }
-    if ( value.pid != 0 ) { bytes += TableLebBytes( ids.ref_at( 19, 0x77af701956600122ull ) ) + 1 + 8; } // pid
-    if ( value.start_token != 0 ) { bytes += TableLebBytes( ids.ref_at( 13, 0x5d3c2f218c43fbf5ull ) ) + 1 + 8; } // start_token
-    if ( value.generation != 0 ) { bytes += TableLebBytes( ids.ref_at( 32, 0xe700a2848d46a857ull ) ) + 1 + 8; } // generation
+    if ( value.pid != 0 ) { bytes += TableLebBytes( ids.ref_at( 20, 0x77af701956600122ull ) ) + 1 + 8; } // pid
+    if ( value.start_token != 0 ) { bytes += TableLebBytes( ids.ref_at( 14, 0x5d3c2f218c43fbf5ull ) ) + 1 + 8; } // start_token
+    if ( value.generation != 0 ) { bytes += TableLebBytes( ids.ref_at( 34, 0xe700a2848d46a857ull ) ) + 1 + 8; } // generation
     {
         const TableBlob * blob_tag = TableBlobAt( ctx, value.tag ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -9991,7 +10005,7 @@ inline int64_t HeldProcessMeasureBody( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_tag = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_tag, index_tag ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 12, 0x56d7ab194448a4f3ull ) ) + 1 + TableLebBytes( index_tag );
+            bytes += TableLebBytes( ids.ref_at( 13, 0x56d7ab194448a4f3ull ) ) + 1 + TableLebBytes( index_tag );
         }
     }
     {
@@ -10007,7 +10021,7 @@ inline int64_t HeldProcessMeasureBody( const Ctx & ctx, const TableNumbering & n
             bytes += TableLebBytes( ids.ref_at( 4, 0x28475f88f42fd020ull ) ) + 1 + TableLebBytes( index_metadata );
         }
     }
-    if ( value.restarts != 0 ) { bytes += TableLebBytes( ids.ref_at( 20, 0x792590b9f2859eadull ) ) + 1 + 4; } // restarts
+    if ( value.restarts != 0 ) { bytes += TableLebBytes( ids.ref_at( 21, 0x792590b9f2859eadull ) ) + 1 + 4; } // restarts
     return bytes;
 }
 
@@ -10032,23 +10046,23 @@ inline bool HeldProcessSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_kind = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_kind, index_kind ) ) { return false; }
-            w.header( ids.ref_at( 35, 0xef9c96d721673243ull ), 17 ); // kind — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 37, 0xef9c96d721673243ull ), 17 ); // kind — a NODE INDEX into the flat node table
             w.putleb( index_kind );
         }
     }
     if ( value.pid != 0 )
     {
-        w.header( ids.ref_at( 19, 0x77af701956600122ull ), 9 ); // pid
+        w.header( ids.ref_at( 20, 0x77af701956600122ull ), 9 ); // pid
         w.put64( uint64_t( value.pid ) );
     }
     if ( value.start_token != 0 )
     {
-        w.header( ids.ref_at( 13, 0x5d3c2f218c43fbf5ull ), 9 ); // start_token
+        w.header( ids.ref_at( 14, 0x5d3c2f218c43fbf5ull ), 9 ); // start_token
         w.put64( uint64_t( value.start_token ) );
     }
     if ( value.generation != 0 )
     {
-        w.header( ids.ref_at( 32, 0xe700a2848d46a857ull ), 9 ); // generation
+        w.header( ids.ref_at( 34, 0xe700a2848d46a857ull ), 9 ); // generation
         w.put64( uint64_t( value.generation ) );
     }
     {
@@ -10057,7 +10071,7 @@ inline bool HeldProcessSaveBodyFields( const Ctx & ctx, const TableNumbering & n
         {
             uint64_t index_tag = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_tag, index_tag ) ) { return false; }
-            w.header( ids.ref_at( 12, 0x56d7ab194448a4f3ull ), 17 ); // tag — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 13, 0x56d7ab194448a4f3ull ), 17 ); // tag — a NODE INDEX into the flat node table
             w.putleb( index_tag );
         }
     }
@@ -10073,7 +10087,7 @@ inline bool HeldProcessSaveBodyFields( const Ctx & ctx, const TableNumbering & n
     }
     if ( value.restarts != 0 )
     {
-        w.header( ids.ref_at( 20, 0x792590b9f2859eadull ), 8 ); // restarts
+        w.header( ids.ref_at( 21, 0x792590b9f2859eadull ), 8 ); // restarts
         w.put32( uint32_t( value.restarts ) );
     }
     return !w.overflow;
@@ -10432,7 +10446,7 @@ inline int64_t CoreRecordMeasureBody( const Ctx & ctx, const TableNumbering & nu
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
     {
         const int32_t mark_last_good = ids.count;
-        const uint64_t ref_last_good = ids.ref_at( 14, 0x5e18512b8a1d9b9bull );
+        const uint64_t ref_last_good = ids.ref_at( 15, 0x5e18512b8a1d9b9bull );
         const int64_t body_last_good = BuildInfoMeasureBody( ctx, numbering, ids, value.last_good );
         if ( body_last_good < 0 ) { return -1; }
         if ( body_last_good > 1 ) { bytes += TableLebBytes( ref_last_good ) + 1 + TableLebBytes( (uint64_t) ( body_last_good ) ) + ( body_last_good ); } // last_good
@@ -10444,7 +10458,7 @@ inline int64_t CoreRecordMeasureBody( const Ctx & ctx, const TableNumbering & nu
         if ( !cursor_shun.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_shun.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_shun = ids.ref_at( 11, 0x46c77818e27bf42dull );
+            const uint64_t ref_shun = ids.ref_at( 12, 0x46c77818e27bf42dull );
             int64_t body_shun = 0;
             body_shun += 1 + TableLebBytes( (uint64_t) ( cursor_shun.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_shun = 0; elem_i_shun < cursor_shun.count; elem_i_shun++ )
@@ -10458,7 +10472,7 @@ inline int64_t CoreRecordMeasureBody( const Ctx & ctx, const TableNumbering & nu
     }
     {
         const int32_t mark_probation = ids.count;
-        const uint64_t ref_probation = ids.ref_at( 30, 0xce9f344d1741827full );
+        const uint64_t ref_probation = ids.ref_at( 32, 0xce9f344d1741827full );
         const int64_t body_probation = ProbationStateMeasureBody( ctx, numbering, ids, value.probation );
         if ( body_probation < 0 ) { return -1; }
         if ( body_probation > 1 ) { bytes += TableLebBytes( ref_probation ) + 1 + TableLebBytes( (uint64_t) ( body_probation ) ) + ( body_probation ); } // probation
@@ -10470,7 +10484,7 @@ inline int64_t CoreRecordMeasureBody( const Ctx & ctx, const TableNumbering & nu
         if ( !cursor_held_processes.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_held_processes.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_held_processes = ids.ref_at( 27, 0xc4f62bfaa3aa87ecull );
+            const uint64_t ref_held_processes = ids.ref_at( 29, 0xc4f62bfaa3aa87ecull );
             int64_t body_held_processes = 0;
             body_held_processes += 1 + TableLebBytes( (uint64_t) ( cursor_held_processes.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_held_processes = 0; elem_i_held_processes < cursor_held_processes.count; elem_i_held_processes++ )
@@ -10493,10 +10507,55 @@ inline int64_t CoreRecordMeasureBody( const Ctx & ctx, const TableNumbering & nu
         {
             uint64_t index_handover = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_handover, index_handover ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 31, 0xd97e65c7c952bd0aull ) ) + 1 + TableLebBytes( index_handover );
+            bytes += TableLebBytes( ids.ref_at( 33, 0xd97e65c7c952bd0aull ) ) + 1 + TableLebBytes( index_handover );
         }
     }
-    if ( value.epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 38, 0xfc9697d1196e6ba6ull ) ) + 1 + 8; } // epoch
+    {
+        // good_ring: a kind 14 array of kind 13 elements, INDEX order (§2.9)
+        TableListCursor<BuildInfo> cursor_good_ring = TableListElements( ctx, value.good_ring );
+        if ( !cursor_good_ring.ok ) { return -1; } // the slot and the head disagree
+        if ( cursor_good_ring.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
+        {
+            const uint64_t ref_good_ring = ids.ref_at( 42, 0xfd99bdaf556fdb8bull );
+            int64_t body_good_ring = 0;
+            body_good_ring += 1 + TableLebBytes( (uint64_t) ( cursor_good_ring.count ) ); // the element kind byte and the count
+            for ( int32_t elem_i_good_ring = 0; elem_i_good_ring < cursor_good_ring.count; elem_i_good_ring++ )
+            {
+                const int64_t elem_bytes_good_ring = BuildInfoMeasureBody( ctx, numbering, ids, cursor_good_ring[elem_i_good_ring] );
+                if ( elem_bytes_good_ring < 0 ) { return -1; }
+                body_good_ring += TableLebBytes( (uint64_t) ( elem_bytes_good_ring ) ) + ( elem_bytes_good_ring );
+            }
+            bytes += TableLebBytes( ref_good_ring ) + 1 + TableLebBytes( (uint64_t) ( body_good_ring ) ) + ( body_good_ring );
+        }
+    }
+    {
+        const TableBlob * blob_rescue_build = TableBlobAt( ctx, value.rescue_build ); // *string
+        // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
+        // §3.1): the header and the index here, the bytes themselves as a
+        // record in the node table. Null is elided and a non-null blob always
+        // rides, even at length zero — null and empty are two values.
+        if ( blob_rescue_build != NULL )
+        {
+            uint64_t index_rescue_build = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_rescue_build, index_rescue_build ) ) { return -1; }
+            bytes += TableLebBytes( ids.ref_at( 6, 0x3b70c0b4d2612c77ull ) ) + 1 + TableLebBytes( index_rescue_build );
+        }
+    }
+    {
+        const TableBlob * blob_rescue_reason = TableBlobAt( ctx, value.rescue_reason ); // *string
+        // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
+        // §3.1): the header and the index here, the bytes themselves as a
+        // record in the node table. Null is elided and a non-null blob always
+        // rides, even at length zero — null and empty are two values.
+        if ( blob_rescue_reason != NULL )
+        {
+            uint64_t index_rescue_reason = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_rescue_reason, index_rescue_reason ) ) { return -1; }
+            bytes += TableLebBytes( ids.ref_at( 23, 0x8a3bc2486c434ef5ull ) ) + 1 + TableLebBytes( index_rescue_reason );
+        }
+    }
+    if ( value.next_frame_seq != 0 ) { bytes += TableLebBytes( ids.ref_at( 39, 0xf495d96b0c0bb4f2ull ) ) + 1 + 8; } // next_frame_seq
+    if ( value.epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 41, 0xfc9697d1196e6ba6ull ) ) + 1 + 8; } // epoch
     {
         const TableBlob * blob_extra_label = TableBlobAt( ctx, value.extra_label ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -10507,7 +10566,7 @@ inline int64_t CoreRecordMeasureBody( const Ctx & ctx, const TableNumbering & nu
         {
             uint64_t index_extra_label = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_extra_label, index_extra_label ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 29, 0xccc72050c05593f8ull ) ) + 1 + TableLebBytes( index_extra_label );
+            bytes += TableLebBytes( ids.ref_at( 31, 0xccc72050c05593f8ull ) ) + 1 + TableLebBytes( index_extra_label );
         }
     }
     return bytes;
@@ -10520,7 +10579,7 @@ inline bool CoreRecordSaveBodyFields( const Ctx & ctx, const TableNumbering & nu
     (void) numbering;
     {
         const int32_t mark_last_good = ids.count;
-        const uint64_t ref_last_good = ids.ref_at( 14, 0x5e18512b8a1d9b9bull );
+        const uint64_t ref_last_good = ids.ref_at( 15, 0x5e18512b8a1d9b9bull );
         const int64_t body_last_good = BuildInfoMeasureBody( ctx, numbering, ids, value.last_good );
         if ( body_last_good < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_last_good > 1 ) // all-default nested elides
@@ -10536,7 +10595,7 @@ inline bool CoreRecordSaveBodyFields( const Ctx & ctx, const TableNumbering & nu
         if ( !cursor_shun.ok ) { return false; }
         if ( cursor_shun.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_shun = ids.ref_at( 11, 0x46c77818e27bf42dull );
+            const uint64_t ref_shun = ids.ref_at( 12, 0x46c77818e27bf42dull );
             int64_t body_shun = 0;
             // shun: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -10567,7 +10626,7 @@ inline bool CoreRecordSaveBodyFields( const Ctx & ctx, const TableNumbering & nu
     }
     {
         const int32_t mark_probation = ids.count;
-        const uint64_t ref_probation = ids.ref_at( 30, 0xce9f344d1741827full );
+        const uint64_t ref_probation = ids.ref_at( 32, 0xce9f344d1741827full );
         const int64_t body_probation = ProbationStateMeasureBody( ctx, numbering, ids, value.probation );
         if ( body_probation < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_probation > 1 ) // all-default nested elides
@@ -10583,7 +10642,7 @@ inline bool CoreRecordSaveBodyFields( const Ctx & ctx, const TableNumbering & nu
         if ( !cursor_held_processes.ok ) { return false; }
         if ( cursor_held_processes.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_held_processes = ids.ref_at( 27, 0xc4f62bfaa3aa87ecull );
+            const uint64_t ref_held_processes = ids.ref_at( 29, 0xc4f62bfaa3aa87ecull );
             int64_t body_held_processes = 0;
             // held_processes: the sizing loop's per-element lengths, kept for the write loop
             // below — the element's own length prefix is the number the parent's
@@ -10623,13 +10682,72 @@ inline bool CoreRecordSaveBodyFields( const Ctx & ctx, const TableNumbering & nu
         {
             uint64_t index_handover = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_handover, index_handover ) ) { return false; }
-            w.header( ids.ref_at( 31, 0xd97e65c7c952bd0aull ), 17 ); // handover — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 33, 0xd97e65c7c952bd0aull ), 17 ); // handover — a NODE INDEX into the flat node table
             w.putleb( index_handover );
         }
     }
+    {
+        TableListCursor<BuildInfo> cursor_good_ring = TableListElements( ctx, value.good_ring ); // good_ring
+        if ( !cursor_good_ring.ok ) { return false; }
+        if ( cursor_good_ring.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
+        {
+            const uint64_t ref_good_ring = ids.ref_at( 42, 0xfd99bdaf556fdb8bull );
+            int64_t body_good_ring = 0;
+            // good_ring: the sizing loop's per-element lengths, kept for the write loop
+            // below — the element's own length prefix is the number the parent's
+            // body length was built from, so measuring it twice can only agree.
+            int64_t elem_cache_good_ring[64];
+            body_good_ring += 1 + TableLebBytes( (uint64_t) ( cursor_good_ring.count ) ); // the element kind byte and the count
+            for ( int32_t elem_i_good_ring = 0; elem_i_good_ring < cursor_good_ring.count; elem_i_good_ring++ )
+            {
+                const int64_t elem_bytes_good_ring = BuildInfoMeasureBody( ctx, numbering, ids, cursor_good_ring[elem_i_good_ring] );
+                if ( elem_bytes_good_ring < 0 ) { return false; }
+                if ( elem_i_good_ring < 64 ) { elem_cache_good_ring[elem_i_good_ring] = elem_bytes_good_ring; }
+                body_good_ring += TableLebBytes( (uint64_t) ( elem_bytes_good_ring ) ) + ( elem_bytes_good_ring );
+            }
+            w.header( ref_good_ring, 14 );
+            w.putleb( (uint64_t) body_good_ring ); // good_ring
+            w.put8( 13 );
+            w.putleb( (uint64_t) ( cursor_good_ring.count ) );
+            for ( int32_t elem_i_good_ring = 0; elem_i_good_ring < cursor_good_ring.count; elem_i_good_ring++ )
+            {
+                {
+                    const int64_t elem_len_good_ring = elem_i_good_ring < 64 ? elem_cache_good_ring[elem_i_good_ring] : BuildInfoMeasureBody( ctx, numbering, ids, cursor_good_ring[elem_i_good_ring] );
+                    if ( elem_len_good_ring < 0 ) return false;
+                    w.putleb( (uint64_t) elem_len_good_ring );
+                    if ( !BuildInfoSaveBody( ctx, numbering, w, ids, cursor_good_ring[elem_i_good_ring] ) ) return false;
+                }
+            }
+        }
+    }
+    {
+        const TableBlob * blob_rescue_build = TableBlobAt( ctx, value.rescue_build ); // *string
+        if ( blob_rescue_build != NULL )
+        {
+            uint64_t index_rescue_build = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_rescue_build, index_rescue_build ) ) { return false; }
+            w.header( ids.ref_at( 6, 0x3b70c0b4d2612c77ull ), 17 ); // rescue_build — a NODE INDEX into the flat node table
+            w.putleb( index_rescue_build );
+        }
+    }
+    {
+        const TableBlob * blob_rescue_reason = TableBlobAt( ctx, value.rescue_reason ); // *string
+        if ( blob_rescue_reason != NULL )
+        {
+            uint64_t index_rescue_reason = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_rescue_reason, index_rescue_reason ) ) { return false; }
+            w.header( ids.ref_at( 23, 0x8a3bc2486c434ef5ull ), 17 ); // rescue_reason — a NODE INDEX into the flat node table
+            w.putleb( index_rescue_reason );
+        }
+    }
+    if ( value.next_frame_seq != 0 )
+    {
+        w.header( ids.ref_at( 39, 0xf495d96b0c0bb4f2ull ), 9 ); // next_frame_seq
+        w.put64( uint64_t( value.next_frame_seq ) );
+    }
     if ( value.epoch != 0 )
     {
-        w.header( ids.ref_at( 38, 0xfc9697d1196e6ba6ull ), 9 ); // epoch
+        w.header( ids.ref_at( 41, 0xfc9697d1196e6ba6ull ), 9 ); // epoch
         w.put64( uint64_t( value.epoch ) );
     }
     {
@@ -10638,7 +10756,7 @@ inline bool CoreRecordSaveBodyFields( const Ctx & ctx, const TableNumbering & nu
         {
             uint64_t index_extra_label = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_extra_label, index_extra_label ) ) { return false; }
-            w.header( ids.ref_at( 29, 0xccc72050c05593f8ull ), 17 ); // extra_label — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 31, 0xccc72050c05593f8ull ), 17 ); // extra_label — a NODE INDEX into the flat node table
             w.putleb( index_extra_label );
         }
     }
@@ -11049,6 +11167,218 @@ inline bool CoreRecordLoadBody( TableReader & r, const TableNodeMap & nodes, Cor
                 }
                 break;
             }
+            case 0xfd99bdaf556fdb8bull: // good_ring
+            {
+                if ( kind != 14 )
+                {
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                uint64_t body_len = 0;
+                if ( !r.getleb( body_len ) || !r.room( body_len ) )
+                {
+                    r.report->damaged = true;
+                    return false;
+                }
+                int64_t body_end = r.offset + (int64_t) body_len;
+                // A BODY TOO SHORT FOR ITS OWN HEADER is INERT (§4): the field keeps
+                // the value it has, no counter is raised, and the walk continues past L.
+                if ( body_len >= 2 )
+                {
+                    uint8_t elem_kind = r.get8();
+                    uint64_t count = 0;
+                    const bool counted_ok = r.getleb( count );
+                    if ( !counted_ok ) { r.report->damaged = true; }
+                    // AN ELEMENT KIND THAT DISAGREES with the reader's declaration is §3's
+                    // element-kind rule: the field reads EMPTY and one kind_mismatch counts
+                    else if ( elem_kind != 13 )
+                    {
+                        r.report->refused = true;
+                        r.report->refuse_reason = kind_mismatch;
+                        r.offset = body_end;
+                        break;
+                    }
+                    else
+                    {
+                        // THE COUNT IS THE DATA'S (§2.9): there is no bound, so out_of_range
+                        // cannot fire on it. A count above the int32 storage cap is the
+                        // fill's refusal, and it moves no counter, the widening included.
+                        TableListFill<BuildInfo> fill = TableListFillBegin( nodes, value.good_ring, count );
+                        if ( fill.refused )
+                        {
+                            nodes.refused = true;
+                            return false;
+                        }
+                        if ( !fill.ok )
+                        {
+                            r.report->damaged = true;
+                            r.offset = body_end;
+                            break;
+                        }
+                        // elements are BOUNDED by the field body: a count the length cannot
+                        // cover is damage, flags malformed, and the load is discarded
+                        // whole (§4)
+                        TableReader sub( r.buffer + r.offset, body_end - r.offset, r.report, r.ids );
+                        bool elements_consumed = true;
+                        for ( uint64_t i = 0; i < count; i++ )
+                        {
+                            BuildInfo * slot = TableListFillNext( fill );
+                            if ( slot == NULL )
+                            {
+                                if ( fill.worker != NULL )
+                                {
+                                    nodes.refused = true;
+                                    return false;
+                                }
+                                r.report->damaged = true;
+                                elements_consumed = false;
+                                break;
+                            } // the arena could not carve
+                            bool landed = false;
+                            do
+                            {
+                                uint64_t elem_len_good_ring = 0;
+                                if ( !sub.getleb( elem_len_good_ring ) || !sub.room( elem_len_good_ring ) )
+                                {
+                                    r.report->damaged = true;
+                                    break;
+                                }
+                                {
+                                    TableReader elem_good_ring( sub.buffer + sub.offset, (int64_t) elem_len_good_ring, r.report, r.ids );
+                                    BuildInfoLoadBody( elem_good_ring, nodes, ( *slot ) );
+                                    if ( nodes.refused ) { return false; }
+                                    if ( elem_good_ring.offset != elem_good_ring.size )
+                                    {
+                                        r.report->damaged = true;
+                                        BuildInfoReset( ( *slot ) );
+                                    }
+                                }
+                                sub.offset += (int64_t) elem_len_good_ring;
+                                landed = true;
+                            } while ( 0 );
+                            if ( !landed )
+                            {
+                                TableListFillDrop( fill );
+                                elements_consumed = false;
+                                break;
+                            } // the element's own framing gave out before it decoded
+                        }
+                        TableListFillEnd( fill );
+                        // EVERY BYTE OF THE L IS AN ELEMENT'S (§2.9, §4): bytes left
+                        // inside the array frame after the count's elements are damage.
+                        // A narrower element kind that does not fill the frame the writer
+                        // sized is this case, and damage discards the load.
+                        if ( elements_consumed && sub.offset != sub.size ) { r.report->damaged = true; }
+                    }
+                }
+                r.offset = body_end; // the cursor closes the L (§4)
+                break;
+            }
+            case 0x3b70c0b4d2612c77ull: // rescue_build
+            {
+                if ( kind != 17 )
+                {
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                // A POINTER FIELD'S PAYLOAD IS A NUMBER (docs/SPEC-TABLES.md §3.1): it is
+                // bounds-checked and resolved through the numbering, never FOLLOWED, so
+                // there is no traversal here and therefore no traversal bound.
+                {
+                    uint64_t node_index = 0;
+                    if ( !r.getleb( node_index ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    TableNodeResolve( nodes, value.rescue_build, node_index, kTableStringTypeId, r.report ); // *string
+                }
+                break;
+            }
+            case 0x8a3bc2486c434ef5ull: // rescue_reason
+            {
+                if ( kind != 17 )
+                {
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                // A POINTER FIELD'S PAYLOAD IS A NUMBER (docs/SPEC-TABLES.md §3.1): it is
+                // bounds-checked and resolved through the numbering, never FOLLOWED, so
+                // there is no traversal here and therefore no traversal bound.
+                {
+                    uint64_t node_index = 0;
+                    if ( !r.getleb( node_index ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    TableNodeResolve( nodes, value.rescue_reason, node_index, kTableStringTypeId, r.report ); // *string
+                }
+                break;
+            }
+            case 0xf495d96b0c0bb4f2ull: // next_frame_seq
+            {
+                if ( kind != 9 )
+                {
+                    if ( TableKindWidens( kind, 9 ) )
+                    {
+                        // WIDENED (§4): a kind that grew since the writer decodes
+                        // exactly at its own width, the value lands, one widened counts
+                        uint64_t widened_v = 0;
+                        if ( !TableReadUnsignedAt( r, kind, widened_v ) )
+                        {
+                            r.report->damaged = true;
+                            return false;
+                        }
+                        uint64_t decoded_v = (uint64_t) widened_v;
+                        value.next_frame_seq = decoded_v;
+                        r.report->widened++;
+                        break;
+                    }
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                if ( !r.has( 8 ) )
+                {
+                    r.report->damaged = true;
+                    return false;
+                }
+                uint64_t decoded_v = uint64_t( r.get64() );
+                value.next_frame_seq = decoded_v;
+                break;
+            }
             case 0xfc9697d1196e6ba6ull: // epoch
             {
                 if ( kind != 9 )
@@ -11362,6 +11692,15 @@ inline bool CoreRecordWireExtent( const uint8_t * body, int64_t length, int64_t 
             if ( !TableListWireExtent( list_body, (int64_t) list_len, at, (int64_t) sizeof( HeldProcess ), (int64_t) alignof( HeldProcess ), 13, 2, NULL, ids, reason ) ) { return false; }
             continue;
         }
+        if ( field_id == 0xfd99bdaf556fdb8bull && field_kind == 14 ) // good_ring: an unbounded array
+        {
+            uint64_t list_len = 0;
+            if ( !r.getleb( list_len ) || !r.room( list_len ) ) { return true; }
+            const uint8_t * list_body = r.buffer + r.offset;
+            r.offset += (int64_t) list_len;
+            if ( !TableListWireExtent( list_body, (int64_t) list_len, at, (int64_t) sizeof( BuildInfo ), (int64_t) alignof( BuildInfo ), 13, 2, NULL, ids, reason ) ) { return false; }
+            continue;
+        }
         if ( !r.skip( field_kind ) ) { return true; }
     }
 }
@@ -11397,6 +11736,20 @@ inline bool CoreRecordExtentAt( const Ctx & ctx, const CoreRecord & value, int64
         {
             at = ( at + (int64_t) alignof( HeldProcess ) - 1 ) & ~( (int64_t) alignof( HeldProcess ) - 1 );
             at += (int64_t) cursor.count * (int64_t) sizeof( HeldProcess ); // native pack layout
+        }
+    }
+    {
+        TableListCursor<BuildInfo> cursor = TableListElements( ctx, value.good_ring );
+        if ( !cursor.ok ) { return false; }
+        if constexpr ( schema_cook_extent )
+        {
+            at = ( at + 7 ) & ~(int64_t) 7;
+            at += (int64_t) cursor.count * 48; // canonical cook layout
+        }
+        else
+        {
+            at = ( at + (int64_t) alignof( BuildInfo ) - 1 ) & ~( (int64_t) alignof( BuildInfo ) - 1 );
+            at += (int64_t) cursor.count * (int64_t) sizeof( BuildInfo ); // native pack layout
         }
     }
     return true;
@@ -11448,6 +11801,22 @@ inline bool CoreRecordExtentPack( const Ctx & ctx, const CoreRecord & src, CoreR
         for ( int32_t i = 0; i < cursor.count; i++ ) // INDEX order, live elements only
         {
             memcpy( (void *) ( placed + i ), (const void *) &cursor[i], sizeof( HeldProcess ) ); // trivially copyable, by construction
+        }
+    }
+    {
+        TableListCursor<BuildInfo> cursor = TableListElements( ctx, src.good_ring );
+        if ( !cursor.ok ) { return false; }
+        at = ( at + (int64_t) alignof( BuildInfo ) - 1 ) & ~( (int64_t) alignof( BuildInfo ) - 1 );
+        const int64_t bytes = (int64_t) cursor.count * (int64_t) sizeof( BuildInfo );
+        if ( at + bytes > capacity ) { return false; }
+        BuildInfo * placed = (BuildInfo *) ( extent + at );
+        at += bytes;
+        dst.good_ring.count = cursor.count;
+        dst.good_ring.padding = 0;
+        dst.good_ring.elements.value = cursor.count > 0 ? (int64_t) ( (uint8_t *) placed - (const uint8_t *) &dst.good_ring.elements ) : 0;
+        for ( int32_t i = 0; i < cursor.count; i++ ) // INDEX order, live elements only
+        {
+            memcpy( (void *) ( placed + i ), (const void *) &cursor[i], sizeof( BuildInfo ) ); // trivially copyable, by construction
         }
     }
     return true;
@@ -11505,6 +11874,34 @@ inline bool CoreRecordHeldProcessesErase( TableArena & arena, TableList<HeldProc
 // EACH on the builder: INDEX order, live elements only, yielding the
 // element Add handed back.
 inline TableListEach<HeldProcess> CoreRecordHeldProcessesEach( const TableArena & arena, const TableList<HeldProcess> & list )
+{
+    return TableListEachOf( arena, list );
+}
+
+// ---- CoreRecord.good_ring: the builder's three (§2.9) ----
+
+// ADD: the element is appended at its declared defaults and handed back to
+// fill. Nothing ever moves (§6.4), so the pointer stays valid while other
+// elements arrive.
+// NULL means NOT ADDED: an arena that cannot carve another segment, or a
+// count at the int32 cap. A caller that needs the reason checks size().
+inline BuildInfo * CoreRecordGoodRingAdd( TableWorker & worker, TableList<BuildInfo> & list )
+{
+    return TableListPlace( worker, list );
+}
+
+// ERASE, by the element's own pointer: marks it DEAD, one bit in the
+// segment's slot and not in the element storage. False when the pointer is
+// not this list's. Storage is held until the builder resets. INDICES ARE
+// NOT STABLE ACROSS AN ERASE: what was index 3 is index 2 in the next Save.
+inline bool CoreRecordGoodRingErase( TableArena & arena, TableList<BuildInfo> & list, const BuildInfo * element )
+{
+    return TableListErase( arena, list, element );
+}
+
+// EACH on the builder: INDEX order, live elements only, yielding the
+// element Add handed back.
+inline TableListEach<BuildInfo> CoreRecordGoodRingEach( const TableArena & arena, const TableList<BuildInfo> & list )
 {
     return TableListEachOf( arena, list );
 }
@@ -12444,6 +12841,58 @@ inline bool CoreRecordNumber( const Ctx & ctx, TableNumbering & numbering, const
             else { numbering.shared = true; } // a SECOND slot names the one blob (docs/SPEC-TABLES.md §2.5, §16.7)
         }
     }
+    { // good_ring: a by-value edge, elements in INDEX order (§2.9, §3.1)
+        TableListCursor<BuildInfo> cursor_good_ring = TableListElements( ctx, value.good_ring );
+        if ( !cursor_good_ring.ok ) { return false; }
+        for ( int32_t i = 0; i < cursor_good_ring.count; i++ )
+        {
+            if ( !BuildInfoNumber( ctx, numbering, cursor_good_ring[i] ) ) { return false; }
+        }
+    }
+    {
+        const TableBlob * blob = TableBlobAt( ctx, value.rescue_build ); // rescue_build: a byte buffer
+        if ( blob != NULL )
+        {
+            bool taken = false;
+            int64_t slot = 0;
+            const TablePackEntry * entry = TablePackMapReach( numbering.seen, (const void *) blob,
+                (int64_t) ( numbering.count + 2 ), taken, slot ); // its index, if this is its first visit
+            if ( entry == NULL ) { return false; } // the map could not grow
+            if ( taken )
+            {
+                TableNodeEntry node;
+                node.node = (const void *) blob;
+                node.type_id = kTableStringTypeId;
+                node.measure = &TableBlobMeasureThunk<Ctx>;
+                node.save = &TableBlobSaveThunk<Ctx>;
+                if ( !TableNumberingAppend( numbering, node ) ) { return false; } // a blob reaches nothing: no descent
+                TablePackMapClose( numbering.seen, (const void *) blob, slot );
+            }
+            else { numbering.shared = true; } // a SECOND slot names the one blob (docs/SPEC-TABLES.md §2.5, §16.7)
+        }
+    }
+    {
+        const TableBlob * blob = TableBlobAt( ctx, value.rescue_reason ); // rescue_reason: a byte buffer
+        if ( blob != NULL )
+        {
+            bool taken = false;
+            int64_t slot = 0;
+            const TablePackEntry * entry = TablePackMapReach( numbering.seen, (const void *) blob,
+                (int64_t) ( numbering.count + 2 ), taken, slot ); // its index, if this is its first visit
+            if ( entry == NULL ) { return false; } // the map could not grow
+            if ( taken )
+            {
+                TableNodeEntry node;
+                node.node = (const void *) blob;
+                node.type_id = kTableStringTypeId;
+                node.measure = &TableBlobMeasureThunk<Ctx>;
+                node.save = &TableBlobSaveThunk<Ctx>;
+                if ( !TableNumberingAppend( numbering, node ) ) { return false; } // a blob reaches nothing: no descent
+                TablePackMapClose( numbering.seen, (const void *) blob, slot );
+            }
+            else { numbering.shared = true; } // a SECOND slot names the one blob (docs/SPEC-TABLES.md §2.5, §16.7)
+        }
+    }
     {
         const TableBlob * blob = TableBlobAt( ctx, value.extra_label ); // extra_label: a byte buffer
         if ( blob != NULL )
@@ -12499,6 +12948,16 @@ inline bool CoreRecordCycleSlots( const Ctx & ctx, TableCycle & cycle, const Cor
         }
     }
     // handover: a byte buffer reaches nothing
+    { // good_ring: a by-value edge, elements in INDEX order (§2.9, §3.1)
+        TableListCursor<BuildInfo> cursor_good_ring = TableListElements( ctx, value.good_ring );
+        if ( !cursor_good_ring.ok ) { return false; }
+        for ( int32_t i = 0; i < cursor_good_ring.count; i++ )
+        {
+            if ( !BuildInfoCycleSlots( ctx, cycle, cursor_good_ring[i] ) ) { return false; }
+        }
+    }
+    // rescue_build: a byte buffer reaches nothing
+    // rescue_reason: a byte buffer reaches nothing
     // extra_label: a byte buffer reaches nothing
     return true;
 }
@@ -12553,6 +13012,46 @@ inline int64_t CoreRecordPackMeasure( const Ctx & ctx, TablePackMap & seen, cons
             {
                 TablePackMapClose( seen, (const void *) blob, slot );
                 bytes += TableBlobStorage( (int64_t) blob->length, false );
+            }
+        }
+    }
+    { // good_ring: a by-value edge, elements in INDEX order (§2.9, §3.1)
+        TableListCursor<BuildInfo> cursor_good_ring = TableListElements( ctx, value.good_ring );
+        if ( !cursor_good_ring.ok ) { return -1; }
+        for ( int32_t i = 0; i < cursor_good_ring.count; i++ )
+        {
+            int64_t inner = BuildInfoPackMeasure( ctx, seen, cursor_good_ring[i] );
+            if ( inner < 0 ) { return -1; }
+            bytes += inner;
+        }
+    }
+    {
+        const TableBlob * blob = TableBlobAt( ctx, value.rescue_build ); // rescue_build: a byte buffer, packed at its used size
+        if ( blob != NULL )
+        {
+            bool taken = false;
+            int64_t slot = 0;
+            const TablePackEntry * entry = TablePackMapReach( seen, (const void *) blob, 0, taken, slot );
+            if ( entry == NULL ) { return -1; } // the map could not grow
+            if ( taken )
+            {
+                TablePackMapClose( seen, (const void *) blob, slot );
+                bytes += TableBlobStorage( (int64_t) blob->length, true );
+            }
+        }
+    }
+    {
+        const TableBlob * blob = TableBlobAt( ctx, value.rescue_reason ); // rescue_reason: a byte buffer, packed at its used size
+        if ( blob != NULL )
+        {
+            bool taken = false;
+            int64_t slot = 0;
+            const TablePackEntry * entry = TablePackMapReach( seen, (const void *) blob, 0, taken, slot );
+            if ( entry == NULL ) { return -1; } // the map could not grow
+            if ( taken )
+            {
+                TablePackMapClose( seen, (const void *) blob, slot );
+                bytes += TableBlobStorage( (int64_t) blob->length, true );
             }
         }
     }
@@ -12645,6 +13144,65 @@ inline bool CoreRecordPackEdges( const Ctx & ctx, TablePackMap & seen, const Cor
                 memcpy( base + at, (const void *) blob, (size_t) ( kTableBlobHeader + (int64_t) blob->length ) );
                 used = at + storage;
                 dst.handover.value = (int64_t) ( ( base + at ) - (const uint8_t *) &dst.handover );
+                TablePackMapClose( seen, (const void *) blob, slot );
+            }
+        }
+    }
+    { // good_ring: a by-value edge, elements in INDEX order (§2.9, §3.1)
+        TableListCursor<BuildInfo> cursor_good_ring = TableListElements( ctx, src.good_ring );
+        if ( !cursor_good_ring.ok ) { return false; }
+        BuildInfo * placed_good_ring = (BuildInfo *) ( dst.good_ring.elements.value != 0 ? ( (uint8_t *) &dst.good_ring.elements + dst.good_ring.elements.value ) : NULL );
+        for ( int32_t i = 0; i < cursor_good_ring.count; i++ )
+        {
+            if ( !BuildInfoPackEdges( ctx, seen, cursor_good_ring[i], placed_good_ring[i], base, capacity, used ) ) { return false; }
+        }
+    }
+    {
+        dst.rescue_build.value = 0; // rescue_build: a byte buffer
+        const TableBlob * blob = TableBlobAt( ctx, src.rescue_build );
+        if ( blob != NULL )
+        {
+            int64_t at = TableAlignUp64( used ); // where it WOULD land, if this is its first visit
+            bool taken = false;
+            int64_t slot = 0;
+            const TablePackEntry * entry = TablePackMapReach( seen, (const void *) blob, at, taken, slot );
+            if ( entry == NULL ) { return false; } // the map could not grow
+            if ( !taken )
+            {
+                dst.rescue_build.value = (int64_t) ( ( base + entry->offset ) - (const uint8_t *) &dst.rescue_build ); // the one body it already has
+            }
+            else
+            {
+                int64_t storage = TableBlobStorage( (int64_t) blob->length, true );
+                if ( at + storage > capacity ) { return false; }
+                memcpy( base + at, (const void *) blob, (size_t) ( kTableBlobHeader + (int64_t) blob->length ) );
+                used = at + storage;
+                dst.rescue_build.value = (int64_t) ( ( base + at ) - (const uint8_t *) &dst.rescue_build );
+                TablePackMapClose( seen, (const void *) blob, slot );
+            }
+        }
+    }
+    {
+        dst.rescue_reason.value = 0; // rescue_reason: a byte buffer
+        const TableBlob * blob = TableBlobAt( ctx, src.rescue_reason );
+        if ( blob != NULL )
+        {
+            int64_t at = TableAlignUp64( used ); // where it WOULD land, if this is its first visit
+            bool taken = false;
+            int64_t slot = 0;
+            const TablePackEntry * entry = TablePackMapReach( seen, (const void *) blob, at, taken, slot );
+            if ( entry == NULL ) { return false; } // the map could not grow
+            if ( !taken )
+            {
+                dst.rescue_reason.value = (int64_t) ( ( base + entry->offset ) - (const uint8_t *) &dst.rescue_reason ); // the one body it already has
+            }
+            else
+            {
+                int64_t storage = TableBlobStorage( (int64_t) blob->length, true );
+                if ( at + storage > capacity ) { return false; }
+                memcpy( base + at, (const void *) blob, (size_t) ( kTableBlobHeader + (int64_t) blob->length ) );
+                used = at + storage;
+                dst.rescue_reason.value = (int64_t) ( ( base + at ) - (const uint8_t *) &dst.rescue_reason );
                 TablePackMapClose( seen, (const void *) blob, slot );
             }
         }
@@ -17677,10 +18235,10 @@ inline int64_t BuildInfoMeasureBodyRetain( const Ctx & ctx, const TableNumbering
             bytes += TableLebBytes( ids.ref_at( 1, 0x03c52d0debd70676ull ) ) + 1 + TableLebBytes( index_path );
         }
     }
-    if ( value.iface_major != 0 ) { bytes += TableLebBytes( ids.ref_at( 33, 0xe7294d41f6b1fe2bull ) ) + 1 + 4; } // iface_major
-    if ( value.iface_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 23, 0x9629d8ffa87f53b7ull ) ) + 1 + 4; } // iface_minor
-    if ( value.store_version != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x42dacef01d0324bdull ) ) + 1 + 8; } // store_version
-    if ( value.min_store_version != 0 ) { bytes += TableLebBytes( ids.ref_at( 28, 0xc8d458f11298dedeull ) ) + 1 + 8; } // min_store_version
+    if ( value.iface_major != 0 ) { bytes += TableLebBytes( ids.ref_at( 35, 0xe7294d41f6b1fe2bull ) ) + 1 + 4; } // iface_major
+    if ( value.iface_minor != 0 ) { bytes += TableLebBytes( ids.ref_at( 25, 0x9629d8ffa87f53b7ull ) ) + 1 + 4; } // iface_minor
+    if ( value.store_version != 0 ) { bytes += TableLebBytes( ids.ref_at( 10, 0x42dacef01d0324bdull ) ) + 1 + 8; } // store_version
+    if ( value.min_store_version != 0 ) { bytes += TableLebBytes( ids.ref_at( 30, 0xc8d458f11298dedeull ) ) + 1 + 8; } // min_store_version
     {
         const TableBlob * blob_note = TableBlobAt( ctx, value.note ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -17691,7 +18249,7 @@ inline int64_t BuildInfoMeasureBodyRetain( const Ctx & ctx, const TableNumbering
         {
             uint64_t index_note = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_note, index_note ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 6, 0x3bf8fbbad1587cddull ) ) + 1 + TableLebBytes( index_note );
+            bytes += TableLebBytes( ids.ref_at( 7, 0x3bf8fbbad1587cddull ) ) + 1 + TableLebBytes( index_note );
         }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
@@ -17725,22 +18283,22 @@ inline bool BuildInfoSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering
     }
     if ( value.iface_major != 0 )
     {
-        w.header( ids.ref_at( 33, 0xe7294d41f6b1fe2bull ), 8 ); // iface_major
+        w.header( ids.ref_at( 35, 0xe7294d41f6b1fe2bull ), 8 ); // iface_major
         w.put32( uint32_t( value.iface_major ) );
     }
     if ( value.iface_minor != 0 )
     {
-        w.header( ids.ref_at( 23, 0x9629d8ffa87f53b7ull ), 8 ); // iface_minor
+        w.header( ids.ref_at( 25, 0x9629d8ffa87f53b7ull ), 8 ); // iface_minor
         w.put32( uint32_t( value.iface_minor ) );
     }
     if ( value.store_version != 0 )
     {
-        w.header( ids.ref_at( 9, 0x42dacef01d0324bdull ), 9 ); // store_version
+        w.header( ids.ref_at( 10, 0x42dacef01d0324bdull ), 9 ); // store_version
         w.put64( uint64_t( value.store_version ) );
     }
     if ( value.min_store_version != 0 )
     {
-        w.header( ids.ref_at( 28, 0xc8d458f11298dedeull ), 9 ); // min_store_version
+        w.header( ids.ref_at( 30, 0xc8d458f11298dedeull ), 9 ); // min_store_version
         w.put64( uint64_t( value.min_store_version ) );
     }
     {
@@ -17749,7 +18307,7 @@ inline bool BuildInfoSaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering
         {
             uint64_t index_note = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_note, index_note ) ) { return false; }
-            w.header( ids.ref_at( 6, 0x3bf8fbbad1587cddull ), 17 ); // note — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 7, 0x3bf8fbbad1587cddull ), 17 ); // note — a NODE INDEX into the flat node table
             w.putleb( index_note );
         }
     }
@@ -18107,11 +18665,11 @@ inline int64_t ShunEntryMeasureBodyRetain( const Ctx & ctx, const TableNumbering
         {
             uint64_t index_reason = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_reason, index_reason ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 16, 0x65e8d7f3474f2639ull ) ) + 1 + TableLebBytes( index_reason );
+            bytes += TableLebBytes( ids.ref_at( 17, 0x65e8d7f3474f2639ull ) ) + 1 + TableLebBytes( index_reason );
         }
     }
-    if ( value.at_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 8, 0x41fdbf81bf00fdc1ull ) ) + 1 + 8; } // at_ms
-    if ( value.count != 0 ) { bytes += TableLebBytes( ids.ref_at( 24, 0xb1e5e28e4479a274ull ) ) + 1 + 4; } // count
+    if ( value.at_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 9, 0x41fdbf81bf00fdc1ull ) ) + 1 + 8; } // at_ms
+    if ( value.count != 0 ) { bytes += TableLebBytes( ids.ref_at( 26, 0xb1e5e28e4479a274ull ) ) + 1 + 4; } // count
     if ( value.exit_code != 0 ) { bytes += TableLebBytes( ids.ref_at( 3, 0x0bd3d4cba9c10d53ull ) ) + 1 + 4; } // exit_code
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
@@ -18138,18 +18696,18 @@ inline bool ShunEntrySaveBodyFieldsRetain( const Ctx & ctx, const TableNumbering
         {
             uint64_t index_reason = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_reason, index_reason ) ) { return false; }
-            w.header( ids.ref_at( 16, 0x65e8d7f3474f2639ull ), 17 ); // reason — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 17, 0x65e8d7f3474f2639ull ), 17 ); // reason — a NODE INDEX into the flat node table
             w.putleb( index_reason );
         }
     }
     if ( value.at_ms != 0 )
     {
-        w.header( ids.ref_at( 8, 0x41fdbf81bf00fdc1ull ), 5 ); // at_ms
+        w.header( ids.ref_at( 9, 0x41fdbf81bf00fdc1ull ), 5 ); // at_ms
         w.put64( uint64_t( value.at_ms ) );
     }
     if ( value.count != 0 )
     {
-        w.header( ids.ref_at( 24, 0xb1e5e28e4479a274ull ), 8 ); // count
+        w.header( ids.ref_at( 26, 0xb1e5e28e4479a274ull ), 8 ); // count
         w.put32( uint32_t( value.count ) );
     }
     if ( value.exit_code != 0 )
@@ -18420,17 +18978,17 @@ inline int64_t ProbationStateMeasureBodyRetain( const Ctx & ctx, const TableNumb
     (void) ctx;
     (void) numbering;
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
-    if ( value.active != false ) { bytes += TableLebBytes( ids.ref_at( 15, 0x6580790b036f0c6full ) ) + 1 + 1; } // active
+    if ( value.active != false ) { bytes += TableLebBytes( ids.ref_at( 16, 0x6580790b036f0c6full ) ) + 1 + 1; } // active
     {
         const int32_t mark_candidate = ids.count;
-        const uint64_t ref_candidate = ids.ref_at( 26, 0xbd95e2529e216f1aull );
+        const uint64_t ref_candidate = ids.ref_at( 28, 0xbd95e2529e216f1aull );
         const int64_t body_candidate = BuildInfoMeasureBodyRetain( ctx, numbering, ids, value.candidate, retain, TableRetainStepInto( path, 1, (uint32_t) ( 0 ) ) );
         if ( body_candidate < 0 ) { return -1; }
         if ( body_candidate > 1 ) { bytes += TableLebBytes( ref_candidate ) + 1 + TableLebBytes( (uint64_t) ( body_candidate ) ) + ( body_candidate ); } // candidate
         else { ids.truncate( mark_candidate ); } // an all-default nested table elides, and costs no entry
     }
-    if ( value.started_at_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 25, 0xb8a6375fa23616e3ull ) ) + 1 + 8; } // started_at_ms
-    if ( value.deadline_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 21, 0x7e22c04b62d39d6eull ) ) + 1 + 8; } // deadline_ms
+    if ( value.started_at_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 27, 0xb8a6375fa23616e3ull ) ) + 1 + 8; } // started_at_ms
+    if ( value.deadline_ms != 0 ) { bytes += TableLebBytes( ids.ref_at( 22, 0x7e22c04b62d39d6eull ) ) + 1 + 8; } // deadline_ms
     {
         const TableBlob * blob_previous_last_good = TableBlobAt( ctx, value.previous_last_good ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -18441,10 +18999,10 @@ inline int64_t ProbationStateMeasureBodyRetain( const Ctx & ctx, const TableNumb
         {
             uint64_t index_previous_last_good = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_previous_last_good, index_previous_last_good ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 34, 0xec6acfc6ed744a0bull ) ) + 1 + TableLebBytes( index_previous_last_good );
+            bytes += TableLebBytes( ids.ref_at( 36, 0xec6acfc6ed744a0bull ) ) + 1 + TableLebBytes( index_previous_last_good );
         }
     }
-    if ( value.restart_count != 0 ) { bytes += TableLebBytes( ids.ref_at( 22, 0x8faec580ac917c70ull ) ) + 1 + 4; } // restart_count
+    if ( value.restart_count != 0 ) { bytes += TableLebBytes( ids.ref_at( 24, 0x8faec580ac917c70ull ) ) + 1 + 4; } // restart_count
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -18456,12 +19014,12 @@ inline bool ProbationStateSaveBodyFieldsRetain( const Ctx & ctx, const TableNumb
     (void) numbering;
     if ( value.active != false )
     {
-        w.header( ids.ref_at( 15, 0x6580790b036f0c6full ), 1 ); // active
+        w.header( ids.ref_at( 16, 0x6580790b036f0c6full ), 1 ); // active
         w.put8( value.active ? 1 : 0 );
     }
     {
         const int32_t mark_candidate = ids.count;
-        const uint64_t ref_candidate = ids.ref_at( 26, 0xbd95e2529e216f1aull );
+        const uint64_t ref_candidate = ids.ref_at( 28, 0xbd95e2529e216f1aull );
         const int64_t body_candidate = BuildInfoMeasureBodyRetain( ctx, numbering, ids, value.candidate, retain, TableRetainStepInto( path, 1, (uint32_t) ( 0 ) ) );
         if ( body_candidate < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_candidate > 1 ) // all-default nested elides
@@ -18474,12 +19032,12 @@ inline bool ProbationStateSaveBodyFieldsRetain( const Ctx & ctx, const TableNumb
     }
     if ( value.started_at_ms != 0 )
     {
-        w.header( ids.ref_at( 25, 0xb8a6375fa23616e3ull ), 5 ); // started_at_ms
+        w.header( ids.ref_at( 27, 0xb8a6375fa23616e3ull ), 5 ); // started_at_ms
         w.put64( uint64_t( value.started_at_ms ) );
     }
     if ( value.deadline_ms != 0 )
     {
-        w.header( ids.ref_at( 21, 0x7e22c04b62d39d6eull ), 5 ); // deadline_ms
+        w.header( ids.ref_at( 22, 0x7e22c04b62d39d6eull ), 5 ); // deadline_ms
         w.put64( uint64_t( value.deadline_ms ) );
     }
     {
@@ -18488,13 +19046,13 @@ inline bool ProbationStateSaveBodyFieldsRetain( const Ctx & ctx, const TableNumb
         {
             uint64_t index_previous_last_good = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_previous_last_good, index_previous_last_good ) ) { return false; }
-            w.header( ids.ref_at( 34, 0xec6acfc6ed744a0bull ), 17 ); // previous_last_good — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 36, 0xec6acfc6ed744a0bull ), 17 ); // previous_last_good — a NODE INDEX into the flat node table
             w.putleb( index_previous_last_good );
         }
     }
     if ( value.restart_count != 0 )
     {
-        w.header( ids.ref_at( 22, 0x8faec580ac917c70ull ), 8 ); // restart_count
+        w.header( ids.ref_at( 24, 0x8faec580ac917c70ull ), 8 ); // restart_count
         w.put32( uint32_t( value.restart_count ) );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -18816,12 +19374,12 @@ inline int64_t HeldProcessMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_kind = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_kind, index_kind ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 35, 0xef9c96d721673243ull ) ) + 1 + TableLebBytes( index_kind );
+            bytes += TableLebBytes( ids.ref_at( 37, 0xef9c96d721673243ull ) ) + 1 + TableLebBytes( index_kind );
         }
     }
-    if ( value.pid != 0 ) { bytes += TableLebBytes( ids.ref_at( 19, 0x77af701956600122ull ) ) + 1 + 8; } // pid
-    if ( value.start_token != 0 ) { bytes += TableLebBytes( ids.ref_at( 13, 0x5d3c2f218c43fbf5ull ) ) + 1 + 8; } // start_token
-    if ( value.generation != 0 ) { bytes += TableLebBytes( ids.ref_at( 32, 0xe700a2848d46a857ull ) ) + 1 + 8; } // generation
+    if ( value.pid != 0 ) { bytes += TableLebBytes( ids.ref_at( 20, 0x77af701956600122ull ) ) + 1 + 8; } // pid
+    if ( value.start_token != 0 ) { bytes += TableLebBytes( ids.ref_at( 14, 0x5d3c2f218c43fbf5ull ) ) + 1 + 8; } // start_token
+    if ( value.generation != 0 ) { bytes += TableLebBytes( ids.ref_at( 34, 0xe700a2848d46a857ull ) ) + 1 + 8; } // generation
     {
         const TableBlob * blob_tag = TableBlobAt( ctx, value.tag ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -18832,7 +19390,7 @@ inline int64_t HeldProcessMeasureBodyRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_tag = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_tag, index_tag ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 12, 0x56d7ab194448a4f3ull ) ) + 1 + TableLebBytes( index_tag );
+            bytes += TableLebBytes( ids.ref_at( 13, 0x56d7ab194448a4f3ull ) ) + 1 + TableLebBytes( index_tag );
         }
     }
     {
@@ -18848,7 +19406,7 @@ inline int64_t HeldProcessMeasureBodyRetain( const Ctx & ctx, const TableNumberi
             bytes += TableLebBytes( ids.ref_at( 4, 0x28475f88f42fd020ull ) ) + 1 + TableLebBytes( index_metadata );
         }
     }
-    if ( value.restarts != 0 ) { bytes += TableLebBytes( ids.ref_at( 20, 0x792590b9f2859eadull ) ) + 1 + 4; } // restarts
+    if ( value.restarts != 0 ) { bytes += TableLebBytes( ids.ref_at( 21, 0x792590b9f2859eadull ) ) + 1 + 4; } // restarts
     bytes += TableRetainTailMeasure( retain, ids, path );
     return bytes;
 }
@@ -18874,23 +19432,23 @@ inline bool HeldProcessSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_kind = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_kind, index_kind ) ) { return false; }
-            w.header( ids.ref_at( 35, 0xef9c96d721673243ull ), 17 ); // kind — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 37, 0xef9c96d721673243ull ), 17 ); // kind — a NODE INDEX into the flat node table
             w.putleb( index_kind );
         }
     }
     if ( value.pid != 0 )
     {
-        w.header( ids.ref_at( 19, 0x77af701956600122ull ), 9 ); // pid
+        w.header( ids.ref_at( 20, 0x77af701956600122ull ), 9 ); // pid
         w.put64( uint64_t( value.pid ) );
     }
     if ( value.start_token != 0 )
     {
-        w.header( ids.ref_at( 13, 0x5d3c2f218c43fbf5ull ), 9 ); // start_token
+        w.header( ids.ref_at( 14, 0x5d3c2f218c43fbf5ull ), 9 ); // start_token
         w.put64( uint64_t( value.start_token ) );
     }
     if ( value.generation != 0 )
     {
-        w.header( ids.ref_at( 32, 0xe700a2848d46a857ull ), 9 ); // generation
+        w.header( ids.ref_at( 34, 0xe700a2848d46a857ull ), 9 ); // generation
         w.put64( uint64_t( value.generation ) );
     }
     {
@@ -18899,7 +19457,7 @@ inline bool HeldProcessSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
         {
             uint64_t index_tag = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_tag, index_tag ) ) { return false; }
-            w.header( ids.ref_at( 12, 0x56d7ab194448a4f3ull ), 17 ); // tag — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 13, 0x56d7ab194448a4f3ull ), 17 ); // tag — a NODE INDEX into the flat node table
             w.putleb( index_tag );
         }
     }
@@ -18915,7 +19473,7 @@ inline bool HeldProcessSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberi
     }
     if ( value.restarts != 0 )
     {
-        w.header( ids.ref_at( 20, 0x792590b9f2859eadull ), 8 ); // restarts
+        w.header( ids.ref_at( 21, 0x792590b9f2859eadull ), 8 ); // restarts
         w.put32( uint32_t( value.restarts ) );
     }
     if ( !TableRetainTailSave( retain, ids, w, path ) ) { return false; }
@@ -19280,7 +19838,7 @@ inline int64_t CoreRecordMeasureBodyRetain( const Ctx & ctx, const TableNumberin
     int64_t bytes = 1; // the ZERO REFERENCE that ends the body
     {
         const int32_t mark_last_good = ids.count;
-        const uint64_t ref_last_good = ids.ref_at( 14, 0x5e18512b8a1d9b9bull );
+        const uint64_t ref_last_good = ids.ref_at( 15, 0x5e18512b8a1d9b9bull );
         const int64_t body_last_good = BuildInfoMeasureBodyRetain( ctx, numbering, ids, value.last_good, retain, TableRetainStepInto( path, 0, (uint32_t) ( 0 ) ) );
         if ( body_last_good < 0 ) { return -1; }
         if ( body_last_good > 1 ) { bytes += TableLebBytes( ref_last_good ) + 1 + TableLebBytes( (uint64_t) ( body_last_good ) ) + ( body_last_good ); } // last_good
@@ -19292,7 +19850,7 @@ inline int64_t CoreRecordMeasureBodyRetain( const Ctx & ctx, const TableNumberin
         if ( !cursor_shun.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_shun.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_shun = ids.ref_at( 11, 0x46c77818e27bf42dull );
+            const uint64_t ref_shun = ids.ref_at( 12, 0x46c77818e27bf42dull );
             int64_t body_shun = 0;
             body_shun += 1 + TableLebBytes( (uint64_t) ( cursor_shun.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_shun = 0; elem_i_shun < cursor_shun.count; elem_i_shun++ )
@@ -19306,7 +19864,7 @@ inline int64_t CoreRecordMeasureBodyRetain( const Ctx & ctx, const TableNumberin
     }
     {
         const int32_t mark_probation = ids.count;
-        const uint64_t ref_probation = ids.ref_at( 30, 0xce9f344d1741827full );
+        const uint64_t ref_probation = ids.ref_at( 32, 0xce9f344d1741827full );
         const int64_t body_probation = ProbationStateMeasureBodyRetain( ctx, numbering, ids, value.probation, retain, TableRetainStepInto( path, 2, (uint32_t) ( 0 ) ) );
         if ( body_probation < 0 ) { return -1; }
         if ( body_probation > 1 ) { bytes += TableLebBytes( ref_probation ) + 1 + TableLebBytes( (uint64_t) ( body_probation ) ) + ( body_probation ); } // probation
@@ -19318,7 +19876,7 @@ inline int64_t CoreRecordMeasureBodyRetain( const Ctx & ctx, const TableNumberin
         if ( !cursor_held_processes.ok ) { return -1; } // the slot and the head disagree
         if ( cursor_held_processes.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_held_processes = ids.ref_at( 27, 0xc4f62bfaa3aa87ecull );
+            const uint64_t ref_held_processes = ids.ref_at( 29, 0xc4f62bfaa3aa87ecull );
             int64_t body_held_processes = 0;
             body_held_processes += 1 + TableLebBytes( (uint64_t) ( cursor_held_processes.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_held_processes = 0; elem_i_held_processes < cursor_held_processes.count; elem_i_held_processes++ )
@@ -19341,10 +19899,55 @@ inline int64_t CoreRecordMeasureBodyRetain( const Ctx & ctx, const TableNumberin
         {
             uint64_t index_handover = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_handover, index_handover ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 31, 0xd97e65c7c952bd0aull ) ) + 1 + TableLebBytes( index_handover );
+            bytes += TableLebBytes( ids.ref_at( 33, 0xd97e65c7c952bd0aull ) ) + 1 + TableLebBytes( index_handover );
         }
     }
-    if ( value.epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 38, 0xfc9697d1196e6ba6ull ) ) + 1 + 8; } // epoch
+    {
+        // good_ring: a kind 14 array of kind 13 elements, INDEX order (§2.9)
+        TableListCursor<BuildInfo> cursor_good_ring = TableListElements( ctx, value.good_ring );
+        if ( !cursor_good_ring.ok ) { return -1; } // the slot and the head disagree
+        if ( cursor_good_ring.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
+        {
+            const uint64_t ref_good_ring = ids.ref_at( 42, 0xfd99bdaf556fdb8bull );
+            int64_t body_good_ring = 0;
+            body_good_ring += 1 + TableLebBytes( (uint64_t) ( cursor_good_ring.count ) ); // the element kind byte and the count
+            for ( int32_t elem_i_good_ring = 0; elem_i_good_ring < cursor_good_ring.count; elem_i_good_ring++ )
+            {
+                const int64_t elem_bytes_good_ring = BuildInfoMeasureBodyRetain( ctx, numbering, ids, cursor_good_ring[elem_i_good_ring], retain, TableRetainStepInto( path, 6, (uint32_t) ( elem_i_good_ring ) ) );
+                if ( elem_bytes_good_ring < 0 ) { return -1; }
+                body_good_ring += TableLebBytes( (uint64_t) ( elem_bytes_good_ring ) ) + ( elem_bytes_good_ring );
+            }
+            bytes += TableLebBytes( ref_good_ring ) + 1 + TableLebBytes( (uint64_t) ( body_good_ring ) ) + ( body_good_ring );
+        }
+    }
+    {
+        const TableBlob * blob_rescue_build = TableBlobAt( ctx, value.rescue_build ); // *string
+        // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
+        // §3.1): the header and the index here, the bytes themselves as a
+        // record in the node table. Null is elided and a non-null blob always
+        // rides, even at length zero — null and empty are two values.
+        if ( blob_rescue_build != NULL )
+        {
+            uint64_t index_rescue_build = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_rescue_build, index_rescue_build ) ) { return -1; }
+            bytes += TableLebBytes( ids.ref_at( 6, 0x3b70c0b4d2612c77ull ) ) + 1 + TableLebBytes( index_rescue_build );
+        }
+    }
+    {
+        const TableBlob * blob_rescue_reason = TableBlobAt( ctx, value.rescue_reason ); // *string
+        // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
+        // §3.1): the header and the index here, the bytes themselves as a
+        // record in the node table. Null is elided and a non-null blob always
+        // rides, even at length zero — null and empty are two values.
+        if ( blob_rescue_reason != NULL )
+        {
+            uint64_t index_rescue_reason = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_rescue_reason, index_rescue_reason ) ) { return -1; }
+            bytes += TableLebBytes( ids.ref_at( 23, 0x8a3bc2486c434ef5ull ) ) + 1 + TableLebBytes( index_rescue_reason );
+        }
+    }
+    if ( value.next_frame_seq != 0 ) { bytes += TableLebBytes( ids.ref_at( 39, 0xf495d96b0c0bb4f2ull ) ) + 1 + 8; } // next_frame_seq
+    if ( value.epoch != 0 ) { bytes += TableLebBytes( ids.ref_at( 41, 0xfc9697d1196e6ba6ull ) ) + 1 + 8; } // epoch
     {
         const TableBlob * blob_extra_label = TableBlobAt( ctx, value.extra_label ); // *string
         // A BYTE BUFFER RIDES AS A NODE INDEX too (docs/SPEC-TABLES.md §2.5,
@@ -19355,7 +19958,7 @@ inline int64_t CoreRecordMeasureBodyRetain( const Ctx & ctx, const TableNumberin
         {
             uint64_t index_extra_label = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_extra_label, index_extra_label ) ) { return -1; }
-            bytes += TableLebBytes( ids.ref_at( 29, 0xccc72050c05593f8ull ) ) + 1 + TableLebBytes( index_extra_label );
+            bytes += TableLebBytes( ids.ref_at( 31, 0xccc72050c05593f8ull ) ) + 1 + TableLebBytes( index_extra_label );
         }
     }
     bytes += TableRetainTailMeasure( retain, ids, path );
@@ -19369,7 +19972,7 @@ inline bool CoreRecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberin
     (void) numbering;
     {
         const int32_t mark_last_good = ids.count;
-        const uint64_t ref_last_good = ids.ref_at( 14, 0x5e18512b8a1d9b9bull );
+        const uint64_t ref_last_good = ids.ref_at( 15, 0x5e18512b8a1d9b9bull );
         const int64_t body_last_good = BuildInfoMeasureBodyRetain( ctx, numbering, ids, value.last_good, retain, TableRetainStepInto( path, 0, (uint32_t) ( 0 ) ) );
         if ( body_last_good < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_last_good > 1 ) // all-default nested elides
@@ -19385,7 +19988,7 @@ inline bool CoreRecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberin
         if ( !cursor_shun.ok ) { return false; }
         if ( cursor_shun.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_shun = ids.ref_at( 11, 0x46c77818e27bf42dull );
+            const uint64_t ref_shun = ids.ref_at( 12, 0x46c77818e27bf42dull );
             int64_t body_shun = 0;
             body_shun += 1 + TableLebBytes( (uint64_t) ( cursor_shun.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_shun = 0; elem_i_shun < cursor_shun.count; elem_i_shun++ )
@@ -19411,7 +20014,7 @@ inline bool CoreRecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberin
     }
     {
         const int32_t mark_probation = ids.count;
-        const uint64_t ref_probation = ids.ref_at( 30, 0xce9f344d1741827full );
+        const uint64_t ref_probation = ids.ref_at( 32, 0xce9f344d1741827full );
         const int64_t body_probation = ProbationStateMeasureBodyRetain( ctx, numbering, ids, value.probation, retain, TableRetainStepInto( path, 2, (uint32_t) ( 0 ) ) );
         if ( body_probation < 0 ) return false; // storage invariant, refused as measure refuses it
         if ( body_probation > 1 ) // all-default nested elides
@@ -19427,7 +20030,7 @@ inline bool CoreRecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberin
         if ( !cursor_held_processes.ok ) { return false; }
         if ( cursor_held_processes.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
         {
-            const uint64_t ref_held_processes = ids.ref_at( 27, 0xc4f62bfaa3aa87ecull );
+            const uint64_t ref_held_processes = ids.ref_at( 29, 0xc4f62bfaa3aa87ecull );
             int64_t body_held_processes = 0;
             body_held_processes += 1 + TableLebBytes( (uint64_t) ( cursor_held_processes.count ) ); // the element kind byte and the count
             for ( int32_t elem_i_held_processes = 0; elem_i_held_processes < cursor_held_processes.count; elem_i_held_processes++ )
@@ -19462,13 +20065,67 @@ inline bool CoreRecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberin
         {
             uint64_t index_handover = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_handover, index_handover ) ) { return false; }
-            w.header( ids.ref_at( 31, 0xd97e65c7c952bd0aull ), 17 ); // handover — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 33, 0xd97e65c7c952bd0aull ), 17 ); // handover — a NODE INDEX into the flat node table
             w.putleb( index_handover );
         }
     }
+    {
+        TableListCursor<BuildInfo> cursor_good_ring = TableListElements( ctx, value.good_ring ); // good_ring
+        if ( !cursor_good_ring.ok ) { return false; }
+        if ( cursor_good_ring.count > 0 ) // an EMPTY list elides, the by-value rule (§3)
+        {
+            const uint64_t ref_good_ring = ids.ref_at( 42, 0xfd99bdaf556fdb8bull );
+            int64_t body_good_ring = 0;
+            body_good_ring += 1 + TableLebBytes( (uint64_t) ( cursor_good_ring.count ) ); // the element kind byte and the count
+            for ( int32_t elem_i_good_ring = 0; elem_i_good_ring < cursor_good_ring.count; elem_i_good_ring++ )
+            {
+                const int64_t elem_bytes_good_ring = BuildInfoMeasureBodyRetain( ctx, numbering, ids, cursor_good_ring[elem_i_good_ring], retain, TableRetainStepInto( path, 6, (uint32_t) ( elem_i_good_ring ) ) );
+                if ( elem_bytes_good_ring < 0 ) { return false; }
+                body_good_ring += TableLebBytes( (uint64_t) ( elem_bytes_good_ring ) ) + ( elem_bytes_good_ring );
+            }
+            w.header( ref_good_ring, 14 );
+            w.putleb( (uint64_t) body_good_ring ); // good_ring
+            w.put8( 13 );
+            w.putleb( (uint64_t) ( cursor_good_ring.count ) );
+            for ( int32_t elem_i_good_ring = 0; elem_i_good_ring < cursor_good_ring.count; elem_i_good_ring++ )
+            {
+                {
+                    const int64_t elem_len_good_ring = BuildInfoMeasureBodyRetain( ctx, numbering, ids, cursor_good_ring[elem_i_good_ring], retain, TableRetainStepInto( path, 6, (uint32_t) ( elem_i_good_ring ) ) );
+                    if ( elem_len_good_ring < 0 ) return false;
+                    w.putleb( (uint64_t) elem_len_good_ring );
+                    if ( !BuildInfoSaveBodyRetain( ctx, numbering, w, ids, cursor_good_ring[elem_i_good_ring], retain, TableRetainStepInto( path, 6, (uint32_t) ( elem_i_good_ring ) ) ) ) return false;
+                }
+            }
+        }
+    }
+    {
+        const TableBlob * blob_rescue_build = TableBlobAt( ctx, value.rescue_build ); // *string
+        if ( blob_rescue_build != NULL )
+        {
+            uint64_t index_rescue_build = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_rescue_build, index_rescue_build ) ) { return false; }
+            w.header( ids.ref_at( 6, 0x3b70c0b4d2612c77ull ), 17 ); // rescue_build — a NODE INDEX into the flat node table
+            w.putleb( index_rescue_build );
+        }
+    }
+    {
+        const TableBlob * blob_rescue_reason = TableBlobAt( ctx, value.rescue_reason ); // *string
+        if ( blob_rescue_reason != NULL )
+        {
+            uint64_t index_rescue_reason = 0;
+            if ( !TableNumberingIndex( numbering, (const void *) blob_rescue_reason, index_rescue_reason ) ) { return false; }
+            w.header( ids.ref_at( 23, 0x8a3bc2486c434ef5ull ), 17 ); // rescue_reason — a NODE INDEX into the flat node table
+            w.putleb( index_rescue_reason );
+        }
+    }
+    if ( value.next_frame_seq != 0 )
+    {
+        w.header( ids.ref_at( 39, 0xf495d96b0c0bb4f2ull ), 9 ); // next_frame_seq
+        w.put64( uint64_t( value.next_frame_seq ) );
+    }
     if ( value.epoch != 0 )
     {
-        w.header( ids.ref_at( 38, 0xfc9697d1196e6ba6ull ), 9 ); // epoch
+        w.header( ids.ref_at( 41, 0xfc9697d1196e6ba6ull ), 9 ); // epoch
         w.put64( uint64_t( value.epoch ) );
     }
     {
@@ -19477,7 +20134,7 @@ inline bool CoreRecordSaveBodyFieldsRetain( const Ctx & ctx, const TableNumberin
         {
             uint64_t index_extra_label = 0;
             if ( !TableNumberingIndex( numbering, (const void *) blob_extra_label, index_extra_label ) ) { return false; }
-            w.header( ids.ref_at( 29, 0xccc72050c05593f8ull ), 17 ); // extra_label — a NODE INDEX into the flat node table
+            w.header( ids.ref_at( 31, 0xccc72050c05593f8ull ), 17 ); // extra_label — a NODE INDEX into the flat node table
             w.putleb( index_extra_label );
         }
     }
@@ -19900,6 +20557,221 @@ inline bool CoreRecordLoadBodyRetain( TableReader & r, const TableNodeMap & node
                     }
                     TableNodeResolve( nodes, value.handover, node_index, kTableBytesTypeId, r.report ); // *bytes
                 }
+                break;
+            }
+            case 0xfd99bdaf556fdb8bull: // good_ring
+            {
+                if ( kind != 14 )
+                {
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                uint64_t body_len = 0;
+                if ( !r.getleb( body_len ) || !r.room( body_len ) )
+                {
+                    r.report->damaged = true;
+                    return false;
+                }
+                int64_t body_end = r.offset + (int64_t) body_len;
+                // A BODY TOO SHORT FOR ITS OWN HEADER is INERT (§4): the field keeps
+                // the value it has, no counter is raised, and the walk continues past L.
+                if ( body_len >= 2 )
+                {
+                    uint8_t elem_kind = r.get8();
+                    uint64_t count = 0;
+                    const bool counted_ok = r.getleb( count );
+                    if ( !counted_ok ) { r.report->damaged = true; }
+                    // AN ELEMENT KIND THAT DISAGREES with the reader's declaration is §3's
+                    // element-kind rule: the field reads EMPTY and one kind_mismatch counts
+                    else if ( elem_kind != 13 )
+                    {
+                        r.report->refused = true;
+                        r.report->refuse_reason = kind_mismatch;
+                        r.offset = body_end;
+                        break;
+                    }
+                    else
+                    {
+                        // THE COUNT IS THE DATA'S (§2.9): there is no bound, so out_of_range
+                        // cannot fire on it. A count above the int32 storage cap is the
+                        // fill's refusal, and it moves no counter, the widening included.
+                        // THE READ COMMITS TO REPLACE HERE (docs/SPEC-TABLES.md §6.6): the
+                        // records under this field go with the value it is about to lose.
+                        TableRetainDiscardField( retain, path, 6 );
+                        TableListFill<BuildInfo> fill = TableListFillBegin( nodes, value.good_ring, count );
+                        if ( fill.refused )
+                        {
+                            nodes.refused = true;
+                            return false;
+                        }
+                        if ( !fill.ok )
+                        {
+                            r.report->damaged = true;
+                            r.offset = body_end;
+                            break;
+                        }
+                        // elements are BOUNDED by the field body: a count the length cannot
+                        // cover is damage, flags malformed, and the load is discarded
+                        // whole (§4)
+                        TableReader sub( r.buffer + r.offset, body_end - r.offset, r.report, r.ids );
+                        bool elements_consumed = true;
+                        for ( uint64_t i = 0; i < count; i++ )
+                        {
+                            BuildInfo * slot = TableListFillNext( fill );
+                            if ( slot == NULL )
+                            {
+                                if ( fill.worker != NULL )
+                                {
+                                    nodes.refused = true;
+                                    return false;
+                                }
+                                r.report->damaged = true;
+                                elements_consumed = false;
+                                break;
+                            } // the arena could not carve
+                            bool landed = false;
+                            do
+                            {
+                                uint64_t elem_len_good_ring = 0;
+                                if ( !sub.getleb( elem_len_good_ring ) || !sub.room( elem_len_good_ring ) )
+                                {
+                                    r.report->damaged = true;
+                                    break;
+                                }
+                                {
+                                    TableReader elem_good_ring( sub.buffer + sub.offset, (int64_t) elem_len_good_ring, r.report, r.ids );
+                                    BuildInfoLoadBodyRetain( elem_good_ring, nodes, ( *slot ), retain, TableRetainStepInto( path, 6, (uint32_t) ( i ) ) );
+                                    if ( nodes.refused ) { return false; }
+                                    if ( elem_good_ring.offset != elem_good_ring.size )
+                                    {
+                                        r.report->damaged = true;
+                                        BuildInfoReset( ( *slot ) );
+                                    }
+                                }
+                                sub.offset += (int64_t) elem_len_good_ring;
+                                landed = true;
+                            } while ( 0 );
+                            if ( !landed )
+                            {
+                                TableListFillDrop( fill );
+                                elements_consumed = false;
+                                break;
+                            } // the element's own framing gave out before it decoded
+                        }
+                        TableListFillEnd( fill );
+                        // EVERY BYTE OF THE L IS AN ELEMENT'S (§2.9, §4): bytes left
+                        // inside the array frame after the count's elements are damage.
+                        // A narrower element kind that does not fill the frame the writer
+                        // sized is this case, and damage discards the load.
+                        if ( elements_consumed && sub.offset != sub.size ) { r.report->damaged = true; }
+                    }
+                }
+                r.offset = body_end; // the cursor closes the L (§4)
+                break;
+            }
+            case 0x3b70c0b4d2612c77ull: // rescue_build
+            {
+                if ( kind != 17 )
+                {
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                // A POINTER FIELD'S PAYLOAD IS A NUMBER (docs/SPEC-TABLES.md §3.1): it is
+                // bounds-checked and resolved through the numbering, never FOLLOWED, so
+                // there is no traversal here and therefore no traversal bound.
+                {
+                    uint64_t node_index = 0;
+                    if ( !r.getleb( node_index ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    TableNodeResolve( nodes, value.rescue_build, node_index, kTableStringTypeId, r.report ); // *string
+                }
+                break;
+            }
+            case 0x8a3bc2486c434ef5ull: // rescue_reason
+            {
+                if ( kind != 17 )
+                {
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                // A POINTER FIELD'S PAYLOAD IS A NUMBER (docs/SPEC-TABLES.md §3.1): it is
+                // bounds-checked and resolved through the numbering, never FOLLOWED, so
+                // there is no traversal here and therefore no traversal bound.
+                {
+                    uint64_t node_index = 0;
+                    if ( !r.getleb( node_index ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    TableNodeResolve( nodes, value.rescue_reason, node_index, kTableStringTypeId, r.report ); // *string
+                }
+                break;
+            }
+            case 0xf495d96b0c0bb4f2ull: // next_frame_seq
+            {
+                if ( kind != 9 )
+                {
+                    if ( TableKindWidens( kind, 9 ) )
+                    {
+                        // WIDENED (§4): a kind that grew since the writer decodes
+                        // exactly at its own width, the value lands, one widened counts
+                        uint64_t widened_v = 0;
+                        if ( !TableReadUnsignedAt( r, kind, widened_v ) )
+                        {
+                            r.report->damaged = true;
+                            return false;
+                        }
+                        uint64_t decoded_v = (uint64_t) widened_v;
+                        value.next_frame_seq = decoded_v;
+                        r.report->widened++;
+                        break;
+                    }
+                    // AT A POSITION THE READER DOES NAME, a field under
+                    // kind 31 or kind 32 takes this same rule and no other (§3)
+                    r.report->refused = true;
+                    r.report->refuse_reason = kind_mismatch;
+                    if ( !r.skip( kind ) )
+                    {
+                        r.report->damaged = true;
+                        return false;
+                    }
+                    break;
+                }
+                if ( !r.has( 8 ) )
+                {
+                    r.report->damaged = true;
+                    return false;
+                }
+                uint64_t decoded_v = uint64_t( r.get64() );
+                value.next_frame_seq = decoded_v;
                 break;
             }
             case 0xfc9697d1196e6ba6ull: // epoch
@@ -22724,8 +23596,13 @@ inline bool CoreRecordCookBody( const Ctx & ctx, const TableCookRegion & region,
     table_cook_put( at + 160, 0, 4, order ); // and its count
     table_cook_put( at + 168, (uint64_t) ( value.has_handover ? 1 : 0 ), 1, order );
     if ( !table_cook_ref( region, at + 176, (const void *) TableBlobAt( ctx, value.handover ), order ) ) { return false; } // handover
-    table_cook_put( at + 184, (uint64_t) value.epoch, 8, order );
-    if ( !table_cook_ref( region, at + 192, (const void *) TableBlobAt( ctx, value.extra_label ), order ) ) { return false; } // extra_label
+    table_cook_put( at + 184, 0, 8, order ); // good_ring: the array's delta, filled by the extent writer
+    table_cook_put( at + 192, 0, 4, order ); // and its count
+    if ( !table_cook_ref( region, at + 200, (const void *) TableBlobAt( ctx, value.rescue_build ), order ) ) { return false; } // rescue_build
+    if ( !table_cook_ref( region, at + 208, (const void *) TableBlobAt( ctx, value.rescue_reason ), order ) ) { return false; } // rescue_reason
+    table_cook_put( at + 216, (uint64_t) value.next_frame_seq, 8, order );
+    table_cook_put( at + 224, (uint64_t) value.epoch, 8, order );
+    if ( !table_cook_ref( region, at + 232, (const void *) TableBlobAt( ctx, value.extra_label ), order ) ) { return false; } // extra_label
     return true;
 }
 
@@ -22839,6 +23716,20 @@ inline bool CoreRecordCookExtent( const Ctx & ctx, const TableCookRegion & regio
             if ( !HeldProcessCookBody( ctx, region, array + i * 64, cursor[i], order ) ) { return false; }
         }
     }
+    { // good_ring: an unbounded array
+        TableListCursor<BuildInfo> cursor = TableListElements( ctx, value.good_ring );
+        if ( !cursor.ok ) { return false; }
+        at = ( at + 7 ) & ~(int64_t) 7; // at alignof( BuildInfo )
+        uint8_t * array = extent + at;
+        at += (int64_t) cursor.count * 48; // the whole array FIRST
+        // the SIXTEEN BYTES of the slot: the self-relative delta, then the count
+        table_cook_put( record + 184, cursor.count > 0 ? (uint64_t) (int64_t) ( array - ( record + 184 ) ) : 0, 8, order );
+        table_cook_put( record + 192, (uint64_t) (uint32_t) cursor.count, 4, order );
+        for ( int32_t i = 0; i < cursor.count; i++ ) // INDEX order, live elements only
+        {
+            if ( !BuildInfoCookBody( ctx, region, array + i * 48, cursor[i], order ) ) { return false; }
+        }
+    }
     return true;
 }
 
@@ -22884,7 +23775,7 @@ inline bool CoreRecordCookNode( const Ctx & ctx, const TableCookRegion & region,
 {
     if ( !CoreRecordCookBody( ctx, region, at, value, order ) ) { return false; }
     int64_t extent_at = 0;
-    if ( !CoreRecordCookExtent( ctx, region, at + 200, extent_at, at, value, order ) ) { return false; }
+    if ( !CoreRecordCookExtent( ctx, region, at + 240, extent_at, at, value, order ) ) { return false; }
     return extent_at == CoreRecordExtent<Ctx, true>( ctx, value ); // the extent written is the extent measured, or no header is written
 }
 
@@ -23656,7 +24547,7 @@ inline bool CoreRecordCookLayout( const Ctx & ctx, const CoreRecord & root, cons
     region.count = numbering.count + 1;
     const int64_t root_extent = CoreRecordExtent<Ctx, true>( ctx, root );
     if ( root_extent < 0 ) { return false; }
-    int64_t offset = 200 + root_extent; // the root at zero, its extent behind it
+    int64_t offset = 240 + root_extent; // the root at zero, its extent behind it
     int64_t align = 8;
     if ( region.offsets != NULL ) { region.offsets[0] = 0; }
     for ( int64_t k = 0; k < numbering.count; k++ )
@@ -23901,7 +24792,7 @@ static_assert( offsetof( HeldProcess, generation ) == 32, "HeldProcess's field g
 static_assert( offsetof( HeldProcess, tag ) == 40, "HeldProcess's field tag moved: the build version was taken over offset 40 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( HeldProcess, metadata ) == 48, "HeldProcess's field metadata moved: the build version was taken over offset 48 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( HeldProcess, restarts ) == 56, "HeldProcess's field restarts moved: the build version was taken over offset 56 (docs/SPEC-TABLES.md §20.3)" );
-static_assert( sizeof( CoreRecord ) == 200, "CoreRecord's sizeof moved: the build version was taken over 200, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
+static_assert( sizeof( CoreRecord ) == 240, "CoreRecord's sizeof moved: the build version was taken over 240, so a cook of it would not be this build's file (docs/SPEC-TABLES.md §20.3)" );
 static_assert( alignof( CoreRecord ) == 8, "CoreRecord's alignof moved: the build version was taken over 8 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( CoreRecord, last_good ) == 0, "CoreRecord's field last_good moved: the build version was taken over offset 0 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( CoreRecord, shun ) == 48, "CoreRecord's field shun moved: the build version was taken over offset 48 (docs/SPEC-TABLES.md §20.3)" );
@@ -23909,11 +24800,16 @@ static_assert( offsetof( CoreRecord, probation ) == 64, "CoreRecord's field prob
 static_assert( offsetof( CoreRecord, held_processes ) == 152, "CoreRecord's field held_processes moved: the build version was taken over offset 152 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( CoreRecord, has_handover ) == 168, "CoreRecord's field has_handover moved: the build version was taken over offset 168 (docs/SPEC-TABLES.md §20.3)" );
 static_assert( offsetof( CoreRecord, handover ) == 176, "CoreRecord's field handover moved: the build version was taken over offset 176 (docs/SPEC-TABLES.md §20.3)" );
-static_assert( offsetof( CoreRecord, epoch ) == 184, "CoreRecord's field epoch moved: the build version was taken over offset 184 (docs/SPEC-TABLES.md §20.3)" );
-static_assert( offsetof( CoreRecord, extra_label ) == 192, "CoreRecord's field extra_label moved: the build version was taken over offset 192 (docs/SPEC-TABLES.md §20.3)" );
+static_assert( offsetof( CoreRecord, good_ring ) == 184, "CoreRecord's field good_ring moved: the build version was taken over offset 184 (docs/SPEC-TABLES.md §20.3)" );
+static_assert( offsetof( CoreRecord, rescue_build ) == 200, "CoreRecord's field rescue_build moved: the build version was taken over offset 200 (docs/SPEC-TABLES.md §20.3)" );
+static_assert( offsetof( CoreRecord, rescue_reason ) == 208, "CoreRecord's field rescue_reason moved: the build version was taken over offset 208 (docs/SPEC-TABLES.md §20.3)" );
+static_assert( offsetof( CoreRecord, next_frame_seq ) == 216, "CoreRecord's field next_frame_seq moved: the build version was taken over offset 216 (docs/SPEC-TABLES.md §20.3)" );
+static_assert( offsetof( CoreRecord, epoch ) == 224, "CoreRecord's field epoch moved: the build version was taken over offset 224 (docs/SPEC-TABLES.md §20.3)" );
+static_assert( offsetof( CoreRecord, extra_label ) == 232, "CoreRecord's field extra_label moved: the build version was taken over offset 232 (docs/SPEC-TABLES.md §20.3)" );
 
 static_assert( alignof( ShunEntry ) <= kTableAlign, "CoreRecord.shun: an unbounded array's element alignment must fit the arena's" );
 static_assert( alignof( HeldProcess ) <= kTableAlign, "CoreRecord.held_processes: an unbounded array's element alignment must fit the arena's" );
+static_assert( alignof( BuildInfo ) <= kTableAlign, "CoreRecord.good_ring: an unbounded array's element alignment must fit the arena's" );
 
 // ---- reflection descriptors (tables only, docs/SPEC-TABLES.md) ----
 
@@ -23987,10 +24883,14 @@ inline const TableFieldInfo CoreRecordTableFields[] = {
     { "held_processes", "held_processes", "HeldProcess", 0xc4f62bfaa3aa87ecull, 13, true, false, NULL, NULL, true, false, 0, (uint32_t) offsetof( CoreRecord, held_processes ), (uint32_t) sizeof( HeldProcess ), (uint32_t) offsetof( CoreRecord, held_processes.count ), 0xffffffffu, &HeldProcessTableInfo, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, []( TableWorker & worker, void * slot, const char *, int32_t, int64_t cmd ) -> void * { if ( cmd < 0 ) { schema_table_list_drop_last_( *worker.arena, *(TableList<HeldProcess> *) slot ); return NULL; } return (void *) TableListPlace( worker, *(TableList<HeldProcess> *) slot ); }, "", TableDocNone, 0, NULL, true, false, 0, 0, false },
     { "has_handover", "has_handover", "bool", 0x01e7f027f913629full, 1, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( CoreRecord, has_handover ), (uint32_t) sizeof( CoreRecord::has_handover ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     { "handover", "handover", "bytes", 0xd97e65c7c952bd0aull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) TableBlobAt( *(const TableRef *) slot ); }, NULL, false, false, 0, (uint32_t) offsetof( CoreRecord, handover ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
+    { "good_ring", "good_ring", "BuildInfo", 0xfd99bdaf556fdb8bull, 13, true, false, NULL, NULL, true, false, 0, (uint32_t) offsetof( CoreRecord, good_ring ), (uint32_t) sizeof( BuildInfo ), (uint32_t) offsetof( CoreRecord, good_ring.count ), 0xffffffffu, &BuildInfoTableInfo, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, []( TableWorker & worker, void * slot, const char *, int32_t, int64_t cmd ) -> void * { if ( cmd < 0 ) { schema_table_list_drop_last_( *worker.arena, *(TableList<BuildInfo> *) slot ); return NULL; } return (void *) TableListPlace( worker, *(TableList<BuildInfo> *) slot ); }, "", TableDocNone, 0, NULL, true, false, 0, 0, false },
+    { "rescue_build", "rescue_build", "string", 0x3b70c0b4d2612c77ull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) TableBlobAt( *(const TableRef *) slot ); }, NULL, false, false, 0, (uint32_t) offsetof( CoreRecord, rescue_build ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
+    { "rescue_reason", "rescue_reason", "string", 0x8a3bc2486c434ef5ull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) TableBlobAt( *(const TableRef *) slot ); }, NULL, false, false, 0, (uint32_t) offsetof( CoreRecord, rescue_reason ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
+    { "next_frame_seq", "next_frame_seq", "uint64", 0xf495d96b0c0bb4f2ull, 9, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( CoreRecord, next_frame_seq ), (uint32_t) sizeof( CoreRecord::next_frame_seq ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     { "epoch", "epoch", "uint64", 0xfc9697d1196e6ba6ull, 9, false, false, NULL, NULL, false, false, 0, (uint32_t) offsetof( CoreRecord, epoch ), (uint32_t) sizeof( CoreRecord::epoch ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
     { "extra_label", "extra_label", "string", 0xccc72050c05593f8ull, 17, false, true, []( const void * slot ) -> const void * { return (const void *) TableBlobAt( *(const TableRef *) slot ); }, NULL, false, false, 0, (uint32_t) offsetof( CoreRecord, extra_label ), (uint32_t) sizeof( TableRef ), 0xffffffffu, 0xffffffffu, NULL, false, 0.0, 0.0, 0, 0, 0, 0, 0, NULL, -1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "", TableDocNone, 0, NULL, false, false, 0, 0, false },
 };
-inline const TableTypeInfo CoreRecordTableInfo = { "CoreRecord", (uint32_t) sizeof( CoreRecord ), 8, CoreRecordTableFields, +[]( void * p ) { CoreRecordReset( *(CoreRecord *) p ); }, true, TableDocNone, 0, NULL, false };
+inline const TableTypeInfo CoreRecordTableInfo = { "CoreRecord", (uint32_t) sizeof( CoreRecord ), 12, CoreRecordTableFields, +[]( void * p ) { CoreRecordReset( *(CoreRecord *) p ); }, true, TableDocNone, 0, NULL, false };
 inline const TableTypeInfo * CoreRecordTableType() { return &CoreRecordTableInfo; }
 
 // ---- the text form (docs/SPEC-TABLES.md §16) ----

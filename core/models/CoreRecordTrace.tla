@@ -13,6 +13,7 @@ Step(r) ==
       [] r.op = "beginprob"    -> AcquireBeginProb(1, r.arg)
       [] r.op = "commitprob"   -> AcquireCommitProb(1)
       [] r.op = "rollbackprob" -> AcquireRollbackProb(1)
+      [] r.op = "stepbackring" -> AcquireStepBackRing(1)
       [] r.op = "shun"         -> AcquireShun(1, r.arg)
       [] r.op = "unshun"       -> AcquireUnshun(1, r.arg)
       [] r.op = "upsertheld"   -> AcquireUpsertHeld(1, r.arg)
@@ -37,6 +38,7 @@ Matches == LET r == Trace[cursor] IN
     /\ (r.state \in {"missing", "ok"} =>
         /\ disk.minor = r.minor
         /\ disk.lastGood = r.lastGood
+        /\ disk.goodRing = r.goodRing
         /\ disk.shun = r.shun
         /\ disk.probActive = r.probActive
         /\ disk.probCand = r.probCand

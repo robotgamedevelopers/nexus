@@ -45,36 +45,46 @@ std::string drain(const platform::Handle& h, std::size_t want) {
 
 void unit_manifest() {
     phase("unit_manifest");
-    Manifest good{1, 0, 0, schema_build(), {1, 2, 3}, 3};
+    Manifest good{1, 0, 0, schema_build(), 1, 3};
     CHECK_OK(check_manifest(good, 1, 0));
-    Manifest forward_compat{1, 0, 2, schema_build(), {1, 2}, 2};
+    Manifest forward_compat{1, 0, 2, schema_build(), 1, 2};
     CHECK_OK(check_manifest(forward_compat, 1, 0));
 
-    Manifest bad_zero{0, 0, 0, 0, {}, 0};
+    Manifest bad_zero{0, 0, 0, 0, 0, 0};
     CHECK_REFUSED(check_manifest(bad_zero, 1, 0), platform::Code::invalid);
 
-    Manifest bad_major{2, 0, 0, 0, {}, 0};
+    Manifest bad_major{2, 0, 0, 0, 0, 0};
     platform::Status sm = check_manifest(bad_major, 1, 0);
     CHECK_REFUSED(sm, platform::Code::invalid);
     CHECK(sm.what.find("2.0") != std::string::npos);
     CHECK(sm.what.find("1.0") != std::string::npos);
 
-    Manifest newer_minor{1, 1, 1, 0, {}, 0};
+    Manifest newer_minor{1, 1, 1, 0, 0, 0};
     platform::Status sn = check_manifest(newer_minor, 1, 0);
     CHECK_REFUSED(sn, platform::Code::invalid);
     CHECK(sn.what.find("1.1") != std::string::npos);
     CHECK(sn.what.find("1.0") != std::string::npos);
     CHECK(sn.what.find("upgrade core") != std::string::npos);
 
-    Manifest inverted{1, 2, 1, 0, {}, 0};
+    Manifest inverted{1, 2, 1, 0, 0, 0};
     CHECK_REFUSED(check_manifest(inverted, 1, 5), platform::Code::invalid);
+
+    Manifest inverted_epoch{1, 0, 0, 0, 4, 3};
+    CHECK_REFUSED(check_manifest(inverted_epoch, 1, 0), platform::Code::invalid);
+    CHECK_OK(check_rollback_compat({1, 0, 0, schema_build(), 2, 3}, {1, 0, 0, schema_build(), 1, 3}));
+    CHECK_REFUSED(check_rollback_compat({1, 0, 0, schema_build(), 1, 4}, {1, 0, 0, schema_build(), 1, 3}),
+                  platform::Code::invalid);
+    CHECK_REFUSED(check_rollback_compat({1, 0, 0, schema_build(), 4, 4}, {1, 0, 0, schema_build(), 1, 3}),
+                  platform::Code::invalid);
+    CHECK_REFUSED(check_rollback_compat({1, 0, 0, schema_build(), 1, 1}, {1, 0, 0, schema_build(), 2, 3}),
+                  platform::Code::invalid);
 
     std::vector<std::uint8_t> bytes;
     CHECK_OK(encode_manifest(good, bytes));
     Manifest out;
     CHECK_OK(decode_manifest(bytes.data(), bytes.size(), out));
     CHECK(out.major == 1 && out.min_minor == 0 && out.minor == 0 && out.schema_build == schema_build());
-    CHECK(out.record_versions == std::vector<std::uint32_t>({1, 2, 3}) && out.record_write == 3);
+    CHECK(out.min_readable_state_epoch == 1 && out.current_state_epoch == 3);
 
     CHECK_REFUSED(decode_manifest(bytes.data(), bytes.size() / 2, out), platform::Code::invalid);
     CHECK_REFUSED(decode_manifest(nullptr, 0, out), platform::Code::invalid);
@@ -91,9 +101,9 @@ void unit_codec_roundtrip() {
 
     Message m, o;
     m.kind = MessageKind::hello;
-    m.hello = {Side::window, 1, 0, 2, schema_build(), {4, 5}};
+    m.hello = {Side::window, 1, 0, 2, schema_build(), 4, 5};
     roundtrip(m, o);
-    CHECK(o.hello.side == Side::window && o.hello.minor == 2 && o.hello.record_versions == std::vector<std::uint32_t>({4, 5}));
+    CHECK(o.hello.side == Side::window && o.hello.minor == 2 && o.hello.min_readable_state_epoch == 4 && o.hello.current_state_epoch == 5);
 
     m = Message{};
     m.kind = MessageKind::hello_reply;
@@ -218,7 +228,7 @@ void func_handshake_and_version_refusals() {
         platform::Handle c, a;
         CHECK_OK(platform::local_pair(c, a));
         Session core(Role::core), app(Role::application);
-        Hello h{Side::server, 1, 0, 2, schema_build(), {1, 2}};
+        Hello h{Side::server, 1, 0, 2, schema_build(), 1, 2};
         HelloReply rep;
         platform::Status ts; std::thread t([&] { ts = app.client_handshake(a, h, &rep); });
         Hello accepted;
@@ -233,7 +243,7 @@ void func_handshake_and_version_refusals() {
         platform::Handle c, a;
         CHECK_OK(platform::local_pair(c, a));
         Session core(Role::core), app(Role::application);
-        Hello bad{Side::window, 2, 0, 0, schema_build(), {}};
+        Hello bad{Side::window, 2, 0, 0, schema_build(), 0, 0};
         platform::Status app_s;
         std::thread t([&] { app_s = app.client_handshake(a, bad); });
         Hello out;
@@ -249,7 +259,7 @@ void func_handshake_and_version_refusals() {
         platform::Handle c, a;
         CHECK_OK(platform::local_pair(c, a));
         Session core(Role::core), app(Role::application);
-        Hello newer{Side::server, 1, 1, 1, schema_build(), {}};
+        Hello newer{Side::server, 1, 1, 1, schema_build(), 0, 0};
         platform::Status app_s;
         std::thread t([&] { app_s = app.client_handshake(a, newer); });
         Hello out;
@@ -290,7 +300,7 @@ void func_pre_hello_dup_hello_and_rescue_guard() {
         platform::Handle c, a;
         CHECK_OK(platform::local_pair(c, a));
         Session core(Role::core), app(Role::application);
-        Hello h{Side::window, 1, 0, 0, schema_build(), {}};
+        Hello h{Side::window, 1, 0, 0, schema_build(), 0, 0};
         platform::Status ts; std::thread t([&] { ts = app.client_handshake(a, h); });
         Hello acc;
         CHECK_OK(core.accept_hello(c, acc));
@@ -334,7 +344,7 @@ void func_pre_hello_dup_hello_and_rescue_guard() {
         platform::Handle c, a;
         CHECK_OK(platform::local_pair(c, a));
         Session core(Role::core), app(Role::application);
-        Hello h{Side::window, 1, 0, 0, schema_build(), {}};
+        Hello h{Side::window, 1, 0, 0, schema_build(), 0, 0};
         platform::Status ts; std::thread t([&] { ts = app.client_handshake(a, h); });
         Hello acc;
         CHECK_OK(core.accept_hello(c, acc));
@@ -416,7 +426,7 @@ void func_all_families_and_handles() {
     bool w_ok = false;
     platform::Status w_hs, w_rdy, w_tick, w_pair, w_sf, w_px, w_hb, w_ch;
     std::thread wt([&] {
-        w_hs = win.client_handshake(aw, Hello{Side::window, 1, 0, 0, schema_build(), {1}});
+        w_hs = win.client_handshake(aw, Hello{Side::window, 1, 0, 0, schema_build(), 1, 1});
         Message rdy;
         rdy.kind = MessageKind::ready;
         rdy.ready = {Side::window, "drawn"};
@@ -478,7 +488,7 @@ void func_all_families_and_handles() {
     bool s_ok = false;
     platform::Status s_hs, s_ho, s_pr, s_pn, s_wr;
     std::thread st([&] {
-        s_hs = srv.client_handshake(as, Hello{Side::server, 1, 0, 0, schema_build(), {1, 2}});
+        s_hs = srv.client_handshake(as, Hello{Side::server, 1, 0, 0, schema_build(), 1, 2});
         Message ho;
         ho.kind = MessageKind::handover;
         ho.handover = {Side::server, 3, {0xCA, 0xFE, 0x00, 0xBE}};

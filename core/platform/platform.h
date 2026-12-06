@@ -96,6 +96,18 @@ Status durable_make_directory(const std::string& path);
 
 // Reads the whole file at `path` into `out`. Refusals: invalid, not_found, too_long (larger than `limit` bytes), os.
 Status read_file(const std::string& path, std::size_t limit, std::string& out);
+bool is_no_space(const Status& status);
+Status list_directory(const std::string& path, std::vector<std::string>& entries);
+Status remove_tree(const std::string& path);
+Status file_size(const std::string& path, std::uint64_t& size_out);
+Status preallocate_file(const std::string& path, std::uint64_t bytes);
+Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size);
+Status truncate_file(const std::string& path, std::uint64_t size);
+Status remove_file(const std::string& path);
+bool directory_exists(const std::string& path);
+Status random_bytes(void* dst, std::size_t count);
+Status ancestor_pids(std::vector<std::int64_t>& out);
+Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& pid);
 
 // ---- The single-owner lock ----
 
@@ -131,6 +143,12 @@ struct ExitStatus {
     int code = 0;           // the exit code, or the signal number
 };
 
+struct ResourceLimits {
+    std::uint64_t max_memory_bytes = 0;
+    std::uint32_t max_processes = 0;
+    std::uint32_t max_open_files = 0;
+};
+
 struct SpawnOptions {
     // argv[0] is the program: an absolute path (no search of PATH). On Windows argv is joined into one command line
     // with the quoting the C runtime parses back into the same argv.
@@ -144,6 +162,7 @@ struct SpawnOptions {
     // other: every other descriptor of the parent is closed in the child. On Windows only 0, 1 and 2 (standard input,
     // output and error) can be given; a number past 2 is refused.
     std::vector<std::pair<int, native_handle>> handles;
+    ResourceLimits limits;
 };
 
 // A child process in a group of its own (POSIX: a process group it leads; Windows: a job object that kills the
@@ -247,6 +266,8 @@ Status write_all(const Handle& connection, const void* data, std::size_t size);
 // Reads at least one byte and at most `capacity`, blocking until some arrive; `got` 0 means the other end closed.
 // Refusals: os.
 Status read_some(const Handle& connection, void* data, std::size_t capacity, std::size_t& got);
+Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms);
+Status read_some_timeout(const Handle& connection, void* data, std::size_t capacity, int timeout_ms, std::size_t& got);
 
 // Sends a duplicate of `handle` over the connection: SCM_RIGHTS on POSIX; on Windows DuplicateHandle into the
 // process at the other end of the named pipe, then its value. The sender keeps its own. Refusals: invalid (not a
@@ -254,10 +275,38 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
 Status send_handle(const Handle& connection, native_handle handle);
 // Receives one handle sent by send_handle; it is the receiver's to close, and never inherited by a child. Refusals:
 // closed (the other end closed first), invalid (the message carried no handle or more than one: every handle it
-// carried is closed), os. The stream must be in step: on Windows the handle travels as 'H' and its 8-byte value, so a
-// recv_handle where ordinary bytes beginning with 'H' arrive would adopt whatever handle that value names in the
-// receiver. Windows: the sender duplicates into the process named as the other end, and checks after opening it
-// that the other end is still connected: a peer still alive keeps its id, so the id was not reused for a stranger.
+// carried is closed), os. The stream must be in step. Windows: sender stages a duplicate ('S' + source handle)
+// and receiver duplicates out of the peer process with DUPLICATE_CLOSE_SOURCE (or validates the intra-process
+// stash set) so an untrusted peer can never coerce receiver into adopting or closing its own existing handles.
 Status recv_handle(const Handle& connection, Handle& out);
+
+class EmergencyFdReserve {
+public:
+    EmergencyFdReserve() = default;
+    EmergencyFdReserve(const EmergencyFdReserve&) = delete;
+    EmergencyFdReserve& operator=(const EmergencyFdReserve&) = delete;
+    ~EmergencyFdReserve() { clear(); }
+
+    Status reserve(std::size_t count = 8);
+    Status replenish();
+    void clear();
+    std::size_t available() const { return fds_.size(); }
+    std::size_t target() const { return target_; }
+
+    class ScopedLoan {
+    public:
+        explicit ScopedLoan(EmergencyFdReserve& reserve, std::size_t need = 4);
+        ScopedLoan(const ScopedLoan&) = delete;
+        ScopedLoan& operator=(const ScopedLoan&) = delete;
+        ~ScopedLoan();
+
+    private:
+        EmergencyFdReserve& reserve_;
+    };
+
+private:
+    std::size_t target_ = 0;
+    std::vector<Handle> fds_;
+};
 
 }  // namespace nexus::core::platform

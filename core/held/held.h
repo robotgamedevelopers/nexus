@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -162,6 +163,8 @@ private:
     HeldId next_id_ = 1;
     std::uint64_t token_seq_ = 0;
     std::vector<Entry> entries_;
+    std::deque<HeldRecord> retired_meta_;
+    static constexpr std::size_t kMaxRetiredMeta = 64;
 
     Entry* find(HeldId id);
     const Entry* find(HeldId id) const;
@@ -175,7 +178,8 @@ private:
 
 // Open Question 4 ("core install refuses from nexus's process tree"): origin check + guarded install wrapper.
 Status check_install_origin(const std::string& marker, std::int64_t caller_pgid,
-                            const HeldSnapshot* snapshot = nullptr, bool core_live = false);
+                            const HeldSnapshot* snapshot = nullptr, bool core_live = false,
+                            const std::vector<std::int64_t>& ancestors = {}, std::int64_t core_pid = 0);
 Status install(const std::string& root, const std::string& executable, std::string& id,
                HeldTable* table = nullptr, boot::Observer* boot_observer = nullptr,
                Observer* held_observer = nullptr);
