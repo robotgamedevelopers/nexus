@@ -89,7 +89,7 @@ jobs:
           COMPILER: ${{ matrix.compiler }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $dir = "$env:RUNNER_TEMPpp-bus-$env:COMPILER"
+          $dir = "$env:RUNNER_TEMP\app-bus-$env:COMPILER"
           if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S app/bus -B $dir -A x64 @toolset
