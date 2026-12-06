@@ -52,6 +52,19 @@ endif()
 target_link_libraries(core_bearssl_abi_check PRIVATE nexus_core_bearssl)
 target_link_libraries(core_crypto_test PRIVATE nexus_core_crypto core_bearssl_abi_check Threads::Threads)
 
+add_executable(core_interface_test interface_test.cpp)
+target_compile_definitions(core_interface_test PRIVATE ${test_definitions})
+target_link_libraries(core_interface_test PRIVATE nexus_core_interface Threads::Threads)
+target_include_directories(core_interface_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(core_interface_test PRIVATE ${core_warnings})
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_interface_test)
+add_test(NAME core_interface_unit_test COMMAND core_interface_test unit
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_interface_test)
+add_test(NAME core_interface_test COMMAND core_interface_test functional
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_interface_test)
+set_tests_properties(core_interface_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+set_tests_properties(core_interface_test PROPERTIES LABELS functional TIMEOUT 60)
+
 # The model walks (core/models runs them).
 foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk)
     add_executable(core_${walk} ${walk}.cpp)

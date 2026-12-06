@@ -1,0 +1,197 @@
+// nexus core, layer 6: the core/application interface (docs/design/nexus-2.md, "The core/application interface").
+// Generated into core/gen/ by the pinned schema compiler (cmake/schema.cmake). No []Union so MSVC /W4 /WX stays clean.
+package nexuscore
+
+enum Side
+{
+    Server,
+    Window
+}
+
+enum ChannelOp
+{
+    Open,
+    Data,
+    Close
+}
+
+enum ProcessOp
+{
+    Spawn,
+    Hold,
+    Lend,
+    Stop
+}
+
+enum ProcessNoticeOp
+{
+    Spawned,
+    Held,
+    Lent,
+    Stopped,
+    Exited,
+    Failed
+}
+
+enum SurfaceKind
+{
+    IOSurface,
+    DmaBuf,
+    Shm,
+    Dxgi
+}
+
+enum InputKind
+{
+    KeyDown,
+    KeyUp,
+    Text,
+    PointerDown,
+    PointerUp,
+    PointerMove,
+    PointerCancel,
+    Scroll,
+    Resize,
+    Focus
+}
+
+table Manifest
+{
+    major           uint32
+    min_minor       uint32
+    minor           uint32
+    schema_build    uint64
+    record_versions []uint32
+    record_write    uint32
+}
+
+table Hello
+{
+    side            Side
+    major           uint32
+    min_minor       uint32
+    minor           uint32
+    schema_build    uint64
+    record_versions []uint32
+}
+
+table HelloReply
+{
+    accepted bool
+    major    uint32
+    minor    uint32
+    reason   *string
+}
+
+table Ready
+{
+    side   Side
+    detail *string
+}
+
+table Heartbeat
+{
+    side  Side
+    round uint64
+}
+
+table Handover
+{
+    side       Side
+    generation uint64
+    payload    *bytes
+}
+
+table Channel
+{
+    op      ChannelOp
+    id      uint64
+    name    *string
+    payload *bytes
+    reason  *string
+}
+
+table ProcessRequest
+{
+    op              ProcessOp
+    process_id      uint64
+    executable      *string
+    args            []string
+    env             []string
+    directory       *string
+    held            bool
+    descriptor_slot uint32
+}
+
+table ProcessNotice
+{
+    op              ProcessNoticeOp
+    process_id      uint64
+    os_pid          int64
+    signaled        bool
+    exit_code       int32
+    descriptor_slot uint32
+    error           *string
+}
+
+table FrameTick
+{
+    frame_number   uint64
+    width_px       uint32
+    height_px      uint32
+    width_logical  float32
+    height_logical float32
+    scale          float32
+}
+
+table Surface
+{
+    frame_number uint64
+    width_px     uint32
+    height_px    uint32
+    scale        float32
+    kind         SurfaceKind
+    stride       uint32
+    format       uint32
+}
+
+table Input
+{
+    kind         InputKind
+    modifiers    uint32
+    key_code     uint32
+    key_sym      uint32
+    repeated     bool
+    composing    bool
+    text         *string
+    x            float32
+    y            float32
+    dx           float32
+    dy           float32
+    button       uint32
+    scroll_phase uint32
+    focused      bool
+    width_px     uint32
+    height_px    uint32
+    scale        float32
+}
+
+union Body
+{
+    hello           Hello
+    hello_reply     HelloReply
+    ready           Ready
+    heartbeat       Heartbeat
+    handover        Handover
+    channel         Channel
+    process_request ProcessRequest
+    process_notice  ProcessNotice
+    frame_tick      FrameTick
+    surface         Surface
+    input           Input
+}
+
+table Packet
+{
+    body Body
+}

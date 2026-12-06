@@ -11,6 +11,7 @@
 #include "record/record.h"
 
 using namespace nexus::core::platform;
+namespace iface = nexus::core::interface;
 
 namespace {
 
