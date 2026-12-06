@@ -1,0 +1,28 @@
+if(MSVC)
+    set(app_drivers_test_warnings /W4 /WX /permissive-)
+else()
+    set(app_drivers_test_warnings -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+add_executable(app_drivers_walk drivers_walk.cpp)
+target_link_libraries(app_drivers_walk PRIVATE nexus_app_drivers)
+target_compile_options(app_drivers_walk PRIVATE ${app_drivers_test_warnings})
+
+if(APP_DRIVERS_TESTS)
+    add_executable(fake_vendor_cli fake_vendor_cli.cpp)
+    target_link_libraries(fake_vendor_cli PRIVATE nexus_app_drivers)
+    target_compile_options(fake_vendor_cli PRIVATE ${app_drivers_test_warnings})
+
+    add_executable(app_drivers_test drivers_test.cpp)
+    target_link_libraries(app_drivers_test PRIVATE nexus_app_drivers)
+    target_compile_options(app_drivers_test PRIVATE ${app_drivers_test_warnings})
+    target_compile_definitions(app_drivers_test PRIVATE
+        FAKE_VENDOR_CLI_PATH="$<TARGET_FILE:fake_vendor_cli>"
+    )
+
+    add_test(NAME app_drivers_unit COMMAND app_drivers_test --unit)
+    set_tests_properties(app_drivers_unit PROPERTIES LABELS unit TIMEOUT 60)
+
+    add_test(NAME app_drivers_functional COMMAND app_drivers_test --functional)
+    set_tests_properties(app_drivers_functional PROPERTIES LABELS functional TIMEOUT 60)
+endif()
