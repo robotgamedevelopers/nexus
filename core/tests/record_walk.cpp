@@ -227,6 +227,7 @@ int main(int argc, char** argv) {
         clock_ms += 10;
         record::WriteOptions wopts;
         wopts.stop_after_step = stop;
+        wopts.allow_minor_downgrade = info.newer_minor || info.unknown_fields > 0;
         platform::Status ws = record::update(
             root,
             [&](record::CoreRecord& rec) -> platform::Status {

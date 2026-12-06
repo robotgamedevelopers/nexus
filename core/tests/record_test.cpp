@@ -177,7 +177,7 @@ void corruption_and_versions(const std::string& root) {
     CHECK_REFUSED(maj_status, Code::invalid);
     CHECK(maj_status.what.find("major version 2") != std::string::npos);
 
-    // Corrupt file on disk must be refused even with allow_missing=true and must never be overwritten by update().
+    // Corrupt, truncated, or unsupported-major file on disk must be refused by load(), update(), and normal save().
     const std::string cdir = root + "-corrupt";
     fs::create_directories(cdir);
     std::string damaged = good_bytes;
@@ -186,7 +186,38 @@ void corruption_and_versions(const std::string& root) {
     CHECK_REFUSED(record::load(cdir, out, nullptr, true), Code::invalid);
     CHECK_REFUSED(record::update(cdir, [](record::CoreRecord& r) { r.last_good.id = "clobber"; return Status{}; }),
                   Code::invalid);
+    CHECK_REFUSED(record::save(cdir, rec), Code::invalid);
     CHECK(read_raw(cdir + "/record") == damaged);
+
+    const std::string trunc = good_bytes.substr(0, 10);
+    write_raw(cdir + "/record", trunc);
+    CHECK_REFUSED(record::save(cdir, rec), Code::invalid);
+    CHECK(read_raw(cdir + "/record") == trunc);
+
+    write_raw(cdir + "/record", bad_major);
+    Status save_maj = record::save(cdir, rec);
+    CHECK_REFUSED(save_maj, Code::invalid);
+    CHECK(save_maj.what.find("major version 2") != std::string::npos);
+    CHECK(read_raw(cdir + "/record") == bad_major);
+
+    // Non-regular/unreadable existing path (<root>/record is a directory) propagates read error on normal save().
+    const std::string iodir = root + "-io";
+    fs::create_directories(iodir + "/record");
+    CHECK(!record::save(iodir, rec).ok());
+    CHECK(fs::is_directory(iodir + "/record"));
+
+    // Explicit allow_corrupt_overwrite replaces damaged and bad-major legacy records cleanly.
+    record::SaveOptions rec_opts;
+    rec_opts.allow_corrupt_overwrite = true;
+    CHECK_OK(record::save(cdir, rec, rec_opts));
+    record::CoreRecord recovered;
+    CHECK_OK(record::load(cdir, recovered));
+    CHECK(same_record(rec, recovered));
+
+    write_raw(cdir + "/record", damaged);
+    CHECK_OK(record::save(cdir, rec, rec_opts));
+    CHECK_OK(record::load(cdir, recovered));
+    CHECK(same_record(rec, recovered));
 }
 
 void additive_evolution(const std::string& root) {
@@ -256,6 +287,24 @@ void additive_evolution(const std::string& root) {
           old_reads.probation.active && old_reads.probation.candidate.id == "app-3" &&
           old_reads.held_processes.size() == 1 && old_reads.held_processes[0].pid == 777 &&
           old_reads.has_handover && old_reads.handover == (std::vector<std::uint8_t>{7, 8, 9}));
+
+    // Both update() and save() (even with allow_corrupt_overwrite) refuse to downgrade newer-minor 1.1 unless allowed.
+    CHECK(info.newer_minor);
+    CHECK_REFUSED(record::update(edir, [](record::CoreRecord&) { return Status{}; }), Code::invalid);
+    CHECK_REFUSED(record::save(edir, old_reads), Code::invalid);
+    record::SaveOptions corrupt_only;
+    corrupt_only.allow_corrupt_overwrite = true;
+    CHECK_REFUSED(record::save(edir, old_reads, corrupt_only), Code::invalid);
+    CHECK(read_raw(edir + "/record") == newer_env);
+    {
+        record::SaveOptions allow_dg;
+        allow_dg.allow_minor_downgrade = true;
+        CHECK_OK(record::save(edir, old_reads, allow_dg));
+        record::LoadInfo after_dg;
+        record::CoreRecord reloaded;
+        CHECK_OK(record::load(edir, reloaded, &after_dg));
+        CHECK(!after_dg.newer_minor && after_dg.minor == 0 && after_dg.unknown_fields == 0);
+    }
 
     // Older record (minor 0) read cleanly by newer schema.
     std::string old_env;
@@ -473,6 +522,104 @@ void good_ring_and_ping_pong_slots(const std::string& root) {
     CHECK(released);
     CHECK_OK(record::inspect_storage(dir, st));
     CHECK(st.ballast_present && st.ballast_size == 0);
+
+    // Slot-mode #1078 recovery: allow_corrupt_overwrite recovers corrupt slots cleanly!
+    record::SaveOptions slot_rec;
+    slot_rec.allow_corrupt_overwrite = true;
+    CHECK_OK(record::save(dir, s2, slot_rec));
+    CHECK_OK(record::load(dir, loaded, &linfo));
+    CHECK(linfo.slot_generation == 1 && linfo.active_slot == 1 && loaded.last_good.id == "g2");
+
+    // Slot-mode #1078 downgrade protection: newer-minor payload in slot must not be downgraded by normal save/update!
+    {
+        namespace next = nexuscorerecordnext;
+        next::CoreRecordBuilder nb;
+        auto* nr = nb.GetRoot();
+        CHECK(nr != nullptr);
+        next::TableStringEmplace(nb.main, nr->last_good.id, "g-v11", 5);
+        nr->epoch = 42;
+        CHECK(nb.Lock());
+        const std::int64_t n = next::CoreRecordMeasure(nb);
+        std::string env(16 + static_cast<std::size_t>(n), '\0');
+        auto* p = reinterpret_cast<std::uint8_t*>(env.data());
+        std::memcpy(p, "NXCR", 4);
+        p[4] = 1; p[5] = 0; p[6] = 1; p[7] = 0;
+        next::TableFixedPut32(p + 8, static_cast<std::uint32_t>(n));
+        next::TableFixedPut32(p + 12, next::schema_crc32c(p, 12));
+        CHECK(next::CoreRecordSave(nb, p + 16, n) == n);
+
+        // Write valid slot frame gen=2 minor=1.1 into slot.b (matching 8192 slot size).
+        std::string slot_b(8192, '\0');
+        auto* sp = reinterpret_cast<std::uint8_t*>(slot_b.data());
+        std::memcpy(sp, "NXRS", 4);
+        next::TableFixedPut32(sp + 4, 1);
+        for (int b = 0; b < 8; ++b) sp[8 + b] = static_cast<std::uint8_t>((2ULL >> (8 * b)) & 0xffu);
+        next::TableFixedPut32(sp + 16, static_cast<std::uint32_t>(env.size()));
+        next::TableFixedPut32(sp + 20, next::schema_crc32c(reinterpret_cast<const std::uint8_t*>(env.data()), env.size()));
+        next::TableFixedPut32(sp + 24, 0);
+        next::TableFixedPut32(sp + 28, next::schema_crc32c(sp, 28));
+        std::memcpy(sp + 32, env.data(), env.size());
+        write_raw(dir + "/record.slot.b", slot_b);
+
+        CHECK_OK(record::load(dir, loaded, &linfo));
+        CHECK(linfo.slot_generation == 2 && linfo.newer_minor && loaded.last_good.id == "g-v11");
+        CHECK_REFUSED(record::save(dir, s2), Code::invalid);
+        CHECK_REFUSED(record::update(dir, [](record::CoreRecord&) { return Status{}; }), Code::invalid);
+        CHECK_REFUSED(record::save(dir, s2, slot_rec), Code::invalid);
+        record::SaveOptions allow_dg;
+        allow_dg.allow_minor_downgrade = true;
+        CHECK_OK(record::save(dir, s2, allow_dg));
+        CHECK_OK(record::load(dir, loaded, &linfo));
+        CHECK(linfo.slot_generation == 3 && !linfo.newer_minor && loaded.last_good.id == "g2");
+        // Advance slot.b to minor 0 (gen 4) as well so both slots hold compatible minor 0.
+        CHECK_OK(record::save(dir, s2));
+    }
+
+    // Single Surviving Slot Orientation 1: delete slot.a (leaving slot.b gen 4 active) -> save() repairs slot.a
+    // and immediate reopen sees generation 5 without writing legacy <root>/record!
+    fs::remove(dir + "/record.slot.a");
+    fs::remove(dir + "/record");
+    record::CoreRecord s3 = s2;
+    CHECK_OK(record::shun_build(s3, "b-x", "err", 77));
+    CHECK_OK(record::save(dir, s3));
+    CHECK(!fs::exists(dir + "/record"));
+    CHECK(fs::exists(dir + "/record.slot.a") && fs::file_size(dir + "/record.slot.a") == 8192);
+    CHECK_OK(record::load(dir, loaded, &linfo));
+    CHECK(linfo.slot_generation == 5 && linfo.active_slot == 1 && record::is_shunned(loaded, "b-x"));
+
+    // Orientation 2: delete slot.b (leaving slot.a gen 5 active) -> update() repairs slot.b -> gen 6.
+    fs::remove(dir + "/record.slot.b");
+    CHECK_OK(record::update(dir, [](record::CoreRecord& r) { return record::shun_build(r, "b-y", "err2", 88); }));
+    CHECK(!fs::exists(dir + "/record"));
+    CHECK(fs::exists(dir + "/record.slot.b") && fs::file_size(dir + "/record.slot.b") == 8192);
+    CHECK_OK(record::load(dir, loaded, &linfo));
+    CHECK(linfo.slot_generation == 6 && linfo.active_slot == 2 && record::is_shunned(loaded, "b-y"));
+
+    // Orientation 1 with update(), and Orientation 2 with save().
+    fs::remove(dir + "/record.slot.a");
+    CHECK_OK(record::update(dir, [](record::CoreRecord& r) { return record::shun_build(r, "b-z", "err3", 99); }));
+    CHECK(!fs::exists(dir + "/record") && fs::exists(dir + "/record.slot.a"));
+    CHECK_OK(record::load(dir, loaded, &linfo));
+    CHECK(linfo.slot_generation == 7 && linfo.active_slot == 1 && record::is_shunned(loaded, "b-z"));
+
+    fs::remove(dir + "/record.slot.b");
+    CHECK_OK(record::save(dir, s1));
+    CHECK(!fs::exists(dir + "/record") && fs::exists(dir + "/record.slot.b"));
+    CHECK_OK(record::load(dir, loaded, &linfo));
+    CHECK(linfo.slot_generation == 8 && linfo.active_slot == 2 && loaded.last_good.id == "g1");
+
+    // Corrupt single surviving slot (other slot deleted): normal save/update refused without creating missing slot;
+    // explicit allow_corrupt_overwrite repairs missing slot cleanly.
+    fs::remove(dir + "/record.slot.a");
+    std::string bad_b = read_raw(dir + "/record.slot.b");
+    bad_b[0] = 'X';
+    write_raw(dir + "/record.slot.b", bad_b);
+    CHECK_REFUSED(record::save(dir, s1), Code::invalid);
+    CHECK(!fs::exists(dir + "/record.slot.a") && !fs::exists(dir + "/record"));
+    CHECK_OK(record::save(dir, s2, slot_rec));
+    CHECK(fs::exists(dir + "/record.slot.a"));
+    CHECK_OK(record::load(dir, loaded, &linfo));
+    CHECK(linfo.slot_generation == 1 && linfo.active_slot == 1 && loaded.last_good.id == "g2");
 }
 
 }  // namespace
@@ -481,6 +628,7 @@ int main() {
     const std::string root = fs::absolute("record-root").string();
     fs::remove_all(root);
     fs::remove_all(root + "-corrupt");
+    fs::remove_all(root + "-io");
     fs::remove_all(root + "-evolve");
     fs::remove_all(root + "-crash");
     fs::remove_all(root + "-trans");

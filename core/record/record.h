@@ -41,7 +41,7 @@ struct CoreRecord {
 };
 struct LoadInfo {
     bool found = false; std::uint16_t major = 0, minor = 0; std::int32_t unknown_fields = 0;
-    std::uint64_t slot_generation = 0; int active_slot = 0;
+    bool newer_minor = false; std::uint64_t slot_generation = 0; int active_slot = 0;
 };
 struct SurvivalOptions {
     std::uint64_t ballast_bytes = default_ballast_bytes;
@@ -54,7 +54,9 @@ struct StorageStatus {
 struct WriteOptions {
     int stop_after_step = 0; void (*step_seen)(int, void*) = nullptr; void* step_context = nullptr;
     platform::EmergencyFdReserve* fd_reserve = nullptr;
+    bool allow_minor_downgrade = false; bool allow_corrupt_overwrite = false;
 };
+using SaveOptions = WriteOptions;
 struct Config {
     bool found = false; std::size_t unknown_keys = 0;
     std::int64_t first_start_deadline_ms = 60000, first_start_poll_ms = 100, probation_ms = 120000;
@@ -85,6 +87,7 @@ Status release_ballast(const std::string& root, bool* released = nullptr);
 Status inspect_storage(const std::string& root, StorageStatus& out);
 Status load(const std::string& root, CoreRecord& out, LoadInfo* info = nullptr, bool allow_missing = false);
 Status load_snapshot(const std::string& root, CoreRecord& out, LoadInfo* info = nullptr, bool allow_missing = false);
+Status load_all_recoverable(const std::string& root, std::vector<CoreRecord>& out);
 Status save(const std::string& root, const CoreRecord& rec, const WriteOptions& opts = {});
 Status update(const std::string& root, const std::function<Status(CoreRecord&)>& fn, const WriteOptions& opts = {});
 Status parse_config(const std::string& text, const std::string& source, Config& out);

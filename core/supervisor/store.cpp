@@ -347,19 +347,21 @@ Status FileRecordStore::save(const SupervisorRecord& record) {
     return record::save(root_, rec, opts);
 }
 
-Status gc_apps_dir(const std::string& root, const SupervisorRecord& rec, const std::string& keep_extra) {
+namespace {
+Status gc_apps_dir_all(const std::string& root, const std::vector<SupervisorRecord>& recs,
+                       const std::string& keep_extra) {
     const std::string apps_root = root + "/apps";
     std::vector<std::string> entries;
     Status s = platform::list_directory(apps_root, entries);
     if (s.code == Code::not_found) return Status{};
     if (!s.ok()) return s;
     auto keep = [&](const std::string& name) {
-        if (name == "place.lock" || name == keep_extra || name == rec.last_good || name == rec.probation ||
-            name == rec.rescue_build) {
+        if (name == "place.lock" || name.rfind(".tmp", 0) == 0 || (!keep_extra.empty() && name == keep_extra)) {
             return true;
         }
-        for (const std::string& g : rec.good_ring) {
-            if (name == g) return true;
+        for (const SupervisorRecord& rec : recs) {
+            if (name == rec.last_good || name == rec.probation || name == rec.rescue_build) return true;
+            for (const std::string& g : rec.good_ring) if (name == g) return true;
         }
         return false;
     };
@@ -370,6 +372,11 @@ Status gc_apps_dir(const std::string& root, const SupervisorRecord& rec, const s
         }
     }
     return Status{};
+}
+}  // namespace
+
+Status gc_apps_dir(const std::string& root, const SupervisorRecord& rec, const std::string& keep_extra) {
+    return gc_apps_dir_all(root, {rec}, keep_extra);
 }
 
 Status place_package(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg,
@@ -384,16 +391,6 @@ Status place_package(const std::string& root, RecordStore& store, PackageVerifie
     Status s = verifier.verify_for_root(root, out_id, pkg);
     if (!s.ok()) return s;
 
-    SupervisorRecord rec;
-    s = store.load(rec);
-    if (!s.ok()) return s;
-    for (const ShunEntry& e : rec.shun) {
-        if (e.id == out_id) {
-            return refuse(Code::invalid,
-                          "place " + out_id + ": build is shunned (" + (e.reason.empty() ? "unknown" : e.reason) + ")");
-        }
-    }
-
     s = durable_make_directory(root);
     if (!s.ok()) return s;
     const std::string apps_root = root + "/apps";
@@ -404,8 +401,32 @@ Status place_package(const std::string& root, RecordStore& store, PackageVerifie
     s = Lock::try_acquire(apps_root + "/place.lock", lock);
     if (!s.ok()) return s;
 
-    // Automatic apps/ GC before placing new package so unreferenced old builds never fill disk.
-    (void)gc_apps_dir(root, rec, out_id);
+    SupervisorRecord rec;
+    s = store.load(rec);
+    if (!s.ok()) return s;
+    for (const ShunEntry& e : rec.shun) {
+        if (e.id == out_id) {
+            return refuse(Code::invalid,
+                          "place " + out_id + ": build is shunned (" + (e.reason.empty() ? "unknown" : e.reason) + ")");
+        }
+    }
+
+    std::vector<SupervisorRecord> retained{rec};
+    std::vector<record::CoreRecord> disk_recs;
+    s = record::load_all_recoverable(root, disk_recs);
+    if (!s.ok()) return s;
+    for (const record::CoreRecord& dr : disk_recs) {
+        retained.push_back(from_core_record(dr));
+        if (dr.probation.active && !dr.probation.previous_last_good.empty()) {
+            SupervisorRecord prev;
+            prev.last_good = dr.probation.previous_last_good;
+            retained.push_back(std::move(prev));
+        }
+    }
+
+    // Automatic apps/ GC under place.lock retaining builds across all recoverable record generations.
+    s = gc_apps_dir_all(root, retained, out_id);
+    if (!s.ok()) return s;
 
     const std::string dir = apps_root + "/" + out_id;
     if (exists(dir + "/placed") && exists(dir + "/server") && exists(dir + "/window") && exists(dir + "/manifest")) {

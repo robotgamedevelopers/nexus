@@ -154,17 +154,20 @@ std::string build_slot_frame(std::uint64_t gen, const std::string& payload) {
     return buf;
 }
 
-bool both_slots_exist(const std::string& root, SlotData& sa, SlotData& sb) {
+bool probe_slots(const std::string& root, SlotData& sa, SlotData& sb) {
     sa = read_slot(root + "/record.slot.a");
     sb = read_slot(root + "/record.slot.b");
-    return sa.kind != SlotKind::missing && sb.kind != SlotKind::missing;
+    return sa.kind != SlotKind::missing || sb.kind != SlotKind::missing;
 }
 
 Status load_unlocked(const std::string& root, CoreRecord& out, LoadInfo* info, bool allow_missing,
-                     bool* used_slots = nullptr, int* active_slot = nullptr, std::uint64_t* max_gen = nullptr) {
+                     bool* any_slot = nullptr, int* active_slot = nullptr, std::uint64_t* max_gen = nullptr,
+                     SlotKind* sa_kind = nullptr, SlotKind* sb_kind = nullptr) {
     SlotData sa, sb;
-    const bool slots = both_slots_exist(root, sa, sb);
-    if (used_slots) *used_slots = slots;
+    const bool has_slot = probe_slots(root, sa, sb);
+    if (any_slot) *any_slot = has_slot;
+    if (sa_kind) *sa_kind = sa.kind;
+    if (sb_kind) *sb_kind = sb.kind;
     if (sa.kind == SlotKind::io_err) return sa.err;
     if (sb.kind == SlotKind::io_err) return sb.err;
     if (sa.kind == SlotKind::valid || sb.kind == SlotKind::valid) {
@@ -195,10 +198,24 @@ Status load_unlocked(const std::string& root, CoreRecord& out, LoadInfo* info, b
     return s;
 }
 
-Status write_slot_with_ballast(const std::string& root, const std::string& slot_path, const std::string& frame) {
+Status write_slot_with_ballast(const std::string& root, const std::string& slot_path, const std::string& other_path,
+                               const std::string& frame) {
     std::uint64_t cap = 0;
     Status cs = platform::file_size(slot_path, cap);
-    if (!cs.ok()) return cs;
+    if (cs.code == Code::not_found && !other_path.empty()) {
+        std::uint64_t other_cap = 0;
+        if (!platform::file_size(other_path, other_cap).ok()) return cs;
+        const std::uint64_t repair_cap = std::max<std::uint64_t>(other_cap, min_slot_bytes);
+        cs = platform::preallocate_file(slot_path, repair_cap);
+        if (platform::is_no_space(cs)) {
+            bool rel = false;
+            if (release_ballast(root, &rel).ok() && rel) cs = platform::preallocate_file(slot_path, repair_cap);
+        }
+        if (!cs.ok()) return cs;
+        cap = repair_cap;
+    } else if (!cs.ok()) {
+        return cs;
+    }
     if (frame.size() > cap) {
         return refuse(Code::too_long, "record: encoded frame (" + std::to_string(frame.size()) +
                                           " bytes) exceeds pre-allocated slot (" + std::to_string(cap) + " bytes)");
@@ -217,6 +234,7 @@ Status persist(const std::string& root, const std::function<Status(CoreRecord&)>
     if (bad_str({root}, true) || opts.stop_after_step < 0 || opts.stop_after_step > platform::internal::sync_dir) {
         return refuse(Code::invalid, "record: invalid root or stop_after_step");
     }
+    if (direct) { Status vs = validate(*direct); if (!vs.ok()) return vs; }
     if (opts.fd_reserve != nullptr) {
         EmergencyFdReserve::ScopedLoan loan(*opts.fd_reserve, 4);
         WriteOptions inner = opts;
@@ -227,32 +245,31 @@ Status persist(const std::string& root, const std::function<Status(CoreRecord&)>
     Status s = platform::durable_make_directory(root);
     if (!s.ok() || !(s = Lock::try_acquire(root + "/record.lock", lock)).ok()) return s;
 
-    bool slots = false;
+    bool any_slot = false;
     int active_slot = 0;
     std::uint64_t max_gen = 0;
+    SlotKind sa_kind = SlotKind::missing, sb_kind = SlotKind::missing;
     CoreRecord rec;
-    if (direct) {
-        SlotData sa, sb;
-        slots = both_slots_exist(root, sa, sb);
-        if (sa.kind == SlotKind::valid || sb.kind == SlotKind::valid) {
-            const bool pick_b = sb.kind == SlotKind::valid && (sa.kind != SlotKind::valid || sb.generation >= sa.generation);
-            active_slot = pick_b ? 2 : 1;
-            max_gen = pick_b ? sb.generation : sa.generation;
-        } else if (sa.kind == SlotKind::corrupt || sb.kind == SlotKind::corrupt) {
-            return sa.kind == SlotKind::corrupt ? sa.err : sb.err;
-        }
-        rec = *direct;
-    } else {
-        s = load_unlocked(root, rec, nullptr, true, &slots, &active_slot, &max_gen);
-        if (!s.ok() || !(s = fn(rec)).ok()) return s;
+    LoadInfo li;
+    s = load_unlocked(root, rec, &li, true, &any_slot, &active_slot, &max_gen, &sa_kind, &sb_kind);
+    if (!s.ok() && (!direct || !opts.allow_corrupt_overwrite ||
+                    sa_kind == SlotKind::io_err || sb_kind == SlotKind::io_err)) {
+        return s;
     }
+    if (s.ok() && (li.newer_minor || li.unknown_fields > 0) && !opts.allow_minor_downgrade) {
+        return refuse(Code::invalid, "record: newer minor fields present; allow_minor_downgrade required");
+    }
+    if (direct) rec = *direct;
+    else if (!(s = fn(rec)).ok()) return s;
 
     std::string bytes;
     s = encode(rec, bytes);
     if (!s.ok()) return s;
-    if (opts.stop_after_step == 0 && slots) {
-        const std::string target = root + (active_slot == 1 ? "/record.slot.b" : "/record.slot.a");
-        return write_slot_with_ballast(root, target, build_slot_frame(max_gen + 1, bytes));
+    if (opts.stop_after_step == 0 && any_slot) {
+        const bool write_b = (active_slot == 1) || (active_slot == 0 && sb_kind == SlotKind::missing);
+        const std::string target = root + (write_b ? "/record.slot.b" : "/record.slot.a");
+        const std::string other  = root + (write_b ? "/record.slot.a" : "/record.slot.b");
+        return write_slot_with_ballast(root, target, other, build_slot_frame(max_gen + 1, bytes));
     }
     s = platform::internal::durable_replace_until(root + "/record", bytes.data(), bytes.size(), opts.stop_after_step,
                                                 opts.step_seen, opts.step_context);
@@ -461,7 +478,7 @@ Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info) {
     parsed.rescue_reason = get_s(r->rescue_reason);
     parsed.next_frame_seq = r->next_frame_seq == 0 ? 1 : r->next_frame_seq;
     Status vs = validate(parsed); if (!vs.ok()) return vs;
-    if (info) *info = {true, major, minor, rep.unknown, 0, 0};
+    if (info) *info = {true, major, minor, rep.unknown, minor > format_minor, 0, 0};
     out = std::move(parsed);
     return {};
 }
@@ -488,7 +505,7 @@ Status init_survival_storage(const std::string& root, const SurvivalOptions& opt
         std::string legacy;
         if (platform::read_file(root + "/record", max_record_bytes, legacy).ok()) {
             CoreRecord parsed;
-            if (decode(legacy, parsed).ok()) return write_slot_with_ballast(root, root + "/record.slot.a", build_slot_frame(1, legacy));
+            if (decode(legacy, parsed).ok()) return write_slot_with_ballast(root, root + "/record.slot.a", {}, build_slot_frame(1, legacy));
         }
     }
     return {};
@@ -516,7 +533,8 @@ Status inspect_storage(const std::string& root, StorageStatus& out) {
     if (bs.ok()) { out.ballast_present = true; out.ballast_size = bsz; }
     else if (bs.code != Code::not_found) return bs;
     SlotData sa, sb;
-    out.slots_present = both_slots_exist(root, sa, sb);
+    (void)probe_slots(root, sa, sb);
+    out.slots_present = (sa.kind != SlotKind::missing && sb.kind != SlotKind::missing);
     if (sa.kind == SlotKind::valid || sb.kind == SlotKind::valid) {
         const bool pick_b = sb.kind == SlotKind::valid && (sa.kind != SlotKind::valid || sb.generation >= sa.generation);
         out.active_slot = pick_b ? 2 : 1;
@@ -539,6 +557,31 @@ Status load(const std::string& root, CoreRecord& out, LoadInfo* info, bool allow
 Status load_snapshot(const std::string& root, CoreRecord& out, LoadInfo* info, bool allow_missing) {
     if (bad_str({root}, true)) return refuse(Code::invalid, "load_snapshot: invalid root path");
     return load_unlocked(root, out, info, allow_missing);
+}
+Status load_all_recoverable(const std::string& root, std::vector<CoreRecord>& out) {
+    out.clear();
+    if (bad_str({root}, true)) return refuse(Code::invalid, "load_all_recoverable: invalid root path");
+    if (!platform::directory_exists(root)) return {};
+    Lock lock;
+    Status s = Lock::try_acquire(root + "/record.lock", lock);
+    if (!s.ok()) return s;
+    SlotData sa, sb;
+    (void)probe_slots(root, sa, sb);
+    if (sa.kind == SlotKind::io_err) return sa.err;
+    if (sb.kind == SlotKind::io_err) return sb.err;
+    if (sa.kind == SlotKind::valid) out.push_back(std::move(sa.rec));
+    if (sb.kind == SlotKind::valid) out.push_back(std::move(sb.rec));
+    if (out.empty() && sa.kind != SlotKind::corrupt && sb.kind != SlotKind::corrupt) {
+        std::string bytes;
+        Status ls = platform::read_file(root + "/record", max_record_bytes, bytes);
+        if (ls.ok()) {
+            CoreRecord leg;
+            if (decode(bytes, leg).ok()) out.push_back(std::move(leg));
+        } else if (ls.code != Code::not_found) {
+            return ls;
+        }
+    }
+    return {};
 }
 Status save(const std::string& root, const CoreRecord& rec, const WriteOptions& opts) { return persist(root, nullptr, &rec, opts); }
 Status update(const std::string& root, const std::function<Status(CoreRecord&)>& fn, const WriteOptions& opts) { return persist(root, fn, nullptr, opts); }

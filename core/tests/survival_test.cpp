@@ -220,6 +220,106 @@ void test_pq_verification_and_rotation() {
     CHECK_OK(platform::durable_replace(root + "/trusted_keys", k2.line().data(), k2.line().size()));
     CHECK_REFUSED(store.verify_placed_package(supervisor::hash_package(p1), supervisor::default_verifier()), Code::invalid);
     CHECK_OK(store.verify_placed_package(id2, supervisor::default_verifier()));
+
+    // Negative Wycheproof tamper/invalid vectors for Ed25519 & ML-DSA-65.
+    const std::uint8_t msg[] = {'w', 'y', 'c', 'h', 'e', '-', 'n', 'e', 'g'};
+    {
+        // Ed25519: non-canonical S >= L (S = L and S = s + L), small-order pk / R, cofactor variant, off-curve pk.
+        crypto::Bytes ed_sig = crypto::ed25519_sign(msg, sizeof msg, k1.ed_sk);
+        CHECK(crypto::ed25519_verify(msg, sizeof msg, ed_sig.data(), ed_sig.size(), k1.ed_pk.data(), k1.ed_pk.size()));
+
+        static constexpr std::uint8_t kEdL[32] = {
+            0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10
+        };
+        auto sig_L = ed_sig;
+        std::memcpy(sig_L.data() + 32, kEdL, 32);
+        CHECK(!crypto::ed25519_verify(msg, sizeof msg, sig_L.data(), sig_L.size(), k1.ed_pk.data(), k1.ed_pk.size()));
+
+        // Malleability check: S = s + L (satisfies Rcheck == R mod L, must fail sc_is_canonical).
+        auto sig_sL = ed_sig;
+        unsigned carry = 0;
+        for (int i = 0; i < 32; ++i) {
+            const unsigned sum = static_cast<unsigned>(sig_sL[32 + i]) + static_cast<unsigned>(kEdL[i]) + carry;
+            sig_sL[32 + i] = static_cast<std::uint8_t>(sum & 0xffu);
+            carry = sum >> 8;
+        }
+        CHECK(!crypto::ed25519_verify(msg, sizeof msg, sig_sL.data(), sig_sL.size(), k1.ed_pk.data(), k1.ed_pk.size()));
+
+        // Small-order points (identity, order-2, order-8) as public key and as R, plus off-curve pk & bit-flips.
+        const std::array<std::uint8_t, 32> pt_id = {0x01};
+        const std::array<std::uint8_t, 32> pt_ord2 = {0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                                      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                                      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                                      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f};
+        const std::array<std::uint8_t, 32> pt_ord8 = {0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f,
+                                                      0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67, 0x0f,
+                                                      0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6,
+                                                      0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0x7a};
+        const std::array<std::uint8_t, 32> pt_offcurve = {0x02};
+        for (const auto& bad_pt : {pt_id, pt_ord2, pt_ord8, pt_offcurve}) {
+            CHECK(!crypto::ed25519_verify(msg, sizeof msg, ed_sig.data(), ed_sig.size(), bad_pt.data(), bad_pt.size()));
+            auto bad_R = ed_sig;
+            std::memcpy(bad_R.data(), bad_pt.data(), 32);
+            CHECK(!crypto::ed25519_verify(msg, sizeof msg, bad_R.data(), bad_R.size(), k1.ed_pk.data(), k1.ed_pk.size()));
+        }
+        // Cofactor/sign variant and truncated buffers.
+        auto cofac = ed_sig;
+        cofac[31] ^= 0x80;
+        CHECK(!crypto::ed25519_verify(msg, sizeof msg, cofac.data(), cofac.size(), k1.ed_pk.data(), k1.ed_pk.size()));
+        CHECK(!crypto::ed25519_verify(msg, sizeof msg, ed_sig.data(), 63, k1.ed_pk.data(), 32));
+        CHECK(!crypto::ed25519_verify(msg, sizeof msg, ed_sig.data(), 64, k1.ed_pk.data(), 31));
+    }
+    {
+        // ML-DSA-65: c_tilde flip, out-of-range z >= gamma1 - beta (524092), bad hint ordering, count > omega,
+        // non-decreasing boundary failure, and non-zero trailing hint pad.
+        crypto::Bytes pq_sig;
+        CHECK_OK(crypto::mldsa65_sign(msg, sizeof msg, k1.pq_sk.data(), k1.pq_sk.size(), pq_sig));
+        CHECK(pq_sig.size() == crypto::kMlDsa65SignatureBytes);
+        CHECK(crypto::mldsa65_verify(msg, sizeof msg, pq_sig.data(), pq_sig.size(), k1.pq_pk.data(), k1.pq_pk.size()));
+
+        auto flip_ct0 = pq_sig; flip_ct0[0] ^= 0x01;
+        CHECK(!crypto::mldsa65_verify(msg, sizeof msg, flip_ct0.data(), flip_ct0.size(), k1.pq_pk.data(), k1.pq_pk.size()));
+        auto flip_ct47 = pq_sig; flip_ct47[47] ^= 0x80;
+        CHECK(!crypto::mldsa65_verify(msg, sizeof msg, flip_ct47.data(), flip_ct47.size(), k1.pq_pk.data(), k1.pq_pk.size()));
+
+        // Pack out-of-range z[0] = gamma1 - t0 in poly 0 (sig + 48).
+        for (std::uint32_t t0 : {std::uint32_t(196), std::uint32_t(0), std::uint32_t(0xfffff)}) {
+            auto bad_z = pq_sig;
+            bad_z[48] = static_cast<std::uint8_t>(t0 & 0xffu);
+            bad_z[49] = static_cast<std::uint8_t>((t0 >> 8) & 0xffu);
+            bad_z[50] = static_cast<std::uint8_t>((bad_z[50] & 0xf0u) | ((t0 >> 16) & 0x0fu));
+            CHECK(!crypto::mldsa65_verify(msg, sizeof msg, bad_z.data(), bad_z.size(), k1.pq_pk.data(), k1.pq_pk.size()));
+        }
+
+        // Hints occupy sig[3248 .. 3308]: 55 hint indices + 6 cumulative poly end offsets (k=6, omega=55).
+        constexpr std::size_t kH = 48 + 5 * 640;
+        auto h_over = pq_sig;
+        h_over[kH + 55 + 5] = 56;
+        CHECK(!crypto::mldsa65_verify(msg, sizeof msg, h_over.data(), h_over.size(), k1.pq_pk.data(), k1.pq_pk.size()));
+
+        auto h_dec_k = pq_sig;
+        h_dec_k[kH + 55 + 0] = 5;
+        h_dec_k[kH + 55 + 1] = 3;
+        CHECK(!crypto::mldsa65_verify(msg, sizeof msg, h_dec_k.data(), h_dec_k.size(), k1.pq_pk.data(), k1.pq_pk.size()));
+
+        auto h_dup_idx = pq_sig;
+        h_dup_idx[kH + 55 + 0] = 2;
+        h_dup_idx[kH + 0] = 10;
+        h_dup_idx[kH + 1] = 10;
+        CHECK(!crypto::mldsa65_verify(msg, sizeof msg, h_dup_idx.data(), h_dup_idx.size(), k1.pq_pk.data(), k1.pq_pk.size()));
+
+        auto h_dec_idx = pq_sig;
+        h_dec_idx[kH + 55 + 0] = 2;
+        h_dec_idx[kH + 0] = 10;
+        h_dec_idx[kH + 1] = 9;
+        CHECK(!crypto::mldsa65_verify(msg, sizeof msg, h_dec_idx.data(), h_dec_idx.size(), k1.pq_pk.data(), k1.pq_pk.size()));
+
+        auto h_nonzero_pad = pq_sig;
+        std::memset(h_nonzero_pad.data() + kH, 0, 61);
+        h_nonzero_pad[kH + 54] = 1; // trailing pad byte != 0 while all cumulative counts == 0
+        CHECK(!crypto::mldsa65_verify(msg, sizeof msg, h_nonzero_pad.data(), h_nonzero_pad.size(), k1.pq_pk.data(), k1.pq_pk.size()));
+    }
 }
 
 void test_ring_step_back_gc_and_stella_fixes() {
@@ -272,10 +372,14 @@ void test_ring_step_back_gc_and_stella_fixes() {
         }
         CHECK(sup.snapshot().phase == supervisor::Phase::running && sup.snapshot().last_good == ids[i]);
     }
-    // Verify 3-deep ring [3,2,1] and automatic apps/ GC removed evicted ids[0] after next place!
+    // Verify 3-deep ring [3,2,1]: older ping-pong slot still holds [2,1,0], so placing r_extra MUST retain ids[0]!
     CHECK(sup.snapshot().good_ring == std::vector<std::string>({ids[3], ids[2], ids[1]}));
-    std::string extra;
+    std::string extra, extra2;
     CHECK_OK(sup.place(k.make_signed("r_extra"), extra));
+    CHECK(fs::exists(root + "/apps/" + ids[0]));
+    // Once both slots advance past ids[0], the next place GC collects evicted ids[0] while keeping [3,2,1]!
+    CHECK_OK(store.save(sup.record()));
+    CHECK_OK(sup.place(k.make_signed("r_extra2"), extra2));
     CHECK(!fs::exists(root + "/apps/" + ids[0]));
     CHECK(fs::exists(root + "/apps/" + ids[3]) && fs::exists(root + "/apps/" + ids[2]) &&
           fs::exists(root + "/apps/" + ids[1]));
@@ -366,6 +470,75 @@ void test_ring_step_back_gc_and_stella_fixes() {
     std::string after_a;
     CHECK_OK(platform::read_file(ho_root + "/record.slot.a", record::max_record_bytes, after_a));
     CHECK(after_a.rfind(raw_a, 0) == 0);
+
+    // Multi-generation slot rollback GC integration check: keep builds referenced by BOTH surviving slot
+    // generations + .tmp* staging dirs, collect unreferenced builds, propagate GC errors, and reopen both slots!
+    {
+        const std::string gdir = fs::absolute("work/multigen-gc").string();
+        fs::remove_all(gdir);
+        CHECK_OK(platform::durable_make_directory(gdir));
+        CHECK_OK(platform::durable_replace(gdir + "/trusted_keys", k.line().data(), k.line().size()));
+        supervisor::FileRecordStore gs(gdir, {4096, record::min_slot_bytes}, true);
+        CHECK_OK(gs.init_survival());
+
+        std::string a0, a1, a2, a3, stale;
+        CHECK_OK(supervisor::place_package(gdir, gs, supervisor::default_verifier(), k.make_signed("mg-0"), a0));
+        supervisor::SupervisorRecord g0; g0.last_good = a0; g0.good_ring = {a0};
+        CHECK_OK(gs.save(g0));
+        CHECK_OK(supervisor::place_package(gdir, gs, supervisor::default_verifier(), k.make_signed("mg-1"), a1));
+        supervisor::SupervisorRecord g1; g1.last_good = a1; g1.good_ring = {a1, a0};
+        CHECK_OK(gs.save(g1));
+        CHECK_OK(supervisor::place_package(gdir, gs, supervisor::default_verifier(), k.make_signed("mg-2"), a2));
+        // Pin [a1, a0] in slot.a (gen 3) and [a2] in slot.b (gen 4).
+        CHECK_OK(gs.save(g1));
+        supervisor::SupervisorRecord g2; g2.last_good = a2; g2.good_ring = {a2};
+        CHECK_OK(gs.save(g2));
+        // Place stale build (unreferenced by gen 3 or gen 4), add .tmp staging dir, then place a3 -> stale GC'd!
+        CHECK_OK(supervisor::place_package(gdir, gs, supervisor::default_verifier(), k.make_signed("mg-stale"), stale));
+        CHECK_OK(platform::durable_make_directory(gdir + "/apps/.tmp-staging"));
+        CHECK_OK(supervisor::place_package(gdir, gs, supervisor::default_verifier(), k.make_signed("mg-3"), a3));
+
+        // Both generations' builds (a0, a1 from gen 1; a2 from gen 2), newly placed a3, and .tmp-staging MUST survive;
+        // unreferenced stale build MUST be collected!
+        CHECK(fs::exists(gdir + "/apps/" + a0 + "/placed"));
+        CHECK(fs::exists(gdir + "/apps/" + a1 + "/placed"));
+        CHECK(fs::exists(gdir + "/apps/" + a2 + "/placed"));
+        CHECK(fs::exists(gdir + "/apps/" + a3 + "/placed"));
+        CHECK(fs::exists(gdir + "/apps/.tmp-staging"));
+        CHECK(!fs::exists(gdir + "/apps/" + stale));
+
+        // Reopen gen 2 and verify its build on disk.
+        supervisor::SupervisorRecord reopened;
+        CHECK_OK(gs.load(reopened));
+        CHECK(reopened.last_good == a2);
+        CHECK_OK(gs.verify_placed_package(a2, supervisor::default_verifier()));
+
+        // Corrupt slot.b (gen 2) so recovery falls back to gen 1, then reopen & verify gen 1 rollback builds!
+        {
+            std::string raw_b_gen2;
+            CHECK_OK(platform::read_file(gdir + "/record.slot.b", record::max_record_bytes, raw_b_gen2));
+            raw_b_gen2[0] = 'X';
+            CHECK_OK(platform::overwrite_file_inplace(gdir + "/record.slot.b", raw_b_gen2.data(), raw_b_gen2.size()));
+        }
+        CHECK_OK(gs.load(reopened));
+        CHECK(reopened.last_good == a1 && reopened.good_ring == std::vector<std::string>({a1, a0}));
+        CHECK_OK(gs.verify_placed_package(a1, supervisor::default_verifier()));
+        CHECK_OK(gs.verify_placed_package(a0, supervisor::default_verifier()));
+
+#if !defined(_WIN32)
+        if (::geteuid() != 0) {
+            // Unremovable stale subdir fails GC -> place_package MUST propagate error instead of ignoring it!
+            const std::string bad_dir = gdir + "/apps/locked-orphan/inner";
+            fs::create_directories(bad_dir);
+            CHECK_OK(platform::durable_replace(bad_dir + "/f", "x", 1));
+            fs::permissions(bad_dir, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+            std::string blocked_id;
+            CHECK(!supervisor::place_package(gdir, gs, supervisor::default_verifier(), k.make_signed("mg-blk"), blocked_id).ok());
+            fs::permissions(bad_dir, fs::perms::owner_all, fs::perm_options::replace);
+        }
+#endif
+        fs::remove_all(gdir);
+    }
 }
 
 void test_cli_recovery_and_audit_fixes(const std::string& self_exe) {
