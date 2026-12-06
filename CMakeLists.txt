@@ -1280,6 +1280,16 @@ if(TARGET nexus-server AND NEXUS_PROGRAM_CLIENT AND CMAKE_SYSTEM_NAME STREQUAL "
     set_tests_properties(build_unit_app_identity_detects PROPERTIES LABELS unit TIMEOUT 30 NEXUS_NEEDS nexus-server
         PASS_REGULAR_EXPRESSION "app_identity:FAIL")
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    add_test(NAME build_unit_macos_local_signing COMMAND ${CMAKE_COMMAND} "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DWORK=${CMAKE_BINARY_DIR}/macos_local_signing_test"
+        -P "${PROJECT_SOURCE_DIR}/tests/build/macos_local_signing_check.cmake")
+    set_tests_properties(build_unit_macos_local_signing PROPERTIES LABELS unit TIMEOUT 60)
+    find_program(NEXUS_PYTHON3 python3 REQUIRED)
+    add_test(NAME build_unit_update_client COMMAND "${NEXUS_PYTHON3}" -I
+            "${PROJECT_SOURCE_DIR}/tests/build/update_client_test.py" "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(build_unit_update_client PROPERTIES LABELS unit TIMEOUT 60)
+endif()
 # NEXUS_LTO reaches Prax's targets (tests/build/lto_check.cmake): a configure-time record, checked in a moment.
 add_test(NAME build_unit_lto COMMAND ${CMAKE_COMMAND} "-DRECORD=${CMAKE_BINARY_DIR}/prax-ipo.txt"
     -P "${PROJECT_SOURCE_DIR}/tests/build/lto_check.cmake")
