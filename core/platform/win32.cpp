@@ -243,7 +243,15 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
 
     OwnerOnly owner;
     if (owner.get() == nullptr) return from_last(call + ": owner security");
-    Handle file(as_native(CreateFileW(wtemp.c_str(), GENERIC_WRITE, 0, owner.get(), CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)));
+    DWORD pre_attrs = GetFileAttributesW(wtemp.c_str());
+    if (pre_attrs != INVALID_FILE_ATTRIBUTES) {
+        if ((pre_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) RemoveDirectoryW(wtemp.c_str());
+        else {
+            if ((pre_attrs & FILE_ATTRIBUTE_READONLY) != 0) SetFileAttributesW(wtemp.c_str(), pre_attrs & ~FILE_ATTRIBUTE_READONLY);
+            DeleteFileW(wtemp.c_str());
+        }
+    }
+    Handle file(as_native(CreateFileW(wtemp.c_str(), GENERIC_WRITE, 0, owner.get(), CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)));
     if (!file.valid()) return from_last(call + ": open " + temp);
     if (reached(open_temp)) return stopped(open_temp);
     auto give_up = [&](const std::string& step) {
@@ -696,6 +704,7 @@ void Lock::release() {
 // ---- Processes ----
 
 namespace {
+void register_child_pid(DWORD pid);
 
 // One argument quoted so that the C runtime's parser gives it back unchanged (backslashes are literal except before
 // a quote).
@@ -847,6 +856,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         WaitForSingleObject(created.hProcess, INFINITE);
         return r;
     }
+    if (!inherit.empty()) register_child_pid(created.dwProcessId);
     if (ResumeThread(created.hThread) == static_cast<DWORD>(-1)) {
         Status r = from_last(call + ": ResumeThread");
         TerminateJobObject(as_handle(job.get()), 1);
@@ -1332,28 +1342,30 @@ namespace {
 struct StashState {
     std::mutex mu;
     std::unordered_set<std::uintptr_t> local;
-    struct Remote {
-        HANDLE peer_proc;
-        HANDLE stash;
-    };
-    std::vector<Remote> remote;
+    std::vector<DWORD> children;
 };
 
 StashState& stash_state() {
     static StashState st;
     return st;
 }
+void register_child_pid(DWORD pid) {
+    std::lock_guard<std::mutex> lk(stash_state().mu);
+    if (stash_state().children.size() >= 256) stash_state().children.erase(stash_state().children.begin());
+    stash_state().children.push_back(pid);
+}
 
-void sweep_dead_remote_stashes(StashState& st) {
-    for (auto it = st.remote.begin(); it != st.remote.end();) {
-        if (WaitForSingleObject(it->peer_proc, 0) != WAIT_TIMEOUT) {
-            CloseHandle(it->stash);
-            CloseHandle(it->peer_proc);
-            it = st.remote.erase(it);
-        } else {
-            ++it;
+std::uint64_t process_nonce() {
+    static const std::uint64_t nonce = [] {
+        std::uint64_t v = 0;
+        if (!random_bytes(&v, sizeof v).ok() || v == 0) {
+            LARGE_INTEGER pc{};
+            QueryPerformanceCounter(&pc);
+            v = static_cast<std::uint64_t>(pc.QuadPart) ^ (static_cast<std::uint64_t>(GetCurrentProcessId()) << 32) ^ 0x9e3779b97f4a7c15ULL;
         }
-    }
+        return v;
+    }();
+    return nonce;
 }
 
 Status pipe_peer_pid(HANDLE pipe, ULONG& peer, const char* op) {
@@ -1385,34 +1397,32 @@ Status send_handle(const Handle& connection, native_handle handle) {
                          DUPLICATE_SAME_ACCESS)) {
         return from_last("send_handle: DuplicateHandle");
     }
-    const bool same_proc = (peer == GetCurrentProcessId());
-    if (same_proc) {
+    {
         std::lock_guard<std::mutex> lk(stash_state().mu);
         stash_state().local.insert(reinterpret_cast<std::uintptr_t>(stash));
     }
-    unsigned char message[9];
+    unsigned char message[21];
     message[0] = 'S';
-    std::uint64_t value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(stash));
-    std::memcpy(message + 1, &value, sizeof value);
+    const std::uint64_t value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(stash));
+    const std::uint32_t spid = static_cast<std::uint32_t>(GetCurrentProcessId());
+    const std::uint64_t snonce = process_nonce();
+    std::memcpy(message + 1, &value, 8);
+    std::memcpy(message + 9, &spid, 4);
+    std::memcpy(message + 13, &snonce, 8);
     Status s = write_all(connection, message, sizeof message);
     if (!s.ok()) {
-        if (same_proc) {
+        {
             std::lock_guard<std::mutex> lk(stash_state().mu);
             stash_state().local.erase(reinterpret_cast<std::uintptr_t>(stash));
         }
         CloseHandle(stash);
         return s;
     }
-    if (!same_proc) {
-        std::lock_guard<std::mutex> lk(stash_state().mu);
-        sweep_dead_remote_stashes(stash_state());
-        stash_state().remote.push_back({as_handle(target.release()), stash});
-    }
     return Status{};
 }
 
 Status recv_handle(const Handle& connection, Handle& out) {
-    unsigned char message[9];
+    unsigned char message[21];
     std::size_t have = 0;
     while (have < sizeof message) {
         std::size_t got = 0;
@@ -1422,24 +1432,35 @@ Status recv_handle(const Handle& connection, Handle& out) {
         have += got;
     }
     if (message[0] != 'S') return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
-    std::uint64_t value = 0;
-    std::memcpy(&value, message + 1, sizeof value);
-    if (value == 0) return refuse(Code::invalid, 0, "recv_handle: null handle token");
-    ULONG peer = 0;
-    HANDLE pipe = as_handle(connection.get());
-    Status ps = pipe_peer_pid(pipe, peer, "recv_handle");
-    if (!ps.ok()) return ps;
-    if (peer == GetCurrentProcessId()) {
+    std::uint64_t value = 0, snonce = 0;
+    std::uint32_t spid = 0;
+    std::memcpy(&value, message + 1, 8);
+    std::memcpy(&spid, message + 9, 4);
+    std::memcpy(&snonce, message + 13, 8);
+    if (value == 0 || spid == 0) return refuse(Code::invalid, 0, "recv_handle: null handle or pid token");
+    if (spid == GetCurrentProcessId()) {
         std::lock_guard<std::mutex> lk(stash_state().mu);
         auto it = stash_state().local.find(static_cast<std::uintptr_t>(value));
-        if (it == stash_state().local.end()) {
+        if (snonce != process_nonce() || it == stash_state().local.end()) {
             return refuse(Code::invalid, 0, "recv_handle: forged or unknown local handle");
         }
         stash_state().local.erase(it);
         out = Handle(as_native(reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value))));
         return Status{};
     }
-    Handle src_proc(as_native(OpenProcess(PROCESS_DUP_HANDLE, FALSE, peer)));
+    ULONG kernel_peer = 0;
+    Status ps = pipe_peer_pid(as_handle(connection.get()), kernel_peer, "recv_handle");
+    if (!ps.ok()) return ps;
+    if (kernel_peer != GetCurrentProcessId()) {
+        if (spid != static_cast<std::uint32_t>(kernel_peer)) return refuse(Code::invalid, 0, "recv_handle: sender pid disagrees with pipe peer");
+    } else {
+        std::lock_guard<std::mutex> lk(stash_state().mu);
+        if (std::find(stash_state().children.begin(), stash_state().children.end(), static_cast<DWORD>(spid)) ==
+            stash_state().children.end()) {
+            return refuse(Code::invalid, 0, "recv_handle: untrusted sender pid on local_pair");
+        }
+    }
+    Handle src_proc(as_native(OpenProcess(PROCESS_DUP_HANDLE, FALSE, spid)));
     if (!src_proc.valid()) return from_last("recv_handle: open peer process");
     HANDLE copy = nullptr;
     if (!DuplicateHandle(as_handle(src_proc.get()), reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value)),
