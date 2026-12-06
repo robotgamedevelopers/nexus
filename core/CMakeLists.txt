@@ -60,9 +60,16 @@ core_check_link_libraries(nexus_core_platform)
 core_check_link_libraries(nexus_core_boot)
 
 # The probe: one program that calls every part of core, so the libraries it loads are core's whole closure.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    include(cmake/macos_signing.cmake)
+endif()
+
 add_executable(nexus_core_probe tests/probe.cpp)
 target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    nexus_core_sign_program(nexus_core_probe)
+endif()
 core_add_inputs_check(nexus_core_probe)
 
 # Core's own lines against the budget.
