@@ -1,0 +1,119 @@
+# nexus application layer A9 (app/bus/, docs/design/nexus-2-layers.md "A9 Native Durable Bus"): per pull request and
+# push, on the fleet's own nexus-pr runners, each job in 2 minutes. No TLC in PR CI (#966).
+
+name: app-bus
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-bus-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    name: app-bus (linux-${{ matrix.compiler }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/bus
+            .github
+      - name: Configure and build app/bus
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          cxx=$([ "$COMPILER" = clang ] && echo clang++ || echo g++)
+          dir="$RUNNER_TEMP/app-bus-$COMPILER"
+          rm -rf "$dir"
+          cmake -S app/bus -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$cxx"
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+      - name: app/bus tests
+        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-bus-${{ matrix.compiler }}" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  apple:
+    name: app-bus (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/bus
+            .github
+      - name: Configure and build app/bus
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/app-bus-macos"
+          rm -rf "$dir"
+          cmake -S app/bus -B "$dir" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+      - name: app/bus tests
+        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-bus-macos" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [msvc, clang-cl]
+    name: app-bus (windows-${{ matrix.compiler }})
+    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/bus
+            .github
+      - name: Configure and build app/bus
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:RUNNER_TEMPpp-bus-$env:COMPILER"
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
+          cmake -S app/bus -B $dir -A x64 @toolset
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
+          cmake --build $dir --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          "APP_BUS_BUILD=$dir" >> $env:GITHUB_ENV
+      - name: app/bus tests
+        run: |
+          & ./.github/ctest.ps1 --test-dir "$env:APP_BUS_BUILD" -C Release -j 4 --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
+
+  app-bus-everywhere:
+    needs: [build, apple, windows]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every target built
+        env:
+          RESULTS: ${{ needs.build.result }} ${{ needs.apple.result }} ${{ needs.windows.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then echo "::error::an app-bus-everywhere build did not pass ($RESULTS)"; exit 1; fi
+          done
+          echo "app-bus-everywhere: every target built ($RESULTS)"
