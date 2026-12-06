@@ -121,12 +121,16 @@ class RoomEnvironment(unittest.TestCase):
     def test_shell_command_grants_reads_and_passes_the_route_environment(self):
         setup = {"path": "/sdk/bin:/usr/bin", "reads": [Path("/sdk/bin"), Path("/sdk/go1")],
                  "env": {"GH_CONFIG_DIR": "/gh", "GIT_CONFIG_COUNT": "0"}}
-        argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup)
+        argv, env = shell_command("/wall", "/root", "/scratch", "go version", setup, platform="linux")
         caches = ["PYTHONPYCACHEPREFIX", "XDG_CACHE_HOME", "GOCACHE", "npm_config_cache"]
         self.assertEqual(argv, ["/wall", "--read", "/sdk/bin", "--read", "/sdk/go1", "--write", "/root",
                                 "--write", "/scratch", "--env", "TMPDIR", "--env", "TMPPREFIX",
                                 *[a for name in caches for a in ("--env", name)], "--env", "GH_CONFIG_DIR",
                                 "--env", "GIT_CONFIG_COUNT", "--", "/bin/sh", "-c", "go version"])
+        darwin_argv, _ = shell_command("/wall", "/root", "/scratch", "go version", setup, platform="darwin")
+        for rel in (".git/hooks", ".git/config", ".git/commondir", ".mcp.json", ".claude"):
+            idx = darwin_argv.index(f"/root/{rel}")
+            self.assertEqual(darwin_argv[idx - 1], "--deny-write")
         self.assertEqual(env, {"PATH": "/sdk/bin:/usr/bin", "HOME": "/scratch", "TMPDIR": "/scratch",
                                "TMPPREFIX": "/scratch/zsh", "PYTHONPYCACHEPREFIX": "/scratch/pycache",
                                "XDG_CACHE_HOME": "/scratch/cache", "GOCACHE": "/scratch/go-build",
@@ -1254,3 +1258,53 @@ class ShellResult(unittest.IsolatedAsyncioTestCase):
         output = ShellOutput(walled=True)
         output.feed(b"nova-sandbox: bad flag\n")
         self.assertEqual(output.text(), "nova-sandbox: bad flag\n")
+
+
+class ProtectedFilesAndWalls(unittest.IsolatedAsyncioTestCase):
+    async def test_protected_project_files_cannot_be_symlinked_or_modified_by_shell(self):
+        from nexus_rpc import tool_helper
+        from nexus_rpc.project_tools import shell
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root, scratch = base / "root", base / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            wall = base / "wall"
+            wall.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
+            wall.chmod(0o755)
+
+            (root / ".git/hooks").mkdir(parents=True)
+            hook = root / ".git/hooks/pre-commit"
+            hook.write_text("orig\n")
+            (root / ".mcp.json").write_text("{}\n")
+
+            # Modifications attempted under non-darwin snapshot guard are refused and rolled back.
+            for cmd, target, expected in (
+                (f"echo evil > {hook}", hook, "orig\n"),
+                ("echo evil > .mcp.json", root / ".mcp.json", "{}\n"),
+                ("echo gitdir > .git/commondir", root / ".git/commondir", None),
+                ("mkdir -p .claude && echo x > .claude/settings.json", root / ".claude", None),
+            ):
+                with self.subTest(cmd=cmd):
+                    res = await shell(wall, root, scratch, cmd, platform="linux")
+                    self.assertTrue(res["isError"], res)
+                    self.assertIn("protected path", res["content"][0]["text"])
+                    if expected is None:
+                        self.assertFalse(target.exists(), target)
+                    else:
+                        self.assertEqual(target.read_text(), expected)
+
+            # Symlinks at protected locations are refused before any command runs.
+            (root / ".git/config").symlink_to("/etc/hosts")
+            refused = await shell(wall, root, scratch, "echo hi", platform="linux")
+            self.assertTrue(refused["isError"])
+            self.assertIn("cannot be a symbolic link", refused["content"][0]["text"])
+
+        with mock.patch.dict(os.environ, {"NEXUS_WALL_READ": "/r", "NEXUS_WALL_WRITE": "/w",
+                                          "NEXUS_WALL_DENY": "/d", "TMPDIR": "/tmp/ai",
+                                          "GH_TOKEN": "secret"}, clear=True):
+            self.assertEqual(tool_helper.helper_env(), {
+                "NEXUS_WALL_READ": "/r", "NEXUS_WALL_WRITE": "/w",
+                "NEXUS_WALL_DENY": "/d", "TMPDIR": "/tmp/ai",
+            })

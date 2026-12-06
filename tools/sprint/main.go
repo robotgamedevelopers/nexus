@@ -177,12 +177,37 @@ func parseContext(args []string) (caller, string, error) {
 // Which arguments name a host file. nova-sprint reads or writes these on the host, outside the AI's sandbox.
 var (
 	// pathFlags take a path, and every plain argument after them up to the next flag is one too (--brief-file a b).
-	pathFlags = []string{"--brief-file", "--out"}
-	// textFlags take free text that is never read as a path: a reason, and a gate command run on a bench.
-	textFlags = []string{"--reason", "--gate", "--note", "--result", "--on"}
-	// pathVerbs take a path as their first plain argument; policy check's may be a version instead.
+	pathFlags = []string{"--brief-file", "--out", "--file"}
+	// textFlags take non-path flag values that are never read as host paths: reasons, gate commands, epoch IDs, etc.
+	textFlags = []string{
+		"--reason", "--gate", "--note", "--result", "--on", "--epoch",
+		"--stream", "--state", "--head", "--role", "--width", "--tiers",
+		"--base", "--mode", "--forge", "--land", "--sentinel", "--needs",
+		"--usage", "--cost",
+	}
+	// pathVerbs take a path as their plain argument; policy check's may be a version ("default" or ASCII digits) instead.
 	pathVerbs = []string{"policy set", "policy check", "restore"}
 )
+
+func isPolicyVersion(s string) bool {
+	if s == "default" || s == "" {
+		return s == "default"
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeFlag(name string) string {
+	trimmed := strings.TrimLeft(name, "-")
+	if trimmed == "" {
+		return name
+	}
+	return "--" + trimmed
+}
 
 // local is whether a --repo value is a path or file URL on this host, not <org>/<repo> or a remote URL.
 func local(v string) bool {
@@ -198,25 +223,31 @@ func confine(c caller, verb string, args []string) ([]string, error) {
 		return args, nil
 	}
 	out := slices.Clone(args)
-	plain, inPath := 0, false
+	isPathVerb := slices.Contains(pathVerbs, verb)
+	inPath, expectRepo := false, false
 	for i := 0; i < len(out); i++ {
 		a := out[i]
 		name, value, eq := strings.Cut(a, "=")
-		isFlag := strings.HasPrefix(a, "-")
+		isFlag := strings.HasPrefix(a, "-") && strings.TrimLeft(name, "-") != ""
+		canon := ""
+		if isFlag {
+			canon = normalizeFlag(name)
+		}
 		isPath := false
 		switch {
-		case isFlag && slices.Contains(textFlags, name):
-			if !eq {
+		case isFlag && slices.Contains(textFlags, canon):
+			if !eq && i+1 < len(out) {
 				i++
 			}
-			inPath = false
+			inPath, expectRepo = false, false
 			continue
-		case isFlag && (slices.Contains(pathFlags, name) || name == "--repo"):
-			inPath = slices.Contains(pathFlags, name)
+		case isFlag && (slices.Contains(pathFlags, canon) || canon == "--repo"):
+			inPath = slices.Contains(pathFlags, canon)
+			expectRepo = canon == "--repo" && !eq
 			if !eq {
 				continue
 			}
-			if name == "--repo" && !local(value) {
+			if canon == "--repo" && !local(value) {
 				continue
 			}
 			p, err := own(c, value)
@@ -226,18 +257,18 @@ func confine(c caller, verb string, args []string) ([]string, error) {
 			out[i] = name + "=" + p
 			continue
 		case isFlag:
-			inPath = false
+			inPath, expectRepo = false, false
 			continue
-		case i > 0 && out[i-1] == "--repo":
+		case expectRepo:
+			expectRepo = false
 			isPath = local(a)
 		case inPath:
 			isPath = true
-		case plain == 0 && slices.Contains(pathVerbs, verb):
-			isPath = verb != "policy check" || strings.ContainsAny(a, "/~") || strings.HasPrefix(a, ".")
+		case isPathVerb:
+			isPath = verb != "policy check" || !isPolicyVersion(a)
 		default:
 			isPath = strings.HasPrefix(a, "/") || strings.HasPrefix(a, "~") || strings.HasPrefix(a, "file:")
 		}
-		plain++
 		if isPath {
 			p, err := own(c, a)
 			if err != nil {

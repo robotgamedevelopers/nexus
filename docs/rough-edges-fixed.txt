@@ -5,3 +5,5 @@
 #
 # re-1a2b3c4d  what changed, in a few words
 re-8ef092a8  who says why a driver is down (exit status and reason, the account a sign-in needs); an admin AI starts it again with nexus_bus_status start, never past a sign-in
+re-3324edea  Claude's nexus_ssh broker forwards temporary directories cleanly and preserves split UTF-8 and truncated JSON output; catalog lock and grep execution are bounded
+re-8bb30aec  SSH_AUTH_SOCK and SSH_AGENT_PID are stripped unconditionally from driver and launcher environments so neither walled nor admin sessions inherit the user's ssh-agent socket

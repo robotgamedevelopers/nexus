@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 if sys.platform == "darwin":
@@ -59,9 +60,46 @@ GH_SUBCOMMANDS = {
 }
 # Flags whose value gh reads as a local file (or, for --field, may: `@path`). A file for a release goes as a positional
 # argument from the AI's home (release_assets); a body goes inline.
-GH_FILE_FLAGS = {"--input", "--body-file", "--field", "--notes-file", "--recover"}
+GH_FILE_FLAGS = {"--input", "--body-file", "--field", "--notes-file", "--recover", "--attach"}
 # Short flags that read a file: -F everywhere (--body-file, --notes-file or --field), and pr create's -T (--template).
 GH_FILE_SHORT = {"F"}
+# Offered gh flags that take a following argument (without "="). Used so short-flag value payloads (-Ro/r, -btext) and
+# flag values ("--body -w") are not misread as -w/-e flags or positional URLs.
+GH_VALUE_LONG = {
+    "--repo", "--jq", "--template", "--body", "--body-file", "--notes", "--notes-file", "--attach", "--input",
+    "--field", "--raw-field", "--header", "--method", "--cache", "--preview", "--hostname", "--title", "--base",
+    "--head", "--label", "--milestone", "--project", "--recover", "--reviewer", "--assignee", "--author",
+    "--author-email", "--subject", "--match-head-commit", "--reason", "--app", "--limit", "--search", "--state",
+    "--color", "--interval", "--add-assignee", "--add-label", "--add-project", "--add-reviewer", "--remove-assignee",
+    "--remove-label", "--remove-project", "--remove-reviewer", "--mention", "--branch", "--commit", "--created",
+    "--event", "--status", "--user", "--workflow", "--job", "--attempt", "--ref", "--discussion-category",
+    "--notes-start-tag", "--target", "--tag", "--order", "--extension", "--filename", "--language", "--match", "--owner",
+    "--size", "--sort", "--topic", "--updated", "--visibility", "--author-date", "--author-name", "--committer",
+    "--committer-date", "--committer-email", "--committer-name", "--hash", "--parent", "--tree", "--closed",
+    "--commenter", "--interactions", "--involves", "--mentions", "--reactions", "--team-mentions", "--checks",
+    "--merged-at", "--review", "--review-requested", "--reviewed-by", "--followers", "--forks", "--good-first-issues",
+    "--help-wanted-issues", "--include-forks", "--license", "--number-topics", "--stars", "--description", "--name",
+    "--key", "--exclude", "--org",
+}
+GH_VALUE_SHORT_ALWAYS = set("AbBFHjklLnoOqRStTuX")
+GH_VALUE_SHORT_CONTEXT = {
+    "a": {("pr", "create"), ("pr", "edit"), ("pr", "list"), ("issue", "create"), ("issue", "edit"), ("issue", "list"),
+          ("run", "view")},
+    "c": {("pr", "close"), ("pr", "reopen"), ("issue", "close"), ("issue", "reopen"), ("run", "list"),
+          ("label", "create"), ("label", "edit")},
+    "d": {("label", "create"), ("label", "edit")},
+    "f": {("api", None), ("workflow", "run")},
+    "i": {("pr", "checks"), ("run", "watch")},
+}
+GH_BOOL_SHORT_EXCEPTIONS = {
+    "m": {("pr", "merge")},
+    "p": {("release", "create"), ("release", "delete-asset"), ("release", "edit"), ("release", "list"),
+          ("release", "upload"), ("release", "verify"), ("release", "view")},
+    "r": {("pr", "merge"), ("pr", "review")},
+    "s": {("pr", "merge")},
+}
+GH_BLOCKED_FLAGS = {"--web", "--editor"}
+GH_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # release create and upload: the flags that take a value, and those that take none, so the files are known exactly.
 RELEASE_VALUES = {"-t", "--title", "-n", "--notes", "--target", "--discussion-category", "--notes-start-tag", "-R",
                   "--repo"}
@@ -167,7 +205,7 @@ def api_args(args):
         raise ValueError("gh api needs an endpoint, such as repos/OWNER/REPO/pulls.")
     path = endpoint.split("?", 1)[0].strip("/")
     parts = path.split("/")
-    if "://" in endpoint or not all(re.fullmatch(r"[A-Za-z0-9_.{}@:+,%-]+", p) and p not in (".", "..") for p in parts):
+    if "://" in endpoint or not all(re.fullmatch(r"[A-Za-z0-9_.{}@:+,-]+", p) and p not in (".", "..") for p in parts):
         raise ValueError("gh api: name the endpoint as a path on GitHub's API, such as repos/OWNER/REPO/pulls.")
     method = method or ("POST" if fields or path == "graphql" else "GET")
     if path == "graphql":
@@ -277,6 +315,135 @@ def is_at_me(args, i):
     return bool(eq) and value == "@me" and flag in GH_AT_ME_FLAGS and flag.startswith("--")
 
 
+def _repository(text):
+    """`text` if it names a repository strictly as OWNER/REPO (no HOST/ prefix), else None."""
+    if not GH_REPO_RE.fullmatch(text):
+        return None
+    owner, _, name = text.partition("/")
+    if owner in (".", "..") or name in (".", ".."):
+        return None
+    return text
+
+
+def _short_takes_value(ch, cmd, sub):
+    if ch in GH_VALUE_SHORT_ALWAYS:
+        return True
+    if ch in GH_VALUE_SHORT_CONTEXT:
+        return (cmd, sub) in GH_VALUE_SHORT_CONTEXT[ch]
+    if ch in GH_BOOL_SHORT_EXCEPTIONS:
+        return (cmd, sub) not in GH_BOOL_SHORT_EXCEPTIONS[ch]
+    return False
+
+
+def _long_takes_value(flag, cmd, sub):
+    if flag in GH_VALUE_LONG:
+        return True
+    if flag == "--json":
+        return not (cmd == "workflow" and sub == "run")
+    if flag == "--comment":
+        return cmd in ("pr", "issue") and sub in ("close", "reopen")
+    if flag == "--comments":
+        return cmd == "search" and sub in ("issues", "prs")
+    return False
+
+
+def scan_gh_args(args, cmd, sub):
+    """Validate flags, -R/--repo, file flags, -w/--web/-e/--editor, and positional URLs across gh commands."""
+    short_file = GH_FILE_SHORT | ({"T"} if (cmd, sub) == ("pr", "create") else set())
+    start = 1 if sub is None else 2
+    repos, positionals = [], []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if i >= start and arg == "--":
+            for j in range(i + 1, len(args)):
+                a = args[j]
+                if not is_at_me(args, j) and (a.startswith("@") or "=@" in a):
+                    raise ValueError(f"{a!r} names a local file: give the content inline instead, one short flag per "
+                                     "argument and its value as the next one.")
+                positionals.append(a)
+            break
+        if not arg.startswith("-") or arg == "-":
+            if not is_at_me(args, i) and (arg.startswith("@") or "=@" in arg):
+                raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                                 "argument and its value as the next one.")
+            if i >= start:
+                positionals.append(arg)
+            i += 1
+            continue
+        if arg.startswith("--"):
+            flag, eq, attached = arg.partition("=")
+            if flag in GH_BLOCKED_FLAGS:
+                raise ValueError(f"{flag} is not offered: nexus runs gh headless without a browser or editor.")
+            if flag in GH_FILE_FLAGS or (flag == "--template" and (cmd, sub) == ("pr", "create")):
+                raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                                 "argument and its value as the next one.")
+            if not is_at_me(args, i) and "=@" in arg:
+                raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                                 "argument and its value as the next one.")
+            val = attached if eq else None
+            if not eq and _long_takes_value(flag, cmd, sub):
+                if i + 1 >= len(args):
+                    if flag == "--repo":
+                        raise ValueError("--repo needs a repository, owner/name.")
+                    break
+                i += 1
+                val = args[i]
+                if not is_at_me(args, i) and (val.startswith("@") or "=@" in val):
+                    raise ValueError(f"{val!r} names a local file: give the content inline instead, one short flag per "
+                                     "argument and its value as the next one.")
+            if flag == "--repo" and val is not None:
+                if _repository(val) is None:
+                    raise ValueError(f"Name the repository as owner/name, not {val!r}.")
+                repos.append(val)
+            i += 1
+            continue
+        # Short flag or cluster: walk flag letters only up to the first value-taking letter.
+        consumed_next = False
+        for j in range(1, len(arg)):
+            ch = arg[j]
+            if not ch.isalpha():
+                break
+            if ch in ("w", "e"):
+                raise ValueError(f"-{ch} is not offered: nexus runs gh headless without a browser or editor.")
+            if ch in short_file:
+                raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                                 "argument and its value as the next one.")
+            if _short_takes_value(ch, cmd, sub):
+                rest = arg[j + 1:]
+                if rest:
+                    val = rest
+                    if not is_at_me(args, i) and (val.startswith("@") or "=@" in val):
+                        raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                                         "argument and its value as the next one.")
+                elif i + 1 < len(args):
+                    i += 1
+                    consumed_next = True
+                    val = args[i]
+                    if not is_at_me(args, i) and (val.startswith("@") or "=@" in val):
+                        raise ValueError(f"{val!r} names a local file: give the content inline instead, one short flag per "
+                                         "argument and its value as the next one.")
+                else:
+                    val = None
+                if ch == "R":
+                    if val is None:
+                        raise ValueError("-R needs a repository, owner/name.")
+                    if _repository(val) is None:
+                        raise ValueError(f"Name the repository as owner/name, not {val!r}.")
+                    repos.append(val)
+                break
+        if not consumed_next and not is_at_me(args, i) and "=@" in arg:
+            raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
+                             "argument and its value as the next one.")
+        i += 1
+    for pos in positionals:
+        low = pos.lower()
+        if low.startswith(("http://", "https://")) or "://" in pos:
+            raise ValueError(f"Name targets by number, ref or owner/name, not URL {pos!r}.")
+        if (cmd, sub) == ("repo", "view") and _repository(pos) is None:
+            raise ValueError("gh repo view: name the repository as owner/name.")
+
+
 def gh_argv(args, gh=None, *, home=None, cwd=None):
     """gh's argv for an AI's arguments, or ValueError saying why it is refused. A release's files are copied from the
     AI's home into `cwd`, the call's own folder."""
@@ -288,16 +455,8 @@ def gh_argv(args, gh=None, *, home=None, cwd=None):
     if offered is not None and (len(args) < 2 or args[1] not in offered):
         raise ValueError(f"gh {' '.join(args[:2])} is not offered. Name the subcommand right after '{args[0]}' (flags "
                          f"such as --repo after it); the subcommands are {', '.join(sorted(offered))}.")
-    short = GH_FILE_SHORT | ({"T"} if args[:2] == ["pr", "create"] else set())
-    for i, arg in enumerate(args):
-        if is_at_me(args, i):
-            continue
-        flag = arg.split("=", 1)[0]
-        letters = re.match(r"-([A-Za-z]+)", arg)
-        if (flag in GH_FILE_FLAGS or (letters and short & set(letters.group(1))) or arg.startswith("@") or "=@" in arg
-                or (flag == "--template" and args[:2] == ["pr", "create"])):
-            raise ValueError(f"{arg!r} names a local file: give the content inline instead, one short flag per "
-                             "argument and its value as the next one.")
+    sub = None if offered is None else args[1]
+    scan_gh_args(args, args[0], sub)
     if jq_reads_the_environment(args):
         raise ValueError("A --jq expression may not read the environment.")
     if args[0] == "api":
@@ -338,11 +497,39 @@ def places(home, tmp=()):
     return roots
 
 
+PROTECTED_NAMES = frozenset({".git", ".claude", ".mcp.json"})
+
+
+def _is_protected_part(part):
+    return unicodedata.normalize("NFKC", part).casefold() in PROTECTED_NAMES
+
+
+def _wall_paths(var):
+    raw = os.environ.get(var, "")
+    roots = []
+    for item in raw.split(":"):
+        if item and os.path.isabs(item):
+            roots.append(Path(os.path.realpath(item)))
+    return roots
+
+
 def in_home(root, real):
-    return Path(real).is_relative_to(root) and ".git" not in Path(real).relative_to(root).parts
+    p = Path(real)
+    return p.is_relative_to(root) and not any(_is_protected_part(part) for part in p.relative_to(root).parts)
 
 
-def in_places(roots, real):
+def in_places(roots, real, *, write=False):
+    resolved = Path(os.path.realpath(real))
+    if any(resolved.is_relative_to(d) for d in _wall_paths("NEXUS_WALL_DENY")):
+        return False
+    if write and "NEXUS_WALL_WRITE" in os.environ:
+        allowed_writes = _wall_paths("NEXUS_WALL_WRITE")
+        if not any(resolved.is_relative_to(w) for w in allowed_writes):
+            return False
+    elif not write and ("NEXUS_WALL_READ" in os.environ or "NEXUS_WALL_WRITE" in os.environ):
+        allowed_reads = _wall_paths("NEXUS_WALL_READ") + _wall_paths("NEXUS_WALL_WRITE")
+        if not any(resolved.is_relative_to(r) for r in allowed_reads):
+            return False
     return any(in_home(root, real) for root in roots)
 
 
@@ -352,7 +539,7 @@ def where(roots):
 
 
 def outside(roots):
-    return ValueError(f"The file must be in {where(roots)}, outside any .git.")
+    return ValueError(f"The file must be in {where(roots)}, outside any .git, .claude or .mcp.json.")
 
 
 def copy_out_of_home(home, path, into, tmp=()):
@@ -395,14 +582,14 @@ def target_folder(home, path, remote, tmp=()):
         folder_path, name = whole, PurePosixPath(remote.rstrip("/")).name
     else:
         folder_path, name = roots[0] / PurePosixPath(path).parent, PurePosixPath(path).name
-    if name in ("", ".", "..", ".git", "~"):
+    if name in ("", ".", "..", "~") or _is_protected_part(name):
         raise ValueError("The remote path names no file: give the file's name in path." if into_folder else
                          "Name the file itself, not a folder.")
     try:
         folder = os.open(folder_path, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
         raise ValueError(f"The folder {folder_path} does not exist: make it first, in {where(roots)}.") from None
-    if not in_places(roots, Path(fd_path(folder)) / name):
+    if not in_places(roots, Path(fd_path(folder)) / name, write=True):
         os.close(folder)
         raise outside(roots)
     return folder, name
@@ -705,7 +892,9 @@ async def run(argv, cwd, timeout=600):
     proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                                 start_new_session=True,
-                                                env={**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"})
+                                                env={**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1",
+                                                     "GH_BROWSER": "false", "BROWSER": "/usr/bin/false",
+                                                     "GH_EDITOR": "false", "EDITOR": "/usr/bin/false"})
     output, truncated, timed_out = bytearray(), False, False
     try:
         async with asyncio.timeout(served.deadline(timeout)):
@@ -808,17 +997,22 @@ def mcp_call(stdin=None, stdout=None, *, call_tool=None):
         request = json.loads(data)
         if not isinstance(request, dict) or request.get("name") not in NAMES:
             raise ValueError("Name nexus_github or nexus_ssh.")
-        ai, home, registry = request.get("ai"), request.get("home"), request.get("registry")
+        ai, home, registry, tmp = request.get("ai"), request.get("home"), request.get("registry"), request.get("tmp")
         if not isinstance(ai, str) or not isinstance(home, str) or not (home == "" or os.path.isabs(home)):
             raise ValueError("The call's AI and home are invalid.")
         if registry is not None and (not isinstance(registry, list) or not registry
                                      or not all(isinstance(p, str) and os.path.isabs(p) for p in registry)):
             raise ValueError("The call's registry binding is invalid.")
+        if tmp is not None and (not isinstance(tmp, list)
+                                or not all(isinstance(p, str) and os.path.isabs(p) for p in tmp)):
+            raise ValueError("The call's tmp directories are invalid.")
     except ValueError as error:
         result = refused(str(error))
     else:
-        result = asyncio.run((call_tool or call)(request["name"], request.get("arguments"), ai=ai, home=home or None,
-                                                 registry=tuple(registry) if registry else None))
+        extra_kwargs = {"tmp": tuple(tmp)} if tmp is not None else {}
+        result = asyncio.run((call_tool or call)(
+            request["name"], request.get("arguments"), ai=ai, home=home or None,
+            registry=tuple(registry) if registry else None, **extra_kwargs))
     json.dump(result, stdout)
     stdout.flush()
     return 0

@@ -66,4 +66,14 @@ func TestWalledExecReadsNoServerFileAndRunsInItsOwnDirectory(t *testing.T) {
 		Walled: true, Server: server}, project)
 	assert.Equal(t, 125, status, text)
 	assert.Contains(t, text, "reason=wall")
+
+	// Protected repository/agent config paths (.git/hooks, .git/config, .git/commondir, .mcp.json, .claude) cannot be created or altered.
+	require.NoError(t, os.MkdirAll(filepath.Join(project, ".git"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, ".git/config"), []byte("[core]\n"), 0o644))
+	text, status = walled("/bin/sh", "-c", "mkdir -p .git/hooks && echo evil > .git/hooks/pre-commit")
+	assert.Equal(t, 125, status, text)
+	assert.NoFileExists(t, filepath.Join(project, ".git/hooks/pre-commit"))
+	text, status = walled("/bin/sh", "-c", "echo '{}' > .mcp.json")
+	assert.Equal(t, 125, status, text)
+	assert.NoFileExists(t, filepath.Join(project, ".mcp.json"))
 }

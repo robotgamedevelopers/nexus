@@ -64,7 +64,41 @@ GH_ACCOUNT_WIDE = {"status": None, "search": None, "repo": ["gitignore", "licens
 
 # Flags whose value gh reads as a local file (or, for --field, may: `@path`). A file for a release goes as a positional
 # argument from the AI's home (files); a body goes inline.
-GH_FILE_FLAGS = ["--input", "--body-file", "--field", "--notes-file", "--recover"]
+GH_FILE_FLAGS = ["--input", "--body-file", "--field", "--notes-file", "--recover", "--attach"]
+GH_BLOCKED_FLAGS = ["--web", "--editor"]
+GH_VALUE_LONG = [
+    "--repo", "--jq", "--template", "--body", "--body-file", "--notes", "--notes-file", "--attach", "--input",
+    "--field", "--raw-field", "--header", "--method", "--cache", "--preview", "--hostname", "--title", "--base",
+    "--head", "--label", "--milestone", "--project", "--recover", "--reviewer", "--assignee", "--author",
+    "--author-email", "--subject", "--match-head-commit", "--reason", "--app", "--limit", "--search", "--state",
+    "--color", "--interval", "--add-assignee", "--add-label", "--add-project", "--add-reviewer", "--remove-assignee",
+    "--remove-label", "--remove-project", "--remove-reviewer", "--mention", "--branch", "--commit", "--created",
+    "--event", "--status", "--user", "--workflow", "--job", "--attempt", "--ref", "--discussion-category",
+    "--notes-start-tag", "--target", "--tag", "--order", "--extension", "--filename", "--language", "--match", "--owner",
+    "--size", "--sort", "--topic", "--updated", "--visibility", "--author-date", "--author-name", "--committer",
+    "--committer-date", "--committer-email", "--committer-name", "--hash", "--parent", "--tree", "--closed",
+    "--commenter", "--interactions", "--involves", "--mentions", "--reactions", "--team-mentions", "--checks",
+    "--merged-at", "--review", "--review-requested", "--reviewed-by", "--followers", "--forks", "--good-first-issues",
+    "--help-wanted-issues", "--include-forks", "--license", "--number-topics", "--stars", "--description", "--name",
+    "--key", "--exclude", "--org",
+]
+GH_VALUE_SHORT_ALWAYS = "AbBFHjklLnoOqRStTuX"
+GH_VALUE_SHORT_CONTEXT = {
+    "a": [("pr", "create"), ("pr", "edit"), ("pr", "list"), ("issue", "create"), ("issue", "edit"), ("issue", "list"),
+          ("run", "view")],
+    "c": [("pr", "close"), ("pr", "reopen"), ("issue", "close"), ("issue", "reopen"), ("run", "list"),
+          ("label", "create"), ("label", "edit")],
+    "d": [("label", "create"), ("label", "edit")],
+    "f": [("api", None), ("workflow", "run")],
+    "i": [("pr", "checks"), ("run", "watch")],
+}
+GH_BOOL_SHORT_EXCEPTIONS = {
+    "m": [("pr", "merge")],
+    "p": [("release", "create"), ("release", "delete-asset"), ("release", "edit"), ("release", "list"),
+          ("release", "upload"), ("release", "verify"), ("release", "view")],
+    "r": [("pr", "merge"), ("pr", "review")],
+    "s": [("pr", "merge")],
+}
 
 # release create and upload: the flags that take a value, and those that take none, so the files are known exactly.
 RELEASE_VALUES = ["-t", "--title", "-n", "--notes", "--target", "--discussion-category", "--notes-start-tag", "-R",
@@ -152,7 +186,7 @@ LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 DIGITS = "0123456789"
 NAME_CHARS = LETTERS + DIGITS + "_"
 REPO_CHARS = NAME_CHARS + ".-"
-PATH_CHARS = NAME_CHARS + ".{}@:+,%-"
+PATH_CHARS = NAME_CHARS + ".{}@:+,-"
 HEX = "0123456789abcdef"
 # GraphQL's punctuators and the other one-character tokens, spaced apart before the document is split into tokens.
 GRAPHQL_PUNCT = ["{", "}", "(", ")", "[", "]", ":", "@", "$", "!", "=", "|", "&", ","]
@@ -471,43 +505,6 @@ def _api(args):
                             "requests, reviews, issues, comments, labels, milestones, releases, Actions runs and git data.")
     return {"operation": ("api " + method + " " + path)[:164], "access": [{"repository": repository, "writes": writes}]}
 
-def _repo_flag(args, start):
-    """The repository named by -R/--repo in args[start:] (up to any '--'): (repository or "", indices it takes, why)."""
-    found = []
-    taken = []
-    i = start
-    for _ in range(len(args) + 1):
-        if i >= len(args) or args[i] == "--":
-            break
-        arg = args[i]
-        value = None
-        if arg in ("-R", "--repo"):
-            if i + 1 >= len(args):
-                return ("", taken, arg + " needs a repository, owner/name.")
-            value = args[i + 1]
-            taken += [i, i + 1]
-            i += 1
-        elif arg.startswith("--repo="):
-            value = arg[7:]
-            taken.append(i)
-        elif arg.startswith("-R"):
-            value = arg[2:]
-            taken.append(i)
-        elif "R" in _letters(arg):
-            return ("", taken, "Give -R on its own, with the repository as the next argument.")
-        if value != None:
-            if _repository(value) == None:
-                return ("", taken, "Name the repository as owner/name, not " + repr(value) + ".")
-            if value not in found:
-                found.append(value)
-        i += 1
-    if len(found) > 1:
-        return ("", taken, "Name one repository, not " + " and ".join(found) + ".")
-    return (found[0] if found else "", taken, None)
-
-def _positionals(args, start, taken):
-    return [args[i] for i in range(start, len(args)) if i not in taken and not args[i].startswith("-")]
-
 def _release_files(args, home):
     """release create and upload: each file argument (after the tag), which the server copies from the AI's home; a
     file may carry gh's '#label'. Returns (files, why)."""
@@ -541,6 +538,145 @@ def _release_files(args, home):
             files.append({"index": index, "path": arg, "label": None})
     return (files, None)
 
+def _short_takes_value(ch, command, subcommand):
+    if ch in GH_VALUE_SHORT_ALWAYS:
+        return True
+    if ch in GH_VALUE_SHORT_CONTEXT:
+        return (command, subcommand) in GH_VALUE_SHORT_CONTEXT[ch]
+    if ch in GH_BOOL_SHORT_EXCEPTIONS:
+        return (command, subcommand) not in GH_BOOL_SHORT_EXCEPTIONS[ch]
+    return False
+
+def _long_takes_value(flag, command, subcommand):
+    if flag in GH_VALUE_LONG:
+        return True
+    if flag == "--json":
+        return not (command == "workflow" and subcommand == "run")
+    if flag == "--comment":
+        return command in ("pr", "issue") and subcommand in ("close", "reopen")
+    if flag == "--comments":
+        return command == "search" and subcommand in ("issues", "prs")
+    return False
+
+def _is_at_me(args, i):
+    arg = args[i]
+    if arg == "@me":
+        return i > 0 and args[i - 1] in ("--author", "--assignee", "-A", "-a")
+    flag, eq, value = arg.partition("=")
+    return eq == "=" and value == "@me" and flag in ("--author", "--assignee")
+
+def _scan_flags(args, command, subcommand):
+    """Validate flags, -R/--repo, -w/--web/-e/--editor, file flags, and positional URLs across gh commands."""
+    pr_create = (command, subcommand) == ("pr", "create")
+    short = ["F", "T"] if pr_create else ["F"]
+    start = 1 if subcommand == None else 2
+    repos = []
+    taken = []
+    positionals = []
+    i = 0
+    for _ in range(len(args) + 1):
+        if i >= len(args):
+            break
+        arg = args[i]
+        if i >= start and arg == "--":
+            for j in range(i + 1, len(args)):
+                a = args[j]
+                if not _is_at_me(args, j) and (a.startswith("@") or "=@" in a):
+                    return (repos, taken, positionals, repr(a) + " names a local file: give the content inline " +
+                            "instead, one short flag per argument and its value as the next one.")
+                positionals.append(a)
+            break
+        if not arg.startswith("-") or arg == "-":
+            if not _is_at_me(args, i) and (arg.startswith("@") or "=@" in arg):
+                return (repos, taken, positionals, repr(arg) + " names a local file: give the content inline " +
+                        "instead, one short flag per argument and its value as the next one.")
+            if i >= start:
+                positionals.append(arg)
+            i += 1
+            continue
+        if arg.startswith("--"):
+            flag, eq, attached = arg.partition("=")
+            if flag in GH_BLOCKED_FLAGS:
+                return (repos, taken, positionals, flag + " is not offered: nexus runs gh headless without a browser or editor.")
+            if flag in GH_FILE_FLAGS or (flag == "--template" and pr_create):
+                return (repos, taken, positionals, repr(arg) + " names a local file: give the content inline " +
+                        "instead, one short flag per argument and its value as the next one.")
+            if not _is_at_me(args, i) and "=@" in arg:
+                return (repos, taken, positionals, repr(arg) + " names a local file: give the content inline " +
+                        "instead, one short flag per argument and its value as the next one.")
+            val = attached if eq == "=" else None
+            if eq == "":
+                if _long_takes_value(flag, command, subcommand):
+                    if i + 1 >= len(args):
+                        if flag == "--repo":
+                            return (repos, taken, positionals, "--repo needs a repository, owner/name.")
+                        i += 1
+                        continue
+                    taken.append(i)
+                    i += 1
+                    taken.append(i)
+                    val = args[i]
+                    if not _is_at_me(args, i) and (val.startswith("@") or "=@" in val):
+                        return (repos, taken, positionals, repr(val) + " names a local file: give the content inline " +
+                                "instead, one short flag per argument and its value as the next one.")
+            elif flag == "--repo":
+                taken.append(i)
+            if flag == "--repo" and val != None:
+                if _repository(val) == None:
+                    return (repos, taken, positionals, "Name the repository as owner/name, not " + repr(val) + ".")
+                if val not in repos:
+                    repos.append(val)
+            i += 1
+            continue
+        consumed_next = False
+        letters = _letters(arg)
+        for j in range(len(letters)):
+            ch = letters[j]
+            if ch in ("w", "e"):
+                return (repos, taken, positionals, "-" + ch + " is not offered: nexus runs gh headless without a browser or editor.")
+            if ch in short:
+                return (repos, taken, positionals, repr(arg) + " names a local file: give the content inline " +
+                        "instead, one short flag per argument and its value as the next one.")
+            if _short_takes_value(ch, command, subcommand):
+                rest = arg[j + 2:]
+                if rest != "":
+                    val = rest
+                    if not _is_at_me(args, i) and (val.startswith("@") or "=@" in val):
+                        return (repos, taken, positionals, repr(arg) + " names a local file: give the content inline " +
+                                "instead, one short flag per argument and its value as the next one.")
+                    if ch == "R":
+                        taken.append(i)
+                elif i + 1 < len(args):
+                    if ch == "R":
+                        taken.append(i)
+                    i += 1
+                    consumed_next = True
+                    if ch == "R":
+                        taken.append(i)
+                    val = args[i]
+                    if not _is_at_me(args, i) and (val.startswith("@") or "=@" in val):
+                        return (repos, taken, positionals, repr(val) + " names a local file: give the content inline " +
+                                "instead, one short flag per argument and its value as the next one.")
+                else:
+                    val = None
+                if ch == "R":
+                    if val == None:
+                        return (repos, taken, positionals, "-R needs a repository, owner/name.")
+                    if _repository(val) == None:
+                        return (repos, taken, positionals, "Name the repository as owner/name, not " + repr(val) + ".")
+                    if val not in repos:
+                        repos.append(val)
+                break
+        if not consumed_next and not _is_at_me(args, i) and "=@" in arg:
+            return (repos, taken, positionals, repr(arg) + " names a local file: give the content inline " +
+                    "instead, one short flag per argument and its value as the next one.")
+        i += 1
+    for pos in positionals:
+        low = pos.lower()
+        if low.startswith("http://") or low.startswith("https://") or "://" in pos:
+            return (repos, taken, positionals, "Name targets by number, ref or owner/name, not URL " + repr(pos) + ".")
+    return (repos, taken, positionals, None)
+
 def github_call(context):
     args = context.get("args")
     if type(args) != "list" or not args or any([type(a) != "string" or "\x00" in a for a in args]):
@@ -553,15 +689,10 @@ def github_call(context):
     if offered != None and (len(args) < 2 or args[1] not in offered):
         return _refused("gh " + " ".join(args[:2]) + " is not offered. Name the subcommand right after '" + command +
                         "' (flags such as --repo after it); the subcommands are " + ", ".join(sorted(offered)) + ".")
-    pr_create = args[:2] == ["pr", "create"]
-    short = ["F", "T"] if pr_create else ["F"]
-    for arg in args:
-        flag = arg.partition("=")[0]
-        letters = _letters(arg)
-        if (flag in GH_FILE_FLAGS or any([c in letters for c in short]) or arg.startswith("@") or
-            "=@" in arg or (flag == "--template" and pr_create)):
-            return _refused(repr(arg) + " names a local file: give the content inline instead, one short flag per " +
-                            "argument and its value as the next one.")
+    subcommand = args[1] if offered != None else None
+    repos, taken, names, scan_why = _scan_flags(args, command, subcommand)
+    if scan_why != None:
+        return _refused(scan_why)
     if _jq_reads_the_environment(args):
         return _refused("A --jq expression may not read the environment.")
     files = []
@@ -570,7 +701,6 @@ def github_call(context):
         if "refused" in checked:
             return checked
         return {"args": args, "operation": checked["operation"], "access": checked["access"], "files": []}
-    subcommand = args[1] if offered != None else None
     if command == "release" and subcommand in ("create", "upload"):
         files, why = _release_files(args, context.get("home", False))
         if why != None:
@@ -578,39 +708,25 @@ def github_call(context):
     writes = subcommand not in GH_READS[command] if subcommand != None else False
     operation = command if subcommand == None else command + " " + subcommand
     wide = command in GH_ACCOUNT_WIDE and (GH_ACCOUNT_WIDE[command] == None or subcommand in GH_ACCOUNT_WIDE[command])
-    start = 1 if subcommand == None else 2
     if wide:
         return {"args": args, "operation": operation, "access": [{"repository": "", "writes": False}], "files": files}
     if args[:2] == ["repo", "view"]:
-        # repo view names its repository as its argument, not with --repo.
-        values = ["-b", "--branch", "--json", "-q", "--jq", "-t", "--template"]
-        names = []
-        skip = False
-        for i in range(2, len(args)):
-            if skip:
-                skip = False
-            elif args[i] in values:
-                skip = True
-            elif not args[i].startswith("-"):
-                names.append(args[i])
         if len(names) != 1 or _repository(names[0]) == None:
             return _refused("gh repo view: name the repository as owner/name.")
         return {"args": args, "operation": operation, "access": [{"repository": names[0], "writes": False}],
                 "files": files}
-    repository, taken, why = _repo_flag(args, start)
-    if why != None:
-        return _refused(why)
-    if repository == "":
+    if len(repos) > 1:
+        return _refused("Name one repository, not " + " and ".join(repos) + ".")
+    if not repos:
         return _refused("gh " + operation + ": name the repository with --repo owner/name.")
+    repository = repos[0]
     access = [{"repository": repository, "writes": writes}]
     if args[:2] == ["issue", "transfer"]:
-        names = _positionals(args, 2, taken)
         if len(names) != 2 or _repository(names[1]) == None:
             return _refused("gh issue transfer: give the issue and the repository it goes to, owner/name.")
         if names[1] != repository:
             access.append({"repository": names[1], "writes": True})
     if args[:2] == ["label", "clone"]:
-        names = _positionals(args, 2, taken)
         if len(names) != 1 or _repository(names[0]) == None:
             return _refused("gh label clone: give the repository the labels come from, owner/name.")
         if names[0] != repository:

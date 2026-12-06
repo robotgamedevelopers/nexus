@@ -12,8 +12,8 @@ import {later, served, servedWait} from './served.js';
 import {kDriverDir} from './wall.js';
 
 /** The call's binding, from the server and never the AI: who it is logged as, its home, and the fleet's registry
- * (the vault binding: helper, store, project), through which nexus_ssh reads the fleet's machines. */
-export interface BrokerContext {ai: string; home: string; registry?: string[]}
+ * (the vault binding: helper, store, project), through which nexus_ssh reads the fleet's machines, plus tmp dirs. */
+export interface BrokerContext {ai: string; home: string; registry?: string[]; tmp?: string[]}
 
 /** The build's RPC runtime (docs/builds.md: drivers/rpc beside drivers/claude). */
 export const kBrokerPython = resolve(kDriverDir, '../rpc/bin/python');
@@ -23,7 +23,38 @@ export const kBrokerPython = resolve(kDriverDir, '../rpc/bin/python');
 export function brokerTimeoutMs(name: string, args: unknown): number {
     return (servedWait(name, args) + 60) * 1000;
 }
-const kResultLimit = 4 * 1024 * 1024;
+export const kResultLimit = 4 * 1024 * 1024;
+
+/** Accumulates raw Buffer chunks up to a byte limit before decoding UTF-8, avoiding split code-point corruption. */
+export function collectChunks(limit: number): {
+    push(chunk: Buffer): void;
+    done(): {text: string; truncated: boolean};
+} {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let truncated = false;
+    return {
+        push(c: Buffer) {
+            if (truncated) return;
+            const room = limit - bytes;
+            if (room <= 0) {
+                truncated = true;
+                return;
+            }
+            if (c.length > room) {
+                chunks.push(c.subarray(0, room));
+                bytes += room;
+                truncated = true;
+                return;
+            }
+            chunks.push(c);
+            bytes += c.length;
+        },
+        done() {
+            return {text: Buffer.concat(chunks).toString('utf8'), truncated};
+        },
+    };
+}
 
 export interface BrokerSpec {name: string; description: string; inputSchema: ObjectSchema}
 interface ObjectSchema {type: 'object'; properties: Record<string, unknown>; required: string[]; additionalProperties?: boolean}
@@ -40,17 +71,25 @@ export function brokerSpecs(file = new URL('tools.json', import.meta.url)): Brok
 
 interface Result {[key: string]: unknown; isError: boolean; content: {type: 'text'; text: string}[]}
 /** Runs one call: the request on its stdin, the result read from its stdout. A seam for the unit tests. */
-export type BrokerRun = (body: string, timeoutMs: number) => Promise<{code: number | string; stdout: string; stderr: string}>;
+export type BrokerRun = (body: string, timeoutMs: number) => Promise<{
+    code: number | string; stdout: string; stderr: string; stdoutTruncated?: boolean;
+}>;
 
 export const runBroker: BrokerRun = (body, timeoutMs) => new Promise(done => {
     const child = spawn(kBrokerPython, ['-I', '-m', 'nexus_rpc.broker_tools', 'mcp-call'],
         {env: process.env, detached: true, stdio: ['pipe', 'pipe', 'pipe']});
-    let stdout = '', stderr = '';
-    child.stdout.on('data', (c: Buffer) => { if (stdout.length < kResultLimit) stdout += c.toString('utf8'); });
-    child.stderr.on('data', (c: Buffer) => { if (stderr.length < 65536) stderr += c.toString('utf8'); });
+    const out = collectChunks(kResultLimit);
+    const err = collectChunks(65536);
+    child.stdout.on('data', (c: Buffer) => { out.push(c); });
+    child.stderr.on('data', (c: Buffer) => { err.push(c); });
     const cancel = later(() => { try { process.kill(-(child.pid ?? 0), 'SIGKILL'); } catch { /* gone */ } }, timeoutMs);
     child.on('error', e => { cancel(); done({code: 'error', stdout: '', stderr: e.message}); });
-    child.on('close', (code, signal) => { cancel(); done({code: code ?? signal ?? 'error', stdout, stderr}); });
+    child.on('close', (code, signal) => {
+        cancel();
+        const stdout = out.done();
+        const stderr = err.done();
+        done({code: code ?? signal ?? 'error', stdout: stdout.text, stderr: stderr.text, stdoutTruncated: stdout.truncated});
+    });
     child.stdin.on('error', () => { /* the exit reports it */ });
     child.stdin.end(body);
 });
@@ -61,10 +100,15 @@ export async function callBroker(context: BrokerContext | undefined, name: strin
     const refused = (text: string): Result => ({isError: true, content: [{type: 'text', text}]});
     if (!context) return refused(`${name} needs a walled AI session`);
     const r = await run(JSON.stringify({name, arguments: args, ai: context.ai, home: context.home,
-        registry: context.registry ?? null}), brokerTimeoutMs(name, args));
+        registry: context.registry ?? null, ...(context.tmp === undefined ? {} : {tmp: context.tmp})}),
+        brokerTimeoutMs(name, args));
     // broker_tools writes the call's one line for the server log ("nexus broker: ..."); never an argument's value.
     for (const line of r.stderr.split('\n')) if (line.startsWith('nexus broker: ')) log(line + '\n');
     if (r.code === 0) {
+        if (r.stdoutTruncated) {
+            log(`nexus-mcp: broker ${name} output exceeded ${kResultLimit} bytes\n`);
+            return refused(`${name} failed: broker output exceeded ${kResultLimit} bytes`);
+        }
         try {
             const result = JSON.parse(r.stdout) as {isError?: unknown; content?: unknown};
             if (Array.isArray(result.content)) return {isError: result.isError === true, content: result.content as Result['content']};

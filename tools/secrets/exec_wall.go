@@ -8,12 +8,25 @@ package main
 // be applied runs no walled command: nova-sandbox refuses (exit 125), and a build with no nexus-sandbox refuses here.
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 )
+
+const (
+	wallReadVariable  = "NEXUS_WALL_READ"
+	wallWriteVariable = "NEXUS_WALL_WRITE"
+	wallDenyVariable  = "NEXUS_WALL_DENY"
+)
+
+var protectedProjectPaths = []string{".git/hooks", ".git/config", ".git/commondir", ".mcp.json", ".claude"}
+var protectedLinkCheckPaths = []string{".git", ".git/hooks", ".git/config", ".git/commondir", ".mcp.json", ".claude"}
 
 // execWall is one walled exec: the sandbox to run, and what it grants and denies.
 type execWall struct {
@@ -21,6 +34,227 @@ type execWall struct {
 	own     string   // the AI's own directory (the session's), resolved
 	temp    string   // its own temporary directory, resolved, or ""
 	denied  []string // never reachable, even inside a grant
+	wallEnv []string // NEXUS_WALL_READ / NEXUS_WALL_WRITE forwarded to nexus-sandbox (outerWallOf)
+	goos    string   // runtime.GOOS or a test's OS
+}
+
+func extractWallEnv(env []string) []string {
+	var out []string
+	for _, name := range []string{wallReadVariable, wallWriteVariable, wallDenyVariable} {
+		for i := len(env) - 1; i >= 0; i-- {
+			if strings.HasPrefix(env[i], name+"=") {
+				out = append(out, env[i])
+				break
+			}
+		}
+	}
+	return out
+}
+
+func wallReal(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
+}
+
+func wallList(env []string, name string) ([]string, bool) {
+	for i := len(env) - 1; i >= 0; i-- {
+		if v, ok := strings.CutPrefix(env[i], name+"="); ok {
+			var out []string
+			for _, p := range strings.Split(v, ":") {
+				if filepath.IsAbs(p) {
+					out = append(out, filepath.Clean(p))
+				}
+			}
+			return out, true
+		}
+	}
+	return nil, false
+}
+
+func floorRoot(root string, homes []string) bool {
+	for _, home := range homes {
+		if home == root || strings.HasPrefix(home, root+"/") {
+			return true
+		}
+	}
+	return root == "/"
+}
+
+func withinWall(path string, roots, homes []string) bool {
+	for _, r := range roots {
+		real := wallReal(r)
+		if floorRoot(r, homes) || floorRoot(real, homes) {
+			continue
+		}
+		for _, root := range []string{r, real} {
+			if path == root || strings.HasPrefix(path, root+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func checkNoProtectedSymlinks(project string) error {
+	for _, rel := range protectedLinkCheckPaths {
+		if fi, err := os.Lstat(filepath.Join(project, rel)); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("protected path %s cannot be a symbolic link", rel)
+		}
+	}
+	return nil
+}
+
+type snapEntry struct {
+	isDir  bool
+	isLink bool
+	mode   fs.FileMode
+	target string
+	data   []byte
+}
+
+type protectedSnapshot struct {
+	roots map[string]map[string]snapEntry
+}
+
+func readTree(root *os.Root, rel string, out map[string]snapEntry) error {
+	fi, err := root.Lstat(rel)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		t, err := root.Readlink(rel)
+		if err != nil {
+			return err
+		}
+		out[rel] = snapEntry{isLink: true, mode: fi.Mode(), target: t}
+		return nil
+	}
+	if fi.IsDir() {
+		out[rel] = snapEntry{isDir: true, mode: fi.Mode().Perm()}
+		d, err := root.Open(rel)
+		if err != nil {
+			return err
+		}
+		names, rerr := d.Readdirnames(-1)
+		d.Close()
+		if rerr != nil {
+			return rerr
+		}
+		for _, n := range names {
+			if err := readTree(root, filepath.Join(rel, n), out); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if fi.Mode().IsRegular() && fi.Size() <= 4<<20 {
+		b, err := root.ReadFile(rel)
+		if err != nil {
+			return err
+		}
+		out[rel] = snapEntry{mode: fi.Mode().Perm(), data: b}
+		return nil
+	}
+	out[rel] = snapEntry{mode: fi.Mode()}
+	return nil
+}
+
+func snapshotProtected(project string) (*protectedSnapshot, error) {
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	snap := &protectedSnapshot{roots: map[string]map[string]snapEntry{}}
+	for _, p := range protectedProjectPaths {
+		m := map[string]snapEntry{}
+		err := readTree(root, p, m)
+		if errors.Is(err, fs.ErrNotExist) {
+			snap.roots[p] = nil
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		snap.roots[p] = m
+	}
+	return snap, nil
+}
+
+func sameSnap(a, b map[string]snapEntry) bool {
+	if (a == nil) != (b == nil) || len(a) != len(b) {
+		return false
+	}
+	for k, va := range a {
+		vb, ok := b[k]
+		if !ok || va.isDir != vb.isDir || va.isLink != vb.isLink || va.mode != vb.mode || va.target != vb.target || !bytes.Equal(va.data, vb.data) {
+			return false
+		}
+	}
+	return true
+}
+
+func restoreSnap(root *os.Root, p string, want map[string]snapEntry) {
+	_ = root.RemoveAll(p)
+	if want == nil {
+		return
+	}
+	var keys []string
+	for k := range want {
+		keys = append(keys, k)
+	}
+	for i := 0; i < len(keys); i++ {
+		for j := i + 1; j < len(keys); j++ {
+			if len(keys[j]) < len(keys[i]) || (len(keys[j]) == len(keys[i]) && keys[j] < keys[i]) {
+				keys[i], keys[j] = keys[j], keys[i]
+			}
+		}
+	}
+	for _, k := range keys {
+		e := want[k]
+		if dir := filepath.Dir(k); dir != "." {
+			_ = root.MkdirAll(dir, 0o755)
+		}
+		switch {
+		case e.isDir:
+			_ = root.MkdirAll(k, e.mode)
+		case e.isLink:
+			_ = root.Symlink(e.target, k)
+		default:
+			if f, err := root.OpenFile(k, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, e.mode); err == nil {
+				_, _ = f.Write(e.data)
+				_ = f.Close()
+			}
+		}
+	}
+}
+
+func verifyAndRestoreProtected(project string, snap *protectedSnapshot) string {
+	if snap == nil {
+		return ""
+	}
+	root, err := os.OpenRoot(project)
+	if err != nil {
+		return ".git"
+	}
+	defer root.Close()
+	for _, p := range protectedProjectPaths {
+		cur := map[string]snapEntry{}
+		err := readTree(root, p, cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			cur = nil
+		} else if err != nil {
+			restoreSnap(root, p, snap.roots[p])
+			return p
+		}
+		if !sameSnap(snap.roots[p], cur) {
+			restoreSnap(root, p, snap.roots[p])
+			return p
+		}
+	}
+	return ""
 }
 
 // aiTempDir is the AI's own temporary directory under tmpRoot, as the server names it (src/policy/host.cpp aiTemp):
@@ -106,7 +340,39 @@ func wallFor(h storeExecHost, project, dir, server string) (*execWall, string) {
 			return refuse("the work directory %s holds the server login's home, so no wall can keep the store out of it", project)
 		}
 	}
-	w := &execWall{sandbox: h.sandboxPath, own: own, temp: ownTempOf(h.tempRoots, project)}
+	goos := h.goos
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	w := &execWall{sandbox: h.sandboxPath, own: own, temp: ownTempOf(h.tempRoots, project), goos: goos}
+	if err := checkNoProtectedSymlinks(own); err != nil {
+		return refuse("%v", err)
+	}
+	homes := []string{home}
+	if homeReal != home {
+		homes = append(homes, homeReal)
+	}
+	_, okR := wallList(h.wallEnv, wallReadVariable)
+	writeRoots, okW := wallList(h.wallEnv, wallWriteVariable)
+	if okR || okW {
+		if !okR || !okW {
+			return refuse("this server named an incomplete process wall (" + wallReadVariable + ", " + wallWriteVariable + ")")
+		}
+		if !withinWall(filepath.Clean(project), writeRoots, homes) || !withinWall(own, writeRoots, homes) {
+			return refuse("the work directory %s is outside %s", project, wallWriteVariable)
+		}
+		if w.temp != "" && !withinWall(w.temp, writeRoots, homes) {
+			w.temp = ""
+		}
+		for _, name := range []string{wallReadVariable, wallWriteVariable} {
+			for i := len(h.wallEnv) - 1; i >= 0; i-- {
+				if strings.HasPrefix(h.wallEnv[i], name+"=") {
+					w.wallEnv = append(w.wallEnv, h.wallEnv[i])
+					break
+				}
+			}
+		}
+	}
 	start, err := filepath.EvalSymlinks(dir)
 	if err != nil || !(inside(start, own) || (w.temp != "" && inside(start, w.temp))) {
 		where := project
@@ -115,23 +381,29 @@ func wallFor(h storeExecHost, project, dir, server string) (*execWall, string) {
 		}
 		return refuse("the working directory %q is outside this AI's own directories; give a cwd inside %s", dir, where)
 	}
-	for _, d := range []string{filepath.Join(home, ".nexus"), filepath.Join(homeReal, ".nexus"), server,
-		filepath.Join(home, ".config", "nova-secrets"), filepath.Join(home, ".config", "nova-bus"), filepath.Join(home, ".ssh")} {
+	denyInputs := []string{filepath.Join(home, ".nexus"), filepath.Join(homeReal, ".nexus"), server,
+		filepath.Join(home, ".config", "nova-secrets"), filepath.Join(home, ".config", "nova-bus"), filepath.Join(home, ".ssh")}
+	extraDenies, _ := wallList(h.wallEnv, wallDenyVariable)
+	denyInputs = append(denyInputs, extraDenies...)
+	for _, d := range denyInputs {
 		if d = filepath.Clean(d); filepath.IsAbs(d) && d != "/" {
-			if real, err := filepath.EvalSymlinks(d); err == nil {
-				d = real
+			forms := []string{d}
+			if real, err := filepath.EvalSymlinks(d); err == nil && real != d {
+				forms = append(forms, real)
 			}
-			dup := false
-			for _, have := range w.denied {
-				dup = dup || have == d
-			}
-			if !dup {
-				w.denied = append(w.denied, d)
+			for _, f := range forms {
+				dup := false
+				for _, have := range w.denied {
+					dup = dup || have == f
+				}
+				if !dup {
+					w.denied = append(w.denied, f)
+				}
 			}
 		}
 	}
 	for _, d := range w.denied {
-		if inside(own, d) || (w.temp != "" && inside(w.temp, d)) {
+		if inside(own, d) || (w.temp != "" && inside(w.temp, d)) || inside(start, d) {
 			return refuse("the work directory %s is inside %s, which the wall keeps every command out of", project, d)
 		}
 	}
@@ -147,7 +419,7 @@ func (w *execWall) wrap(argv, env []string) ([]string, []string) {
 	}
 	var out []string
 	for _, kv := range env {
-		if k, _, _ := strings.Cut(kv, "="); k != "HOME" && k != "TMPDIR" {
+		if k, _, _ := strings.Cut(kv, "="); k != "HOME" && k != "TMPDIR" && k != wallReadVariable && k != wallWriteVariable {
 			out = append(out, kv)
 		}
 	}
@@ -160,6 +432,11 @@ func (w *execWall) wrap(argv, env []string) ([]string, []string) {
 	if w.temp != "" {
 		args = append(args, "--write", w.temp)
 	}
+	if w.goos == "darwin" {
+		for _, rel := range protectedProjectPaths {
+			args = append(args, "--deny-write", filepath.Join(w.own, rel))
+		}
+	}
 	for _, kv := range out {
 		switch k, _, _ := strings.Cut(kv, "="); k {
 		case "PATH", "HOME", "LANG", "TERM":
@@ -167,5 +444,6 @@ func (w *execWall) wrap(argv, env []string) ([]string, []string) {
 			args = append(args, "--env", k)
 		}
 	}
+	out = append(out, w.wallEnv...)
 	return append(append(args, "--"), argv...), out
 }

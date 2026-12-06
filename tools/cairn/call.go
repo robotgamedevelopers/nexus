@@ -33,15 +33,16 @@ func handleNote(store string, in io.Reader, out io.Writer) error {
 	return handleNoteIn(store, "", "", in, out)
 }
 
-// lockStore takes the store's write lock: in the AI's own store (own) a lock on the directory itself, so nothing is
-// added to the AI's repository; in nexus's per-session store its .nexus.lock file, as before.
-func lockStore(store string, own bool) (*os.File, error) {
+// lockStore takes the store's write lock through a descriptor-pinned rootStore:
+// in the AI's own store (own) a lock on the directory itself, so nothing is added to
+// the AI's repository; in nexus's per-session store its .nexus.lock file, as before.
+func lockStoreRoot(h *rootStore, own bool) (*os.File, error) {
 	var f *os.File
 	var err error
 	if own {
-		f, err = os.Open(store)
+		f, err = h.openFile(".", os.O_RDONLY, 0)
 	} else {
-		f, err = os.OpenFile(filepath.Join(store, ".nexus.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		f, err = h.openFile(".nexus.lock", os.O_CREATE|os.O_RDWR, 0600)
 	}
 	if err != nil {
 		return nil, errors.New("cannot open session lock")
@@ -55,27 +56,30 @@ func lockStore(store string, own bool) (*os.File, error) {
 
 // importNotes copies every note of the previous store's session into this session of the AI's own store, each under
 // its own ID: one already there with the same text is counted as there, one with other text is left and named.
-func importNotes(store, session, previous string, now time.Time, out io.Writer) error {
-	if previous == "" {
+func importNotes(h *rootStore, session string, prevH *rootStore, now time.Time, out io.Writer) error {
+	if prevH == nil {
 		_, err := io.WriteString(out, "Nothing to import: this session's notes were never kept elsewhere.")
 		return err
 	}
-	rows, _, err := index(previous, legacySession)
+	rows, _, err := indexIn(prevH, legacySession)
 	if err != nil {
+		if errors.Is(err, errSymlink) {
+			return errors.New("cannot read nexus's store")
+		}
 		_, err = io.WriteString(out, "Nothing to import: nexus's store for this session holds no notes.")
 		return err
 	}
-	if _, _, err = open(store, session, "Nexus", now, "never"); err != nil {
+	if _, _, err = openIn(h, session, "Nexus", now, "never"); err != nil {
 		return errors.New("cannot open note record")
 	}
 	copied, there := 0, 0
 	var clashes []string
 	for _, r := range rows {
-		_, text, err := receipt(previous, legacySession, r.id)
+		_, text, err := receiptIn(prevH, legacySession, r.id)
 		if err != nil {
 			return errors.New("cannot read note " + r.id + " in nexus's store")
 		}
-		_, dup, _, _, err := appendEntry(store, session, r.id, text, "Nexus", now, "never")
+		_, dup, _, _, err := appendEntryIn(h, session, r.id, text, "Nexus", now, "never")
 		switch {
 		case err != nil:
 			var refusal *refusal
@@ -90,12 +94,38 @@ func importNotes(store, session, previous string, now time.Time, out io.Writer) 
 			copied++
 		}
 	}
-	_, err = fmt.Fprintf(out, "Copied %d notes into %s (session %s); %d already there", copied, store, session, there)
+	_, err = fmt.Fprintf(out, "Copied %d notes into %s (session %s); %d already there", copied, h.path, session, there)
 	if err == nil && len(clashes) > 0 {
 		_, err = fmt.Fprintf(out, "; left in nexus's store, their IDs already hold other text here: %s",
 			strings.Join(clashes, " "))
 	}
 	return err
+}
+
+func openOptionalStore(path string) (*rootStore, error) {
+	if path == "" {
+		return nil, nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, errSymlink
+	}
+	return openRootStore(path, false, false)
+}
+
+func checkTopLevelNoSymlinks(h *rootStore) error {
+	for _, name := range []string{"log.jsonl", "sessions", "entries"} {
+		if _, err := h.lstat(name); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // handleNoteIn answers one nexus_cairn call. With session empty, store is nexus's per-session store and the notes are
@@ -135,7 +165,7 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 			return errors.New("provide search terms")
 		}
 	case "self-talk", "version":
-		return inspectNotes(store, req, limit, out)
+		return inspectNotes(store, session != "", req, limit, out)
 	case "open", "stats", "check", "verify", "document-search", "index", "import":
 	default:
 		return fmt.Errorf("unknown note action %q: the actions are append and receipt (with entry), index (recent IDs), search (with query), open, stats, check, verify, document-search, self-talk and version", req.Action)
@@ -153,16 +183,27 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 	if !own {
 		session = legacySession
 	} else if req.Action == "import" && previous == "" {
-		return importNotes(store, session, "", time.Now().UTC(), out)
+		_, err := io.WriteString(out, "Nothing to import: this session's notes were never kept elsewhere.")
+		return err
 	}
 	if req.Action == "import" && !own {
 		_, err := io.WriteString(out, "Nothing to import: this AI keeps its notes in nexus's store (ais.json names no \"cairns\").")
 		return err
 	}
-	if err := os.MkdirAll(store, 0700); err != nil {
+	h, err := openRootStore(store, true, false)
+	if err != nil {
 		return errors.New("cannot open session store")
 	}
-	lock, err := lockStore(store, own)
+	defer h.close()
+	if err := checkTopLevelNoSymlinks(h); err != nil {
+		return errors.New("cannot open session store")
+	}
+	prevH, err := openOptionalStore(previous)
+	if err != nil {
+		return errors.New("invalid previous session store")
+	}
+	defer prevH.close()
+	lock, err := lockStoreRoot(h, own)
 	if err != nil {
 		return err
 	}
@@ -170,20 +211,20 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 	now := time.Now().UTC()
 	switch req.Action {
 	case "import":
-		return importNotes(store, session, previous, now, out)
+		return importNotes(h, session, prevH, now, out)
 	case "open":
-		if _, _, err = open(store, session, "Nexus", now, "never"); err != nil {
+		if _, _, err = openIn(h, session, "Nexus", now, "never"); err != nil {
 			return errors.New("cannot open note record")
 		}
 		_, err = io.WriteString(out, "Session notes open")
 		return err
 	case "stats", "check", "verify", "document-search":
-		return inspectNotes(store, req, limit, out)
+		return inspectNotes(store, own, req, limit, out)
 	case "append":
-		if _, _, err = open(store, session, "Nexus", now, "never"); err != nil {
+		if _, _, err = openIn(h, session, "Nexus", now, "never"); err != nil {
 			return errors.New("cannot open note record")
 		}
-		_, dup, _, _, err := appendEntry(store, session, req.Entry, req.Text, "Nexus", now, "never")
+		_, dup, _, _, err := appendEntryIn(h, session, req.Entry, req.Text, "Nexus", now, "never")
 		if err != nil {
 			var refusal *refusal
 			if errors.As(err, &refusal) && refusal.code == 1 {
@@ -198,9 +239,9 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 		_, err = fmt.Fprintf(out, "%s %s", label, req.Entry)
 		return err
 	case "receipt":
-		_, text, err := receipt(store, session, req.Entry)
-		if err != nil && previous != "" {
-			_, text, err = receipt(previous, legacySession, req.Entry)
+		_, text, err := receiptIn(h, session, req.Entry)
+		if err != nil && !errors.Is(err, errSymlink) && prevH != nil {
+			_, text, err = receiptIn(prevH, legacySession, req.Entry)
 		}
 		if err != nil {
 			return errors.New("cannot read this note ID")
@@ -213,15 +254,16 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 	if own {
 		listed = session
 	}
-	rows, _, err := index(store, listed)
-	if err != nil && own {
+	rows, _, err := indexIn(h, listed)
+	if err != nil && own && errors.Is(err, errNoSuchSession) {
 		rows, err = nil, nil // this session has written nothing in the AI's store yet
 	}
 	if err != nil {
 		return errors.New("cannot list notes")
 	}
-	if previous != "" {
-		if old, _, oerr := index(previous, legacySession); oerr == nil {
+	if prevH != nil {
+		old, _, oerr := indexIn(prevH, legacySession)
+		if oerr == nil {
 			seen := map[string]bool{}
 			for _, r := range rows {
 				seen[r.id] = true
@@ -231,6 +273,8 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 					rows = append([]row{r}, rows...)
 				}
 			}
+		} else if errors.Is(oerr, errSymlink) {
+			return errors.New("cannot list notes")
 		}
 	}
 	if req.Action == "index" {
@@ -247,16 +291,24 @@ func handleNoteIn(store, session, previous string, in io.Reader, out io.Writer) 
 	}
 	// The roots that hold notes: a corpus is built only over a store with something in it.
 	var searchRoots multi
-	if all, _, err := index(store, ""); err == nil && len(all) > 0 {
+	all, _, err := indexIn(h, "")
+	if err != nil {
+		return errors.New("cannot search notes")
+	}
+	if len(all) > 0 {
 		searchRoots = append(searchRoots, store)
 	}
-	if previous != "" {
-		if old, _, err := index(previous, legacySession); err == nil && len(old) > 0 {
+	if prevH != nil {
+		old, _, oerr := indexIn(prevH, legacySession)
+		if oerr != nil && !errors.Is(oerr, errNoSuchSession) {
+			return errors.New("cannot search notes")
+		}
+		if oerr == nil && len(old) > 0 {
 			searchRoots = append(searchRoots, previous)
 		}
 	}
 	if len(searchRoots) > 0 {
-		roots := roots{root: searchRoots}
+		roots := roots{root: searchRoots, noSymlinks: true}
 		c, err := roots.build()
 		if err != nil {
 			return errors.New("cannot search notes")

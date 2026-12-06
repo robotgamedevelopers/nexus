@@ -228,3 +228,19 @@ void test('nexus_source on its own: about without a build, a folder reached by a
         await rm(tmp, {recursive: true, force: true});
     }
 });
+
+void test('nexus_source grep bounds catastrophic regex backtracking', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'nx-redos-'));
+    try {
+        const root = makeSource(tmp);
+        await writeFile(join(root, 'src', 'redos.txt'), 'a'.repeat(40) + '!\n');
+        const startedAt = Date.now();
+        const res = sourceCall({source: root, house: false}, {action: 'grep', pattern: '(a+)+$', path: 'src/redos.txt'}, 100);
+        const elapsed = Date.now() - startedAt;
+        assert.equal(res.isError, true);
+        assert.match(res.content[0]?.text ?? '', /timed out/u);
+        assert.ok(elapsed < 1000, `expected ReDoS interruption quickly, took ${elapsed} ms`);
+    } finally {
+        await rm(tmp, {recursive: true, force: true});
+    }
+});

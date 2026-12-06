@@ -36,6 +36,8 @@ STARTUP_MARGIN = 8 * 1024
 def exec_with_context(program, arguments, flag, instructions):
     if any(arg.partition("=")[0] in ("--primary-context-fd", "--startup-context-fd") for arg in arguments):
         raise ValueError("the nexus launcher supplies the startup descriptor")
+    for var in ("SSH_AUTH_SOCK", "SSH_AGENT_PID"):
+        os.environ.pop(var, None)
     # Inside Nexus the nexus MCP tools replace the nova-* commands: the table in the instructions, the stand-ins on the PATH.
     nova_steer.steer_environment(os.environ)
     instructions = instructions.rstrip("\n") + "\n\n" + nova_steer.instructions()
@@ -362,6 +364,9 @@ def cli():
     if args.command == "friend-driver":
         print(OLD_NAME_NOTICE + "the drivers file says `nexus_policy friend-driver`; it is `ai-driver` now", file=sys.stderr)
         args.command = "ai-driver"
+    if args.command in ("driver", "ai-driver", "primary-driver"):
+        os.environ.pop("SSH_AUTH_SOCK", None)
+        os.environ.pop("SSH_AGENT_PID", None)
     # A server's health check (docs/driver-protocol.md, "Checking that a driver can start"): the launcher does what a
     # start does and writes nothing, and its error says which step failed.
     checking = "--check" in getattr(args, "arguments", [])
@@ -373,6 +378,7 @@ def cli():
             if (args.harness in ("claude", "codex") and "--limit" not in args.arguments
                     and "--no-sandbox" not in args.arguments):
                 args.arguments.extend(["--limit", "cwd"])
+            push_guard(os.environ)
             exec_with_context(args.program, args.arguments, "--primary-context-fd", PRIMARY_CONTEXT)
         if args.command in ("identity", "ai-driver", "bus-grants", "bus-roster"):
             directory = os.open(args.profile, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
