@@ -54,14 +54,22 @@ add_library(nexus_core_boot STATIC boot/boot.h boot/boot.cpp)
 target_link_libraries(nexus_core_boot PUBLIC nexus_core_platform)
 target_compile_options(nexus_core_boot PRIVATE ${core_warnings})
 
+# ---- Layer 3: core record ----
+
+add_library(nexus_core_record STATIC record/record.h record/record.cpp)
+target_include_directories(nexus_core_record PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gen)
+target_link_libraries(nexus_core_record PUBLIC nexus_core_platform)
+target_compile_options(nexus_core_record PRIVATE ${core_warnings})
+
 # Every library core links, by platform. Anything else, and Prax above all, fails the build.
 include(cmake/core_inputs.cmake)
 core_check_link_libraries(nexus_core_platform)
 core_check_link_libraries(nexus_core_boot)
+core_check_link_libraries(nexus_core_record)
 
 # The probe: one program that calls every part of core, so the libraries it loads are core's whole closure.
 add_executable(nexus_core_probe tests/probe.cpp)
-target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot)
+target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot nexus_core_record)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
 core_add_inputs_check(nexus_core_probe)
 

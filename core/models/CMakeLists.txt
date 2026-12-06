@@ -85,3 +85,18 @@ foreach(seed 1 2 3)
 endforeach()
 core_tlc(core_tlc_boot_trace_faulty CoreBootTrace CoreBootTrace.cfg invariant PROPERTY Matches
          WALK core_boot_walk DATA CoreBootTraceData SEED 1 STEPS 1 FAULTY earlypromote)
+
+# Core record (CoreRecord.tla, layer 3).
+core_tlc(core_tlc_record CoreRecord CoreRecord.cfg pass NODEADLOCK)
+core_tlc(core_tlc_record_nolock CoreRecord witnesses/WRecordNolock.cfg invariant PROPERTY NoLostUpdate NODEADLOCK)
+core_tlc(core_tlc_record_nodurable CoreRecord witnesses/WRecordNodurable.cfg invariant PROPERTY AtomicDurable NODEADLOCK)
+core_tlc(core_tlc_record_clobbercorrupt CoreRecord witnesses/WRecordClobbercorrupt.cfg invariant PROPERTY NoClobberUnreadable NODEADLOCK)
+core_tlc(core_tlc_record_shunlastgood CoreRecord witnesses/WRecordShunlastgood.cfg invariant PROPERTY LastGoodNotShunned NODEADLOCK)
+core_tlc(core_tlc_record_dropheld CoreRecord witnesses/WRecordDropheld.cfg invariant PROPERTY HeldPreserved NODEADLOCK)
+core_tlc(core_tlc_record_badcompat CoreRecord witnesses/WRecordBadcompat.cfg invariant PROPERTY AdditiveReadable NODEADLOCK)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_record_trace_${seed} CoreRecordTrace CoreRecordTrace.cfg pass NODEADLOCK
+             WALK core_record_walk DATA CoreRecordTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_record_trace_faulty CoreRecordTrace CoreRecordTrace.cfg invariant PROPERTY Matches NODEADLOCK
+         WALK core_record_walk DATA CoreRecordTraceData SEED 1 STEPS 1 FAULTY dropheld)

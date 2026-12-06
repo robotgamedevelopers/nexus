@@ -1,0 +1,44 @@
+schema-tables-baseline 7
+package nexuscorerecord
+
+table BuildInfo
+    field id id=0x08b72e07b55c3ac0 kind=17 type=string
+    field path id=0x03c52d0debd70676 kind=17 type=string
+    field iface_major id=0xe7294d41f6b1fe2b kind=8
+    field iface_minor id=0x9629d8ffa87f53b7 kind=8
+    field store_version id=0x42dacef01d0324bd kind=9
+    field min_store_version id=0xc8d458f11298dede kind=9
+
+table CoreRecord
+    field last_good id=0x5e18512b8a1d9b9b kind=13 type=BuildInfo
+    field shun id=0x46c77818e27bf42d kind=14 elem=13 type=ShunEntry array=unbounded
+    field probation id=0xce9f344d1741827f kind=13 type=ProbationState
+    field held_processes id=0xc4f62bfaa3aa87ec kind=14 elem=13 type=HeldProcess array=unbounded
+    field has_handover id=0x01e7f027f913629f kind=1
+    field handover id=0xd97e65c7c952bd0a kind=17 type=bytes
+
+table HeldProcess
+    field id id=0x08b72e07b55c3ac0 kind=17 type=string
+    field kind id=0xef9c96d721673243 kind=17 type=string
+    field pid id=0x77af701956600122 kind=9
+    field start_token id=0x5d3c2f218c43fbf5 kind=9
+    field generation id=0xe700a2848d46a857 kind=9
+    field tag id=0x56d7ab194448a4f3 kind=17 type=string
+    field metadata id=0x28475f88f42fd020 kind=17 type=bytes
+
+table ProbationState
+    field active id=0x6580790b036f0c6f kind=1
+    field candidate id=0xbd95e2529e216f1a kind=13 type=BuildInfo
+    field started_at_ms id=0xb8a6375fa23616e3 kind=5
+    field deadline_ms id=0x7e22c04b62d39d6e kind=5
+    field previous_last_good id=0xec6acfc6ed744a0b kind=17 type=string
+
+table ShunEntry
+    field id id=0x08b72e07b55c3ac0 kind=17 type=string
+    field reason id=0x65e8d7f3474f2639 kind=17 type=string
+    field at_ms id=0x41fdbf81bf00fdc1 kind=5
+    field count id=0xb1e5e28e4479a274 kind=8
+
+## history
+### 2026-12-06 (UTC) — core record initial schema
+- baseline created over 5 tables — data written BEFORE this point is not covered by it
