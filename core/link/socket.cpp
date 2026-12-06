@@ -7,6 +7,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mswsock.h>
 #include <windows.h>
 #else
 #include <arpa/inet.h>
@@ -112,6 +113,11 @@ bool prep_udp_socket(std::intptr_t raw) {
     BOOL off = FALSE;
     DWORD bytes = 0;
     ::WSAIoctl(as_sock(raw), SIO_UDP_CONNRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr, nullptr);
+#endif
+#if defined(SIO_UDP_NETRESET)
+    BOOL net_off = FALSE;
+    DWORD net_bytes = 0;
+    ::WSAIoctl(as_sock(raw), SIO_UDP_NETRESET, &net_off, sizeof(net_off), nullptr, 0, &net_bytes, nullptr, nullptr);
 #endif
     return true;
 #else
@@ -256,25 +262,32 @@ Status UdpSocket::receive(Endpoint& from, std::vector<std::uint8_t>& out_packet,
     out_packet.clear();
     if (!valid()) return Status{Code::closed, 0, "socket closed"};
     std::uint8_t buf[4096];
-    sockaddr_storage ss = {};
-    sock_len_t len = static_cast<sock_len_t>(sizeof(ss));
+    for (int drops = 0; drops < 64;) {
+        sockaddr_storage ss = {};
+        sock_len_t len = static_cast<sock_len_t>(sizeof(ss));
 #if defined(_WIN32)
-    int n = ::recvfrom(as_sock(fd_), reinterpret_cast<char*>(buf), static_cast<int>(sizeof(buf)), 0, reinterpret_cast<sockaddr*>(&ss), &len);
-    if (n == SOCKET_ERROR) {
-        int e = ::WSAGetLastError();
-        if (e == WSAEWOULDBLOCK || e == WSAECONNRESET || e == WSAEMSGSIZE) return Status{};
-        return sock_error("recvfrom");
-    }
+        int n = ::recvfrom(as_sock(fd_), reinterpret_cast<char*>(buf), static_cast<int>(sizeof(buf)), 0, reinterpret_cast<sockaddr*>(&ss), &len);
+        if (n == SOCKET_ERROR) {
+            int e = ::WSAGetLastError();
+            if (e == WSAEWOULDBLOCK) return Status{};
+            if (e == WSAEINTR) continue;
+            if (e == WSAECONNRESET || e == WSAENETRESET || e == WSAEMSGSIZE) { ++drops; continue; }
+            return sock_error("recvfrom");
+        }
 #else
-    ssize_t n = ::recvfrom(as_sock(fd_), buf, sizeof(buf), 0, reinterpret_cast<sockaddr*>(&ss), &len);
-    if (n < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return Status{};
-        return sock_error("recvfrom");
-    }
+        ssize_t n = ::recvfrom(as_sock(fd_), buf, sizeof(buf), 0, reinterpret_cast<sockaddr*>(&ss), &len);
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return Status{};
+            if (errno == EINTR) continue;
+            if (errno == ECONNREFUSED || errno == ENETRESET || errno == EHOSTUNREACH || errno == ENETUNREACH || errno == EMSGSIZE) { ++drops; continue; }
+            return sock_error("recvfrom");
+        }
 #endif
-    if (!format_sockaddr(ss, from)) return Status{};
-    out_packet.assign(buf, buf + static_cast<std::size_t>(n));
-    got = true;
+        if (!format_sockaddr(ss, from)) { ++drops; continue; }
+        out_packet.assign(buf, buf + static_cast<std::size_t>(n));
+        got = true;
+        return Status{};
+    }
     return Status{};
 }
 
@@ -321,7 +334,12 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
     out_exit_code = -1;
     std::int64_t start = clock.now_ms();
     char buf[4096];
-    auto fail_limit = [&]() { child.kill_group(); platform::ExitStatus st; child.wait(st); return Status{Code::protocol, 0, "output too large"}; };
+    bool child_ended = false;
+    platform::ExitStatus ended_st;
+    auto fail_limit = [&]() {
+        if (!child_ended) { child.kill_group(); platform::ExitStatus st; child.wait(st); }
+        return Status{Code::protocol, 0, "output too large"};
+    };
     for (;;) {
         std::int64_t elapsed = clock.now_ms() - start;
         if (timeout_ms > 0 && elapsed >= timeout_ms) {
@@ -339,10 +357,16 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
         }
         if (avail == 0) {
             bool ended = false;
-            platform::ExitStatus st;
-            if (child.poll(ended, st).ok() && ended) { out_exit_code = st.signaled ? -1 : st.code; return Status{}; }
-            ::Sleep(5);
-            continue;
+            if (child.poll(ended, ended_st).ok() && ended) {
+                child_ended = true;
+                if (!::PeekNamedPipe(reinterpret_cast<HANDLE>(read_end.get()), nullptr, 0, nullptr, &avail, nullptr) || avail == 0) {
+                    out_exit_code = ended_st.signaled ? -1 : ended_st.code;
+                    return Status{};
+                }
+            } else {
+                ::Sleep(5);
+                continue;
+            }
         }
 #else
         int wait_ms = timeout_ms > 0 ? static_cast<int>(std::clamp<std::int64_t>(timeout_ms - elapsed, 1, 100)) : 100;
@@ -359,6 +383,7 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
         if (out_output.size() + got > max_bytes) return fail_limit();
         out_output.append(buf, got);
     }
+    if (child_ended) { out_exit_code = ended_st.signaled ? -1 : ended_st.code; return Status{}; }
     platform::ExitStatus st;
     platform::Status ws = child.wait(st);
     if (!ws.ok()) return Status{Code::os, ws.os_error, ws.what};

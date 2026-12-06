@@ -234,7 +234,9 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     };
     auto stopped = [&](int step) { return refuse(Code::os, 0, call + ": stopped after step " + std::to_string(step)); };
 
-    Handle file(as_native(CreateFileW(wtemp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)));
+    OwnerOnly owner;
+    if (owner.get() == nullptr) return from_last(call + ": owner security");
+    Handle file(as_native(CreateFileW(wtemp.c_str(), GENERIC_WRITE, 0, owner.get(), CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)));
     if (!file.valid()) return from_last(call + ": open " + temp);
     if (reached(open_temp)) return stopped(open_temp);
     auto give_up = [&](const std::string& step) {
@@ -260,7 +262,37 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
         return r;
     }
     if (reached(close_temp)) return stopped(close_temp);
-    if (!MoveFileExW(wtemp.c_str(), wpath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    bool renamed = false;
+#if defined(FILE_RENAME_FLAG_POSIX_SEMANTICS)
+    // Win10+ POSIX semantics replace the target even while concurrent readers hold it open with FILE_SHARE_DELETE.
+    std::wstring wfull(32768, L'\0');
+    DWORD fn = GetFullPathNameW(wpath.c_str(), static_cast<DWORD>(wfull.size()), &wfull[0], nullptr);
+    if (fn > 0 && fn < wfull.size()) {
+        wfull.resize(fn);
+        Handle rh(as_native(CreateFileW(wtemp.c_str(), DELETE | SYNCHRONIZE,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr)));
+        if (rh.valid()) {
+            const DWORD name_bytes = static_cast<DWORD>(wfull.size() * sizeof(wchar_t));
+            std::vector<unsigned char> buf(sizeof(FILE_RENAME_INFO) + name_bytes);
+            auto* ri = reinterpret_cast<FILE_RENAME_INFO*>(buf.data());
+            ri->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+            ri->FileNameLength = name_bytes;
+            std::memcpy(ri->FileName, wfull.data(), name_bytes);
+            renamed = SetFileInformationByHandle(as_handle(rh.get()), FileRenameInfoEx, ri, static_cast<DWORD>(buf.size())) != FALSE;
+            if (!renamed) {
+                DWORD err = GetLastError();
+                if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED && err != ERROR_CALL_NOT_IMPLEMENTED) {
+                    Status r = refuse(code_for(err), err, call + ": rename " + temp);
+                    rh.reset();
+                    DeleteFileW(wtemp.c_str());
+                    return r;
+                }
+            }
+        }
+    }
+#endif
+    if (!renamed && !MoveFileExW(wtemp.c_str(), wpath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         Status r = from_last(call + ": rename " + temp);
         DeleteFileW(wtemp.c_str());
         return r;
@@ -445,6 +477,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
             environment += wide;
             environment += L'\0';
         }
+        if (environment.empty()) environment += L'\0';
         environment += L'\0';
     }
     if (has_nul(options.directory) || !widen(options.directory, directory)) {
@@ -875,13 +908,15 @@ Status local_pair(Handle& a, Handle& b) {
 Status write_all(const Handle& connection, const void* data, std::size_t size) {
     const char* bytes = static_cast<const char*>(data);
     HANDLE h = as_handle(connection.get());
+    const bool async = internal::is_overlapped(h);
     std::size_t done = 0;
     while (done < size) {
-        DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, 1u << 30));
+        DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, pipe_buffer));
         DWORD wrote = 0;
-        if (!overlapped(h, [&](OVERLAPPED* o) { return WriteFile(h, bytes + done, chunk, nullptr, o) != FALSE; }, wrote)) {
-            return from_last("write");
-        }
+        BOOL ok = async ? (overlapped(h, [&](OVERLAPPED* o) { return WriteFile(h, bytes + done, chunk, nullptr, o) != FALSE; }, wrote) ? TRUE : FALSE)
+                        : WriteFile(h, bytes + done, chunk, &wrote, nullptr);
+        if (!ok) return from_last("write");
+        if (wrote == 0) return refuse(Code::os, 0, "write: zero progress");
         done += wrote;
     }
     return Status{};
@@ -889,10 +924,14 @@ Status write_all(const Handle& connection, const void* data, std::size_t size) {
 
 Status read_some(const Handle& connection, void* data, std::size_t capacity, std::size_t& got) {
     got = 0;
+    if (capacity == 0) return Status{};
     HANDLE h = as_handle(connection.get());
     DWORD n = 0;
     DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(capacity, 1u << 30));
-    if (!overlapped(h, [&](OVERLAPPED* o) { return ReadFile(h, data, chunk, nullptr, o) != FALSE; }, n)) {
+    BOOL ok = internal::is_overlapped(h)
+                  ? (overlapped(h, [&](OVERLAPPED* o) { return ReadFile(h, data, chunk, nullptr, o) != FALSE; }, n) ? TRUE : FALSE)
+                  : ReadFile(h, data, chunk, &n, nullptr);
+    if (!ok) {
         DWORD err = GetLastError();
         if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_NO_DATA) return Status{};  // closed
         return refuse(code_for(err), err, "read");
@@ -912,10 +951,11 @@ Status send_handle(const Handle& connection, native_handle handle) {
     }
     ULONG peer = 0;
     HANDLE pipe = as_handle(connection.get());
-    if (!GetNamedPipeClientProcessId(pipe, &peer)) return from_last("send_handle: the other end's process");
-    if (peer == GetCurrentProcessId() && !GetNamedPipeServerProcessId(pipe, &peer)) {
-        return from_last("send_handle: the other end's process");
-    }
+    DWORD pipe_flags = 0;
+    if (!GetNamedPipeInfo(pipe, &pipe_flags, nullptr, nullptr, nullptr)) return from_last("send_handle: pipe info");
+    BOOL got_peer = (pipe_flags & PIPE_SERVER_END) != 0 ? GetNamedPipeClientProcessId(pipe, &peer)
+                                                       : GetNamedPipeServerProcessId(pipe, &peer);
+    if (!got_peer) return from_last("send_handle: the other end's process");
     Handle target(as_native(OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, peer)));
     if (!target.valid()) return from_last("send_handle: open process " + std::to_string(peer));
     if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) return from_last("send_handle: the other end");
@@ -955,9 +995,10 @@ Status recv_handle(const Handle& connection, Handle& out) {
     std::memcpy(&value, message + 1, sizeof value);
     HANDLE h = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
     DWORD info = 0;
-    if (message[0] != 'H' || h == nullptr || !GetHandleInformation(h, &info)) {
+    if (message[0] != 'H' || h == nullptr || h == INVALID_HANDLE_VALUE || !GetHandleInformation(h, &info)) {
         return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
     }
+    SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
     out = Handle(as_native(h));
     return Status{};
 }
