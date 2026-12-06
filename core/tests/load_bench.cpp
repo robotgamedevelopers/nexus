@@ -18,6 +18,8 @@
 #include <vector>
 
 #if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
 #include <malloc.h>
 #else
 #include <sys/resource.h>
@@ -218,6 +220,10 @@ Percentiles<T> compute_percentiles(std::vector<T>& vals) {
 }
 
 int run_held_echo() {
+#if defined(_WIN32)
+    (void)_setmode(_fileno(stdin), _O_BINARY);
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+#endif
     std::setvbuf(stdin, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     char buf[512];
@@ -723,7 +729,9 @@ void bench_interface(const std::string& self_exe, bool quick, std::size_t cap_fr
         std::size_t got = 0;
         std::size_t pos = 0;
         while (pos < 3) {
-            CHECK(platform::read_some(children[i].stdout_h, tmp + pos, 3 - pos, got).ok());
+            bool ok = platform::read_some(children[i].stdout_h, tmp + pos, 3 - pos, got).ok();
+            CHECK(ok && got > 0);
+            if (!ok || got == 0) break;
             pos += got;
         }
         CHECK(std::memcmp(tmp, "ok\n", 3) == 0);
@@ -981,7 +989,9 @@ int main(int argc, char** argv) {
         }
     }
     if (run_b2) bench_link(quick, cap_pkts);
-    if (run_b3) bench_interface(argv[0], quick, cap_frames);
+    std::string self_exe;
+    if (!platform::self_path(self_exe).ok()) self_exe = argv[0];
+    if (run_b3) bench_interface(self_exe, quick, cap_frames);
     if (run_b1 && run_b2 && run_b3 && !kSanitizedBuild) {
         // Steady-state zero-allocation gate on crypto (up to 16 KiB), link TX/RX, and interface frames.
         std::array<std::uint8_t, 32> key{}; key.fill(0x22);
