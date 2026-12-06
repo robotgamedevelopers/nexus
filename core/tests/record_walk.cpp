@@ -169,7 +169,8 @@ int main(int argc, char** argv) {
             if (!write_next_minor(root, cur)) return 1;
             record::CoreRecord reloaded;
             record::LoadInfo rinfo;
-            if (!record::load(root, reloaded, &rinfo).ok() || rinfo.minor != 1 || rinfo.unknown_fields <= 0) return 1;
+            if (!record::load(root, reloaded, &rinfo).ok() || rinfo.minor != 1 || rinfo.unknown_fields <= 0 || !rinfo.newer_minor) return 1;
+            if (record::update(root, [](record::CoreRecord&) { return platform::Status{}; }).code != platform::Code::invalid) return 1;
             std::string up = snap(root, "upgrade", 0);
             if (up.empty()) return 1;
             records.push_back(up);
@@ -215,6 +216,7 @@ int main(int argc, char** argv) {
         clock_ms += 10;
         record::WriteOptions wopts;
         wopts.stop_after_step = stop;
+        wopts.allow_minor_downgrade = (info.minor > record::format_minor);
         platform::Status ws = record::update(
             root,
             [&](record::CoreRecord& rec) -> platform::Status {

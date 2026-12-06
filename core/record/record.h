@@ -15,30 +15,25 @@ namespace nexus::core::record {
 
 using platform::Status;
 inline constexpr std::uint16_t format_major = 1, format_minor = 0;
-inline constexpr std::size_t max_record_bytes = std::size_t(16) << 20, max_handover_bytes = std::size_t(4) << 20,
-                             max_config_bytes = std::size_t(64) << 10;
+inline constexpr std::size_t max_record_bytes = std::size_t(16) << 20, max_handover_bytes = std::size_t(4) << 20, max_config_bytes = std::size_t(64) << 10;
+inline constexpr std::int64_t max_config_duration_ms = 86400000;
 
-struct BuildInfo {
-    std::string id, path; std::uint32_t iface_major = 0, iface_minor = 0;
-    std::uint64_t store_version = 0, min_store_version = 0;
-};
+struct BuildInfo { std::string id, path; std::uint32_t iface_major = 0, iface_minor = 0; std::uint64_t store_version = 0, min_store_version = 0; };
 struct ShunEntry { std::string id, reason; std::int64_t at_ms = 0; std::uint32_t count = 1; };
 struct Probation { bool active = false; BuildInfo candidate; std::int64_t started_at_ms = 0, deadline_ms = 0; std::string previous_last_good; };
 struct HeldProcess { std::string id, kind, tag; std::uint64_t pid = 0, start_token = 0, generation = 0; std::vector<std::uint8_t> metadata; };
 struct CoreRecord { BuildInfo last_good; std::vector<ShunEntry> shun; Probation probation; std::vector<HeldProcess> held_processes; bool has_handover = false; std::vector<std::uint8_t> handover; };
-struct LoadInfo { bool found = false; std::uint16_t major = 0, minor = 0; std::int32_t unknown_fields = 0; };
-struct WriteOptions { int stop_after_step = 0; void (*step_seen)(int, void*) = nullptr; void* step_context = nullptr; };
-struct Config {
-    bool found = false; std::size_t unknown_keys = 0;
-    std::int64_t first_start_deadline_ms = 60000, first_start_poll_ms = 100, probation_ms = 120000;
-    std::string rescue_cli_path;
-};
+// `newer_minor` is true when on-disk `minor > format_minor`; update()/save() refuse clobbering it unless `allow_minor_downgrade` is set.
+struct LoadInfo { bool found = false; std::uint16_t major = 0, minor = 0; std::int32_t unknown_fields = 0; bool newer_minor = false; };
+struct WriteOptions { int stop_after_step = 0; void (*step_seen)(int, void*) = nullptr; void* step_context = nullptr; bool allow_minor_downgrade = false; };
+struct Config { bool found = false; std::size_t unknown_keys = 0; std::int64_t first_start_deadline_ms = 60000, first_start_poll_ms = 100, probation_ms = 120000; std::string rescue_cli_path; };
 
 // Pure validation, state transitions, and versioned envelope + schema wire codec.
 Status validate(const CoreRecord& rec);
 bool is_shunned(const CoreRecord& rec, const std::string& id);
 Status set_last_good(CoreRecord& rec, const BuildInfo& build);
 Status begin_probation(CoreRecord& rec, const BuildInfo& candidate, std::int64_t started_at_ms, std::int64_t deadline_ms);
+Status begin_probation_for(CoreRecord& rec, const BuildInfo& candidate, std::int64_t started_at_ms, std::int64_t duration_ms);
 Status commit_probation(CoreRecord& rec);
 Status rollback_probation(CoreRecord& rec, const std::string& reason, std::int64_t at_ms);
 Status shun_build(CoreRecord& rec, const std::string& id, const std::string& reason, std::int64_t at_ms);
@@ -56,5 +51,7 @@ Status save(const std::string& root, const CoreRecord& rec, const WriteOptions& 
 Status update(const std::string& root, const std::function<Status(CoreRecord&)>& fn, const WriteOptions& opts = {});
 Status parse_config(const std::string& text, const std::string& source, Config& out);
 Status load_config(const std::string& root, Config& out);
+
+namespace internal { Status encode_with(const CoreRecord& rec, void* (*alloc)(void*, std::int64_t), void (*free_fn)(void*, void*), void* ctx, std::string& out); }
 
 }  // namespace nexus::core::record

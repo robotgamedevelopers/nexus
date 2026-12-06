@@ -32,6 +32,7 @@ target_include_directories(core_record_test PRIVATE ${PROJECT_SOURCE_DIR}/gen ${
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(core_local_test PRIVATE Threads::Threads)
+target_link_libraries(core_record_test PRIVATE Threads::Threads)
 
 # The model walks (core/models runs them).
 foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk)
