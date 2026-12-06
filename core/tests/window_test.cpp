@@ -67,6 +67,9 @@ struct FaultControl {
     bool fail_present = false;
     bool inject_geom = false;
     win::WindowGeometry next_geom{};
+    std::uint64_t present_attempts = 0;
+    std::uint64_t present_calls = 0;
+    win::WindowGeometry last_present_geom{};
 };
 
 class MockBackendHost final : public win::BackendHost {
@@ -85,8 +88,14 @@ public:
     }
     win::Status present_surface(const win::SurfaceBacking* backing, const win::SurfaceDesc& desc,
                                 const win::WindowGeometry& geom, bool stretch) override {
+        if (ctrl_) ++ctrl_->present_attempts;
         if (ctrl_ && ctrl_->fail_present) return win::Status{win::Code::os, 0, "injected present failure"};
-        return inner_->present_surface(backing, desc, geom, stretch);
+        win::Status st = inner_->present_surface(backing, desc, geom, stretch);
+        if (st.ok() && ctrl_) {
+            ++ctrl_->present_calls;
+            ctrl_->last_present_geom = geom;
+        }
+        return st;
     }
     void clear_surface() noexcept override { inner_->clear_surface(); }
     win::Status poll_events(win::WindowEvent* out, std::size_t cap, std::size_t& out_count,
@@ -723,6 +732,55 @@ void test_safe_area_insets_in_tick_frame() {
     CHECK(!p.pop_input(msg, tgt, tog));
 }
 
+void test_inset_only_present_failure_retries_without_duplicate_resize() {
+    phase("test_inset_only_present_failure_retries_without_duplicate_resize");
+    FaultControl ctrl;
+    win::Presenter p;
+    win::WindowOptions opts;
+    opts.headless = true;
+    opts.initial = {128, 96, 2.0f, {0.0f, 0.0f, 0.0f, 0.0f}, true};
+    CHECK_OK(p.open_with_host(opts, std::make_unique<MockBackendHost>(win::make_headless_backend_host(), &ctrl)));
+    CHECK_OK(p.activate_initial(1));
+    auto px = solid_rgba(128, 96, 0x30u, 0x50u, 0x70u, 0xFFu);
+    CHECK_OK(p.submit_surface(1, {1, 128, 96, 2.0f, iface::SurfaceKind::shm, 512, win::PixelFormat::rgba8}, px.data()));
+
+    iface::FrameTick tick{};
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(ctrl.present_attempts == 1 && ctrl.present_calls == 1 && ctrl.last_present_geom.safe_area.top == 0.0f);
+
+    iface::Message msg;
+    msg.input.text.reserve(win::kInputTextMaxBytes);
+    win::OwnerId tgt = 0;
+    bool tog = false;
+
+    // Change only a safe_area inset while present_surface fails once: emits 1 resize event, leaves layout pending.
+    ctrl.next_geom = {128, 96, 2.0f, {44.0f, 0.0f, 0.0f, 0.0f}, true};
+    ctrl.inject_geom = true;
+    ctrl.fail_present = true;
+    CHECK_REFUSED(p.tick_frame(tick), platform::Code::os);
+    CHECK(ctrl.present_attempts == 2 && ctrl.present_calls == 1 && ctrl.last_present_geom.safe_area.top == 0.0f);
+    CHECK(p.geometry().safe_area.top == 44.0f);
+    CHECK(p.pop_input(msg, tgt, tog));
+    CHECK(!tog && tgt == 1 && msg.input.kind == iface::InputKind::resize &&
+          msg.input.width_px == 128 && msg.input.height_px == 96 && msg.input.scale == 2.0f);
+    CHECK(!p.pop_input(msg, tgt, tog));
+
+    // Next tick with constant geometry and presentation unblocked delivers the new layout without a second resize.
+    ctrl.fail_present = false;
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(ctrl.present_attempts == 3 && ctrl.present_calls == 2);
+    CHECK(ctrl.last_present_geom.width_px == 128 && ctrl.last_present_geom.height_px == 96 &&
+          ctrl.last_present_geom.scale == 2.0f && ctrl.last_present_geom.safe_area.top == 44.0f &&
+          ctrl.last_present_geom.safe_area.left == 0.0f && ctrl.last_present_geom.safe_area.bottom == 0.0f &&
+          ctrl.last_present_geom.safe_area.right == 0.0f);
+    CHECK(!p.pop_input(msg, tgt, tog));
+
+    // Subsequent constant tick does not redundantly re-present or emit resize.
+    CHECK_OK(p.tick_frame(tick));
+    CHECK(ctrl.present_attempts == 3 && ctrl.present_calls == 2);
+    CHECK(!p.pop_input(msg, tgt, tog));
+}
+
 int main() {
     test_geometry_and_refusals();
     test_surface_ring_and_pixel_readback();
@@ -731,6 +789,7 @@ int main() {
     test_present_failure_atomicity();
     test_rescue_preserves_pre_rescue_owner_and_ignores_repeats();
     test_safe_area_insets_in_tick_frame();
+    test_inset_only_present_failure_retries_without_duplicate_resize();
     test_zero_alloc_10000_frames_240hz();
     return check::finish("window");
 }
