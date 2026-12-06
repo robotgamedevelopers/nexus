@@ -4,7 +4,14 @@
 #include <cstring>
 #include <initializer_list>
 #include <string_view>
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4305)
+#endif
 #include "CoreRecordTable.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 #include "platform/internal.h"
 
 namespace nexus::core::record {

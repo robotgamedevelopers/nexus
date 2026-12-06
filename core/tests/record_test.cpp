@@ -7,7 +7,14 @@
 #include <string>
 #include <vector>
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4305)
+#endif
 #include "CoreRecordNextTable.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 #include "check.h"
 #include "platform/internal.h"
 #include "record/record.h"
