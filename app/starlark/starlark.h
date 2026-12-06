@@ -1,0 +1,215 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "ffi.h"
+
+namespace nexus::starlark {
+
+struct ModuleSource {
+    std::string name;
+    std::string source;
+};
+
+struct EvalLimits {
+    uint64_t max_steps = 100000;
+    uint64_t max_ticks = 0;
+    uint64_t max_duration_ms = 500;
+    size_t max_heap_bytes = 16u * 1024u * 1024u;
+    size_t max_callstack_depth = 64;
+};
+
+struct EvalStats {
+    uint64_t steps = 0;
+    uint64_t duration_us = 0;
+};
+
+struct CapabilitySet {
+    bool store_get = true;
+    bool store_txn = true;
+    bool vault_secret_ref = true;
+    bool job_request = true;
+    bool trace_emit = true;
+    bool config_pin = true;
+    std::vector<std::string> denied_key_prefixes = {"__internal/", "system/"};
+    std::vector<std::string> allowed_job_kinds;
+};
+
+struct AuditEntry {
+    uint64_t seq = 0;
+    std::string capability;
+    bool allowed = false;
+    std::string summary;
+};
+
+struct TraceRecord {
+    uint64_t seq = 0;
+    std::string action;
+    std::string fields_json;
+
+    std::string to_ndjson() const;
+    std::string to_tla_record() const;
+};
+
+struct JobSubmission {
+    uint64_t seq = 0;
+    std::string kind;
+    std::string payload_json;
+};
+
+class CapabilityHost {
+public:
+    explicit CapabilityHost(CapabilitySet policy = CapabilitySet{}, bool dry_run = false);
+
+    CapabilityHost(const CapabilityHost&) = delete;
+    CapabilityHost& operator=(const CapabilityHost&) = delete;
+
+    void set_policy(CapabilitySet policy);
+    CapabilitySet policy() const;
+    bool is_dry_run() const { return dry_run_; }
+
+    void register_secret(std::string id, std::string scope, std::string raw_value);
+    std::optional<std::string> resolve_secret_for_host_only(const std::string& handle) const;
+
+    void set_store_value(std::string key, std::string json_value);
+    std::optional<std::string> get_store_value(const std::string& key) const;
+
+    void set_pin_value(std::string name, std::string json_value);
+    std::optional<std::string> get_pin_value(const std::string& name) const;
+
+    void set_trace_sink(std::function<void(const TraceRecord&)> sink);
+
+    bool dispatch(const std::string& capability, const std::string& args_json, std::string& out);
+    void reset_dry_run_state();
+    std::unique_ptr<CapabilityHost> make_dry_run_sandbox() const;
+
+    std::vector<AuditEntry> audit_log() const;
+    std::vector<TraceRecord> trace_records() const;
+    std::string trace_ndjson() const;
+    std::vector<JobSubmission> jobs() const;
+    size_t audit_count() const;
+
+private:
+    struct SecretSlot {
+        std::string scope;
+        std::string raw_value;
+    };
+
+    bool validate_key_locked(const std::string& key, std::string& err) const;
+    void record_audit_locked(const std::string& cap, bool allowed, const std::string& summary);
+
+    mutable std::mutex mu_;
+    CapabilitySet policy_;
+    bool dry_run_ = false;
+    uint64_t seq_ = 0;
+    uint64_t secret_seq_ = 0;
+    std::map<std::string, std::string> kv_;
+    std::map<std::string, SecretSlot> secrets_;
+    std::unordered_map<std::string, std::string> secret_handles_;
+    std::map<std::string, std::string> pins_;
+    std::vector<JobSubmission> jobs_;
+    std::vector<TraceRecord> traces_;
+    std::vector<AuditEntry> audits_;
+    std::function<void(const TraceRecord&)> trace_sink_;
+};
+
+class CompiledBundle {
+public:
+    CompiledBundle(
+        NexusA13Bundle* raw,
+        uint64_t generation,
+        size_t module_count,
+        size_t test_count,
+        std::string schemas_json,
+        std::string pins_json);
+    ~CompiledBundle();
+
+    CompiledBundle(const CompiledBundle&) = delete;
+    CompiledBundle& operator=(const CompiledBundle&) = delete;
+
+    const NexusA13Bundle* raw() const { return raw_; }
+    uint64_t generation() const { return generation_; }
+    size_t module_count() const { return module_count_; }
+    size_t test_count() const { return test_count_; }
+    const std::string& schemas_json() const { return schemas_json_; }
+    const std::string& pins_json() const { return pins_json_; }
+
+private:
+    NexusA13Bundle* raw_ = nullptr;
+    uint64_t generation_ = 0;
+    size_t module_count_ = 0;
+    size_t test_count_ = 0;
+    std::string schemas_json_;
+    std::string pins_json_;
+};
+
+struct ReloadResult {
+    bool ok = false;
+    uint64_t generation = 0;
+    size_t module_count = 0;
+    size_t test_count = 0;
+    uint64_t compile_duration_us = 0;
+    std::string error;
+};
+
+struct CallResult {
+    bool ok = false;
+    std::string result_json;
+    std::string error;
+    EvalStats stats;
+};
+
+class StarlarkHost {
+public:
+    explicit StarlarkHost(CapabilityHost& host, EvalLimits default_limits = EvalLimits{});
+
+    StarlarkHost(const StarlarkHost&) = delete;
+    StarlarkHost& operator=(const StarlarkHost&) = delete;
+
+    ReloadResult load_modules(
+        const std::vector<ModuleSource>& modules,
+        std::optional<EvalLimits> compile_limits = std::nullopt);
+
+    ReloadResult load_from_directory(
+        const std::string& dir_path,
+        const std::vector<std::string>& prelude_dirs = {},
+        std::optional<EvalLimits> compile_limits = std::nullopt);
+
+    ReloadResult reload_if_changed(
+        const std::string& dir_path,
+        const std::vector<std::string>& prelude_dirs = {},
+        bool* out_changed = nullptr,
+        std::optional<EvalLimits> compile_limits = std::nullopt);
+
+    CallResult call(
+        const std::string& module_name,
+        const std::string& fn_name,
+        const std::string& args_json = "[]",
+        std::optional<EvalLimits> limits = std::nullopt) const;
+
+    std::shared_ptr<const CompiledBundle> live_bundle() const;
+    bool has_live() const;
+    uint64_t live_generation() const;
+    std::string last_error() const;
+
+private:
+    CapabilityHost& host_;
+    EvalLimits default_limits_;
+
+    mutable std::mutex reload_mu_;
+    mutable std::mutex live_mu_;
+    std::shared_ptr<const CompiledBundle> live_;
+    uint64_t next_generation_ = 1;
+    std::string last_error_;
+    std::string last_loaded_digest_;
+};
+
+} // namespace nexus::starlark
