@@ -96,7 +96,7 @@ core_tlc(core_tlc_connection_unordered CoreConnection witnesses/WConnectionUnord
 core_tlc(core_tlc_connection_nonce_reuse CoreConnection witnesses/WConnectionNonceReuse.cfg invariant PROPERTY MonotonicNonce)
 core_tlc(core_tlc_connection_weak_key CoreConnection witnesses/WConnectionWeakKey.cfg invariant PROPERTY PostQuantumKey)
 foreach(seed 1 2 3)
-    core_tlc(core_tlc_connection_trace_${seed} CoreConnectionTrace CoreConnectionTrace.cfg pass NODEADLOCK
+    core_tlc(core_tlc_connection_trace_${seed} CoreConnectionTrace CoreConnectionTrace.cfg pass
              WALK core_link_walk DATA CoreConnectionTraceData SEED ${seed} STEPS 120)
 endforeach()
 core_tlc(core_tlc_connection_trace_faulty CoreConnectionTrace CoreConnectionTrace.cfg invariant PROPERTY Matches NODEADLOCK
