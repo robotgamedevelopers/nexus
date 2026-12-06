@@ -1,0 +1,190 @@
+# Engine -> Game Declarative UI Kit (app/ui_kit + app/starlark + game/prelude):
+# per pull request and push to main/v2, on the fleet's own nexus-pr runners (< 2 minutes per target).
+# TLA+ model checking + seeded trace walks (APP_UI_KIT_MODELS=ON) run on Linux/macOS benches and nightly verification.
+
+name: app-ui-kit
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-ui-kit-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-gcc
+            cc: gcc
+            cxx: g++
+          - target: linux-clang
+            cc: clang
+            cxx: clang++
+    name: app-ui-kit (${{ matrix.target }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: app-ui-kit-${{ matrix.target }}
+          rust: "true"
+      - name: Configure, build, verify inputs, and run app/ui_kit tests + bench
+        shell: bash
+        env:
+          BUILD_CC: ${{ matrix.cc }}
+          BUILD_CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S app/ui_kit -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$BUILD_CC" \
+            -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
+            -DAPP_UI_KIT_TESTS=ON \
+            -DAPP_UI_KIT_MODELS=OFF \
+            -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+
+  macos:
+    name: app-ui-kit (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: app-ui-kit-macos
+          rust: "true"
+      - name: Configure, build, verify inputs, and run app/ui_kit tests + bench
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S app/ui_kit -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DAPP_UI_KIT_TESTS=ON \
+            -DAPP_UI_KIT_MODELS=OFF \
+            -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [msvc, clang-cl]
+    name: app-ui-kit (windows-${{ matrix.compiler }})
+    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Prepare runner build dir and Rust toolchain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          if ($env:RUNNER_ENVIRONMENT -ne 'self-hosted') { throw "runs only on fleet self-hosted runners" }
+          $root = 'D:\nexus-ci'
+          $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
+          $caches = "$root\$runner"
+          $dir = "$caches\app-ui-kit-${{ matrix.compiler }}"
+          $cargoTarget = "$caches\cargo-target-ui-kit-${{ matrix.compiler }}"
+          New-Item -ItemType Directory -Force -Path $dir, $cargoTarget, "$root\rustup", "$root\cargo", "$root\tools" | Out-Null
+          $rustupHome = "$root\rustup"
+          $cargoHome = "$root\cargo"
+          $env:RUSTUP_HOME = $rustupHome
+          $env:CARGO_HOME = $cargoHome
+          $mutex = New-Object System.Threading.Mutex($false, 'Global\nexus-ci-rustup')
+          try { $null = $mutex.WaitOne() } catch [System.AbandonedMutexException] {}
+          try {
+            $rustup = "$cargoHome\bin\rustup.exe"
+            if (-not (Test-Path $rustup)) {
+              $url = 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe'
+              $init = "$root\tools\rustup-init-$runner.exe"
+              curl.exe -fsSL --retry 3 -o $init $url
+              if ($LASTEXITCODE -ne 0) { throw "curl rustup-init failed" }
+              $want = ((curl.exe -fsSL --retry 3 "$url.sha256") -split '\s+')[0].ToLower()
+              $got = (Get-FileHash -Algorithm SHA256 $init).Hash.ToLower()
+              if ($got -ne $want) { Remove-Item -Force $init; throw "rustup-init sha256 mismatch" }
+              & $init -y --no-modify-path --default-toolchain none --profile minimal
+              Remove-Item -Force $init
+            }
+            $toolchain = '1.98.1-x86_64-pc-windows-msvc'
+            & $rustup run $toolchain cargo --version *> $null
+            if ($LASTEXITCODE -ne 0) {
+              & $rustup toolchain install $toolchain --profile minimal --no-self-update
+              if ($LASTEXITCODE -ne 0) { throw "Cannot prepare Rust $toolchain" }
+            }
+          } finally {
+            $mutex.ReleaseMutex()
+          }
+          $cargoBin = Split-Path -Parent (& "$cargoHome\bin\rustup.exe" which --toolchain 1.98.1-x86_64-pc-windows-msvc cargo)
+          $cargoBin >> $env:GITHUB_PATH
+          "RUSTUP_HOME=$rustupHome" >> $env:GITHUB_ENV
+          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
+          "RUSTUP_TOOLCHAIN=1.98.1-x86_64-pc-windows-msvc" >> $env:GITHUB_ENV
+          "NEXUS_BUILD=$dir" >> $env:GITHUB_ENV
+          "NEXUS_CARGO_TARGET_DIR=$cargoTarget" >> $env:GITHUB_ENV
+      - name: Source times
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="${NEXUS_BUILD//\\//}"
+          bash .github/source-times.sh own "$build/.nexus-ci-times"
+      - name: Configure, build, verify inputs, and run app/ui_kit tests + bench
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
+          cmake -S app/ui_kit -B "$env:NEXUS_BUILD" -A x64 @toolset `
+            -DAPP_UI_KIT_TESTS=ON `
+            -DAPP_UI_KIT_MODELS=OFF `
+            -DNEXUS_STARLARK_CARGO_OFFLINE=OFF
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
+          cmake --build "$env:NEXUS_BUILD" --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -C Release -j 4 --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
+
+  app-ui-kit-everywhere:
+    needs: [linux, macos, windows]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every target built and tested
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }} ${{ needs.windows.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then
+              echo "::error::an app-ui-kit-everywhere job did not pass ($RESULTS)"
+              exit 1
+            fi
+          done
+          echo "app-ui-kit-everywhere: all targets passed ($RESULTS)"

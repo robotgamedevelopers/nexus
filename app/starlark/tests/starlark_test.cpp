@@ -8,6 +8,8 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -40,7 +42,7 @@ std::vector<ModuleSource> load_s1_prelude_modules() {
         std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
         out.push_back(ModuleSource{p.filename().string(), std::move(content)});
     }
-    CHECK(out.size() == 5);
+    CHECK(out.size() == 6);
     return out;
 }
 
@@ -57,7 +59,7 @@ void test_s1_prelude_load_and_self_tests() {
     auto res = host.load_from_directory(NEXUS_S1_PRELUDE_DIR);
     CHECK(res.ok);
     CHECK(res.generation == 1);
-    CHECK(res.module_count == 5);
+    CHECK(res.module_count == 6);
     CHECK(res.test_count >= 5);
     CHECK(host.has_live());
     CHECK(host.live_generation() == 1);
@@ -586,6 +588,95 @@ void test_reload_benchmark_under_100ms() {
         min_ms, avg_ms, max_ms);
 }
 
+uint32_t read_u32_le(const std::vector<uint8_t>& buf, size_t off) {
+    uint32_t v = 0;
+    std::memcpy(&v, buf.data() + off, sizeof(v));
+    return v;
+}
+
+void test_eval_ui_arena_limits_and_security() {
+    CapabilityHost cap_host;
+    cap_host.register_secret("k1", "test", "TOP_SECRET_SHOULD_NOT_ESCAPE");
+    StarlarkHost host(cap_host);
+
+    const std::string src = R"(
+load("ui.star", "ui")
+
+def view(ctx):
+    return ui.surface(
+        id = "panel.demo",
+        title = "Demo",
+        watches = ["sprint/cards/"],
+        commands = [ui.command("demo.act", "Act", "do_act", shortcut = "Cmd+A")],
+        root = ui.column([
+            ui.badge("Ready", tone = "good", action = ui.action("demo.act")),
+            ui.cursor_pip(state = "pulse", label = "Emma"),
+            ui.text("Viewport " + ui.viewport_class(ctx), key = "vp"),
+        ]),
+    )
+
+def secret_leak(ctx):
+    sref = vault.secret_ref("k1")
+    return ui.surface(
+        id = "panel.bad",
+        root = ui.text(sref),
+    )
+
+def closure_leak(ctx):
+    return ui.surface(
+        id = "panel.bad_closure",
+        root = ui.button("Bad", action = {"kind": "command", "target": "x", "payload": lambda: 1}),
+    )
+
+def infinite_spin(ctx):
+    acc = 0
+    for i in range(100000):
+        acc += i
+    return ui.surface(id = "panel.spin", root = ui.text(str(acc)))
+
+def div_zero(ctx):
+    x = 1 / 0
+    return ui.surface(id = "panel.err", root = ui.text(str(x)))
+)";
+
+    auto r = host.load_modules(with_user_module("ui_surface_test.star", src));
+    CHECK(r.ok);
+
+    std::vector<uint8_t> arena_bytes;
+    arena_bytes.reserve(64 * 1024);
+    const uint8_t* stable_ptr = arena_bytes.data();
+
+    auto ok1 = host.eval_ui("ui_surface_test.star", "view", "{\"viewport\":{\"width\":1280}}", arena_bytes);
+    CHECK(ok1.ok);
+    CHECK(arena_bytes.size() >= 60);
+    CHECK(read_u32_le(arena_bytes, 0) == 0x4955584Eu);
+    CHECK(read_u32_le(arena_bytes, 4) == 1u);
+    CHECK(read_u32_le(arena_bytes, 28) == 4u); // column + badge + cursor_pip + text
+    CHECK(arena_bytes.data() == stable_ptr);
+
+    auto bad_sec = host.eval_ui("ui_surface_test.star", "secret_leak", "{}", arena_bytes);
+    CHECK(!bad_sec.ok);
+    CHECK(bad_sec.error.find("SecretRef") != std::string::npos);
+
+    auto bad_cls = host.eval_ui("ui_surface_test.star", "closure_leak", "{}", arena_bytes);
+    CHECK(!bad_cls.ok);
+    CHECK(bad_cls.error.find("closure") != std::string::npos ||
+          bad_cls.error.find("function") != std::string::npos);
+
+    EvalLimits tight{};
+    tight.max_steps = 50;
+    auto bad_steps = host.eval_ui("ui_surface_test.star", "infinite_spin", "{}", arena_bytes, tight);
+    CHECK(!bad_steps.ok);
+    CHECK(bad_steps.error.find("step budget exceeded") != std::string::npos);
+
+    auto bad_div = host.eval_ui("ui_surface_test.star", "div_zero", "{}", arena_bytes);
+    CHECK(!bad_div.ok);
+    CHECK(bad_div.err_module == "ui_surface_test.star");
+    CHECK(bad_div.err_line >= 30);
+
+    std::printf("[PASS] test_eval_ui_arena_limits_and_security\n");
+}
+
 } // namespace
 
 int main() {
@@ -596,6 +687,7 @@ int main() {
     test_trace_emission_ndjson_and_tla();
     test_concurrent_readers_during_live_reload();
     test_reload_benchmark_under_100ms();
+    test_eval_ui_arena_limits_and_security();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }

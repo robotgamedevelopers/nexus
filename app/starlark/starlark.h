@@ -167,6 +167,15 @@ struct CallResult {
     EvalStats stats;
 };
 
+struct UiEvalResult {
+    bool ok = false;
+    std::string error;
+    std::string err_module;
+    uint32_t err_line = 0;
+    uint32_t err_col = 0;
+    EvalStats stats;
+};
+
 class StarlarkHost {
 public:
     explicit StarlarkHost(CapabilityHost& host, EvalLimits default_limits = EvalLimits{});
@@ -193,6 +202,13 @@ public:
         const std::string& module_name,
         const std::string& fn_name,
         const std::string& args_json = "[]",
+        std::optional<EvalLimits> limits = std::nullopt) const;
+
+    UiEvalResult eval_ui(
+        const std::string& module_name,
+        const std::string& fn_name,
+        const std::string& ctx_json,
+        std::vector<uint8_t>& out_arena_bytes,
         std::optional<EvalLimits> limits = std::nullopt) const;
 
     std::shared_ptr<const CompiledBundle> live_bundle() const;

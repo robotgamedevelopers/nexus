@@ -101,6 +101,7 @@ add_custom_command(
         "${NEXUS_STARLARK_RUST_DIR}/Cargo.lock"
         "${NEXUS_STARLARK_RUST_DIR}/src/lib.rs"
         "${NEXUS_STARLARK_RUST_DIR}/src/value.rs"
+        "${NEXUS_STARLARK_RUST_DIR}/src/ui_arena.rs"
     COMMENT "Building starlark-rust A13 host staticlib (${NEXUS_STARLARK_RUST_LIB})"
     VERBATIM)
 

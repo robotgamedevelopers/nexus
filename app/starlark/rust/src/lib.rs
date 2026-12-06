@@ -1,7 +1,9 @@
 #![deny(warnings)]
 
+mod ui_arena;
 mod value;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
@@ -123,6 +125,38 @@ impl NexusA13CallResult {
             ok: 0,
             result_json: NexusA13OwnedStr::empty(),
             error: NexusA13OwnedStr::from_string(msg.into()),
+            stats,
+        }
+    }
+}
+
+pub type NexusA13BytesSinkFn =
+    Option<unsafe extern "C" fn(sink_ctx: *mut c_void, ptr: *const u8, len: usize)>;
+
+#[repr(C)]
+pub struct NexusA13UiEvalResult {
+    pub ok: i32,
+    pub error: NexusA13OwnedStr,
+    pub err_module: NexusA13OwnedStr,
+    pub err_line: u32,
+    pub err_col: u32,
+    pub stats: NexusA13EvalStats,
+}
+
+impl NexusA13UiEvalResult {
+    fn err(
+        msg: impl Into<String>,
+        module: impl Into<String>,
+        line: u32,
+        col: u32,
+        stats: NexusA13EvalStats,
+    ) -> Self {
+        Self {
+            ok: 0,
+            error: NexusA13OwnedStr::from_string(msg.into()),
+            err_module: NexusA13OwnedStr::from_string(module.into()),
+            err_line: line,
+            err_col: col,
             stats,
         }
     }
@@ -283,7 +317,7 @@ impl EvalLimiter {
                 self.limits.max_steps
             );
         }
-        if self.started.elapsed() > self.limits.max_duration {
+        if (next & 63) == 0 && self.started.elapsed() > self.limits.max_duration {
             let _ = self.abort_kind.compare_exchange(
                 ABORT_NONE,
                 ABORT_DEADLINE,
@@ -715,6 +749,27 @@ fn format_starlark_error(err: &starlark::Error, fallback_module: &str) -> String
         format!("{}: {}", prefix, msg)
     } else {
         format!("{}: {} [called from {}]", prefix, msg, callers.join(" <- "))
+    }
+}
+
+fn extract_error_location(err: &starlark::Error, fallback_module: &str) -> (String, u32, u32) {
+    let span = err.span().or_else(|| {
+        err.call_stack()
+            .frames
+            .iter()
+            .rev()
+            .find_map(|frame| frame.location.as_ref())
+    });
+    match span {
+        Some(s) => {
+            let resolved = s.resolve();
+            (
+                resolved.file.to_owned(),
+                resolved.span.begin.line as u32 + 1,
+                resolved.span.begin.column as u32 + 1,
+            )
+        }
+        None => (fallback_module.to_owned(), 1, 1),
     }
 }
 
@@ -1327,6 +1382,90 @@ fn bundle_call_impl(
     (res, stats)
 }
 
+thread_local! {
+    static UI_ENCODE_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(64 * 1024));
+}
+
+fn bundle_eval_ui_impl(
+    bundle: &NexusA13Bundle,
+    module_name: &str,
+    fn_name: &str,
+    ctx_json_str: Option<&str>,
+    limits_raw: NexusA13EvalLimits,
+    callbacks: NexusA13HostCallbacks,
+    bytes_sink: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+    sink_ctx: *mut c_void,
+) -> (Result<(), (String, String, u32, u32)>, NexusA13EvalStats) {
+    let resolved_limits = ResolvedLimits::from_ffi(&limits_raw);
+    let limiter = Arc::new(EvalLimiter::new(resolved_limits));
+
+    let res = (|| -> Result<(), (String, String, u32, u32)> {
+        let frozen = bundle
+            .modules
+            .get(module_name)
+            .ok_or_else(|| (format!("unknown module '{}'", module_name), module_name.to_owned(), 1, 1))?;
+        let owned = frozen
+            .get_option(fn_name)
+            .map_err(|e| (format!("lookup '{}' in '{}' failed: {}", fn_name, module_name, e), module_name.to_owned(), 1, 1))?
+            .ok_or_else(|| (format!("function '{}' not found in module '{}'", fn_name, module_name), module_name.to_owned(), 1, 1))?;
+
+        let parsed_args: Vec<JsonValue> = match ctx_json_str {
+            Some(s) if !s.trim().is_empty() => {
+                let v: JsonValue = serde_json::from_str(s)
+                    .map_err(|e| (format!("invalid ctx JSON: {}", e), module_name.to_owned(), 1, 1))?;
+                match v {
+                    JsonValue::Array(arr) => arr,
+                    other => vec![other],
+                }
+            }
+            _ => Vec::new(),
+        };
+
+        Module::with_temp_heap(|eval_mod| -> Result<(), (String, String, u32, u32)> {
+            // SAFETY: `eval_mod.frozen_heap()` holds a reference to `owned.owner()`, and `owned` outlives `eval_mod`.
+            let func = unsafe { owned.owned_frozen_value(eval_mod.frozen_heap()).to_value() };
+            let mut pos_vals = Vec::with_capacity(parsed_args.len());
+            for a in &parsed_args {
+                let sv = json_to_starlark(a, eval_mod.heap(), 0)
+                    .map_err(|e| (format!("ctx conversion failed: {}", e), module_name.to_owned(), 1, 1))?;
+                pos_vals.push(sv);
+            }
+
+            let mut ctx = EvalContext {
+                callbacks,
+                in_toplevel_load: false,
+                is_test_mode: false,
+                limiter: Arc::clone(&limiter),
+            };
+            let mut eval = Evaluator::new(&eval_mod);
+            configure_evaluator(&mut eval, Arc::clone(&limiter), &mut ctx).map_err(|e| {
+                let (m, l, c) = extract_error_location(&e, module_name);
+                (limiter.format_err(&e, module_name), m, l, c)
+            })?;
+            let ret = eval.eval_function(func, &pos_vals, &[]).map_err(|e| {
+                let (m, l, c) = extract_error_location(&e, module_name);
+                (limiter.format_err(&e, module_name), m, l, c)
+            })?;
+
+            UI_ENCODE_BUF.with(|cell| -> Result<(), (String, String, u32, u32)> {
+                let mut buf = cell.borrow_mut();
+                ui_arena::encode_surface_to_bytes(ret, &mut buf)
+                    .map_err(|e| (format_located_error(None, module_name, e), module_name.to_owned(), 1, 1))?;
+                unsafe {
+                    bytes_sink(sink_ctx, buf.as_ptr(), buf.len());
+                }
+                Ok(())
+            })
+        })
+    })();
+
+    let stats = NexusA13EvalStats {
+        steps: limiter.steps(),
+        duration_us: limiter.elapsed_us(),
+    };
+    (res, stats)
+}
+
 // ---------------------------------------------------------------------------
 // C FFI Exports
 // ---------------------------------------------------------------------------
@@ -1524,6 +1663,72 @@ pub unsafe extern "C" fn nexus_a13_bundle_call(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn nexus_a13_bundle_eval_ui(
+    bundle: *const NexusA13Bundle,
+    module_name: *const c_char,
+    fn_name: *const c_char,
+    ctx_json: *const c_char,
+    limits: NexusA13EvalLimits,
+    callbacks: NexusA13HostCallbacks,
+    bytes_sink: NexusA13BytesSinkFn,
+    sink_ctx: *mut c_void,
+) -> NexusA13UiEvalResult {
+    let outcome = catch_unwind(AssertUnwindSafe(|| -> NexusA13UiEvalResult {
+        let zero = NexusA13EvalStats {
+            steps: 0,
+            duration_us: 0,
+        };
+        if bundle.is_null() {
+            return NexusA13UiEvalResult::err("null bundle pointer", "", 1, 1, zero);
+        }
+        let sink = match bytes_sink {
+            Some(f) => f,
+            None => return NexusA13UiEvalResult::err("null bytes_sink pointer", "", 1, 1, zero),
+        };
+        let mod_str = match cstr_to_str(module_name, "module_name") {
+            Ok(s) => s,
+            Err(e) => return NexusA13UiEvalResult::err(e.to_string(), "", 1, 1, zero),
+        };
+        let fn_str = match cstr_to_str(fn_name, "fn_name") {
+            Ok(s) => s,
+            Err(e) => return NexusA13UiEvalResult::err(e.to_string(), mod_str, 1, 1, zero),
+        };
+        let ctx_str = match opt_cstr_to_str(ctx_json, "ctx_json") {
+            Ok(v) => v,
+            Err(e) => return NexusA13UiEvalResult::err(e.to_string(), mod_str, 1, 1, zero),
+        };
+
+        let (res, stats) =
+            bundle_eval_ui_impl(&*bundle, mod_str, fn_str, ctx_str, limits, callbacks, sink, sink_ctx);
+        match res {
+            Ok(()) => NexusA13UiEvalResult {
+                ok: 1,
+                error: NexusA13OwnedStr::empty(),
+                err_module: NexusA13OwnedStr::empty(),
+                err_line: 0,
+                err_col: 0,
+                stats,
+            },
+            Err((err, emod, line, col)) => NexusA13UiEvalResult::err(err, emod, line, col, stats),
+        }
+    }));
+
+    match outcome {
+        Ok(res) => res,
+        Err(_) => NexusA13UiEvalResult::err(
+            "panic inside nexus_a13_bundle_eval_ui",
+            "",
+            1,
+            1,
+            NexusA13EvalStats {
+                steps: 0,
+                duration_us: 0,
+            },
+        ),
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn nexus_a13_bundle_test_count(bundle: *const NexusA13Bundle) -> usize {
     if bundle.is_null() {
         return 0;
@@ -1691,5 +1896,81 @@ def test_expect_fail_works():
         let err = spin_res.expect_err("spin should exceed step cap");
         assert!(err.contains("step budget exceeded"), "got: {}", err);
         assert!(stats.steps >= 10);
+    }
+
+    #[test]
+    fn eval_ui_streams_binary_and_enforces_limits() {
+        let mut secrets = HashMap::new();
+        secrets.insert("k1".to_owned(), "SECRET_NEVER_IN_UI".to_owned());
+        let host = MockHost {
+            kv: Mutex::new(HashMap::new()),
+            secrets,
+        };
+        let callbacks = NexusA13HostCallbacks {
+            host_ctx: (&host as *const MockHost) as *mut c_void,
+            host_invoke: Some(mock_invoke),
+            test_reset: Some(mock_reset),
+        };
+        let src = r#"
+def surface(ctx):
+    w = ctx.get("viewport", {}).get("width", 1200)
+    return {
+        "id": "demo.panel",
+        "title": "Demo",
+        "watches": ["sprint/cards/"],
+        "root": {
+            "kind": "column",
+            "key": "root",
+            "children": [
+                {"kind": "text", "key": "title", "value": "width=" + str(w)},
+                {"kind": "cursor_pip", "key": "pip", "value": "pulse"},
+            ],
+        },
+    }
+
+def broken(ctx):
+    x = 1 / 0
+    return {"id": "broken", "root": {"kind": "text", "value": str(x)}}
+"#;
+        let (bundle, _, _, _) =
+            compile_bundle_impl(&[("ui_mod.star", src)], default_limits(), callbacks, None, None)
+                .unwrap();
+
+        unsafe extern "C" fn capture_bytes(ctx: *mut c_void, ptr: *const u8, len: usize) {
+            let out = &mut *(ctx as *mut Vec<u8>);
+            out.clear();
+            out.extend_from_slice(slice::from_raw_parts(ptr, len));
+        }
+
+        let mut arena_bytes: Vec<u8> = Vec::new();
+        let (ok_res, _) = bundle_eval_ui_impl(
+            &bundle,
+            "ui_mod.star",
+            "surface",
+            Some(r#"{"viewport":{"width":1440}}"#),
+            default_limits(),
+            callbacks,
+            capture_bytes,
+            (&mut arena_bytes as *mut Vec<u8>) as *mut c_void,
+        );
+        ok_res.expect("eval_ui should succeed");
+        assert!(arena_bytes.len() >= 60);
+        assert_eq!(&arena_bytes[0..4], b"NXUI");
+
+        let mut err_bytes: Vec<u8> = Vec::new();
+        let (err_res, _) = bundle_eval_ui_impl(
+            &bundle,
+            "ui_mod.star",
+            "broken",
+            Some("{}"),
+            default_limits(),
+            callbacks,
+            capture_bytes,
+            (&mut err_bytes as *mut Vec<u8>) as *mut c_void,
+        );
+        let (msg, emod, line, _col) = err_res.expect_err("divide by zero must fail");
+        assert!(msg.contains("zero"), "got {}", msg);
+        assert_eq!(emod, "ui_mod.star");
+        assert_eq!(line, 19);
     }
 }
