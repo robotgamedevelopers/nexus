@@ -1,0 +1,311 @@
+// nexus engine, layer A4: per-AI Unix users & shared-machine user isolation
+// (docs/design/nexus-2-layers.md "A4", docs/roadmap.sexp, docs/ai-users.md).
+//
+// Invariants formally modeled in app/users/models/AppUsers.tla and bound via users_walk.cpp:
+//   - First configured AI = admin seat (runs as owner login with explicit audit; never hidden AI uid).
+//   - Every non-admin AI gets a dedicated passwordless non-login Unix user (macOS hidden UIDs 451..499,
+//     Linux system UID >= 451, private GID == UID, shared group nexus-ai = 450, zero privileged groups).
+//   - Strict POSIX slug validation ^[a-z][a-z0-9_-]{0,30}$ blocking reserved, owner, numeric, and flag names.
+//   - Shared-machine multi-owner separation (e.g. glenn vs patrick partitions) + strict 0700 O_NOFOLLOW homes.
+//   - Single narrow privileged helper verb (`user-add` / `ai-launch`) performing setgroups -> setgid -> setuid
+//     and permanent root-regain check before entering Engine A5 Wall.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "wall.h"
+
+namespace nexus::app::users {
+
+inline constexpr const char* kSharedGroup = "nexus-ai";
+inline constexpr std::uint32_t kSharedGroupGid = 450;
+inline constexpr std::uint32_t kMinUnprivUid = 400;
+inline constexpr std::uint32_t kHiddenUidMin = 451;
+inline constexpr std::uint32_t kHiddenUidMax = 499;
+inline constexpr const char* kEnsureVerb = "user-add";
+inline constexpr const char* kLaunchVerb = "ai-launch";
+inline constexpr const char* kRunAsVerb = "run-as";
+inline constexpr int kHoldFd = 3;
+inline constexpr int kChannelFd = 4;
+
+struct Refusal {
+    std::string code;
+    std::string detail;
+};
+
+struct Status {
+    bool ok = true;
+    std::string code;
+    std::string message;
+};
+
+struct UserRecord {
+    bool exists = false;
+    std::string name;
+    std::uint32_t uid = 0;
+    std::uint32_t gid = 0;
+    std::string home_dir;
+    std::string shell;
+    std::vector<std::string> groups;
+};
+
+struct GroupRecord {
+    bool exists = false;
+    std::string name;
+    std::uint32_t gid = 0;
+    std::vector<std::string> members;
+};
+
+struct FsStat {
+    bool exists = false;
+    bool is_dir = false;
+    bool is_symlink = false;
+    bool is_regular = false;
+    std::uint32_t uid = 0;
+    std::uint32_t gid = 0;
+    std::uint32_t mode = 0;
+};
+
+// Injected privileged OS account backend (real dscl/useradd or in-memory test mock).
+class OsAccountBackend {
+public:
+    virtual ~OsAccountBackend() = default;
+    virtual UserRecord lookup_user(const std::string& name) const = 0;
+    virtual GroupRecord lookup_group(const std::string& name) const = 0;
+    virtual bool uid_in_use(std::uint32_t uid) const = 0;
+    virtual Status run_privileged(const std::vector<std::vector<std::string>>& commands, bool macos) = 0;
+};
+
+// Injected filesystem seam supporting non-following O_NOFOLLOW 0700 checks without root.
+class FsOps {
+public:
+    virtual ~FsOps() = default;
+    virtual FsStat lstat_path(const std::string& path) const = 0;
+    virtual Status ensure_dir_0700(const std::string& path, std::uint32_t uid, std::uint32_t gid,
+                                   bool allow_chown_from_owner, std::uint32_t owner_uid) = 0;
+    virtual bool path_reachable_by(const std::string& dir, const std::string& user,
+                                   const std::vector<std::string>& groups) const = 0;
+};
+
+// Injected POSIX privilege-drop syscall seam (real setgroups/setgid/setuid or mock order verifier).
+class PrivilegeOps {
+public:
+    virtual ~PrivilegeOps() = default;
+    virtual std::uint32_t current_uid() const = 0;
+    virtual std::uint32_t current_euid() const = 0;
+    virtual std::uint32_t current_gid() const = 0;
+    virtual std::uint32_t current_egid() const = 0;
+    virtual Status drop_setgroups(const std::vector<std::uint32_t>& gids) = 0;
+    virtual Status drop_setgid(std::uint32_t gid) = 0;
+    virtual Status drop_setuid(std::uint32_t uid) = 0;
+    virtual Status verify_setuid0_fails(std::uint32_t expected_uid) = 0;
+};
+
+struct LaunchExecution {
+    bool ok = false;
+    bool dropped = false;
+    bool wall_entered = false;
+    std::uint32_t uid = 0;
+    std::uint32_t gid = 0;
+    std::vector<std::uint32_t> sup_gids;
+    wall::WallPlan wall_plan;
+    std::vector<std::string> argv;
+    std::vector<std::string> env;
+    std::vector<std::string> audit_events;
+    std::vector<Refusal> refusals;
+    std::string detail;
+};
+
+class LaunchExecutor {
+public:
+    virtual ~LaunchExecutor() = default;
+    virtual LaunchExecution enter_wall(const wall::WallPolicySpec& spec, const wall::WallPlan& plan,
+                                       std::uint32_t uid, std::uint32_t gid,
+                                       const std::vector<std::uint32_t>& sup_gids,
+                                       const std::vector<std::string>& audit_events) = 0;
+};
+
+enum class UserStep {
+    select_seat = 1,
+    ensure_user,
+    begin_launch,
+    drop_sup,
+    drop_gid,
+    drop_uid,
+    verify_drop,
+    finish,
+};
+
+class UserObserver {
+public:
+    virtual ~UserObserver() = default;
+    virtual void on_step(UserStep step, const std::string& seat, const std::string& detail = {}) = 0;
+};
+
+// ---- Slug, UID, Group, and Roster Validation ----
+
+bool is_valid_owner_login(const std::string& name, std::string* out_why = nullptr);
+bool is_valid_unix_slug(const std::string& slug, const std::vector<std::string>& extra_reserved = {},
+                        std::string* out_why = nullptr);
+bool is_privileged_group(const std::string& group);
+bool is_safe_unpriv_uid(std::uint32_t uid, std::uint32_t owner_uid);
+std::uint32_t canonical_ai_uid(const std::string& slug);
+
+struct SeatSpec {
+    std::string ai_name;
+    std::string unix_slug;  // empty for admin; required or normalized from ai_name for non-admin
+    std::string owner_user;
+    std::uint32_t owner_uid = 0;
+    std::string owner_group;
+    std::string owner_home;
+    std::string home_dir;
+    std::string tmp_dir;
+    std::vector<std::string> old_read_dirs;
+    std::uint32_t requested_uid = 0;  // 0 = auto-assign canonical or next free 451..499
+    std::vector<std::string> extra_groups;
+    bool explicit_admin = false;
+    wall::TargetOS os = wall::TargetOS::macos;
+};
+
+struct SeatAssignment {
+    std::string ai_name;
+    wall::SeatRole role = wall::SeatRole::ai;
+    std::string unix_slug;
+    std::string owner_user;
+    std::uint32_t owner_uid = 0;
+    std::uint32_t uid = 0;
+    std::uint32_t gid = 0;
+    std::string home_dir;
+    std::string tmp_dir;
+    std::string audit_note;
+};
+
+struct RosterPlan {
+    std::vector<SeatAssignment> seats;
+    std::vector<Refusal> refusals;
+    bool ok() const { return refusals.empty(); }
+};
+
+RosterPlan plan_roster(const std::vector<SeatSpec>& specs, const std::vector<std::uint32_t>& existing_uids = {});
+
+// ---- Narrow Helper Verbs, Runtime Root & Sudoers ----
+
+enum class HelperVerb { invalid, user_add, ai_launch };
+
+struct ParsedHelperCall {
+    bool ok = false;
+    HelperVerb verb = HelperVerb::invalid;
+    std::string slug;
+    std::string why;
+};
+
+ParsedHelperCall parse_helper_argv(const std::vector<std::string>& argv);
+std::string runtime_root(const std::string& owner_user, bool macos);
+std::vector<std::string> sudo_launch_argv(const std::string& runtime, const std::string& slug);
+std::string sudoers_text(const std::string& owner_user, const std::string& runtime,
+                         const std::vector<std::string>& users);
+std::vector<std::string> allowed_launch_env(const std::vector<std::string>& env,
+                                            std::vector<std::string>* dropped = nullptr);
+
+// ---- User Creation Plan & Execution (`user-add` / `ensure_user`) ----
+
+struct EnsureUserSpec {
+    wall::SeatRole role = wall::SeatRole::ai;
+    std::string slug;
+    std::uint32_t uid = 0;
+    std::uint32_t gid = 0;
+    std::string owner_user;
+    std::uint32_t owner_uid = 0;
+    std::string owner_home;
+    std::string home_dir;
+    std::string tmp_dir;
+    std::vector<std::string> extra_groups;
+    std::vector<std::string> owner_names;  // all owners on shared machine (e.g. {"glenn", "patrick"})
+    wall::TargetOS os = wall::TargetOS::macos;
+    bool use_sysadminctl = false;
+};
+
+struct EnsureUserPlan {
+    bool already_exists = false;
+    std::string slug;
+    std::uint32_t uid = 0;
+    std::uint32_t gid = 0;
+    std::vector<std::string> groups;
+    std::vector<std::vector<std::string>> os_commands;
+    std::vector<std::vector<std::string>> acl_commands;
+    std::vector<Refusal> refusals;
+    bool ok() const { return refusals.empty(); }
+};
+
+struct EnsureUserResult {
+    bool ok = false;
+    EnsureUserPlan plan;
+    std::string audit_event;
+    std::string detail;
+};
+
+EnsureUserPlan plan_ensure_user(const EnsureUserSpec& spec, const OsAccountBackend& os, const FsOps& fs);
+EnsureUserResult ensure_user(const EnsureUserSpec& spec, OsAccountBackend& os, FsOps& fs,
+                             UserObserver* observer = nullptr);
+
+// ---- Privileged Launch & Permanent Drop (`ai-launch` / `launch_as`) ----
+
+struct LaunchAsSpec {
+    wall::SeatRole role = wall::SeatRole::ai;
+    std::string ai_name;
+    std::string slug;
+    std::string owner_user;
+    std::uint32_t owner_uid = 0;
+    std::string owner_home;
+    std::vector<std::string> owner_names;
+    bool launch_as_owner = false;         // only valid for SeatRole::admin
+    bool admin_unwalled = false;          // explicitly audited when role == admin
+    std::string home_dir;
+    std::string tmp_dir;
+    std::vector<std::string> sibling_homes;
+    std::vector<std::string> extra_read_dirs;
+    std::vector<std::string> extra_write_dirs;
+    std::vector<std::string> argv;
+    std::vector<std::string> env;
+    bool net_deny = true;
+    std::vector<std::string> net_allow;
+    bool no_ssh = true;
+    std::string ssh_stand_in_dir;
+    std::string push_guard_dir;
+    bool require_push_guard = false;
+    wall::TargetOS os = wall::TargetOS::macos;
+};
+
+struct LaunchAsPlan {
+    wall::SeatRole role = wall::SeatRole::ai;
+    bool runs_as_owner = false;
+    std::uint32_t target_uid = 0;
+    std::uint32_t target_gid = 0;
+    std::vector<std::uint32_t> target_sup_gids;
+    std::vector<std::string> audit_events;
+    wall::WallPolicySpec wall_spec;
+    wall::WallPlan wall_plan;
+    std::vector<Refusal> refusals;
+    bool ok() const { return refusals.empty(); }
+};
+
+Status drop_privileges_forever(std::uint32_t target_uid, std::uint32_t target_gid,
+                               const std::vector<std::uint32_t>& sup_gids, PrivilegeOps& priv,
+                               std::vector<std::string>* audit = nullptr, UserObserver* observer = nullptr);
+
+LaunchAsPlan plan_launch_as(const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os,
+                            const FsOps& fs, const wall::SecretDetector& detector = wall::default_secret_detector());
+
+LaunchExecution launch_as(const LaunchAsSpec& spec, const wall::HostCapabilities& host, const OsAccountBackend& os,
+                          const FsOps& fs, PrivilegeOps& priv, LaunchExecutor& exec,
+                          const wall::SecretDetector& detector = wall::default_secret_detector(),
+                          UserObserver* observer = nullptr);
+
+std::unique_ptr<FsOps> make_posix_fs_ops();
+std::unique_ptr<PrivilegeOps> make_posix_privilege_ops();
+std::unique_ptr<LaunchExecutor> make_wall_launch_executor();
+
+}  // namespace nexus::app::users
