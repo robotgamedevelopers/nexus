@@ -23,18 +23,27 @@ else()
 endif()
 
 find_program(NEXUS_STARLARK_CARGO NAMES cargo
-    PATHS "$ENV{HOME}/sdk/bin" "$ENV{HOME}/.cargo/bin" /home/glenn/sdk/bin /Users/glenn/sdk/bin)
+    HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/sdk/bin" "$ENV{USERPROFILE}/sdk/bin"
+          "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin"
+          /home/glenn/sdk/bin /Users/glenn/sdk/bin)
 if(NOT NEXUS_STARLARK_CARGO)
     message(FATAL_ERROR "nexus_app_starlark: cargo not found")
 endif()
+cmake_path(GET NEXUS_STARLARK_CARGO PARENT_PATH a13_cargo_bin)
 find_program(NEXUS_STARLARK_RUSTC NAMES rustc
-    PATHS "$ENV{HOME}/sdk/bin" "$ENV{HOME}/.cargo/bin" /home/glenn/sdk/bin /Users/glenn/sdk/bin)
+    HINTS "${a13_cargo_bin}" "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/sdk/bin" "$ENV{USERPROFILE}/sdk/bin"
+          "$ENV{HOME}/.cargo/bin" "$ENV{USERPROFILE}/.cargo/bin"
+          /home/glenn/sdk/bin /Users/glenn/sdk/bin)
 if(NOT NEXUS_STARLARK_RUSTC)
     message(FATAL_ERROR "nexus_app_starlark: rustc not found")
 endif()
 
 set(NEXUS_STARLARK_RUST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/rust")
-set(NEXUS_STARLARK_CARGO_TARGET "${CMAKE_CURRENT_BINARY_DIR}/cargo-target")
+set(NEXUS_STARLARK_CARGO_STAGE "${CMAKE_CURRENT_BINARY_DIR}/cargo-target")
+set(NEXUS_STARLARK_CARGO_TARGET "${NEXUS_STARLARK_CARGO_STAGE}")
+if(DEFINED ENV{NEXUS_CARGO_TARGET_DIR} AND NOT "$ENV{NEXUS_CARGO_TARGET_DIR}" STREQUAL "")
+    set(NEXUS_STARLARK_CARGO_TARGET "$ENV{NEXUS_CARGO_TARGET_DIR}")
+endif()
 
 set(a13_cargo_args build --release --locked --manifest-path "${NEXUS_STARLARK_RUST_DIR}/Cargo.toml"
     --target-dir "${NEXUS_STARLARK_CARGO_TARGET}")
@@ -55,16 +64,18 @@ if(APPLE AND CMAKE_OSX_ARCHITECTURES AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL CM
 endif()
 if(a13_rust_triple)
     list(APPEND a13_cargo_args --target "${a13_rust_triple}")
-    set(a13_rust_release_dir "${NEXUS_STARLARK_CARGO_TARGET}/${a13_rust_triple}/release")
+    set(a13_rust_rel_sub "${a13_rust_triple}/release")
 else()
-    set(a13_rust_release_dir "${NEXUS_STARLARK_CARGO_TARGET}/release")
+    set(a13_rust_rel_sub "release")
 endif()
 
 if(MSVC)
-    set(NEXUS_STARLARK_RUST_LIB "${a13_rust_release_dir}/nexus_starlark.lib")
+    set(a13_lib_name "nexus_starlark.lib")
 else()
-    set(NEXUS_STARLARK_RUST_LIB "${a13_rust_release_dir}/libnexus_starlark.a")
+    set(a13_lib_name "libnexus_starlark.a")
 endif()
+set(a13_built_lib "${NEXUS_STARLARK_CARGO_TARGET}/${a13_rust_rel_sub}/${a13_lib_name}")
+set(NEXUS_STARLARK_RUST_LIB "${NEXUS_STARLARK_CARGO_STAGE}/${a13_rust_rel_sub}/${a13_lib_name}")
 
 set(a13_env_cmd
     --unset=CC --unset=CXX --unset=CFLAGS --unset=CXXFLAGS
@@ -73,10 +84,19 @@ if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
     list(APPEND a13_env_cmd "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}")
 endif()
 
+set(a13_stage_cmd)
+if(NOT a13_built_lib STREQUAL NEXUS_STARLARK_RUST_LIB)
+    set(a13_stage_cmd
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${NEXUS_STARLARK_CARGO_STAGE}/${a13_rust_rel_sub}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${a13_built_lib}" "${NEXUS_STARLARK_RUST_LIB}")
+endif()
+
 add_custom_command(
     OUTPUT "${NEXUS_STARLARK_RUST_LIB}"
-    COMMAND ${CMAKE_COMMAND} -E env ${a13_env_cmd} "${NEXUS_STARLARK_CARGO}" ${a13_cargo_args}
+    COMMAND "${CMAKE_COMMAND}" -E env ${a13_env_cmd} "${NEXUS_STARLARK_CARGO}" ${a13_cargo_args}
+    ${a13_stage_cmd}
     DEPENDS
+        "${CMAKE_CURRENT_LIST_FILE}"
         "${NEXUS_STARLARK_RUST_DIR}/Cargo.toml"
         "${NEXUS_STARLARK_RUST_DIR}/Cargo.lock"
         "${NEXUS_STARLARK_RUST_DIR}/src/lib.rs"
