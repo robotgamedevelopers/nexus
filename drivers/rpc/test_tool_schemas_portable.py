@@ -43,7 +43,7 @@ class PortableSchemas(unittest.TestCase):
         return project_tools.listed_tools(shell=True, broker=on, toolkit_path=on, reserve=on, fleet_config=on, sprint=on,
                                           vault=on, cairn=on, roadmap=on, nova=on, sandbox=on, query_bus=True,
                                           native_send=True, source={"source": on}, house=True, ui=True, version=True,
-                                          bsky=True, mail=True) + \
+                                          discord=True, bsky=True, mail=True) + \
             project_tools.listed_tools(sender="ada")
 
     def test_no_listed_tool_has_a_pattern_go_regexp_refuses(self):

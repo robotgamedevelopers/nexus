@@ -863,15 +863,18 @@ export class Driver {
     private async houseSend(generation: number, fields: HouseFields) {
         if (this.ended || generation !== this.generation)
             return {receipt: '', error: 'Use this from a live nexus session; this one has ended.'};
-        const offered = fields.action === 'version' ? this.house.versionTool === true
+        const offered = fields.action === 'discord' ? this.house.discord === true
+            : fields.action === 'version' ? this.house.versionTool === true
             : fields.action === 'ui' ? this.house.ui === true : this.house.house;
         if (!offered)
-            return {receipt: '', error: fields.action === 'version' ? 'This nexus server does not offer nexus_version.' :
+            return {receipt: '', error: fields.action === 'discord' ? 'This nexus server does not offer nexus_discord.' :
+                fields.action === 'version' ? 'This nexus server does not offer nexus_version.' :
                 fields.action === 'ui' ? 'This nexus server does not offer nexus_ui (it has no window).' :
                 'This nexus server does not keep rough edges or rounds.'};
         if (!this.ready || this.lastTurn === 0 || this.open?.stopping === true)
             return {receipt: '', error: 'Use this from a live nexus session, after its first prompt and not while it is being stopped.'};
-        return this.request({kind: 'house', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields});
+        return this.request({kind: 'house', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields},
+            undefined, fields.action === 'discord' ? 35000 : 30000);
     }
 
     private async moxMailSend(generation: number, fields: MailFields) {
@@ -1397,6 +1400,7 @@ export class Driver {
                     this.secrets = m.features.includes('secrets');
                     this.house = {house: m.features.includes('house'), ui: m.features.includes('ui'),
                         versionTool: m.features.includes('version'),
+                        discord: m.features.includes('discord'),
                         ...(m.source !== undefined ? {source: m.source} : {}),
                         ...(m.build !== undefined ? {build: m.build} : {}), ...(m.version !== undefined ? {version: m.version} : {})};
                     this.houseChanged?.();

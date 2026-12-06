@@ -1682,7 +1682,7 @@ bool Drivers::swappable(std::string* why) const {
         return false;
     }
     if (!fileJobs_.empty()) {
-        *why = "a board file copy is running";
+        *why = "a board file copy or discord call is running";
         return false;
     }
     for (const auto& [id, t] : slots_) {
@@ -2433,17 +2433,51 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         if (const auto* house = std::get_if<driver::House>(&*item.message)) {
             // The house (docs/house.md): answered as a bus-send is, from the session's last turn; the server adds who
             // the AI is, its harness and the build. What the AI sent is data, kept and shown, never run.
-            // nexus_ui and nexus_version ride the same line (actions "ui" and "version").
+            // nexus_ui, nexus_version and nexus_discord ride the same line (actions "ui", "version", "discord").
             const bool ui = house->action == "ui";
             const bool version = house->action == "version";
-            const bool served = version ? bool(options_.version) : ui ? bool(options_.ui) : bool(options_.house);
+            const bool discord = house->action == "discord";
+            const bool served = discord ? bool(options_.discord) : version ? bool(options_.version) : ui ? bool(options_.ui) : bool(options_.house);
             const bool ok = served && t.sup.takesBusSend(house->turn) &&
                 house->nonce.size() == 32 && house->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
-            const driver::BusResult r = !ok ? driver::BusResult{house->nonce, {},
+            if (!ok) {
+                const driver::BusResult r{house->nonce, {},
+                    discord ? "Use nexus_discord from a live nexus session on a server that offers it." :
                     version ? "Use nexus_version from a live nexus session on a server that offers it." :
                     ui ? "Use nexus_ui from a live nexus session on a server that offers it." :
-                    "Use the house from a live nexus session on a server that keeps it."} :
-                version ? options_.version(*house) :
+                    "Use the house from a live nexus session on a server that keeps it."};
+                tell(p, driver::encode(driver::BusResult{house->nonce, r.receipt, r.error}).line, now);
+                continue;
+            }
+            if (discord) {
+                const bool already = std::any_of(fileJobs_.begin(), fileJobs_.end(), [&](const FileJob& j) {
+                    return j.id == id && j.nonce == house->nonce;
+                });
+                if (already) continue;
+                struct DiscordPending {
+                    std::shared_ptr<std::atomic<bool>> done = std::make_shared<std::atomic<bool>>(false);
+                    driver::BusResult result;
+                };
+                auto pending = std::make_shared<DiscordPending>();
+                auto fn = options_.discord;
+                std::string ai = aiOf(id);
+                driver::House req = *house;
+                startFileJob(id, house->nonce,
+                    [pending, fn = std::move(fn), ai = std::move(ai), req = std::move(req)]() {
+                        pending->result = fn(ai, req);
+                        if (pending->result.receipt.empty() && pending->result.error.empty()) {
+                            pending->result.error = "Discord request returned no result.";
+                        }
+                        pending->done->store(true);
+                    },
+                    pending->done,
+                    [pending](std::string* why) {
+                        *why = pending->result.error;
+                        return pending->result.receipt;
+                    });
+                continue;
+            }
+            const driver::BusResult r = version ? options_.version(*house) :
                 ui ? options_.ui(aiOf(id), *house) :
                 options_.house(id, aiOf(id), p.harness, *house);
             tell(p, driver::encode(driver::BusResult{house->nonce, r.receipt, r.error}).line, now);
@@ -2555,6 +2589,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (options_.house) info.features.push_back("house");
             if (options_.ui) info.features.push_back("ui");
             if (options_.version) info.features.push_back("version");
+            if (options_.discord) info.features.push_back("discord");
             if (options_.mail) info.features.push_back("mail");
             if (options_.bsky) info.features.push_back("bsky");
             if (!options_.source.empty()) {

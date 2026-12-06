@@ -86,6 +86,12 @@ bool isNamePart(std::string_view s) {
     return true;
 }
 
+bool isDiscordApiUrl(std::string_view s) {
+    return !s.empty() && s.size() <= 256 && oneLine(s) && !s.ends_with('/') &&
+        s.find("..") == std::string_view::npos &&
+        (s.starts_with("https://") || s.starts_with("http://127.0.0.1:"));
+}
+
 bool isMailHost(std::string_view s) {
     if (s.empty() || s.size() > 253) return false;
     if (!std::isalnum(static_cast<unsigned char>(s.front()))) return false;
@@ -200,7 +206,7 @@ bool readCredentialsFile(const std::string& path, std::string& text, bool& prese
 
 CredentialAnswer decideCredential(policy::Host& host, const std::string& bundlePath, const CredentialAsk& ask,
     std::string_view text, bool present) {
-    if (ask.op != "github" && ask.op != "ssh" && ask.op != "bsky" && ask.op != "mail")
+    if (ask.op != "github" && ask.op != "ssh" && ask.op != "bsky" && ask.op != "discord" && ask.op != "mail")
         return policyRefusal(ask, "no operation named " + ask.op);
     Writer w(prJsonWriterCreate(), prJsonWriterDestroy);
     std::string why;
@@ -246,6 +252,7 @@ CredentialAnswer decideCredential(policy::Host& host, const std::string& bundleP
     a.tls = member(d, 0, "tls", ok);
     a.why = member(d, 0, "why", ok);
     a.line = member(d, 0, "line", ok);
+    a.api = member(d, 0, "api", ok);
     if (!ok) return policyRefusal(ask, "its fields must be strings");
     if (a.line.empty() || a.line.size() > 4096 || !oneLine(a.line))
         return policyRefusal(ask, "its line must be one line of at most 4096 bytes");
@@ -270,6 +277,10 @@ CredentialAnswer decideCredential(policy::Host& host, const std::string& bundleP
             (a.from != "ai" && a.from != "default") || !a.why.empty())
             return policyRefusal(ask, "a call that runs must name its " + ask.op +
                 " credential by names only: kind, name, account, secret (a nova-secrets key name) and from");
+        if (ask.op == "discord" &&
+            (a.from != "ai" || !a.secret.starts_with("DISCORD_") || (!a.api.empty() && !isDiscordApiUrl(a.api))))
+            return policyRefusal(ask, "a Discord credential must come from ais.<ai>.discord, use a DISCORD_ secret, "
+                "and name an https API URL when set");
         return a;
     }
     if (a.outcome != "refused-grant" && a.outcome != "refused-credential" && a.outcome != "refused-config")

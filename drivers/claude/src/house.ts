@@ -17,10 +17,18 @@ export const kEdgeTool = 'nexus_rough_edge';
 export const kAskedTool = 'nexus_asked';
 export const kUiTool = 'nexus_ui';
 export const kVersionTool = 'nexus_version';
+export const kDiscordTool = 'nexus_discord';
 const kUiVerbs = ['show', 'set', 'unset', 'undo', 'history'] as const;
 const kUiKeyMax = 256;             // a setting's dotted key, bytes
 const kUiValueMax = 16384;         // a setting's value, bytes
 const kUiWhoMax = 256;             // who asked, bytes
+const kDiscordActions = ['guilds', 'channels', 'read', 'send', 'reply', 'react'] as const;
+const kDiscordForbidden = ['ai', 'account', 'credential', 'credentials', 'secret', 'token', 'bot', 'bot_token', 'discord', 'as', 'from'] as const;
+export const kDiscordCrossAiRefusal = "Refused: nexus_discord uses only this AI's own server-held Discord bot credential; naming another AI or credential is not allowed.";
+const kDiscordTextMax = 2000;
+const kDiscordEmojiBytes = 128;
+const kDiscordLimitMax = 50;
+const kDiscordSnowflake = /^[0-9]{1,22}$/u;
 
 const kStart = 'docs/the-code-that-runs-you.md';
 const kReadDefault = 400;
@@ -42,14 +50,16 @@ const kOften = ['once', 'sometimes', 'often', 'always'] as const;
 
 /** What the server line named for the house: the running build's source folder (with its build hash and version),
  * and whether it takes the `house` kind. */
-export interface HouseServer { source?: string; build?: string; version?: string; house: boolean; ui?: boolean; versionTool?: boolean }
+export interface HouseServer { source?: string; build?: string; version?: string; house: boolean; ui?: boolean; versionTool?: boolean; discord?: boolean }
 
 /** A `house` line's action and fields, before the driver adds its kind, turn and nonce. */
 export interface HouseFields {
-    action: 'edge' | 'edges' | 'asked' | 'answer' | 'ui' | 'version';
+    action: 'edge' | 'edges' | 'asked' | 'answer' | 'ui' | 'version' | 'discord';
     did?: string; happened?: string; expected?: string; often?: string;
     round?: string; good?: string; comfortable?: string; love?: string;
-    verb?: string; key?: string; value?: string; who?: string;     // nexus_ui (docs/ui-configuration.md)
+    verb?: string; key?: string; value?: string; who?: string;     // nexus_ui (docs/ui-configuration.md), nexus_discord (verb)
+    guild_id?: string; channel_id?: string; message_id?: string;
+    text?: string; emoji?: string; limit?: number;
 }
 
 /** The driver's side of the house tools: what the server line named, a hook for when it arrives, and the line. */
@@ -334,6 +344,7 @@ function text(args: Record<string, unknown>, key: string, limit: number): string
  * here, so the AI is told at once and nothing is sent. */
 export function houseFields(name: string, args: Record<string, unknown>): HouseFields | string {
     if (name === kUiTool) return uiFields(args);
+    if (name === kDiscordTool) return discordFields(args);
     if (name === kVersionTool) {
         for (const key of Object.keys(args)) return `Unknown field "${key}".`;
         return {action: 'version'};
@@ -395,7 +406,107 @@ export function uiFields(args: Record<string, unknown>): HouseFields | string {
     }
 }
 
-/** The house tools and nexus_ui, each always registered and offered only once the server line names it (offerHouse). */
+function snowflake(args: Record<string, unknown>, key: string, verb: string): string {
+    const val = args[key];
+    if (typeof val === 'string' && val.includes('DISCORD_')) throw new Refused(kDiscordCrossAiRefusal);
+    if (typeof val !== 'string' || !kDiscordSnowflake.test(val))
+        throw new Refused(`${verb} requires ${key} as a Discord snowflake (1 to 22 digits).`);
+    return val;
+}
+
+function discordText(args: Record<string, unknown>): string {
+    const val = args['text'];
+    if (typeof val !== 'string' || !val.isWellFormed())
+        throw new Refused('text must be valid UTF-8, 1 to 2000 characters.');
+    let chars = 0;
+    for (let i = 0; i < val.length; ) {
+        const cp = val.codePointAt(i) ?? 0;
+        i += cp > 0xffff ? 2 : 1;
+        chars++;
+    }
+    if (chars < 1 || chars > kDiscordTextMax)
+        throw new Refused('text must be valid UTF-8, 1 to 2000 characters.');
+    return val;
+}
+
+function discordEmoji(args: Record<string, unknown>): string {
+    const val = args['emoji'];
+    if (typeof val !== 'string' || val.length === 0 || !val.isWellFormed() ||
+        Buffer.byteLength(val, 'utf8') > kDiscordEmojiBytes || val.includes('..')) {
+        throw new Refused('emoji must be valid UTF-8, 1 to 128 bytes, without whitespace or path separators.');
+    }
+    for (const ch of val) {
+        const cp = ch.codePointAt(0) ?? 0;
+        if (cp <= 0x20 || cp === 0x7f || '/?#\\'.includes(ch))
+            throw new Refused('emoji must be valid UTF-8, 1 to 128 bytes, without whitespace or path separators.');
+    }
+    return val;
+}
+
+/** The `house` line's fields for one nexus_discord call (action "discord"), or why it is refused before anything is sent. */
+export function discordFields(args: Record<string, unknown>): HouseFields | string {
+    try {
+        for (const key of Object.keys(args)) {
+            if ((kDiscordForbidden as readonly string[]).includes(key)) throw new Refused(kDiscordCrossAiRefusal);
+        }
+        const known = ['action', 'guild_id', 'channel_id', 'message_id', 'text', 'emoji', 'limit'];
+        for (const key of Object.keys(args)) {
+            if (!known.includes(key)) throw new Refused(`Unknown field "${key}".`);
+        }
+        for (const key of ['guild_id', 'channel_id', 'message_id']) {
+            const val = args[key];
+            if (typeof val === 'string' && val.includes('DISCORD_')) throw new Refused(kDiscordCrossAiRefusal);
+        }
+        const verb = args['action'];
+        if (typeof verb !== 'string' || !(kDiscordActions as readonly string[]).includes(verb))
+            throw new Refused(`Unknown action "${shown(verb ?? '')}": use guilds, channels, read, send, reply or react.`);
+        const fields: HouseFields = {action: 'discord', verb};
+        if (verb === 'guilds') {
+            if (Object.keys(args).length > 1) throw new Refused('guilds takes only action.');
+            return fields;
+        }
+        if (verb === 'channels') {
+            if (Object.keys(args).some(k => k !== 'action' && k !== 'guild_id'))
+                throw new Refused('channels takes only action and guild_id.');
+            fields.guild_id = snowflake(args, 'guild_id', verb);
+            return fields;
+        }
+        fields.channel_id = snowflake(args, 'channel_id', verb);
+        if (verb === 'read') {
+            if (Object.keys(args).some(k => k !== 'action' && k !== 'channel_id' && k !== 'limit'))
+                throw new Refused('read takes only action, channel_id, and optional limit.');
+            if ('limit' in args) {
+                const lim = args['limit'];
+                if (typeof lim !== 'number' || !Number.isInteger(lim) || lim < 1 || lim > kDiscordLimitMax)
+                    throw new Refused('limit must be 1 to 50.');
+                fields.limit = lim;
+            }
+            return fields;
+        }
+        if (verb === 'send') {
+            if (Object.keys(args).some(k => k !== 'action' && k !== 'channel_id' && k !== 'text'))
+                throw new Refused('send takes only action, channel_id, and text.');
+            fields.text = discordText(args);
+            return fields;
+        }
+        fields.message_id = snowflake(args, 'message_id', verb);
+        if (verb === 'reply') {
+            if (Object.keys(args).some(k => k !== 'action' && k !== 'channel_id' && k !== 'message_id' && k !== 'text'))
+                throw new Refused('reply takes only action, channel_id, message_id, and text.');
+            fields.text = discordText(args);
+            return fields;
+        }
+        if (Object.keys(args).some(k => k !== 'action' && k !== 'channel_id' && k !== 'message_id' && k !== 'emoji'))
+            throw new Refused('react takes only action, channel_id, message_id, and emoji.');
+        fields.emoji = discordEmoji(args);
+        return fields;
+    } catch (e) {
+        if (e instanceof Refused) return e.message;
+        throw e;
+    }
+}
+
+/** The house tools, nexus_ui, nexus_version and nexus_discord, offered only once the server line names each (offerHouse). */
 export function houseTools(binding: HouseBinding) {
     const send = async (name: string, args: Record<string, unknown>): Promise<Answer> => {
         const fields = houseFields(name, args);
@@ -410,6 +521,7 @@ export function houseTools(binding: HouseBinding) {
         tool(...served('nexus_asked'), args => send(kAskedTool, args)),
         tool(...served('nexus_ui'), args => send(kUiTool, args)),
         tool(...served('nexus_version'), args => send(kVersionTool, args)),
+        tool(...served('nexus_discord'), args => send(kDiscordTool, args)),
     ];
 }
 
@@ -421,7 +533,7 @@ interface Registered { enabled: boolean; enable(): void; disable(): void }
 export function offerHouse(mcp: McpSdkServerConfigWithInstance, binding: HouseBinding): void {
     // The SDK keeps each registered tool's handle (enable, disable) only in its McpServer's map; the SDK is pinned.
     const registered = (mcp.instance as unknown as {_registeredTools: Partial<Record<string, Registered>>})._registeredTools;
-    const handles = [kSourceTool, kEdgeTool, kAskedTool, kUiTool, kVersionTool].map(name => {
+    const handles = [kSourceTool, kEdgeTool, kAskedTool, kUiTool, kVersionTool, kDiscordTool].map(name => {
         const handle = registered[name];
         if (!handle) throw new Error(`The MCP server did not register ${name}`);
         return handle;
@@ -429,7 +541,7 @@ export function offerHouse(mcp: McpSdkServerConfigWithInstance, binding: HouseBi
     const update = (): void => {
         const server = binding.server();
         const want = [server.source !== undefined, server.house, server.house, server.ui === true,
-            server.versionTool === true];
+            server.versionTool === true, server.discord === true];
         handles.forEach((handle, i) => {
             if (handle.enabled !== want[i]) {
                 if (want[i]) handle.enable();

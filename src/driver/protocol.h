@@ -343,10 +343,13 @@ struct GoalReport {
 // edges, asked or answer, with the strings the AI gave; answered by a bus-result with the same nonce. The turn is as a
 // bus-send's: the session's last turn. An AI's nexus_ui (docs/ui-configuration.md) is the same line with `action` ui
 // and `verb` (show, set, unset, undo or history), `key`, `value` (JSON, or a bare word taken as a string) and `who`
-// (the person who asked) as the call gave them.
+// (the person who asked) as the call gave them. nexus_discord uses `action` "discord" with `verb` and its target/text
+// fields (`guild_id`, `channel_id`, `message_id`, `text`, `emoji`, `limit`).
 struct House {
     std::uint64_t turn = 0;
     std::string nonce, action, did, happened, expected, often, round, good, comfortable, love, verb, key, value, who;
+    std::string guildId{}, channelId{}, messageId{}, text{}, emoji{};
+    std::optional<std::uint64_t> limit{};
     bool operator==(const House&) const = default;
 };
 

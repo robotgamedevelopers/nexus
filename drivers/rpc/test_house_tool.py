@@ -13,7 +13,7 @@ from nexus_rpc import codex_account, house_tool, project_tools
 from nexus_rpc.driver import Turn
 from test_tool_cases import make_source
 
-NAMES = {"nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui", "nexus_version"}
+NAMES = {"nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui", "nexus_version", "nexus_discord"}
 
 
 def names(**bindings):
@@ -29,7 +29,8 @@ class Offered(unittest.TestCase):
         # nexus_ui (docs/ui-configuration.md): when the server line names "ui".
         self.assertEqual(names(ui=True) & NAMES, {"nexus_ui"})
         self.assertEqual(names(version=True) & NAMES, {"nexus_version"})
-        self.assertEqual(names(source={"source": "/s"}, house=True, ui=True, version=True) & NAMES, NAMES)
+        self.assertEqual(names(discord=True) & NAMES, {"nexus_discord"})
+        self.assertEqual(names(source={"source": "/s"}, house=True, ui=True, version=True, discord=True) & NAMES, NAMES)
 
     def test_codex_approves_each(self):
         # Codex runs with approval_policy never and refuses a tool it was not told to approve.
@@ -45,8 +46,9 @@ class Offered(unittest.TestCase):
             house = True
             ui = True
             version = True
+            discord = True
         self.assertEqual(served_methods(T()) & NAMES, NAMES)
-        T.source, T.house, T.ui, T.version = None, False, False, False
+        T.source, T.house, T.ui, T.version, T.discord = None, False, False, False, False
         self.assertEqual(served_methods(T()) & NAMES, set())
 
 
@@ -67,7 +69,7 @@ class Lines(unittest.IsolatedAsyncioTestCase):
         sent = []
 
         class Fake:
-            async def mail_request(self, kind, fields, result):
+            async def mail_request(self, kind, fields, result, wait=30):
                 sent.append((kind, fields))
                 reply = answer or {"receipt": "re-1a2b3c4d at 2026-12-01T10:00:00Z, build 3f2a", "error": ""}
                 return result(reply["error"] or reply["receipt"], bool(reply["error"]))
@@ -91,6 +93,17 @@ class Lines(unittest.IsolatedAsyncioTestCase):
             ("nexus_ui", {"action": "show"}, {"action": "ui", "verb": "show"}),
             ("nexus_ui", {"action": "undo", "who": "sam"}, {"action": "ui", "verb": "undo", "who": "sam"}),
             ("nexus_version", {}, {"action": "version"}),
+            ("nexus_discord", {"action": "guilds"}, {"action": "discord", "verb": "guilds"}),
+            ("nexus_discord", {"action": "channels", "guild_id": "100"},
+             {"action": "discord", "verb": "channels", "guild_id": "100"}),
+            ("nexus_discord", {"action": "read", "channel_id": "200", "limit": 10},
+             {"action": "discord", "verb": "read", "channel_id": "200", "limit": 10}),
+            ("nexus_discord", {"action": "send", "channel_id": "200", "text": "hello"},
+             {"action": "discord", "verb": "send", "channel_id": "200", "text": "hello"}),
+            ("nexus_discord", {"action": "reply", "channel_id": "200", "message_id": "301", "text": "ack"},
+             {"action": "discord", "verb": "reply", "channel_id": "200", "message_id": "301", "text": "ack"}),
+            ("nexus_discord", {"action": "react", "channel_id": "200", "message_id": "301", "emoji": "👍"},
+             {"action": "discord", "verb": "react", "channel_id": "200", "message_id": "301", "emoji": "👍"}),
         )
         for name, args, line in cases:
             with self.subTest(args=args):
@@ -128,6 +141,25 @@ class Lines(unittest.IsolatedAsyncioTestCase):
             ("nexus_ui", {"action": "set", "key": "a", "value": 3}, "value is text."),
             ("nexus_ui", {"action": "show", "ai": "other"}, "Unknown field \"ai\"."),
             ("nexus_version", {"ai": "other"}, "Unknown field \"ai\"."),
+            ("nexus_discord", {"action": "guilds", "ai": "stella"}, house_tool.DISCORD_CROSS_AI_REFUSAL),
+            ("nexus_discord", {"action": "read", "channel_id": "200", "secret": "DISCORD_STELLA_BOT"},
+             house_tool.DISCORD_CROSS_AI_REFUSAL),
+            ("nexus_discord", {"action": "guilds", "account": "stella"}, house_tool.DISCORD_CROSS_AI_REFUSAL),
+            ("nexus_discord", {"action": "guilds", "credential": "DISCORD_STELLA_BOT"}, house_tool.DISCORD_CROSS_AI_REFUSAL),
+            ("nexus_discord", {"action": "guilds", "token": "xyz"}, house_tool.DISCORD_CROSS_AI_REFUSAL),
+            ("nexus_discord", {"action": "guilds", "bot": "stella-bot"}, house_tool.DISCORD_CROSS_AI_REFUSAL),
+            ("nexus_discord", {"action": "guilds", "as": "stella"}, house_tool.DISCORD_CROSS_AI_REFUSAL),
+            ("nexus_discord", {"action": "guilds", "from": "stella"}, house_tool.DISCORD_CROSS_AI_REFUSAL),
+            ("nexus_discord", {"action": "read", "channel_id": "DISCORD_ROWAN_BOT"}, house_tool.DISCORD_CROSS_AI_REFUSAL),
+            ("nexus_discord", {"action": "bogus"},
+             "Unknown action \"bogus\": use guilds, channels, read, send, reply or react."),
+            ("nexus_discord", {"action": "channels", "guild_id": "abc"},
+             "channels requires guild_id as a Discord snowflake (1 to 22 digits)."),
+            ("nexus_discord", {"action": "read", "channel_id": "200", "limit": 51}, "limit must be 1 to 50."),
+            ("nexus_discord", {"action": "send", "channel_id": "200", "text": "a" * 2001},
+             "text must be valid UTF-8, 1 to 2000 characters."),
+            ("nexus_discord", {"action": "react", "channel_id": "200", "message_id": "301", "emoji": "a b"},
+             "emoji must be valid UTF-8, 1 to 128 bytes, without whitespace or path separators."),
         )
         for name, args, why in cases:
             with self.subTest(why=why):
