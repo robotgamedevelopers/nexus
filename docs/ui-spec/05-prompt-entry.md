@@ -334,15 +334,25 @@ two looks, held and sent (R057).
 **When.** From the first Enter on text until a send or Command-Delete. Only in its own session: a tab showing another
 session shows that session's held bubble, and this one waits for its return (R216, R224).
 
-**Look.** A dashed outline drawn inside the bubble's edge: `pending_outline_width` wide, in `prompt_style.caret_ink` at
-full light (not pulsing), corners `transcript_style.radius × k` less half the stroke (R031). Dashes are
-`pending_dash_length` stroke widths with `pending_dash_gap` widths between (9 and 6 points). Each Enter adds a line,
-joined by a line feed (fixed). It is balanced as a sent bubble is (5.6).
+**Look.** A dashed outline drawn inside the bubble's edge: `pending_outline_width` (`width = pending_outline_width × k`)
+wide, in `prompt_style.caret_ink` at full light (not pulsing), stroked along the inset centerline box
+(`inset = width / 2`, `w = width_bx - width`, `h = height_bx - width`) with clamped corner radius
+`r = clamp(transcript_style.radius × k - inset, 0, 0.5 × min(w, h))` (R031). Nominal dash and gap lengths are
+`dash_0 = pending_dash_length × width` and `gap_0 = pending_dash_gap × width` (`L_0 = dash_0 + gap_0`, default `3` and
+`2` stroke widths: 9 and 6 points). Because `prPathAddCornerRect` begins and closes the contour at `(left + r, top)`,
+each held bubble snaps an integer pattern count `N = max(1, round(P / L_0))` to its exact centerline rounded-rectangle
+perimeter `P = 2(w + h) - (8 - 2π)r`, giving `period = P / N`, `dash = period × (dash_0 / L_0)`, and
+`gap = period - dash` so the `pending_dash_length : pending_dash_gap` ratio holds and no fractional stub dash or pinch
+gap forms at `(left + r, top)` (`pending_dash_length <= 0` or `w <= 0` or `h <= 0` draws nothing; `pending_dash_gap <= 0`
+or `L_0 <= 0` falls back cleanly to a solid continuous outline). Each Enter adds a line, joined by a line feed (fixed).
+It is balanced as a sent bubble is (5.6).
 
 **Motion.** Both stop when animation is off.
 
-- The dashes march clockwise (11.9): one whole pattern (5 stroke widths, 15 points) every `pending_dash_seconds`, in 64
-  steps a cycle, linearly (fixed).
+- The dashes march clockwise (11.9): one snapped pattern `period = P / N` every `pending_dash_seconds`, in 64 linear steps
+  (`dashOffset = -period × step / 64` for `step` in `0..63`, fixed). The outline painter's cache `revision` mixes
+  `caret_ink`, `pendingDashStep`, scaled `pending_outline_width` and `radius`, and both `pending_dash_length` and
+  `pending_dash_gap`.
 - The text breathes: its ink gain is `1 - pending_text_pulse × (0.5 - 0.5 cos(2π t / pending_text_seconds))`, a raised
   cosine from full to 90% and back (fixed shape).
 

@@ -451,6 +451,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 
 ### 5.5
 - `window_input` `pendingImagesAreTheirOwnBubbles`, `sentImageStandsInFromTheCorner`: images are their own bubbles.
+- `pending_dash_unit` (tests/window/test_pending_dash.cpp) and `window_input` `queuedBubbleDashOutlineUniformAcrossSteps`: per-bubble rounded-rect centerline perimeter snapping (`P = 2(w + h) - (8 - 2π)r`, `N = max(1, round(P / L_0))`, `period = P / N`, zero partial stub dash at `(left + r, top)` across all 64 steps, degenerate/solid fallbacks, and live `pending_dash_length`/`pending_dash_gap` painter `revision` invalidation).
 - Manual: hold two lines; the outline is dashed in `caret_ink`, marching clockwise one pattern per 2 s, the text dimming to 90% and back over 2.8 s.
 - `sync_unit` `whitespace_drafts_are_refused`; `window_input` refusal cases: a refused send plays nothing and keeps the draft.
 
