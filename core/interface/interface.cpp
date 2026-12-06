@@ -402,9 +402,15 @@ Status Session::send(const Handle& connection, const Message& message) {
     if (Status s = encode_message(message, limits_.max_frame_bytes, body); !s.ok()) return s;
     std::uint8_t header[kHeaderBytes] = {kMagic0, kMagic1, static_cast<std::uint8_t>(message.handle.valid() ? kFlagHandle : 0), 0};
     write_u32(header + 4, static_cast<std::uint32_t>(body.size()));
-    if (Status s = write_all(connection, header, sizeof header); !s.ok()) return s;
-    if (Status s = write_all(connection, body.data(), body.size()); !s.ok()) return s;
-    if (message.handle.valid()) { if (Status s = send_handle(connection, message.handle.get()); !s.ok()) return s; }
+    auto fail_transport = [&](const Status& s) {
+        phase_ = (s.code == Code::closed) ? Phase::closed : Phase::refused;
+        return s;
+    };
+    if (Status s = write_all(connection, header, sizeof header); !s.ok()) return fail_transport(s);
+    if (Status s = write_all(connection, body.data(), body.size()); !s.ok()) return fail_transport(s);
+    if (message.handle.valid()) {
+        if (Status s = send_handle(connection, message.handle.get()); !s.ok()) return fail_transport(s);
+    }
     if (role_ == Role::application && message.kind == MessageKind::hello) {
         hello_sent_ = has_peer_ = true;
         peer_side_ = message.hello.side;
@@ -452,6 +458,11 @@ Status Session::recv(const Handle& connection, Message& out) {
 Status Session::accept_hello(const Handle& connection, Hello& out_hello) {
     out_hello = Hello{};
     if (role_ != Role::core) return refuse(Code::invalid, "accept_hello: requires core role");
+    if (Status s = check_limits(); !s.ok()) return s;
+    if (phase_ == Phase::closed) return refuse(Code::closed, "accept_hello: session closed");
+    if (phase_ != Phase::awaiting_hello) {
+        return refuse(Code::invalid, "accept_hello: duplicate hello or session already past handshake");
+    }
     Message msg;
     Status s = recv(connection, msg);
     if (!s.ok()) {
