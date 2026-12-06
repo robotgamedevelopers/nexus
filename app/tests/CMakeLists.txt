@@ -1,9 +1,12 @@
 # app layer A1 tests: unit, real dlopen functional tests, CLI launcher check, model walk, and planted hygiene/size checks.
 set(test_warnings ${app_warnings})
+if(MSVC)
+    set(test_definitions _CRT_SECURE_NO_WARNINGS)
+endif()
 
 function(app_add_mock_module name kind_macro)
     add_library(${name} SHARED mock_modules.cpp)
-    target_compile_definitions(${name} PRIVATE NEXUS_APP_MODULE_EXPORTS ${kind_macro}=1)
+    target_compile_definitions(${name} PRIVATE ${test_definitions} NEXUS_APP_MODULE_EXPORTS ${kind_macro}=1)
     target_link_libraries(${name} PRIVATE nexus_core_interface)
     target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/..)
     target_compile_options(${name} PRIVATE ${test_warnings})
@@ -25,6 +28,7 @@ target_link_libraries(app_runtime_test PRIVATE nexus_app_runtime)
 target_include_directories(app_runtime_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_runtime_test PRIVATE ${test_warnings})
 target_compile_definitions(app_runtime_test PRIVATE
+    ${test_definitions}
     NEXUS_TEST_REAL_MODULE="$<TARGET_FILE:nexus_application>"
     NEXUS_TEST_BAD_MAJOR_MODULE="$<TARGET_FILE:app_test_bad_major>"
     NEXUS_TEST_NEWER_MINOR_MODULE="$<TARGET_FILE:app_test_newer_minor>"
@@ -52,6 +56,7 @@ add_test(NAME app_host_check_bad_major
 set_tests_properties(app_host_check_bad_major PROPERTIES WILL_FAIL TRUE)
 
 add_executable(app_runtime_walk runtime_walk.cpp)
+target_compile_definitions(app_runtime_walk PRIVATE ${test_definitions})
 target_link_libraries(app_runtime_walk PRIVATE nexus_app_runtime)
 target_include_directories(app_runtime_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_runtime_walk PRIVATE ${test_warnings})
