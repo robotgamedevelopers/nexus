@@ -6,8 +6,10 @@
 //              (zero/oversize/corrupt/truncated), full-duplex threads, handover, channels, processes + lent handles,
 //              frame_tick, surface handle passing, heartbeats, and input events
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -42,6 +44,23 @@ std::string drain(const platform::Handle& h, std::size_t want) {
     }
     return out;
 }
+
+struct Gate {
+    std::mutex m;
+    std::condition_variable cv;
+    bool ready = false;
+    void open() {
+        {
+            std::lock_guard<std::mutex> lock(m);
+            ready = true;
+        }
+        cv.notify_all();
+    }
+    void wait() {
+        std::unique_lock<std::mutex> lock(m);
+        cv.wait(lock, [&] { return ready; });
+    }
+};
 
 void unit_manifest() {
     phase("unit_manifest");
@@ -415,6 +434,7 @@ void func_all_families_and_handles() {
     Session core_w(Role::core), win(Role::application);
     bool w_ok = false;
     platform::Status w_hs, w_rdy, w_tick, w_pair, w_sf, w_px, w_hb, w_ch;
+    Gate core_got_sf;
     std::thread wt([&] {
         w_hs = win.client_handshake(aw, Hello{Side::window, 1, 0, 0, schema_build(), {1}});
         Message rdy;
@@ -430,6 +450,8 @@ void func_all_families_and_handles() {
         sf.surface = {7, 1920, 1080, 2.0f, SurfaceKind::shm, 7680, 1};
         sf.handle = std::move(surf_a);
         w_sf = win.send(aw, sf);
+        // XNU can drop/EOF an AF_UNIX socket if its last fd closes while in SCM_RIGHTS transit; reset after recv.
+        core_got_sf.wait();
         sf.handle.reset();
         w_px = platform::write_all(surf_b, "px", 2);
         Message hb;
@@ -456,6 +478,7 @@ void func_all_families_and_handles() {
     CHECK_OK(core_w.send(cw, tick));
 
     CHECK_OK(core_w.recv(cw, msg));
+    core_got_sf.open();
     CHECK(msg.kind == MessageKind::surface && msg.surface.frame_number == 7 && msg.handle.valid());
     CHECK(drain(msg.handle, 2) == "px");
 
@@ -477,6 +500,7 @@ void func_all_families_and_handles() {
     Session core_s(Role::core), srv(Role::application);
     bool s_ok = false;
     platform::Status s_hs, s_ho, s_pr, s_pn, s_wr;
+    Gate srv_got_lent;
     std::thread st([&] {
         s_hs = srv.client_handshake(as, Hello{Side::server, 1, 0, 0, schema_build(), {1, 2}});
         Message ho;
@@ -489,6 +513,7 @@ void func_all_families_and_handles() {
         s_pr = srv.send(as, pr);
         Message pn;
         s_pn = srv.recv(as, pn);
+        srv_got_lent.open();
         s_ok = pn.kind == MessageKind::process_notice && pn.process_notice.op == ProcessNoticeOp::lent &&
                pn.process_notice.descriptor_slot == 3 && pn.handle.valid();
         if (pn.handle.valid()) s_wr = platform::write_all(pn.handle, "lent", 4);
@@ -508,6 +533,7 @@ void func_all_families_and_handles() {
     lent.process_notice = {ProcessNoticeOp::lent, 11, 555, false, 0, 3, {}};
     lent.handle = std::move(l1);
     CHECK_OK(core_s.send(cs, lent));
+    srv_got_lent.wait();
     lent.handle.reset();
     CHECK(drain(l2, 4) == "lent");
     st.join();
