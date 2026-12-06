@@ -382,11 +382,31 @@ void func_accept_hello_phase_guard_and_send_transport_failure() {
         CHECK_REFUSED(core.accept_hello(c, dup_acc), platform::Code::invalid);
         CHECK(core.phase() == Phase::accepted);
 
+        // Repeat positive hello_reply via Session::send in `accepted` must fail locally without writing to stream.
+        Message dup_reply;
+        dup_reply.kind = MessageKind::hello_reply;
+        dup_reply.hello_reply = {true, 1, 0, {}};
+        CHECK_REFUSED(core.send(c, dup_reply), platform::Code::invalid);
+        CHECK(core.phase() == Phase::accepted);
+
         Message got;
         CHECK_OK(core.recv(c, got));
         CHECK(got.kind == MessageKind::ready && got.ready.detail == "drawn" && core.phase() == Phase::ready);
         CHECK_REFUSED(core.accept_hello(c, dup_acc), platform::Code::invalid);
         CHECK(core.phase() == Phase::ready);
+
+        // Repeat positive hello_reply via Session::send in `ready` must also fail locally without poisoning session.
+        CHECK_REFUSED(core.send(c, dup_reply), platform::Code::invalid);
+        CHECK(core.phase() == Phase::ready);
+
+        // Stream and session remain intact: normal heartbeat after refused duplicate replies arrives cleanly.
+        Message hb;
+        hb.kind = MessageKind::heartbeat;
+        hb.heartbeat = {Side::window, 9};
+        CHECK_OK(core.send(c, hb));
+        Message app_got;
+        CHECK_OK(app.recv(a, app_got));
+        CHECK(app_got.kind == MessageKind::heartbeat && app_got.heartbeat.round == 9);
     }
     // accept_hello on closed session refuses Code::closed before reading.
     {

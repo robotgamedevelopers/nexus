@@ -164,7 +164,7 @@ private:
     Role role_;
     Limits limits_;
     Phase phase_ = Phase::awaiting_hello;
-    bool has_peer_ = false, hello_sent_ = false, refusal_sent_ = false;
+    bool has_peer_ = false, hello_sent_ = false, reply_sent_ = false, refusal_sent_ = false;
     Side peer_side_ = Side::server;
     Hello peer_hello_;
     std::uint64_t hello_count_ = 0, delivered_count_ = 0;

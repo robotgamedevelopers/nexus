@@ -350,7 +350,7 @@ Status Session::validate_send(const Message& m) const {
     if (req && !m.handle.valid()) return refuse(Code::invalid, std::string("interface send: ") + kind_name(m.kind) + " needs a handle");
     if (!allow && m.handle.valid()) return refuse(Code::invalid, std::string("interface send: unexpected handle on ") + kind_name(m.kind));
     if (role_ == Role::core && m.kind == MessageKind::hello_reply && !m.hello_reply.accepted) {
-        if (refusal_sent_ || (phase_ != Phase::awaiting_hello && phase_ != Phase::refused)) return refuse(Code::invalid, "interface send: unexpected hello refusal");
+        if (refusal_sent_ || reply_sent_ || (phase_ != Phase::awaiting_hello && phase_ != Phase::refused)) return refuse(Code::invalid, "interface send: unexpected hello refusal");
         return Status{};
     }
     if (phase_ == Phase::refused) return refuse(Code::invalid, "interface send: session refused");
@@ -359,7 +359,7 @@ Status Session::validate_send(const Message& m) const {
         return Status{};
     }
     if (phase_ != Phase::accepted && phase_ != Phase::ready) return refuse(Code::invalid, std::string("interface send: ") + kind_name(m.kind) + " before hello accepted");
-    if (role_ == Role::core && m.kind == MessageKind::hello_reply) return Status{};
+    if (role_ == Role::core && m.kind == MessageKind::hello_reply) return reply_sent_ ? refuse(Code::invalid, "interface send: duplicate hello_reply") : Status{};
     if (m.kind == MessageKind::input && is_rescue_chord(m.input, limits_.rescue)) return refuse(Code::invalid, "interface send: rescue chord is never delivered to application window");
     if (!has_peer_ || !direction_ok(role_, peer_side_, m.kind)) return refuse(Code::invalid, std::string("interface send: wrong role or side for ") + kind_name(m.kind));
     return Status{};
@@ -417,8 +417,8 @@ Status Session::send(const Handle& connection, const Message& message) {
         peer_hello_ = message.hello;
     } else if (role_ == Role::application && message.kind == MessageKind::ready) {
         phase_ = Phase::ready;
-    } else if (role_ == Role::core && message.kind == MessageKind::hello_reply && !message.hello_reply.accepted) {
-        refusal_sent_ = true;
+    } else if (role_ == Role::core && message.kind == MessageKind::hello_reply) {
+        if (message.hello_reply.accepted) reply_sent_ = true; else refusal_sent_ = true;
     }
     return Status{};
 }
