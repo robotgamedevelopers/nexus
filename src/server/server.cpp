@@ -866,7 +866,34 @@ bool Server::restoreAll(std::string* why) {
     // The secret dialog (docs/secrets.md): a value goes to its account's file, durable before the asker hears
     // "stored" (server/secret_files.h); a request is offered to every linked window.
     secretFs_ = store::make_posix_fs();
-    secretFiles_ = std::make_unique<AccountFiles>(*secretFs_, paths_.accounts);
+    const std::string vaultBin = paths_.bin.empty() ? std::string() : paths_.bin + "/nexus-secrets";
+    AccountFiles::VaultWriter vaultWriter;
+    if (!vaultBin.empty()) {
+        vaultWriter = [dir = paths_.dir, vaultBin](const std::string& ai, const std::string& account,
+                                                 const std::string& name, const sync::SecretValue& value,
+                                                 std::string* why) -> sync::Kept {
+            if (::access(vaultBin.c_str(), X_OK) != 0) {
+                if (why != nullptr) *why = "nexus-secrets helper is not installed";
+                return sync::Kept::Failed;
+            }
+            ::nexus::Command cmd{vaultBin, {"popup", dir, ai, account, "set", name}, {}};
+            CommandResult r = runCommandWithInput(cmd, 30, value.bytes());
+            const bool ok = r.end == CommandResult::End::Exited && r.code == 0 && r.out == "NEXUS-VAULT 0\n";
+            if (!ok && why != nullptr) {
+                std::string msg = r.err;
+                while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) msg.pop_back();
+                for (char& c : msg) {
+                    if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) == 0x7f) c = ' ';
+                }
+                if (msg.size() > 200) msg.resize(200);
+                *why = msg.empty() ? "nexus-secrets could not store the vault value" : msg;
+            }
+            sync::wipeBytes(r.out);
+            sync::wipeBytes(r.err);
+            return ok ? sync::Kept::Durable : sync::Kept::Failed;
+        };
+    }
+    secretFiles_ = std::make_unique<AccountFiles>(*secretFs_, paths_.accounts, std::move(vaultWriter));
     // A temporary file a write left (a crash, a failure) holds a value no one reads: it goes before anything is asked.
     for (const std::string& line : secretFiles_->sweep()) {
         std::fprintf(stderr, "nexus-server: accounts: %s\n", line.c_str());
@@ -2640,25 +2667,36 @@ std::optional<nexus::Command> Server::usageCommand(const accounts::Account& slot
     };
     if (slot.billing != accounts::Billing::Subscription) return none("not_subscription");
     if (!hub_->signedIn().contains(slot.name)) return none("not_signed_in");
-    if (slot.provider != "codex" && slot.provider != "claude") return none("no_lookup_for_harness");
+    if (slot.provider != "codex" && slot.provider != "claude" && slot.provider != "antigravity")
+        return none("no_lookup_for_harness");
     if (slot.provider == "claude" && !slot.requiresVerifiedEmail()) return none("no_verified_email");
-    if (slot.provider == "codex") {
-        // Use the same isolated interpreter and Codex binary as the configured Nexus RPC driver.
+    if (slot.provider == "codex" || slot.provider == "antigravity") {
+        // Use the same isolated interpreter and harness binary as the configured Nexus RPC driver.
         // Custom non-RPC drivers still publish their own quota events.
         std::ifstream file(dirNow("drivers"));
         std::ostringstream contents;
         contents << file.rdbuf();
         const auto table = parseDriverTable(contents.str(), paths_.home);
-        const auto configured = table.drivers.find("codex");
+        const auto configured = table.drivers.find(slot.provider);
         if (configured == table.drivers.end()) return none("not_rpc_driver");
         const auto& words = configured->second;
         const auto module = std::find(words.begin(), words.end(), "nexus_rpc.driver");
         if (module == words.end() || module - words.begin() < 3 || module[-1] != "-m" ||
             module[-2] != "-I" || !module[-3].starts_with('/')) return none("not_rpc_driver");
         const auto binary = std::find(module, words.end(), "--binary");
-        if (binary == words.end() || std::next(binary) == words.end()) return none("not_rpc_driver");
-        return nexus::Command{module[-3], {"-I", "-B", "-m", "nexus_rpc.usage", "--binary", *std::next(binary),
-                              "--account", slot.name}, "Codex subscription usage"};
+        if (slot.provider == "codex") {
+            if (binary == words.end() || std::next(binary) == words.end()) return none("not_rpc_driver");
+            return nexus::Command{module[-3], {"-I", "-B", "-m", "nexus_rpc.usage", "--binary", *std::next(binary),
+                                  "--account", slot.name}, "Codex subscription usage"};
+        }
+        std::vector<std::string> args{"-I", "-B", "-m", "nexus_rpc.usage", "--provider", "antigravity"};
+        if (binary != words.end() && std::next(binary) != words.end()) {
+            args.push_back("--binary");
+            args.push_back(*std::next(binary));
+        }
+        args.push_back("--account");
+        args.push_back(slot.name);
+        return nexus::Command{module[-3], std::move(args), "Antigravity subscription usage"};
     }
     if (verifiedHelper_.empty()) return none("no_helper");
     if (authClaude_.empty()) return none("no_claude_cli");

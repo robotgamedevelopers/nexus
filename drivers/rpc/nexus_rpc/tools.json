@@ -579,9 +579,10 @@
     }
   },
   "nexus_secrets": {
-    "description": "Use the account's secrets. exec is nova-secrets exec: it runs command (an argv) on the nexus server, in the session's directory or cwd, with only the secrets named in only added to its environment, and returns what it printed with each value it printed as-is replaced by its name, then SECRETS EXEC EXIT <status>. exec with command needs the secrets.exec capability: the admin AI has it; another AI only when the operator grants it. Also: list names, request human entry (set), and seat, grant and named job (name) operations.",
+    "description": "Use the account's secrets. exec is nova-secrets exec: it runs command (an argv) on the nexus server, in the session's directory or cwd, with only the secrets named in only added to its environment, and returns what it printed with each value printed replaced by its name, then SECRETS EXEC EXIT <status>. exec needs the secrets.exec capability: the admin AI has it. set opens the masked entry dialog in nexus bound to vault/<ai>/<account> and returns stored, cancelled, or refused. Also: names, init, seat add/list/remove, grant.",
     "timeoutSeconds": {
       "exec": 615,
+      "set": 660,
       "*": 15
     },
     "inputSchema": {
@@ -1306,6 +1307,37 @@
         "action"
       ],
       "additionalProperties": false
+    }
+  },
+  "nexus_session_open": {
+    "description": "Open a new named secondary session for this AI inheriting your current account, model, effort and workspace defaults, and deliver its task brief immediately without changing the person's active session focus.",
+    "timeoutSeconds": {
+      "*": 35
+    },
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "name",
+        "brief"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Short lowercase session name (at most 64 UTF-8 bytes)"
+        },
+        "brief": {
+          "type": "string",
+          "maxLength": 32000,
+          "description": "Agreed task brief delivered as the new session's first prompt"
+        },
+        "toolSummary": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional short tool summary"
+        }
+      }
     }
   }
 }

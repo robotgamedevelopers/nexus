@@ -412,6 +412,30 @@ def child_label(text):
     return line if len(line) <= 120 else line[:119] + "\u2026"
 
 
+class _PreemptHandle:
+    def __init__(self, turn):
+        self._turn = turn
+
+    def pending(self):
+        return self._turn.has_pending_person_steer()
+
+    def wait_task(self):
+        ev = asyncio.Event()
+        if self.pending():
+            ev.set()
+            return asyncio.create_task(ev.wait())
+        events = getattr(self._turn, "preempt_events", None)
+        if events is None:
+            events = self._turn.preempt_events = set()
+        events.add(ev)
+        async def _wait():
+            try:
+                await ev.wait()
+            finally:
+                events.discard(ev)
+        return asyncio.create_task(_wait())
+
+
 class Turn:
     def __init__(self, args, prompt, number):
         self.__dict__.update(vars(args))
@@ -427,6 +451,8 @@ class Turn:
         self.programs = set()   # the AI's own background programs the harness still runs (backends.codex_programs)
         self.busy = False       # the last busy line: the host is kept between turns (models/RpcWake.tla GreyMeansStopped)
         self.steers = []        # (id, text) of the messages the server wrote into this turn, not yet given the AI
+        self.person_steers = set()   # ids of live person steers not yet taken into the harness
+        self.preempt_events = set()  # in-flight MCP wait events woken on live person steer
         self.settled = False
         self.target = None      # (rpc, params of a turn/steer for a text) while a turn the harness steers runs
         self.flight = set()     # ids of the steers written to the harness, not yet answered
@@ -460,6 +486,7 @@ class Turn:
             meter = SessionMeter()
             args.meter = meter
         self.meter = meter
+        self._meter_sent = None
         self.meter.begin_turn()
 
     def current_meter(self):
@@ -486,8 +513,13 @@ class Turn:
         self.effort = self.args.effort
         self.writing = self.abandoned = self.settled = False
         self.usage, self.session_cost = {}, None
+        self._meter_sent = None
         self.current_meter().begin_turn()
         self.steers = []
+        if hasattr(self, "person_steers"): self.person_steers.clear()
+        for ev in list(getattr(self, "preempt_events", ())):
+            ev.set()
+        if hasattr(self, "preempt_events"): self.preempt_events.clear()
         self.target = None
         self.flight, self.refused = set(), set()
         self.sent, self.ahead = [], True
@@ -573,9 +605,25 @@ class Turn:
     def queue_report(self):
         emit("queue", turn=self.number, steer=[i for i, _ in self.steers], follow_up=[])
 
-    def take_steer(self, ident, text):
+    def take_steer(self, ident, text, person=False):
         self.steers.append((ident, text))
+        if person:
+            if not hasattr(self, "person_steers"): self.person_steers = set()
+            self.person_steers.add(ident)
         self.queue_report()
+
+    def preempt_person_steer(self):
+        for ev in list(getattr(self, "preempt_events", ())):
+            ev.set()
+
+    def has_pending_person_steer(self):
+        if self.harness not in QUEUES:
+            return False
+        person = getattr(self, "person_steers", ())
+        return any(i in person for i, _ in self.steers)
+
+    def preempt_handle(self):
+        return _PreemptHandle(self)
 
     async def steering(self, rpc, method, params):
         """The harness's turn runs and takes a message by `method`, its params `params(text)`: every one waiting goes to
@@ -620,6 +668,8 @@ class Turn:
 
     def taken(self, ident):
         """The harness took the message in: it leaves the queue (TurnStop.tla Accept)."""
+        if hasattr(self, "person_steers"):
+            self.person_steers.discard(ident)
         if any(i == ident for i, _ in self.steers):
             self.steers = [(i, t) for i, t in self.steers if i != ident]
             self.queue_report()
@@ -766,6 +816,17 @@ class Turn:
             return result(str(why), True)
         return await self.mail_request("bsky", fields, result, wait=35)
 
+    async def session_open_request(self, args):
+        """nexus_session_open: one `session-open` line, answered by the server's bus-result."""
+        from .session_open_tool import Refused, session_open_fields
+        def result(message, failed=False):
+            return {"isError": failed, "content": [{"type": "text", "text": message}]}
+        try:
+            fields = session_open_fields(args)
+        except Refused as why:
+            return result(str(why), True)
+        return await self.mail_request("session-open", fields, result, wait=35)
+
     async def mail_request(self, kind, args, result, wait=30):
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
@@ -844,6 +905,27 @@ class Turn:
                 and math.isfinite(percent) and 0 <= percent <= 2147483647):
             emit("quota", minutes=minutes, used_percent=round(percent), **({"model": model} if model else {}))
             self.current_meter().record_quota(minutes, percent, model)
+
+    def emit_meter(self):
+        """Emit a session-usage update whenever live context/tokens/cost changes."""
+        snap = self.current_meter().snapshot()
+        payload = {}
+        if "context_used" in snap:
+            payload["context_used"] = snap["context_used"]
+        if "context_window" in snap:
+            payload["context_window"] = snap["context_window"]
+        tokens = snap.get("tokens")
+        if isinstance(tokens, dict):
+            payload["input_tokens"] = tokens.get("input", 0)
+            payload["output_tokens"] = tokens.get("output", 0)
+            payload["cache_read_tokens"] = tokens.get("cached_read", 0)
+            payload["cache_write_tokens"] = tokens.get("cached_write", 0)
+        if "cost_usd" in snap:
+            payload["session_cost_usd"] = snap["cost_usd"]
+        if not payload or payload == getattr(self, "_meter_sent", None):
+            return
+        self._meter_sent = payload
+        emit("session-usage", **payload)
 
     def tokens(self, input=None, output=None, cache_read=None, cache_write=None, *, meter=True):
         """Adds one report of the harness's token counts to the turn's (its done's `usage`, docs/driver-protocol.md):
@@ -1040,8 +1122,9 @@ class Turn:
             discord = getattr(self, "discord", False)
             bsky = getattr(self, "bsky", False)
             mox_mail = getattr(self, "mox_mail", False)
+            session_open = getattr(self, "session_open", False)
             if (project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint
-                    or nova or asker or source or house or ui or version or discord or bsky or mox_mail):
+                    or nova or asker or source or house or ui or version or discord or bsky or mox_mail or session_open):
                 from .project_tools import project_tools
                 self.tool_link = ToolLink(self.harness).carry(replaced)
                 # A harness walled whole on Linux reaches no unix socket: its MCP command is nexus-sandbox dial, over
@@ -1062,6 +1145,9 @@ class Turn:
                     # A nexus-worker sub-agent's definition carries them: it inherits none of the parent's.
                     instructions=self.instructions if self.harness == "antigravity" else None,
                     ask_secret=asker.ask if asker else None,
+                    vault_set=asker.set_vault if asker else None,
+                    session_open=self.session_open_request if session_open else None,
+                    preempt=self.preempt_handle(),
                     write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", []),
                     mcp=mcp_spec(None, dial_wall) if dial_wall else None))
                 self.room = room
@@ -1229,6 +1315,7 @@ class Turn:
                     self.reaped()
                 # Before the done: the server reads the turn's end with the kept host already said, so it never shows
                 # the AI stopped while the host runs (models/RpcWake.tla TurnEndWith).
+                self.emit_meter()
                 self.say_busy(keep)
                 self.end()
                 if self.harness in STEERS:
@@ -1437,15 +1524,18 @@ async def serve(args, reader=None):
                     await turn.release()
             elif kind == "steer":
                 n, ident, text = turn_number(msg), msg.get("id"), msg.get("text")
+                person = msg.get("person", False)
                 if (args.harness not in STEERS or type(ident) is not int or ident <= last_steer or n > last
-                        or not isinstance(text, str)):
+                        or not isinstance(text, str) or type(person) is not bool):
                     raise ValueError("Unexpected steer.")
                 last_steer = ident
                 # One for a turn already ended or settled crossed its end on the way: ignored, answered by nothing.
                 if active and turn and n == turn.number and not turn.settled:
                     if goal_command:
                         turn.goal_steers.add(ident)
-                    turn.take_steer(ident, text)
+                    turn.take_steer(ident, text, person=person)
+                    if person:
+                        turn.preempt_person_steer()
                     await turn.push_steers()
             elif kind == "follow-up":
                 raise ValueError("This driver takes no follow-up.")
@@ -1534,6 +1624,7 @@ async def serve(args, reader=None):
                 args.discord = "discord" in msg["features"]
                 args.mox_mail = "mail" in msg["features"]
                 args.bsky = "bsky" in msg["features"]
+                args.session_open = "session-open" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
         error("protocol", "The server sent an invalid driver message.", **invalid_turn)

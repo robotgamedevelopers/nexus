@@ -49,6 +49,14 @@ struct MessageState {
     std::vector<std::pair<std::string, std::string>> agents{};
     bool creditsAvailable = false;
     std::optional<UsageLookupState> usageLookup{};
+    struct SessionUsageInfo {
+        std::optional<std::uint64_t> contextUsed{};
+        std::optional<std::uint64_t> contextWindow{};
+        std::uint64_t inputTokens = 0, outputTokens = 0, cachedTokens = 0;
+        bool hasTokens = false;
+        std::optional<std::uint64_t> costTenThousandths{};
+    };
+    std::optional<SessionUsageInfo> sessionUsage{};
     bool held = false;    // the window holds something to release (held messages, attachments ready)
     std::string sessionName{};  // the name the session menu shows (sync/tab_sessions.h sessionLabel), "" for none
 };

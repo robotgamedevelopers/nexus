@@ -538,6 +538,7 @@ void askTakesAllInput() {
 // Enter gives what is typed, the card gone in that frame. Plants: no paste submit (askCard ignores secretPasted); close
 // only on the secrets' reply (keep the card until showing() is null at the next frame's start); submit an empty paste.
 void askPasteGivesAtOnce() {
+    // Paste displays centered masked dots without auto-submitting; Enter submits, closes, and returns focus to prompt.
     for (const std::string& pasted : {"  \"" + kFakeCode + "\"\n", kFakeCode, "\xe2\x80\x9c" + kFakeCode + "\xe2\x80\x9d"}) {
         Window w(kSizes[0]);
         askOverSelector(w);
@@ -547,8 +548,31 @@ void askPasteGivesAtOnce() {
         CHECK(shown != 0);
         w.paste(pasted);
         w.frame();
+        CHECK(w.secrets.given.empty() && w.view.secretShown == shown && w.popup("secret") != kPrLayoutNodeNone);
+        const PrLayoutNode value = prLayoutNodeFirstChild(w.tree, w.view.secretField);
+        CHECK(value != kPrLayoutNodeNone);
+        if (value != kPrLayoutNodeNone) {
+            const auto style = prLayoutStyleRecord(w.tree, prLayoutNodeStyle(w.tree, value));
+            const auto font = prLayoutFontStyleRecord(w.tree, style.groups[PrLayoutGroup_Font]);
+            CHECK(font.textAlign == PrLayoutTextAlign_Center && font.textAlignLast == PrLayoutTextAlign_Center);
+        }
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frame();
         CHECK(w.secrets.given.size() == 1 && askValue(w.secrets.given.empty() ? "" : w.secrets.given[0]) == kFakeCode);
         CHECK(w.view.secretShown == 0 && w.popup("secret") == kPrLayoutNodeNone);
+    }
+    {
+        // With no underlying selector open, Enter on secret card closes it and returns focus to prompt.
+        Window w(kSizes[0]);
+        w.secrets.on = true;
+        w.frames(3);
+        w.paste(kFakeCode);
+        w.frame();
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frame();
+        CHECK(w.secrets.given.size() == 1 && askValue(w.secrets.given[0]) == kFakeCode);
+        CHECK(w.view.secretShown == 0 && w.popup("secret") == kPrLayoutNodeNone);
+        CHECK(w.view.prompt != kPrLayoutNodeNone && prUiFocus(w.ui) == w.view.prompt);
     }
     {
         Window w(kSizes[0]);
@@ -557,22 +581,45 @@ void askPasteGivesAtOnce() {
         w.frames(3);
         w.paste("  \"\" \n");
         w.frame();
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frame();
         CHECK(w.secrets.given.empty() && w.popup("secret") != kPrLayoutNodeNone);
     }
     {
-        // A secret that never closes itself: the card goes on its own, in the frame of the Enter.
+        // Vault Write/Saving flow: stays open on failure with reason, closes on success with focus returned to prompt.
+        struct VaultFlow final : Secrets {
+            SecretAsk ask{10, "a1", "MINIMAX_API_KEY", "", "MINIMAX_API_KEY: Enter secret value", VaultPage::Write, {}};
+            bool open = true;
+            std::string value;
+            bool nextFail = true;
+            const SecretAsk* showing() override { return open ? &ask : nullptr; }
+            std::string_view typed() override { return value; }
+            void type(std::string_view t) override { value = t; }
+            void submit() override { ask.page = VaultPage::Saving; ask.why.clear(); }
+            void cancel() override { open = false; }
+        } flow;
         Window w(kSizes[0]);
-        askOverSelector(w);
-        w.secrets.on = true;
+        w.view.secrets = &flow;
         w.frames(3);
-        w.typeText(kFakeCode);
+        w.paste("sk-secret-123");
         w.frame();
-        CHECK(w.secrets.given.empty());
-        w.secrets.on = true;
+        CHECK(flow.ask.page == VaultPage::Write && w.popup("secret") != kPrLayoutNodeNone);
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
         w.frame();
-        CHECK(w.secrets.given.size() == 1 && w.secrets.given[0] == kFakeCode);
-        CHECK(w.view.secretShown == 0);
+        CHECK(flow.ask.page == VaultPage::Saving && w.popup("secret") != kPrLayoutNodeNone);
+        // Failure returns to Write with error reason; modal stays open.
+        flow.ask.page = VaultPage::Write;
+        flow.ask.why = "Could not save secret";
+        w.frames(2);
+        CHECK(w.popup("secret") != kPrLayoutNodeNone && w.holdsText("Could not save secret"));
+        // Retry Enter -> Saving -> success closes dialog without follow-up confirmation and focuses prompt.
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frame();
+        CHECK(flow.ask.page == VaultPage::Saving);
+        flow.open = false;
+        w.frames(2);
+        CHECK(w.view.secretShown == 0 && w.popup("secret") == kPrLayoutNodeNone);
+        CHECK(w.view.prompt != kPrLayoutNodeNone && prUiFocus(w.ui) == w.view.prompt);
     }
 }
 

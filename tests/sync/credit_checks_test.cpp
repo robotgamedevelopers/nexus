@@ -269,6 +269,10 @@ void a_lookups_line_reads_as_numbers_only() {
     CHECK(readUsage("101 200 -7 0 0") == (UsageReading{-1, -1, -1, false, 0}));     // out of range: not read
     CHECK(readUsage("40 -1 100 2 soon") == (UsageReading{40, -1, 100, false, 0}));  // not 1, not a number: defaults
     CHECK(readUsage("40 -1 100 0 -5") == (UsageReading{40, -1, 100, false, 0}));
+    CHECK(readUsage("-1 -1 -1 1 1796093600\nbucket 300 40 gemini-4-carbon\nbucket 300 100 claude-opus-5-5\n") ==
+          (UsageReading{-1, -1, -1, true, 1796093600,
+                        {{300, 40, "gemini-4-carbon"}, {300, 100, "claude-opus-5-5"}}}));
+    CHECK(!readUsage("-1 -1 -1 1 0\nnotabucket 300 40 gemini"));
     for (const char* bad : {"", "40", "40 50", "a b c", "40 50 x", "1 2 3 4 5 6", "sk-ant-oat01 2 3"}) {
         CHECK(!readUsage(bad));
     }
@@ -392,8 +396,8 @@ void hub_unknown_is_ready() {
     CHECK(w.to(1, "cx") && w.hub.takeUsageAsked() == Names{"cx"});
     CHECK(!w.hub.usageLooked("cx", UsageReading{100, -1, 100, true, kReset}) && w.credits(1) == Credits{});
     CHECK(w.hub.creditChecks().known("cx").verdict == CreditVerdict::Available);
-    // Grok, Muse, Antigravity, a Claude slot with no email and an API-billed account are never looked up at a switch.
-    for (const char* name : {"grok", "muse", "agy", "legacy", "api"}) {
+    // Grok, Muse, a Claude slot with no email and an API-billed account are never looked up at a switch.
+    for (const char* name : {"grok", "muse", "legacy", "api"}) {
         CHECK(w.to(1, name) && w.hub.takeUsageAsked().empty() && w.credits(1) == Credits{});
     }
     // What its own turns said is used: Grok reached its limit in another session, so ada's switch to it shows it,
@@ -420,6 +424,15 @@ void hub_unknown_is_ready() {
     // An API-billed account has no included usage to run out of.
     w.hub.reportLimit("api", kReset);
     CHECK(w.to(1, "api") && w.credits(1) == Credits{});
+    // Antigravity is looked up via Cloud Code quota: all-exhausted shows Out, and partial quota clears back to ready.
+    CHECK(w.to(1, "agy") && w.hub.takeUsageAsked() == Names{"agy"} && w.credits(1) == Credits{});
+    CHECK(w.hub.usageLooked("agy", UsageReading{-1, -1, -1, false, 0, {QuotaBucket{300, 100, "gemini-4-carbon"}}}) &&
+          w.credits(1) == (Credits{true, 0, "agy"}));
+    w.now += kFive;
+    CHECK(w.to(1, "api") && w.to(1, "agy") && w.hub.takeUsageAsked() == Names{"agy"});
+    // Re-checking after the reuse window cleared the stale Out bubble on switch, so credits remain ready.
+    CHECK(!w.hub.usageLooked("agy", UsageReading{-1, -1, -1, false, 0, {QuotaBucket{300, 20, "gemini-4-carbon"}}}) &&
+          w.credits(1) == Credits{});
 }
 
 // Scrubbing one, two, one, two fast, with the results arriving late and out of order: every frame's bubble belongs to

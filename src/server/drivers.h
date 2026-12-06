@@ -243,6 +243,7 @@ public:
         // AI's own Mox mailbox credential, returning either an immediate BusResult refusal or an off-loop closure.
         std::function<std::variant<driver::BusResult, std::function<driver::BusResult()>>(
             const std::string& ai, const driver::MailCall&)> mail{};
+        bool sessionOpen = true;
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
@@ -286,6 +287,7 @@ public:
     std::string aiInfo(const std::string&) const override;
     std::string catalog(const sync::SessionInfo&) const override;
     std::vector<sync::SessionChange> stop(sync::SessionId id) override;
+    std::vector<sync::SessionChange> flushGrowing(sync::SessionId id) override;
     std::vector<sync::SessionChange> takeQueue(sync::SessionId id, const std::string& join) override;
     void sent(sync::SessionId id, bool committed) override;
     // sync::Responder: what a new session with an AI is (its harness; no default account, model or effort yet), and
@@ -597,6 +599,12 @@ private:
         driver::BusSend message;
     };
     std::vector<SendMail> mail_;
+    struct OpenSession {
+        sync::SessionId id = 0;
+        pid_t pid = 0;
+        driver::SessionOpen open;
+    };
+    std::vector<OpenSession> sessionOpens_;
     // The wakes and the board (sync/notes.h, server/note_store.h; docs/notes.md): read at the first use.
     std::unique_ptr<NoteStore> notes_;
     bool notesTried_ = false;

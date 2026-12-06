@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import broker_tools, bsky_tool, bus_tool, secret_tool, config_tool, house_tool, mail_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
+from . import broker_tools, bsky_tool, bus_tool, secret_tool, session_open_tool, config_tool, house_tool, mail_tool, vault_tool, registry_tool, cairn_tool, nova_tool, reserve_tool, roadmap_tool, roots, sprint_tool, toolkit
 from . import result_cap
 from .account_runtime import cache_env, mcp_spec, nova_reserve_dir, nova_stand_ins
 from .tool_link import with_note
@@ -25,6 +25,7 @@ from .grok_account import WORKER as GROK_WORKER
 
 COMMAND = "project_shell"
 TOOL = served.tool(COMMAND)
+INTERRUPTED_TEXT = broker_tools.INTERRUPTED_TEXT
 # The AI's own timeoutSeconds for a command (roadmap t-fh-own-timeout): any length, no ceiling; tools.json's timeoutArg
 # default when it names none.
 SHELL_SECONDS = served.lever(COMMAND)[0]
@@ -506,7 +507,7 @@ def shell_command(wall, root, scratch, command, setup=None, platform=sys.platfor
     return [*argv, "--", "/bin/sh", "-c", command], env
 
 
-async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=None, limit=asyncio.timeout, platform=sys.platform):
+async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=None, limit=asyncio.timeout, platform=sys.platform, preempt=None):
     """One command in the project. `timeout` is the call's own timeoutSeconds (SHELL_SECONDS when None); `limit` makes
     the deadline from it (asyncio.timeout; a test gives one it can fire at once, with no real time)."""
     if not isinstance(command, str) or not command.strip() or len(command.encode()) > 131072:
@@ -521,6 +522,8 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
         bad_link = _check_no_protected_symlinks(root)
         if bad_link is not None:
             return {"content": [{"type": "text", "text": f"Refused: protected path {bad_link} cannot be a symbolic link"}], "isError": True}
+    if preempt is not None and preempt.pending():
+        return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
     snap = _snapshot_protected(root) if (wall is not None and platform != "darwin") else None
     argv, env = shell_command(wall, root, scratch, command, setup, platform=platform)
     proc = await asyncio.create_subprocess_exec(
@@ -528,11 +531,30 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     output = ShellOutput(walled=wall is not None)
     timed_out = False
+    preempted = False
+    async def _drain():
+        while chunk := await proc.stdout.read(32768):
+            output.feed(chunk)
+        await proc.wait()
     try:
         async with limit(served.deadline(seconds)):
-            while chunk := await proc.stdout.read(32768):
-                output.feed(chunk)
-            await proc.wait()
+            if preempt is None:
+                await _drain()
+            else:
+                drain_task = asyncio.create_task(_drain())
+                wait_task = preempt.wait_task()
+                try:
+                    done, _ = await asyncio.wait([drain_task, wait_task], return_when=asyncio.FIRST_COMPLETED)
+                    if drain_task not in done:
+                        preempted = True
+                        drain_task.cancel()
+                        await asyncio.gather(drain_task, return_exceptions=True)
+                    else:
+                        await drain_task
+                finally:
+                    if not wait_task.done():
+                        wait_task.cancel()
+                        await asyncio.gather(wait_task, return_exceptions=True)
     except TimeoutError:
         timed_out = True
     finally:
@@ -545,6 +567,8 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
     show = banner is None or banner.show(output.wall_line(), proc.returncode, output)
     if modified is not None:
         return {"content": [{"type": "text", "text": f"Refused: protected path {modified} cannot be modified inside the sandbox"}], "isError": True}
+    if preempted:
+        return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
     if timed_out:
         said = (f"Timed out after {seconds} s (the limit), killed: the command was stopped, its process group with it, "
                 f"when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds if it needs longer (any "
@@ -664,7 +688,7 @@ HEALTH_TOOL = served.tool(HEALTH)
 
 def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, reserve=None, fleet_config=None, sprint=None,
                  vault=None, cairn=None, roadmap=None, nova=None, sandbox=None, query_bus=None, native_send=None,
-                 sender=None, ask_secret=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None):
+                 sender=None, ask_secret=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, session_open=None):
     """The tools this server lists for a session with these bindings. Codex runs with approval_policy never, so every
     one but project_shell must be in codex_account.APPROVED_TOOLS, or Codex refuses its call."""
     tools = ([TOOL] if shell else []) + ([HEALTH_TOOL] if health else [])
@@ -712,6 +736,8 @@ def listed_tools(*, health=False, shell=False, broker=None, toolkit_path=None, r
         tools.append(mail_tool.MAIL_TOOL)
     if bsky:
         tools.append(bsky_tool.BSKY_TOOL)
+    if session_open:
+        tools.append(session_open_tool.TOOL)
     return tools
 
 
@@ -902,7 +928,7 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, write_dirs=(), read_dirs=(), mcp=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, session_open=None, preempt=None, write_dirs=(), read_dirs=(), mcp=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
@@ -965,7 +991,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                         health=bool(health), shell=bool(root), broker=broker, toolkit_path=toolkit_path, reserve=reserve,
                         fleet_config=fleet_config, sprint=sprint, vault=vault, cairn=cairn, roadmap=roadmap,
                         nova=nova, sandbox=sandbox, query_bus=query_bus, native_send=native_send,
-                        sender=sender, ask_secret=ask_secret, ledger=ledger, source=source, house=house, ui=ui, version=version, discord=discord, bsky=bsky, mail=mail)}
+                        sender=sender, ask_secret=ask_secret, ledger=ledger, source=source, house=house, ui=ui, version=version, discord=discord, bsky=bsky, mail=mail, session_open=session_open)}
                 elif method == "tools/call" and ask_secret and params.get("name") == secret_tool.NAME:
                     # The person's secret dialog through the server (secret_tool.Asker); never the value.
                     result = await ask_secret(params.get("arguments"))
@@ -973,7 +999,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     # GitHub and ssh on the person's logins, run here outside the AI's sandbox (broker_tools).
                     # A copy reads from or lands in the AI's work directory or its own tmp (its TMPDIR).
                     result = await broker_tools.call(params["name"], params.get("arguments"), **broker,
-                                                     tmp=(scratch,), ledger=ledger, ssh_jobs=ssh_jobs)
+                                                     tmp=(scratch,), ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt)
                 elif method == "tools/call" and toolkit_path and params.get("name") == toolkit.NAME:
                     result = await asyncio.to_thread(toolkit.call, toolkit_path, params.get("arguments", {}))
                 elif method == "tools/call" and reserve and params.get("name") == reserve_tool.NAME:
@@ -983,7 +1009,9 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                 elif method == "tools/call" and fleet_config and params.get("name") == config_tool.NAME:
                     result = await asyncio.to_thread(config_tool.call, fleet_config, params.get("arguments", {}))
                 elif method == "tools/call" and vault and params.get("name") == vault_tool.NAME:
-                    result = await asyncio.to_thread(vault_tool.call, vault, params.get("arguments", {}))
+                    result = await vault_tool.acall(vault, params.get("arguments", {}), set_vault=vault_set)
+                elif method == "tools/call" and session_open and params.get("name") == session_open_tool.NAME:
+                    result = await session_open(params.get("arguments"))
                 elif method == "tools/call" and vault and params.get("name") == registry_tool.NAME:
                     result = await asyncio.to_thread(registry_tool.call, vault, params.get("arguments", {}))
                 elif method == "tools/call" and cairn and params.get("name") == cairn_tool.NAME:
@@ -999,7 +1027,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     try:
                         result = await shell(wall, root, scratch, params["arguments"]["command"],
                                              conversation_setup(setup, home, None if admin else conversation), banner,
-                                             params["arguments"].get("timeoutSeconds"))
+                                             params["arguments"].get("timeoutSeconds"), preempt=preempt)
                     except ValueError as error:
                         # A timeoutSeconds or a command the shell refused is answered in its own words.
                         result = {"content": [{"type": "text", "text": str(error)}], "isError": True}

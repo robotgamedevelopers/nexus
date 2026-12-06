@@ -126,7 +126,7 @@ private:
         std::vector<ServerMessage> want;
         for (std::size_t i = into; i < s.written().size(); ++i) {
             const auto& w = s.written()[i];
-            want.push_back(Steer{turn, w.id, w.text});
+            want.push_back(Steer{turn, w.id, w.text, false, true});
         }
         if (working && s.phase() == Phase::Stopping) want.push_back(Stop{turn});
         std::vector<ServerMessage> got;

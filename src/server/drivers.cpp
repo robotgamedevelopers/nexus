@@ -1399,6 +1399,19 @@ std::vector<sync::SessionChange> Drivers::takeQueue(sync::SessionId id, const st
     return changes(pendingOut_, *pendingSup_, 0, id);
 }
 
+std::vector<sync::SessionChange> Drivers::flushGrowing(sync::SessionId id) {
+    const Millis now = options_.clock();
+    pendingSup_.reset();
+    pendingOut_ = Output{};
+    auto it = slots_.find(id);
+    if (it == slots_.end() || !it->second.sup.gathering() || it->second.sup.state().openTurn == 0) {
+        return {};
+    }
+    pendingSup_ = it->second.sup;
+    append(pendingOut_, pendingSup_->flushOpen(now));
+    return changes(pendingOut_, *pendingSup_, 0, id);
+}
+
 void Drivers::sent(sync::SessionId id, bool committed) {
     if (!committed) {
         pendingSup_.reset();
@@ -2061,6 +2074,7 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     const sync::Activity shown = sessionActivity(id, t.sup.shownActivity());
     const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
     hub_->setTurnOpen(id, t.sup.turnOpen());
+    hub_->setSessionUsage(id, t.sup.sessionUsage());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
     hub_->setChildren(id, t.sup.activeAgents() - (t.sup.state().openTurn != 0), t.sup.childLabels(), t.sup.childModels(),
         t.sup.childEfforts());
@@ -2541,6 +2555,17 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             });
             continue;
         }
+        if (const auto* open = std::get_if<driver::SessionOpen>(&*item.message)) {
+            const bool validNonce = open->nonce.size() == 32 &&
+                open->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            if (!options_.sessionOpen || !hub_ || !t.sup.takesBusSend(open->turn) || !validNonce) {
+                tell(p, driver::encode(driver::BusResult{open->nonce, {},
+                    "Use nexus_session_open from a live nexus session on a server that offers it."}).line, now);
+                continue;
+            }
+            sessionOpens_.push_back({id, p.pid, *open});
+            continue;
+        }
         if (const auto* bsky = std::get_if<driver::BskyCall>(&*item.message)) {
             const bool validNonce = bsky->nonce.size() == 32 &&
                 bsky->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
@@ -2591,6 +2616,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (hello) p.harness = hello->harness;
             driver::ServerInfo info;
             if (options_.secrets) info.features.push_back("secrets");
+            if (hub_ != nullptr && options_.sessionOpen) info.features.push_back("session-open");
             if (p.nativeBus) {
                 info.features.push_back("native-bus");
                 info.features.push_back("bus-status");
@@ -2990,6 +3016,21 @@ bool Drivers::serve(Millis now, bool* changed) {
             tell(*sender->second.proc, driver::encode(driver::BusResult{m.nonce, receipt, why}).line, now);
     }
     mail_.clear();
+    const std::vector<OpenSession> sessionOpens = std::move(sessionOpens_);
+    sessionOpens_.clear();
+    for (const OpenSession& req : sessionOpens) {
+        if (hub_ == nullptr) break;
+        std::string receipt, why;
+        const bool ok = hub_->openNamedSession(req.id, req.open.name, req.open.brief, &receipt, &why);
+        if (hub_->failed()) return false;
+        if (changed != nullptr && ok) *changed = true;
+        auto caller = slots_.find(req.id);
+        if (caller != slots_.end() && caller->second.proc && caller->second.proc->pid == req.pid) {
+            tell(*caller->second.proc,
+                 driver::encode(driver::BusResult{req.open.nonce, ok ? receipt : std::string(), ok ? std::string() : why}).line,
+                 now);
+        }
+    }
     if (!serveWakes(changed)) return false;
     serveFileJobs(now, changed);
     // The sends on the message bus that ended: each answer to its driver, if the driver that asked still lives.
@@ -3007,8 +3048,10 @@ bool Drivers::serve(Millis now, bool* changed) {
             break;
         }
         std::string refused;
-        const bool asked = hub_->askSecret(sync::SecretAsker{a.id, a.ask.ask, aiOf(a.id)}, a.ask.account,
-                                           a.ask.what, a.ask.why, &refused);
+        const bool asked = a.ask.vault
+            ? hub_->askVaultSecret(sync::SecretAsker{a.id, a.ask.ask, aiOf(a.id)}, a.ask.what, &refused)
+            : hub_->askSecret(sync::SecretAsker{a.id, a.ask.ask, aiOf(a.id)}, a.ask.account,
+                              a.ask.what, a.ask.why, &refused);
         if (changed != nullptr) {
             *changed = true;
         }

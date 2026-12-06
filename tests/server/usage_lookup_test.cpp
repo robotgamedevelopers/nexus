@@ -57,6 +57,10 @@ void a_reading_with_no_window_is_said() {
     const auto o = usageLookupOutcome(r);
     CHECK(o.end.how == LookupEnd::ReadNothing && o.reading.has_value());
     CHECK(usageLookupLogLine("a", o, &r) == "account a: usage lookup answered with no usage window");
+    const auto r2 = exited(0, "-1 -1 -1 1 0\nbucket 300 25 gemini-4-carbon\n");
+    const auto o2 = usageLookupOutcome(r2);
+    CHECK(o2.end.how == LookupEnd::Read && o2.reading && o2.reading->buckets.size() == 1);
+    CHECK(usageLookupLogLine("agy", o2, &r2) == "account agy: usage lookup read: 1 model quota bucket(s), extra usage on");
 }
 
 // Cut at the limit: timed out, with the limit named, never "unavailable" or a failure.

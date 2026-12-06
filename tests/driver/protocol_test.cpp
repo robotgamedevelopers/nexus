@@ -93,6 +93,7 @@ std::vector<DriverMessage> driverMessages() {
         Done{4, Outcome::Stopped, 0.0, Usage{}},
         Done{5, Outcome::Error, 1.234567, Usage{10, 20, 30, 40}},
         Done{6, Outcome::Ok, 0.1, Usage{0, std::nullopt, kMaxInteger, std::nullopt}},
+        SessionUsage{15, 1000000, 17, 10, 2, 1, 0.125},
         Error{"the cause", "the fix", std::nullopt, ErrorCode::Other},
         Error{"a turn's cause", "its fix", 9, ErrorCode::Protocol},
         Error{"no login", "log in", std::nullopt, ErrorCode::NoCredential},
@@ -174,6 +175,7 @@ void roundtrip() {
         decodeServerMessage("{\"kind\":\"settings\",\"model\":null,\"effort\":\"low\"}");
     CHECK(settingsNull.message && *settingsNull.message == ServerMessage(Settings{"", "low"}));
     CHECK(encode(DriverMessage{TextEnd{2}}).line == "{\"kind\":\"text-end\",\"turn\":2}\n");
+    CHECK(encode(DriverMessage{SessionUsage{15, 1000000, 17, 10, 2, 1, 0.125}}).line == "{\"kind\":\"session-usage\",\"context_used\":15,\"context_window\":1000000,\"input_tokens\":17,\"output_tokens\":10,\"cache_read_tokens\":2,\"cache_write_tokens\":1,\"session_cost_usd\":0.125}\n");
     CHECK(encode(DriverMessage{Credential{Billing::ApiKey, ""}}).line ==
         "{\"kind\":\"credential\",\"billing\":\"api-key\"}\n");
     CHECK(encode(DriverMessage{Done{1, Outcome::Stopped, 0.5, Usage{1, 2, 3, 4}}}).line ==
@@ -801,6 +803,11 @@ void steering() {
     // The four kinds, as the document writes them, and their round trips.
     CHECK(encode(ServerMessage{Steer{3, 1, "go left"}}).line ==
         "{\"kind\":\"steer\",\"turn\":3,\"id\":1,\"text\":\"go left\"}\n");
+    CHECK(encode(ServerMessage{Steer{3, 2, "nudge", false, true}}).line ==
+        "{\"kind\":\"steer\",\"turn\":3,\"id\":2,\"text\":\"nudge\",\"person\":true}\n");
+    CHECK(roundTrips(ServerMessage{Steer{3, 2, "nudge", false, true}}));
+    CHECK(roundTrips(DriverMessage{AskSecret{4, "", "MINIMAX_API_KEY", "", true}}));
+    CHECK(roundTrips(DriverMessage{SessionOpen{2, "0123456789abcdef0123456789abcdef", "hydrogen pro", "Check Hydrogen Pro"}}));
     CHECK(encode(ServerMessage{FollowUp{3, 2, "then test"}}).line ==
         "{\"kind\":\"follow-up\",\"turn\":3,\"id\":2,\"text\":\"then test\"}\n");
     CHECK(encode(DriverMessage{Queue{3, {1}, {2}}}).line ==

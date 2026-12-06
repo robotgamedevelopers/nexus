@@ -248,6 +248,7 @@ struct ServerEncoder {
     void operator()(const Steer& m) {
         w.str("kind", "steer").turn(m.turn).num("id", double(m.id)).str("text", m.text);
         if (m.goalCommand) w.boolean("goalCommand", true);
+        if (m.person) w.boolean("person", true);
     }
     void operator()(const FollowUp& m) {
         w.str("kind", "follow-up").turn(m.turn).num("id", double(m.id)).str("text", m.text);
@@ -274,6 +275,16 @@ struct DriverEncoder {
     void operator()(const Quota& m) {
         w.str("kind", "quota").num("minutes", m.minutes).num("used_percent", m.usedPercent);
         if (!m.model.empty()) w.str("model", m.model);
+    }
+    void operator()(const SessionUsage& m) {
+        w.str("kind", "session-usage");
+        count("context_used", m.contextUsed);
+        count("context_window", m.contextWindow);
+        count("input_tokens", m.inputTokens);
+        count("output_tokens", m.outputTokens);
+        count("cache_read_tokens", m.cacheReadTokens);
+        count("cache_write_tokens", m.cacheWriteTokens);
+        if (m.sessionCostUsd) w.num("session_cost_usd", *m.sessionCostUsd);
     }
     void operator()(const ChildAgents& m) {
         w.str("kind", "child-agents").num("count", m.count);
@@ -368,6 +379,7 @@ struct DriverEncoder {
     void operator()(const AskSecret& m) {
         w.str("kind", "ask-secret").num("ask", double(m.ask)).str("account", m.account).str("what", m.what)
             .str("why", m.why);
+        if (m.vault) w.boolean("vault", true);
     }
     void operator()(const Queue& m) {
         w.str("kind", "queue").turn(m.turn).numbers("steer", m.steer).numbers("follow_up", m.followUp);
@@ -386,6 +398,9 @@ struct DriverEncoder {
             w.boolean("ok", m.ok);
     }
     void operator()(const SessionName& m) { w.str("kind", "name").str("text", m.text); }
+    void operator()(const SessionOpen& m) {
+        w.str("kind", "session-open").turn(m.turn).str("nonce", m.nonce).str("name", m.name).str("brief", m.brief);
+    }
     void operator()(const Unknown&) { refuseUnknown(w); }
 
     void count(std::string_view key, const std::optional<std::uint64_t>& v) {
@@ -752,7 +767,8 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
         const std::uint64_t id = f.integer("id", true, 1, kMaxInteger).value_or(0);
         std::string text = f.str("text", true);
         if (p.kind == "steer") {
-            return result<ServerMessage>(Steer{turn, id, std::move(text), f.boolean("goalCommand", false)}, f);
+            return result<ServerMessage>(Steer{turn, id, std::move(text), f.boolean("goalCommand", false),
+                                               f.boolean("person", false)}, f);
         }
         return result<ServerMessage>(FollowUp{turn, id, std::move(text)}, f);
     }
@@ -829,6 +845,17 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
             f.fail("has a \"name\" with a control character or a line break; a name is one line");
         if (breaksTheLine(m.summary))
             f.fail("has a \"summary\" with a control character or a line break; a summary is one line");
+        return result<DriverMessage>(std::move(m), f);
+    }
+    if (kind == "session-usage") {
+        SessionUsage m;
+        m.contextUsed = f.integer("context_used", false, 0, kMaxInteger);
+        m.contextWindow = f.integer("context_window", false, 1, kMaxInteger);
+        m.inputTokens = f.integer("input_tokens", false, 0, kMaxInteger);
+        m.outputTokens = f.integer("output_tokens", false, 0, kMaxInteger);
+        m.cacheReadTokens = f.integer("cache_read_tokens", false, 0, kMaxInteger);
+        m.cacheWriteTokens = f.integer("cache_write_tokens", false, 0, kMaxInteger);
+        m.sessionCostUsd = f.amount("session_cost_usd");
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "done") {
@@ -921,9 +948,10 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     if (kind == "ask-secret") {
         AskSecret m;
         m.ask = f.integer("ask", true, 1, kMaxInteger).value_or(0);
-        m.account = f.str("account", true, true);
+        m.vault = f.boolean("vault", false);
+        m.account = f.str("account", !m.vault, !m.vault);
         m.what = f.str("what", true, true);
-        m.why = f.str("why", true);
+        m.why = f.str("why", !m.vault);
         if (breaksTheLine(m.why)) {
             f.fail("has a \"why\" with a control character or a line break; a reason is one line");
         }
@@ -956,6 +984,9 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     }
     if (kind == "name")
         return result<DriverMessage>(SessionName{f.str("text", true)}, f);
+    if (kind == "session-open")
+        return result<DriverMessage>(SessionOpen{f.turn(), f.str("nonce", true, true), f.str("name", true, true),
+                                                 f.str("brief", true, true)}, f);
     if (kind == "compaction") {
         // A phase this version does not know is a later driver's: skipped as an unknown kind is (rule 8), not refused.
         const std::string phase = f.str("phase", true, true);

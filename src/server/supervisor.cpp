@@ -37,6 +37,8 @@ std::string kindOf(const DriverMessage& message) {
             return "text-end";
         } else if constexpr (std::is_same_v<M, Quota>) {
             return "quota";
+        } else if constexpr (std::is_same_v<M, SessionUsage>) {
+            return "session-usage";
         } else if constexpr (std::is_same_v<M, ChildAgents>) {
             return "child-agents";
         } else if constexpr (std::is_same_v<M, Tool>) {
@@ -73,6 +75,8 @@ std::string kindOf(const DriverMessage& message) {
             return "name";
         } else if constexpr (std::is_same_v<M, MailCall>) {
             return "mail";
+        } else if constexpr (std::is_same_v<M, SessionOpen>) {
+            return "session-open";
         } else {
             return m.kind;
         }
@@ -552,6 +556,10 @@ Output Supervisor::resetContext(bool compact, Millis now) {
     state_.nextTurn = next;
     state_.summary = compact;
     clearSteering();     // the conversation starts over: nothing written into its old turn goes on
+    if (!compact) {
+        sessionUsage_ = {};
+        sawSessionUsageTokens_ = false;
+    }
     gathered_.clear();
     continuing_ = false;
     openPrompt_.clear();
@@ -964,7 +972,7 @@ bool Supervisor::queueIntoTurn(const std::string& join, Millis now) {
         ++parts;
     }
     const std::uint64_t id = nextWritten_;
-    const Encoded line = encode(driver::Steer{state_.openTurn, id, joined, goal});
+    const Encoded line = encode(driver::Steer{state_.openTurn, id, joined, goal, true});
     if (!line.error.empty()) {
         return false;
     }
@@ -1090,6 +1098,18 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             out_.quota[window] = q->usedPercent;
         if (driverQuota_.size() < 16 || driverQuota_.contains(window))
             driverQuota_[window] = q->usedPercent;
+    } else if (const auto* su = std::get_if<SessionUsage>(&message)) {
+        if (su->contextUsed) sessionUsage_.contextUsed = su->contextUsed;
+        if (su->contextWindow) sessionUsage_.contextWindow = su->contextWindow;
+        if (su->inputTokens || su->outputTokens || su->cacheReadTokens || su->cacheWriteTokens) {
+            if (su->inputTokens) sessionUsage_.inputTokens = *su->inputTokens;
+            if (su->outputTokens) sessionUsage_.outputTokens = *su->outputTokens;
+            if (su->cacheReadTokens) sessionUsage_.cacheReadTokens = *su->cacheReadTokens;
+            if (su->cacheWriteTokens) sessionUsage_.cacheWriteTokens = *su->cacheWriteTokens;
+            sessionUsage_.hasTokens = true;
+            sawSessionUsageTokens_ = true;
+        }
+        if (su->sessionCostUsd) sessionUsage_.costUsd = su->sessionCostUsd;
     } else if (const Credential* c = std::get_if<Credential>(&message)) {
         out_.account = driverAccount_;
         // An API key the harness found is no login fault: signing in again cannot take it away, so the account is not
@@ -1294,6 +1314,14 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         }
         if (done->sessionCostUsd) {
             out_.sessionCostUsd = done->sessionCostUsd;
+            sessionUsage_.costUsd = done->sessionCostUsd;
+        }
+        if (done->usage && !sawSessionUsageTokens_) {
+            sessionUsage_.inputTokens += done->usage->input.value_or(0);
+            sessionUsage_.outputTokens += done->usage->output.value_or(0);
+            sessionUsage_.cacheReadTokens += done->usage->cacheRead.value_or(0);
+            sessionUsage_.cacheWriteTokens += done->usage->cacheWrite.value_or(0);
+            sessionUsage_.hasTokens = true;
         }
         // A turn answered with no error: the credits are back, and the bubble goes (OutOfCredits.tla Answered).
         if (done->outcome == Outcome::Ok && !turnErrored_) {
@@ -1494,7 +1522,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
     if (phase_ == Phase::Working && takes && !settled_ && untaken() < kMaxQueued) {
         const std::uint64_t id = nextWritten_;
         const Encoded line = followUp ? encode(FollowUp{state_.openTurn, id, text})
-                                      : encode(driver::Steer{state_.openTurn, id, text, goalCommand});
+                                      : encode(driver::Steer{state_.openTurn, id, text, goalCommand, person});
         if (!line.error.empty()) {
             effect(Effect::What::Notice, "A message to " + config_.name + " was not sent: " + sentence(line.error));
             return finish();
@@ -1765,6 +1793,14 @@ std::string Supervisor::brokeProtocol(const std::string& what) const {
 // The block still growing goes into the session. It goes on the block the last Reply cut, if one did (continuing_). A
 // `cut` leaves the block open: the text gathered after it goes on it, until the driver ends the block (a text-end, a
 // tool, the done) and a flush with no cut says so.
+Output Supervisor::flushOpen(Millis now) {
+    lastNow_ = now;
+    if (state_.openTurn != 0 && !gathered_.empty()) {
+        flush(true);
+    }
+    return finish();
+}
+
 void Supervisor::flush(bool cut) {
     if (!gathered_.empty()) {
         effect(Effect::What::Reply, std::move(gathered_), state_.openTurn);
@@ -1829,6 +1865,7 @@ void Supervisor::close(Millis now) {
     compactionCleared("its turn ended");
     state_.openTurn = 0;
     openPrompt_.clear();
+    sawSessionUsageTokens_ = false;
     clearContinuation();
     out_.durable = true;
     phase_ = Phase::Idle;

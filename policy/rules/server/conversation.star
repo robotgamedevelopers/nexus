@@ -176,6 +176,32 @@ def _agents_table(state):
     lines.append("| " + " | ".join(total) + " |")
     return "\n".join(lines)
 
+def _fmt_tok(n):
+    v = int(n)
+    for unit, suffix in [(1000000, "M"), (1000, "k")]:
+        if v >= unit:
+            t = (v * 10 + unit // 2) // unit
+            return ("%d%s" % (t // 10, suffix)) if t % 10 == 0 else ("%d.%d%s" % (t // 10, t % 10, suffix))
+    return str(v)
+
+def _session_usage_lines(su):
+    if not su:
+        return []
+    out = []
+    used, win = su.get("context_used"), su.get("context_window")
+    if used != None and win != None and int(win) > 0:
+        out.append("Context %s/%s (%d%%)" % (_fmt_tok(used), _fmt_tok(win), (int(used) * 100 + int(win) // 2) // int(win)))
+    elif used != None or (win != None and int(win) > 0):
+        out.append(("Context %s" if used != None else "Context window %s") % _fmt_tok(used if used != None else win))
+    if "input_tokens" in su and "output_tokens" in su:
+        cached = int(su.get("cached_tokens", 0))
+        cstr = " (%s cached)" % _fmt_tok(cached) if cached > 0 else ""
+        out.append("Tokens %s in%s, %s out" % (_fmt_tok(su["input_tokens"]), cstr, _fmt_tok(su["output_tokens"])))
+    if "cost_ten_thousandths" in su:
+        c = int(su["cost_ten_thousandths"])
+        out.append("Cost $0.00" if c == 0 else ("Cost $0.%04d" % c if c < 100 else "Cost $%d.%02d" % (c // 10000, (c % 10000 + 50) // 100)))
+    return out
+
 def _command(state, config):
     words = state["text"].split()
     if words and words[0].lower() in _PURCHASE_COMMANDS:
@@ -196,6 +222,7 @@ def _command(state, config):
     if cmd == "/usage":
         lines = ["**Usage**"]
         rows = [row for row in state.get("usage", []) if row["active"]]
+        su_lines = _session_usage_lines(state.get("session_usage"))
         if not rows:
             lines.append("No subscription bound")
         else:
@@ -219,16 +246,16 @@ def _command(state, config):
             labels = ([label for label in ["Weekly"] if label in windows] + sorted(models)) if rows[0]["harness"] == "claude" else sorted(windows)
             lines += [_text(label) + " " + windows[label] for label in labels]
             if not labels:
-                # Antigravity's ACP gives its tier and no quota (drivers/rpc backends.acp): it is said so, not
-                # left to read as a reading that has not come yet.
-                if rows[0]["harness"] == "antigravity":
-                    lines.append("Antigravity does not report usage")
-                elif state.get("usage_lookup"):
+                if state.get("usage_lookup"):
                     lines += _lookup_lines(state["usage_lookup"], rows[0]["harness"])
+                elif rows[0]["harness"] == "antigravity":
+                    if not su_lines:
+                        lines.append("Antigravity does not report usage")
                 else:
                     lines.append("Unavailable")
             if state.get("credits_available", False) and any([row["percent"] >= 100 for row in rows]):
                 lines.append("Using API Rate")
+        lines += su_lines
         return [{"op": "notice", "text": "\n".join(lines)}]
     if cmd == "/goal":
         text = state["text"].strip()[len(cmd):].strip()

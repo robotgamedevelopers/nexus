@@ -59,6 +59,7 @@ import { sprintTool, type SprintContext } from './sprint.js';
 import { houseTools, offerHouse, type HouseBinding, type HouseFields, type HouseServer } from './house.js';
 import { bskyTool, offerBsky, type BskyBinding, type BskyFields } from './bsky.js';
 import { mailTool, offerMail, type MailBinding, type MailFields } from './mail.js';
+import { offerSessionOpen, sessionOpenTool, type SessionOpenBinding, type SessionOpenFields } from './session-open.js';
 import { healthText, healthTool, type HealthBus, type MeterQuota, type MeterSnapshot, type MeterTokens } from './health.js';
 import { toolLinkNote, toolsBack } from './tool-link.js';
 import { runningReadout } from './slots.js';
@@ -127,7 +128,9 @@ export interface HarnessStart {
     house?: HouseBinding;               // nexus_source, nexus_rough_edge and nexus_asked (house.ts)
     bsky?: BskyBinding;                 // nexus_bsky (bsky.ts)
     mail?: MailBinding;                 // nexus_mail (mail.ts, roadmap t-v1-mail-min)
+    sessionOpen?: SessionOpenBinding;   // nexus_session_open
     askSecret: (account: string, what: string, why: string) => Promise<string>;
+    askVaultSecret?: (name: string) => Promise<string>;
     broker?: () => BrokerContext | undefined;   // nexus_github and nexus_ssh, for a walled AI (broker.ts)
     health?: () => Promise<string>;     // nexus_health's answer (health.ts, Driver.health)
 }
@@ -516,7 +519,7 @@ export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 export const kMcpServerTimeoutMs = kTimerMaxMs;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill, bsky?: BskyBinding, mail?: MailBinding): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill, bsky?: BskyBinding, mail?: MailBinding, askVaultSecret?: HarnessStart['askVaultSecret'], sessionOpen?: SessionOpenBinding): McpSdkServerConfigWithInstance {
     const mcp = createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
@@ -535,11 +538,12 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(ledger ? ledgerTools(ledger) : []),
             ...(fleetConfig ? [configTool(fleetConfig)] : []),
             ...(sprint ? [sprintTool(sprint)] : []),
-            ...(vault ? [vaultTool(vault), registryTool(vault)] : []),
+            ...(vault ? [vaultTool(vault, askVaultSecret), registryTool(vault)] : []),
             ...(roadmap ? [roadmapTool(roadmap, () => reserve?.()?.project)] : []),
             ...(house ? houseTools(house) : []),
             ...(bsky ? [bskyTool(bsky)] : []),
             ...(mail ? [mailTool(mail)] : []),
+            ...(sessionOpen ? [sessionOpenTool(sessionOpen)] : []),
             ...(health ? [healthTool(health)] : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
             tool(...served(kSecretToolName), async raw => {
@@ -551,6 +555,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
     if (house) offerHouse(mcp, house);
     if (bsky) offerBsky(mcp, bsky);
     if (mail) offerMail(mcp, mail);
+    if (sessionOpen) offerSessionOpen(mcp, sessionOpen);
     return mcp;
 }
 
@@ -570,7 +575,7 @@ function spillOf(cwd: string): Spill {
 export function nexusMcpServer(start: HarnessStart): McpSdkServerConfigWithInstance {
     return secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap,
         start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker, start.ledger, start.house, start.health,
-        spillOf(start.cwd), start.bsky, start.mail);
+        spillOf(start.cwd), start.bsky, start.mail, start.askVaultSecret, start.sessionOpen);
 }
 
 /** The AI's name in a bus grant (ai@address), or undefined with none. */
@@ -665,6 +670,8 @@ export class Driver {
     private bskyChanged: (() => void) | undefined;
     private mailFeature = false;
     private mailChanged: (() => void) | undefined;
+    private sessionOpenOffered = false;
+    private sessionOpenChanged: (() => void) | undefined;
     private secrets = false;                     // the server line named "secrets"
     private asks = 0;                            // the last ask-secret number minted
     private asking: { ask: number; resolve: (answer: string) => void } | undefined;
@@ -1041,6 +1048,16 @@ export class Driver {
         return this.request({kind: 'bsky', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields}, undefined, 35000);
     }
 
+    private async sessionOpenSend(generation: number, fields: SessionOpenFields) {
+        if (this.ended || generation !== this.generation)
+            return {receipt: '', error: 'Use this from a live nexus session; this one has ended.'};
+        if (!this.sessionOpenOffered)
+            return {receipt: '', error: 'This nexus server does not offer nexus_session_open.'};
+        if (!this.ready || this.lastTurn === 0 || this.open?.stopping === true)
+            return {receipt: '', error: 'Use this from a live nexus session, after its first prompt and not while it is being stopped.'};
+        return this.request({kind: 'session-open', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields}, undefined, 35000);
+    }
+
     /** Sends still waiting for their bus-result are answered `why`: the driver ended, or the harness was replaced. A
      * turn's end leaves them waiting, as the server answers every bus-send it reads. */
     private cancelMail(why: string): void {
@@ -1189,7 +1206,8 @@ export class Driver {
         this.replaced = new Promise<void>((resolve) => { this.replace = resolve; });
         const start: HarnessStart = { prompts: this.prompts, cwd: this.args.cwd, settingSources: this.args.settingSources,
             limited: this.args.limit === 'cwd', ...(this.args.writeDirs ? {writeDirs: this.args.writeDirs} : {}), keepsOut: [...(this.args.keepsOut ?? [])],
-            askSecret: (account, what, why) => this.askSecret(generation, account, what, why) };
+            askSecret: (account, what, why) => this.askSecret(generation, account, what, why),
+            askVaultSecret: (name) => this.askVaultSecret(generation, name) };
         start.queryBus = query => this.sendMail(generation, query);
         start.health = () => this.health(generation);
         start.ledger = ledger => this.sendMail(generation, {ledger});
@@ -1209,6 +1227,8 @@ export class Driver {
             call: (fields) => this.bskySend(generation, fields)};
         start.mail = {server: () => this.mailFeature, watch: (changed) => { this.mailChanged = changed; },
             call: (fields) => this.moxMailSend(generation, fields)};
+        start.sessionOpen = {offered: () => this.sessionOpenOffered, watch: (changed) => { this.sessionOpenChanged = changed; },
+            call: (fields) => this.sessionOpenSend(generation, fields)};
         if (this.args.noSandbox) start.noSandbox = true;
         // GitHub and ssh on the person's logins for every walled AI, as the RPC drivers give theirs (broker.ts); the
         // admin, unwalled, has gh and ssh themselves. Logged as the AI's bus name, else the server's tool principal.
@@ -1557,6 +1577,8 @@ export class Driver {
                     this.bskyChanged?.();
                     this.mailFeature = m.features.includes('mail');
                     this.mailChanged?.();
+                    this.sessionOpenOffered = m.features.includes('session-open');
+                    this.sessionOpenChanged?.();
                     if (this.secrets || this.nativeBus) {
                         this.record('server');
                     }
@@ -2439,6 +2461,35 @@ export class Driver {
             this.write({ kind: 'ask-secret', ask, account, what, why });
             this.record('ask');
         });
+    }
+
+    private async askVaultSecret(generation: number, name: string): Promise<string> {
+        if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u.test(name)) {
+            return 'refused: malformed (name must be 1 to 128 letters, digits or _, not starting with a digit)';
+        }
+        const t = this.current();
+        if (this.ended || !this.ready || generation !== this.generation || t === undefined) {
+            return 'cancelled';
+        }
+        if (t.stopping) {
+            this.record('ask-refused');
+            return 'cancelled';
+        }
+        if (!this.secrets) {
+            this.record('ask-refused');
+            return 'refused: no-client';
+        }
+        if (this.asking !== undefined) {
+            this.record('ask-refused');
+            return 'refused: busy';
+        }
+        const ask = ++this.asks;
+        const answer = await new Promise<string>((resolve) => {
+            this.asking = { ask, resolve };
+            this.write({ kind: 'ask-secret', ask, account: '', what: name, why: '', vault: true });
+            this.record('ask');
+        });
+        return answer === 'refused: cancelled' ? 'cancelled' : answer;
     }
 
     /**

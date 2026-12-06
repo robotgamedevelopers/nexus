@@ -1,5 +1,6 @@
 """Launch the Studio Antigravity harness with a private, file-backed Google login."""
 
+from datetime import datetime
 import errno
 import json
 import os
@@ -7,6 +8,8 @@ import re
 import secrets
 import stat
 import sys
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -264,6 +267,138 @@ def _grant(directory, *, seal=False):
             os.fchmod(fd, 0o600)
         os.fsync(fd)
         return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
+
+
+def _parse_iso_ts(value) -> int | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        ts = value / 1000.0 if value > 1e11 else float(value)
+        return int(ts) if 0 < ts <= 2**53 else None
+    if isinstance(value, str) and value.strip():
+        try:
+            ts = datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp()
+            return int(ts) if 0 < ts <= 2**53 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _read_grant_record(directory):
+    fd = os.open(_TOKEN, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_nlink != 1 or info.st_mode & 0o022 or not 0 < info.st_size <= _MAX_GRANT
+        ):
+            raise ValueError("Antigravity did not persist a private Google login.")
+        raw = stream.read(_MAX_GRANT + 1)
+        if len(raw) != info.st_size:
+            raise ValueError("Antigravity did not finish writing the Google login.")
+        record = json.loads(raw)
+        if isinstance(record, dict) and "token" in record:
+            record = record["token"]
+        if not isinstance(record, dict):
+            raise ValueError("Antigravity did not finish writing the Google login.")
+        token = record.get("access_token")
+        if not isinstance(token, str) or not token:
+            raise ValueError("Antigravity did not finish writing the Google login.")
+        return record
+
+
+def read_oauth_token(home: Path, *, now: float | None = None):
+    """Return (access_token, expired) from `home`/.gemini/antigravity-cli/antigravity-oauth-token, or (None, True)."""
+    try:
+        with _directory(Path(home), _VENDOR_DIR, create=False) as directory:
+            record = _read_grant_record(directory)
+    except (ValueError, UnicodeError, RecursionError, OSError):
+        return None, True
+    token = record["access_token"]
+    now_s = __import__("time").time() if now is None else now
+    expired = False
+    for key in ("expiry", "expires_at", "expiry_date"):
+        ts = _parse_iso_ts(record.get(key))
+        if ts is not None and ts <= now_s + 30:
+            expired = True
+            break
+    return token, expired
+
+
+class QuotaUnauthorized(Exception):
+    """Cloud Code rejected the Antigravity OAuth access token (expired or revoked)."""
+
+
+_CLOUDCODE_BASE = "https://cloudcode-pa.googleapis.com"
+
+
+def _cloudcode_post(path: str, token: str, payload: dict, *, timeout: float = 4.0) -> dict:
+    url = _CLOUDCODE_BASE + path
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": "antigravity",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        if err.code in (401, 403):
+            raise QuotaUnauthorized(f"HTTP {err.code}") from None
+        raise ValueError(f"Cloud Code request failed: HTTP {err.code}") from None
+
+
+def fetch_cloud_code_quota(access_token: str, *, post=None, timeout: float = 4.0) -> dict:
+    """Query Cloud Code loadCodeAssist + retrieveUserQuota using `access_token`."""
+    call = post or (lambda path, body: _cloudcode_post(path, access_token, body, timeout=timeout))
+    load = call(
+        "/v1internal:loadCodeAssist",
+        {"metadata": {"ideType": "IDE_UNSPECIFIED", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI"}},
+    )
+    if not isinstance(load, dict):
+        load = {}
+    project = load.get("cloudaicompanionProject")
+    if isinstance(project, dict):
+        project = project.get("id")
+    if not isinstance(project, str):
+        project = ""
+    tier = load.get("currentTier")
+    tier_id = tier.get("id") if isinstance(tier, dict) and isinstance(tier.get("id"), str) else ""
+    beyond = bool(tier_id and tier_id != "free-tier")
+    req_body = {"project": project} if project else {}
+    quota = call("/v1internal:retrieveUserQuota", req_body)
+    raw_buckets = quota.get("buckets") if isinstance(quota, dict) else None
+    if not isinstance(raw_buckets, list):
+        return {"tier": tier_id, "beyond": beyond, "reset_at": 0, "buckets": []}
+    by_model = {}
+    for entry in raw_buckets:
+        if not isinstance(entry, dict) or entry.get("disabled") is True:
+            continue
+        rem = entry.get("remainingFraction")
+        if type(rem) not in (int, float) or isinstance(rem, bool):
+            continue
+        frac = max(0.0, min(1.0, float(rem)))
+        used = max(0, min(100, round((1.0 - frac) * 100.0)))
+        model_id = entry.get("modelId")
+        model = model_id.strip() if isinstance(model_id, str) else ""
+        if " " in model or "\t" in model or "\n" in model:
+            model = "-".join(model.split())
+        reset_at = _parse_iso_ts(entry.get("resetTime")) or 0
+        prev = by_model.get(model)
+        if prev is None or (used, reset_at) > (prev["used_percent"], prev["reset_at"]):
+            by_model[model] = {
+                "minutes": 300,
+                "used_percent": used,
+                "reset_at": reset_at,
+                "model": model,
+            }
+    buckets = sorted(by_model.values(), key=lambda b: (-b["used_percent"], b["model"]))[:12]
+    max_reset = max((b["reset_at"] for b in buckets if b["used_percent"] >= 100 and b["reset_at"] > 0), default=0)
+    return {"tier": tier_id, "beyond": beyond, "reset_at": max_reset, "buckets": buckets}
 
 
 def _sync_grant_directories(home, directory):

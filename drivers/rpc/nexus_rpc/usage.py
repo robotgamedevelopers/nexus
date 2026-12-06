@@ -1,13 +1,14 @@
-"""Read Codex subscription windows for an enrolled slot without opening a thread or starting a turn.
+"""Read subscription quota windows for an enrolled slot without starting a turn.
 
-Prints five whole numbers: the weekly percentage used, -1 (Codex has no Fable window), the five-hour percentage used,
-1 when the account has credits past its included usage, and when a used-up window resets (Unix seconds, 0: none)."""
+Codex prints five whole numbers on line 1: weekly used %, -1, 5h used %, beyond (0|1), reset Unix seconds.
+Antigravity prints `-1 -1 -1 <beyond 0|1> <reset Unix seconds>` on line 1, plus `bucket <minutes> <used%> <model>` lines."""
 import argparse
 import asyncio
 from pathlib import Path
 import sys
 
-from .account_runtime import enrolled, home_for, process_env
+from .account_runtime import enrolled, home_for, process_env, walled
+from .antigravity_account import QuotaUnauthorized, chat_command, fetch_cloud_code_quota, read_oauth_token
 from .backends import Failure, subscription
 from .codex_account import matches_personal, personal_email
 from .driver import Rpc
@@ -44,8 +45,6 @@ async def windows(binary, account):
                 used = row.get("usedPercent")
                 if type(used) is int and 0 <= used <= 100:
                     values[row.get("windowDurationMins")] = used
-                    # A window used up says when it resets (RateLimitWindow resetsAt, Unix seconds): the latest of
-                    # them is when the credits come back, as the driver reads it (backends.codex_quota).
                     at = row.get("resetsAt")
                     if used >= 100 and type(at) is int and 0 < at <= 2**53 and at > resets:
                         resets = at
@@ -58,17 +57,81 @@ async def windows(binary, account):
         await proc.wait()
 
 
+async def _refresh_antigravity_token(binary: Path, home: Path):
+    room = home / "room"
+    env = process_env("antigravity", home)
+    command = await asyncio.to_thread(chat_command, binary, home, str(room))
+    proc = await asyncio.create_subprocess_exec(
+        *walled(command, env), cwd=room, env=env,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        limit=1 << 20)
+    try:
+        rpc = Rpc(proc)
+        await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+        await rpc.call("session/new", {"cwd": str(room), "mcpServers": []})
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+
+
+async def antigravity_windows(binary: Path | None, account: str):
+    home = home_for("antigravity", account)
+    if not enrolled(home, "antigravity"):
+        raise ValueError("Slot is signed out.")
+    token, expired = read_oauth_token(home)
+    if (not token or expired) and binary is not None:
+        await _refresh_antigravity_token(binary, home)
+        token, expired = read_oauth_token(home)
+    if not token:
+        raise ValueError("Antigravity login token unavailable.")
+    try:
+        return await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=5.0)
+    except QuotaUnauthorized:
+        if binary is None:
+            raise
+        await _refresh_antigravity_token(binary, home)
+        token, _ = read_oauth_token(home)
+        if not token:
+            raise
+        return await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=5.0)
+
+
+def format_antigravity_usage(info: dict) -> list[str]:
+    buckets = info.get("buckets") or []
+    beyond = int(bool(info.get("beyond")))
+    reset_at = int(info.get("reset_at") or 0)
+    short = -1
+    lines = []
+    for b in buckets:
+        model = b.get("model") or ""
+        if not model and short < 0:
+            short = int(b["used_percent"])
+        else:
+            lines.append(f"bucket {int(b['minutes'])} {int(b['used_percent'])}" + (f" {model}" if model else ""))
+    header = f"-1 -1 {short} {beyond} {reset_at}"
+    return [header, *lines]
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--provider", choices=("codex", "antigravity"), default="codex")
+    parser.add_argument("--binary", required=False, type=Path)
     parser.add_argument("--account", required=True)
     args = parser.parse_args()
-    if not args.binary.is_absolute():
+    if args.binary is not None and not args.binary.is_absolute():
+        return 1
+    if args.provider == "codex" and args.binary is None:
         return 1
     try:
+        if args.provider == "antigravity":
+            info = asyncio.run(asyncio.wait_for(antigravity_windows(args.binary, args.account), timeout=9))
+            for line in format_antigravity_usage(info):
+                print(line)
+            return 0
         print(*asyncio.run(asyncio.wait_for(windows(args.binary, args.account), timeout=9)))
         return 0
-    except (OSError, ValueError, Failure, KeyError, TypeError, TimeoutError, EOFError):
+    except (OSError, ValueError, Failure, KeyError, TypeError, TimeoutError, EOFError, QuotaUnauthorized):
         return 1
 
 

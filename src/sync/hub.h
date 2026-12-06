@@ -302,6 +302,11 @@ public:
     virtual std::string aiInfo(const std::string&) const { return {}; }
     virtual std::string catalog(const SessionInfo&) const { return {}; }
     virtual std::vector<SessionChange> stop(SessionId id) = 0;
+    // Seals uncommitted streaming AI text before a mid-turn notice/command commits so the notice renders below it.
+    virtual std::vector<SessionChange> flushGrowing(SessionId id) {
+        (void)id;
+        return {};
+    }
     // The changes an empty Enter makes when the server policy takes the queue (ActionKind::TakeQueue): the open turn
     // stopped as by stop(), and the queued prompts, joined by `join`, the next turn's one prompt. None for a responder
     // that runs no turns.
@@ -636,6 +641,7 @@ public:
     // (false). `continues`: it goes on the block of the AI entry before it (SessionEntry::continues). `peer`: it is peer
     // talk (SessionEntry::peer). Returns true when the state changed.
     bool setOpen(SessionId id, const std::string& text, bool continues = false, bool peer = false);
+    void setSessionUsage(SessionId id, const SessionUsage& usage);
 
     // What the AI of session `id` is doing now (sync/sessions.h Activity), as its Responder works it out: in memory
     // only, Idle until set. A session the store does not hold has none (false). Returns true when the state changed.
@@ -923,6 +929,11 @@ public:
     // no-client) with its answer to the asker. False, with why, when the store did not take the id.
     bool askSecret(const SecretAsker& asker, const std::string& account, const std::string& what,
                    const std::string& why, std::string* refused = nullptr);
+    // Like askSecret(), for storing a named entry in vault/<asker.name>/<account> using the session's active account.
+    bool askVaultSecret(const SecretAsker& asker, const std::string& name, std::string* refused = nullptr);
+    // Open a new named secondary session for the calling AI of `originId` inheriting its defaults and starting `brief`.
+    bool openNamedSession(SessionId originId, const std::string& rawName, const std::string& rawBrief,
+                          std::string* receipt, std::string* refused);
     // Every open request past its deadline is refused (timeout).
     void expireSecrets();
     // When expireSecrets() next has something to do (by the clock given to secretsWith), or none.
@@ -1045,9 +1056,16 @@ private:
     bool createSession(const Action& action, std::string* why, const std::string& client, bool requireDefault = false);
     bool closeSession(const Action& action, std::string* why, const std::string& client);
     bool loadSession(const Action& action, std::string* why, const std::string& client);
-    bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client);
+    bool prepareSessionInfo(const std::string& aiName, const SessionInfo* source, bool requireDefault,
+                            SessionInfo& info, std::string* why);
+    bool enqueueSecretAsk(const SecretAsker& asker, const std::string& account, const std::string& what,
+                          const std::string& why, bool vault, std::string* refused);
+    bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client,
+              SessionId* createdId = nullptr);
     // `notes`: friend notes that ride on this prompt when it starts a turn (Hub::apply, a person's prompt), given once
     // it is committed.
+    bool commitNoticeOrdered(SessionId id, const StoredSession& session, std::vector<SessionChange>& notices,
+                             const std::string& client, std::uint64_t num, std::string* why);
     bool applyMessage(const Action& input, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder = false,
                       const std::vector<std::string>& notes = {});
     bool takeQueueAction(const Action& action, const StoredSession& session, std::string* why, const std::string& client);
@@ -1148,6 +1166,7 @@ private:
     bool needsVerifiedLogin(const accounts::Account& account);
     struct QuotaSample { unsigned percent; std::uint64_t observedMs; };
     std::map<std::string, std::map<std::pair<unsigned, std::string>, QuotaSample>> quota_;
+    std::map<SessionId, SessionUsage> sessionUsage_;
     std::set<std::string> creditsAvailable_;
     std::set<std::string> prompted_;
     CreditChecks checks_;                    // each account's credits as known, each session's bubble from it

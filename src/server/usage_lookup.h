@@ -40,7 +40,7 @@ inline UsageLookupOutcome usageLookupOutcome(const CommandResult& r) {
     if (r.code != 0) return {std::nullopt, {LookupEnd::Failed, r.code, {}}};
     auto reading = sync::readUsage(r.out);
     if (!reading) return {std::nullopt, {LookupEnd::Unreadable, 0, {}}};
-    const bool nothing = reading->weekly < 0 && reading->fable < 0 && reading->shortWindow < 0;
+    const bool nothing = reading->weekly < 0 && reading->fable < 0 && reading->shortWindow < 0 && reading->buckets.empty();
     return {reading, {nothing ? LookupEnd::ReadNothing : LookupEnd::Read, 0, {}}};
 }
 
@@ -99,8 +99,13 @@ inline std::string usageLookupLogLine(const std::string& account, const UsageLoo
     case LookupEnd::Read: {
         const auto& u = *outcome.reading;
         const auto pct = [](int v) { return v < 0 ? std::string("-") : std::to_string(v) + "%"; };
-        how = "read: weekly " + pct(u.weekly) + " used, Fable " + pct(u.fable) + ", short window " +
-            pct(u.shortWindow) + (u.beyond ? ", extra usage on" : "");
+        if (u.weekly < 0 && u.fable < 0 && u.shortWindow < 0 && !u.buckets.empty()) {
+            how = "read: " + std::to_string(u.buckets.size()) + " model quota bucket(s)" +
+                (u.beyond ? ", extra usage on" : "");
+        } else {
+            how = "read: weekly " + pct(u.weekly) + " used, Fable " + pct(u.fable) + ", short window " +
+                pct(u.shortWindow) + (u.beyond ? ", extra usage on" : "");
+        }
         break;
     }
     case LookupEnd::ReadNothing: how = "answered with no usage window"; break;

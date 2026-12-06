@@ -166,7 +166,7 @@ struct Board {
 };
 
 // The request a secret dialog shows (docs/secrets.md): never a value.
-enum class VaultPage { None, Waiting, Names, Read, Write, Message };
+enum class VaultPage { None, Waiting, Saving, Names, Read, Write, Message };
 
 struct SecretAsk {
     std::uint64_t id = 0;       // the request's id: a new one opens the dialog afresh
@@ -1102,7 +1102,6 @@ struct View {
     std::size_t vaultSelection = 0;
     PrLayoutNode secretField = kPrLayoutNodeNone;   // its field, as the last round built it
     bool stillModalOutline = false;             // the modal outline held lit (--ask-code's screenshot), never pulsing
-    bool secretPasted = false;                  // a paste went to its field this round: it gives itself (askCard)
     // Every text field the last round built (the prompt, the find bar's, a dialog's, a native tab's text area), so that a
     // key for the focused one is read as mac mode has it (FrameHost::editKeyTaken). A field that edits a value has no
     // PrTextEditView, so prUiTextEditView cannot tell it from any other focused node.

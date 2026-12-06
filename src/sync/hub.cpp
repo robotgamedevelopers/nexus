@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <chrono>
 #include <cstdio>
 #include <deque>
@@ -519,45 +520,13 @@ bool Hub::createSession(const Action& action, std::string* why, const std::strin
             }
         }
     }
-    SessionInfo info = responder_ != nullptr ? responder_->defaults(action.aiName)
-                                             : SessionInfo{action.aiName, kDefaultHarness, {}, {}, {}};
-    info.aiName = action.aiName;
-    const auto* f = accounts_ ? accounts_->aiNamed(action.aiName) : nullptr;
     const auto* from = action.kind == ActionKind::Create && action.session ? store_.find(action.session) : nullptr;
     if (action.kind == ActionKind::Create && action.session && !from)
         return counted(action, "no session " + std::to_string(action.session) + " to copy", why, client);
-    const SessionInfo defaults = info;
+    SessionInfo info;
     std::string error;
-    const auto pool = subscriptionsFor(info.aiName);
-    if (!policy::newSession(application_, bundlePath_(), defaults, from ? &from->info : nullptr, f,
-                            bool(accounts_), pool.size() > 1, info, error))
-        return counted(action, "New session application: " + error, why, client);
-    info.goal.clear();
-    info.goalNextMs = 0;
-    // A new session has no name of its own yet: none is copied from the session it copies (sessionName).
-    info.name.clear();
-    info.harnessName.clear();
-    info.promptName.clear();
-    if (requireDefault && !onDefaultInstance(info.instance, f))
-        return counted(action, "The new session policy must select the recipient's default instance for bus delivery.", why, client);
-    if (info.autoAccount) {
-        if (pool.size() < 2)
-            return counted(action, "Automatic account selection needs two linked subscriptions.", why, client);
-        if (!from || from->info.aiName != info.aiName || !from->info.autoAccount ||
-                !usable(info.account) || std::find(pool.begin(), pool.end(), info.account) == pool.end())
-            info.account = firstAutoAccount(pool);
-    }
-    if (info.model.size() > limits_.setting || info.effort.size() > limits_.setting ||
-            !printable(info.model) || !printable(info.effort) ||
-            (accounts_ && !info.account.empty() && !accounts_->linked(action.aiName, info.account)) ||
-            (accounts_ && !info.instance.empty() && (!f || !f->instance(info.instance))) ||
-            (!accounts_ && info.account != defaults.account && (!from || info.account != from->info.account)) ||
-            (!accounts_ && info.instance != defaults.instance &&
-                (!from || from->info.aiName != info.aiName || info.instance != from->info.instance)))
-        return counted(action, "New session application: choose an available account and instance and "
-            "printable model and effort within the setting limit", why, client);
-    if (accounts_)
-        info.harness = harnessOf(info.account, info.harness);
+    if (!prepareSessionInfo(action.aiName, from ? &from->info : nullptr, requireDefault, info, &error))
+        return counted(action, error, why, client);
     return make(action, info, why, client);
 }
 
@@ -627,6 +596,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     logQuiet(id, ai, archive ? "archived; the server keeps it, its transcript included" :
                                "closed; its transcript is kept on the server, its place free for a new session");
     open_.erase(id);
+    sessionUsage_.erase(id);
     activity_.erase(id);
     turnOpen_.erase(id);
     driverRestarted_.erase(id);
@@ -1981,6 +1951,42 @@ std::string Hub::returnedLine(const std::string& to) {
            "still wanted.";
 }
 
+bool Hub::commitNoticeOrdered(SessionId id, const StoredSession& session, std::vector<SessionChange>& notices,
+                              const std::string& client, std::uint64_t num, std::string* why) {
+    const bool hasEntry = std::any_of(notices.begin(), notices.end(), [](const SessionChange& c) {
+        return c.entry != nullptr;
+    });
+    std::vector<SessionChange> combined;
+    bool usedResponder = false;
+    bool clearedOpen = false;
+    if (hasEntry) {
+        if (responder_ != nullptr && session.driver.openTurn != 0) {
+            combined = responder_->flushGrowing(id);
+            usedResponder = !combined.empty();
+        }
+        if (combined.empty()) {
+            if (auto it = open_.find(id); it != open_.end() && it->second && !it->second->text.empty()) {
+                auto sealed = std::make_shared<SessionEntry>(*it->second);
+                sealed->closed = true;
+                combined.push_back(SessionChange{std::move(sealed), {}});
+                clearedOpen = true;
+            }
+        }
+    }
+    combined.insert(combined.end(), std::make_move_iterator(notices.begin()), std::make_move_iterator(notices.end()));
+    if (combined.empty() && client.empty()) {
+        return true;
+    }
+    std::string failed;
+    const bool ok = store_.commit(combined.empty() ? 0 : id, combined, client, num, &failed);
+    if (ok && clearedOpen) open_.erase(id);
+    if (usedResponder) responder_->sent(id, ok);
+    if (!ok && why != nullptr) {
+        *why = "session " + std::to_string(id) + ": the action was not applied: " + failed;
+    }
+    return ok;
+}
+
 bool Hub::applyMessage(const Action& action, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder,
                        const std::vector<std::string>& notes) {
     std::string failed;
@@ -2038,7 +2044,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 const bool flying = signedIn && checks_.ask(row->name, creditsNow());
                 // What /usage says of the lookup when it has no reading to show (never a bare "Unavailable" for an
                 // account that has one: Glenn, 2026-12-05). Grok, Muse and Antigravity have none.
-                if (row->provider == "claude" || row->provider == "codex") {
+                if (row->provider == "claude" || row->provider == "codex" || row->provider == "antigravity") {
                     policy::UsageLookupState lookup;
                     lookup.limitSeconds = kUsageLookupSeconds;
                     if (!signedIn) {
@@ -2063,6 +2069,20 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         state.usage.push_back({row->provider, row->name, int(window.first), int(value.percent),
                             (std::max(now, value.observedMs) - value.observedMs) / 60000, window.second, true});
                 }
+            }
+        }
+        if (usageCommand) {
+            if (const auto su = sessionUsage_.find(action.session); su != sessionUsage_.end() && !su->second.empty()) {
+                policy::MessageState::SessionUsageInfo info;
+                info.contextUsed = su->second.contextUsed;
+                info.contextWindow = su->second.contextWindow;
+                info.inputTokens = su->second.inputTokens;
+                info.outputTokens = su->second.outputTokens;
+                info.cachedTokens = su->second.cacheReadTokens + su->second.cacheWriteTokens;
+                info.hasTokens = su->second.hasTokens;
+                if (su->second.costUsd)
+                    info.costTenThousandths = static_cast<std::uint64_t>(std::llround(*su->second.costUsd * 10000.0));
+                state.sessionUsage = std::move(info);
             }
         }
         if (responder_ && text->find("/info") != std::string::npos) state.aiInfo = responder_->aiInfo(session.info.aiName);
@@ -2106,8 +2126,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             // line saying the name: "i don't want to see shit like that.").
             if (plan.delivery == policy::Delivery::UpdateHarness) {
                 const auto info = session.info;
-                if (!commit({{answer(harnessUpdateRequest_ ? "Requesting a refresh for all harnesses."
-                                                           : "Harness updates are unavailable on this server."), {}}}))
+                std::vector<SessionChange> upd{{answer(harnessUpdateRequest_ ? "Requesting a refresh for all harnesses."
+                                                                             : "Harness updates are unavailable on this server."), {}}};
+                if (!commitNoticeOrdered(action.session, session, upd, client, action.num, why))
                     return false;
                 if (harnessUpdateRequest_) harnessUpdateRequest_(action.session, info);
                 refresh(action.session);
@@ -2145,7 +2166,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                         plan.text ? "goal_stopped" : "goal_status", {{"goal", session.info.goal}});
                     if (!notice.empty()) changes.push_back({answer(notice), {}});   // the policy may stay silent
                     const auto had = session.info.goal.size();     // read before the commit, which can replace `session`
-                    const bool ok = commit(changes);
+                    const bool ok = commitNoticeOrdered(action.session, session, changes, client, action.num, why);
                     if (ok && plan.text && had) logGoal("stopped", action.session, ai, had);
                     if (ok) refresh(action.session);
                     return ok;
@@ -2218,7 +2239,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 }
             }
             if (refused.empty() && (plan.delivery == policy::Delivery::None || plan.delivery == policy::Delivery::Native)) {
-                if (!commit(notices))
+                if (!commitNoticeOrdered(action.session, session, notices, client, action.num, why))
                     return false;
                 refresh(action.session);
                 return true;
@@ -2253,7 +2274,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         if (!goalReminder) notices.clear();
         // Why the person's own command or prompt was not taken answers it (a goal's reminder is no act of theirs).
         notices.push_back({goalReminder ? entry(EntryKind::Notice, refused) : answer(refused), {}});
-        if (!commit(notices)) {
+        if (!commitNoticeOrdered(action.session, session, notices, client, action.num, why)) {
             return false;
         }
         refresh(action.session);
@@ -2451,7 +2472,125 @@ bool Hub::serveGoals() {
 }
 
 // A new session, with the next id, in one step with the client's counter.
-bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client) {
+namespace {
+bool normalizeOpenedSessionName(std::string_view raw, std::string* out, std::string* why) {
+    while (!raw.empty() && raw.front() == ' ') raw.remove_prefix(1);
+    while (!raw.empty() && raw.back() == ' ') raw.remove_suffix(1);
+    if (raw.empty() || raw.size() > 64) {
+        if (why) *why = "Session name must be 1 to 64 UTF-8 bytes after trimming.";
+        return false;
+    }
+    if (!isSecretWhy(raw)) {
+        if (why) *why = "Session name must be valid single-line UTF-8 with no control, bidirectional or zero-width characters.";
+        return false;
+    }
+    std::string normalized;
+    normalized.reserve(raw.size());
+    for (unsigned char c : raw) {
+        normalized.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+    }
+    *out = std::move(normalized);
+    return true;
+}
+} // namespace
+
+bool Hub::prepareSessionInfo(const std::string& aiName, const SessionInfo* source, bool requireDefault,
+                             SessionInfo& info, std::string* why) {
+    info = responder_ != nullptr ? responder_->defaults(aiName)
+                                 : SessionInfo{aiName, kDefaultHarness, {}, {}, {}};
+    info.aiName = aiName;
+    const auto* f = accounts_ ? accounts_->aiNamed(aiName) : nullptr;
+    const SessionInfo defaults = info;
+    std::string error;
+    const auto pool = subscriptionsFor(info.aiName);
+    if (!policy::newSession(application_, bundlePath_(), defaults, source, f,
+                            bool(accounts_), pool.size() > 1, info, error)) {
+        if (why) *why = "New session application: " + error;
+        return false;
+    }
+    info.goal.clear();
+    info.goalNextMs = 0;
+    // A new session has no name of its own yet: none is copied from the session it copies (sessionName).
+    info.name.clear();
+    info.harnessName.clear();
+    info.promptName.clear();
+    if (requireDefault && !onDefaultInstance(info.instance, f)) {
+        if (why) *why = "The new session policy must select the recipient's default instance for bus delivery.";
+        return false;
+    }
+    if (info.autoAccount) {
+        if (pool.size() < 2) {
+            if (why) *why = "Automatic account selection needs two linked subscriptions.";
+            return false;
+        }
+        if (!source || source->aiName != info.aiName || !source->autoAccount ||
+                !usable(info.account) || std::find(pool.begin(), pool.end(), info.account) == pool.end())
+            info.account = firstAutoAccount(pool);
+    }
+    if (info.model.size() > limits_.setting || info.effort.size() > limits_.setting ||
+            !printable(info.model) || !printable(info.effort) ||
+            (accounts_ && !info.account.empty() && !accounts_->linked(aiName, info.account)) ||
+            (accounts_ && !info.instance.empty() && (!f || !f->instance(info.instance))) ||
+            (!accounts_ && info.account != defaults.account && (!source || info.account != source->account)) ||
+            (!accounts_ && info.instance != defaults.instance &&
+                (!source || source->aiName != info.aiName || info.instance != source->instance))) {
+        if (why) *why = "New session application: choose an available account and instance and "
+            "printable model and effort within the setting limit";
+        return false;
+    }
+    if (accounts_)
+        info.harness = harnessOf(info.account, info.harness);
+    return true;
+}
+
+bool Hub::openNamedSession(SessionId originId, const std::string& rawName, const std::string& rawBrief,
+                           std::string* receipt, std::string* refused) {
+    const auto fail = [&](std::string msg) {
+        if (refused) *refused = std::move(msg);
+        return false;
+    };
+    if (originId == 0 || store_.closed(originId)) return fail("Origin session is closed or unknown.");
+    const StoredSession* origin = store_.find(originId);
+    if (!origin) return fail("Origin session not found.");
+    const std::string aiName = origin->info.aiName;
+    if (aiName.empty() || aiName == kPrimaryChat)
+        return fail("Only a named AI session can open another named session.");
+    std::string cleanName;
+    std::string nameWhy;
+    if (!normalizeOpenedSessionName(rawName, &cleanName, &nameWhy)) return fail(nameWhy);
+    std::string_view briefView(rawBrief);
+    while (!briefView.empty() && (briefView.front() == ' ' || briefView.front() == '\t' || briefView.front() == '\r' || briefView.front() == '\n')) briefView.remove_prefix(1);
+    while (!briefView.empty() && (briefView.back() == ' ' || briefView.back() == '\t' || briefView.back() == '\r' || briefView.back() == '\n')) briefView.remove_suffix(1);
+    if (briefView.empty() || !codec::tableText(briefView) || briefView.find('\0') != std::string_view::npos)
+        return fail("Brief must be non-empty UTF-8 text without NUL bytes.");
+    const std::string prompt = "[Opened from session " + std::to_string(originId) + " as \"" + cleanName + "\"]\n" +
+                               std::string(briefView);
+    if (prompt.size() > limits_.text)
+        return fail("Brief exceeds the maximum session prompt length.");
+    if (store_.size() >= limits_.sessions)
+        return fail("nexus keeps at most " + std::to_string(limits_.sessions) + " sessions open; close one first.");
+    const SessionInfo sourceInfo = origin->info;
+    SessionInfo info;
+    std::string infoWhy;
+    if (!prepareSessionInfo(aiName, &sourceInfo, false, info, &infoWhy)) return fail(infoWhy);
+    info.name = cleanName;
+    SessionId createdId = 0;
+    std::string makeWhy;
+    if (!make(Action{0, ActionKind::Create, originId, aiName, {}, {}}, info, &makeWhy, std::string(), &createdId)) {
+        return fail(makeWhy.empty() ? "Could not open session." : makeWhy);
+    }
+    const StoredSession* created = store_.find(createdId);
+    if (!created) return fail("Created session disappeared before its brief was sent.");
+    std::string sendWhy;
+    if (!applyMessage(Action{0, ActionKind::Send, createdId, {}, prompt, {}}, *created, &sendWhy, std::string())) {
+        return fail(sendWhy.empty() ? "Opened session could not start its opening brief." : sendWhy);
+    }
+    if (receipt) *receipt = "opened session " + std::to_string(createdId) + " (\"" + cleanName + "\")";
+    return true;
+}
+
+bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client,
+               SessionId* createdId) {
     if (store_.size() >= limits_.sessions) {
         return counted(action, "no session made for " + action.aiName + ": the server holds " +
             std::to_string(limits_.sessions) + " sessions, its limit", why, client);
@@ -2466,6 +2605,7 @@ bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, 
         }
         return false;
     }
+    if (createdId != nullptr) *createdId = id;
     refresh(id);
     if (responder_ != nullptr) {
         responder_->made(id);
@@ -2573,12 +2713,8 @@ bool Hub::set(const Action& action, std::string* why, const std::string& client,
     }
     // A typed /model or /effort that takes prints nothing in the transcript, a change or a no-op (Glenn, 2026-11-30: "I
     // don't want the model change stuff printing"); it goes in the server's log below. A refusal still answers, above.
-    std::string failed;
     if ((!changes.empty() || !client.empty()) &&
-            !store_.commit(changes.empty() ? 0 : action.session, changes, client, action.num, &failed)) {
-        if (why != nullptr) {
-            *why = "session " + std::to_string(action.session) + ": the action was not applied: " + failed;
-        }
+            !commitNoticeOrdered(action.session, *session, changes, client, action.num, why)) {
         return false;
     }
     if (!refused.empty()) {
@@ -2706,6 +2842,11 @@ std::string Hub::lastReply(SessionId id) const {
 // The policy's long turn (server.star decide "long_turn_seconds", config.json attention.long_turn_seconds); 0: none.
 std::uint64_t Hub::longTurnMs() const {
     return std::uint64_t(policy::longTurnSeconds(application_, bundlePath_())) * 1000;
+}
+
+void Hub::setSessionUsage(SessionId id, const SessionUsage& usage) {
+    if (usage.empty()) sessionUsage_.erase(id);
+    else sessionUsage_[id] = usage;
 }
 
 bool Hub::setOpen(SessionId id, const std::string& text, bool continues, bool peer) {
@@ -3262,7 +3403,7 @@ void Hub::reportQuota(const std::string& account, unsigned minutes, unsigned per
 bool Hub::lookable(const std::string& account) const {
     const auto* row = accounts_ ? accounts_->account(account) : nullptr;
     return row && row->billing == accounts::Billing::Subscription && signedIn_.contains(account) &&
-        (row->requiresVerifiedEmail() || row->provider == "codex");
+        (row->requiresVerifiedEmail() || row->provider == "codex" || row->provider == "antigravity");
 }
 
 std::uint64_t Hub::creditsNow() {
@@ -3284,14 +3425,20 @@ bool Hub::usageLooked(const std::string& account, const std::optional<UsageReadi
     std::uint64_t resetAt = 0;
     if (reading && lookable(account)) {
         const bool codex = row->provider == "codex";
-        setVerifiedQuota(account, reading->weekly, reading->fable, reading->shortWindow, codex && reading->beyond);
+        const bool agy = row->provider == "antigravity";
+        setVerifiedQuota(account, reading->weekly, reading->fable, reading->shortWindow,
+                         (codex || agy) && reading->beyond);
+        for (const auto& bucket : reading->buckets) {
+            if (bucket.usedPercent <= 100) reportQuota(account, bucket.minutes, bucket.usedPercent, bucket.model);
+        }
         const auto read = [](int value) { return value >= 0 && value <= 100; };
-        const bool any = read(reading->weekly) || read(reading->shortWindow);
-        // Out is the account's own windows used up: the weekly one or the short one. A Fable-only limit is a model
-        // limit, never out of credits. Past its included usage, a Codex account with credits still runs; a Claude
-        // account with extra usage may or may not, so nothing is claimed of it.
+        const bool anyBucket = !reading->buckets.empty();
+        const bool allBucketsOut = anyBucket && std::all_of(reading->buckets.begin(), reading->buckets.end(),
+            [](const QuotaBucket& b) { return b.usedPercent >= 100; });
+        const bool any = read(reading->weekly) || read(reading->shortWindow) || anyBucket;
         const bool used = (read(reading->weekly) && reading->weekly >= 100) ||
-            (read(reading->shortWindow) && reading->shortWindow >= 100);
+            (read(reading->shortWindow) && reading->shortWindow >= 100) ||
+            (agy && !read(reading->weekly) && !read(reading->shortWindow) && allBucketsOut);
         if (used && reading->beyond) verdict = codex ? CreditVerdict::Available : CreditVerdict::Unknown;
         else if (used) verdict = CreditVerdict::Out;
         else if (any) verdict = CreditVerdict::Available;
@@ -4169,6 +4316,42 @@ bool Hub::askSecret(const SecretAsker& asker, const std::string& account, const 
         return refuse("an ask's reason is one line of at most " + std::to_string(kSecretWhyBytes) + " bytes of UTF-8 "
                       "text, with no control, bidirectional or zero-width characters");
     }
+    return enqueueSecretAsk(asker, account, what, why, false, refused);
+}
+
+bool Hub::askVaultSecret(const SecretAsker& asker, const std::string& name, std::string* refused) {
+    auto refuse = [&](const std::string& text) {
+        if (refused != nullptr) *refused = text;
+        return false;
+    };
+    if (secretKeeper_ == nullptr) return refuse("this server takes no secrets");
+    if (!isVaultSecretName(name)) return refuse("the secret name must be 1 to 128 letters, digits or _, not starting with a digit");
+    const StoredSession* s = asker.session ? store_.find(asker.session) : nullptr;
+    if (s == nullptr || s->info.aiName.empty()) return refuse("unknown session for vault ask");
+    if (!secretKeeper_->supportsVault()) {
+        secretEffects(desk_.refuseAtOnce(asker, s->info.account, name, "vault storage is unavailable on this server"));
+        return true;
+    }
+    if (s->info.account.empty()) {
+        secretEffects(desk_.refuseAtOnce(asker, std::string(), name,
+            "no account is selected for this session; bind an account to use its vault"));
+        return true;
+    }
+    if (accounts_ && !accounts_->linked(s->info.aiName, s->info.account)) {
+        secretEffects(desk_.refuseAtOnce(asker, s->info.account, name,
+            "the account " + s->info.account + " is not linked to " + s->info.aiName + " in ais.json"));
+        return true;
+    }
+    const std::string why = "Enter value for " + name + " (" + s->info.account + ")";
+    return enqueueSecretAsk(asker, s->info.account, name, why, true, refused);
+}
+
+bool Hub::enqueueSecretAsk(const SecretAsker& asker, const std::string& account, const std::string& what,
+                           const std::string& why, bool vault, std::string* refused) {
+    auto refuse = [&](const std::string& text) {
+        if (refused != nullptr) *refused = text;
+        return false;
+    };
     // One open ask per asker, and a few a minute: refused busy at once, before a request is made or an id minted.
     if (asker.session != 0) {
         const std::uint64_t now = clock_ ? clock_() : 0;
@@ -4191,7 +4374,10 @@ bool Hub::askSecret(const SecretAsker& asker, const std::string& account, const 
     if (!store_.commit(0, {}, kSecretIdsClient, id, &failed)) {
         return refuse("the request's id was not kept: " + failed);
     }
-    secretEffects(desk_.ask(id, asker, account, what, why, takers_ ? takers_() : false, clock_ ? clock_() : 0));
+    const bool takers = takers_ ? takers_() : false;
+    const std::uint64_t now = clock_ ? clock_() : 0;
+    secretEffects(vault ? desk_.askVault(id, asker, account, what, why, takers, now)
+                        : desk_.ask(id, asker, account, what, why, takers, now));
     return true;
 }
 
