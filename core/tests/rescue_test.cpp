@@ -262,6 +262,10 @@ void test_zero_steady_state_allocs() {
     interface::Input arrow{};
     arrow.kind = interface::InputKind::key_down;
     arrow.key_sym = 0xFF51u;
+    interface::Input big_paste{};
+    big_paste.kind = interface::InputKind::text;
+    big_paste.text.assign(96, 'P');
+    std::uint8_t small_pty[16]{};
     InputResult ir{};
 
     g_alloc_count = 0;
@@ -271,6 +275,11 @@ void test_zero_steady_state_allocs() {
     for (int i = 0; i < 200; ++i) sess.feed_pty(reinterpret_cast<const std::uint8_t*>("AAAAAAAA"), 8);
     sess.feed_pty(reinterpret_cast<const std::uint8_t*>("\x07"), 1);
     (void)sess.on_input(arrow, chord, pty_out, sizeof(pty_out), ir);
+    std::size_t off = 0;
+    do {
+        (void)sess.on_input(big_paste, chord, small_pty, sizeof(small_pty), ir, off);
+        off += ir.text_consumed;
+    } while (!ir.consumed);
     (void)encode_paste(reinterpret_cast<const std::uint8_t*>("logs"), 4, true, pty_out, sizeof(pty_out));
     sess.scroll_view(3);
     BannerInfo bi = banner_from_snapshot(snap, 3);
@@ -282,11 +291,151 @@ void test_zero_steady_state_allocs() {
 
 } // namespace
 
+
+void test_resize_per_buffer_anchoring() {
+    Grid g;
+    CHECK(g.init(40, 12, 32).ok());
+    VtParser vt;
+    // Main screen: save DECSC at row 7 col 10 (green), put prompt at row 10 col 8
+    feed_str(vt, g, "\x1b[8;1H\x1b[32mSAVED_MAIN\x1b" "7");
+    feed_str(vt, g, "\x1b[11;1H\x1b[0mprompt$ ");
+    CHECK(g.cursor_row() == 10 && g.cursor_col() == 8);
+
+    // Enter ?1049 alt screen, draw near top (rows 0..1), save alt DECSC at row 3 col 5 (yellow), cursor back at row 0 col 2
+    feed_str(vt, g, "\x1b[?1049h\x1b[1;1HTOP\x1b[2;1HALT_TOP\x1b[4;6H\x1b[33m\x1b" "7\x1b[1;3H");
+    CHECK(g.alt_active() && g.cursor_row() == 0 && g.cursor_col() == 2);
+
+    // Shrink while alt cursor is at top and main return cursor was at bottom (row 10)
+    CHECK(g.resize(20, 5).ok());
+    CHECK(g.alt_active() && g.cursor_row() == 0 && g.cursor_col() == 2);
+    CHECK(g.cell(0, 0).cp == 'T' && g.cell(1, 0).cp == 'O' && g.cell(2, 0).cp == 'P');
+    CHECK(g.cell(0, 1).cp == 'A' && g.cell(6, 1).cp == 'P');
+
+    // Alt DECSC translates by alt crop (0)
+    feed_str(vt, g, "\x1b" "8");
+    CHECK(g.cursor_row() == 3 && g.cursor_col() == 5 && g.cur_fg() == indexed_color(3));
+
+    // Leave ?1049: main buffer was anchored to main_return_.row (10 -> crop 6 -> row 4)
+    feed_str(vt, g, "\x1b[?1049l");
+    CHECK(!g.alt_active());
+    CHECK(g.cursor_row() == 4 && g.cursor_col() == 8);
+    const char prompt[] = "prompt$ ";
+    for (std::uint16_t i = 0; i < 8; ++i) CHECK(g.cell(i, 4).cp == static_cast<std::uint32_t>(prompt[i]));
+    const char saved[] = "SAVED_MAIN";
+    for (std::uint16_t i = 0; i < 10; ++i) CHECK(g.cell(i, 1).cp == static_cast<std::uint32_t>(saved[i]));
+
+    // Main DECSC translated by main crop (7 - 6 = 1)
+    feed_str(vt, g, "\x1b" "8");
+    CHECK(g.cursor_row() == 1 && g.cursor_col() == 10 && g.cur_fg() == indexed_color(2));
+
+    // Main DECSC cropped above visible window clamps cleanly to row 0
+    Grid g2;
+    CHECK(g2.init(20, 10, 8).ok());
+    feed_str(vt, g2, "\x1b[2;4H\x1b" "7\x1b[9;2Hprompt\x1b[?1049h\x1b[1;1H");
+    CHECK(g2.resize(20, 4).ok());
+    feed_str(vt, g2, "\x1b[?1049l");
+    CHECK(g2.cursor_row() == 3 && g2.cursor_col() == 7);
+    feed_str(vt, g2, "\x1b" "8");
+    CHECK(g2.cursor_row() == 0 && g2.cursor_col() == 3);
+}
+
+void test_alt_1049_return_slot_vs_decsc() {
+    Grid g;
+    CHECK(g.init(40, 12, 16).ok());
+    VtParser vt;
+    // Main saves DECSC at (2, 4) with underline+magenta, then moves to (8, 15) with bold+red/cyan before ?1049h
+    feed_str(vt, g, "\x1b[4;35m\x1b[3;5H\x1b" "7\x1b[0;1;31;46m\x1b[9;15HM");
+    CHECK(g.cursor_row() == 8 && g.cursor_col() == 15);
+
+    feed_str(vt, g, "\x1b[?1049h");
+    CHECK(g.alt_active());
+    // Inside alt: ESC 7 / ESC 8 and CSI s / CSI u must work without touching ?1049 main return slot
+    feed_str(vt, g, "\x1b[0;4;33;44m\x1b[3;7H\x1b" "7\x1b[10;25H\x1b[0;7m\x1b" "8");
+    CHECK(g.cursor_row() == 2 && g.cursor_col() == 6);
+    CHECK(g.cur_attrs() == attr::underline && g.cur_fg() == indexed_color(3) && g.cur_bg() == indexed_color(4));
+    feed_str(vt, g, "\x1b[5;12H\x1b[0;36m\x1b[s\x1b[1;1H\x1b[0m\x1b[u");
+    CHECK(g.cursor_row() == 4 && g.cursor_col() == 11 && g.cur_attrs() == 0 && g.cur_fg() == indexed_color(6));
+
+    // Leaving ?1049 restores main return position & rendition, not alt DECSC
+    feed_str(vt, g, "\x1b[?1049l");
+    CHECK(!g.alt_active());
+    CHECK(g.cursor_row() == 8 && g.cursor_col() == 15);
+    CHECK(g.cur_attrs() == attr::bold && g.cur_fg() == indexed_color(1) && g.cur_bg() == indexed_color(6));
+
+    // Main DECSC slot also survived in-alt DECSC saves
+    feed_str(vt, g, "\x1b" "8");
+    CHECK(g.cursor_row() == 2 && g.cursor_col() == 4);
+    CHECK(g.cur_attrs() == attr::underline && g.cur_fg() == indexed_color(5) && g.cur_bg() == default_bg());
+}
+
+void test_oversized_paste_and_small_pty_cap() {
+    RescueSession sess;
+    CHECK(sess.init(80, 24, 64).ok());
+    sess.activate_chord();
+    interface::RescueChord chord{};
+    std::uint8_t slice[16]{};
+    InputResult ir{};
+
+    interface::Input paste{};
+    paste.kind = interface::InputKind::text;
+    paste.text = "echo 0123456789abcdef\xe2\x94\x80\xc3\xa9-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789-tail\r\n";
+    CHECK(paste.text.size() > sizeof(slice) * 4u);
+
+    // Zero/null pty capacity must not silently consume and drop bytes
+    Status s0 = sess.on_input(paste, chord, slice, 0, ir);
+    CHECK(!s0.ok() && s0.code == Code::too_long && !ir.consumed && ir.bytes_written == 0 && ir.text_consumed == 0);
+    Status snull = sess.on_input(paste, chord, nullptr, sizeof(slice), ir);
+    CHECK(!snull.ok() && snull.code == Code::invalid && !ir.consumed && ir.bytes_written == 0 && ir.text_consumed == 0);
+    Status soob = sess.on_input(paste, chord, slice, sizeof(slice), ir, paste.text.size() + 1u);
+    CHECK(!soob.ok() && soob.code == Code::invalid && !ir.consumed);
+
+    // Undersized buffer for key_down must not truncate or drop
+    interface::Input arrow{};
+    arrow.kind = interface::InputKind::key_down;
+    arrow.key_sym = 0xFF52u;
+    Status skey = sess.on_input(arrow, chord, slice, 2, ir);
+    CHECK(!skey.ok() && skey.code == Code::too_long && !ir.consumed && ir.bytes_written == 0);
+
+    // Stream oversized paste across fixed 16-byte slices via text_offset + text_consumed
+    Grid shell_grid;
+    CHECK(shell_grid.init(120, 8, 16).ok());
+    VtParser shell_vt;
+    std::string delivered;
+    std::size_t off = 0, calls = 0;
+    do {
+        CHECK(sess.on_input(paste, chord, slice, sizeof(slice), ir, off).ok());
+        CHECK(ir.bytes_written > 0 && ir.bytes_written <= sizeof(slice));
+        CHECK(ir.text_consumed == ir.bytes_written);
+        delivered.append(reinterpret_cast<const char*>(slice), ir.bytes_written);
+        shell_vt.feed(shell_grid, slice, ir.bytes_written);
+        off += ir.text_consumed;
+        ++calls;
+        if (!ir.consumed) CHECK(off < paste.text.size());
+    } while (!ir.consumed);
+    CHECK(calls > 1u && off == paste.text.size() && delivered == paste.text);
+    CHECK(shell_grid.cell(21, 0).cp == 0x2500u && shell_grid.cell(22, 0).cp == 0x00E9u);
+    CHECK(shell_grid.cursor_row() == 1 && shell_grid.cursor_col() == 0);
+
+    // Five-argument slicing caller pattern also delivers whole and exactly once
+    interface::Input cur = paste;
+    std::string delivered2;
+    do {
+        CHECK(sess.on_input(cur, chord, slice, sizeof(slice), ir).ok());
+        CHECK(ir.text_consumed == ir.bytes_written && ir.text_consumed > 0);
+        delivered2.append(reinterpret_cast<const char*>(slice), ir.bytes_written);
+        cur.text.erase(0, ir.text_consumed);
+    } while (!ir.consumed);
+    CHECK(cur.text.empty() && delivered2 == paste.text);
+}
+
 int main() {
     test_font_and_hidpi_pixels();
     test_sgr_utf8_and_alt_screen();
     test_osc_bomb_and_resize_torture();
     test_session_banner_and_chord_isolation();
+    test_resize_per_buffer_anchoring();
+    test_alt_1049_return_slot_vs_decsc();
+    test_oversized_paste_and_small_pty_cap();
     test_zero_steady_state_allocs();
     std::printf("core_rescue_test: %d failures\n", g_fails);
     return g_fails == 0 ? 0 : 1;

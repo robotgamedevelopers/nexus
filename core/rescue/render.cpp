@@ -174,26 +174,31 @@ Status render_frame(const Grid& grid, const BannerInfo& banner, const RenderTarg
 std::size_t encode_key(const KeyEvent& ev, std::uint8_t* out, std::size_t out_cap) noexcept {
     if (!out || out_cap == 0) return 0;
     using namespace nexus::core::interface::mod;
-    std::size_t pos = 0;
+    std::uint8_t tmp[16]{};
+    std::size_t pos = 0, tcap = sizeof(tmp);
+    auto finish = [&]() noexcept -> std::size_t {
+        if (pos == 0 || pos > out_cap) return 0;
+        std::memcpy(out, tmp, pos); return pos;
+    };
     if (ev.code == KeyCode::enter || ev.code == KeyCode::tab || ev.code == KeyCode::escape) {
         std::uint8_t ch = ev.code == KeyCode::enter ? std::uint8_t('\r') : (ev.code == KeyCode::tab ? std::uint8_t('\t') : std::uint8_t(0x1Bu));
-        (void)append_bytes(out, out_cap, pos, &ch, 1); return pos;
+        (void)append_bytes(tmp, tcap, pos, &ch, 1); return finish();
     }
-    if (ev.code == KeyCode::backspace) { std::uint8_t s[2] = {0x1Bu, 0x7Fu}; (void)append_bytes(out, out_cap, pos, (ev.modifiers & alt) ? s : s + 1, (ev.modifiers & alt) ? 2 : 1); return pos; }
+    if (ev.code == KeyCode::backspace) { std::uint8_t s[2] = {0x1Bu, 0x7Fu}; (void)append_bytes(tmp, tcap, pos, (ev.modifiers & alt) ? s : s + 1, (ev.modifiers & alt) ? 2 : 1); return finish(); }
     for (const auto& k : kKeySeqs) {
         if (k.code == ev.code) {
             char buf[16]{}; std::uint8_t m = xterm_mod(ev.modifiers);
             int n = (k.kind == '~') ? (m > 1 ? std::snprintf(buf, sizeof(buf), "\x1b[%s;%u~", k.num, m) : std::snprintf(buf, sizeof(buf), "\x1b[%s~", k.num))
                                     : (m > 1 ? std::snprintf(buf, sizeof(buf), "\x1b[1;%u%c", m, k.letter) : std::snprintf(buf, sizeof(buf), "\x1b[%c", k.letter));
-            if (n > 0) (void)append_bytes(out, out_cap, pos, buf, static_cast<std::size_t>(n));
-            return pos;
+            if (n > 0) (void)append_bytes(tmp, tcap, pos, buf, static_cast<std::size_t>(n));
+            return finish();
         }
     }
     if (ev.cp == 0 || ev.cp > 0x10FFFFu) return 0;
-    if ((ev.modifiers & alt) != 0) (void)append_bytes(out, out_cap, pos, "\x1b", 1);
+    if ((ev.modifiers & alt) != 0) (void)append_bytes(tmp, tcap, pos, "\x1b", 1);
     if ((ev.modifiers & control) != 0 && ((ev.cp >= 'a' && ev.cp <= 'z') || (ev.cp >= '@' && ev.cp <= '_'))) {
         std::uint8_t c = static_cast<std::uint8_t>(ev.cp >= 'a' ? ev.cp - 'a' + 1u : ev.cp - '@');
-        (void)append_bytes(out, out_cap, pos, &c, 1); return pos;
+        (void)append_bytes(tmp, tcap, pos, &c, 1); return finish();
     }
     std::uint8_t u[4]{}; std::size_t n = 1;
     if (ev.cp < 0x80u) u[0] = static_cast<std::uint8_t>(ev.cp);
@@ -202,8 +207,8 @@ std::size_t encode_key(const KeyEvent& ev, std::uint8_t* out, std::size_t out_ca
         for (std::size_t i = n; i-- > 1u;) u[i] = static_cast<std::uint8_t>(0x80u | ((ev.cp >> (6u * (n - 1u - i))) & 0x3Fu));
         u[0] = static_cast<std::uint8_t>(((0xF0u << (4u - n)) & 0xFFu) | (ev.cp >> (6u * (n - 1u))));
     }
-    (void)append_bytes(out, out_cap, pos, u, n);
-    return pos;
+    (void)append_bytes(tmp, tcap, pos, u, n);
+    return finish();
 }
 
 std::size_t encode_paste(const std::uint8_t* data, std::size_t len, bool bracketed, std::uint8_t* out, std::size_t out_cap) noexcept {
@@ -251,7 +256,7 @@ Status RescueSession::try_return_to_app() noexcept {
 }
 
 Status RescueSession::on_input(const nexus::core::interface::Input& input, const nexus::core::interface::RescueChord& chord,
-                               std::uint8_t* pty_out, std::size_t pty_cap, InputResult& result) noexcept {
+                               std::uint8_t* pty_out, std::size_t pty_cap, InputResult& result, std::size_t text_offset) noexcept {
     result = InputResult{};
     if (nexus::core::interface::is_rescue_chord(input, chord)) {
         result.consumed = true;
@@ -261,24 +266,37 @@ Status RescueSession::on_input(const nexus::core::interface::Input& input, const
         return {};
     }
     if (!active_) return {};
-    result.consumed = true;
     if (!pty_open_) return {Code::closed, 0, "rescue pty closed"};
     using K = nexus::core::interface::InputKind;
     switch (input.kind) {
     case K::key_down: {
         KeyCode kc = map_keysym(input.key_sym);
         if ((input.modifiers & nexus::core::interface::mod::shift) != 0 && (kc == KeyCode::page_up || kc == KeyCode::page_down)) {
+            result.consumed = true;
             scroll_view(kc == KeyCode::page_up ? std::max<std::int32_t>(1, grid_.rows() / 2) : -std::max<std::int32_t>(1, grid_.rows() / 2));
             return {};
         }
-        result.bytes_written = encode_key({kc, input.modifiers, kc != KeyCode::unknown ? 0u : input.key_sym, input.repeated}, pty_out, pty_cap);
+        std::uint8_t kbuf[16]{};
+        std::size_t kn = encode_key({kc, input.modifiers, kc != KeyCode::unknown ? 0u : input.key_sym, input.repeated}, kbuf, sizeof(kbuf));
+        if (kn > 0) {
+            if (!pty_out || kn > pty_cap) return {pty_out ? Code::too_long : Code::invalid, 0, "pty capacity insufficient"};
+            std::memcpy(pty_out, kbuf, kn); result.bytes_written = kn; emit("RouteInput");
+        }
+        result.consumed = true; return {};
+    }
+    case K::text: {
+        if (text_offset > input.text.size()) return {Code::invalid, 0, "text offset out of range"};
+        std::size_t rem = input.text.size() - text_offset;
+        if (rem == 0) { result.consumed = true; return {}; }
+        if (!pty_out || pty_cap == 0) return {pty_out ? Code::too_long : Code::invalid, 0, "pty capacity insufficient"};
+        std::size_t chunk = std::min(rem, pty_cap);
+        std::memcpy(pty_out, input.text.data() + text_offset, chunk);
+        result.bytes_written = result.text_consumed = chunk; result.consumed = (chunk == rem);
         emit("RouteInput"); return {};
     }
-    case K::text:
-        if (!input.text.empty() && pty_out && input.text.size() <= pty_cap) { std::memcpy(pty_out, input.text.data(), input.text.size()); result.bytes_written = input.text.size(); emit("RouteInput"); }
-        return {};
-    case K::scroll: if (std::int32_t d = static_cast<std::int32_t>(input.dy); d != 0) scroll_view(d); return {};
-    case K::key_up: case K::pointer_down: case K::pointer_up: case K::pointer_move: case K::pointer_cancel: case K::resize: case K::focus: return {};
+    case K::scroll: result.consumed = true; if (std::int32_t d = static_cast<std::int32_t>(input.dy); d != 0) scroll_view(d); return {};
+    case K::key_up: case K::pointer_down: case K::pointer_up: case K::pointer_move: case K::pointer_cancel: case K::resize: case K::focus:
+        result.consumed = true; return {};
     }
     return {};
 }

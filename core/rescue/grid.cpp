@@ -9,13 +9,19 @@ namespace {
 template <typename T>
 T clamp_val(T v, T lo, T hi) noexcept { return v < lo ? lo : (v > hi ? hi : v); }
 
-void copy_resized_rows(const std::vector<Cell>& src, std::uint16_t sc, std::uint16_t sr, std::uint16_t crow,
-                       std::vector<Cell>& dst, std::uint16_t dc, std::uint16_t dr) noexcept {
-    if (sc == 0 || sr == 0) return;
+std::uint16_t copy_resized_rows(const std::vector<Cell>& src, std::uint16_t sc, std::uint16_t sr, std::uint16_t crow,
+                                std::vector<Cell>& dst, std::uint16_t dc, std::uint16_t dr) noexcept {
+    if (sc == 0 || sr == 0) return 0;
     std::uint16_t cc = std::min(sc, dc), cr = std::min(sr, dr), start = 0;
     if (sr > dr && crow >= dr) start = static_cast<std::uint16_t>(std::min<int>(crow + 1 - dr, sr - cr));
     for (std::uint16_t r = 0; r < cr; ++r)
         std::copy_n(&src[static_cast<std::size_t>(start + r) * sc], cc, &dst[static_cast<std::size_t>(r) * dc]);
+    return start;
+}
+
+std::uint16_t translate_row(std::uint16_t row, std::uint16_t start, std::uint16_t nr) noexcept {
+    std::uint16_t shifted = row > start ? static_cast<std::uint16_t>(row - start) : std::uint16_t(0);
+    return std::min<std::uint16_t>(shifted, static_cast<std::uint16_t>(nr - 1));
 }
 
 } // namespace
@@ -34,11 +40,12 @@ Status Grid::init(std::uint16_t cols, std::uint16_t rows, std::uint16_t scrollba
 }
 
 void Grid::reset() noexcept {
-    scrollback_head_ = scrollback_len_ = scroll_top_ = cursor_col_ = cursor_row_ = saved_col_ = saved_row_ = 0;
+    scrollback_head_ = scrollback_len_ = scroll_top_ = cursor_col_ = cursor_row_ = 0;
     scroll_bottom_ = rows_ > 0 ? static_cast<std::uint16_t>(rows_ - 1) : 0;
     viewport_offset_ = 0; cursor_visible_ = autowrap_ = true;
     pending_wrap_ = alt_active_ = origin_mode_ = false;
-    cur_attrs_ = saved_attrs_ = 0; cur_fg_ = saved_fg_ = default_fg(); cur_bg_ = saved_bg_ = default_bg();
+    cur_attrs_ = 0; cur_fg_ = default_fg(); cur_bg_ = default_bg();
+    decsc_[0] = {}; decsc_[1] = {}; main_return_ = {};
     std::fill(main_cells_.begin(), main_cells_.end(), Cell{});
     std::fill(alt_cells_.begin(), alt_cells_.end(), Cell{});
 }
@@ -47,8 +54,8 @@ Status Grid::resize(std::uint16_t nc, std::uint16_t nr) {
     if (nc == 0 || nr == 0 || nc > kMaxCols || nr > kMaxRows) return {Code::invalid, 0, "resize dimensions out of bounds"};
     if (nc == cols_ && nr == rows_) return {};
     std::vector<Cell> nm(static_cast<std::size_t>(nc) * nr, Cell{}), na(static_cast<std::size_t>(nc) * nr, Cell{});
-    copy_resized_rows(main_cells_, cols_, rows_, cursor_row_, nm, nc, nr);
-    copy_resized_rows(alt_cells_, cols_, rows_, cursor_row_, na, nc, nr);
+    std::uint16_t mc = copy_resized_rows(main_cells_, cols_, rows_, alt_active_ ? main_return_.row : cursor_row_, nm, nc, nr);
+    std::uint16_t ac = copy_resized_rows(alt_cells_, cols_, rows_, alt_active_ ? cursor_row_ : std::uint16_t(0), na, nc, nr);
     if (scrollback_cap_ > 0 && nc != cols_) {
         std::vector<Cell> nsb(static_cast<std::size_t>(scrollback_cap_) * nc, Cell{});
         std::uint16_t cc = std::min(cols_, nc);
@@ -61,10 +68,15 @@ Status Grid::resize(std::uint16_t nc, std::uint16_t nr) {
     }
     main_cells_.swap(nm); alt_cells_.swap(na);
     cols_ = nc; rows_ = nr; scroll_top_ = 0; scroll_bottom_ = static_cast<std::uint16_t>(nr - 1);
-    cursor_col_ = clamp_val<std::uint16_t>(cursor_col_, 0, static_cast<std::uint16_t>(nc - 1));
-    cursor_row_ = clamp_val<std::uint16_t>(cursor_row_, 0, static_cast<std::uint16_t>(nr - 1));
-    saved_col_ = clamp_val<std::uint16_t>(saved_col_, 0, static_cast<std::uint16_t>(nc - 1));
-    saved_row_ = clamp_val<std::uint16_t>(saved_row_, 0, static_cast<std::uint16_t>(nr - 1));
+    std::uint16_t max_col = static_cast<std::uint16_t>(nc - 1);
+    cursor_col_ = clamp_val<std::uint16_t>(cursor_col_, 0, max_col);
+    cursor_row_ = translate_row(cursor_row_, alt_active_ ? ac : mc, nr);
+    decsc_[0].col = clamp_val<std::uint16_t>(decsc_[0].col, 0, max_col);
+    decsc_[0].row = translate_row(decsc_[0].row, mc, nr);
+    decsc_[1].col = clamp_val<std::uint16_t>(decsc_[1].col, 0, max_col);
+    decsc_[1].row = translate_row(decsc_[1].row, ac, nr);
+    main_return_.col = clamp_val<std::uint16_t>(main_return_.col, 0, max_col);
+    main_return_.row = translate_row(main_return_.row, mc, nr);
     pending_wrap_ = false;
     viewport_offset_ = alt_active_ ? 0 : std::min<std::uint32_t>(viewport_offset_, scrollback_len_);
     return {};
@@ -177,25 +189,26 @@ void Grid::erase_chars(std::uint16_t n) noexcept {
     pending_wrap_ = false;
     clear_range(&active_buf()[static_cast<std::size_t>(cursor_row_) * cols_ + cursor_col_], std::min<std::uint16_t>(n, static_cast<std::uint16_t>(cols_ - cursor_col_)));
 }
+void Grid::apply_slot(const CursorSlot& s) noexcept {
+    cursor_col_ = std::min<std::uint16_t>(s.col, static_cast<std::uint16_t>(cols_ - 1));
+    cursor_row_ = std::min<std::uint16_t>(s.row, static_cast<std::uint16_t>(rows_ - 1));
+    cur_attrs_ = s.attrs; cur_fg_ = s.fg; cur_bg_ = s.bg; pending_wrap_ = false;
+}
 void Grid::enter_alt_screen() noexcept {
     if (alt_active_ || cols_ == 0 || rows_ == 0) return;
-    save_cursor(); alt_active_ = true; viewport_offset_ = 0; pending_wrap_ = false;
+    main_return_ = {cursor_col_, cursor_row_, cur_attrs_, cur_fg_, cur_bg_};
+    decsc_[1] = {}; alt_active_ = true; viewport_offset_ = 0; pending_wrap_ = false;
     scroll_top_ = 0; scroll_bottom_ = static_cast<std::uint16_t>(rows_ - 1);
     std::fill(alt_cells_.begin(), alt_cells_.end(), Cell{});
 }
 void Grid::leave_alt_screen() noexcept {
     if (!alt_active_ || cols_ == 0 || rows_ == 0) return;
-    alt_active_ = false; pending_wrap_ = false; scroll_top_ = 0; scroll_bottom_ = static_cast<std::uint16_t>(rows_ - 1);
-    restore_cursor();
+    alt_active_ = false; scroll_top_ = 0; scroll_bottom_ = static_cast<std::uint16_t>(rows_ - 1);
+    apply_slot(main_return_);
     if (viewport_offset_ > scrollback_len_) viewport_offset_ = scrollback_len_;
 }
-void Grid::save_cursor() noexcept { saved_col_ = cursor_col_; saved_row_ = cursor_row_; saved_attrs_ = cur_attrs_; saved_fg_ = cur_fg_; saved_bg_ = cur_bg_; }
-void Grid::restore_cursor() noexcept {
-    if (cols_ == 0 || rows_ == 0) return;
-    cursor_col_ = std::min<std::uint16_t>(saved_col_, static_cast<std::uint16_t>(cols_ - 1));
-    cursor_row_ = std::min<std::uint16_t>(saved_row_, static_cast<std::uint16_t>(rows_ - 1));
-    cur_attrs_ = saved_attrs_; cur_fg_ = saved_fg_; cur_bg_ = saved_bg_; pending_wrap_ = false;
-}
+void Grid::save_cursor() noexcept { decsc_[alt_active_ ? 1 : 0] = {cursor_col_, cursor_row_, cur_attrs_, cur_fg_, cur_bg_}; }
+void Grid::restore_cursor() noexcept { if (cols_ > 0 && rows_ > 0) apply_slot(decsc_[alt_active_ ? 1 : 0]); }
 void Grid::scroll_view(std::int32_t delta) noexcept {
     if (alt_active_) { viewport_offset_ = 0; return; }
     std::int64_t next = static_cast<std::int64_t>(viewport_offset_) + delta;

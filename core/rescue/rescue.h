@@ -111,17 +111,20 @@ public:
     void set_autowrap(bool v) noexcept { autowrap_ = v; } void set_origin_mode(bool v) noexcept { origin_mode_ = v; }
 
 private:
+    struct CursorSlot { std::uint16_t col = 0, row = 0; std::uint8_t attrs = 0; Color fg = default_fg(), bg = default_bg(); };
     Cell* active_buf() noexcept { return alt_active_ ? alt_cells_.data() : main_cells_.data(); }
     const Cell* active_buf() const noexcept { return alt_active_ ? alt_cells_.data() : main_cells_.data(); }
     void clear_range(Cell* dst, std::size_t count) noexcept;
     void push_scrollback_row(const Cell* row_ptr) noexcept;
+    void apply_slot(const CursorSlot& s) noexcept;
 
     std::uint16_t cols_ = 0, rows_ = 0, scrollback_cap_ = 0, scrollback_head_ = 0, scrollback_len_ = 0;
-    std::uint16_t scroll_top_ = 0, scroll_bottom_ = 0, cursor_col_ = 0, cursor_row_ = 0, saved_col_ = 0, saved_row_ = 0;
+    std::uint16_t scroll_top_ = 0, scroll_bottom_ = 0, cursor_col_ = 0, cursor_row_ = 0;
     std::uint32_t viewport_offset_ = 0;
     bool cursor_visible_ = true, pending_wrap_ = false, alt_active_ = false, autowrap_ = true, origin_mode_ = false;
-    std::uint8_t cur_attrs_ = 0, saved_attrs_ = 0;
-    Color cur_fg_ = default_fg(), cur_bg_ = default_bg(), saved_fg_ = default_fg(), saved_bg_ = default_bg();
+    std::uint8_t cur_attrs_ = 0;
+    Color cur_fg_ = default_fg(), cur_bg_ = default_bg();
+    CursorSlot decsc_[2]{}, main_return_{};
     std::vector<Cell> main_cells_, alt_cells_, scrollback_;
 };
 
@@ -178,7 +181,7 @@ struct TraceStep {
 };
 
 using Observer = void (*)(const TraceStep&, void* user);
-struct InputResult { bool toggled = false, consumed = false; std::size_t bytes_written = 0; };
+struct InputResult { bool toggled = false, consumed = false; std::size_t bytes_written = 0, text_consumed = 0; };
 
 class RescueSession {
 public:
@@ -189,7 +192,7 @@ public:
     void app_recovered() noexcept { mark_good_build_ready(true); }
     Status try_return_to_app() noexcept;
     Status on_input(const nexus::core::interface::Input& input, const nexus::core::interface::RescueChord& chord,
-                    std::uint8_t* pty_out, std::size_t pty_cap, InputResult& result) noexcept;
+                    std::uint8_t* pty_out, std::size_t pty_cap, InputResult& result, std::size_t text_offset = 0) noexcept;
     void feed_pty(const std::uint8_t* data, std::size_t len) noexcept;
     Status resize(std::uint16_t cols, std::uint16_t rows) noexcept;
     void scroll_view(std::int32_t delta) noexcept;
