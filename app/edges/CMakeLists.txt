@@ -1,0 +1,102 @@
+# nexus engine, layer A12: Work Edges (git, PQ native forge client, headless bench worker, pinned plays runner).
+# Standalone C++17 CMake subtree linking app/jobs (and core/held + core/platform). Zero UI, zero Prax, 100% PQ.
+cmake_minimum_required(VERSION 3.20)
+project(nexus_app_edges LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(CMAKE_CROSSCOMPILING)
+    set(tests_default OFF)
+else()
+    set(tests_default ON)
+endif()
+option(NEXUS_APP_EDGES_TESTS "Build and register A12 unit, functional, and walk tests" ${tests_default})
+option(NEXUS_APP_EDGES_MODELS "Register A12 TLA+ model and trace checks" OFF)
+
+if(MSVC)
+    set(edges_warnings /W4 /WX /permissive-)
+else()
+    set(edges_warnings -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+if(NOT TARGET nexus_app_jobs)
+    if(NOT DEFINED NEXUS_APP_JOBS_TESTS)
+        set(NEXUS_APP_JOBS_TESTS OFF CACHE BOOL "" FORCE)
+    endif()
+    if(NOT DEFINED NEXUS_CORE_TESTS)
+        set(NEXUS_CORE_TESTS OFF CACHE BOOL "" FORCE)
+    endif()
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../jobs" "${CMAKE_CURRENT_BINARY_DIR}/jobs" EXCLUDE_FROM_ALL)
+endif()
+
+add_library(nexus_app_edges STATIC
+    edges.h
+    pq.cpp
+    git.cpp
+    forge.cpp
+    bench_worker.cpp
+    plays_runner.cpp
+)
+target_include_directories(nexus_app_edges PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_link_libraries(nexus_app_edges PUBLIC nexus_app_jobs)
+target_compile_options(nexus_app_edges PRIVATE ${edges_warnings})
+
+if(NEXUS_APP_EDGES_TESTS OR NEXUS_APP_EDGES_MODELS)
+    enable_testing()
+    add_executable(app_edges_test tests/edges_test.cpp)
+    target_link_libraries(app_edges_test PRIVATE nexus_app_edges)
+    target_include_directories(app_edges_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_edges_test PRIVATE ${edges_warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_test")
+    add_test(NAME app_edges_test COMMAND app_edges_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_edges_test")
+    set_tests_properties(app_edges_test PROPERTIES TIMEOUT 60)
+
+    add_executable(app_edges_walk tests/edges_walk.cpp)
+    target_link_libraries(app_edges_walk PRIVATE nexus_app_edges)
+    target_include_directories(app_edges_walk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_edges_walk PRIVATE ${edges_warnings})
+endif()
+
+if(NEXUS_APP_EDGES_MODELS)
+    if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
+        message(FATAL_ERROR "NEXUS_APP_EDGES_MODELS is ON but TLA2TOOLS_JAR is not set")
+    endif()
+    set(tlc_script "${CMAKE_CURRENT_SOURCE_DIR}/../../core/cmake/tlc.cmake")
+    function(edges_tlc name module cfg expect)
+        cmake_parse_arguments(T "NODEADLOCK" "PROPERTY;WALK;DATA;SEED;STEPS;FAULTY" "" ${ARGN})
+        set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
+                 -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/models
+                 -DMODULE=${module} -DCFG=${cfg} -DEXPECT=${expect})
+        if(T_PROPERTY)
+            list(APPEND defs -DPROPERTY=${T_PROPERTY})
+        endif()
+        if(T_NODEADLOCK)
+            list(APPEND defs -DNODEADLOCK=ON)
+        endif()
+        if(T_WALK)
+            list(APPEND defs -DWALK=$<TARGET_FILE:${T_WALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+            if(T_FAULTY)
+                list(APPEND defs -DFAULTY=${T_FAULTY})
+            endif()
+        endif()
+        add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${tlc_script})
+        set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+    endfunction()
+
+    edges_tlc(app_tlc_edges AppEdges AppEdges.cfg pass NODEADLOCK)
+    edges_tlc(app_tlc_edges_crossownercache AppEdges witnesses/WAppEdgesCrossOwnerCache.cfg invariant PROPERTY NoCrossOwnerCache NODEADLOCK)
+    edges_tlc(app_tlc_edges_mergestalehead AppEdges witnesses/WAppEdgesMergeStaleHead.cfg invariant PROPERTY NoMergeStaleHead NODEADLOCK)
+    edges_tlc(app_tlc_edges_pathsescape AppEdges witnesses/WAppEdgesPathsEscape.cfg invariant PROPERTY NoPathsEscapePass NODEADLOCK)
+    edges_tlc(app_tlc_edges_classicalforge AppEdges witnesses/WAppEdgesClassicalForge.cfg invariant PROPERTY AllCryptoPostQuantum NODEADLOCK)
+    edges_tlc(app_tlc_edges_unreservedbench AppEdges witnesses/WAppEdgesUnreservedBench.cfg invariant PROPERTY BenchRequiresReserve NODEADLOCK)
+    edges_tlc(app_tlc_edges_bypasspushguard AppEdges witnesses/WAppEdgesBypassPushGuard.cfg invariant PROPERTY PushGuardEnforced NODEADLOCK)
+    edges_tlc(app_tlc_edges_doubleplayrun AppEdges witnesses/WAppEdgesDoublePlayRun.cfg invariant PROPERTY NoDoublePlayRun NODEADLOCK)
+    foreach(seed 1 2 3)
+        edges_tlc(app_tlc_edges_trace_${seed} AppEdgesTrace AppEdgesTrace.cfg pass
+                  WALK app_edges_walk DATA AppEdgesTraceData SEED ${seed} STEPS 250)
+    endforeach()
+    edges_tlc(app_tlc_edges_trace_faulty AppEdgesTrace AppEdgesTrace.cfg deadlock
+              WALK app_edges_walk DATA AppEdgesTraceData SEED 1 STEPS 1 FAULTY mergestalehead)
+endif()
