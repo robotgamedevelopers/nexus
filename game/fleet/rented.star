@@ -12,8 +12,18 @@ def _days_from_civil(y, m, d):
     doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
     return era * 146097 + doe - 719468
 
+def _days_in_month(yr, mo):
+    if mo in [1, 3, 5, 7, 8, 10, 12]:
+        return 31
+    if mo in [4, 6, 9, 11]:
+        return 30
+    leap = (yr % 4 == 0) and ((yr % 100 != 0) or (yr % 400 == 0))
+    return 29 if leap else 28
+
 def parse_rfc3339_ms(text):
-    if len(text) != 20 or text[4] != "-" or text[7] != "-" or text[10] != "T" or text[13] != ":" or text[16] != ":" or text[19] != "Z":
+    if type(text) != "string" or len(text) != 20:
+        return None
+    if text[4] != "-" or text[7] != "-" or text[10] != "T" or text[13] != ":" or text[16] != ":" or text[19] != "Z":
         return None
     dstr = text[0:4] + text[5:7] + text[8:10] + text[11:13] + text[14:16] + text[17:19]
     if not dstr.isdigit():
@@ -24,13 +34,15 @@ def parse_rfc3339_ms(text):
     hr = int(text[11:13])
     mn = int(text[14:16])
     sc = int(text[17:19])
-    if yr < 1970 or mo < 1 or mo > 12 or dy < 1 or dy > 31 or hr > 23 or mn > 59 or sc > 59:
+    if yr < 1970 or mo < 1 or mo > 12 or hr > 23 or mn > 59 or sc > 59:
+        return None
+    if dy < 1 or dy > _days_in_month(yr, mo):
         return None
     days = _days_from_civil(yr, mo, dy)
     return (days * 86400 + hr * 3600 + mn * 60 + sc) * 1000
 
 def parse_price_ten_thousandths(price_str):
-    if not price_str:
+    if type(price_str) != "string" or not price_str:
         return None
     parts = price_str.split(".")
     if len(parts) > 2 or not parts[0] or not parts[0].isdigit():
@@ -94,7 +106,7 @@ def report_rented(rows, now_ms, volumes = None):
                 "return_by": r.get("return_by", ""),
                 "overdue_ms": now_ms - rby,
             })
-        if r.get("return_by", "") == "":
+        if rby == None:
             missing_return_alerts.append(r["name"])
 
         bills.append({
@@ -172,4 +184,8 @@ def test_rented():
     _assert(len(rep["overdue_alerts"]) == 1 and rep["overdue_alerts"][0]["name"] == "aws-1", "overdue alert surfaced")
     _assert(rep["missing_return_by"] == ["lat-1"], "missing return_by flagged")
     _assert(len(rep["unattached_volumes"]) == 1 and rep["unattached_volumes"][0]["volume_id"] == "vol-orphan", "unattached volume surfaced")
+    _assert(parse_rfc3339_ms("2026-02-29T00:00:00Z") == None and parse_rfc3339_ms("2024-02-29T00:00:00Z") != None, "leap year validation")
+    _assert(parse_rfc3339_ms("2026-04-31T00:00:00Z") == None and parse_rfc3339_ms(None) == None, "invalid civil date and non-string rejected")
+    rep_bad_rby = report_rented([{"name": "corrupt-1", "provider": "aws", "price": "1.00", "rented_at": "2026-12-06T00:00:00Z", "return_by": "not-a-timestamp"}], t1)
+    _assert("corrupt-1" in rep_bad_rby["missing_return_by"], "unparseable return_by must trigger missing_return_by alert")
     return True

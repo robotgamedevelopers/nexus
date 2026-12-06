@@ -8,6 +8,8 @@ marker generated with
 """
 
 def parse_guard_rules(text):
+    if type(text) != "string":
+        return None, err("bad_rules", "guard rules must be a string", "pass rules text")
     people = {}
     markers = []
     for idx, raw in enumerate(text.split("\n")):
@@ -31,6 +33,8 @@ def parse_guard_rules(text):
     return {"people": people, "markers": markers}, ok_res()
 
 def _is_hex_or_head(tok):
+    if type(tok) != "string":
+        return False
     if tok == "HEAD":
         return True
     if len(tok) < 7 or len(tok) > 64:
@@ -41,7 +45,7 @@ def _is_hex_or_head(tok):
     return True
 
 def valid_git_rev(rev):
-    if not rev or rev.startswith("-"):
+    if type(rev) != "string" or not rev or rev.startswith("-") or "\x00" in rev or "..." in rev:
         return False
     if ".." in rev:
         parts = rev.split("..")
@@ -50,12 +54,30 @@ def valid_git_rev(rev):
         return _is_hex_or_head(parts[0]) and _is_hex_or_head(parts[1])
     return _is_hex_or_head(rev)
 
+def valid_project_name(project):
+    if type(project) != "string" or len(project) == 0 or len(project) > 128:
+        return False
+    if project.startswith("-") or project.startswith(".") or ".." in project or "/" in project or "\x00" in project:
+        return False
+    for ch in project.elems():
+        if not (ch.isalnum() or ch in ["_", "-", "."]):
+            return False
+    return True
+
+def _normalize_email(raw):
+    s = str(raw if raw != None else "").strip().lower()
+    if s.startswith("<") and s.endswith(">") and len(s) > 2:
+        s = s[1:-1].strip()
+    return s
+
 def judge_commit(rules, commit):
-    am = str(commit.get("author_mail", "")).lower()
-    cm = str(commit.get("committer_mail", "")).lower()
+    if type(commit) != "dict":
+        return "malformed_commit"
+    am = _normalize_email(commit.get("author_mail", ""))
+    cm = _normalize_email(commit.get("committer_mail", ""))
     if am not in rules["people"] and cm not in rules["people"]:
         return ""
-    body = str(commit.get("body", ""))
+    body = str(commit.get("body", "")).replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
     for line in body.split("\n"):
         low = line.lower()
         for m in rules["markers"]:
@@ -64,8 +86,8 @@ def judge_commit(rules, commit):
     return ""
 
 def check_commits(project, rev, rules_text = DEFAULT_RULES):
-    if not project or not valid_git_rev(rev):
-        return err("bad_revision", "commit guard requires bound project and commit or range", "pass HEAD or <hex>..<hex>")
+    if not valid_project_name(project) or not valid_git_rev(rev):
+        return err("bad_revision", "commit guard requires safe project and commit or range", "pass HEAD or <hex>..<hex>")
     rules, rst = parse_guard_rules(rules_text)
     if not rst["ok"]:
         return rst
@@ -80,6 +102,8 @@ def check_commits(project, rev, rules_text = DEFAULT_RULES):
 def verify_approved_targets(approved_targets, live_targets):
     if approved_targets == None or len(approved_targets) == 0:
         return ok_res()
+    if type(approved_targets) != "dict" or type(live_targets) != "dict":
+        return err("inventory_changed", "approved_targets and live_targets must be dicts", "re-read fleet targets")
     for host, digest in approved_targets.items():
         if host not in live_targets:
             return err("inventory_changed", "approved host '" + host + "' is no longer in inventory", "re-read fleet targets and re-approve")
@@ -97,14 +121,15 @@ def _assert(cond, msg):
 
 def test_guards():
     _assert(valid_git_rev("HEAD") and valid_git_rev("abcdef1..HEAD"), "valid git revisions accepted")
-    _assert(not valid_git_rev("--upload-pack=evil") and not valid_git_rev("main..dev"), "unsafe git flags/names refused")
+    _assert(not valid_git_rev("--upload-pack=evil") and not valid_git_rev("main..dev") and not valid_git_rev("abcdef1...1234567") and not valid_git_rev(None), "unsafe git flags/names refused")
+    _assert(not check_commits("--git-dir=/evil", "HEAD")["ok"] and not check_commits("../escape", "HEAD")["ok"], "unsafe project names refused")
     host_edges_seed_commits("nexus", [
         {"sha": "1111111", "author_mail": "emma@mas-bandwidth.com", "committer_mail": "emma@mas-bandwidth.com", "body": "Co-Authored-By: Claude"},
         {"sha": "2222222", "author_mail": "glenn@mas-bandwidth.com", "committer_mail": "glenn@mas-bandwidth.com", "body": "clean fix"},
-        {"sha": "3333333", "author_mail": "glenn@mas-bandwidth.com", "committer_mail": "glenn@mas-bandwidth.com", "body": "oops Co-Authored-By: AI"},
+        {"sha": "3333333", "author_mail": " <Glenn@MAS-Bandwidth.com> ", "committer_mail": "glenn@mas-bandwidth.com", "body": "oops\r\nCo-Authored-By:\tAI"},
     ])
     chk = check_commits("nexus", "HEAD")
-    _assert(chk["ok"] and not chk["passed"] and chk["refused"] == ["3333333"], "guarded person AI marker flagged; non-guarded AI allowed")
+    _assert(chk["ok"] and not chk["passed"] and chk["refused"] == ["3333333"], "guarded person AI marker (including angle brackets & CRLF/tab) flagged; non-guarded AI allowed")
 
     dig_ok = verify_approved_targets({"b1": "abc"}, {"b1": "abc", "m5": "def"})
     dig_bad = verify_approved_targets({"b1": "old"}, {"b1": "new"})

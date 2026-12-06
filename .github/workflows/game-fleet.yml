@@ -40,10 +40,10 @@ jobs:
           cores=$(sh .github/job-cores.sh)
           build="$RUNNER_TEMP/game-fleet-linux"
           rm -rf "$build"
-          mkdir -p "$build" "$caches" "$RUNNER_WORKSPACE/fleet-build/cargo-target-game-fleet"
+          mkdir -p "$build" "$caches" "$HOME/.cache/nexus-ci/$RUNNER_NAME/starlark"
           toolchain=1.98.1
           export RUSTUP_HOME="$caches/rustup" CARGO_HOME="$caches/cargo" RUSTUP_TOOLCHAIN="$toolchain"
-          export NEXUS_CARGO_TARGET_DIR="$RUNNER_WORKSPACE/fleet-build/cargo-target-game-fleet"
+          export NEXUS_CARGO_TARGET_DIR="$HOME/.cache/nexus-ci/$RUNNER_NAME/starlark"
           export CARGO_BUILD_JOBS="$cores"
           if command -v rustup >/dev/null 2>&1; then
             lock="$caches/rustup.lockfile"
@@ -86,10 +86,10 @@ jobs:
           cores=$(sh .github/job-cores.sh)
           build="$RUNNER_TEMP/game-fleet-macos"
           rm -rf "$build"
-          mkdir -p "$build" "$caches" "$RUNNER_WORKSPACE/fleet-build/cargo-target-game-fleet"
+          mkdir -p "$build" "$caches" "$HOME/.cache/nexus-ci/$RUNNER_NAME/starlark"
           toolchain=1.98.1
           export RUSTUP_HOME="$caches/rustup" CARGO_HOME="$caches/cargo" RUSTUP_TOOLCHAIN="$toolchain"
-          export NEXUS_CARGO_TARGET_DIR="$RUNNER_WORKSPACE/fleet-build/cargo-target-game-fleet"
+          export NEXUS_CARGO_TARGET_DIR="$HOME/.cache/nexus-ci/$RUNNER_NAME/starlark"
           export CARGO_BUILD_JOBS="$cores"
           if command -v rustup >/dev/null 2>&1; then
             lock="$caches/rustup.lockfile"
