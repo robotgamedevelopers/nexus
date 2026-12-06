@@ -25,6 +25,15 @@
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
+#ifdef interface
+#undef interface
+#endif
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
 
 #include <algorithm>
 #include <cstring>
