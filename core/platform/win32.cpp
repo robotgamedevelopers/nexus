@@ -19,7 +19,6 @@
 #include <mutex>
 #include <thread>
 #include <tlhelp32.h>
-#include <unordered_set>
 
 namespace nexus::core::platform {
 namespace {
@@ -147,10 +146,53 @@ private:
     bool ok_ = false;
 };
 
+struct Staged { native_handle channel, handle; HANDLE ack; };
+struct StagedPool { std::mutex mu; std::atomic<std::size_t> count{0}; std::vector<Staged> list; };
+StagedPool& staged_pool() { static auto* p = new StagedPool(); return *p; }
+
+std::wstring ack_name(ULONG pid, native_handle h) {
+    return L"Local\\nx-ack-" + std::to_wstring(pid) + L"-" + std::to_wstring(static_cast<std::uintptr_t>(h));
+}
+
+void sweep_staged(native_handle closing_channel) {
+    StagedPool& pool = staged_pool();
+    if (pool.count.load(std::memory_order_acquire) == 0) return;
+    std::vector<HANDLE> drop;
+    {
+        std::lock_guard<std::mutex> lk(pool.mu);
+        auto it = std::remove_if(pool.list.begin(), pool.list.end(), [&](const Staged& s) {
+            const bool acked = s.ack != nullptr && WaitForSingleObject(s.ack, 0) == WAIT_OBJECT_0;
+            if (!acked && s.channel != closing_channel) return false;
+            if (!acked) drop.push_back(as_handle(s.handle));
+            if (s.ack != nullptr) drop.push_back(s.ack);
+            return true;
+        });
+        pool.list.erase(it, pool.list.end());
+        pool.count.store(pool.list.size(), std::memory_order_release);
+    }
+    for (HANDLE h : drop) CloseHandle(h);
+}
+
+bool take_staged(native_handle h, bool intra_only) {
+    StagedPool& pool = staged_pool();
+    HANDLE ack = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(pool.mu);
+        auto it = std::find_if(pool.list.begin(), pool.list.end(),
+                               [&](const Staged& s) { return s.handle == h && (!intra_only || s.ack == nullptr); });
+        if (it == pool.list.end()) return false;
+        ack = it->ack;
+        pool.list.erase(it);
+        pool.count.store(pool.list.size(), std::memory_order_release);
+    }
+    if (ack != nullptr) CloseHandle(ack);
+    return true;
+}
+
 }  // namespace
 
 void Handle::reset(native_handle h) {
-    if (h_ != invalid_handle) CloseHandle(as_handle(h_));
+    if (h_ != invalid_handle) { sweep_staged(h_); CloseHandle(as_handle(h_)); }
     h_ = h;
 }
 
@@ -734,7 +776,6 @@ void Lock::release() {
 // ---- Processes ----
 
 namespace {
-void register_child_pid(DWORD pid);
 
 // One argument quoted so that the C runtime's parser gives it back unchanged (backslashes are literal except before
 // a quote).
@@ -887,7 +928,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         WaitForSingleObject(created.hProcess, INFINITE);
         return r;
     }
-    if (!inherit.empty()) register_child_pid(created.dwProcessId);
+    /* pull-model recv_handle validates peer via GetNamedPipeClient/ServerProcessId */
     if (ResumeThread(created.hThread) == static_cast<DWORD>(-1)) {
         Status r = from_last(call + ": ResumeThread");
         TerminateJobObject(as_handle(job.get()), 1);
@@ -1262,7 +1303,7 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
                   : ReadFile(h, data, chunk, &n, nullptr);
     if (!ok) {
         DWORD err = GetLastError();
-        if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_NO_DATA) return Status{};
+        if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_NO_DATA) { sweep_staged(connection.get()); return Status{}; }
         return refuse(code_for(err), err, "read");
     }
     got = n;
@@ -1375,117 +1416,114 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
 }
 
 namespace {
-struct StashState {
-    std::mutex mu;
-    std::unordered_set<std::uintptr_t> local;
-    std::vector<DWORD> children;
-};
-
-StashState& stash_state() {
-    static StashState st;
-    return st;
-}
-void register_child_pid(DWORD pid) {
-    std::lock_guard<std::mutex> lk(stash_state().mu);
-    if (stash_state().children.size() >= 256) stash_state().children.erase(stash_state().children.begin());
-    stash_state().children.push_back(pid);
-}
-
-std::uint64_t process_nonce() {
-    static const std::uint64_t nonce = [] {
-        std::uint64_t v = 0;
-        if (!random_bytes(&v, sizeof v).ok() || v == 0) {
-            LARGE_INTEGER pc{};
-            QueryPerformanceCounter(&pc);
-            v = static_cast<std::uint64_t>(pc.QuadPart) ^ (static_cast<std::uint64_t>(GetCurrentProcessId()) << 32) ^ 0x9e3779b97f4a7c15ULL;
-        }
-        return v;
-    }();
-    return nonce;
-}
-
-Status pipe_peer_pid(HANDLE pipe, ULONG& peer, const char* op) {
-    if (!GetNamedPipeClientProcessId(pipe, &peer)) return from_last(std::string(op) + ": the other end's process");
-    if (peer == GetCurrentProcessId() && !GetNamedPipeServerProcessId(pipe, &peer)) {
-        return from_last(std::string(op) + ": the other end's process");
+Status peer_process(HANDLE pipe, const char* call, DWORD access, Handle& proc, ULONG& peer) {
+    DWORD flags = 0;
+    if (!GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr)) return from_last(std::string(call) + ": pipe info");
+    BOOL ok = (flags & PIPE_SERVER_END) != 0 ? GetNamedPipeClientProcessId(pipe, &peer)
+                                             : GetNamedPipeServerProcessId(pipe, &peer);
+    if (!ok) return from_last(std::string(call) + ": the other end's process");
+    if (peer == GetCurrentProcessId()) return Status{};
+    proc = Handle(as_native(OpenProcess(access | SYNCHRONIZE, FALSE, peer)));
+    if (!proc.valid()) return from_last(std::string(call) + ": open process " + std::to_string(peer));
+    if (WaitForSingleObject(as_handle(proc.get()), 0) != WAIT_TIMEOUT) {
+        return refuse(Code::closed, 0, std::string(call) + ": the process at the other end has ended");
     }
     return Status{};
 }
 }  // namespace
 
+// Pull-model [C-02] safe handle transfer: sender stages a non-inheritable duplicate owned by its channel until
+// consumed (intra-process take_staged / cross-process DUPLICATE_CLOSE_SOURCE + ACK) or channel close/disconnect.
 Status send_handle(const Handle& connection, native_handle handle) {
     DWORD info = 0;
     if (handle == invalid_handle || handle == 0 || !GetHandleInformation(as_handle(handle), &info)) {
         return refuse(Code::invalid, 0, "send_handle: not an open handle");
     }
-    ULONG peer = 0;
     HANDLE pipe = as_handle(connection.get());
-    DWORD pipe_flags = 0;
-    if (!GetNamedPipeInfo(pipe, &pipe_flags, nullptr, nullptr, nullptr)) return from_last("send_handle: pipe info");
-    BOOL got_peer = (pipe_flags & PIPE_SERVER_END) != 0 ? GetNamedPipeClientProcessId(pipe, &peer)
-                                                       : GetNamedPipeServerProcessId(pipe, &peer);
-    if (!got_peer) return from_last("send_handle: the other end's process");
-    Handle target(as_native(OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, peer)));
-    if (!target.valid()) return from_last("send_handle: open process " + std::to_string(peer));
-    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) return from_last("send_handle: the other end");
-    if (WaitForSingleObject(as_handle(target.get()), 0) != WAIT_TIMEOUT) {
-        return refuse(Code::closed, 0, "send_handle: the process at the other end has ended");
+    Handle peer_proc;
+    ULONG peer = 0;
+    if (Status ps = peer_process(pipe, "send_handle", 0, peer_proc, peer); !ps.ok()) return ps;
+    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) {
+        Status ps = from_last("send_handle: the other end");
+        if (ps.code == Code::closed) sweep_staged(connection.get());
+        return ps;
     }
-    HANDLE stash = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), GetCurrentProcess(), &stash, 0, FALSE,
-                         DUPLICATE_SAME_ACCESS)) {
+    sweep_staged(invalid_handle);
+    HANDLE staged = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), GetCurrentProcess(), &staged, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
         return from_last("send_handle: DuplicateHandle");
     }
-    {
-        std::lock_guard<std::mutex> lk(stash_state().mu);
-        stash_state().local.insert(reinterpret_cast<std::uintptr_t>(stash));
-    }
-    unsigned char message[21];
-    message[0] = 'S';
-    const std::uint64_t value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(stash));
-    const std::uint32_t spid = static_cast<std::uint32_t>(GetCurrentProcessId());
-    const std::uint64_t snonce = process_nonce();
-    std::memcpy(message + 1, &value, 8);
-    std::memcpy(message + 9, &spid, 4);
-    std::memcpy(message + 13, &snonce, 8);
-    Status s = write_all(connection, message, sizeof message);
-    if (!s.ok()) {
-        {
-            std::lock_guard<std::mutex> lk(stash_state().mu);
-            stash_state().local.erase(reinterpret_cast<std::uintptr_t>(stash));
+    Handle guard(as_native(staged));
+    HANDLE ack = nullptr;
+    if (peer != GetCurrentProcessId()) {
+        (void)take_staged(guard.get(), false);
+        OwnerOnly owner;
+        if (owner.get() == nullptr) {
+            if (GetLastError() == ERROR_SUCCESS) SetLastError(ERROR_INVALID_SECURITY_DESCR);
+            return from_last("send_handle: security");
         }
-        CloseHandle(stash);
-        return s;
+        const std::wstring ename = ack_name(GetCurrentProcessId(), guard.get());
+        for (int i = 0; i < 64 && ack == nullptr; ++i) {
+            HANDLE ev = CreateEventW(owner.get(), TRUE, FALSE, ename.c_str());
+            if (ev == nullptr) return from_last("send_handle: ack event");
+            if (GetLastError() != ERROR_ALREADY_EXISTS) { ack = ev; break; }
+            CloseHandle(ev);
+            Sleep(1);
+        }
+        if (ack == nullptr) return refuse(Code::busy, 0, "send_handle: ack event busy");
     }
+    {
+        StagedPool& pool = staged_pool();
+        std::lock_guard<std::mutex> lk(pool.mu);
+        pool.list.push_back({connection.get(), guard.get(), ack});
+        pool.count.store(pool.list.size(), std::memory_order_release);
+    }
+    unsigned char message[9] = {'H'};
+    std::uint64_t value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(staged));
+    std::memcpy(message + 1, &value, sizeof value);
+    Status s = write_all(connection, message, sizeof message);
+    if (!s.ok()) { if (!take_staged(guard.get(), false)) (void)guard.release(); return s; }
+    (void)guard.release();
     return Status{};
 }
 
 Status recv_handle(const Handle& connection, Handle& out) {
     unsigned char tag = 0;
-    std::size_t first_got = 0;
-    Status ts = read_some(connection, &tag, 1, first_got);
+    std::size_t got = 0;
+    Status ts = read_some(connection, &tag, 1, got);
     if (!ts.ok()) return ts;
-    if (first_got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
-    if (tag != 'S') return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
-    unsigned char message[21];
-    message[0] = tag;
-    std::size_t have = 1;
-    while (have < sizeof message) {
-        std::size_t got = 0;
+    if (got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
+    if (tag != 'H') return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
+    unsigned char message[9] = {tag};
+    for (std::size_t have = 1; have < sizeof message; have += got) {
         Status s = read_some(connection, message + have, sizeof message - have, got);
         if (!s.ok()) return s;
         if (got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
-        have += got;
     }
     std::uint64_t value = 0;
     std::memcpy(&value, message + 1, sizeof value);
-    HANDLE h = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
-    DWORD info = 0;
-    if (message[0] != 'H' || h == nullptr || h == INVALID_HANDLE_VALUE || !GetHandleInformation(h, &info)) {
+    HANDLE wire = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
+    if (value == 0 || wire == INVALID_HANDLE_VALUE || static_cast<std::intptr_t>(value) <= 0) {
         return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
     }
-    SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
-    out = Handle(as_native(h));
+    Handle source;
+    ULONG peer = 0;
+    if (Status ps = peer_process(as_handle(connection.get()), "recv_handle", PROCESS_DUP_HANDLE, source, peer); !ps.ok()) return ps;
+    if (peer == GetCurrentProcessId()) {
+        if (!take_staged(as_native(wire), true)) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
+        out = Handle(as_native(wire));
+        return Status{};
+    }
+    HANDLE ack = OpenEventW(EVENT_MODIFY_STATE, FALSE, ack_name(peer, as_native(wire)).c_str());
+    HANDLE fresh = nullptr;
+    if (!DuplicateHandle(as_handle(source.get()), wire, GetCurrentProcess(), &fresh, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+        if (ack != nullptr) CloseHandle(ack);
+        DWORD err = GetLastError();
+        bool bad = (err == ERROR_INVALID_HANDLE || err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED);
+        return refuse(bad ? Code::invalid : code_for(err), err, bad ? "recv_handle: the message carried no handle" : "recv_handle: DuplicateHandle");
+    }
+    if (ack != nullptr) { SetEvent(ack); CloseHandle(ack); }
+    out = Handle(as_native(fresh));
     return Status{};
 }
 

@@ -269,15 +269,14 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
 Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms);
 Status read_some_timeout(const Handle& connection, void* data, std::size_t capacity, int timeout_ms, std::size_t& got);
 
-// Sends a duplicate of `handle` over the connection: SCM_RIGHTS on POSIX; on Windows DuplicateHandle into the
-// process at the other end of the named pipe, then its value. The sender keeps its own. Refusals: invalid (not a
-// valid handle), closed, os.
+// Sends a duplicate of `handle` over the connection: SCM_RIGHTS on POSIX; on Windows the sender stages a private
+// non-inheritable duplicate and writes its id so the receiver pulls a fresh copy from the sender's handle table.
+// The sender keeps its own. Refusals: invalid (not a valid handle), closed, os.
 Status send_handle(const Handle& connection, native_handle handle);
 // Receives one handle sent by send_handle; it is the receiver's to close, and never inherited by a child. Refusals:
 // closed (the other end closed first), invalid (the message carried no handle or more than one: every handle it
-// carried is closed), os. The stream must be in step. Windows: sender stages a duplicate ('S' + source handle)
-// and receiver duplicates out of the peer process with DUPLICATE_CLOSE_SOURCE (or validates the intra-process
-// stash set) so an untrusted peer can never coerce receiver into adopting or closing its own existing handles.
+// carried is closed), os. Windows: pulls via DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE) strictly from the peer
+// process's handle table (or intra-process staged table), never trusting a wire integer against the receiver's handles.
 Status recv_handle(const Handle& connection, Handle& out);
 
 class EmergencyFdReserve {
