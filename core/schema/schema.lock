@@ -1,2 +1,4 @@
 schema-lock 7
+package nexuscorerecord
 package corelink
+package nexuscore

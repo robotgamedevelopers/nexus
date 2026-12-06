@@ -1,21 +1,12 @@
-# Core's tests. Unit tests (label unit): no real time, no sockets, no processes, no outside service; each in a working
-# directory of its own under the build tree. Functional tests (label functional): real processes, local sockets and
-# named pipes (never the network), and a little real time. The checks' own tests (label check): each build check
-# refuses what it must, as planted. Each test program fails when it ran no check at all.
-
-# The tests use the C library's plain calls (fopen, getenv); MSVC's deprecation of them is for core's own code.
+# Core's tests across layers L1-L7: unit, functional, end-to-end kernel acceptance, model walks, and build checks.
 if(MSVC)
     set(test_definitions _CRT_SECURE_NO_WARNINGS)
 endif()
 
 function(core_test name source label)
-    set(lib nexus_core_boot)
-    if(ARGC GREATER 3)
-        set(lib ${ARGV3})
-    endif()
     add_executable(${name} ${source})
     target_compile_definitions(${name} PRIVATE ${test_definitions})
-    target_link_libraries(${name} PRIVATE nexus_core_boot nexus_core_record)
+    target_link_libraries(${name} PRIVATE nexus_core_supervisor)
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(${name} PRIVATE ${core_warnings})
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/run/${name})
@@ -26,18 +17,24 @@ endfunction()
 
 core_test(core_durable_test durable_test.cpp unit)
 core_test(core_lock_test lock_test.cpp unit)
-core_test(core_crypto_test crypto_test.cpp unit)
 core_test(core_process_test process_test.cpp functional)
 core_test(core_local_test local_test.cpp functional)
 core_test(core_boot_test boot_test.cpp unit)
 core_test(core_launch_test launch_test.cpp functional)
 core_test(core_record_test record_test.cpp unit)
 target_include_directories(core_record_test PRIVATE ${PROJECT_SOURCE_DIR}/gen ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
-# The full-duplex test reads on one thread and writes on another.
+core_test(core_crypto_test crypto_test.cpp unit)
+core_test(core_link_test link_test.cpp functional)
+core_test(core_held_test held_test.cpp functional)
+core_test(core_supervisor_test supervisor_test.cpp unit)
+core_test(core_supervisor_functional_test supervisor_functional_test.cpp functional)
+core_test(core_kernel_acceptance_test kernel_acceptance_test.cpp functional)
+
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(core_local_test PRIVATE Threads::Threads)
 target_link_libraries(core_link_test PRIVATE Threads::Threads)
+target_link_libraries(core_kernel_acceptance_test PRIVATE Threads::Threads)
 
 add_library(core_bearssl_abi_check STATIC bearssl_abi_check.c)
 target_include_directories(core_bearssl_abi_check PRIVATE
@@ -54,7 +51,7 @@ target_link_libraries(core_crypto_test PRIVATE nexus_core_crypto core_bearssl_ab
 
 add_executable(core_interface_test interface_test.cpp)
 target_compile_definitions(core_interface_test PRIVATE ${test_definitions})
-target_link_libraries(core_interface_test PRIVATE nexus_core_interface Threads::Threads)
+target_link_libraries(core_interface_test PRIVATE nexus_core_supervisor Threads::Threads)
 target_include_directories(core_interface_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(core_interface_test PRIVATE ${core_warnings})
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_interface_test)
@@ -66,16 +63,16 @@ set_tests_properties(core_interface_unit_test PROPERTIES LABELS unit TIMEOUT 60)
 set_tests_properties(core_interface_test PROPERTIES LABELS functional TIMEOUT 60)
 
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk held_walk interface_walk supervisor_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
-    target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record)
-    target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
+    target_link_libraries(core_${walk} PRIVATE nexus_core_supervisor)
+    target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
+target_include_directories(core_record_walk PRIVATE ${PROJECT_SOURCE_DIR}/gen ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
 
-# The checks refuse what they must, as planted. expect_refusal.cmake runs a command and passes only when it fails
-# with the message given.
+# Check tests.
 set(expect ${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake)
 function(core_check_test name expect_text)
     string(REPLACE ";" "|" command "${ARGN}")
@@ -94,7 +91,6 @@ core_check_test(core_inputs_planted_other "not on core's list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libssl.so.3 -P ${inputs})
 core_check_test(core_inputs_planted_empty "found no library"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES= -P ${inputs})
-# And pass what they must: the counting rules on a fixture of known count, and an allowed list.
 add_test(NAME core_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=7 -P ${size})
 core_check_test(core_inputs_planted_san "not on core's list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs})

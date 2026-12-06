@@ -1,26 +1,5 @@
-# nexus core (core/, docs/design/nexus-2.md "Portability" and "Core size"): per pull request and push, on the fleet's
-# own runners, each job in 2 minutes, as ci.yml's rules are.
-#
-# core-everywhere: core alone (core/CMakeLists.txt, nothing else of nexus) builds on every target the design names,
-# each a job of its own, in parallel, with warnings as errors (-Wall -Wextra -Wpedantic -Werror; /W4 /WX /permissive-):
-#   linux-gcc, linux-clang          the Linux X64 runners, native; core's unit, functional and check tests run
-#   linux-arm64-gcc, -clang         cross-compiled on the Linux X64 runners (no arm64 runner): Arm's GNU toolchain
-#   freebsd                         cross-compiled on the Linux X64 runners (no FreeBSD runner): clang over FreeBSD
-#                                   14.5's base system
-#   android                         cross-compiled on the Linux X64 runners: the NDK, arm64-v8a
-#   macos                           the macOS ARM64 runners, native, arm64 and x86-64 in one; the tests run
-#   ios                             the macOS ARM64 runners, the iOS SDK, compile only
-#   windows-msvc, windows-clang-cl  the Windows X64 runners (captain), native; the tests run
-# Every build runs core's own two checks, targets of its ALL: build_unit_core_inputs (what core links, and what the
-# probe that calls all of core loads, each on the platform's allowed list; Prax refused first) and
-# build_unit_core_size (core's own lines under core/budget.txt). The cross toolchains come from the machine's
-# nexus-ci cache (.github/core-toolchains.sh, .github/android-ndk.sh; cache-warm.yml -f only=core fetches them). The
-# core-everywhere job passes only when every build job passed: one skipped, cancelled or failed fails it.
-#
-# Core's TLA+ checks (core/models: each model, its reversed witnesses, and the code's trace checks with their reversed
-# trace witnesses) run in no job here: no pull request starts TLC (Glenn, 2026-12-04: "There is no need to run TLC in
-# each PR. We run them nightly only."). They run every night in core-models-v2, in main's nightly.yml (a schedule runs
-# only from the default branch), which checks out this branch, with no time limit and NEXUS_TLC_UNCAPPED=ON.
+# nexus core (core/, docs/design/nexus-2.md "Portability" and "Core size"): unified layers 1-7 on the fleet's own
+# runners, each job in 2 minutes. Core's TLA+ checks run nightly in core-models-v2 per #966.
 
 name: core
 
@@ -50,7 +29,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          # Core builds alone: core/ and the scripts are all it reads (the whole tree took 65 s of a Windows job).
           sparse-checkout: |
             core
             .github
@@ -72,7 +50,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          # Core builds alone: core/ and the scripts are all it reads (the whole tree took 65 s of a Windows job).
           sparse-checkout: |
             core
             .github
@@ -97,7 +74,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          # Core builds alone: core/ and the scripts are all it reads (the whole tree took 65 s of a Windows job).
           sparse-checkout: |
             core
             .github
@@ -113,7 +89,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
           cmake --build $dir --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
-          foreach ($made in @('nexus_core_platform.lib', 'nexus_core_boot.lib', 'nexus_core_record.lib', 'nexus_core_probe.exe')) {
+          foreach ($made in @(
+              'nexus_core_platform.lib', 'nexus_core_boot.lib', 'nexus_core_record.lib',
+              'nexus_core_bearssl.lib', 'nexus_core_crypto.lib', 'nexus_core_link.lib',
+              'nexus_core_held.lib', 'nexus_core_schema.lib', 'nexus_core_interface.lib',
+              'nexus_core_supervisor.lib', 'nexus_core_probe.exe')) {
             if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
           }
           "CORE_BUILD=$dir" >> $env:GITHUB_ENV
