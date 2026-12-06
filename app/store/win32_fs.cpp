@@ -3,10 +3,14 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 
 #include "fs.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace nexus::app::store {
@@ -134,8 +138,23 @@ private:
     std::string dir_;
 };
 
+bool is_remote_dir_win(const std::string& dir) {
+    if (dir.size() >= 2 && ((dir[0] == '\\' && dir[1] == '\\') || (dir[0] == '/' && dir[1] == '/'))) {
+        return true;
+    }
+    const std::wstring w = widen(dir);
+    if (w.empty()) return false;
+    wchar_t full[MAX_PATH] = {};
+    if (::GetFullPathNameW(w.c_str(), MAX_PATH, full, nullptr) == 0) return false;
+    wchar_t root[MAX_PATH] = {};
+    if (!::GetVolumePathNameW(full, root, MAX_PATH)) return false;
+    return ::GetDriveTypeW(root) == DRIVE_REMOTE;
+}
+
 class Win32Fs : public Fs {
 public:
+    explicit Win32Fs(PosixFsOptions options) : options_(std::move(options)) {}
+
     Status make_dir(const std::string& dir) override {
         const std::wstring w = widen(dir);
         if (!::CreateDirectoryW(w.c_str(), nullptr)) {
@@ -254,6 +273,12 @@ public:
 
     Status lock(const std::string& dir, LockMode mode, std::unique_ptr<FileLock>& out) override {
         out.reset();
+        if (!options_.test_fs_type.empty()) {
+            return Status::failed(dir + " is on " + options_.test_fs_type + "; keep nexus store on a local disk");
+        }
+        if (is_remote_dir_win(dir)) {
+            return Status::failed(dir + " is on a network filesystem; keep nexus store on a local disk");
+        }
         SECURITY_ATTRIBUTES sa = non_inheritable();
         const std::string lock_path = dir + "/lock";
         WinHandle h(::CreateFileW(widen(lock_path).c_str(), GENERIC_READ | GENERIC_WRITE,
@@ -277,12 +302,15 @@ public:
     Status adopt_lock(const std::string& dir, int, std::unique_ptr<FileLock>& out) override {
         return lock(dir, LockMode::Exclusive, out);
     }
+
+private:
+    PosixFsOptions options_;
 };
 
 } // namespace
 
-std::unique_ptr<Fs> make_os_fs(PosixFsOptions) {
-    return std::make_unique<Win32Fs>();
+std::unique_ptr<Fs> make_os_fs(PosixFsOptions options) {
+    return std::make_unique<Win32Fs>(std::move(options));
 }
 
 } // namespace nexus::app::store

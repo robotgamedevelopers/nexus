@@ -40,7 +40,7 @@ app_store_tlc(app_store_tlc_no_lock AppStore witnesses/WAppStoreNoLock.cfg invar
 app_store_tlc(app_store_tlc_ignore_mid AppStore witnesses/WAppStoreIgnoreMidCorrupt.cfg invariant PROPERTY MidCorruptRefused)
 
 foreach(seed 1 2 3)
-    app_store_tlc(app_store_tlc_trace_${seed} AppStoreTrace AppStoreTrace.cfg pass NODEADLOCK
+    app_store_tlc(app_store_tlc_trace_${seed} AppStoreTrace AppStoreTrace.cfg pass
                   WALK app_store_walk DATA AppStoreTraceData SEED ${seed} STEPS 120)
 endforeach()
 
