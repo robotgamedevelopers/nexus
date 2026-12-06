@@ -1,0 +1,99 @@
+# nexus engine, layer A6: jobs, timers, reserve slots, ledger, housekeeping & audit log.
+# Standalone C++17 CMake subtree linking core/held (and core/platform), zero UI, zero Prax.
+cmake_minimum_required(VERSION 3.20)
+project(nexus_app_jobs LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(CMAKE_CROSSCOMPILING)
+    set(tests_default OFF)
+else()
+    set(tests_default ON)
+endif()
+option(NEXUS_APP_JOBS_TESTS "Build and register A6 unit, functional, and walk tests" ${tests_default})
+option(NEXUS_APP_JOBS_MODELS "Register A6 TLA+ model and trace checks" OFF)
+
+if(MSVC)
+    set(jobs_warnings /W4 /WX /permissive-)
+else()
+    set(jobs_warnings -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+if(NOT TARGET nexus_core_held)
+    if(NOT DEFINED NEXUS_CORE_TESTS)
+        set(NEXUS_CORE_TESTS OFF CACHE BOOL "" FORCE)
+    endif()
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../core" "${CMAKE_CURRENT_BINARY_DIR}/core" EXCLUDE_FROM_ALL)
+endif()
+
+add_library(nexus_app_jobs STATIC
+    jobs.h
+    audit.cpp
+    runner.cpp
+    timers.cpp
+    ledger.cpp
+    reserve.cpp
+    housekeep.cpp
+)
+target_include_directories(nexus_app_jobs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
+target_link_libraries(nexus_app_jobs PUBLIC nexus_core_held)
+target_compile_options(nexus_app_jobs PRIVATE ${jobs_warnings})
+
+if(NEXUS_APP_JOBS_TESTS OR NEXUS_APP_JOBS_MODELS)
+    enable_testing()
+    add_executable(app_jobs_test tests/jobs_test.cpp)
+    target_link_libraries(app_jobs_test PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_test PRIVATE ${jobs_warnings})
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_test")
+    add_test(NAME app_jobs_test COMMAND app_jobs_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/run/app_jobs_test")
+    set_tests_properties(app_jobs_test PROPERTIES TIMEOUT 60)
+
+    add_executable(app_jobs_walk tests/jobs_walk.cpp)
+    target_link_libraries(app_jobs_walk PRIVATE nexus_app_jobs)
+    target_include_directories(app_jobs_walk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../core/tests")
+    target_compile_options(app_jobs_walk PRIVATE ${jobs_warnings})
+endif()
+
+if(NEXUS_APP_JOBS_MODELS)
+    if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
+        message(FATAL_ERROR "NEXUS_APP_JOBS_MODELS is ON but TLA2TOOLS_JAR is not set")
+    endif()
+    set(tlc_script "${CMAKE_CURRENT_SOURCE_DIR}/../../core/cmake/tlc.cmake")
+    function(jobs_tlc name module cfg expect)
+        cmake_parse_arguments(T "NODEADLOCK" "PROPERTY;WALK;DATA;SEED;STEPS;FAULTY" "" ${ARGN})
+        set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/models/work/${name}
+                 -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}/models
+                 -DMODULE=${module} -DCFG=${cfg} -DEXPECT=${expect})
+        if(T_PROPERTY)
+            list(APPEND defs -DPROPERTY=${T_PROPERTY})
+        endif()
+        if(T_NODEADLOCK)
+            list(APPEND defs -DNODEADLOCK=ON)
+        endif()
+        if(T_WALK)
+            list(APPEND defs -DWALK=$<TARGET_FILE:${T_WALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+            if(T_FAULTY)
+                list(APPEND defs -DFAULTY=${T_FAULTY})
+            endif()
+        endif()
+        add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${tlc_script})
+        set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+    endfunction()
+
+    jobs_tlc(app_tlc_jobs AppJobs AppJobs.cfg pass NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_overcapacity AppJobs witnesses/WAppJobsOvercapacity.cfg invariant PROPERTY ReserveWithinCapacity NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_stacktimer AppJobs witnesses/WAppJobsStackTimer.cfg invariant PROPERTY TimerOnePerKey NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_dropendedwork AppJobs witnesses/WAppJobsDropEndedWork.cfg invariant PROPERTY EndedWorkNeverLost NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_autostart AppJobs witnesses/WAppJobsAutoStart.cfg invariant PROPERTY NeverAutoRestart NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_symlinkescape AppJobs witnesses/WAppJobsSymlinkEscape.cfg invariant PROPERTY HousekeepNoEscape NODEADLOCK)
+    jobs_tlc(app_tlc_jobs_unwalledjob AppJobs witnesses/WAppJobsUnwalledJob.cfg invariant PROPERTY AllNonAdminJobsWalled NODEADLOCK)
+    foreach(seed 1 2 3)
+        jobs_tlc(app_tlc_jobs_trace_${seed} AppJobsTrace AppJobsTrace.cfg pass
+                 WALK app_jobs_walk DATA AppJobsTraceData SEED ${seed} STEPS 250)
+    endforeach()
+    jobs_tlc(app_tlc_jobs_trace_faulty AppJobsTrace AppJobsTrace.cfg deadlock
+             WALK app_jobs_walk DATA AppJobsTraceData SEED 1 STEPS 1 FAULTY overcapacity)
+endif()
