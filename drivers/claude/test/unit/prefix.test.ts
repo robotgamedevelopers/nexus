@@ -21,9 +21,9 @@ const read = (name: string): string => readFileSync(new URL(`../../src/${name}`,
 // Budgets: the measured numbers (2026-12-04, after the trim) plus about 3 percent of slack. Lower them when the prefix
 // is cut; raise them only with the reason in the change. 2026-12-05: tools 7480 to 7680 for nexus_ui, a new tool
 // (configuration by talking with your AI, docs/ui-configuration.md), its description trimmed to about 190 tokens.
-// 2026-12-06: tools 7680 to 8040 for nexus_bsky (roadmap t-v1-bsky-min), then +182 tokens for nexus_discord
-// (roadmap t-v1-discord-min), measured 7988 tokens plus ~3 percent slack.
-const kBudget = { startup: 420, tools: 8230 };
+// 2026-12-06: tools 7680 to 8040 for nexus_bsky (roadmap t-v1-bsky-min), +nexus_mail (t-v1-mail-min),
+// +nexus_discord (t-v1-discord-min); measured 8184 tokens with all 3 enabled plus ~3 percent slack.
+const kBudget = { startup: 420, tools: 8430 };
 
 void test('the estimate is a fourth of the bytes, rounded up', () => {
     assert.deepEqual(['', 'a', 'abcd', 'abcde', 'é'].map(tokens), [0, 1, 1, 2, 1]);

@@ -384,6 +384,50 @@ void discordCredentialsArePerAiOnly() {
     }
 }
 
+void mailCredentials() {
+    const std::string cfg = R"({
+      "mail": {
+        "stella-mox": {"address": "stella@example.com", "secret": "MOX_STELLA_PASSWORD", "host": "mail.example.com"},
+        "emma-mox": {"address": "emma@example.com", "secret": "MOX_EMMA_PASSWORD", "host": "127.0.0.1", "imap_port": 1143, "smtp_port": 1025, "tls": false}
+      },
+      "ais": {
+        "stella": {"mail": "stella-mox"},
+        "emma": {"mail": "emma-mox"},
+        "johnny": {}
+      }
+    })";
+    auto a = call(cfg, "mail", "stella", false, "list");
+    check(a.ran() && a.kind == "mail" && a.name == "stella-mox" && a.account == "stella@example.com" &&
+          a.secret == "MOX_STELLA_PASSWORD" && a.from == "ai" && a.host == "mail.example.com" &&
+          a.imapPort == "993" && a.smtpPort == "587" && a.tls == "true",
+          "stella resolves her own Mox mailbox and defaults", said(a));
+    a = call(cfg, "mail", "emma", false, "send");
+    check(a.ran() && a.kind == "mail" && a.account == "emma@example.com" && a.secret == "MOX_EMMA_PASSWORD" &&
+          a.host == "127.0.0.1" && a.imapPort == "1143" && a.smtpPort == "1025" && a.tls == "false",
+          "emma resolves her own loopback Mox mailbox", said(a));
+    a = call(cfg, "mail", "johnny", true, "list");
+    check(a.outcome == "refused-credential" && has(a.why, "CREDENTIALS REFUSED") &&
+          has(a.why, "ais.johnny.mail") && has(a.why, "nova-secrets seat nexus-server"),
+          "unconfigured AI (even admin) is refused with way out", said(a));
+
+    for (const auto& [what, bad] : std::vector<std::pair<std::string, std::string>>{
+             {"default.mail forbidden", R"({"mail":{"s":{"address":"a@example.com","secret":"MOX_A","host":"mail.example.com"}},"default":{"mail":"s"}})"},
+             {"secret must start with MOX_", R"({"mail":{"s":{"address":"a@example.com","secret":"BSKY_A","host":"mail.example.com"}}})"},
+             {"two mail entries share secret", R"({"mail":{"a":{"address":"a@example.com","secret":"MOX_SHARED","host":"m.example.com"},"b":{"address":"b@example.com","secret":"MOX_SHARED","host":"m.example.com"}}})"},
+             {"two mail entries share address", R"({"mail":{"a":{"address":"A@example.com","secret":"MOX_A","host":"m.example.com"},"b":{"address":"a@example.com","secret":"MOX_B","host":"m.example.com"}}})"},
+             {"two ais share mail entry", R"({"mail":{"a":{"address":"a@example.com","secret":"MOX_A","host":"m.example.com"}},"ais":{"stella":{"mail":"a"},"emma":{"mail":"a"}}})"},
+             {"tls false refused on non-loopback host", R"({"mail":{"a":{"address":"a@example.com","secret":"MOX_A","host":"mail.example.com","tls":false}}})"}}) {
+        const auto r = call(bad, "mail", "stella", false, "list");
+        check(r.outcome == "refused-config" && has(r.why, "CREDENTIALS REFUSED"), what, said(r));
+    }
+    std::string why;
+    const auto shown = nexus::server::showCredentials(*host, kBundle, cfg, true,
+        {{"stella", false}, {"emma", false}, {"johnny", false}}, why);
+    check(why.empty() && has(shown, "mail=stella-mox address=stella@example.com key=MOX_STELLA_PASSWORD host=mail.example.com") &&
+          has(shown, "mail=emma-mox address=emma@example.com key=MOX_EMMA_PASSWORD host=127.0.0.1"),
+          "show includes mail when configured", shown);
+}
+
 void bskyCredentials() {
     const std::string cfg = R"({
       "bsky": {
@@ -445,6 +489,7 @@ int main(int argc, char** argv) {
         secretNames();
         refusalCases();
         discordCredentialsArePerAiOnly();
+        mailCredentials();
         bskyCredentials();
     }
     if (failures) {

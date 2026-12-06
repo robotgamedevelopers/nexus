@@ -34,7 +34,7 @@ def listing(harness):
     return project_tools.listed_tools(shell=harness != "codex", broker=_ON, toolkit_path=_ON, reserve=_ON,
                                       fleet_config=_ON, sprint=_ON, vault=_ON, cairn=_ON, roadmap=_ON, nova=_ON,
                                       sandbox=_ON, query_bus=True, native_send=True, ask_secret=True, health=True,
-                                      ledger=_ON, source={"source": _ON}, house=True, ui=True, version=True, discord=True, bsky=True)
+                                      ledger=_ON, source={"source": _ON}, house=True, ui=True, version=True, discord=True, bsky=True, mail=True)
 
 
 def tool_tokens(tools):

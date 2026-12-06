@@ -1022,7 +1022,28 @@ void sessionName() {
     CHECK(extra.error.empty() && extra.message && *extra.message == x);
 }
 
+void mail() {
+    MailCall list{4, "0123456789abcdef0123456789abcdef", "list", "INBOX", {}, {}, {}, {}, 20};
+    CHECK(roundTrips(DriverMessage{list}));
+    MailCall read{4, "0123456789abcdef0123456789abcdef", "read", "Archive", "42", {}, {}, {}, std::nullopt};
+    CHECK(roundTrips(DriverMessage{read}));
+    MailCall send{4, "0123456789abcdef0123456789abcdef", "send", {}, {}, {"a@example.com", "b@example.com"},
+        "Hello", "Body text", std::nullopt};
+    CHECK(roundTrips(DriverMessage{send}));
+    MailCall reply{4, "0123456789abcdef0123456789abcdef", "reply", "INBOX", "99", {"c@example.com"},
+        "Re: Hi", "Reply text", std::nullopt};
+    CHECK(roundTrips(DriverMessage{reply}));
+
+    CHECK(contains(driverError("{\"kind\":\"mail\",\"nonce\":\"0123456789abcdef0123456789abcdef\",\"action\":\"list\"}"),
+        "no \"turn\""));
+    CHECK(contains(driverError("{\"kind\":\"mail\",\"turn\":1,\"action\":\"list\"}"), "no \"nonce\""));
+    CHECK(contains(driverError("{\"kind\":\"mail\",\"turn\":1,\"nonce\":\"abc\"}"), "no \"action\""));
+    CHECK(!driverError("{\"kind\":\"mail\",\"turn\":1,\"nonce\":\"abc\",\"action\":\"list\",\"limit\":0}").empty());
+    CHECK(!driverError("{\"kind\":\"mail\",\"turn\":1,\"nonce\":\"abc\",\"action\":\"list\",\"limit\":51}").empty());
+}
+
 const Group kGroups[] = {
+    {"mail", mail},
     {"session_name", sessionName},
     {"compaction", compaction},
     {"roundtrip", roundtrip},

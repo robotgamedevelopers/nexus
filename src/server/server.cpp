@@ -58,6 +58,7 @@
 #include "server/home.h"
 #include "server/house.h"
 #include "server/discord_call.h"
+#include "server/mail_call.h"
 #include "server/ui_call.h"
 #include "launch_mode.h"
 #include "server/housekeeping_posix.h"
@@ -620,6 +621,9 @@ private:
     static constexpr Millis kHousePassMs = 60'000;
     driver::BusResult houseCall(const std::string& ai, const std::string& harness, const driver::House& h);
     driver::BusResult versionCall(const driver::House& h) const;
+    std::variant<driver::BusResult, std::function<driver::BusResult()>> mailCall(
+        const std::string& ai, const driver::MailCall& call);
+    policy::Host mailPolicy_{"server"};
     policy::Host bskyPolicy_{"server"};
     std::variant<driver::BusResult, std::function<driver::BusResult()>> bskyCall(
         const std::string& ai, const driver::BskyCall& call);
@@ -798,6 +802,9 @@ bool Server::restoreAll(std::string* why) {
             driverOptions.sourceVersion = source.version;
         }
         driverOptions.version = [this](const driver::House& h) { return versionCall(h); };
+        driverOptions.mail = [this](const std::string& ai, const driver::MailCall& call) {
+            return mailCall(ai, call);
+        };
         driverOptions.bsky = [this](const std::string& ai, const driver::BskyCall& call) {
             return bskyCall(ai, call);
         };
@@ -2188,6 +2195,19 @@ driver::BusResult Server::versionCall(const driver::House& h) const {
     return driver::BusResult{h.nonce,
         formatVersionReply(NEXUS_VERSION, paths_.build, sourceCommit_, active, swappedClients_,
             installedClientVersion(paths_.home)), {}};
+}
+
+std::variant<driver::BusResult, std::function<driver::BusResult()>> Server::mailCall(
+    const std::string& ai, const driver::MailCall& call) {
+    const accounts::AI* found = hub_ && hub_->accounts() ? hub_->accounts()->aiNamed(ai) : nullptr;
+    const bool admin = found && found->admin;
+    const std::string bundle = dirNow("policy.bundle.json");
+    const std::string creds = dirNow("nexus-config") + "/" + kCredentialsFile;
+    const MailSecretsConfig secrets = defaultMailSecrets(paths_.home, paths_.bin);
+    return prepareMailCall(mailPolicy_, bundle, creds, ai, admin, secrets, call, runCommandWithInput,
+        [](const std::string& line) {
+            std::fprintf(stderr, "nexus-server: %s\n", line.c_str());
+        });
 }
 
 std::variant<driver::BusResult, std::function<driver::BusResult()>> Server::bskyCall(

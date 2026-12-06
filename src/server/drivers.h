@@ -239,6 +239,10 @@ public:
         // DroppedIdle leaves a dropped entry's session, still in the store, with no supervisor.
         enum class SwapFault { None, RecordClosed, AllOrNone, ClosedLive, DropEarly, DroppedIdle };
         SwapFault swapFault = SwapFault::None;
+        // nexus_mail (server/mail_call.h, roadmap t-v1-mail-min): called on-loop to validate and resolve the calling
+        // AI's own Mox mailbox credential, returning either an immediate BusResult refusal or an off-loop closure.
+        std::function<std::variant<driver::BusResult, std::function<driver::BusResult()>>(
+            const std::string& ai, const driver::MailCall&)> mail{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.

@@ -2483,6 +2483,32 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             tell(p, driver::encode(driver::BusResult{house->nonce, r.receipt, r.error}).line, now);
             continue;
         }
+        if (const auto* mail = std::get_if<driver::MailCall>(&*item.message)) {
+            const bool validNonce = mail->nonce.size() == 32 &&
+                mail->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            if (!options_.mail || !t.sup.takesBusSend(mail->turn) || !validNonce) {
+                tell(p, driver::encode(driver::BusResult{mail->nonce, {},
+                    "Use nexus_mail from a live nexus session on a server that offers it."}).line, now);
+                continue;
+            }
+            auto work = options_.mail(aiOf(id), *mail);
+            if (const auto* immediate = std::get_if<driver::BusResult>(&work)) {
+                tell(p, driver::encode(*immediate).line, now);
+                continue;
+            }
+            auto job = std::get<std::function<driver::BusResult()>>(std::move(work));
+            auto done = std::make_shared<std::atomic<bool>>(false);
+            auto reply = std::make_shared<driver::BusResult>();
+            startFileJob(id, mail->nonce, [job = std::move(job), reply, done] {
+                *reply = job();
+                done->store(true);
+            }, done, [reply](std::string* why) {
+                if (!reply->error.empty()) *why = reply->error;
+                else if (reply->receipt.empty()) *why = "Mox mail request failed.";
+                return reply->receipt;
+            });
+            continue;
+        }
         if (const auto* bsky = std::get_if<driver::BskyCall>(&*item.message)) {
             const bool validNonce = bsky->nonce.size() == 32 &&
                 bsky->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
@@ -2564,6 +2590,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (options_.ui) info.features.push_back("ui");
             if (options_.version) info.features.push_back("version");
             if (options_.discord) info.features.push_back("discord");
+            if (options_.mail) info.features.push_back("mail");
             if (options_.bsky) info.features.push_back("bsky");
             if (!options_.source.empty()) {
                 info.source = options_.source;
