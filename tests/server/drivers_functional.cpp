@@ -55,8 +55,10 @@
 #include <string>
 #include <vector>
 
+#include "../image_fixtures.h"
 #include "leak_scan.h"
 #include "server/drivers.h"
+#include "server/reply_image.h"
 #include "server/durable.h"
 #include "server/secret_files.h"
 #include "server/secret_lines.h"
@@ -1991,8 +1993,23 @@ void instanceDir(Server& s, const std::string& dir, const std::string& fake) {
 // server does not hold or whose instance is on another machine.
 void imageScope(Server& s, const std::string& dir, const std::string& fake) {
     std::filesystem::create_directories(dir + "/checkout/bo");
+    const std::string staged = dir + "/checkout/incoming/generated/exec-9fccb86c-e28c-40ff-beee-cb56d32e5f83.png";
+    std::filesystem::create_directories(std::filesystem::path(staged).parent_path());
+    writeFile(staged, nexus::test::onePixelPng());
+    const std::string script = std::string(kHello) + "send\n"
+        "emit {\"kind\":\"text\",\"turn\":1,\"delta\":\"![a poster](" + staged + ")\"}\n"
+        "emit {\"kind\":\"text-end\",\"turn\":1}\n"
+        "emit {\"kind\":\"text\",\"turn\":1,\"delta\":\"Here is your poster.\"}\n"
+        "emit {\"kind\":\"text-end\",\"turn\":1}\n"
+        "emit {\"kind\":\"done\",\"turn\":1,\"outcome\":\"ok\"}\n";
     const accounts::Instance here{"here", "testhost", dir + "/checkout"};
-    setUpInstance(s, dir, fake, kHello, here);
+    setUpInstance(s, dir, fake, script, here);
+    s.send("draw");
+    CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 2; }, 10));
+    const std::vector<std::string> expected = {"P draw", "F ![a poster](" + staged + ")", "F Here is your poster."};
+    const auto t = s.transcript();
+    CHECK(t.size() >= expected.size() && std::vector<std::string>(t.end() - 3, t.end()) == expected);
+
     accounts::Registry r = withInstance(here);
     r.ais.push_back({"bo", {"a1"}, "a1", {accounts::Instance{"b", "testhost", dir + "/checkout/bo"}}});
     r.keepsOut = {dir + "/checkout/private"};
@@ -2007,6 +2024,10 @@ void imageScope(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(denied(dir + "/checkout/bo") && denied(dir + "/checkout/private"));
     CHECK(denied(s.home + "/.ssh") && denied(s.home + "/.nexus") && denied(s.home + "/Library") &&
           denied(s.home + "/.config"));
+    std::string bytes;
+    ImageFacts facts;
+    CHECK(readReplyImage(scope, staged, &bytes, &facts, &why));
+    CHECK(bytes == nexus::test::onePixelPng() && facts.kind == ImageKind::Png);
     CHECK(!s.drivers->imageScope(99, &scope, &why) && has(why, "holds no session 99"));
     s.hub->useAccounts(withInstance({"here", "macbook", dir + "/checkout"}), nullptr);
     CHECK(!s.drivers->imageScope(kAda, &scope, &why) && has(why, "another machine"));
@@ -2596,6 +2617,32 @@ int main(int argc, char** argv) {
             if (failures != 0) {
                 dump(s);
             }
+        } else if (name == "image_scope") {
+            const std::string staged = dir + "/checkout/incoming/generated/exec-9fccb86c-e28c-40ff-beee-cb56d32e5f83.png";
+            {
+                Server s(dir);
+                imageScope(s, dir, fake);
+                s.end();
+                if (failures != 0) dump(s);
+            }
+            // Server restart / chat reopen: persisted Markdown image block and staged PNG remain readable.
+            Server s2(dir, false, false);
+            const accounts::Instance here{"here", "testhost", dir + "/checkout"};
+            accounts::Registry r = withInstance(here);
+            r.ais.push_back({"bo", {"a1"}, "a1", {accounts::Instance{"b", "testhost", dir + "/checkout/bo"}}});
+            r.keepsOut = {dir + "/checkout/private"};
+            s2.hub->useAccounts(r, nullptr);
+            const std::vector<std::string> expected = {"P draw", "F ![a poster](" + staged + ")", "F Here is your poster."};
+            const auto t2 = s2.transcript();
+            CHECK(t2.size() >= expected.size() && std::vector<std::string>(t2.end() - 3, t2.end()) == expected);
+            ImageScope scope2;
+            std::string why, bytes;
+            ImageFacts facts;
+            CHECK(s2.drivers->imageScope(kAda, &scope2, &why));
+            CHECK(readReplyImage(scope2, staged, &bytes, &facts, &why));
+            CHECK(bytes == nexus::test::onePixelPng() && facts.kind == ImageKind::Png);
+            s2.end();
+            if (failures != 0) dump(s2);
         } else if (name == "restart") {
 
             // The server dies mid-turn (its drivers killed, nothing ended in order) and starts again on the store.
@@ -2698,7 +2745,7 @@ int main(int argc, char** argv) {
                 {"ai_removed_starting", aiRemovedStarting}, {"ai_back_before_stop", aiBackBeforeStop},
                 {"ai_back_limited_queue", aiBackLimitedQueue}, {"ai_back_moved", aiBackMoved},
                 {"ai_back_account", aiBackAccount},
-                {"instance_dir", instanceDir}, {"image_scope", imageScope},
+                {"instance_dir", instanceDir},
                 {"instance_elsewhere", instanceElsewhere}, {"instance_moved", instanceMoved},
                 {"instance_removed", instanceRemoved}, {"instance_default", instanceDefault}, {"held", held}};
             auto it = std::find_if(cases.begin(), cases.end(), [&](const auto& c) { return c.first == name; });
