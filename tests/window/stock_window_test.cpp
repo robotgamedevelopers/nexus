@@ -59,10 +59,9 @@ int main() {
     CHECK(window.transcriptStyle.scannerMotion == nexus::Motion::Ease);
     CHECK(window.surface.prompt.caretMotion == nexus::Motion::Ease);
     CHECK(window.surface.ui.cursor_glow_radius == 6 && window.surface.ui.cursor_glow_strength == 0.5f);
-    // The compact header (t-compact-header): the strip is six points shorter than 3.1 body sizes (86.8), the pills'
-    // own height (1.75 tab sizes) unchanged.
-    CHECK(window.surface.tabs.height == 80.8f);
-    CHECK(window.surface.tabs.tabHeight == 1.75f * 26);
+    // The compact header (t-compact-header): shipped 52-point strip with 42-point pills (5 points top and bottom).
+    CHECK(window.surface.tabs.height == 52.f);
+    CHECK(window.surface.tabs.tabHeight == 42.f);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

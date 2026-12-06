@@ -13092,12 +13092,12 @@ void noClockWhereTheSystemShowsIt() {
 #endif
 }
 
-// The compact header (t-compact-header): the strip is six points shorter than it was (3.1 u = 86.8 points, now 80.8),
-// the tabs' own pills keep their height, the clock stays centred on the tab labels, the notch is still avoided, and
-// nothing about the header changes from one still frame to the next. Plant: put the strip back to 3.1 u, or give the
-// pills the strip's trim, or move the clock off the row's centre, or let the lane overlap the housing.
+// The compact header (t-compact-header): the shipped strip is 52 points tall with 42-point pills (5 points top and
+// bottom inside the 52-point strip), the clock stays centred on the tab labels, the notch is still avoided, and nothing
+// about the header changes from one still frame to the next. Plant: put the strip or pills away from 52 / 42, or move
+// the clock off the row's centre, or let the lane overlap the housing.
 void compactHeader() {
-    constexpr float kOld = 3.1f * 28, kNow = kOld - 6, kBorder = 1, kDivider = 2, kPill = 1.75f * 26;
+    constexpr float kNow = 52, kBorder = 1, kDivider = 2, kPill = 42;
     const std::string clockText = "Fri 27 Nov 10:45 AM";
     const auto middle = [](const PrRect& r) { return (r.top + r.bottom) / 2; };
     {
@@ -13105,9 +13105,9 @@ void compactHeader() {
         h.view.calendar = {5, 27, 11, 2026, 10, 45, 0, true};
         h.frame(); h.frame();
         CHECK(near(h.look.tabs.height, kNow));
+        CHECK(near(h.look.tabs.tabHeight, kPill));
         CHECK(near(h.view.headerHeight, kNow + kBorder + kDivider));
-        CHECK(near(h.view.headerHeight, kOld + kBorder + kDivider - 6));
-        // The pills are as tall as before, and sit in the middle of the shorter strip.
+        // The pills are 42 points tall, sitting in the middle of the 52-point strip (5 points top and bottom).
         for (const auto tab : h.view.tabNodes) {
             CHECK(near(h.height(tab), kPill));
             CHECK(std::abs(middle(h.bounds(tab)) - (kNow + kBorder) / 2) < 1.5f);
@@ -13165,7 +13165,7 @@ void compactHeader() {
         h.frame(); h.frame();
         CHECK(near(h.view.headerHeight, 100 + kDivider));
         CHECK(h.bounds(h.view.headerTabs).right <= 428 + 1);
-        // Too narrow for lanes: the header goes below the housing, six points shorter than it would have.
+        // Too narrow for lanes: the header goes below the housing.
         h.extent = h.view.extent = {600, 780};
         h.view.headerNotch = {240, 0, 360, 38};
         h.frame(); h.frame();
