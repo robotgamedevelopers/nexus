@@ -1,5 +1,5 @@
 if(MSVC)
-    set(app_drivers_test_warnings /W4 /WX /permissive-)
+    set(app_drivers_test_warnings /W4 /WX /permissive- /utf-8)
 else()
     set(app_drivers_test_warnings -Wall -Wextra -Wpedantic -Werror)
 endif()

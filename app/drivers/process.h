@@ -39,7 +39,8 @@ public:
                          std::unique_ptr<ProcessHandle>& out) = 0;
 };
 
-// Real OS subprocess host (POSIX fork/execvp + non-blocking poll).
+// Real OS subprocess host (POSIX fork/execvp; Win32 CreateProcessW + pipes).
+std::unique_ptr<ProcessHost> make_os_process_host();
 std::unique_ptr<ProcessHost> make_posix_process_host();
 
 // Deterministic in-memory mock host for unit tests and trace walks (zero OS processes, zero sleeps).

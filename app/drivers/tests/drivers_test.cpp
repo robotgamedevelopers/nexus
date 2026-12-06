@@ -14,6 +14,8 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <unistd.h>
+#else
+#include <process.h>
 #endif
 
 namespace {
@@ -37,12 +39,20 @@ void fail_at(const char* expr, int line) {
         }                                                  \
     } while (false)
 
+int current_pid() {
+#if defined(_WIN32)
+    return ::_getpid();
+#else
+    return static_cast<int>(::getpid());
+#endif
+}
+
 struct TempDir {
     fs::path path;
     explicit TempDir(const std::string& tag) {
         const fs::path base = fs::temp_directory_path();
         for (int attempt = 0; attempt < 64; ++attempt) {
-            const fs::path p = base / ("nexus-a8-" + tag + "-" + std::to_string(::getpid()) + "-" +
+            const fs::path p = base / ("nexus-a8-" + tag + "-" + std::to_string(current_pid()) + "-" +
                                        std::to_string(attempt));
             std::error_code ec;
             if (fs::create_directory(p, ec)) {
@@ -696,7 +706,7 @@ void test_committed_head_instructions_and_memory_md() {
     std::printf("  PASS test_committed_head_instructions_and_memory_md\n");
 }
 
-void test_real_posix_subprocess_cli() {
+void test_real_os_subprocess_cli() {
     TempDir tmp("subproc");
     const fs::path store_dir = tmp.path / "store";
     fs::create_directories(store_dir);
@@ -705,7 +715,7 @@ void test_real_posix_subprocess_cli() {
     std::unique_ptr<st::Store> store;
     CHECK(st::Store::open(*os_fs, store_dir.string(), st::OpenOptions{}, store).is_ok());
 
-    auto host = make_posix_process_host();
+    auto host = make_os_process_host();
     CHECK(host != nullptr);
     std::unique_ptr<DriverSessionManager> mgr;
     CHECK(DriverSessionManager::open(*store, *host, "real-guid", tmp.path.string(), mgr).is_ok());
@@ -752,7 +762,7 @@ void test_real_posix_subprocess_cli() {
     CHECK(proto::decode_driver_message(collected[0], m1).is_ok() && std::holds_alternative<proto::Hello>(m1));
     CHECK(proto::decode_driver_message(collected[1], m2).is_ok() && std::holds_alternative<proto::Ready>(m2));
 
-    std::printf("  PASS test_real_posix_subprocess_cli\n");
+    std::printf("  PASS test_real_os_subprocess_cli\n");
 }
 
 } // namespace
@@ -780,7 +790,7 @@ int main(int argc, char** argv) {
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
-        test_real_posix_subprocess_cli();
+        test_real_os_subprocess_cli();
     }
 
     CHECK(g_checks.load() > 0);

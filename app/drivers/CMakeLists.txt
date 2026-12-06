@@ -18,7 +18,7 @@ option(APP_DRIVERS_MODELS "Register app/drivers TLA+ model and trace checks (req
 option(APP_DRIVERS_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
 
 if(MSVC)
-    set(app_drivers_warnings /W4 /WX /permissive-)
+    set(app_drivers_warnings /W4 /WX /permissive- /utf-8)
 else()
     set(app_drivers_warnings -Wall -Wextra -Wpedantic -Werror)
 endif()
@@ -27,6 +27,12 @@ if(NOT TARGET nexus_app_store)
     set(APP_STORE_TESTS OFF CACHE BOOL "" FORCE)
     set(APP_STORE_MODELS OFF CACHE BOOL "" FORCE)
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../store" "${CMAKE_CURRENT_BINARY_DIR}/store" EXCLUDE_FROM_ALL)
+endif()
+
+if(WIN32)
+    set(drivers_os_process process_win32.cpp)
+else()
+    set(drivers_os_process process_posix.cpp)
 endif()
 
 add_library(nexus_app_drivers STATIC
@@ -51,7 +57,7 @@ add_library(nexus_app_drivers STATIC
     harness_update.cpp
     process.h
     process_mock.cpp
-    process_posix.cpp
+    ${drivers_os_process}
     sessions.h
     sessions.cpp
 )

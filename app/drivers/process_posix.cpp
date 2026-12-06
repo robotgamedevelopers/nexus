@@ -162,7 +162,7 @@ public:
             ::close(in_pipe[0]); ::close(in_pipe[1]);
             ::close(out_pipe[0]); ::close(out_pipe[1]);
             if (!spec.cwd.empty()) {
-                (void)::chdir(spec.cwd.c_str());
+                if (::chdir(spec.cwd.c_str()) != 0) ::_exit(126);
             }
             for (int pfd : preserve_fds) {
                 if (pfd >= 3) {
@@ -202,8 +202,12 @@ public:
 
 } // namespace
 
-std::unique_ptr<ProcessHost> make_posix_process_host() {
+std::unique_ptr<ProcessHost> make_os_process_host() {
     return std::make_unique<PosixProcessHost>();
+}
+
+std::unique_ptr<ProcessHost> make_posix_process_host() {
+    return make_os_process_host();
 }
 #else
 std::unique_ptr<ProcessHost> make_posix_process_host() {

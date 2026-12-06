@@ -10,7 +10,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #else
-#include <direct.h>
+#include <filesystem>
+#include <fstream>
 #endif
 
 namespace nexus::app::drivers {
@@ -38,14 +39,29 @@ bool contains_case_insensitive(std::string_view s, std::string_view sub) {
     return false;
 }
 
+bool is_drive_abs(std::string_view p) {
+    return p.size() >= 3 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == ':' &&
+           (p[2] == '/' || p[2] == '\\');
+}
+
+bool is_abs_path(std::string_view p) {
+    return (!p.empty() && p[0] == '/') || is_drive_abs(p);
+}
+
 std::string normalize_abs(std::string_view p) {
     if (p.empty()) return {};
-    std::vector<std::string_view> parts;
+    std::string prefix;
     std::size_t i = 0;
+    if (is_drive_abs(p)) {
+        prefix.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(p[0]))));
+        prefix.push_back(':');
+        i = 2;
+    }
+    std::vector<std::string_view> parts;
     while (i < p.size()) {
-        while (i < p.size() && p[i] == '/') ++i;
+        while (i < p.size() && (p[i] == '/' || p[i] == '\\')) ++i;
         std::size_t j = i;
-        while (j < p.size() && p[j] != '/') ++j;
+        while (j < p.size() && p[j] != '/' && p[j] != '\\') ++j;
         if (j > i) {
             const std::string_view seg = p.substr(i, j - i);
             if (seg == "..") {
@@ -56,8 +72,8 @@ std::string normalize_abs(std::string_view p) {
         }
         i = j;
     }
-    if (parts.empty()) return "/";
-    std::string out;
+    if (parts.empty()) return prefix + "/";
+    std::string out = prefix;
     for (auto seg : parts) {
         out.push_back('/');
         out.append(seg.data(), seg.size());
@@ -65,10 +81,34 @@ std::string normalize_abs(std::string_view p) {
     return out;
 }
 
+bool path_prefix_match(std::string_view a, std::string_view p) {
+#if defined(_WIN32)
+    if (a.size() < p.size()) return false;
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(p[i]))) {
+            return false;
+        }
+    }
+    return true;
+#else
+    return starts_with(a, p);
+#endif
+}
+
+bool path_equal(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && path_prefix_match(a, b);
+}
+
+bool is_fs_root(std::string_view p) {
+    return p == "/" || (p.size() == 3 && p[1] == ':' && p[2] == '/');
+}
+
 bool is_under_or_equal(std::string_view path, std::string_view root) {
     if (root == "/") return !path.empty() && path[0] == '/';
-    if (path == root) return true;
-    return starts_with(path, root) && path.size() > root.size() && path[root.size()] == '/';
+    if (is_fs_root(root)) return path_prefix_match(path, root);
+    if (path_equal(path, root)) return true;
+    return path_prefix_match(path, root) && path.size() > root.size() && path[root.size()] == '/';
 }
 
 bool is_valid_ai_name(std::string_view name) {
@@ -81,9 +121,16 @@ bool is_valid_ai_name(std::string_view name) {
     return true;
 }
 
+std::string join_root(std::string_view norm_root, std::string_view rel) {
+    std::string out(norm_root);
+    if (!out.empty() && out.back() == '/') out.pop_back();
+    out.append(rel.data(), rel.size());
+    return out;
+}
+
 bool is_default_memory_place(std::string_view norm_mem, std::string_view norm_home) {
-    const std::string ais_top = (norm_home == "/" ? "" : std::string(norm_home)) + "/.nexus/server/ais/";
-    if (!starts_with(norm_mem, ais_top)) return false;
+    const std::string ais_top = join_root(norm_home, "/.nexus/server/ais/");
+    if (!path_prefix_match(norm_mem, ais_top)) return false;
     const std::string_view rest = norm_mem.substr(ais_top.size());
     const std::size_t slash = rest.find('/');
     if (slash == std::string_view::npos) return false;
@@ -158,6 +205,35 @@ Status open_or_mkdir_chain(const std::string& root, const std::vector<std::strin
         fd = next_fd;
     }
     out_fd = fd;
+    return Status::ok();
+}
+#else
+Status write_win32_file(const std::filesystem::path& dir, const std::string& filename, std::string_view content) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return Status::failed("cannot create directory " + dir.string() + ": " + ec.message());
+    if (std::filesystem::is_symlink(dir, ec)) {
+        return Status::refused("directory is symlink: " + dir.string());
+    }
+    const std::filesystem::path target = dir / filename;
+    if (std::filesystem::is_symlink(target, ec)) {
+        return Status::refused("target is symlink: " + target.string());
+    }
+    const std::filesystem::path tmp = dir / (".nexus-tmp-" + filename);
+    std::filesystem::remove(tmp, ec);
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return Status::failed("cannot stage " + target.string());
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        out.flush();
+        if (!out) return Status::failed("write failed for " + target.string());
+    }
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+        std::error_code ec2;
+        std::filesystem::remove(tmp, ec2);
+        return Status::failed("rename failed for " + target.string() + ": " + ec.message());
+    }
     return Status::ok();
 }
 #endif
@@ -338,24 +414,24 @@ std::map<std::string, std::string> build_process_env(Harness harness, std::strin
 
 Status validate_memory_dir(std::string_view memory_dir, std::string_view server_home,
                            const std::vector<std::string>& keep_out) {
-    if (memory_dir.empty() || memory_dir[0] != '/' || server_home.empty() || server_home[0] != '/') {
+    if (!is_abs_path(memory_dir) || !is_abs_path(server_home)) {
         return Status::refused("AI memory directory and server HOME must be absolute paths");
     }
     const std::string mem = normalize_abs(memory_dir);
     const std::string home = normalize_abs(server_home);
-    if (mem == "/" || is_under_or_equal(home, mem)) {
+    if (is_fs_root(mem) || is_under_or_equal(home, mem)) {
         return Status::refused("AI memory directory cannot be root, HOME, or an ancestor of HOME: " + mem);
     }
-    const std::string ssh_dir = (home == "/" ? "" : home) + "/.ssh";
+    const std::string ssh_dir = join_root(home, "/.ssh");
     if (is_under_or_equal(mem, ssh_dir)) {
         return Status::refused("AI memory directory cannot reside inside ~/.ssh: " + mem);
     }
-    const std::string nexus_dir = (home == "/" ? "" : home) + "/.nexus";
+    const std::string nexus_dir = join_root(home, "/.nexus");
     if (is_under_or_equal(mem, nexus_dir) && !is_default_memory_place(mem, home)) {
         return Status::refused("AI memory directory inside ~/.nexus must match ~/.nexus/server/ais/<AI>/memory: " + mem);
     }
     for (const auto& k : keep_out) {
-        if (k.empty() || k[0] != '/') continue;
+        if (!is_abs_path(k)) continue;
         const std::string norm_k = normalize_abs(k);
         if (is_under_or_equal(mem, norm_k) || is_under_or_equal(norm_k, mem)) {
             return Status::refused("AI memory directory overlaps kept-out path: " + norm_k);
@@ -528,8 +604,35 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
     }
     return Status::ok();
 #else
-    (void)cfg;
-    return Status::failed("write_antigravity_room requires POSIX host");
+    namespace fs = std::filesystem;
+    const fs::path home(cfg.home_dir);
+    std::error_code ec;
+    fs::create_directories(home / "tmp", ec);
+    if (ec) return Status::failed("cannot create tmp directory: " + ec.message());
+
+    Status st = write_win32_file(home / ".gemini" / "antigravity-cli", "settings.json",
+                                 render_antigravity_settings_json());
+    if (!st.is_ok()) return st;
+
+    const fs::path agents_dir = home / "room" / ".agents";
+    st = write_win32_file(agents_dir / "agents" / "nexus-dialogue", "agent.md",
+                          render_antigravity_dialogue_agent_md());
+    if (!st.is_ok()) return st;
+
+    st = write_win32_file(agents_dir / "agents" / "nexus-project", "agent.md",
+                          render_antigravity_project_agent_md(cfg));
+    if (!st.is_ok()) return st;
+
+    st = write_win32_file(agents_dir / "agents" / "nexus-worker", "agent.md",
+                          render_antigravity_worker_agent_md(cfg));
+    if (!st.is_ok()) return st;
+
+    if (cfg.include_project_tools && (!cfg.mcp_socket.empty() || cfg.dial_fd.has_value())) {
+        st = write_win32_file(agents_dir, "mcp_config.json",
+                              render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd));
+        if (!st.is_ok()) return st;
+    }
+    return Status::ok();
 #endif
 }
 

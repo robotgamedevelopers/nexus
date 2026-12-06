@@ -40,7 +40,7 @@ app_drivers_tlc(app_drivers_tlc_lost_return AppDrivers witnesses/WAppDriversLost
 app_drivers_tlc(app_drivers_tlc_stale_instr AppDrivers witnesses/WAppDriversStaleInstructions.cfg invariant PROPERTY InstructionsCommittedOnly)
 
 foreach(seed 1 2 3)
-    app_drivers_tlc(app_drivers_tlc_trace_${seed} AppDriversTrace AppDriversTrace.cfg pass NODEADLOCK
+    app_drivers_tlc(app_drivers_tlc_trace_${seed} AppDriversTrace AppDriversTrace.cfg pass
                     WALK app_drivers_walk DATA AppDriversTraceData SEED ${seed} STEPS 120)
 endforeach()
 
