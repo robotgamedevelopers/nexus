@@ -67,10 +67,10 @@ Status persist(const std::string& root, const std::function<Status(CoreRecord&)>
     Status s = direct ? validate(*direct) : Status{}; if (!s.ok()) return s;
     Lock lock; if (!(s = platform::durable_make_directory(root)).ok() || !(s = Lock::try_acquire(root + "/record.lock", lock)).ok()) return s;
     CoreRecord rec; std::string bytes; LoadInfo li;
-    if (!direct || !opts.allow_minor_downgrade) {
+    if (!(direct && opts.allow_corrupt_overwrite && opts.allow_minor_downgrade)) {
         s = platform::read_file(root + "/record", max_record_bytes, bytes);
         if (s.ok()) s = decode(bytes, rec, &li); else if (s.code == Code::not_found) s = {};
-        if ((!direct && !s.ok()) || (s.ok() && (li.newer_minor || li.unknown_fields > 0) && !opts.allow_minor_downgrade))
+        if ((!s.ok() && !(direct && opts.allow_corrupt_overwrite)) || (s.ok() && (li.newer_minor || li.unknown_fields > 0) && !opts.allow_minor_downgrade))
             return s.ok() ? refuse(Code::invalid, "record: newer minor fields present; allow_minor_downgrade required") : s;
     }
     if (direct) rec = *direct; else if (!(s = fn(rec)).ok()) return s;

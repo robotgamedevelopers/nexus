@@ -25,7 +25,8 @@ struct HeldProcess { std::string id, kind, tag; std::uint64_t pid = 0, start_tok
 struct CoreRecord { BuildInfo last_good; std::vector<ShunEntry> shun; Probation probation; std::vector<HeldProcess> held_processes; bool has_handover = false; std::vector<std::uint8_t> handover; };
 // `newer_minor` is true when on-disk `minor > format_minor`; update()/save() refuse clobbering it unless `allow_minor_downgrade` is set.
 struct LoadInfo { bool found = false; std::uint16_t major = 0, minor = 0; std::int32_t unknown_fields = 0; bool newer_minor = false; };
-struct WriteOptions { int stop_after_step = 0; void (*step_seen)(int, void*) = nullptr; void* step_context = nullptr; bool allow_minor_downgrade = false; };
+struct WriteOptions { int stop_after_step = 0; void (*step_seen)(int, void*) = nullptr; void* step_context = nullptr; bool allow_minor_downgrade = false; bool allow_corrupt_overwrite = false; };
+using SaveOptions = WriteOptions;
 struct Config { bool found = false; std::size_t unknown_keys = 0; std::int64_t first_start_deadline_ms = 60000, first_start_poll_ms = 100, probation_ms = 120000; std::string rescue_cli_path; };
 
 // Pure validation, state transitions, and versioned envelope + schema wire codec.

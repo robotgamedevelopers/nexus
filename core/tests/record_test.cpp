@@ -182,7 +182,7 @@ void corruption_and_versions(const std::string& root) {
     CHECK_REFUSED(maj_status, Code::invalid);
     CHECK(maj_status.what.find("major version 2") != std::string::npos);
 
-    // Corrupt file on disk must be refused even with allow_missing=true and must never be overwritten by update().
+    // Corrupt, truncated, or unsupported-major file on disk must be refused by load(), update(), and normal save().
     const std::string cdir = root + "-corrupt";
     fs::create_directories(cdir);
     std::string damaged = good_bytes;
@@ -191,7 +191,38 @@ void corruption_and_versions(const std::string& root) {
     CHECK_REFUSED(record::load(cdir, out, nullptr, true), Code::invalid);
     CHECK_REFUSED(record::update(cdir, [](record::CoreRecord& r) { r.last_good.id = "clobber"; return Status{}; }),
                   Code::invalid);
+    CHECK_REFUSED(record::save(cdir, rec), Code::invalid);
     CHECK(read_raw(cdir + "/record") == damaged);
+
+    const std::string trunc = good_bytes.substr(0, 10);
+    write_raw(cdir + "/record", trunc);
+    CHECK_REFUSED(record::save(cdir, rec), Code::invalid);
+    CHECK(read_raw(cdir + "/record") == trunc);
+
+    write_raw(cdir + "/record", bad_major);
+    Status save_maj = record::save(cdir, rec);
+    CHECK_REFUSED(save_maj, Code::invalid);
+    CHECK(save_maj.what.find("major version 2") != std::string::npos);
+    CHECK(read_raw(cdir + "/record") == bad_major);
+
+    // Non-regular/unreadable existing path (<root>/record is a directory) propagates read error on normal save().
+    const std::string iodir = root + "-io";
+    fs::create_directories(iodir + "/record");
+    CHECK(!record::save(iodir, rec).ok());
+    CHECK(fs::is_directory(iodir + "/record"));
+
+    // Explicit recovery overwrite replaces damaged and bad-major records cleanly.
+    record::SaveOptions rec_opts;
+    rec_opts.allow_corrupt_overwrite = true;
+    CHECK_OK(record::save(cdir, rec, rec_opts));
+    record::CoreRecord recovered;
+    CHECK_OK(record::load(cdir, recovered));
+    CHECK(same_record(rec, recovered));
+
+    write_raw(cdir + "/record", damaged);
+    CHECK_OK(record::save(cdir, rec, rec_opts));
+    CHECK_OK(record::load(cdir, recovered));
+    CHECK(same_record(rec, recovered));
 }
 
 void additive_evolution(const std::string& root) {
@@ -265,6 +296,9 @@ void additive_evolution(const std::string& root) {
     // Stella probe / [H-03]: no-op v1.0 update() or save() MUST refuse to strip newer-minor v1.1 fields by default.
     CHECK_REFUSED(record::update(edir, [](record::CoreRecord&) { return Status{}; }), Code::invalid);
     CHECK_REFUSED(record::save(edir, old_reads), Code::invalid);
+    record::SaveOptions corrupt_only;
+    corrupt_only.allow_corrupt_overwrite = true;
+    CHECK_REFUSED(record::save(edir, old_reads, corrupt_only), Code::invalid);
     const std::string after_refused = read_raw(edir + "/record");
     CHECK(after_refused == newer_env);
     {
@@ -528,6 +562,7 @@ int main() {
     const std::string root = fs::absolute("record-root").string();
     fs::remove_all(root);
     fs::remove_all(root + "-corrupt");
+    fs::remove_all(root + "-io");
     fs::remove_all(root + "-evolve");
     fs::remove_all(root + "-crash");
     fs::remove_all(root + "-trans");
