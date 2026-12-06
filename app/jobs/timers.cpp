@@ -1,11 +1,21 @@
 #include "jobs/jobs.h"
 
+#include <limits>
+
 namespace nexus::app::jobs {
 
 std::int64_t next_timer_due(std::int64_t start_unix, std::int64_t period_seconds, std::int64_t now_unix) {
     if (period_seconds <= 0) return 0;
     if (now_unix < start_unix) return start_unix;
-    return start_unix + ((now_unix - start_unix) / period_seconds + 1) * period_seconds;
+    const auto span = static_cast<std::uint64_t>(now_unix) - static_cast<std::uint64_t>(start_unix);
+    const auto per = static_cast<std::uint64_t>(period_seconds);
+    const auto steps = span / per + 1u;
+    if (steps > std::numeric_limits<std::uint64_t>::max() / per) return std::numeric_limits<std::int64_t>::max();
+    const auto adv = steps * per;
+    const auto max_add = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) -
+                         static_cast<std::uint64_t>(start_unix);
+    if (adv > max_add) return std::numeric_limits<std::int64_t>::max();
+    return static_cast<std::int64_t>(static_cast<std::uint64_t>(start_unix) + adv);
 }
 
 Status MemoryTimerStore::load(std::uint64_t& next_id, std::vector<TimerEntry>& timers,
@@ -60,10 +70,17 @@ Status TimerWheel::post(const TimerSpec& spec, TimerEntry& out) {
         return Status{Code::invalid, 0, "timer post: specify at_unix or in_seconds, not both"};
     }
     const std::int64_t now = clock_.now_seconds();
+    if (spec.in_seconds > 0 && now > std::numeric_limits<std::int64_t>::max() - spec.in_seconds) {
+        return Status{Code::invalid, 0, "timer post: in_seconds overflow"};
+    }
     std::int64_t first_due = 0;
     if (spec.every_seconds != 0) {
         if (spec.every_seconds < kMinTimerPeriodSeconds || spec.every_seconds > kMaxTimerPeriodSeconds) {
             return Status{Code::invalid, 0, "timer post: every_seconds must be between 5m and 30d"};
+        }
+        if (spec.at_unix <= 0 && spec.in_seconds <= 0 &&
+            now > std::numeric_limits<std::int64_t>::max() - spec.every_seconds) {
+            return Status{Code::invalid, 0, "timer post: every_seconds overflow"};
         }
         first_due = spec.at_unix > 0 ? spec.at_unix : spec.in_seconds > 0 ? now + spec.in_seconds : now + spec.every_seconds;
     } else {

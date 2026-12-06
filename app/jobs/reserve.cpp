@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 
 namespace nexus::app::jobs {
 
@@ -29,10 +30,44 @@ Status MemoryReserveStore::save(int capacity, const std::vector<ReserveLease>& l
     return Status{};
 }
 
-ReservePool::ReservePool(Clock& clock, AuditLog& audit, ReserveStore* store, CapabilityChecker* caps)
-    : clock_(clock), audit_(audit), store_(store != nullptr ? store : &fallback_store_), caps_(caps) {}
+namespace {
 
-Status ReservePool::load() { return store_->load(capacity_, leases_); }
+void copy_lease_reusing_cap(ReserveLease& dst, const ReserveLease& src) {
+    dst.owner.assign(src.owner.data(), src.owner.size());
+    dst.token.assign(src.token.data(), src.token.size());
+    dst.expires_unix = src.expires_unix;
+    dst.slots = src.slots;
+    dst.exclusive = src.exclusive;
+    dst.job = src.job;
+}
+
+void reset_reply_reusing_cap(ReserveReply& reply, const char* pool_name) {
+    reply.state.clear();
+    reply.pool.assign(pool_name);
+    reply.capacity = 1;
+    reply.available = 1;
+    reply.exit_code_hint = 0;
+    reply.has_lease = false;
+    reply.your_lease.owner.clear();
+    reply.your_lease.token.clear();
+    reply.your_lease.expires_unix = 0;
+    reply.your_lease.slots = 1;
+    reply.your_lease.exclusive = false;
+    reply.your_lease.job = false;
+}
+
+}  // namespace
+
+ReservePool::ReservePool(Clock& clock, AuditLog& audit, ReserveStore* store, CapabilityChecker* caps)
+    : clock_(clock), audit_(audit), store_(store != nullptr ? store : &fallback_store_), caps_(caps) {
+    leases_.reserve(64);
+}
+
+Status ReservePool::load() {
+    Status s = store_->load(capacity_, leases_);
+    if (leases_.capacity() < 64) leases_.reserve(64);
+    return s;
+}
 
 void ReservePool::expire_leases(std::int64_t now) {
     leases_.erase(std::remove_if(leases_.begin(), leases_.end(),
@@ -69,9 +104,28 @@ std::vector<ReserveLease> ReservePool::active_leases() {
     return leases_;
 }
 
+bool ReservePool::check_slot(std::string_view owner, int want_slots, bool exclusive,
+                             int& out_available, bool* out_held_by_owner) noexcept {
+    expire_leases(clock_.now_seconds());
+    out_available = free_slots();
+    if (out_held_by_owner != nullptr) *out_held_by_owner = false;
+    if (!owner.empty()) {
+        for (const ReserveLease& l : leases_) {
+            if (l.owner == owner) {
+                if (out_held_by_owner != nullptr) *out_held_by_owner = true;
+                if (exclusive) return l.exclusive;
+                const int held = lease_taken(l, capacity_);
+                return want_slots <= held;
+            }
+        }
+    }
+    if (want_slots < 1 || want_slots > capacity_) return false;
+    if (exclusive) return out_available == capacity_;
+    return out_available >= want_slots;
+}
+
 Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
-    reply = ReserveReply{};
-    reply.pool = kPoolName;
+    reset_reply_reusing_cap(reply, kPoolName);
     if (req.owner.empty() && req.action != "set") {
         return Status{Code::invalid, 0, "reserve: owner is required"};
     }
@@ -132,8 +186,8 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
     }
 
     if (req.action == "status") {
-        reply.state = "status";
-        if (mine != nullptr) { reply.has_lease = true; reply.your_lease = *mine; }
+        reply.state.assign("status");
+        if (mine != nullptr) { reply.has_lease = true; copy_lease_reusing_cap(reply.your_lease, *mine); }
         return Status{};
     }
 
@@ -154,9 +208,9 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
             if (req.has_slots && !mine->exclusive && want != lease_taken(*mine, capacity_)) {
                 return Status{Code::invalid, 0, "reserve: release your current reservation before changing its slots"};
             }
-            reply.state = "held";
+            reply.state.assign("held");
             reply.has_lease = true;
-            reply.your_lease = *mine;
+            copy_lease_reusing_cap(reply.your_lease, *mine);
             return Status{};
         }
         if (reply.available < want || (want_excl && reply.available != capacity_)) {
@@ -169,7 +223,11 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         ReserveLease created;
         created.owner = req.owner;
         created.token = next_token();
-        created.expires_unix = now + static_cast<std::int64_t>(minutes) * 60;
+        const std::int64_t ttl = static_cast<std::int64_t>(minutes) * 60;
+        if (now > std::numeric_limits<std::int64_t>::max() - ttl) {
+            return Status{Code::invalid, 0, "reserve: timestamp overflow"};
+        }
+        created.expires_unix = now + ttl;
         created.exclusive = want_excl;
         created.slots = want_excl ? capacity_ : want;
         created.job = req.job;
@@ -209,7 +267,11 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
             reply.available = free_slots();
             return audit_.record(AuditKind::reserve_release, req.owner, tok, "ok");
         }
-        mine->expires_unix = now + static_cast<std::int64_t>(minutes) * 60;
+        const std::int64_t ttl = static_cast<std::int64_t>(minutes) * 60;
+        if (now > std::numeric_limits<std::int64_t>::max() - ttl) {
+            return Status{Code::invalid, 0, "reserve: timestamp overflow"};
+        }
+        mine->expires_unix = now + ttl;
         ReserveLease updated = *mine;
         Status ss = store_->save(capacity_, leases_);
         if (!ss.ok()) return ss;

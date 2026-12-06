@@ -35,21 +35,27 @@ void scrub_prefix(std::string& s, const std::string& prefix) {
     }
 }
 
-bool match_glob(const char* pat, const char* txt) {
-    while (*pat != '\0') {
+bool match_glob(const char* pat, const char* txt) noexcept {
+    const char* star_pat = nullptr;
+    const char* star_txt = nullptr;
+    while (*txt != '\0') {
         if (*pat == '*') {
             while (*pat == '*') ++pat;
             if (*pat == '\0') return true;
-            for (const char* p = txt; *p != '\0'; ++p) {
-                if (match_glob(pat, p)) return true;
-            }
+            star_pat = pat;
+            star_txt = txt;
+        } else if (*pat == *txt) {
+            ++pat;
+            ++txt;
+        } else if (star_pat != nullptr) {
+            pat = star_pat;
+            txt = ++star_txt;
+        } else {
             return false;
         }
-        if (*txt == '\0' || *pat != *txt) return false;
-        ++pat;
-        ++txt;
     }
-    return *txt == '\0';
+    while (*pat == '*') ++pat;
+    return *pat == '\0';
 }
 
 }  // namespace
@@ -199,7 +205,8 @@ bool is_safe_git_ref(const std::string& ref) {
     if (ref.empty() || ref[0] == '-' || ref.find("..") != std::string::npos || ref.find('\0') != std::string::npos) {
         return false;
     }
-    for (unsigned char c : ref) {
+    for (char ch : ref) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c < 0x20 || c == 0x7f || c == ' ' || c == '~' || c == '^' || c == ':') return false;
     }
     return true;
@@ -291,7 +298,8 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
         if (deadline_seconds > 0 && (clock.now_seconds() - start) >= deadline_seconds) {
             out.timed_out = true;
             JobRecord canceled;
-            jobs.cancel(rec.id, canceled);
+            Status cs = jobs.cancel(rec.id, canceled);
+            if (!cs.ok()) return cs;
             rec = canceled;
             break;
         }

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "held/held.h"
@@ -42,7 +43,7 @@ Clock& system_clock();
 class CapabilityChecker {
 public:
     virtual ~CapabilityChecker() = default;
-    virtual bool granted(const std::string& principal, const std::string& capability) const = 0;
+    [[nodiscard]] virtual bool granted(const std::string& principal, const std::string& capability) const = 0;
 };
 
 // ---- Unified Append-Only Audit Log ----
@@ -188,16 +189,16 @@ private:
 class EndedWorkTracker {
 public:
     explicit EndedWorkTracker(Clock& clock, AuditLog& audit, EndedWorkStore* store = nullptr);
-    Status load();
-    Status start_session(const std::string& session_id);
-    Status note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines);
-    Status restore_after_restart();
-    Status record_newer_evidence(const std::string& session_id, EndedWorkLine update);
+    [[nodiscard]] Status load();
+    [[nodiscard]] Status start_session(const std::string& session_id);
+    [[nodiscard]] Status note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines);
+    [[nodiscard]] Status restore_after_restart();
+    [[nodiscard]] Status record_newer_evidence(const std::string& session_id, EndedWorkLine update);
     // Three-step notice lifecycle: write_notice -> mark_pipe_arrived -> confirm_notice.
-    Status write_notice(const std::string& session_id, std::uint64_t& out_notice_id, std::string& out_block,
+    [[nodiscard]] Status write_notice(const std::string& session_id, std::uint64_t& out_notice_id, std::string& out_block,
                         bool& out_has_notice);
-    Status mark_pipe_arrived(const std::string& session_id);
-    Status confirm_notice(const std::string& session_id, std::uint64_t notice_id);
+    [[nodiscard]] Status mark_pipe_arrived(const std::string& session_id);
+    [[nodiscard]] Status confirm_notice(const std::string& session_id, std::uint64_t notice_id);
     bool inspect(const std::string& session_id, EndedSessionState& out) const;
     std::vector<EndedSessionState> all() const { return sessions_; }
 
@@ -289,18 +290,18 @@ public:
                CapabilityChecker* caps = nullptr, WallEnforcer* wall = nullptr,
                EndedWorkTracker* ended_work = nullptr);
 
-    Status submit(const JobSpec& spec, JobRecord& out);
-    Status poll(std::uint64_t job_id, JobRecord& out);
-    Status poll_all();
-    Status cancel(std::uint64_t job_id, JobRecord& out);
+    [[nodiscard]] Status submit(const JobSpec& spec, JobRecord& out);
+    [[nodiscard]] Status poll(std::uint64_t job_id, JobRecord& out);
+    [[nodiscard]] Status poll_all();
+    [[nodiscard]] Status cancel(std::uint64_t job_id, JobRecord& out);
     // Adopts running/exited jobs across an Engine swap without auto-restarting ended jobs.
-    Status adopt_swap();
+    [[nodiscard]] Status adopt_swap();
     // Drains all available EOF bytes on lent output handles after exit/cancel or explicit chunk append.
-    Status drain_exited_logs(std::uint64_t job_id);
+    [[nodiscard]] Status drain_exited_logs(std::uint64_t job_id);
     Status append_log(std::uint64_t job_id, const std::string& bytes);
     std::string tail_log(std::uint64_t job_id) const;
     std::vector<Handle*> lent_handles(std::uint64_t job_id);
-    Status get(std::uint64_t job_id, JobRecord& out) const;
+    [[nodiscard]] Status get(std::uint64_t job_id, JobRecord& out) const;
     std::vector<JobRecord> list() const;
 
 private:
@@ -386,17 +387,17 @@ private:
 };
 
 // First cadence slot strictly after `now_unix` (`start + ((now - start) / period + 1) * period`).
-std::int64_t next_timer_due(std::int64_t start_unix, std::int64_t period_seconds, std::int64_t now_unix);
+[[nodiscard]] std::int64_t next_timer_due(std::int64_t start_unix, std::int64_t period_seconds, std::int64_t now_unix);
 
 class TimerWheel {
 public:
     TimerWheel(Clock& clock, AuditLog& audit, TimerStore* store = nullptr);
     Status load();
-    Status post(const TimerSpec& spec, TimerEntry& out);
-    Status cancel(std::uint64_t id);
-    Status cancel_key(const std::string& owner, const std::string& key);
+    [[nodiscard]] Status post(const TimerSpec& spec, TimerEntry& out);
+    [[nodiscard]] Status cancel(std::uint64_t id);
+    [[nodiscard]] Status cancel_key(const std::string& owner, const std::string& key);
     // Evaluates timers for `owner`. Never delivers when `turn_open == true`; collapses missed repeating ticks into 1.
-    Status step(const std::string& owner, bool turn_open, std::vector<TimerEntry>& delivered);
+    [[nodiscard]] Status step(const std::string& owner, bool turn_open, std::vector<TimerEntry>& delivered);
     std::vector<TimerEntry> list(const std::string& owner = {}) const;
 
 private:
@@ -451,15 +452,15 @@ private:
 };
 
 // Parses `+<n>m`, `+<n>h`, or UTC RFC3339 `YYYY-MM-DDTHH:MM:SSZ`. Empty spec sets `out_unix = 0`.
-Status parse_until_spec(const std::string& spec, std::int64_t now_unix, std::int64_t& out_unix);
+[[nodiscard]] Status parse_until_spec(const std::string& spec, std::int64_t now_unix, std::int64_t& out_unix);
 
 class OwnedLedger {
 public:
     OwnedLedger(Clock& clock, AuditLog& audit, OwnedStore* store = nullptr);
     Status load();
-    Status declare(const std::string& owner, const std::string& what, const std::string& until_spec,
+    [[nodiscard]] Status declare(const std::string& owner, const std::string& what, const std::string& until_spec,
                    const std::string& how_to_stop, OwnedEntry& out);
-    Status release(const std::string& owner, const std::string& id);
+    [[nodiscard]] Status release(const std::string& owner, const std::string& id);
     std::vector<OwnedEntry> list(const std::string& owner) const;
     // Automatic hooks for nexus_ssh in-flight jobs (docs/coming-back.md "Jobs on other machines").
     Status note_ssh_job_started(const std::string& owner, const std::string& host, const std::string& job_id,
@@ -537,7 +538,10 @@ class ReservePool {
 public:
     ReservePool(Clock& clock, AuditLog& audit, ReserveStore* store = nullptr, CapabilityChecker* caps = nullptr);
     Status load();
-    Status execute(const ReserveRequest& request, ReserveReply& reply);
+    [[nodiscard]] Status execute(const ReserveRequest& request, ReserveReply& reply);
+    // Zero steady-state heap allocation slot availability check.
+    [[nodiscard]] bool check_slot(std::string_view owner, int want_slots, bool exclusive,
+                                  int& out_available, bool* out_held_by_owner = nullptr) noexcept;
     int capacity() const { return capacity_; }
     std::vector<ReserveLease> active_leases();
 

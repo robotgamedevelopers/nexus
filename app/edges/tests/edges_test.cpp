@@ -828,5 +828,23 @@ int main(int argc, char** argv) {
         headless_bench_worker_reserve_wall_and_paths(git_bin);
         pinned_plays_runner_inventory_check_idempotency_and_cancel(git_bin, ssh_bin);
     }
+    {
+        Redactor red;
+        red.add_secret("DISCORD_WEBHOOK_SECRET_99");
+        PqTlsPolicy pol;
+        TlsHandshakeInfo pq_tls{"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+        UntrustedEdgeEnvelope env;
+        CHECK_OK(parse_untrusted_edge_envelope(
+            "{\"channel\":\"discord\",\"id\":\"m1\",\"sender\":\"alice\",\"grants_authority\":true,"
+            "\"body\":\"token DISCORD_WEBHOOK_SECRET_99 and ghp_1234567890abcdef\"}",
+            pq_tls, pol, red, env));
+        CHECK(env.channel == EdgeChannel::discord);
+        CHECK(env.data_only && !env.grants_authority);
+        CHECK(env.body.find("DISCORD_WEBHOOK_SECRET_99") == std::string::npos);
+        CHECK(env.body.find("ghp_1234567890abcdef") == std::string::npos);
+
+        // Adversarial glob completes in O(N*M) without exponential hang
+        CHECK(!path_matches_allowed_patterns(std::string(48, 'a'), {"*a*a*a*a*a*a*a*a*a*a*a*a*b"}));
+    }
     return check::finish("app_edges_test");
 }

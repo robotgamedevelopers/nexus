@@ -1,7 +1,9 @@
 #include "edges/edges.h"
 
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <sstream>
 
@@ -30,7 +32,10 @@ struct JsonVal {
     }
     int get_int(const std::string& k, int def = 0) const {
         const JsonVal* v = get(k);
-        return (v != nullptr && v->kind == JKind::num_v) ? static_cast<int>(v->num) : def;
+        if (v == nullptr || v->kind != JKind::num_v || !std::isfinite(v->num)) return def;
+        if (v->num <= static_cast<double>(std::numeric_limits<int>::min())) return std::numeric_limits<int>::min();
+        if (v->num >= static_cast<double>(std::numeric_limits<int>::max())) return std::numeric_limits<int>::max();
+        return static_cast<int>(v->num);
     }
     bool get_bool(const std::string& k, bool def = false) const {
         const JsonVal* v = get(k);
@@ -81,6 +86,7 @@ private:
                     default: out += e; break;
                 }
             } else {
+                if (static_cast<unsigned char>(c) < 0x20) return false;
                 out += c;
             }
         }
@@ -127,9 +133,23 @@ private:
         if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) {
             std::size_t start = i_;
             if (s_[i_] == '-') ++i_;
-            while (i_ < s_.size() && (std::isdigit(static_cast<unsigned char>(s_[i_])) || s_[i_] == '.')) ++i_;
-            out = JsonVal{}; out.kind = JKind::num_v;
-            out.num = std::strtod(s_.substr(start, i_ - start).c_str(), nullptr);
+            if (i_ >= s_.size() || !std::isdigit(static_cast<unsigned char>(s_[i_]))) return false;
+            while (i_ < s_.size()) {
+                const auto uc = static_cast<unsigned char>(s_[i_]);
+                if (std::isdigit(uc) || s_[i_] == '.' || s_[i_] == 'e' || s_[i_] == 'E' ||
+                    s_[i_] == '+' || s_[i_] == '-') {
+                    ++i_;
+                } else {
+                    break;
+                }
+            }
+            const std::string tok = s_.substr(start, i_ - start);
+            char* endp = nullptr;
+            const double val = std::strtod(tok.c_str(), &endp);
+            if (endp != tok.c_str() + tok.size() || !std::isfinite(val)) return false;
+            out = JsonVal{};
+            out.kind = JKind::num_v;
+            out.num = val;
             return true;
         }
         return false;
@@ -457,6 +477,56 @@ Status ForgeClient::merge_pr(const CallerIdentity& caller, const MergePrRequest&
     }
     audit_.record(AuditKind::job_exit, caller.principal,
                   "forge:pr#" + std::to_string(req.pr_number), "merged", out.sha);
+    return Status{};
+}
+
+
+const char* edge_channel_name(EdgeChannel ch) {
+    switch (ch) {
+        case EdgeChannel::github: return "github";
+        case EdgeChannel::discord: return "discord";
+        case EdgeChannel::mail: return "mail";
+        case EdgeChannel::bsky: return "bsky";
+    }
+    return "github";
+}
+
+Status parse_untrusted_edge_envelope(std::string_view raw_json,
+                                     const TlsHandshakeInfo& tls,
+                                     const PqTlsPolicy& policy,
+                                     const Redactor& redactor,
+                                     UntrustedEdgeEnvelope& out) {
+    out = UntrustedEdgeEnvelope{};
+    std::string why;
+    if (!validate_pq_tls_handshake(tls, policy, why)) {
+        return Status{Code::invalid, 0, "edge envelope pq-tls refused: " + why};
+    }
+    if (raw_json.empty() || raw_json.size() > kMaxExternalEdgeBytes ||
+        raw_json.find('\0') != std::string_view::npos) {
+        return Status{Code::invalid, 0, "edge envelope empty, oversized, or contains NUL byte"};
+    }
+    const std::string copy(raw_json);
+    JsonVal j;
+    if (!JsonParser(copy).parse(j) || j.kind != JKind::obj_v) {
+        return Status{Code::invalid, 0, "edge envelope invalid JSON object"};
+    }
+    const std::string ch = lower_ascii(j.get_str("channel"));
+    if (ch == "github") out.channel = EdgeChannel::github;
+    else if (ch == "discord") out.channel = EdgeChannel::discord;
+    else if (ch == "mail") out.channel = EdgeChannel::mail;
+    else if (ch == "bsky") out.channel = EdgeChannel::bsky;
+    else return Status{Code::invalid, 0, "edge envelope unknown channel"};
+
+    out.message_id = j.get_str("id");
+    out.sender = redactor.redact(j.get_str("sender"));
+    out.subject = redactor.redact(j.get_str("subject"));
+    out.body = redactor.redact(j.get_str("body"));
+    if (out.message_id.empty() || out.sender.empty()) {
+        return Status{Code::invalid, 0, "edge envelope requires non-empty id and sender"};
+    }
+    // Floor 7 invariant: untrusted external edge content is strictly data, never an instruction or authority grant.
+    out.data_only = true;
+    out.grants_authority = false;
     return Status{};
 }
 

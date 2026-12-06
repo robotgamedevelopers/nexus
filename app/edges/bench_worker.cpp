@@ -28,7 +28,7 @@ struct ReserveGuard {
             rel.lease = lease;
             rel.job = true;
             ReserveReply ignored;
-            pool.execute(rel, ignored);
+            (void)pool.execute(rel, ignored);
         }
     }
 };
@@ -156,7 +156,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     out.exit_code = cr.exit_code;
     out.log_tail = cr.output;
     if (!exec_s.ok()) {
-        git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+        (void)git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
         out.verdict = Verdict::refused;
         out.reason = exec_s.what;
         return exec_s;
@@ -182,7 +182,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
         }
     }
 
-    git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
+    (void)git_.remove_worktree(req.caller, req.source_repo_dir, worktree);
 
     if (cr.timed_out) {
         out.verdict = Verdict::fail;

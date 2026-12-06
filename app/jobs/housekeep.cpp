@@ -85,7 +85,7 @@ bool plain_abs(const std::string& p) {
         if (part.empty() || part == "." || part == "..") return false;
         pos = end + 1;
     }
-    for (unsigned char c : p) if (c < 0x20 || c == 0x7f) return false;
+    for (char ch : p) { const auto c = static_cast<unsigned char>(ch); if (c < 0x20 || c == 0x7f) return false; }
     return true;
 }
 

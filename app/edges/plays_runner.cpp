@@ -37,8 +37,8 @@ std::string fingerprint_spec(const PlaySpec& spec) {
     for (const std::string& lim : spec.limit_hosts) oss << lim << ",";
     const std::string raw = oss.str();
     std::uint64_t h = 14695981039346656037ull;
-    for (unsigned char c : raw) {
-        h ^= c;
+    for (char ch : raw) {
+        h ^= static_cast<unsigned char>(ch);
         h *= 1099511628211ull;
     }
     char buf[17];
@@ -311,7 +311,8 @@ Status PlaysRunner::cancel(const std::string& run_id, PlayRunResult& out) {
         JobRecord jr;
         Status gs = jobs_.get(r->job_id, jr);
         if (gs.ok() && jr.state == JobState::running) {
-            jobs_.cancel(r->job_id, jr);
+            Status cs = jobs_.cancel(r->job_id, jr);
+            if (!cs.ok()) return cs;
         }
     }
     r->state = "cancelled";

@@ -12,6 +12,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <limits>
 #include <vector>
 
 #include "check.h"
@@ -564,5 +565,17 @@ int main(int argc, char** argv) {
     CHECK(open_descriptors() == before);
 #endif
     fs::remove_all("work");
+    {
+        ManualClock clk(1700000000);
+        AuditLog audit(clk);
+        ReservePool pool(clk, audit);
+        CHECK_OK(pool.load());
+        int avail = 0;
+        bool held = false;
+        CHECK(pool.check_slot("emma", 1, false, avail, &held));
+        CHECK(avail == 1 && !held);
+        std::int64_t out_ts = 0;
+        CHECK(!parse_until_spec("+100h", std::numeric_limits<std::int64_t>::max() - 10, out_ts).ok());
+    }
     return check::finish("app_jobs_test");
 }

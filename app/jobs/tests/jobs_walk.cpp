@@ -395,7 +395,7 @@ int main(int argc, char** argv) {
 
     if (env.job_state == "running") {
         JobRecord ignored;
-        walk_jobs->cancel(env.cur_job_id, ignored);
+        (void)walk_jobs->cancel(env.cur_job_id, ignored);
     }
     env.held.shutdown();
 

@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -50,7 +51,7 @@ struct TlsHandshakeInfo {
     bool peer_verified = false;
 };
 
-bool validate_pq_tls_handshake(const TlsHandshakeInfo& hs, const PqTlsPolicy& policy, std::string& out_why);
+[[nodiscard]] bool validate_pq_tls_handshake(const TlsHandshakeInfo& hs, const PqTlsPolicy& policy, std::string& out_why);
 
 struct PqSshPolicy {
     std::string kex_algorithms = "mlkem768x25519-sha256";
@@ -62,28 +63,28 @@ struct PqSshPolicy {
     std::string user_known_hosts_file;
 };
 
-bool validate_pq_ssh_policy(const PqSshPolicy& policy, std::string& out_why);
-Status build_pq_ssh_options(const PqSshPolicy& policy, const std::string& identity_file,
+[[nodiscard]] bool validate_pq_ssh_policy(const PqSshPolicy& policy, std::string& out_why);
+[[nodiscard]] Status build_pq_ssh_options(const PqSshPolicy& policy, const std::string& identity_file,
                             std::vector<std::string>& out_opts);
-Status build_git_ssh_command(const std::string& pinned_ssh_path, const PqSshPolicy& policy,
+[[nodiscard]] Status build_git_ssh_command(const std::string& pinned_ssh_path, const PqSshPolicy& policy,
                              const std::string& identity_file, std::string& out_cmd);
 
 class Redactor {
 public:
     void add_secret(std::string secret);
     std::string redact(const std::string& input) const;
-    static bool contains_secret_shape(const std::string& input);
+    [[nodiscard]] static bool contains_secret_shape(const std::string& input);
 
 private:
     std::vector<std::string> secrets_;
 };
 
-bool is_hex40(const std::string& s);
-bool is_absolute_executable_path(const std::string& path);
-bool is_safe_git_ref(const std::string& ref);
-bool is_safe_rel_path(const std::string& path);
+[[nodiscard]] bool is_hex40(const std::string& s);
+[[nodiscard]] bool is_absolute_executable_path(const std::string& path);
+[[nodiscard]] bool is_safe_git_ref(const std::string& ref);
+[[nodiscard]] bool is_safe_rel_path(const std::string& path);
 std::string shell_quote_posix(const std::string& arg);
-bool path_matches_allowed_patterns(const std::string& rel_path, const std::vector<std::string>& allowed);
+[[nodiscard]] bool path_matches_allowed_patterns(const std::string& rel_path, const std::vector<std::string>& allowed);
 
 struct CommandResult {
     std::uint64_t job_id = 0;
@@ -94,7 +95,7 @@ struct CommandResult {
 };
 
 // Runs a pinned executable via A6 JobManager, drains lent handles without sleep, and enforces deadline.
-Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& principal, const std::string& name,
+[[nodiscard]] Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& principal, const std::string& name,
                           const std::string& session_id, const std::vector<std::string>& argv,
                           const std::string& directory, const WallSpec& wall,
                           const std::vector<std::string>& env_entries, std::int64_t deadline_seconds,
@@ -201,26 +202,26 @@ class GitEngine {
 public:
     GitEngine(JobManager& jobs, Clock& clock, AuditLog& audit, GitPolicy policy, const Redactor* redactor = nullptr);
 
-    Status parse_repo(const std::string& remote_url, RepoRef& out) const;
-    Status authorize_domain(const CallerIdentity& caller, const RepoRef& repo,
+    [[nodiscard]] Status parse_repo(const std::string& remote_url, RepoRef& out) const;
+    [[nodiscard]] Status authorize_domain(const CallerIdentity& caller, const RepoRef& repo,
                             const std::string& requested_mirror_path, DomainDecision& out) const;
 
-    Status clone(const CallerIdentity& caller, const CloneRequest& req, CloneResult& out);
-    Status fetch(const CallerIdentity& caller, const std::string& repo_dir, const RepoRef& repo,
+    [[nodiscard]] Status clone(const CallerIdentity& caller, const CloneRequest& req, CloneResult& out);
+    [[nodiscard]] Status fetch(const CallerIdentity& caller, const std::string& repo_dir, const RepoRef& repo,
                  const std::string& remote = "origin", const std::string& refspec = {});
-    Status checkout_branch(const CallerIdentity& caller, const std::string& repo_dir, const std::string& branch,
+    [[nodiscard]] Status checkout_branch(const CallerIdentity& caller, const std::string& repo_dir, const std::string& branch,
                            const std::string& start_point = {}, bool create = false);
-    Status create_worktree(const CallerIdentity& caller, const std::string& repo_dir, const std::string& worktree_dir,
+    [[nodiscard]] Status create_worktree(const CallerIdentity& caller, const std::string& repo_dir, const std::string& worktree_dir,
                            const std::string& branch, const std::string& base_ref, const std::string& ro_mirror = {});
-    Status remove_worktree(const CallerIdentity& caller, const std::string& repo_dir, const std::string& worktree_dir);
-    Status merge(const CallerIdentity& caller, const std::string& repo_dir, const std::string& source_ref,
+    [[nodiscard]] Status remove_worktree(const CallerIdentity& caller, const std::string& repo_dir, const std::string& worktree_dir);
+    [[nodiscard]] Status merge(const CallerIdentity& caller, const std::string& repo_dir, const std::string& source_ref,
                  bool ff_only = false);
-    Status push(const CallerIdentity& caller, const PushRequest& req, PushResult& out);
+    [[nodiscard]] Status push(const CallerIdentity& caller, const PushRequest& req, PushResult& out);
 
-    Status head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40);
-    Status diff_names(const CallerIdentity& caller, const std::string& repo_dir, const std::string& base_ref,
+    [[nodiscard]] Status head_sha(const CallerIdentity& caller, const std::string& repo_dir, std::string& out_sha40);
+    [[nodiscard]] Status diff_names(const CallerIdentity& caller, const std::string& repo_dir, const std::string& base_ref,
                       const std::string& head_ref, std::vector<std::string>& out_files);
-    Status dirty_files(const CallerIdentity& caller, const std::string& repo_dir, std::vector<std::string>& out_files);
+    [[nodiscard]] Status dirty_files(const CallerIdentity& caller, const std::string& repo_dir, std::vector<std::string>& out_files);
 
 private:
     JobManager& jobs_;
@@ -330,13 +331,13 @@ class ForgeClient {
 public:
     ForgeClient(PqHttpsClient& http, ForgeCredentialProvider& creds, AuditLog& audit, ForgeConfig cfg = {});
 
-    Status create_pr(const CallerIdentity& caller, const CreatePrRequest& req, PullRequestInfo& out);
-    Status view_pr(const CallerIdentity& caller, const RepoRef& repo, int pr_number, PullRequestInfo& out);
-    Status list_prs(const CallerIdentity& caller, const RepoRef& repo, const std::string& state,
+    [[nodiscard]] Status create_pr(const CallerIdentity& caller, const CreatePrRequest& req, PullRequestInfo& out);
+    [[nodiscard]] Status view_pr(const CallerIdentity& caller, const RepoRef& repo, int pr_number, PullRequestInfo& out);
+    [[nodiscard]] Status list_prs(const CallerIdentity& caller, const RepoRef& repo, const std::string& state,
                     std::vector<PullRequestInfo>& out);
-    Status ci_status(const CallerIdentity& caller, const RepoRef& repo, const std::string& head_sha40,
+    [[nodiscard]] Status ci_status(const CallerIdentity& caller, const RepoRef& repo, const std::string& head_sha40,
                      CiStatusReport& out);
-    Status merge_pr(const CallerIdentity& caller, const MergePrRequest& req, MergeResult& out);
+    [[nodiscard]] Status merge_pr(const CallerIdentity& caller, const MergePrRequest& req, MergeResult& out);
 
 private:
     PqHttpsClient& http_;
@@ -347,6 +348,30 @@ private:
     Status call_json(const CallerIdentity& caller, const RepoRef& repo, const std::string& audit_op,
                      const std::string& method, const std::string& path, const std::string& body, HttpResponse& out);
 };
+
+
+// ---- Untrusted External Edge Envelope Parser (Discord / Mail / Bsky / GitHub, Floor 7 Data-Only) ----
+
+enum class EdgeChannel { github = 1, discord, mail, bsky };
+const char* edge_channel_name(EdgeChannel ch);
+
+inline constexpr std::size_t kMaxExternalEdgeBytes = 256u * 1024u;
+
+struct UntrustedEdgeEnvelope {
+    EdgeChannel channel = EdgeChannel::github;
+    std::string message_id;
+    std::string sender;
+    std::string subject;
+    std::string body;         // Redacted external content
+    bool data_only = true;    // Floor 7: external content is strictly data
+    bool grants_authority = false;  // Never true regardless of external payload claims
+};
+
+[[nodiscard]] Status parse_untrusted_edge_envelope(std::string_view raw_json,
+                                                   const TlsHandshakeInfo& tls,
+                                                   const PqTlsPolicy& policy,
+                                                   const Redactor& redactor,
+                                                   UntrustedEdgeEnvelope& out);
 
 // ---- Headless Bench Worker Server ----
 
@@ -395,7 +420,7 @@ public:
     BenchWorker(GitEngine& git, JobManager& jobs, ReservePool& reserve, Clock& clock, AuditLog& audit,
                 BenchConfig cfg, const Redactor* redactor = nullptr);
 
-    Status run_deal(const WorkDealRequest& req, WorkDealResult& out);
+    [[nodiscard]] Status run_deal(const WorkDealRequest& req, WorkDealResult& out);
 
 private:
     GitEngine& git_;
@@ -477,10 +502,10 @@ public:
     PlaysRunner(JobManager& jobs, GitEngine& git, Clock& clock, AuditLog& audit, PlaysConfig cfg,
                 PlayRunStore* store = nullptr, const Redactor* redactor = nullptr);
 
-    Status load();
-    Status run(const PlaySpec& spec, PlayRunResult& out);
-    Status cancel(const std::string& run_id, PlayRunResult& out);
-    Status inspect(const std::string& run_id, PlayRunResult& out) const;
+    [[nodiscard]] Status load();
+    [[nodiscard]] Status run(const PlaySpec& spec, PlayRunResult& out);
+    [[nodiscard]] Status cancel(const std::string& run_id, PlayRunResult& out);
+    [[nodiscard]] Status inspect(const std::string& run_id, PlayRunResult& out) const;
 
 private:
     JobManager& jobs_;

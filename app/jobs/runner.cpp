@@ -364,7 +364,7 @@ void JobManager::record_end_line(const Entry& e, EndedOutcome outcome) {
     line.outcome = outcome;
     line.at_unix = e.record.ended_unix > 0 ? e.record.ended_unix : clock_.now_seconds();
     line.verified_at_unix = line.outcome == EndedOutcome::ended ? line.at_unix : 0;
-    ended_work_->note_session_ended(e.record.session_id, {line});
+    (void)ended_work_->note_session_ended(e.record.session_id, {line});
 }
 
 Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
@@ -438,7 +438,7 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
         return ss;
     }
     if (ended_work_ != nullptr && !spec.session_id.empty()) {
-        ended_work_->start_session(spec.session_id);
+        (void)ended_work_->start_session(spec.session_id);
     }
     out = entry.record;
     entries_.push_back(std::move(entry));

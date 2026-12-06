@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <sstream>
 
 namespace nexus::app::jobs {
@@ -9,7 +10,8 @@ namespace nexus::app::jobs {
 namespace {
 
 bool single_line(const std::string& s) {
-    for (unsigned char c : s) {
+    for (char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c == '\n' || c == '\r' || c == '\0') return false;
     }
     return true;
@@ -58,7 +60,11 @@ Status parse_until_spec(const std::string& spec, std::int64_t now_unix, std::int
         if (r.ec != std::errc{} || r.ptr != end || n <= 0 || n > 1000000) {
             return Status{Code::invalid, 0, "until: invalid positive duration"};
         }
-        out_unix = now_unix + n * (unit == 'h' ? 3600 : 60);
+        const std::int64_t delta = n * (unit == 'h' ? 3600 : 60);
+        if (now_unix > std::numeric_limits<std::int64_t>::max() - delta) {
+            return Status{Code::invalid, 0, "until: timestamp overflow"};
+        }
+        out_unix = now_unix + delta;
         return Status{};
     }
     if (spec.size() == 20 && spec[4] == '-' && spec[7] == '-' && spec[10] == 'T' &&
