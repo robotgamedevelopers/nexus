@@ -1,4 +1,4 @@
-# app layer A1 tests: unit, real dlopen functional tests, CLI launcher check, model walk, and planted hygiene/size checks.
+# app layers A1+A7 tests: unit, real dlopen, MCP broker security/PQ/audit tests, model walks, and planted checks.
 set(test_warnings ${app_warnings})
 
 function(app_add_mock_module name kind_macro)
@@ -45,18 +45,34 @@ add_dependencies(app_runtime_test
 
 add_test(NAME app_runtime_test COMMAND app_runtime_test)
 
+add_executable(app_broker_test broker_test.cpp)
+target_link_libraries(app_broker_test PRIVATE nexus_app_broker)
+target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_test PRIVATE ${test_warnings})
+add_test(NAME app_broker_test COMMAND app_broker_test)
+
 add_test(NAME app_host_check_only
     COMMAND $<TARGET_FILE:nexus_app_host> server --check-only --module $<TARGET_FILE:nexus_application>)
 add_test(NAME app_host_check_bad_major
     COMMAND $<TARGET_FILE:nexus_app_host> window --check-only --module $<TARGET_FILE:app_test_bad_major>)
 set_tests_properties(app_host_check_bad_major PROPERTIES WILL_FAIL TRUE)
 
+add_test(NAME app_broker_host_check
+    COMMAND $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --org mas-bandwidth --session check-1)
+
 add_executable(app_runtime_walk runtime_walk.cpp)
 target_link_libraries(app_runtime_walk PRIVATE nexus_app_runtime)
 target_include_directories(app_runtime_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_runtime_walk PRIVATE ${test_warnings})
 
-add_custom_target(app_test_suite DEPENDS app_runtime_test app_runtime_walk nexus_application nexus_app_host)
+add_executable(app_broker_walk broker_walk.cpp)
+target_link_libraries(app_broker_walk PRIVATE nexus_app_broker)
+target_include_directories(app_broker_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_broker_walk PRIVATE ${test_warnings})
+
+add_custom_target(app_test_suite
+    DEPENDS app_runtime_test app_broker_test app_runtime_walk app_broker_walk
+            nexus_application nexus_app_host nexus_broker_host)
 
 # ---- Planted runtime hygiene (no Node/TS/Python/Prax/OpenSSL) and line-budget check tests ----
 
@@ -74,12 +90,14 @@ app_check_test(app_size_planted "past its budget of 10"
     ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DBUDGET=10 -P ${size_script})
 app_check_test(app_size_planted_row "past its row of 10"
     ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=runtime=10 -P ${size_script})
+app_check_test(app_size_planted_broker_row "past its row of 10"
+    ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=broker=10 -P ${size_script})
 app_check_test(app_inputs_planted_py "forbidden runtime script"
-    ${CMAKE_COMMAND} -DCHECK_FILES=runtime/loader.cpp,runtime/helper.py -P ${inputs_script})
+    ${CMAKE_COMMAND} -DCHECK_FILES=broker/mcp_server.cpp,broker/helper.py -P ${inputs_script})
 app_check_test(app_inputs_planted_js "forbidden runtime script"
-    ${CMAKE_COMMAND} -DCHECK_FILES=runtime/runtime.cpp,runtime/ui.js -P ${inputs_script})
+    ${CMAKE_COMMAND} -DCHECK_FILES=broker/mcp_server.cpp,broker/ui.js -P ${inputs_script})
 app_check_test(app_inputs_planted_ts "forbidden runtime script"
-    ${CMAKE_COMMAND} -DCHECK_FILES=runtime/runtime.cpp,runtime/app.ts -P ${inputs_script})
+    ${CMAKE_COMMAND} -DCHECK_FILES=broker/mcp_server.cpp,broker/app.ts -P ${inputs_script})
 app_check_test(app_inputs_planted_node_cmd "forbidden runtime invocation"
     ${CMAKE_COMMAND} "-DCHECK_COMMAND=node worker.js" -P ${inputs_script})
 app_check_test(app_inputs_planted_python_cmd "forbidden runtime invocation"
@@ -94,5 +112,5 @@ app_check_test(app_inputs_planted_other "not on app A1 list"
 add_test(NAME app_inputs_allowed
     COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libstdc++.so.6,libdl.so.2,libm.so.6 -P ${inputs_script})
 add_test(NAME app_inputs_command_allowed
-    COMMAND ${CMAKE_COMMAND} "-DCHECK_COMMAND=nexus_app_host server" -P ${inputs_script})
+    COMMAND ${CMAKE_COMMAND} "-DCHECK_COMMAND=nexus_broker_host --ai emma" -P ${inputs_script})
 set_tests_properties(app_inputs_allowed app_inputs_command_allowed PROPERTIES LABELS check)
