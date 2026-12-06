@@ -52,6 +52,7 @@
      ("v2-decide-layer-lists" "Decision, needs Glenn: settle the application and scripting layer lists in docs/design/nexus-2-layers.md (A1 to A13, S1 to S9, proposed)")
      ("v2-decide-ansible" "Decision, needs Glenn: Ansible stays an external program nexus runs (recommendation: yes)")
      ("v2-decide-lock-layer-1" "Decision, needs Glenn: lock core layer 1 (Platform, #947) once secured")
+     ("v2-decide-lock-layer-2" "Decision, needs Glenn: lock core layer 2 (Boot and fallback core) once secured")
      ("v2-security-v2-only" "Every nexus security change goes to v2 only, never to the 1.x line")
      ("v2-nova-tools" "(d) nova-tools reimplemented from scratch: cairn, roadmap, reserve, bus routing, config and fleet in Starlark (S4 to S6) over the C++ vault, wall, jobs, bus and work edges")
      ("v2-nova-sprint" "(d) nova-sprint reimplemented from scratch: card machine, run, landing and merge queue, verbs and dashboard in Starlark (S7 to S9) over store transactions, ticks and work edges; not a line-by-line port, keeping what v1 taught")
@@ -77,7 +78,7 @@
      ("v2-secrets-exec-scope" "done" "t-v2-secrets-exec-scope")
      ("v2-shared-machine-users" "done" "t-v2-shared-machine-users") ("v2-git-caches" "done" "t-v2-git-caches")
      ("v2-decide-layer-lists" "done" "t-v2-decide-layer-lists") ("v2-decide-ansible" "done" "t-v2-decide-ansible")
-     ("v2-decide-lock-layer-1" "done" "t-v2-decide-lock-layer-1") ("v2-security-v2-only" "done" "t-v2-security-v2-only")
+     ("v2-decide-lock-layer-1" "done" "t-v2-decide-lock-layer-1") ("v2-decide-lock-layer-2" "done" "t-v2-decide-lock-layer-2") ("v2-security-v2-only" "done" "t-v2-security-v2-only")
      ("v2-nova-tools" "done" "ws-v2-nova-tools") ("v2-nova-sprint" "done" "ws-v2-nova-sprint") ("v2-nova-tla" "done" "t-v2-nova-tla")))
   (:id "ws-v2-core" :type :work-set :children ("t-n2-core-1-platform" "t-n2-core-2-boot" "t-n2-core-3-record" "t-n2-core-4-connection" "t-n2-core-5-held" "t-n2-core-6-interface" "t-n2-core-7-supervisor" "t-n2-core-8-window" "t-n2-core-9-rescue"))
   (:id "ws-v2-app" :type :work-set :children ("t-v2-a1" "t-v2-a2" "t-v2-a3" "t-v2-a4" "t-v2-a5" "t-v2-a6" "t-v2-a7" "t-v2-a8" "t-v2-a9" "t-v2-a10" "t-v2-a11" "t-v2-a12" "t-v2-a13"))
@@ -135,6 +136,8 @@
    :note "needs Glenn (2026-12-04). Recommendation: yes. nexus runs Ansible as an external program (the plays runner, A12) and never takes it in; see n2-nova-fleet.")
   (:id "t-v2-decide-lock-layer-1" :type :task :title "Lock core layer 1 (Platform, #947)" :state :todo
    :note "needs Glenn (2026-12-04). Lock core layer 1 once it is secured: modelled, tested, read by a second reader and used, per the build-up rule.")
+  (:id "t-v2-decide-lock-layer-2" :type :task :title "Lock core layer 2 (Boot and fallback core)" :state :todo
+   :note "needs Glenn (2026-12-04). Lock core layer 2 once it is secured: after a second reader's probes, per the build-up rule (t-n2-core-2-boot).")
   (:id "t-v2-security-v2-only" :type :task :title "Every nexus security change goes to v2 only" :state :todo
    :note "Glenn, 2026-12-04: \"security stuff for nexus like this is v2.\" A security change to nexus code lands on v2 and is not backported to the 1.x line.")
   (:id "t-v2-git-caches" :type :task :title "Git caches by domain: home lab, per fleet machine, S3 bundles for AWS spot" :state :todo :doc ("docs/design/nexus-2-layers.md") :note "Fleet side owned by sovereign git (another session); nexus workers use them.")
@@ -248,7 +251,9 @@
    :evidence ("core/cmake/core_size.cmake: build_unit_core_size, a target of core's ALL, against core/budget.txt (12000; raised only by Glenn's word); core is 1619 lines (PR 947, merge 57c4fb4d)" "core/tests: core_size_planted refuses past a budget of 10; core_size_counts counts the fixture at 7"))
   (:id "t-n2-core-1-platform" :type :task :title "nexus 2: Core layer 1: platform" :state :done :doc ("docs/design/nexus-2.md")
    :evidence ("core/platform (PR 947, merge 57c4fb4d): durable_replace, Lock, Process, local sockets and named pipes, handle passing, POSIX and Win32 behind platform.h" "core/models: CoreLock (witnesses unlink, inherit, dirlock), CoreDurable layout model (nosync, inplace, nodirsync), CoreReap (killreaped, nowait, grouponly); code walks trace-checked by TLC per PR, three seeds each, plus a faulty walk each rejected: ctest -L model, core.yml core-models" "core/tests: core_durable_test, core_lock_test (unit), core_process_test, core_local_test (functional), every refusal; green on Linux, macOS and Windows in core.yml run 47391725556" "a cold reader's 13 findings and the re-review's 4 fixed before the merge"))
-  (:id "t-n2-core-2-boot" :type :task :title "nexus 2: Core layer 2: boot and fallback core" :state :todo :doc ("docs/design/nexus-2.md"))
+  (:id "t-n2-core-2-boot" :type :task :title "nexus 2: Core layer 2: boot and fallback core" :state :doing :doc ("docs/design/nexus-2.md")
+   :evidence ("core/boot (branch core-l2-boot): the launcher (launch, the boot verb), current and fallback as link files, the first-start-good mark (mark_good), booting back, core install and install-boot, the launchd and systemd service files; 332 lines of its row of 400 in core/budget.txt; decisions in docs/design/nexus-2.md, Layer notes" "core/models/CoreBoot.tla: links, marks, launcher, installer, power loss, a placed build's directory in memory and on disk; invariants LinksValid, FallbackGood, Bootable, GoodNotRefused, RunGood, NeverRunRefused, FirstTried; liveness Settles and Runs; 6209 distinct states, no error (Cores 3, MaxCrashes 2); reversed witnesses noplacesync, earlypromote, killnoreap (invariants) and notried, nodeadline (Settles) each produce their counterexample" "CoreBootTrace.tla: core/tests/boot_walk.cpp drives the real launcher and install with real builds, three seeds of 300 steps each checked by TLC, and a faulty earlypromote walk rejected (Matches); in core/models/CMakeLists.txt, so in the v2 nightly (core-models-v2); all 34 core model checks pass on captain" "core/tests: core_boot_test (unit) and core_launch_test (functional, including the lifeline), every refusal on a real tree; layer 1's new calls in core_durable_test; 14 of 14 pass on Linux gcc and clang, macOS universal, Windows MSVC and clang-cl; cross builds linux-arm64 gcc and clang, Android, FreeBSD, iOS")
+   :note "Doing: every part of secured a child can do is done. Remaining: a second reader's probes, then locked with Glenn (t-v2-decide-lock-layer-2).")
   (:id "t-n2-core-3-record" :type :task :title "nexus 2: Core layer 3: core record" :state :todo :doc ("docs/design/nexus-2.md"))
   (:id "t-n2-core-4-connection" :type :task :title "nexus 2: Core layer 4: connection" :state :todo :doc ("docs/design/nexus-2.md"))
   (:id "t-n2-core-5-held" :type :task :title "nexus 2: Core layer 5: held processes" :state :todo :doc ("docs/design/nexus-2.md"))

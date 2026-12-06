@@ -119,6 +119,58 @@ void refusals() {
 #endif
 }
 
+// An executable file (layer 2 places core builds so), and a directory whose entry is flushed into its parent.
+void executables_and_directories() {
+    CHECK_OK(durable_replace("work/program", "#!/bin/sh\n", 10, true));
+    CHECK(read("work/program") == "#!/bin/sh\n");
+#if !defined(_WIN32)
+    struct stat st;
+    CHECK(::stat("work/program", &st) == 0 && (st.st_mode & 0777) == 0700);
+    // A leftover temporary made with another mode: the replace gives the mode asked for, either way.
+    std::ofstream(internal::temp_path("work/program"), std::ios::binary) << "leftover";
+    ::chmod(internal::temp_path("work/program").c_str(), 0644);
+    CHECK_OK(durable_replace("work/program", "x", 1, true));
+    CHECK(::stat("work/program", &st) == 0 && (st.st_mode & 0777) == 0700);
+    CHECK_OK(durable_replace("work/program", "y", 1));
+    CHECK(::stat("work/program", &st) == 0 && (st.st_mode & 0777) == 0600);
+#endif
+
+    CHECK_OK(durable_make_directory("work/made"));
+    CHECK(fs::is_directory("work/made"));
+    CHECK_OK(durable_make_directory("work/made"));  // found: flushed again, not refused
+    CHECK_OK(durable_make_directory("work/made/inner/"));
+    CHECK(fs::is_directory("work/made/inner"));
+    CHECK_OK(replace("work/made/inner/file", "reached"));
+    CHECK(read("work/made/inner/file") == "reached");
+#if !defined(_WIN32)
+    CHECK(::stat("work/made", &st) == 0 && (st.st_mode & 0777) == 0700);
+#endif
+    CHECK_REFUSED(durable_make_directory(""), Code::invalid);
+    CHECK_REFUSED(durable_make_directory(std::string("work/a\0b", 8)), Code::invalid);
+    CHECK_REFUSED(durable_make_directory("work/no/such/parent"), Code::not_found);
+    CHECK_OK(replace("work/a-file", "x"));
+    CHECK_REFUSED(durable_make_directory("work/a-file"), Code::exists);
+
+    // The process's own standard handles, for a child; none past 2.
+    CHECK(standard_handle(3) == invalid_handle && standard_handle(-1) == invalid_handle);
+    CHECK(standard_handle(2) != invalid_handle);
+#if defined(_WIN32)
+    const std::string drive_root = fs::current_path().root_name().string() + "\\";
+    if (!drive_root.empty() && drive_root != "\\") CHECK_OK(durable_make_directory(drive_root));
+    HANDLE saved_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    SetStdHandle(STD_OUTPUT_HANDLE, nullptr);
+    const bool null_invalid = standard_handle(1) == invalid_handle;
+    SetStdHandle(STD_OUTPUT_HANDLE, saved_out);
+    CHECK(null_invalid);
+    Handle pair_a, pair_b;
+    CHECK_OK(local_pair(pair_a, pair_b));
+    SetStdHandle(STD_OUTPUT_HANDLE, reinterpret_cast<HANDLE>(pair_a.get()));
+    const bool overlapped_invalid = standard_handle(1) == invalid_handle;
+    SetStdHandle(STD_OUTPUT_HANDLE, saved_out);
+    CHECK(overlapped_invalid);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -130,6 +182,8 @@ int main() {
     every_crash_point();
     phase("refusals");
     refusals();
+    phase("executables_and_directories");
+    executables_and_directories();
     fs::remove_all("work");
     return check::finish("core_durable_test");
 }

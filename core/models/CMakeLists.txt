@@ -70,3 +70,18 @@ foreach(seed 1 2 3)
 endforeach()
 core_tlc(core_tlc_reap_trace_faulty CoreReapTrace CoreReapTrace.cfg deadlock
          WALK core_reap_walk DATA CoreReapTraceData SEED 1 STEPS 300 FAULTY killreaped)
+
+# Boot and fallback core (CoreBoot.tla, layer 2). The faulty walk runs until its planted fault and stops there (what a
+# launcher does after promoting a build too early is not the code's), so it asks for one step.
+core_tlc(core_tlc_boot CoreBoot CoreBoot.cfg pass)
+core_tlc(core_tlc_boot_noplacesync CoreBoot witnesses/WBootNoplacesync.cfg invariant PROPERTY LinksValid)
+core_tlc(core_tlc_boot_earlypromote CoreBoot witnesses/WBootEarlypromote.cfg invariant PROPERTY FallbackGood)
+core_tlc(core_tlc_boot_killnoreap CoreBoot witnesses/WBootKillnoreap.cfg invariant PROPERTY GoodNotRefused)
+core_tlc(core_tlc_boot_notried CoreBoot witnesses/WBootNotried.cfg temporal PROPERTY Settles)
+core_tlc(core_tlc_boot_nodeadline CoreBoot witnesses/WBootNodeadline.cfg temporal PROPERTY Settles)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_boot_trace_${seed} CoreBootTrace CoreBootTrace.cfg pass
+             WALK core_boot_walk DATA CoreBootTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_boot_trace_faulty CoreBootTrace CoreBootTrace.cfg invariant PROPERTY Matches
+         WALK core_boot_walk DATA CoreBootTraceData SEED 1 STEPS 1 FAULTY earlypromote)

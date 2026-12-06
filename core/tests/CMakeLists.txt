@@ -11,7 +11,7 @@ endif()
 function(core_test name source label)
     add_executable(${name} ${source})
     target_compile_definitions(${name} PRIVATE ${test_definitions})
-    target_link_libraries(${name} PRIVATE nexus_core_platform)
+    target_link_libraries(${name} PRIVATE nexus_core_boot)
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(${name} PRIVATE ${core_warnings})
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/run/${name})
@@ -24,16 +24,18 @@ core_test(core_durable_test durable_test.cpp unit)
 core_test(core_lock_test lock_test.cpp unit)
 core_test(core_process_test process_test.cpp functional)
 core_test(core_local_test local_test.cpp functional)
+core_test(core_boot_test boot_test.cpp unit)
+core_test(core_launch_test launch_test.cpp functional)
 # The full-duplex test reads on one thread and writes on another.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(core_local_test PRIVATE Threads::Threads)
 
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
-    target_link_libraries(core_${walk} PRIVATE nexus_core_platform)
+    target_link_libraries(core_${walk} PRIVATE nexus_core_boot)
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
@@ -49,6 +51,8 @@ endfunction()
 set(size ${PROJECT_SOURCE_DIR}/cmake/core_size.cmake)
 set(inputs ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake)
 core_check_test(core_size_planted "past its budget of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DBUDGET=10 -P ${size})
+core_check_test(core_size_planted_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=boot=10 -P ${size})
+core_check_test(core_size_planted_empty_row "counted no line" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=nosuchlayer=10 -P ${size})
 core_check_test(core_inputs_planted_prax "core links no Prax"
     ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DLIBRARIES=libc.so.6,libprax.so -P ${inputs})
 core_check_test(core_inputs_planted_other "not on core's list"
@@ -57,6 +61,17 @@ core_check_test(core_inputs_planted_empty "found no library"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES= -P ${inputs})
 # And pass what they must: the counting rules on a fixture of known count, and an allowed list.
 add_test(NAME core_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=7 -P ${size})
+core_check_test(core_inputs_planted_san "not on core's list"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs})
+core_check_test(core_inputs_planted_san_apple "not on core's list"
+    ${CMAKE_COMMAND} -DPLATFORM=apple -DLIBRARIES=/usr/lib/libSystem.B.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib -P ${inputs})
+core_check_test(core_inputs_planted_prax_san "core links no Prax"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libprax.so -P ${inputs})
 add_test(NAME core_inputs_allowed COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux
     -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6 -P ${inputs})
-set_tests_properties(core_size_counts core_inputs_allowed PROPERTIES LABELS check)
+add_test(NAME core_inputs_allowed_san_linux COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON
+    -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6,libasan.so.8,libubsan.so.1,libtsan.so.2,libresolv.so.2 -P ${inputs})
+add_test(NAME core_inputs_allowed_san_apple COMMAND ${CMAKE_COMMAND} -DPLATFORM=apple -DSANITIZED=ON
+    -DLIBRARIES=/usr/lib/libSystem.B.dylib,/usr/lib/libc++.1.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib,@rpath/libclang_rt.tsan_osx_dynamic.dylib -P ${inputs})
+set_tests_properties(core_size_counts core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple
+    PROPERTIES LABELS check)

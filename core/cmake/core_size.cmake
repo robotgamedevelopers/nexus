@@ -1,10 +1,12 @@
 # build_unit_core_size: core's own lines against its budget (docs/design/nexus-2.md, "Core size"). Counts the
 # non-blank lines that are not wholly comment in the C, C++ and Objective-C++ files of core's own tree; tests, models,
 # cmake, vendored code (vendor/) and generated code (gen/) are not core's own and not counted. The budget is the one
-# number in core/budget.txt, raised only by Glenn's word.
+# number in core/budget.txt, raised only by Glenn's word. Each layer's row there (`<directory> <lines>`, the layer's
+# estimate in docs/design/nexus-2.md's layer list) holds that directory of core to its own share.
 #
 #   cmake -DROOT=<core> -P core_size.cmake                  the check
 #   cmake -DROOT=<dir> -DBUDGET=<n> -P core_size.cmake      another budget (the planted test)
+#   cmake -DROOT=<dir> -DROWS=<dir>=<n>,... -P core_size.cmake   other rows (the planted tests)
 #   cmake -DROOT=<dir> -DEXPECT=<n> -P core_size.cmake      the count must be n (the counting test)
 cmake_minimum_required(VERSION 3.20)
 
@@ -18,6 +20,12 @@ if(NOT DEFINED BUDGET AND NOT DEFINED EXPECT)
         message(FATAL_ERROR "build_unit_core_size: ${ROOT}/budget.txt must hold exactly one number on a line of its own")
     endif()
     set(BUDGET ${budget_lines})
+endif()
+if(DEFINED ROWS)
+    string(REPLACE "," ";" rows "${ROWS}")
+elseif(NOT DEFINED EXPECT)
+    file(STRINGS "${ROOT}/budget.txt" row_lines REGEX "^[a-z0-9_]+ [0-9]+$")
+    string(REPLACE " " "=" rows "${row_lines}")
 endif()
 
 file(GLOB_RECURSE sources RELATIVE "${ROOT}" "${ROOT}/*.h" "${ROOT}/*.hpp" "${ROOT}/*.c" "${ROOT}/*.cc"
@@ -84,6 +92,11 @@ foreach(source IN LISTS sources)
     endforeach()
     math(EXPR total "${total} + ${count}")
     math(EXPR counted_files "${counted_files} + 1")
+    string(REGEX MATCH "^[^/]+" top "${source}")
+    if(NOT DEFINED lines_${top})
+        set(lines_${top} 0)
+    endif()
+    math(EXPR lines_${top} "${lines_${top}} + ${count}")
 endforeach()
 
 if(counted_files EQUAL 0)
@@ -100,4 +113,19 @@ if(total GREATER BUDGET)
     message(FATAL_ERROR "build_unit_core_size: core is ${total} lines in ${counted_files} files, past its budget of "
                         "${BUDGET} (core/budget.txt; raised only by Glenn's word)")
 endif()
+foreach(row IN LISTS rows)
+    if(NOT row MATCHES "^([a-z0-9_]+)=([0-9]+)$")
+        message(FATAL_ERROR "build_unit_core_size: '${row}' is not a row (<directory> <lines>)")
+    endif()
+    set(dir ${CMAKE_MATCH_1})
+    set(share ${CMAKE_MATCH_2})
+    if(NOT DEFINED lines_${dir})
+        message(FATAL_ERROR "build_unit_core_size: counted no line under ${ROOT}/${dir}, which has a row in budget.txt")
+    endif()
+    if(lines_${dir} GREATER share)
+        message(FATAL_ERROR "build_unit_core_size: ${dir}/ is ${lines_${dir}} lines, past its row of ${share} "
+                            "(core/budget.txt; raised only by Glenn's word)")
+    endif()
+    message("build_unit_core_size: ${dir}/ is ${lines_${dir}} lines, of its row of ${share}")
+endforeach()
 message("build_unit_core_size: core is ${total} lines in ${counted_files} files, of its budget of ${BUDGET}")

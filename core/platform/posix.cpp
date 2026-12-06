@@ -7,6 +7,7 @@
 #include <climits>
 #include <csignal>
 #include <cstring>
+#include <ctime>
 
 #include <fcntl.h>
 #include <signal.h>
@@ -113,7 +114,7 @@ void Handle::reset(native_handle h) {
 namespace internal {
 
 Status durable_replace_until(const std::string& path, const void* data, std::size_t size, int stop_after,
-                             StepSeen seen, void* context) {
+                             StepSeen seen, void* context, bool executable) {
     const std::string call = "durable_replace " + path;
     if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
     struct stat st;
@@ -126,9 +127,17 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     auto stopped = [&](int step) { return refuse(Code::os, 0, call + ": stopped after step " + std::to_string(step)); };
     const std::string temp = temp_path(path);
 
-    int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    const mode_t mode = executable ? 0700 : 0600;
+    int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
     if (fd < 0) return from_errno(call + ": open " + temp);
     Handle file(fd);
+    // A leftover temporary keeps the mode it was made with; the replace gives the one asked for.
+    if (::fchmod(fd, mode) != 0) {
+        Status s = from_errno(call + ": fchmod " + temp);
+        file.reset();
+        ::unlink(temp.c_str());
+        return s;
+    }
     if (reached(open_temp)) return stopped(open_temp);
     auto give_up = [&](const std::string& step) {
         Status s = from_errno(call + ": " + step);
@@ -173,6 +182,28 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
 }
 
 }  // namespace internal
+
+Status durable_make_directory(const std::string& path) {
+    const std::string call = "durable_make_directory " + path;
+    if (path.empty() || has_nul(path)) return refuse(Code::invalid, 0, call + ": not a directory path");
+    std::string trimmed = path;
+    while (trimmed.size() > 1 && trimmed.back() == '/') trimmed.pop_back();
+    if (::mkdir(trimmed.c_str(), 0700) != 0) {
+        int err = errno;
+        struct stat st;
+        if (err != EEXIST) return refuse(code_for(err), err, call + ": mkdir");
+        if (::stat(trimmed.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
+            return refuse(Code::exists, 0, call + ": something that is not a directory is there");
+        }
+    }
+    // Found or made, the parent is flushed: one that died between its mkdir and this flush left the entry in memory only.
+    const std::string parent = directory_of(trimmed);
+    int dfd = ::open(parent.c_str(), O_RDONLY | O_CLOEXEC);
+    if (dfd < 0) return from_errno(call + ": open directory " + parent);
+    Handle directory(dfd);
+    if (sync_fd(dfd) != 0) return from_errno(call + ": fsync directory " + parent);
+    return Status{};
+}
 
 Status read_file(const std::string& path, std::size_t limit, std::string& out) {
     const std::string call = "read_file " + path;
@@ -497,9 +528,35 @@ Status Process::kill_group() {
     if (!running()) return refuse(Code::closed, 0, "kill group " + std::to_string(pid_) + ": not ours (reaped or never spawned)");
     // Unreaped, the child's id is still its own (a zombie keeps it), so the group it leads is still ours. The child
     // itself is killed by its id too: one that left the group (setsid, setpgid) is not in it, and a wait for it would
-    // never end.
+    // never end. On macOS/XNU, kill(-pgid, SIGKILL) returns EPERM while the leader is mid-exit (P_LEXIT) or a zombie
+    // (SZOMB) with no live members left; wait briefly for exit1() to settle and accept EPERM only when waitid(WNOWAIT)
+    // confirms our child exited (without reaping it) or a retry reaches ESRCH/0.
     if (::kill(-static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) {
-        return from_errno("kill group " + std::to_string(pid_));
+        int err = errno;
+        bool settled = false;
+        if (err == EPERM) {
+            const struct timespec pause = {0, 100000};  // 100 us
+            for (int attempt = 0; attempt < 200; ++attempt) {
+                siginfo_t si = {};
+                if (::waitid(P_PID, static_cast<id_t>(pid_), &si, WEXITED | WNOHANG | WNOWAIT) == 0 &&
+                    si.si_pid == static_cast<pid_t>(pid_)) {
+                    settled = true;
+                    break;
+                }
+                if (attempt > 0) {
+                    if (::kill(-static_cast<pid_t>(pid_), SIGKILL) == 0 || errno == ESRCH) {
+                        settled = true;
+                        break;
+                    }
+                    if (errno != EPERM) {
+                        err = errno;
+                        break;
+                    }
+                }
+                ::nanosleep(&pause, nullptr);
+            }
+        }
+        if (!settled) return refuse(code_for(err), err, "kill group " + std::to_string(pid_));
     }
     if (::kill(static_cast<pid_t>(pid_), SIGKILL) != 0 && errno != ESRCH) {
         return from_errno("kill process " + std::to_string(pid_));
@@ -532,6 +589,10 @@ Status self_path(std::string& out) {
     out.assign(path, static_cast<std::size_t>(n));
     return Status{};
 #endif
+}
+
+native_handle standard_handle(int which) {
+    return which >= 0 && which <= 2 && ::fcntl(which, F_GETFD) != -1 ? which : invalid_handle;
 }
 
 // ---- Local connections ----

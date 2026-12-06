@@ -48,13 +48,20 @@ if(WIN32)
     target_link_libraries(nexus_core_platform PUBLIC advapi32)
 endif()
 
+# ---- Layer 2: boot and fallback core ----
+
+add_library(nexus_core_boot STATIC boot/boot.h boot/boot.cpp)
+target_link_libraries(nexus_core_boot PUBLIC nexus_core_platform)
+target_compile_options(nexus_core_boot PRIVATE ${core_warnings})
+
 # Every library core links, by platform. Anything else, and Prax above all, fails the build.
 include(cmake/core_inputs.cmake)
 core_check_link_libraries(nexus_core_platform)
+core_check_link_libraries(nexus_core_boot)
 
 # The probe: one program that calls every part of core, so the libraries it loads are core's whole closure.
 add_executable(nexus_core_probe tests/probe.cpp)
-target_link_libraries(nexus_core_probe PRIVATE nexus_core_platform)
+target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
 core_add_inputs_check(nexus_core_probe)
 

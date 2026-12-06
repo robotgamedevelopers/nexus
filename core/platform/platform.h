@@ -4,7 +4,10 @@
 //
 // What it owns, and the model that holds each to its rules (core/models):
 //   durable_replace   write a whole file so that a crash or a power loss at any point leaves the old bytes or the new
-//                     ones, never a mix (CoreDurable.tla, a layout model of the temp, the rename and the crash points)
+//                     ones, never a mix (CoreDurable.tla, a layout model of the temp, the rename and the crash points);
+//                     an executable one too (layer 2 places a core build so)
+//   durable_make_directory   a directory whose entry in its parent survives a power loss (CoreBoot.tla's placing of a
+//                     build: its "noplacesync" witness is the parent left unflushed)
 //   Lock              the single-owner lock: one live holder at most, released by the OS when its holder dies, never
 //                     inherited by a child, so a crash never leaves a lock nobody holds (CoreLock.tla)
 //   Process           spawn a child in a group of its own with exactly the descriptors named, read its exit status
@@ -83,7 +86,13 @@ private:
 // or the new ones, never a mix, and a leftover temporary is overwritten by the next replace. One writer per path at a
 // time (core writes under its Lock). The file is created readable and writable by its owner alone.
 // Refusals: invalid (empty path, a NUL, a path ending in a separator), not_found (no such directory), os.
-Status durable_replace(const std::string& path, const void* data, std::size_t size);
+// `executable`: POSIX makes the file readable, writable and executable by its owner alone (Windows has no such bit).
+Status durable_replace(const std::string& path, const void* data, std::size_t size, bool executable = false);
+
+// Makes the directory at `path` (its owner's alone), or finds one there, and flushes its parent, so that the entry
+// survives a power loss: a file then written into it with durable_replace is reachable after one. Refusals: invalid
+// (empty path, a NUL), not_found (no such parent), exists (something that is not a directory is there), os.
+Status durable_make_directory(const std::string& path);
 
 // Reads the whole file at `path` into `out`. Refusals: invalid, not_found, too_long (larger than `limit` bytes), os.
 Status read_file(const std::string& path, std::size_t limit, std::string& out);
@@ -183,6 +192,10 @@ private:
 
 // The path of the running program, for a program that starts another copy of itself. Refusals: os.
 Status self_path(std::string& out);
+
+// The process's own standard input, output or error (0, 1, 2), not owned (never close it), for a child to be given
+// in SpawnOptions::handles; invalid_handle when it has none (Windows: a process started with no console).
+native_handle standard_handle(int which);
 
 // ---- Local connections ----
 

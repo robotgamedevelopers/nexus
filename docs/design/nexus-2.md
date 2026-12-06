@@ -324,6 +324,45 @@ run from core's first commit. The line estimates are proposed.
 | 8 | Window core | OS window, input, surface presenter, frame-boundary switch, rescue chord (macOS, Wayland, Windows) | 2,700 |
 | 9 | Rescue view | its own renderer (bitmap font, VT parser, grid), the bare terminal, the vendor CLI's terminal with its own config directory, the four recovery verbs | 1,830 |
 
+### Layer notes
+
+**Layer 2, boot and fallback core** (`core/boot`, model `core/models/CoreBoot.tla`). Decided in layer 2, where the
+design left the choice open:
+
+- `current` and `fallback` are link files, each naming one build, written by layer 1's `durable_replace` (whole and
+  durable when written), not symlinks: the same on every OS, and Windows needs no symlink right.
+- A build is placed at `cores/<id>/core` (`core.exe`), `<id>` the 64-bit FNV-1a of its bytes; a placed build is never
+  changed. Its marks are files beside it: `tried` (written before its first start), `good` (written by the build
+  itself, `boot::mark_good`, once its own checks pass), `refused` (why its first start failed).
+- A build gets one first start. A `tried` build with neither mark (the launcher or the host died during its first
+  start) is refused: a build that takes the host down cannot loop the launcher (the model's `notried` witness).
+- One writer per link: `core install` writes `current`; the launcher writes `fallback`, only to a build with its
+  `good` mark, when it sees the mark and again at every start of a good `current`. Booting back starts the fallback
+  and leaves `current` as it is; a refused `current` is never started again. The fallback is therefore the newest
+  build that passed its first start. Installing an older placed good build makes it current: a rollback by hand.
+- At the deadline the build's group is killed and reaped before it is judged (the `killnoreap` witness). The deadline
+  is 60 s, polled every 100 ms, a launch option until core's config exists (layer 3 on).
+- The launcher makes one start per `launch` and returns when the build ends; the `boot` verb starts again a second
+  later, and launchd (`KeepAlive`) and systemd (`Restart=always`, no start limit) restart the launcher itself.
+- A build is started as `cores/<id>/core run <root> <id>`. Its standard input is the launcher's lifeline: the other
+  end of a pair the launcher holds. When it ends, the launcher is gone, and the build exits. A dead launcher's build
+  is never left running beside the next one, on launchd too, where the build leads a process group of its own.
+- The launcher at `boot` is a copy of a core executable placed once by `install-boot`. `core install` never replaces
+  it.
+- The two service files are launchd's plist (`com.robotgamedevelopers.nexus-core`) and systemd's user unit
+  (`nexus-core.service`), written by `service` and never parsed. Windows gets no third file: the server's core on
+  Windows runs in WSL2 under systemd (the process model, open question 7). The launcher's code builds and is tested
+  on Win32.
+- The very first install has no fallback. If its first start fails, the launcher says so and boots nothing. That
+  first core is set up at home.
+- `core install` refusing from inside nexus (open question 4) is not part of layer 2. It needs the process tree and
+  the connection, so it belongs to layers 4 and 5.
+- Layer 1 gained three calls for layer 2, each with its tests: `durable_make_directory` (a directory whose entry is
+  flushed into its parent, so a link never names a build a power loss would take away: the model's `noplacesync`
+  witness), an executable flag on `durable_replace`, and `standard_handle`.
+- Each layer has a row in `core/budget.txt` (its directory and its share, from the table above), checked by
+  `build_unit_core_size` beside the total.
+
 The acceptance test for core: from inside nexus, over the connection, install each of a set of broken application
 builds (crashes at start, hangs at start, fails its check, wrong interface version, crashes after one minute, hangs
 after one minute, presents no surface) and nexus comes back to the last good build each time, with the connection up

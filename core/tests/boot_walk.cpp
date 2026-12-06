@@ -1,0 +1,172 @@
+// The launcher's and `core install`'s walk for CoreBootTrace.tla: a root set up with a first core started good
+// (not recorded: CoreBoot's Init), then in a seeded walk installs of new builds (copies of this program, each with a
+// salt of its own) and launches, each build's first start following a plan (good, crash or hang; boot_core.h), any
+// call stopped right after a step it reports (an install only after placing) as a process that died there. A record
+// per step the code reports (boot::Observer), with what is on disk after it; a build's own `good` mark is recorded
+// ("marked") just before the launcher's step that first shows it. --faulty-earlypromote also points `fallback` at
+// each build as its first start begins (a launcher that promotes before the mark), which the check must reject.
+#include <chrono>
+#include <map>
+#include <set>
+#include <thread>
+
+#include "boot_core.h"
+#include "walk.h"
+
+using namespace nexus::core;
+namespace fs = std::filesystem;
+
+namespace {
+
+// Time moves only while a hanging build is waited on; otherwise a real millisecond passes and the clock stands
+// still, so a build that writes its mark or exits is never cut off by the deadline.
+class WalkClock : public boot::Clock {
+public:
+    bool hang = false;
+    std::int64_t now = 0;
+    std::int64_t now_ms() override { return now; }
+    void sleep_ms(int ms) override {
+        if (hang) {
+            now += ms;
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+};
+
+class Recorder : public boot::Observer {
+public:
+    std::string root;
+    bool early_promote = false;
+    bool faulted = false;
+    std::map<std::string, int> ids;  // build id -> the model's number for it, in the order first seen
+    std::set<int> known_good;
+    std::vector<std::string> records;
+    platform::Lock gate;  // holds boot_core from marking `good` until Step::spawnfirst is recorded
+
+    int number(const std::string& id) {
+        if (id.empty()) return 0;
+        return ids.emplace(id, static_cast<int>(ids.size()) + 1).first->second;
+    }
+    bool has(const std::string& id, const char* name) const { return fs::exists(root + "/cores/" + id + "/" + name); }
+    int link(const char* name) {
+        std::string text;
+        if (!platform::read_file(root + "/" + name, 64, text).ok()) return 0;
+        if (!text.empty() && text.back() == '\n') text.pop_back();
+        return number(text);
+    }
+    std::string marks(const char* name) const {
+        std::string out;
+        for (const auto& [id, n] : ids) {
+            if (has(id, name)) out += (out.empty() ? "" : ", ") + std::to_string(n);
+        }
+        return "{" + out + "}";
+    }
+    void emit(const std::string& op, const std::string& id, const std::string& next = "") {
+        records.push_back("[op |-> \"" + op + "\", c |-> " + std::to_string(number(id)) + ", next |-> \"" + next +
+                          "\", current |-> " + std::to_string(link("current")) + ", fallback |-> " +
+                          std::to_string(link("fallback")) + ", good |-> " + marks("good") + ", tried |-> " +
+                          marks("tried") + ", refused |-> " + marks("refused") + "]");
+    }
+    // A mark the running build wrote since the last record (only a build in its first start can write one): recorded
+    // before the step that shows it, while the model's build still runs.
+    void catch_up() {
+        for (const auto& [id, n] : ids) {
+            if (known_good.count(n) == 0 && has(id, "good")) {
+                known_good.insert(n);
+                emit("marked", id);
+            }
+        }
+    }
+    void seen(boot::Step step, const std::string& id, const char* next) override {
+        static const char* names[] = {"",      "start",    "prepromote", "spawnfirst", "spawn", "seen",
+                                      "exit",  "deadline", "judge",      "promote",    "place", "link"};
+        if (step == boot::Step::seen || step == boot::Step::ended || step == boot::Step::deadline) catch_up();
+        if (step == boot::Step::start && std::string(next) == "spawnfirst") {
+            platform::Lock::try_acquire(root + "/walk_gate.lock", gate);
+        }
+        if (early_promote && step == boot::Step::start && std::string(next) == "spawnfirst") {
+            const std::string text = id + "\n";
+            platform::durable_replace(root + "/fallback", text.data(), text.size());
+            faulted = true;
+        }
+        emit(names[static_cast<int>(step)], id, next);
+        if (step == boot::Step::spawnfirst || step == boot::Step::ended) gate.release();
+    }
+};
+
+bool stopped(const platform::Status& s) { return s.what.rfind("stopped after step", 0) == 0; }
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    int core = boot_core::run(argc, argv);
+    if (core >= 0) return core;
+    walk::Args args;
+    if (!walk::parse(argc, argv, args)) return 2;
+    if (!args.faulty.empty() && args.faulty != "earlypromote") return 2;
+    const std::string root = fs::absolute("root").string(), builds = fs::absolute("builds").string();
+    fs::remove_all(root);
+    fs::remove_all(builds);
+    fs::create_directories(builds);
+    auto fail = [](const char* what, const platform::Status& s) {
+        std::fprintf(stderr, "%s: %s\n", what, s.what.c_str());
+        return 1;
+    };
+
+    // The first core, set up at home: installed and started good.
+    std::string first;
+    platform::ExitStatus ended;
+    WalkClock clock;
+    boot::LaunchOptions options;
+    options.deadline_ms = 50;
+    options.poll_ms = 5;
+    if (!boot_core::copy_of_self(builds + "/0", "0")) return 1;
+    platform::Status s = boot::install(root, builds + "/0", first);
+    if (!s.ok()) return fail("install the first core", s);
+    if (!boot_core::set_plan(root, "good")) return 1;
+    if (!(s = boot::launch(root, clock, options, ended)).ok()) return fail("the first core's first start", s);
+
+    if (!(s = platform::durable_replace(root + "/walk_gate", "1", 1)).ok()) return fail("create walk_gate", s);
+    Recorder recorder;
+    recorder.root = root;
+    recorder.early_promote = args.faulty == "earlypromote";
+    recorder.known_good.insert(recorder.number(first));
+    recorder.emit("init", first);
+    walk::Random random(args.seed);
+    int installs = 0, deaths = 0;
+    static const char* plans[] = {"good", "crash", "hang"};
+    while (static_cast<int>(recorder.records.size()) - 1 < args.steps || (recorder.early_promote && !recorder.faulted)) {
+        if (random.below(10) < 3 && installs < 8) {
+            const std::string path = builds + "/" + std::to_string(++installs);
+            if (!boot_core::copy_of_self(path, std::to_string(installs))) return 1;
+            recorder.stop_after = (!recorder.early_promote && random.below(4) == 0) ? 1 : 0;  // die after placing
+            std::string id;
+            s = boot::install(root, path, id, &recorder);
+            if (stopped(s)) {
+                recorder.emit("idie", id);
+                ++deaths;
+            } else if (!s.ok()) {
+                return fail("install", s);
+            }
+        } else {
+            const char* plan = plans[random.below(3)];
+            if (!boot_core::set_plan(root, plan)) return 1;
+            clock.hang = std::string(plan) == "hang";
+            recorder.stop_after = random.below(5) == 0 ? 1 + static_cast<int>(random.below(6)) : 0;
+            s = boot::launch(root, clock, options, ended, &recorder);
+            recorder.gate.release();
+            if (recorder.faulted) break;  // the planted fault is in the trace; what follows it is not the code's
+            if (stopped(s)) {
+                recorder.catch_up();
+                recorder.emit("die", "");
+                ++deaths;
+            } else if (!s.ok()) {
+                return fail("launch", s);
+            }
+        }
+    }
+    const std::string bounds = "TraceCores == 1.." + std::to_string(recorder.ids.size()) +
+                               "\nTraceMaxCrashes == " + std::to_string(deaths + 1) + "\n";
+    return walk::write(args.out, "CoreBootTraceData", recorder.records, bounds) ? 0 : 1;
+}
