@@ -1,8 +1,8 @@
 # nexus core (docs/design/nexus-2.md, "nexus core"): the kernel of nexus 2, built alone, with nothing of the rest of
-# nexus. Plain C++17, no compiler extensions, warnings as errors on every compiler; it links the OS and the C and C++
-# standard libraries and nothing else (build_unit_core_inputs below fails the build on anything else). Its own lines
-# stay under the budget in budget.txt (build_unit_core_size). .github/workflows/core.yml builds it on every target
-# (core-everywhere).
+# nexus. Plain C++17 (and vendored C99 for BearSSL aes_ct64), no compiler extensions, warnings as errors on every
+# compiler; it links the OS and the C and C++ standard libraries and nothing else (build_unit_core_inputs below fails
+# the build on anything else). Its own lines stay under the budget in budget.txt (build_unit_core_size).
+# .github/workflows/core.yml builds it on every target (core-everywhere).
 #
 #   cmake -S core -B build/core && cmake --build build/core && ctest --test-dir build/core
 #
@@ -11,7 +11,11 @@
 #   NEXUS_CORE_MODELS  the TLA+ checks: each model, its reversed witnesses, and the code's trace checks (needs java and
 #                      TLA2TOOLS_JAR; refused at configure when either is missing)
 cmake_minimum_required(VERSION 3.20)
-project(nexus_core LANGUAGES CXX)
+project(nexus_core LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

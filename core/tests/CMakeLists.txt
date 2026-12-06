@@ -22,6 +22,7 @@ endfunction()
 
 core_test(core_durable_test durable_test.cpp unit)
 core_test(core_lock_test lock_test.cpp unit)
+core_test(core_crypto_test crypto_test.cpp unit)
 core_test(core_process_test process_test.cpp functional)
 core_test(core_local_test local_test.cpp functional)
 core_test(core_boot_test boot_test.cpp unit)
@@ -32,6 +33,20 @@ target_include_directories(core_record_test PRIVATE ${PROJECT_SOURCE_DIR}/gen ${
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(core_local_test PRIVATE Threads::Threads)
+target_link_libraries(core_link_test PRIVATE Threads::Threads)
+
+add_library(core_bearssl_abi_check STATIC bearssl_abi_check.c)
+target_include_directories(core_bearssl_abi_check PRIVATE
+    ${PROJECT_SOURCE_DIR}/vendor/bearssl/inc
+    ${PROJECT_SOURCE_DIR}/vendor/bearssl/src)
+target_compile_definitions(core_bearssl_abi_check PRIVATE BR_LE_UNALIGNED=0 BR_BE_UNALIGNED=0)
+if(MSVC)
+    target_compile_options(core_bearssl_abi_check PRIVATE /W2)
+else()
+    target_compile_options(core_bearssl_abi_check PRIVATE -Wall -Wextra)
+endif()
+target_link_libraries(core_bearssl_abi_check PRIVATE nexus_core_bearssl)
+target_link_libraries(core_crypto_test PRIVATE nexus_core_crypto core_bearssl_abi_check Threads::Threads)
 
 # The model walks (core/models runs them).
 foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk)
@@ -76,5 +91,7 @@ add_test(NAME core_inputs_allowed_san_linux COMMAND ${CMAKE_COMMAND} -DPLATFORM=
     -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6,libasan.so.8,libubsan.so.1,libtsan.so.2,libresolv.so.2 -P ${inputs})
 add_test(NAME core_inputs_allowed_san_apple COMMAND ${CMAKE_COMMAND} -DPLATFORM=apple -DSANITIZED=ON
     -DLIBRARIES=/usr/lib/libSystem.B.dylib,/usr/lib/libc++.1.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib,@rpath/libclang_rt.tsan_osx_dynamic.dylib -P ${inputs})
-set_tests_properties(core_size_counts core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple
+add_test(NAME core_inputs_allowed_windows COMMAND ${CMAKE_COMMAND} -DPLATFORM=windows
+    -DLIBRARIES=kernel32.dll,advapi32.dll,ws2_32.dll -P ${inputs})
+set_tests_properties(core_size_counts core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple core_inputs_allowed_windows
     PROPERTIES LABELS check)

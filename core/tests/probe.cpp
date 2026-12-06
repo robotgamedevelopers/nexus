@@ -2,12 +2,41 @@
 // (build_unit_core_inputs reads them from it). Run, it only prints core's status names.
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 
 #include "boot/boot.h"
+#include "crypto/crypto.h"
+#include "link/link.h"
 #include "platform/platform.h"
 #include "record/record.h"
 
 using namespace nexus::core::platform;
+
+namespace {
+
+int probe_crypto() {
+    nexus::core::crypto::AesBlockCipher aes;
+    nexus::core::crypto::AesOcb ocb;
+    nexus::core::crypto::OcbSession session;
+    const std::uint8_t k[32] = {};
+    const std::uint8_t n[12] = {};
+    std::uint8_t buf[16] = {};
+    std::uint8_t tag[16] = {};
+    aes.init(k, sizeof(k));
+    aes.encrypt_block(buf, buf);
+    aes.decrypt_block(buf, buf);
+    ocb.init(k, sizeof(k));
+    ocb.seal(n, nullptr, 0, buf, 16, buf, tag);
+    ocb.open(n, nullptr, 0, buf, 16, tag, buf);
+    session.init(k, sizeof(k));
+    std::vector<std::uint8_t> pkt;
+    std::uint64_t seq = 0;
+    session.seal_mosh(1, buf, 16, pkt);
+    session.open_mosh(pkt.data(), pkt.size(), seq, pkt);
+    return 0;
+}
+
+}  // namespace
 
 int main(int argc, char**) {
     const std::uintptr_t parts[] = {
@@ -28,7 +57,7 @@ int main(int argc, char**) {
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
     if (argc > 1) {
-        // Destroying these runs the rest of each class (release, drop, close).
+        // Destroying these runs the rest of each class (release, drop, close, zeroize).
         Lock lock;
         Process process;
         Listener listener;

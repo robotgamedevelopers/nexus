@@ -20,8 +20,8 @@ caches=${NEXUS_CACHES:-$HOME/.cache/nexus-ci}
 toolchains="$PWD/core/cmake/toolchains"
 args=(-DCMAKE_BUILD_TYPE=Release)
 case "$target" in
-  linux-gcc) args+=(-G Ninja -DCMAKE_CXX_COMPILER=g++) ;;
-  linux-clang) args+=(-G Ninja -DCMAKE_CXX_COMPILER=clang++) ;;
+  linux-gcc) args+=(-G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++) ;;
+  linux-clang) args+=(-G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++) ;;
   linux-arm64-gcc | linux-arm64-clang)
     if ! arm=$(bash .github/core-toolchains.sh "$caches" arm64 --have-only 2>/dev/null); then
       echo "::notice::core-build.sh $target: Arm's toolchain is not in $caches on $(hostname -s) yet; fetching it (about 15 s)"
