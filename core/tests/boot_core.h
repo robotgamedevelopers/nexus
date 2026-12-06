@@ -25,7 +25,16 @@ inline int run(int argc, char** argv) {
     if (std::filesystem::exists(root + "/cores/" + id + "/good")) return 0;
     std::string plan;
     nexus::core::platform::read_file(root + "/plan", 64, plan);
-    if (plan == "good") return nexus::core::boot::mark_good(root, id).ok() ? 0 : 9;
+    if (plan == "good") {
+        // When driven by boot_walk.cpp, wait until Recorder has recorded Step::spawnfirst before writing `good`.
+        if (std::filesystem::exists(root + "/walk_gate")) {
+            nexus::core::platform::Lock gate;
+            while (!nexus::core::platform::Lock::try_acquire(root + "/walk_gate.lock", gate).ok()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        return nexus::core::boot::mark_good(root, id).ok() ? 0 : 9;
+    }
     if (plan == "crash") return 3;
     nexus::core::platform::Lock held;
     // The test probes the lock by taking it for a moment, so the build tries again until it holds it.

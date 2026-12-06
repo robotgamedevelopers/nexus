@@ -27,6 +27,11 @@ core_test(core_local_test local_test.cpp functional)
 core_test(core_boot_test boot_test.cpp unit)
 core_test(core_launch_test launch_test.cpp functional)
 
+# The full-duplex and interface tests use threads.
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(core_local_test PRIVATE Threads::Threads)
+
 add_executable(core_interface_test interface_test.cpp)
 target_compile_definitions(core_interface_test PRIVATE ${test_definitions})
 target_link_libraries(core_interface_test PRIVATE nexus_core_interface Threads::Threads)
@@ -39,10 +44,6 @@ add_test(NAME core_interface_test COMMAND core_interface_test functional
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_interface_test)
 set_tests_properties(core_interface_unit_test PROPERTIES LABELS unit TIMEOUT 60)
 set_tests_properties(core_interface_test PROPERTIES LABELS functional TIMEOUT 60)
-# The full-duplex test reads on one thread and writes on another.
-set(THREADS_PREFER_PTHREAD_FLAG ON)
-find_package(Threads REQUIRED)
-target_link_libraries(core_local_test PRIVATE Threads::Threads)
 
 # The model walks (core/models runs them).
 foreach(walk lock_walk durable_walk reap_walk boot_walk interface_walk)
@@ -74,6 +75,17 @@ core_check_test(core_inputs_planted_empty "found no library"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES= -P ${inputs})
 # And pass what they must: the counting rules on a fixture of known count, and an allowed list.
 add_test(NAME core_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=7 -P ${size})
+core_check_test(core_inputs_planted_san "not on core's list"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs})
+core_check_test(core_inputs_planted_san_apple "not on core's list"
+    ${CMAKE_COMMAND} -DPLATFORM=apple -DLIBRARIES=/usr/lib/libSystem.B.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib -P ${inputs})
+core_check_test(core_inputs_planted_prax_san "core links no Prax"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libprax.so -P ${inputs})
 add_test(NAME core_inputs_allowed COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux
     -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6 -P ${inputs})
-set_tests_properties(core_size_counts core_inputs_allowed PROPERTIES LABELS check)
+add_test(NAME core_inputs_allowed_san_linux COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON
+    -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6,libasan.so.8,libubsan.so.1,libtsan.so.2,libresolv.so.2 -P ${inputs})
+add_test(NAME core_inputs_allowed_san_apple COMMAND ${CMAKE_COMMAND} -DPLATFORM=apple -DSANITIZED=ON
+    -DLIBRARIES=/usr/lib/libSystem.B.dylib,/usr/lib/libc++.1.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib,@rpath/libclang_rt.tsan_osx_dynamic.dylib -P ${inputs})
+set_tests_properties(core_size_counts core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple
+    PROPERTIES LABELS check)
