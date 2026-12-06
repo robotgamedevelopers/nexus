@@ -65,17 +65,84 @@ std::string html_escape(std::string_view in) {
     return out;
 }
 
+void append_rtf_utf16_unit(std::string& out, std::uint16_t unit) {
+    const std::int16_t signed_u = static_cast<std::int16_t>(unit);
+    out += "\\u";
+    out += std::to_string(static_cast<int>(signed_u));
+    out.push_back('?');
+}
+
 std::string rtf_escape(std::string_view in) {
     std::string out;
-    out.reserve(in.size() + 16);
-    for (char c : in) {
-        if (c == '\\' || c == '{' || c == '}') {
-            out.push_back('\\');
-            out.push_back(c);
-        } else if (c == '\n') {
-            out += "\\line ";
+    out.reserve(in.size() * 2 + 16);
+    for (std::size_t i = 0; i < in.size();) {
+        const unsigned char b0 = static_cast<unsigned char>(in[i]);
+        if (b0 < 0x80) {
+            if (b0 == '\\' || b0 == '{' || b0 == '}') {
+                out.push_back('\\');
+                out.push_back(static_cast<char>(b0));
+            } else if (b0 == '\n') {
+                out += "\\line ";
+            } else if (b0 == '\r') {
+                // ignore CR in CRLF
+            } else if (b0 == '\t') {
+                out += "\\tab ";
+            } else if (b0 < 0x20 || b0 == 0x7F) {
+                out.push_back(' ');
+            } else {
+                out.push_back(static_cast<char>(b0));
+            }
+            ++i;
+            continue;
+        }
+        std::uint32_t cp = 0xFFFDu;
+        std::size_t adv = 1;
+        if ((b0 & 0xE0u) == 0xC0u && i + 1 < in.size()) {
+            const unsigned char b1 = static_cast<unsigned char>(in[i + 1]);
+            if ((b1 & 0xC0u) == 0x80u) {
+                const std::uint32_t cand = ((static_cast<std::uint32_t>(b0) & 0x1Fu) << 6) |
+                                           (static_cast<std::uint32_t>(b1) & 0x3Fu);
+                if (cand >= 0x80u) {
+                    cp = cand;
+                    adv = 2;
+                }
+            }
+        } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < in.size()) {
+            const unsigned char b1 = static_cast<unsigned char>(in[i + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(in[i + 2]);
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+                const std::uint32_t cand = ((static_cast<std::uint32_t>(b0) & 0x0Fu) << 12) |
+                                           ((static_cast<std::uint32_t>(b1) & 0x3Fu) << 6) |
+                                           (static_cast<std::uint32_t>(b2) & 0x3Fu);
+                if (cand >= 0x800u && (cand < 0xD800u || cand > 0xDFFFu)) {
+                    cp = cand;
+                    adv = 3;
+                }
+            }
+        } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < in.size()) {
+            const unsigned char b1 = static_cast<unsigned char>(in[i + 1]);
+            const unsigned char b2 = static_cast<unsigned char>(in[i + 2]);
+            const unsigned char b3 = static_cast<unsigned char>(in[i + 3]);
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
+                const std::uint32_t cand = ((static_cast<std::uint32_t>(b0) & 0x07u) << 18) |
+                                           ((static_cast<std::uint32_t>(b1) & 0x3Fu) << 12) |
+                                           ((static_cast<std::uint32_t>(b2) & 0x3Fu) << 6) |
+                                           (static_cast<std::uint32_t>(b3) & 0x3Fu);
+                if (cand >= 0x10000u && cand <= 0x10FFFFu) {
+                    cp = cand;
+                    adv = 4;
+                }
+            }
+        }
+        i += adv;
+        if (cp <= 0xFFFFu) {
+            append_rtf_utf16_unit(out, static_cast<std::uint16_t>(cp));
         } else {
-            out.push_back(c);
+            const std::uint32_t v = cp - 0x10000u;
+            const std::uint16_t hi = static_cast<std::uint16_t>(0xD800u + (v >> 10));
+            const std::uint16_t lo = static_cast<std::uint16_t>(0xDC00u + (v & 0x3FFu));
+            append_rtf_utf16_unit(out, hi);
+            append_rtf_utf16_unit(out, lo);
         }
     }
     return out;
@@ -562,7 +629,7 @@ ClipboardBundle copy_image_at_original_resolution(const TranscriptBlock& image_b
                   "\" width=\"" + std::to_string(image_block.image_header.width_px) + "\" height=\"" +
                   std::to_string(image_block.image_header.height_px) + "\" />";
         const char* blip = (image_block.image_header.format == ImageFormat::Jpeg) ? "\\jpegblip" : "\\pngblip";
-        cb.rtf = "{\\rtf1\\ansi{\\pict" + std::string(blip) + "\\picw" +
+        cb.rtf = "{\\rtf1\\ansi\\uc1{\\pict" + std::string(blip) + "\\picw" +
                  std::to_string(image_block.image_header.width_px) + "\\pich" +
                  std::to_string(image_block.image_header.height_px) + " " +
                  hex_encode_bytes(image_block.image_original_bytes) + "}}";
@@ -576,7 +643,7 @@ ClipboardBundle copy_image_at_original_resolution(const TranscriptBlock& image_b
         });
     } else {
         cb.html = "<p>" + html_escape(cb.plain_text) + "</p>";
-        cb.rtf = "{\\rtf1\\ansi " + rtf_escape(cb.plain_text) + "}";
+        cb.rtf = "{\\rtf1\\ansi\\uc1 " + rtf_escape(cb.plain_text) + "}";
     }
     return cb;
 }
@@ -589,7 +656,7 @@ ClipboardBundle copy_mixed_selection(const TranscriptSelection& sel, const std::
     if (first > last) return cb;
 
     cb.html = "<!DOCTYPE html><html><body>";
-    cb.rtf = "{\\rtf1\\ansi ";
+    cb.rtf = "{\\rtf1\\ansi\\uc1 ";
     bool any = false;
     for (std::size_t i = first; i <= last; ++i) {
         const TranscriptBlock& blk = blocks[i];
@@ -666,6 +733,220 @@ bool AnimationPolicy::may_animate() const noexcept {
     return true;
 }
 
+std::string format_antigravity_usage(const sync::SessionMeter& meter) {
+    std::string out = "**Usage**";
+    for (const sync::QuotaWindow& qw : meter.quota_windows) {
+        if (qw.remaining_percent >= 0 && !qw.label.empty()) {
+            const int pct = std::clamp(qw.remaining_percent, 0, 100);
+            out += "\n" + qw.label + " " + std::to_string(pct) + "% left";
+        }
+    }
+    out += "\nContext: " + std::to_string(meter.context_used) + " / " + std::to_string(meter.context_size);
+    if (meter.context_size > 0) {
+        const std::uint64_t pct = (meter.context_used * 100u) / meter.context_size;
+        out += " (" + std::to_string(pct) + "%)";
+    }
+    const std::uint64_t cached = meter.total_cached_tokens();
+    out += "\nTokens: " + std::to_string(meter.input_tokens) + " input, " +
+           std::to_string(meter.output_tokens) + " output, " + std::to_string(cached) + " cached";
+    if (meter.cached_read_tokens > 0 || meter.cached_write_tokens > 0) {
+        out += " (" + std::to_string(meter.cached_read_tokens) + " read, " +
+               std::to_string(meter.cached_write_tokens) + " write)";
+    }
+    return out;
+}
+
+void SessionTranscript::commit_shown_streaming_chunk() {
+    if (streaming_text_.empty()) return;
+    TranscriptEntry e;
+    e.entry_id = streaming_entry_id_ != 0 ? streaming_entry_id_ : next_id_++;
+    e.kind = TranscriptEntryKind::Ai;
+    e.closed = true;
+    e.continues = next_chunk_continues_;
+    e.answer = false;
+    e.from_person = false;
+    e.text = std::move(streaming_text_);
+    entries_.push_back(std::move(e));
+    streaming_text_.clear();
+    streaming_entry_id_ = 0;
+    next_chunk_continues_ = (open_turn_id_ != 0);
+}
+
+void SessionTranscript::begin_ai_turn(std::uint64_t turn_id) {
+    if (turn_id == 0) turn_id = next_id_++;
+    if (open_turn_id_ == turn_id) return;
+    if (open_turn_id_ != 0) {
+        commit_shown_streaming_chunk();
+    }
+    open_turn_id_ = turn_id;
+    next_chunk_continues_ = false;
+}
+
+void SessionTranscript::append_streaming_ai(std::uint64_t turn_id, std::string_view delta) {
+    if (open_turn_id_ != turn_id || open_turn_id_ == 0) {
+        begin_ai_turn(turn_id);
+    }
+    if (delta.empty()) return;
+    if (streaming_entry_id_ == 0) streaming_entry_id_ = next_id_++;
+    streaming_text_.append(delta.data(), delta.size());
+}
+
+void SessionTranscript::append_person_message(std::string text) {
+    commit_shown_streaming_chunk();
+    TranscriptEntry e;
+    e.entry_id = next_id_++;
+    e.kind = TranscriptEntryKind::Person;
+    e.closed = true;
+    e.from_person = true;
+    e.text = std::move(text);
+    entries_.push_back(std::move(e));
+}
+
+void SessionTranscript::append_command_notice(std::string text,
+                                              bool is_answer,
+                                              std::string_view harness,
+                                              const sync::SessionMeter* meter) {
+    // R243: Any visible streaming AI chunk MUST be committed above BEFORE appending command output!
+    commit_shown_streaming_chunk();
+
+    // R244: Never emit "Antigravity does not report usage".
+    if (harness == "antigravity" && text.find("Antigravity does not report usage") != std::string::npos) {
+        text = format_antigravity_usage(meter != nullptr ? *meter : sync::SessionMeter{});
+    }
+
+    TranscriptEntry n;
+    n.entry_id = next_id_++;
+    n.kind = TranscriptEntryKind::Notice;
+    n.closed = true;
+    n.continues = false;
+    n.answer = is_answer;
+    n.from_person = false;
+    n.text = std::move(text);
+    entries_.push_back(std::move(n));
+}
+
+void SessionTranscript::finish_ai_turn(std::uint64_t turn_id) {
+    if (open_turn_id_ != 0 && (turn_id == 0 || open_turn_id_ == turn_id)) {
+        commit_shown_streaming_chunk();
+        open_turn_id_ = 0;
+        next_chunk_continues_ = false;
+    }
+}
+
+void SessionTranscript::clear() {
+    next_id_ = 1;
+    open_turn_id_ = 0;
+    streaming_entry_id_ = 0;
+    next_chunk_continues_ = false;
+    streaming_text_.clear();
+    entries_.clear();
+}
+
+std::vector<TranscriptEntry> SessionTranscript::rendered_entries() const {
+    std::vector<TranscriptEntry> out = entries_;
+    if (!streaming_text_.empty()) {
+        TranscriptEntry tail;
+        tail.entry_id = streaming_entry_id_ != 0 ? streaming_entry_id_ : next_id_;
+        tail.kind = TranscriptEntryKind::Ai;
+        tail.closed = false;
+        tail.continues = next_chunk_continues_;
+        tail.answer = false;
+        tail.from_person = false;
+        tail.text = streaming_text_;
+        out.push_back(std::move(tail));
+    }
+    return out;
+}
+
+std::vector<TranscriptBlock> SessionTranscript::rendered_blocks() const {
+    const std::vector<TranscriptEntry> list = rendered_entries();
+    std::vector<TranscriptBlock> out;
+    std::size_t idx = 0;
+    for (const TranscriptEntry& e : list) {
+        std::vector<TranscriptBlock> parsed = parse_transcript_markdown(e.entry_id, e.text, e.from_person, !e.closed);
+        if (parsed.empty() && e.kind == TranscriptEntryKind::Notice) {
+            TranscriptBlock nb;
+            nb.entry_id = e.entry_id;
+            nb.block_index = idx++;
+            nb.kind = TranscriptBlockKind::Notice;
+            nb.from_person = false;
+            nb.queued_or_held = false;
+            nb.raw_markdown = e.text;
+            nb.rendered_text = e.text;
+            out.push_back(std::move(nb));
+            continue;
+        }
+        for (TranscriptBlock& b : parsed) {
+            if (e.kind == TranscriptEntryKind::Notice && b.kind == TranscriptBlockKind::Paragraph) {
+                b.kind = TranscriptBlockKind::Notice;
+            }
+            b.block_index = idx++;
+            out.push_back(std::move(b));
+        }
+    }
+    return out;
+}
+
+KnightRiderLayout compute_knight_rider_layout(std::uint32_t requested_agents,
+                                              float row_width_pt,
+                                              float cell_width_pt,
+                                              float gap_pt) noexcept {
+    KnightRiderLayout lay;
+    lay.requested_agents = std::max<std::uint32_t>(1u, requested_agents);
+    const float cw = std::max(1.0f, cell_width_pt);
+    const float gp = std::max(0.0f, gap_pt);
+    if (row_width_pt > 0.0f) {
+        lay.max_bar_width_pt = row_width_pt * 0.5f;
+        const std::uint32_t max_fit =
+            (lay.max_bar_width_pt >= cw)
+                ? static_cast<std::uint32_t>(std::floor((lay.max_bar_width_pt + gp) / (cw + gp)))
+                : 1u;
+        lay.rendered_lamps = std::min(lay.requested_agents, std::max<std::uint32_t>(1u, max_fit));
+    } else {
+        lay.max_bar_width_pt = static_cast<float>(lay.requested_agents) * cw +
+                               static_cast<float>(lay.requested_agents - 1u) * gp;
+        lay.rendered_lamps = lay.requested_agents;
+    }
+    lay.bar_width_pt = static_cast<float>(lay.rendered_lamps) * cw +
+                       static_cast<float>(lay.rendered_lamps - 1u) * gp;
+    if (lay.requested_agents > lay.rendered_lamps) {
+        lay.clipped = true;
+        lay.overflow_count = lay.requested_agents - lay.rendered_lamps;
+    }
+    return lay;
+}
+
+void KnightRiderBar::set_row_width(float row_width_pt, float zoom_k) noexcept {
+    row_width_pt_ = std::max(0.0f, row_width_pt);
+    zoom_k_ = std::max(0.25f, zoom_k);
+    recompute_layout();
+}
+
+void KnightRiderBar::recompute_layout() {
+    const std::uint32_t req = std::max<std::uint32_t>(1u, agents_);
+    if (state_.look != sync::CursorLook::Pulse) {
+        state_.requested_agents = 1;
+        state_.lamp_count = 1;
+        state_.overflow_count = 0;
+        state_.clipped = false;
+        state_.bar_width_pt = 17.3f * zoom_k_;
+        state_.overflow_popup_text.clear();
+        return;
+    }
+    const KnightRiderLayout lay =
+        compute_knight_rider_layout(req, row_width_pt_, 17.3f * zoom_k_, 4.0f * zoom_k_);
+    state_.requested_agents = lay.requested_agents;
+    state_.lamp_count = lay.rendered_lamps;
+    state_.overflow_count = lay.overflow_count;
+    state_.clipped = lay.clipped;
+    state_.bar_width_pt = lay.bar_width_pt;
+    if (lay.clipped && lay.overflow_count > 0) {
+        state_.overflow_popup_text = "+" + std::to_string(lay.overflow_count);
+    } else {
+        state_.overflow_popup_text.clear();
+    }
+}
+
 void KnightRiderBar::apply_sync_cursor(sync::CursorState state,
                                        std::uint32_t active_agents,
                                        bool suppressed_reset) noexcept {
@@ -679,7 +960,7 @@ void KnightRiderBar::apply_sync_cursor(sync::CursorState state,
     }
     state_.cursor_state = optimistic_working_ && state == sync::CursorState::Idle ? sync::CursorState::Busy : raw_state_;
     state_.look = sync::cursor_look(state_.cursor_state);
-    state_.lamp_count = std::max<std::uint32_t>(1, agents_);
+    recompute_layout();
 }
 
 void KnightRiderBar::apply_window_sync(const sync::WindowSync& win,
@@ -696,7 +977,7 @@ void KnightRiderBar::on_optimistic_prompt_send() noexcept {
     if (raw_state_ == sync::CursorState::Idle || raw_state_ == sync::CursorState::None) {
         state_.cursor_state = sync::CursorState::Busy;
         state_.look = sync::CursorLook::Pulse;
-        state_.lamp_count = std::max<std::uint32_t>(1, state_.lamp_count);
+        recompute_layout();
     }
 }
 

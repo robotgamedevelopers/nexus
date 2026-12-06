@@ -217,10 +217,84 @@ struct AnimationPolicy {
     bool may_animate() const noexcept;
 };
 
+// R243: Transcript timeline that always commits visible open-turn streaming text before inserting
+// slash-command notices so command output NEVER appears above already-displayed streaming text.
+enum class TranscriptEntryKind : std::uint8_t {
+    Person,
+    Ai,
+    Notice,
+    Tool,
+    Bus,
+};
+
+struct TranscriptEntry {
+    std::uint64_t entry_id = 0;
+    TranscriptEntryKind kind = TranscriptEntryKind::Ai;
+    bool closed = true;
+    bool continues = false;
+    bool answer = false;
+    bool from_person = false;
+    std::string text;
+};
+
+// R244: Antigravity /usage formatter (never emits "Antigravity does not report usage").
+std::string format_antigravity_usage(const sync::SessionMeter& meter);
+
+class SessionTranscript {
+public:
+    void begin_ai_turn(std::uint64_t turn_id);
+    void append_streaming_ai(std::uint64_t turn_id, std::string_view delta);
+    void append_person_message(std::string text);
+    void append_command_notice(std::string text,
+                               bool is_answer = true,
+                               std::string_view harness = {},
+                               const sync::SessionMeter* meter = nullptr);
+    void finish_ai_turn(std::uint64_t turn_id);
+    void clear();
+
+    bool has_open_turn() const noexcept { return open_turn_id_ != 0; }
+    std::uint64_t open_turn_id() const noexcept { return open_turn_id_; }
+    const std::string& streaming_text() const noexcept { return streaming_text_; }
+    const std::vector<TranscriptEntry>& committed_entries() const noexcept { return entries_; }
+
+    std::vector<TranscriptEntry> rendered_entries() const;
+    std::vector<TranscriptBlock> rendered_blocks() const;
+
+private:
+    void commit_shown_streaming_chunk();
+
+    std::uint64_t next_id_ = 1;
+    std::uint64_t open_turn_id_ = 0;
+    std::uint64_t streaming_entry_id_ = 0;
+    bool next_chunk_continues_ = false;
+    std::string streaming_text_;
+    std::vector<TranscriptEntry> entries_;
+};
+
+// R245: Knight Rider Bar hard-capped at <= 1/2 row width + grey overflow popup on right when clipped.
+struct KnightRiderLayout {
+    std::uint32_t requested_agents = 1;
+    std::uint32_t rendered_lamps = 1;
+    std::uint32_t overflow_count = 0;
+    bool clipped = false;
+    float bar_width_pt = 0.0f;
+    float max_bar_width_pt = 0.0f;
+};
+
+KnightRiderLayout compute_knight_rider_layout(std::uint32_t requested_agents,
+                                              float row_width_pt,
+                                              float cell_width_pt = 17.3f,
+                                              float gap_pt = 4.0f) noexcept;
+
 struct KnightRiderRenderState {
     sync::CursorState cursor_state = sync::CursorState::None;
     sync::CursorLook look = sync::CursorLook::None;
+    std::uint32_t requested_agents = 1;
     std::uint32_t lamp_count = 1;
+    std::uint32_t overflow_count = 0;
+    bool clipped = false;
+    float bar_width_pt = 0.0f;
+    std::string overflow_popup_text;
     bool animating = false;
     float lit_level = 0.0f;
     float scan_pos = 0.0f;       // [0 .. max(1, lamp_count - 1)]
@@ -230,6 +304,7 @@ struct KnightRiderRenderState {
 
 class KnightRiderBar {
 public:
+    void set_row_width(float row_width_pt, float zoom_k = 1.0f) noexcept;
     void apply_sync_cursor(sync::CursorState state, std::uint32_t active_agents, bool suppressed_reset = false) noexcept;
     void apply_window_sync(const sync::WindowSync& win,
                            std::uint64_t session_id,
@@ -243,8 +318,12 @@ public:
     const KnightRiderRenderState& state() const noexcept { return state_; }
 
 private:
+    void recompute_layout();
+
     sync::CursorState raw_state_ = sync::CursorState::None;
     std::uint32_t agents_ = 0;
+    float row_width_pt_ = 0.0f;
+    float zoom_k_ = 1.0f;
     bool optimistic_working_ = false;
     double phase_sec_ = 0.0;
     float direction_ = 1.0f;

@@ -255,6 +255,27 @@ void test_issue_1098_image_quote_rich_copy_and_math() {
     const auto p_img = mixed.html.find("<img ");
     const auto p_bot = mixed.html.find("After the picture paragraph.");
     CHECK(p_top < p_img && p_img < p_bot);
+
+    // Stella finding #3: RTF copy with accented UTF-8 (é, ü, π) and astral emoji (🚀) around an image emits pure ASCII RTF with \uc1\uN? + UTF-16 surrogates!
+    const auto u_blocks = parse_transcript_markdown(
+        2,
+        "Caf\xC3\xA9 \xC3\xBC \xCF\x80\n\n![Arch](/tmp/arch_diagram.png)\n\nLaunch \xF0\x9F\x9A\x80 ok",
+        false, false);
+    CHECK(u_blocks.size() == 3);
+    auto u_img = u_blocks[1];
+    u_img.image_original_bytes = orig_png;
+    u_img.image_header = ImageHeader{ImageFormat::Png, 1920, 1080};
+    std::vector<TranscriptBlock> u_sel_blocks = {u_blocks[0], u_img, u_blocks[2]};
+    const ClipboardBundle u_cb = copy_mixed_selection(TranscriptSelection{true, 0, 0, 2, u_blocks[2].rendered_text.size()}, u_sel_blocks);
+    CHECK(u_cb.has_content);
+    CHECK(u_cb.rtf.find("\\uc1") != std::string::npos);
+    CHECK(u_cb.rtf.find("\\u233?") != std::string::npos);     // é (U+00E9)
+    CHECK(u_cb.rtf.find("\\u252?") != std::string::npos);     // ü (U+00FC)
+    CHECK(u_cb.rtf.find("\\u960?") != std::string::npos);     // π (U+03C0)
+    CHECK(u_cb.rtf.find("\\u-10179?\\u-8576?") != std::string::npos);  // 🚀 (U+1F680 UTF-16 surrogates 0xD83D, 0xDE80)
+    for (unsigned char ch : u_cb.rtf) {
+        CHECK(ch < 0x80u);
+    }
 }
 
 void test_r239_knight_rider_cursor_and_a10_sync() {
@@ -611,18 +632,20 @@ void test_r240_r241_secrets_dialog() {
     CHECK(saved_scope == "vault/emma/default");
     CHECK(saved_key == "OPENAI_API_KEY");
     CHECK(saved_val == raw_secret_a);
-    // Must stay open on failure AND scrub any accidental secret echo in error_message!
+    // Must stay open on failure AND emit fixed safe structured message (zero backend error echo!).
     CHECK(shell.secret_dialog().is_open());
     CHECK(!shell.secret_dialog().card().show_confirmation_message);
-    CHECK(shell.secret_dialog().card().error_message.find("vault write refused") != std::string::npos);
+    CHECK(shell.secret_dialog().card().error_message == "Could not save secret. Press Enter to retry.");
+    CHECK(shell.secret_dialog().card().error_message.find("vault write refused") == std::string::npos);
     CHECK(shell.secret_dialog().card().error_message.find(raw_secret_a) == std::string::npos);
 
     const RenderedFrame rf_err = shell.render_active_frame(2);
     bool saw_err_banner = false;
     for (std::size_t i = 0; i < rf_err.cmd_count; ++i) {
         CHECK(rf_err.cmds[i].text.find("sk-top-secret") == std::string_view::npos);
+        CHECK(rf_err.cmds[i].text.find("vault write refused") == std::string::npos);
         if (rf_err.cmds[i].kind == DrawCmdKind::TextRun &&
-            rf_err.cmds[i].text.find("vault write refused") != std::string_view::npos) {
+            rf_err.cmds[i].text == "Could not save secret. Press Enter to retry.") {
             saw_err_banner = true;
         }
     }
@@ -686,10 +709,45 @@ void test_r240_r241_secrets_dialog() {
     CHECK(shell.renderer().focused_widget_id() == composer_id);
     CHECK(shell.secret_dialog().last_notice()->outcome_token() == "cancelled");
     CHECK(shell.secret_dialog().last_notice()->audit_summary().find("ant-cancel-999") == std::string::npos);
+    // Stella finding #2: 1-character secret on failure NEVER leaks raw backend error text!
+    fail_next_save = true;
+    CHECK(shell.open_ai_vault_prompt(1, "emma", "glenn", "SHORT_KEY", "req-short-1").is_ok());
+    CHECK(shell.paste_into_secret_dialog("x").is_ok());
+    CHECK(shell.submit_secret_dialog() == SecretPromptOutcome::Pending);
+    CHECK(shell.secret_dialog().is_open());
+    CHECK(shell.secret_dialog().card().error_message == "Could not save secret. Press Enter to retry.");
+    CHECK(shell.secret_dialog().card().error_message.find("vault write refused") == std::string::npos);
+    fail_next_save = false;
+    CHECK(shell.submit_secret_dialog() == SecretPromptOutcome::Stored);
+
+    // Stella finding #1: Overlapping second secret prompt is cleanly refused as "busy", leaving caller #1 intact,
+    // and BOTH overlapping callers receive exactly one terminal outcome!
+    const std::size_t before_overlap_notices = shell.secret_dialog().notices().size();
+    CHECK(shell.open_ai_vault_prompt(1, "emma", "glenn", "KEY_ONE", "req-overlap-1").is_ok());
+    CHECK(shell.paste_into_secret_dialog("overlap-secret-first").is_ok());
+    const nexus::app::store::Status busy_st =
+        shell.open_ai_vault_prompt(1, "emma", "glenn", "KEY_TWO", "req-overlap-2");
+    CHECK(!busy_st.is_ok());
+    CHECK(busy_st.code() == nexus::app::store::Status::Code::Refused);
+    CHECK(shell.secret_dialog().is_open());
+    CHECK(shell.secret_dialog().card().request_id == "req-overlap-1");
+    CHECK(shell.secret_dialog().card().pill.secret_bytes == "overlap-secret-first");
+    CHECK(shell.submit_secret_dialog() == SecretPromptOutcome::Stored);
+    CHECK(!shell.secret_dialog().is_open());
+
+    const auto& all_notices = shell.secret_dialog().notices();
+    CHECK(all_notices.size() == before_overlap_notices + 2);
+    CHECK(all_notices[before_overlap_notices].request_id == "req-overlap-2");
+    CHECK(all_notices[before_overlap_notices].outcome_token() == "refused");
+    CHECK(all_notices[before_overlap_notices].error == "busy");
+    CHECK(all_notices[before_overlap_notices + 1].request_id == "req-overlap-1");
+    CHECK(all_notices[before_overlap_notices + 1].outcome_token() == "stored");
+
     for (const auto& d : shell.forwarded_ai_diagnostics()) {
         CHECK(d.find(raw_secret_a) == std::string::npos);
         CHECK(d.find(raw_secret_b) == std::string::npos);
         CHECK(d.find("ant-cancel-999") == std::string::npos);
+        CHECK(d.find("overlap-secret-first") == std::string::npos);
     }
 }
 
@@ -779,6 +837,232 @@ void test_r242_ai_opened_named_session() {
     CHECK(r_hydro->brief == "Investigate kernel race");
 }
 
+void test_r243_streaming_command_ordering() {
+    SessionTranscript tx;
+    tx.append_person_message("Check telemetry and wait for sub-agents.");
+
+    // AI opens turn 100 and streams a visible wall of text while still holding sub-agents open.
+    tx.begin_ai_turn(100);
+    tx.append_streaming_ai(100, "First wall of streaming text shown on screen.");
+    tx.append_streaming_ai(100, "\n\nSecond paragraph already displayed.");
+    CHECK(tx.has_open_turn());
+    CHECK(!tx.streaming_text().empty());
+
+    // User runs /model then /usage while turn 100 is STILL open!
+    tx.append_command_notice("**Model** switched to Gemini 4 Carbon", true, "antigravity");
+    sync_ns::SessionMeter meter;
+    meter.session_id = 42;
+    meter.harness = "antigravity";
+    meter.context_used = 128000;
+    meter.context_size = 1000000;
+    meter.input_tokens = 90000;
+    meter.output_tokens = 14000;
+    meter.cached_read_tokens = 60000;
+    tx.append_command_notice(format_antigravity_usage(meter), true, "antigravity", &meter);
+
+    // Command outputs MUST be strictly BELOW already-shown streaming text!
+    const auto mid_entries = tx.rendered_entries();
+    CHECK(mid_entries.size() == 4);
+    CHECK(mid_entries[0].kind == TranscriptEntryKind::Person);
+    CHECK(mid_entries[1].kind == TranscriptEntryKind::Ai && mid_entries[1].closed);
+    CHECK(mid_entries[1].text.find("First wall of streaming text") != std::string::npos);
+    CHECK(mid_entries[1].text.find("Second paragraph already displayed") != std::string::npos);
+    CHECK(mid_entries[2].kind == TranscriptEntryKind::Notice &&
+          mid_entries[2].text.find("**Model** switched") != std::string::npos);
+    CHECK(mid_entries[3].kind == TranscriptEntryKind::Notice &&
+          mid_entries[3].text.find("**Usage**") != std::string::npos);
+    CHECK(tx.streaming_text().empty());
+    CHECK(tx.has_open_turn());
+
+    // Subsequent text in the still-open turn appears strictly BELOW the command outputs!
+    tx.append_streaming_ai(100, "Sub-agents finished after commands.");
+    const auto late_entries = tx.rendered_entries();
+    CHECK(late_entries.size() == 5);
+    CHECK(late_entries[4].kind == TranscriptEntryKind::Ai && !late_entries[4].closed && late_entries[4].continues);
+    CHECK(late_entries[4].text == "Sub-agents finished after commands.");
+
+    tx.finish_ai_turn(100);
+    CHECK(!tx.has_open_turn());
+
+    const auto blocks = tx.rendered_blocks();
+    std::size_t idx_pre = blocks.size(), idx_model = blocks.size(), idx_usage = blocks.size(), idx_post = blocks.size();
+    for (const auto& b : blocks) {
+        if (b.rendered_text.find("Second paragraph already displayed") != std::string::npos) idx_pre = b.block_index;
+        if (b.rendered_text.find("switched to Gemini 4 Carbon") != std::string::npos) idx_model = b.block_index;
+        if (b.rendered_text.find("Context: 128000 / 1000000") != std::string::npos) idx_usage = b.block_index;
+        if (b.rendered_text.find("Sub-agents finished after commands") != std::string::npos) idx_post = b.block_index;
+    }
+    CHECK(idx_pre < blocks.size() && idx_model < blocks.size() && idx_usage < blocks.size() && idx_post < blocks.size());
+    CHECK(idx_pre < idx_model && idx_model < idx_usage && idx_usage < idx_post);
+}
+
+void test_r244_antigravity_usage_reporting() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "r244-usage", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::SessionCursorEngine engine(*store);
+    CHECK(engine.open().is_ok());
+    CHECK(engine.register_session("emma", 55, true).is_ok());
+
+    sync_ns::SessionMeter meter;
+    meter.session_id = 55;
+    meter.harness = "antigravity";
+    meter.account = "glenn@example.com";
+    meter.model = "gemini-4-carbon";
+    meter.context_used = 256000;
+    meter.context_size = 1000000;
+    meter.input_tokens = 410000;
+    meter.output_tokens = 52000;
+    meter.cached_read_tokens = 300000;
+    meter.cached_write_tokens = 15000;
+    meter.quota_windows.push_back(sync_ns::QuotaWindow{"Cloud Code", 84, 3600});
+    meter.quota_windows.push_back(sync_ns::QuotaWindow{"G1", 62, 1800});
+    CHECK(engine.set_session_meter(meter).is_ok());
+
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.send_hello().is_ok());
+    pump(srv, win);
+
+    WindowShell shell;
+    CHECK(shell.open_tab([&] {
+        TabState t;
+        t.tab_id = 1;
+        t.session_id = 55;
+        t.group = TabGroup::Ai;
+        t.title = "Emma";
+        return t;
+    }()).is_ok());
+    AnimationPolicy anim;
+    shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 20, 0.016, anim);
+
+    const std::string rep = shell.format_usage_for_session(55);
+    CHECK(rep.find("Antigravity does not report usage") == std::string::npos);
+    CHECK(rep.find("Cloud Code 84% left") != std::string::npos);
+    CHECK(rep.find("G1 62% left") != std::string::npos);
+    CHECK(rep.find("Context: 256000 / 1000000") != std::string::npos);
+    CHECK(rep.find("410000 input") != std::string::npos);
+    CHECK(rep.find("52000 output") != std::string::npos);
+    CHECK(rep.find("315000 cached") != std::string::npos);
+
+    // Even when Cloud Code/G1 quota windows are absent or metrics are cold zero, NEVER say "Antigravity does not report usage"!
+    sync_ns::SessionMeter no_quota;
+    no_quota.session_id = 55;
+    no_quota.harness = "antigravity";
+    no_quota.context_used = 4096;
+    no_quota.context_size = 1000000;
+    no_quota.input_tokens = 5000;
+    no_quota.output_tokens = 800;
+    const std::string acp_only = format_antigravity_usage(no_quota);
+    CHECK(acp_only.find("Antigravity does not report usage") == std::string::npos);
+    CHECK(acp_only.find("Context: 4096 / 1000000") != std::string::npos);
+    CHECK(acp_only.find("5000 input") != std::string::npos);
+
+    const std::string cold = format_antigravity_usage(sync_ns::SessionMeter{});
+    CHECK(cold.find("Antigravity does not report usage") == std::string::npos);
+    CHECK(cold.find("Context: 0 / 0") != std::string::npos);
+
+    // Legacy notice containing "Antigravity does not report usage" is scrubbed and upgraded cleanly!
+    shell.append_session_command_notice(55, "**Usage**\nAntigravity does not report usage", "antigravity");
+    const auto ents = shell.transcript_for_session(55).rendered_entries();
+    CHECK(ents.size() == 1);
+    CHECK(ents[0].text.find("Antigravity does not report usage") == std::string::npos);
+    CHECK(ents[0].text.find("Context: 256000 / 1000000") != std::string::npos);
+    srv.stop();
+}
+
+void test_r245_knight_rider_half_width_cap_and_grey_overflow_popup() {
+    // 1. Direct layout math: strict <= 1/2 row width cap + accurate overflow count!
+    const KnightRiderLayout unclipped = compute_knight_rider_layout(3, 600.0f, 17.3f, 4.0f);
+    CHECK(!unclipped.clipped);
+    CHECK(unclipped.rendered_lamps == 3);
+    CHECK(unclipped.overflow_count == 0);
+    CHECK(unclipped.bar_width_pt <= 300.0f);
+
+    const KnightRiderLayout clipped = compute_knight_rider_layout(40, 600.0f, 17.3f, 4.0f);
+    CHECK(clipped.clipped);
+    CHECK(clipped.rendered_lamps < 40);
+    CHECK(clipped.rendered_lamps + clipped.overflow_count == 40);
+    CHECK(clipped.bar_width_pt <= 300.0f);  // MUST NOT exceed 1/2 row width!
+    CHECK(clipped.max_bar_width_pt == 300.0f);
+
+    const KnightRiderLayout narrow = compute_knight_rider_layout(10, 120.0f, 17.3f, 4.0f);
+    CHECK(narrow.clipped);
+    CHECK(narrow.bar_width_pt <= 60.0f);
+    CHECK(narrow.rendered_lamps + narrow.overflow_count == 10);
+
+    // 2. KnightRiderBar state carries capped lamp count & "+N" grey popup text
+    KnightRiderBar bar;
+    bar.set_row_width(400.0f, 1.0f);  // max_bar_w = 200 pt -> at most 9 lamps (9*17.3 + 8*4 = 187.7 <= 200)
+    bar.apply_sync_cursor(sync_ns::CursorState::Working, 25);
+    CHECK(bar.state().requested_agents == 25);
+    CHECK(bar.state().clipped);
+    CHECK(bar.state().lamp_count < 25);
+    CHECK(bar.state().bar_width_pt <= 200.0f);
+    CHECK(bar.state().overflow_count == 25 - bar.state().lamp_count);
+    CHECK(bar.state().overflow_popup_text == "+" + std::to_string(bar.state().overflow_count));
+
+    // 3. WidgetRenderer emits <= 1/2 width KnightRiderLamps + little grey BadgePill to the right!
+    WidgetTree tree;
+    WidgetNode root;
+    root.kind = WidgetKind::Column;
+    root.style.padding = 0.0f;
+    const std::uint32_t root_id = tree.add_node(std::move(root));
+
+    WidgetNode kr_clipped;
+    kr_clipped.kind = WidgetKind::KnightRider;
+    kr_clipped.style.fixed_h = 28.0f;
+    kr_clipped.cursor_look = sync_ns::CursorLook::Pulse;
+    kr_clipped.cursor_agents = 30;
+    const std::uint32_t kr_id = tree.add_node(std::move(kr_clipped), root_id);
+
+    ChromeConfig cfg;
+    const ResponsiveMetrics m = compute_responsive_metrics(cfg, FormFactor::Desktop, 600.0f, 400.0f, {}, false, false);
+    ClientLock lock(600.0, false);
+    WidgetRenderer renderer(128u * 1024u);
+    const RenderedFrame rf = renderer.render_frame(tree, nullptr, 0, lock, m, 3);
+
+    std::uint32_t lamp_count = 0;
+    float max_lamp_right = 0.0f;
+    bool found_grey_popup = false;
+    DrawCmd popup_cmd{};
+    for (std::size_t i = 0; i < rf.cmd_count; ++i) {
+        const DrawCmd& c = rf.cmds[i];
+        if (c.widget_id == kr_id && c.kind == DrawCmdKind::KnightRiderLamp) {
+            ++lamp_count;
+            max_lamp_right = std::max(max_lamp_right, c.rect.x + c.rect.w);
+        }
+        if (c.widget_id == kr_id && c.kind == DrawCmdKind::BadgePill) {
+            found_grey_popup = true;
+            popup_cmd = c;
+        }
+    }
+    const float row_w = rf.boxes[kr_id].rect.w;
+    const float bar_span = max_lamp_right - rf.boxes[kr_id].rect.x;
+    CHECK(lamp_count < 30 && lamp_count >= 1);
+    CHECK(bar_span <= row_w * 0.5f + 0.01f);
+    CHECK(found_grey_popup);
+    CHECK(popup_cmd.rect.x >= max_lamp_right);
+    CHECK(popup_cmd.rgba == 0x282A2EFFu);
+    CHECK(popup_cmd.secondary_rgba == 0xAEB5BFFFu);
+    CHECK(popup_cmd.text == "+" + std::to_string(30u - lamp_count));
+
+    // When agents fit inside <= 1/2 row width, NO overflow popup is emitted!
+    tree.nodes_mut()[kr_id].cursor_agents = 3;
+    const RenderedFrame rf_fit = renderer.render_frame(tree, nullptr, 0, lock, m, 1);
+    std::uint32_t fit_lamps = 0;
+    bool fit_popup = false;
+    for (std::size_t i = 0; i < rf_fit.cmd_count; ++i) {
+        if (rf_fit.cmds[i].widget_id == kr_id && rf_fit.cmds[i].kind == DrawCmdKind::KnightRiderLamp) ++fit_lamps;
+        if (rf_fit.cmds[i].widget_id == kr_id && rf_fit.cmds[i].kind == DrawCmdKind::BadgePill) fit_popup = true;
+    }
+    CHECK(fit_lamps == 3);
+    CHECK(!fit_popup);
+}
+
 }  // namespace
 
 int main() {
@@ -792,6 +1076,9 @@ int main() {
     test_window_handover_roundtrip_and_crc_corruption();
     test_r240_r241_secrets_dialog();
     test_r242_ai_opened_named_session();
+    test_r243_streaming_command_ordering();
+    test_r244_antigravity_usage_reporting();
+    test_r245_knight_rider_half_width_cap_and_grey_overflow_popup();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }

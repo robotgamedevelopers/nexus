@@ -123,6 +123,12 @@ public:
     TerminalTabView& terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id = 0);
     DraftState& draft_for_session(std::uint64_t session_id);
     TranscriptSelection& selection_for_session(std::uint64_t session_id);
+    SessionTranscript& transcript_for_session(std::uint64_t session_id);
+    const sync::SessionMeter* meter_for_session(std::uint64_t session_id) const noexcept;
+    std::string format_usage_for_session(std::uint64_t session_id) const;
+    void append_session_command_notice(std::uint64_t session_id,
+                                       std::string notice_text,
+                                       std::string_view harness = "antigravity");
     const std::vector<std::string>& forwarded_ai_diagnostics() const noexcept { return ai_diagnostics_; }
     ResponsiveMetrics responsive_metrics() const noexcept;
 
@@ -148,6 +154,8 @@ private:
     std::map<std::uint64_t, TerminalTabView> terminals_;
     std::map<std::uint64_t, DraftState> drafts_;
     std::map<std::uint64_t, TranscriptSelection> selections_;
+    std::map<std::uint64_t, SessionTranscript> transcripts_;
+    std::map<std::uint64_t, sync::SessionMeter> meters_;
 
     void refresh_secret_overlay();
     void restore_composer_focus();

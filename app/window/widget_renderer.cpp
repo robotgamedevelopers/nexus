@@ -1,6 +1,8 @@
 #include "widget_renderer.h"
+#include "transcript.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cmath>
 #include <new>
 
@@ -327,16 +329,32 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
                          static_cast<std::uint32_t>(node.cursor_look), idx, node.cursor_agents, 1.0f, 0.0f, 0.0f, {}, TextAlign::Start});
         break;
     case WidgetKind::KnightRider: {
-        const std::uint32_t lamps = std::max<std::uint32_t>(1, node.cursor_agents);
         const float lw = 17.3f * metrics.zoom_k;
         const float lh = 28.0f * metrics.zoom_k;
         const float gap = 4.0f * metrics.zoom_k;
+        const KnightRiderLayout krl = compute_knight_rider_layout(node.cursor_agents, r.w, lw, gap);
+        const std::uint32_t lamps = krl.rendered_lamps;
         const std::uint32_t active_lamp = static_cast<std::uint32_t>(anim_step % lamps);
         for (std::uint32_t l = 0; l < lamps; ++l) {
             const float lx = r.x + static_cast<float>(l) * (lw + gap);
             const float glow = (node.cursor_look == sync::CursorLook::Pulse) ? (l == active_lamp ? 1.0f : 0.35f) : 0.0f;
             push_cmd(DrawCmd{DrawCmdKind::KnightRiderLamp, Rect{lx, r.y, lw, lh}, 3.36f * metrics.zoom_k, 1.0f,
                              node.style.accent_rgba, static_cast<std::uint32_t>(node.cursor_look), idx, l, glow, 0.0f, 0.0f, {}, TextAlign::Start});
+        }
+        if (krl.clipped && krl.overflow_count > 0 && node.cursor_look == sync::CursorLook::Pulse) {
+            char* popup_buf = arena_.alloc_raw_array<char>(16);
+            std::string_view popup_sv;
+            if (popup_buf != nullptr) {
+                const int n_chars = std::snprintf(popup_buf, 16, "+%u", krl.overflow_count);
+                if (n_chars > 0) {
+                    popup_sv = std::string_view(popup_buf, static_cast<std::size_t>(std::min(n_chars, 15)));
+                }
+            }
+            const float pill_w = std::max(28.0f * metrics.zoom_k,
+                                          static_cast<float>(popup_sv.size()) * 9.0f * metrics.zoom_k + 12.0f * metrics.zoom_k);
+            const float pill_x = r.x + krl.bar_width_pt + 6.0f * metrics.zoom_k;
+            push_cmd(DrawCmd{DrawCmdKind::BadgePill, Rect{pill_x, r.y, pill_w, lh}, 6.0f * metrics.zoom_k, 0.0f,
+                             0x282A2EFFu, 0xAEB5BFFFu, idx, krl.overflow_count, 0.0f, 0.0f, 0.0f, popup_sv, TextAlign::Center});
         }
         break;
     }

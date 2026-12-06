@@ -18,15 +18,16 @@ bool is_safe_segment(std::string_view v) noexcept {
     return true;
 }
 
-std::string scrub_secret(std::string_view msg, std::string_view secret) {
-    std::string out(msg);
-    if (secret.size() < 2) return out;
-    std::size_t pos = 0;
-    while ((pos = out.find(secret, pos)) != std::string::npos) {
-        out.replace(pos, secret.size(), "[redacted]");
-        pos += 10;
+const char* safe_secret_save_error(Status::Code code) noexcept {
+    switch (code) {
+    case Status::Code::Ok: return "";
+    case Status::Code::Refused: return "Vault refused value. Press Enter to retry.";
+    case Status::Code::NotFound: return "Vault destination unavailable. Press Enter to retry.";
+    case Status::Code::Failed: return "Could not save secret. Press Enter to retry.";
+    case Status::Code::Busy: return "Vault busy. Press Enter to retry.";
+    case Status::Code::Conflict: return "Vault state changed. Press Enter to retry.";
     }
-    return out;
+    return "Could not save secret. Press Enter to retry.";
 }
 
 }  // namespace
@@ -92,6 +93,19 @@ Status SecretDialogController::open_impl(std::uint64_t tab_id,
     if (!is_safe_segment(ai_name)) return Status::refused("invalid vault AI name");
     if (!is_safe_segment(account)) return Status::refused("invalid vault account name");
     if (!is_safe_segment(key_name)) return Status::refused("invalid vault key name");
+
+    if (card_.open) {
+        // Stella finding #1: never silently replace an active prompt or drop an overlapping caller's outcome!
+        SecretResultNotice refused_notice;
+        refused_notice.outcome = SecretPromptOutcome::Refused;
+        refused_notice.vault_scope = "vault/" + ai_name + "/" + account;
+        refused_notice.key_name = std::move(key_name);
+        refused_notice.request_id = std::move(request_id);
+        refused_notice.error = "busy";
+        last_notice_ = refused_notice;
+        notices_.push_back(std::move(refused_notice));
+        return Status::refused("busy");
+    }
 
     secure_wipe_string(card_.pill.secret_bytes);
     card_.open = true;
@@ -163,9 +177,8 @@ SecretPromptOutcome SecretDialogController::press_enter(const SaveSecretFn& save
 
     const Status st = save_fn(card_.vault_scope, card_.pill.key_name, card_.pill.secret_bytes);
     if (!st.is_ok()) {
-        // R240: keep dialog open showing error so the user can retry.
-        card_.error_message = scrub_secret(st.message(), card_.pill.secret_bytes);
-        if (card_.error_message.empty()) card_.error_message = "Failed to save secret";
+        // R240 + Stella finding #2: map failure status code to a fixed safe message; never echo raw backend strings.
+        card_.error_message = safe_secret_save_error(st.code());
         card_.show_confirmation_message = false;
         return SecretPromptOutcome::Pending;
     }

@@ -306,11 +306,72 @@ bool decode_session_cursor_record(store::ByteSpan data, SessionCursorRecord& out
     return r.ok() && r.done();
 }
 
+store::Bytes encode_session_meter_record(const SessionMeter& meter) {
+    store::Writer w;
+    w.u8(1);
+    w.u64(meter.session_id);
+    w.str(meter.harness);
+    w.str(meter.account);
+    w.str(meter.model);
+    w.u64(meter.context_used);
+    w.u64(meter.context_size);
+    w.u64(meter.input_tokens);
+    w.u64(meter.output_tokens);
+    w.u64(meter.cached_read_tokens);
+    w.u64(meter.cached_write_tokens);
+    w.u32(static_cast<std::uint32_t>(meter.quota_windows.size()));
+    for (const QuotaWindow& qw : meter.quota_windows) {
+        w.str(qw.label);
+        w.u32(static_cast<std::uint32_t>(static_cast<std::int32_t>(qw.remaining_percent)));
+        w.u64(qw.resets_in_sec);
+    }
+    return w.take();
+}
+
+bool decode_session_meter_record(store::ByteSpan data, SessionMeter& out) {
+    store::Reader r(data);
+    if (r.u8() != 1) return false;
+    SessionMeter m;
+    m.session_id = r.u64();
+    m.harness = r.str();
+    m.account = r.str();
+    m.model = r.str();
+    m.context_used = r.u64();
+    m.context_size = r.u64();
+    m.input_tokens = r.u64();
+    m.output_tokens = r.u64();
+    m.cached_read_tokens = r.u64();
+    m.cached_write_tokens = r.u64();
+    const std::uint32_t qw_cnt = r.u32();
+    if (!r.ok() || qw_cnt > 128) return false;
+    m.quota_windows.reserve(qw_cnt);
+    for (std::uint32_t i = 0; i < qw_cnt; ++i) {
+        QuotaWindow qw;
+        qw.label = r.str();
+        const std::int32_t pct = static_cast<std::int32_t>(r.u32());
+        if (pct < -1 || pct > 100) return false;
+        qw.remaining_percent = static_cast<int>(pct);
+        qw.resets_in_sec = r.u64();
+        m.quota_windows.push_back(std::move(qw));
+    }
+    if (!r.ok() || !r.done()) return false;
+    out = std::move(m);
+    return true;
+}
+
 std::optional<SessionCursorRecord> read_replicated_session_cursor(const WindowSync& win, std::uint64_t session_id) {
     auto rec = win.get(kKindSessionCursor, std::to_string(session_id));
     if (!rec.has_value()) return std::nullopt;
     SessionCursorRecord out;
     if (!decode_session_cursor_record(rec->value, out)) return std::nullopt;
+    return out;
+}
+
+std::optional<SessionMeter> read_replicated_session_meter(const WindowSync& win, std::uint64_t session_id) {
+    auto rec = win.get(kKindSessionMeter, std::to_string(session_id));
+    if (!rec.has_value()) return std::nullopt;
+    SessionMeter out;
+    if (!decode_session_meter_record(rec->value, out)) return std::nullopt;
     return out;
 }
 
@@ -403,6 +464,7 @@ Status SessionCursorEngine::open(bool reset_ephemeral) {
     std::lock_guard<std::mutex> g(mu_);
     ledger_ = PendingWaitLedger{};
     sessions_.clear();
+    meters_.clear();
 
     const auto recs = store_.list(kKindSessionWaits);
     for (const auto& r : recs) {
@@ -437,6 +499,12 @@ Status SessionCursorEngine::open(bool reset_ephemeral) {
             if (!decode_ssh(r.value, j)) return Status::make(Code::Failed, "corrupt ssh job record");
             upsert_ssh_unlocked(j);
         }
+    }
+    const auto meter_recs = store_.list(kKindSessionMeter);
+    for (const auto& r : meter_recs) {
+        SessionMeter m;
+        if (!decode_session_meter_record(r.value, m)) return Status::make(Code::Failed, "corrupt session_meter record");
+        meters_[m.session_id] = std::move(m);
     }
     ledger_.eager_notes_loaded = true;
 
@@ -515,6 +583,23 @@ Status SessionCursorEngine::set_session_state(const SessionActivityInputs& in) {
         return flush_session_unlocked(tx, in);
     });
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+Status SessionCursorEngine::set_session_meter(const SessionMeter& meter) {
+    if (meter.session_id == 0) return Status::make(Code::Refused, "invalid session_id for meter");
+    std::lock_guard<std::mutex> g(mu_);
+    meters_[meter.session_id] = meter;
+    auto st = store_.transact([&](store::Transaction& tx) {
+        return tx.put(kKindSessionMeter, std::to_string(meter.session_id), encode_session_meter_record(meter));
+    });
+    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+std::optional<SessionMeter> SessionCursorEngine::meter_for(std::uint64_t session_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = meters_.find(session_id);
+    if (it == meters_.end()) return std::nullopt;
+    return it->second;
 }
 
 Status SessionCursorEngine::schedule_wake(const WakeRecord& wake) {

@@ -22,6 +22,7 @@ class WindowSync;
 
 inline constexpr const char* kKindSessionWaits = "session_waits";
 inline constexpr const char* kKindSessionCursor = "session_cursor";
+inline constexpr const char* kKindSessionMeter = "session_meter";
 inline constexpr std::uint64_t kQuietMs = 6000;
 
 enum class LinkPhase : std::uint8_t {
@@ -131,6 +132,35 @@ struct SessionCursorRecord {
     bool credits_out = false;
 };
 
+struct QuotaWindow {
+    std::string label;
+    int remaining_percent = -1;
+    std::uint64_t resets_in_sec = 0;
+};
+
+// Live ACP SessionMeter + cumulative token counts + optional provider quota windows (R244).
+struct SessionMeter {
+    std::uint64_t session_id = 0;
+    std::string harness;
+    std::string account;
+    std::string model;
+    std::uint64_t context_used = 0;
+    std::uint64_t context_size = 0;
+    std::uint64_t input_tokens = 0;
+    std::uint64_t output_tokens = 0;
+    std::uint64_t cached_read_tokens = 0;
+    std::uint64_t cached_write_tokens = 0;
+    std::vector<QuotaWindow> quota_windows;
+
+    std::uint64_t total_cached_tokens() const noexcept {
+        return cached_read_tokens + cached_write_tokens;
+    }
+    bool has_context() const noexcept { return context_size > 0 || context_used > 0; }
+    bool has_tokens() const noexcept {
+        return input_tokens > 0 || output_tokens > 0 || cached_read_tokens > 0 || cached_write_tokens > 0;
+    }
+};
+
 // Resolves target_session for an AI: an open non-zero target session resolves to itself;
 // 0 or an absent/closed session falls back to primary_session.
 std::uint64_t wake_session(std::uint64_t primary_session,
@@ -161,8 +191,12 @@ CursorState compute_cursor_state(LinkPhase phase,
 store::Bytes encode_session_cursor_record(const SessionCursorRecord& rec);
 bool decode_session_cursor_record(store::ByteSpan data, SessionCursorRecord& out);
 
-// Replicated window-side lookup from WindowSync's A2 replica ("session_cursor" kind).
+store::Bytes encode_session_meter_record(const SessionMeter& meter);
+bool decode_session_meter_record(store::ByteSpan data, SessionMeter& out);
+
+// Replicated window-side lookup from WindowSync's A2 replica ("session_cursor" and "session_meter" kinds).
 std::optional<SessionCursorRecord> read_replicated_session_cursor(const WindowSync& win, std::uint64_t session_id);
+std::optional<SessionMeter> read_replicated_session_meter(const WindowSync& win, std::uint64_t session_id);
 CursorState replicated_cursor_of(const WindowSync& win,
                                  std::uint64_t session_id,
                                  LinkPhase phase,
@@ -187,6 +221,7 @@ public:
     Status register_session(const std::string& ai, std::uint64_t session_id, bool is_primary);
     Status close_session(std::uint64_t session_id);
     Status set_session_state(const SessionActivityInputs& in);
+    Status set_session_meter(const SessionMeter& meter);
 
     Status schedule_wake(const WakeRecord& wake);
     Status set_wake_retry(const std::string& wake_id, bool retry_pending);
@@ -202,6 +237,7 @@ public:
     Activity activity_for(std::uint64_t session_id) const;
     CursorState cursor_for(std::uint64_t session_id, LinkPhase phase, std::uint64_t heard_ms_ago) const;
     std::optional<SessionCursorRecord> record_for(std::uint64_t session_id) const;
+    std::optional<SessionMeter> meter_for(std::uint64_t session_id) const;
 
     Status save_handover(store::Bytes& out) const;
     Status restore_handover(store::ByteSpan data);
@@ -218,6 +254,7 @@ private:
     mutable std::mutex mu_;
     PendingWaitLedger ledger_;
     std::map<std::uint64_t, SessionActivityInputs> sessions_;
+    std::map<std::uint64_t, SessionMeter> meters_;
 };
 
 }  // namespace nexus::app::sync

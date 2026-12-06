@@ -199,6 +199,11 @@ void WindowShell::set_viewport(FormFactor ff, float width_pt, float height_pt, S
     viewport_h_ = height_pt;
     safe_ = safe;
     phone_in_tab_ = phone_in_tab;
+    const ResponsiveMetrics metrics = responsive_metrics();
+    for (auto& [sid, bar] : cursors_) {
+        (void)sid;
+        bar.set_row_width(metrics.panel_width, metrics.zoom_k);
+    }
 }
 
 void WindowShell::set_voice_bar_phase(VoiceBarPhase phase) noexcept { voice_phase_ = phase; }
@@ -375,14 +380,19 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
                                    std::uint64_t heard_ms_ago,
                                    double dt_sec,
                                    const AnimationPolicy& anim) {
+    const ResponsiveMetrics metrics = responsive_metrics();
     for (const TabState& t : tabs_.tabs()) {
         if (t.group == TabGroup::Ai && t.session_id != 0) {
             KnightRiderBar& bar = cursor_for_session(t.session_id);
+            bar.set_row_width(metrics.panel_width, metrics.zoom_k);
             bar.apply_window_sync(win, t.session_id, link_phase, heard_ms_ago);
             bar.tick(dt_sec, anim);
             (void)tabs_.set_tab_activity(t.tab_id,
-                                         bar.state().look == sync::CursorLook::Pulse ? bar.state().lamp_count : 0u,
+                                         bar.state().look == sync::CursorLook::Pulse ? bar.state().requested_agents : 0u,
                                          t.unread_count);
+            if (auto m = sync::read_replicated_session_meter(win, t.session_id)) {
+                meters_[t.session_id] = std::move(*m);
+            }
         }
     }
     images_.sync_with_window(win, ++frame_counter_);
@@ -551,5 +561,30 @@ TerminalTabView& WindowShell::terminal_for_tab(std::uint64_t tab_id, std::uint64
 DraftState& WindowShell::draft_for_session(std::uint64_t session_id) { return drafts_[session_id]; }
 
 TranscriptSelection& WindowShell::selection_for_session(std::uint64_t session_id) { return selections_[session_id]; }
+
+SessionTranscript& WindowShell::transcript_for_session(std::uint64_t session_id) { return transcripts_[session_id]; }
+
+const sync::SessionMeter* WindowShell::meter_for_session(std::uint64_t session_id) const noexcept {
+    auto it = meters_.find(session_id);
+    return it == meters_.end() ? nullptr : &it->second;
+}
+
+std::string WindowShell::format_usage_for_session(std::uint64_t session_id) const {
+    const sync::SessionMeter* m = meter_for_session(session_id);
+    if (m != nullptr) {
+        return format_antigravity_usage(*m);
+    }
+    sync::SessionMeter empty;
+    empty.session_id = session_id;
+    empty.harness = "antigravity";
+    return format_antigravity_usage(empty);
+}
+
+void WindowShell::append_session_command_notice(std::uint64_t session_id,
+                                                std::string notice_text,
+                                                std::string_view harness) {
+    transcript_for_session(session_id).append_command_notice(
+        std::move(notice_text), true, harness, meter_for_session(session_id));
+}
 
 }  // namespace nexus::app::window

@@ -123,7 +123,7 @@ int main() {
     kr.kind = WidgetKind::KnightRider;
     kr.style.fixed_h = 28.0f;
     kr.cursor_look = nexus::app::sync::CursorLook::Pulse;
-    kr.cursor_agents = 4;
+    kr.cursor_agents = 40;
     tree.add_node(std::move(kr), rcol_id);
 
     WidgetNode comp;
