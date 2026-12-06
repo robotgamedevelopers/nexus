@@ -638,12 +638,363 @@ void test_power_loss_and_rescue() {
     CHECK(!empty_sup.snapshot().rescue_reason.empty());
 }
 
+void test_unreadable_record_not_clobbered() {
+    std::printf("-- unreadable record enters rescue in memory only without clobbering disk\n");
+    const std::string root = fs::absolute("t_noclobber_rescue").string();
+    fs::remove_all(root);
+
+    FakeClock clock;
+    supervisor::FileRecordStore store(root);
+    FakeHeldHost held;
+    FakePeer peer;
+    supervisor::Options opts = Env::opts_default();
+
+    std::string b0, b1;
+    CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("nc_v0"), b0));
+    CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("nc_v1"), b1));
+
+    supervisor::SupervisorRecord rec;
+    rec.last_good = b0;
+    rec.shun.push_back(supervisor::ShunEntry{b1, "crashed in check", 12345});
+    rec.held_ids = {"held-claude", "held-pty"};
+    CHECK_OK(store.save(rec));
+
+    const std::string rec_path = root + "/supervisor/record";
+    std::string valid_disk;
+    CHECK_OK(platform::read_file(rec_path, std::size_t(1) << 20, valid_disk));
+
+    const std::string corrupt_bytes = "CORRUPT_HEADER_DO_NOT_CLOBBER\nforensic-last-good=" + b0 + "\n";
+    CHECK_OK(platform::durable_replace(rec_path, corrupt_bytes.data(), corrupt_bytes.size()));
+
+    supervisor::Supervisor sup(root, store, held, peer, clock, opts);
+    CHECK_REFUSED(sup.start(), Code::invalid);
+    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+    CHECK(sup.snapshot().rescue_reason.find("failed to load") != std::string::npos);
+
+    std::string disk_after_start;
+    CHECK_OK(platform::read_file(rec_path, std::size_t(1) << 20, disk_after_start));
+    CHECK(disk_after_start == corrupt_bytes);
+
+    // Implicit mutations must refuse & leave corrupt on-disk bytes untouched.
+    std::string b2;
+    CHECK_REFUSED(sup.place(make_pkg("nc_v2"), b2), Code::invalid);
+    CHECK_REFUSED(sup.swap(b0), Code::invalid);
+    CHECK_REFUSED(sup.rollback_to(b0), Code::invalid);
+    CHECK_REFUSED(sup.unshun(b1), Code::invalid);
+    CHECK_OK(sup.enter_rescue("operator still inspecting corrupt record"));
+    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+
+    std::string disk_after_ops;
+    CHECK_OK(platform::read_file(rec_path, std::size_t(1) << 20, disk_after_ops));
+    CHECK(disk_after_ops == corrupt_bytes);
+
+    // Recovery Path A: operator repairs on-disk record and restarts -> state & shun preserved.
+    CHECK_OK(platform::durable_replace(rec_path, valid_disk.data(), valid_disk.size()));
+    CHECK_OK(sup.start());
+    CHECK(sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+    CHECK(sup.snapshot().last_good == b0);
+    CHECK(sup.is_shunned(b1));
+
+    // Recovery Path B: corrupt again -> enters Rescue preserving disk -> explicit recover_clean unlocks swap.
+    CHECK_OK(platform::durable_replace(rec_path, corrupt_bytes.data(), corrupt_bytes.size()));
+    CHECK_REFUSED(sup.start(), Code::invalid);
+    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+    std::string disk_before_clean;
+    CHECK_OK(platform::read_file(rec_path, std::size_t(1) << 20, disk_before_clean));
+    CHECK(disk_before_clean == corrupt_bytes);
+
+    CHECK_OK(sup.recover_clean("operator confirmed clean rescue recovery"));
+    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+    CHECK_OK(sup.swap(b0));
+    CHECK(sup.snapshot().phase == supervisor::Phase::checking);
+    fs::remove_all(root);
+}
+
+void test_large_handover_round_trip() {
+    std::printf("-- 2 MiB handover record round-trip and overflow preservation\n");
+    const std::string root = fs::absolute("t_large_handover").string();
+    fs::remove_all(root);
+
+    FakeClock clock;
+    supervisor::FileRecordStore store(root);
+    FakeHeldHost held;
+    FakePeer peer;
+    supervisor::Options opts = Env::opts_default();
+
+    std::string b0, b_shun;
+    CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("ho_v0"), b0));
+    CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("ho_shun"), b_shun));
+
+    constexpr std::size_t kTwoMiB = std::size_t(2) << 20;
+    supervisor::SupervisorRecord rec;
+    rec.last_good = b0;
+    rec.shun.push_back(supervisor::ShunEntry{b_shun, "prior handover regression check", 424242});
+    rec.held_ids = {"held-claude", "held-pty", "held-ssh"};
+    rec.handover.resize(kTwoMiB);
+    for (std::size_t i = 0; i < kTwoMiB; ++i) {
+        rec.handover[i] = static_cast<std::uint8_t>((i * 131 + 7) & 0xff);
+    }
+
+    CHECK_OK(store.save(rec));
+
+    // Confirm raw serialized record file exceeds the old 4 MiB cap cleanly.
+    std::string raw_file;
+    CHECK_OK(platform::read_file(root + "/supervisor/record", std::size_t(8) << 20, raw_file));
+    CHECK(raw_file.size() > (std::size_t(4) << 20));
+
+    supervisor::SupervisorRecord loaded;
+    CHECK_OK(store.load(loaded));
+    CHECK(loaded.last_good == b0);
+    CHECK(loaded.shun.size() == 1 && loaded.shun[0].id == b_shun &&
+          loaded.shun[0].reason == "prior handover regression check");
+    CHECK(loaded.held_ids == rec.held_ids);
+    CHECK(loaded.handover == rec.handover);
+
+    supervisor::Supervisor sup(root, store, held, peer, clock, opts);
+    CHECK_OK(sup.start());
+    CHECK(sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+    const supervisor::PairId lg = sup.snapshot().last_good_pair;
+    CHECK(peer.live.count(lg) == 1 && peer.live[lg].handover == rec.handover);
+
+    // kMaxHandoverBytes + 1 must fail before touching prior record on disk.
+    supervisor::SupervisorRecord over_ho = rec;
+    over_ho.handover.push_back(0x55);
+    CHECK_REFUSED(store.save(over_ho), Code::too_long);
+
+    // 2 MiB handover + >1 MiB metadata must also fail before durable_replace.
+    supervisor::SupervisorRecord over_meta = rec;
+    const std::string big_held(8192, 'h');
+    for (int i = 0; i < 90; ++i) over_meta.held_ids.push_back(big_held);
+    CHECK_REFUSED(store.save(over_meta), Code::too_long);
+
+    // Prior valid 2 MiB record on disk remains untouched and loadable.
+    supervisor::SupervisorRecord intact;
+    CHECK_OK(store.load(intact));
+    CHECK(intact.last_good == b0);
+    CHECK(intact.handover == rec.handover);
+    fs::remove_all(root);
+}
+
 }  // namespace
+
+void test_headless_and_asleep_frame_fallback() {
+    std::printf("-- headless / asleep-display switch & rollback fallback without VSync\n");
+    // 1) Windowed display asleep (has_window = true, max_frame_wait_ms = 32): zero on_frame_tick() calls.
+    {
+        Env e("t_asleep_fallback");
+        const supervisor::PairId lg = e.sup.snapshot().last_good_pair;
+        const std::uint64_t lg_surf = e.sup.snapshot().presented_surface;
+
+        std::string b_asleep;
+        CHECK_OK(e.sup.place(make_pkg("asleep_v1"), b_asleep));
+        CHECK_OK(e.sup.swap(b_asleep));
+        const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
+        e.peer.pass_check(cid, 910);
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::ready_to_switch);
+
+        e.clock.now += 10;
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::ready_to_switch);
+        CHECK(e.peer.presented_surface == lg_surf);
+
+        e.clock.now += 22;  // 32 ms frame-wait fallback triggers switch in step() without on_frame_tick()!
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::probation);
+        CHECK(e.peer.presented_surface == 910 && e.peer.live[lg].idle && e.held.active == cid);
+
+        // Candidate dies during probation; rollback advances cleanly via 32 ms fallback without on_frame_tick()!
+        e.peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::rollback_pending);
+        e.clock.now += 15;
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::rollback_pending);
+        e.clock.now += 17;
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(e.sup.is_shunned(b_asleep));
+        CHECK(e.peer.presented_surface == lg_surf && !e.peer.live[lg].idle && e.held.active == lg && e.held.drops == 0);
+    }
+
+    // 2) lg_pair exit during Phase::rollback_pending must not route to dead lg_pair; self_check_failed in ready_to_switch aborts.
+    {
+        Env e("t_rb_lg_exit");
+        std::string b_sc;
+        CHECK_OK(e.sup.place(make_pkg("rts_self_fail"), b_sc));
+        CHECK_OK(e.sup.swap(b_sc));
+        const supervisor::PairId cid_sc = e.sup.snapshot().candidate_pair;
+        e.peer.pass_check(cid_sc, 915);
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::ready_to_switch);
+        e.peer.push(cid_sc, supervisor::AppRole::server, supervisor::AppEvent::Kind::self_check_failed, {}, 0, "late failure");
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(e.sup.is_shunned(b_sc) && e.peer.presented_surface == 100);
+
+        const supervisor::PairId old_lg = e.sup.snapshot().last_good_pair;
+        std::string b_rb;
+        CHECK_OK(e.sup.place(make_pkg("rb_lg_die"), b_rb));
+        CHECK_OK(e.sup.swap(b_rb));
+        const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
+        e.peer.pass_check(cid, 920);
+        CHECK_OK(e.sup.step());
+        e.clock.now += 32;
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::probation);
+
+        e.peer.push(cid, supervisor::AppRole::window, supervisor::AppEvent::Kind::exited);
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::rollback_pending);
+
+        // Old idle lg exits BEFORE rollback completes!
+        e.peer.push(old_lg, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+        e.clock.now += 32;
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+        const supervisor::PairId new_lg = e.sup.snapshot().last_good_pair;
+        CHECK(new_lg != 0 && new_lg != old_lg && e.peer.presented_pair != old_lg);
+
+        e.peer.pass_check(new_lg, 925);
+        CHECK_OK(e.sup.step());
+        e.clock.now += 32;
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::running && e.peer.presented_surface == 925);
+    }
+
+    // 3) Headless mode (has_window = false): switches and rolls back in step() with 0 ms wait and 0 on_frame_tick().
+    {
+        const std::string root = fs::absolute("t_headless_sup").string();
+        fs::remove_all(root);
+        FakeClock clock;
+        supervisor::FileRecordStore store(root);
+        FakeHeldHost held;
+        FakePeer peer;
+        supervisor::Options opts = Env::opts_default();
+        opts.has_window = false;
+
+        std::string b0, b1;
+        CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("hl_v0"), b0));
+        supervisor::SupervisorRecord rec;
+        rec.last_good = b0;
+        CHECK_OK(store.save(rec));
+
+        supervisor::Supervisor sup(root, store, held, peer, clock, opts);
+        CHECK_OK(sup.start());
+        const supervisor::PairId lg = sup.snapshot().last_good_pair;
+        peer.pass_check(lg, 930);
+        CHECK_OK(sup.step());
+        CHECK(sup.snapshot().phase == supervisor::Phase::running);
+
+        CHECK_OK(sup.place(make_pkg("hl_v1"), b1));
+        CHECK_OK(sup.swap(b1));
+        const supervisor::PairId cid = sup.snapshot().candidate_pair;
+        peer.pass_check(cid, 931);
+        CHECK_OK(sup.step());
+        CHECK(sup.snapshot().phase == supervisor::Phase::probation);
+        CHECK(peer.presented_surface == 931);
+
+        peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+        CHECK_OK(sup.step());
+        CHECK(sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(sup.is_shunned(b1) && peer.presented_surface == 930);
+        fs::remove_all(root);
+    }
+}
+
+void test_candidate_handover_isolated_until_promotion() {
+    std::printf("-- unpromoted candidate handover stays staged and never poisons last_good\n");
+    Env e("t_handover_iso");
+    const std::vector<std::uint8_t> lg_ho = {'l', 'g', '-', 'c', 'l', 'e', 'a', 'n'};
+    const std::vector<std::uint8_t> poison_ho = {'p', 'o', 'i', 's', 'o', 'n', 99};
+    const std::vector<std::uint8_t> v2_ho = {'v', '2', '-', 'g', 'o', 'o', 'd'};
+    e.peer.next_handover = lg_ho;
+
+    std::string b_bad;
+    CHECK_OK(e.sup.place(make_pkg("bad_ho"), b_bad));
+    CHECK_OK(e.sup.swap(b_bad));
+    const supervisor::PairId cid_bad = e.sup.snapshot().candidate_pair;
+    const supervisor::PairId old_lg = e.sup.snapshot().last_good_pair;
+    CHECK(e.peer.live[cid_bad].handover == lg_ho);
+
+    // Push handover bytes from unpromoted candidate during checking and probation.
+    supervisor::AppEvent ho_ev1;
+    ho_ev1.pair = cid_bad;
+    ho_ev1.role = supervisor::AppRole::server;
+    ho_ev1.kind = supervisor::AppEvent::Kind::handover;
+    ho_ev1.bytes = poison_ho;
+    e.peer.inbox.push_back(ho_ev1);
+    e.peer.pass_check(cid_bad, 950);
+    CHECK_OK(e.sup.step());
+    e.sup.on_frame_tick();
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::probation);
+
+    supervisor::AppEvent ho_ev2 = ho_ev1;
+    ho_ev2.bytes = {'p', 'o', 'i', 's', 'o', 'n', 100};
+    e.peer.inbox.push_back(ho_ev2);
+    CHECK_OK(e.sup.step());
+
+    // last_good handover in memory and on disk must remain unpoisoned!
+    CHECK(e.sup.record().handover == lg_ho);
+    supervisor::SupervisorRecord mid_disk;
+    CHECK_OK(e.store.load(mid_disk));
+    CHECK(mid_disk.handover == lg_ho);
+
+    // Idle last_good dies and candidate dies -> restarted last_good receives clean lg_ho!
+    e.peer.push(old_lg, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+    e.peer.push(cid_bad, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+    CHECK_OK(e.sup.step());
+    e.sup.on_frame_tick();
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+    const supervisor::PairId restarted_lg = e.sup.snapshot().last_good_pair;
+    CHECK(e.peer.live[restarted_lg].handover == lg_ho);
+
+    e.peer.pass_check(restarted_lg, 951);
+    CHECK_OK(e.sup.step());
+    e.sup.on_frame_tick();
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+
+    // Now promote a healthy candidate carrying v2_ho -> promoted handover persists ONLY on promotion!
+    std::string b_good;
+    CHECK_OK(e.sup.place(make_pkg("good_ho"), b_good));
+    CHECK_OK(e.sup.swap(b_good));
+    const supervisor::PairId cid_good = e.sup.snapshot().candidate_pair;
+    e.peer.pass_check(cid_good, 960);
+    CHECK_OK(e.sup.step());
+    e.sup.on_frame_tick();
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::probation);
+
+    supervisor::AppEvent good_ev;
+    good_ev.pair = cid_good;
+    good_ev.role = supervisor::AppRole::server;
+    good_ev.kind = supervisor::AppEvent::Kind::handover;
+    good_ev.bytes = v2_ho;
+    e.peer.inbox.push_back(good_ev);
+    CHECK_OK(e.sup.step());
+    CHECK(e.sup.record().handover == lg_ho);
+
+    for (int t = 0; t < 120000; t += 2000) {
+        e.clock.now += 2000;
+        e.peer.send_heartbeats(cid_good);
+        CHECK_OK(e.sup.step());
+        e.sup.on_frame_tick();
+    }
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+    CHECK(e.sup.snapshot().last_good == b_good);
+    CHECK(e.sup.record().handover == v2_ho);
+    supervisor::SupervisorRecord done_disk;
+    CHECK_OK(e.store.load(done_disk));
+    CHECK(done_disk.handover == v2_ho);
+}
 
 int main() {
     test_place_and_refusals();
     test_acceptance_failure_modes();
     test_promotion_and_handover();
     test_power_loss_and_rescue();
+    test_unreadable_record_not_clobbered();
+    test_large_handover_round_trip();
+    test_headless_and_asleep_frame_fallback();
+    test_candidate_handover_isolated_until_promotion();
     return check::finish("core_supervisor_test");
 }

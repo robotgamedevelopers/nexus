@@ -103,6 +103,21 @@ endforeach()
 core_tlc(core_tlc_record_trace_faulty CoreRecordTrace CoreRecordTrace.cfg invariant PROPERTY Matches NODEADLOCK
          WALK core_record_walk DATA CoreRecordTraceData SEED 1 STEPS 1 FAULTY dropheld)
 
+# The connection (CoreConnection.tla, layer 4).
+core_tlc(core_tlc_connection CoreConnection CoreConnection.cfg pass)
+core_tlc(core_tlc_connection_auth CoreConnection witnesses/WConnectionAuth.cfg invariant PROPERTY AuthBeforeRoam)
+core_tlc(core_tlc_connection_replay CoreConnection witnesses/WConnectionReplay.cfg invariant PROPERTY NoReplayAccepted)
+core_tlc(core_tlc_connection_drop_outage CoreConnection witnesses/WConnectionDropOutage.cfg invariant PROPERTY SessionPreserved)
+core_tlc(core_tlc_connection_no_roam CoreConnection witnesses/WConnectionNoRoam.cfg temporal PROPERTY ResumesAfterOutageAndRoam)
+core_tlc(core_tlc_connection_unordered CoreConnection witnesses/WConnectionUnordered.cfg invariant PROPERTY OrderedDelivery)
+core_tlc(core_tlc_connection_nonce_reuse CoreConnection witnesses/WConnectionNonceReuse.cfg invariant PROPERTY MonotonicNonce)
+core_tlc(core_tlc_connection_weak_key CoreConnection witnesses/WConnectionWeakKey.cfg invariant PROPERTY PostQuantumKey)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_connection_trace_${seed} CoreConnectionTrace CoreConnectionTrace.cfg pass
+             WALK core_link_walk DATA CoreConnectionTraceData SEED ${seed} STEPS 120)
+endforeach()
+core_tlc(core_tlc_connection_trace_faulty CoreConnectionTrace CoreConnectionTrace.cfg invariant PROPERTY Matches NODEADLOCK
+         WALK core_link_walk DATA CoreConnectionTraceData SEED 1 STEPS 1 FAULTY noauth)
 # Held processes (CoreHeld.tla, layer 5).
 core_tlc(core_tlc_held CoreHeld CoreHeld.cfg pass NODEADLOCK)
 core_tlc(core_tlc_held_killonswap CoreHeld witnesses/WHeldKillOnSwap.cfg invariant PROPERTY HeldSurviveSwap NODEADLOCK)
@@ -146,6 +161,7 @@ core_tlc(core_tlc_supervisor_killnoreap CoreSupervisor witnesses/WSupervisorKill
 core_tlc(core_tlc_supervisor_skipring CoreSupervisor witnesses/WSupervisorSkipring.cfg invariant PROPERTY RingStepBackBeforeRescue)
 core_tlc(core_tlc_supervisor_nosigverify CoreSupervisor witnesses/WSupervisorNosigverify.cfg invariant PROPERTY PlacedAlwaysSigned)
 core_tlc(core_tlc_supervisor_enospcfail CoreSupervisor witnesses/WSupervisorEnospcfail.cfg invariant PROPERTY EmergencyRollbackSucceeds)
+core_tlc(core_tlc_supervisor_clobberunreadable CoreSupervisor witnesses/WSupervisorClobberUnreadable.cfg invariant PROPERTY NoClobberUnreadable)
 foreach(seed 1 2 3)
     core_tlc(core_tlc_supervisor_trace_${seed} CoreSupervisorTrace CoreSupervisorTrace.cfg pass
              WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED ${seed} STEPS 250)

@@ -3,12 +3,13 @@
 # cmake, vendored and generated code excluded. build_unit_core_size fails the build past it or if any counted
 # directory under core/ is omitted below. Raised only in a commit that cites Glenn's word.
 12000
-# Each layer's row: its directory under core/ and its share (Core Removals + 4 Survival Additions); the same check fails
-# a layer past its row.
-platform 2800
-crypto 1650
-boot 400
-record 700
-held 680
+# Each layer's row: its directory under core/ and its share (Core Removals + 4 Survival Additions + L4 Link);
+# the same check fails a layer past its row.
+platform 2850
+crypto 2550
+boot 420
+record 720
+link 1550
+held 650
 interface 750
-supervisor 2200
+supervisor 2250

@@ -368,6 +368,127 @@ void func_pre_hello_dup_hello_and_rescue_guard() {
     }
 }
 
+void func_accept_hello_phase_guard_and_send_transport_failure() {
+    phase("func_accept_hello_phase_guard_and_send_transport_failure");
+    // Second accept_hello after handshake must fail before reading/consuming a queued ready message.
+    {
+        platform::Handle c, a;
+        CHECK_OK(platform::local_pair(c, a));
+        Session core(Role::core), app(Role::application);
+        Hello h{Side::window, 1, 0, 0, schema_build(), {1}};
+        platform::Status hs;
+        std::thread t([&] { hs = app.client_handshake(a, h); });
+        Hello acc;
+        CHECK_OK(core.accept_hello(c, acc));
+        t.join();
+        CHECK_OK(hs);
+
+        Message rdy;
+        rdy.kind = MessageKind::ready;
+        rdy.ready = {Side::window, "drawn"};
+        CHECK_OK(app.send(a, rdy));
+
+        Hello dup_acc;
+        CHECK_REFUSED(core.accept_hello(c, dup_acc), platform::Code::invalid);
+        CHECK(core.phase() == Phase::accepted);
+
+        // Repeat positive hello_reply via Session::send in `accepted` must fail locally without writing to stream.
+        Message dup_reply;
+        dup_reply.kind = MessageKind::hello_reply;
+        dup_reply.hello_reply = {true, 1, 0, {}};
+        CHECK_REFUSED(core.send(c, dup_reply), platform::Code::invalid);
+        CHECK(core.phase() == Phase::accepted);
+
+        Message got;
+        CHECK_OK(core.recv(c, got));
+        CHECK(got.kind == MessageKind::ready && got.ready.detail == "drawn" && core.phase() == Phase::ready);
+        CHECK_REFUSED(core.accept_hello(c, dup_acc), platform::Code::invalid);
+        CHECK(core.phase() == Phase::ready);
+
+        // Repeat positive hello_reply via Session::send in `ready` must also fail locally without poisoning session.
+        CHECK_REFUSED(core.send(c, dup_reply), platform::Code::invalid);
+        CHECK(core.phase() == Phase::ready);
+
+        Message hb_ok;
+        hb_ok.kind = MessageKind::heartbeat;
+        hb_ok.heartbeat = {Side::window, 9};
+        CHECK_OK(core.send(c, hb_ok));
+        Message app_got;
+        CHECK_OK(app.recv(a, app_got));
+        CHECK(app_got.kind == MessageKind::heartbeat && app_got.heartbeat.round == 9);
+    }
+    // accept_hello on closed session refuses Code::closed before reading.
+    {
+        platform::Handle c, a;
+        CHECK_OK(platform::local_pair(c, a));
+        a.reset();
+        Session core(Role::core);
+        Hello acc;
+        CHECK_REFUSED(core.accept_hello(c, acc), platform::Code::closed);
+        CHECK(core.phase() == Phase::closed);
+        CHECK_REFUSED(core.accept_hello(c, acc), platform::Code::closed);
+    }
+    // Mid-frame transport write failure after emitting header bytes transitions session to closed.
+    {
+        platform::Handle c, a;
+        CHECK_OK(platform::local_pair(c, a));
+        Session core(Role::core), app(Role::application);
+        Hello h{Side::server, 1, 0, 0, schema_build(), {1}};
+        platform::Status hs;
+        std::thread ht([&] { hs = app.client_handshake(a, h); });
+        Hello acc;
+        CHECK_OK(core.accept_hello(c, acc));
+        ht.join();
+        CHECK_OK(hs);
+
+        bool saw_header = false;
+        std::thread peer([&] {
+            std::uint8_t hdr[8] = {};
+            std::size_t have = 0;
+            while (have < sizeof hdr) {
+                std::size_t got = 0;
+                if (!platform::read_some(a, hdr + have, sizeof hdr - have, got).ok() || got == 0) break;
+                have += got;
+            }
+            saw_header = (have == sizeof hdr && hdr[0] == 'N' && hdr[1] == 'I');
+            a.reset();
+        });
+
+        Message big;
+        big.kind = MessageKind::channel;
+        big.channel = {ChannelOp::data, 1, "big", {}, std::vector<std::uint8_t>(std::size_t(4) << 20, 0xAB)};
+        CHECK_REFUSED(core.send(c, big), platform::Code::closed);
+        peer.join();
+        CHECK(saw_header);
+        CHECK(core.phase() == Phase::closed);
+
+        Message small;
+        small.kind = MessageKind::heartbeat;
+        small.heartbeat = {Side::server, 1};
+        CHECK_REFUSED(core.send(c, small), platform::Code::closed);
+    }
+    // Non-closed transport failure on send transitions session to refused.
+    {
+        platform::Handle c, a;
+        CHECK_OK(platform::local_pair(c, a));
+        Session core(Role::core), app(Role::application);
+        Hello h{Side::server, 1, 0, 0, schema_build(), {1}};
+        platform::Status hs;
+        std::thread ht([&] { hs = app.client_handshake(a, h); });
+        Hello acc;
+        CHECK_OK(core.accept_hello(c, acc));
+        ht.join();
+        CHECK_OK(hs);
+
+        Message hb;
+        hb.kind = MessageKind::heartbeat;
+        hb.heartbeat = {Side::server, 1};
+        CHECK_REFUSED(core.send(platform::Handle{}, hb), platform::Code::os);
+        CHECK(core.phase() == Phase::refused);
+        CHECK_REFUSED(core.send(c, hb), platform::Code::invalid);
+    }
+}
+
 void func_corrupt_oversize_and_truncated_frames() {
     phase("func_corrupt_oversize_and_truncated_frames");
     Limits lim;
@@ -543,6 +664,7 @@ int main(int argc, char** argv) {
         func_handshake_and_version_refusals();
         func_pre_hello_dup_hello_and_rescue_guard();
         func_corrupt_oversize_and_truncated_frames();
+        func_accept_hello_phase_guard_and_send_transport_failure();
         func_all_families_and_handles();
     }
     return check::finish("interface_test");

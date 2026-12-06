@@ -2,7 +2,9 @@
 #include "interface/interface.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 
@@ -137,6 +139,37 @@ template <typename V, typename H, typename W> void map_input(V& v, H& h, W& w) {
     v.val(h.width_px, w.width_px); v.val(h.height_px, w.height_px); v.val(h.scale, w.scale);
 }
 
+struct WireScratch {
+    static constexpr std::size_t kSeg = wire::kTableSegmentSize, kSm = 32768;
+    std::uint8_t* seg = nullptr; bool seg_busy = false; std::size_t seg_dirty = 0;
+    std::array<std::uint8_t*, 4> sm{}; std::array<std::size_t, 4> sm_dirty{}; std::array<bool, 4> sm_busy{};
+    ~WireScratch() { std::free(seg); for (auto* p : sm) std::free(p); }
+    void* alloc(std::int64_t bytes) {
+        if (bytes <= 0) return nullptr;
+        const auto n = static_cast<std::size_t>(bytes);
+        if (n == kSeg && !seg_busy) { if (!seg) seg = static_cast<std::uint8_t*>(std::calloc(1, kSeg)); if (!seg) return nullptr; seg_busy = true; seg_dirty = kSeg; return seg; }
+        if (n <= kSm) for (int i = 0; i < 4; ++i) if (!sm_busy[i]) { if (!sm[i]) sm[i] = static_cast<std::uint8_t*>(std::calloc(1, kSm)); if (!sm[i]) return nullptr; sm_busy[i] = true; sm_dirty[i] = n; return sm[i]; }
+        return std::calloc(1, n);
+    }
+    void release(void* p) {
+        if (!p) return;
+        if (seg && p == seg) { if (seg_dirty) std::memset(seg, 0, seg_dirty); seg_busy = false; return; }
+        for (int i = 0; i < 4; ++i) if (sm[i] && p == sm[i]) { if (sm_dirty[i]) std::memset(p, 0, sm_dirty[i]); sm_busy[i] = false; return; }
+        std::free(p);
+    }
+    template <typename B> void trim(const B& b) {
+        const std::uint32_t cur = b.arena.cursor.load(std::memory_order_relaxed);
+        if ((cur >> wire::kTableSegmentBits) == 0 && b.arena.segments[0].load(std::memory_order_relaxed) == seg)
+            seg_dirty = (cur <= wire::kTableSlabBytes) ? std::min<std::size_t>(b.main.next, kSeg) : std::min<std::size_t>(cur, kSeg);
+    }
+    wire::TableAllocator allocator() {
+        return {[](void* c, std::int64_t n) { return static_cast<WireScratch*>(c)->alloc(n); },
+                [](void* c, void* p) { static_cast<WireScratch*>(c)->release(p); }, this};
+    }
+};
+
+WireScratch& wire_scratch() { thread_local WireScratch s; return s; }
+
 template <typename Builder, typename MeasureFn, typename SaveFn>
 Status save_table(const Builder& b, MeasureFn measure, SaveFn save, std::size_t limit, std::vector<std::uint8_t>& out,
                   const char* label) {
@@ -148,6 +181,37 @@ Status save_table(const Builder& b, MeasureFn measure, SaveFn save, std::size_t 
     out.resize(static_cast<std::size_t>(need));
     if (save(b, out.data(), need) != need) return refuse(Code::invalid, std::string(label) + ": save failed");
     return Status{};
+}
+
+Status decode_packet_into(const void* data, std::size_t size, std::vector<std::uint8_t>& scratch_reg, Message& out) {
+    out = Message{};
+    if (data == nullptr || size == 0 || size > kMaxFrameBytes) return refuse(Code::invalid, "decode_message: invalid packet size");
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    const std::int64_t need = wire::PacketLoadMeasure(bytes, static_cast<std::int64_t>(size));
+    if (need <= 0) return refuse(Code::invalid, "decode_message: corrupt or truncated packet");
+    alignas(wire::kTableAlign) std::array<std::uint8_t, 4096> stack_reg;
+    if (static_cast<std::size_t>(need) > stack_reg.size() && scratch_reg.size() < static_cast<std::size_t>(need)) scratch_reg.resize(static_cast<std::size_t>(need));
+    std::uint8_t* reg_ptr = static_cast<std::size_t>(need) <= stack_reg.size() ? stack_reg.data() : scratch_reg.data();
+    wire::TableReport report;
+    const wire::Packet* pkt = wire::PacketLoad(reg_ptr, need, bytes, static_cast<std::int64_t>(size), &report);
+    if (pkt == nullptr || report.damaged || report.refused) return refuse(Code::invalid, "decode_message: malformed packet body");
+    const wire::Body& body = pkt->body;
+    Decoder dec;
+    switch (body.type) {
+        case wire::BodyType::Hello: out.kind = MessageKind::hello; map_hello(dec, out.hello, body.hello); break;
+        case wire::BodyType::HelloReply: out.kind = MessageKind::hello_reply; map_hello_reply(dec, out.hello_reply, body.hello_reply); break;
+        case wire::BodyType::Ready: out.kind = MessageKind::ready; map_ready(dec, out.ready, body.ready); break;
+        case wire::BodyType::Heartbeat: out.kind = MessageKind::heartbeat; map_heartbeat(dec, out.heartbeat, body.heartbeat); break;
+        case wire::BodyType::Handover: out.kind = MessageKind::handover; map_handover(dec, out.handover, body.handover); break;
+        case wire::BodyType::Channel: out.kind = MessageKind::channel; map_channel(dec, out.channel, body.channel); break;
+        case wire::BodyType::ProcessRequest: out.kind = MessageKind::process_request; map_proc_req(dec, out.process_request, body.process_request); break;
+        case wire::BodyType::ProcessNotice: out.kind = MessageKind::process_notice; map_proc_notice(dec, out.process_notice, body.process_notice); break;
+        case wire::BodyType::FrameTick: out.kind = MessageKind::frame_tick; map_tick(dec, out.frame_tick, body.frame_tick); break;
+        case wire::BodyType::Surface: out.kind = MessageKind::surface; map_surface(dec, out.surface, body.surface); break;
+        case wire::BodyType::Input: out.kind = MessageKind::input; map_input(dec, out.input, body.input); break;
+        default: dec.ok = false; break;
+    }
+    return dec.ok ? Status{} : refuse(Code::invalid, "decode_message: missing or invalid body");
 }
 
 Status check_version_pair(const char* subject, std::uint32_t major, std::uint32_t min_minor, std::uint32_t minor,
@@ -288,14 +352,16 @@ Status check_rollback_compat(const Manifest& candidate, const Manifest& rollback
 }
 
 Status encode_manifest(const Manifest& m, std::vector<std::uint8_t>& out) {
-    wire::ManifestBuilder b;
+    WireScratch& sc = wire_scratch();
+    wire::ManifestBuilder b(sc.allocator());
     Encoder enc{b.main};
     map_manifest(enc, m, *b.GetRoot());
-    if (!enc.ok) return refuse(Code::invalid, "encode_manifest: invalid field");
-    return save_table(
+    Status st = !enc.ok ? refuse(Code::invalid, "encode_manifest: invalid field") : save_table(
         b, [](const wire::ManifestBuilder& x) { return wire::ManifestMeasure(x); },
         [](const wire::ManifestBuilder& x, std::uint8_t* p, std::int64_t n) { return wire::ManifestSave(x, p, n); },
         kMaxFrameBytes, out, "encode_manifest");
+    sc.trim(b);
+    return st;
 }
 
 Status decode_manifest(const void* data, std::size_t size, Manifest& out) {
@@ -315,7 +381,8 @@ Status decode_manifest(const void* data, std::size_t size, Manifest& out) {
 
 Status encode_message(const Message& m, std::size_t max_frame_bytes, std::vector<std::uint8_t>& out) {
     if (max_frame_bytes == 0 || max_frame_bytes > kMaxFrameBytes) return refuse(Code::invalid, "encode_message: invalid max_frame_bytes");
-    wire::PacketBuilder b;
+    WireScratch& sc = wire_scratch();
+    wire::PacketBuilder b(sc.allocator());
     wire::Body& body = b.GetRoot()->body;
     Encoder enc{b.main};
     switch (m.kind) {
@@ -332,40 +399,17 @@ Status encode_message(const Message& m, std::size_t max_frame_bytes, std::vector
         case MessageKind::input: body.type = wire::BodyType::Input; body.input = {}; map_input(enc, m.input, body.input); break;
         default: enc.ok = false; break;
     }
-    if (!enc.ok) return refuse(Code::invalid, "encode_message: invalid field value");
-    return save_table(
+    Status st = !enc.ok ? refuse(Code::invalid, "encode_message: invalid field value") : save_table(
         b, [](const wire::PacketBuilder& x) { return wire::PacketMeasure(x); },
         [](const wire::PacketBuilder& x, std::uint8_t* p, std::int64_t n) { return wire::PacketSave(x, p, n); },
         max_frame_bytes, out, "encode_message");
+    sc.trim(b);
+    return st;
 }
 
 Status decode_message(const void* data, std::size_t size, Message& out) {
-    out = Message{};
-    if (data == nullptr || size == 0 || size > kMaxFrameBytes) return refuse(Code::invalid, "decode_message: invalid packet size");
-    const auto* bytes = static_cast<const std::uint8_t*>(data);
-    const std::int64_t need = wire::PacketLoadMeasure(bytes, static_cast<std::int64_t>(size));
-    if (need <= 0) return refuse(Code::invalid, "decode_message: corrupt or truncated packet");
-    std::vector<std::uint8_t> region(static_cast<std::size_t>(need));
-    wire::TableReport report;
-    const wire::Packet* pkt = wire::PacketLoad(region.data(), need, bytes, static_cast<std::int64_t>(size), &report);
-    if (pkt == nullptr || report.damaged || report.refused) return refuse(Code::invalid, "decode_message: malformed packet body");
-    const wire::Body& body = pkt->body;
-    Decoder dec;
-    switch (body.type) {
-        case wire::BodyType::Hello: out.kind = MessageKind::hello; map_hello(dec, out.hello, body.hello); break;
-        case wire::BodyType::HelloReply: out.kind = MessageKind::hello_reply; map_hello_reply(dec, out.hello_reply, body.hello_reply); break;
-        case wire::BodyType::Ready: out.kind = MessageKind::ready; map_ready(dec, out.ready, body.ready); break;
-        case wire::BodyType::Heartbeat: out.kind = MessageKind::heartbeat; map_heartbeat(dec, out.heartbeat, body.heartbeat); break;
-        case wire::BodyType::Handover: out.kind = MessageKind::handover; map_handover(dec, out.handover, body.handover); break;
-        case wire::BodyType::Channel: out.kind = MessageKind::channel; map_channel(dec, out.channel, body.channel); break;
-        case wire::BodyType::ProcessRequest: out.kind = MessageKind::process_request; map_proc_req(dec, out.process_request, body.process_request); break;
-        case wire::BodyType::ProcessNotice: out.kind = MessageKind::process_notice; map_proc_notice(dec, out.process_notice, body.process_notice); break;
-        case wire::BodyType::FrameTick: out.kind = MessageKind::frame_tick; map_tick(dec, out.frame_tick, body.frame_tick); break;
-        case wire::BodyType::Surface: out.kind = MessageKind::surface; map_surface(dec, out.surface, body.surface); break;
-        case wire::BodyType::Input: out.kind = MessageKind::input; map_input(dec, out.input, body.input); break;
-        default: dec.ok = false; break;
-    }
-    return dec.ok ? Status{} : refuse(Code::invalid, "decode_message: missing or invalid body");
+    std::vector<std::uint8_t> tmp;
+    return decode_packet_into(data, size, tmp, out);
 }
 
 Session::Session(Role role, Limits limits) : role_(role), limits_(limits) {}
@@ -385,7 +429,7 @@ Status Session::validate_send(const Message& m) const {
     if (req && !m.handle.valid()) return refuse(Code::invalid, std::string("interface send: ") + kind_name(m.kind) + " needs a handle");
     if (!allow && m.handle.valid()) return refuse(Code::invalid, std::string("interface send: unexpected handle on ") + kind_name(m.kind));
     if (role_ == Role::core && m.kind == MessageKind::hello_reply && !m.hello_reply.accepted) {
-        if (refusal_sent_ || (phase_ != Phase::awaiting_hello && phase_ != Phase::refused)) return refuse(Code::invalid, "interface send: unexpected hello refusal");
+        if (refusal_sent_ || hello_reply_sent_ || (phase_ != Phase::awaiting_hello && phase_ != Phase::refused)) return refuse(Code::invalid, "interface send: unexpected hello refusal");
         return Status{};
     }
     if (phase_ == Phase::refused) return refuse(Code::invalid, "interface send: session refused");
@@ -449,13 +493,16 @@ Status Session::validate_recv(const Message& m) {
 
 Status Session::send(const Handle& connection, const Message& message) {
     if (Status s = validate_send(message); !s.ok()) return s;
-    std::vector<std::uint8_t> body;
-    if (Status s = encode_message(message, limits_.max_frame_bytes, body); !s.ok()) return s;
+    if (Status s = encode_message(message, limits_.max_frame_bytes, send_buf_); !s.ok()) return s;
     std::uint8_t header[kHeaderBytes] = {kMagic0, kMagic1, static_cast<std::uint8_t>(message.handle.valid() ? kFlagHandle : 0), 0};
-    write_u32(header + 4, static_cast<std::uint32_t>(body.size()));
-    if (Status s = write_all_timeout(connection, header, sizeof header, limits_.io_timeout_ms); !s.ok()) return s;
-    if (Status s = write_all_timeout(connection, body.data(), body.size(), limits_.io_timeout_ms); !s.ok()) return s;
-    if (message.handle.valid()) { if (Status s = send_handle(connection, message.handle.get()); !s.ok()) return s; }
+    write_u32(header + 4, static_cast<std::uint32_t>(send_buf_.size()));
+    auto fail_transport = [&](const Status& s) {
+        phase_ = (s.code == Code::closed) ? Phase::closed : Phase::refused;
+        return s;
+    };
+    if (Status s = write_all_timeout(connection, header, sizeof header, limits_.io_timeout_ms); !s.ok()) return fail_transport(s);
+    if (Status s = write_all_timeout(connection, send_buf_.data(), send_buf_.size(), limits_.io_timeout_ms); !s.ok()) return fail_transport(s);
+    if (message.handle.valid()) { if (Status s = send_handle(connection, message.handle.get()); !s.ok()) return fail_transport(s); }
     if (role_ == Role::application && message.kind == MessageKind::hello) {
         hello_sent_ = has_peer_ = true;
         peer_side_ = message.hello.side;
@@ -497,7 +544,7 @@ Status Session::poll_recv(const Handle& connection, Message& out, bool& ready) {
     if (!bs.ok()) { phase_ = Phase::refused; return bs; }
 
     Message decoded;
-    if (Status ds = decode_message(rx_buf_.data() + kHeaderBytes, len, decoded); !ds.ok()) { phase_ = Phase::refused; return ds; }
+    if (Status ds = decode_packet_into(rx_buf_.data() + kHeaderBytes, len, decode_region_, decoded); !ds.ok()) { phase_ = Phase::refused; return ds; }
     const bool has_handle_flag = (rx_buf_[2] & kFlagHandle) != 0;
     rx_buf_.clear();
 
@@ -568,6 +615,11 @@ Status Session::recv(const Handle& connection, Message& out) {
 Status Session::accept_hello(const Handle& connection, Hello& out_hello) {
     out_hello = Hello{};
     if (role_ != Role::core) return refuse(Code::invalid, "accept_hello: requires core role");
+    if (Status s = check_limits(); !s.ok()) return s;
+    if (phase_ == Phase::closed) return refuse(Code::closed, "accept_hello: session closed");
+    if (phase_ != Phase::awaiting_hello) {
+        return refuse(Code::invalid, "accept_hello: duplicate hello or session already past handshake");
+    }
     Message msg;
     Status s = recv(connection, msg);
     if (!s.ok()) {
