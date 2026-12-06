@@ -5,6 +5,7 @@
 
 #include "boot/boot.h"
 #include "platform/platform.h"
+#include "record/record.h"
 
 using namespace nexus::core::platform;
 
@@ -20,6 +21,9 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::verb), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::launch),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::install), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::install_boot),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::mark_good), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::service_text),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::record::encode), reinterpret_cast<std::uintptr_t>(&nexus::core::record::decode),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::record::load), reinterpret_cast<std::uintptr_t>(&nexus::core::record::save),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::record::update), reinterpret_cast<std::uintptr_t>(&nexus::core::record::load_config),
     };
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
@@ -36,7 +40,9 @@ int main(int argc, char**) {
         Handle h;
         listener.accept(h);
         nexus::core::boot::system_clock().now_ms();
+        nexus::core::record::CoreRecord rec;
+        nexus::core::record::validate(rec);
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
-    return present == 20 ? 0 : 1;
+    return present == 26 ? 0 : 1;
 }
