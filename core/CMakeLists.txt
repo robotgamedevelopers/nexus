@@ -34,7 +34,7 @@ if(MSVC)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set(core_rescue_warnings ${core_warnings} -Wswitch-enum)
     else()
-        set(core_rescue_warnings ${core_warnings} /w44061 /w44062)
+        set(core_rescue_warnings ${core_warnings} /external:anglebrackets /external:W0 /w44061 /w44062)
     endif()
 else()
     set(core_warnings -Wall -Wextra -Wpedantic -Werror)
@@ -173,6 +173,9 @@ target_link_libraries(nexus_core_rescue PUBLIC
     nexus_core_supervisor
     nexus_core_rescue_font)
 target_compile_options(nexus_core_rescue PRIVATE ${core_rescue_warnings})
+if(MSVC)
+    target_compile_definitions(nexus_core_rescue PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 
 # Check every library core links. Anything forbidden (including Prax) fails the build.
 include(cmake/core_inputs.cmake)

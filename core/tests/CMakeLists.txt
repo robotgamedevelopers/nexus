@@ -120,28 +120,28 @@ add_test(NAME core_inputs_allowed_windows COMMAND ${CMAKE_COMMAND} -DPLATFORM=wi
 set_tests_properties(core_size_counts core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple core_inputs_allowed_windows
     PROPERTIES LABELS check)
 
-set(planted_opts "-DCORE_ROOT=${PROJECT_SOURCE_DIR}")
+set(planted_gen --build-generator "${CMAKE_GENERATOR}")
 if(CMAKE_GENERATOR_PLATFORM)
-    list(APPEND planted_opts -A "${CMAKE_GENERATOR_PLATFORM}")
+    list(APPEND planted_gen --build-generator-platform "${CMAKE_GENERATOR_PLATFORM}")
 endif()
 if(CMAKE_GENERATOR_TOOLSET)
-    list(APPEND planted_opts -T "${CMAKE_GENERATOR_TOOLSET}")
+    list(APPEND planted_gen --build-generator-toolset "${CMAKE_GENERATOR_TOOLSET}")
 endif()
+if(CMAKE_CONFIGURATION_TYPES)
+    list(APPEND planted_gen --build-config Release)
+endif()
+set(planted_opts "-DCORE_ROOT=${PROJECT_SOURCE_DIR}")
 if(NOT MSVC AND CMAKE_CXX_COMPILER)
     list(APPEND planted_opts "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}")
 endif()
 if(CMAKE_OSX_SYSROOT)
     list(APPEND planted_opts "-DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}")
 endif()
-set(planted_cfg)
-if(CMAKE_CONFIGURATION_TYPES)
-    set(planted_cfg --build-config Release)
-endif()
 core_check_test(core_rescue_nodiscard_planted "nodiscard"
     ${CMAKE_CTEST_COMMAND} --build-and-test "${CMAKE_CURRENT_SOURCE_DIR}/planted_rescue"
-    "${CMAKE_CURRENT_BINARY_DIR}/planted_nodiscard" --build-generator "${CMAKE_GENERATOR}"
-    ${planted_cfg} --build-target planted --build-options ${planted_opts} -DCHECK_MODE=nodiscard)
+    "${CMAKE_CURRENT_BINARY_DIR}/planted_nodiscard" ${planted_gen}
+    --build-target planted --build-options ${planted_opts} -DCHECK_MODE=nodiscard)
 core_check_test(core_rescue_switch_enum_planted "handled"
     ${CMAKE_CTEST_COMMAND} --build-and-test "${CMAKE_CURRENT_SOURCE_DIR}/planted_rescue"
-    "${CMAKE_CURRENT_BINARY_DIR}/planted_switch_enum" --build-generator "${CMAKE_GENERATOR}"
-    ${planted_cfg} --build-target planted --build-options ${planted_opts} -DCHECK_MODE=switch_enum)
+    "${CMAKE_CURRENT_BINARY_DIR}/planted_switch_enum" ${planted_gen}
+    --build-target planted --build-options ${planted_opts} -DCHECK_MODE=switch_enum)

@@ -67,7 +67,7 @@ void blit_cell(const RenderTarget& t, std::uint16_t px, std::uint16_t py, std::u
     if ((attrs & attr::inverse) != 0) std::swap(fg, bg);
     if ((attrs & attr::dim) != 0) fg = (((fg >> 16u) & 0xFFu) * 2u / 3u) << 16u | (((fg >> 8u) & 0xFFu) * 2u / 3u) << 8u | ((fg & 0xFFu) * 2u / 3u);
     for (std::uint32_t gy = 0; gy < NEXUS_RESCUE_FONT_HEIGHT; ++gy) {
-        std::uint8_t bits = ((attrs & attr::underline) != 0 && gy == NEXUS_RESCUE_FONT_HEIGHT - 1u) ? 0xFFu : g[gy];
+        std::uint8_t bits = ((attrs & attr::underline) != 0 && gy == NEXUS_RESCUE_FONT_HEIGHT - 1u) ? std::uint8_t(0xFFu) : g[gy];
         for (std::uint32_t sy = 0; sy < sc; ++sy) {
             std::uint32_t y = py + gy * sc + sy;
             if (y >= t.height_px) break;
@@ -112,17 +112,19 @@ std::uint32_t resolve_rgb(const Color& c, bool is_fg) noexcept {
 }
 
 FrameLayout compute_layout(std::uint32_t width_px, std::uint32_t height_px, std::uint8_t scale) noexcept {
-    std::uint8_t sc = scale < 1 ? 1 : (scale > 4 ? 4 : scale);
+    std::uint8_t sc = scale < 1 ? std::uint8_t(1) : (scale > 4 ? std::uint8_t(4) : scale);
     std::uint16_t cw = static_cast<std::uint16_t>(NEXUS_RESCUE_FONT_WIDTH * sc), ch = static_cast<std::uint16_t>(NEXUS_RESCUE_FONT_HEIGHT * sc);
     std::uint16_t tc = static_cast<std::uint16_t>(std::min<std::uint32_t>(width_px / cw, kMaxCols));
     std::uint16_t tr = static_cast<std::uint16_t>(std::min<std::uint32_t>(height_px / ch, kMaxRows));
-    std::uint16_t br = tr > kBannerRows ? kBannerRows : tr;
+    std::uint16_t br = tr > kBannerRows ? std::uint16_t(kBannerRows) : tr;
     return {sc, cw, ch, tc, tr, br, static_cast<std::uint16_t>(tr - br)};
 }
 
 BannerInfo banner_from_snapshot(const nexus::core::supervisor::StatusSnapshot& snap, std::uint32_t restart_budget) noexcept {
-    BannerInfo b{snap.phase, static_cast<std::uint32_t>(snap.lg_crashes_in_window), restart_budget, static_cast<std::uint32_t>(snap.shun_count),
-                 snap.last_good.empty(), snap.phase == nexus::core::supervisor::Phase::rescue && !snap.last_good.empty(), {}, {}, {}, "Ctrl+Alt+Shift+Esc"};
+    BannerInfo b{};
+    b.phase = snap.phase; b.crash_count = static_cast<std::uint32_t>(snap.lg_crashes_in_window);
+    b.restart_budget = restart_budget; b.shun_count = static_cast<std::uint32_t>(snap.shun_count);
+    b.no_good_build = snap.last_good.empty(); b.crash_loop = snap.phase == nexus::core::supervisor::Phase::rescue && !snap.last_good.empty();
     copy_cstr(b.reason, sizeof(b.reason), snap.rescue_reason.empty() ? phase_label(snap.phase) : snap.rescue_reason.c_str());
     copy_cstr(b.active_build, sizeof(b.active_build), !snap.rescue_build.empty() ? snap.rescue_build.c_str() : (!snap.candidate.empty() ? snap.candidate.c_str() : "none"));
     copy_cstr(b.last_good_build, sizeof(b.last_good_build), snap.last_good.empty() ? "none" : snap.last_good.c_str());
@@ -135,7 +137,8 @@ void format_banner_lines(const BannerInfo& info, std::uint16_t cols, char (&l0)[
     std::snprintf(l0, sizeof(l0), "RESCUE [%s|%s] build:%s crashes:%u/%u shun:%u", phase_label(info.phase), tag, act, info.crash_count, info.restart_budget, info.shun_count);
     std::snprintf(l1, sizeof(l1), "reason:%s | last-good:%s | cmds: status logs rollback last-good | %s", rsn, lg, info.chord_hint[0] ? info.chord_hint : "Ctrl+Alt+Shift+Esc");
     std::uint16_t lim = cols <= kMaxCols ? cols : kMaxCols;
-    for (char* b : {l0, l1}) { std::size_t n = std::strlen(b); if (n < lim) std::memset(b + n, ' ', lim - n); b[lim] = '\0'; }
+    char* lines[2] = {l0, l1};
+    for (char* b : lines) { std::size_t n = std::strlen(b); if (n < lim) std::memset(b + n, ' ', lim - n); b[lim] = '\0'; }
 }
 
 Status render_frame(const Grid& grid, const BannerInfo& banner, const RenderTarget& target, bool show_cursor) noexcept {
@@ -152,7 +155,7 @@ Status render_frame(const Grid& grid, const BannerInfo& banner, const RenderTarg
         const char* s = (r == 0) ? l0 : l1;
         for (std::uint16_t c = 0; c < ly.total_cols; ++c)
             blit_cell(target, static_cast<std::uint16_t>(c * ly.cell_w_px), static_cast<std::uint16_t>(r * ly.cell_h_px),
-                      ly.scale, static_cast<std::uint8_t>(s[c]), r == 0 ? kBanFg0 : kBanFg1, r == 0 ? kBanBg0 : kBanBg1, r == 0 ? attr::bold : 0);
+                      ly.scale, static_cast<std::uint8_t>(s[c]), r == 0 ? kBanFg0 : kBanFg1, r == 0 ? kBanBg0 : kBanBg1, r == 0 ? attr::bold : std::uint8_t(0));
     }
     std::uint16_t dr = std::min(ly.pty_rows, grid.rows()), dc = std::min(ly.total_cols, grid.cols());
     for (std::uint16_t r = 0; r < dr; ++r) {
@@ -173,7 +176,7 @@ std::size_t encode_key(const KeyEvent& ev, std::uint8_t* out, std::size_t out_ca
     using namespace nexus::core::interface::mod;
     std::size_t pos = 0;
     if (ev.code == KeyCode::enter || ev.code == KeyCode::tab || ev.code == KeyCode::escape) {
-        std::uint8_t ch = ev.code == KeyCode::enter ? '\r' : (ev.code == KeyCode::tab ? '\t' : 0x1Bu);
+        std::uint8_t ch = ev.code == KeyCode::enter ? std::uint8_t('\r') : (ev.code == KeyCode::tab ? std::uint8_t('\t') : std::uint8_t(0x1Bu));
         (void)append_bytes(out, out_cap, pos, &ch, 1); return pos;
     }
     if (ev.code == KeyCode::backspace) { std::uint8_t s[2] = {0x1Bu, 0x7Fu}; (void)append_bytes(out, out_cap, pos, (ev.modifiers & alt) ? s : s + 1, (ev.modifiers & alt) ? 2 : 1); return pos; }
@@ -214,7 +217,7 @@ std::size_t encode_paste(const std::uint8_t* data, std::size_t len, bool bracket
 
 void RescueSession::emit(const char* action) const noexcept {
     if (!obs_) return;
-    std::uint8_t osc = parser_.osc_overflow() ? 2u : (parser_.state() == VtState::osc_string || parser_.state() == VtState::osc_escape ? 1u : 0u);
+    std::uint8_t osc = parser_.osc_overflow() ? std::uint8_t(2u) : (parser_.state() == VtState::osc_string || parser_.state() == VtState::osc_escape ? std::uint8_t(1u) : std::uint8_t(0u));
     obs_({action, active_, grid_.alt_active(), pty_open_, good_build_ready_, grid_.pending_wrap(), trigger_, grid_.scrollback_len(),
           grid_.viewport_offset(), grid_.cursor_row(), grid_.cursor_col(), grid_.rows(), grid_.cols(), osc, parser_.osc_len()}, obs_user_);
 }

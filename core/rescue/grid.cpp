@@ -113,8 +113,8 @@ void Grid::move_cursor_rel(std::int32_t drow, std::int32_t dcol) noexcept {
 void Grid::set_scroll_region(std::uint16_t top, std::uint16_t bottom) noexcept {
     if (rows_ == 0) return;
     std::uint16_t b = bottom >= rows_ ? static_cast<std::uint16_t>(rows_ - 1) : bottom;
-    scroll_top_ = top < b ? top : 0; scroll_bottom_ = top < b ? b : static_cast<std::uint16_t>(rows_ - 1);
-    cursor_col_ = 0; cursor_row_ = origin_mode_ ? scroll_top_ : 0; pending_wrap_ = false;
+    scroll_top_ = top < b ? top : std::uint16_t(0); scroll_bottom_ = top < b ? b : static_cast<std::uint16_t>(rows_ - 1);
+    cursor_col_ = 0; cursor_row_ = origin_mode_ ? scroll_top_ : std::uint16_t(0); pending_wrap_ = false;
 }
 
 void Grid::scroll_up(std::uint16_t top, std::uint16_t bottom, std::uint16_t n) noexcept {
@@ -199,7 +199,7 @@ void Grid::restore_cursor() noexcept {
 void Grid::scroll_view(std::int32_t delta) noexcept {
     if (alt_active_) { viewport_offset_ = 0; return; }
     std::int64_t next = static_cast<std::int64_t>(viewport_offset_) + delta;
-    viewport_offset_ = next <= 0 ? 0 : (next >= scrollback_len_ ? scrollback_len_ : static_cast<std::uint32_t>(next));
+    viewport_offset_ = next <= 0 ? 0u : (next >= scrollback_len_ ? std::uint32_t(scrollback_len_) : static_cast<std::uint32_t>(next));
 }
 const Cell& Grid::cell(std::uint16_t col, std::uint16_t row) const noexcept {
     static const Cell kEmpty{};
