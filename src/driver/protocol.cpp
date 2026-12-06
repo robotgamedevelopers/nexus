@@ -339,6 +339,14 @@ struct DriverEncoder {
         if (!m.body.empty()) w.str("body", m.body);
         if (m.limit) w.num("limit", double(*m.limit));
     }
+    void operator()(const BskyCall& m) {
+        w.str("kind", "bsky").turn(m.turn).str("nonce", m.nonce).str("action", m.action);
+        if (!m.text.empty()) w.str("text", m.text);
+        if (!m.uri.empty()) w.str("uri", m.uri);
+        if (!m.cid.empty()) w.str("cid", m.cid);
+        if (!m.actor.empty()) w.str("actor", m.actor);
+        if (m.limit) w.num("limit", double(*m.limit));
+    }
     void operator()(const BusSend& m) {
         w.str("kind", "bus-send").turn(m.turn).str("nonce", m.nonce).str("to", m.to).str("subject", m.subject)
             .str("body", m.body).str("reply_to", m.replyTo);
@@ -887,6 +895,12 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     if (kind == "mail") {
         MailCall m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("folder", false),
                    f.str("uid", false), f.strings("to", false), f.str("subject", false), f.str("body", false),
+                   f.integer("limit", false, 1, 50)};
+        return result<DriverMessage>(std::move(m), f);
+    }
+    if (kind == "bsky") {
+        BskyCall m{f.turn(), f.str("nonce", true, true), f.str("action", true, true), f.str("text", false),
+                   f.str("uri", false), f.str("cid", false), f.str("actor", false),
                    f.integer("limit", false, 1, 50)};
         return result<DriverMessage>(std::move(m), f);
     }

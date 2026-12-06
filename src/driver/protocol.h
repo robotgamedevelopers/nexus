@@ -375,6 +375,21 @@ struct MailCall {
     bool operator==(const MailCall&) const = default;
 };
 
+// The AI's nexus_bsky call (docs/roadmap.sexp t-v1-bsky-min): written only after a `server` line naming "bsky",
+// answered by one bus-result with the same nonce. The server resolves the AI's own Bluesky credential from
+// credentials.json and executes AT Protocol calls off-loop; no credential or AI selector is passed here.
+struct BskyCall {
+    std::uint64_t turn = 0;
+    std::string nonce;
+    std::string action;
+    std::string text{};
+    std::string uri{};
+    std::string cid{};
+    std::string actor{};
+    std::optional<std::uint64_t> limit{};
+    bool operator==(const BskyCall&) const = default;
+};
+
 // The harness compacts the AI's context (docs/driver-protocol.md, "Compaction"; docs/compaction.md): `start` when it
 // begins, `end` when it is over, `ok` false when it failed or was cut off (then it is logged, never shown). Written
 // with or without a turn open (Claude Code compacts an idle conversation too); it names no turn. A phase this version
@@ -395,7 +410,7 @@ struct SessionName {
 };
 
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, MailCall, Wake, Busy, GoalReport, Compaction, SessionName, Unknown>;
+    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, BskyCall, MailCall, Wake, Busy, GoalReport, Compaction, SessionName, Unknown>;
 
 // ---- Encoding and decoding ----
 

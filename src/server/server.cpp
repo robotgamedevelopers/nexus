@@ -44,9 +44,11 @@
 #include "server/one_home.h"
 #include "server/usage_lookup.h"
 #include "server/ai_readiness.h"
+#include "server/bsky_call.h"
 #include "server/builds.h"
 #include "server/bus_inbox.h"
 #include "server/config_repo.h"
+#include "server/credentials.h"
 #include "server/drain.h"
 #include "server/driver_table.h"
 #include "server/drivers.h"
@@ -619,6 +621,9 @@ private:
     std::variant<driver::BusResult, std::function<driver::BusResult()>> mailCall(
         const std::string& ai, const driver::MailCall& call);
     policy::Host mailPolicy_{"server"};
+    policy::Host bskyPolicy_{"server"};
+    std::variant<driver::BusResult, std::function<driver::BusResult()>> bskyCall(
+        const std::string& ai, const driver::BskyCall& call);
     bool housePass(Millis now);
     std::set<std::string> houseRefused_;   // the messages whose wait is logged, once each
     std::string sourceCommit_;
@@ -796,6 +801,9 @@ bool Server::restoreAll(std::string* why) {
         driverOptions.version = [this](const driver::House& h) { return versionCall(h); };
         driverOptions.mail = [this](const std::string& ai, const driver::MailCall& call) {
             return mailCall(ai, call);
+        };
+        driverOptions.bsky = [this](const std::string& ai, const driver::BskyCall& call) {
+            return bskyCall(ai, call);
         };
         if (house_) {
             driverOptions.house = [this](sync::SessionId, const std::string& ai, const std::string& harness,
@@ -2189,6 +2197,18 @@ std::variant<driver::BusResult, std::function<driver::BusResult()>> Server::mail
         [](const std::string& line) {
             std::fprintf(stderr, "nexus-server: %s\n", line.c_str());
         });
+}
+
+std::variant<driver::BusResult, std::function<driver::BusResult()>> Server::bskyCall(
+    const std::string& ai, const driver::BskyCall& call) {
+    const accounts::AI* row = (hub_ && hub_->accounts()) ? hub_->accounts()->aiNamed(ai) : nullptr;
+    const bool admin = row != nullptr && row->admin;
+    const std::string credPath = dirNow("nexus-config") + "/" + kCredentialsFile;
+    const std::string bundlePath = dirNow("policy.bundle.json");
+    const BskySecretsConfig secrets = defaultBskySecrets(paths_.home, paths_.bin);
+    return prepareBskyCall(
+        bskyPolicy_, bundlePath, credPath, ai, admin, secrets, call, runCommandWithInput,
+        [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); });
 }
 
 // Each kHousePassMs: the edges the running build fixes noted, a round started when one is due, and what is owed sent

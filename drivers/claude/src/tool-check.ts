@@ -11,6 +11,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
+import type { BskyBinding } from './bsky.js';
 import { secretMcpServer } from './driver.js';
 import type { HouseBinding } from './house.js';
 import type { MailBinding } from './mail.js';
@@ -31,9 +32,10 @@ export async function listedTools(): Promise<Listed> {
     // The ledger tools, nexus_health and the house tools, offered as a server naming "ledger", a source folder and "house" offers
     // them (bus-sender.ts ledgerTools, house.ts offerHouse).
     const house: HouseBinding = { server: () => ({ source: '/x', house: true, ui: true, versionTool: true }), watch: () => undefined, call: answer };
+    const bsky: BskyBinding = { offered: () => true, watch: () => undefined, call: answer };
     const mail: MailBinding = { server: () => true, watch: () => undefined, call: answer };
     const native = secretMcpServer(ask, kGrant, answer, () => true, () => undefined, never, never, () => undefined,
-        never, never, answer, never, never, never, answer, house, () => Promise.resolve('the tools check calls nothing'), undefined, mail);
+        never, never, answer, never, never, never, answer, house, () => Promise.resolve('the tools check calls nothing'), undefined, bsky, mail);
     const legacy = secretMcpServer(ask, kGrant);
     return [...(await listed(native)).map((t) => ({ listing: 'every-binding', ...t })),
         ...(await listed(legacy)).map((t) => ({ listing: 'legacy-bus', ...t }))];

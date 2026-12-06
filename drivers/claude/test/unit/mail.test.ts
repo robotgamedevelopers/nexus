@@ -21,7 +21,7 @@ function mail(start: HarnessStart): MailBinding {
 async function connected(start: HarnessStart) {
     const mcp = secretMcpServer(start.askSecret, undefined, undefined, undefined, undefined, undefined, undefined,
         undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-        undefined, mail(start));
+        undefined, undefined, mail(start));
     const client = new Client({name: 'mail-test', version: '1'});
     let changed = 0;
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => { changed++; });

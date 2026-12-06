@@ -372,6 +372,49 @@ void mailCredentials() {
           "show includes mail when configured", shown);
 }
 
+void bskyCredentials() {
+    const std::string cfg = R"({
+      "bsky": {
+        "stella-bsky": {"handle": "stella.bsky.social", "secret": "BSKY_STELLA_APP_PASSWORD"},
+        "emma-bsky": {"handle": "did:plc:emma123456", "secret": "BSKY_EMMA_APP_PASSWORD", "pds": "http://127.0.0.1:18080"}
+      },
+      "ais": {
+        "stella": {"bsky": "stella-bsky"},
+        "emma": {"bsky": "emma-bsky"},
+        "johnny": {}
+      }
+    })";
+    auto a = call(cfg, "bsky", "stella", false, "timeline");
+    check(a.ran() && a.kind == "bsky" && a.name == "stella-bsky" && a.account == "stella.bsky.social" &&
+          a.secret == "BSKY_STELLA_APP_PASSWORD" && a.from == "ai" && a.pds == "https://bsky.social",
+          "stella resolves her own bsky handle and default pds", said(a));
+    a = call(cfg, "bsky", "emma", false, "post");
+    check(a.ran() && a.kind == "bsky" && a.account == "did:plc:emma123456" &&
+          a.secret == "BSKY_EMMA_APP_PASSWORD" && a.pds == "http://127.0.0.1:18080",
+          "emma resolves her own bsky DID and loopback pds", said(a));
+    a = call(cfg, "bsky", "johnny", true, "timeline");
+    check(a.outcome == "refused-credential" && has(a.why, "CREDENTIALS REFUSED") &&
+          has(a.why, "ais.johnny.bsky") && has(a.why, "nova-secrets seat nexus-server"),
+          "unconfigured AI (even admin) is refused with way out", said(a));
+
+    // default.bsky, non-BSKY_ secret, shared entry, shared secret, and bad PDS must all be refused.
+    for (const auto& [what, bad] : std::vector<std::pair<std::string, std::string>>{
+             {"default.bsky forbidden", R"({"bsky":{"s":{"handle":"a.bsky.social","secret":"BSKY_A"}},"default":{"bsky":"s"}})"},
+             {"secret must start with BSKY_", R"({"bsky":{"s":{"handle":"a.bsky.social","secret":"GH_A"}}})"},
+             {"two bsky entries share secret", R"({"bsky":{"a":{"handle":"a.bsky.social","secret":"BSKY_SHARED"},"b":{"handle":"b.bsky.social","secret":"BSKY_SHARED"}}})"},
+             {"two ais share bsky entry", R"({"bsky":{"a":{"handle":"a.bsky.social","secret":"BSKY_A"}},"ais":{"stella":{"bsky":"a"},"emma":{"bsky":"a"}}})"},
+             {"bad pds scheme", R"({"bsky":{"a":{"handle":"a.bsky.social","secret":"BSKY_A","pds":"http://bsky.social"}}})"}}) {
+        const auto r = call(bad, "bsky", "stella", false, "timeline");
+        check(r.outcome == "refused-config" && has(r.why, "CREDENTIALS REFUSED"), what, said(r));
+    }
+    std::string why;
+    const auto shown = nexus::server::showCredentials(*host, kBundle, cfg, true,
+        {{"stella", false}, {"emma", false}, {"johnny", false}}, why);
+    check(why.empty() && has(shown, "bsky=stella-bsky handle=stella.bsky.social key=BSKY_STELLA_APP_PASSWORD") &&
+          has(shown, "bsky=emma-bsky handle=did:plc:emma123456 key=BSKY_EMMA_APP_PASSWORD"),
+          "show includes bsky when configured", shown);
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "file") == 0) {
         fileRead();
@@ -390,6 +433,7 @@ int main(int argc, char** argv) {
         secretNames();
         refusalCases();
         mailCredentials();
+        bskyCredentials();
     }
     if (failures) {
         std::fprintf(stderr, "%d failed\n", failures);

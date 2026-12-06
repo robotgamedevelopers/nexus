@@ -117,6 +117,27 @@ bool isPortStr(std::string_view s) {
     return v >= 1 && v <= 65535;
 }
 
+bool isBskyAccount(std::string_view s) {
+    if (s.size() < 3 || s.size() > 253) return false;
+    if (s.starts_with("did:")) {
+        for (const char c : s)
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != ':' && c != '.' && c != '_' && c != '-' &&
+                c != '%')
+                return false;
+        return true;
+    }
+    for (const char c : s)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-') return false;
+    return s.find('.') != std::string_view::npos;
+}
+
+bool isBskyPds(std::string_view s) {
+    if (s.empty() || s.size() > 256) return false;
+    for (const unsigned char c : s)
+        if (c <= 0x20 || c >= 0x7f || c == '?' || c == '#' || c == '@') return false;
+    return s.starts_with("https://") || s.starts_with("http://127.0.0.1:");
+}
+
 CredentialAnswer policyRefusal(const CredentialAsk& ask, const std::string& why) {
     CredentialAnswer a;
     a.outcome = "refused-policy";
@@ -179,7 +200,7 @@ bool readCredentialsFile(const std::string& path, std::string& text, bool& prese
 
 CredentialAnswer decideCredential(policy::Host& host, const std::string& bundlePath, const CredentialAsk& ask,
     std::string_view text, bool present) {
-    if (ask.op != "github" && ask.op != "ssh" && ask.op != "mail")
+    if (ask.op != "github" && ask.op != "ssh" && ask.op != "bsky" && ask.op != "mail")
         return policyRefusal(ask, "no operation named " + ask.op);
     Writer w(prJsonWriterCreate(), prJsonWriterDestroy);
     std::string why;
@@ -218,6 +239,7 @@ CredentialAnswer decideCredential(policy::Host& host, const std::string& bundleP
     a.account = member(d, 0, "account", ok);
     a.secret = member(d, 0, "secret", ok);
     a.from = member(d, 0, "from", ok);
+    a.pds = member(d, 0, "pds", ok);
     a.host = member(d, 0, "host", ok);
     a.imapPort = member(d, 0, "imap_port", ok);
     a.smtpPort = member(d, 0, "smtp_port", ok);
@@ -235,6 +257,13 @@ CredentialAnswer decideCredential(policy::Host& host, const std::string& bundleP
                 !isPortStr(a.smtpPort) || !validTls || !a.why.empty())
                 return policyRefusal(ask,
                     "a mail call that runs must name its own AI mailbox, address, MOX_ secret, host, ports, and tls");
+            return a;
+        }
+        if (ask.op == "bsky") {
+            if (a.kind != "bsky" || !isNamePart(a.name) || !isBskyAccount(a.account) || !isSecretName(a.secret) ||
+                a.secret.rfind("BSKY_", 0) != 0 || a.from != "ai" || !isBskyPds(a.pds) || !a.why.empty())
+                return policyRefusal(ask,
+                    "a bsky call that runs must name its own AI bsky entry, handle, BSKY_ secret, and pds");
             return a;
         }
         if (a.kind != ask.op || !isNamePart(a.name) || !isNamePart(a.account) || !isSecretName(a.secret) ||

@@ -2475,6 +2475,34 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             });
             continue;
         }
+        if (const auto* bsky = std::get_if<driver::BskyCall>(&*item.message)) {
+            const bool validNonce = bsky->nonce.size() == 32 &&
+                bsky->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
+            if (!options_.bsky || !t.sup.takesBusSend(bsky->turn) || !validNonce) {
+                tell(p, driver::encode(driver::BusResult{bsky->nonce, {},
+                    "Use nexus_bsky from a live nexus session on a server that offers it."}).line, now);
+                continue;
+            }
+            auto prepared = options_.bsky(aiOf(id), *bsky);
+            if (auto* immediate = std::get_if<driver::BusResult>(&prepared)) {
+                tell(p, driver::encode(driver::BusResult{bsky->nonce, immediate->receipt, immediate->error}).line, now);
+                continue;
+            }
+            auto jobFn = std::get<std::function<driver::BusResult()>>(std::move(prepared));
+            auto done = std::make_shared<std::atomic<bool>>(false);
+            auto result = std::make_shared<driver::BusResult>();
+            startFileJob(id, bsky->nonce, [jobFn = std::move(jobFn), result, done] {
+                *result = jobFn();
+                done->store(true);
+            }, done, [result](std::string* why) {
+                if (!result->error.empty()) {
+                    *why = result->error;
+                    return std::string();
+                }
+                return result->receipt;
+            });
+            continue;
+        }
         if (options_.turnEnded) {
             if (const auto* done = std::get_if<driver::Done>(&*item.message); done && done->outcome == driver::Outcome::Ok)
                 options_.turnEnded(aiOf(id), true);
@@ -2528,6 +2556,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (options_.ui) info.features.push_back("ui");
             if (options_.version) info.features.push_back("version");
             if (options_.mail) info.features.push_back("mail");
+            if (options_.bsky) info.features.push_back("bsky");
             if (!options_.source.empty()) {
                 info.source = options_.source;
                 info.build = options_.sourceBuild;

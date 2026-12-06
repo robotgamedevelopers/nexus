@@ -93,6 +93,48 @@ def _is_email(s):
 def _is_port(v):
     return type(v) == "int" and v >= 1 and v <= 65535
 
+_DEFAULT_BSKY_PDS = "https://bsky.social"
+
+def _is_bsky_handle(s):
+    # A Bluesky handle (domain labels) or DID (did:<method>:<id>).
+    if not _str(s) or len(s) < 3 or len(s) > 253:
+        return False
+    if s.startswith("did:"):
+        parts = s.split(":")
+        if len(parts) < 3 or not parts[1] or not _only(parts[1], _LOWER + _DIGITS):
+            return False
+        rest = s[4 + len(parts[1]) + 1:]
+        return len(rest) >= 1 and _only(rest, _ALNUM + "._-:%")
+    if "." not in s or not _only(s, _ALNUM + ".-"):
+        return False
+    labels = s.split(".")
+    for lbl in labels:
+        if len(lbl) < 1 or len(lbl) > 63 or lbl[0] not in _ALNUM or lbl[-1] not in _ALNUM:
+            return False
+    return not _only(labels[-1], _DIGITS)
+
+def _is_bsky_pds(s):
+    # HTTPS PDS URL (https://host[:port]) or loopback HTTP (http://127.0.0.1:<port>) for offline tests.
+    if not _str(s) or len(s) < 9 or len(s) > 256 or not _only(s, _ALNUM + ".:/-"):
+        return False
+    if s.startswith("https://"):
+        rest = s[8:]
+        if not rest or "/" in rest:
+            return False
+        parts = rest.split(":")
+        if len(parts) > 2 or not parts[0] or parts[0][0] not in _ALNUM or parts[0][-1] not in _ALNUM:
+            return False
+        if not _only(parts[0], _ALNUM + ".-"):
+            return False
+        if len(parts) == 2:
+            p = parts[1]
+            return len(p) >= 1 and len(p) <= 5 and _only(p, _DIGITS) and p[0] != "0" and int(p) <= 65535
+        return True
+    if s.startswith("http://127.0.0.1:"):
+        p = s[17:]
+        return len(p) >= 1 and len(p) <= 5 and _only(p, _DIGITS) and p[0] != "0" and int(p) <= 65535
+    return False
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Host patterns: exact names, or patterns as Go's path.Match takes them (*, ?, and [a-z] classes), as
 # "*.tailbd3740.ts.net". Starlark has no recursion and no while: a bounded loop, and fast paths for the usual shapes.
@@ -223,8 +265,8 @@ def _check_hosts(hosts, path):
             return _where(path) + ": " + repr(h) + " is not a host name or pattern"
     return None
 
-def _check_entry(c, e, path, allow_mail=False):
-    allowed = ["github", "ssh", "repos", "hosts"] + (["mail"] if allow_mail else [])
+def _check_entry(c, e, path, allow_per_ai=False):
+    allowed = ["github", "ssh", "repos", "hosts"] + (["bsky", "mail"] if allow_per_ai else [])
     err = _fields(e, allowed, path)
     if err:
         return err
@@ -246,6 +288,12 @@ def _check_entry(c, e, path, allow_mail=False):
             return _where(path + ".mail") + " must be a Mox mailbox entry name (one per AI)"
         if m not in c["mail"]:
             return _where(path + ".mail") + " names " + repr(m) + ", which mail does not define"
+    if "bsky" in e:
+        b = e["bsky"]
+        if not _str(b):
+            return _where(path + ".bsky") + " must be a Bluesky entry name (one per AI)"
+        if b not in c["bsky"]:
+            return _where(path + ".bsky") + " names " + repr(b) + ", which bsky does not define"
     if "repos" in e:
         repos = e["repos"]
         if type(repos) != "dict":
@@ -266,12 +314,13 @@ def parse(file):
     (None, the error naming the place)."""
     if file == None:
         file = {}
-    err = _fields(file, ["logins", "identities", "mail", "default", "ais"], "the file")
+    err = _fields(file, ["logins", "identities", "bsky", "mail", "default", "ais"], "the file")
     if err:
         return None, err
     c = {"logins": file.get("logins", {}), "identities": file.get("identities", {}),
-         "mail": file.get("mail", {}), "default": file.get("default", {}), "ais": file.get("ais", {})}
-    for key in ["logins", "identities", "mail", "ais"]:
+         "bsky": file.get("bsky", {}), "mail": file.get("mail", {}),
+         "default": file.get("default", {}), "ais": file.get("ais", {})}
+    for key in ["logins", "identities", "bsky", "mail", "ais"]:
         if type(c[key]) != "dict":
             return None, _where(key) + " must be an object of names"
     for n in c["logins"]:
@@ -326,14 +375,37 @@ def parse(file):
                           seen_mail_secrets[sec] + "; each AI must have its own Mox secret")
         seen_mail_addrs[norm_addr] = n
         seen_mail_secrets[sec] = n
+    seen_bsky_secrets = {}
+    for n in c["bsky"]:
+        b = c["bsky"][n]
+        if not _is_name(n):
+            return None, _where("bsky.") + n + " needs a valid entry name"
+        err = _fields(b, ["handle", "secret", "pds"], "bsky." + n)
+        if err:
+            return None, err
+        if not _is_bsky_handle(b.get("handle")):
+            return None, _where("bsky." + n + ".handle") + " must be a Bluesky handle or DID"
+        sec = b.get("secret")
+        if not _is_secret(sec) or not sec.startswith("BSKY_"):
+            return None, _where("bsky." + n + ".secret") + " must be a nova-secrets key name starting with BSKY_"
+        if "pds" in b and not _is_bsky_pds(b["pds"]):
+            return None, _where("bsky." + n + ".pds") + " must be an https:// PDS URL or http://127.0.0.1:<port>"
+        if sec in seen_bsky_secrets:
+            return None, (_where("bsky." + n + ".secret") + " shares secret " + sec + " with bsky." +
+                          seen_bsky_secrets[sec] + "; each AI must have its own Bluesky secret")
+        seen_bsky_secrets[sec] = n
     if type(c["default"]) == "dict" and "mail" in c["default"]:
         return None, _where("default.mail") + " is not allowed: each AI must have its own Mox mailbox in ais.<ai>.mail"
+    if type(c["default"]) == "dict" and "bsky" in c["default"]:
+        return None, _where("default.bsky") + " is not allowed: each AI must have its own Bluesky account in ais.<ai>.bsky"
     err = _check_entry(c, c["default"], "default", False)
     if err:
         return None, err
     used_mail_entries = {}
     used_mail_secrets = {}
     used_mail_addrs = {}
+    used_bsky_entries = {}
+    used_bsky_secrets = {}
     for ai in c["ais"]:
         if not _is_name(ai):
             return None, _where("ais") + ": " + repr(ai) + " is not an AI's name"
@@ -356,6 +428,17 @@ def parse(file):
             used_mail_entries[mn] = ai
             used_mail_secrets[sec] = ai
             used_mail_addrs[addr] = ai
+        bn = c["ais"][ai].get("bsky", "")
+        if bn:
+            if bn in used_bsky_entries:
+                return None, (_where("ais." + ai + ".bsky") + " shares Bluesky entry " + repr(bn) + " with " +
+                              used_bsky_entries[bn] + "; each AI must have its own Bluesky credential")
+            sec = c["bsky"][bn]["secret"]
+            if sec in used_bsky_secrets:
+                return None, (_where("ais." + ai + ".bsky") + " shares secret " + sec + " with " +
+                              used_bsky_secrets[sec] + "; each AI must have its own Bluesky secret")
+            used_bsky_entries[bn] = ai
+            used_bsky_secrets[sec] = ai
     return c, None
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -386,6 +469,9 @@ def choice_text(ch):
     if ch["kind"] == "mail":
         return ("mail=" + ch["name"] + " address=" + ch["account"] + " key=" + ch["secret"] +
                 " host=" + ch["host"] + " from=" + ch["from"])
+    if ch["kind"] == "bsky":
+        return ("bsky=" + ch["name"] + " handle=" + ch["account"] + " key=" + ch["secret"] +
+                " pds=" + ch.get("pds", _DEFAULT_BSKY_PDS) + " from=" + ch["from"])
     return "github=" + ch["name"] + " account=" + ch["account"] + " key=" + ch["secret"] + " from=" + ch["from"]
 
 def _own(c, ai):
@@ -500,6 +586,22 @@ def for_mail(c, ai):
                  " and setting its MOX_ password in nova-secrets seat nexus-server",
                  "a Mox mailbox for " + ai))
 
+def for_bsky(c, ai):
+    """The AI's own Bluesky credential from ais.<ai>.bsky: never from default, never from another AI."""
+    if not _is_name(ai):
+        return _no_credential("no Bluesky credential for an unnamed AI")
+    n = _own(c, ai).get("bsky", "")
+    if n:
+        b = c["bsky"][n]
+        ans = _ran("bsky", n, b["handle"], b["secret"], "ai")
+        ans["pds"] = b.get("pds", _DEFAULT_BSKY_PDS)
+        return ans
+    return _no_credential(
+        "no Bluesky credential for " + ai + "; " +
+        _way_out("adding \"bsky\" and ais." + ai + ".bsky in nexus-config/" + FILE +
+                 " and setting its BSKY_ app password in nova-secrets seat nexus-server",
+                 "a Bluesky credential for " + ai))
+
 def _field(s):
     s = str(s)
     if s and _only(s, _ALNUM + "._-/:@*"):
@@ -547,6 +649,8 @@ def show(c, ais):
             out.append("  ssh: no identity: name one in ais." + ai + ".ssh or default.ssh")
         if _own(c, ai).get("mail", ""):
             out.append("  " + choice_text(for_mail(c, ai)))
+        if _own(c, ai).get("bsky", ""):
+            out.append("  " + choice_text(for_bsky(c, ai)))
         if admin:
             out.append("  repos: every repository, write (admin)")
             out.append("  hosts: every host (admin)")
@@ -586,7 +690,9 @@ def credentials(context):
         answer = for_ssh(c, ai, context.get("admin", False), target)
     elif op == "mail":
         answer = for_mail(c, ai)
+    elif op == "bsky":
+        answer = for_bsky(c, ai)
     else:
-        fail("credentials: no operation named " + repr(op) + " (github, ssh, mail or show)")
+        fail("credentials: no operation named " + repr(op) + " (github, ssh, bsky, mail or show)")
     answer["line"] = log_line(op, ai, target, answer)
     return answer
