@@ -1,9 +1,26 @@
-# nexus scripting layer S7+S8+S9 (non-UI): Sprint Card Machine, Run Loop, Policy, Playbooks, and Non-UI Verbs.
+# nexus scripting layer S7+S8+S9 (non-UI): Sprint Card Machine, Run Loop, Policy, Playbooks, Non-UI Verbs + C++17 Bridge.
 cmake_minimum_required(VERSION 3.20)
-project(nexus_game_sprint LANGUAGES NONE)
+project(nexus_game_sprint LANGUAGES CXX)
 
-option(NEXUS_SPRINT_TESTS "Build and register game/sprint Starlark self-tests and reload benchmark" ON)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Default build type" FORCE)
+endif()
+
+option(NEXUS_SPRINT_TESTS "Build and register game/sprint Starlark self-tests, C++ torture/DST, and benchmarks" ON)
 option(NEXUS_SPRINT_MODELS "Register game/sprint TLA+ model checks and Starlark trace validation" OFF)
+
+if(MSVC)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(sprint_cxx_warnings /W4 /WX /permissive- -Wconversion -Wswitch-enum)
+    else()
+        set(sprint_cxx_warnings /W4 /WX /permissive- /w44061 /w44062)
+    endif()
+else()
+    set(sprint_cxx_warnings -Wall -Wextra -Wpedantic -Werror -Wconversion -Wswitch-enum)
+endif()
 
 find_program(NEXUS_CARGO cargo
     HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/sdk/bin" "$ENV{USERPROFILE}/sdk/bin"
@@ -18,6 +35,12 @@ find_program(NEXUS_RUSTC rustc
 set(sprint_runner_manifest "${CMAKE_CURRENT_SOURCE_DIR}/runner/Cargo.toml")
 set(sprint_cargo_target "${CMAKE_CURRENT_BINARY_DIR}/cargo-target")
 set(sprint_runner_bin "${CMAKE_CURRENT_BINARY_DIR}/nexus-game-sprint${CMAKE_EXECUTABLE_SUFFIX}")
+if(MSVC)
+    set(sprint_ffi_name "nexus_game_sprint_ffi.lib")
+else()
+    set(sprint_ffi_name "libnexus_game_sprint_ffi.a")
+endif()
+set(sprint_ffi_lib "${CMAKE_CURRENT_BINARY_DIR}/${sprint_ffi_name}")
 set(sprint_repo_root "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 
 set(sprint_cargo_env
@@ -40,10 +63,12 @@ if(DEFINED ENV{GITHUB_ACTIONS} AND DEFINED ENV{RUNNER_NAME})
     elseif("$ENV{NOVA_JOB_CORES}" MATCHES "^[1-9][0-9]*$")
         list(APPEND sprint_cargo_env "CARGO_BUILD_JOBS=$ENV{NOVA_JOB_CORES}")
     endif()
+elseif(DEFINED ENV{NEXUS_CARGO_TARGET_DIR} AND NOT "$ENV{NEXUS_CARGO_TARGET_DIR}" STREQUAL "")
+    set(sprint_cargo_target "$ENV{NEXUS_CARGO_TARGET_DIR}")
 endif()
 
 add_custom_command(
-    OUTPUT "${sprint_runner_bin}"
+    OUTPUT "${sprint_runner_bin}" "${sprint_ffi_lib}"
     COMMAND "${CMAKE_COMMAND}" -E env ${sprint_cargo_env}
         "${NEXUS_CARGO}" build --release --offline --locked
         --manifest-path "${sprint_runner_manifest}"
@@ -51,15 +76,32 @@ add_custom_command(
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${sprint_cargo_target}/release/nexus-game-sprint${CMAKE_EXECUTABLE_SUFFIX}"
         "${sprint_runner_bin}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${sprint_cargo_target}/release/${sprint_ffi_name}"
+        "${sprint_ffi_lib}"
     DEPENDS
         "${CMAKE_CURRENT_LIST_FILE}"
         "${sprint_runner_manifest}"
         "${CMAKE_CURRENT_SOURCE_DIR}/runner/Cargo.lock"
+        "${CMAKE_CURRENT_SOURCE_DIR}/runner/src/lib.rs"
         "${CMAKE_CURRENT_SOURCE_DIR}/runner/src/main.rs"
-    COMMENT "Building nexus-game-sprint Starlark runner (release, offline, locked)"
+    COMMENT "Building nexus-game-sprint Starlark runner + staticlib (release, offline, locked)"
     VERBATIM
 )
-add_custom_target(game_sprint_runner ALL DEPENDS "${sprint_runner_bin}")
+add_custom_target(game_sprint_runner ALL DEPENDS "${sprint_runner_bin}" "${sprint_ffi_lib}")
+
+add_library(nexus_game_sprint_ffi_static STATIC IMPORTED GLOBAL)
+set_target_properties(nexus_game_sprint_ffi_static PROPERTIES IMPORTED_LOCATION "${sprint_ffi_lib}")
+add_dependencies(nexus_game_sprint_ffi_static game_sprint_runner)
+
+set(sprint_sys_libs)
+if(APPLE)
+    list(APPEND sprint_sys_libs "-framework Security" "-framework CoreFoundation" iconv pthread)
+elseif(WIN32)
+    list(APPEND sprint_sys_libs bcrypt ntdll userenv ws2_32 advapi32 synchronization)
+else()
+    list(APPEND sprint_sys_libs dl pthread m)
+endif()
 
 if(NEXUS_SPRINT_TESTS OR NEXUS_SPRINT_MODELS)
     enable_testing()
@@ -73,6 +115,22 @@ if(NEXUS_SPRINT_TESTS)
     add_test(NAME game_sprint_reload_bench
              COMMAND "${sprint_runner_bin}" --root "${sprint_repo_root}" bench 25)
     set_tests_properties(game_sprint_reload_bench PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+
+    add_executable(nexus_sprint_torture_fuzz tests/sprint_torture_fuzz.cpp)
+    target_include_directories(nexus_sprint_torture_fuzz PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(nexus_sprint_torture_fuzz PRIVATE ${sprint_cxx_warnings})
+    target_compile_definitions(nexus_sprint_torture_fuzz PRIVATE NEXUS_SPRINT_REPO_ROOT="${sprint_repo_root}")
+    target_link_libraries(nexus_sprint_torture_fuzz PRIVATE nexus_game_sprint_ffi_static ${sprint_sys_libs})
+    add_test(NAME game_sprint_cpp_torture_dst COMMAND nexus_sprint_torture_fuzz)
+    set_tests_properties(game_sprint_cpp_torture_dst PROPERTIES TIMEOUT 120)
+
+    add_executable(nexus_sprint_hotpath_bench tests/sprint_hotpath_bench.cpp)
+    target_include_directories(nexus_sprint_hotpath_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(nexus_sprint_hotpath_bench PRIVATE ${sprint_cxx_warnings})
+    target_compile_definitions(nexus_sprint_hotpath_bench PRIVATE NEXUS_SPRINT_REPO_ROOT="${sprint_repo_root}")
+    target_link_libraries(nexus_sprint_hotpath_bench PRIVATE nexus_game_sprint_ffi_static ${sprint_sys_libs})
+    add_test(NAME game_sprint_cpp_hotpath_bench COMMAND nexus_sprint_hotpath_bench)
+    set_tests_properties(game_sprint_cpp_hotpath_bench PROPERTIES TIMEOUT 120)
 endif()
 
 if(NEXUS_SPRINT_MODELS)
