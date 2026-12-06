@@ -146,3 +146,21 @@ foreach(seed 1 2 3)
 endforeach()
 core_tlc(core_tlc_interface_trace_faulty CoreInterfaceTrace CoreInterfaceTrace.cfg invariant PROPERTY Matches
          WALK core_interface_walk DATA CoreInterfaceTraceData SEED 1 STEPS 10 FAULTY rescueleak)
+
+# Application supervisor (CoreSupervisor.tla, layer 7).
+core_tlc(core_tlc_supervisor CoreSupervisor CoreSupervisor.cfg pass)
+core_tlc(core_tlc_supervisor_earlygood CoreSupervisor witnesses/WSupervisorEarlygood.cfg invariant PROPERTY LastGoodPromoted)
+core_tlc(core_tlc_supervisor_noswitchframe CoreSupervisor witnesses/WSupervisorNoswitchframe.cfg invariant PROPERTY SurfaceBeforePresent)
+core_tlc(core_tlc_supervisor_noshun CoreSupervisor witnesses/WSupervisorNoshun.cfg invariant PROPERTY FailedBuildsShunned)
+core_tlc(core_tlc_supervisor_badversion CoreSupervisor witnesses/WSupervisorBadversion.cfg invariant PROPERTY ActiveVersionCompat)
+core_tlc(core_tlc_supervisor_noheartbeatrollback CoreSupervisor witnesses/WSupervisorNoheartbeatrollback.cfg temporal PROPERTY ProbationSettles)
+core_tlc(core_tlc_supervisor_norescue CoreSupervisor witnesses/WSupervisorNorescue.cfg invariant PROPERTY RescueBounds)
+core_tlc(core_tlc_supervisor_noplacesync CoreSupervisor witnesses/WSupervisorNoplacesync.cfg invariant PROPERTY PlacedValid)
+core_tlc(core_tlc_supervisor_killnoreap CoreSupervisor witnesses/WSupervisorKillnoreap.cfg invariant PROPERTY ShunnedNotAlive)
+core_tlc(core_tlc_supervisor_clobberunreadable CoreSupervisor witnesses/WSupervisorClobberUnreadable.cfg invariant PROPERTY NoClobberUnreadable)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_supervisor_trace_${seed} CoreSupervisorTrace CoreSupervisorTrace.cfg pass
+             WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED ${seed} STEPS 250)
+endforeach()
+core_tlc(core_tlc_supervisor_trace_faulty CoreSupervisorTrace CoreSupervisorTrace.cfg invariant PROPERTY Matches
+         WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED 1 STEPS 1 FAULTY earlygood)
