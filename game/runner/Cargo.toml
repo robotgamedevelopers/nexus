@@ -5,6 +5,11 @@ edition = "2024"
 publish = false
 license = "AGPL-3.0-only"
 
+[lib]
+name = "nexus_game_ffi"
+path = "src/lib.rs"
+crate-type = ["staticlib", "rlib"]
+
 [[bin]]
 name = "nexus-game"
 path = "src/main.rs"

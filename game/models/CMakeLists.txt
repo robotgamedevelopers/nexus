@@ -43,6 +43,8 @@ game_tlc(game_tlc_wrong_owner GamePolicyBus witnesses/WGameWrongOwnerKey.cfg inv
 game_tlc(game_tlc_roadmap_prose GamePolicyBus witnesses/WGameRoadmapProseEdit.cfg invariant PROPERTY RoadmapProseIntact)
 game_tlc(game_tlc_quiet_peer GamePolicyBus witnesses/WGameQuietPeerLeak.cfg invariant PROPERTY QuietPeerTurn)
 game_tlc(game_tlc_cairn_overwrite GamePolicyBus witnesses/WGameCairnOverwrite.cfg invariant PROPERTY CairnAppendImmutable)
+game_tlc(game_tlc_secrets_set GamePolicyBus witnesses/WGameSecretsSetLeak.cfg invariant PROPERTY SecretsSetSafe)
+game_tlc(game_tlc_session_focus GamePolicyBus witnesses/WGameSessionStealFocus.cfg invariant PROPERTY SessionOpenSafe)
 
 foreach(seed 1 2 3)
     game_tlc(game_tlc_trace_${seed} GamePolicyBusTrace GamePolicyBusTrace.cfg pass

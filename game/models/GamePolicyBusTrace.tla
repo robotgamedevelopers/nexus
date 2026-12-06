@@ -1,8 +1,4 @@
 ------------------------- MODULE GamePolicyBusTrace -------------------------
-(***************************************************************************)
-(* Trace validation: TLC checks that one run of the real Starlark S2+S4    *)
-(* functions via starlark-rust (nexus-game trace) satisfies GamePolicyBus. *)
-(***************************************************************************)
 EXTENDS GamePolicyBus, GamePolicyBusTraceData, TLC
 
 VARIABLE cursor
@@ -14,6 +10,8 @@ Step(r) ==
       [] r.op = "roadmap_render" -> RoadmapRender
       [] r.op = "peer_turn"      -> PeerTurn(TRUE, FALSE, FALSE)
       [] r.op = "cairn_append"   -> CairnAppend(r.entryDiff)
+      [] r.op = "secrets_set"    -> SecretsSet(TRUE, TRUE)
+      [] r.op = "session_open"   -> SessionOpen(FALSE, TRUE)
       [] OTHER                   -> FALSE
 
 TraceInit == Init /\ cursor = 1
@@ -35,4 +33,6 @@ Matches == LET r == Trace[cursor] IN
     /\ ~proseMutated
     /\ ~quietPeerLeaked
     /\ ~cairnOverwritten
+    /\ ~rawSecretLeaked
+    /\ ~sessionFocusStolen
 =============================================================================

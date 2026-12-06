@@ -80,6 +80,24 @@ def resolve_credentials(ask, config = {}):
             return _fail_msg("v2-secrets-exec-scope: nexus_secrets exec requires non-child admin seat; use brokered tools")
         return _ok_msg([], domain, secret = "*", service = "secrets.exec")
 
+    if op == "secrets.set":
+        if is_child:
+            return _fail_msg("R241: child subagents cannot open interactive vault secret prompt")
+        acct = ask.get("account", "").lower() if ask.get("account", "") else owner
+        if not _valid_ai(acct):
+            return _fail_msg("R241: invalid bound account '" + acct + "'")
+        if not _valid_ai(target) or len(target) > 128:
+            return _fail_msg("R241: invalid secret key name '" + target + "'")
+        for bad_k in ["value", "secret", "secret_value", "plaintext", "password", "token"]:
+            if bad_k in ask and ask[bad_k] != None and ask[bad_k] != "":
+                return _fail_msg("R241: raw secret bytes must never pass through AI tool arguments")
+        res = _ok_msg([], domain, service = "secrets.set")
+        res["vault_path"] = "vault/" + ai + "/" + acct
+        res["key_name"] = target
+        res["interactive_masked"] = True
+        res["allowed_outcomes"] = ["stored", "cancelled", "refused"]
+        return res
+
     if op == "ssh":
         robot_key = "ID_" + ai_tag
         mas_key = "ID_" + ai_tag + "_MAS"
@@ -144,3 +162,12 @@ def test_credentials_policy():
     s2 = resolve_credentials({"ai": "muse", "owner": "patrick", "op": "mail", "requested_ai": "emma"})
     if s1["secret"] != "BSKY_EMMA" or s2["outcome"] != "refused":
         fail("service credential isolation failed")
+
+    # R241 secrets.set live masked vault prompt binding & child/raw-secret refusal
+    p_ok = resolve_credentials({"ai": "emma", "owner": "glenn", "account": "glenn", "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY"})
+    p_ch = resolve_credentials({"ai": "emma", "owner": "glenn", "is_child": True, "op": "secrets.set", "target": "OPENAI_API_KEY"})
+    p_raw = resolve_credentials({"ai": "emma", "owner": "glenn", "is_child": False, "op": "secrets.set", "target": "OPENAI_API_KEY", "value": "sk-secret"})
+    if p_ok["outcome"] != "allowed" or p_ok["vault_path"] != "vault/emma/glenn" or not p_ok["interactive_masked"]:
+        fail("R241 secrets.set should bind live masked prompt to vault/emma/glenn")
+    if p_ch["outcome"] != "refused" or p_raw["outcome"] != "refused":
+        fail("R241 secrets.set must refuse child subagent and raw secret values")

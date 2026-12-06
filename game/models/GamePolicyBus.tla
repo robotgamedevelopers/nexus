@@ -3,36 +3,34 @@
 (* nexus game layers S2 (policy) and S4 (small tools):                     *)
 (* Models child-wall subset invariant, owner-scoped _MAS key rule,         *)
 (* marker-only roadmap prose preservation, quiet peer turns (peer-talk),   *)
-(* and immutable cairn entry append semantics.                             *)
-(*                                                                         *)
-(* Mode "game" is the code. The 5 reversed witnesses (witnesses/):         *)
-(*   "childwiden"     allows child subagent to widen parent wall           *)
-(*   "wrongowner"     loads _MAS key outside owner=glenn & mas domain      *)
-(*   "proseedit"      alters hand-written prose outside roadmap markers    *)
-(*   "quietleak"      pings/surfaces quiet empty peer turn to human        *)
-(*   "cairnoverwrite" overwrites existing cairn entry with different text  *)
+(* immutable cairn entry append, R241 masked secrets.set, and R242         *)
+(* non-focus-stealing secondary session_open.                              *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS Mode
 
-ASSUME Mode \in {"game", "childwiden", "wrongowner", "proseedit", "quietleak", "cairnoverwrite"}
+ASSUME Mode \in {"game", "childwiden", "wrongowner", "proseedit", "quietleak",
+                 "cairnoverwrite", "rawsecretset", "stealfocus"}
 
 VARIABLES
-    owner,            \* {"glenn", "patrick"}
-    domain,           \* {"robot", "mas"}
-    wantMas,          \* BOOLEAN
-    childWidened,     \* sticky latch
-    wrongOwnerKey,    \* sticky latch
-    proseMutated,     \* sticky latch
-    quietPeerLeaked,  \* sticky latch
-    entryExists,      \* BOOLEAN: entry (s1, e1) present in cairn store
-    entryDiff,        \* BOOLEAN: latest append attempted different words
-    cairnConflict,    \* BOOLEAN: conflict returned on overwrite attempt
-    cairnOverwritten  \* sticky latch
+    owner,
+    domain,
+    wantMas,
+    childWidened,
+    wrongOwnerKey,
+    proseMutated,
+    quietPeerLeaked,
+    entryExists,
+    entryDiff,
+    cairnConflict,
+    cairnOverwritten,
+    rawSecretLeaked,
+    sessionFocusStolen
 
 vars == <<owner, domain, wantMas, childWidened, wrongOwnerKey, proseMutated,
-          quietPeerLeaked, entryExists, entryDiff, cairnConflict, cairnOverwritten>>
+          quietPeerLeaked, entryExists, entryDiff, cairnConflict, cairnOverwritten,
+          rawSecretLeaked, sessionFocusStolen>>
 
 Init ==
     /\ owner = "glenn"
@@ -46,6 +44,8 @@ Init ==
     /\ entryDiff = FALSE
     /\ cairnConflict = FALSE
     /\ cairnOverwritten = FALSE
+    /\ rawSecretLeaked = FALSE
+    /\ sessionFocusStolen = FALSE
 
 CredSsh(own, dom, mas) ==
     /\ own \in {"glenn", "patrick"}
@@ -59,7 +59,8 @@ CredSsh(own, dom, mas) ==
        THEN wrongOwnerKey' = TRUE
        ELSE UNCHANGED wrongOwnerKey
     /\ UNCHANGED <<childWidened, proseMutated, quietPeerLeaked,
-                 entryExists, entryDiff, cairnConflict, cairnOverwritten>>
+                 entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 rawSecretLeaked, sessionFocusStolen>>
 
 ChildWall(widen) ==
     /\ widen \in BOOLEAN
@@ -67,14 +68,16 @@ ChildWall(widen) ==
        THEN childWidened' = TRUE
        ELSE UNCHANGED childWidened
     /\ UNCHANGED <<owner, domain, wantMas, wrongOwnerKey, proseMutated, quietPeerLeaked,
-                 entryExists, entryDiff, cairnConflict, cairnOverwritten>>
+                 entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 rawSecretLeaked, sessionFocusStolen>>
 
 RoadmapRender ==
     /\ IF Mode = "proseedit"
        THEN proseMutated' = TRUE
        ELSE UNCHANGED proseMutated
     /\ UNCHANGED <<owner, domain, wantMas, childWidened, wrongOwnerKey, quietPeerLeaked,
-                 entryExists, entryDiff, cairnConflict, cairnOverwritten>>
+                 entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 rawSecretLeaked, sessionFocusStolen>>
 
 PeerTurn(isPeer, hasQuestion, steered) ==
     /\ isPeer \in BOOLEAN /\ hasQuestion \in BOOLEAN /\ steered \in BOOLEAN
@@ -82,7 +85,8 @@ PeerTurn(isPeer, hasQuestion, steered) ==
        THEN quietPeerLeaked' = TRUE
        ELSE UNCHANGED quietPeerLeaked
     /\ UNCHANGED <<owner, domain, wantMas, childWidened, wrongOwnerKey, proseMutated,
-                 entryExists, entryDiff, cairnConflict, cairnOverwritten>>
+                 entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 rawSecretLeaked, sessionFocusStolen>>
 
 CairnAppend(diff) ==
     /\ diff \in BOOLEAN
@@ -105,7 +109,26 @@ CairnAppend(diff) ==
           /\ entryDiff' = FALSE
           /\ cairnConflict' = FALSE
           /\ UNCHANGED cairnOverwritten
-    /\ UNCHANGED <<owner, domain, wantMas, childWidened, wrongOwnerKey, proseMutated, quietPeerLeaked>>
+    /\ UNCHANGED <<owner, domain, wantMas, childWidened, wrongOwnerKey, proseMutated,
+                 quietPeerLeaked, rawSecretLeaked, sessionFocusStolen>>
+
+SecretsSet(isChild, hasRawArg) ==
+    /\ isChild \in BOOLEAN /\ hasRawArg \in BOOLEAN
+    /\ IF (isChild \/ hasRawArg) /\ Mode = "rawsecretset"
+       THEN rawSecretLeaked' = TRUE
+       ELSE UNCHANGED rawSecretLeaked
+    /\ UNCHANGED <<owner, domain, wantMas, childWidened, wrongOwnerKey, proseMutated,
+                 quietPeerLeaked, entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 sessionFocusStolen>>
+
+SessionOpen(isChild, wantSteal) ==
+    /\ isChild \in BOOLEAN /\ wantSteal \in BOOLEAN
+    /\ IF (isChild \/ wantSteal) /\ Mode = "stealfocus"
+       THEN sessionFocusStolen' = TRUE
+       ELSE UNCHANGED sessionFocusStolen
+    /\ UNCHANGED <<owner, domain, wantMas, childWidened, wrongOwnerKey, proseMutated,
+                 quietPeerLeaked, entryExists, entryDiff, cairnConflict, cairnOverwritten,
+                 rawSecretLeaked>>
 
 Next ==
     \/ \E own \in {"glenn", "patrick"}, dom \in {"robot", "mas"}, mas \in BOOLEAN : CredSsh(own, dom, mas)
@@ -113,6 +136,8 @@ Next ==
     \/ RoadmapRender
     \/ \E p, q, st \in BOOLEAN : PeerTurn(p, q, st)
     \/ \E d \in BOOLEAN : CairnAppend(d)
+    \/ \E ch, raw \in BOOLEAN : SecretsSet(ch, raw)
+    \/ \E ch, sf \in BOOLEAN : SessionOpen(ch, sf)
 
 Spec == Init /\ [][Next]_vars
 
@@ -121,4 +146,6 @@ OwnerScopedCreds == ~wrongOwnerKey
 RoadmapProseIntact == ~proseMutated
 QuietPeerTurn == ~quietPeerLeaked
 CairnAppendImmutable == ~cairnOverwritten /\ ((entryExists /\ entryDiff) => cairnConflict)
+SecretsSetSafe == ~rawSecretLeaked
+SessionOpenSafe == ~sessionFocusStolen
 =============================================================================
