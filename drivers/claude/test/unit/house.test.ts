@@ -19,8 +19,8 @@ import {line, settle, started, type TestHost} from './host.js';
 import {makeSource} from './source-fixture.js';
 import {result} from '../fake-harness.js';
 
-const kNames = ['nexus_source', 'nexus_rough_edge', 'nexus_asked', 'nexus_ui'];
-const kServer = {kind: 'server', features: ['native-bus', 'house', 'ui'], source: '/b/source', build: '3f2a1b9c', version: '0.2.17'};
+const kNames = ['nexus_source', 'nexus_rough_edge', 'nexus_asked', 'nexus_ui', 'nexus_version'];
+const kServer = {kind: 'server', features: ['native-bus', 'house', 'ui', 'version'], source: '/b/source', build: '3f2a1b9c', version: '0.2.17'};
 
 function house(start: HarnessStart): HouseBinding {
     assert.ok(start.house);
@@ -53,7 +53,7 @@ void test('the house tools are offered only once the server line names them', as
         assert.deepEqual(await mcp.offered(), []);
         driver.feed(line(kServer));
         await settle();
-        assert.deepEqual(await mcp.offered(), ['nexus_asked', 'nexus_rough_edge', 'nexus_source', 'nexus_ui']);
+        assert.deepEqual(await mcp.offered(), ['nexus_asked', 'nexus_rough_edge', 'nexus_source', 'nexus_ui', 'nexus_version']);
         assert.ok(mcp.changed() > 0, 'Claude is told its tool list changed');
     } finally {
         await mcp.close();
@@ -64,6 +64,7 @@ void test('the house tools are offered only once the server line names them', as
         [{kind: 'server', features: ['house']}, ['nexus_asked', 'nexus_rough_edge']],
         // nexus_ui (docs/ui-configuration.md): offered when the server names "ui", whatever else it keeps.
         [{kind: 'server', features: ['ui']}, ['nexus_ui']],
+        [{kind: 'server', features: ['version']}, ['nexus_version']],
     ] as const) {
         const other = await started();
         other.driver.feed(line(server));
@@ -106,6 +107,7 @@ void test('a house call writes one house line naming the last turn and a nonce, 
             ['nexus_ui', {action: 'set', key: 'ui_colors.clock_ink', value: '"#ffcc00"', who: 'sam'},
                 {action: 'ui', verb: 'set', key: 'ui_colors.clock_ink', value: '"#ffcc00"', who: 'sam'}],
             ['nexus_ui', {action: 'undo', who: 'sam'}, {action: 'ui', verb: 'undo', who: 'sam'}],
+            ['nexus_version', {}, {action: 'version'}],
         ] as const) {
             const pending = mcp.client.callTool({name, arguments: args});
             await settle();
@@ -148,6 +150,8 @@ void test('a house call is refused before any turn and on a server without house
     // nexus_ui on a server that did not name "ui" (a program with no window): refused, nothing written.
     const noUi = await house(other.host.harness.start).call({action: 'ui', verb: 'show'});
     assert.match(noUi.error, /does not offer nexus_ui/u);
+    const noVersion = await house(other.host.harness.start).call({action: 'version'});
+    assert.match(noVersion.error, /does not offer nexus_version/u);
     assert.equal(houseLine(other.host), undefined);
 });
 
@@ -170,6 +174,7 @@ void test('sizes and fields are checked before anything is sent', async () => {
         ['nexus_ui', {action: 'set', key: 'x'.repeat(257)}, 'key is 257 bytes; at most 256.'],
         ['nexus_ui', {action: 'set', key: 'a', value: 3}, 'value is text.'],
         ['nexus_ui', {action: 'show', ai: 'other'}, 'Unknown field "ai".'],
+        ['nexus_version', {ai: 'other'}, 'Unknown field "ai".'],
     ];
     for (const [name, args, why] of cases) assert.equal(houseFields(name, args), why, why);
     assert.deepEqual(houseFields('nexus_asked', {action: 'answer', round: '2026-12-08-2', love: 'nearly'}),
@@ -195,7 +200,7 @@ void test('sizes and fields are checked before anything is sent', async () => {
 
 void test('the server line names the source by an absolute path, and its build and version as text', () => {
     const decode = (m: object) => decodeServerLine(Buffer.from(JSON.stringify(m)));
-    assert.deepEqual(decode(kServer), {message: {kind: 'server', features: ['native-bus', 'house', 'ui'], source: '/b/source',
+    assert.deepEqual(decode(kServer), {message: {kind: 'server', features: ['native-bus', 'house', 'ui', 'version'], source: '/b/source',
         build: '3f2a1b9c', version: '0.2.17'}});
     for (const bad of [{source: 'b/source'}, {source: ''}, {source: 3}, {source: '/s', build: 3},
         {source: '/s', version: ['0']}, {build: '3f2a'}]) {

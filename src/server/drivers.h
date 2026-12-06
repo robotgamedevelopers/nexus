@@ -193,6 +193,8 @@ public:
         // "ui", answered with the layer's answer or why not. Empty: no driver is told "ui" and every such line is
         // refused.
         std::function<driver::BusResult(const std::string& ai, const driver::House&)> ui{};
+        // nexus_version: a `house` line with action "version", answered with the server and client build versions.
+        std::function<driver::BusResult(const driver::House&)> version{};
         // The running build's source folder, its hash and Nexus's version (house::Source): each driver is told them,
         // and serves nexus_source from the folder. Empty: no source.
         std::string source{};
@@ -607,6 +609,7 @@ private:
         std::function<std::string(std::string* why)> finish;
     };
     std::vector<FileJob> fileJobs_;
+    std::uint64_t nextNoteStage_ = 0;
     void startFileJob(sync::SessionId id, const std::string& nonce, std::function<void()> work,
                       std::shared_ptr<std::atomic<bool>> done, std::function<std::string(std::string*)> finish);
     void serveFileJobs(Millis now);

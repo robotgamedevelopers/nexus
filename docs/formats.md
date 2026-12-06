@@ -189,11 +189,13 @@ bytes crafted as many tiny elements load into ten times or more, and those are w
 
 ### Agreeing on a format when the window connects: the Hello
 
-A Hello (`schema/Nexus.schema`) is three numbers: `proto`, the protocol an end speaks (its state format, 6 today);
+A Hello (`schema/Nexus.schema`) carries three numbers and an optional version string: `proto`, the protocol an end
+speaks (its state format, 6 today);
 `min_peer`, the oldest protocol of the other end it still works with (a window of this build: 6, the first whose server
-carries out all it sends; a server: 6, `kMinPeer`, since 2026-12-01; 1 before); and `schema`, schema's build version of `schema/Nexus.schema` as
+carries out all it sends; a server: 6, `kMinPeer`, since 2026-12-01; 1 before); `schema`, schema's build version of `schema/Nexus.schema` as
 that end was built from it (`sync::kSchemaBuild`, the generated `nexuswire::BuildVersion`; absent, 0, from an end
-before it). It travels as lowercase hex of its table bytes, so a later version can add to it like any table.
+before it); and `version`, the nexus build version string (`NEXUS_VERSION`, absent from ends before 1.0.27; older readers
+skip and count it, and newer readers treat absence as empty). It travels as lowercase hex of its table bytes, so a later version can add to it like any table.
 
 The build version is schema's own version of the tables (its VERSIONING.md: one digest that any table edit moves),
 and it is what each end names; but schema's table wire is versioned by name, not by number. Its build versions carry

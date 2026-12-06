@@ -101,6 +101,7 @@ Bytes helloBytes() {
     HelloBuilder b;
     b.GetRoot()->proto = 3;
     b.GetRoot()->min_peer = 2;
+    setText(b.main, b.GetRoot()->version, "1.0.27");
     return saved(b, [](const HelloBuilder& x) { return HelloMeasure(x); },
         [](const HelloBuilder& x, std::uint8_t* out, int64_t n) { return HelloSave(x, out, n); });
 }
@@ -276,6 +277,7 @@ void roundtripHello() {
     if (h != nullptr) {
         CHECK(h->proto == 3);
         CHECK(h->min_peer == 2);
+        CHECK(textOf(h->version) == "1.0.27");
     }
 }
 

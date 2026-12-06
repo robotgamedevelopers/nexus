@@ -780,6 +780,7 @@ void FrameHost::pollLink() {
         if (s.phase == sync::LinkPhase::Connected) {
             secrets.prompt.received(s.sessions.requests());
         } else {
+            secrets.closeVault();
             secrets.prompt.lost();
         }
     }
@@ -2310,8 +2311,12 @@ void FrameHost::pollBackground() {
         if (!target) signIn.activeAccount->clear();
         else if (*signIn.activeAccount != *target) *signIn.activeAccount = *target;
     }
-    if (view->lockScreen && !signIn.locked) signIn.lock();
-    else if (!view->lockScreen) signIn.unlock();
+    if (view->lockScreen) {
+        if (!signIn.locked) signIn.lock();
+        secrets.lock();
+    } else {
+        signIn.unlock();
+    }
     signIn.step();
     if (!signIn.problem.empty()) {
         const auto owner = signIn.claimSessions.find(signIn.problemAccount);

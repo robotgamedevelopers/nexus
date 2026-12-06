@@ -48,9 +48,11 @@
 #include "pr/app_android.h"
 #include "pr/app_device.h"
 #include "pr/app_select.h"
+#include "pr/compress_select.h"
 #include "pr/draw_select.h"
 #include "pr/font_set.h"
 #include "pr/gpu_select.h"
+#include "pr/image_select.h"
 #include "pr/kit.h"
 #include "pr/kit_theme.h"
 #include "pr/studio_app.h"
@@ -111,7 +113,7 @@ struct SystemUi {
     android::ImeSession ime;        // the input method's editing session
     JavaVM* vm = nullptr;           // for the window's thread to reach NexusActivity.textInput
     jclass activityClass = nullptr; // a global reference to NexusActivity
-    jmethodID textInput = nullptr;  // NexusActivity.textInput(boolean)
+    jmethodID textInput = nullptr;  // NexusActivity.textInput(boolean, boolean)
     jmethodID promptTapped = nullptr; // NexusActivity.promptTapped()
     jmethodID openUrl = nullptr;    // NexusActivity.openUrl(String)
 };
@@ -147,12 +149,13 @@ void JNICALL nativeImeStart(JNIEnv*, jclass) {
 }
 
 std::string utf8Of(JNIEnv* env, jstring s) {
-    std::string out;
-    if (s == nullptr) return out;
-    const char* chars = env->GetStringUTFChars(s, nullptr);
-    if (chars == nullptr) return out;
-    out = chars;
-    env->ReleaseStringUTFChars(s, chars);
+    if (s == nullptr) return {};
+    const jsize length = env->GetStringLength(s);
+    if (length <= 0) return {};
+    const jchar* chars = env->GetStringChars(s, nullptr);
+    if (chars == nullptr) return {};
+    std::string out = android::utf8FromUtf16(chars, std::size_t(length));
+    env->ReleaseStringChars(s, chars);
     return out;
 }
 
@@ -204,7 +207,7 @@ jboolean JNICALL nativeKeyText(JNIEnv*, jclass, jint unicode, jboolean control, 
 
 // The window's text input changed (pr/app_android.h PrAppAndroidTextInputFn), on its thread: the activity puts the soft
 // keyboard up or down (NexusActivity.textInput), on its own thread.
-void textInputChanged(void*, bool editing, PrAppTextInputKind, PrRect) {
+void textInputChanged(void*, bool editing, PrAppTextInputKind kind, PrRect) {
     SystemUi& ui = systemUi();
     if (ui.vm == nullptr || ui.activityClass == nullptr || ui.textInput == nullptr) return;
     JNIEnv* env = nullptr;
@@ -213,7 +216,8 @@ void textInputChanged(void*, bool editing, PrAppTextInputKind, PrRect) {
         std::fprintf(stderr, "nexus: the window's thread could not reach Java: the soft keyboard stays as it is\n");
         return;
     }
-    env->CallStaticVoidMethod(ui.activityClass, ui.textInput, editing ? JNI_TRUE : JNI_FALSE);
+    const jboolean password = kind == PrAppTextInputKind_Password ? JNI_TRUE : JNI_FALSE;
+    env->CallStaticVoidMethod(ui.activityClass, ui.textInput, editing ? JNI_TRUE : JNI_FALSE, password);
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
@@ -270,9 +274,8 @@ bool openUrl(const std::string& url) {
         env->ExceptionClear();
         return false;
     }
-    // A web link is ASCII (UrlOpener drops every other scheme, and a URL's other bytes are percent-encoded), so its
-    // bytes are modified UTF-8 as they are.
-    jstring link = env->NewStringUTF(url.c_str());
+    const std::vector<uint16_t> utf16 = android::utf16FromUtf8(url);
+    jstring link = env->NewString(utf16.data(), jsize(utf16.size()));
     const jboolean took = link != nullptr ? env->CallStaticBooleanMethod(activityClass, method, link) : JNI_FALSE;
     if (env->ExceptionCheck()) env->ExceptionClear();
     env->PopLocalFrame(nullptr);
@@ -363,51 +366,59 @@ bool intentExtras(ANativeActivity* activity, std::vector<android::Extra>* out, s
     };
     if (ok) {
         jclass activityClass = env->GetObjectClass(activity->clazz);
-        jmethodID getIntent = env->GetMethodID(activityClass, "getIntent", "()Landroid/content/Intent;");
-        jobject intent = getIntent != nullptr ? env->CallObjectMethod(activity->clazz, getIntent) : nullptr;
-        ok = !threw("Activity.getIntent") && getIntent != nullptr;
-        jobject bundle = nullptr;
-        if (ok && intent != nullptr) {
-            jclass intentClass = env->GetObjectClass(intent);
-            jmethodID getExtras = env->GetMethodID(intentClass, "getExtras", "()Landroid/os/Bundle;");
-            bundle = getExtras != nullptr ? env->CallObjectMethod(intent, getExtras) : nullptr;
-            ok = !threw("Intent.getExtras") && getExtras != nullptr;
-        }
-        if (ok && bundle != nullptr) {
-            jclass bundleClass = env->GetObjectClass(bundle);
-            jclass setClass = env->FindClass("java/util/Set");
-            jclass stringClass = env->FindClass("java/lang/String");
-            jmethodID keySet = env->GetMethodID(bundleClass, "keySet", "()Ljava/util/Set;");
-            jmethodID get = env->GetMethodID(bundleClass, "get", "(Ljava/lang/String;)Ljava/lang/Object;");
-            jmethodID toArray = env->GetMethodID(setClass, "toArray", "()[Ljava/lang/Object;");
-            jmethodID valueOf = env->GetStaticMethodID(stringClass, "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;");
-            ok = !threw("looking up Bundle's methods") && keySet && get && toArray && valueOf;
-            jobjectArray keys = nullptr;
+        // Only honor Intent launch extras (server-command, server, ssh-port, state, lost) in debuggable builds.
+        jmethodID getAppInfo = env->GetMethodID(activityClass, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
+        jobject appInfo = getAppInfo != nullptr ? env->CallObjectMethod(activity->clazz, getAppInfo) : nullptr;
+        ok = !threw("Context.getApplicationInfo") && getAppInfo != nullptr;
+        bool debuggable = false;
+        if (ok && appInfo != nullptr) {
+            jclass appInfoClass = env->GetObjectClass(appInfo);
+            jfieldID flagsField = env->GetFieldID(appInfoClass, "flags", "I");
+            jfieldID flagDebuggableField = env->GetStaticFieldID(appInfoClass, "FLAG_DEBUGGABLE", "I");
+            ok = !threw("ApplicationInfo.flags") && flagsField != nullptr && flagDebuggableField != nullptr;
             if (ok) {
-                jobject set = env->CallObjectMethod(bundle, keySet);
-                keys = set != nullptr ? static_cast<jobjectArray>(env->CallObjectMethod(set, toArray)) : nullptr;
-                ok = !threw("Bundle.keySet");
+                const jint flags = env->GetIntField(appInfo, flagsField);
+                const jint flagDebuggable = env->GetStaticIntField(appInfoClass, flagDebuggableField);
+                debuggable = (flags & flagDebuggable) != 0;
             }
-            const jsize count = ok && keys != nullptr ? env->GetArrayLength(keys) : 0;
-            const auto text = [&](jstring s) {
-                std::string t;
-                if (s == nullptr) return t;
-                const char* chars = env->GetStringUTFChars(s, nullptr);
-                if (chars != nullptr) {
-                    t = chars;
-                    env->ReleaseStringUTFChars(s, chars);
+        }
+        if (ok && debuggable) {
+            jmethodID getIntent = env->GetMethodID(activityClass, "getIntent", "()Landroid/content/Intent;");
+            jobject intent = getIntent != nullptr ? env->CallObjectMethod(activity->clazz, getIntent) : nullptr;
+            ok = !threw("Activity.getIntent") && getIntent != nullptr;
+            jobject bundle = nullptr;
+            if (ok && intent != nullptr) {
+                jclass intentClass = env->GetObjectClass(intent);
+                jmethodID getExtras = env->GetMethodID(intentClass, "getExtras", "()Landroid/os/Bundle;");
+                bundle = getExtras != nullptr ? env->CallObjectMethod(intent, getExtras) : nullptr;
+                ok = !threw("Intent.getExtras") && getExtras != nullptr;
+            }
+            if (ok && bundle != nullptr) {
+                jclass bundleClass = env->GetObjectClass(bundle);
+                jclass setClass = env->FindClass("java/util/Set");
+                jclass stringClass = env->FindClass("java/lang/String");
+                jmethodID keySet = env->GetMethodID(bundleClass, "keySet", "()Ljava/util/Set;");
+                jmethodID get = env->GetMethodID(bundleClass, "get", "(Ljava/lang/String;)Ljava/lang/Object;");
+                jmethodID toArray = env->GetMethodID(setClass, "toArray", "()[Ljava/lang/Object;");
+                jmethodID valueOf = env->GetStaticMethodID(stringClass, "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;");
+                ok = !threw("looking up Bundle's methods") && keySet && get && toArray && valueOf;
+                jobjectArray keys = nullptr;
+                if (ok) {
+                    jobject set = env->CallObjectMethod(bundle, keySet);
+                    keys = set != nullptr ? static_cast<jobjectArray>(env->CallObjectMethod(set, toArray)) : nullptr;
+                    ok = !threw("Bundle.keySet");
                 }
-                return t;
-            };
-            for (jsize i = 0; ok && i < count; ++i) {
-                auto key = static_cast<jstring>(env->GetObjectArrayElement(keys, i));
-                jobject value = env->CallObjectMethod(bundle, get, key);
-                auto shown = static_cast<jstring>(env->CallStaticObjectMethod(stringClass, valueOf, value));
-                ok = !threw("Bundle.get");
-                if (ok) out->push_back({text(key), text(shown)});
-                env->DeleteLocalRef(key);
-                env->DeleteLocalRef(value);
-                env->DeleteLocalRef(shown);
+                const jsize count = ok && keys != nullptr ? env->GetArrayLength(keys) : 0;
+                for (jsize i = 0; ok && i < count; ++i) {
+                    auto key = static_cast<jstring>(env->GetObjectArrayElement(keys, i));
+                    jobject value = env->CallObjectMethod(bundle, get, key);
+                    auto shown = static_cast<jstring>(env->CallStaticObjectMethod(stringClass, valueOf, value));
+                    ok = !threw("Bundle.get");
+                    if (ok) out->push_back({utf8Of(env, key), utf8Of(env, shown)});
+                    env->DeleteLocalRef(key);
+                    env->DeleteLocalRef(value);
+                    env->DeleteLocalRef(shown);
+                }
             }
         }
         env->PopLocalFrame(nullptr);
@@ -650,11 +661,20 @@ void watchPromptTap(App& a, PrStudioWindow* window, const PrAppEvent& e) {
     bool inPrompt = false;
     if (e.kind == PrAppEventKind_PointerDown) {
         PrLayoutTree* tree = prUiTree(prStudioWindowUi(window));
-        const PrLayoutNode box = a.view.promptBox;
-        if (box != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, box)) {
+        const PrVec2 p = e.pointer.position;
+        const auto hit = [&](PrLayoutNode box) {
+            if (box == kPrLayoutNodeNone || !prLayoutNodeIsValid(tree, box)) return false;
             const PrRect r = prLayoutRectToPx(prLayoutNodeBounds(tree, box, PrLayoutCoordinates_Viewport));
-            const PrVec2 p = e.pointer.position;
-            inPrompt = p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+            return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+        };
+        inPrompt = hit(a.view.promptBox);
+        if (!inPrompt) {
+            for (const PrLayoutNode field : a.view.textFields) {
+                if (hit(field)) {
+                    inPrompt = true;
+                    break;
+                }
+            }
         }
     }
     if (a.promptTap.event(e, inPrompt)) promptTapped();
@@ -845,8 +865,13 @@ int run(const android::LaunchArgs& args, const android::AppDirs& dirs) {
     };
     PrAppOptions options = prAppOptionsDefault();
     options.windowModel = PrAppWindowModel_Single;
-    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .window = &window,
-        .lastWindow = PrStudioAppLastWindow_Stop, .event = appEvent, .context = &a};
+    const std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> glyphCompress(
+        prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
+    const std::unique_ptr<PrImageCodecSet, decltype(&prImageCodecSetDestroy)> glyphImages(
+        glyphCompress ? prImageCodecSetCreateDefault(glyphCompress.get()) : nullptr, prImageCodecSetDestroy);
+    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .compress = glyphCompress.get(),
+        .images = glyphImages.get(), .window = &window, .lastWindow = PrStudioAppLastWindow_Stop,
+        .event = appEvent, .context = &a};
     const PrStatus status = prStudioAppRun(&desc);
     if (status != PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));
@@ -923,10 +948,10 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
         std::lock_guard<std::mutex> hold(ui.lock);
         ui.vm = vm;
         ui.activityClass = static_cast<jclass>(env->NewGlobalRef(activity));
-        ui.textInput = env->GetStaticMethodID(activity, "textInput", "(Z)V");
+        ui.textInput = env->GetStaticMethodID(activity, "textInput", "(ZZ)V");
         if (ui.textInput == nullptr) {
             env->ExceptionClear();
-            __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity has no textInput(boolean): no soft keyboard");
+            __android_log_write(ANDROID_LOG_ERROR, kLogTag, "NexusActivity has no textInput(boolean, boolean): no soft keyboard");
         }
         ui.promptTapped = env->GetStaticMethodID(activity, "promptTapped", "()V");
         if (ui.promptTapped == nullptr) {

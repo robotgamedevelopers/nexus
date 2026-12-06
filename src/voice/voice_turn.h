@@ -76,6 +76,7 @@ public:
     std::vector<Act> spoken();                                           // the synthesizer finished an utterance
     void turnEnded(std::string_view aiName);                         // the AI waits for the person again
     std::vector<Act> setReply(Reply reply);                              // text or voice: set from where the person is (replyOn)
+    std::vector<Act> silence();                                          // app locked: stop listening/speaking and clear pending speech
 
     Phase phase() const { return phase_; }
     Permission permitted() const { return permission_; }

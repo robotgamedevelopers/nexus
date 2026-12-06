@@ -851,8 +851,11 @@ export class Driver {
     private async houseSend(generation: number, fields: HouseFields) {
         if (this.ended || generation !== this.generation)
             return {receipt: '', error: 'Use this from a live nexus session; this one has ended.'};
-        if (fields.action === 'ui' ? this.house.ui !== true : !this.house.house)
-            return {receipt: '', error: fields.action === 'ui' ? 'This nexus server does not offer nexus_ui (it has no window).' :
+        const offered = fields.action === 'version' ? this.house.versionTool === true
+            : fields.action === 'ui' ? this.house.ui === true : this.house.house;
+        if (!offered)
+            return {receipt: '', error: fields.action === 'version' ? 'This nexus server does not offer nexus_version.' :
+                fields.action === 'ui' ? 'This nexus server does not offer nexus_ui (it has no window).' :
                 'This nexus server does not keep rough edges or rounds.'};
         if (!this.ready || this.lastTurn === 0 || this.open?.stopping === true)
             return {receipt: '', error: 'Use this from a live nexus session, after its first prompt and not while it is being stopped.'};
@@ -1356,7 +1359,9 @@ export class Driver {
                     this.ledger = m.features.includes('ledger');
                     this.repeatWakes = m.features.includes('repeat-wakes');
                     this.secrets = m.features.includes('secrets');
-                    this.house = {house: m.features.includes('house'), ui: m.features.includes('ui'), ...(m.source !== undefined ? {source: m.source} : {}),
+                    this.house = {house: m.features.includes('house'), ui: m.features.includes('ui'),
+                        versionTool: m.features.includes('version'),
+                        ...(m.source !== undefined ? {source: m.source} : {}),
                         ...(m.build !== undefined ? {build: m.build} : {}), ...(m.version !== undefined ? {version: m.version} : {})};
                     this.houseChanged?.();
                     if (this.secrets || this.nativeBus) {

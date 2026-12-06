@@ -72,6 +72,7 @@ public:
 
     // The events. Each returns true when taken; one not taken changes nothing, unless it says why in a Notice.
     bool press(Ms now, bool micAllowed);    // the talk button goes down (or a tap while a reply is read: stop it)
+    bool recordFailed(const std::string& why); // microphone failed to start recording after press()
     bool release(Ms now);                   // the talk button comes up: the recording is sent when long enough
     bool transcript(std::uint64_t utterance, const std::string& text);
     bool transcriptFailed(std::uint64_t utterance, const std::string& why);
@@ -92,12 +93,13 @@ public:
     void unlock();
     bool tick(Ms now);                      // timeouts
     void setAis(std::vector<std::string> ais);
+    // Seeds unapplied prompt numbers and last target AI from a restored outbox across launches.
+    void restoreOutbox(const std::vector<Prompt>& outbox);
 
     Phase phase() const { return phase_; }
     const std::string& current() const { return current_; }    // the AI the last prompt went to
     std::uint64_t utterance() const { return utterance_; }      // the recording's number, from 1
     std::uint64_t heard() const { return heard_; }              // Transcribing: the recording whose words are awaited
-    const std::string& words() const { return words_; }         // Choosing and after: what was heard
     // The prompts made and not yet applied, oldest first; sending() the newest, 0 for none.
     const std::vector<std::uint64_t>& unapplied() const { return unapplied_; }
     std::uint64_t sending() const { return unapplied_.empty() ? 0 : unapplied_.back(); }

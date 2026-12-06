@@ -14,8 +14,9 @@
 namespace nexus::housekeeping {
 
 // The real Fs. `busy` are more paths in use (what a live session or job owns, from the server); every process this
-// user may look at counts too: its working directory, its open files and its program.
-std::unique_ptr<Fs> makePosixFs(std::vector<std::string> busy);
+// user may look at counts too: its working directory, its open files and its program. When `roots` is non-empty,
+// every filesystem lookup and deletion is anchored from the matching root without following symlinks below it.
+std::unique_ptr<Fs> makePosixFs(std::vector<std::string> busy, std::vector<std::string> roots = {});
 
 // The server policy's decide("housekeeping") (policy/rules/server/housekeeping.star): its context, and its answer read
 // into settings, then floored. An answer that is not an object, or a field of the wrong kind, is refused with why: the

@@ -103,10 +103,14 @@ void wire_version_schema_difference() {
     other.schema = 0;
     CHECK(schemaDifference(mine, other).empty());
     CHECK(schemaDifference(mine, Hello{5, 1, 0x1122334455667788ull}).empty());   // refused, not compatible
-    // The Hello as text carries the build version both ways.
+    // The Hello as text carries the build version and Nexus version both ways; pre-1.0.27 Hellos keep version empty.
+    CHECK(!kWindowHello.version.empty() && kWindowHello.version == kHello.version);
     Hello read;
     std::string why;
     CHECK(readHello(helloText(kWindowHello), &read, &why) && read == kWindowHello);
+    const Hello withoutVersion{kStateFormat, kMinPeer, kSchemaBuild};
+    CHECK(withoutVersion.version.empty());
+    CHECK(readHello(helloText(withoutVersion), &read, &why) && read == withoutVersion);
 }
 
 // The refusal in a failed bootstrap's line: nexus-server new's "nexus-server: <ERROR text>" after the command that
