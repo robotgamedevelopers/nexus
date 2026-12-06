@@ -241,6 +241,8 @@ void test_ui_layer_locked_settings_and_theme() {
         "ui_flags.protect_overlay_focus",
         "ui_keys.submit",
         "ui_scroll",
+        "ui_style.scanner_share_percent",
+        "ui_style.knight_rider_max_width_fraction",
     };
     for (const char* lk : locked) {
         LayerOpOutcome bad = host.apply_ui_layer_op("set", lk, detail::JsonValue("override"), "emma", "test");
@@ -368,6 +370,152 @@ void test_concurrent_reader_reload_contention() {
     check(reader_calls.load() > 20, "readers completed substantial work across swaps");
 }
 
+
+void test_sprint_dashboard_regressions_and_r245() {
+    ViewsHost host;
+    check(host.load_from_sources(read_default_sources(g_repo_root)).ok, "load ok for regression test");
+    auto& caps = host.capabilities();
+
+    // 1. Empty metrics on brand-new stream must NOT become [100.0].
+    caps.set_store_value("sprint/meta", detail::JsonValue(detail::JsonObject{
+        {"epoch", detail::JsonValue(static_cast<int64_t>(1))},
+        {"coordinator", detail::JsonValue("emma")},
+    }));
+    caps.set_store_value("sprint/stream/s_new", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("s_new")},
+        {"mode", detail::JsonValue("auto")},
+        {"done_emitted", detail::JsonValue(false)},
+        {"base_sha", detail::JsonValue("1111111111111111111111111111111111111111")},
+    }));
+    caps.set_store_value("sprint/card/c_open", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("c_open")},
+        {"stream", detail::JsonValue("s_new")},
+        {"state", detail::JsonValue("held")},
+        {"attempt", detail::JsonValue(static_cast<int64_t>(2))},
+    }));
+    caps.set_store_value("sprint/card/c_closed", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("c_closed")},
+        {"stream", detail::JsonValue("s_new")},
+        {"state", detail::JsonValue("failed")},
+        {"attempt", detail::JsonValue(static_cast<int64_t>(1))},
+    }));
+    caps.set_store_value("sprint/row/emma", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("emma")},
+        {"role", detail::JsonValue("coordinator")},
+        {"held", detail::JsonValue(true)},
+        {"online", detail::JsonValue(true)},
+    }));
+    caps.set_store_value("sprint/row/w_wide", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("w_wide")},
+        {"role", detail::JsonValue("worker")},
+        {"held", detail::JsonValue(false)},
+        {"online", detail::JsonValue(true)},
+        {"open_turn", detail::JsonValue(true)},
+        {"child_agents", detail::JsonValue(static_cast<int64_t>(20))},
+    }));
+    caps.set_store_value("sprint/judge/j0_closed", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("j0_closed")},
+        {"card_id", detail::JsonValue("c_open")},
+        {"stream", detail::JsonValue("s_new")},
+        {"kind", detail::JsonValue("gate-red")},
+        {"state", detail::JsonValue("closed")},
+        {"choices", detail::JsonValue(detail::JsonArray{detail::JsonValue("retry"), detail::JsonValue("hold")})},
+        {"reason", detail::JsonValue("old")},
+    }));
+    caps.set_store_value("sprint/judge/j1_open", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("j1_open")},
+        {"card_id", detail::JsonValue("c_open")},
+        {"stream", detail::JsonValue("s_new")},
+        {"kind", detail::JsonValue("gate-red")},
+        {"state", detail::JsonValue("open")},
+        {"choices", detail::JsonValue(detail::JsonArray{detail::JsonValue("retry"), detail::JsonValue("hold")})},
+        {"reason", detail::JsonValue("current")},
+    }));
+    caps.set_store_value("sprint/judge/j2_only_closed", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("j2_only_closed")},
+        {"card_id", detail::JsonValue("c_closed")},
+        {"stream", detail::JsonValue("s_new")},
+        {"kind", detail::JsonValue("gate-red")},
+        {"state", detail::JsonValue("closed")},
+        {"choices", detail::JsonValue(detail::JsonArray{detail::JsonValue("retry")})},
+        {"reason", detail::JsonValue("old")},
+    }));
+
+    CallOutcome d_open = host.call(
+        "game/sprint/dashboard.star",
+        "build_sprint_dashboard",
+        R"(["all", "", "c_open", "diff", 200.0])");
+    check_str(d_open.ok, "build_sprint_dashboard failed: " + d_open.error);
+    check(d_open.result_json.find("\"values\":[]") != std::string::npos,
+          "empty metrics must render empty values []");
+    check(d_open.result_json.find("100.0") == std::string::npos,
+          "brand-new stream must not show fabricated 100.0 judge_pass_rate");
+    check(d_open.result_json.find("\"sprint/metrics/\"") != std::string::npos,
+          "watches must include sprint/metrics/");
+    check(d_open.result_json.find("\"sprint/meta\"") != std::string::npos,
+          "watches must include sprint/meta");
+    check(d_open.result_json.find("\"sprint/streams/\"") != std::string::npos &&
+              d_open.result_json.find("\"sprint/cards/\"") != std::string::npos &&
+              d_open.result_json.find("\"sprint/workers/\"") != std::string::npos,
+          "watches must include plural compatibility prefixes");
+
+    // 2. Metrics-only and meta-only watch match & live output invalidation.
+    CallOutcome wm = host.call(
+        "game/views/ui_dsl.star",
+        "surface_matches_watch",
+        "[" + d_open.result_json + ", \"sprint/metrics/s_new\"]");
+    check_str(wm.ok && wm.result_json == "true", "metrics write must invalidate dashboard watch");
+    CallOutcome wmeta = host.call(
+        "game/views/ui_dsl.star",
+        "surface_matches_watch",
+        "[" + d_open.result_json + ", \"sprint/meta\"]");
+    check_str(wmeta.ok && wmeta.result_json == "true", "meta write must invalidate dashboard watch");
+
+    caps.set_store_value("sprint/metrics/s_new", detail::JsonValue(detail::JsonObject{
+        {"good_cards_per_hour", detail::JsonValue(detail::JsonArray{detail::JsonValue(11.5)})},
+        {"judge_pass_rate", detail::JsonValue(detail::JsonArray{detail::JsonValue(87.5)})},
+    }));
+    caps.set_store_value("sprint/meta", detail::JsonValue(detail::JsonObject{
+        {"epoch", detail::JsonValue(static_cast<int64_t>(2))},
+        {"coordinator", detail::JsonValue("rowan")},
+    }));
+    CallOutcome d_updated = host.call(
+        "game/sprint/dashboard.star",
+        "build_sprint_dashboard",
+        R"(["all", "", "c_open", "diff", 200.0])");
+    check_str(d_updated.ok, "build_sprint_dashboard after metrics/meta update failed: " + d_updated.error);
+    check(d_updated.result_json.find("87.5") != std::string::npos, "metrics update must propagate to sparkline");
+    check(d_updated.result_json.find("coordinator=rowan") != std::string::npos,
+          "meta update must propagate to coordinator banner");
+
+    // 3. Closed historical + open retry-eligible receipt -> Retry targets j1_open; closed-only -> omits Retry.
+    check(d_open.result_json.find("\"judge\":\"j1_open\"") != std::string::npos,
+          "Retry button must select open retry-eligible j1_open rather than closed j0_closed");
+    check(d_open.result_json.find("\"judge\":\"j0_closed\"") == std::string::npos,
+          "Retry button must never target closed j0_closed");
+    CallOutcome bad_retry = host.call(
+        "game/sprint/dashboard.star",
+        "dispatch_dashboard_action",
+        R"(["sprint.retry_card", {"judge": "j0_closed", "card": "c_open"}, "emma", 2000])");
+    check_str(bad_retry.ok && bad_retry.result_json.find("judgement_not_retry_eligible") != std::string::npos,
+              "direct retry on closed judgement must be refused");
+
+    CallOutcome d_closed = host.call(
+        "game/sprint/dashboard.star",
+        "build_sprint_dashboard",
+        R"(["all", "", "c_closed", "diff", 200.0])");
+    check_str(d_closed.ok, "build_sprint_dashboard for c_closed failed: " + d_closed.error);
+    check(d_closed.result_json.find("sprint.act.retry") == std::string::npos,
+          "card with only closed receipts must omit Retry button completely");
+
+    // 4. R245: Knight Rider <= 50% width + muted grey +N overflow pill.
+    check(d_open.result_json.find("\"max_width_fraction\":0.5") != std::string::npos &&
+              d_open.result_json.find("\"wrap\":false") != std::string::npos &&
+              d_open.result_json.find("\"+17\"") != std::string::npos &&
+              d_open.result_json.find("\"overflow_tone\":\"muted\"") != std::string::npos,
+          "R245 knight_rider must enforce <= 0.5 width, no wrap, and grey +17 overflow pill");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -384,6 +532,7 @@ int main(int argc, char** argv) {
     test_initial_load_broken_rollback_and_ephemeral();
     test_ui_layer_locked_settings_and_theme();
     test_surfaces_redaction_and_sprint_dashboard();
+    test_sprint_dashboard_regressions_and_r245();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";

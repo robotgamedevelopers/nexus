@@ -165,15 +165,51 @@ def cursor_pip(state_or_inputs, label = "", size = "md", key = None):
     look = resolve_cursor_pip(state_or_inputs)
     return _node("cursor_pip", {"look": look, "label": label, "size": size}, [], key)
 
-def knight_rider(lamps = 1, active = False, sweep_hz = 1.0, glow = True, label = "", key = None):
-    return _node("knight_rider", {"lamps": max(1, int(lamps)), "active": bool(active), "sweep_hz": sweep_hz, "glow": bool(glow), "label": label}, [], key)
+def resolve_knight_rider(lamps = 1, row_width = 0.0, cell_width = 17.3, gap = 4.2, max_width_fraction = 0.5):
+    """Enforce R245: cap Knight Rider bar at <= 50% row width (no wrap) and compute grey +N overflow pill."""
+    requested = max(1, int(lamps))
+    frac = 0.5 if max_width_fraction == None else min(0.5, max(0.05, float(max_width_fraction)))
+    visible = requested
+    if row_width != None and float(row_width) > 0.0:
+        budget = float(row_width) * frac
+        pitch = float(cell_width) + float(gap)
+        fits = int((max(0.0, budget) + float(gap) + 0.01) / pitch) if pitch > 0.0 else requested
+        visible = max(1, min(requested, fits))
+    overflow = max(0, requested - visible)
+    pill = {"label": "+" + str(overflow), "tone": "muted", "count": overflow} if overflow > 0 else None
+    return {
+        "requested_lamps": requested,
+        "visible_lamps": visible,
+        "max_width_fraction": frac,
+        "overflow_count": overflow,
+        "overflow_pill": pill,
+    }
+
+def knight_rider(lamps = 1, active = False, sweep_hz = 1.0, glow = True, label = "", max_width_fraction = 0.5, row_width = 0.0, cell_width = 17.3, gap = 4.2, key = None):
+    fit = resolve_knight_rider(lamps, row_width = row_width, cell_width = cell_width, gap = gap, max_width_fraction = max_width_fraction)
+    props = {
+        "lamps": fit["visible_lamps"],
+        "requested_lamps": fit["requested_lamps"],
+        "active": bool(active),
+        "sweep_hz": sweep_hz,
+        "glow": bool(glow),
+        "label": label,
+        "wrap": False,
+        "max_width_fraction": fit["max_width_fraction"],
+        "overflow_count": fit["overflow_count"],
+        "overflow_tone": "muted",
+        "overflow_pill": fit["overflow_pill"],
+    }
+    children = [badge("+" + str(fit["overflow_count"]), "muted")] if fit["overflow_count"] > 0 else []
+    return _node("knight_rider", props, children, key)
 
 def meter(value, max_value = 100, label = "", tone = "accent", show_percent = True, key = None):
     pct = int((float(value) * 100.0) / float(max_value)) if max_value > 0 else 0
     return _node("meter", {"value": value, "max_value": max_value, "percent": max(0, min(100, pct)), "label": label, "tone": tone, "show_percent": bool(show_percent)}, [], key)
 
-def sparkline(values = [], label = "", tone = "accent", min_value = None, max_value = None, key = None):
-    return _node("sparkline", {"values": list(values), "label": label, "tone": tone, "min_value": min_value, "max_value": max_value}, [], key)
+def sparkline(values = [], label = "", tone = "accent", min_value = None, max_value = None, empty_text = "—", key = None):
+    vals = list(values) if values != None else []
+    return _node("sparkline", {"values": vals, "label": label, "tone": tone, "min_value": min_value, "max_value": max_value, "empty_text": empty_text}, [], key)
 
 def log_stream(lines = [], follow = True, max_lines = 500, mono = True, key = None):
     return _node("log_stream", {"lines": list(lines), "follow": bool(follow), "max_lines": max_lines, "mono": bool(mono)}, [], key)
@@ -261,6 +297,13 @@ def validate_surface(surf):
         node = work.pop()
         if type(node) != "dict" or node.get("type") not in ALL_WIDGET_TYPES:
             return {"ok": False, "error": "unknown widget node: " + str(node)}
+        if node.get("type") == "knight_rider":
+            np = node.get("props", {})
+            mw = np.get("max_width_fraction", 0.5)
+            if mw == None or float(mw) <= 0.0 or float(mw) > 0.5:
+                return {"ok": False, "error": "R245 violation: knight_rider max_width_fraction must be in (0, 0.5]"}
+            if np.get("wrap", False):
+                return {"ok": False, "error": "R245 violation: knight_rider must not wrap"}
         k = node.get("key", "")
         if k:
             if k in seen_keys:
@@ -275,13 +318,23 @@ def ephemeral_keys(surf):
     res = validate_surface(surf)
     return res.get("ephemeral_keys", []) if res["ok"] else []
 
+def surface_matches_watch(surf, mutated_key):
+    if type(surf) != "dict" or type(mutated_key) != "string":
+        return False
+    for w in surf.get("watches", []):
+        if type(w) == "string" and w and mutated_key.startswith(w):
+            return True
+    return False
+
 ui = struct(
     surface = surface,
     action = action,
     command = command,
     resolve_cursor_pip = resolve_cursor_pip,
+    resolve_knight_rider = resolve_knight_rider,
     validate_surface = validate_surface,
     ephemeral_keys = ephemeral_keys,
+    surface_matches_watch = surface_matches_watch,
     column = column,
     row = row,
     stack = stack,
@@ -360,3 +413,27 @@ def test_all_widget_builders_and_r239():
         fail("expected none when credits_out")
     if ui.resolve_cursor_pip({}) != "grey":
         fail("expected grey when completely idle")
+
+def test_knight_rider_r245_and_empty_sparkline():
+    # R245: <= 50% width cap (200 * 0.5 = 100pt -> 4 lamps at 21.5pt pitch), no wrap, grey +N pill to right.
+    kr = ui.knight_rider(lamps = 20, active = True, max_width_fraction = 0.8, row_width = 200.0, key = "kr.wide")
+    if kr["props"]["max_width_fraction"] != 0.5 or kr["props"]["wrap"]:
+        fail("R245 violated: expected max_width_fraction=0.5 and wrap=False, got " + str(kr["props"]))
+    if kr["props"]["lamps"] != 4 or kr["props"]["overflow_count"] != 16:
+        fail("R245 expected 4 visible lamps and +16 overflow, got " + str(kr["props"]))
+    if len(kr["children"]) != 1 or kr["children"][0]["type"] != "badge" or kr["children"][0]["props"]["label"] != "+16" or kr["children"][0]["props"]["tone"] != "muted":
+        fail("R245 expected muted grey +16 pill to the right, got " + str(kr["children"]))
+
+    # validate_surface must reject over-50% or wrapping knight_rider nodes
+    bad_kr = {"type": "knight_rider", "props": {"lamps": 5, "max_width_fraction": 0.75, "wrap": False}, "children": []}
+    bad_surf = {"kind": "surface", "id": "bad.kr", "title": "Bad", "watches": [], "commands": [], "theme_overrides": {}, "root": bad_kr}
+    if validate_surface(bad_surf)["ok"]:
+        fail("expected validate_surface to reject knight_rider max_width_fraction > 0.5")
+    wrap_kr = {"type": "knight_rider", "props": {"lamps": 5, "max_width_fraction": 0.5, "wrap": True}, "children": []}
+    wrap_surf = {"kind": "surface", "id": "wrap.kr", "title": "Wrap", "watches": [], "commands": [], "theme_overrides": {}, "root": wrap_kr}
+    if validate_surface(wrap_surf)["ok"]:
+        fail("expected validate_surface to reject wrapping knight_rider")
+
+    sp_empty = ui.sparkline([], label = "judge_pass_%", empty_text = "—")
+    if sp_empty["props"]["values"] != [] or sp_empty["props"]["empty_text"] != "—":
+        fail("expected empty sparkline values=[] and empty_text='—'")

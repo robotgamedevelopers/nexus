@@ -28,6 +28,20 @@ DASHBOARD_COMMANDS = [
     ui.command("sprint.retry_card", "Retry Card / Judgement", "Command+Shift+R", "sprint", "sprint.retry_card"),
 ]
 
+DASHBOARD_WATCHES = [
+    KEY_META,
+    KEY_STREAM,
+    "sprint/streams/",
+    KEY_CARD,
+    "sprint/cards/",
+    KEY_CONSUMER,
+    KEY_ROW,
+    "sprint/workers/",
+    KEY_JUDGE,
+    "sprint/merge_queue/",
+    "sprint/metrics/",
+]
+
 _STATE_GROUPS = {
     "all": [],
     "active": ["waiting", "queued", "working"],
@@ -36,6 +50,17 @@ _STATE_GROUPS = {
     "landed": ["landed"],
     "failed": ["failed", "held", "dropped"],
 }
+
+def _is_retry_eligible_judge(j, active_n = None):
+    if j.get("state") != "open":
+        return False
+    choices = j.get("choices", None)
+    eligible = ("retry" in choices) if type(choices) == "list" else (j.get("kind", "") in ["gate-red", "land-rate"])
+    if not eligible:
+        return False
+    if active_n != None and j.get("kind", "") == "land-rate" and active_n == 0:
+        return False
+    return True
 
 def _read_multi(prefixes):
     seen = {}
@@ -67,7 +92,7 @@ def _worker_pip_inputs(row, active_consumers):
         "credits_out": bool(row.get("credits_out", False)),
     }
 
-def build_sprint_dashboard(state_filter = "all", search_query = "", selected_card_id = "", diff_preview = ""):
+def build_sprint_dashboard(state_filter = "all", search_query = "", selected_card_id = "", diff_preview = "", presence_row_width = 360.0):
     streams = sorted(_read_multi([KEY_STREAM, "sprint/streams/"]), key = lambda s: s.get("name", ""))
     cards = sorted(_read_multi([KEY_CARD, "sprint/cards/"]), key = lambda c: (c.get("stream", ""), c.get("id", "")))
     consumers = _read_multi([KEY_CONSUMER])
@@ -81,16 +106,18 @@ def build_sprint_dashboard(state_filter = "all", search_query = "", selected_car
 
     # Stream telemetry meters + sparklines
     stream_cards = []
+    stream_active = {}
     for st in streams:
         sname = st.get("name", "")
         scards = [c for c in cards if c.get("stream") == sname]
         landed_n = len([c for c in scards if c.get("state") == "landed"])
         failed_n = len([c for c in scards if c.get("state") == "failed"])
         active_n = len([c for c in scards if c.get("state") in ACTIVE_CARD_STATES])
+        stream_active[sname] = active_n
         m_rec = store_get("sprint/metrics/" + sname)
         metrics = m_rec["value"] if m_rec["exists"] else {}
-        gph = metrics.get("good_cards_per_hour", [0.0])
-        jpr = metrics.get("judge_pass_rate", [100.0])
+        gph = list(metrics.get("good_cards_per_hour") or [])
+        jpr = list(metrics.get("judge_pass_rate") or [])
         stream_cards.append(ui.card(
             sname,
             ui.column([
@@ -101,8 +128,8 @@ def build_sprint_dashboard(state_filter = "all", search_query = "", selected_car
                 ], gap = 6),
                 ui.meter(landed_n, max(1, len(scards)), label = str(landed_n) + "/" + str(len(scards)) + " landed", tone = "success", key = "sprint.m." + sname),
                 ui.row([
-                    ui.sparkline(gph, label = "good_cards/hr", tone = "accent", key = "sprint.gph." + sname),
-                    ui.sparkline(jpr, label = "judge_pass_%", tone = "success", min_value = 0, max_value = 100, key = "sprint.jpr." + sname),
+                    ui.sparkline(gph, label = "good_cards/hr", tone = "accent" if gph else "muted", empty_text = "—", key = "sprint.gph." + sname),
+                    ui.sparkline(jpr, label = "judge_pass_%", tone = "success" if jpr else "muted", min_value = 0, max_value = 100, empty_text = "—", key = "sprint.jpr." + sname),
                 ], gap = 10),
             ], gap = 6),
             key = "sprint.stream." + sname,
@@ -113,14 +140,23 @@ def build_sprint_dashboard(state_filter = "all", search_query = "", selected_car
     # Worker & coordinator presence strip (R239 + Knight Rider)
     presence_nodes = []
     coord_banner = "unhooked"
+    coord_row = None
+    fallback_coord_row = None
     for r in rows:
         p_inp = _worker_pip_inputs(r, consumers)
         pip = ui.cursor_pip(p_inp, label = r.get("name", ""), key = "sprint.pip." + r.get("name", ""))
         lamps = 1 + int(r.get("child_agents", 0))
-        kr = ui.knight_rider(lamps = lamps, active = pip["props"]["look"] == "pulse_blue", label = r.get("role", "none"), key = "sprint.kr." + r.get("name", ""))
+        kr = ui.knight_rider(lamps = lamps, active = pip["props"]["look"] == "pulse_blue", label = r.get("role", "none"), max_width_fraction = 0.5, row_width = presence_row_width, key = "sprint.kr." + r.get("name", ""))
         presence_nodes.append(ui.row([pip, kr, ui.badge(r.get("role", "none"), "accent" if r.get("role") == "coordinator" else "neutral")], gap = 6, key = "sprint.worker." + r.get("name", "")))
-        if r.get("name") == coord_name or r.get("role") == "coordinator":
-            coord_banner = "coordinator=" + r.get("name", "") + " held=" + str(bool(r.get("held", False))) + " hand=" + str(len(r.get("hand", [])))
+        if coord_name and r.get("name") == coord_name:
+            coord_row = r
+        elif not coord_name and r.get("role") == "coordinator" and fallback_coord_row == None:
+            fallback_coord_row = r
+    active_coord = coord_row if coord_row != None else fallback_coord_row
+    if active_coord != None:
+        coord_banner = "coordinator=" + active_coord.get("name", "") + " held=" + str(bool(active_coord.get("held", False))) + " hand=" + str(len(active_coord.get("hand", [])))
+    elif coord_name:
+        coord_banner = "coordinator=" + coord_name + " (offline)"
 
     # Filterable card table
     allowed_states = _STATE_GROUPS.get(state_filter, [])
@@ -186,7 +222,11 @@ def build_sprint_dashboard(state_filter = "all", search_query = "", selected_car
     if selected != None:
         cid = selected["id"]
         rel_judges = [j for j in judges if j.get("card_id") == cid]
-        open_j = rel_judges[0] if rel_judges else None
+        open_judges = [j for j in rel_judges if j.get("state") == "open"]
+        sel_active_n = stream_active.get(selected.get("stream", ""), 0)
+        retry_judges = [j for j in open_judges if _is_retry_eligible_judge(j, sel_active_n)]
+        retry_j = retry_judges[-1] if retry_judges else None
+        receipt_j = retry_j if retry_j != None else (open_judges[-1] if open_judges else None)
         active_cons = None
         for cs in consumers:
             if cs.get("card_id") == cid and cs.get("state") in ["dealt", "taken"]:
@@ -199,8 +239,8 @@ def build_sprint_dashboard(state_filter = "all", search_query = "", selected_car
         ]
         if active_cons != None:
             action_btns.append(ui.button("Release", ui.action("sprint.release", {"consumer": active_cons["id"], "gen": active_cons["gen"], "reason": "dashboard release"}), variant = "default", key = "sprint.act.release"))
-        if open_j != None:
-            action_btns.append(ui.button("Retry", ui.action("sprint.retry_card", {"judge": open_j["id"], "card": cid, "reason": "dashboard retry"}), variant = "default", key = "sprint.act.retry"))
+        if retry_j != None:
+            action_btns.append(ui.button("Retry", ui.action("sprint.retry_card", {"judge": retry_j["id"], "card": cid, "reason": "dashboard retry"}), variant = "default", key = "sprint.act.retry"))
 
         kv_rows = [
             {"label": "Card", "value": cid + " (" + selected.get("state", "") + ")"},
@@ -208,8 +248,8 @@ def build_sprint_dashboard(state_filter = "all", search_query = "", selected_car
             {"label": "THE ONE THING LEFT", "value": selected.get("the_one_thing_left", "") or "none"},
             {"label": "PATHS-PROPOSED", "value": ", ".join(selected.get("paths_proposed", [])) or "none"},
         ]
-        if open_j != None:
-            kv_rows.append({"label": "Judge Receipt", "value": open_j.get("kind", "") + " [" + open_j.get("state", "") + "]: " + open_j.get("reason", "")})
+        if receipt_j != None:
+            kv_rows.append({"label": "Judge Receipt", "value": receipt_j.get("kind", "") + " [" + receipt_j.get("state", "") + "]: " + receipt_j.get("reason", "")})
 
         drawer = ui.scroll(
             ui.column([
@@ -229,7 +269,7 @@ def build_sprint_dashboard(state_filter = "all", search_query = "", selected_car
         ui.split(cards_panel, drawer, direction = "horizontal", ratio = 0.56, key = "sprint.main_split"),
     ], gap = 10, padding = 14, key = "sprint.root")
 
-    return ui.surface("sprint.dashboard", "Dashboard", icon = "activity", watches = ["sprint/stream/", "sprint/card/", "sprint/consumer/", "sprint/row/", "sprint/judge/", "sprint/merge_queue/"], commands = DASHBOARD_COMMANDS, root = body)
+    return ui.surface("sprint.dashboard", "Dashboard", icon = "activity", watches = DASHBOARD_WATCHES, commands = DASHBOARD_COMMANDS, root = body)
 
 def dispatch_dashboard_action(command_id, args = {}, caller = "", now_ms = 0):
     if command_id == "sprint.land":
@@ -242,8 +282,13 @@ def dispatch_dashboard_action(command_id, args = {}, caller = "", now_ms = 0):
         jid = args.get("judge", "")
         if jid:
             j_rec = store_get(KEY_JUDGE + jid)
-            if j_rec["exists"] and j_rec["value"].get("kind") == "land-rate":
-                sname = j_rec["value"].get("stream", "")
+            if not j_rec["exists"]:
+                return {"ok": False, "code": "unknown_judgement", "why": "unknown judgement " + jid}
+            jv = j_rec["value"]
+            if not _is_retry_eligible_judge(jv):
+                return {"ok": False, "code": "judgement_not_retry_eligible", "why": "judgement " + jid + " is closed or not retry-eligible"}
+            if jv.get("kind") == "land-rate":
+                sname = jv.get("stream", "")
                 if stream_active_count(sname) == 0:
                     return {"ok": False, "code": "post_done_retry_refused", "why": "refused land-rate retry after stream active=0"}
             return retry_judgement(caller, jid, args.get("reason", "dashboard retry"))
@@ -282,3 +327,102 @@ def test_sprint_dashboard_r239_and_post_done_guard():
     bad = dispatch_dashboard_action("sprint.retry_card", {"judge": "j1", "card": "c1"}, "emma", 1000)
     if bad["ok"] or bad["code"] != "post_done_retry_refused":
         fail("expected post_done_retry_refused when active=0, got " + str(bad))
+
+def test_sprint_dashboard_empty_metrics():
+    store_reset()
+    b0 = "1111111111111111111111111111111111111111"
+    store_cas_tx({}, {
+        KEY_STREAM + "s_new": {"name": "s_new", "mode": "auto", "done_emitted": False, "base_sha": b0},
+        KEY_STREAM + "s_empty": {"name": "s_empty", "mode": "auto", "done_emitted": False, "base_sha": b0},
+        "sprint/metrics/s_empty": {"good_cards_per_hour": [], "judge_pass_rate": []},
+    })
+    surf = build_sprint_dashboard()
+    grid_cards = surf["root"]["children"][1]["children"]
+    for idx, sname in [(0, "s_empty"), (1, "s_new")]:
+        sp_row = grid_cards[idx]["children"][0]["children"][2]["children"]
+        gph_node = sp_row[0]
+        jpr_node = sp_row[1]
+        if gph_node["props"]["values"] != [] or gph_node["props"]["empty_text"] != "—":
+            fail("expected empty gph sparkline for " + sname + ", got " + str(gph_node))
+        if jpr_node["props"]["values"] != [] or jpr_node["props"]["empty_text"] != "—":
+            fail("missing/empty judge_pass_rate must render [] with '—' (never [100.0]) for " + sname + ", got " + str(jpr_node))
+
+def test_sprint_dashboard_watch_coverage():
+    store_reset()
+    surf = build_sprint_dashboard()
+    for required in [
+        KEY_META,
+        "sprint/metrics/s1",
+        "sprint/stream/s1",
+        "sprint/streams/s1",
+        "sprint/card/c1",
+        "sprint/cards/c1",
+        "sprint/consumer/cs1",
+        "sprint/row/emma",
+        "sprint/workers/w1",
+        "sprint/judge/j1",
+        "sprint/merge_queue/q1",
+    ]:
+        if not ui.surface_matches_watch(surf, required):
+            fail("dashboard watches missing prefix for key: " + required)
+    if ui.surface_matches_watch(surf, "fleet/machine/vision"):
+        fail("dashboard watches must not match unrelated fleet prefix")
+
+def test_sprint_dashboard_judge_drawer_filtering():
+    store_reset()
+    b0 = "1111111111111111111111111111111111111111"
+    h1 = "aaaa111111111111111111111111111111111111"
+    store_cas_tx({}, {
+        KEY_META: {"epoch": 1, "coordinator": "emma", "identity": {"name": "Emma", "email": "emma@example.com"}},
+        KEY_STREAM + "s1": {"name": "s1", "mode": "auto", "done_emitted": False, "base_sha": b0},
+        KEY_CARD + "c_open": {"id": "c_open", "stream": "s1", "state": "held", "attempt": 2, "head_sha": h1, "paths": ["a.star"], "read_ok": True, "gate_ok": False, "ci_ok": False},
+        KEY_CARD + "c_closed": {"id": "c_closed", "stream": "s1", "state": "failed", "attempt": 1, "head_sha": h1, "paths": ["b.star"], "read_ok": True, "gate_ok": False, "ci_ok": False},
+        KEY_CARD + "c_nonretry": {"id": "c_nonretry", "stream": "s1", "state": "held", "attempt": 1, "head_sha": h1, "paths": ["c.star"], "read_ok": False, "gate_ok": False, "ci_ok": False},
+        KEY_ROW + "emma": {"name": "emma", "role": "coordinator", "held": True, "online": True, "hand": []},
+        KEY_JUDGE + "j0_closed": {"id": "j0_closed", "card_id": "c_open", "stream": "s1", "kind": "gate-red", "state": "closed", "choices": ["retry", "hold"], "reason": "historical"},
+        KEY_JUDGE + "j1_nonretry": {"id": "j1_nonretry", "card_id": "c_open", "stream": "s1", "kind": "refuted", "state": "open", "choices": ["hold", "drop", "replace"], "reason": "not retryable"},
+        KEY_JUDGE + "j2_open_retry": {"id": "j2_open_retry", "card_id": "c_open", "stream": "s1", "kind": "gate-red", "state": "open", "choices": ["retry", "hold", "drop"], "reason": "base red"},
+        KEY_JUDGE + "j3_only_closed": {"id": "j3_only_closed", "card_id": "c_closed", "stream": "s1", "kind": "gate-red", "state": "closed", "choices": ["retry", "hold"], "reason": "resolved"},
+        KEY_JUDGE + "j4_only_nonretry": {"id": "j4_only_nonretry", "card_id": "c_nonretry", "stream": "s1", "kind": "brief-defect", "state": "open", "choices": ["hold", "drop", "replace"], "reason": "bad brief"},
+    })
+    # 1. Closed historical + open non-retry + open retry-eligible -> Retry must target j2_open_retry
+    surf_open = build_sprint_dashboard("all", "", "c_open", "diff")
+    btns_open = surf_open["root"]["children"][3]["children"][1]["children"][0]["children"][0]["children"]
+    retry_btns = [b for b in btns_open if b.get("key") == "sprint.act.retry"]
+    if len(retry_btns) != 1 or retry_btns[0]["props"]["action"]["args"]["judge"] != "j2_open_retry":
+        fail("expected Retry button targeting j2_open_retry, got " + str(retry_btns))
+
+    # Closed or non-retryable judgements must be refused by dispatch_dashboard_action too
+    bad_closed = dispatch_dashboard_action("sprint.retry_card", {"judge": "j0_closed", "card": "c_open"}, "emma", 100)
+    if bad_closed["ok"] or bad_closed["code"] != "judgement_not_retry_eligible":
+        fail("expected refusal when retrying closed judgement, got " + str(bad_closed))
+    bad_nonretry = dispatch_dashboard_action("sprint.retry_card", {"judge": "j1_nonretry", "card": "c_open"}, "emma", 100)
+    if bad_nonretry["ok"] or bad_nonretry["code"] != "judgement_not_retry_eligible":
+        fail("expected refusal when retrying non-retry judgement, got " + str(bad_nonretry))
+
+    # 2. Only closed receipt -> Retry button omitted completely
+    surf_closed = build_sprint_dashboard("all", "", "c_closed", "diff")
+    btns_closed = surf_closed["root"]["children"][3]["children"][1]["children"][0]["children"][0]["children"]
+    if any([b.get("key") == "sprint.act.retry" for b in btns_closed]):
+        fail("expected Retry button omitted when card has only closed receipts")
+
+    # 3. Only open non-retryable receipt -> Retry button omitted completely
+    surf_nonretry = build_sprint_dashboard("all", "", "c_nonretry", "diff")
+    btns_nonretry = surf_nonretry["root"]["children"][3]["children"][1]["children"][0]["children"][0]["children"]
+    if any([b.get("key") == "sprint.act.retry" for b in btns_nonretry]):
+        fail("expected Retry button omitted when open receipt is not retry-eligible")
+
+def test_sprint_dashboard_r245_knight_rider():
+    store_reset()
+    store_cas_tx({}, {
+        KEY_ROW + "w_wide": {"name": "w_wide", "role": "worker", "held": False, "online": True, "open_turn": True, "child_agents": 20, "hand": []},
+    })
+    surf = build_sprint_dashboard("all", "", "", "", 200.0)
+    worker_row = surf["root"]["children"][2]["children"][0]["children"][0]["children"]
+    kr = worker_row[1]
+    if kr["props"]["max_width_fraction"] != 0.5 or kr["props"]["wrap"]:
+        fail("R245 violated on sprint dashboard knight_rider: " + str(kr["props"]))
+    if kr["props"]["lamps"] != 4 or kr["props"]["overflow_count"] != 17:
+        fail("R245 expected 4 visible lamps and +17 overflow for 21 agents at row_width=200, got " + str(kr["props"]))
+    if len(kr["children"]) != 1 or kr["children"][0]["props"]["label"] != "+17" or kr["children"][0]["props"]["tone"] != "muted":
+        fail("R245 expected grey +17 overflow pill, got " + str(kr["children"]))

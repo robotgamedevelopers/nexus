@@ -21,6 +21,8 @@ FIXED_CHROME = {
     "strip_border_height": 1,
     "tab_divider_height": 2,
     "overlay_opacity": 1.0,
+    "scanner_share_percent": 50,
+    "knight_rider_max_width_fraction": 0.5,
 }
 
 SPACING = {
@@ -156,6 +158,8 @@ LOCKED_KEYS = {
     "ui_style.zoom_step": "zoom_step is locked at 0.1",
     "ui_style.zoom_min": "zoom_min is locked at 0.5",
     "ui_scroll": "scroll physics tuning is locked",
+    "ui_style.scanner_share_percent": "R245: knight_rider max width share is locked at 50%",
+    "ui_style.knight_rider_max_width_fraction": "R245: knight_rider max_width_fraction is locked at 0.5",
 }
 
 ALLOWED_ROOT_KEYS = [
@@ -262,6 +266,8 @@ def resolve_theme(layer = {}, palette_name = "dark"):
         "strip_border_height": FIXED_CHROME["strip_border_height"],
         "tab_divider_height": FIXED_CHROME["tab_divider_height"],
         "overlay_opacity": FIXED_CHROME["overlay_opacity"],
+        "scanner_share_percent": FIXED_CHROME["scanner_share_percent"],
+        "knight_rider_max_width_fraction": FIXED_CHROME["knight_rider_max_width_fraction"],
         "ui_palette": {},
         "ui_colors": {
             "background": pal_def["bg0"],
@@ -408,6 +414,8 @@ def test_theme_tokens_and_locked_refusals():
         ("tab_style.tab_height", 80),
         ("ui_colors.control_ink", "#111418"),
         ("ui_palette.text1", "not-hex"),
+        ("ui_style.scanner_share_percent", 100),
+        ("ui_style.knight_rider_max_width_fraction", 1.0),
     ]
     for k, v in locked_cases:
         bad = apply_layer_op({}, [], "set", k, v, "emma", "bad")
