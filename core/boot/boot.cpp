@@ -47,14 +47,27 @@ bool valid_id(const std::string& id) {
     return id.size() == 16 && id.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
 
-// Whether a file is there (read with a limit of 0: an empty file reads whole, any other is too long).
-bool exists(const std::string& path) {
+// Probes whether `path` exists (ok or too_long with limit 0) vs is missing (`Code::not_found`). Any real OS/read
+// error is returned so callers never mistake an unreadable marker for its absence.
+Status probe_file(const std::string& path, bool& present) {
+    present = false;
     std::string bytes;
     Status s = read_file(path, 0, bytes);
-    return s.ok() || s.code == Code::too_long;
+    if (s.ok() || s.code == Code::too_long) {
+        present = true;
+        return Status{};
+    }
+    if (s.code == Code::not_found) return Status{};
+    return s;
 }
 
-bool good(const std::string& root, const std::string& id) { return !id.empty() && exists(mark(root, id, "good")); }
+Status probe_good(const std::string& root, const std::string& id, bool& is_good) {
+    if (id.empty()) {
+        is_good = false;
+        return Status{};
+    }
+    return probe_file(mark(root, id, "good"), is_good);
+}
 
 Status write_text(const std::string& path, const std::string& text) { return durable_replace(path, text.data(), text.size()); }
 
@@ -140,10 +153,14 @@ Status install(const std::string& root, const std::string& executable, std::stri
     if (bytes.empty()) return refuse(Code::invalid, "install " + executable + ": empty file");
     id = content_id(bytes);
     const std::string call = "install " + executable + " as " + id;
-    if (exists(mark(root, id, "refused"))) return refuse(Code::invalid, call + ": it failed its first start before");
+    bool has_refused = false;
+    if (!(s = probe_file(mark(root, id, "refused"), has_refused)).ok()) return s;
+    if (has_refused) return refuse(Code::invalid, call + ": it failed its first start before");
     if (read_link(root, "current") == id) return refuse(Code::exists, call + ": it is current already");
     // Its directory reaches the disk before the build is written into it, and the build before `current` names it.
-    if (!exists(executable_of(root, id))) {
+    bool has_exe = false;
+    if (!(s = probe_file(executable_of(root, id), has_exe)).ok()) return s;
+    if (!has_exe) {
         for (const std::string& dir : {root + "/cores", build(root, id)}) {
             s = durable_make_directory(dir);
             if (!s.ok()) return s;
@@ -175,8 +192,13 @@ Status install_boot(const std::string& root, const std::string& executable) {
 Status mark_good(const std::string& root, const std::string& id) {
     const std::string call = "mark_good " + id;
     if (!valid_id(id)) return refuse(Code::invalid, call + ": not a build id");
-    if (!exists(executable_of(root, id))) return refuse(Code::not_found, call + ": no such build under " + root);
-    if (exists(mark(root, id, "refused"))) return refuse(Code::invalid, call + ": the build was refused");
+    bool has_exe = false;
+    Status s = probe_file(executable_of(root, id), has_exe);
+    if (!s.ok()) return s;
+    if (!has_exe) return refuse(Code::not_found, call + ": no such build under " + root);
+    bool has_refused = false;
+    if (!(s = probe_file(mark(root, id, "refused"), has_refused)).ok()) return s;
+    if (has_refused) return refuse(Code::invalid, call + ": the build was refused");
     return write_text(mark(root, id, "good"), "good\n");
 }
 
@@ -211,10 +233,13 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     };
     // The fallback in place of `current`: started only when it is good.
     auto start_fallback = [&](const std::string& why) {
-        if (!good(root, fallback)) {
+        bool fallback_good = false;
+        Status r = probe_good(root, fallback, fallback_good);
+        if (!r.ok()) return r;
+        if (!fallback_good) {
             return refuse(Code::not_found, "launch " + root + ": no bootable core: " + why + ", and no good fallback");
         }
-        Status r = spawn(fallback);
+        r = spawn(fallback);
         if (!r.ok()) return r;
         return report(Step::spawn, fallback) ? stopped(Step::spawn) : finish(fallback);
     };
@@ -222,18 +247,24 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         return fallback == id ? Status{} : write_text(root + "/fallback", id + "\n");
     };
 
-    if (good(root, current)) {
+    bool current_good = false;
+    if (!(s = probe_good(root, current, current_good)).ok()) return s;
+    if (current_good) {
         if (report(Step::start, current, "prepromote")) return stopped(Step::start);
         if (!(s = promote(current)).ok()) return s;
         if (report(Step::prepromote, current)) return stopped(Step::prepromote);
         if (!(s = spawn(current)).ok()) return s;
         return report(Step::spawn, current) ? stopped(Step::spawn) : finish(current);
     }
-    if (current.empty() || exists(mark(root, current, "refused"))) {
+    bool current_refused = false;
+    if (!current.empty() && !(s = probe_file(mark(root, current, "refused"), current_refused)).ok()) return s;
+    if (current.empty() || current_refused) {
         if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
         return start_fallback(current.empty() ? "`current` names no build" : "current " + current + " is refused");
     }
-    if (exists(mark(root, current, "tried"))) {
+    bool current_tried = false;
+    if (!(s = probe_file(mark(root, current, "tried"), current_tried)).ok()) return s;
+    if (current_tried) {
         s = write_text(mark(root, current, "refused"), "its first start was cut short: the launcher or the host died\n");
         if (!s.ok()) return s;
         if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
@@ -258,7 +289,9 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         const bool timed_out = now_ms >= start_ms &&
             (static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start_ms)) >=
                 static_cast<std::uint64_t>(options.deadline_ms);
-        if (good(root, current)) {
+        bool current_good_now = false;
+        if (!(s = probe_good(root, current, current_good_now)).ok()) return s;
+        if (current_good_now) {
             seen = true;
             if (report(Step::seen, current)) return stopped(Step::seen);
         } else if (!(s = process.poll(done, ended)).ok()) {
@@ -276,7 +309,9 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         }
     }
     if (!seen) {
-        if (!good(root, current)) {
+        bool current_good_now = false;
+        if (!(s = probe_good(root, current, current_good_now)).ok()) return s;
+        if (!current_good_now) {
             if (!(s = write_text(mark(root, current, "refused"), why + "\n")).ok()) return s;
             if (report(Step::judge, current, "spawn")) return stopped(Step::judge);
             return start_fallback("current " + current + " failed its first start: " + why);
