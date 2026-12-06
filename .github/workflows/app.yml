@@ -91,7 +91,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
           cmake --build $dir --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
-          foreach ($made in @('nexus_app_runtime.lib', 'nexus_application.dll', 'nexus_app_host.exe')) {
+          foreach ($made in @('nexus_app_runtime.lib', 'nexus_app_broker.lib', 'nexus_application.dll', 'nexus_app_host.exe', 'nexus_broker_host.exe')) {
             if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
           }
           "APP_BUILD=$dir" >> $env:GITHUB_ENV
