@@ -8,7 +8,7 @@ set(allowed_linux "^(libc\\.so\\.6|libm\\.so\\.6|libstdc\\+\\+\\.so\\.6|libgcc_s
 set(allowed_android "^(libc\\.so|libm\\.so|libdl\\.so)$")
 set(allowed_freebsd "^(libc\\.so\\.7|libm\\.so\\.5|libc\\+\\+\\.so\\.1|libcxxrt\\.so\\.1|libgcc_s\\.so\\.1|libthr\\.so\\.3)$")
 set(allowed_apple "^(/usr/lib/libsystem\\.b\\.dylib|/usr/lib/libc\\+\\+\\.1\\.dylib)$")
-set(allowed_windows "^(kernel32\\.dll|advapi32\\.dll|msvcp140d?\\.dll|vcruntime140d?\\.dll|vcruntime140_1d?\\.dll|ucrtbased?\\.dll|api-ms-win-crt-[a-z0-9-]+\\.dll)$")
+set(allowed_windows "^(kernel32\\.dll|advapi32\\.dll|ws2_32\\.dll|msvcp140d?\\.dll|vcruntime140d?\\.dll|vcruntime140_1d?\\.dll|ucrtbased?\\.dll|api-ms-win-crt-[a-z0-9-]+\\.dll)$")
 
 set(allowed_linux_san "^(libasan\\.so\\.[0-9]+|libubsan\\.so\\.[0-9]+|libtsan\\.so\\.[0-9]+|liblsan\\.so\\.[0-9]+|libclang_rt\\.[a-z0-9_.-]*san[^/]*\\.so(\\.[0-9]+)?|libresolv\\.so\\.2)$")
 set(allowed_android_san "^(libclang_rt\\.[a-z0-9_.-]*san[^/]*\\.so)$")

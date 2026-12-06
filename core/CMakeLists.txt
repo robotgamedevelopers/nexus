@@ -1,8 +1,8 @@
 # nexus core (docs/design/nexus-2.md, "nexus core"): the kernel of nexus 2, built alone, with nothing of the rest of
-# nexus. Plain C++17, no compiler extensions, warnings as errors on every compiler; it links the OS and the C and C++
-# standard libraries and nothing else (build_unit_core_inputs below fails the build on anything else). Its own lines
-# stay under the budget in budget.txt (build_unit_core_size). .github/workflows/core.yml builds it on every target
-# (core-everywhere).
+# nexus. Plain C++17 (and vendored C99 for BearSSL aes_ct64), no compiler extensions, warnings as errors on every
+# compiler; it links the OS and the C and C++ standard libraries and nothing else (build_unit_core_inputs below fails
+# the build on anything else). Its own lines stay under the budget in budget.txt (build_unit_core_size).
+# .github/workflows/core.yml builds it on every target (core-everywhere).
 #
 #   cmake -S core -B build/core && cmake --build build/core && ctest --test-dir build/core
 #
@@ -11,7 +11,11 @@
 #   NEXUS_CORE_MODELS  the TLA+ checks: each model, its reversed witnesses, and the code's trace checks (needs java and
 #                      TLA2TOOLS_JAR; refused at configure when either is missing)
 cmake_minimum_required(VERSION 3.20)
-project(nexus_core LANGUAGES CXX)
+project(nexus_core LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -54,14 +58,61 @@ add_library(nexus_core_boot STATIC boot/boot.h boot/boot.cpp)
 target_link_libraries(nexus_core_boot PUBLIC nexus_core_platform)
 target_compile_options(nexus_core_boot PRIVATE ${core_warnings})
 
+# ---- Vendored constant-time AES (BearSSL 0.6 aes_ct64, MIT license) ----
+
+add_library(nexus_core_bearssl STATIC
+    vendor/bearssl/src/codec/dec32le.c
+    vendor/bearssl/src/codec/enc32le.c
+    vendor/bearssl/src/symcipher/aes_ct64.c
+    vendor/bearssl/src/symcipher/aes_ct64_enc.c
+    vendor/bearssl/src/symcipher/aes_ct64_dec.c
+    vendor/bearssl/src/symcipher/aes_ct64_cbcenc.c
+    vendor/bearssl/src/symcipher/aes_ct64_cbcdec.c
+    vendor/bearssl/src/symcipher/aes_ct64_ctr.c
+    vendor/bearssl/src/symcipher/aes_ct64_ctrcbc.c)
+target_include_directories(nexus_core_bearssl PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/bearssl/inc
+    ${CMAKE_CURRENT_SOURCE_DIR}/vendor/bearssl/src)
+# Force portable byte-by-byte loads/stores in BearSSL inner.h so unaligned pointers never trigger UBSan faults.
+target_compile_definitions(nexus_core_bearssl PRIVATE BR_LE_UNALIGNED=0 BR_BE_UNALIGNED=0)
+if(MSVC)
+    target_compile_options(nexus_core_bearssl PRIVATE /W2)
+else()
+    target_compile_options(nexus_core_bearssl PRIVATE -Wall -Wextra)
+endif()
+
+# ---- Layer 4 primitive: constant-time AES-OCB3 ----
+
+add_library(nexus_core_crypto STATIC
+    crypto/crypto.h
+    crypto/internal.h
+    crypto/aes.cpp
+    crypto/ocb.cpp)
+target_include_directories(nexus_core_crypto PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(nexus_core_crypto PRIVATE ${core_warnings})
+target_link_libraries(nexus_core_crypto PRIVATE nexus_core_bearssl)
+
+# ---- Layer 4: the connection (post-quantum AES-256-OCB + SSP over UDP + ssh PQ bootstrap) ----
+
+add_library(nexus_core_link STATIC link/link.h link/socket.cpp link/bootstrap.cpp link/codec.cpp link/session.cpp)
+target_link_libraries(nexus_core_link PUBLIC nexus_core_platform nexus_core_crypto)
+target_compile_options(nexus_core_link PRIVATE ${core_warnings})
+if(WIN32)
+    # ws2_32: non-blocking UDP sockets and getaddrinfo for the SSP transport.
+    target_link_libraries(nexus_core_link PUBLIC ws2_32)
+endif()
+
 # Every library core links, by platform. Anything else, and Prax above all, fails the build.
 include(cmake/core_inputs.cmake)
 core_check_link_libraries(nexus_core_platform)
 core_check_link_libraries(nexus_core_boot)
+core_check_link_libraries(nexus_core_bearssl)
+core_check_link_libraries(nexus_core_crypto)
+core_check_link_libraries(nexus_core_link)
 
 # The probe: one program that calls every part of core, so the libraries it loads are core's whole closure.
 add_executable(nexus_core_probe tests/probe.cpp)
-target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot)
+target_link_libraries(nexus_core_probe PRIVATE nexus_core_boot nexus_core_link)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
 core_add_inputs_check(nexus_core_probe)
 
