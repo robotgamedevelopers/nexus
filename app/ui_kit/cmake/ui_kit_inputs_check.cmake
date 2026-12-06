@@ -53,7 +53,7 @@ endif()
 
 list(LENGTH LIBRARIES count)
 if(count EQUAL 0)
-    message(FATAL_ERROR "ui_kit_inputs_check: found no loaded library on ${BINARY}")
+    message(FATAL_ERROR "ui_kit_inputs_check: found no loaded library on ${BINARY} (FORMAT=${FORMAT} TOOL=${TOOL} r=${r} err=${err})")
 endif()
 
 set(refused)
