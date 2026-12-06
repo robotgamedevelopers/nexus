@@ -1,0 +1,143 @@
+# Engine Layer A11 (app/window): fast (< 2m) multi-OS CI across Linux, macOS, and Windows on fleet self-hosted runners.
+# Runs no TLC model checks per #966 (models run in nightly); builds nexus_app_window + app_window_probe with
+# -Wall -Wextra -Wpedantic -Wswitch-enum -Werror (/W4 /w44061 /w44062 /WX), checks build_unit_app_window_inputs
+# (zero Node/TS/Python/Prax), and runs app_window_tests + 240Hz zero-allocation app_window_bench_test.
+
+name: app-window
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-window-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            cxx: g++
+          - name: linux-clang
+            cxx: clang++
+    name: app-window (${{ matrix.name }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/store
+            app/sync
+            app/window
+            .github
+      - name: Build app/window (${{ matrix.name }})
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/app-window-${{ matrix.name }}"
+          rm -rf "$dir"
+          cmake -S app/window -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" -DAPP_WINDOW_MODELS=OFF
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          for made in libnexus_app_store.a libnexus_app_sync.a libnexus_app_window.a app_window_probe; do
+            if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
+              echo "::error::app-window (${{ matrix.name }}): missing $made" >&2
+              exit 1
+            fi
+          done
+      - name: app/window tests
+        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-window-${{ matrix.name }}" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  apple:
+    name: app-window (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/store
+            app/sync
+            app/window
+            .github
+      - name: Build app/window (macos)
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/app-window-macos"
+          rm -rf "$dir"
+          cmake -S app/window -B "$dir" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DAPP_WINDOW_MODELS=OFF
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          for made in libnexus_app_store.a libnexus_app_sync.a libnexus_app_window.a app_window_probe; do
+            if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
+              echo "::error::app-window (macos): missing $made" >&2
+              exit 1
+            fi
+          done
+      - name: app/window tests
+        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-window-macos" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [msvc, clang-cl]
+    name: app-window (windows-${{ matrix.compiler }})
+    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/store
+            app/sync
+            app/window
+            .github
+      - name: Build app/window (windows-${{ matrix.compiler }})
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:RUNNER_TEMP\app-window-$env:COMPILER"
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
+          cmake -S app/window -B $dir -A x64 @toolset -DAPP_WINDOW_MODELS=OFF
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
+          cmake --build $dir --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          foreach ($made in @('nexus_app_store.lib', 'nexus_app_sync.lib', 'nexus_app_window.lib', 'app_window_probe.exe')) {
+            if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
+          }
+          "APP_WINDOW_BUILD=$dir" >> $env:GITHUB_ENV
+      - name: app/window tests
+        run: |
+          & ./.github/ctest.ps1 --test-dir "$env:APP_WINDOW_BUILD" -C Release -j 4 --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
+
+  app-window-everywhere:
+    needs: [linux, apple, windows]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every target built
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.apple.result }} ${{ needs.windows.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then echo "::error::an app-window-everywhere job did not pass ($RESULTS)"; exit 1; fi
+          done
+          echo "app-window-everywhere: every target passed ($RESULTS)"

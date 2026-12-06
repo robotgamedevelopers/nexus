@@ -1,0 +1,133 @@
+// Engine Layer A11: Window Shell & Core L7 Handover Codec (n2-app-11-window).
+// Coordinates Chrome/TabStrip, ClientLock, A10 SessionCursorEngine sync, Inline Images (#1098),
+// TerminalTabView, UiAudioEngine, and 240 Hz WidgetRenderer across Engine swaps without drops.
+#pragma once
+
+#include "chrome.h"
+#include "client_lock.h"
+#include "codec.h"
+#include "terminal_audio.h"
+#include "transcript.h"
+#include "widget_renderer.h"
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace nexus::app::window {
+
+struct WindowHandoverState {
+    bool lock_enabled = true;
+    bool locked = true;
+    std::uint64_t active_tab_id = 0;
+    std::vector<TabState> tabs;
+    std::vector<TabState> closed_tabs;
+    std::map<std::uint64_t, DraftState> session_drafts;
+    std::map<std::uint64_t, TranscriptSelection> session_selections;
+    std::string find_query;
+    bool phone_in_tab = false;
+    VoiceBarPhase voice_phase = VoiceBarPhase::Hidden;
+};
+
+[[nodiscard]] store::Bytes encode_window_handover(const WindowHandoverState& st);
+[[nodiscard]] Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out);
+
+class WindowShell {
+public:
+    explicit WindowShell(ChromeConfig chrome = ChromeConfig{},
+                         PlatformAuthKind auth_kind = PlatformAuthKind::AppleLocalAuthentication,
+                         double lock_idle_sec = 600.0,
+                         bool lock_enabled = true);
+
+    void set_authenticator(std::unique_ptr<LockAuthenticator> auth);
+    void set_viewport(FormFactor ff, float width_pt, float height_pt, SafeInsets safe = {}, bool phone_in_tab = false);
+    void set_voice_bar_phase(VoiceBarPhase phase) noexcept;
+
+    [[nodiscard]] Status apply_chrome_config(const ChromeConfig& cfg);
+    [[nodiscard]] Status open_tab(TabState tab);
+    [[nodiscard]] Status select_tab(std::uint64_t tab_id, double now_sec);
+    [[nodiscard]] Status close_tab(std::uint64_t tab_id, double now_sec);
+    [[nodiscard]] Status undo_close_tab(double now_sec, std::uint64_t* out_id = nullptr);
+
+    // Syncs Knight Rider cursor state & reply images directly from A10 WindowSync!
+    void sync_from_engine(sync::WindowSync& win,
+                          sync::LinkPhase link_phase,
+                          std::uint64_t heard_ms_ago,
+                          double dt_sec,
+                          const AnimationPolicy& anim);
+
+    // Lock gate:
+    std::uint64_t request_unlock(double now_sec);
+    void relock(LockReason why);
+    void tick_lock(double now_sec);
+    bool record_user_input(double now_sec);
+    [[nodiscard]] Status game_attempt_lock_override(const std::string& action);
+
+    // Declarative panel updates + Starlark DiagnosticBanner (last-good tree kept on failure):
+    void set_panel_tree(std::uint32_t panel_id, WidgetTree tree);
+    void set_panel_starlark_error(std::uint32_t panel_id,
+                                  std::string panel_name,
+                                  std::string summary,
+                                  std::string detail);
+    void clear_panel_starlark_error(std::uint32_t panel_id);
+
+    RenderedFrame render_active_frame(std::uint64_t anim_step = 0);
+    UiAction click(float px, float py, double now_sec);
+    UiAction key_press(const KeyEvent& ev, double now_sec);
+
+    // Core L7 Engine swap handover:
+    [[nodiscard]] store::Bytes save_handover() const;
+    [[nodiscard]] Status restore_handover(store::ByteSpan data);
+
+    // Sub-object accessors:
+    ChromeConfig& chrome_config() noexcept { return chrome_; }
+    const ChromeConfig& chrome_config() const noexcept { return chrome_; }
+    TabStrip& tab_strip() noexcept { return tabs_; }
+    const TabStrip& tab_strip() const noexcept { return tabs_; }
+    ClientLock& client_lock() noexcept { return lock_; }
+    const ClientLock& client_lock() const noexcept { return lock_; }
+    ReplyImageCache& image_cache() noexcept { return images_; }
+    const ReplyImageCache& image_cache() const noexcept { return images_; }
+    UiAudioEngine& audio() noexcept { return audio_; }
+    const UiAudioEngine& audio() const noexcept { return audio_; }
+    WidgetRenderer& renderer() noexcept { return renderer_; }
+    const WidgetRenderer& renderer() const noexcept { return renderer_; }
+
+    KnightRiderBar& cursor_for_session(std::uint64_t session_id);
+    TerminalTabView& terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id = 0);
+    DraftState& draft_for_session(std::uint64_t session_id);
+    TranscriptSelection& selection_for_session(std::uint64_t session_id);
+    const std::vector<std::string>& forwarded_ai_diagnostics() const noexcept { return ai_diagnostics_; }
+    ResponsiveMetrics responsive_metrics() const noexcept;
+
+private:
+    ChromeConfig chrome_;
+    FormFactor form_factor_ = FormFactor::Desktop;
+    float viewport_w_ = 1000.0f;
+    float viewport_h_ = 780.0f;
+    SafeInsets safe_;
+    bool phone_in_tab_ = false;
+    VoiceBarPhase voice_phase_ = VoiceBarPhase::Hidden;
+    std::string find_query_;
+    std::uint64_t frame_counter_ = 0;
+
+    TabStrip tabs_;
+    ClientLock lock_;
+    std::unique_ptr<LockAuthenticator> auth_;
+    ReplyImageCache images_;
+    UiAudioEngine audio_;
+    WidgetRenderer renderer_;
+
+    std::map<std::uint64_t, KnightRiderBar> cursors_;
+    std::map<std::uint64_t, TerminalTabView> terminals_;
+    std::map<std::uint64_t, DraftState> drafts_;
+    std::map<std::uint64_t, TranscriptSelection> selections_;
+
+    WidgetTree live_tree_;
+    std::vector<DiagnosticBannerState> diagnostics_;
+    std::vector<std::string> ai_diagnostics_;
+};
+
+}  // namespace nexus::app::window
