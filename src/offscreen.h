@@ -18,6 +18,10 @@
 
 #include "view.h"
 
+struct PrCompressCodecSet;
+struct PrDrawGlyphDecoder;
+struct PrImageCodecSet;
+
 namespace nexus {
 
 // Writes `bytes`, premultiplied RGBA8 of `size` px row by row (OffscreenFrame::pixels), to `path` as a PNG; `bytes` is
@@ -71,7 +75,10 @@ private:
     // banner, a reply's picture) draw from. It has no task pool, so a texture is made inside the paint that first asks
     // for it, and the frame shows the image: a tree with no cache draws no image at all.
     PrGpuDevice* device_ = nullptr;
+    PrCompressCodecSet* compress_ = nullptr;
+    PrImageCodecSet* images_ = nullptr;
     PrTextureCache* textures_ = nullptr;
+    PrDrawGlyphDecoder* glyphs_ = nullptr;
     PrLayoutTree* tree_ = nullptr;
     PrUi* ui_ = nullptr;
     PrKit* kit_ = nullptr;

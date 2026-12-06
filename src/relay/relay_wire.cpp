@@ -4,7 +4,6 @@
 #include <exception>
 
 #include "sync/secrets.h"
-#include "sync/wire.h"
 
 namespace nexus::relay {
 

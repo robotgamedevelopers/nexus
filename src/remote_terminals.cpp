@@ -24,9 +24,7 @@ namespace nexus {
 
 namespace {
 
-// The monospaced family, as the desktop's terminals set theirs (terminals.cpp kMono).
-const PrFontFamily kMono{.name = {}, .generic = PrFontGeneric_Monospace};
-
+// The monospaced family, as the desktop's terminals set theirs (terminals.cpp): the configured family or monospace.
 PrStringView sv(const std::string& s) {
     return {s.data(), s.size()};
 }
@@ -54,10 +52,10 @@ RemoteTerminals::~RemoteTerminals() {
     }
 }
 
-PrTextFontDesc RemoteTerminals::font() const {
+PrTextFontDesc RemoteTerminals::font(const PrFontFamily& family) const {
     PrFontStyle s = prFontStyleDefault();
     s.size = style::kTerminalSize * scale_;
-    return PrTextFontDesc{.set = fonts_, .families = &kMono, .familyCount = 1, .style = s, .locale = {}};
+    return PrTextFontDesc{.set = fonts_, .families = &family, .familyCount = 1, .style = s, .locale = {}};
 }
 
 RemoteTerminals::Tab* RemoteTerminals::find(std::size_t id) {
@@ -190,9 +188,10 @@ void RemoteTerminals::show(std::size_t id, PrLayoutNode parent) {
     Tab* t = find(id);
     if (t == nullptr || kit_ == nullptr) return;
     if (t->view == nullptr) {
+        const PrFontFamily family{.name = sv(fontFamily_), .generic = PrFontGeneric_Monospace};
         PrTerminalDesc desc{};
         desc.app = app_;
-        desc.font = font();
+        desc.font = font(family);
         desc.launcher = nullptr;    // no program: the server's shell is the program, and its screen is painted here
         desc.scrollback = 0;
         t->view = prTerminalCreate(&desc);
@@ -201,7 +200,8 @@ void RemoteTerminals::show(std::size_t id, PrLayoutNode parent) {
     }
     if (scales_[id] != scale_) {
         scales_[id] = scale_;
-        const PrTextFontDesc f = font();
+        const PrFontFamily family{.name = sv(fontFamily_), .generic = PrFontGeneric_Monospace};
+        const PrTextFontDesc f = font(family);
         prTerminalSetFont(t->view, &f);
     }
     if (!prTerminalHasFocus(t->view)) prTerminalFocus(t->view);
@@ -296,6 +296,12 @@ std::string RemoteTerminals::title(std::size_t id) {
 
 void RemoteTerminals::setTextScale(float k) {
     scale_ = k;
+}
+
+void RemoteTerminals::setFontFamily(const std::string& family) {
+    if (fontFamily_ == family) return;
+    fontFamily_ = family;
+    scales_.clear();
 }
 
 void RemoteTerminals::close(std::size_t id) {
