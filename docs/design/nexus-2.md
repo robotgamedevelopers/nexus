@@ -363,6 +363,25 @@ design left the choice open:
 - Each layer has a row in `core/budget.txt` (its directory and its share, from the table above), checked by
   `build_unit_core_size` beside the total.
 
+**Layer 5, held processes** (`core/held`, model `core/models/CoreHeld.tla`). Decided in layer 5:
+
+- Held children (AI drivers, PTYs, helpers) are spawned by `core` with `NEXUS_CORE_HELD=<token>` stamped into
+  their environment (overriding any caller-supplied value) and channel descriptors paired via `platform::local_pair`.
+  All child-side descriptors are closed in `core` immediately after `Process::spawn`; core retains only its held ends.
+- Across application-server disconnects (`disconnect_app`) and hot swaps (`begin_app`), active leases revoke so the
+  new application epoch can re-lend descriptors via `platform::send_handle`, while held children keep running
+  uninterrupted with no stdin EOF.
+- `lend` polls the child first so an already-exited child atomically captures and delivers `ExitStatus` alongside
+  residual descriptors (`DeadLentHasStatus`), refusing duplicate lends in the same active epoch without `reclaim`.
+- `stop` calls `kill_group` and `wait` once (`StatusOnce`), refusing subsequent calls (`Code::closed`) without
+  touching OS PIDs (`NoStrangerKilled`); `retire` closes core-held handles and prunes the record (`NoLeakedHandles`).
+- `HeldTable` provides a narrow persistence adapter (`load`, `save_meta`, `upsert`, `remove`) for layer 3's
+  `held_processes` table. Across a core restart (`open`), prior-epoch `running` rows become `State::lost` and are
+  never re-attached by stale raw PID (`NoStaleAdopt`), and `adopt` checks `core_epoch` and identity `token`.
+- Layer 1 gained `environment_value`, `environment_entries`, and `process_group_id`. `held::install` enforces the
+  layer 5 origin guard for open question 4 (refusing calls carrying `NEXUS_CORE_HELD` or sharing a live held child's
+  process group while `boot.lock` is held).
+
 The acceptance test for core: from inside nexus, over the connection, install each of a set of broken application
 builds (crashes at start, hangs at start, fails its check, wrong interface version, crashes after one minute, hangs
 after one minute, presents no surface) and nexus comes back to the last good build each time, with the connection up

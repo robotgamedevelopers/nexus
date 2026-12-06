@@ -595,6 +595,34 @@ native_handle standard_handle(int which) {
     return which >= 0 && which <= 2 && ::fcntl(which, F_GETFD) != -1 ? which : invalid_handle;
 }
 
+bool environment_value(const std::string& name, std::string& value) {
+    value.clear();
+    if (name.empty() || has_nul(name) || name.find('=') != std::string::npos) return false;
+    char** env = process_environment();
+    if (env == nullptr) return false;
+    const std::size_t n = name.size();
+    for (char** p = env; *p != nullptr; ++p) {
+        if (std::strncmp(*p, name.c_str(), n) == 0 && (*p)[n] == '=') {
+            value = *p + n + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> environment_entries() {
+    std::vector<std::string> out;
+    char** env = process_environment();
+    if (env == nullptr) return out;
+    for (char** p = env; *p != nullptr; ++p) {
+        const char* eq = std::strchr(*p, '=');
+        if (eq != nullptr && eq != *p) out.emplace_back(*p);
+    }
+    return out;
+}
+
+std::int64_t process_group_id() { return static_cast<std::int64_t>(::getpgrp()); }
+
 // ---- Local connections ----
 
 namespace {
@@ -833,7 +861,8 @@ Status recv_handle(const Handle& connection, Handle& out) {
     while ((n = ::recvmsg(static_cast<int>(connection.get()), &message, flags)) < 0 && errno == EINTR) {
     }
     if (n < 0) return from_errno("recv_handle");
-    std::vector<Handle> received;
+    Handle first;
+    std::size_t received_count = 0;
     for (cmsghdr* h = CMSG_FIRSTHDR(&message); h != nullptr; h = CMSG_NXTHDR(&message, h)) {
         if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) continue;
         std::size_t count = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
@@ -841,15 +870,20 @@ Status recv_handle(const Handle& connection, Handle& out) {
             int fd;
             std::memcpy(&fd, CMSG_DATA(h) + i * sizeof(int), sizeof fd);
             set_cloexec(fd);
-            received.emplace_back(fd);
+            if (received_count == 0) {
+                first.reset(fd);
+            } else {
+                Handle extra(fd);
+            }
+            ++received_count;
         }
     }
-    if (n == 0 && received.empty()) return refuse(Code::closed, 0, "recv_handle: the other end closed");
-    if ((message.msg_flags & MSG_CTRUNC) != 0 || received.size() != 1 || byte != 'H') {
-        return refuse(Code::invalid, 0, "recv_handle: the message carried " + std::to_string(received.size()) +
+    if (n == 0 && received_count == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
+    if ((message.msg_flags & MSG_CTRUNC) != 0 || received_count != 1 || byte != 'H') {
+        return refuse(Code::invalid, 0, "recv_handle: the message carried " + std::to_string(received_count) +
                                             " descriptors, not one (every one closed)");
     }
-    out = std::move(received[0]);
+    out = std::move(first);
     return Status{};
 }
 

@@ -85,3 +85,82 @@ foreach(seed 1 2 3)
 endforeach()
 core_tlc(core_tlc_boot_trace_faulty CoreBootTrace CoreBootTrace.cfg invariant PROPERTY Matches
          WALK core_boot_walk DATA CoreBootTraceData SEED 1 STEPS 1 FAULTY earlypromote)
+
+# Core record (CoreRecord.tla, layer 3).
+core_tlc(core_tlc_record CoreRecord CoreRecord.cfg pass NODEADLOCK)
+core_tlc(core_tlc_record_nolock CoreRecord witnesses/WRecordNolock.cfg invariant PROPERTY NoLostUpdate NODEADLOCK)
+core_tlc(core_tlc_record_nodurable CoreRecord witnesses/WRecordNodurable.cfg invariant PROPERTY AtomicDurable NODEADLOCK)
+core_tlc(core_tlc_record_clobbercorrupt CoreRecord witnesses/WRecordClobbercorrupt.cfg invariant PROPERTY NoClobberUnreadable NODEADLOCK)
+core_tlc(core_tlc_record_shunlastgood CoreRecord witnesses/WRecordShunlastgood.cfg invariant PROPERTY LastGoodNotShunned NODEADLOCK)
+core_tlc(core_tlc_record_dropheld CoreRecord witnesses/WRecordDropheld.cfg invariant PROPERTY HeldPreserved NODEADLOCK)
+core_tlc(core_tlc_record_badcompat CoreRecord witnesses/WRecordBadcompat.cfg invariant PROPERTY AdditiveReadable NODEADLOCK)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_record_trace_${seed} CoreRecordTrace CoreRecordTrace.cfg pass
+             WALK core_record_walk DATA CoreRecordTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_record_trace_faulty CoreRecordTrace CoreRecordTrace.cfg invariant PROPERTY Matches NODEADLOCK
+         WALK core_record_walk DATA CoreRecordTraceData SEED 1 STEPS 1 FAULTY dropheld)
+
+# The connection (CoreConnection.tla, layer 4).
+core_tlc(core_tlc_connection CoreConnection CoreConnection.cfg pass)
+core_tlc(core_tlc_connection_auth CoreConnection witnesses/WConnectionAuth.cfg invariant PROPERTY AuthBeforeRoam)
+core_tlc(core_tlc_connection_replay CoreConnection witnesses/WConnectionReplay.cfg invariant PROPERTY NoReplayAccepted)
+core_tlc(core_tlc_connection_drop_outage CoreConnection witnesses/WConnectionDropOutage.cfg invariant PROPERTY SessionPreserved)
+core_tlc(core_tlc_connection_no_roam CoreConnection witnesses/WConnectionNoRoam.cfg temporal PROPERTY ResumesAfterOutageAndRoam)
+core_tlc(core_tlc_connection_unordered CoreConnection witnesses/WConnectionUnordered.cfg invariant PROPERTY OrderedDelivery)
+core_tlc(core_tlc_connection_nonce_reuse CoreConnection witnesses/WConnectionNonceReuse.cfg invariant PROPERTY MonotonicNonce)
+core_tlc(core_tlc_connection_weak_key CoreConnection witnesses/WConnectionWeakKey.cfg invariant PROPERTY PostQuantumKey)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_connection_trace_${seed} CoreConnectionTrace CoreConnectionTrace.cfg pass
+             WALK core_link_walk DATA CoreConnectionTraceData SEED ${seed} STEPS 120)
+endforeach()
+core_tlc(core_tlc_connection_trace_faulty CoreConnectionTrace CoreConnectionTrace.cfg invariant PROPERTY Matches NODEADLOCK
+         WALK core_link_walk DATA CoreConnectionTraceData SEED 1 STEPS 1 FAULTY noauth)
+
+# Held processes (CoreHeld.tla, layer 5).
+core_tlc(core_tlc_held CoreHeld CoreHeld.cfg pass NODEADLOCK)
+core_tlc(core_tlc_held_killonswap CoreHeld witnesses/WHeldKillOnSwap.cfg invariant PROPERTY HeldSurviveSwap NODEADLOCK)
+core_tlc(core_tlc_held_leakhandle CoreHeld witnesses/WHeldLeakHandle.cfg invariant PROPERTY NoLeakedHandles NODEADLOCK)
+core_tlc(core_tlc_held_killreaped CoreHeld witnesses/WHeldKillReaped.cfg invariant PROPERTY NoStrangerKilled NODEADLOCK)
+core_tlc(core_tlc_held_stalepid CoreHeld witnesses/WHeldStalePid.cfg invariant PROPERTY NoStaleAdopt NODEADLOCK)
+core_tlc(core_tlc_held_lenddead CoreHeld witnesses/WHeldLendDead.cfg invariant PROPERTY DeadLentHasStatus NODEADLOCK)
+core_tlc(core_tlc_held_allowheldinstall CoreHeld witnesses/WHeldAllowHeldInstall.cfg invariant PROPERTY InstallNeverFromHeld NODEADLOCK)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_held_trace_${seed} CoreHeldTrace CoreHeldTrace.cfg pass
+             WALK core_held_walk DATA CoreHeldTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_held_trace_faulty CoreHeldTrace CoreHeldTrace.cfg deadlock
+         WALK core_held_walk DATA CoreHeldTraceData SEED 1 STEPS 1 FAULTY killreaped)
+
+# Core/application interface (CoreInterface.tla, layer 6).
+core_tlc(core_tlc_interface CoreInterface CoreInterface.cfg pass)
+core_tlc(core_tlc_interface_badmajor CoreInterface witnesses/WInterfaceBadMajor.cfg invariant PROPERTY VersionSafe)
+core_tlc(core_tlc_interface_badminor CoreInterface witnesses/WInterfaceNewerMinor.cfg invariant PROPERTY VersionSafe)
+core_tlc(core_tlc_interface_prehello CoreInterface witnesses/WInterfacePreHello.cfg invariant PROPERTY HandshakeFirst)
+core_tlc(core_tlc_interface_duphello CoreInterface witnesses/WInterfaceDupHello.cfg invariant PROPERTY HandshakeFirst)
+core_tlc(core_tlc_interface_rescueleak CoreInterface witnesses/WInterfaceRescueLeak.cfg invariant PROPERTY RescueNeverDelivered)
+core_tlc(core_tlc_interface_badframe CoreInterface witnesses/WInterfaceBadFrame.cfg invariant PROPERTY FramesBounded)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_interface_trace_${seed} CoreInterfaceTrace CoreInterfaceTrace.cfg pass
+             WALK core_interface_walk DATA CoreInterfaceTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_interface_trace_faulty CoreInterfaceTrace CoreInterfaceTrace.cfg invariant PROPERTY Matches
+         WALK core_interface_walk DATA CoreInterfaceTraceData SEED 1 STEPS 10 FAULTY rescueleak)
+
+# Application supervisor (CoreSupervisor.tla, layer 7).
+core_tlc(core_tlc_supervisor CoreSupervisor CoreSupervisor.cfg pass)
+core_tlc(core_tlc_supervisor_earlygood CoreSupervisor witnesses/WSupervisorEarlygood.cfg invariant PROPERTY LastGoodPromoted)
+core_tlc(core_tlc_supervisor_noswitchframe CoreSupervisor witnesses/WSupervisorNoswitchframe.cfg invariant PROPERTY SurfaceBeforePresent)
+core_tlc(core_tlc_supervisor_noshun CoreSupervisor witnesses/WSupervisorNoshun.cfg invariant PROPERTY FailedBuildsShunned)
+core_tlc(core_tlc_supervisor_badversion CoreSupervisor witnesses/WSupervisorBadversion.cfg invariant PROPERTY ActiveVersionCompat)
+core_tlc(core_tlc_supervisor_noheartbeatrollback CoreSupervisor witnesses/WSupervisorNoheartbeatrollback.cfg temporal PROPERTY ProbationSettles)
+core_tlc(core_tlc_supervisor_norescue CoreSupervisor witnesses/WSupervisorNorescue.cfg invariant PROPERTY RescueBounds)
+core_tlc(core_tlc_supervisor_noplacesync CoreSupervisor witnesses/WSupervisorNoplacesync.cfg invariant PROPERTY PlacedValid)
+core_tlc(core_tlc_supervisor_killnoreap CoreSupervisor witnesses/WSupervisorKillnoreap.cfg invariant PROPERTY ShunnedNotAlive)
+core_tlc(core_tlc_supervisor_clobberunreadable CoreSupervisor witnesses/WSupervisorClobberUnreadable.cfg invariant PROPERTY NoClobberUnreadable)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_supervisor_trace_${seed} CoreSupervisorTrace CoreSupervisorTrace.cfg pass
+             WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED ${seed} STEPS 250)
+endforeach()
+core_tlc(core_tlc_supervisor_trace_faulty CoreSupervisorTrace CoreSupervisorTrace.cfg invariant PROPERTY Matches
+         WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED 1 STEPS 1 FAULTY earlygood)

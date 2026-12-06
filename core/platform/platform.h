@@ -197,6 +197,13 @@ Status self_path(std::string& out);
 // in SpawnOptions::handles; invalid_handle when it has none (Windows: a process started with no console).
 native_handle standard_handle(int which);
 
+// Reads `name` from the process environment (false when unset or invalid name). No NUL or '=' in `name`.
+bool environment_value(const std::string& name, std::string& value);
+// Snapshot of the current process environment as `"NAME=value"` entries.
+std::vector<std::string> environment_entries();
+// Current process group id (POSIX), or 0 where OS process groups do not apply (Windows).
+std::int64_t process_group_id();
+
 // ---- Local connections ----
 
 // A listening endpoint: a Unix domain socket at a path (POSIX), a named pipe \\.\pipe\<name> (Windows; `name` is

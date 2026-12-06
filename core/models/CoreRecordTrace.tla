@@ -1,0 +1,46 @@
+---------------------------- MODULE CoreRecordTrace ----------------------------
+(***************************************************************************)
+(* Trace validation: TLC checks that one run of the real core::record      *)
+(* implementation is a behaviour of CoreRecord.tla (Mode "record").        *)
+(***************************************************************************)
+EXTENDS CoreRecord, CoreRecordTraceData, TLC
+
+VARIABLE cursor
+allVars == <<cursor, vars>>
+
+Step(r) ==
+    CASE r.op = "setlastgood"  -> AcquireSetLastGood(1, r.arg)
+      [] r.op = "beginprob"    -> AcquireBeginProb(1, r.arg)
+      [] r.op = "commitprob"   -> AcquireCommitProb(1)
+      [] r.op = "rollbackprob" -> AcquireRollbackProb(1)
+      [] r.op = "shun"         -> AcquireShun(1, r.arg)
+      [] r.op = "unshun"       -> AcquireUnshun(1, r.arg)
+      [] r.op = "upsertheld"   -> AcquireUpsertHeld(1, r.arg)
+      [] r.op = "removeheld"   -> AcquireRemoveHeld(1, r.arg)
+      [] r.op = "sethandover"  -> AcquireSetHandover(1, r.arg)
+      [] r.op = "takehandover" -> AcquireTakeHandover(1)
+      [] r.op = "commit"       -> WriteCommit(1)
+      [] r.op = "crash"        -> WriteCrash(1)
+      [] r.op = "upgrade"      -> ExternalUpgradeMinor
+      [] r.op = "corrupt"      -> ExternalCorrupt(r.state)
+      [] OTHER                 -> FALSE
+
+TraceInit == Init /\ cursor = 1
+TraceNext == IF cursor < Len(Trace)
+    THEN /\ cursor' = cursor + 1
+         /\ Step(Trace[cursor'])
+    ELSE UNCHANGED allVars
+TraceSpec == TraceInit /\ [][TraceNext]_allVars
+
+Matches == LET r == Trace[cursor] IN
+    /\ disk.state = r.state
+    /\ (r.state \in {"missing", "ok"} =>
+        /\ disk.minor = r.minor
+        /\ disk.lastGood = r.lastGood
+        /\ disk.shun = r.shun
+        /\ disk.probActive = r.probActive
+        /\ disk.probCand = r.probCand
+        /\ disk.probPrev = r.probPrev
+        /\ disk.held = r.held
+        /\ disk.handover = r.handover)
+=============================================================================
