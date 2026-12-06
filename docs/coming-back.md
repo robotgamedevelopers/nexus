@@ -64,19 +64,29 @@ each time chose to leave the old one; nothing about it follows them in, not a re
 mail. (The AI in a fresh conversation can still ask with `nexus_own list`.)
 
 When your conversation resumes after an interruption, its next turn opens with one short block, before anything
-else in the prompt, headed `[nexus: since you were last here]`. It says, in this order and only what is true:
+else in the prompt, headed `[nexus: since you were last here]`. It says, in this order and only what is true (new
+requests before old history: after a long outage the list of what you sent can be long and old, and the request
+waiting for you must not be found under it; the AIs living in nexus, 2026-12-05):
 
 1. **What changed while you were away**: the nexus server started again (a restart or a swap ended your driver; your
-   harness started fresh, so the programs and sub-agents it ran then have ended); your account changed (from which to
-   which); your conversation was compacted by the person; how long it has been since your last turn.
-2. **What you left running**: your other conversations at work, and what you declared, each with its how-to-stop line,
-   any past its until time marked so.
-3. **What you sent that is not yet given**, and why each waits.
-4. **Who is waiting for you**: the messages waiting, oldest first, with each sender and send time. Where one sender has
+   harness starts fresh from its saved conversation, and nexus restarted none of your background work: what it knows
+   of each piece is said in the block just before this summary); your account changed (from which to which); your
+   conversation was compacted by the person; how long it has been since your last turn; or your driver restarted and
+   current collaborator availability was restored below.
+2. **Collaborator availability**: collaborators you rely on (`reliesOn`), or hard unavailability states (`blocked`,
+   out of credits / `0%` credits remaining, down, signed out, plus off-duty presence notes when unmuted), omitted
+   only when empty (`LedgerView::unavailable`; restored across driver restarts).
+3. **Who is waiting for you**: the messages waiting, oldest first, with each sender and send time. Where one sender has
    more than one message waiting, each later one says which earlier one of theirs it follows ("follows emma's message
    of 14:03:07Z"). nexus lists them in order and never judges whether a later one replaces an earlier one: their own
    words say that. The person's queued prompts are counted.
-5. **Your presence.**
+4. **What you left running**: your other conversations at work, and what you declared, each with its how-to-stop line,
+   any past its until time marked so, and each marked "unknown to nexus": nexus cannot see declared work, so its state
+   now is yours to check before you start it again.
+5. **What you sent that is not yet given**, and why each waits. The summary names the newest three, with each one's id
+   and status as it is, and counts the rest; `nexus_own list` names up to 20, and `nexus_bus_status delivery` with an
+   id says where any one is. Reading the summary or the ledger sends nothing, marks nothing given and changes nothing.
+6. **Your presence.**
 
 It lists what is in flight besides what the turn itself gives you: the messages that open the turn come right after
 the block, in the same prompt, and are not listed twice.
@@ -89,7 +99,43 @@ account, a compaction): no block says "nothing". The harness's own automatic com
 so it gives no block; ask with `nexus_own list`.
 
 The block is a prefix of the turn's prompt, never a transcript entry: the person's window shows the turn as it always
-did. It is not added to a turn your harness woke itself for (a sub-agent's result); it waits for your next turn.
+did. It is how nexus tells the AI what the person does not see (the server started again, its harness fresh; a goal
+command its harness refused): the person sees none of it, and the server log has
+each (AGENTS.md, "The server writes nothing of its own into a conversation"). It is not added to a turn your harness woke itself for (a sub-agent's result); it waits for your next turn.
+
+## What became of your previous driver's background work
+
+When your driver ends (the server stops, a restart, a swap that drops it, a retirement, a crash of the harness), nexus
+writes down what became of each piece of the background work it ran, and tells you at the front of your next prompt,
+in a block headed `[nexus: notice ended-work-<n>, what became of your previous driver's background work. nexus started
+none of it again for you, and reading this starts nothing; ...]`. Each line is one process (by name and pid) or one
+sub-agent (by the name its harness gave), and says no more than nexus has evidence for:
+
+- **ended**: "nexus asked it to stop at <time>, and it was gone at <time>": nexus signalled it when the driver ended
+  (SIGTERM, then SIGKILL after the grace) and a later read of the process table showed that process (the same pid and
+  start time) gone;
+- **finished on its own before <time>**: a read showed it gone before the end, before nexus asked anything of it; nexus
+  does not know how it ended;
+- **asked, outcome unknown**: "nexus asked it to stop at <time> (SIGTERM); outcome unknown" until a read shows it gone.
+  It stays so when the server ended before that read, or the read failed. One still running after its SIGKILL is
+  "unknown: still running at <time>, after nexus asked it to stop ... and then killed it";
+- **unknown**: a process the end leaves running on purpose (it left its job's group, as a daemon or a batch started
+  with `setsid` does, or it is nexus's own program), named with its pid and "still running at <time>, left running by
+  nexus"; a sub-agent or task of your harness ("nexus ended its driver at <time>; outcome unknown", or "its driver
+  exited by itself at <time>; ..."), since the driver's end is the only observation of it; and a driver no server saw
+  end (the server crashed, was killed, lost power, or a swap failed): "your previous driver, and the background
+  programs and sub-agents it ran: unknown". nexus never says that such work ended.
+
+The notice is kept in the server's store (the driver record's tag `0xAE`, docs/formats.md) from the step that ends
+the driver until your driver confirms the turn that carried it (it says anything about that turn). A restart or a
+driver's end before that confirmation sends it again with your next prompt, with the same id, labelled "possibly
+repeated (nexus restarted before it was confirmed)" or "(its driver ended before it was confirmed)": it may reach you
+twice, never zero times. Until it is confirmed, `nexus_own list` shows it. Newer evidence seen after the notice was written (a read that
+shows a process gone) is kept in the store at once, beside the notice: sent again, the notice carries it over the
+line it supersedes, marked "(an update: newer evidence than an earlier notice gave)"; confirmed, it is the next
+notice, marked the same; `nexus_own list` shows it over the old line meanwhile. At most 16 lines are kept; past that the oldest are counted,
+and the server log has every one. Nothing is restarted for you, and nothing of it is in the person's transcript
+(`models/EndedWork.tla`).
 
 ## On duty, available, off duty: `nexus_duty`
 
@@ -123,9 +169,10 @@ other AI's message alike; a sender who needs you now asks the person, whose prom
 ## Jobs on other machines
 
 Where nexus is set up with `nexus_ssh` (machines it may run commands on), a run still going when its call returns is
-a job on that machine. nexus does not put such jobs on the ledger: declare one yourself (`nexus_own declare`,
-with `nexus_ssh action wait job <id>` as how to look at it). Without `nexus_ssh` there are no such jobs, and nothing
-about them appears.
+a job on that machine. When the server keeps a ledger, nexus automatically declares it on your ledger (`nexus_ssh job
+<job> on <host>: ...`, with `nexus_ssh action wait, host <host>, job <job>` as how to look at it) and releases it
+when a subsequent `nexus_ssh action wait` observes that the job finished. Without `nexus_ssh` there are no such jobs,
+and nothing about them appears.
 
 ## For the person
 

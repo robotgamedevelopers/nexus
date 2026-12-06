@@ -29,7 +29,7 @@ below says what the binding covers, and what it does not yet.
 3. Every connected window that can take requests receives it in its state. The server knows no tabs (AGENTS.md), so
    it offers the request to every such window, not to the one showing the asker's session.
 4. A window shows the ask card for the oldest open request it has not answered, one at a time: a full modal in the
-   window's middle, the /select card's look with the pulsing orange outline, one centred line (who asks and why, or
+   window's middle, the /account card's look with the pulsing orange outline, one centred line (who asks and why, or
    for the sign-in code "Paste the code here") and one long masked field. A person pastes the value into one window, or
    types it and presses Enter, or presses Escape to cancel. There is no reveal: the field stays masked.
 5. A paste gives itself at once (spaces and line breaks around it are cut, and the sign-in code's quote marks too; a
@@ -147,7 +147,10 @@ credential starts its driver for the prompt waiting, without a restart (`Supervi
   that thread. The frame test (`docs/frame-budget.md`, `secret_dialog`) opens it, types, pastes, sends and cancels,
   every frame within 8.3 ms.
 - When the request ends elsewhere (answered in another window, cancelled, past its deadline), the dialog closes. The
-  outcome shows as one line in the asker's session (`stored`, or `refused` and why), with no value.
+  outcome goes to server.log (`stored`, or `refused` and why), with no value, and the asking AI has its answer; the
+  asker's session shows a line only when a value the person gave was dropped (a malformed paste, a held value retired),
+  since nothing else asks anything of the person (AGENTS.md, "The server writes nothing of its own into a
+  conversation").
 
 ## The wire
 
@@ -506,10 +509,11 @@ The state machine is `models/SignIn.tla`, bound to the code by [sign-in trace wa
    grace after the process was told to end) is stored all the same, and a needed flow for the account ends dropped:
    the person signed in, so nothing asks again (`models/SignIn.tla` `EveryPrintTaken`).
 
-**How a flow ends.** Each end is one state and one plain notice in the account's sessions; each but captured and
+**How a flow ends.** Each end is one state and one server log line (never a line in a conversation: the sign-in card
+asks again by itself; AGENTS.md, "The server writes nothing of its own into a conversation"); each but captured and
 dropped makes a fresh flow at once, so the next show of the window starts the sign-in again.
 
-| end | when | notice |
+| end | when | log line |
 |---|---|---|
 | captured | the token was printed and is a subscription's login | "was signed in in the browser" |
 | cancelled | the person declined on the page, and the window's gate forwarded that | "declined on the page" |
@@ -923,7 +927,7 @@ machine already have (`wall.ts` `limitOf`), nothing of nexus's own:
    `.netrc` or `_netrc`, and never `.npmrc` or `.envrc`, which hold tokens). None of the allowed paths is `~/.ssh`,
    `~/.nexus`, a folder above either, or a credential store; the Claude state folders allowed are inside `~/.nexus`, the
    account's own and nothing else of it. Writes are allowed only in the working directory and the temporary directories
-   (the session's `TMPDIR` and `/tmp`, never one that holds HOME), less the files of layer 5.
+   (the session's own `TMPDIR` and Claude's short directory beside it, never `/tmp` and never one that holds HOME), less the files of layer 5.
 2. *The file tools* (Claude's own working-directory limit): `blockReadsOutsideWorkingDirectories` and
    `blockWritesOutsideWorkingDirectories`, which hold in every permission mode and which no allow rule lifts, with the
    project's memory folder exempt for reading; and Read and Edit deny rules on `~/.ssh`.
@@ -990,8 +994,8 @@ person's, and a sandboxed VM or container (`real-isolation`, the roadmap; candid
   tokens in them. Keep tokens out of them on a machine with limited AIs.
 - The account's shell-snapshot and session-environment folders: per account, shared by every AI on that account,
   unlimited ones included; what one AI's shell left there, another reads.
-- The temporary folders (the session's `TMPDIR` and `/tmp`): readable **and writable**, and shared: a limited AI can
-  read what another program left there, and plant a file an unlimited AI (or the person) later runs or reads.
+- The AI's own temporary folder (its `TMPDIR` and Claude's short directory beside it): readable and writable by it, and
+  by no other AI; no shared temporary folder (`/tmp`) is granted in any harness's wall (docs/policy.md, the process wall).
 - The network is the wall's: unchanged, every other machine reachable through the driver's proxy, so a limited AI
   still fetches, pushes over https with credentials of its own, and reaches services on other machines.
 - A driver other than the Claude driver: it is given `--limit cwd` and must honour it itself; the server only requires
@@ -1022,8 +1026,9 @@ one marked admin in ais.json (docs/accounts.md, "admin"), which runs with no san
    shell and writes are off, and every built-in tool that reads a file or runs anything is excluded (a call to one is
    an unknown tool; `muse_account.py`, tested in `test_harness_tools.py`). What it reads, writes or runs in a project
    goes through the project shell, whose wall is the OS's and grants none of them. So a limited Muse is held to its
-   directory by the OS for its commands and by its harness's own flags for its process. `~/.ssh` (its keys were already unreadable; its `config` and `known_hosts` not yet) and the project
-   shell's GitHub route follow once ssh and git go through the server's tools. The project shell's ssh view went on
+   directory by the OS for its commands and by its harness's own flags for its process. `~/.ssh` is excluded
+   unconditionally by `wallFloor` (`src/policy/host.cpp`), and the project shell's GitHub route goes through the
+   driver's socket broker (`~/.nexus/git` for Codex via `codex_socket_root`). The project shell's ssh view went on
    2026-12-01: its `ssh`, `scp` and `sftp` are stand-ins that name `nexus_ssh` (`project_tools.ssh_stand_ins`), and it
    links nothing of `~/.ssh`.
 2. **Network** (next): only the harness's own model API and the package registries and build needs measured for it;
@@ -1083,4 +1088,32 @@ The `nexus_secrets` MCP tool can list secret names and registered seats. Its nam
 
 To allow an AI to run a particular job with secrets, grant `secrets.exec.JOB` to that AI and install `vault-jobs/AI/SLOT/JOB.json` under the server directory. The job is an owner-only file containing `{"argv":["/absolute/operator/program"],"keys":["TOKEN"]}`. Protect the program and its dependencies from modification by the AI. The AI supplies only the job name. nexus runs the installed program with the named values and returns its success or failure. Child output stays private.
 
-`nexus_secrets exec` with `only` and `command` is nova-secrets exec of the server login's own store: it runs a command of the AI's choosing on the server, as the server's login, with the named values in its environment. That is the login's whole reach, so it needs the capability `secrets.exec`. The AI marked admin in ais.json (docs/accounts.md, "admin") holds it with no grant; any other AI only by a line in `tool-grants` such as `stella secrets.exec`, and losing the line takes it away at the next call. An AI without it is refused before anything runs or is looked up, with the same line whatever names it gave. The output comes back with each value printed as-is replaced by its name. It is kept to its first 1 MiB, never ending in the start of a value, and whatever the command leaves running in its process group is stopped when it exits. That is hygiene, not a wall: a command can encode a value, write it to a file or send it over the network, and a short value can be guessed from where its name lands. Grant `secrets.exec` only to an AI you would trust with the values themselves; for anything narrower, install a named job.
+`nexus_secrets exec` with `only` and `command` is nova-secrets exec of the server login's own store: it runs a command of the AI's choosing on the server, as the server's login, with the named values in its environment, inside the wall below for every AI but the admin. It needs the capability `secrets.exec`. The AI marked admin in ais.json (docs/accounts.md, "admin") holds it with no grant; any other AI only by a line in `tool-grants` such as `stella secrets.exec`, and losing the line takes it away at the next call. An AI without it is refused before anything runs or is looked up, with the same line whatever names it gave. The output comes back with each value printed as-is replaced by its name. It is kept to its first 1 MiB, never ending in the start of a value, and whatever the command leaves running in its process group is stopped when it exits. That is hygiene, not a wall: a command can encode a value, write it to a file or send it over the network, and a short value can be guessed from where its name lands. Grant `secrets.exec` only to an AI you would trust with the values themselves; for anything narrower, install a named job.
+
+**nexus_secrets exec and the wall** (`tools/secrets/exec_wall.go`). For an AI that holds `secrets.exec` by a grant (any AI but the admin), the command runs inside the packaged wall, nova-sandbox (`nexus-sandbox`, beside `nexus-secrets` in the server build), the same kernel wall `nexus_sandbox` uses:
+
+- it writes only the AI's own directory (the session's work directory) and its own temporary directory (`nexus-ai-<dir>-<hash>` in the server's TMPDIR, the one its driver's wall gives it), and reads nothing else outside the system roots;
+- it never reaches `~/.nexus` (the accounts' logins, the harness state, `nexus-config/`, `tool-grants`), the server's directory wherever it is, the secrets store (`~/.config/nova-secrets`), `~/.config/nova-bus` or `~/.ssh`: each is a `--deny`, even inside a grant, and a work directory that holds one of them, or the login's home, is refused;
+- it starts in its own directory, or the `cwd` it gives inside its own directory or its own temporary directory; any other `cwd` is refused before anything is decrypted;
+- `HOME` and `TMPDIR` point at its own temporary directory (its work directory when it has none), and each value is passed to the command by name (`--env`), never as an argument;
+- the network is as it was: `gh` and `git` reach a forge with the token they are handed.
+
+The command must be under a system root (`/usr`, `/bin`, `/opt/homebrew` on macOS) or the AI's own directories. A machine where the wall cannot run refuses the command rather than running it unwalled: a server build with no `nexus-sandbox` refuses with `SECRETS EXEC REFUSED reason=wall`, and nova-sandbox refuses (exit 125, `SANDBOX REFUSED` lines) where its backend is missing (Linux below Landlock ABI 6). The admin AI's exec is unchanged: its driver runs unwalled by design ("The token wall"), so a wall around its exec would keep out nothing it cannot already reach. Named jobs the operator installs (`secrets.exec.JOB`) and the registry's nova-config are the operator's own programs and are not walled. Tested: `tools/secrets/exec_wall_test.go`, and `exec_wall_functional_test.go` with the real wall (a login token under a test home's `~/.nexus/server/accounts` is not read and `tool-grants` is not written; the AI's own directory is read and written).
+
+### Server-brokered service credentials (`nexus_bsky`, `nexus_mail`, `nexus_discord`)
+
+For Bluesky (`nexus_bsky`), Mox email (`nexus_mail`) and Discord (`nexus_discord`), the server holds each AI's own
+credential in `nova-secrets` seat `nexus-server` and runs the external call itself (`src/server/bsky_call.cpp`,
+`mail_call.cpp`, `discord_call.cpp`). No AI process ever sees secret bytes, and non-admin AIs do not hold
+`secrets.exec`.
+
+`nexus-config/credentials.json` (validated by `policy/rules/server/credentials_services.star`) binds each service
+strictly per AI — unlike `github` and `ssh`, there is no `default.bsky`, `default.mail` or `default.discord`:
+
+- `bsky`: entry under `bsky.<name>` with `handle`, `secret` (`BSKY_*`) and optional `pds`; mapped from `ais.<ai>.bsky`.
+- `mail`: entry under `mail.<name>` with `address`, `secret` (`MOX_*`), `host`, optional `imap_port`/`smtp_port`/`tls`; mapped from `ais.<ai>.mail`.
+- `discord`: entry under `discord.<name>` with `bot`, `secret` (`DISCORD_*`) and optional `api`; mapped from `ais.<ai>.discord`.
+
+Every secret name and service identity (entry, address and secret) must be unique across AIs, and any attempt by an AI
+to target another AI's credential (`from`, `handle`, `mailbox`, `account`, `agent`, etc.) is refused before secret lookup.
+(On `v2`, non-admin `secrets.exec` is dropped completely under `v2-secrets-exec-scope`.)
