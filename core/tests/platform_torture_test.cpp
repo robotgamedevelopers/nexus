@@ -321,6 +321,36 @@ int run_child_mode(int argc, char** argv) {
         return 0;
     }
 
+    if (mode == "c02-rogue") {
+        // Rogue candidate app bypasses send_handle and writes raw forged 'H' + integer handle values onto pipe:
+        // argv[3] = endpoint, argv[4] = parent's protected handle integer (e.g., boot.lock / guard handle), argv[5] = parent's listener/job value.
+        if (argc < 6) return 50;
+        Handle client;
+        if (!connect_local(argv[3], client).ok()) return 51;
+        auto send_raw_handle_bytes = [&](std::uint64_t val) {
+            unsigned char msg[9];
+            msg[0] = 'H';
+            std::memcpy(msg + 1, &val, sizeof(val));
+            return write_all(client, msg, sizeof(msg)).ok();
+        };
+        const std::uint64_t target1 = static_cast<std::uint64_t>(std::strtoull(argv[4], nullptr, 10));
+        const std::uint64_t target2 = static_cast<std::uint64_t>(std::strtoull(argv[5], nullptr, 10));
+        // 1. Send parent's exact guard handle value.
+        if (!send_raw_handle_bytes(target1)) return 52;
+        // 2. Send parent's second protected handle value.
+        if (!send_raw_handle_bytes(target2)) return 53;
+        // 3. Create an actual handle inside the rogue child (which on Win32 can even occupy a small integer handle slot!)
+        // and write its raw handle integer directly without send_handle.
+        Handle dummy_a, dummy_b;
+        if (!local_pair(dummy_a, dummy_b).ok()) return 54;
+        if (!send_raw_handle_bytes(static_cast<std::uint64_t>(dummy_a.get()))) return 55;
+        // 4. Send pseudo-handle (-1) and null (0).
+        if (!send_raw_handle_bytes(static_cast<std::uint64_t>(static_cast<std::int64_t>(-1)))) return 56;
+        if (!send_raw_handle_bytes(0ULL)) return 57;
+        wait_stdin_eof();
+        return 0;
+    }
+
     return 99;
 }
 
@@ -781,6 +811,104 @@ void torture_16proc_lock_durable_and_utf8() {
     CHECK_OK(Lock::try_acquire(lock_path, post_lock));
 }
 
+
+// 5. [C-02] Resistance against rogue peer forging raw handle integers to close receiver handles.
+void torture_c02_handle_spoof_resistance() {
+    Lock boot_lock;
+    CHECK_OK(Lock::try_acquire("work/c02_boot.lock", boot_lock));
+
+    Handle held_in_p, held_in_c;
+    CHECK_OK(local_pair(held_in_p, held_in_c));
+    Process held_child;
+    SpawnOptions hopt;
+    hopt.argv = {self, "torture", "leak-sleep"};
+    hopt.handles = {{0, held_in_c.get()}};
+    CHECK_OK(Process::spawn(hopt, held_child));
+    held_in_c.reset();
+
+    Handle guard1_a, guard1_b, guard2_a, guard2_b;
+    CHECK_OK(local_pair(guard1_a, guard1_b));
+    CHECK_OK(local_pair(guard2_a, guard2_b));
+
+    // 5A: Intra-process raw handle byte injection must fail Code::invalid and leave guard1_a untouched.
+    {
+        Handle pa, pb, forged;
+        CHECK_OK(local_pair(pa, pb));
+        unsigned char raw[9];
+        raw[0] = 'H';
+        std::uint64_t val = static_cast<std::uint64_t>(guard1_a.get());
+        std::memcpy(raw + 1, &val, sizeof(val));
+        CHECK_OK(write_all(pa, raw, sizeof(raw)));
+        CHECK_REFUSED(recv_handle(pb, forged), Code::invalid);
+        CHECK(!forged.valid());
+    }
+
+    // 5B: Cross-process rogue child bypasses send_handle and sends Core's protected handle integers + pseudo-handles.
+    const std::string ep = endpoint("c02rogue");
+    Listener listener;
+    CHECK_OK(Listener::listen(ep, listener));
+    Handle rin_p, rin_c;
+    CHECK_OK(local_pair(rin_p, rin_c));
+    Process rogue;
+    SpawnOptions ropt;
+    ropt.argv = {self,
+                 "torture",
+                 "c02-rogue",
+                 ep,
+                 std::to_string(static_cast<long long>(guard1_a.get())),
+                 std::to_string(static_cast<long long>(guard2_a.get()))};
+    ropt.handles = {{0, rin_c.get()}};
+    CHECK_OK(Process::spawn(ropt, rogue));
+    rin_c.reset();
+
+    Handle rconn;
+    CHECK_OK(listener.accept(rconn));
+
+    for (int i = 0; i < 3; ++i) {
+        Handle forged;
+        Status rs = recv_handle(rconn, forged);
+        if (rs.ok()) {
+            // Even if rogue had an object at that numeric slot on Windows, pull-model minted a fresh handle slot.
+            CHECK(forged.valid());
+            CHECK(forged.get() != guard1_a.get() && forged.get() != guard2_a.get());
+        } else {
+            CHECK(rs.code == Code::invalid);
+            CHECK(!forged.valid());
+        }
+        // ~Handle() runs here on every iteration: Core's own kernel objects MUST remain untouched!
+    }
+    // Pseudo-handle (-1) and null (0) MUST always refuse with Code::invalid.
+    Handle pseudo_h, null_h;
+    CHECK_REFUSED(recv_handle(rconn, pseudo_h), Code::invalid);
+    CHECK(!pseudo_h.valid());
+    CHECK_REFUSED(recv_handle(rconn, null_h), Code::invalid);
+    CHECK(!null_h.valid());
+
+    // Prove Core's own guard pipes, boot lock, and held child JobObject/process are 100% open and functional!
+    CHECK_OK(write_all(guard1_a, "GUARD1_LIVE", 11));
+    CHECK_OK(write_all(guard2_a, "GUARD2_LIVE", 11));
+    guard1_a.reset();
+    guard2_a.reset();
+    std::string g1, g2;
+    CHECK(drain_to_string(guard1_b, g1) && g1 == "GUARD1_LIVE");
+    CHECK(drain_to_string(guard2_b, g2) && g2 == "GUARD2_LIVE");
+
+    Lock rival;
+    CHECK_REFUSED(Lock::try_acquire("work/c02_boot.lock", rival), Code::busy);
+    bool held_ended = true;
+    ExitStatus held_st;
+    CHECK_OK(held_child.poll(held_ended, held_st));
+    CHECK(!held_ended);
+
+    rin_p.reset();
+    held_in_p.reset();
+    ExitStatus rst, hst;
+    CHECK_OK(rogue.wait(rst));
+    CHECK(!rst.signaled && rst.code == 0);
+    CHECK_OK(held_child.wait(hst));
+    CHECK(!hst.signaled && hst.code == 0);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -798,6 +926,8 @@ int main(int argc, char** argv) {
     torture_concurrent_spawn_no_handle_leak();
     phase("torture_16proc_lock_durable_and_utf8");
     torture_16proc_lock_durable_and_utf8();
+    phase("torture_c02_handle_spoof_resistance");
+    torture_c02_handle_spoof_resistance();
 
     fs::remove_all("work");
     return check::finish("core_platform_torture_test");

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <mutex>
 
 namespace nexus::core::platform {
 namespace {
@@ -154,11 +155,17 @@ namespace internal {
 // The directory a path is in, for flushing: what precedes the last separator; empty when the OS cannot say.
 // The path is made full first (GetFullPathNameW: a drive-relative "C:x" is that drive's directory, not ours). A root
 // keeps its separator, as CreateFileW needs: "C:\\", "\\\\server\\share\\".
-std::wstring parent_of(const std::wstring& path) {
+std::wstring full_path(const std::wstring& path) {
     std::wstring full(32768, L'\0');
     DWORD n = GetFullPathNameW(path.c_str(), static_cast<DWORD>(full.size()), &full[0], nullptr);
-    if (n == 0 || n >= full.size()) return std::wstring();  // the caller refuses
+    if (n == 0 || n >= full.size()) return std::wstring();
     full.resize(n);
+    return full;
+}
+
+std::wstring parent_of(const std::wstring& path) {
+    std::wstring full = full_path(path);
+    if (full.empty()) return std::wstring();
     std::size_t cut = full.find_last_of(L"\\/");
     if (cut == std::wstring::npos) return std::wstring();
     std::wstring dir = full.substr(0, cut);
@@ -264,31 +271,22 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     if (reached(close_temp)) return stopped(close_temp);
     bool renamed = false;
 #if defined(FILE_RENAME_FLAG_POSIX_SEMANTICS)
-    // Win10+ POSIX semantics replace the target even while concurrent readers hold it open with FILE_SHARE_DELETE.
-    std::wstring wfull(32768, L'\0');
-    DWORD fn = GetFullPathNameW(wpath.c_str(), static_cast<DWORD>(wfull.size()), &wfull[0], nullptr);
-    if (fn > 0 && fn < wfull.size()) {
-        wfull.resize(fn);
-        Handle rh(as_native(CreateFileW(wtemp.c_str(), DELETE | SYNCHRONIZE,
-                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                                        FILE_ATTRIBUTE_NORMAL, nullptr)));
-        if (rh.valid()) {
-            const DWORD name_bytes = static_cast<DWORD>(wfull.size() * sizeof(wchar_t));
-            std::vector<unsigned char> buf(sizeof(FILE_RENAME_INFO) + name_bytes);
-            auto* ri = reinterpret_cast<FILE_RENAME_INFO*>(buf.data());
-            ri->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
-            ri->FileNameLength = name_bytes;
-            std::memcpy(ri->FileName, wfull.data(), name_bytes);
-            renamed = SetFileInformationByHandle(as_handle(rh.get()), FileRenameInfoEx, ri, static_cast<DWORD>(buf.size())) != FALSE;
-            if (!renamed) {
-                DWORD err = GetLastError();
-                if (err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED && err != ERROR_CALL_NOT_IMPLEMENTED) {
-                    Status r = refuse(code_for(err), err, call + ": rename " + temp);
-                    rh.reset();
-                    DeleteFileW(wtemp.c_str());
-                    return r;
-                }
-            }
+    const std::wstring wfull = full_path(wpath);
+    Handle rh(wfull.empty() ? invalid_handle : as_native(CreateFileW(wtemp.c_str(), DELETE | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
+    if (rh.valid()) {
+        const DWORD nb = static_cast<DWORD>(wfull.size() * sizeof(wchar_t));
+        std::vector<unsigned char> buf(sizeof(FILE_RENAME_INFO) + nb);
+        auto* ri = reinterpret_cast<FILE_RENAME_INFO*>(buf.data());
+        ri->Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
+        ri->FileNameLength = nb;
+        std::memcpy(ri->FileName, wfull.data(), nb);
+        renamed = SetFileInformationByHandle(as_handle(rh.get()), FileRenameInfoEx, ri, static_cast<DWORD>(buf.size())) != FALSE;
+        DWORD err = renamed ? 0 : GetLastError();
+        if (!renamed && err != ERROR_INVALID_PARAMETER && err != ERROR_NOT_SUPPORTED && err != ERROR_CALL_NOT_IMPLEMENTED) {
+            rh.reset();
+            DeleteFileW(wtemp.c_str());
+            return refuse(code_for(err), err, call + ": rename " + temp);
         }
     }
 #endif
@@ -940,66 +938,90 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
     return Status{};
 }
 
-// The handle is duplicated into the process at the other end of the pipe, and its value there sent as 'H' and eight
-// bytes. The other end is checked still connected once its process is open: a peer still alive keeps its id, so the
-// process opened is the peer and not a stranger given a reused id. If the value cannot be sent, the copy in the other
-// process is closed again.
+namespace {
+std::mutex g_staged_mu;
+std::vector<native_handle> g_staged_handles;
+
+Status peer_process(HANDLE pipe, const char* call, DWORD access, Handle& proc, ULONG& peer) {
+    DWORD flags = 0;
+    if (!GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr)) return from_last(std::string(call) + ": pipe info");
+    BOOL ok = (flags & PIPE_SERVER_END) != 0 ? GetNamedPipeClientProcessId(pipe, &peer)
+                                             : GetNamedPipeServerProcessId(pipe, &peer);
+    if (!ok) return from_last(std::string(call) + ": the other end's process");
+    if (peer == GetCurrentProcessId()) return Status{};
+    proc = Handle(as_native(OpenProcess(access | SYNCHRONIZE, FALSE, peer)));
+    if (!proc.valid()) return from_last(std::string(call) + ": open process " + std::to_string(peer));
+    if (WaitForSingleObject(as_handle(proc.get()), 0) != WAIT_TIMEOUT) {
+        return refuse(Code::closed, 0, std::string(call) + ": the process at the other end has ended");
+    }
+    return Status{};
+}
+
+bool consume_staged(native_handle h) {
+    std::lock_guard<std::mutex> lock(g_staged_mu);
+    auto it = std::find(g_staged_handles.begin(), g_staged_handles.end(), h);
+    if (it == g_staged_handles.end()) return false;
+    g_staged_handles.erase(it);
+    return true;
+}
+}  // namespace
+
+// Pull-model [C-02] safe handle transfer: sender stages a non-inheritable duplicate in its own handle table and
+// writes its id; receiver pulls a fresh copy from the peer's handle table (or consumes intra-process staged registry).
 Status send_handle(const Handle& connection, native_handle handle) {
     DWORD info = 0;
     if (handle == invalid_handle || handle == 0 || !GetHandleInformation(as_handle(handle), &info)) {
         return refuse(Code::invalid, 0, "send_handle: not an open handle");
     }
-    ULONG peer = 0;
     HANDLE pipe = as_handle(connection.get());
-    DWORD pipe_flags = 0;
-    if (!GetNamedPipeInfo(pipe, &pipe_flags, nullptr, nullptr, nullptr)) return from_last("send_handle: pipe info");
-    BOOL got_peer = (pipe_flags & PIPE_SERVER_END) != 0 ? GetNamedPipeClientProcessId(pipe, &peer)
-                                                       : GetNamedPipeServerProcessId(pipe, &peer);
-    if (!got_peer) return from_last("send_handle: the other end's process");
-    Handle target(as_native(OpenProcess(PROCESS_DUP_HANDLE | SYNCHRONIZE, FALSE, peer)));
-    if (!target.valid()) return from_last("send_handle: open process " + std::to_string(peer));
+    Handle peer_proc;
+    ULONG peer = 0;
+    if (Status ps = peer_process(pipe, "send_handle", 0, peer_proc, peer); !ps.ok()) return ps;
     if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) return from_last("send_handle: the other end");
-    // The process the pipe names as its other end has ended (its end may live on in a process it handed it to): its
-    // id may be another's by now, so nothing is sent.
-    if (WaitForSingleObject(as_handle(target.get()), 0) != WAIT_TIMEOUT) {
-        return refuse(Code::closed, 0, "send_handle: the process at the other end has ended");
-    }
-    HANDLE copy = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), as_handle(target.get()), &copy, 0, FALSE,
-                         DUPLICATE_SAME_ACCESS)) {
+    HANDLE staged = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), GetCurrentProcess(), &staged, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
         return from_last("send_handle: DuplicateHandle");
     }
-    unsigned char message[9];
-    message[0] = 'H';
-    std::uint64_t value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(copy));
+    Handle guard(as_native(staged));
+    const bool intra = (peer == GetCurrentProcessId());
+    if (intra) { std::lock_guard<std::mutex> lock(g_staged_mu); g_staged_handles.push_back(guard.get()); }
+    unsigned char message[9] = {'H'};
+    std::uint64_t value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(staged));
     std::memcpy(message + 1, &value, sizeof value);
     Status s = write_all(connection, message, sizeof message);
-    if (!s.ok()) {
-        DuplicateHandle(as_handle(target.get()), copy, nullptr, nullptr, 0, FALSE, DUPLICATE_CLOSE_SOURCE);
-        return s;
-    }
+    if (!s.ok()) { if (intra) consume_staged(guard.get()); return s; }
+    guard.release();
     return Status{};
 }
 
 Status recv_handle(const Handle& connection, Handle& out) {
     unsigned char message[9];
-    std::size_t have = 0;
-    while (have < sizeof message) {
-        std::size_t got = 0;
+    for (std::size_t have = 0, got = 0; have < sizeof message; have += got) {
         Status s = read_some(connection, message + have, sizeof message - have, got);
         if (!s.ok()) return s;
         if (got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
-        have += got;
     }
     std::uint64_t value = 0;
     std::memcpy(&value, message + 1, sizeof value);
-    HANDLE h = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
-    DWORD info = 0;
-    if (message[0] != 'H' || h == nullptr || h == INVALID_HANDLE_VALUE || !GetHandleInformation(h, &info)) {
+    HANDLE wire = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
+    if (message[0] != 'H' || value == 0 || wire == INVALID_HANDLE_VALUE || static_cast<std::intptr_t>(value) <= 0) {
         return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
     }
-    SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
-    out = Handle(as_native(h));
+    Handle source;
+    ULONG peer = 0;
+    if (Status ps = peer_process(as_handle(connection.get()), "recv_handle", PROCESS_DUP_HANDLE, source, peer); !ps.ok()) return ps;
+    if (peer == GetCurrentProcessId()) {
+        if (!consume_staged(as_native(wire))) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
+        out = Handle(as_native(wire));
+        return Status{};
+    }
+    HANDLE fresh = nullptr;
+    if (!DuplicateHandle(as_handle(source.get()), wire, GetCurrentProcess(), &fresh, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+        DWORD err = GetLastError();
+        bool bad = (err == ERROR_INVALID_HANDLE || err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED);
+        return refuse(bad ? Code::invalid : code_for(err), err, bad ? "recv_handle: the message carried no handle" : "recv_handle: DuplicateHandle");
+    }
+    out = Handle(as_native(fresh));
     return Status{};
 }
 

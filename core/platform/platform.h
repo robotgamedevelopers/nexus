@@ -248,16 +248,14 @@ Status write_all(const Handle& connection, const void* data, std::size_t size);
 // Refusals: os.
 Status read_some(const Handle& connection, void* data, std::size_t capacity, std::size_t& got);
 
-// Sends a duplicate of `handle` over the connection: SCM_RIGHTS on POSIX; on Windows DuplicateHandle into the
-// process at the other end of the named pipe, then its value. The sender keeps its own. Refusals: invalid (not a
-// valid handle), closed, os.
+// Sends a duplicate of `handle` over the connection: SCM_RIGHTS on POSIX; on Windows the sender stages a private
+// non-inheritable duplicate and writes its id so the receiver pulls a fresh copy from the sender's handle table.
+// The sender keeps its own. Refusals: invalid (not a valid handle), closed, os.
 Status send_handle(const Handle& connection, native_handle handle);
 // Receives one handle sent by send_handle; it is the receiver's to close, and never inherited by a child. Refusals:
 // closed (the other end closed first), invalid (the message carried no handle or more than one: every handle it
-// carried is closed), os. The stream must be in step: on Windows the handle travels as 'H' and its 8-byte value, so a
-// recv_handle where ordinary bytes beginning with 'H' arrive would adopt whatever handle that value names in the
-// receiver. Windows: the sender duplicates into the process named as the other end, and checks after opening it
-// that the other end is still connected: a peer still alive keeps its id, so the id was not reused for a stranger.
+// carried is closed), os. Windows: pulls via DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE) strictly from the peer
+// process's handle table (or intra-process staged table), never trusting a wire integer against the receiver's handles.
 Status recv_handle(const Handle& connection, Handle& out);
 
 }  // namespace nexus::core::platform
