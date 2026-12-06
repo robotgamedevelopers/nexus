@@ -44,9 +44,11 @@
 #include "server/one_home.h"
 #include "server/usage_lookup.h"
 #include "server/ai_readiness.h"
+#include "server/bsky_call.h"
 #include "server/builds.h"
 #include "server/bus_inbox.h"
 #include "server/config_repo.h"
+#include "server/credentials.h"
 #include "server/drain.h"
 #include "server/driver_table.h"
 #include "server/drivers.h"
@@ -618,6 +620,9 @@ private:
     static constexpr Millis kHousePassMs = 60'000;
     driver::BusResult houseCall(const std::string& ai, const std::string& harness, const driver::House& h);
     driver::BusResult versionCall(const driver::House& h) const;
+    policy::Host bskyPolicy_{"server"};
+    std::variant<driver::BusResult, std::function<driver::BusResult()>> bskyCall(
+        const std::string& ai, const driver::BskyCall& call);
     bool housePass(Millis now);
     std::set<std::string> houseRefused_;   // the messages whose wait is logged, once each
     std::string sourceCommit_;
@@ -793,6 +798,9 @@ bool Server::restoreAll(std::string* why) {
             driverOptions.sourceVersion = source.version;
         }
         driverOptions.version = [this](const driver::House& h) { return versionCall(h); };
+        driverOptions.bsky = [this](const std::string& ai, const driver::BskyCall& call) {
+            return bskyCall(ai, call);
+        };
         if (house_) {
             driverOptions.house = [this](sync::SessionId, const std::string& ai, const std::string& harness,
                                          const driver::House& h) { return houseCall(ai, harness, h); };
@@ -2182,6 +2190,18 @@ driver::BusResult Server::versionCall(const driver::House& h) const {
             installedClientVersion(paths_.home)), {}};
 }
 
+std::variant<driver::BusResult, std::function<driver::BusResult()>> Server::bskyCall(
+    const std::string& ai, const driver::BskyCall& call) {
+    const accounts::AI* row = (hub_ && hub_->accounts()) ? hub_->accounts()->aiNamed(ai) : nullptr;
+    const bool admin = row != nullptr && row->admin;
+    const std::string credPath = dirNow("nexus-config") + "/" + kCredentialsFile;
+    const std::string bundlePath = dirNow("policy.bundle.json");
+    const BskySecretsConfig secrets = defaultBskySecrets(paths_.home, paths_.bin);
+    return prepareBskyCall(
+        bskyPolicy_, bundlePath, credPath, ai, admin, secrets, call, runCommandWithInput,
+        [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); });
+}
+
 // Each kHousePassMs: the edges the running build fixes noted, a round started when one is due, and what is owed sent
 // as a message from Nexus to each AI (sync::Hub::receiveBus keeps each id once; one it refuses now is tried again at the
 // next pass). A tell or a round goes through Nexus's own delivery only: no message bus, nothing off this machine.
@@ -2812,7 +2832,8 @@ PassOrder::Outcome Server::wait(std::string* why) {
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
         bus_->refresh(dirNow("drivers"), hub_->accounts(), now, settings_.prefixedBusNames ? sprintBus_ : std::string());
-        drivers_->setBusRoutes(settings_.busLauncher, settings_.prefixedBusNames, bus_->inboxes());
+        drivers_->setBusRoutes(settings_.busLauncher, settings_.prefixedBusNames, bus_->inboxes(),
+                               bus_->lookupProblems());
         nextBusRefresh_ = now + kResolveMs;
     }
     pass_.fds = {pollfd{listen_, POLLIN, 0}};

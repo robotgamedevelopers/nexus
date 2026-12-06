@@ -14,7 +14,8 @@ from unittest import mock
 from nexus_rpc import codex_account
 from nexus_rpc import broker_tools
 from nexus_rpc import project_tools
-from nexus_rpc.git_grant import SOCKET_ROOT, SOCKET_ROOT_MAX, GitGrant, socket_root, git_env, parse_alias, parse_repository, ssh_argv
+from nexus_rpc.git_grant import (CODEX_SOCKET_ROOT_MAX, SOCKET_ROOT, SOCKET_ROOT_MAX, GitGrant,
+                                 codex_socket_root, socket_root, git_env, parse_alias, parse_repository, ssh_argv)
 
 
 FLEET = [("hetzner2", "100.64.0.2"), ("mini-m5", "100.64.0.3"), ("h", ""), ("studio", "100.64.0.1")]
@@ -83,6 +84,9 @@ class Profile(unittest.TestCase):
             self.assertEqual(access[json.dumps(str(git))], '"write"')
             self.assertEqual(access[json.dumps(str(git / "hooks"))], '"read"')
             self.assertEqual(access[json.dumps(str(git / "config"))], '"read"')
+            self.assertEqual(access[json.dumps(str(git / "commondir"))], '"read"')
+            self.assertEqual(access[json.dumps(str(self.cwd.resolve() / ".mcp.json"))], '"read"')
+            self.assertEqual(access[json.dumps(str(self.cwd.resolve() / ".claude"))], '"read"')
 
     def test_the_ai_has_its_own_writable_tmpdir(self):
         command = self.command()
@@ -116,6 +120,39 @@ class Profile(unittest.TestCase):
         self.assertNotIn("GIT_CONFIG_GLOBAL", setting(self.command(), "shell_environment_policy.set="))
         self.assertIn('GIT_CONFIG_GLOBAL="/dev/null"', setting(self.command(limited=True), "shell_environment_policy.set="))
 
+    def test_codex_git_grant_lives_under_nexus_git_and_escapes_tmp_glob_none(self):
+        # re-439b2ed2: Codex's profile emits "/private/var/tmp/**"="none" after all grants, so a GitGrant under
+        # /var/tmp has git-connect denied ("Operation not permitted"). Under ~/.nexus/git, ~/.nexus has only a plain
+        # "none" and the specific "read" entries on the grant directory and helper win, with resolved unix_sockets.
+        slash_tmp = self.cwd.parent / "s_tmp"
+        var_tmp = self.cwd.parent / "v_tmp"
+        slash_tmp.mkdir()
+        var_tmp.mkdir()
+        with mock.patch("nexus_rpc.git_grant.CODEX_SOCKET_ROOT_MAX", 4096), \
+                mock.patch("nexus_rpc.codex_account.SHARED_TMP_ROOTS", (str(slash_tmp), str(var_tmp))):
+            base = codex_socket_root(environ={}, home=self.operator)
+            async def build_profile():
+                async with GitGrant("github.com", ai="emma", spawn=mock.AsyncMock(), base=base) as grant:
+                    cmd = self.command(git_grant=grant)
+                    return grant.directory, grant.helper, grant.sockets, cmd
+
+            directory, helper, sockets, command = asyncio.run(build_profile())
+        git_root = (self.operator / ".nexus" / "git").resolve()
+        self.assertTrue(directory.resolve().is_relative_to(git_root), (directory, git_root))
+        self.assertTrue(helper.resolve().is_relative_to(git_root), (helper, git_root))
+        access = self.filesystem(command)
+        self.assertEqual(access[json.dumps(str(directory.resolve()))], '"read"')
+        self.assertEqual(access[json.dumps(str(helper.resolve()))], '"read"')
+        self.assertEqual(access[json.dumps(str((self.operator / ".nexus").resolve()))], '"none"')
+        glob_nones = [Path(k.strip('"')[:-3]) for k, v in access.items()
+                      if v == '"none"' and k.strip('"').endswith("/**")]
+        self.assertTrue(glob_nones, access)
+        for p in (directory.resolve(), helper.resolve()):
+            self.assertFalse(any(p.is_relative_to(g) for g in glob_nones), (p, glob_nones))
+        net_sockets = setting(command, f"permissions.{codex_account.PROFILE}.network.unix_sockets=")
+        for sock in sockets:
+            self.assertIn(f'{json.dumps(str(sock.resolve()))}="allow"', net_sockets)
+
 
 class Grant(unittest.TestCase):
     def test_the_sockets_live_where_no_sandbox_writes(self):
@@ -127,6 +164,37 @@ class Grant(unittest.TestCase):
             self.assertFalse(root == shared or shared in root.parents or root in shared.parents, (root, shared))
         self.assertEqual(GitGrant()._base, SOCKET_ROOT)
         self.assertIs(project_tools.SOCKET_ROOT, SOCKET_ROOT)
+
+    def test_codex_socket_root_prefers_nexus_git_and_respects_length_and_safety(self):
+        parent = Path(tempfile.mkdtemp(prefix="cx")).resolve()
+        self.addCleanup(shutil.rmtree, parent, True)
+        with mock.patch("nexus_rpc.git_grant.CODEX_SOCKET_ROOT_MAX", 4096):
+            home = parent / "u"
+            home.mkdir(mode=0o700)
+            expected_git = str((home / ".nexus" / "git").resolve())
+            # Configured NEXUS_SOCKET_ROOT outside /tmp and /var/tmp is honored; one inside /var/tmp or /tmp falls
+            # back to ~/.nexus/git.
+            with mock.patch("nexus_rpc.git_grant.socket_root", return_value="/srv/nx-sock"):
+                self.assertEqual(codex_socket_root(environ={"NEXUS_SOCKET_ROOT": "/srv/nx-sock"}, home=home),
+                                 "/srv/nx-sock")
+            with mock.patch("nexus_rpc.git_grant.socket_root", return_value="/var/tmp/nx-sock"):
+                self.assertEqual(codex_socket_root(environ={"NEXUS_SOCKET_ROOT": "/var/tmp/nx-sock"}, home=home),
+                                 expected_git)
+            self.assertEqual(codex_socket_root(environ={}, home=home), expected_git)
+            self.assertEqual(os.stat(home / ".nexus").st_mode & 0o777, 0o700)
+            self.assertEqual(os.stat(home / ".nexus" / "git").st_mode & 0o777, 0o700)
+            # An existing non-symlink dir with wider mode is tightened to 0700; a symlink is refused.
+            (home / ".nexus" / "git").chmod(0o755)
+            self.assertEqual(codex_socket_root(environ={}, home=home), expected_git)
+            self.assertEqual(os.stat(home / ".nexus" / "git").st_mode & 0o777, 0o700)
+            sym_home = parent / "sym"
+            (sym_home / ".nexus").mkdir(parents=True)
+            (sym_home / ".nexus" / "git").symlink_to(parent)
+            with self.assertRaisesRegex(ValueError, "not a real directory"):
+                codex_socket_root(environ={}, home=sym_home)
+        # Overlong home/.nexus/git (> 52 bytes) falls back to SOCKET_ROOT so socket sun_path < 104 always holds.
+        long_home = parent / ("h" * (CODEX_SOCKET_ROOT_MAX + 5))
+        self.assertEqual(codex_socket_root(environ={}, home=long_home), SOCKET_ROOT)
 
     def test_a_socket_root_given_is_short_absolute_and_there_or_refused(self):
         # A fleet runner's job cannot write /var/tmp (Glenn, 2026-12-03: "jobs write only their own work dir"), so it
@@ -244,12 +312,22 @@ class Broker(unittest.TestCase):
                                   {"ai": "rowan", "home": "/w/rowan",
                                    "registry": ("/b/nexus-secrets", "/s/store", "/w/rowan")})])
         calls.clear()
+        run({"name": "nexus_ssh", "arguments": {"action": "run", "host": "h", "command": "true"},
+             "ai": "rowan", "home": "/w/rowan", "registry": ["/b/nexus-secrets", "/s/store", "/w/rowan"],
+             "tmp": ["/tmp/ai-a", "/private/tmp/nx-12345678"]})
+        self.assertEqual(calls, [("nexus_ssh", {"action": "run", "host": "h", "command": "true"},
+                                  {"ai": "rowan", "home": "/w/rowan",
+                                   "registry": ("/b/nexus-secrets", "/s/store", "/w/rowan"),
+                                   "tmp": ("/tmp/ai-a", "/private/tmp/nx-12345678")})])
+        calls.clear()
         run({"name": "nexus_github", "arguments": {"args": ["pr", "list"]}, "ai": "", "home": "", "registry": None})
         self.assertEqual(calls, [("nexus_github", {"args": ["pr", "list"]}, {"ai": "", "home": None, "registry": None})])
         calls.clear()
         for bad in ({"name": "project_shell", "ai": "a", "home": "/h"}, {"name": "nexus_ssh", "ai": 1, "home": "/h"},
                     {"name": "nexus_ssh", "ai": "a", "home": "relative"}, [], b"{not json",
                     {"name": "nexus_ssh", "ai": "a", "home": "/h", "registry": ["relative"]},
+                    {"name": "nexus_ssh", "ai": "a", "home": "/h", "tmp": ["relative"]},
+                    {"name": "nexus_ssh", "ai": "a", "home": "/h", "tmp": "/not-a-list"},
                     b" " * (broker_tools.CALL_LIMIT + 1)):
             self.assertTrue(run(bad)["isError"], bad)
         self.assertEqual(calls, [])
@@ -281,7 +359,19 @@ class Broker(unittest.TestCase):
                     ["pr", "create", "-T", "/etc/hosts"], ["pr", "create", "--template=/etc/hosts"],
                     ["pr", "create", "--recover", "/etc/hosts"], ["release", "verify-asset", "v1", "/etc/hosts"],
                     ["repo", "create", "x", "--source", "/Users", "--push"], ["issue", "develop", "1", "--checkout"],
-                    ["release", "create", "v1", "--notes-file=/etc/hosts"], ["api", "user", "--jq", "$ENV"],
+                    ["release", "create", "v1", "--notes-file=/etc/hosts"],
+                    ["pr", "comment", "1", "--repo", "o/r", "--body", "hi", "--attach", "/etc/hosts"],
+                    ["pr", "comment", "1", "--repo", "o/r", "--body", "hi", "--attach=/etc/hosts"],
+                    ["pr", "view", "1", "--repo", "evil.host/o/r"],
+                    ["pr", "view", "1", "-Revil.host/o/r"],
+                    ["search", "prs", "-R", "evil.host/o/r", "is:open"],
+                    ["pr", "view", "--repo", "o/r", "https://github.com/other/repo/pull/1"],
+                    ["issue", "view", "--repo", "o/r", "http://evil.example/issues/1"],
+                    ["pr", "view", "--repo", "o/r", "--", "https://github.com/other/repo/pull/1"],
+                    ["pr", "view", "1", "--repo", "o/r", "--web"], ["pr", "view", "1", "--repo", "o/r", "-w"],
+                    ["pr", "comment", "1", "--repo", "o/r", "--editor"], ["pr", "comment", "1", "--repo", "o/r", "-e"],
+                    ["run", "list", "--repo", "o/r", "-w", "ci"], ["run", "list", "--repo", "o/r", "-e", "push"],
+                    ["api", "user", "--jq", "$ENV"],
                     ["pr", "list", "-q", "env.GH_TOKEN"], ["api", "user", "--jq=$ENV.HOME"]):
             with self.assertRaises(ValueError, msg=bad):
                 broker_tools.gh_argv(bad, gh="/gh", home=home, cwd=cwd)
@@ -311,6 +401,8 @@ class Broker(unittest.TestCase):
                     ["api", "user/keys"], ["api", "-X", "POST", "user/keys", "-f", "key=x"], ["api", "user/emails"],
                     ["api", "repos/o/r/branches/main/protection"], ["api", "repos/o/r/actions/variables"],
                     ["api", "repos/o/r/environments/prod/secrets"], ["api", "repos/o/r/../../user/keys"],
+                    ["api", "repos/o/r/pulls/%2e%2e/%2e%2e/%2e%2e/user/keys"], ["api", "repos/o/r/pulls%2Fx"],
+                    ["api", "repos/o/r/branches/main/%70rotection"], ["api", "repos/o/r/pulls%5c"],
                     ["api", "https://evil.example/x"], ["api", "repos/o/r/pulls", "-F", "x=1"], ["api"],
                     ["api", "graphql", "-f", "query=mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }"],
                     ["api", "graphql", "-f", "query=mutation { a: archiveRepository(input: {}) { x } }"],
@@ -327,6 +419,9 @@ class Broker(unittest.TestCase):
         cwd = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, cwd)
         for good in (["pr", "create", "--repo", "o/r", "--title", "t", "--body", "- one\n- two", "--base", "main"],
+                     ["pr", "create", "--repo", "o/r", "--title", "t", "-bhello-w-e"],
+                     ["pr", "create", "--repo", "o/r", "--title", "t", "--body", "-w https://example.com"],
+                     ["pr", "view", "1", "-Ro/r"],
                      ["pr", "view", "1", "-R", "o/r", "--json", "state", "-q", ".state"], ["pr", "list", "--repo", "o/r"],
                      ["pr", "diff", "1", "--repo", "o/r"], ["pr", "checks", "1", "--repo", "o/r"],
                      ["pr", "comment", "1", "--repo", "o/r", "--body", "cc @rowan"],
@@ -383,6 +478,25 @@ class Broker(unittest.TestCase):
         self.assertFalse(result["isError"])
         self.assertEqual(seen, [("tar", True)])
 
+    def test_gh_run_disables_browser_and_editor_in_env(self):
+        with tempfile.TemporaryDirectory() as cwd, mock.patch.dict(os.environ, {"BROWSER": "/usr/bin/open",
+                                                                                 "EDITOR": "vi"}):
+            code, out, truncated = asyncio.run(broker_tools.run(
+                [sys.executable, "-c",
+                 "import json, os; print(json.dumps({k: os.environ.get(k) for k in "
+                 "('GH_BROWSER', 'BROWSER', 'GH_EDITOR', 'EDITOR', 'GH_PROMPT_DISABLED', 'NO_COLOR')}))"],
+                cwd=cwd,
+            ))
+        self.assertEqual((code, truncated), (0, False))
+        self.assertEqual(json.loads(out), {
+            "GH_BROWSER": "false",
+            "BROWSER": "/usr/bin/false",
+            "GH_EDITOR": "false",
+            "EDITOR": "/usr/bin/false",
+            "GH_PROMPT_DISABLED": "1",
+            "NO_COLOR": "1",
+        })
+
     def test_ssh_runs_on_a_named_machine_and_copies_only_within_the_home(self):
         root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, root)
@@ -409,6 +523,11 @@ class Broker(unittest.TestCase):
                     {"action": "copy_to", "host": "h", "path": "/etc/hosts", "remote": "/tmp"},
                     {"action": "copy_to", "host": "h", "path": "link", "remote": "/tmp"},
                     {"action": "copy_from", "host": "h", "path": ".git/hooks/pre-commit", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": ".GIT/hooks/pre-commit", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": ".mcp.json", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": ".MCP.JSON", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": ".claude/settings.json", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": ".CLAUDE/settings.json", "remote": "/x"},
                     {"action": "copy_from", "host": "h", "path": "link", "remote": "/x"},
                     {"action": "copy_from", "host": "h", "path": "..", "remote": "/x"},
                     {"action": "copy_from", "host": "h", "path": "sub/..", "remote": "/"},
@@ -1062,3 +1181,79 @@ class SshJobs(unittest.TestCase):
             result, seen, _ = self.call(bad, (0, b"", False))
             self.assertTrue(result["isError"], bad)
             self.assertEqual(seen, [], bad)
+
+    def test_unfinished_ssh_jobs_are_declared_and_released_on_the_ledger(self):
+        home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, home)
+        ledger_calls = []
+
+        async def ledger(tool_name, args):
+            ledger_calls.append((tool_name, dict(args)))
+            if args["action"] == "declare":
+                return {"isError": False, "content": [{"type": "text", "text": "Declared own-4: " + args["what"]}]}
+            if args["action"] == "list":
+                return {"isError": False, "content": [{"type": "text", "text":
+                    f"[nexus: your ledger]\nWhat you left running:\n- own-9: nexus_ssh job {JOB} on hetzner2: sleep 60 "
+                    f"(declared 2026-12-06T00:00:00Z). To stop: nexus_ssh action wait, host hetzner2, job {JOB}."}]}
+            if args["action"] == "release":
+                return {"isError": False, "content": [{"type": "text", "text": f"Released {args['id']}"}]}
+            raise AssertionError(args)
+
+        async def ssh(arguments, h, cwd, reg, tmp=()):
+            return fleet_ssh_argv(arguments, h, cwd)
+
+        def call_with(arguments, answer, *, jobs, use_ledger=ledger):
+            async def runner(argv, cwd, timeout=None):
+                return answer
+
+            return asyncio.run(broker_tools.call(
+                "nexus_ssh", arguments, ai="johnny", home=str(home), runner=runner, ssh=ssh, job=lambda: JOB,
+                ledger=use_ledger, ssh_jobs=jobs))
+
+        jobs = {}
+        cmd = "  echo one\n\x07echo\ttwo  " + ("z" * 200)
+        res = call_with({"action": "run", "host": "hetzner2", "command": cmd},
+                        (None, f"nexus-job-started {JOB}\n".encode(), False), jobs=jobs)
+        self.assertFalse(res["isError"])
+        self.assertEqual(len(ledger_calls), 1)
+        tool_name, decl = ledger_calls[0]
+        self.assertEqual(tool_name, "nexus_own")
+        self.assertEqual(decl["action"], "declare")
+        self.assertEqual(decl["how_to_stop"], f"nexus_ssh action wait, host hetzner2, job {JOB}")
+        self.assertLessEqual(len(decl["what"]), 180)
+        self.assertTrue(decl["what"].startswith(f"nexus_ssh job {JOB} on hetzner2: echo one echo two "))
+        self.assertFalse(any(ord(c) < 0x20 or ord(c) == 0x7f for c in decl["what"]))
+        self.assertEqual(jobs, {("hetzner2", JOB): "own-4"})
+
+        # Still running or transport failure on wait does not release.
+        call_with({"action": "wait", "host": "hetzner2", "job": JOB},
+                  (0, f"nexus-job-running {JOB} 0\n".encode(), False), jobs=jobs)
+        call_with({"action": "wait", "host": "hetzner2", "job": JOB},
+                  (255, b"ssh: connect to host hetzner2: Connection refused\n", False), jobs=jobs)
+        call_with({"action": "wait", "host": "hetzner2", "job": JOB}, (None, b"", False), jobs=jobs)
+        self.assertEqual(len(ledger_calls), 1)
+
+        # Wait observing completion (even non-zero exit) releases from the in-memory map without querying list.
+        res = call_with({"action": "wait", "host": "hetzner2", "job": JOB},
+                        (0, f"nexus-job-exit {JOB} 2 3\nno\n".encode(), False), jobs=jobs)
+        self.assertTrue(res["isError"])
+        self.assertEqual(ledger_calls[1], ("nexus_own", {"action": "release", "id": "own-4"}))
+        self.assertEqual(jobs, {})
+
+        # After a driver restart (empty in-memory map), wait falls back to ledger list and releases matching own-<n>.
+        ledger_calls.clear()
+        res = call_with({"action": "wait", "host": "hetzner2", "job": JOB},
+                        (0, f"nexus-job-exit {JOB} 0 3\nok\n".encode(), False), jobs={})
+        self.assertFalse(res["isError"])
+        self.assertEqual(ledger_calls, [
+            ("nexus_own", {"action": "list"}),
+            ("nexus_own", {"action": "release", "id": "own-9"}),
+        ])
+
+        # Ledger errors/exceptions are best-effort and never fail nexus_ssh.
+        async def failing_ledger(tool_name, args):
+            raise RuntimeError("ledger down")
+
+        res = call_with({"action": "run", "host": "hetzner2", "command": "sleep 5"},
+                        (None, f"nexus-job-started {JOB}\n".encode(), False), jobs={}, use_ledger=failing_ledger)
+        self.assertFalse(res["isError"])

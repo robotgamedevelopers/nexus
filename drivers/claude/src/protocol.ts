@@ -2,6 +2,7 @@
 // the same rules as the reference reader (src/driver/protocol.cpp), and the lines it writes. Pure: no OS, no time.
 
 import type { HouseFields } from './house.js';
+import type { BskyFields } from './bsky.js';
 
 /** The version this driver states in its hello. */
 export const kProtocolVersion = 1;
@@ -151,7 +152,9 @@ export type DriverMessage =
         how_to_stop?: string; state?: string; note?: string }
     | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string }
     // nexus_rough_edge and nexus_asked (docs/house.md), answered by a bus-result with the same nonce.
-    | ({ kind: 'house'; turn: number; nonce: string } & HouseFields);
+    | ({ kind: 'house'; turn: number; nonce: string } & HouseFields)
+    // nexus_bsky (roadmap t-v1-bsky-min), answered by a bus-result with the same nonce.
+    | ({ kind: 'bsky'; turn: number; nonce: string } & BskyFields);
 
 // ---- Reading ----
 

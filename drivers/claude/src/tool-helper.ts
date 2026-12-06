@@ -42,6 +42,18 @@ export function startedLines(helper: string, stderr: string, log: (line: string)
     return kept.join('');
 }
 
+function helperEnv(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const k of ['NEXUS_WALL_READ', 'NEXUS_WALL_WRITE', 'NEXUS_WALL_DENY'] as const) {
+        const v = process.env[k];
+        if (v !== undefined) out[k] = v;
+    }
+    if (out['NEXUS_WALL_WRITE'] !== undefined && process.env['TMPDIR'] !== undefined) {
+        out['TMPDIR'] = process.env['TMPDIR'];
+    }
+    return out;
+}
+
 /** callHelper with `set` making the wait's timer: the seam a unit test fills to fire it at once, with no real time. */
 export const callHelperWith = (set: (f: () => void, ms: number) => unknown) => async (tool: string, helper: string, args: unknown, ...context: string[]) => {
     const body = JSON.stringify(args);
@@ -56,7 +68,7 @@ export const callHelperWith = (set: (f: () => void, ms: number) => unknown) => a
         // about 24.8 days, and a call's own timeoutSeconds may be any length.
         let timedOut = false;
         let cancel = (): void => undefined;
-        const child = execFile(helper, ['mcp-call', ...context], {env: {}, maxBuffer: kHelperOutputMax},
+        const child = execFile(helper, ['mcp-call', ...context], {env: helperEnv(), maxBuffer: kHelperOutputMax},
             (error, stdout, stderr) => {
                 cancel();
                 if (timedOut) {

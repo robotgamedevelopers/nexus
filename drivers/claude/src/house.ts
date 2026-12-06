@@ -8,6 +8,7 @@
 
 import {readFileSync, readdirSync, realpathSync, statSync, type Dirent} from 'node:fs';
 import {isAbsolute, join, relative, sep} from 'node:path';
+import {createContext, Script} from 'node:vm';
 import {tool, type McpSdkServerConfigWithInstance} from '@anthropic-ai/claude-agent-sdk';
 import {served} from './served.js';
 
@@ -36,6 +37,11 @@ const kOutputMax = 1 << 20;        // bytes of output, at most
 const kGrepMatches = 200;
 const kGrepLine = 300;             // characters of a matching line shown
 const kGrepFileMax = 4 << 20;      // a larger file is skipped
+const kDefaultGrepTimeoutMs = 2000;
+const kCompileRegexScript = new Script('regex = new RegExp(pattern, "u");');
+const kScanLinesScript = new Script(
+    'hits = []; for (let i = 0; i < lines.length; i++) { if (regex.test(lines[i])) { hits.push(i); if (hits.length >= max) break; } }',
+);
 const kSniff = 8192;               // a NUL in this many first bytes: binary
 const kStoryMax = 4096;            // did, happened, expected: bytes each
 const kAnswerMax = 16384;          // good, comfortable, love: bytes each
@@ -185,16 +191,38 @@ function* files(real: string, rel: string): Generator<[string, string]> {
     }
 }
 
-function grep(root: string, pattern: string, path: string): string {
+interface GrepContext {
+    pattern: string;
+    regex: RegExp | null;
+    lines: string[];
+    hits: number[];
+    max: number;
+}
+
+function errorMessage(e: unknown): string {
+    if (typeof e === 'object' && e !== null && 'message' in e && typeof e.message === 'string') return e.message;
+    return String(e);
+}
+
+function isVmTimeout(e: unknown): boolean {
+    if (typeof e !== 'object' || e === null) return false;
+    if ('code' in e && e.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') return true;
+    return 'message' in e && typeof e.message === 'string' && e.message.includes('Script execution timed out');
+}
+
+function grep(root: string, pattern: string, path: string, timeoutMs = kDefaultGrepTimeoutMs): string {
     if (!pattern) throw new Refused('grep needs a pattern (a regular expression).');
-    let regex: RegExp;
+    const rawCtx: GrepContext = {pattern, regex: null, lines: [], hits: [], max: 0};
+    const vmCtx = createContext(rawCtx);
     try {
-        regex = new RegExp(pattern, 'u');
+        kCompileRegexScript.runInContext(vmCtx, {timeout: Math.max(1, Math.min(timeoutMs, 200))});
     } catch (e) {
-        throw new Refused(`The pattern is not a regular expression: ${e instanceof Error ? e.message : String(e)}`);
+        if (isVmTimeout(e)) throw new Refused(`grep timed out after ${timeoutMs} ms; narrow the pattern or the path.`);
+        throw new Refused(`The pattern is not a regular expression: ${errorMessage(e)}`);
     }
     const [real, rel] = resolve(root, path);
     const out: string[] = [];
+    const deadline = Date.now() + Math.max(1, timeoutMs);
     let skipped = 0, more = false;
     for (const [file, name] of files(real, rel)) {
         let data: Buffer;
@@ -212,15 +240,27 @@ function grep(root: string, pattern: string, path: string): string {
             skipped++;
             continue;
         }
-        let n = 0;
-        for (const line of lines(data)) {
-            n++;
-            if (!regex.test(line)) continue;
+        const fileLines = lines(data);
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+            throw new Refused(`grep timed out after ${timeoutMs} ms; narrow the pattern or the path.`);
+        }
+        rawCtx.lines = fileLines;
+        rawCtx.max = kGrepMatches - out.length + 1;
+        try {
+            kScanLinesScript.runInContext(vmCtx, {timeout: remaining});
+        } catch (e) {
+            if (isVmTimeout(e)) {
+                throw new Refused(`grep timed out after ${timeoutMs} ms; narrow the pattern or the path.`);
+            }
+            throw e;
+        }
+        for (const idx of rawCtx.hits) {
             if (out.length === kGrepMatches) {
                 more = true;
                 break;
             }
-            out.push(`${name}:${n}: ${cut(line, kGrepLine)}`);
+            out.push(`${name}:${idx + 1}: ${cut(fileLines[idx] ?? '', kGrepLine)}`);
         }
         if (more) {
             out.push(`(stopped at ${kGrepMatches} matches; narrow the pattern or the path)`);
@@ -253,7 +293,7 @@ function wholeNumber(v: unknown): v is number {
 }
 
 /** One nexus_source call on the source folder the server named: its answer. */
-export function sourceCall(server: HouseServer, args: Record<string, unknown>): Answer {
+export function sourceCall(server: HouseServer, args: Record<string, unknown>, grepTimeoutMs = kDefaultGrepTimeoutMs): Answer {
     try {
         if (server.source === undefined) throw new Refused('This nexus server names no source folder.');
         let root: string;
@@ -278,7 +318,7 @@ export function sourceCall(server: HouseServer, args: Record<string, unknown>): 
             case 'grep': {
                 const pattern = args['pattern'] ?? '';
                 if (typeof pattern !== 'string') throw new Refused('grep needs a pattern (a regular expression).');
-                return answer(grep(root, pattern, path));
+                return answer(grep(root, pattern, path, grepTimeoutMs));
             }
             default:
                 throw new Refused(`Unknown action "${shown(action)}": use about, list, read or grep.`);
