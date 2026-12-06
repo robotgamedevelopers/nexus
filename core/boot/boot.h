@@ -75,7 +75,8 @@ Status install_boot(const std::string& root, const std::string& executable);
 Status mark_good(const std::string& root, const std::string& id);
 
 // One start: decides, starts a build, and returns when it has ended (`ended` its exit). Refusals: busy (another
-// launcher), not_found (no bootable build: no good `current` and no good `fallback`), os.
+// launcher), invalid (poll_ms <= 0 or deadline_ms < 0), not_found (no bootable build: no good `current` and no good
+// `fallback`), os.
 Status launch(const std::string& root, Clock& clock, const LaunchOptions& options, platform::ExitStatus& ended,
               Observer* observer = nullptr);
 

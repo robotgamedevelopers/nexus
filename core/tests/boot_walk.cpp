@@ -42,6 +42,7 @@ public:
     std::map<std::string, int> ids;  // build id -> the model's number for it, in the order first seen
     std::set<int> known_good;
     std::vector<std::string> records;
+    platform::Lock gate;  // holds boot_core from marking `good` until Step::spawnfirst is recorded
 
     int number(const std::string& id) {
         if (id.empty()) return 0;
@@ -81,12 +82,16 @@ public:
         static const char* names[] = {"",      "start",    "prepromote", "spawnfirst", "spawn", "seen",
                                       "exit",  "deadline", "judge",      "promote",    "place", "link"};
         if (step == boot::Step::seen || step == boot::Step::ended || step == boot::Step::deadline) catch_up();
+        if (step == boot::Step::start && std::string(next) == "spawnfirst") {
+            platform::Lock::try_acquire(root + "/walk_gate.lock", gate);
+        }
         if (early_promote && step == boot::Step::start && std::string(next) == "spawnfirst") {
             const std::string text = id + "\n";
             platform::durable_replace(root + "/fallback", text.data(), text.size());
             faulted = true;
         }
         emit(names[static_cast<int>(step)], id, next);
+        if (step == boot::Step::spawnfirst || step == boot::Step::ended) gate.release();
     }
 };
 
@@ -122,6 +127,7 @@ int main(int argc, char** argv) {
     if (!boot_core::set_plan(root, "good")) return 1;
     if (!(s = boot::launch(root, clock, options, ended)).ok()) return fail("the first core's first start", s);
 
+    if (!(s = platform::durable_replace(root + "/walk_gate", "1", 1)).ok()) return fail("create walk_gate", s);
     Recorder recorder;
     recorder.root = root;
     recorder.early_promote = args.faulty == "earlypromote";
@@ -134,7 +140,7 @@ int main(int argc, char** argv) {
         if (random.below(10) < 3 && installs < 8) {
             const std::string path = builds + "/" + std::to_string(++installs);
             if (!boot_core::copy_of_self(path, std::to_string(installs))) return 1;
-            recorder.stop_after = random.below(4) == 0 ? 1 : 0;  // die after placing
+            recorder.stop_after = (!recorder.early_promote && random.below(4) == 0) ? 1 : 0;  // die after placing
             std::string id;
             s = boot::install(root, path, id, &recorder);
             if (stopped(s)) {
@@ -149,6 +155,7 @@ int main(int argc, char** argv) {
             clock.hang = std::string(plan) == "hang";
             recorder.stop_after = random.below(5) == 0 ? 1 + static_cast<int>(random.below(6)) : 0;
             s = boot::launch(root, clock, options, ended, &recorder);
+            recorder.gate.release();
             if (recorder.faulted) break;  // the planted fault is in the trace; what follows it is not the code's
             if (stopped(s)) {
                 recorder.catch_up();

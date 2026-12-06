@@ -137,6 +137,7 @@ Status install(const std::string& root, const std::string& executable, std::stri
     std::string bytes;
     s = read_file(executable, max_build, bytes);
     if (!s.ok()) return s;
+    if (bytes.empty()) return refuse(Code::invalid, "install " + executable + ": empty file");
     id = content_id(bytes);
     const std::string call = "install " + executable + " as " + id;
     if (exists(mark(root, id, "refused"))) return refuse(Code::invalid, call + ": it failed its first start before");
@@ -161,9 +162,13 @@ Status install(const std::string& root, const std::string& executable, std::stri
 Status install_boot(const std::string& root, const std::string& executable) {
     Status s = durable_make_directory(root);
     if (!s.ok()) return s;
+    Lock lock;
+    s = Lock::try_acquire(root + "/install.lock", lock);
+    if (!s.ok()) return s;
     std::string bytes;
     s = read_file(executable, max_build, bytes);
     if (!s.ok()) return s;
+    if (bytes.empty()) return refuse(Code::invalid, "install_boot " + executable + ": empty file");
     return durable_replace(root + "/" + boot_name, bytes.data(), bytes.size(), true);
 }
 
@@ -176,6 +181,9 @@ Status mark_good(const std::string& root, const std::string& id) {
 }
 
 Status launch(const std::string& root, Clock& clock, const LaunchOptions& options, ExitStatus& ended, Observer* observer) {
+    if (options.poll_ms <= 0 || options.deadline_ms < 0) {
+        return refuse(Code::invalid, "launch " + root + ": poll_ms must be positive and deadline_ms non-negative");
+    }
     Lock lock;
     Status s = Lock::try_acquire(root + "/boot.lock", lock);
     if (!s.ok()) return s;
@@ -191,7 +199,8 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         o.argv = {executable_of(root, id), "run", root, id};
         o.handles = {{0, theirs.get()}};
         for (int n : {1, 2}) {
-            if (standard_handle(n) != invalid_handle) o.handles.push_back({n, standard_handle(n)});
+            native_handle h = standard_handle(n);
+            if (h != invalid_handle) o.handles.push_back({n, h});
         }
         return Process::spawn(o, process);
     };
