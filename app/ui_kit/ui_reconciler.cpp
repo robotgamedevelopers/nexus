@@ -752,30 +752,32 @@ CommandDispatchResult UiPanelRuntime::dispatch_action(
         return out;
     }
 
+    out.ok = false;
+    out.error = "unknown action intent kind";
     switch (action.kind) {
         case IntentKind::SetLocal: {
             if (target.empty()) {
                 out.ok = false;
                 out.error = "empty set_local state key";
-                return out;
+            } else {
+                local_state_.set_custom_json(target, payload.empty() ? "null" : payload);
+                reconciler_.reconcile(last_good_, local_state_);
+                out.ok = true;
+                out.error.clear();
             }
-            local_state_.set_custom_json(target, payload.empty() ? "null" : payload);
-            reconciler_.reconcile(last_good_, local_state_);
-            out.ok = true;
-            return out;
+            break;
         }
         case IntentKind::Command: {
-            return dispatch_command(
+            out = dispatch_command(
                 host,
                 target,
                 payload.empty() ? "{}" : payload,
                 policy,
                 allowed_capabilities,
                 confirmed);
+            break;
         }
     }
-    out.ok = false;
-    out.error = "unknown action intent kind";
     return out;
 }
 

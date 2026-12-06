@@ -90,6 +90,7 @@ jobs:
   windows:
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         compiler: [msvc, clang-cl]
     name: app-ui-kit (windows-${{ matrix.compiler }})
@@ -111,7 +112,10 @@ jobs:
           $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
           $caches = "$root\$runner"
           $dir = "$caches\app-ui-kit-${{ matrix.compiler }}"
-          $cargoTarget = "$caches\cargo-target-ui-kit-${{ matrix.compiler }}"
+          $cargoTarget = "$caches\cargo-target-ui-kit"
+          if (-not (Test-Path $cargoTarget) -and (Test-Path "$caches\cargo-target-ui-kit-clang-cl")) {
+            Rename-Item -Path "$caches\cargo-target-ui-kit-clang-cl" -NewName "cargo-target-ui-kit"
+          }
           New-Item -ItemType Directory -Force -Path $dir, $cargoTarget, "$root\rustup", "$root\cargo", "$root\tools" | Out-Null
           $rustupHome = "$root\rustup"
           $cargoHome = "$root\cargo"
@@ -165,7 +169,7 @@ jobs:
             -DAPP_UI_KIT_MODELS=OFF `
             -DNEXUS_STARLARK_CARGO_OFFLINE=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
-          cmake --build "$env:NEXUS_BUILD" --config Release --parallel
+          cmake --build "$env:NEXUS_BUILD" --config Release --parallel -- /m
           if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
           & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -C Release -j 4 --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }

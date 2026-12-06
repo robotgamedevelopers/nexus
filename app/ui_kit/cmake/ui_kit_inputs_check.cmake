@@ -9,7 +9,7 @@ endforeach()
 set(allowed_linux "^(libc\\.so\\.6|libm\\.so\\.6|libstdc\\+\\+\\.so\\.6|libgcc_s\\.so\\.1|libdl\\.so\\.2|libpthread\\.so\\.0|librt\\.so\\.1|ld-linux-x86-64\\.so\\.2|ld-linux-aarch64\\.so\\.1)$")
 set(allowed_freebsd "^(libc\\.so\\.7|libm\\.so\\.5|libc\\+\\+\\.so\\.1|libcxxrt\\.so\\.1|libgcc_s\\.so\\.1|libthr\\.so\\.3)$")
 set(allowed_apple "^(/usr/lib/libsystem\\.b\\.dylib|/usr/lib/libc\\+\\+\\.1\\.dylib|/usr/lib/libiconv\\.2\\.dylib|/system/library/frameworks/security\\.framework/versions/a/security|/system/library/frameworks/corefoundation\\.framework/versions/a/corefoundation)$")
-set(allowed_windows "^(kernel32\\.dll|advapi32\\.dll|bcrypt\\.dll|bcryptprimitives\\.dll|ntdll\\.dll|userenv\\.dll|ws2_32\\.dll|synchronization\\.dll|api-ms-win-[a-z0-9-]+\\.dll|msvcp140d?\\.dll|vcruntime140d?\\.dll|vcruntime140_1d?\\.dll|ucrtbased?\\.dll)$")
+set(allowed_windows "^(kernel32\\.dll|advapi32\\.dll|bcrypt\\.dll|bcryptprimitives\\.dll|ntdll\\.dll|userenv\\.dll|ws2_32\\.dll|synchronization\\.dll|api-ms-win-[a-z0-9-]+\\.dll|msvcp140(_[0-9a-z_]+)?d?\\.dll|vcruntime140(_[0-9a-z_]+)?d?\\.dll|concrt140d?\\.dll|ucrtbased?\\.dll)$")
 
 if(SANITIZED)
     set(san_linux "^(libasan\\.so\\.[0-9]+|libubsan\\.so\\.[0-9]+|libtsan\\.so\\.[0-9]+|liblsan\\.so\\.[0-9]+|libresolv\\.so\\.2)$")

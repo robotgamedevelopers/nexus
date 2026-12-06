@@ -122,64 +122,67 @@ struct CursorPipInputs {
 }
 
 [[nodiscard]] inline constexpr std::string_view cursor_pip_look_name(CursorPipLook look) noexcept {
+    std::string_view name = "grey";
     switch (look) {
-        case CursorPipLook::Pulse: return "pulse";
-        case CursorPipLook::Grey: return "grey";
-        case CursorPipLook::Red: return "red";
-        case CursorPipLook::Outline: return "outline";
-        case CursorPipLook::None: return "none";
+        case CursorPipLook::Pulse: name = "pulse"; break;
+        case CursorPipLook::Grey: name = "grey"; break;
+        case CursorPipLook::Red: name = "red"; break;
+        case CursorPipLook::Outline: name = "outline"; break;
+        case CursorPipLook::None: name = "none"; break;
     }
-    return "grey";
+    return name;
 }
 
 [[nodiscard]] inline constexpr std::string_view widget_kind_name(WidgetKind kind) noexcept {
+    std::string_view name = "unknown";
     switch (kind) {
-        case WidgetKind::Column: return "column";
-        case WidgetKind::Row: return "row";
-        case WidgetKind::Stack: return "stack";
-        case WidgetKind::Split: return "split";
-        case WidgetKind::Grid: return "grid";
-        case WidgetKind::Scroll: return "scroll";
-        case WidgetKind::Card: return "card";
-        case WidgetKind::Section: return "section";
-        case WidgetKind::Collapsible: return "collapsible";
-        case WidgetKind::Tabs: return "tabs";
-        case WidgetKind::Modal: return "modal";
-        case WidgetKind::Toolbar: return "toolbar";
-        case WidgetKind::Text: return "text";
-        case WidgetKind::Badge: return "badge";
-        case WidgetKind::Markdown: return "markdown";
-        case WidgetKind::CodeDiff: return "code_diff";
-        case WidgetKind::KvList: return "kv_list";
-        case WidgetKind::DataTable: return "data_table";
-        case WidgetKind::EmptyState: return "empty_state";
-        case WidgetKind::CursorPip: return "cursor_pip";
-        case WidgetKind::KnightRider: return "knight_rider";
-        case WidgetKind::Meter: return "meter";
-        case WidgetKind::Sparkline: return "sparkline";
-        case WidgetKind::LogStream: return "log_stream";
-        case WidgetKind::TerminalSlot: return "terminal_slot";
-        case WidgetKind::Composer: return "composer";
-        case WidgetKind::Button: return "button";
-        case WidgetKind::Toggle: return "toggle";
-        case WidgetKind::Segmented: return "segmented";
-        case WidgetKind::Select: return "select";
-        case WidgetKind::TextInput: return "text_input";
-        case WidgetKind::SearchInput: return "search_input";
+        case WidgetKind::Column: name = "column"; break;
+        case WidgetKind::Row: name = "row"; break;
+        case WidgetKind::Stack: name = "stack"; break;
+        case WidgetKind::Split: name = "split"; break;
+        case WidgetKind::Grid: name = "grid"; break;
+        case WidgetKind::Scroll: name = "scroll"; break;
+        case WidgetKind::Card: name = "card"; break;
+        case WidgetKind::Section: name = "section"; break;
+        case WidgetKind::Collapsible: name = "collapsible"; break;
+        case WidgetKind::Tabs: name = "tabs"; break;
+        case WidgetKind::Modal: name = "modal"; break;
+        case WidgetKind::Toolbar: name = "toolbar"; break;
+        case WidgetKind::Text: name = "text"; break;
+        case WidgetKind::Badge: name = "badge"; break;
+        case WidgetKind::Markdown: name = "markdown"; break;
+        case WidgetKind::CodeDiff: name = "code_diff"; break;
+        case WidgetKind::KvList: name = "kv_list"; break;
+        case WidgetKind::DataTable: name = "data_table"; break;
+        case WidgetKind::EmptyState: name = "empty_state"; break;
+        case WidgetKind::CursorPip: name = "cursor_pip"; break;
+        case WidgetKind::KnightRider: name = "knight_rider"; break;
+        case WidgetKind::Meter: name = "meter"; break;
+        case WidgetKind::Sparkline: name = "sparkline"; break;
+        case WidgetKind::LogStream: name = "log_stream"; break;
+        case WidgetKind::TerminalSlot: name = "terminal_slot"; break;
+        case WidgetKind::Composer: name = "composer"; break;
+        case WidgetKind::Button: name = "button"; break;
+        case WidgetKind::Toggle: name = "toggle"; break;
+        case WidgetKind::Segmented: name = "segmented"; break;
+        case WidgetKind::Select: name = "select"; break;
+        case WidgetKind::TextInput: name = "text_input"; break;
+        case WidgetKind::SearchInput: name = "search_input"; break;
     }
-    return "unknown";
+    return name;
 }
 
 [[nodiscard]] inline constexpr std::string_view tone_name(Tone t) noexcept {
+    std::string_view name = "default";
     switch (t) {
-        case Tone::Default: return "default";
-        case Tone::Neutral: return "neutral";
-        case Tone::Accent: return "accent";
-        case Tone::Good: return "good";
-        case Tone::Warn: return "warn";
-        case Tone::Danger: return "danger";
+        case Tone::Default: name = "default"; break;
+        case Tone::Neutral: name = "neutral"; break;
+        case Tone::Accent: name = "accent"; break;
+        case Tone::Good: name = "good"; break;
+        case Tone::Warn: name = "warn"; break;
+        case Tone::Danger: name = "danger"; break;
     }
-    return "default";
+    return name;
 }
 
 struct ThemeTokens {
