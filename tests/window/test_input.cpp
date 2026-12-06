@@ -8582,6 +8582,72 @@ std::vector<PrColor> scannerAt(float decay, unsigned agents, double phase, bool 
 // ui_style scanner_decay_seconds is what the window draws (scanner_glow.h): with the head at the last lamp, the first,
 // which the head left 0.73 s before, glows with the shipped decay, brighter with a slower one, and is dark with none;
 // the head's lamp is the same whatever the decay. Plant: the render path not reading the setting.
+// Knight Rider strip never exceeds 1/2 row width and draws the grey +N pill to the right when clipped.
+// Sealed growing text before a slash-command answer stays above the notice, and later growing text renders below it.
+void midTurnNoticeOrdersBelowDisplayedGrowingText() {
+    Harness h;
+    h.extent = h.view.extent = {900, 900};
+    h.view.hideMode = true;
+    h.model.append(0, Entry{EntryKind::AI, "First already-displayed paragraph.", 0, 1, 0, false, false});
+    Entry notice{EntryKind::Notice, "**Usage**\nWeekly 80% left", 0, 2, 0, true};
+    h.model.append(0, std::move(notice));
+    std::string growing = "Subsequent paragraph after command.";
+    h.view.growing = [&](std::size_t) { return &growing; };
+    h.view.growingContinues = [&](std::size_t) { return true; };
+    h.frame();
+    h.frame();
+    const PrLayoutNode root = prLayoutTreeRoot(h.tree);
+    const PrLayoutNode first = h.findText(root, "First already-displayed paragraph.");
+    const PrLayoutNode cmd = h.findTextStarting(root, "Weekly");
+    const PrLayoutNode after = h.findText(root, "Subsequent paragraph after command.");
+    CHECK(first != kPrLayoutNodeNone && cmd != kPrLayoutNodeNone && after != kPrLayoutNodeNone);
+    if (first != kPrLayoutNodeNone && cmd != kPrLayoutNodeNone && after != kPrLayoutNodeNone) {
+        CHECK(h.bounds(cmd).top > h.bounds(first).bottom);
+        CHECK(h.bounds(after).top > h.bounds(cmd).bottom);
+    }
+}
+
+void scannerHalfWidthAndGreyOverflowPill() {
+    {
+        Harness h;
+        h.extent = h.view.extent = {1200, 900};
+        h.model.append(0, Entry{EntryKind::AI, "Hello."});
+        h.view.cursor = [](std::size_t) { return CursorState::Working; };
+        h.view.activeAgents = [](std::size_t) { return 4u; };
+        for (int i = 0; i < 3; ++i) h.frame();
+        const PrLayoutNode row = h.entries().back();
+        int count = 0;
+        for (auto n = prLayoutNodeFirstChild(h.tree, row); n != kPrLayoutNodeNone;
+             n = prLayoutNodeNextSibling(h.tree, n)) ++count;
+        CHECK(count == 4);
+        CHECK(h.findTextStarting(row, "+") == kPrLayoutNodeNone);
+    }
+    {
+        Harness h;
+        h.extent = h.view.extent = {520, 900};
+        h.model.append(0, Entry{EntryKind::AI, "Hello."});
+        h.view.cursor = [](std::size_t) { return CursorState::Working; };
+        h.view.activeAgents = [](std::size_t) { return 40u; };
+        for (int i = 0; i < 3; ++i) h.frame();
+        const PrLayoutNode row = h.entries().back();
+        std::vector<PrLayoutNode> children;
+        for (auto n = prLayoutNodeFirstChild(h.tree, row); n != kPrLayoutNodeNone;
+             n = prLayoutNodeNextSibling(h.tree, n)) children.push_back(n);
+        CHECK(children.size() >= 2 && children.size() < 40);
+        const unsigned lamps = unsigned(children.size() - 1);
+        const std::string expected = "+" + std::to_string(40 - lamps);
+        const PrLayoutNode pill = children.back();
+        CHECK(h.findText(pill, expected) != kPrLayoutNodeNone);
+        const PrRect firstBox = h.bounds(children.front());
+        const PrRect lastLamp = h.bounds(children[children.size() - 2]);
+        const PrRect pillBox = h.bounds(pill);
+        CHECK(pillBox.left >= lastLamp.right);
+        const PrRect colBox = h.bounds(h.view.conversation);
+        const float maxAllowed = (colBox.right - colBox.left) * h.look.ui.scanner_share_percent / 100.0f;
+        CHECK((pillBox.right - firstBox.left) <= maxAllowed + 1.5f);
+    }
+}
+
 void scannerDecaySettingIsDrawn() {
     const auto none = scannerAt(0, 4, 0.5), shipped = scannerAt(0.7f, 4, 0.5), slower = scannerAt(1.5f, 4, 0.5);
     CHECK(none.size() == 4 && shipped.size() == 4 && slower.size() == 4);
@@ -14067,7 +14133,9 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--scanner") {
-        scannerDecaySettingIsDrawn();
+        midTurnNoticeOrdersBelowDisplayedGrowingText();
+    scannerHalfWidthAndGreyOverflowPill();
+    scannerDecaySettingIsDrawn();
         scannerPipsComeAndGoWhole();
         scannerCountThatComesAndGoesDrawsNothing();
         scannerAwayKeepsTheHold();

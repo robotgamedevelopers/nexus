@@ -819,7 +819,7 @@ bool LinkSecrets::openVault(std::string_view action, std::string_view name) {
     vault_.what = name.empty() ? text().vault_title : std::string(name);
     if (action == "set") {
         vault_.page = VaultPage::Write;
-        vault_.why = text().vault_enter_value;
+        vault_.why = name.empty() ? text().vault_enter_value : std::string(name) + ": " + text().vault_enter_value;
     } else fetchVault();
     return true;
 }
@@ -827,7 +827,7 @@ bool LinkSecrets::openVault(std::string_view action, std::string_view name) {
 void LinkSecrets::fetchVault() {
     if (port && port->startVault(binding_.session, binding_.ai, binding_.account, operation_, vaultName_,
                                  sync::SecretValue(vaultValue_.bytes()))) {
-        vault_.page = VaultPage::Waiting;
+        vault_.page = operation_ == "set" ? VaultPage::Saving : VaultPage::Waiting;
         vault_.why.clear();     // no "Saving…"/"Opening…": it confirms the person's Return (2026-12-04)
     } else {
         vault_.page = operation_ == "set" ? VaultPage::Write : VaultPage::Message;
@@ -841,7 +841,7 @@ const SecretAsk* LinkSecrets::showing() {
         else {
             bool ok = false;
             sync::SecretValue result;
-            if (vault_.page == VaultPage::Waiting && port->finishVault(result, ok)) {
+            if ((vault_.page == VaultPage::Waiting || vault_.page == VaultPage::Saving) && port->finishVault(result, ok)) {
                 vault_.page = VaultPage::Message;
                 if (!ok && operation_ == "set") {
                     vault_.page = VaultPage::Write;
@@ -2978,10 +2978,6 @@ bool FrameHost::route(const PrAppEvent& e) {
     // While the secret dialog shows, every event is the window's tree's, where the dialog's field has the focus: none
     // reaches the sprint tab's page or a terminal's shell, so a value typed or pasted goes only to the field.
     if (view->secrets != nullptr && view->secrets->showing() != nullptr) {
-        // A paste into the ask card's field gives itself once the field has it (view.cpp askCard).
-        if (e.kind == PrAppEventKind_Paste && ui != nullptr && view->secretField != kPrLayoutNodeNone &&
-                prUiFocus(ui) == view->secretField)
-            view->secretPasted = true;
         return false;
     }
     if (view->selectorVisible() && isInputEvent(e)) {

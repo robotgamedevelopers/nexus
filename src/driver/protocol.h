@@ -116,6 +116,7 @@ struct Steer {
     std::uint64_t id = 0;
     std::string text;
     bool goalCommand = false;
+    bool person = false;
     bool operator==(const Steer&) const = default;
 };
 
@@ -184,6 +185,18 @@ struct Quota {
     unsigned usedPercent = 0;
     std::string model{};
     bool operator==(const Quota&) const = default;
+};
+
+// Live session context window and cumulative token/cost telemetry reported by the driver.
+struct SessionUsage {
+    std::optional<std::uint64_t> contextUsed{};
+    std::optional<std::uint64_t> contextWindow{};
+    std::optional<std::uint64_t> inputTokens{};
+    std::optional<std::uint64_t> outputTokens{};
+    std::optional<std::uint64_t> cacheReadTokens{};
+    std::optional<std::uint64_t> cacheWriteTokens{};
+    std::optional<double> sessionCostUsd{};
+    bool operator==(const SessionUsage&) const = default;
 };
 
 // The harness's running child agents and background programs. `labels`, optional (older drivers send none), is each
@@ -272,6 +285,7 @@ struct AskSecret {
     std::string account;
     std::string what;
     std::string why;
+    bool vault = false;
     bool operator==(const AskSecret&) const = default;
 };
 
@@ -412,8 +426,18 @@ struct SessionName {
     bool operator==(const SessionName&) const = default;
 };
 
-using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, BskyCall, MailCall, Wake, Busy, GoalReport, Compaction, SessionName, Unknown>;
+// Open a new named secondary session for the calling AI and deliver `brief` as its first prompt immediately.
+// Written only after a `server` line naming "session-open", answered by one bus-result with the same nonce.
+struct SessionOpen {
+    std::uint64_t turn = 0;
+    std::string nonce;
+    std::string name;
+    std::string brief;
+    bool operator==(const SessionOpen&) const = default;
+};
+
+using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, SessionUsage, Done, Error, AskSecret,
+    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, BskyCall, MailCall, Wake, Busy, GoalReport, Compaction, SessionName, SessionOpen, Unknown>;
 
 // ---- Encoding and decoding ----
 

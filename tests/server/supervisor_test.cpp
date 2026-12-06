@@ -4090,7 +4090,7 @@ void testTakeQueueKeepsAgents() {
             s.queued(q, kStart + 2);
         }
         Output o = s.takeQueue("\n\n", kStart + 3);
-        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "q1\n\nq2\n\nq3"}}));
+        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "q1\n\nq2\n\nq3", false, true}}));
         CHECK(s.phase() == Phase::Working && s.activeAgents() == 3 && !s.joining());
         CHECK(o.taken == 3 && whats(o) == std::vector<What>{What::Prompt} && o.effects[0].turn == 1);
         CHECK(o.effects[0].text == "q1\n\nq2\n\nq3" && s.queue().empty());
@@ -4106,7 +4106,7 @@ void testTakeQueueKeepsAgents() {
         Supervisor s = steered({"steer", "settled"});
         s.queued("a", kStart + 2);
         const Output o = s.takeQueue("+", kStart + 3);
-        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "a"}}) && s.phase() == Phase::Working);
+        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "a", false, true}}) && s.phase() == Phase::Working);
     }
     {
         // Not taken in before the turn's end (the driver's last queue still names it): it waits again, first, and is
@@ -4128,7 +4128,7 @@ void testTakeQueueKeepsAgents() {
             s.queued(q, kStart + 2);
         }
         Output o = s.takeQueue("\n\n", kStart + 3);
-        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "1234\n\n5678"}}) && s.joining());
+        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "1234\n\n5678", false, true}}) && s.joining());
         CHECK(o.taken == 2 && s.queue() == std::vector<std::string>{"9a"});
         s.message(driver::Queue{1, {1}, {}}, kStart + 4);
         s.message(driver::Queue{1, {}, {}}, kStart + 5);
@@ -4207,9 +4207,9 @@ void testSteering() {
     {
         const std::string literal = "/goal clear";
         Supervisor s = steered();
-        CHECK((written(s.steer(literal, kStart + 2)) == std::vector<ServerMessage>{driver::Steer{1, 1, literal}}));
+        CHECK((written(s.steer(literal, kStart + 2)) == std::vector<ServerMessage>{driver::Steer{1, 1, literal, false, true}}));
         CHECK((written(s.steer(literal, kStart + 3, true)) ==
-            std::vector<ServerMessage>{driver::Steer{1, 2, literal, true}}));
+            std::vector<ServerMessage>{driver::Steer{1, 2, literal, true, true}}));
         s.message(Settled{1, false}, kStart + 4);
         CHECK(sends(s.message(doneOf(1), kStart + 5), 2, literal));
         CHECK((s.state().waitingGoals == std::vector<std::uint64_t>{0}));
@@ -4272,7 +4272,7 @@ void testSteering() {
         Supervisor s = steered();
         CHECK(s.driverSteers() && s.driverFollowsUp() && s.driverSettles());
         Output o = s.steer("go left", kStart + 2);
-        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "go left"}}));
+        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{1, 1, "go left", false, true}}));
         CHECK(whats(o) == std::vector<What>{What::Prompt} && o.effects[0].turn == 1 && !o.durable);
         o = s.followUp("then run the tests", kStart + 3);
         CHECK((written(o) == std::vector<ServerMessage>{FollowUp{1, 2, "then run the tests"}}));
@@ -4301,7 +4301,7 @@ void testSteering() {
         CHECK(s.written().empty() && !s.settledTurn() && s.reported().steer.empty() && s.everReported().empty());
         // The ids go on across turns: never reused while the server runs.
         o = s.steer("again", kStart + 10);
-        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{2, 3, "again"}}));
+        CHECK((written(o) == std::vector<ServerMessage>{driver::Steer{2, 3, "again", false, true}}));
     }
     // What the driver never took in waits again at the done, first, in the order written: a steer still in its queue
     // when a stop settled the turn, and a follow-up that crossed the turn's end and was never queued.
@@ -4524,6 +4524,66 @@ const Group kGroups[] = {
     {"steering", testSteering},
     {"bus_backlog", testBusBacklog},
     {"coming_back", testComingBack},
+    {"flush_open", [] {
+        Config cfg = config();
+        cfg.maxEntryBytes = 4096;
+        Output out;
+        Supervisor s(cfg, sync::DriverState{}, kStart, &out);
+        out = s.prompt("hi", kStart);
+        CHECK(!out.commands.empty());
+        out = s.message(driver::Hello{1, "h"}, kStart + 10);
+        (void)out;
+        out = s.message(driver::Text{1, "First streamed block."}, kStart + 20);
+        CHECK(s.gathering() && s.gathered() == "First streamed block.");
+        out = s.flushOpen(kStart + 30);
+        CHECK(!s.gathering() && s.continuing() && s.state().openTurn == 1);
+        CHECK(out.effects.size() == 1 && out.effects[0].what == Effect::What::Reply &&
+              out.effects[0].text == "First streamed block." && !out.effects[0].continues);
+        out = s.message(driver::Text{1, " Second streamed block."}, kStart + 40);
+        CHECK(s.gathering() && s.continuing());
+        out = s.flushOpen(kStart + 50);
+        CHECK(out.effects.size() == 1 && out.effects[0].what == Effect::What::Reply &&
+              out.effects[0].continues);
+    }},
+    {"session_usage", [] {
+        Supervisor s = working("hi");
+        driver::SessionUsage su;
+        su.contextUsed = 42000;
+        su.contextWindow = 1000000;
+        su.inputTokens = 1200;
+        su.outputTokens = 300;
+        su.cacheReadTokens = 500;
+        su.cacheWriteTokens = 50;
+        su.sessionCostUsd = 0.042;
+        (void)s.message(su, kStart + 20);
+        CHECK(s.sessionUsage().contextUsed == std::optional<std::uint64_t>(42000));
+        CHECK(s.sessionUsage().contextWindow == std::optional<std::uint64_t>(1000000));
+        CHECK(s.sessionUsage().hasTokens && s.sessionUsage().inputTokens == 1200 &&
+              s.sessionUsage().outputTokens == 300 && s.sessionUsage().cacheReadTokens == 500 &&
+              s.sessionUsage().cacheWriteTokens == 50);
+        CHECK(s.sessionUsage().costUsd && *s.sessionUsage().costUsd == 0.042);
+        // Done::usage does not double-count tokens on a turn that already sent SessionUsage.
+        driver::Done d1;
+        d1.turn = 1;
+        d1.usage = driver::Usage{999, 999, 0, 0};
+        d1.sessionCostUsd = 0.05;
+        (void)s.message(d1, kStart + 30);
+        CHECK(s.sessionUsage().inputTokens == 1200);
+        CHECK(s.sessionUsage().costUsd && *s.sessionUsage().costUsd == 0.05);
+        // On a subsequent turn without SessionUsage, Done::usage accumulates cleanly.
+        (void)s.prompt("next", kStart + 40);
+        driver::Done d2;
+        d2.turn = 2;
+        d2.usage = driver::Usage{100, 25, 10, 0};
+        (void)s.message(d2, kStart + 50);
+        CHECK(s.sessionUsage().inputTokens == 1300 && s.sessionUsage().outputTokens == 325 &&
+              s.sessionUsage().cacheReadTokens == 510);
+        // Non-compact reset clears sessionUsage; compact preserves it.
+        (void)s.resetContext(true, kStart + 60);
+        CHECK(!s.sessionUsage().empty());
+        (void)s.resetContext(false, kStart + 70);
+        CHECK(s.sessionUsage().empty());
+    }},
 };
 
 } // namespace

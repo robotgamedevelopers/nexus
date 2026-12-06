@@ -4667,25 +4667,37 @@ struct Builder {
         }
         constexpr std::string_view usageTitle = "**Usage**\n";
         if (speaker == EntryKind::Notice && source.starts_with(usageTitle)) {
-            // Size both columns to their contents so every balance ends at the same edge.
+            // Size both columns to their contents so every balance ends at the same edge, keeping session/rate footers below.
             std::vector<std::pair<std::string_view, std::string_view>> rows;
+            std::vector<std::string_view> footers;
             auto remaining = source.substr(usageTitle.size());
-            constexpr std::string_view rateFooter = "\nUsing API Rate";
-            constexpr std::string_view oldFooter = "\nCredits available";
-            const bool legacyCredits = remaining.ends_with(oldFooter);
-            const bool usingApiRate = remaining.ends_with(rateFooter);
-            if (legacyCredits) remaining.remove_suffix(oldFooter.size());
-            else if (usingApiRate) remaining.remove_suffix(rateFooter.size());
+            constexpr std::string_view rateFooter = "Using API Rate";
+            constexpr std::string_view oldFooter = "Credits available";
+            bool hasZeroLeft = false;
             while (!remaining.empty()) {
                 const auto newline = remaining.find('\n');
                 const auto line = remaining.substr(0, newline);
-                const auto suffix = line.ends_with("% left") ? line.size() - 6 : line.size();
-                const auto gap = line.substr(0, suffix).rfind(' ');
-                if (gap == line.npos || (!line.ends_with("% left") && !line.ends_with(" unavailable"))) {
+                const bool isQuota = line.ends_with("% left") || line.ends_with(" unavailable");
+                if (footers.empty() && isQuota) {
+                    const auto suffix = line.ends_with("% left") ? line.size() - 6 : line.size();
+                    const auto gap = line.substr(0, suffix).rfind(' ');
+                    if (gap != line.npos) {
+                        rows.emplace_back(line.substr(0, gap), line.substr(gap + 1));
+                        if (line.ends_with(" 0% left")) hasZeroLeft = true;
+                    } else {
+                        rows.clear();
+                        break;
+                    }
+                } else if (!rows.empty() && !line.empty()) {
+                    if (line == oldFooter) {
+                        if (hasZeroLeft) footers.push_back(rateFooter);
+                    } else {
+                        footers.push_back(line);
+                    }
+                } else {
                     rows.clear();
                     break;
                 }
-                rows.emplace_back(line.substr(0, gap), line.substr(gap + 1));
                 if (newline == remaining.npos) break;
                 remaining.remove_prefix(newline + 1);
             }
@@ -4699,9 +4711,8 @@ struct Builder {
                     plainLabel(label(names, name, body));
                     plainLabel(label(balances, balance, body));
                 }
-                if (usingApiRate || (legacyCredits && std::any_of(rows.begin(), rows.end(),
-                        [](const auto& row) { return row.second == "0% left"; })))
-                    select(plainLabel(label(parent, rateFooter.substr(1), body)));
+                for (const auto footer : footers)
+                    select(plainLabel(label(parent, footer, body)));
                 return;
             }
         }
@@ -5771,25 +5782,48 @@ struct Builder {
             if (reduced || std::abs(scanner.spread - goal) < 0.008f) scanner.spread = goal;
             if (!busy && scanner.spread == 0) scanner.count = 1;
             view.breathing |= !reduced && (scanner.spread != goal || (!busy && elapsed < look.transcriptStyle.scannerPause + look.transcriptStyle.scannerFade));
-            PrKitBoxStyle strip{.direction = PrKitDirection_Row};
+            PrKitBoxStyle strip{.direction = PrKitDirection_Row, .align = PrKitAlign_Center};
             strip.place.align = PrKitAlign_Start;
             // The strip's first cell starts on the AI's left edge, as its reply text and command blocks do.
             const float panelInset = view.conversation == column ? leftEdgeInset(look, k()) : 0;   // in px, at this zoom
             const float above = caretInset(look.prompt, look.prompt.caretOffsetY, k());
             const float below = caretInset(look.prompt, -look.prompt.caretOffsetY, k());
             const float panelPadding = view.conversation == column ? look.ui.bubble_padding_y * k() : 0;
-            // One lamp per agent across the row's whole width; only past its right edge are lamps left out (scannerFit;
-            // /agents gives the count). Layout work is bounded by the width itself.
+            // Restrict the Knight Rider strip to at most scanner_share_percent (1/2) of the row width; whenever lamps
+            // must be clipped, reserve room for the little grey +N popup to the right inside that same width cap.
             const float cellWidth = look.prompt.segmentSize(1).x;
             const float room = view.extent.x * look.prompt.width / 100 - panelInset -
                 (view.conversation == column ? look.ui.bubble_padding_x * k() : 0);
-            const ScannerFit fit = scannerFit(scanner.count, room, cellWidth * k(), look.transcriptStyle.scannerGap * k(),
-                look.ui.scanner_share_percent);
+            const auto measureBadge = [&](unsigned overflow) -> float {
+                if (overflow == 0) return 0.f;
+                const std::string text = "+" + std::to_string(overflow);
+                if (!view.windowShaper && !fallbackTabShaper)
+                    fallbackTabShaper.reset(prTextShaperCreate(PrTextShaperBackend_Default));
+                auto* shaper = view.windowShaper ? view.windowShaper : fallbackTabShaper.get();
+                if (!tabLayout) tabLayout.reset(prTextLayoutCreate());
+                float textWidth = float(text.size()) * cellWidth * k();
+                if (shaper && kit->fonts[PrKitTextRole_Meta]) {
+                    const PrTextLayoutDesc desc{.text = sv(text), .font = kit->fonts[PrKitTextRole_Meta], .shaper = shaper};
+                    prTextLayoutSet(tabLayout.get(), &desc);
+                    textWidth = std::ceil(prTextLayoutExtent(tabLayout.get()).x);
+                }
+                return textWidth + 2.0f * look.transcriptStyle.captionPaddingX * k();
+            };
+            const float cellPx = cellWidth * k();
+            const float gapPx = look.transcriptStyle.scannerGap * k();
+            ScannerFit fit = scannerFit(scanner.count, room, cellPx, gapPx, look.ui.scanner_share_percent);
+            if (fit.clipped && scanner.count > fit.lamps) {
+                for (int pass = 0; pass < 2; ++pass) {
+                    const unsigned over = scanner.count > fit.lamps ? scanner.count - fit.lamps : 0;
+                    const ScannerFit next = scannerFit(scanner.count, room, cellPx, gapPx,
+                        look.ui.scanner_share_percent, measureBadge(over));
+                    if (next.lamps == fit.lamps) break;
+                    fit = next;
+                }
+            }
             const unsigned lamps = fit.lamps;
             // Pending and sent bubbles share the scanner's row. Its absolute box leaves the
-            // transcript height alone, and the bubble's stacking order keeps text in front. A strip wider than the
-            // share (ui_style scanner_share_percent) takes a line of its own under them instead: the person's bubbles
-            // go first, above it.
+            // transcript height alone, and the bubble's stacking order keeps text in front.
             const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
             // The strip's row is reserved (Glenn, 2026-12-05: "Nothing should go under or over it, for AI text, bubbles
             // or notifications"): it leaves the flow to share its line only with the person's bubbles on the right, so
@@ -5798,7 +5832,7 @@ struct Builder {
             // side, and the strip takes its own line under it, as it does under an AI reply.
             const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
                 !afterTranscript;
-            const bool ownLine = (pending && afterTranscript) || (fit.above && (pending || lastIsPerson));
+            const bool ownLine = pending && afterTranscript;
             if (ownLine) {
                 personBubbles();
                 bubblesDrawn = true;
@@ -5913,6 +5947,17 @@ struct Builder {
                 const auto lamp = scannerLamp(look, level, peak, lit);
                 const auto glowed = lampGlow(look, lamp, level, lit, cellWidth * k(), k());
                 glowAround(cell, lamp.body, glowed.strength, glowed.reach, glowed.hot ? &glowed.rim : nullptr, level >> 5);
+            }
+            if (busy && count > lamps) {
+                const auto badge = element(row, Part::CaptionBubble);
+                {
+                    auto record = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, badge));
+                    auto box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
+                    box.margin[PrRectSide_Left] = px(settings.scannerGap * k());
+                    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
+                    prLayoutTreeFrameSetStyle(tree, badge, prLayoutStyleIntern(tree, &record));
+                }
+                label(badge, "+" + std::to_string(count - lamps), textStyle(PrKitTextRole_Meta, kStatusTone));
             }
         } else if (drawn == CursorLook::Red) {
             // Broken: a steady red cell, with its glow (ui_style cursor_glow_radius, cursor_glow_strength). Out of
@@ -7192,9 +7237,12 @@ struct Builder {
             if (view.secretShown != 0) {
                 prKitSetOpen(kit, window, false);
                 view.secretShown = 0;
+                if (view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
+                        !view.promptDismissed && !view.find.open)
+                    prUiSetFocus(ui, view.prompt);
+                promptAnotherRound(window);
             }
             view.secretField = kPrLayoutNodeNone;
-            view.secretPasted = false;
             return;
         }
         const bool fresh = view.secretShown != asking->id;
@@ -7203,11 +7251,11 @@ struct Builder {
             view.secretShown = asking->id;
             view.vaultSelection = 0;
         }
-        if (asking->page == VaultPage::None || asking->page == VaultPage::Write) {
+        if (asking->page == VaultPage::None || asking->page == VaultPage::Write ||
+                asking->page == VaultPage::Saving) {
             askCard(window, fresh);
             return;
         }
-        view.secretPasted = false;
         const std::string title = asking->account + ": " + asking->what;
         const PrLayoutNode body = dialogCard(window, prHashString(sv("secret"), 0), title);
         if (body != kPrLayoutNodeNone) {
@@ -7263,8 +7311,13 @@ struct Builder {
         dimDialogBackdrop(body);
         if (body == kPrLayoutNodeNone) {
             view.secretField = kPrLayoutNodeNone;
-            view.secretPasted = false;
-            if (!fresh) view.secrets->cancel();
+            if (!fresh) {
+                view.secrets->cancel();
+                if (view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
+                        !view.promptDismissed && !view.find.open)
+                    prUiSetFocus(ui, view.prompt);
+                promptAnotherRound(window);
+            }
             return;
         }
         popupShown("secret", body);
@@ -7284,20 +7337,22 @@ struct Builder {
         view.textFields.push_back(edit);
         if (prUiFocus(ui) != edit) prUiSetFocus(ui, edit);
         PrStringView changed{};
-        bool pasted = false;
-        if (prKitTextChanged(kit, edit, &changed)) {
+        if (prKitTextChanged(kit, edit, &changed) && asking->page != VaultPage::Saving) {
             view.secrets->type(std::string_view(changed.data, changed.size));
-            pasted = view.secretPasted;
         }
-        view.secretPasted = false;
-        // A paste that leaves nothing to give (empty, or spaces and quotes alone) gives nothing.
-        if ((enter || pasted) && !askValue(view.secrets->typed()).empty()) {
+        // Paste shows masked dots centered in the pill; Enter submits.
+        if (enter && asking->page != VaultPage::Saving && !askValue(view.secrets->typed()).empty()) {
             modalCue(view, true);
             view.secrets->submit();
-            prKitSetOpen(kit, window, false);   // gone this round: the answer is on its way, nothing waits for it
-            view.secretShown = 0;
-            view.secretField = kPrLayoutNodeNone;
-            promptAnotherRound(body);           // and another round now, without it: this frame draws no card
+            if (asking->page != VaultPage::Write) {
+                prKitSetOpen(kit, window, false);   // gone this round: the answer is on its way, nothing waits for it
+                view.secretShown = 0;
+                view.secretField = kPrLayoutNodeNone;
+                if (view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
+                        !view.promptDismissed && !view.find.open)
+                    prUiSetFocus(ui, view.prompt);
+                promptAnotherRound(body);           // and another round now, without it: this frame draws no card
+            }
         }
     }
 
@@ -7328,6 +7383,14 @@ struct Builder {
         box.padding[PrRectSide_Left] = box.padding[PrRectSide_Right] = px(height / 2);
         boxGroup = prLayoutBoxStyleIntern(tree, &box);
         prLayoutTreeFrameSetStyle(tree, edit, prLayoutStyleIntern(tree, &record));
+        if (const PrLayoutNode value = prLayoutNodeFirstChild(tree, edit); value != kPrLayoutNodeNone) {
+            auto valRecord = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, value));
+            auto& fontGroup = valRecord.groups[PrLayoutGroup_Font];
+            auto font = prLayoutFontStyleRecord(tree, fontGroup);
+            font.textAlign = font.textAlignLast = PrLayoutTextAlign_Center;
+            fontGroup = prLayoutFontStyleIntern(tree, &font);
+            prLayoutTreeFrameSetStyle(tree, value, prLayoutStyleIntern(tree, &valRecord));
+        }
     }
 
     // Both the window root and the detached account menu surface use these same policy bindings.

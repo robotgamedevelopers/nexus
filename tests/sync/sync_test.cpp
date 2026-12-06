@@ -1126,15 +1126,21 @@ void usage_of_acp_harnesses() {
         CHECK(hub.apply(act(ActionKind::Send, session, "/usage")));
         return store.find(session)->transcript.back()->text;
     };
-    CHECK(usage(2) == "**Usage**\nAntigravity does not report usage");
+    CHECK(usage(2) == "**Usage**\nLooking up usage now (up to 15 s); ask /usage again in a moment");
+    CHECK(hub.takeUsageAsked() == std::set<std::string>{"a"});
     CHECK(usage(3) == "**Usage**\nUnavailable");
     hub.reportQuota("g", 43200, 37);
     CHECK(usage(1) == "**Usage**\nMonthly 63% left");
     hub.reportQuota("h", 10080, 12);
     CHECK(usage(3) == "**Usage**\nWeekly 88% left");
-    // A limit the harness reported is a reading, for Antigravity too.
-    hub.reportQuota("a", 0, 100);
-    CHECK(usage(2) == "**Usage**\nIncluded 0% left");
+    // A limit or per-model quota + SessionMeter context/tokens report cleanly for Antigravity, never "does not report".
+    hub.reportQuota("a", 300, 25, "gemini-4-carbon");
+    hub.setSessionUsage(2, SessionUsage{15000, 1000000, 17, 10, 3, 0, true, std::nullopt});
+    CHECK(usage(2) == "**Usage**\ngemini-4-carbon 75% left\nContext 15k/1M (2%)\nTokens 17 in (3 cached), 10 out");
+    // Even without quota buckets yet, live session usage is reported when SessionMeter has context/tokens.
+    hub.setSessionUsage(2, SessionUsage{25000, 1000000, 100, 40, 0, 0, true, std::nullopt});
+    CHECK(hub.apply(act(ActionKind::Send, 1, "/usage")));
+    CHECK(usage(2).find("Context 25k/1M (3%)") != std::string::npos);
 }
 
 // The server's rows of the command table (client/window.star _COMMANDS: /info, /usage, /model, /effort, /goal, /compact,
@@ -4369,6 +4375,68 @@ void actions_close_refuses_new_diffs() {
     CHECK(next == before);
 }
 
+// AI-opened named session creates a visible secondary session with normalized name and opening prompt immediately,
+// inheriting origin defaults without mutating origin or stealing active window tab focus.
+// Mid-turn commands/notices (/usage, /model refusal, etc.) seal already-displayed growing text BEFORE the notice
+// so the notice renders below the text already on screen and later AI text renders below the notice.
+void mid_turn_commands_render_below_growing_text() {
+    MemoryStore store;
+    Hub hub(store, Limits{});
+    withSessions(hub, {"emma"});
+    CHECK(hub.setOpen(1, "Already displayed AI wall of text."));
+    CHECK(hub.apply(act(ActionKind::Send, 1, "/usage")));
+    const auto* view = hub.state().find(1);
+    CHECK(view != nullptr && view->entries.size() == 2);
+    CHECK(view->entries[0]->kind == EntryKind::AI && view->entries[0]->closed &&
+          view->entries[0]->text == "Already displayed AI wall of text.");
+    CHECK(view->entries[1]->kind == EntryKind::Notice && view->entries[1]->answer &&
+          view->entries[1]->text.starts_with("**Usage**\n"));
+    // Subsequent streaming text after the command renders after the notice.
+    CHECK(hub.setOpen(1, "Continued AI output.", true));
+    view = hub.state().find(1);
+    CHECK(view != nullptr && view->entries.size() == 3);
+    CHECK(view->entries[2]->kind == EntryKind::AI && !view->entries[2]->closed &&
+          view->entries[2]->text == "Continued AI output.");
+}
+
+void hub_open_named_session_and_mirror_focus() {
+    MemoryStore store;
+    RecordingResponder r;
+    Limits limits;
+    limits.sessions = 4;
+    Hub hub(store, limits, &r);
+    withSessions(hub, {"ada"});
+    std::string why;
+    CHECK(hub.apply(act(ActionKind::SetAccount, 1, "work"), &why));
+    const std::size_t originEntriesBefore = hub.state().find(1)->entries.size();
+    std::string receipt, refused;
+    CHECK(!hub.openNamedSession(1, "   ", "do work", &receipt, &refused) && !refused.empty());
+    refused.clear();
+    CHECK(!hub.openNamedSession(1, "bad\nname", "do work", &receipt, &refused) && !refused.empty());
+    refused.clear();
+    CHECK(hub.openNamedSession(1, "  Hydrogen Pro  ", "Run checks on Hydrogen Pro", &receipt, &refused));
+    CHECK(receipt == "opened session 2 (\"hydrogen pro\")" && refused.empty());
+    const StoredSession* created = store.find(2);
+    CHECK(created != nullptr && created->info.aiName == "ada" && created->info.account == "work" &&
+          created->info.name == "hydrogen pro");
+    const auto* createdState = hub.state().find(2);
+    const auto* originState = hub.state().find(1);
+    CHECK(createdState != nullptr && !createdState->entries.empty() &&
+          createdState->entries.front()->kind == EntryKind::Person &&
+          createdState->entries.front()->text == "[Opened from session 1 as \"hydrogen pro\"]\nRun checks on Hydrogen Pro");
+    CHECK(originState != nullptr && originState->entries.size() == originEntriesBefore);
+    // Mirror keeps the person's active session (1) selected in the window tab; it never switches focus to session 2.
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t tabId = m.tab(0).id;
+    CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(tailOf(1, store.find(1)->info, {}, {}, Tail{}))})));
+    CHECK(mirror.session(tabId) == 1);
+    CHECK(mirror.apply(m, hub.state()));
+    CHECK(mirror.session(tabId) == 1 && sessionOf(m, 0, mirror) == 1);
+    const auto rows = sessionRows(hub.state(), "ada", mirror.session(tabId), SessionWords{});
+    CHECK(rows.size() == 2 && rows[0].id == 2 && rows[0].label == "hydrogen pro" && !rows[0].shown);
+}
+
 // heavy: a case too slow for the per-pull-request tier (a second or more in a Debug build), run by `sync_test --heavy`
 // (sync_unit_heavy, in the nightly). slow: a case of half a second or more in a macOS Debug build (several seconds
 // through Android's qemu), run alone as its own test, `sync_test <case>` (sync_unit_slow_<case>; tests/sync/CMakeLists.txt
@@ -4495,6 +4563,8 @@ const Case kCases[] = {
     {"out_of_credits_reaches_the_window", out_of_credits_reaches_the_window},
     {"compaction_reaches_the_window", compaction_reaches_the_window},
     {"actions_close_refuses_new_diffs", actions_close_refuses_new_diffs},
+    {"mid_turn_commands_render_below_growing_text", mid_turn_commands_render_below_growing_text},
+    {"hub_open_named_session_and_mirror_focus", hub_open_named_session_and_mirror_focus},
 };
 
 // The shard of a plain case: FNV-1a of its name, modulo the shards. A case's shard depends on its name alone, so a

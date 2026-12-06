@@ -365,6 +365,8 @@ public:
     Output presenceSeen(Millis now);
     // The server is stopping: the driver is ended, and none is started again.
     Output shutdown(Millis now);
+    // Seals any uncommitted streaming text of the open turn into a closed Reply entry ahead of a mid-turn notice.
+    Output flushOpen(Millis now);
 
     // The driver's command, for the next start: empty when none is configured, and then no queued prompt is taken
     // and the AI shows down (activity()). With one configured again, what waits for it goes on (the
@@ -568,6 +570,7 @@ public:
     }
     // Whether a turn is actively running (excludes background child agents between turns).
     bool turnOpen() const { return state_.openTurn != 0 || harnessBusy_; }
+    const sync::SessionUsage& sessionUsage() const { return sessionUsage_; }
 
     // The swap (docs/builds.md, "The swap"; models/handover/Handover.tla SrvSwap): everything this supervisor holds in
     // memory but its Config (which the adopting server builds again from the session, as Drivers::config does) and the
@@ -849,6 +852,8 @@ private:
     // under 100, the short one not at 100) is Fable's own limit, a model limit (Glenn, 2026-12-02: the session "is
     // still out of credits" after a /model to Opus, on an account that had credits). Reset at each driver's start.
     std::map<std::pair<unsigned, std::string>, unsigned> driverQuota_;
+    sync::SessionUsage sessionUsage_{};
+    bool sawSessionUsageTokens_ = false;
     std::string driverEffort_;
     bool driverAdmin_ = false;          // whether it was started with no sandbox (--no-sandbox)
     bool retiring_ = false;             // it is being ended for a change of account or place (or a setting put back)

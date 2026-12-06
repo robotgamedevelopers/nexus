@@ -166,6 +166,21 @@ struct Credits {
     bool operator==(const Credits&) const = default;
 };
 
+struct SessionUsage {
+    std::optional<std::uint64_t> contextUsed{};
+    std::optional<std::uint64_t> contextWindow{};
+    std::uint64_t inputTokens = 0;
+    std::uint64_t outputTokens = 0;
+    std::uint64_t cacheReadTokens = 0;
+    std::uint64_t cacheWriteTokens = 0;
+    bool hasTokens = false;
+    std::optional<double> costUsd{};
+    bool empty() const {
+        return !contextUsed && !contextWindow && !hasTokens && !costUsd;
+    }
+    bool operator==(const SessionUsage&) const = default;
+};
+
 // Whether an entry of `kind` leaves a clean session clean (SessionInfo::clean; the same rule as store::Store::apply's):
 // a notice, an AI's entry or a tool's, none of which the person typed. The person's prompt and a bus message do not.
 constexpr bool keepsClean(EntryKind kind) {

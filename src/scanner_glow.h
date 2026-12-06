@@ -235,23 +235,29 @@ struct PipPulse {
     double opposite(double running) const { return light(running + seconds / 2); }
 };
 
-// The strip across its row (Glenn, 2026-12-05: "there is no need to limit the knight rider bar like this", "Unless you
-// are truly at the right of the screen, then you do :)", "maybe if you go past 50% then we need to put the human bubbles
-// above it? That's OK when you do that."): one lamp per agent working, across the row's whole width `room`; the lamps
-// that would pass its right edge are not drawn (/agents gives the count). Lamps are `cell` wide and `gap` apart, all in
-// px. While the strip is at most `sharePercent` of the row (ui_style scanner_share_percent) it shares its line with the
-// person's bubbles on the right, as ever; past it, `above`: the bubbles stand on the lines above it. Pure: no layout.
+// The strip across its row (Glenn, 2026-12-06: "can you please restrict the knight rider bar to no more than 1/2
+// width", "bring back the number in the little grey popup to the right", "anytime you have to clip it"): one lamp per
+// agent working up to at most `sharePercent` of `room` (ui_style.scanner_share_percent, 50 = half width). Whenever
+// `count` exceeds what fits inside that budget, lamps are clipped so the strip (including `badgeWidth`, the little
+// grey +N pill and its gap when shown) stays within that share, and `clipped` is true so the pill renders on the right.
 struct ScannerFit {
-    unsigned lamps = 1;   // the lamps drawn, at least one
-    bool above = false;   // the person's bubbles go above the strip, not beside it
+    unsigned lamps = 1;    // the lamps drawn, at least one
+    bool clipped = false;  // true when count exceeds what fits in the share budget (+N pill shown)
 };
-inline ScannerFit scannerFit(unsigned count, float room, float cell, float gap, float sharePercent) {
+inline ScannerFit scannerFit(unsigned count, float room, float cell, float gap, float sharePercent,
+                             float badgeWidth = 0.0f) {
+    const unsigned wanted = std::max(1u, count);
+    const float share = std::clamp(sharePercent, 1.0f, 100.0f) / 100.0f;
+    const float budget = std::max(0.f, room) * share;
     const float pitch = cell + gap;
-    // n lamps take n * cell + (n - 1) * gap; a hundredth of a pixel spare for the sum's rounding.
-    const float fits = pitch > 0 ? std::floor((std::max(0.f, room) + gap + 0.01f) / pitch) : float(count);
-    const unsigned lamps = std::max(1u, std::min(std::max(1u, count), unsigned(std::min(fits, 1e6f))));
-    const float width = lamps * cell + (lamps - 1) * gap;
-    return {lamps, width > room * sharePercent / 100};
+    const auto fitsIn = [&](float width) -> unsigned {
+        const float fits = pitch > 0 ? std::floor((std::max(0.f, width) + gap + 0.01f) / pitch) : float(wanted);
+        return std::max(1u, std::min(wanted, unsigned(std::min(fits, 1e6f))));
+    };
+    const unsigned unclipped = fitsIn(budget);
+    if (wanted <= unclipped) return {wanted, false};
+    const float badgeRoom = badgeWidth > 0 ? badgeWidth + gap : 0.0f;
+    return {fitsIn(std::max(0.f, budget - badgeRoom)), true};
 }
 
 } // namespace nexus

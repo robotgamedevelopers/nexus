@@ -119,6 +119,39 @@ bool isSecretWhy(std::string_view why) {
     return true;
 }
 
+bool isVaultSecretName(std::string_view name) {
+    if (name.empty() || name.size() > 128) {
+        return false;
+    }
+    const unsigned char first = static_cast<unsigned char>(name.front());
+    if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_')) {
+        return false;
+    }
+    for (std::size_t i = 1; i < name.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string vaultSecretShape(const std::string& name, const SecretValue& value) {
+    const std::string& b = value.bytes();
+    if (b.empty()) {
+        return "nothing was pasted";
+    }
+    if (b.size() > kVaultValueBytes) {
+        return "what was pasted for " + name + " is over 64 KiB";
+    }
+    for (const char c : b) {
+        if (c == '\r' || c == '\n' || c == '\0') {
+            return "what was pasted for " + name + " must be a single line without line breaks or NUL bytes";
+        }
+    }
+    return std::string();
+}
+
 std::string secretShape(const std::string& what, const SecretValue& value) {
     const std::string& b = value.bytes();
     if (b.empty()) {
@@ -162,6 +195,18 @@ bool SecretDesk::waiting(SessionId asker) const {
 
 SecretEffects SecretDesk::ask(std::uint64_t id, const SecretAsker& asker, const std::string& account,
                               const std::string& what, const std::string& why, bool takers, std::uint64_t now) {
+    return openRequest(id, asker, account, what, why, takers, now, false);
+}
+
+SecretEffects SecretDesk::askVault(std::uint64_t id, const SecretAsker& asker, const std::string& account,
+                                   const std::string& name, const std::string& why, bool takers,
+                                   std::uint64_t now) {
+    return openRequest(id, asker, account, name, why, takers, now, true);
+}
+
+SecretEffects SecretDesk::openRequest(std::uint64_t id, const SecretAsker& asker, const std::string& account,
+                                      const std::string& what, const std::string& why, bool takers,
+                                      std::uint64_t now, bool vault) {
     SecretEffects out;
     SecretRequest r{id, account, what, asker.session, asker.name, why};
     const bool isBusy = busy(account);
@@ -172,12 +217,15 @@ SecretEffects SecretDesk::ask(std::uint64_t id, const SecretAsker& asker, const 
             note(r, isBusy ? "was not asked for: a request for it is open, or its value is being stored, already" :
                              "was not asked for: no window that can take it is connected")});
         out.log.push_back(SecretLog{id, account, why2, {}});
-        remember(r, SecretState::Refused, asker);
+        remember(r, SecretState::Refused, asker, vault);
         return out;
     }
     open_.push_back(r);
     askers_[id] = asker;
     due_[id] = now + kSecretDeadlineMs;
+    if (vault) {
+        vault_.insert(id);
+    }
     out.notes.push_back(SecretNote{id, asker.session, "asked", account, note(r, "was asked for in nexus's window")});
     out.log.push_back(SecretLog{id, account, "asked", {}});
     out.changed = true;
@@ -198,10 +246,11 @@ SecretEffects SecretDesk::refuseAtOnce(const SecretAsker& asker, const std::stri
 void SecretDesk::end(std::size_t index, SecretState state, SecretEffects& out) {
     const SecretRequest r = open_[index];
     const SecretAsker asker = askers_[r.id];
+    const bool vault = vault_.erase(r.id) != 0;
     open_.erase(open_.begin() + static_cast<std::ptrdiff_t>(index));
     askers_.erase(r.id);
     due_.erase(r.id);
-    remember(r, state, asker);
+    remember(r, state, asker, vault);
     out.changed = true;
 }
 
@@ -209,8 +258,8 @@ void SecretDesk::end(std::size_t index, SecretState state, SecretEffects& out) {
 // newest of its account among those remembered: an answer for it is still taken (answer()), so it stays, at most one
 // per account (models/SecretsEnded.tla KeptAgrees). Oldest first: an expired request that a later one of its account
 // superseded is forgotten before that later one, so it never looks the newest again.
-void SecretDesk::remember(const SecretRequest& r, SecretState state, const SecretAsker& asker) {
-    ended_[r.id] = Ended{state, r, asker};
+void SecretDesk::remember(const SecretRequest& r, SecretState state, const SecretAsker& asker, bool vault) {
+    ended_[r.id] = Ended{state, r, asker, vault};
     auto it = ended_.begin();
     while (ended_.size() > keptEnded_ && it != ended_.end()) {
         const bool pinned =
@@ -246,9 +295,10 @@ bool SecretDesk::newest(std::uint64_t id, const std::string& account) const {
 // Writes `value` to `r`'s file: stored once durable; else held, to be written again at now + backoff.
 void SecretDesk::write(const SecretRequest& r, const SecretAsker& asker, const SecretValue& value, bool answered,
                        bool first, SecretKeeper& keeper, std::uint64_t now, std::uint64_t backoff,
-                       SecretEffects& out) {
+                       SecretEffects& out, bool vault) {
     std::string why;
-    const Kept kept = keeper.keep(r.account, r.what, value, &why);
+    const Kept kept = vault ? keeper.keepVault(r.askerName, r.account, r.what, value, &why)
+                            : keeper.keep(r.account, r.what, value, &why);
     const bool captured = captured_.count(r.id) != 0;
     if (kept == Kept::Durable) {
         if (!answered) {
@@ -259,8 +309,20 @@ void SecretDesk::write(const SecretRequest& r, const SecretAsker& asker, const S
                     answered ? "was stored after all: its answer crossed the deadline" : "was stored"), captured});
         captured_.erase(r.id);
         out.log.push_back(SecretLog{r.id, r.account, "stored", echoFault_ ? value.bytes() : std::string()});
-        out.stored.push_back(r);
-        remember(r, SecretState::Stored, asker);
+        if (!vault) {
+            out.stored.push_back(r);
+        }
+        remember(r, SecretState::Stored, asker, vault);
+        return;
+    }
+    if (vault) {
+        const std::string reason = why.empty() ? std::string("vault save failed") : why;
+        if (!answered) {
+            out.replies.push_back(SecretReply{r.id, asker, false, reason, r.account, r.what});
+        }
+        out.notes.push_back(SecretNote{r.id, r.asker, "refused", r.account, note(r, "was not stored: " + reason)});
+        out.log.push_back(SecretLog{r.id, r.account, "refused", reason});
+        remember(r, SecretState::Refused, asker, true);
         return;
     }
     const std::string said = kept == Kept::Unconfirmed ? why : "its file could not be written: " + why;
@@ -299,9 +361,11 @@ SecretEffects SecretDesk::answer(std::uint64_t id, const SecretValue& value, Sec
     SecretRequest r;
     SecretAsker asker;
     bool expired = false;
+    bool vault = false;
     if (it != open_.end()) {
         r = *it;
         asker = askers_[id];
+        vault = vault_.count(id) != 0;
     } else {
         // Answered in another window, cancelled, held already, or from before a restart: nothing is stored. Past its
         // deadline, and still the newest request of its account: the person pasted it for that file, so it is.
@@ -312,9 +376,11 @@ SecretEffects SecretDesk::answer(std::uint64_t id, const SecretValue& value, Sec
         }
         r = e->second.request;
         asker = e->second.asker;
+        vault = e->second.vault;
         expired = true;
     }
-    if (const std::string problem = secretShape(r.what, value); !problem.empty()) {
+    const std::string problem = vault ? vaultSecretShape(r.what, value) : secretShape(r.what, value);
+    if (!problem.empty()) {
         // The person's input, not nexus's failure: they are told, and asked again (nexus's own ask is made again by
         // the hub; an AI asks again itself).
         if (expired) {
@@ -331,12 +397,13 @@ SecretEffects SecretDesk::answer(std::uint64_t id, const SecretValue& value, Sec
     if (expired) {
         ended_.erase(id);
     } else {
+        vault_.erase(id);
         open_.erase(it);
         askers_.erase(id);
         due_.erase(id);
         out.changed = true;
     }
-    write(r, asker, value, expired, true, keeper, now, kSecretRetryFirstMs, out);
+    write(r, asker, value, expired, true, keeper, now, kSecretRetryFirstMs, out, vault);
     return out;
 }
 

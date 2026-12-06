@@ -87,6 +87,9 @@ sync::SecretAsker asker(sync::SessionId session, std::uint64_t ask) {
 // The account's file, in memory.
 struct Keeper : sync::SecretKeeper {
     std::map<std::string, std::string> files;
+    std::map<std::string, std::string> vaultFiles;
+    bool vaultEnabled = true;
+    bool vaultFail = false;
     std::size_t writes = 0;
     bool fail = false;
     bool unconfirmed = false;
@@ -102,6 +105,16 @@ struct Keeper : sync::SecretKeeper {
             *why = "the directory's sync failed";
             return sync::Kept::Unconfirmed;
         }
+        return sync::Kept::Durable;
+    }
+    bool supportsVault() const override { return vaultEnabled; }
+    sync::Kept keepVault(const std::string& ai, const std::string& account, const std::string& name,
+                         const sync::SecretValue& value, std::string* why) override {
+        if (vaultFail) {
+            if (why) *why = "vault store refused";
+            return sync::Kept::Failed;
+        }
+        vaultFiles[ai + "/" + account + "/" + name] = value.bytes();
         return sync::Kept::Durable;
     }
 };
@@ -688,6 +701,51 @@ void hub() {
         CHECK(!h.askSecret(asker(0, 0), "a1", kToken, "", &why) && holds(why, "takes no secrets"));
         CHECK(!h.apply(numbered(1, answer(1, kValue)), &why, "c1") && holds(why, "dropped") && !leaks(why));
         CHECK(store.applied("c1") == 1);
+    }
+    {
+        // Vault ask via nexus_secrets(action='set'): bound to session AI + account, stored via keepVault,
+        // cancelled, or refused without leaking into chat transcripts or logs.
+        store::MemFs other;
+        Keeper k2;
+        Server s(other, k2);
+        std::string why;
+        sync::Action set;
+        set.kind = sync::ActionKind::SetAccount;
+        set.session = 1;
+        set.text = "a1";
+        CHECK(s.hub->apply(set, &why));
+        CHECK(s.hub->askVaultSecret(asker(1, 50), "MINIMAX_API_KEY", &why));
+        const auto open = s.hub->state().requests();
+        CHECK(open.size() == 1 && open[0].account == "a1" && open[0].what == "MINIMAX_API_KEY" &&
+              open[0].askerName == "f" && holds(open[0].why, "MINIMAX_API_KEY"));
+        const std::uint64_t id1 = open.empty() ? 0 : open[0].id;
+        s.events.replies.clear();
+        CHECK(s.hub->apply(numbered(1, answer(id1, kValue)), &why, "c1"));
+        CHECK(k2.vaultFiles["f/a1/MINIMAX_API_KEY"] == kValue);
+        CHECK(s.events.replies.size() == 1 && s.events.replies[0].stored && s.events.replies[0].asker.ask == 50);
+        CHECK(!holds(s.transcript(1), kValue) && !holds(s.transcript(1), "MINIMAX_API_KEY"));
+        for (const auto& l : s.events.log) CHECK(!holds(l.line(), kValue));
+        // Failure from keepVault returns refused without holding forever.
+        k2.vaultFail = true;
+        CHECK(s.hub->askVaultSecret(asker(1, 51), "SECOND_KEY", &why));
+        const auto open2 = s.hub->state().requests();
+        CHECK(open2.size() == 1);
+        const std::uint64_t id2 = open2.empty() ? 0 : open2.front().id;
+        s.events.replies.clear();
+        CHECK(s.hub->apply(numbered(2, answer(id2, kOther)), &why, "c1"));
+        CHECK(s.events.replies.size() == 1 && !s.events.replies[0].stored &&
+              s.events.replies[0].reason == "vault store refused");
+        CHECK(!s.hub->secretRetryAt() && k2.vaultFiles.count("f/a1/SECOND_KEY") == 0);
+        // Cancel returns cancelled.
+        k2.vaultFail = false;
+        CHECK(s.hub->askVaultSecret(asker(1, 52), "THIRD_KEY", &why));
+        const auto open3 = s.hub->state().requests();
+        CHECK(open3.size() == 1);
+        const std::uint64_t id3 = open3.empty() ? 0 : open3.front().id;
+        s.events.replies.clear();
+        CHECK(s.hub->apply(numbered(3, cancel(id3)), &why, "c1"));
+        CHECK(s.events.replies.size() == 1 && !s.events.replies[0].stored &&
+              s.events.replies[0].reason == sync::reason::kCancelled);
     }
 }
 

@@ -178,6 +178,32 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             }
             prJsonWriterEndObject(w.get());
         }
+        if (state.sessionUsage) {
+            const auto& su = *state.sessionUsage;
+            prJsonWriterKey(w.get(), pr("session_usage"));
+            prJsonWriterBeginObject(w.get());
+            if (su.contextUsed) {
+                prJsonWriterKey(w.get(), pr("context_used"));
+                prJsonWriterNumber(w.get(), double(*su.contextUsed));
+            }
+            if (su.contextWindow) {
+                prJsonWriterKey(w.get(), pr("context_window"));
+                prJsonWriterNumber(w.get(), double(*su.contextWindow));
+            }
+            if (su.hasTokens) {
+                prJsonWriterKey(w.get(), pr("input_tokens"));
+                prJsonWriterNumber(w.get(), double(su.inputTokens));
+                prJsonWriterKey(w.get(), pr("output_tokens"));
+                prJsonWriterNumber(w.get(), double(su.outputTokens));
+                prJsonWriterKey(w.get(), pr("cached_tokens"));
+                prJsonWriterNumber(w.get(), double(su.cachedTokens));
+            }
+            if (su.costTenThousandths) {
+                prJsonWriterKey(w.get(), pr("cost_ten_thousandths"));
+                prJsonWriterNumber(w.get(), double(*su.costTenThousandths));
+            }
+            prJsonWriterEndObject(w.get());
+        }
         prJsonWriterKey(w.get(), pr("agents"));
         prJsonWriterBeginArray(w.get());
         for (const auto& [model, effort] : state.agents) {

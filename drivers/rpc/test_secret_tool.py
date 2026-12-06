@@ -176,6 +176,38 @@ class DriverLoop(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(written[-1]["kind"], "error")
         self.assertEqual(written[-1]["code"], "protocol")
 
+    async def test_vault_set_round_trip_cancel_and_malformed(self):
+        self.asker_cases = []
+        async def during(args, reader, out):
+            args.asker.opened()
+            # Invalid name refused locally without emitting ask-secret.
+            self.assertIn("refused: malformed", text(await args.asker.set_vault({"name": "1BAD"})))
+            self.assertIn("refused: malformed", text(await args.asker.set_vault({"name": "bad-name"})))
+            # Valid name -> stored
+            first = asyncio.ensure_future(args.asker.set_vault({"name": "MINIMAX_API_KEY"}))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            self.assertEqual(
+                json.loads(out.getvalue().splitlines()[-1]),
+                {"kind": "ask-secret", "ask": 1, "account": "", "what": "MINIMAX_API_KEY", "why": "", "vault": True},
+            )
+            reader.feed_data(b'{"kind":"secret","ask":1,"outcome":"stored"}\n')
+            self.assertEqual(text(await first), "stored")
+            # Cancelled -> "cancelled" (not "refused: cancelled")
+            second = asyncio.ensure_future(args.asker.set_vault({"name": "SECOND_KEY"}))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            reader.feed_data(b'{"kind":"secret","ask":2,"outcome":"refused","reason":"cancelled"}\n')
+            self.assertEqual(text(await second), "cancelled")
+            # Other refusal -> "refused: <reason>"
+            third = asyncio.ensure_future(args.asker.set_vault({"name": "THIRD_KEY"}))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            reader.feed_data(b'{"kind":"secret","ask":3,"outcome":"refused","reason":"no account"}\n')
+            self.assertEqual(text(await third), "refused: no account")
+        code, _, _ = await self.run_serve([{"kind": "server", "features": ["secrets"]}], during)
+        self.assertEqual(code, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

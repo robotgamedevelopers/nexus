@@ -33,6 +33,8 @@ from .git_grant import log
 
 GITHUB = "nexus_github"
 SSH = "nexus_ssh"
+INTERRUPTED_TEXT = ("[nexus: interrupted \u2014 the person just sent a live message; end this turn immediately "
+                    "with one short line or no tool calls so their message runs now]")
 TOOLS = [served.tool(GITHUB), served.tool(SSH)]
 NAMES = {tool["name"] for tool in TOOLS}
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
@@ -990,8 +992,26 @@ async def _record_ssh_ledger(ledger, ssh_jobs, command, host, job_id, raw_comman
         pass
 
 
+async def _run_preemptable(runner_coro, preempt):
+    if preempt is None:
+        return await runner_coro, False
+    task = asyncio.create_task(runner_coro)
+    waiter = preempt.wait_task()
+    try:
+        done, _ = await asyncio.wait([task, waiter], return_when=asyncio.FIRST_COMPLETED)
+        if task in done:
+            return await task, False
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return None, True
+    finally:
+        if not waiter.done():
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+
+
 async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
-                ledger=None, ssh_jobs=None, meta_out=None):
+                ledger=None, ssh_jobs=None, meta_out=None, preempt=None):
     """One tool call: the result for the AI, and one line in the server log. `registry` is the vault binding the
     fleet's machine list is read through (registry_tool); `tmp` the AI's temporary directories, which a copy may read
     from or land in besides its home. `job` names a new run's job (tests give a fixed one)."""
@@ -1021,9 +1041,19 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
             log(ai, name, "-", "-", "refused")
             return refused(str(error))
         try:
+            if preempt is not None and preempt.pending():
+                log(ai, name, target, command, "interrupted")
+                return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
             if name == SSH and command in ("run", "wait"):
                 _, job_id, seconds, _ = job_call(arguments)
-                code, output, truncated = await runner(argv, cwd, timeout=seconds + JOB_SLACK)
+                outcome, preempted = await _run_preemptable(runner(argv, cwd, timeout=seconds + JOB_SLACK), preempt)
+                if preempted:
+                    msg = f"{INTERRUPTED_TEXT}\n(remote nexus_ssh job {job_id} on {target} continues running in the background)"
+                    result = {"content": [{"type": "text", "text": msg}], "isError": False}
+                    log(ai, name, target, command, "interrupted")
+                    await _record_ssh_ledger(ledger, ssh_jobs, command, target, job_id, raw_command, result, False)
+                    return result
+                code, output, truncated = outcome
                 lines = output.split(b"\n")
                 head_line = next((line for line in lines[:8] if line.startswith((
                     b"nexus-job-exit ", b"nexus-job-running ", b"nexus-job-unknown ", b"nexus-job-refused "))), None)
@@ -1035,16 +1065,28 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
                 await _record_ssh_ledger(ledger, ssh_jobs, command, target, job_id, raw_command, result, completed)
                 return result
             seconds = limit_seconds(arguments, GH_SECONDS if name == GITHUB else COPY_SECONDS)
-            code, output, truncated = await runner(argv, cwd, timeout=seconds)
+            outcome, preempted = await _run_preemptable(runner(argv, cwd, timeout=seconds), preempt)
+            if preempted:
+                log(ai, name, target, command, "interrupted")
+                return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+            code, output, truncated = outcome
             mkdir = mkdir_argv(target, arguments["remote"]) if name == SSH and command == "copy_to" else None
             if code and mkdir and no_folder(output):
                 # The remote folder is not there yet: make it, then copy once more.
-                made, said, _ = await runner(mkdir, cwd, timeout=seconds)
+                outcome2, preempted = await _run_preemptable(runner(mkdir, cwd, timeout=seconds), preempt)
+                if preempted:
+                    log(ai, name, target, command, "interrupted")
+                    return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+                made, said, _ = outcome2
                 if made:
                     log(ai, name, target, command, "refused")
                     return refused(f"The folder for {arguments['remote']} does not exist on {target} and could not be "
                                    f"made: {said.decode(errors='replace').strip() or 'mkdir -p failed'}")
-                code, output, truncated = await runner(argv, cwd, timeout=seconds)
+                outcome3, preempted = await _run_preemptable(runner(argv, cwd, timeout=seconds), preempt)
+                if preempted:
+                    log(ai, name, target, command, "interrupted")
+                    return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+                code, output, truncated = outcome3
             if code is None:
                 log(ai, name, target, command, "timeout")
                 return refused(timed_out_words(f"{name} {command}", seconds))
@@ -1062,9 +1104,9 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
 
 
 async def call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked, job=new_job,
-               ledger=None, ssh_jobs=None):
+               ledger=None, ssh_jobs=None, preempt=None):
     return await _call(name, arguments, ai=ai, home=home, registry=registry, tmp=tmp, runner=runner, ssh=ssh, job=job,
-                       ledger=ledger, ssh_jobs=ssh_jobs)
+                       ledger=ledger, ssh_jobs=ssh_jobs, preempt=preempt)
 
 
 # The Claude driver's way in (drivers/claude/src/broker.ts): one call, as a JSON object on standard input

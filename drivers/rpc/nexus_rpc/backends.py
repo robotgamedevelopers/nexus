@@ -422,6 +422,23 @@ def _instant(value):
     return None
 
 
+async def antigravity_quota(turn):
+    """Best-effort Cloud Code quota lookup using the active account's OAuth token."""
+    home = getattr(turn, "account_home", None)
+    if not home:
+        return
+    from .antigravity_account import QuotaUnauthorized, fetch_cloud_code_quota, read_oauth_token
+    token, expired = read_oauth_token(home)
+    if not token or expired:
+        return
+    try:
+        info = await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=3.0)
+    except (OSError, ValueError, KeyError, TypeError, QuotaUnauthorized, TimeoutError):
+        return
+    for row in info.get("buckets", ()):
+        turn.quota(row["minutes"], row["used_percent"], row.get("model", ""))
+
+
 def grok_quota(turn, billing):
     """Grok's included usage, from the `_x.ai/billing` answer the driver already reads for the subscription tier.
     grok 1.0.88 answers `BillingConfigResponse {config, on_demand_enabled, subscription_tier}`, its `config` a
@@ -1216,7 +1233,7 @@ def served_methods(turn):
         roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
         native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn),
         ledger=get("ledger_ask"),
-        source=get("source"), house=get("house"), ui=get("ui"), version=get("version"), discord=get("discord"), bsky=get("bsky"), mail=get("mox_mail"))}
+        source=get("source"), house=get("house"), ui=get("ui"), version=get("version"), discord=get("discord"), bsky=get("bsky"), mail=get("mox_mail"), session_open=get("session_open"))}
 
 
 def serve_project_methods(rpc, turn, sid):
@@ -1290,6 +1307,7 @@ async def acp(rpc, turn):
         # not report it (server/conversation.star).
         tier = result.get("_meta", {}).get("antigravity", {}).get("tier", {})
         turn.credential(subscription("antigravity", tier.get("name"), tier.get("id")))
+        await antigravity_quota(turn)
     else:
         # Grok loads this account's subscription during session/new or session/load.
         billing = await rpc.call("_x.ai/billing", {})
@@ -1497,6 +1515,7 @@ def acp_update(turn):
             cost = u.get("cost")
             if isinstance(cost, dict) and cost.get("currency") == "USD":
                 turn.cost(cost.get("amount"))
+            turn.emit_meter()
     update.release = release
     return update
 
@@ -1561,6 +1580,9 @@ async def acp_prompt(rpc, turn):
             turn.current_meter().finalize_live_tokens()
     else:
         acp_usage(turn, result.get("usage"))
+        if turn.harness == "antigravity":
+            await antigravity_quota(turn)
+    turn.emit_meter()
     if turn.harness == "grok" and isinstance(metadata, dict) and grok_quota_kind(metadata):
         raise usage_limit()
     if result.get("stopReason") != "end_turn":

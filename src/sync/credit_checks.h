@@ -51,12 +51,20 @@ enum class CreditVerdict : std::uint8_t { Unknown = 0, Available = 1, Out = 2 };
 // What a usage lookup read (the Claude helper's `usage`, nexus_rpc.usage for Codex): the percentages used of the
 // weekly, the Fable and the short window (-1: not read), whether the account runs on past its included usage (Codex:
 // credits; Claude: extra usage), and when a used-up window resets (Unix seconds; 0: not said).
+struct QuotaBucket {
+    unsigned minutes = 0;
+    unsigned usedPercent = 0;
+    std::string model{};
+    bool operator==(const QuotaBucket&) const = default;
+};
+
 struct UsageReading {
     int weekly = -1;
     int fable = -1;
     int shortWindow = -1;
     bool beyond = false;
     std::uint64_t resetAt = 0;
+    std::vector<QuotaBucket> buckets{};
     bool operator==(const UsageReading&) const = default;
 };
 
@@ -94,16 +102,19 @@ inline const char* lookupEndWord(LookupEnd how) {
 // only, as both helpers print them. None when the three percentages are not there; a later field that is missing or
 // is not a number reads as its default, never as a claim.
 inline std::optional<UsageReading> readUsage(const std::string& text) {
-    std::vector<std::string> words;
-    std::string word;
-    for (char c : text) {
-        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-            if (!word.empty()) words.push_back(std::exchange(word, {}));
-        } else {
-            word += c;
+    const auto splitWords = [](std::string_view line) {
+        std::vector<std::string> out;
+        std::string cur;
+        for (char c : line) {
+            if (c == ' ' || c == '\t' || c == '\r') {
+                if (!cur.empty()) out.push_back(std::exchange(cur, {}));
+            } else {
+                cur += c;
+            }
         }
-    }
-    if (!word.empty()) words.push_back(word);
+        if (!cur.empty()) out.push_back(cur);
+        return out;
+    };
     const auto number = [](const std::string& w, bool negative, std::int64_t* out) {
         std::size_t i = 0;
         const bool minus = negative && !w.empty() && w[0] == '-';
@@ -117,6 +128,20 @@ inline std::optional<UsageReading> readUsage(const std::string& text) {
         *out = minus ? -value : value;
         return true;
     };
+    std::vector<std::vector<std::string>> lines;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const auto nl = text.find('\n', pos);
+        const std::string_view raw = nl == std::string::npos
+            ? std::string_view(text).substr(pos)
+            : std::string_view(text).substr(pos, nl - pos);
+        auto w = splitWords(raw);
+        if (!w.empty()) lines.push_back(std::move(w));
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    if (lines.empty()) return std::nullopt;
+    const auto& words = lines.front();
     if (words.size() < 3 || words.size() > 5) return std::nullopt;
     std::int64_t weekly = 0, fable = 0, shortWindow = 0;
     if (!number(words[0], true, &weekly) || !number(words[1], true, &fable) || !number(words[2], true, &shortWindow))
@@ -126,6 +151,14 @@ inline std::optional<UsageReading> readUsage(const std::string& text) {
     std::int64_t beyond = 0, resetAt = 0;
     if (words.size() > 3 && number(words[3], false, &beyond)) reading.beyond = beyond == 1;
     if (words.size() > 4 && number(words[4], false, &resetAt)) reading.resetAt = static_cast<std::uint64_t>(resetAt);
+    for (std::size_t i = 1; i < lines.size() && reading.buckets.size() < 16; ++i) {
+        const auto& b = lines[i];
+        if (b.size() < 3 || b.size() > 4 || b[0] != "bucket") return std::nullopt;
+        std::int64_t mins = 0, pct = 0;
+        if (!number(b[1], false, &mins) || !number(b[2], false, &pct) || mins < 1 || mins > 525600 || pct < 0 || pct > 100)
+            return std::nullopt;
+        reading.buckets.push_back({static_cast<unsigned>(mins), static_cast<unsigned>(pct), b.size() > 3 ? b[3] : std::string{}});
+    }
     return reading;
 }
 

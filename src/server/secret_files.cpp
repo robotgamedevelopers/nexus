@@ -73,6 +73,19 @@ bool isPathPart(const std::string& name) {
         std::none_of(name.begin(), name.end(), [](char c) { return c == '/' || static_cast<unsigned char>(c) < 0x20; });
 }
 
+sync::Kept AccountFiles::keepVault(const std::string& ai, const std::string& account, const std::string& name,
+                                   const sync::SecretValue& value, std::string* why) {
+    auto fail = [&](const std::string& text) {
+        if (why != nullptr) *why = text;
+        return sync::Kept::Failed;
+    };
+    if (!vaultWriter_) return fail("vault storage is unavailable on this server");
+    if (!isPathPart(ai) || !isPathPart(account) || !sync::isVaultSecretName(name)) {
+        return fail("the AI, account, or secret name is not valid for a vault entry");
+    }
+    return vaultWriter_(ai, account, name, value, why);
+}
+
 std::string AccountFiles::path(const std::string& account, const std::string& what) const {
     return accounts_ + "/" + account + "/" + what;
 }

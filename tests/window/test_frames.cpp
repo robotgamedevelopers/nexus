@@ -1145,8 +1145,9 @@ void secretDialog(Window& w) {
     paste.input.text = PrStringView{pasted.data(), pasted.size()};
     w.push(paste);
     w.frame();
-    // Given at once, the line break left out, and the card gone in that frame; nothing of it reached the prompt or
-    // any node of the window.
+    // Paste displays masked bullets cleanly without auto-submitting; Enter submits and closes.
+    CHECK(w.link.sent.size() == sent && w.view.secretShown == 7 && !w.host.secrets.typed().empty());
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
     CHECK(w.link.sent.size() == sent + 1);
     if (w.link.sent.size() == sent + 1) {
         const sync::Action& a = w.link.sent.back();

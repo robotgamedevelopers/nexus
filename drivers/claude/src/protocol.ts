@@ -151,13 +151,14 @@ export type DriverMessage =
     | { kind: 'bus-send'; turn: number; nonce: string; to: string; subject: string; body: string; reply_to?: string | undefined; at?: string | undefined; in?: string | undefined; key?: string | undefined; every?: string | undefined }
     | { kind: 'ledger'; turn: number; nonce: string; action: string; id?: string; what?: string; until?: string;
         how_to_stop?: string; state?: string; note?: string }
-    | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string }
+    | { kind: 'ask-secret'; ask: number; account: string; what: string; why: string; vault?: boolean }
     // nexus_rough_edge and nexus_asked (docs/house.md), answered by a bus-result with the same nonce.
     | ({ kind: 'house'; turn: number; nonce: string } & HouseFields)
     // nexus_bsky (roadmap t-v1-bsky-min), answered by a bus-result with the same nonce.
     | ({ kind: 'bsky'; turn: number; nonce: string } & BskyFields)
     // nexus_mail (roadmap t-v1-mail-min), answered by a bus-result with the same nonce.
-    | ({ kind: 'mail'; turn: number; nonce: string } & MailFields);
+    | ({ kind: 'mail'; turn: number; nonce: string } & MailFields)
+    | { kind: 'session-open'; turn: number; nonce: string; name: string; brief: string };
 
 // ---- Reading ----
 
