@@ -113,7 +113,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
           cmake --build $dir --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
-          foreach ($made in @('nexus_core_platform.lib', 'nexus_core_boot.lib', 'nexus_core_probe.exe')) {
+          foreach ($made in @('nexus_core_platform.lib', 'nexus_core_boot.lib', 'nexus_core_supervisor.lib', 'nexus_core_probe.exe')) {
             if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
           }
           "CORE_BUILD=$dir" >> $env:GITHUB_ENV

@@ -5,8 +5,35 @@
 
 #include "boot/boot.h"
 #include "platform/platform.h"
+#include "supervisor/supervisor.h"
 
 using namespace nexus::core::platform;
+
+namespace {
+
+class ProbeHeld : public nexus::core::supervisor::HeldHost {
+public:
+    std::vector<std::string> list_held() const override { return {}; }
+    Status lend_to(nexus::core::supervisor::PairId) override { return Status{}; }
+    Status activate(nexus::core::supervisor::PairId) override { return Status{}; }
+    void revoke(nexus::core::supervisor::PairId) override {}
+};
+
+class ProbePeer : public nexus::core::supervisor::AppPeer {
+public:
+    Status start_pair(nexus::core::supervisor::PairId, const std::string&, const std::string&,
+                      const std::vector<std::uint8_t>&) override {
+        return Status{};
+    }
+    Status stop_pair(nexus::core::supervisor::PairId) override { return Status{}; }
+    Status request_handover(nexus::core::supervisor::PairId, std::vector<std::uint8_t>&) override { return Status{}; }
+    void send_frame_tick(nexus::core::supervisor::PairId, std::uint64_t) override {}
+    void switch_presentation(nexus::core::supervisor::PairId, std::uint64_t, std::uint64_t) override {}
+    void set_idle(nexus::core::supervisor::PairId, bool) override {}
+    void poll_events(std::vector<nexus::core::supervisor::AppEvent>&) override {}
+};
+
+}  // namespace
 
 int main(int argc, char**) {
     const std::uintptr_t parts[] = {
@@ -20,6 +47,10 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::verb), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::launch),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::install), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::install_boot),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::mark_good), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::service_text),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::hash_package),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::valid_build_id),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::default_verifier),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::place_package),
     };
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
@@ -36,7 +67,15 @@ int main(int argc, char**) {
         Handle h;
         listener.accept(h);
         nexus::core::boot::system_clock().now_ms();
+        nexus::core::supervisor::FileRecordStore store(".");
+        ProbeHeld held;
+        ProbePeer peer;
+        nexus::core::supervisor::Supervisor sup(".", store, held, peer, nexus::core::boot::system_clock());
+        sup.start();
+        sup.step();
+        sup.on_frame_tick();
+        sup.snapshot();
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
-    return present == 20 ? 0 : 1;
+    return present == 24 ? 0 : 1;
 }
