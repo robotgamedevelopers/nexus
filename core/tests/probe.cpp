@@ -39,6 +39,32 @@ int probe_crypto() {
 
 }  // namespace
 
+namespace {
+
+class ProbeHeld : public nexus::core::supervisor::HeldHost {
+public:
+    std::vector<std::string> list_held() const override { return {}; }
+    Status lend_to(nexus::core::supervisor::PairId) override { return Status{}; }
+    Status activate(nexus::core::supervisor::PairId) override { return Status{}; }
+    void revoke(nexus::core::supervisor::PairId) override {}
+};
+
+class ProbePeer : public nexus::core::supervisor::AppPeer {
+public:
+    Status start_pair(nexus::core::supervisor::PairId, const std::string&, const std::string&,
+                      const std::vector<std::uint8_t>&) override {
+        return Status{};
+    }
+    Status stop_pair(nexus::core::supervisor::PairId) override { return Status{}; }
+    Status request_handover(nexus::core::supervisor::PairId, std::vector<std::uint8_t>&) override { return Status{}; }
+    void send_frame_tick(nexus::core::supervisor::PairId, std::uint64_t) override {}
+    void switch_presentation(nexus::core::supervisor::PairId, std::uint64_t, std::uint64_t) override {}
+    void set_idle(nexus::core::supervisor::PairId, bool) override {}
+    void poll_events(std::vector<nexus::core::supervisor::AppEvent>&) override {}
+};
+
+}  // namespace
+
 int main(int argc, char**) {
     const std::uintptr_t parts[] = {
         reinterpret_cast<std::uintptr_t>(&durable_replace), reinterpret_cast<std::uintptr_t>(&read_file),
