@@ -643,7 +643,9 @@ sync::Activity Supervisor::activity() const {
     if (state_.openTurn != 0 || harnessBusy_ || (deliverable() && !state_.modelLimitPending && config_.here &&
             config_.present) ||
         phase_ == Phase::Starting || (owed_ && !crashed_ && !turnErrored_ && !creditsHeld() &&
-                                      !config_.command.empty() && config_.here && config_.present)) {
+                                      !config_.command.empty() && config_.here && config_.present) ||
+        ((heldWake_.has_value() || (limitWake_ && !state_.modelLimitPending)) && !turnErrored_ && !crashed_ &&
+         !config_.command.empty() && config_.here && config_.present)) {
         return sync::Activity::Busy;
     }
     // Interrupted work waiting behind a model limit (the person's choice, LimitChoice.tla) is not "stopped, nothing

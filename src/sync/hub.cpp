@@ -1557,6 +1557,7 @@ SessionId Hub::wakeSession(const std::string& to, SessionId set) const {
 }
 
 SessionId Hub::noteSession(const std::string& ai) const {
+    if (ai == kPrimaryChat) return primary_.value_or(0);
     const auto* fr = accounts_ ? accounts_->aiNamed(ai) : nullptr;
     if (!fr) return 0;
     for (const auto& s : state_.sessions())

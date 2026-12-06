@@ -897,6 +897,23 @@ struct Rig {
         says(ai, m);
         return answer(ai, nonce);
     }
+    std::string askLedger(const std::string& ai, const std::string& action, const std::string& what = {},
+                          const std::string& id = {}, const std::string& until = {},
+                          const std::string& howToStop = {}) {
+        static int n = 5000;
+        driver::LedgerQuery q;
+        q.turn = turnOf(ai);
+        char nonce[33];
+        std::snprintf(nonce, sizeof nonce, "%032x", ++n);
+        q.nonce = nonce;
+        q.action = action;
+        q.id = id;
+        q.what = what;
+        q.until = until;
+        q.howToStop = howToStop;
+        says(ai, q);
+        return answer(ai, nonce);
+    }
     sync::Activity shown(const std::string& ai) { return hub->state().find(ids[ai])->activity; }
     std::string toDriver(const std::string& ai) {
         Host::Proc* p = proc(ai);
@@ -1986,6 +2003,133 @@ void timerThroughTheServer() {
     fs::remove_all(root);
 }
 
+
+void waitingCursorSurvivesOwnDeclareReleaseRestartAndClose() {
+    const fs::path root = fs::current_path() / "waiting-cursor";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    const auto ownIdAfter = [](const std::string& text) -> std::string {
+        const auto at = text.find("Declared ");
+        if (at == std::string::npos) return {};
+        const auto from = at + 9;
+        const auto end = text.find_first_not_of("own0123456789-", from);
+        return text.substr(from, (end == std::string::npos ? text.size() : end) - from);
+    };
+    std::string ownId;
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "start work");
+        g.done("ada");
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+
+        // 1. Declaring nexus_own (e.g. Inky benchmark) flips an idle session to Working until released.
+        g.prompt("ada", "run benchmark");
+        const std::string dec = g.askLedger("ada", "declare", "Inky benchmark on macbook", {}, "+2h",
+                                            "ssh macbook pkill -f inky");
+        ownId = ownIdAfter(dec);
+        CHECK(ownId == "own-1");
+        g.done("ada");
+        CHECK(g.turnOf("ada") == 0);
+        CHECK(g.shown("ada") == sync::Activity::Working);
+
+        g.prompt("bo", "who");
+        CHECK(has(g.query("bo", driver::BusQuery{0, {}, "who"}), "ada\\tworking\\tpips 1"));
+        g.done("bo");
+
+        g.prompt("ada", "finish benchmark");
+        CHECK(has(g.askLedger("ada", "release", {}, ownId), "Released " + ownId));
+        g.done("ada");
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+
+        // 2. Auto-declared nexus_ssh job stays Working across a cold restart before serve().
+        g.prompt("ada", "launch ssh job");
+        const std::string sshDec = g.askLedger("ada", "declare", "nexus_ssh job j-42 on vision: bench", {}, {},
+                                               "nexus_ssh action wait, host vision, job j-42");
+        ownId = ownIdAfter(sshDec);
+        CHECK(ownId == "own-2");
+        g.done("ada");
+        CHECK(g.shown("ada") == sync::Activity::Working);
+    }
+    {
+        // Cold restart: ada has no Slot and serve() has not run yet, yet ownedBy keeps cursor Working.
+        Rig g(shared, root, num);
+        CHECK(g.shown("ada") == sync::Activity::Working);
+        g.serve();
+        CHECK(g.shown("ada") == sync::Activity::Working);
+
+        g.prompt("ada", "wait finished");
+        CHECK(has(g.askLedger("ada", "release", {}, ownId), "Released " + ownId));
+        g.done("ada");
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+
+        // 3. Secondary session declaration shifts to the continuing session when archived.
+        const sync::SessionId first = g.ids["ada"];
+        std::string why;
+        sync::Action create;
+        create.num = num++;
+        create.kind = sync::ActionKind::Create;
+        create.aiName = "ada";
+        create.session = first;
+        CHECK(g.hub->apply(create, &why, "window"));
+        g.serve();
+        sync::SessionId second = 0;
+        for (const auto& s : g.hub->state().sessions())
+            if (s->info.aiName == "ada" && s->id != first) second = s->id;
+        CHECK(second != 0);
+
+        g.ids["ada"] = second;
+        g.prompt("ada", "secondary own");
+        const std::string secOwn = ownIdAfter(
+            g.askLedger("ada", "declare", "secondary benchmark", {}, {}, "stop secondary"));
+        CHECK(secOwn == "own-3");
+        g.done("ada");
+        CHECK(g.hub->state().find(second)->activity == sync::Activity::Working);
+        CHECK(g.hub->state().find(first)->activity == sync::Activity::Idle);
+
+        sync::Action archive;
+        archive.num = num++;
+        archive.kind = sync::ActionKind::Close;
+        archive.session = second;
+        archive.text = std::string(sync::kArchiveClose);
+        CHECK(g.hub->apply(archive, &why, "window"));
+        g.serve();
+        g.ids["ada"] = first;
+        CHECK(g.shown("ada") == sync::Activity::Working);
+
+        g.prompt("ada", "release fallback");
+        CHECK(has(g.askLedger("ada", "release", {}, secOwn), "Released " + secOwn));
+        g.done("ada");
+        CHECK(g.shown("ada") == sync::Activity::Idle);
+
+        // 4. Persisted one-shot self-wake (notes_) shows Working & who `waiting until` on cold start BEFORE serve().
+        g.prompt("ada", "schedule check");
+        CHECK(has(g.sendTimed("ada", "ada", "", "30m", "Check", "queued retry"), "Scheduled"));
+        g.done("ada");
+        CHECK(g.shown("ada") == sync::Activity::Working);
+    }
+    {
+        Rig g(shared, root, num);
+        CHECK(g.shown("ada") == sync::Activity::Working);
+        g.prompt("bo", "check who before serveWakes");
+        CHECK(has(g.query("bo", driver::BusQuery{0, {}, "who"}), "ada\\twaiting\\tuntil " +
+                                                                    sync::utcMinute(kT0 + 30 * kMin)));
+        g.done("bo");
+
+        // Repeating timer alone stays Idle across cold restart too (docs/notes.md).
+        g.prompt("cy", "timer");
+        CHECK(has(g.sendTimed("cy", "cy", "", "", "Standup", "daily", "standup", "1d"), "timer"));
+        g.done("cy");
+        CHECK(g.shown("cy") == sync::Activity::Idle);
+    }
+    {
+        Rig g(shared, root, num);
+        CHECK(g.shown("cy") == sync::Activity::Idle);
+        CHECK(g.shown("ada") == sync::Activity::Working);
+    }
+    fs::remove_all(root);
+}
+
 int main() {
     times();
     wakes();
@@ -2022,6 +2166,7 @@ int main() {
     boardCopiesOffTheLoop();
     adminStartsAFriend();
     adminStartZeroQuota();
+    waitingCursorSurvivesOwnDeclareReleaseRestartAndClose();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
         std::fprintf(stderr, "notes_test: %d check(s) failed\n", failures);

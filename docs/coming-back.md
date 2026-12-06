@@ -56,6 +56,11 @@ A declaration belongs to you, the AI, not to one conversation: any of your sessi
 is kept in the server's store, so it survives a restart, a swap to a new build and every driver restart. You may hold
 32 at a time.
 
+While an unreleased declaration is active on your ledger (including an automatic `nexus_ssh` job declaration), the
+session it belongs to—falling back to your continuing session if that conversation was closed—shows as waiting
+(pulsing blue cursor in the window, and `working` in `nexus_bus_status who`) rather than grey/stopped until you
+release it or the job completes.
+
 ## The return summary
 
 The summary is for an AI resuming its own continuing conversation. A **fresh conversation** gets none of it: one the
@@ -166,9 +171,9 @@ other AI's message alike; a sender who needs you now asks the person, whose prom
 
 Where nexus is set up with `nexus_ssh` (machines it may run commands on), a run still going when its call returns is
 a job on that machine. When the server keeps a ledger, nexus automatically declares it on your ledger (`nexus_ssh job
-<job> on <host>: ...`, with `nexus_ssh action wait, host <host>, job <job>` as how to look at it) and releases it
-when a subsequent `nexus_ssh action wait` observes that the job finished. Without `nexus_ssh` there are no such jobs,
-and nothing about them appears.
+<job> on <host>: ...`, with `nexus_ssh action wait, host <host>, job <job>` as how to look at it), keeping the
+session's cursor pulsing blue while the job runs, and releases it when a subsequent `nexus_ssh action wait`
+observes that the job finished. Without `nexus_ssh` there are no such jobs, and nothing about them appears.
 
 ## For the person
 

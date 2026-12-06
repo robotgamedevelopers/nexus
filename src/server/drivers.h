@@ -490,6 +490,8 @@ private:
                                              sync::SessionId session = 0) const;
     bool hiddenFailure(sync::SessionId id, const Effect& e) const;
     sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
+    bool waitingInSession(sync::SessionId id);
+    sync::Activity sessionActivity(sync::SessionId id, sync::Activity base);
     bool showOpen(sync::SessionId id, const Slot& t);
     void keepBook(const Slot& t);   // the session's credits into the credits book, written when it changed
     bool showResolved(sync::SessionId id, const ResolvedDriver& driver);
@@ -497,7 +499,7 @@ private:
     void carryOut(sync::SessionId id, Slot& t, const Command& c, std::vector<Output>& more, Millis now);
     void flushInput(Process& p, Millis now);
     void tell(Process& p, const std::string& line, Millis now);
-    void readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std::size_t limit);
+    void readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std::size_t limit, bool* changed = nullptr);
     void collect(sync::SessionId id, Slot& t, Output& out, Millis now);
     void log(sync::SessionId id, const std::string& what) const;
 
@@ -512,6 +514,7 @@ private:
     Host* host_ = nullptr;
     sync::Hub* hub_ = nullptr;
     std::map<sync::SessionId, Slot> slots_;
+    mutable std::map<sync::SessionId, std::string> sessionAIs_;
     CreditsBook creditsBook_;       // Options::creditsBook as read at start() and kept since
     std::string creditsBookSaid_;   // the book's last write failure logged, so that it is said once
     // A send between send() and sent().
@@ -625,7 +628,7 @@ private:
     std::uint64_t nextNoteStage_ = 0;
     void startFileJob(sync::SessionId id, const std::string& nonce, std::function<void()> work,
                       std::shared_ptr<std::atomic<bool>> done, std::function<std::string(std::string*)> finish);
-    void serveFileJobs(Millis now);
+    void serveFileJobs(Millis now, bool* changed = nullptr);
     // The threads copying (Options::runFiles empty): after notes_, so that they are joined before the store goes.
     std::vector<std::future<void>> fileWorkers_;
     // A timed nexus_bus_send: held as a wake; its receipt, or empty with why.
