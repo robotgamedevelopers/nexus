@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "boot/boot.h"
+#include "held/held.h"
 #include "platform/platform.h"
 #include "record/record.h"
 
@@ -18,12 +19,17 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&write_all), reinterpret_cast<std::uintptr_t>(&read_some),
         reinterpret_cast<std::uintptr_t>(&send_handle), reinterpret_cast<std::uintptr_t>(&recv_handle),
         reinterpret_cast<std::uintptr_t>(&durable_make_directory), reinterpret_cast<std::uintptr_t>(&standard_handle),
+        reinterpret_cast<std::uintptr_t>(&environment_value), reinterpret_cast<std::uintptr_t>(&environment_entries),
+        reinterpret_cast<std::uintptr_t>(&process_group_id),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::verb), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::launch),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::install), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::install_boot),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::mark_good), reinterpret_cast<std::uintptr_t>(&nexus::core::boot::service_text),
         reinterpret_cast<std::uintptr_t>(&nexus::core::record::encode), reinterpret_cast<std::uintptr_t>(&nexus::core::record::decode),
         reinterpret_cast<std::uintptr_t>(&nexus::core::record::load), reinterpret_cast<std::uintptr_t>(&nexus::core::record::save),
         reinterpret_cast<std::uintptr_t>(&nexus::core::record::update), reinterpret_cast<std::uintptr_t>(&nexus::core::record::load_config),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::held::state_name),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::held::check_install_origin),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::held::install),
     };
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
@@ -42,7 +48,12 @@ int main(int argc, char**) {
         nexus::core::boot::system_clock().now_ms();
         nexus::core::record::CoreRecord rec;
         nexus::core::record::validate(rec);
+        nexus::core::held::Manager manager;
+        nexus::core::held::Epoch ep = 0;
+        manager.open();
+        manager.begin_app(ep);
+        manager.shutdown();
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
-    return present == 26 ? 0 : 1;
+    return present == 29 ? 0 : 1;
 }

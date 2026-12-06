@@ -100,3 +100,18 @@ foreach(seed 1 2 3)
 endforeach()
 core_tlc(core_tlc_record_trace_faulty CoreRecordTrace CoreRecordTrace.cfg invariant PROPERTY Matches NODEADLOCK
          WALK core_record_walk DATA CoreRecordTraceData SEED 1 STEPS 1 FAULTY dropheld)
+
+# Held processes (CoreHeld.tla, layer 5).
+core_tlc(core_tlc_held CoreHeld CoreHeld.cfg pass NODEADLOCK)
+core_tlc(core_tlc_held_killonswap CoreHeld witnesses/WHeldKillOnSwap.cfg invariant PROPERTY HeldSurviveSwap NODEADLOCK)
+core_tlc(core_tlc_held_leakhandle CoreHeld witnesses/WHeldLeakHandle.cfg invariant PROPERTY NoLeakedHandles NODEADLOCK)
+core_tlc(core_tlc_held_killreaped CoreHeld witnesses/WHeldKillReaped.cfg invariant PROPERTY NoStrangerKilled NODEADLOCK)
+core_tlc(core_tlc_held_stalepid CoreHeld witnesses/WHeldStalePid.cfg invariant PROPERTY NoStaleAdopt NODEADLOCK)
+core_tlc(core_tlc_held_lenddead CoreHeld witnesses/WHeldLendDead.cfg invariant PROPERTY DeadLentHasStatus NODEADLOCK)
+core_tlc(core_tlc_held_allowheldinstall CoreHeld witnesses/WHeldAllowHeldInstall.cfg invariant PROPERTY InstallNeverFromHeld NODEADLOCK)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_held_trace_${seed} CoreHeldTrace CoreHeldTrace.cfg pass
+             WALK core_held_walk DATA CoreHeldTraceData SEED ${seed} STEPS 300)
+endforeach()
+core_tlc(core_tlc_held_trace_faulty CoreHeldTrace CoreHeldTrace.cfg deadlock
+         WALK core_held_walk DATA CoreHeldTraceData SEED 1 STEPS 1 FAULTY killreaped)
