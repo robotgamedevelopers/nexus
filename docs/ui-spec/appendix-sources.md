@@ -409,7 +409,7 @@ nexus paths cite v1.0.35 (`git show v1.0.35:<path>`, ac4191e3). Prax paths cite 
 
 ### 3.7 The tab strip
 - src/view.cpp:2162-2307 (`strips`); :2171 (`show_tabs`); window.star:1059-1060 (fallbacks)
-- src/window_app.cpp:817-833 (tab_style ranges); :821 (divider read); :830-832 (tab_height, gap, leading); src/window_app.h:86-89
+- src/window_app.cpp:817-833 (tab_style ranges); :821 (divider read); :830-832 (tab_height, gap, leading); src/window_app.h:86-89; policy/rules/config.json:274-287 (shipped `tab_style`)
 - src/view.cpp:468-471, :545-546 (strip row); :2215-2229 (groups); :2225 (group caption); :2077-2159 (`strip`)
 - src/view.cpp:2139-2146 (tab roles, inks); :2119 (tab height); :2002-2018, :2127-2136 (reserve width); :2122-2123 (margins)
 - src/view.cpp:2230-2235 (the "+"); :462-466, :542-543, :2288-2305 (divider and top rule); :7874 (terminal room)

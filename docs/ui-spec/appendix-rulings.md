@@ -1514,3 +1514,9 @@ customization may change anything here (R209, R018).
 
 - Date: 2026-12-06. Source: GitHub Issue #1098. Words: none verbatim (synthesized from #1098).
 - Rule: In v2, extend transcript image interactions across three paths verified on one `paragraph–image–paragraph` fixture including external-app paste: (1) double-click a displayed reply image to quote the actual picture into the current draft while preserving existing draft and clipboard, delivering the image itself to the recipient on send; (2) right-click an image and choose `Copy Image` to copy at original resolution for paste into external apps, including when the Nexus window is on a different machine from the AI (`A10` `sync.blob` original bytes); (3) select from text above a picture through text below it and copy once so rich clipboard targets (HTML/RTF/`NSPasteboard`/Wayland/Win32) receive text and image in reading order while plain-text targets receive readable text with the image description in place.
+
+### R238 — Compact top tab bar height and pill height
+
+- Date: 2026-12-06. Source: PR #1101 (`emma/v1-dash-outline`); `policy/rules/config.json`.
+- Words: "Let's try making this more compact vertically. Especially the space above and below the tab names." -> tuned live with `nexus_ui` (`tab_style.height = 52`, `tab_style.tab_height = 42`): "Perrfection."
+- Rule: Ship `tab_style.height = 52` (down from `80.8`) and `tab_style.tab_height = 42` (down from the built-in `45.5` fallback), leaving `5 pt` top and bottom margin around each `42 pt` pill in the `52 pt` strip.

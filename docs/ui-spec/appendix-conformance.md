@@ -312,7 +312,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 - Manual: set `ui_palette.bg0` to `#ff0000ff` in a layer; the canvas turns red at once. Set an unknown slot; the description is refused.
 
 ### 3.7
-- `window_unit` (tab strip layout); `tab_order_file` (reorder kept). Manual: hover, press, select by Command-2, drag within and across groups; with `reserve_width` true a selected tab keeps its width.
+- `stock_window_unit`, `window_functional_compact_header` (`tab_style.height` 52, `tab_style.tab_height` 42, 5 pt top/bottom margin); `window_unit` (tab strip layout); `tab_order_file` (reorder kept). Manual: hover, press, select by Command-2, drag within and across groups; with `reserve_width` true a selected tab keeps its width.
 - 3.7.4: `window_functional_notch`.
 - 3.7.5: `session_menu_unit` `theTabIsTheAINameAlone` (main). Manual: an AI named in lower case shows in lower case; two live sessions add nothing to the tab.
 

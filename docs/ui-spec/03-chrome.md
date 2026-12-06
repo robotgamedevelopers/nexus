@@ -233,14 +233,15 @@ one tab; the strip shows which exist and which one shows. It shows while `show_t
 |---|---|
 | `show_tabs`, `reorder_tabs` | `true`, `true` |
 | `tab_style.fill`, `opacity` | `#000000`, `1` (0 to 1) |
-| `tab_style.height` | `80.8` (12 to 256) |
+| `tab_style.height` | `52` (12 to 256) |
 | `tab_style.ink`, `weight` | `#999999`, `400` (100 to 900) |
 | `tab_style.selected_fill`, `selected_opacity` | `#86c5ff`, `0.5` (0 to 1) |
 | `tab_style.selected_ink`, `selected_weight` | `#ffffff`, `700` (100 to 900) |
 | `tab_style.selected_radius` | `8` (0 to 64) |
 | `tab_style.reserve_width` | `true` |
 | `tab_style.divider` | `#686868` (built-in, not shipped) |
-| `tab_style.tab_height`, `gap`, `leading` | `45.5` (10 to 256), `8`, `22.4` (0 to 128 each; built-in, not shipped) |
+| `tab_style.tab_height` | `42` (10 to 256) |
+| `tab_style.gap`, `leading` | `8`, `22.4` (0 to 128 each; built-in, not shipped) |
 | `ui_style.strip_border_height`, `tab_divider_height` | `1`, `2` (not × k) |
 
 ### 3.7.1 Layout, left to right
@@ -252,7 +253,7 @@ one tab; the strip shows which exist and which one shows. It shows while `show_t
    between; a fork orders and assigns them with `tab_groups`. A group of extension tabs only gets its name before its
    tabs when there is more than one group, in BodySmall, status tone (fixed); vanilla has none.
 4. **Each tab**: its title (3.7.5) on one line, centred vertically; active `kSelectedTabRole` in `selected_ink`,
-   others `kTabRole` in `ink` (3.11). Height: the smaller of `tab_height` and `height`, × k: 45.5 (a tab carrying the
+   others `kTabRole` in `ink` (3.11). Height: the smaller of `tab_height` and `height`, × k: 42 (5 pt top/bottom margin inside the 52 pt strip; a tab carrying the
    account caption takes `height`, only with `centered_account_menu` false; vanilla ships it true). Width: with
    `reserve_width`, the title in the wider of the two tab faces plus the toolkit's padding (11.6), so selecting never
    changes a width; else its current face. Left margin: the first tab's `leading` × k (`tablet_edge` on a tablet),
@@ -462,7 +463,7 @@ Owned elsewhere: `connecting_text_size`, `code_line_height`, `quote_line_pitch`,
 7's or 10's.
 
 Built-in constants nothing reaches (each fixed): the unit 28 the built-in fallbacks are written in; the tab size 26
-(`tab_height` 45.5 = 1.75 × 26); the terminal's base cell 21, divided out so the drawn cell is `terminal_size`; the
+(unshipped fallback `tab_height` 45.5 = 1.75 × 26; vanilla ships `tab_style.height` 52 and `tab_height` 42); the terminal's base cell 21, divided out so the drawn cell is `terminal_size`; the
 bubble padding across 1.07 × 28; the tool gap 0.3 × 28. The Command key is the key left of the space bar: Command on a
 Mac, Alt on a PC (10).
 
