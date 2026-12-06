@@ -95,7 +95,7 @@ core_tlc(core_tlc_record_shunlastgood CoreRecord witnesses/WRecordShunlastgood.c
 core_tlc(core_tlc_record_dropheld CoreRecord witnesses/WRecordDropheld.cfg invariant PROPERTY HeldPreserved NODEADLOCK)
 core_tlc(core_tlc_record_badcompat CoreRecord witnesses/WRecordBadcompat.cfg invariant PROPERTY AdditiveReadable NODEADLOCK)
 foreach(seed 1 2 3)
-    core_tlc(core_tlc_record_trace_${seed} CoreRecordTrace CoreRecordTrace.cfg pass NODEADLOCK
+    core_tlc(core_tlc_record_trace_${seed} CoreRecordTrace CoreRecordTrace.cfg pass
              WALK core_record_walk DATA CoreRecordTraceData SEED ${seed} STEPS 300)
 endforeach()
 core_tlc(core_tlc_record_trace_faulty CoreRecordTrace CoreRecordTrace.cfg invariant PROPERTY Matches NODEADLOCK
