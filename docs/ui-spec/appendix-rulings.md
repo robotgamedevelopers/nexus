@@ -610,13 +610,14 @@ customization may change anything here (R209, R018).
 - Date: 2026-12-05. Source: live.
 - Words: "there is no need to limit the knight rider bar like this" / "Unless you are truly at the right of the screen, then you do :)"
 - Rule: The bar has one lamp per active agent across the full width of its row; only lamps past the right edge are not drawn.
+- Note: Bar width cap superseded on 2026-12-06 by **R245** (restricted to `<= 1/2` row width / `50%`).
 
 ### R093 — No count caption; /agents
 
 - Date: 2026-12-05. Source: live.
 - Words: "OK cut the 100/55/56 thing. Just let me go /agents and you print out how may you have, OK?"
 - Rule: The bar has no count caption; the command `/agents` answers in one bubble with the number of active agents, like `/usage`.
-- Note: Supersedes the same day's earlier ruling on a count caption at the bar's end, which is void and not listed.
+- Note: Supersedes the same day's earlier ruling on a count caption at the bar's end, which is void and not listed. On 2026-12-06, **R245** restores the little grey overflow number popup to the right when cells are clipped at 50% width, while `/agents` remains.
 
 ### R094 — Command-N shows the AI at work
 
@@ -1526,3 +1527,33 @@ customization may change anything here (R209, R018).
 - Date: 2026-12-06. Source: Stella live repro (primary-session cursor turned grey while her Inky benchmark and queued retry were pending); `docs/ui-spec/06-knight-rider-bar.md`, `app/sync/session_cursor.{h,cpp}`, `app/sync/models/AppSyncCursor.tla`.
 - Words: "Please update the spec so we retain the behavior of blue cursor while AI is waiting on something to complete." / "Please make sure v1 and v2 conform to spec for cursor grey vs. blue."
 - Rule: `CursorState::Idle` (`CursorLook::Grey`) strictly means the AI has stopped and is waiting on nothing. Unless broken (`Red`), out of credits (`None`/`CreditsCheck`), or link-lost (`Outline`), a session MUST remain `Busy`/`Working` (`CursorLook::Pulse`, never falling back to `Grey`, including across restarts/swaps) whenever any of the following holds: (1) an open turn (`openTurn != 0`), starting/runnable-recovery driver, busy harness, or `childAgents > 0`; (2) queued prompts, continuations, or deliverable wakeable bus messages; (3) a scheduled self-wake (`every == 0`) or active `wakeRetry` targeting the session (`wakeSession(ai, w.session) == id`), eagerly loaded from durable notes at startup before any new tool call; (4) an unreleased `nexus_own` declaration (`Ownership`) targeting the session (`wakeSession(ai, own.session) == id`), updating immediately on `declare`/`release` and surviving restarts; (5) a running/uncollected `nexus_ssh` background job started by the session or an active `/goal` continuation loop (`info.goal` non-empty).
+
+### R240 — Centered secrets pill, paste-then-Enter save, no confirmation dialog, focus to prompt
+
+- Date: 2026-12-06. Source: live / PR #1108 (`2a302bb5`; `app/window/secret_dialog.{h,cpp}`, `app/window/widget_renderer.{h,cpp}`, `app/window/window_shell.{h,cpp}`).
+- Rule: In the secrets AskCard (`AskPill`), masked text (`••••••••`) is horizontally centered (`TextAlign::Center`). Pasting populates the centered masked field without auto-closing; pressing `Enter` saves. On save success, the dialog closes immediately with NO follow-up confirmation dialog (`show_confirmation_message` always false; no `VaultPage::Message` / `"Stored..."` screen) and returns keyboard focus directly to the active chat prompt (`Composer`). On save failure, the dialog stays open with an error message (scrubbing any echoed secret bytes) so the user can retry.
+
+### R241 — `nexus_secrets(action="set", name=...)` live masked vault dialog in calling AI's tab
+
+- Date: 2026-12-06. Source: live / PR #1108 (`2a302bb5`; `SecretDialogController::open_ai_vault_prompt`, `WindowShell::open_ai_vault_prompt`).
+- Rule: Calling `nexus_secrets(action="set", name=...)` opens the live masked AskCard vault dialog (with R240 behavior) in the calling AI's tab bound to `vault/<ai>/<account>` (prefilled key name). Raw secret bytes never pass through the AI or appear in transcripts, draw text, errors, diagnostics, or logs; the tool returns only `stored` or `cancelled`/`refused`.
+
+### R242 — `nexus_session_open(name, brief)` background visible secondary session
+
+- Date: 2026-12-06. Source: live / PR #1108 (`2a302bb5`; `TabStrip::open_ai_named_session`, `WindowShell::open_ai_named_session`, `WindowShell::on_ai_turn_finished`).
+- Rule: `nexus_session_open(name, brief)` opens a visible secondary session in the AI tab group with a normalized short lowercase name (e.g. `"hydrogen pro"`, trimmed and ASCII-lowercased, `<= 64` printable characters) without stealing focus or switching the active tab/session (or altering phone view), starts its turn on `brief`, and never auto-closes when its turn finishes.
+
+### R243 — Slash commands seal visible streaming text before rendering below it
+
+- Date: 2026-12-06. Source: live.
+- Rule: Slash commands (`/model`, `/usage`, `/info`, `/agents`, etc.) executed while streaming `growing` text is already visible on screen must seal/commit the visible `growing` text first so command output/notices always render **below** text already shown, never above or interleaved out of order.
+
+### R244 — Antigravity `/usage` reports real Cloud Code / G1 quota and live `SessionMeter`
+
+- Date: 2026-12-06. Source: live / `app/drivers/meter.{h,cpp}` (`SessionMeter`).
+- Rule: Antigravity `/usage` reports real Cloud Code / G1 quota windows (where available) together with live `SessionMeter` context usage (`context used/window (pct%)`) and token counts (`tokens in (cached), out`) instead of `"Antigravity does not report usage"`.
+
+### R245 — Knight Rider bar restricted to <= 1/2 row width with grey overflow pill
+
+- Date: 2026-12-06. Source: live / `docs/ui-spec/06-knight-rider-bar.md`, `game/views/ui_dsl.star`, `game/sprint/dashboard.star`.
+- Rule: Restrict the Knight Rider bar to at most `1/2` of its row width (`50%`, `max_width_fraction = 0.5`, never full-width wrap), restoring the little grey overflow number popup/pill (`+N`) to the right of the lamps whenever active agent cells are clipped to fit (refining R092 and R093).

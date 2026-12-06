@@ -49,7 +49,10 @@ of row 0 and bottom of the last row at `account_menu.radius` (inner edges and mi
 ## 7.16 Session menu
 
 The selected AI's live sessions under its tab, newest at the top in order of creation, so the person sees which session
-the tab shows and switches (R129, R139). The tab shows the AI's name alone (R142; 03).
+the tab shows and switches (R129, R139). The tab shows the AI's name alone (R142; 03). Secondary sessions opened by an
+AI via `nexus_session_open(name, brief)` appear visibly with their normalized short lowercase name (e.g. `"hydrogen pro"`),
+start their turn on `brief` in the background without stealing focus, and remain open (never auto-closed) after their
+turn finishes (R242).
 
 **Opens.** `window_keys` Command-Up (`previous_session`) or Command-Down (`next_session`) on an AI tab open the menu,
 one session or many, in the frame of the press (R130), with the light already one step from the shown session: Down

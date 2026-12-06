@@ -112,7 +112,10 @@ rulings on its width and edge (R073) treat it as unboxed text, and R040's dark r
   words or more, breaks one word earlier when the pair fits with 1 px to spare (fixed). Not applied to code, to the
   last paragraph of a reply still arriving, or to a paragraph cut between pieces.
 - **Arriving.** One label per paragraph, so only the last is set again as words arrive. A trailing `[` that may start
-  a link is held back until it closes, its text passes 200 bytes (fixed) or a blank line follows. Glyph birth: 08.
+  a link is held back until it closes, its text passes 200 bytes (fixed) or a blank line follows. When a slash command
+  (`/model`, `/usage`, `/info`, `/agents`, etc.) executes while streaming `growing` text is already visible on screen,
+  that visible `growing` text MUST be sealed/committed into the transcript first so the command's notice/output always
+  renders **below** text already shown (R243). Glyph birth: 08.
 - **Joined.** An AI entry marked `continues`, after an AI item with nothing shown between, draws in that item as one
   text; arriving text joins the same way. In hide mode, AI text after AI text with only hidden entries between stands
   as a continuation: top margin −(`entry_gap` − `line_pitch`), reading as one reply with a paragraph's gap.
@@ -415,8 +418,10 @@ like model lines.
 **4.5.2 /usage subscription grid.** Trigger: a notice starting "**Usage**" and a line feed whose every other line is
 "<name> <balance>" ending "% left" or " unavailable"; else plain Markdown. Title "Usage" Strong; two columns
 `caption_padding_x` apart, names start-aligned, balances end-aligned, Body. Footer "Using API Rate" when the text ends
-with it, or when it ends "Credits available" and some balance is "0% left". A notice starting "**Subscription usage**"
-gets the usage box and is drawn as Markdown.
+with it, or when it ends "Credits available" and some balance is "0% left". For Antigravity sessions, `/usage` reports
+real Cloud Code / G1 quota windows (where available) plus live `SessionMeter` context usage and token counts instead of
+`"Antigravity does not report usage"` (R244). A notice starting "**Subscription usage**" gets the usage box and is drawn
+as Markdown.
 
 **4.5.3 /info card.** Trigger: a notice starting "**Session info**" that parses as sections ("**Title**" opens one;
 "- **Label:** value" is a labelled row; any other line or "- value" an unlabelled row; the first section is "Session

@@ -211,23 +211,27 @@ shown in v1.0.35's `sessionList`).
 
 ## 6.4 The sweep
 
-### Lamp count: the full row, no caption
+### Lamp count: at most half the row (50%), with grey overflow pill (R245)
 
-The bar shows one lamp per active agent across the full width of its row (R092). The row's room is the prompt's width,
-less `left edge inset` and `ui_style.bubble_padding_x × k` only when `conversation_panel` is on (`0` when panel is off):
+The bar is restricted to at most `1/2` of its row width (`50%`, `ui_style.scanner_share_percent = 50` / `max_width_fraction = 0.5`;
+never full-width wrap, R245, superseding R092's unbounded full-row span). The row's room is the prompt's width less
+`left edge inset` and `ui_style.bubble_padding_x × k` when `conversation_panel` is on (`0` when panel is off):
 
 ```
-room  = window width × prompt_style.width / 100 - (conversation_panel ? left edge inset + bubble_padding_x × k : 0)
-pitch = (cell width + transcript_style.scanner_gap) × k
-fits  = floor((max(0, room) + transcript_style.scanner_gap × k + 0.01) / pitch)
-lamps = min(count, clamp(fits, 1, 1000000))
+room       = window width × prompt_style.width / 100 - (conversation_panel ? left edge inset + bubble_padding_x × k : 0)
+bar_budget = max(0, room) × (ui_style.scanner_share_percent / 100)   // <= 1/2 row width (50%, R245)
+pitch      = (cell width + transcript_style.scanner_gap) × k
+fits       = floor((bar_budget + transcript_style.scanner_gap × k + 0.01) / pitch)
+lamps      = min(count, clamp(fits, 1, 1000000))
+overflow   = max(0, count - lamps)
 ```
 
 Because `n` lamps need `n - 1` gaps (`scannerFit`, `src/scanner_glow.h`), one gap is added back before dividing by `pitch`,
-with no `+ 1` pitch extra. With the shipped values (`cell width ≈ 17.305`, `scanner_gap = 4.2`) a lamp's pitch is about
-21.5 points at k = 1: about 43 lamps at a 1000-point window, 16 at 400 points. However narrow the room, the bar shows at least one lamp. Lamps past the right edge are not
-drawn, and there is no count caption at all (R093): the command `/agents` answers with the agents at work, by model
-and effort, in one bubble (R223; 4.5.4, part 10). The gap between lamps is `transcript_style.scanner_gap`, 4.2 points (0.15 of the body size).
+with no `+ 1` pitch extra. However narrow the room, the bar shows at least one lamp. Whenever active agent cells are
+clipped to fit (`count > lamps`), the bar restores the little grey overflow number popup/pill (`+<count - lamps>`, `Meta`
+role in status/muted tone) immediately to the right of the lamps (R245, updating R093; `/agents` continues to report the
+per-model and per-effort table in one bubble, R223, 4.5.4, part 10). The gap between lamps is `transcript_style.scanner_gap`,
+4.2 points (0.15 of the body size).
 
 ### The head: curve and motion
 
@@ -489,8 +493,9 @@ is not:
 
 ## 6.10 Many agents, narrow windows, platforms
 
-- **Many agents.** The row fills its full width and never wraps; agents past the last lamp that fits are not drawn or
-  counted on the bar (R092, R093). `/agents` gives the number. The width also bounds layout work for large fleets.
+- **Many agents.** The bar stays capped at `<= 1/2` (`50%`) of its row width and never wraps to full width; whenever
+  cells are clipped to fit, the little grey `+<N>` overflow pill shows to the right of the lamps (R245). `/agents` gives
+  the per-model/effort breakdown. The `50%` cap also bounds layout work for large fleets.
 - **Narrow windows.** The room follows `prompt_style.width`; on a tablet the prompt is the window less
   `ui_style.tablet_edge` a side (part 05). However narrow, at least one lamp shows.
 - **Zoom.** Every length scales with k; the lamp count follows the zoomed pitch.

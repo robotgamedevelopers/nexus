@@ -15,8 +15,11 @@ or ask about the current session; `/load` opens Load for its AI. None changes ne
 done by talking with the person's AI (R213; part 01). This is a rule for vanilla nexus (R215): a fork or a person's customization may change it, and may add settings screens or configuring commands; nothing here is a rule a customization keeps.
 
 The person types a command as plain text (5.7) and presses Enter or Command-Enter. A nexus command never goes to the
-AI and runs in every state: out of credits, signed out, mid-turn (R154). A **window command** acts at once in the window;
-a **server command** goes up as the person's text and the server answers it in the transcript (R155). A `/` line that
+AI and runs in every state: out of credits, signed out, mid-turn (R154). When any slash command (`/model`, `/usage`,
+`/info`, `/agents`, etc.) executes while streaming `growing` AI text is already visible on screen, the visible `growing`
+text MUST be sealed/committed first so the command's output/notice always renders **below** text already shown (R243).
+A **window command** acts at once in the window; a **server command** goes up as the person's text and the server
+answers it in the transcript (R155). A `/` line that
 is not in `prompt_commands` (or `/help`) goes to the AI as a prompt, following `hold_on_enter` and every row of 5.7
 with no notice (`#1023`). Words after a window command that make no sense give
 one short line under the transcript, and the draft stays.
@@ -24,9 +27,9 @@ one short line under the transcript, and the draft stays.
 | Command | By | Does |
 |---|---|---|
 | `/help` | window | the help sheet (7.14); words after it ignored; the draft clears |
-| `/info`, `/usage` | server | the info card, the usage card (4.5) |
+| `/info`, `/usage` | server | the info card, the usage card (4.5); for Antigravity, `/usage` reports real Cloud Code / G1 quota (where available) plus live `SessionMeter` context and token counts instead of `"Antigravity does not report usage"` (R244) |
 | `/update` | server | updates all harnesses on the server (listed in help's AI group, `#1061`, `#1062`) |
-| `/agents` | server | one bubble holding one table, no heading line: the agents at work in the session now (the count the knight rider bar draws, the AI's own turn among them), a row per model, most agents first then by name; an Agents column, centred; a column per effort level present, low to high, each cell that model's agents at that level, blank for none; a bold Total row whose count sits on a working-blue chip. What a harness does not report shows "—"; nothing is looked up. None at work: one line. Words: 02 (R093, R223) |
+| `/agents` | server | one bubble holding one table, no heading line: the agents at work in the session now (matching the knight rider bar's total active count — shown up to 50% width + `+N` grey overflow pill when clipped, R245), a row per model, most agents first then by name; an Agents column, centred; a column per effort level present, low to high, each cell that model's agents at that level, blank for none; a bold Total row whose count sits on a working-blue chip. What a harness does not report shows "—"; nothing is looked up. None at work: one line. Words: 02 (R093, R223, R245) |
 | `/account` | window | alone: the account card (7.11); `/account <email or name>` switches, signing in first if needed (R153) |
 | `/logout` | window | exactly `/logout` with Enter asks the `logout` modal (7.10); with another key, a line |
 | `/model`, `/effort` | server | alone with Enter: the picker (10.3); with Command-Enter the server lists them; `/model <model> [<effort>]`, `/effort <effort>` set them, printing nothing (R155) |
@@ -77,6 +80,8 @@ the prompt limit with `ui_text.prompt_failure` (5.3).
   (archiving an AI's session is 10.3). The tab before it in its group shows, else the one after, else the tab selected
   before; the shell ends. A close plays `sounds.session_close` once on the press (R180).
 - **new_session**, **archive**, **Load**: 10.3.
+- **nexus_session_open(name, brief)** (R242): opens a visible secondary AI session with a normalized short lowercase name (e.g. `"hydrogen pro"`) without stealing focus or switching tabs, starts its turn on `brief`, and never auto-closes when its turn finishes.
+- **nexus_secrets(action="set", name=...)** (R241): opens the masked AskCard dialog in the calling AI's tab bound to `vault/<ai>/<account>` (R240 UX), returning only `stored` or `cancelled`/`refused`.
 - **open_terminal** adds a terminal at the end of the terminals and shows it; a generic POSIX `openIn` failure takes its
   tab away having said why (Windows WSL2 probe/measure failures keep the tab showing `problems_[id]`; `RemoteTerminals`
   sync open failure logs to `stderr` silently and async server refusal keeps the tab showing `t.refused`).

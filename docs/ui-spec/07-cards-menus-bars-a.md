@@ -158,30 +158,37 @@ on the card asks to unlock.
 
 ## 7.7 Ask card
 
-A modal asking for one value: one centred line saying what to paste and one long pill field (R120). It shows while the
-link has a secret ask: an AI's secret request, a sign-in code, or `/secrets set NAME`. While it shows the signed-out
-card and every selector go.
+A modal asking for one value: one centred line saying what to enter or paste and one long pill field (`AskPill`, R120,
+R240). It shows while the link has a secret ask: `/secrets set NAME`, an AI's `nexus_secrets(action="set", name=...)`
+request bound to `vault/<ai>/<account>` in the calling AI's tab (R241), or a sign-in code. While it shows the
+signed-out card and every selector go.
 
 ```
  +====================================================+
  ||        rowan: Paste the code here                ||   Display, centred, wraps
- ||  (  ••••••••••••                              )  ||   pill field, full width
+ ||  (             ••••••••••••                   )  ||   pill field, masked & horizontally centred (R240)
  +====================================================+
 ```
 
 It is the selector card without a face (7.11): `message_card.ask_width_em` × `ui_style.body_size` × k wide, at most
 the window less `ui_style.dialog_margin` each side, padded `bubble_padding_y` / `bubble_padding_x` all round. The line
 (`askLine`) is the reason (`why`), else `"account: what"` (when `account` non-empty), else `"what"`, prefixed
-`"asker: "` when an asker is named; a sign-in code's reason is `ui_text.sign_in_code_hint`. The field is masked, focused, full width, one Body line plus `ui_style.bubble_padding_y`
-tall (fixed), ends fully round, fill `prompt_style.fill`, border `prompt_style.border` at
-`ui_style.prompt_border_width`, text inset half its height, `message_card.heading_gap` Body lines under the line. No
-title bar, close box or reveal.
+`"asker: "` when an asker is named; a sign-in code's reason is `ui_text.sign_in_code_hint`. The field (`AskPill`) is
+masked, focused, full width, one Body line plus `ui_style.bubble_padding_y` tall (fixed), ends fully round, fill
+`prompt_style.fill`, border `prompt_style.border` at `ui_style.prompt_border_width`, **masked text horizontally centred**
+(`TextAlign::Center`, R240), text inset half its height, `message_card.heading_gap` Body lines under the line. No title
+bar, close box or reveal.
 
-**Keys inside.** Typing goes to the field. `ui_keys.confirm` (press only) gives; a paste gives at once (fixed). The
-value is trimmed of spaces and of matched quote pairs ("…", '…', \`…\`, “…”, ‘…’; fixed), repeatedly; if anything is
-left it is submitted and the card goes that frame (R121); a code the server turns down asks again; empty does nothing.
+**Keys inside (R240).** Typing and pasting go into the centred masked field; **paste populates the pill without
+auto-closing** (unlike v1.0.35's immediate-submit paste). Pressing `Enter` (`ui_keys.confirm`) trims surrounding spaces
+and matched quote pairs ("…", '…', \`…\`, “…”, ‘…’; fixed) repeatedly and submits/saves if non-empty (empty does
+nothing). On save success, the ask card **closes immediately with no follow-up confirmation dialog** (no
+`VaultPage::Message` / `"Stored..."` card), wipes secret bytes, and **returns keyboard focus directly to the active chat
+prompt** (`Composer`). On save failure (or a code the server refuses), the ask card **stays open with the error line**
+(scrubbing any echoed secret bytes) so the person can edit or retry. For AI-initiated `nexus_secrets(action="set", name=...)`,
+only `stored` or `cancelled`/`refused` returns to the caller — never raw secret bytes (R241).
 The ask card is the rounded modal (7.10) with a field: the pattern every modal that asks for a value follows (R229).
-**Closes.** Giving; Escape; a press outside. **Sounds.** `sounds.dialog` on show; `sounds.confirm` on give;
+**Closes.** Save success; Escape; a press outside. **Sounds.** `sounds.dialog` on show; `sounds.confirm` on save;
 `sounds.cancel` on back out.
 
 ## 7.8 Vault pages
@@ -198,11 +205,13 @@ bar, close box or toolkit buttons are drawn:
   It scrolls and wraps as every selection dialog does, with `sounds.dialog`/`step`/`confirm`/`cancel` (in v1.0.35,
   Names uses `prKitButton`s inside `dialogCard`, prints `asking->why`, and omits `sounds.step` and outside-close
   `sounds.cancel`).
-- **Read**, **Waiting** and **Message** become the rounded modal (7.10): the heading vault-title with the name (Read)
+- **Read** and **Waiting** become the rounded modal (7.10): the heading vault-title with the name (Read)
   or `ui_text.vault_title`, then on Read the value as "••••••••" (fixed) with `ui_text.secret_reveal` under it as a
   line, not a button: holding a press on the card shows the value while held (Rowan, 2026-12-05, under R229; in
-  v1.0.35 Read uses a `prKitButton` inside `dialogCard`). Waiting has the heading alone; Message one of
-  `ui_text.vault_failed`, `vault_unavailable` or `vault_save_failed`.
+  v1.0.35 Read uses a `prKitButton` inside `dialogCard`). Waiting has the heading alone. Under **R240**, secret saves
+  have **no** follow-up `Message` confirmation card: save success closes AskCard directly back to the chat prompt, while
+  save failure keeps AskCard open inline with `ui_text.vault_save_failed` / error text so the user can retry (read
+  errors still surface `vault_failed` / `vault_unavailable`).
 
 ```
  +==================================+

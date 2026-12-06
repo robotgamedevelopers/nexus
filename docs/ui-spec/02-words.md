@@ -394,7 +394,9 @@ An image path in a message not from an AI stays words, as `image_named`. Not det
 link-url or only the plain (voice) form uses it.
 
 **Usage card.** A harness cost report (a notice starting "Total cost:") is redrawn as a card; the subscription grid (a
-notice starting "**Usage**") gets the heading usage and, when sent, the footer api-rate (part 04).
+notice starting "**Usage**") gets the heading usage and, when sent, the footer api-rate (part 04). For Antigravity,
+`/usage` reports real Cloud Code / G1 quota windows (where available) together with live `SessionMeter` context and
+token counts instead of `"Antigravity does not report usage"` (R244).
 
 | key | words |
 |---|---|
@@ -407,8 +409,9 @@ notice starting "**Usage**") gets the heading usage and, when sent, the footer a
 | (fixed) usage | Usage |
 | (fixed) api-rate | Using API Rate |
 
-**`/agents` (R093, R223).** `/agents` answers in one bubble holding one table and no heading line (layout: 4). The
-knight rider bar has no count caption. The table's words are Starlark literals in the server policy:
+**`/agents` (R093, R223, R245).** `/agents` answers in one bubble holding one table and no heading line (layout: 4),
+giving the full per-model/effort breakdown while the knight rider bar stays capped at half its row with a little grey
+`+N` overflow pill to the right when clipped (R245). The table's words are Starlark literals in the server policy:
 
 | key | words |
 |---|---|
@@ -452,8 +455,11 @@ still loading, and two step buttons.
 ## 2.12 Secrets and vault
 
 `/secrets` opens the vault card for the AI's account: a list of stored names, a page to read one, a page to set one.
-The card shows no line while a request runs and closes on a save (R123). When an AI asks for a secret, or a sign-in
-needs a code, the ask card shows one line and a field; Enter submits.
+The card shows no line while a request runs and closes immediately on a save with no follow-up confirmation dialog,
+returning focus to the chat prompt, or stays open with the error on save failure so the user can retry (R123, R240).
+When an AI calls `nexus_secrets(action="set", name=...)`, or asks for a secret / sign-in code, the masked ask card
+opens in the calling AI's tab bound to `vault/<ai>/<account>` with horizontally centered masked text; pasting
+populates the field without auto-closing and Enter saves, returning only `stored` or `cancelled`/`refused` (R240, R241).
 
 | key | words |
 |---|---|

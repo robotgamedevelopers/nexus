@@ -333,6 +333,10 @@ else the window uses the label).
 - **AI tab**: the AI's name alone, as the person named it, with one session or many, on every platform. Nothing is
   appended, prefixed or substituted (no session name, number, count, model, account or state), and switching the
   session shown changes nothing in the strip (R142). A second AI of one product shows as "Claude 2".
+- **AI-opened secondary sessions (R242)**: `nexus_session_open(name, brief)` opens a visible secondary session tab/entry
+  in the `ais` group with a short lowercase name (e.g. `"hydrogen pro"`, trimmed and ASCII-lowercased, `<= 64` printable
+  characters) in the background without stealing keyboard focus or switching the active tab/session, starts its turn on
+  `brief`, and never auto-closes when its turn finishes.
 - **Other tabs**: `tab_labels[kind]` when present, else the label: the server's dashboard name, the shell's terminal
   title, an extension's own. `tab_labels.sprint` never applies in vanilla (no tab has kind `"sprint"`); a person's
   `tab_labels.dashboard` would rename the dashboard.
@@ -484,7 +488,8 @@ Every glyph is fixed.
   trailing spaces removed. The phone title keeps what fits, then it. The voice tail is it plus the reply's last
   280 bytes. A tool line is cut at the last whole character that fits, with no mark.
 - **`+`**: after the find count when the match list is capped (2 owns `ui_text.find_count`); the iPadOS new-terminal
-  button. The knight rider bar has no count caption (R093).
+  button; and the knight rider bar's little grey `+<N>` overflow pill to the right of the lamps whenever active agent
+  cells are clipped at the `1/2`-row (`50%`) width cap (R245, updating R093).
 - **Secret mask** `••••••••` in place of a stored secret (7).
 - Built elsewhere: `account_menu.mark` (7), `ui_text.attachment_more`, the "Account · " caption and the `/usage`
   separator (2), the help sheet's key caps (7, 10).

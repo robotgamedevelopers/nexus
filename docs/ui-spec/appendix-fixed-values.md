@@ -399,7 +399,7 @@ Line numbers are v1.0.35 (tag v1.0.35, commit ac4191e3) throughout. Every value 
 | 7.6 | kLockIdleMinutesDefault | src/window_app.h:120 |
 | 7.7 | ask pill height | src/view.cpp:7298 |
 | 7.7 | ask quote pairs | src/view.cpp:10479-10480 |
-| 7.7 | ask paste gives at once | src/view.cpp:7285-7292 |
+| 7.7 | ask paste populates without auto-close; Enter saves (R240) | app/window/secret_dialog.cpp |
 | 7.8 | vault secret mask | src/view.cpp:7239 |
 | 7.8 | vault keys wrap | src/view.cpp:7222-7223 |
 | 7.11 | selector height cap | src/view.cpp:1541-1551 |

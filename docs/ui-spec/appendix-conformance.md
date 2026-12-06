@@ -397,7 +397,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 
 ### 4.5
 - `usageReportBubble`, `sessionInfoRows` (reading_test.cpp), `commandAnswersShowInHideMode`.
-- Manual: `/agents` answers one bubble whose count equals the bar's lamps; bare `/name` answers one bubble with the name; `/name x` and `/name clear` add nothing to the transcript.
+- Manual (R243, R244, R245): running `/model` or `/usage` while `growing` text is on screen seals/commits the visible text first so the command renders below it; Antigravity `/usage` shows real Cloud Code / G1 quota (where available) + live `SessionMeter` context & token counts; `/agents` answers one bubble matching the total active count while the Knight Rider bar caps at 50% width + `+N` grey pill; `nexus_session_open(name, brief)` opens a visible background secondary session with a short lowercase name without stealing focus and never auto-closes on finish (R242, `app/window/tests/window_tests.cpp`).
 
 ### 4.6
 - `hideModeTranscript`, `hideModeKeepsOnlyProseKinds`, `hideModeClassificationIsPolicy`, `commandHTogglesHideMode`, `hideModeKeepsTheTopEntryInPlace`, `hideModeChangesWithoutFlicker`, `heldHideKeyNeverFlickers`, `peerTalkHiddenShowsNothing`, `peerShownDecides`.
@@ -491,7 +491,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 
 ### 6.4
 - tests/window/scanner_glow_test.cpp `decaySettingDrivesTheGlow`, `noGlowBeforeTheSweep`, `sameTimeSameFrame`, `sweepNeverFlickers`, `aPipComesAndGoesWhole`, `caretIsTheOppositePip`, `motionIsTheSetting`, `aCountThatComesAndGoesDrawsNothing`, `aChangeThatHoldsShowsOnceWhole`.
-- Manual: with more agents than fit, the lamps fill the row to its right edge and no caption is drawn; `/agents` answers with the number.
+- Manual (R245): with more agents than fit in `1/2` of the row (`50%`), the lamps stay capped at `<= 50%` width without wrapping and show the little grey `+N` overflow pill to the right; `/agents` answers with the per-model/effort breakdown.
 - Manual: leave a working tab and return; the head is where its clock puts it, not on the left.
 
 ### 6.5
@@ -565,11 +565,10 @@ Test names are v1.0.35's (`tests/window/*` at `ac4191e3`). Remaining gaps where 
 - Manual: rebind `ui_keys.confirm` to another key; it unlocks.
 
 ### 7.7
-- test_popups `askCardLook`, `askTakesAllInput`, `askPasteGivesAtOnce`, `askHidesTheSelector`; test_input
-  `askCardFillIsDark`. Manual: give a value; `sounds.confirm` plays.
+- test_popups `askCardLook`, `askTakesAllInput`, `askHidesTheSelector`; test_input `askCardFillIsDark`; `app/window/tests/window_tests.cpp` R240/R241 checks (centered masked `AskPill`, paste-without-autoclose, Enter saves, immediate close with no confirmation dialog, focus restored to `Composer`, error keeps card open, `nexus_secrets(action="set", name=...)` returns only `stored`/`cancelled`/`refused`). Manual: paste then press Enter; `sounds.confirm` plays.
 
 ### 7.8
-- test_frames `storedVault`. Manual: on the Read page hold Enter; the value shows until release.
+- test_frames `storedVault`. Manual: on the Read page hold pointer; the value shows until release. Save success has no follow-up `Message` confirmation card (R240).
 
 ### 7.9
 - test_modal_escape `secretAndServer`. Manual (iPhone): cancel with no server kept; the dialog returns next frame.
