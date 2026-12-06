@@ -15,7 +15,13 @@
 #include <fcntl.h>
 #include <unistd.h>
 #else
-#include <process.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace {
@@ -39,11 +45,11 @@ void fail_at(const char* expr, int line) {
         }                                                  \
     } while (false)
 
-int current_pid() {
+std::uint32_t current_pid() {
 #if defined(_WIN32)
-    return ::_getpid();
+    return static_cast<std::uint32_t>(::GetCurrentProcessId());
 #else
-    return static_cast<int>(::getpid());
+    return static_cast<std::uint32_t>(::getpid());
 #endif
 }
 
