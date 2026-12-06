@@ -248,7 +248,7 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     while (done < size) {
         DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, 1u << 30));
         DWORD wrote = 0;
-        if (!WriteFile(as_handle(file.get()), bytes + done, chunk, &wrote, nullptr)) return give_up("write " + temp);
+        if (!WriteFile(as_handle(file.get()), bytes + done, chunk, &wrote, nullptr) || wrote == 0) return give_up("write " + temp);
         done += wrote;
     }
     if (reached(write_temp)) return stopped(write_temp);
@@ -562,9 +562,9 @@ Process::~Process() { drop(); }
 
 void Process::drop() {
     if (running()) {
-        kill_group();
+        (void)kill_group();  // best-effort cleanup in destructor/drop
         ExitStatus ignored;
-        wait(ignored);
+        (void)wait(ignored);
     }
     job_.reset();  // kills whatever is left in the group
     process_.reset();
@@ -640,6 +640,44 @@ native_handle standard_handle(int which) {
     }
     return as_native(h);
 }
+
+bool environment_value(const std::string& name, std::string& value) {
+    value.clear();
+    std::wstring wname;
+    if (name.empty() || has_nul(name) || name.find('=') != std::string::npos || !widen(name, wname)) return false;
+    for (;;) {
+        DWORD needed = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
+        if (needed == 0) {
+            if (GetLastError() == ERROR_ENVVAR_NOT_FOUND) return false;
+            value.clear();
+            return true;
+        }
+        std::wstring buf(needed, L'\0');
+        DWORD got = GetEnvironmentVariableW(wname.c_str(), &buf[0], needed);
+        if (got == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return false;
+        if (got < needed) {
+            buf.resize(got);
+            value = narrow(buf);
+            return true;
+        }
+    }
+}
+
+std::vector<std::string> environment_entries() {
+    std::vector<std::string> out;
+    LPWCH block = GetEnvironmentStringsW();
+    if (block == nullptr) return out;
+    for (const wchar_t* p = block; *p != L'\0';) {
+        std::wstring entry(p);
+        p += entry.size() + 1;
+        std::size_t eq = entry.find(L'=');
+        if (eq != std::wstring::npos && eq > 0) out.push_back(narrow(entry));
+    }
+    FreeEnvironmentStringsW(block);
+    return out;
+}
+
+std::int64_t process_group_id() { return 0; }
 
 // ---- Local connections: named pipes ----
 
@@ -835,6 +873,8 @@ Status local_pair(Handle& a, Handle& b) {
 }
 
 Status write_all(const Handle& connection, const void* data, std::size_t size) {
+    if (!connection.valid()) return refuse(Code::closed, 0, "write: closed");
+    if (size > 0 && data == nullptr) return refuse(Code::invalid, 0, "write: null data");
     const char* bytes = static_cast<const char*>(data);
     HANDLE h = as_handle(connection.get());
     std::size_t done = 0;
@@ -844,6 +884,7 @@ Status write_all(const Handle& connection, const void* data, std::size_t size) {
         if (!overlapped(h, [&](OVERLAPPED* o) { return WriteFile(h, bytes + done, chunk, nullptr, o) != FALSE; }, wrote)) {
             return from_last("write");
         }
+        if (wrote == 0) return refuse(Code::closed, 0, "write: zero bytes written");
         done += wrote;
     }
     return Status{};

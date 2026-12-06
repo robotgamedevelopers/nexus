@@ -7,3 +7,8 @@
 # 2026-12-04: "OK sounds good."); the same check fails a layer past its row.
 platform 1850
 boot 400
+record 250
+link 1500
+held 600
+interface 650
+supervisor 2000

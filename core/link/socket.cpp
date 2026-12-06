@@ -1,0 +1,380 @@
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+
+#include "link/link.h"
+
+namespace nexus::core::link {
+namespace {
+
+class SystemClock final : public Clock {
+public:
+    std::int64_t now_ms() override {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+};
+
+#if defined(_WIN32)
+using sock_len_t = int;
+using native_sock_t = SOCKET;
+native_sock_t as_sock(std::intptr_t fd) noexcept { return static_cast<SOCKET>(fd); }
+bool init_sockets(Status& err) {
+    static const int init = []() -> int { WSADATA w = {}; return ::WSAStartup(MAKEWORD(2, 2), &w); }();
+    if (init != 0) { err = Status{Code::os, init, "WSAStartup failed"}; return false; }
+    return true;
+}
+Status sock_error(const std::string& call) {
+    int e = ::WSAGetLastError();
+    return Status{Code::os, e, call + ": wsa " + std::to_string(e)};
+}
+#else
+using sock_len_t = socklen_t;
+using native_sock_t = int;
+native_sock_t as_sock(std::intptr_t fd) noexcept { return static_cast<int>(fd); }
+bool init_sockets(Status&) noexcept { return true; }
+[[maybe_unused]] inline std::string pick_sock_err(int rc, const char* buf, int e) { return rc == 0 ? std::string(buf) : ("errno " + std::to_string(e)); }
+[[maybe_unused]] inline std::string pick_sock_err(const char* msg, const char*, int) { return msg != nullptr ? std::string(msg) : std::string(); }
+Status sock_error(const std::string& call) {
+    int e = errno;
+    char buf[128] = {};
+    return Status{Code::os, e, call + ": " + pick_sock_err(::strerror_r(e, buf, sizeof buf), buf, e)};
+}
+#endif
+
+bool fill_sockaddr(const std::string& host, std::uint16_t port, sockaddr_storage& ss, sock_len_t& len, bool& v6) {
+    if (host.empty() || host.find('\0') != std::string::npos) return false;
+    std::memset(&ss, 0, sizeof(ss));
+    in_addr a4 = {};
+    if (::inet_pton(AF_INET, host.c_str(), &a4) == 1) {
+        auto* sin = reinterpret_cast<sockaddr_in*>(&ss);
+        sin->sin_family = AF_INET;
+        sin->sin_port = htons(port);
+        sin->sin_addr = a4;
+        len = static_cast<sock_len_t>(sizeof(sockaddr_in));
+        v6 = false;
+        return true;
+    }
+    in6_addr a6 = {};
+    if (::inet_pton(AF_INET6, host.c_str(), &a6) == 1) {
+        auto* sin6 = reinterpret_cast<sockaddr_in6*>(&ss);
+        sin6->sin6_family = AF_INET6;
+        sin6->sin6_port = htons(port);
+        sin6->sin6_addr = a6;
+        len = static_cast<sock_len_t>(sizeof(sockaddr_in6));
+        v6 = true;
+        return true;
+    }
+    return false;
+}
+
+bool format_sockaddr(const sockaddr_storage& ss, Endpoint& out) {
+    char buf[INET6_ADDRSTRLEN] = {};
+    if (ss.ss_family == AF_INET) {
+        const auto* s = reinterpret_cast<const sockaddr_in*>(&ss);
+        if (!::inet_ntop(AF_INET, const_cast<in_addr*>(&s->sin_addr), buf, sizeof(buf))) return false;
+        out = {buf, ntohs(s->sin_port)};
+        return true;
+    }
+    if (ss.ss_family == AF_INET6) {
+        const auto* s = reinterpret_cast<const sockaddr_in6*>(&ss);
+        if (!::inet_ntop(AF_INET6, const_cast<in6_addr*>(&s->sin6_addr), buf, sizeof(buf))) return false;
+        out = {buf, ntohs(s->sin6_port)};
+        return true;
+    }
+    return false;
+}
+
+bool prep_udp_socket(std::intptr_t raw) {
+#if defined(_WIN32)
+    ::SetHandleInformation(reinterpret_cast<HANDLE>(as_sock(raw)), HANDLE_FLAG_INHERIT, 0);
+    u_long mode = 1;
+    if (::ioctlsocket(as_sock(raw), FIONBIO, &mode) != 0) return false;
+#if defined(SIO_UDP_CONNRESET)
+    BOOL off = FALSE;
+    DWORD bytes = 0;
+    ::WSAIoctl(as_sock(raw), SIO_UDP_CONNRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr, nullptr);
+#endif
+    return true;
+#else
+    int fd = as_sock(raw), f = ::fcntl(fd, F_GETFD);
+    if (f >= 0) ::fcntl(fd, F_SETFD, f | FD_CLOEXEC);
+    int fl = ::fcntl(fd, F_GETFL);
+    return fl >= 0 && ::fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0;
+#endif
+}
+
+}  // namespace
+
+const char* code_name(Code code) noexcept {
+    static constexpr const char* kNames[] = {"ok", "invalid", "not_found", "busy", "timeout", "closed",
+                                             "protocol", "auth_failed", "replay", "nonce_exhausted", "os"};
+    std::size_t idx = static_cast<std::size_t>(code);
+    return idx < (sizeof(kNames) / sizeof(kNames[0])) ? kNames[idx] : "unknown";
+}
+
+const char* step_name(Step step) noexcept {
+    static constexpr const char* kNames[] = {"tx", "rx", "roam", "replay_drop", "auth_drop", "open",
+                                             "deliver", "close", "outage_enter", "outage_resume"};
+    std::size_t idx = static_cast<std::size_t>(step);
+    return idx < (sizeof(kNames) / sizeof(kNames[0])) ? kNames[idx] : "unknown";
+}
+
+void secure_zero(void* data, std::size_t size) noexcept {
+    if (!data || !size) return;
+    volatile unsigned char* p = static_cast<volatile unsigned char*>(data);
+    while (size-- > 0) *p++ = 0;
+}
+
+Clock& system_clock() { static SystemClock c; return c; }
+
+std::string Endpoint::text() const {
+    return (host.find(':') != std::string::npos) ? ("[" + host + "]:" + std::to_string(port)) : (host + ":" + std::to_string(port));
+}
+
+bool udp_address_usable(const std::string& addr) {
+    sockaddr_storage ss = {};
+    sock_len_t len = 0;
+    bool v6 = false;
+    return fill_sockaddr(addr, 1, ss, len, v6);
+}
+
+Status resolve_host_address(const std::string& host, std::string& out_ip) {
+    out_ip.clear();
+    if (host.empty() || host.find('\0') != std::string::npos) return Status{Code::invalid, 0, "empty host"};
+    if (udp_address_usable(host)) { out_ip = host; return Status{}; }
+    Status se;
+    if (!init_sockets(se)) return se;
+    addrinfo hints = {}, *res = nullptr;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    int rc = ::getaddrinfo(host.c_str(), nullptr, &hints, &res);
+    if (rc != 0 || !res) { if (res) ::freeaddrinfo(res); return Status{Code::not_found, rc, "host not resolved: " + host}; }
+    std::string v6;
+    for (addrinfo* cur = res; cur; cur = cur->ai_next) {
+        sockaddr_storage ss = {};
+        Endpoint ep;
+        if (cur->ai_addrlen >= sizeof(sockaddr_in)) {
+            std::memcpy(&ss, cur->ai_addr, std::min<std::size_t>(cur->ai_addrlen, sizeof(ss)));
+            if (format_sockaddr(ss, ep)) {
+                if (cur->ai_family == AF_INET) { out_ip = ep.host; break; }
+                if (v6.empty()) v6 = ep.host;
+            }
+        }
+    }
+    ::freeaddrinfo(res);
+    if (out_ip.empty()) out_ip = v6;
+    return out_ip.empty() ? Status{Code::not_found, 0, "no usable address for " + host} : Status{};
+}
+
+UdpSocket::UdpSocket(UdpSocket&& o) noexcept : fd_(o.fd_), ipv6_(o.ipv6_), port_(o.port_) { o.fd_ = -1; o.ipv6_ = false; o.port_ = 0; }
+UdpSocket& UdpSocket::operator=(UdpSocket&& o) noexcept {
+    if (this != &o) { close(); fd_ = o.fd_; ipv6_ = o.ipv6_; port_ = o.port_; o.fd_ = -1; o.ipv6_ = false; o.port_ = 0; }
+    return *this;
+}
+
+void UdpSocket::close() noexcept {
+    if (fd_ == -1) return;
+#if defined(_WIN32)
+    ::closesocket(as_sock(fd_));
+#else
+    ::close(as_sock(fd_));
+#endif
+    fd_ = -1; ipv6_ = false; port_ = 0;
+}
+
+Status UdpSocket::open_client(bool ipv6) { return open_bound(ipv6 ? "::" : "0.0.0.0", 0); }
+
+Status UdpSocket::open_bound(const std::string& bind_host, std::uint16_t port) {
+    close();
+    Status se;
+    if (!init_sockets(se)) return se;
+    sockaddr_storage ss = {};
+    sock_len_t len = 0;
+    bool v6 = false;
+    if (!fill_sockaddr(bind_host.empty() ? "0.0.0.0" : bind_host, port, ss, len, v6)) {
+        return Status{Code::invalid, 0, "invalid bind address"};
+    }
+    native_sock_t s = ::socket(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+#if defined(_WIN32)
+    if (s == INVALID_SOCKET) return sock_error("socket");
+#else
+    if (s < 0) return sock_error("socket");
+#endif
+    fd_ = static_cast<std::intptr_t>(s);
+    ipv6_ = v6;
+    if (!prep_udp_socket(fd_) || ::bind(s, reinterpret_cast<const sockaddr*>(&ss), len) != 0) {
+        Status err = sock_error("bind");
+        close();
+        return err;
+    }
+    sock_len_t nlen = static_cast<sock_len_t>(sizeof(ss));
+    Endpoint local;
+    if (::getsockname(s, reinterpret_cast<sockaddr*>(&ss), &nlen) == 0 && format_sockaddr(ss, local)) port_ = local.port;
+    return Status{};
+}
+
+Status UdpSocket::send(const Endpoint& to, const std::uint8_t* data, std::size_t size) {
+    if (!valid()) return Status{Code::closed, 0, "socket closed"};
+    if (!data && size > 0) return Status{Code::invalid, 0, "null data"};
+    sockaddr_storage ss = {};
+    sock_len_t len = 0;
+    bool v6 = false;
+    if (!to.valid() || !fill_sockaddr(to.host, to.port, ss, len, v6) || v6 != ipv6_) {
+        return Status{Code::invalid, 0, "bad endpoint"};
+    }
+#if defined(_WIN32)
+    int n = ::sendto(as_sock(fd_), reinterpret_cast<const char*>(data), static_cast<int>(size), 0, reinterpret_cast<const sockaddr*>(&ss), len);
+    if (n == SOCKET_ERROR) return (::WSAGetLastError() == WSAEWOULDBLOCK) ? Status{Code::busy, WSAEWOULDBLOCK, "busy"} : sock_error("sendto");
+#else
+    ssize_t n = ::sendto(as_sock(fd_), data, size, 0, reinterpret_cast<const sockaddr*>(&ss), len);
+    if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? Status{Code::busy, errno, "busy"} : sock_error("sendto");
+#endif
+    return Status{};
+}
+
+Status UdpSocket::receive(Endpoint& from, std::vector<std::uint8_t>& out_packet, bool& got) {
+    got = false;
+    out_packet.clear();
+    if (!valid()) return Status{Code::closed, 0, "socket closed"};
+    std::uint8_t buf[4096];
+    sockaddr_storage ss = {};
+    sock_len_t len = static_cast<sock_len_t>(sizeof(ss));
+#if defined(_WIN32)
+    int n = ::recvfrom(as_sock(fd_), reinterpret_cast<char*>(buf), static_cast<int>(sizeof(buf)), 0, reinterpret_cast<sockaddr*>(&ss), &len);
+    if (n == SOCKET_ERROR) {
+        int e = ::WSAGetLastError();
+        if (e == WSAEWOULDBLOCK || e == WSAECONNRESET || e == WSAEMSGSIZE) return Status{};
+        return sock_error("recvfrom");
+    }
+#else
+    ssize_t n = ::recvfrom(as_sock(fd_), buf, sizeof(buf), 0, reinterpret_cast<sockaddr*>(&ss), &len);
+    if (n < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return Status{};
+        return sock_error("recvfrom");
+    }
+#endif
+    if (!format_sockaddr(ss, from)) return Status{};
+    out_packet.assign(buf, buf + static_cast<std::size_t>(n));
+    got = true;
+    return Status{};
+}
+
+Status resolve_executable(const std::string& program, std::string& out_path) {
+    out_path.clear();
+    if (program.empty() || program.find('\0') != std::string::npos) return Status{Code::invalid, 0, "empty program"};
+#if defined(_WIN32)
+    if (program.find('\\') != std::string::npos || program.find('/') != std::string::npos || program.find(':') != std::string::npos) {
+        DWORD a = ::GetFileAttributesA(program.c_str());
+        if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY) != 0) return Status{Code::not_found, 0, "not found: " + program};
+        out_path = program;
+        return Status{};
+    }
+    char found[MAX_PATH] = {};
+    DWORD len = ::SearchPathA(nullptr, program.c_str(), ".exe", static_cast<DWORD>(sizeof(found)), found, nullptr);
+    if (len == 0 || len >= sizeof(found)) return Status{Code::not_found, static_cast<int>(::GetLastError()), "not on PATH: " + program};
+    out_path = found;
+    return Status{};
+#else
+    auto ok_exec = [](const std::string& p) { struct stat st = {}; return !p.empty() && p[0] == '/' && ::stat(p.c_str(), &st) == 0 && !S_ISDIR(st.st_mode) && ::access(p.c_str(), X_OK) == 0; };
+    if (program.find('/') != std::string::npos) {
+        if (program[0] != '/') return Status{Code::invalid, 0, "relative path: " + program};
+        if (!ok_exec(program)) return Status{Code::not_found, errno, "not executable: " + program};
+        out_path = program;
+        return Status{};
+    }
+    std::string env;
+    if (!platform::environment_value("PATH", env) || env.empty()) env = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+    for (std::size_t pos = 0; pos <= env.size();) {
+        std::size_t c = env.find(':', pos);
+        std::string dir = env.substr(pos, c == std::string::npos ? c : c - pos);
+        std::string cand = (dir.empty() ? "." : dir) + ((dir.empty() || dir.back() != '/') ? "/" : "") + program;
+        if (ok_exec(cand)) { out_path = cand; return Status{}; }
+        if (c == std::string::npos) break;
+        pos = c + 1;
+    }
+    return Status{Code::not_found, 0, "not on PATH: " + program};
+#endif
+}
+
+Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& child, Clock& clock,
+                          std::int64_t timeout_ms, std::size_t max_bytes, std::string& out_output, int& out_exit_code) {
+    out_output.clear();
+    out_exit_code = -1;
+    std::int64_t start = clock.now_ms();
+    char buf[4096];
+    auto fail_limit = [&]() { (void)child.kill_group(); platform::ExitStatus st; (void)child.wait(st); return Status{Code::protocol, 0, "output too large"}; };
+    for (;;) {
+        const std::int64_t now_ms = clock.now_ms();
+        const std::uint64_t elapsed_u = now_ms >= start ? static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start) : 0ULL;
+        const std::int64_t elapsed = elapsed_u > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+                                         ? std::numeric_limits<std::int64_t>::max()
+                                         : static_cast<std::int64_t>(elapsed_u);
+        if (timeout_ms > 0 && elapsed >= timeout_ms) {
+            (void)child.kill_group();  // best-effort teardown on timeout
+            platform::ExitStatus st;
+            (void)child.wait(st);
+            return Status{Code::timeout, 0, "ssh timed out"};
+        }
+#if defined(_WIN32)
+        DWORD avail = 0;
+        if (!::PeekNamedPipe(reinterpret_cast<HANDLE>(read_end.get()), nullptr, 0, nullptr, &avail, nullptr)) {
+            DWORD e = ::GetLastError();
+            if (e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED) break;
+            return Status{Code::os, static_cast<int>(e), "PeekNamedPipe failed"};
+        }
+        if (avail == 0) {
+            bool ended = false;
+            platform::ExitStatus st;
+            if (child.poll(ended, st).ok() && ended) { out_exit_code = st.signaled ? -1 : st.code; return Status{}; }
+            ::Sleep(5);
+            continue;
+        }
+#else
+        int wait_ms = timeout_ms > 0 ? static_cast<int>(std::clamp<std::int64_t>(timeout_ms - elapsed, 1, 100)) : 100;
+        pollfd pfd = {as_sock(read_end.get()), POLLIN | POLLHUP, 0};
+        int pr = ::poll(&pfd, 1, wait_ms);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr < 0) return sock_error("poll");
+        if (pr == 0) continue;
+#endif
+        std::size_t got = 0;
+        platform::Status ps = platform::read_some(read_end, buf, sizeof(buf), got);
+        if (!ps.ok()) return Status{Code::os, ps.os_error, ps.what};
+        if (got == 0) break;
+        if (got > max_bytes || out_output.size() > max_bytes - got) return fail_limit();
+        out_output.append(buf, got);
+    }
+    platform::ExitStatus st;
+    platform::Status ws = child.wait(st);
+    if (!ws.ok()) return Status{Code::os, ws.os_error, ws.what};
+    out_exit_code = st.signaled ? -1 : st.code;
+    return Status{};
+}
+
+}  // namespace nexus::core::link

@@ -1,0 +1,673 @@
+// Deterministic unit tests of core layer 7 (core/supervisor): content-addressed placement, signature verification,
+// Core.schema major.minor refusals, frame-boundary presentation switching, 2-minute probation, warm rollback, held
+// process & connection preservation, handover transfer, power-loss recovery, crash-loop -> Rescue + recovery out of
+// Rescue, and ALL 7 acceptance failure modes from docs/design/nexus-2.md. Zero real time, sockets, or child processes.
+#include <filesystem>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "check.h"
+#include "supervisor/supervisor.h"
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
+
+using namespace nexus::core;
+using platform::Code;
+namespace fs = std::filesystem;
+
+namespace {
+
+class FakeClock : public boot::Clock {
+public:
+    std::int64_t now = 10000;
+    std::int64_t now_ms() override { return now; }
+    void sleep_ms(int ms) override { now += ms; }
+};
+
+class FakeHeldHost : public supervisor::HeldHost {
+public:
+    std::vector<std::string> ids = {"held-claude", "held-pty"};
+    std::set<supervisor::PairId> lent;
+    supervisor::PairId active = 0;
+    int drops = 0;
+    bool fail_activate = false;
+
+    std::vector<std::string> list_held() const override { return ids; }
+    platform::Status lend_to(supervisor::PairId pair) override {
+        lent.insert(pair);
+        return platform::Status{};
+    }
+    platform::Status activate(supervisor::PairId pair) override {
+        if (fail_activate) {
+            return platform::Status{Code::os, 0, "injected activate refusal"};
+        }
+        if (lent.count(pair) == 0) ++drops;
+        active = pair;
+        return platform::Status{};
+    }
+    void revoke(supervisor::PairId pair) override {
+        lent.erase(pair);
+        if (active == pair) active = 0;
+    }
+};
+
+struct StartedPair {
+    supervisor::PairId pair = 0;
+    std::string build_id;
+    std::string app_dir;
+    std::vector<std::uint8_t> handover;
+    bool alive = true;
+    bool idle = false;
+    int frame_ticks = 0;
+};
+
+class FakePeer : public supervisor::AppPeer {
+public:
+    std::map<supervisor::PairId, StartedPair> live;
+    std::vector<supervisor::PairId> stopped_history;
+    std::vector<supervisor::AppEvent> inbox;
+    std::vector<std::uint8_t> next_handover = {'d', 'r', 'a', 'f', 't', 1};
+    supervisor::PairId presented_pair = 0;
+    std::uint64_t presented_surface = 0;
+    int switch_count = 0;
+
+    platform::Status start_pair(supervisor::PairId pair, const std::string& build_id, const std::string& app_dir,
+                                const std::vector<std::uint8_t>& handover) override {
+        StartedPair sp;
+        sp.pair = pair;
+        sp.build_id = build_id;
+        sp.app_dir = app_dir;
+        sp.handover = handover;
+        live[pair] = sp;
+        return platform::Status{};
+    }
+
+    platform::Status stop_pair(supervisor::PairId pair) override {
+        stopped_history.push_back(pair);
+        live.erase(pair);
+        return platform::Status{};
+    }
+
+    platform::Status request_handover(supervisor::PairId pair, std::vector<std::uint8_t>& out) override {
+        auto it = live.find(pair);
+        if (it == live.end() || !it->second.alive) {
+            platform::Status s;
+            s.code = Code::closed;
+            s.what = "not alive";
+            return s;
+        }
+        out = next_handover;
+        return platform::Status{};
+    }
+
+    void send_frame_tick(supervisor::PairId pair, std::uint64_t) override {
+        auto it = live.find(pair);
+        if (it != live.end()) ++it->second.frame_ticks;
+    }
+
+    void switch_presentation(supervisor::PairId active_pair, std::uint64_t surface_handle, std::uint64_t) override {
+        presented_pair = active_pair;
+        presented_surface = surface_handle;
+        ++switch_count;
+    }
+
+    void set_idle(supervisor::PairId pair, bool idle) override {
+        auto it = live.find(pair);
+        if (it != live.end()) it->second.idle = idle;
+    }
+
+    void poll_events(std::vector<supervisor::AppEvent>& out) override {
+        out.swap(inbox);
+        inbox.clear();
+    }
+
+    void push(supervisor::PairId pair, supervisor::AppRole role, supervisor::AppEvent::Kind kind,
+              supervisor::SchemaVersion ver = {1, 0}, std::uint64_t surf = 0, std::string detail = {}) {
+        supervisor::AppEvent ev;
+        ev.pair = pair;
+        ev.role = role;
+        ev.kind = kind;
+        ev.version = ver;
+        ev.surface_handle = surf;
+        ev.detail = std::move(detail);
+        inbox.push_back(std::move(ev));
+    }
+
+    void pass_check(supervisor::PairId pair, std::uint64_t surf, supervisor::SchemaVersion sver = {1, 0},
+                    supervisor::SchemaVersion wver = {1, 0}) {
+        push(pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::hello, sver);
+        push(pair, supervisor::AppRole::window, supervisor::AppEvent::Kind::hello, wver);
+        push(pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::self_check_passed);
+        push(pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::ready);
+        push(pair, supervisor::AppRole::window, supervisor::AppEvent::Kind::ready);
+        push(pair, supervisor::AppRole::window, supervisor::AppEvent::Kind::surface_frame, {1, 0}, surf);
+    }
+
+    void send_heartbeats(supervisor::PairId pair) {
+        push(pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::heartbeat);
+        push(pair, supervisor::AppRole::window, supervisor::AppEvent::Kind::heartbeat);
+    }
+};
+
+class RejectSigVerifier : public supervisor::PackageVerifier {
+public:
+    platform::Status verify(const std::string&, const supervisor::AppPackage& pkg) override {
+        if (pkg.signature != "valid-sig") {
+            platform::Status s;
+            s.code = Code::invalid;
+            s.what = "bad signature";
+            return s;
+        }
+        return platform::Status{};
+    }
+};
+
+supervisor::AppPackage make_pkg(const std::string& tag, supervisor::SchemaVersion ver = {1, 0},
+                                const std::string& sig = "valid-sig") {
+    supervisor::AppPackage pkg;
+    pkg.schema = ver;
+    pkg.server_bytes = "server-" + tag;
+    pkg.window_bytes = "window-" + tag;
+    pkg.signature = sig;
+    return pkg;
+}
+
+struct Env {
+    std::string root;
+    FakeClock clock;
+    supervisor::FileRecordStore store;
+    FakeHeldHost held;
+    FakePeer peer;
+    supervisor::Options opts;
+    supervisor::Supervisor sup;
+    std::string base_id;
+
+    explicit Env(const std::string& dir)
+        : root(fs::absolute(dir).string()),
+          store(root),
+          sup(root, store, held, peer, clock, opts_default(), supervisor::default_verifier()) {
+        fs::remove_all(root);
+        opts = opts_default();
+        const supervisor::AppPackage p0 = make_pkg("v0");
+        CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), p0, base_id));
+        supervisor::SupervisorRecord rec;
+        rec.last_good = base_id;
+        CHECK_OK(store.save(rec));
+        CHECK_OK(sup.start());
+        const supervisor::PairId lg = sup.snapshot().last_good_pair;
+        peer.pass_check(lg, 100);
+        CHECK_OK(sup.step());
+        sup.on_frame_tick();
+        CHECK(sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(sup.snapshot().presented_surface == 100);
+        CHECK(held.active == lg);
+    }
+
+    static supervisor::Options opts_default() {
+        supervisor::Options o;
+        o.core_version = supervisor::SchemaVersion{1, 2};
+        o.check_timeout_ms = 10000;
+        o.probation_ms = 120000;
+        o.heartbeat_timeout_ms = 5000;
+        o.crash_loop_limit = 3;
+        o.crash_loop_window_ms = 300000;
+        return o;
+    }
+};
+
+void test_place_and_refusals() {
+    std::printf("-- place, verifier seam, manifest version & refusals\n");
+    Env e("t_place");
+
+    // Custom verifier refuses unsigned package without touching disk.
+    RejectSigVerifier strict;
+    const supervisor::AppPackage bad_sig = make_pkg("unsigned", {1, 0}, "wrong");
+    const std::string bad_hash = supervisor::hash_package(bad_sig);
+    std::string out_id;
+    CHECK_REFUSED(supervisor::place_package(e.root, e.store, strict, bad_sig, out_id), Code::invalid);
+    CHECK(!e.store.is_placed(bad_hash));
+
+    // Empty / bad schema refused.
+    supervisor::AppPackage empty_srv = make_pkg("empty");
+    empty_srv.server_bytes.clear();
+    CHECK_REFUSED(e.sup.place(empty_srv, out_id), Code::invalid);
+    supervisor::AppPackage major0 = make_pkg("maj0", {0, 1});
+    CHECK_REFUSED(e.sup.place(major0, out_id), Code::invalid);
+
+    // Valid placement writes durable tree under apps/<hash>/ without starting or touching last_good.
+    const supervisor::AppPackage p1 = make_pkg("placed_only");
+    const int before_switches = e.peer.switch_count;
+    CHECK_OK(e.sup.place(p1, out_id));
+    CHECK(supervisor::valid_build_id(out_id));
+    CHECK(e.store.is_placed(out_id));
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+    CHECK(e.sup.snapshot().last_good == e.base_id);
+    CHECK(e.peer.live.size() == 1);
+    CHECK(e.peer.switch_count == before_switches);
+#if !defined(_WIN32)
+    struct stat st{};
+    CHECK(::stat((e.root + "/apps/" + out_id + "/server").c_str(), &st) == 0 && (st.st_mode & 0777) == 0700);
+    CHECK(::stat((e.root + "/apps/" + out_id + "/window").c_str(), &st) == 0 && (st.st_mode & 0777) == 0700);
+#endif
+
+    // Duplicate swap of current last_good & missing build refusals.
+    CHECK_REFUSED(e.sup.swap(e.base_id), Code::exists);
+    CHECK_REFUSED(e.sup.swap("0000000000000000"), Code::not_found);
+    CHECK_REFUSED(e.sup.swap("not-hex"), Code::invalid);
+
+    // Manifest Core.schema incompatible major & newer minor refused BEFORE spawn, naming both versions.
+    std::string maj2_id, min3_id;
+    CHECK_OK(e.sup.place(make_pkg("maj2", {2, 0}), maj2_id));
+    platform::Status s_maj = e.sup.swap(maj2_id);
+    CHECK_REFUSED(s_maj, Code::invalid);
+    CHECK(s_maj.what.find("1.2") != std::string::npos && s_maj.what.find("2.0") != std::string::npos);
+
+    CHECK_OK(e.sup.place(make_pkg("min3", {1, 3}), min3_id));
+    platform::Status s_min = e.sup.swap(min3_id);
+    CHECK_REFUSED(s_min, Code::invalid);
+    CHECK(s_min.what.find("1.2") != std::string::npos && s_min.what.find("1.3") != std::string::npos);
+    CHECK(e.peer.live.size() == 1);
+    CHECK(e.sup.snapshot().last_good == e.base_id);
+}
+
+void test_acceptance_failure_modes() {
+    std::printf("-- all 7 acceptance failure modes -> return to last_good, zero reload, held kept\n");
+    Env e("t_accept7");
+    const supervisor::PairId lg = e.sup.snapshot().last_good_pair;
+    const std::uint64_t lg_surface = e.sup.snapshot().presented_surface;
+    const int initial_switches = e.peer.switch_count;
+
+    // 1) Crashes at start (server exit & window exit).
+    {
+        std::string b1, b1w;
+        CHECK_OK(e.sup.place(make_pkg("crash_srv"), b1));
+        CHECK_OK(e.sup.swap(b1));
+        const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
+        CHECK(e.peer.live.count(lg) == 1 && e.peer.live.count(cid) == 1);
+        CHECK_REFUSED(e.sup.swap(b1), Code::busy);  // swap in progress refused
+        e.peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(e.sup.is_shunned(b1));
+        CHECK(e.peer.live.count(cid) == 0 && e.held.lent.count(cid) == 0);
+        CHECK(e.peer.presented_surface == lg_surface && e.held.active == lg && e.held.drops == 0);
+        // Re-placing & swapping a shunned hash is refused naming shun.
+        std::string unused;
+        CHECK_REFUSED(e.sup.place(make_pkg("crash_srv"), unused), Code::invalid);
+        CHECK_REFUSED(e.sup.swap(b1), Code::invalid);
+
+        CHECK_OK(e.sup.place(make_pkg("crash_win"), b1w));
+        CHECK_OK(e.sup.swap(b1w));
+        const supervisor::PairId cid2 = e.sup.snapshot().candidate_pair;
+        e.peer.push(cid2, supervisor::AppRole::window, supervisor::AppEvent::Kind::exited);
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.is_shunned(b1w));
+        CHECK(e.sup.snapshot().last_good == e.base_id && e.peer.switch_count == initial_switches);
+    }
+
+    // 2) Hangs at start (heartbeats without ready/surface still respect check_timeout_ms!).
+    {
+        std::string b2;
+        CHECK_OK(e.sup.place(make_pkg("hang_start"), b2));
+        CHECK_OK(e.sup.swap(b2));
+        const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
+        e.peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::hello, {1, 0});
+        e.clock.now += 5000;
+        e.peer.send_heartbeats(cid);
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::checking);
+        e.clock.now += 5000;  // reaches check_timeout_ms = 10000
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(e.sup.is_shunned(b2));
+        CHECK(e.peer.live.count(cid) == 0);  // killed & reaped before shun completion
+        CHECK(e.peer.presented_surface == lg_surface && e.peer.switch_count == initial_switches);
+    }
+
+    // 3) Fails its self-check (store / held driver adoption fails).
+    {
+        std::string b3;
+        CHECK_OK(e.sup.place(make_pkg("fail_check"), b3));
+        CHECK_OK(e.sup.swap(b3));
+        const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
+        e.peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::hello, {1, 0});
+        e.peer.push(cid, supervisor::AppRole::window, supervisor::AppEvent::Kind::hello, {1, 0});
+        e.peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::self_check_failed, {}, 0,
+                    "store open refused");
+        CHECK_OK(e.sup.step());
+        std::string reason;
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(e.sup.is_shunned(b3, &reason) && reason.find("store open refused") != std::string::npos);
+        CHECK(e.peer.presented_surface == lg_surface && e.peer.switch_count == initial_switches);
+    }
+
+    // 4) Wrong Core.schema interface version in hello (server major mismatch & window minor newer).
+    {
+        std::string b4a, b4b;
+        CHECK_OK(e.sup.place(make_pkg("bad_hello_maj"), b4a));
+        CHECK_OK(e.sup.swap(b4a));
+        const supervisor::PairId cid1 = e.sup.snapshot().candidate_pair;
+        e.peer.push(cid1, supervisor::AppRole::server, supervisor::AppEvent::Kind::hello, {2, 0});
+        CHECK_OK(e.sup.step());
+        std::string reason;
+        CHECK(e.sup.is_shunned(b4a, &reason));
+        CHECK(reason.find("1.2") != std::string::npos && reason.find("2.0") != std::string::npos);
+
+        CHECK_OK(e.sup.place(make_pkg("bad_hello_min"), b4b));
+        CHECK_OK(e.sup.swap(b4b));
+        const supervisor::PairId cid2 = e.sup.snapshot().candidate_pair;
+        e.peer.push(cid2, supervisor::AppRole::server, supervisor::AppEvent::Kind::hello, {1, 2});
+        e.peer.push(cid2, supervisor::AppRole::window, supervisor::AppEvent::Kind::hello, {1, 4});
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.is_shunned(b4b, &reason));
+        CHECK(reason.find("1.2") != std::string::npos && reason.find("1.4") != std::string::npos);
+        CHECK(e.peer.presented_surface == lg_surface && e.peer.switch_count == initial_switches);
+    }
+
+    // 7) Presents no surface (hello, self_check, ready ALL pass, but surface_handle == 0 / missing!).
+    {
+        std::string b7;
+        CHECK_OK(e.sup.place(make_pkg("no_surface"), b7));
+        CHECK_OK(e.sup.swap(b7));
+        const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
+        e.peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::hello, {1, 1});
+        e.peer.push(cid, supervisor::AppRole::window, supervisor::AppEvent::Kind::hello, {1, 1});
+        e.peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::self_check_passed);
+        e.peer.push(cid, supervisor::AppRole::server, supervisor::AppEvent::Kind::ready);
+        e.peer.push(cid, supervisor::AppRole::window, supervisor::AppEvent::Kind::ready);
+        e.peer.push(cid, supervisor::AppRole::window, supervisor::AppEvent::Kind::surface_frame, {1, 0}, 0);
+        CHECK_OK(e.sup.step());
+        e.sup.on_frame_tick();
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::checking);
+        CHECK(e.peer.presented_surface == lg_surface && e.peer.switch_count == initial_switches);
+        e.clock.now += 10000;
+        CHECK_OK(e.sup.step());
+        std::string reason;
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(e.sup.is_shunned(b7, &reason) && reason.find("surface") != std::string::npos);
+        CHECK(e.peer.switch_count == initial_switches);
+    }
+
+    // 5) Crashes after one minute (mid 2-minute probation -> frame-boundary warm rollback).
+    {
+        std::string b5;
+        CHECK_OK(e.sup.place(make_pkg("crash_1m"), b5));
+        CHECK_OK(e.sup.swap(b5));
+        const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
+        e.peer.pass_check(cid, 501);
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::ready_to_switch);
+        CHECK(e.peer.presented_surface == lg_surface);  // NOT presented before frame tick!
+        e.sup.on_frame_tick();
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::probation);
+        CHECK(e.peer.presented_surface == 501 && e.peer.live[lg].idle && e.held.active == cid);
+
+        for (int t = 0; t < 60000; t += 2000) {
+            e.clock.now += 2000;
+            e.peer.send_heartbeats(cid);
+            CHECK_OK(e.sup.step());
+            e.sup.on_frame_tick();
+            CHECK(e.sup.snapshot().phase == supervisor::Phase::probation);
+        }
+
+        // Crash at t = 60,000 ms!
+        e.peer.push(cid, supervisor::AppRole::window, supervisor::AppEvent::Kind::exited);
+        CHECK_OK(e.sup.step());
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::rollback_pending);
+        CHECK(e.peer.presented_surface == 501);  // keeps last surface until frame boundary!
+        e.sup.on_frame_tick();                   // frame-boundary switch back to warm idle last_good!
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(e.sup.is_shunned(b5));
+        CHECK(e.sup.snapshot().last_good == e.base_id);
+        CHECK(e.peer.presented_surface == lg_surface && e.peer.presented_pair == lg);
+        CHECK(!e.peer.live[lg].idle && e.held.active == lg && e.held.drops == 0);
+    }
+
+    // 6) Hangs after one minute (heartbeat stall during probation -> server & window each tested).
+    for (bool stall_server : {true, false}) {
+        std::string b6;
+        CHECK_OK(e.sup.place(make_pkg(stall_server ? "hang_1m_srv" : "hang_1m_win"), b6));
+        CHECK_OK(e.sup.swap(b6));
+        const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
+        e.peer.pass_check(cid, stall_server ? 601 : 602);
+        CHECK_OK(e.sup.step());
+        e.sup.on_frame_tick();
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::probation);
+
+        for (int t = 0; t < 60000; t += 2000) {
+            e.clock.now += 2000;
+            e.peer.send_heartbeats(cid);
+            CHECK_OK(e.sup.step());
+        }
+        // Only the OTHER peer keeps beating; the stalled peer misses heartbeat_timeout_ms (5000 ms).
+        for (int t = 0; t < 6000; t += 2000) {
+            e.clock.now += 2000;
+            e.peer.push(cid, stall_server ? supervisor::AppRole::window : supervisor::AppRole::server,
+                        supervisor::AppEvent::Kind::heartbeat);
+            CHECK_OK(e.sup.step());
+            if (e.sup.snapshot().phase == supervisor::Phase::rollback_pending) break;
+        }
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::rollback_pending);
+        CHECK(e.peer.live.count(cid) == 0);  // hung candidate killed & reaped!
+        e.sup.on_frame_tick();
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+        std::string reason;
+        CHECK(e.sup.is_shunned(b6, &reason) && reason.find("heartbeat stalled") != std::string::npos);
+        CHECK(e.peer.presented_surface == lg_surface && e.held.active == lg && e.held.drops == 0);
+    }
+}
+
+void test_promotion_and_handover() {
+    std::printf("-- 2-minute probation boundary & promotion with handover\n");
+    Env e("t_promote");
+    const supervisor::PairId old_lg = e.sup.snapshot().last_good_pair;
+    e.peer.next_handover = {'s', 'e', 's', 's', 42};
+
+    std::string b_good;
+    CHECK_OK(e.sup.place(make_pkg("good_v1", {1, 1}), b_good));
+    CHECK_OK(e.sup.swap(b_good));
+    const supervisor::PairId cid = e.sup.snapshot().candidate_pair;
+    CHECK(e.peer.live[cid].handover == e.peer.next_handover);
+
+    // Verify RecordStore wrote probation BEFORE completion.
+    supervisor::SupervisorRecord mid;
+    CHECK_OK(e.store.load(mid));
+    CHECK(mid.last_good == e.base_id && mid.probation == b_good && mid.handover == e.peer.next_handover);
+
+    e.peer.pass_check(cid, 700, {1, 1}, {1, 2});
+    CHECK_OK(e.sup.step());
+    e.sup.on_frame_tick();
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::probation);
+
+    // Tick up to 119,999 ms (probation starts at now = 10000 -> 129,999): MUST NOT promote early!
+    for (int t = 0; t < 118000; t += 2000) {
+        e.clock.now += 2000;
+        e.peer.send_heartbeats(cid);
+        CHECK_OK(e.sup.step());
+        e.sup.on_frame_tick();
+        CHECK(e.sup.snapshot().phase == supervisor::Phase::probation);
+        CHECK(e.sup.record().last_good == e.base_id);
+        CHECK(e.peer.live.count(old_lg) == 1);
+    }
+    e.clock.now += 1999;
+    e.peer.send_heartbeats(cid);
+    CHECK_OK(e.sup.step());
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::probation);
+
+    // Cross 120,000 ms -> promotes atomically to last_good and stops old pair!
+    e.clock.now += 1;
+    e.peer.send_heartbeats(cid);
+    CHECK_OK(e.sup.step());
+    CHECK(e.sup.snapshot().phase == supervisor::Phase::running);
+    CHECK(e.sup.snapshot().last_good == b_good);
+    CHECK(e.sup.snapshot().last_good_pair == cid);
+    CHECK(e.peer.live.count(old_lg) == 0);
+    CHECK(e.held.active == cid && e.held.lent.count(old_lg) == 0 && e.held.drops == 0);
+
+    supervisor::SupervisorRecord done;
+    CHECK_OK(e.store.load(done));
+    CHECK(done.last_good == b_good && done.probation.empty());
+}
+
+void test_power_loss_and_rescue() {
+    std::printf("-- mid-swap power-loss recovery, last_good restart, crash-loop -> Rescue & recovery\n");
+    Env e("t_rescue");
+    std::string b_int;
+    CHECK_OK(e.sup.place(make_pkg("interrupted"), b_int));
+    CHECK_OK(e.sup.swap(b_int));
+
+    // Simulate abrupt Core reboot / power loss mid-swap: construct fresh Supervisor on same root.
+    e.peer.live.clear();
+    e.peer.inbox.clear();
+    e.held.lent.clear();
+    e.held.active = 0;
+    supervisor::Supervisor sup2(e.root, e.store, e.held, e.peer, e.clock, e.opts, supervisor::default_verifier());
+    CHECK_OK(sup2.start());
+    CHECK(sup2.is_shunned(b_int));
+    CHECK(sup2.snapshot().last_good == e.base_id);
+    CHECK(sup2.snapshot().phase == supervisor::Phase::restarting_last_good);
+    e.peer.pass_check(sup2.snapshot().last_good_pair, 800);
+    CHECK_OK(sup2.step());
+    sup2.on_frame_tick();
+    CHECK(sup2.snapshot().phase == supervisor::Phase::running);
+    CHECK(e.peer.presented_surface == 800);
+
+    // Post-probation crash #1 & #2 restart cleanly; crash #3 reaches crash_loop_limit -> Rescue!
+    for (int crash = 1; crash <= 2; ++crash) {
+        const supervisor::PairId lg = sup2.snapshot().last_good_pair;
+        e.peer.push(lg, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+        CHECK_OK(sup2.step());
+        CHECK(sup2.snapshot().phase == supervisor::Phase::restarting_last_good);
+        e.peer.pass_check(sup2.snapshot().last_good_pair, static_cast<std::uint64_t>(800 + crash));
+        CHECK_OK(sup2.step());
+        sup2.on_frame_tick();
+        CHECK(sup2.snapshot().phase == supervisor::Phase::running);
+        CHECK(e.held.drops == 0);
+    }
+    e.peer.push(sup2.snapshot().last_good_pair, supervisor::AppRole::window, supervisor::AppEvent::Kind::exited);
+    CHECK_OK(sup2.step());
+    CHECK(sup2.snapshot().phase == supervisor::Phase::rescue);
+    CHECK(sup2.snapshot().rescue_build == e.base_id);
+    CHECK(!sup2.snapshot().rescue_reason.empty());
+    CHECK(e.peer.presented_surface == 0);
+
+    // Recover out of Rescue by placing + swapping a fixed build through probation -> running!
+    std::string b_fix;
+    CHECK_OK(sup2.place(make_pkg("fixed_build"), b_fix));
+    CHECK_OK(sup2.swap(b_fix));
+    const supervisor::PairId fix_pair = sup2.snapshot().candidate_pair;
+    e.peer.pass_check(fix_pair, 900);
+    CHECK_OK(sup2.step());
+    sup2.on_frame_tick();
+    CHECK(sup2.snapshot().phase == supervisor::Phase::probation);
+    for (int t = 0; t < 120000; t += 2000) {
+        e.clock.now += 2000;
+        e.peer.send_heartbeats(fix_pair);
+        CHECK_OK(sup2.step());
+        sup2.on_frame_tick();
+    }
+    CHECK(sup2.snapshot().phase == supervisor::Phase::running);
+    CHECK(sup2.snapshot().last_good == b_fix);
+    CHECK(sup2.snapshot().rescue_reason.empty());
+
+    // Operator rescue chord + rollback_to also restores cleanly!
+    CHECK_OK(sup2.enter_rescue("operator rescue chord"));
+    CHECK(sup2.snapshot().phase == supervisor::Phase::rescue);
+    CHECK_OK(sup2.rollback_to(b_fix));
+    CHECK(sup2.snapshot().phase == supervisor::Phase::restarting_last_good);
+    e.peer.pass_check(sup2.snapshot().last_good_pair, 901);
+    CHECK_OK(sup2.step());
+    sup2.on_frame_tick();
+    CHECK(sup2.snapshot().phase == supervisor::Phase::running);
+
+    // Empty root (no runnable build) starts straight in Rescue naming reason.
+    const std::string empty_root = fs::absolute("t_empty_rescue").string();
+    fs::remove_all(empty_root);
+    supervisor::FileRecordStore empty_store(empty_root);
+    FakeHeldHost empty_held;
+    FakePeer empty_peer;
+    supervisor::Supervisor empty_sup(empty_root, empty_store, empty_held, empty_peer, e.clock, e.opts);
+    CHECK_OK(empty_sup.start());
+    CHECK(empty_sup.snapshot().phase == supervisor::Phase::rescue);
+    CHECK(!empty_sup.snapshot().rescue_reason.empty());
+}
+
+}  // namespace
+
+int main() {
+    test_place_and_refusals();
+    test_acceptance_failure_modes();
+    test_promotion_and_handover();
+    test_power_loss_and_rescue();
+
+    // Checked-Status bug fixes:
+    // 1) rollback_to returns save failure and preserves rescue state;
+    // 2) held_.activate failure at ready_to_switch refuses swap BEFORE switching presentation;
+    // 3) fail_checking_candidate save failure enters Rescue instead of leaving stale probation on disk.
+    {
+        struct FaultyStore : public supervisor::RecordStore {
+            supervisor::FileRecordStore inner;
+            bool fail_next_save = false;
+            explicit FaultyStore(const std::string& root) : inner(root) {}
+            platform::Status load(supervisor::SupervisorRecord& out) override { return inner.load(out); }
+            platform::Status save(const supervisor::SupervisorRecord& rec) override {
+                if (fail_next_save) {
+                    fail_next_save = false;
+                    return platform::Status{Code::os, 0, "injected save failure"};
+                }
+                return inner.save(rec);
+            }
+        };
+
+        const std::string root = fs::absolute("t_nodiscard_fixes").string();
+        fs::remove_all(root);
+        FakeClock clk;
+        FaultyStore fstore(root);
+        FakeHeldHost fheld;
+        FakePeer fpeer;
+        supervisor::Options opts;
+        supervisor::Supervisor s_init(root, fstore, fheld, fpeer, clk, opts);
+        std::string b_base, b_bad;
+        CHECK_OK(s_init.place(make_pkg("nd_base"), b_base));
+        CHECK_OK(s_init.place(make_pkg("nd_bad"), b_bad));
+        supervisor::SupervisorRecord init_rec;
+        init_rec.last_good = b_base;
+        CHECK_OK(fstore.save(init_rec));
+
+        supervisor::Supervisor sup(root, fstore, fheld, fpeer, clk, opts);
+        CHECK_OK(sup.start());
+        const supervisor::PairId lgp = sup.snapshot().last_good_pair;
+        fpeer.pass_check(lgp, 100);
+        CHECK_OK(sup.step());
+        sup.on_frame_tick();
+        CHECK(sup.snapshot().phase == supervisor::Phase::running);
+
+        // Held activate refusal at ready_to_switch must keep last_good presented & shun candidate.
+        CHECK_OK(sup.swap(b_bad));
+        const supervisor::PairId cpair = sup.snapshot().candidate_pair;
+        fpeer.pass_check(cpair, 200);
+        CHECK_OK(sup.step());
+        CHECK(sup.snapshot().phase == supervisor::Phase::ready_to_switch);
+        const int switches_before = fpeer.switch_count;
+        fheld.fail_activate = true;
+        sup.on_frame_tick();
+        fheld.fail_activate = false;
+        CHECK(sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(fpeer.switch_count == switches_before);
+        CHECK(fpeer.presented_surface == 100);
+        CHECK(sup.is_shunned(b_bad));
+
+        // rollback_to save failure must fail transactionally without clearing rescue_reason.
+        CHECK_OK(sup.enter_rescue("rescue before rollback save fail"));
+        CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+        fstore.fail_next_save = true;
+        CHECK_REFUSED(sup.rollback_to(b_base), Code::os);
+        CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+        CHECK(!sup.snapshot().rescue_reason.empty());
+    }
+    return check::finish("core_supervisor_test");
+}
