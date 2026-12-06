@@ -92,14 +92,14 @@ final class Client: ObservableObject {
 #if NEXUS_WATCH_TEST_OPTIONS && targetEnvironment(simulator)
         carrier = options.relay.map { LoopbackCarrier(url: $0) as Carrier }
             ?? options.cannedPhone.map { CannedCarrier(file: $0) as Carrier } ?? PhoneCarrier()
-#else
-        carrier = options.relay.map { LoopbackCarrier(url: $0) as Carrier } ?? PhoneCarrier()
-#endif
         recorder.testFiles = options.speakFiles
         if let dir = options.voiceTo {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             speaker.voiceTo = dir
         }
+#else
+        carrier = PhoneCarrier()
+#endif
         log("start \(options.relay == nil ? "phone" : "relay \(options.relay!.absoluteString)")")
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.beat() }
@@ -175,6 +175,7 @@ final class Client: ObservableObject {
             if nw_press(self.c, self.now, mic ? 1 : 0) != 0, nw_phase(self.c) == NW_LISTENING,
                let problem = self.recorder.start() {
                 self.log("microphone: \(problem)")
+                nw_record_failed(self.c, problem)
             }
             self.refresh()
         }
@@ -345,6 +346,7 @@ final class Client: ObservableObject {
     }
 
     private func log(_ line: String) {
+#if NEXUS_WATCH_TEST_OPTIONS && targetEnvironment(simulator)
         guard let url = options.log else { return }
         let stamped = String(format: "%.3f ", ProcessInfo.processInfo.systemUptime - started) + line + "\n"
         if let h = try? FileHandle(forWritingTo: url) {
@@ -354,6 +356,7 @@ final class Client: ObservableObject {
         } else {
             try? stamped.data(using: .utf8)!.write(to: url)
         }
+#endif
     }
 
 #if NEXUS_WATCH_TEST_OPTIONS && targetEnvironment(simulator)

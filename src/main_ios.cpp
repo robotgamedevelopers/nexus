@@ -234,6 +234,8 @@ void syncLockScreen(App& a) {
         } else if (lock.state() == LockState::Locked) {
             std::fprintf(stderr, "nexus: %s (reason %d)\n", before == LockState::Unlocked ? "locked" : "not unlocked",
                 int(lock.reason()));
+            a.host.secrets.lock();
+            a.host.signIn.lock();
         }
     }
     if (a.iosLock->frame()) {
@@ -772,8 +774,13 @@ int main(int argc, char** argv) {
     };
     PrAppOptions options = prAppOptionsDefault();
     options.windowModel = PrAppWindowModel_Single;
-    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .window = &window,
-        .lastWindow = PrStudioAppLastWindow_Stop, .event = appEvent, .context = &a};
+    const std::unique_ptr<PrCompressCodecSet, decltype(&prCompressCodecSetDestroy)> glyphCompress(
+        prCompressCodecSetCreateDefault(), prCompressCodecSetDestroy);
+    const std::unique_ptr<PrImageCodecSet, decltype(&prImageCodecSetDestroy)> glyphImages(
+        glyphCompress ? prImageCodecSetCreateDefault(glyphCompress.get()) : nullptr, prImageCodecSetDestroy);
+    PrStudioAppDesc desc{.fonts = a.fonts, .options = &options, .compress = glyphCompress.get(),
+        .images = glyphImages.get(), .window = &window, .lastWindow = PrStudioAppLastWindow_Stop,
+        .event = appEvent, .context = &a};
     const PrStatus status = prStudioAppRun(&desc);
     if (status != PrStatus_Ok)
         std::fprintf(stderr, "nexus: the window could not open or the run could not start (status %d)\n", int(status));

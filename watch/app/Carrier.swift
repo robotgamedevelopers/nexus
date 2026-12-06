@@ -46,6 +46,7 @@ final class PhoneCarrier: NSObject, Carrier, WCSessionDelegate {
     func session(_ s: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {}
 }
 
+#if NEXUS_WATCH_TEST_OPTIONS && targetEnvironment(simulator)
 final class LoopbackCarrier: Carrier {
     private let url: URL
     private let urlSession: URLSession
@@ -76,7 +77,6 @@ final class LoopbackCarrier: Carrier {
     }
 }
 
-#if NEXUS_WATCH_TEST_OPTIONS && targetEnvironment(simulator)
 // --canned-phone <file>: every frame is answered with the same phone frame, read from the file, with no relay or
 // server behind it: the screens with a server's state in them, for a look (a Debug build for the simulator only).
 final class CannedCarrier: Carrier {
