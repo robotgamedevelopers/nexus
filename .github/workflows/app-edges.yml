@@ -1,0 +1,97 @@
+# Engine layers A6 (app/jobs/) and A12 (app/edges/): per pull request and push on fleet nexus-pr runners,
+# each job in 2 minutes, warnings as errors, zero TLC per #966.
+name: app-edges
+
+on:
+  push:
+    branches: [v2, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-edges-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    name: app-edges (linux-${{ matrix.compiler }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            core
+            app/jobs
+            app/edges
+            .github
+      - name: Build app/jobs and app/edges (linux-${{ matrix.compiler }})
+        run: |
+          set -euo pipefail
+          cxx=$( [ "${{ matrix.compiler }}" = clang ] && echo clang++ || echo g++ )
+          jobs=$(sh .github/job-cores.sh)
+          cmake -DROOT="$PWD/app/edges" -DBUDGET=3000 -DROWS="" -P core/cmake/core_size.cmake
+          rm -rf "$RUNNER_TEMP/jobs-${{ matrix.compiler }}" "$RUNNER_TEMP/edges-${{ matrix.compiler }}"
+          cmake -S app/jobs -B "$RUNNER_TEMP/jobs-${{ matrix.compiler }}" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=OFF
+          cmake --build "$RUNNER_TEMP/jobs-${{ matrix.compiler }}" --parallel "$jobs"
+          cmake -S app/edges -B "$RUNNER_TEMP/edges-${{ matrix.compiler }}" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=OFF
+          cmake --build "$RUNNER_TEMP/edges-${{ matrix.compiler }}" --parallel "$jobs"
+      - name: Run app_jobs_test and app_edges_test
+        run: |
+          set -euo pipefail
+          jobs=$(sh .github/job-cores.sh)
+          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/jobs-${{ matrix.compiler }}" -j "$jobs" --output-on-failure
+          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/edges-${{ matrix.compiler }}" -j "$jobs" --output-on-failure
+
+  macos:
+    name: app-edges (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            core
+            app/jobs
+            app/edges
+            .github
+      - name: Build app/jobs and app/edges (macos universal)
+        run: |
+          set -euo pipefail
+          jobs=$(sh .github/job-cores.sh)
+          rm -rf "$RUNNER_TEMP/jobs-macos" "$RUNNER_TEMP/edges-macos"
+          cmake -S app/jobs -B "$RUNNER_TEMP/jobs-macos"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=OFF
+          cmake --build "$RUNNER_TEMP/jobs-macos" --parallel "$jobs"
+          cmake -S app/edges -B "$RUNNER_TEMP/edges-macos"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=OFF
+          cmake --build "$RUNNER_TEMP/edges-macos" --parallel "$jobs"
+      - name: Run app_jobs_test and app_edges_test
+        run: |
+          set -euo pipefail
+          jobs=$(sh .github/job-cores.sh)
+          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/jobs-macos" -j "$jobs" --output-on-failure
+          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/edges-macos" -j "$jobs" --output-on-failure
+
+  app-edges-everywhere:
+    needs: [linux, macos]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every target built and tested
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then echo "::error::an app-edges-everywhere job did not pass ($RESULTS)"; exit 1; fi
+          done
+          echo "app-edges-everywhere: every target passed ($RESULTS)"
