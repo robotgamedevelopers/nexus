@@ -413,6 +413,29 @@ Status decode_message(const void* data, std::size_t size, Message& out) {
 }
 
 Session::Session(Role role, Limits limits) : role_(role), limits_(limits) {}
+Session::Session(Session&& o) noexcept
+    : rx_buf_(std::move(o.rx_buf_)), role_(o.role_), limits_(o.limits_),
+      phase_(o.phase_.load()), has_peer_(o.has_peer_.load()),
+      hello_sent_(o.hello_sent_.load()), hello_reply_sent_(o.hello_reply_sent_.load()),
+      refusal_sent_(o.refusal_sent_.load()),
+      peer_side_(o.peer_side_.load()), peer_hello_(std::move(o.peer_hello_)),
+      hello_count_(o.hello_count_.load()), delivered_count_(o.delivered_count_.load()),
+      send_buf_(std::move(o.send_buf_)), recv_buf_(std::move(o.recv_buf_)),
+      decode_region_(std::move(o.decode_region_)) {}
+Session& Session::operator=(Session&& o) noexcept {
+    if (this != &o) {
+        rx_buf_ = std::move(o.rx_buf_);
+        role_ = o.role_; limits_ = o.limits_;
+        phase_.store(o.phase_.load()); has_peer_.store(o.has_peer_.load());
+        hello_sent_.store(o.hello_sent_.load()); hello_reply_sent_.store(o.hello_reply_sent_.load());
+        refusal_sent_.store(o.refusal_sent_.load());
+        peer_side_.store(o.peer_side_.load()); peer_hello_ = std::move(o.peer_hello_);
+        hello_count_.store(o.hello_count_.load()); delivered_count_.store(o.delivered_count_.load());
+        send_buf_ = std::move(o.send_buf_); recv_buf_ = std::move(o.recv_buf_);
+        decode_region_ = std::move(o.decode_region_);
+    }
+    return *this;
+}
 
 Status Session::check_limits() const {
     if (limits_.major == 0) return refuse(Code::invalid, "interface: core major version 0 is invalid");
@@ -423,23 +446,27 @@ Status Session::check_limits() const {
 
 Status Session::validate_send(const Message& m) const {
     if (Status s = check_limits(); !s.ok()) return s;
-    if (phase_ == Phase::closed) return refuse(Code::closed, "interface send: session is closed");
+    const Phase cur_phase = phase();
+    if (cur_phase == Phase::closed) return refuse(Code::closed, "interface send: session is closed");
     bool req = false, allow = false;
     handle_policy(m, req, allow);
     if (req && !m.handle.valid()) return refuse(Code::invalid, std::string("interface send: ") + kind_name(m.kind) + " needs a handle");
     if (!allow && m.handle.valid()) return refuse(Code::invalid, std::string("interface send: unexpected handle on ") + kind_name(m.kind));
     if (role_ == Role::core && m.kind == MessageKind::hello_reply && !m.hello_reply.accepted) {
-        if (refusal_sent_ || hello_reply_sent_ || (phase_ != Phase::awaiting_hello && phase_ != Phase::refused)) return refuse(Code::invalid, "interface send: unexpected hello refusal");
+        if (refusal_sent_.load(std::memory_order_acquire) || hello_reply_sent_.load(std::memory_order_acquire) ||
+            (cur_phase != Phase::awaiting_hello && cur_phase != Phase::refused)) {
+            return refuse(Code::invalid, "interface send: unexpected hello refusal");
+        }
         return Status{};
     }
-    if (phase_ == Phase::refused) return refuse(Code::invalid, "interface send: session refused");
+    if (cur_phase == Phase::refused) return refuse(Code::invalid, "interface send: session refused");
     if (role_ == Role::application && m.kind == MessageKind::hello) {
-        if (phase_ != Phase::awaiting_hello || hello_sent_) return refuse(Code::invalid, "interface send: duplicate hello");
+        if (cur_phase != Phase::awaiting_hello || hello_sent_.load(std::memory_order_acquire)) return refuse(Code::invalid, "interface send: duplicate hello");
         return Status{};
     }
-    if (phase_ != Phase::accepted && phase_ != Phase::ready) return refuse(Code::invalid, std::string("interface send: ") + kind_name(m.kind) + " before hello accepted");
+    if (cur_phase != Phase::accepted && cur_phase != Phase::ready) return refuse(Code::invalid, std::string("interface send: ") + kind_name(m.kind) + " before hello accepted");
     if (role_ == Role::core && m.kind == MessageKind::hello_reply) {
-        if (hello_reply_sent_) return refuse(Code::invalid, "interface send: duplicate hello_reply after handshake");
+        if (hello_reply_sent_.load(std::memory_order_acquire)) return refuse(Code::invalid, "interface send: duplicate hello_reply after handshake");
         return Status{};
     }
     auto blocks_rescue = [&](const Input& in) {
@@ -449,32 +476,33 @@ Status Session::validate_send(const Message& m) const {
                (in.modifiers & chord_mask) == (limits_.rescue.modifiers & chord_mask);
     };
     if (m.kind == MessageKind::input && blocks_rescue(m.input)) return refuse(Code::invalid, "interface send: rescue chord is never delivered to application window");
-    if (!has_peer_ || !direction_ok(role_, peer_side_, m.kind)) return refuse(Code::invalid, std::string("interface send: wrong role or side for ") + kind_name(m.kind));
+    if (!has_peer_.load(std::memory_order_acquire) || !direction_ok(role_, peer_side_.load(std::memory_order_acquire), m.kind)) return refuse(Code::invalid, std::string("interface send: wrong role or side for ") + kind_name(m.kind));
     return Status{};
 }
 
 Status Session::validate_recv(const Message& m) {
-    if (phase_ == Phase::refused) return refuse(Code::invalid, "interface recv: session already refused");
-    auto fail = [&](const Status& s) { phase_ = Phase::refused; return s; };
+    const Phase cur_phase = phase();
+    if (cur_phase == Phase::refused) return refuse(Code::invalid, "interface recv: session already refused");
+    auto fail = [&](const Status& s) { phase_.store(Phase::refused, std::memory_order_release); return s; };
     bool req = false, allow = false;
     handle_policy(m, req, allow);
     if ((req && !m.handle.valid()) || (!allow && m.handle.valid())) return fail(refuse(Code::invalid, std::string("interface recv: handle mismatch on ") + kind_name(m.kind)));
-    if (phase_ == Phase::awaiting_hello) {
+    if (cur_phase == Phase::awaiting_hello) {
         if (role_ == Role::core) {
             if (m.kind != MessageKind::hello) return fail(refuse(Code::invalid, std::string("interface recv: received ") + kind_name(m.kind) + " before hello was accepted"));
             if (m.hello.side != Side::server && m.hello.side != Side::window) return fail(refuse(Code::invalid, "interface recv: hello has unknown side"));
             if (Status s = check_version_pair("hello", m.hello.major, m.hello.min_minor, m.hello.minor, limits_.major, limits_.minor); !s.ok()) return fail(s);
             if (Status s = check_state_epochs("hello", m.hello.min_readable_state_epoch, m.hello.current_state_epoch); !s.ok()) return fail(s);
-            peer_side_ = m.hello.side;
+            peer_side_.store(m.hello.side, std::memory_order_release);
             peer_hello_ = m.hello;
-            has_peer_ = true;
+            has_peer_.store(true, std::memory_order_release);
         } else {
-            if (m.kind != MessageKind::hello_reply || !hello_sent_) return fail(refuse(Code::invalid, std::string("interface recv: expected hello_reply, got ") + kind_name(m.kind)));
+            if (m.kind != MessageKind::hello_reply || !hello_sent_.load(std::memory_order_acquire)) return fail(refuse(Code::invalid, std::string("interface recv: expected hello_reply, got ") + kind_name(m.kind)));
             if (!m.hello_reply.accepted) return fail(refuse(Code::invalid, m.hello_reply.reason.empty() ? "interface refused by core" : m.hello_reply.reason));
             if (Status s = check_version_pair("hello_reply", m.hello_reply.major, m.hello_reply.minor, m.hello_reply.minor, limits_.major, limits_.minor); !s.ok()) return fail(s);
         }
-        phase_ = Phase::accepted;
-        ++hello_count_;
+        phase_.store(Phase::accepted, std::memory_order_release);
+        hello_count_.fetch_add(1, std::memory_order_acq_rel);
         return Status{};
     }
     if (m.kind == MessageKind::hello || m.kind == MessageKind::hello_reply) return fail(refuse(Code::invalid, "interface recv: duplicate hello after handshake"));
@@ -485,9 +513,9 @@ Status Session::validate_recv(const Message& m) {
                (in.modifiers & chord_mask) == (limits_.rescue.modifiers & chord_mask);
     };
     if (m.kind == MessageKind::input && blocks_rescue(m.input)) return fail(refuse(Code::invalid, "interface recv: rescue chord stripped; application window may never receive it"));
-    if (!direction_ok(role_ == Role::core ? Role::application : Role::core, peer_side_, m.kind)) return fail(refuse(Code::invalid, std::string("interface recv: disallowed ") + kind_name(m.kind) + " for peer side"));
-    if (m.kind == MessageKind::ready) phase_ = Phase::ready;
-    ++delivered_count_;
+    if (!direction_ok(role_ == Role::core ? Role::application : Role::core, peer_side_.load(std::memory_order_acquire), m.kind)) return fail(refuse(Code::invalid, std::string("interface recv: disallowed ") + kind_name(m.kind) + " for peer side"));
+    if (m.kind == MessageKind::ready) phase_.store(Phase::ready, std::memory_order_release);
+    delivered_count_.fetch_add(1, std::memory_order_acq_rel);
     return Status{};
 }
 
@@ -497,21 +525,22 @@ Status Session::send(const Handle& connection, const Message& message) {
     std::uint8_t header[kHeaderBytes] = {kMagic0, kMagic1, static_cast<std::uint8_t>(message.handle.valid() ? kFlagHandle : 0), 0};
     write_u32(header + 4, static_cast<std::uint32_t>(send_buf_.size()));
     auto fail_transport = [&](const Status& s) {
-        phase_ = (s.code == Code::closed) ? Phase::closed : Phase::refused;
+        phase_.store((s.code == Code::closed) ? Phase::closed : Phase::refused, std::memory_order_release);
         return s;
     };
     if (Status s = write_all_timeout(connection, header, sizeof header, limits_.io_timeout_ms); !s.ok()) return fail_transport(s);
     if (Status s = write_all_timeout(connection, send_buf_.data(), send_buf_.size(), limits_.io_timeout_ms); !s.ok()) return fail_transport(s);
     if (message.handle.valid()) { if (Status s = send_handle(connection, message.handle.get()); !s.ok()) return fail_transport(s); }
     if (role_ == Role::application && message.kind == MessageKind::hello) {
-        hello_sent_ = has_peer_ = true;
-        peer_side_ = message.hello.side;
+        peer_side_.store(message.hello.side, std::memory_order_release);
         peer_hello_ = message.hello;
+        hello_sent_.store(true, std::memory_order_release);
+        has_peer_.store(true, std::memory_order_release);
     } else if (role_ == Role::application && message.kind == MessageKind::ready) {
-        phase_ = Phase::ready;
+        phase_.store(Phase::ready, std::memory_order_release);
     } else if (role_ == Role::core && message.kind == MessageKind::hello_reply) {
-        hello_reply_sent_ = true;
-        if (!message.hello_reply.accepted) refusal_sent_ = true;
+        hello_reply_sent_.store(true, std::memory_order_release);
+        if (!message.hello_reply.accepted) refusal_sent_.store(true, std::memory_order_release);
     }
     return Status{};
 }
@@ -520,60 +549,61 @@ Status Session::poll_recv(const Handle& connection, Message& out, bool& ready) {
     out = Message{};
     ready = false;
     if (Status s = check_limits(); !s.ok()) return s;
-    if (phase_ == Phase::closed) return refuse(Code::closed, "interface recv: session closed");
-    if (phase_ == Phase::refused) return refuse(Code::invalid, "interface recv: session refused");
+    const Phase rp = phase();
+    if (rp == Phase::closed) return refuse(Code::closed, "interface recv: session closed");
+    if (rp == Phase::refused) return refuse(Code::invalid, "interface recv: session refused");
     Status hs = pump_bytes(connection, rx_buf_, kHeaderBytes, 0, "interface frame header");
     if (hs.code == Code::busy) return Status{};
     if (!hs.ok()) {
-        phase_ = (hs.code == Code::closed && hs.what.find(": closed") != std::string::npos) ? Phase::closed : Phase::refused;
+        phase_.store((hs.code == Code::closed && hs.what.find(": closed") != std::string::npos) ? Phase::closed : Phase::refused, std::memory_order_release);
         return hs;
     }
     const std::uint8_t* header = rx_buf_.data();
     if (header[0] != kMagic0 || header[1] != kMagic1 || (header[2] & ~kFlagHandle) != 0 || header[3] != 0) {
-        phase_ = Phase::refused;
+        phase_.store(Phase::refused, std::memory_order_release);
         return refuse(Code::invalid, "interface recv: corrupt binary frame header");
     }
     const std::uint32_t len = read_u32(header + 4);
-    if (len == 0) { phase_ = Phase::refused; return refuse(Code::invalid, "interface recv: zero-length frame"); }
+    if (len == 0) { phase_.store(Phase::refused, std::memory_order_release); return refuse(Code::invalid, "interface recv: zero-length frame"); }
     if (len > limits_.max_frame_bytes) {
-        phase_ = Phase::refused;
+        phase_.store(Phase::refused, std::memory_order_release);
         return refuse(Code::too_long, "interface recv: frame size " + std::to_string(len) + " exceeds limit " + std::to_string(limits_.max_frame_bytes));
     }
     Status bs = pump_bytes(connection, rx_buf_, kHeaderBytes + len, 0, "interface frame body");
     if (bs.code == Code::busy) return Status{};
-    if (!bs.ok()) { phase_ = Phase::refused; return bs; }
+    if (!bs.ok()) { phase_.store(Phase::refused, std::memory_order_release); return bs; }
 
     Message decoded;
-    if (Status ds = decode_packet_into(rx_buf_.data() + kHeaderBytes, len, decode_region_, decoded); !ds.ok()) { phase_ = Phase::refused; return ds; }
+    if (Status ds = decode_packet_into(rx_buf_.data() + kHeaderBytes, len, decode_region_, decoded); !ds.ok()) { phase_.store(Phase::refused, std::memory_order_release); return ds; }
     const bool has_handle_flag = (rx_buf_[2] & kFlagHandle) != 0;
     rx_buf_.clear();
 
     // Validate phase, direction, and handle policy BEFORE reading any handle off the pipe ([C-02]).
     bool h_req = false, h_allow = false;
     handle_policy(decoded, h_req, h_allow);
-    if (phase_ == Phase::awaiting_hello) {
+    if (phase() == Phase::awaiting_hello) {
         if (has_handle_flag ||
             (role_ == Role::core && decoded.kind != MessageKind::hello) ||
             (role_ == Role::application && decoded.kind != MessageKind::hello_reply)) {
-            phase_ = Phase::refused;
+            phase_.store(Phase::refused, std::memory_order_release);
             return refuse(Code::invalid, std::string("interface recv: unexpected ") + kind_name(decoded.kind) +
                                              (has_handle_flag ? " with handle" : "") + " before handshake");
         }
     } else {
         const Role sender_role = (role_ == Role::core) ? Role::application : Role::core;
-        if (!direction_ok(sender_role, peer_side_, decoded.kind)) {
-            phase_ = Phase::refused;
+        if (!direction_ok(sender_role, peer_side_.load(std::memory_order_acquire), decoded.kind)) {
+            phase_.store(Phase::refused, std::memory_order_release);
             return refuse(Code::invalid, std::string("interface recv: disallowed ") + kind_name(decoded.kind) + " for peer side");
         }
         if ((h_req && !has_handle_flag) || (!h_allow && has_handle_flag)) {
-            phase_ = Phase::refused;
+            phase_.store(Phase::refused, std::memory_order_release);
             return refuse(Code::invalid, std::string("interface recv: handle mismatch on ") + kind_name(decoded.kind));
         }
     }
 
     Handle attached;
     if (has_handle_flag) {
-        if (Status hrs = recv_handle(connection, attached); !hrs.ok()) { phase_ = Phase::refused; return hrs; }
+        if (Status hrs = recv_handle(connection, attached); !hrs.ok()) { phase_.store(Phase::refused, std::memory_order_release); return hrs; }
     }
     decoded.handle = std::move(attached);
     if (Status vs = validate_recv(decoded); !vs.ok()) return vs;
@@ -593,7 +623,7 @@ Status Session::recv(const Handle& connection, Message& out) {
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - start).count();
         if (lim_ms == 0 || (lim_ms > 0 && elapsed >= lim_ms)) {
-            phase_ = Phase::refused;
+            phase_.store(Phase::refused, std::memory_order_release);
             return refuse(Code::busy, "interface recv: timed out waiting for complete frame");
         }
         const int wait_ms = lim_ms < 0 ? -1 : static_cast<int>(std::max<std::int64_t>(1, lim_ms - elapsed));
@@ -603,9 +633,9 @@ Status Session::recv(const Handle& connection, Message& out) {
         Status ps = pump_bytes(connection, rx_buf_, need, wait_ms, "interface frame");
         if (!ps.ok()) {
             if (ps.code != Code::busy) {
-                phase_ = (ps.code == Code::closed && ps.what.find(": closed") != std::string::npos) ? Phase::closed : Phase::refused;
+                phase_.store((ps.code == Code::closed && ps.what.find(": closed") != std::string::npos) ? Phase::closed : Phase::refused, std::memory_order_release);
             } else {
-                phase_ = Phase::refused;
+                phase_.store(Phase::refused, std::memory_order_release);
             }
             return ps;
         }
@@ -616,14 +646,15 @@ Status Session::accept_hello(const Handle& connection, Hello& out_hello) {
     out_hello = Hello{};
     if (role_ != Role::core) return refuse(Code::invalid, "accept_hello: requires core role");
     if (Status s = check_limits(); !s.ok()) return s;
-    if (phase_ == Phase::closed) return refuse(Code::closed, "accept_hello: session closed");
-    if (phase_ != Phase::awaiting_hello) {
+    const Phase ap = phase();
+    if (ap == Phase::closed) return refuse(Code::closed, "accept_hello: session closed");
+    if (ap != Phase::awaiting_hello) {
         return refuse(Code::invalid, "accept_hello: duplicate hello or session already past handshake");
     }
     Message msg;
     Status s = recv(connection, msg);
     if (!s.ok()) {
-        if (phase_ == Phase::refused && !refusal_sent_ && s.code == Code::invalid) {
+        if (phase() == Phase::refused && !refusal_sent_.load(std::memory_order_acquire) && s.code == Code::invalid) {
             Message reply;
             reply.kind = MessageKind::hello_reply;
             reply.hello_reply = {false, limits_.major, limits_.minor, s.what};

@@ -46,6 +46,8 @@ target_link_libraries(core_local_test PRIVATE Threads::Threads)
 target_link_libraries(core_record_test PRIVATE Threads::Threads)
 target_link_libraries(core_platform_torture_test PRIVATE Threads::Threads)
 target_link_libraries(core_link_test PRIVATE Threads::Threads)
+core_test(core_io_tsan_torture_test io_tsan_torture_test.cpp functional)
+target_link_libraries(core_io_tsan_torture_test PRIVATE nexus_core_held nexus_core_interface Threads::Threads)
 
 add_library(core_bearssl_abi_check STATIC bearssl_abi_check.c)
 target_include_directories(core_bearssl_abi_check PRIVATE

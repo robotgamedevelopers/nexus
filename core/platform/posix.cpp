@@ -77,12 +77,15 @@ Code code_for(int err) {
     }
 }
 
+[[maybe_unused]] inline std::string pick_err_msg(int rc, const char* buf, int err) { return rc == 0 ? std::string(buf) : ("errno " + std::to_string(err)); }
+[[maybe_unused]] inline std::string pick_err_msg(const char* msg, const char*, int) { return msg != nullptr ? std::string(msg) : std::string(); }
 Status refuse(Code code, int err, const std::string& what) {
-    Status s;
-    s.code = code;
-    s.os_error = err;
-    s.what = err != 0 ? what + ": " + std::strerror(err) : what;
-    return s;
+    char buf[128] = {};
+    std::string msg = err != 0 ? pick_err_msg(::strerror_r(err, buf, sizeof buf), buf, err) : std::string();
+    return Status{code, err, err != 0 ? what + ": " + msg : what};
+}
+int open_eintr(const char* path, int flags, mode_t mode = 0) {
+    int fd; while ((fd = ::open(path, flags, mode)) < 0 && errno == EINTR) {} return fd;
 }
 
 Status from_errno(const std::string& what) {
@@ -97,13 +100,9 @@ void set_cloexec(int fd) { ::fcntl(fd, F_SETFD, FD_CLOEXEC); }
 // fsync, and on Apple F_FULLFSYNC, which asks the drive to empty its own cache (fsync there does not).
 int sync_fd(int fd) {
 #if defined(__APPLE__)
-    int r;
-    while ((r = ::fcntl(fd, F_FULLFSYNC)) != 0 && errno == EINTR) {}
-    if (r == 0) return 0;
+    for (;;) { if (::fcntl(fd, F_FULLFSYNC) == 0) return 0; if (errno != EINTR) break; }
 #endif
-    int f;
-    while ((f = ::fsync(fd)) != 0 && errno == EINTR) {}
-    return f;
+    for (;;) { if (::fsync(fd) == 0) return 0; if (errno != EINTR) return -1; }
 }
 
 std::string directory_of(const std::string& path) {
@@ -140,17 +139,19 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
 
     const mode_t mode = executable ? 0700 : 0600;
     ::unlink(temp.c_str());
-    int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+    int fd = open_eintr(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
     if (fd < 0 && (errno == EEXIST || errno == EISDIR)) {
         struct stat lst{};
         if (::lstat(temp.c_str(), &lst) == 0 && S_ISDIR(lst.st_mode) && ::rmdir(temp.c_str()) == 0) {
-            fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+            fd = open_eintr(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
         }
     }
     if (fd < 0) return from_errno(call + ": open " + temp);
     Handle file(fd);
     // A leftover temporary keeps the mode it was made with; the replace gives the one asked for.
-    if (::fchmod(fd, mode) != 0) {
+    int chmod_rc;
+    while ((chmod_rc = ::fchmod(fd, mode)) != 0 && errno == EINTR) {}
+    if (chmod_rc != 0) {
         Status s = from_errno(call + ": fchmod " + temp);
         file.reset();
         ::unlink(temp.c_str());
@@ -172,6 +173,7 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
             if (errno == EINTR) continue;
             return give_up("write " + temp);
         }
+        if (n == 0) return give_up("write " + temp);
         done += static_cast<std::size_t>(n);
     }
     if (reached(write_temp)) return stopped(write_temp);
@@ -191,7 +193,7 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     if (reached(rename_temp)) return stopped(rename_temp);
     // The rename is in the directory; until the directory is flushed a power loss can undo it.
     const std::string dir = directory_of(path);
-    int dfd = ::open(dir.c_str(), O_RDONLY | O_CLOEXEC);
+    int dfd = open_eintr(dir.c_str(), O_RDONLY | O_CLOEXEC);
     if (dfd < 0) return from_errno(call + ": open directory " + dir);
     Handle directory(dfd);
     if (sync_fd(dfd) != 0) return from_errno(call + ": fsync directory " + dir);
@@ -216,7 +218,7 @@ Status durable_make_directory(const std::string& path) {
     }
     // Found or made, the parent is flushed: one that died between its mkdir and this flush left the entry in memory only.
     const std::string parent = directory_of(trimmed);
-    int dfd = ::open(parent.c_str(), O_RDONLY | O_CLOEXEC);
+    int dfd = open_eintr(parent.c_str(), O_RDONLY | O_CLOEXEC);
     if (dfd < 0) return from_errno(call + ": open directory " + parent);
     Handle directory(dfd);
     if (sync_fd(dfd) != 0) return from_errno(call + ": fsync directory " + parent);
@@ -226,7 +228,7 @@ Status durable_make_directory(const std::string& path) {
 Status read_file(const std::string& path, std::size_t limit, std::string& out) {
     const std::string call = "read_file " + path;
     if (path.empty() || has_nul(path)) return refuse(Code::invalid, 0, call + ": not a file path");
-    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    int fd = open_eintr(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return from_errno(call);
     Handle file(fd);
     struct stat st;
@@ -241,7 +243,7 @@ Status read_file(const std::string& path, std::size_t limit, std::string& out) {
             return from_errno(call + ": read");
         }
         if (n == 0) break;
-        if (bytes.size() + static_cast<std::size_t>(n) > limit) {
+        if (static_cast<std::size_t>(n) > limit - bytes.size()) {
             return refuse(Code::too_long, 0, call + ": larger than " + std::to_string(limit) + " bytes");
         }
         bytes.append(buffer, static_cast<std::size_t>(n));
@@ -516,22 +518,27 @@ Status open_spare_handle(Handle& out) {
 Status Lock::try_acquire(const std::string& path, Lock& out) {
     const std::string call = "lock " + path;
     if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
-    int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    int fd = open_eintr(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0) return from_errno(call);
     Handle file(fd);
-    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    int flk;
+    while ((flk = ::flock(fd, LOCK_EX | LOCK_NB)) != 0 && errno == EINTR) {}
+    if (flk != 0) {
         int err = errno;
         if (err != EWOULDBLOCK && err != EAGAIN) return refuse(code_for(err), err, call + ": flock");
         char holder[32] = {};
-        ssize_t n = ::pread(fd, holder, sizeof holder - 1, 0);
+        ssize_t n;
+        while ((n = ::pread(fd, holder, sizeof holder - 1, 0)) < 0 && errno == EINTR) {}
         std::string who = n > 0 ? std::string(holder, static_cast<std::size_t>(n)) : std::string();
         who.erase(std::remove(who.begin(), who.end(), '\n'), who.end());
         return refuse(Code::busy, 0, call + ": held" + (who.empty() ? std::string() : " by process " + who));
     }
     const std::string pid = std::to_string(::getpid()) + "\n";
-    if (::ftruncate(fd, 0) != 0) return from_errno(call + ": write the holder's process id");
-    if (::pwrite(fd, pid.data(), pid.size(), 0) != static_cast<ssize_t>(pid.size()) &&
-        errno != ENOSPC && errno != EDQUOT) {
+    int trc;
+    while ((trc = ::ftruncate(fd, 0)) != 0 && errno == EINTR) {}
+    ssize_t pw;
+    while ((pw = ::pwrite(fd, pid.data(), pid.size(), 0)) < 0 && errno == EINTR) {}
+    if (trc != 0 || (pw != static_cast<ssize_t>(pid.size()) && errno != ENOSPC && errno != EDQUOT)) {
         return from_errno(call + ": write the holder's process id");
     }
     out.release();
@@ -1134,17 +1141,73 @@ Status local_pair(Handle& a, Handle& b) {
     return Status{};
 }
 
+namespace {
+
+Status recv_with_cmsg(const char* op, int fd, void* data, std::size_t capacity, std::size_t& got,
+                      std::vector<Handle>& handles, bool& truncated, int extra_flags = 0) {
+    got = 0; handles.clear(); truncated = false;
+    iovec io{data, capacity};
+    union { cmsghdr align; char bytes[CMSG_SPACE(sizeof(int) * 512)]; } control{};
+    msghdr message{};
+    message.msg_iov = &io; message.msg_iovlen = 1;
+    message.msg_control = control.bytes;
+#if defined(MSG_CMSG_CLOEXEC)
+    const int flags = MSG_CMSG_CLOEXEC | extra_flags;
+#else
+    const int flags = extra_flags;
+#endif
+    for (;;) {
+        std::memset(control.bytes, 0, sizeof(cmsghdr));
+        message.msg_controllen = sizeof control.bytes; message.msg_flags = 0;
+        ssize_t n = ::recvmsg(fd, &message, flags);
+        if (n < 0 && errno == ENOTSOCK) {
+            while ((n = ::read(fd, data, capacity)) < 0 && errno == EINTR) {}
+            if (n < 0) return errno == ECONNRESET ? Status{} : from_errno(op);
+            got = static_cast<std::size_t>(n); return Status{};
+        }
+        if (n >= 0) { got = static_cast<std::size_t>(n); break; }
+        if (errno == ECONNRESET) return Status{};
+        if (errno != EINTR) return from_errno(op);
+    }
+    truncated = (message.msg_flags & MSG_CTRUNC) != 0;
+    const auto* ctrl_begin = reinterpret_cast<const unsigned char*>(message.msg_control);
+    const auto* ctrl_end = ctrl_begin + static_cast<std::size_t>(message.msg_controllen);
+    for (cmsghdr* h = CMSG_FIRSTHDR(&message); h != nullptr; h = CMSG_NXTHDR(&message, h)) {
+        const auto* hdr_ptr = reinterpret_cast<const unsigned char*>(h);
+        if (hdr_ptr < ctrl_begin || static_cast<std::size_t>(ctrl_end - hdr_ptr) < CMSG_LEN(0)) { truncated = true; break; }
+        const bool overflows_buf = h->cmsg_len > static_cast<std::size_t>(ctrl_end - hdr_ptr);
+        if (h->cmsg_level == SOL_SOCKET && h->cmsg_type == SCM_RIGHTS) {
+            const auto* data_ptr = CMSG_DATA(h);
+            if (h->cmsg_len < CMSG_LEN(0) || data_ptr > ctrl_end) { truncated = true; break; }
+            const std::size_t avail = static_cast<std::size_t>(ctrl_end - data_ptr);
+            const std::size_t claimed = static_cast<std::size_t>(h->cmsg_len) - CMSG_LEN(0);
+            if (claimed > avail) truncated = true;
+            for (std::size_t i = 0; i < std::min(avail, claimed) / sizeof(int); ++i) {
+                int rfd = -1; std::memcpy(&rfd, data_ptr + i * sizeof(int), sizeof rfd);
+                if (rfd >= 0) { set_cloexec(rfd); handles.emplace_back(rfd); }
+            }
+        }
+        if (overflows_buf) { truncated = true; break; }
+    }
+    return Status{};
+}
+
+}  // namespace
+
 Status write_all(const Handle& connection, const void* data, std::size_t size) {
+    if (!connection.valid()) return refuse(Code::closed, 0, "write: closed");
+    if (size > 0 && data == nullptr) return refuse(Code::invalid, 0, "write: null data");
     const char* bytes = static_cast<const char*>(data);
     std::size_t done = 0;
     while (done < size) {
-        ssize_t n = ::send(static_cast<int>(connection.get()), bytes + done, size - done, send_flags);
-        if (n < 0 && errno == ENOTSOCK) n = ::write(static_cast<int>(connection.get()), bytes + done, size - done);
+        const std::size_t chunk = std::min<std::size_t>(size - done, 1u << 30);
+        ssize_t n = ::send(static_cast<int>(connection.get()), bytes + done, chunk, send_flags);
+        if (n < 0 && errno == ENOTSOCK) n = ::write(static_cast<int>(connection.get()), bytes + done, chunk);
         if (n < 0) {
             if (errno == EINTR) continue;
             return from_errno("write");
         }
-        if (n == 0) return refuse(Code::closed, 0, "write: zero progress");
+        if (n == 0) return refuse(Code::closed, 0, "write: zero bytes written");
         done += static_cast<std::size_t>(n);
     }
     return Status{};
@@ -1152,15 +1215,18 @@ Status write_all(const Handle& connection, const void* data, std::size_t size) {
 
 Status read_some(const Handle& connection, void* data, std::size_t capacity, std::size_t& got) {
     got = 0;
-    for (;;) {
-        ssize_t n = ::recv(static_cast<int>(connection.get()), data, capacity, 0);
-        if (n < 0 && errno == ENOTSOCK) n = ::read(static_cast<int>(connection.get()), data, capacity);
-        if (n >= 0) {
-            got = static_cast<std::size_t>(n);
-            return Status{};
-        }
-        if (errno != EINTR) return from_errno("read");
+    if (!connection.valid()) return refuse(Code::closed, 0, "read: closed");
+    if (capacity == 0 || data == nullptr) return refuse(Code::invalid, 0, "read: invalid buffer");
+    const std::size_t cap = std::min<std::size_t>(capacity, 1u << 30);
+    std::vector<Handle> unexpected;
+    bool truncated = false;
+    Status s = recv_with_cmsg("read", static_cast<int>(connection.get()), data, cap, got, unexpected, truncated);
+    if (!s.ok()) return s;
+    if (!unexpected.empty() || truncated) {
+        got = 0;
+        return refuse(Code::invalid, 0, "read: unexpected ancillary descriptors (closed)");
     }
+    return Status{};
 }
 
 Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms) {
@@ -1202,6 +1268,9 @@ Status write_all_timeout(const Handle& connection, const void* data, std::size_t
 Status read_some_timeout(const Handle& connection, void* data, std::size_t capacity, int timeout_ms, std::size_t& got) {
     if (timeout_ms < 0) return read_some(connection, data, capacity, got);
     got = 0;
+    if (!connection.valid()) return refuse(Code::closed, 0, "read: closed");
+    if (capacity == 0 || data == nullptr) return refuse(Code::invalid, 0, "read: invalid buffer");
+    const std::size_t cap = std::min<std::size_t>(capacity, 1u << 30);
     const int fd = static_cast<int>(connection.get());
     const auto start = std::chrono::steady_clock::now();
     for (;;) {
@@ -1215,37 +1284,35 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
             return from_errno("read: poll");
         }
         if (pr == 0) return refuse(Code::busy, EAGAIN, "read: timed out");
-        ssize_t n = ::recv(fd, data, capacity, MSG_DONTWAIT);
-        if (n < 0 && errno == ENOTSOCK) n = ::read(fd, data, capacity);
-        if (n >= 0) {
-            got = static_cast<std::size_t>(n);
-            return Status{};
-        }
-        if (errno == EINTR) continue;
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (timeout_ms == 0 || elapsed >= timeout_ms) return refuse(Code::busy, errno, "read: timed out");
+        std::vector<Handle> unexpected;
+        bool truncated = false;
+        Status s = recv_with_cmsg("read", fd, data, cap, got, unexpected, truncated, MSG_DONTWAIT);
+        if (s.code == Code::busy) {
+            if (timeout_ms == 0 || elapsed >= timeout_ms) return refuse(Code::busy, s.os_error, "read: timed out");
             continue;
         }
-        return from_errno("read");
+        if (!s.ok()) return s;
+        if (!unexpected.empty() || truncated) {
+            got = 0;
+            return refuse(Code::invalid, 0, "read: unexpected ancillary descriptors (closed)");
+        }
+        return Status{};
     }
 }
 
 // One byte of data carries one descriptor in an SCM_RIGHTS message.
 Status send_handle(const Handle& connection, native_handle handle) {
+    if (!connection.valid()) return refuse(Code::closed, 0, "send_handle: closed");
     if (handle < 0 || handle > INT_MAX || ::fcntl(static_cast<int>(handle), F_GETFD) < 0) {
         return refuse(Code::invalid, 0, "send_handle: not an open descriptor");
     }
     char byte = 'H';
-    iovec io;
-    io.iov_base = &byte;
-    io.iov_len = 1;
+    iovec io{&byte, 1};
     union {
         cmsghdr align;
         char bytes[CMSG_SPACE(sizeof(int))];
-    } control;
-    std::memset(&control, 0, sizeof control);
-    msghdr message;
-    std::memset(&message, 0, sizeof message);
+    } control{};
+    msghdr message{};
     message.msg_iov = &io;
     message.msg_iovlen = 1;
     message.msg_control = control.bytes;
@@ -1265,56 +1332,20 @@ Status send_handle(const Handle& connection, native_handle handle) {
 }
 
 Status recv_handle(const Handle& connection, Handle& out) {
+    out.reset();
+    if (!connection.valid()) return refuse(Code::closed, 0, "recv_handle: closed");
     char byte = 0;
-    iovec io;
-    io.iov_base = &byte;
-    io.iov_len = 1;
-    // Room for more than one, so a message that carries several is read whole and every descriptor in it closed.
-    union {
-        cmsghdr align;
-        char bytes[CMSG_SPACE(sizeof(int) * 8)];
-    } control;
-    std::memset(&control, 0, sizeof control);
-    msghdr message;
-    std::memset(&message, 0, sizeof message);
-    message.msg_iov = &io;
-    message.msg_iovlen = 1;
-    message.msg_control = control.bytes;
-    message.msg_controllen = sizeof control.bytes;
-#if defined(MSG_CMSG_CLOEXEC)
-    const int flags = MSG_CMSG_CLOEXEC;
-#else
-    const int flags = 0;
-#endif
-    ssize_t n;
-    while ((n = ::recvmsg(static_cast<int>(connection.get()), &message, flags)) < 0 && errno == EINTR) {
-    }
-    if (n < 0) return from_errno("recv_handle");
-    Handle first;
-    std::size_t received_count = 0;
-    for (cmsghdr* h = CMSG_FIRSTHDR(&message); h != nullptr; h = CMSG_NXTHDR(&message, h)) {
-        if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) continue;
-        if (h->cmsg_len < CMSG_LEN(0)) continue;
-        std::size_t count = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-        for (std::size_t i = 0; i < count; ++i) {
-            int fd = -1;
-            std::memcpy(&fd, CMSG_DATA(h) + i * sizeof(int), sizeof fd);
-            if (fd < 0) continue;
-            set_cloexec(fd);
-            if (received_count == 0) {
-                first.reset(fd);
-            } else {
-                Handle extra(fd);
-            }
-            ++received_count;
-        }
-    }
-    if (n == 0 && received_count == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
-    if ((message.msg_flags & MSG_CTRUNC) != 0 || received_count != 1 || byte != 'H') {
-        return refuse(Code::invalid, 0, "recv_handle: the message carried " + std::to_string(received_count) +
+    std::size_t n = 0;
+    std::vector<Handle> received;
+    bool truncated = false;
+    Status s = recv_with_cmsg("recv_handle", static_cast<int>(connection.get()), &byte, 1, n, received, truncated);
+    if (!s.ok()) return s;
+    if (n == 0 && received.empty()) return refuse(Code::closed, 0, "recv_handle: the other end closed");
+    if (truncated || received.size() != 1 || byte != 'H') {
+        return refuse(Code::invalid, 0, "recv_handle: the message carried " + std::to_string(received.size()) +
                                             " descriptors, not one (every one closed)");
     }
-    out = std::move(first);
+    out = std::move(received[0]);
     return Status{};
 }
 

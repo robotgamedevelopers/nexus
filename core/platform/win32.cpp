@@ -307,7 +307,7 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     while (done < size) {
         DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(size - done, 1u << 30));
         DWORD wrote = 0;
-        if (!WriteFile(as_handle(file.get()), bytes + done, chunk, &wrote, nullptr)) return give_up("write " + temp);
+        if (!WriteFile(as_handle(file.get()), bytes + done, chunk, &wrote, nullptr) || wrote == 0) return give_up("write " + temp);
         done += wrote;
     }
     if (reached(write_temp)) return stopped(write_temp);
@@ -1276,6 +1276,8 @@ Status local_pair(Handle& a, Handle& b) {
 }
 
 Status write_all(const Handle& connection, const void* data, std::size_t size) {
+    if (!connection.valid()) return refuse(Code::closed, 0, "write: closed");
+    if (size > 0 && data == nullptr) return refuse(Code::invalid, 0, "write: null data");
     const char* bytes = static_cast<const char*>(data);
     HANDLE h = as_handle(connection.get());
     const bool async = internal::is_overlapped(h);
@@ -1286,7 +1288,7 @@ Status write_all(const Handle& connection, const void* data, std::size_t size) {
         BOOL ok = async ? (overlapped(h, [&](OVERLAPPED* o) { return WriteFile(h, bytes + done, chunk, nullptr, o) != FALSE; }, wrote) ? TRUE : FALSE)
                         : WriteFile(h, bytes + done, chunk, &wrote, nullptr);
         if (!ok) return from_last("write");
-        if (wrote == 0) return refuse(Code::os, 0, "write: zero progress");
+        if (wrote == 0) return refuse(Code::closed, 0, "write: zero bytes written");
         done += wrote;
     }
     return Status{};

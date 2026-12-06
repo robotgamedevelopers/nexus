@@ -286,6 +286,11 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     }
     while (why.empty() && !seen) {
         bool done = false;
+        const std::int64_t now_ms = clock.now_ms();
+        const bool timed_out = options.deadline_ms <= 0 ||
+            (now_ms >= start_ms &&
+             (static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start_ms)) >=
+                 static_cast<std::uint64_t>(options.deadline_ms));
         bool current_good_now = false;
         if (!(s = probe_good(root, current, current_good_now)).ok()) return s;
         if (current_good_now) {
@@ -296,7 +301,7 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         } else if (done) {
             why = "it ended (" + describe(ended) + ") before its first-start-good mark";
             if (report(Step::ended, current)) return stopped(Step::ended);
-        } else if (clock.now_ms() - start_ms >= options.deadline_ms) {
+        } else if (timed_out) {
             // Killed and reaped before it is judged: a build refused while it still runs could mark itself good.
             if (!(s = process.kill_group()).ok() || !(s = process.wait(ended)).ok()) return s;
             why = "no first-start-good mark within " + std::to_string(options.deadline_ms) + " ms";

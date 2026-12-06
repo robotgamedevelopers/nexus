@@ -1,11 +1,23 @@
 // nexus core, layer 7: paired (app server, app window) swap state machine and survival recovery.
 #include "supervisor/supervisor.h"
+#include <limits>
 
 #include "interface/interface.h"
 
 namespace nexus::core::supervisor {
 
 namespace {
+
+std::int64_t saturating_add(std::int64_t a, std::int64_t b) {
+    if (b > 0 && a > std::numeric_limits<std::int64_t>::max() - b) return std::numeric_limits<std::int64_t>::max();
+    if (b < 0 && a < std::numeric_limits<std::int64_t>::min() - b) return std::numeric_limits<std::int64_t>::min();
+    return a + b;
+}
+
+bool elapsed_at_least(std::int64_t now, std::int64_t since, std::int64_t threshold) {
+    if (threshold <= 0) return true;
+    return now >= since && (static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(since)) >= static_cast<std::uint64_t>(threshold);
+}
 
 Status refuse(Code code, const std::string& what) {
     Status s;
@@ -108,10 +120,9 @@ void Supervisor::emit(Step s, const std::string& id, bool flag, const std::strin
 }
 
 void Supervisor::record_lg_crash(std::int64_t now) {
-    const std::int64_t cutoff = now - options_.crash_loop_window_ms;
     std::vector<std::int64_t> kept;
     for (std::int64_t ts : lg_crash_times_) {
-        if (ts >= cutoff) kept.push_back(ts);
+        if (!elapsed_at_least(now, ts, options_.crash_loop_window_ms)) kept.push_back(ts);
     }
     kept.push_back(now);
     lg_crash_times_ = std::move(kept);
@@ -653,7 +664,7 @@ Status Supervisor::step() {
                 if (options_.headless) perform_frame_switch(now);
                 return Status{};
             }
-            if (now - check_.started_ms >= options_.check_timeout_ms) {
+            if (elapsed_at_least(now, check_.started_ms, options_.check_timeout_ms)) {
                 std::string missing;
                 if (!check_.server_hello || !check_.window_hello) missing += " hello";
                 if (!check_.self_check_ok) missing += " self_check";
@@ -741,8 +752,8 @@ Status Supervisor::step() {
                 }
             }
 
-            const bool srv_stalled = (now - cand_srv_hb_ms_) >= options_.heartbeat_timeout_ms;
-            const bool win_stalled = (now - cand_win_hb_ms_) >= options_.heartbeat_timeout_ms;
+            const bool srv_stalled = elapsed_at_least(now, cand_srv_hb_ms_, options_.heartbeat_timeout_ms);
+            const bool win_stalled = elapsed_at_least(now, cand_win_hb_ms_, options_.heartbeat_timeout_ms);
             if (srv_stalled || win_stalled) {
                 const std::string failed_id = cand_id_;
                 const std::string who = (srv_stalled && win_stalled) ? "server+window"
@@ -834,10 +845,10 @@ Status Supervisor::step() {
                 }
             }
             if (!lg_died && options_.monitor_running_heartbeats && lg_pair_ != 0) {
-                if ((now - lg_srv_hb_ms_) >= options_.heartbeat_timeout_ms) {
+                if (elapsed_at_least(now, lg_srv_hb_ms_, options_.heartbeat_timeout_ms)) {
                     lg_died = true;
                     death_why = "last_good server heartbeat stalled";
-                } else if ((now - lg_win_hb_ms_) >= options_.heartbeat_timeout_ms) {
+                } else if (elapsed_at_least(now, lg_win_hb_ms_, options_.heartbeat_timeout_ms)) {
                     lg_died = true;
                     death_why = "last_good window heartbeat stalled";
                 }
@@ -893,7 +904,7 @@ Status Supervisor::step() {
                 if (options_.headless) perform_restart_present(now);
                 return Status{};
             }
-            if (now - check_.started_ms >= options_.check_timeout_ms) {
+            if (elapsed_at_least(now, check_.started_ms, options_.check_timeout_ms)) {
                 fail_restart_last_good("last_good timed out during startup check", now);
             }
             return Status{};

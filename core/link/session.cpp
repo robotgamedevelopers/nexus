@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 #include "link/link.h"
 
@@ -54,7 +55,7 @@ Status Session::write_channel(ChannelId id, const void* data, std::size_t size) 
     if (!data && size > 0) return Status{Code::invalid, 0, "null data"};
     if (size == 0) return Status{};
     std::size_t pend = buf_rem(ch.tx_buf, ch.tx_buf_head);
-    if (pend + size > opts_.tx_queue_limit) return Status{Code::busy, 0, "tx queue full"};
+    if (size > opts_.tx_queue_limit || pend > opts_.tx_queue_limit - size) return Status{Code::busy, 0, "tx queue full"};
     bool idle = !has_pending_tx();
     if (ch.tx_buf_head > 0 && ch.tx_buf.size() + size > ch.tx_buf.capacity()) compact_buf(ch.tx_buf, ch.tx_buf_head);
     const auto* bytes = static_cast<const std::uint8_t*>(data);
@@ -208,12 +209,13 @@ Status Session::apply_diff(const WireDiff& diff) {
         if (it == channels_.end() || chunk.data.empty() || chunk.data.size() > opts_.rx_window_bytes) continue;
         Channel& ch = it->second;
         std::uint64_t end = chunk.offset + chunk.data.size();
-        if (end < chunk.offset || end > ch.rx_contiguous + opts_.rx_window_bytes) continue;
+        if (end < chunk.offset) continue;
         if (end <= ch.rx_contiguous) { ch.ack_dirty = true; continue; }
+        if (end - ch.rx_contiguous > opts_.rx_window_bytes) continue;
         auto append_slice = [&](std::uint64_t off, const std::vector<std::uint8_t>& buf) -> std::size_t {
             std::size_t skip = static_cast<std::size_t>(ch.rx_contiguous - off), gain = buf.size() - skip;
             std::size_t readable = buf_rem(ch.rx_ready, ch.rx_ready_head);
-            if (readable + gain > opts_.rx_window_bytes) return 0;
+            if (gain > opts_.rx_window_bytes || readable > opts_.rx_window_bytes - gain) return 0;
             if (ch.rx_ready_head > 0 && ch.rx_ready.size() + gain > ch.rx_ready.capacity()) compact_buf(ch.rx_ready, ch.rx_ready_head);
             ch.rx_ready.insert(ch.rx_ready.end(), buf.begin() + static_cast<std::ptrdiff_t>(skip), buf.end());
             ch.rx_contiguous = off + buf.size();
@@ -224,7 +226,7 @@ Status Session::apply_diff(const WireDiff& diff) {
             if (gained == 0) continue;
             while (!ch.rx_ooo.empty()) {
                 auto oit = ch.rx_ooo.begin();
-                if (oit->first + oit->second.size() <= ch.rx_contiguous) { ch.rx_ooo.erase(oit); continue; }
+                if (oit->first <= ch.rx_contiguous && oit->second.size() <= ch.rx_contiguous - oit->first) { ch.rx_ooo.erase(oit); continue; }
                 if (oit->first > ch.rx_contiguous) break;
                 std::size_t g = append_slice(oit->first, oit->second);
                 if (g == 0) break;
@@ -357,8 +359,12 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
     }
     last_tx_ms_ = now;
     bool more = false;
-    for (const auto& kv : channels_) if (kv.second.tx_send_cursor < std::min(kv.second.tx_base_offset + buf_rem(kv.second.tx_buf, kv.second.tx_buf_head), kv.second.tx_base_offset + kv.second.peer_window)) { more = true; break; }
-    next_tx_ms_ = now + (more ? std::max<std::int64_t>(1, opts_.pacing_ms) : (has_pending_tx() ? rto_ms_ : (opts_.heartbeat_ms > 0 ? opts_.heartbeat_ms : 2500)));
+    for (const auto& kv : channels_) {
+        const Channel& ch = kv.second;
+        if (ch.tx_send_cursor < std::min(ch.tx_base_offset + buf_rem(ch.tx_buf, ch.tx_buf_head), ch.tx_base_offset + ch.peer_window)) { more = true; break; }
+    }
+    const std::int64_t delay = more ? std::max<std::int64_t>(1, opts_.pacing_ms) : (has_pending_tx() ? rto_ms_ : (opts_.heartbeat_ms > 0 ? opts_.heartbeat_ms : 2500));
+    next_tx_ms_ = (now > 0 && delay > std::numeric_limits<std::int64_t>::max() - now) ? std::numeric_limits<std::int64_t>::max() : (now + delay);
     return Status{};
 }
 
@@ -372,7 +378,10 @@ Status Session::tick() {
         got_any = true; Status ps = process_packet(from, rx_pkt_); if (!ps.ok()) return ps;
     }
     std::int64_t now = clock_.now_ms();
-    if (has_rx_ && last_rx_ms_ >= 0 && opts_.outage_threshold_ms > 0 && !in_outage_ && (now - last_rx_ms_) >= opts_.outage_threshold_ms) {
+    auto elapsed_ok = [](std::int64_t cur, std::int64_t prev, std::int64_t thr) -> bool {
+        return thr > 0 && cur >= prev && static_cast<std::uint64_t>(cur) - static_cast<std::uint64_t>(prev) >= static_cast<std::uint64_t>(thr);
+    };
+    if (has_rx_ && last_rx_ms_ >= 0 && !in_outage_ && elapsed_ok(now, last_rx_ms_, opts_.outage_threshold_ms)) {
         in_outage_ = true;
         notify(Step::outage_enter, tx_seq_, 0, 0, peer_, 0);
     }
@@ -384,10 +393,11 @@ Status Session::tick() {
         if (!unsent) {
             for (auto& kv : channels_) kv.second.tx_send_cursor = kv.second.tx_base_offset;
             ack_progress_ms_ = now;
-            rto_ms_ = std::min(opts_.max_rto_ms > 0 ? opts_.max_rto_ms : 3000, std::max<std::int64_t>(opts_.initial_rto_ms, rto_ms_ * 2));
+            const std::int64_t doubled = (rto_ms_ > std::numeric_limits<std::int64_t>::max() / 2) ? std::numeric_limits<std::int64_t>::max() : (rto_ms_ * 2);
+            rto_ms_ = std::min(opts_.max_rto_ms > 0 ? opts_.max_rto_ms : 3000, std::max<std::int64_t>(opts_.initial_rto_ms, doubled));
         }
     }
-    bool hb_due = opts_.heartbeat_ms > 0 && (last_tx_ms_ < 0 ? has_rx_ : (now - last_tx_ms_) >= opts_.heartbeat_ms);
+    bool hb_due = opts_.heartbeat_ms > 0 && (last_tx_ms_ < 0 ? has_rx_ : elapsed_ok(now, last_tx_ms_, opts_.heartbeat_ms));
     if (rx_needs_ack || rto_fired || (has_pending_tx() && now >= next_tx_ms_)) return transmit(now, false);
     if (hb_due) return transmit(now, !has_pending_tx());
     return Status{};
