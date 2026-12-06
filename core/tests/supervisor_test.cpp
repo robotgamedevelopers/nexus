@@ -592,6 +592,143 @@ void test_power_loss_and_rescue() {
     CHECK(!empty_sup.snapshot().rescue_reason.empty());
 }
 
+void test_unreadable_record_not_clobbered() {
+    std::printf("-- unreadable record enters rescue in memory only without clobbering disk\n");
+    const std::string root = fs::absolute("t_noclobber_rescue").string();
+    fs::remove_all(root);
+
+    FakeClock clock;
+    supervisor::FileRecordStore store(root);
+    FakeHeldHost held;
+    FakePeer peer;
+    supervisor::Options opts = Env::opts_default();
+
+    std::string b0, b1;
+    CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("nc_v0"), b0));
+    CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("nc_v1"), b1));
+
+    supervisor::SupervisorRecord rec;
+    rec.last_good = b0;
+    rec.shun.push_back(supervisor::ShunEntry{b1, "crashed in check", 12345});
+    rec.held_ids = {"held-claude", "held-pty"};
+    CHECK_OK(store.save(rec));
+
+    const std::string rec_path = root + "/supervisor/record";
+    std::string valid_disk;
+    CHECK_OK(platform::read_file(rec_path, std::size_t(1) << 20, valid_disk));
+
+    const std::string corrupt_bytes = "CORRUPT_HEADER_DO_NOT_CLOBBER\nforensic-last-good=" + b0 + "\n";
+    CHECK_OK(platform::durable_replace(rec_path, corrupt_bytes.data(), corrupt_bytes.size()));
+
+    supervisor::Supervisor sup(root, store, held, peer, clock, opts);
+    CHECK_REFUSED(sup.start(), Code::invalid);
+    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+    CHECK(sup.snapshot().rescue_reason.find("failed to load") != std::string::npos);
+
+    std::string disk_after_start;
+    CHECK_OK(platform::read_file(rec_path, std::size_t(1) << 20, disk_after_start));
+    CHECK(disk_after_start == corrupt_bytes);
+
+    // Implicit mutations must refuse & leave corrupt on-disk bytes untouched.
+    std::string b2;
+    CHECK_REFUSED(sup.place(make_pkg("nc_v2"), b2), Code::invalid);
+    CHECK_REFUSED(sup.swap(b0), Code::invalid);
+    CHECK_REFUSED(sup.rollback_to(b0), Code::invalid);
+    CHECK_REFUSED(sup.unshun(b1), Code::invalid);
+    CHECK_OK(sup.enter_rescue("operator still inspecting corrupt record"));
+    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+
+    std::string disk_after_ops;
+    CHECK_OK(platform::read_file(rec_path, std::size_t(1) << 20, disk_after_ops));
+    CHECK(disk_after_ops == corrupt_bytes);
+
+    // Recovery Path A: operator repairs on-disk record and restarts -> state & shun preserved.
+    CHECK_OK(platform::durable_replace(rec_path, valid_disk.data(), valid_disk.size()));
+    CHECK_OK(sup.start());
+    CHECK(sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+    CHECK(sup.snapshot().last_good == b0);
+    CHECK(sup.is_shunned(b1));
+
+    // Recovery Path B: corrupt again -> enters Rescue preserving disk -> explicit recover_clean unlocks swap.
+    CHECK_OK(platform::durable_replace(rec_path, corrupt_bytes.data(), corrupt_bytes.size()));
+    CHECK_REFUSED(sup.start(), Code::invalid);
+    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+    std::string disk_before_clean;
+    CHECK_OK(platform::read_file(rec_path, std::size_t(1) << 20, disk_before_clean));
+    CHECK(disk_before_clean == corrupt_bytes);
+
+    CHECK_OK(sup.recover_clean("operator confirmed clean rescue recovery"));
+    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+    CHECK_OK(sup.swap(b0));
+    CHECK(sup.snapshot().phase == supervisor::Phase::checking);
+    fs::remove_all(root);
+}
+
+void test_large_handover_round_trip() {
+    std::printf("-- 2 MiB handover record round-trip and overflow preservation\n");
+    const std::string root = fs::absolute("t_large_handover").string();
+    fs::remove_all(root);
+
+    FakeClock clock;
+    supervisor::FileRecordStore store(root);
+    FakeHeldHost held;
+    FakePeer peer;
+    supervisor::Options opts = Env::opts_default();
+
+    std::string b0, b_shun;
+    CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("ho_v0"), b0));
+    CHECK_OK(supervisor::place_package(root, store, supervisor::default_verifier(), make_pkg("ho_shun"), b_shun));
+
+    constexpr std::size_t kTwoMiB = std::size_t(2) << 20;
+    supervisor::SupervisorRecord rec;
+    rec.last_good = b0;
+    rec.shun.push_back(supervisor::ShunEntry{b_shun, "prior handover regression check", 424242});
+    rec.held_ids = {"held-claude", "held-pty", "held-ssh"};
+    rec.handover.resize(kTwoMiB);
+    for (std::size_t i = 0; i < kTwoMiB; ++i) {
+        rec.handover[i] = static_cast<std::uint8_t>((i * 131 + 7) & 0xff);
+    }
+
+    CHECK_OK(store.save(rec));
+
+    // Confirm raw serialized record file exceeds the old 4 MiB cap cleanly.
+    std::string raw_file;
+    CHECK_OK(platform::read_file(root + "/supervisor/record", std::size_t(8) << 20, raw_file));
+    CHECK(raw_file.size() > (std::size_t(4) << 20));
+
+    supervisor::SupervisorRecord loaded;
+    CHECK_OK(store.load(loaded));
+    CHECK(loaded.last_good == b0);
+    CHECK(loaded.shun.size() == 1 && loaded.shun[0].id == b_shun &&
+          loaded.shun[0].reason == "prior handover regression check");
+    CHECK(loaded.held_ids == rec.held_ids);
+    CHECK(loaded.handover == rec.handover);
+
+    supervisor::Supervisor sup(root, store, held, peer, clock, opts);
+    CHECK_OK(sup.start());
+    CHECK(sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+    const supervisor::PairId lg = sup.snapshot().last_good_pair;
+    CHECK(peer.live.count(lg) == 1 && peer.live[lg].handover == rec.handover);
+
+    // kMaxHandoverBytes + 1 must fail before touching prior record on disk.
+    supervisor::SupervisorRecord over_ho = rec;
+    over_ho.handover.push_back(0x55);
+    CHECK_REFUSED(store.save(over_ho), Code::too_long);
+
+    // 2 MiB handover + >1 MiB metadata must also fail before durable_replace.
+    supervisor::SupervisorRecord over_meta = rec;
+    const std::string big_held(8192, 'h');
+    for (int i = 0; i < 90; ++i) over_meta.held_ids.push_back(big_held);
+    CHECK_REFUSED(store.save(over_meta), Code::too_long);
+
+    // Prior valid 2 MiB record on disk remains untouched and loadable.
+    supervisor::SupervisorRecord intact;
+    CHECK_OK(store.load(intact));
+    CHECK(intact.last_good == b0);
+    CHECK(intact.handover == rec.handover);
+    fs::remove_all(root);
+}
+
 }  // namespace
 
 int main() {
@@ -599,5 +736,7 @@ int main() {
     test_acceptance_failure_modes();
     test_promotion_and_handover();
     test_power_loss_and_rescue();
+    test_unreadable_record_not_clobbered();
+    test_large_handover_round_trip();
     return check::finish("core_supervisor_test");
 }

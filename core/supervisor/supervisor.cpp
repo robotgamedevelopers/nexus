@@ -89,7 +89,7 @@ bool Supervisor::crash_loop_reached(std::int64_t) {
     return static_cast<int>(lg_crash_times_.size()) >= options_.crash_loop_limit;
 }
 
-void Supervisor::transition_rescue(const std::string& build_id, const std::string& reason) {
+void Supervisor::transition_rescue(const std::string& build_id, const std::string& reason, bool persist) {
     if (cand_pair_ != 0) {
         peer_.stop_pair(cand_pair_);
         held_.revoke(cand_pair_);
@@ -111,7 +111,7 @@ void Supervisor::transition_rescue(const std::string& build_id, const std::strin
     record_.probation.clear();
     record_.rescue_build = build_id;
     record_.rescue_reason = reason;
-    store_.save(record_);
+    if (persist && !record_corrupt_) store_.save(record_);
     phase_ = Phase::rescue;
 }
 
@@ -125,10 +125,17 @@ Status Supervisor::start() {
     SupervisorRecord loaded;
     Status s = store_.load(loaded);
     if (!s.ok()) {
+        record_corrupt_ = true;
         record_ = SupervisorRecord{};
-        transition_rescue("", "failed to load supervisor record: " + s.what);
+        lg_surface_ = 0;
+        lg_crash_times_.clear();
+        pending_fail_id_.clear();
+        pending_fail_reason_.clear();
+        swap_from_running_ = false;
+        transition_rescue("", "failed to load supervisor record: " + s.what, false);
         return s;
     }
+    record_corrupt_ = false;
     record_ = std::move(loaded);
     lg_pair_ = 0;
     cand_pair_ = 0;
@@ -211,6 +218,10 @@ void Supervisor::begin_restart_last_good(const std::string& reason, std::int64_t
 Status Supervisor::swap(const std::string& build_id) {
     if (!valid_build_id(build_id)) {
         return refuse(Code::invalid, "swap " + build_id + ": invalid build id");
+    }
+    if (record_corrupt_) {
+        return refuse(Code::invalid, "swap " + build_id +
+                                         ": persisted supervisor record is unreadable; recover cleanly or repair record first");
     }
     if (phase_ != Phase::running && phase_ != Phase::rescue) {
         return refuse(Code::busy, "swap " + build_id + ": supervisor is not idle");
@@ -303,6 +314,9 @@ Status Supervisor::rollback_to(const std::string& build_id) {
 }
 
 Status Supervisor::unshun(const std::string& build_id) {
+    if (record_corrupt_) {
+        return refuse(Code::invalid, "unshun " + build_id + ": persisted supervisor record is unreadable");
+    }
     for (auto it = record_.shun.begin(); it != record_.shun.end(); ++it) {
         if (it->id == build_id) {
             record_.shun.erase(it);
@@ -313,7 +327,20 @@ Status Supervisor::unshun(const std::string& build_id) {
 }
 
 Status Supervisor::enter_rescue(const std::string& reason) {
-    transition_rescue(record_.last_good, reason.empty() ? "operator opened rescue view" : reason);
+    transition_rescue(record_.last_good, reason.empty() ? "operator opened rescue view" : reason, !record_corrupt_);
+    return Status{};
+}
+
+Status Supervisor::recover_clean(const std::string& reason) {
+    SupervisorRecord clean;
+    clean.rescue_reason = reason.empty() ? "explicit clean rescue reset" : reason;
+    Status s = store_.save(clean);
+    if (!s.ok()) return s;
+    record_corrupt_ = false;
+    record_ = std::move(clean);
+    lg_surface_ = 0;
+    lg_crash_times_.clear();
+    transition_rescue("", record_.rescue_reason, false);
     return Status{};
 }
 

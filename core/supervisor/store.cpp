@@ -17,8 +17,9 @@ using platform::read_file;
 namespace {
 
 constexpr std::size_t kMaxAppBinaryBytes = std::size_t(256) << 20;
-constexpr std::size_t kMaxRecordBytes = std::size_t(4) << 20;
 constexpr std::size_t kMaxHandoverBytes = std::size_t(2) << 20;
+constexpr std::size_t kMaxRecordMetadataBytes = std::size_t(1) << 20;
+constexpr std::size_t kMaxRecordBytes = 2 * kMaxHandoverBytes + kMaxRecordMetadataBytes;
 constexpr std::size_t kMaxManifestBytes = 4096;
 
 Status refuse(Code code, const std::string& what) {
@@ -385,14 +386,6 @@ Status FileRecordStore::save(const SupervisorRecord& record) {
     if (record.handover.size() > kMaxHandoverBytes) {
         return refuse(Code::too_long, "supervisor save: handover bytes exceed limit");
     }
-    Status s = durable_make_directory(root_);
-    if (!s.ok()) return s;
-    const std::string sup_dir = root_ + "/supervisor";
-    s = durable_make_directory(sup_dir);
-    if (!s.ok()) return s;
-    Lock lock;
-    s = Lock::try_acquire(sup_dir + "/store.lock", lock);
-    if (!s.ok()) return s;
 
     std::string out = "NXSUP1\n";
     out += "last_good " + (record.last_good.empty() ? std::string("-") : record.last_good) + "\n";
@@ -411,6 +404,19 @@ Status FileRecordStore::save(const SupervisorRecord& record) {
     out += "handover " +
            (record.handover.empty() ? std::string("-") : hex_encode(record.handover.data(), record.handover.size())) +
            "\n";
+    if (out.size() > kMaxRecordBytes) {
+        return refuse(Code::too_long, "supervisor save: serialized record exceeds " + std::to_string(kMaxRecordBytes) + " bytes");
+    }
+
+    Status s = durable_make_directory(root_);
+    if (!s.ok()) return s;
+    const std::string sup_dir = root_ + "/supervisor";
+    s = durable_make_directory(sup_dir);
+    if (!s.ok()) return s;
+    Lock lock;
+    s = Lock::try_acquire(sup_dir + "/store.lock", lock);
+    if (!s.ok()) return s;
+
     return durable_replace(sup_dir + "/record", out.data(), out.size());
 }
 
