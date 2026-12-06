@@ -72,12 +72,42 @@ endif()
 
 function(app_add_inputs_check source_root)
     set(binary_targets ${ARGN})
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type_upper)
+    set(base_flag_vars
+        "${CMAKE_CXX_FLAGS}"
+        "${CMAKE_CXX_FLAGS_${build_type_upper}}"
+        "${CMAKE_C_FLAGS}"
+        "${CMAKE_C_FLAGS_${build_type_upper}}"
+        "${CMAKE_EXE_LINKER_FLAGS}"
+        "${CMAKE_EXE_LINKER_FLAGS_${build_type_upper}}"
+        "${CMAKE_SHARED_LINKER_FLAGS}"
+        "${CMAKE_SHARED_LINKER_FLAGS_${build_type_upper}}"
+        "$ENV{CXXFLAGS}"
+        "$ENV{CFLAGS}"
+        "$ENV{LDFLAGS}"
+    )
     set(commands)
     foreach(binary_target IN LISTS binary_targets)
+        set(sanitized OFF)
+        set(flag_vars ${base_flag_vars})
+        get_target_property(target_compile_opts ${binary_target} COMPILE_OPTIONS)
+        if(target_compile_opts)
+            list(APPEND flag_vars "${target_compile_opts}")
+        endif()
+        get_target_property(target_link_opts ${binary_target} LINK_OPTIONS)
+        if(target_link_opts)
+            list(APPEND flag_vars "${target_link_opts}")
+        endif()
+        foreach(v IN LISTS flag_vars)
+            if(v MATCHES "(-|/)fsanitize=")
+                set(sanitized ON)
+            endif()
+        endforeach()
         list(APPEND commands
             COMMAND ${CMAKE_COMMAND} -DSOURCE_ROOT=${source_root} -DPLATFORM=${app_platform}
                     -DFORMAT=${app_inputs_format} -DTOOL=${app_inputs_tool}
-                    -DBINARY=$<TARGET_FILE:${binary_target}> -P ${PROJECT_SOURCE_DIR}/cmake/app_inputs_check.cmake)
+                    -DBINARY=$<TARGET_FILE:${binary_target}> -DSANITIZED=${sanitized}
+                    -P ${PROJECT_SOURCE_DIR}/cmake/app_inputs_check.cmake)
     endforeach()
     add_custom_target(build_unit_app_inputs ALL
         ${commands}

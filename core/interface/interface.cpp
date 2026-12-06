@@ -4,7 +4,14 @@
 #include <cstring>
 #include <limits>
 
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4305)
+#endif
 #include "gen/CoreTable.h"
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 namespace nexus::core::interface {
 

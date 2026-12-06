@@ -23,7 +23,7 @@ set(NEXUS_CORE_MODELS OFF CACHE BOOL "" FORCE)
 add_subdirectory(../core core_build EXCLUDE_FROM_ALL)
 
 if(MSVC)
-    set(app_warnings /W4 /WX /permissive-)
+    set(app_warnings /W4 /WX /permissive- /utf-8)
 else()
     set(app_warnings -Wall -Wextra -Wpedantic -Werror)
 endif()

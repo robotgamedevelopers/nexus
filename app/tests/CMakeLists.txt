@@ -1,9 +1,12 @@
 # app layers A1+A7 tests: unit, real dlopen, MCP broker security/PQ/audit tests, model walks, and planted checks.
 set(test_warnings ${app_warnings})
+if(MSVC)
+    set(test_definitions _CRT_SECURE_NO_WARNINGS)
+endif()
 
 function(app_add_mock_module name kind_macro)
     add_library(${name} SHARED mock_modules.cpp)
-    target_compile_definitions(${name} PRIVATE NEXUS_APP_MODULE_EXPORTS ${kind_macro}=1)
+    target_compile_definitions(${name} PRIVATE ${test_definitions} NEXUS_APP_MODULE_EXPORTS ${kind_macro}=1)
     target_link_libraries(${name} PRIVATE nexus_core_interface)
     target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/..)
     target_compile_options(${name} PRIVATE ${test_warnings})
@@ -25,6 +28,7 @@ target_link_libraries(app_runtime_test PRIVATE nexus_app_runtime)
 target_include_directories(app_runtime_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_runtime_test PRIVATE ${test_warnings})
 target_compile_definitions(app_runtime_test PRIVATE
+    ${test_definitions}
     NEXUS_TEST_REAL_MODULE="$<TARGET_FILE:nexus_application>"
     NEXUS_TEST_BAD_MAJOR_MODULE="$<TARGET_FILE:app_test_bad_major>"
     NEXUS_TEST_NEWER_MINOR_MODULE="$<TARGET_FILE:app_test_newer_minor>"
@@ -46,6 +50,7 @@ add_dependencies(app_runtime_test
 add_test(NAME app_runtime_test COMMAND app_runtime_test)
 
 add_executable(app_broker_test broker_test.cpp)
+target_compile_definitions(app_broker_test PRIVATE ${test_definitions})
 target_link_libraries(app_broker_test PRIVATE nexus_app_broker)
 target_include_directories(app_broker_test PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_broker_test PRIVATE ${test_warnings})
@@ -61,11 +66,13 @@ add_test(NAME app_broker_host_check
     COMMAND $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --org mas-bandwidth --session check-1)
 
 add_executable(app_runtime_walk runtime_walk.cpp)
+target_compile_definitions(app_runtime_walk PRIVATE ${test_definitions})
 target_link_libraries(app_runtime_walk PRIVATE nexus_app_runtime)
 target_include_directories(app_runtime_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_runtime_walk PRIVATE ${test_warnings})
 
 add_executable(app_broker_walk broker_walk.cpp)
+target_compile_definitions(app_broker_walk PRIVATE ${test_definitions})
 target_link_libraries(app_broker_walk PRIVATE nexus_app_broker)
 target_include_directories(app_broker_walk PRIVATE ${PROJECT_SOURCE_DIR}/../core)
 target_compile_options(app_broker_walk PRIVATE ${test_warnings})
@@ -109,8 +116,23 @@ app_check_test(app_inputs_planted_ssl "forbidden in app runtime A1"
 app_check_test(app_inputs_planted_other "not on app A1 list"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libgtk-4.so.1 -P ${inputs_script})
 
+app_check_test(app_inputs_planted_prax_san "links no Prax"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libprax.so -P ${inputs_script})
+app_check_test(app_inputs_planted_san_unflagged "not on app A1 list"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs_script})
+
 add_test(NAME app_inputs_allowed
     COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libstdc++.so.6,libdl.so.2,libm.so.6 -P ${inputs_script})
+add_test(NAME app_inputs_allowed_san_linux
+    COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON
+    -DLIBRARIES=libc.so.6,libstdc++.so.6,libdl.so.2,libm.so.6,libasan.so.8,libubsan.so.1 -P ${inputs_script})
+add_test(NAME app_inputs_allowed_san_macos
+    COMMAND ${CMAKE_COMMAND} -DPLATFORM=apple -DSANITIZED=ON
+    -DLIBRARIES=/usr/lib/libsystem.b.dylib,/usr/lib/libc++.1.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib
+    -P ${inputs_script})
 add_test(NAME app_inputs_command_allowed
+    COMMAND ${CMAKE_COMMAND} "-DCHECK_COMMAND=nexus_app_host server" -P ${inputs_script})
+add_test(NAME app_inputs_broker_command_allowed
     COMMAND ${CMAKE_COMMAND} "-DCHECK_COMMAND=nexus_broker_host --ai emma" -P ${inputs_script})
-set_tests_properties(app_inputs_allowed app_inputs_command_allowed PROPERTIES LABELS check)
+set_tests_properties(app_inputs_allowed app_inputs_allowed_san_linux app_inputs_allowed_san_macos
+    app_inputs_command_allowed app_inputs_broker_command_allowed PROPERTIES LABELS check)

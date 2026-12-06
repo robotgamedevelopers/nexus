@@ -7,6 +7,12 @@
 #include <thread>
 
 #include "boot_core.h"
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 #include "check.h"
 
 using namespace nexus::core;
@@ -165,6 +171,19 @@ void refusals() {
     CHECK_REFUSED(launch("good", ended), Code::not_found);
     CHECK(platform::durable_replace(root + "/fallback", (good + "\n").data(), 17).ok());
     CHECK_REFUSED(boot::launch(fs::absolute("no-such-root").string(), clock_, options, ended), Code::not_found);
+    boot::LaunchOptions bad_poll = options;
+    bad_poll.poll_ms = 0;
+    CHECK_REFUSED(boot::launch(root, clock_, bad_poll, ended), Code::invalid);
+    boot::LaunchOptions bad_deadline = options;
+    bad_deadline.deadline_ms = -1;
+    CHECK_REFUSED(boot::launch(root, clock_, bad_deadline, ended), Code::invalid);
+#if defined(_WIN32)
+    HANDLE saved_out = GetStdHandle(STD_OUTPUT_HANDLE);
+    SetStdHandle(STD_OUTPUT_HANDLE, nullptr);
+    platform::Status no_console = launch("good", ended);
+    SetStdHandle(STD_OUTPUT_HANDLE, saved_out);
+    CHECK_OK(no_console);
+#endif
 }
 
 // The lifeline: a launcher that dies (here killed, its group with it) takes its build with it, though the build
