@@ -9,9 +9,10 @@ import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
-import { brokerSpecs, brokerTools, callBroker, kBrokerPython, type BrokerContext, type BrokerRun } from '../../src/broker.js';
+import { brokerSpecs, brokerTools, callBroker, collectChunks, kBrokerPython, kResultLimit, type BrokerContext, type BrokerRun } from '../../src/broker.js';
 import type { LedgerArgs, LedgerAsk } from '../../src/bus-sender.js';
 import { secretMcpServer } from '../../src/driver.js';
+import { brokerTmps, claudeTmpOf } from '../../src/env.js';
 import { line, settle, started } from './host.js';
 
 /** A driver started with `args`, told `server`, with its harness started by a first send. */
@@ -114,6 +115,45 @@ void test('the broker\'s log line reaches the server log, and a failure says why
     const crashed = await callBroker(context, 'nexus_ssh', {}, () => Promise.resolve({code: 1, stdout: '', stderr: 'Traceback: boom\n'}), log);
     assert.match(crashed.content[0]?.text ?? '', /exit 1.*boom/);
     assert.equal((await callBroker(undefined, 'nexus_ssh', {}, () => Promise.reject(new Error('never run')), log)).isError, true);
+
+    logged.length = 0;
+    const truncated = await callBroker(context, 'nexus_github', {args: ['pr', 'list']},
+        () => Promise.resolve({code: 0, stdout: '{"content":', stderr: '', stdoutTruncated: true}), log);
+    assert.equal(truncated.isError, true);
+    assert.match(truncated.content[0]?.text ?? '', new RegExp(`exceeded ${kResultLimit} bytes`));
+    assert.deepEqual(logged, ['nexus-mcp: broker nexus_github output exceeded ' + String(kResultLimit) + ' bytes\n']);
+});
+
+void test('broker output preserves split multi-byte UTF-8 chunks, detects overflow, and forwards tmp dirs', async () => {
+    const payload = Buffer.from(JSON.stringify({content: [{type: 'text', text: 'rocket 🚀 done'}], isError: false}), 'utf8');
+    const rocketAt = payload.indexOf(Buffer.from('🚀', 'utf8'));
+    assert.ok(rocketAt > 0);
+    const collector = collectChunks(1024);
+    collector.push(payload.subarray(0, rocketAt + 2));
+    collector.push(payload.subarray(rocketAt + 2));
+    const reassembled = collector.done();
+    assert.equal(reassembled.truncated, false);
+    assert.equal((JSON.parse(reassembled.text) as {content: {text: string}[]}).content[0]?.text, 'rocket 🚀 done');
+
+    const capped = collectChunks(5);
+    capped.push(Buffer.from('abcdef', 'utf8'));
+    assert.deepEqual(capped.done(), {text: 'abcde', truncated: true});
+
+    const bodies: unknown[] = [];
+    const context: BrokerContext = {ai: 'emma', home: '/w', tmp: brokerTmps('/var/folders/ai', '/var/folders/ai/nx-1')};
+    assert.deepEqual(context.tmp, ['/var/folders/ai/nx-1', '/var/folders/ai', claudeTmpOf('/var/folders/ai')]);
+    await callBroker(context, 'nexus_ssh', {action: 'copy_to', host: 'h', path: 'a', remote: 'b'}, body => {
+        bodies.push(JSON.parse(body));
+        return Promise.resolve({code: 0, stdout: JSON.stringify({content: [{type: 'text', text: 'ok'}], isError: false}), stderr: ''});
+    });
+    assert.deepEqual(bodies, [{
+        name: 'nexus_ssh',
+        arguments: {action: 'copy_to', host: 'h', path: 'a', remote: 'b'},
+        ai: 'emma',
+        home: '/w',
+        registry: null,
+        tmp: context.tmp,
+    }]);
 });
 
 void test('unfinished nexus_ssh jobs are declared on the ledger and released when wait sees completion', async () => {

@@ -2,18 +2,23 @@ package main
 
 import (
 	"cmp"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -125,6 +130,368 @@ func flatFile(store, s string) string      { return filepath.Join(store, s+".md"
 func entryPath(store, s, id string) string { return filepath.Join(store, "entries", s, id+".json") }
 func logFile(store string) string          { return filepath.Join(store, "log.jsonl") }
 
+func sessionRel(s string) string   { return path.Join("sessions", s+".md") }
+func flatRel(s string) string      { return s + ".md" }
+func entryRelPath(s, id string) string { return path.Join("entries", s, id+".json") }
+
+var (
+	errSymlink       = errors.New("symlinks are not permitted inside cairn store")
+	errNoSuchSession = errors.New("no such session")
+)
+
+type rootStore struct {
+	path       string
+	root       *os.Root
+	noSymlinks bool
+}
+
+func (h *rootStore) close() {
+	if h != nil && h.root != nil {
+		_ = h.root.Close()
+	}
+}
+
+// openRootStore opens store pinned through *os.Root. When create is true, missing
+// directories are created inside the deepest existing non-symlink ancestor using
+// *os.Root.MkdirAll. When allowRootSymlink is false, the store directory itself is
+// verified via os.Lstat (and parent OpenRoot) to reject symlinks.
+func openRootStore(store string, create, allowRootSymlink bool) (*rootStore, error) {
+	abs, err := filepath.Abs(store)
+	if err != nil {
+		return nil, err
+	}
+	clean := filepath.Clean(abs)
+	if allowRootSymlink {
+		if resolved, rerr := filepath.EvalSymlinks(clean); rerr == nil {
+			clean = resolved
+		}
+	}
+	info, err := os.Lstat(clean)
+	if err == nil {
+		if !allowRootSymlink && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: %s", errSymlink, store)
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("store %q is not a directory", store)
+		}
+		var r *os.Root
+		if clean == "/" {
+			r, err = os.OpenRoot(clean)
+		} else {
+			pRoot, perr := os.OpenRoot(filepath.Dir(clean))
+			if perr != nil {
+				return nil, perr
+			}
+			r, err = pRoot.OpenRoot(filepath.Base(clean))
+			_ = pRoot.Close()
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &rootStore{path: store, root: r, noSymlinks: true}, nil
+	}
+	if !os.IsNotExist(err) || !create {
+		return nil, err
+	}
+	// Walk up to the deepest existing ancestor so missing directories are created
+	// strictly inside an *os.Root descriptor without following symlinks.
+	anc := clean
+	for {
+		parent := filepath.Dir(anc)
+		if parent == anc {
+			break
+		}
+		if _, lerr := os.Lstat(anc); lerr == nil || !os.IsNotExist(lerr) {
+			break
+		}
+		anc = parent
+	}
+	ancInfo, lerr := os.Lstat(anc)
+	if lerr != nil {
+		return nil, lerr
+	}
+	if ancInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: %s", errSymlink, anc)
+	}
+	if !ancInfo.IsDir() {
+		return nil, fmt.Errorf("store ancestor %q is not a directory", anc)
+	}
+	rel, rerr := filepath.Rel(anc, clean)
+	if rerr != nil {
+		return nil, rerr
+	}
+	relSlash := filepath.ToSlash(rel)
+	var ancRoot *os.Root
+	if anc == "/" {
+		ancRoot, err = os.OpenRoot(anc)
+	} else {
+		pRoot, perr := os.OpenRoot(filepath.Dir(anc))
+		if perr != nil {
+			return nil, perr
+		}
+		ancRoot, err = pRoot.OpenRoot(filepath.Base(anc))
+		_ = pRoot.Close()
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer ancRoot.Close()
+	if err := ancRoot.MkdirAll(relSlash, 0o700); err != nil {
+		return nil, err
+	}
+	r, err := ancRoot.OpenRoot(relSlash)
+	if err != nil {
+		return nil, err
+	}
+	return &rootStore{path: store, root: r, noSymlinks: true}, nil
+}
+
+func cleanStoreRel(rel string) (string, error) {
+	c := path.Clean(filepath.ToSlash(rel))
+	if c == ".." || strings.HasPrefix(c, "../") || strings.HasPrefix(c, "/") {
+		return "", fmt.Errorf("invalid store relative path %q", rel)
+	}
+	return c, nil
+}
+
+// checkNoSymlinkPath verifies every existing component along rel inside h.root is not a symlink.
+func (h *rootStore) checkNoSymlinkPath(rel string) error {
+	c, err := cleanStoreRel(rel)
+	if err != nil {
+		return err
+	}
+	if c == "." {
+		return nil
+	}
+	parts := strings.Split(c, "/")
+	cur := ""
+	for i, part := range parts {
+		if i == 0 {
+			cur = part
+		} else {
+			cur += "/" + part
+		}
+		info, lerr := h.root.Lstat(cur)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				return nil
+			}
+			return lerr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s", errSymlink, cur)
+		}
+		if i < len(parts)-1 && !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", cur)
+		}
+	}
+	return nil
+}
+
+func (h *rootStore) lstat(rel string) (os.FileInfo, error) {
+	c, err := cleanStoreRel(rel)
+	if err != nil {
+		return nil, err
+	}
+	if h.noSymlinks && c != "." {
+		if dir := path.Dir(c); dir != "." {
+			if err := h.checkNoSymlinkPath(dir); err != nil {
+				return nil, err
+			}
+		}
+	}
+	info, err := h.root.Lstat(c)
+	if err == nil && h.noSymlinks && info.Mode()&os.ModeSymlink != 0 {
+		return info, fmt.Errorf("%w: %s", errSymlink, c)
+	}
+	return info, err
+}
+
+func (h *rootStore) openFile(rel string, flag int, perm os.FileMode) (*os.File, error) {
+	c, err := cleanStoreRel(rel)
+	if err != nil {
+		return nil, err
+	}
+	if h.noSymlinks {
+		if err := h.checkNoSymlinkPath(c); err != nil {
+			return nil, err
+		}
+		flag |= syscall.O_NOFOLLOW
+	}
+	return h.root.OpenFile(c, flag, perm)
+}
+
+func (h *rootStore) readFile(rel string) ([]byte, error) {
+	f, err := h.openFile(rel, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+func (h *rootStore) readDir(rel string) ([]fs.DirEntry, error) {
+	f, err := h.openFile(rel, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	if h.noSymlinks {
+		for _, d := range entries {
+			if d.Type()&fs.ModeSymlink != 0 {
+				return nil, fmt.Errorf("%w: %s", errSymlink, path.Join(rel, d.Name()))
+			}
+		}
+	}
+	return entries, nil
+}
+
+func (h *rootStore) syncDir(rel string) error {
+	c, err := cleanStoreRel(rel)
+	if err != nil {
+		return err
+	}
+	d, err := h.openFile(c, os.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+func (h *rootStore) mkdirAll(rel string) error {
+	c, err := cleanStoreRel(rel)
+	if err != nil {
+		return err
+	}
+	if c == "." || c == "" {
+		return nil
+	}
+	parts := strings.Split(c, "/")
+	cur := ""
+	parent := "."
+	for _, part := range parts {
+		if cur == "" {
+			cur = part
+		} else {
+			cur += "/" + part
+		}
+		info, lerr := h.root.Lstat(cur)
+		if lerr == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("%w: %s", errSymlink, cur)
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("%s exists and is not a directory", cur)
+			}
+			parent = cur
+			continue
+		}
+		if !os.IsNotExist(lerr) {
+			return lerr
+		}
+		if err := h.root.Mkdir(cur, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		info, lerr = h.root.Lstat(cur)
+		if lerr != nil {
+			return lerr
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("%w: %s", errSymlink, cur)
+		}
+		if err := h.syncDir(parent); err != nil {
+			return err
+		}
+		parent = cur
+	}
+	return nil
+}
+
+func (h *rootStore) writeNew(rel string, data []byte) error {
+	c, err := cleanStoreRel(rel)
+	if err != nil {
+		return err
+	}
+	dir := path.Dir(c)
+	if err := h.mkdirAll(dir); err != nil {
+		return err
+	}
+	if _, lerr := h.lstat(c); lerr != nil && errors.Is(lerr, errSymlink) {
+		return lerr
+	}
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return err
+	}
+	tmpRel := c + "." + hex.EncodeToString(rnd[:]) + ".tmp"
+	f, err := h.openFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	defer h.root.Remove(tmpRel)
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err == nil {
+		err = f.Chmod(0o644)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := h.root.Link(tmpRel, c); err != nil {
+		return err
+	}
+	return h.syncDir(dir)
+}
+
+func (h *rootStore) appendLine(rel, ln string) error {
+	c, err := cleanStoreRel(rel)
+	if err != nil {
+		return err
+	}
+	dir := path.Dir(c)
+	if err := h.mkdirAll(dir); err != nil {
+		return err
+	}
+	f, err := h.openFile(c, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err = f.WriteString(ln + "\n"); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return h.syncDir(dir)
+}
+
+func (h *rootStore) regular(rel string) (bool, error) {
+	info, err := h.lstat(rel)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return info.Mode().IsRegular(), nil
+}
+
 // badUTF8 is the offset of the first byte of s that is not valid UTF-8, or -1.
 func badUTF8(s string) int {
 	for i := 0; i < len(s); {
@@ -146,117 +513,38 @@ func indexCmd(store, session string) string {
 }
 
 func regular(name string) bool {
-	info, err := os.Stat(name)
+	info, err := os.Lstat(name)
 	return err == nil && info.Mode().IsRegular()
 }
 
-// locate returns the session's record and whether it is a flat file.
-func locate(store, s string) (path string, flat, ok bool) {
-	if p := sessionFile(store, s); regular(p) {
-		return p, false, true
+// locateIn returns the session's record relative to h and whether it is a flat file.
+func locateIn(h *rootStore, s string) (rel string, flat, ok bool, err error) {
+	r := sessionRel(s)
+	if reg, rerr := h.regular(r); rerr != nil {
+		return "", false, false, rerr
+	} else if reg {
+		return r, false, true, nil
 	}
-	if p := flatFile(store, s); regular(p) {
-		return p, true, true
+	r = flatRel(s)
+	if reg, rerr := h.regular(r); rerr != nil {
+		return "", false, false, rerr
+	} else if reg {
+		return r, true, true, nil
 	}
-	return "", false, false
+	return "", false, false, nil
 }
 
-// writeNew writes data to name through a synced temporary file and an exclusive
-// hard link, so an existing name is never replaced (os.ErrExist) and no reader
-// sees half a file. A stale *.tmp left by a crash is never read as an entry.
-func writeNew(name string, data []byte) error {
-	if err := mkdir(filepath.Dir(name)); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(name), filepath.Base(name)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(data)
-	if err == nil {
-		err = tmp.Sync()
-	}
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(tmp.Name(), 0o644)
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Link(tmp.Name(), name); err != nil {
-		return err
-	}
-	return syncDir(filepath.Dir(name))
-}
-
-// mkdir makes dir and any missing parent, syncing the parent of each one it
-// makes, so the new names are on disk too.
-func mkdir(dir string) error {
-	if info, err := os.Stat(dir); err == nil && info.IsDir() {
-		return nil
-	}
-	parent := filepath.Dir(dir)
-	if parent != dir {
-		if err := mkdir(parent); err != nil {
-			return err
-		}
-	}
-	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	return syncDir(parent)
-}
-
-// syncDir syncs a directory, so a name just linked or created in it survives a
-// crash.
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	err = d.Sync()
-	if cerr := d.Close(); err == nil {
-		err = cerr
-	}
-	return err
-}
-
-// appendLine adds one line to a file, creating it, and syncs it and its
-// directory before it returns.
-func appendLine(name, line string) error {
-	if err := mkdir(filepath.Dir(name)); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err = f.WriteString(line + "\n"); err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	return syncDir(filepath.Dir(name))
-}
-
-func appendLog(store, event, session, id, at, policy, source string) error {
+func appendLogIn(h *rootStore, event, session, id, at, policy, source string) error {
 	rec, _ := json.Marshal(map[string]string{"event": event, "session": session, "entry": id, "stamp": at, "publish": policy, "source": source})
-	return appendLine(logFile(store), string(rec))
+	return h.appendLine("log.jsonl", string(rec))
 }
 
-// readOpen reads the session's open record from log.jsonl. An unreadable log, or
+// readOpenIn reads the session's open record from log.jsonl. An unreadable log, or
 // a line that may be this session's open and does not decode, is an error:
 // corrupt provenance never reads as none.
-func readOpen(store, session string) (openRec, error) {
-	name := logFile(store)
-	raw, err := os.ReadFile(name)
+func readOpenIn(h *rootStore, session string) (openRec, error) {
+	name := logFile(h.path)
+	raw, err := h.readFile("log.jsonl")
 	if os.IsNotExist(err) {
 		return openRec{}, nil
 	}
@@ -285,16 +573,19 @@ func readOpen(store, session string) (openRec, error) {
 	return openRec{}, nil
 }
 
-// open starts a session record, or re-opens it: a re-open naming the recorded
+// openIn starts a session record, or re-opens it: a re-open naming the recorded
 // policy (and source, when it names one) changes nothing; another is a conflict.
 // It returns the session's open record and whether one was there before.
-func open(store, session, source string, now time.Time, publish string) (openRec, bool, error) {
-	rec, err := readOpen(store, session)
+func openIn(h *rootStore, session, source string, now time.Time, publish string) (openRec, bool, error) {
+	rec, err := readOpenIn(h, session)
 	if err != nil {
 		return rec, false, err
 	}
 	before := rec.found
-	_, flat, ok := locate(store, session)
+	_, flat, ok, err := locateIn(h, session)
+	if err != nil {
+		return rec, false, err
+	}
 	switch {
 	case flat:
 		return rec, before, nil
@@ -305,24 +596,24 @@ func open(store, session, source string, now time.Time, publish string) (openRec
 		}
 		if !ok {
 			header := fmt.Sprintf("# cairn %s\n\nOpened: %s\nSource: %s\nPublish: %s\n", session, stamp(opened), logSource, logPublish)
-			if err := writeNew(sessionFile(store, session), []byte(header)); err != nil && !errors.Is(err, os.ErrExist) {
+			if err := h.writeNew(sessionRel(session), []byte(header)); err != nil && !errors.Is(err, os.ErrExist) {
 				return rec, false, err
 			}
-		} else if hs, hp := headerPolicy(store, session); slices.Contains(policies, hp) {
+		} else if hs, hp := headerPolicyIn(h, session); slices.Contains(policies, hp) {
 			// An open interrupted before its log line: log what its header recorded.
 			logSource, logPublish = hs, hp
 		}
 		if !rec.found {
-			if err := appendLog(store, "open", session, "", stamp(now), logPublish, logSource); err != nil {
+			if err := appendLogIn(h, "open", session, "", stamp(now), logPublish, logSource); err != nil {
 				return rec, false, err
 			}
-			if rec, err = readOpen(store, session); err != nil {
+			if rec, err = readOpenIn(h, session); err != nil {
 				return rec, false, err
 			}
 		}
 	}
 	if (publish != "" && rec.publish != publish) || (source != "" && source != rec.source) {
-		again := []string{"--store", store, "--session", session}
+		again := []string{"--store", h.path, "--session", session}
 		if rec.source != "" {
 			again = append(again, "--source", rec.source)
 		}
@@ -336,18 +627,27 @@ func open(store, session, source string, now time.Time, publish string) (openRec
 	return rec, before, nil
 }
 
-// healPolicy is the policy an open heal would log: the header's, else manual.
-func healPolicy(store, session string) string {
-	if _, p := headerPolicy(store, session); slices.Contains(policies, p) {
+func open(store, session, source string, now time.Time, publish string) (openRec, bool, error) {
+	h, err := openRootStore(store, true, true)
+	if err != nil {
+		return openRec{}, false, err
+	}
+	defer h.close()
+	return openIn(h, session, source, now, publish)
+}
+
+// healPolicyIn is the policy an open heal would log: the header's, else manual.
+func healPolicyIn(h *rootStore, session string) string {
+	if _, p := headerPolicyIn(h, session); slices.Contains(policies, p) {
 		return p
 	}
 	return "manual"
 }
 
-// headerPolicy reads the Source: and Publish: lines of a session's header. It is
+// headerPolicyIn reads the Source: and Publish: lines of a session's header. It is
 // read only to heal an open interrupted before its log line.
-func headerPolicy(store, session string) (source, publish string) {
-	raw, _ := os.ReadFile(sessionFile(store, session))
+func headerPolicyIn(h *rootStore, session string) (source, publish string) {
+	raw, _ := h.readFile(sessionRel(session))
 	for _, l := range strings.Split(string(raw), "\n") {
 		if v, ok := strings.CutPrefix(l, "Source:"); ok && source == "" {
 			source = strings.TrimSpace(v)
@@ -360,9 +660,10 @@ func headerPolicy(store, session string) (source, publish string) {
 
 var flatHeading = regexp.MustCompile(`^## ([0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+) — (\S+)$`)
 
-// flatRows reads a flat record: one row per dated section, plus the section bodies.
-func flatRows(path, session string) ([]row, []string, error) {
-	raw, err := os.ReadFile(path)
+// flatRowsIn reads a flat record: one row per dated section, plus the section bodies.
+func flatRowsIn(h *rootStore, rel, session string) ([]row, []string, error) {
+	full := filepath.Join(h.path, filepath.FromSlash(rel))
+	raw, err := h.readFile(rel)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -381,10 +682,10 @@ func flatRows(path, session string) ([]row, []string, error) {
 		}
 		t, err := time.Parse(time.RFC3339Nano, m[1])
 		if err != nil || !validID(m[2]) {
-			return nil, nil, refuse(lineCmd(path, i+1), "invalid entry heading in session %q at line %d; a heading is `## <rfc3339> — <entry id>`", session, i+1)
+			return nil, nil, refuse(lineCmd(full, i+1), "invalid entry heading in session %q at line %d; a heading is `## <rfc3339> — <entry id>`", session, i+1)
 		}
 		if seen[m[2]] {
-			return nil, nil, refuse(shell("grep", "-n", " — "+m[2]+"$", path), "duplicate entry %q in session %q; rename one of the two headings", m[2], session)
+			return nil, nil, refuse(shell("grep", "-n", " — "+m[2]+"$", full), "duplicate entry %q in session %q; rename one of the two headings", m[2], session)
 		}
 		seen[m[2]] = true
 		body := strings.TrimSpace(strings.Join(lines[i+1:end], "\n"))
@@ -394,31 +695,39 @@ func flatRows(path, session string) ([]row, []string, error) {
 	return rows, bodies, nil
 }
 
-// appendEntry stores the exact words under a stable id: a retry of the same words
+// appendEntryIn stores the exact words under a stable id: a retry of the same words
 // is a duplicate, other words under the same id a conflict, never an overwrite.
-func appendEntry(store, session, id, text, source string, now time.Time, publish string) (r row, dup, created, first bool, err error) {
+func appendEntryIn(h *rootStore, session, id, text, source string, now time.Time, publish string) (r row, dup, created, first bool, err error) {
 	if text == "" {
 		return r, false, false, false, refuse("", "empty words store nothing; give the words to keep with --text or --file")
 	}
-	_, flat, ok := locate(store, session)
+	_, flat, ok, err := locateIn(h, session)
+	if err != nil {
+		return r, false, false, false, err
+	}
 	if !ok {
-		if info, serr := os.Stat(store); serr != nil || !info.IsDir() {
-			return r, false, false, false, refuse(command("open", "--store", store, "--session", session, "--publish", cmp.Or(publish, "manual")), "store %q does not exist; open it first, or fix --store", store)
+		sInfo, serr := h.lstat("sessions")
+		if serr != nil && !os.IsNotExist(serr) {
+			return r, false, false, false, serr
 		}
-		if info, serr := os.Stat(filepath.Join(store, "sessions")); !regular(logFile(store)) && (serr != nil || !info.IsDir()) {
-			return r, false, false, false, refuse(command("open", "--store", store, "--session", session, "--publish", cmp.Or(publish, "manual")), "directory %q holds no store; open it first, or fix --store", store)
+		regLog, rerr := h.regular("log.jsonl")
+		if rerr != nil {
+			return r, false, false, false, rerr
+		}
+		if !regLog && (serr != nil || !sInfo.IsDir()) {
+			return r, false, false, false, refuse(command("open", "--store", h.path, "--session", session, "--publish", cmp.Or(publish, "manual")), "directory %q holds no store; open it first, or fix --store", h.path)
 		}
 		if !slices.Contains(policies, publish) {
 			publish = "manual"
 		}
-		if _, _, err := open(store, session, source, now, publish); err != nil {
+		if _, _, err := openIn(h, session, source, now, publish); err != nil {
 			return r, false, false, false, err
 		}
 		created = true
 	} else if flat {
 		return r, false, false, false, refuse("", "session %q is a flat record, which this tool reads but does not append to; append to it by hand, or open another session id", session)
 	}
-	opened, err := readOpen(store, session)
+	opened, err := readOpenIn(h, session)
 	if err != nil {
 		return r, false, created, false, err
 	}
@@ -426,8 +735,8 @@ func appendEntry(store, session, id, text, source string, now time.Time, publish
 	source = cmp.Or(source, opened.source)
 	if publish == "" {
 		if !opened.found {
-			publish = healPolicy(store, session)
-			if rec, _, err := open(store, session, source, now, publish); err != nil {
+			publish = healPolicyIn(h, session)
+			if rec, _, err := openIn(h, session, source, now, publish); err != nil {
 				return r, false, created, false, err
 			} else {
 				opened = rec
@@ -435,64 +744,76 @@ func appendEntry(store, session, id, text, source string, now time.Time, publish
 			source = cmp.Or(named, opened.source)
 		}
 		if !slices.Contains(policies, opened.publish) {
-			return r, false, created, false, refuse(command("open", "--store", store, "--session", session, "--publish", healPolicy(store, session)),
-				"--publish is required: session %q has no open record naming a policy in %s; open it to log one", session, logFile(store))
+			return r, false, created, false, refuse(command("open", "--store", h.path, "--session", session, "--publish", healPolicyIn(h, session)),
+				"--publish is required: session %q has no open record naming a policy in %s; open it to log one", session, logFile(h.path))
 		}
 		publish = opened.publish
 	} else if opened.found && slices.Contains(policies, opened.publish) && publish != opened.publish {
-		return r, false, created, false, conflict(command("append", "--store", store, "--session", session, "--entry", id, "--publish", opened.publish),
+		return r, false, created, false, conflict(command("append", "--store", h.path, "--session", session, "--entry", id, "--publish", opened.publish),
 			"session %q holds publish=%s; --publish %s names another", session, opened.publish, publish)
 	}
-	entries, rerr := os.ReadDir(filepath.Join(store, "entries", session))
+	entries, rerr := h.readDir(path.Join("entries", session))
 	if rerr != nil && !os.IsNotExist(rerr) {
 		return r, false, created, false, rerr
 	}
 	first = len(entries) == 0
-	final := entryPath(store, session, id)
+	finalRel := entryRelPath(session, id)
 	kept := func(err error) error {
 		if err == nil {
 			return nil
 		}
-		return refuse(shell("ls", "-l", logFile(store)), "entry %q is kept, but its log line is not written: %v; make the log writable, then append the same words again to write it", id, err)
+		return refuse(shell("ls", "-l", logFile(h.path)), "entry %q is kept, but its log line is not written: %v; make the log writable, then append the same words again to write it", id, err)
 	}
 	for try := 0; ; try++ {
-		if _, err := os.Stat(final); err == nil {
-			prev, t, err := readEntry(store, session, id)
+		if _, err := h.lstat(finalRel); err == nil {
+			prev, t, err := readEntryIn(h, session, id)
 			if err != nil {
 				return r, false, created, false, err
 			}
 			if prev.Text != text {
-				return r, false, created, false, conflict(command("receipt", "--store", store, "--session", session, "--entry", id, "--text"),
+				return r, false, created, false, conflict(command("receipt", "--store", h.path, "--session", session, "--entry", id, "--text"),
 					"entry %q already holds different words; append these under a new --entry id, or read what it holds", id)
 			}
 			if named != "" && named != prev.Source { // a retry's --source is never ignored
-				return r, false, created, false, conflict(command("receipt", "--store", store, "--session", session, "--entry", id),
+				return r, false, created, false, conflict(command("receipt", "--store", h.path, "--session", session, "--entry", id),
 					"entry %q already holds these words with source=%s; --source %s names another", id, cmp.Or(prev.Source, "-"), named)
 			}
-			if err := ensurePointer(store, session, id, t); err != nil {
+			if err := ensurePointerIn(h, session, id, t); err != nil {
 				return r, false, created, false, err
 			}
-			return prev.row(t), true, created, false, kept(ensureLogged(store, session, id, prev))
+			return prev.row(t), true, created, false, kept(ensureLoggedIn(h, session, id, prev))
 		} else if !os.IsNotExist(err) {
 			return r, false, created, false, err
 		}
 		rec, _ := json.Marshal(entryFile{session, id, stamp(now), source, publish, text})
-		if err := writeNew(final, rec); errors.Is(err, os.ErrExist) && try == 0 {
+		if err := h.writeNew(finalRel, rec); errors.Is(err, os.ErrExist) && try == 0 {
 			continue // lost a race to another writer: read the winner
 		} else if err != nil {
 			return r, false, created, false, err
 		}
 		break
 	}
-	if err := ensurePointer(store, session, id, now); err != nil {
+	if err := ensurePointerIn(h, session, id, now); err != nil {
 		return r, false, created, false, err
 	}
-	return row{session, id, source, publish, now, len(text)}, false, created, first, kept(appendLog(store, "append", session, id, stamp(now), publish, source))
+	return row{session, id, source, publish, now, len(text)}, false, created, first, kept(appendLogIn(h, "append", session, id, stamp(now), publish, source))
 }
 
-// ensureLogged lands the entry's append line in the log, once (it heals an append whose log write failed).
-func ensureLogged(store, session, id string, ef entryFile) error {
-	raw, err := os.ReadFile(logFile(store))
+func appendEntry(store, session, id, text, source string, now time.Time, publish string) (r row, dup, created, first bool, err error) {
+	h, err := openRootStore(store, false, true)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return r, false, false, false, refuse(command("open", "--store", store, "--session", session, "--publish", cmp.Or(publish, "manual")), "store %q does not exist; open it first, or fix --store", store)
+		}
+		return r, false, false, false, err
+	}
+	defer h.close()
+	return appendEntryIn(h, session, id, text, source, now, publish)
+}
+
+// ensureLoggedIn lands the entry's append line in the log, once (it heals an append whose log write failed).
+func ensureLoggedIn(h *rootStore, session, id string, ef entryFile) error {
+	raw, err := h.readFile("log.jsonl")
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -502,13 +823,13 @@ func ensureLogged(store, session, id string, ef entryFile) error {
 			return nil
 		}
 	}
-	return appendLog(store, "append", session, id, ef.Stamp, ef.Publish, ef.Source)
+	return appendLogIn(h, "append", session, id, ef.Stamp, ef.Publish, ef.Source)
 }
 
-// ensurePointer lands the ENTRY line in the readable record, once (it heals an interrupted append).
-func ensurePointer(store, session, id string, t time.Time) error {
-	name := sessionFile(store, session)
-	raw, err := os.ReadFile(name)
+// ensurePointerIn lands the ENTRY line in the readable record, once (it heals an interrupted append).
+func ensurePointerIn(h *rootStore, session, id string, t time.Time) error {
+	rel := sessionRel(session)
+	raw, err := h.readFile(rel)
 	if err != nil {
 		return err
 	}
@@ -517,19 +838,24 @@ func ensurePointer(store, session, id string, t time.Time) error {
 			return nil
 		}
 	}
-	return appendLine(name, "ENTRY "+id+" "+stamp(t))
+	return h.appendLine(rel, "ENTRY "+id+" "+stamp(t))
 }
 
-func readEntry(store, session, id string) (entryFile, time.Time, error) {
+func readEntryIn(h *rootStore, session, id string) (entryFile, time.Time, error) {
 	var ef entryFile
-	name := entryPath(store, session, id)
-	raw, err := os.ReadFile(name)
+	rel := entryRelPath(session, id)
+	name := entryPath(h.path, session, id)
+	raw, err := h.readFile(rel)
 	if os.IsNotExist(err) {
-		return ef, time.Time{}, refuse(indexCmd(store, session), "no such entry %q in session %q", id, session)
+		return ef, time.Time{}, refuse(indexCmd(h.path, session), "no such entry %q in session %q", id, session)
 	}
-	if err == nil {
-		err = json.Unmarshal(raw, &ef)
+	if err != nil {
+		if errors.Is(err, errSymlink) {
+			return ef, time.Time{}, err
+		}
+		return ef, time.Time{}, refuse(shell("cat", name), "stored entry %q is corrupt: %v; repair or move %s", id, err, name)
 	}
+	err = json.Unmarshal(raw, &ef)
 	var t time.Time
 	if err == nil {
 		t, err = time.Parse(time.RFC3339Nano, ef.Stamp)
@@ -540,27 +866,29 @@ func readEntry(store, session, id string) (entryFile, time.Time, error) {
 	return ef, t, nil
 }
 
-// readRecord finds the session for a read verb.
-func readRecord(store, session string) (string, bool, error) {
-	if p, flat, ok := locate(store, session); ok {
+// readRecordIn finds the session for a read verb.
+func readRecordIn(h *rootStore, session string) (string, bool, error) {
+	if p, flat, ok, err := locateIn(h, session); err != nil {
+		return "", false, err
+	} else if ok {
 		return p, flat, nil
 	}
-	return "", false, refuse(indexCmd(store, ""), "no such session %q under store %q", session, store)
+	return "", false, fmt.Errorf("%w: %w", errNoSuchSession, refuse(indexCmd(h.path, ""), "no such session %q under store %q", session, h.path))
 }
 
-// receipt reads one entry back: its row and its words.
-func receipt(store, session, id string) (row, string, error) {
-	path, flat, err := readRecord(store, session)
+// receiptIn reads one entry back: its row and its words.
+func receiptIn(h *rootStore, session, id string) (row, string, error) {
+	rel, flat, err := readRecordIn(h, session)
 	if err != nil {
 		return row{}, "", err
 	}
 	if !flat {
-		ef, t, err := readEntry(store, session, id)
+		ef, t, err := readEntryIn(h, session, id)
 		r := ef.row(t)
 		r.session, r.id = session, id // the file names, as index prints them
 		return r, ef.Text, err
 	}
-	rows, bodies, err := flatRows(path, session)
+	rows, bodies, err := flatRowsIn(h, rel, session)
 	if err != nil {
 		return row{}, "", err
 	}
@@ -569,22 +897,41 @@ func receipt(store, session, id string) (row, string, error) {
 			return r, bodies[i], nil
 		}
 	}
-	return row{}, "", refuse(indexCmd(store, session), "no such entry %q in session %q", id, session)
+	return row{}, "", refuse(indexCmd(h.path, session), "no such entry %q in session %q", id, session)
 }
 
-// index returns every entry row, oldest first, and every session id.
-func index(store, session string) ([]row, []string, error) {
+func receipt(store, session, id string) (row, string, error) {
+	h, err := openRootStore(store, false, true)
+	if err != nil {
+		return row{}, "", err
+	}
+	defer h.close()
+	return receiptIn(h, session, id)
+}
+
+// indexIn returns every entry row, oldest first, and every session id.
+func indexIn(h *rootStore, session string) ([]row, []string, error) {
 	if session != "" {
-		if _, _, err := readRecord(store, session); err != nil {
+		if _, _, err := readRecordIn(h, session); err != nil {
 			return nil, nil, err
 		}
 	}
+	if _, err := h.lstat("log.jsonl"); err != nil && !os.IsNotExist(err) {
+		return nil, nil, err
+	}
 	names, flat := map[string]bool{}, map[string]bool{}
 	var rows []row
-	for _, dir := range []string{filepath.Join(store, "sessions"), store} {
-		files, err := os.ReadDir(dir)
+	for _, dir := range []string{"sessions", "."} {
+		files, err := h.readDir(dir)
 		if err != nil && !os.IsNotExist(err) {
-			return nil, nil, refuse(shell("ls", "-ld", dir), "cannot read %s: %v; make it readable", dir, err)
+			if errors.Is(err, errSymlink) {
+				return nil, nil, err
+			}
+			fullDir := h.path
+			if dir != "." {
+				fullDir = filepath.Join(h.path, dir)
+			}
+			return nil, nil, refuse(shell("ls", "-ld", fullDir), "cannot read %s: %v; make it readable", fullDir, err)
 		}
 		for _, f := range files {
 			id, ok := strings.CutSuffix(f.Name(), ".md")
@@ -592,18 +939,23 @@ func index(store, session string) ([]row, []string, error) {
 				continue
 			}
 			names[id] = true
-			if dir == store && !regular(sessionFile(store, id)) {
-				fr, _, err := flatRows(flatFile(store, id), id)
-				if err != nil {
-					return nil, nil, err
+			if dir == "." {
+				hasSess, rerr := h.regular(sessionRel(id))
+				if rerr != nil {
+					return nil, nil, rerr
 				}
-				flat[id] = true
-				rows = append(rows, fr...)
+				if !hasSess {
+					fr, _, err := flatRowsIn(h, flatRel(id), id)
+					if err != nil {
+						return nil, nil, err
+					}
+					flat[id] = true
+					rows = append(rows, fr...)
+				}
 			}
 		}
 	}
-	root := filepath.Join(store, "entries")
-	dirs, err := os.ReadDir(root)
+	dirs, err := h.readDir("entries")
 	if err != nil && !os.IsNotExist(err) {
 		return nil, nil, err
 	}
@@ -611,13 +963,13 @@ func index(store, session string) ([]row, []string, error) {
 		if !d.IsDir() || flat[d.Name()] || (session != "" && d.Name() != session) {
 			continue
 		}
-		files, err := os.ReadDir(filepath.Join(root, d.Name()))
+		files, err := h.readDir(path.Join("entries", d.Name()))
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, f := range files {
 			if id, ok := strings.CutSuffix(f.Name(), ".json"); ok && !f.IsDir() { // a stale *.tmp is not a row
-				ef, t, err := readEntry(store, d.Name(), id)
+				ef, t, err := readEntryIn(h, d.Name(), id)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -631,6 +983,15 @@ func index(store, session string) ([]row, []string, error) {
 		return cmp.Or(a.stamp.Compare(b.stamp), strings.Compare(a.session, b.session), strings.Compare(a.id, b.id))
 	})
 	return rows, slices.Sorted(maps.Keys(names)), nil
+}
+
+func index(store, session string) ([]row, []string, error) {
+	h, err := openRootStore(store, false, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer h.close()
+	return indexIn(h, session)
 }
 
 // runStore runs open, append, index and receipt: one line per fact group on
@@ -696,8 +1057,8 @@ func runStore(verb string, args []string, stdin io.Reader, stdout, stderr io.Wri
 	}
 	// fail prints a refusal (exit 2) or a conflict, a FAILED event (exit 1), as one line on stderr.
 	fail := func(err error) int {
-		rf, ok := err.(*refusal)
-		if !ok { // the file system said no: look at the store, or its parent when there is none
+		rf := (*refusal)(nil)
+		if !errors.As(err, &rf) { // the file system said no: look at the store, or its parent when there is none
 			look := *store
 			if _, serr := os.Stat(look); serr != nil {
 				look = filepath.Dir(look)
@@ -780,7 +1141,12 @@ func runStore(verb string, args []string, stdin io.Reader, stdout, stderr io.Wri
 		}
 		line(stdout, "RECEIPT OK", kv...)
 	case "index":
-		rows, names, err := index(*store, *session)
+		h, err := openRootStore(*store, false, true)
+		if err != nil {
+			return fail(err)
+		}
+		defer h.close()
+		rows, names, err := indexIn(h, *session)
 		if err != nil {
 			return fail(err)
 		}
@@ -790,7 +1156,7 @@ func runStore(verb string, args []string, stdin io.Reader, stdout, stderr io.Wri
 		}
 		opens := make([]openRec, len(names))
 		for i, s := range names[:min(len(names), cmp.Or(*maxN, len(names)))] {
-			if opens[i], err = readOpen(*store, s); err != nil {
+			if opens[i], err = readOpenIn(h, s); err != nil {
 				return fail(err) // as append refuses it: corrupt provenance never reads as unknown
 			}
 		}

@@ -83,14 +83,17 @@ def save(provider, rows, resolved=None, default_efforts=None, *, directory=None)
 
 
 @asynccontextmanager
-async def account_lock(path):
+async def account_lock(path, timeout=15.0):
     private_dirs(path.parent)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
+        deadline = time.monotonic() + timeout
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Timed out waiting for catalog lock {path}")
                 await asyncio.sleep(0.05)
         yield
 

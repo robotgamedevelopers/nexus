@@ -66,6 +66,8 @@ type storeExecHost struct {
 	// tempRoots are where the server may have made the AI's own temporary directory (its TMPDIR, as resolved).
 	sandboxPath string
 	tempRoots   []string
+	wallEnv     []string
+	goos        string
 }
 
 // limitedBuffer keeps the first storeExecOutput bytes of what a command prints, from both of its streams. Write is its
@@ -144,12 +146,20 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 		return fmt.Sprintf("SECRETS EXEC REFUSED reason=other: the working directory %q is not an absolute directory\n", dir), 125
 	}
 	var wall *execWall
+	var snap *protectedSnapshot
 	if q.Walled {
 		w, why := wallFor(h, project, dir, q.Server)
 		if why != "" {
 			return why, 125
 		}
 		wall = w
+		if wall.goos != "darwin" {
+			var err error
+			snap, err = snapshotProtected(wall.own)
+			if err != nil {
+				return fmt.Sprintf("SECRETS EXEC REFUSED reason=wall: %v\n", err), 125
+			}
+		}
 	}
 	seconds := q.TimeoutSeconds
 	if seconds <= 0 {
@@ -159,6 +169,7 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	var out limitedBuffer
 	handed := map[string]string{}
 	status := 0
+	protectedErr := ""
 	t := tool{strings.NewReader(""), &diag, &diag, h.environ, h.sops, nil, h.lookPath, renameSynced}
 	t.become = func(argv, env []string) error {
 		for _, kv := range env {
@@ -175,6 +186,13 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 		}
 		defer cancel()
 		code, err := h.run(ctx, argv, env, dir, &out)
+		if wall != nil && wall.goos != "darwin" {
+			if mod := verifyAndRestoreProtected(wall.own, snap); mod != "" {
+				protectedErr = fmt.Sprintf("protected path %s cannot be modified inside the sandbox", mod)
+				status = 125
+				return errors.New(protectedErr)
+			}
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			fmt.Fprintf(&out, "\nnexus_secrets exec: timed out after %d s (the limit, timeoutSeconds), killed\n", seconds)
 		}
@@ -187,6 +205,9 @@ func storeExec(h storeExecHost, q storeExecRequest, project string) (string, int
 	}
 	if code := t.main(append(append(flags, "--"), q.Command...)); code != 0 && status == 0 {
 		status = code
+	}
+	if protectedErr != "" {
+		return "SECRETS EXEC REFUSED reason=wall: " + protectedErr + "\n", 125
 	}
 	kept := out.String()
 	if out.dropped > 0 {
@@ -249,7 +270,17 @@ func serverHost() (storeExecHost, error) {
 		return storeExecHost{}, err
 	}
 	environ := []string{"HOME=" + home, "PATH=" + path, "LANG=en_US.UTF-8", "USER=" + login.Username, "LOGNAME=" + login.Username}
-	host := storeExecHost{home, path, environ, runCommand, exec.LookPath, runProgram, "", "", tempRoots()}
+	host := storeExecHost{
+		home:      home,
+		path:      path,
+		environ:   environ,
+		run:       runCommand,
+		lookPath:  exec.LookPath,
+		sops:      runProgram,
+		tempRoots: tempRoots(),
+		wallEnv:   extractWallEnv(os.Environ()),
+		goos:      runtime.GOOS,
+	}
 	if self, err := os.Executable(); err == nil {
 		if self, err = filepath.EvalSymlinks(self); err == nil {
 			if bundled := filepath.Join(filepath.Dir(self), "nexus-sops"); unix.Access(bundled, unix.X_OK) == nil {

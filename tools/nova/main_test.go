@@ -467,6 +467,40 @@ func TestGoCacheCleanMapping(t *testing.T) {
 	if code != 0 || strings.Contains(strings.Join(got.env, " "), "DISK_CLEAN_DRY") || !slices.Contains(got.env, "DISK_CLEAN_CACHE="+cache) {
 		t.Errorf("exit %d %q: clean env %v", code, out, got.env)
 	}
+
+	// Process wall: NEXUS_WALL_WRITE / READ / DENY restrict go-cache-clean, including through symlinks.
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsideCache := goCacheDir(t)
+	linkCache := filepath.Join(work, "linked-cache")
+	if err := os.Symlink(outsideCache, linkCache); err != nil {
+		t.Fatal(err)
+	}
+	inWall := filepath.Join(work, "go-build")
+	if err := os.MkdirAll(inWall, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readmeData, _ := os.ReadFile(filepath.Join(outsideCache, "README"))
+	if err := os.WriteFile(filepath.Join(inWall, "README"), readmeData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wallEnv := []string{"PATH=" + filepath.Dir(got.path), "HOME=/h", "NEXUS_WALL_READ=/usr:" + work, "NEXUS_WALL_WRITE=" + work}
+	if c, o := call(t, "go-cache-clean", nil, `{"action":"clean","cache":"`+inWall+`"}`, wallEnv, fake("OK\n", 0, &got)); c != 0 {
+		t.Fatalf("inside wall failed: %d %q", c, o)
+	}
+	for _, bad := range []string{outsideCache, linkCache} {
+		for _, act := range []string{"clean", "dry-run"} {
+			if c, o := call(t, "go-cache-clean", nil, `{"action":"`+act+`","cache":"`+bad+`"}`, wallEnv, fake("OK\n", 0, &got)); c != 2 || !strings.Contains(o, "outside the process wall") {
+				t.Errorf("%s %s outside wall: exit %d %q", act, bad, c, o)
+			}
+		}
+	}
+	denyEnv := append(slices.Clone(wallEnv), "NEXUS_WALL_DENY="+inWall)
+	if c, o := call(t, "go-cache-clean", nil, `{"action":"clean","cache":"`+inWall+`"}`, denyEnv, fake("OK\n", 0, &got)); c != 2 || !strings.Contains(o, "kept out of") {
+		t.Errorf("denied cache accepted: exit %d %q", c, o)
+	}
 }
 
 // The cleaner removes old files from the directory it is given, as the server's login: only a Go build cache (the

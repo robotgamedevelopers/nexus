@@ -84,6 +84,9 @@ class Profile(unittest.TestCase):
             self.assertEqual(access[json.dumps(str(git))], '"write"')
             self.assertEqual(access[json.dumps(str(git / "hooks"))], '"read"')
             self.assertEqual(access[json.dumps(str(git / "config"))], '"read"')
+            self.assertEqual(access[json.dumps(str(git / "commondir"))], '"read"')
+            self.assertEqual(access[json.dumps(str(self.cwd.resolve() / ".mcp.json"))], '"read"')
+            self.assertEqual(access[json.dumps(str(self.cwd.resolve() / ".claude"))], '"read"')
 
     def test_the_ai_has_its_own_writable_tmpdir(self):
         command = self.command()
@@ -309,12 +312,22 @@ class Broker(unittest.TestCase):
                                   {"ai": "rowan", "home": "/w/rowan",
                                    "registry": ("/b/nexus-secrets", "/s/store", "/w/rowan")})])
         calls.clear()
+        run({"name": "nexus_ssh", "arguments": {"action": "run", "host": "h", "command": "true"},
+             "ai": "rowan", "home": "/w/rowan", "registry": ["/b/nexus-secrets", "/s/store", "/w/rowan"],
+             "tmp": ["/tmp/ai-a", "/private/tmp/nx-12345678"]})
+        self.assertEqual(calls, [("nexus_ssh", {"action": "run", "host": "h", "command": "true"},
+                                  {"ai": "rowan", "home": "/w/rowan",
+                                   "registry": ("/b/nexus-secrets", "/s/store", "/w/rowan"),
+                                   "tmp": ("/tmp/ai-a", "/private/tmp/nx-12345678")})])
+        calls.clear()
         run({"name": "nexus_github", "arguments": {"args": ["pr", "list"]}, "ai": "", "home": "", "registry": None})
         self.assertEqual(calls, [("nexus_github", {"args": ["pr", "list"]}, {"ai": "", "home": None, "registry": None})])
         calls.clear()
         for bad in ({"name": "project_shell", "ai": "a", "home": "/h"}, {"name": "nexus_ssh", "ai": 1, "home": "/h"},
                     {"name": "nexus_ssh", "ai": "a", "home": "relative"}, [], b"{not json",
                     {"name": "nexus_ssh", "ai": "a", "home": "/h", "registry": ["relative"]},
+                    {"name": "nexus_ssh", "ai": "a", "home": "/h", "tmp": ["relative"]},
+                    {"name": "nexus_ssh", "ai": "a", "home": "/h", "tmp": "/not-a-list"},
                     b" " * (broker_tools.CALL_LIMIT + 1)):
             self.assertTrue(run(bad)["isError"], bad)
         self.assertEqual(calls, [])
@@ -346,7 +359,19 @@ class Broker(unittest.TestCase):
                     ["pr", "create", "-T", "/etc/hosts"], ["pr", "create", "--template=/etc/hosts"],
                     ["pr", "create", "--recover", "/etc/hosts"], ["release", "verify-asset", "v1", "/etc/hosts"],
                     ["repo", "create", "x", "--source", "/Users", "--push"], ["issue", "develop", "1", "--checkout"],
-                    ["release", "create", "v1", "--notes-file=/etc/hosts"], ["api", "user", "--jq", "$ENV"],
+                    ["release", "create", "v1", "--notes-file=/etc/hosts"],
+                    ["pr", "comment", "1", "--repo", "o/r", "--body", "hi", "--attach", "/etc/hosts"],
+                    ["pr", "comment", "1", "--repo", "o/r", "--body", "hi", "--attach=/etc/hosts"],
+                    ["pr", "view", "1", "--repo", "evil.host/o/r"],
+                    ["pr", "view", "1", "-Revil.host/o/r"],
+                    ["search", "prs", "-R", "evil.host/o/r", "is:open"],
+                    ["pr", "view", "--repo", "o/r", "https://github.com/other/repo/pull/1"],
+                    ["issue", "view", "--repo", "o/r", "http://evil.example/issues/1"],
+                    ["pr", "view", "--repo", "o/r", "--", "https://github.com/other/repo/pull/1"],
+                    ["pr", "view", "1", "--repo", "o/r", "--web"], ["pr", "view", "1", "--repo", "o/r", "-w"],
+                    ["pr", "comment", "1", "--repo", "o/r", "--editor"], ["pr", "comment", "1", "--repo", "o/r", "-e"],
+                    ["run", "list", "--repo", "o/r", "-w", "ci"], ["run", "list", "--repo", "o/r", "-e", "push"],
+                    ["api", "user", "--jq", "$ENV"],
                     ["pr", "list", "-q", "env.GH_TOKEN"], ["api", "user", "--jq=$ENV.HOME"]):
             with self.assertRaises(ValueError, msg=bad):
                 broker_tools.gh_argv(bad, gh="/gh", home=home, cwd=cwd)
@@ -376,6 +401,8 @@ class Broker(unittest.TestCase):
                     ["api", "user/keys"], ["api", "-X", "POST", "user/keys", "-f", "key=x"], ["api", "user/emails"],
                     ["api", "repos/o/r/branches/main/protection"], ["api", "repos/o/r/actions/variables"],
                     ["api", "repos/o/r/environments/prod/secrets"], ["api", "repos/o/r/../../user/keys"],
+                    ["api", "repos/o/r/pulls/%2e%2e/%2e%2e/%2e%2e/user/keys"], ["api", "repos/o/r/pulls%2Fx"],
+                    ["api", "repos/o/r/branches/main/%70rotection"], ["api", "repos/o/r/pulls%5c"],
                     ["api", "https://evil.example/x"], ["api", "repos/o/r/pulls", "-F", "x=1"], ["api"],
                     ["api", "graphql", "-f", "query=mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }"],
                     ["api", "graphql", "-f", "query=mutation { a: archiveRepository(input: {}) { x } }"],
@@ -392,6 +419,9 @@ class Broker(unittest.TestCase):
         cwd = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, cwd)
         for good in (["pr", "create", "--repo", "o/r", "--title", "t", "--body", "- one\n- two", "--base", "main"],
+                     ["pr", "create", "--repo", "o/r", "--title", "t", "-bhello-w-e"],
+                     ["pr", "create", "--repo", "o/r", "--title", "t", "--body", "-w https://example.com"],
+                     ["pr", "view", "1", "-Ro/r"],
                      ["pr", "view", "1", "-R", "o/r", "--json", "state", "-q", ".state"], ["pr", "list", "--repo", "o/r"],
                      ["pr", "diff", "1", "--repo", "o/r"], ["pr", "checks", "1", "--repo", "o/r"],
                      ["pr", "comment", "1", "--repo", "o/r", "--body", "cc @rowan"],
@@ -448,6 +478,25 @@ class Broker(unittest.TestCase):
         self.assertFalse(result["isError"])
         self.assertEqual(seen, [("tar", True)])
 
+    def test_gh_run_disables_browser_and_editor_in_env(self):
+        with tempfile.TemporaryDirectory() as cwd, mock.patch.dict(os.environ, {"BROWSER": "/usr/bin/open",
+                                                                                 "EDITOR": "vi"}):
+            code, out, truncated = asyncio.run(broker_tools.run(
+                [sys.executable, "-c",
+                 "import json, os; print(json.dumps({k: os.environ.get(k) for k in "
+                 "('GH_BROWSER', 'BROWSER', 'GH_EDITOR', 'EDITOR', 'GH_PROMPT_DISABLED', 'NO_COLOR')}))"],
+                cwd=cwd,
+            ))
+        self.assertEqual((code, truncated), (0, False))
+        self.assertEqual(json.loads(out), {
+            "GH_BROWSER": "false",
+            "BROWSER": "/usr/bin/false",
+            "GH_EDITOR": "false",
+            "EDITOR": "/usr/bin/false",
+            "GH_PROMPT_DISABLED": "1",
+            "NO_COLOR": "1",
+        })
+
     def test_ssh_runs_on_a_named_machine_and_copies_only_within_the_home(self):
         root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, root)
@@ -474,6 +523,11 @@ class Broker(unittest.TestCase):
                     {"action": "copy_to", "host": "h", "path": "/etc/hosts", "remote": "/tmp"},
                     {"action": "copy_to", "host": "h", "path": "link", "remote": "/tmp"},
                     {"action": "copy_from", "host": "h", "path": ".git/hooks/pre-commit", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": ".GIT/hooks/pre-commit", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": ".mcp.json", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": ".MCP.JSON", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": ".claude/settings.json", "remote": "/x"},
+                    {"action": "copy_from", "host": "h", "path": ".CLAUDE/settings.json", "remote": "/x"},
                     {"action": "copy_from", "host": "h", "path": "link", "remote": "/x"},
                     {"action": "copy_from", "host": "h", "path": "..", "remote": "/x"},
                     {"action": "copy_from", "host": "h", "path": "sub/..", "remote": "/"},

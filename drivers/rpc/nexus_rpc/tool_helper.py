@@ -31,6 +31,16 @@ def started_lines(helper, stderr):
     return "".join(kept)
 
 
+def helper_env():
+    """Minimal environment forwarded to helper binaries: empty by default, keeping only process-wall bounds (and TMPDIR
+    inside that wall) when nexus-server set them."""
+    wall_vars = ("NEXUS_WALL_READ", "NEXUS_WALL_WRITE", "NEXUS_WALL_DENY")
+    env = {k: os.environ[k] for k in wall_vars if k in os.environ}
+    if "NEXUS_WALL_WRITE" in env and "TMPDIR" in os.environ:
+        env["TMPDIR"] = os.environ["TMPDIR"]
+    return env
+
+
 def call(helper, arguments, *context, tool):
     """One call of `tool` (its key in tools.json, whose timeoutSeconds bounds how long the driver waits for it: the
     helper's own limit and a margin, or the call's own timeoutSeconds and the tool's margin when that is longer,
@@ -42,7 +52,7 @@ def call(helper, arguments, *context, tool):
     # The call's own timeoutSeconds, when the tool takes one (nexus_secrets exec, nexus_registry), raises the wait.
     timeout = served.wait(tool, arguments)
     try:
-        proc = subprocess.run([helper, "mcp-call", *context], input=body, env={}, capture_output=True, timeout=timeout)
+        proc = subprocess.run([helper, "mcp-call", *context], input=body, env=helper_env(), capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         # A timeout is said as one, with its limit: never a failure.
         print(log_line(helper, arguments, "timeout"), file=sys.stderr, flush=True)
