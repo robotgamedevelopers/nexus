@@ -159,7 +159,9 @@ AccessDomain classify_access_domain(std::string_view workspace_org) {
 }
 
 bool CallerContext::is_valid() const {
-    return valid_ai_token(ai_name) && !owner.empty() && !session_id.empty();
+    const std::string& acct = bound_account();
+    return valid_ai_token(ai_name) && !owner.empty() && !session_id.empty() &&
+           valid_ai_token(acct);
 }
 
 bool verify_pq_tls(const PqTlsSessionInfo& info, std::string& why) {
@@ -327,11 +329,23 @@ PolicyDecision DefaultPolicyEvaluator::evaluate(const PolicyQuery& query) const 
                              "nexus_mail, nexus_discord) instead.";
                 return dec;
             }
+        } else if (query.action == "set" && query.caller.is_child) {
+            dec.allowed = false;
+            dec.reason = "refused: child subagents cannot open interactive vault secret prompt";
+            return dec;
         } else if ((query.action == "grant" || query.action == "seat add" ||
                     query.action == "seat remove" || query.action == "init") &&
                    (!query.caller.is_admin || query.caller.is_child)) {
             dec.allowed = false;
             dec.reason = "SEC REFUSED: nexus_secrets " + query.action + " requires non-child admin AI";
+            return dec;
+        }
+        dec.allowed = true;
+    } else if (query.tool == "nexus_session_open") {
+        dec.capability = "session.open";
+        if (query.caller.is_child) {
+            dec.allowed = false;
+            dec.reason = "SEC REFUSED: child subagents cannot open secondary top-level sessions";
             return dec;
         }
         dec.allowed = true;

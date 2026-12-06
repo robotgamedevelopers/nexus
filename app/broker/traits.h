@@ -66,8 +66,10 @@ struct CallerContext {
     bool is_child = false;
     HealthSnapshot health;
     VersionSnapshot versions;
+    std::string account;
 
     bool is_valid() const;
+    const std::string& bound_account() const { return !account.empty() ? account : owner; }
     AccessDomain access_domain() const { return classify_access_domain(workspace_org); }
 };
 
@@ -211,6 +213,58 @@ class ProcessRunner {
 public:
     virtual ~ProcessRunner() = default;
     virtual CommandOutput run(const CommandSpec& spec, int timeout_seconds, std::string_view stdin_data) = 0;
+};
+
+struct VaultPromptRequest {
+    std::string ai;
+    std::string account;
+    std::string session_id;
+    std::string key_name;
+    std::string vault_path;
+};
+
+enum class VaultPromptOutcome { Stored, Cancelled, Refused };
+
+struct [[nodiscard]] VaultPromptAnswer {
+    VaultPromptOutcome outcome = VaultPromptOutcome::Refused;
+    std::string secret_value;
+    std::string reason;
+};
+
+class VaultPromptHost {
+public:
+    virtual ~VaultPromptHost() = default;
+    virtual VaultPromptAnswer prompt_secret(const VaultPromptRequest& req) = 0;
+};
+
+class VaultSecretStore {
+public:
+    virtual ~VaultSecretStore() = default;
+    virtual bool write_secret(std::string_view vault_path, std::string_view key_name,
+                              std::string_view plaintext_value, std::string& out_error) = 0;
+};
+
+struct SessionOpenRequest {
+    std::string ai;
+    std::string account;
+    std::string parent_session_id;
+    std::string name;
+    std::string brief;
+    bool focus_steal = false;
+    bool auto_close_on_turn_end = false;
+};
+
+struct [[nodiscard]] SessionOpenResult {
+    bool ok = false;
+    bool refused = false;
+    std::string session_id;
+    std::string error;
+};
+
+class SessionManagerHost {
+public:
+    virtual ~SessionManagerHost() = default;
+    virtual SessionOpenResult open_secondary_session(const SessionOpenRequest& req) = 0;
 };
 
 using ClockMsFn = std::function<std::uint64_t()>;

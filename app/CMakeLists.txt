@@ -23,10 +23,15 @@ set(NEXUS_CORE_MODELS OFF CACHE BOOL "" FORCE)
 add_subdirectory(../core core_build EXCLUDE_FROM_ALL)
 
 if(MSVC)
-    set(app_warnings /W4 /WX /permissive- /utf-8)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(app_warnings /W4 /WX /permissive- /utf-8 -Wswitch-enum)
+    else()
+        set(app_warnings /W4 /WX /permissive- /utf-8 /w44061 /w44062)
+    endif()
 else()
-    set(app_warnings -Wall -Wextra -Wpedantic -Werror)
+    set(app_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
 endif()
+option(NEXUS_APP_FUZZ "Build libFuzzer JSON-RPC/redaction fuzz target (Clang only)" OFF)
 
 add_library(nexus_app_runtime STATIC
     runtime/abi.h

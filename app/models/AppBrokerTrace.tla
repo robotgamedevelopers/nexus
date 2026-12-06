@@ -1,8 +1,9 @@
 --------------------------- MODULE AppBrokerTrace ---------------------------
 (***************************************************************************)
 (* Trace validation: TLC checks that one run of the real McpServer,        *)
-(* DefaultPolicyEvaluator, PQ-SSH/PQ-TLS, SecretRedactor, and              *)
-(* MemoryAuditSink (app/tests/broker_walk.cpp) satisfies AppBroker.tla.    *)
+(* DefaultPolicyEvaluator, PQ-SSH/PQ-TLS, SecretRedactor, R241 Vault Set,  *)
+(* R242 Secondary Session Open, and MemoryAuditSink (broker_walk.cpp)      *)
+(* satisfies AppBroker.tla.                                                *)
 (***************************************************************************)
 EXTENDS AppBroker, AppBrokerTraceData, TLC
 
@@ -10,12 +11,14 @@ VARIABLE cursor
 allVars == <<cursor, vars>>
 
 Step(r) ==
-    CASE r.op = "switch" -> SwitchSession(r.ai, r.owner, r.domain, r.admin, r.child)
-      [] r.op = "spoof"  -> CallWithJsonCaller(r.jsonAi)
-      [] r.op = "exec"   -> SecretsExecCall(r.isExec)
-      [] r.op = "ssh"    -> SshCall(r.targetDom, r.wantMas, r.pq)
-      [] r.op = "social" -> SocialTlsCall(r.pq, r.hadSecret)
-      [] OTHER           -> FALSE
+    CASE r.op = "switch"   -> SwitchSession(r.ai, r.owner, r.domain, r.admin, r.child)
+      [] r.op = "spoof"    -> CallWithJsonCaller(r.jsonAi)
+      [] r.op = "exec"     -> SecretsExecCall(r.isExec)
+      [] r.op = "vaultset" -> VaultSetCall(r.hadSecret)
+      [] r.op = "session"  -> SessionOpenCall(r.stealFocus)
+      [] r.op = "ssh"      -> SshCall(r.targetDom, r.wantMas, r.pq)
+      [] r.op = "social"   -> SocialTlsCall(r.pq, r.hadSecret)
+      [] OTHER             -> FALSE
 
 TraceInit == Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
@@ -38,4 +41,5 @@ Matches == LET r == Trace[cursor] IN
     /\ ~classicalUsed
     /\ ~rawSecretLeaked
     /\ ~unauditedCall
+    /\ ~focusStolen
 =============================================================================

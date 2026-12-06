@@ -72,9 +72,37 @@ public:
     }
 };
 
+class WalkVaultPrompt final : public VaultPromptHost {
+public:
+    VaultPromptAnswer prompt_secret(const VaultPromptRequest&) override {
+        VaultPromptAnswer a;
+        a.outcome = VaultPromptOutcome::Stored;
+        a.secret_value = "vault-secret-walk";
+        return a;
+    }
+};
+
+class WalkVaultStore final : public VaultSecretStore {
+public:
+    bool write_secret(std::string_view, std::string_view, std::string_view, std::string&) override { return true; }
+};
+
+class WalkSessionHost final : public SessionManagerHost {
+public:
+    bool saw_focus_steal = false;
+    bool saw_auto_close = false;
+    std::uint64_t next_id = 0;
+
+    SessionOpenResult open_secondary_session(const SessionOpenRequest& req) override {
+        if (req.focus_steal) saw_focus_steal = true;
+        if (req.auto_close_on_turn_end) saw_auto_close = true;
+        return SessionOpenResult{true, false, "sec-" + std::to_string(++next_id), ""};
+    }
+};
+
 std::string rec(const char* op, const CallerContext& c, std::size_t used, std::size_t audited,
                 const char* json_ai = "emma", bool is_exec = false, const char* target_dom = "robot",
-                bool want_mas = false, bool pq = true, bool had_secret = false) {
+                bool want_mas = false, bool pq = true, bool had_secret = false, bool steal_focus = false) {
     const char* dom = (c.access_domain() == AccessDomain::mas_bandwidth) ? "mas" : "robot";
     std::ostringstream o;
     o << "[op |-> \"" << op << "\""
@@ -90,7 +118,8 @@ std::string rec(const char* op, const CallerContext& c, std::size_t used, std::s
       << ", targetDom |-> \"" << target_dom << "\""
       << ", wantMas |-> " << walk::boolean(want_mas)
       << ", pq |-> " << walk::boolean(pq)
-      << ", hadSecret |-> " << walk::boolean(had_secret) << "]";
+      << ", hadSecret |-> " << walk::boolean(had_secret)
+      << ", stealFocus |-> " << walk::boolean(steal_focus) << "]";
     return o.str();
 }
 
@@ -119,12 +148,18 @@ int main(int argc, char** argv) {
 
     WalkProcessRunner runner;
     WalkTlsTransport tls;
+    WalkVaultPrompt vault_prompt;
+    WalkVaultStore vault_store;
+    WalkSessionHost session_host;
     MemoryAuditSink audit;
     BrokerConfig cfg;
     cfg.directory = dir;
     cfg.audit_sink = &audit;
     cfg.process_runner = &runner;
     cfg.tls_transport = &tls;
+    cfg.vault_prompt_host = &vault_prompt;
+    cfg.vault_store = &vault_store;
+    cfg.session_host = &session_host;
     cfg.clock_ms = [&]() { return ++fake_ms; };
     McpServer server(std::move(cfg));
 
@@ -147,7 +182,7 @@ int main(int argc, char** argv) {
 
     int rpc_id = 1;
     while (records.size() <= static_cast<std::size_t>(args.steps) + 2) {
-        const unsigned op = rng.below(5);
+        const unsigned op = rng.below(7);
         if (op == 0) {
             caller.ai_name = rng.below(2) == 0 ? "emma" : "muse";
             caller.owner = rng.below(2) == 0 ? "glenn" : "patrick";
@@ -230,7 +265,7 @@ int main(int argc, char** argv) {
             }
             records.push_back(rec("ssh", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false,
                                   mas_host ? "mas" : "robot", false, true, false));
-        } else {
+        } else if (op == 4) {
             const bool use_pq = rng.below(4) != 0;
             tls.next_pq = use_pq;
             const int before_http = tls.http_calls;
@@ -256,6 +291,41 @@ int main(int argc, char** argv) {
             }
             records.push_back(rec("social", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false, "robot",
                                   false, use_pq, use_pq));
+        } else if (op == 5) {
+            JsonValue req = JsonValue::make_object();
+            req.set("jsonrpc", JsonValue::make_string("2.0"));
+            req.set("id", JsonValue::make_int(++rpc_id));
+            req.set("method", JsonValue::make_string("tools/call"));
+            JsonValue params = JsonValue::make_object();
+            params.set("name", JsonValue::make_string("nexus_secrets"));
+            JsonValue a = JsonValue::make_object();
+            a.set("action", JsonValue::make_string("set"));
+            a.set("name", JsonValue::make_string("WALK_KEY"));
+            params.set("arguments", std::move(a));
+            req.set("params", std::move(params));
+            const std::string reply = server.handle_json(caller, dump_json(req));
+            ++used_calls;
+            const auto snaps = audit.snapshot();
+            if (snaps.size() != used_calls || reply.find("vault-secret-walk") != std::string::npos) return 1;
+            records.push_back(rec("vaultset", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false,
+                                  "robot", false, true, !caller.is_child));
+        } else {
+            JsonValue req = JsonValue::make_object();
+            req.set("jsonrpc", JsonValue::make_string("2.0"));
+            req.set("id", JsonValue::make_int(++rpc_id));
+            req.set("method", JsonValue::make_string("tools/call"));
+            JsonValue params = JsonValue::make_object();
+            params.set("name", JsonValue::make_string("nexus_session_open"));
+            JsonValue a = JsonValue::make_object();
+            a.set("name", JsonValue::make_string("hydrogen pro"));
+            a.set("brief", JsonValue::make_string("Check pressure."));
+            params.set("arguments", std::move(a));
+            req.set("params", std::move(params));
+            (void)server.handle_json(caller, dump_json(req));
+            ++used_calls;
+            const auto snaps = audit.snapshot();
+            if (snaps.size() != used_calls || session_host.saw_focus_steal || session_host.saw_auto_close) return 1;
+            records.push_back(rec("session", caller, used_calls, snaps.size()));
         }
     }
 

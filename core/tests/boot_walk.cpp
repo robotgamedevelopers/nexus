@@ -83,11 +83,11 @@ public:
                                       "exit",  "deadline", "judge",      "promote",    "place", "link"};
         if (step == boot::Step::seen || step == boot::Step::ended || step == boot::Step::deadline) catch_up();
         if (step == boot::Step::start && std::string(next) == "spawnfirst") {
-            platform::Lock::try_acquire(root + "/walk_gate.lock", gate);
+            (void)platform::Lock::try_acquire(root + "/walk_gate.lock", gate);
         }
         if (early_promote && step == boot::Step::start && std::string(next) == "spawnfirst") {
             const std::string text = id + "\n";
-            platform::durable_replace(root + "/fallback", text.data(), text.size());
+            (void)platform::durable_replace(root + "/fallback", text.data(), text.size());
             faulted = true;
         }
         emit(names[static_cast<int>(step)], id, next);

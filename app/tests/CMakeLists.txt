@@ -81,6 +81,15 @@ add_custom_target(app_test_suite
     DEPENDS app_runtime_test app_broker_test app_runtime_walk app_broker_walk
             nexus_application nexus_app_host nexus_broker_host)
 
+if(NEXUS_APP_FUZZ)
+    add_executable(app_broker_fuzz fuzz_broker_jsonrpc.cpp)
+    target_compile_definitions(app_broker_fuzz PRIVATE ${test_definitions})
+    target_link_libraries(app_broker_fuzz PRIVATE nexus_app_broker)
+    target_include_directories(app_broker_fuzz PRIVATE ${PROJECT_SOURCE_DIR}/../core)
+    target_compile_options(app_broker_fuzz PRIVATE ${test_warnings} -fsanitize=fuzzer,address,undefined)
+    target_link_options(app_broker_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+endif()
+
 # ---- Planted runtime hygiene (no Node/TS/Python/Prax/OpenSSL) and line-budget check tests ----
 
 set(expect_script ${PROJECT_SOURCE_DIR}/../core/tests/expect_refusal.cmake)

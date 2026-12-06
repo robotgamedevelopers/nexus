@@ -57,6 +57,7 @@ app_tlc(app_tlc_broker_wrongownerkey AppBroker witnesses/WAppBrokerWrongOwnerKey
 app_tlc(app_tlc_broker_classicaltls AppBroker witnesses/WAppBrokerClassicalTls.cfg invariant PROPERTY PostQuantumOnly)
 app_tlc(app_tlc_broker_unredacted AppBroker witnesses/WAppBrokerUnredactedResult.cfg invariant PROPERTY OutputRedacted)
 app_tlc(app_tlc_broker_unaudited AppBroker witnesses/WAppBrokerUnauditedCall.cfg invariant PROPERTY EveryCallAudited)
+app_tlc(app_tlc_broker_stealfocus AppBroker witnesses/WAppBrokerStealFocus.cfg invariant PROPERTY NoFocusSteal)
 
 foreach(seed 1 2 3)
     app_tlc(app_tlc_broker_trace_${seed} AppBrokerTrace AppBrokerTrace.cfg pass

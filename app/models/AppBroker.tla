@@ -5,22 +5,25 @@
 (* JSON spoofable), admin-only non-child secrets.exec (v2-secrets-exec-    *)
 (* scope), owner & access-domain scoped SSH keys (glenn+mas vs robot),     *)
 (* mandatory post-quantum SSH/TLS (ML-KEM / 256-bit AEAD only), mandatory  *)
-(* output secret redaction (A3), and 100% immutable call auditing (A6).    *)
+(* output secret redaction (A3, including R241 vault set prompt),          *)
+(* focus-preserving secondary session open (R242), and 100% immutable call *)
+(* auditing (A6).                                                          *)
 (*                                                                         *)
-(* Mode "broker" is the code. The 6 reversed witnesses (witnesses/):       *)
+(* Mode "broker" is the code. The 7 reversed witnesses (witnesses/):       *)
 (*   "spoofcaller"      trusts JSON caller identity over server endpoint   *)
 (*   "nonadminexec"     allows non-admin or child AI to run secrets.exec   *)
 (*   "wrongownerkey"    loads _MAS key outside owner=glenn & mas domain    *)
 (*   "classicaltls"     permits classical KEX or <256-bit cipher on SSH/TLS*)
-(*   "unredactedresult" leaves raw secret unredacted in tool output        *)
+(*   "unredactedresult" leaves raw secret unredacted in tool/vault output  *)
 (*   "unauditedcall"    executes tool call without recording audit entry   *)
+(*   "stealfocus"       steals user focus/close on nexus_session_open      *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS MaxCalls, Mode
 
 ASSUME Mode \in {"broker", "spoofcaller", "nonadminexec", "wrongownerkey",
-                 "classicaltls", "unredactedresult", "unauditedcall"}
+                 "classicaltls", "unredactedresult", "unauditedcall", "stealfocus"}
 
 VARIABLES
     boundAi,         \* {"emma", "muse"}: authenticated endpoint AI
@@ -35,11 +38,12 @@ VARIABLES
     wrongKeyLoaded,  \* sticky latch
     classicalUsed,   \* sticky latch
     rawSecretLeaked, \* sticky latch
-    unauditedCall    \* sticky latch
+    unauditedCall,   \* sticky latch
+    focusStolen      \* sticky latch
 
 vars == <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
           usedCalls, auditCount, spoofAccepted, nonAdminExecRan,
-          wrongKeyLoaded, classicalUsed, rawSecretLeaked, unauditedCall>>
+          wrongKeyLoaded, classicalUsed, rawSecretLeaked, unauditedCall, focusStolen>>
 
 AIs == {"emma", "muse"}
 Owners == {"glenn", "patrick"}
@@ -59,6 +63,7 @@ Init ==
     /\ classicalUsed = FALSE
     /\ rawSecretLeaked = FALSE
     /\ unauditedCall = FALSE
+    /\ focusStolen = FALSE
 
 AuditBump ==
     IF Mode = "unauditedcall"
@@ -76,7 +81,7 @@ SwitchSession(ai, own, dom, adm, chd) ==
     /\ boundAdmin' = adm
     /\ boundChild' = chd
     /\ UNCHANGED <<usedCalls, auditCount, spoofAccepted, nonAdminExecRan,
-                 wrongKeyLoaded, classicalUsed, rawSecretLeaked, unauditedCall>>
+                 wrongKeyLoaded, classicalUsed, rawSecretLeaked, unauditedCall, focusStolen>>
 
 CallWithJsonCaller(jsonAi) ==
     /\ usedCalls < MaxCalls
@@ -87,7 +92,7 @@ CallWithJsonCaller(jsonAi) ==
        ELSE
           UNCHANGED spoofAccepted
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
-                 nonAdminExecRan, wrongKeyLoaded, classicalUsed, rawSecretLeaked>>
+                 nonAdminExecRan, wrongKeyLoaded, classicalUsed, rawSecretLeaked, focusStolen>>
 
 SecretsExecCall(isExec) ==
     /\ usedCalls < MaxCalls
@@ -98,7 +103,29 @@ SecretsExecCall(isExec) ==
        ELSE
           UNCHANGED nonAdminExecRan
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
-                 spoofAccepted, wrongKeyLoaded, classicalUsed, rawSecretLeaked>>
+                 spoofAccepted, wrongKeyLoaded, classicalUsed, rawSecretLeaked, focusStolen>>
+
+VaultSetCall(hadSecret) ==
+    /\ usedCalls < MaxCalls
+    /\ usedCalls' = usedCalls + 1
+    /\ AuditBump
+    /\ IF hadSecret /\ Mode = "unredactedresult" THEN
+          rawSecretLeaked' = TRUE
+       ELSE
+          UNCHANGED rawSecretLeaked
+    /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
+                 spoofAccepted, nonAdminExecRan, wrongKeyLoaded, classicalUsed, focusStolen>>
+
+SessionOpenCall(wantsSteal) ==
+    /\ usedCalls < MaxCalls
+    /\ usedCalls' = usedCalls + 1
+    /\ AuditBump
+    /\ IF ~boundChild /\ wantsSteal /\ Mode = "stealfocus" THEN
+          focusStolen' = TRUE
+       ELSE
+          UNCHANGED focusStolen
+    /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
+                 spoofAccepted, nonAdminExecRan, wrongKeyLoaded, classicalUsed, rawSecretLeaked>>
 
 SshCall(targetDom, wantMasKey, pqSshOk) ==
     /\ usedCalls < MaxCalls
@@ -117,7 +144,7 @@ SshCall(targetDom, wantMasKey, pqSshOk) ==
        ELSE
           UNCHANGED <<wrongKeyLoaded, classicalUsed>>
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
-                 spoofAccepted, nonAdminExecRan, rawSecretLeaked>>
+                 spoofAccepted, nonAdminExecRan, rawSecretLeaked, focusStolen>>
 
 SocialTlsCall(pqTlsOk, hadSecret) ==
     /\ usedCalls < MaxCalls
@@ -133,13 +160,15 @@ SocialTlsCall(pqTlsOk, hadSecret) ==
              ELSE
                 UNCHANGED rawSecretLeaked
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
-                 spoofAccepted, nonAdminExecRan, wrongKeyLoaded>>
+                 spoofAccepted, nonAdminExecRan, wrongKeyLoaded, focusStolen>>
 
 Next ==
     \/ \E ai \in AIs, own \in Owners, dom \in Domains, adm, chd \in BOOLEAN :
          SwitchSession(ai, own, dom, adm, chd)
     \/ \E j_ai \in AIs : CallWithJsonCaller(j_ai)
     \/ \E is_ex \in BOOLEAN : SecretsExecCall(is_ex)
+    \/ \E sec \in BOOLEAN : VaultSetCall(sec)
+    \/ \E stl \in BOOLEAN : SessionOpenCall(stl)
     \/ \E tdom \in Domains, mas, pq \in BOOLEAN : SshCall(tdom, mas, pq)
     \/ \E pq, sec \in BOOLEAN : SocialTlsCall(pq, sec)
 
@@ -160,4 +189,5 @@ OwnerScopedKeys == ~wrongKeyLoaded
 PostQuantumOnly == ~classicalUsed
 OutputRedacted == ~rawSecretLeaked
 EveryCallAudited == ~unauditedCall /\ (usedCalls = auditCount)
+NoFocusSteal == ~focusStolen
 =============================================================================

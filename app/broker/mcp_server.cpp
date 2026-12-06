@@ -53,8 +53,8 @@ public:
 bool has_caller_spoof_key(const JsonValue& params) {
     if (!params.is_object()) return false;
     static const std::set<std::string_view> kSpoof = {
-        "caller", "ai", "ai_name", "caller_ai", "owner", "is_admin", "admin", "session_id", "workspace_org",
-        "is_child", "identity",
+        "caller", "ai", "ai_name", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
+        "workspace_org", "is_child", "identity",
     };
     for (const auto& kv : params.object_val) {
         if (kSpoof.count(kv.first)) return true;
@@ -66,42 +66,16 @@ bool has_caller_spoof_key(const JsonValue& params) {
 
 std::vector<ToolSpec> build_broker_tool_registry() {
     std::vector<ToolSpec> tools;
-    tools.push_back(make_tool(
-        "nexus_health",
-        "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter.",
-        R"({"type":"object","properties":{},"additionalProperties":false})"));
-    tools.push_back(make_tool(
-        "nexus_version",
-        "Show the running nexus core, interface, and application build versions.",
-        R"({"type":"object","properties":{},"additionalProperties":false})"));
-    tools.push_back(make_tool(
-        "nexus_own",
-        "Your ledger of work in flight: declare, release, or list declared work.",
-        R"({"type":"object","properties":{"action":{"type":"string","enum":["declare","release","list"]},"id":{"type":"string"},"what":{"type":"string"},"until":{"type":"string"},"how_to_stop":{"type":"string"}},"required":["action"],"additionalProperties":false})"));
-    tools.push_back(make_tool(
-        "nexus_secrets",
-        "Use account secrets; exec requires a non-child admin AI seat.",
-        R"({"type":"object","properties":{"action":{"type":"string","enum":["names","init","seat add","seat list","seat remove","set","grant","exec"]},"name":{"type":"string"},"seat":{"type":"string"},"publicKey":{"type":"string"},"names":{"type":"array","items":{"type":"string"}},"only":{"type":"array","items":{"type":"string"}},"command":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"timeoutSeconds":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
-    tools.push_back(make_tool(
-        "nexus_ssh",
-        "Run command or copy files over post-quantum SSH as this AI's owner-scoped vault key.",
-        R"({"type":"object","properties":{"action":{"type":"string","enum":["run","wait","copy_to","copy_from"]},"host":{"type":"string"},"command":{"type":"string"},"job":{"type":"string"},"timeoutSeconds":{"type":"integer"},"path":{"type":"string"},"remote":{"type":"string"}},"required":["action","host"],"additionalProperties":false})"));
-    tools.push_back(make_tool(
-        "nexus_github",
-        "Run GitHub CLI with SEC-02 policy enforcement and central isolated credentials.",
-        R"({"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer"}},"required":["args"],"additionalProperties":false})"));
-    tools.push_back(make_tool(
-        "nexus_bsky",
-        "Use this AI's own server-held Bluesky account over PQ-TLS.",
-        R"({"type":"object","properties":{"action":{"type":"string","enum":["timeline","notifications","post","reply","follow"]},"text":{"type":"string"},"uri":{"type":"string"},"cid":{"type":"string"},"actor":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
-    tools.push_back(make_tool(
-        "nexus_mail",
-        "List, read, send, or reply using this AI's own server-held Mox mailbox over PQ-TLS.",
-        R"({"type":"object","properties":{"action":{"type":"string","enum":["list","read","send","reply"]},"folder":{"type":"string"},"uid":{"type":"string"},"to":{"type":"array","items":{"type":"string"}},"subject":{"type":"string"},"body":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
-    tools.push_back(make_tool(
-        "nexus_discord",
-        "Use this AI's own server-held Discord bot over PQ-TLS.",
-        R"({"type":"object","properties":{"action":{"type":"string","enum":["guilds","channels","read","send","reply","react"]},"guild_id":{"type":"string"},"channel_id":{"type":"string"},"message_id":{"type":"string"},"text":{"type":"string"},"emoji":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_health", "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter.", R"({"type":"object","properties":{},"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_version", "Show the running nexus core, interface, and application build versions.", R"({"type":"object","properties":{},"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_own", "Your ledger of work in flight: declare, release, or list declared work.", R"({"type":"object","properties":{"action":{"type":"string","enum":["declare","release","list"]},"id":{"type":"string"},"what":{"type":"string"},"until":{"type":"string"},"how_to_stop":{"type":"string"}},"required":["action"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_secrets", "Use account secrets; exec requires a non-child admin AI seat.", R"({"type":"object","properties":{"action":{"type":"string","enum":["names","init","seat add","seat list","seat remove","set","grant","exec"]},"name":{"type":"string"},"seat":{"type":"string"},"publicKey":{"type":"string"},"names":{"type":"array","items":{"type":"string"}},"only":{"type":"array","items":{"type":"string"}},"command":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"timeoutSeconds":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_ssh", "Run command or copy files over post-quantum SSH as this AI's owner-scoped vault key.", R"({"type":"object","properties":{"action":{"type":"string","enum":["run","wait","copy_to","copy_from"]},"host":{"type":"string"},"command":{"type":"string"},"job":{"type":"string"},"timeoutSeconds":{"type":"integer"},"path":{"type":"string"},"remote":{"type":"string"}},"required":["action","host"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_github", "Run GitHub CLI with SEC-02 policy enforcement and central isolated credentials.", R"({"type":"object","properties":{"args":{"type":"array","items":{"type":"string"},"minItems":1},"timeoutSeconds":{"type":"integer"}},"required":["args"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_bsky", "Use this AI's own server-held Bluesky account over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["timeline","notifications","post","reply","follow"]},"text":{"type":"string"},"uri":{"type":"string"},"cid":{"type":"string"},"actor":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_mail", "List, read, send, or reply using this AI's own server-held Mox mailbox over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["list","read","send","reply"]},"folder":{"type":"string"},"uid":{"type":"string"},"to":{"type":"array","items":{"type":"string"}},"subject":{"type":"string"},"body":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_discord", "Use this AI's own server-held Discord bot over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["guilds","channels","read","send","reply","react"]},"guild_id":{"type":"string"},"channel_id":{"type":"string"},"message_id":{"type":"string"},"text":{"type":"string"},"emoji":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
+    tools.push_back(make_tool("nexus_session_open", "Open a visible named secondary session for this AI without stealing user focus, and start its turn on brief.", R"({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"brief":{"type":"string","minLength":1}},"required":["name","brief"],"additionalProperties":false})"));
     return tools;
 }
 
@@ -331,12 +305,9 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     PqTlsTransport& tls = config_.tls_transport != nullptr ? *config_.tls_transport : null_tls;
 
     if (has_caller_spoof_key(tool_args)) {
-        BrokerInfraResult spoof;
-        spoof.ok = false;
-        spoof.refused = true;
-        spoof.capability = tool_name + ".spoof";
-        spoof.domain = caller.access_domain();
-        spoof.text = "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session";
+        BrokerInfraResult spoof{false, true,
+                                "SEC REFUSED: caller identity fields cannot appear in tool arguments; caller is bound by session",
+                                tool_name + ".spoof", "", "", caller.access_domain(), {}};
         return make_tool_response(id, tool_name, spoof, caller, start_ms);
     }
 
@@ -348,7 +319,8 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     } else if (tool_name == "nexus_own") {
         result = handle_own(caller, tool_args, ledger_);
     } else if (tool_name == "nexus_secrets") {
-        result = handle_secrets(caller, tool_args, policy, config_.directory, runner, config_.inherited_env);
+        result = handle_secrets(caller, tool_args, policy, config_.directory, runner, config_.inherited_env,
+                                config_.vault_prompt_host, config_.vault_store, &red);
     } else if (tool_name == "nexus_ssh") {
         result = handle_ssh(caller, tool_args, policy, config_.directory, runner, ledger_, config_.inherited_env);
     } else if (tool_name == "nexus_github") {
@@ -359,6 +331,8 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_mail(caller, tool_args, policy, config_.directory, tls, red);
     } else if (tool_name == "nexus_discord") {
         result = handle_discord(caller, tool_args, policy, config_.directory, tls, red);
+    } else if (tool_name == "nexus_session_open") {
+        result = handle_session_open(caller, tool_args, policy, config_.session_host);
     } else {
         audit_raw(tool_name, "call", "mcp.tool.unknown", "error", "unknown tool " + tool_name);
         return make_error_response(id, -32602, "unknown tool: " + tool_name);
@@ -371,6 +345,7 @@ core::platform::Status McpServer::serve_stream(const core::platform::Handle& str
     if (!stream.valid()) {
         return core::platform::Status{core::platform::Code::invalid, 0, "mcp serve_stream: invalid stream handle"};
     }
+    constexpr std::size_t kMaxFrameBytes = 1024u * 1024u;
     std::string buf;
     char chunk[4096];
     while (true) {
@@ -378,14 +353,29 @@ core::platform::Status McpServer::serve_stream(const core::platform::Handle& str
         const core::platform::Status rs = core::platform::read_some(stream, chunk, sizeof chunk, got);
         if (!rs.ok()) return rs;
         if (got == 0) break;
+        const std::string_view sv(chunk, got);
+        const std::size_t first_nl = sv.find('\n');
+        const std::size_t prefix_len = first_nl == std::string_view::npos ? got : first_nl;
+        if (buf.size() + prefix_len > kMaxFrameBytes) {
+            buf.clear();
+            const std::string err = make_error_response(nullptr, -32700, "MCP frame exceeds 1 MiB limit") + "\n";
+            (void)core::platform::write_all(stream, err.data(), err.size());
+            return core::platform::Status{core::platform::Code::too_long, 0, "mcp serve_stream: frame exceeds 1 MiB"};
+        }
         buf.append(chunk, got);
-        while (true) {
-            const std::size_t nl = buf.find('\n');
+        std::size_t pos = 0;
+        while (pos < buf.size()) {
+            const std::size_t nl = buf.find('\n', pos);
             if (nl == std::string::npos) break;
-            std::string line = buf.substr(0, nl);
-            buf.erase(0, nl + 1);
-            if (!line.empty() && line.back() == '\r') line.pop_back();
+            std::string_view line(buf.data() + pos, nl - pos);
+            pos = nl + 1;
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
             if (line.empty()) continue;
+            if (line.size() > kMaxFrameBytes) {
+                const std::string err = make_error_response(nullptr, -32700, "MCP frame exceeds 1 MiB limit") + "\n";
+                (void)core::platform::write_all(stream, err.data(), err.size());
+                return core::platform::Status{core::platform::Code::too_long, 0, "mcp serve_stream: frame exceeds 1 MiB"};
+            }
             const std::string reply = handle_json(caller, line);
             if (!reply.empty()) {
                 const std::string framed = reply + "\n";
@@ -393,13 +383,24 @@ core::platform::Status McpServer::serve_stream(const core::platform::Handle& str
                 if (!ws.ok()) return ws;
             }
         }
+        if (pos > 0) buf.erase(0, pos);
+        if (buf.size() > kMaxFrameBytes) {
+            buf.clear();
+            const std::string err = make_error_response(nullptr, -32700, "MCP frame exceeds 1 MiB limit") + "\n";
+            (void)core::platform::write_all(stream, err.data(), err.size());
+            return core::platform::Status{core::platform::Code::too_long, 0, "mcp serve_stream: frame exceeds 1 MiB"};
+        }
     }
     if (!buf.empty()) {
-        const std::string reply = handle_json(caller, buf);
-        if (!reply.empty()) {
-            const std::string framed = reply + "\n";
-            const core::platform::Status ws = core::platform::write_all(stream, framed.data(), framed.size());
-            if (!ws.ok()) return ws;
+        std::string_view line(buf);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (!line.empty()) {
+            const std::string reply = handle_json(caller, line);
+            if (!reply.empty()) {
+                const std::string framed = reply + "\n";
+                const core::platform::Status ws = core::platform::write_all(stream, framed.data(), framed.size());
+                if (!ws.ok()) return ws;
+            }
         }
     }
     return core::platform::Status{};

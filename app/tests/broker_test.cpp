@@ -181,7 +181,7 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     JsonValue list_doc;
     CHECK(parse_json(list_r, list_doc, why));
     const JsonValue* tools = list_doc.find("result")->find("tools");
-    CHECK(tools && tools->is_array() && tools->array_val.size() == 9);
+    CHECK(tools && tools->is_array() && tools->array_val.size() == 10);
 
     // Stringified JSON Arguments rough edge (re-fc59146b) works cleanly!
     const std::string stringified_call =
@@ -326,7 +326,7 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     CHECK(srv.ledger().list("emma").empty());
 
     // 2. patrick AI in mas-bandwidth STILL only gets ID_MUSE (never _MAS) and cannot hit mas host.
-    CallerContext patrick_ai{"muse", "patrick", "mas-bandwidth", false, "s-pat", false, {}, {}};
+    CallerContext patrick_ai{"muse", "patrick", "mas-bandwidth", false, "s-pat", false, {}, {}, ""};
     std::vector<std::string> pkeys;
     CHECK(resolve_ssh_keys(patrick_ai, pkeys, why));
     CHECK(pkeys.size() == 1 && pkeys[0] == "ID_MUSE");
@@ -336,7 +336,7 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
     CHECK(is_err);
 
     // 3. glenn + pure mas-bandwidth gets BOTH ID_EMMA and ID_EMMA_MAS and reaches space!
-    CallerContext emma_mas{"emma", "glenn", "mas-bandwidth", false, "s-mas", false, {}, {}};
+    CallerContext emma_mas{"emma", "glenn", "mas-bandwidth", false, "s-mas", false, {}, {}, ""};
     (void)extract_text(call_tool_json(srv, emma_mas, 5, "nexus_ssh",
                                       R"({"action":"run","host":"space","command":"uname"})"),
                        is_err);
@@ -358,7 +358,7 @@ void test_github_sec02_and_social_pq_tls_enforcement() {
     cfg.inherited_env = {"PATH=/usr/bin", "GH_TOKEN=should-be-stripped", "GITHUB_TOKEN=strip2"};
     McpServer srv(std::move(cfg));
 
-    CallerContext emma_robot{"emma", "glenn", "robotgamedevelopers", false, "s-rob", false, {}, {}};
+    CallerContext emma_robot{"emma", "glenn", "robotgamedevelopers", false, "s-rob", false, {}, {}, ""};
     bool is_err = false;
 
     // SEC-02 blocks gh auth token and --jq env before runner ever executes.
@@ -376,7 +376,7 @@ void test_github_sec02_and_social_pq_tls_enforcement() {
     CHECK(runner.specs.empty());
 
     // mas-bandwidth succeeds cleanly, scrubs host tokens + redacts token patterns printed on stdout!
-    CallerContext emma_mas{"emma", "glenn", "mas-bandwidth", false, "s-mas", false, {}, {}};
+    CallerContext emma_mas{"emma", "glenn", "mas-bandwidth", false, "s-mas", false, {}, {}, ""};
     runner.next_output.exit_code = 0;
     runner.next_output.stdout_text = "PR #42 ok leaked ghp_1234567890secretTOKEN here";
     const std::string gh_ok = extract_text(
@@ -448,7 +448,7 @@ void test_dial_fd_socket_stream_parity() {
     cfg.directory = sample_directory();
     McpServer srv(std::move(cfg));
 
-    CallerContext emma{"emma", "glenn", "mas-bandwidth", true, "sess-dial", false, {}, {}};
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", true, "sess-dial", false, {}, {}, ""};
 
     Handle dial_server, dial_client;
     CHECK_OK(local_pair(dial_server, dial_client));
@@ -478,6 +478,238 @@ void test_dial_fd_socket_stream_parity() {
     CHECK(reply.find("nexus core") != std::string::npos);
 }
 
+class RecordingVaultPrompt final : public VaultPromptHost {
+public:
+    std::vector<VaultPromptRequest> requests;
+    VaultPromptAnswer next_answer{VaultPromptOutcome::Refused, "", "not configured"};
+
+    VaultPromptAnswer prompt_secret(const VaultPromptRequest& req) override {
+        requests.push_back(req);
+        return next_answer;
+    }
+};
+
+class RecordingVaultStore final : public VaultSecretStore {
+public:
+    struct WriteEntry {
+        std::string vault_path;
+        std::string key_name;
+        std::string plaintext;
+    };
+    std::vector<WriteEntry> writes;
+    bool fail_next = false;
+    std::string fail_error = "vault locked";
+
+    bool write_secret(std::string_view vault_path, std::string_view key_name, std::string_view plaintext_value,
+                      std::string& out_error) override {
+        if (fail_next) {
+            out_error = fail_error;
+            return false;
+        }
+        writes.push_back(WriteEntry{std::string(vault_path), std::string(key_name), std::string(plaintext_value)});
+        return true;
+    }
+};
+
+class RecordingSessionHost final : public SessionManagerHost {
+public:
+    std::vector<SessionOpenRequest> requests;
+    SessionOpenResult next_result{true, false, "sec-42", ""};
+
+    SessionOpenResult open_secondary_session(const SessionOpenRequest& req) override {
+        requests.push_back(req);
+        return next_result;
+    }
+};
+
+void test_r241_nexus_secrets_live_vault_prompt() {
+    RecordingVaultPrompt prompt;
+    RecordingVaultStore store;
+    MemoryAuditSink audit;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.audit_sink = &audit;
+    cfg.vault_prompt_host = &prompt;
+    cfg.vault_store = &store;
+    McpServer srv(std::move(cfg));
+
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "tab-emma-1", false, {}, {}, "glenn-work"};
+    bool is_err = false;
+
+    // 1. Live prompt returns Stored -> written strictly to vault/<ai>/<account>, response is ONLY "stored", secret redacted everywhere.
+    prompt.next_answer = VaultPromptAnswer{VaultPromptOutcome::Stored, "TOP_SECRET_R241_TOKEN_987", ""};
+    const std::string raw_resp = call_tool_json(srv, emma, 100, "nexus_secrets", R"({"action":"set","name":"OPENAI_KEY"})");
+    const std::string text_stored = extract_text(raw_resp, is_err);
+    CHECK(!is_err);
+    CHECK(text_stored == "stored");
+    CHECK(raw_resp.find("TOP_SECRET_R241_TOKEN_987") == std::string::npos);
+    CHECK(prompt.requests.size() == 1);
+    CHECK(prompt.requests[0].ai == "emma");
+    CHECK(prompt.requests[0].account == "glenn-work");
+    CHECK(prompt.requests[0].session_id == "tab-emma-1");
+    CHECK(prompt.requests[0].key_name == "OPENAI_KEY");
+    CHECK(prompt.requests[0].vault_path == "vault/emma/glenn-work");
+    CHECK(store.writes.size() == 1);
+    CHECK(store.writes[0].vault_path == "vault/emma/glenn-work");
+    CHECK(store.writes[0].key_name == "OPENAI_KEY");
+    CHECK(store.writes[0].plaintext == "TOP_SECRET_R241_TOKEN_987");
+
+    // 2. Cancelled returns strictly "cancelled" without writing to Vault.
+    prompt.next_answer = VaultPromptAnswer{VaultPromptOutcome::Cancelled, "", ""};
+    const std::string text_cancel =
+        extract_text(call_tool_json(srv, emma, 101, "nexus_secrets", R"({"action":"set","name":"OPENAI_KEY"})"), is_err);
+    CHECK(is_err);
+    CHECK(text_cancel == "cancelled");
+    CHECK(store.writes.size() == 1);
+
+    // 3. Store failure returns "refused: <reason>" and scrubs secret even if store error echoes it!
+    prompt.next_answer = VaultPromptAnswer{VaultPromptOutcome::Stored, "SECOND_SECRET_VAL_777", ""};
+    store.fail_next = true;
+    store.fail_error = "disk failure for SECOND_SECRET_VAL_777";
+    const std::string raw_fail =
+        call_tool_json(srv, emma, 102, "nexus_secrets", R"({"action":"set","name":"OPENAI_KEY"})");
+    const std::string text_fail = extract_text(raw_fail, is_err);
+    CHECK(is_err);
+    CHECK(text_fail.rfind("refused: ", 0) == 0);
+    CHECK(raw_fail.find("SECOND_SECRET_VAL_777") == std::string::npos);
+    CHECK(text_fail.find("<REDACTED>") != std::string::npos);
+    store.fail_next = false;
+
+    // 4. Rejects inline value arg, spoofing keys, bad secret names, and child callers.
+    (void)extract_text(
+        call_tool_json(srv, emma, 103, "nexus_secrets", R"({"action":"set","name":"K","value":"INLINE_LEAK"})"),
+        is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, emma, 104, "nexus_secrets", R"({"action":"set","name":"../bad"})"), is_err);
+    CHECK(is_err);
+    CallerContext child = emma;
+    child.is_child = true;
+    (void)extract_text(call_tool_json(srv, child, 105, "nexus_secrets", R"({"action":"set","name":"K"})"), is_err);
+    CHECK(is_err);
+
+    for (const AuditRecord& rec : audit.snapshot()) {
+        CHECK(rec.reason.find("TOP_SECRET_R241_TOKEN_987") == std::string::npos);
+        CHECK(rec.reason.find("SECOND_SECRET_VAL_777") == std::string::npos);
+    }
+}
+
+void test_r242_nexus_session_open() {
+    RecordingSessionHost sess_host;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.session_host = &sess_host;
+    McpServer srv(std::move(cfg));
+
+    // Verify tool is advertised cleanly in tools/list.
+    const std::string list_resp = srv.handle_json(
+        CallerContext{"emma", "glenn", "mas-bandwidth", false, "sess-main", false, {}, {}, ""},
+        R"({"jsonrpc":"2.0","id":200,"method":"tools/list"})");
+    CHECK(list_resp.find("nexus_session_open") != std::string::npos);
+
+    CallerContext non_admin{"emma", "glenn", "robotgamedevelopers", false, "sess-main", false, {}, {}, "glenn-acct"};
+    bool is_err = false;
+    const std::string ok_text = extract_text(
+        call_tool_json(srv, non_admin, 201, "nexus_session_open",
+                       R"({"name":"hydrogen pro","brief":"Monitor tank telemetry quietly."})"),
+        is_err);
+    CHECK(!is_err);
+    CHECK(ok_text.find("sec-42") != std::string::npos);
+    CHECK(sess_host.requests.size() == 1);
+    CHECK(sess_host.requests[0].ai == "emma");
+    CHECK(sess_host.requests[0].account == "glenn-acct");
+    CHECK(sess_host.requests[0].parent_session_id == "sess-main");
+    CHECK(sess_host.requests[0].name == "hydrogen pro");
+    CHECK(sess_host.requests[0].brief == "Monitor tank telemetry quietly.");
+    CHECK(!sess_host.requests[0].focus_steal);
+    CHECK(!sess_host.requests[0].auto_close_on_turn_end);
+
+    // Invalid names & spoof attempts must fail cleanly before calling session_host.
+    const std::vector<std::string> bad_calls = {
+        R"({"name":"Hydrogen Pro","brief":"hi"})",
+        std::string(R"({"name":")") + std::string(65, 'a') + R"(","brief":"hi"})",
+        R"({"name":"","brief":"hi"})",
+        R"({"name":" leading","brief":"hi"})",
+        R"({"name":"trailing ","brief":"hi"})",
+        R"({"name":"bad\tctrl","brief":"hi"})",
+        R"({"name":"bad\u202ebidi","brief":"hi"})",
+        "{\"name\":\"bad\xE2\x80\xAE" "bidi\",\"brief\":\"hi\"}",
+        R"({"name":"ok","brief":"   "})",
+        R"({"name":"ok","brief":"hi","focus_steal":true})",
+        R"({"name":"ok","brief":"hi","ai":"muse"})",
+    };
+    int id = 210;
+    for (const auto& bad : bad_calls) {
+        (void)extract_text(call_tool_json(srv, non_admin, ++id, "nexus_session_open", bad), is_err);
+        CHECK(is_err);
+    }
+    CHECK(sess_host.requests.size() == 1);
+
+    CallerContext child = non_admin;
+    child.is_child = true;
+    (void)extract_text(
+        call_tool_json(srv, child, 230, "nexus_session_open", R"({"name":"ok","brief":"hi"})"), is_err);
+    CHECK(is_err);
+    CHECK(sess_host.requests.size() == 1);
+}
+
+void test_adversarial_jsonrpc_framing_and_redaction_torture() {
+    RecordingVaultPrompt prompt;
+    RecordingVaultStore store;
+    RecordingSessionHost sess;
+    MemoryAuditSink audit;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.directory.raw_secrets_for_tests["ULTRA"] = "ULTRA_RAW_SECRET_999";
+    cfg.audit_sink = &audit;
+    cfg.vault_prompt_host = &prompt;
+    cfg.vault_store = &store;
+    cfg.session_host = &sess;
+    McpServer srv(std::move(cfg));
+
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", true, "sess-torture", false, {}, {}, ""};
+
+    std::string deep_open(80, '[');
+    std::string deep_close(80, ']');
+    const std::vector<std::string> hostile_frames = {
+        "",
+        "null",
+        "[]",
+        "{}",
+        deep_open + "1" + deep_close,
+        R"({"jsonrpc":"2.0","id":1,"jsonrpc":"2.0","method":"tools/list"})",
+        R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_version","arguments":"{not json}"}})",
+        std::string(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_version","arguments":{"bad":"a)") +
+            std::string("\0", 1) + R"(b"}}})",
+        R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","command":["/bin/echo","ULTRA_RAW_SECRET_999","ghp_abcdef0123456789","Bearer secret_bearer_tok"]}}})",
+        R"({"jsonrpc":"2.0","id":2,"method":"\uD800broken","echo":"ULTRA_RAW_SECRET_999"})",
+    };
+    for (const auto& frame : hostile_frames) {
+        const std::string out = srv.handle_json(emma, frame);
+        CHECK(out.find("ULTRA_RAW_SECRET_999") == std::string::npos);
+        CHECK(out.find("ghp_abcdef0123456789") == std::string::npos);
+        CHECK(out.find("secret_bearer_tok") == std::string::npos);
+    }
+
+    Handle a, b;
+    CHECK_OK(local_pair(a, b));
+    Status st;
+    std::thread reader([&srv, &emma, &st, srv_stream = std::move(a)]() mutable {
+        st = srv.serve_stream(srv_stream, emma);
+        srv_stream.reset();
+    });
+    const std::string flood(1100u * 1024u, 'A');
+    std::size_t off = 0;
+    while (off < flood.size()) {
+        const std::size_t chunk = std::min<std::size_t>(4096, flood.size() - off);
+        Status ws = write_all(b, flood.data() + off, chunk);
+        if (!ws.ok()) break;
+        off += chunk;
+    }
+    b.reset();
+    reader.join();
+    CHECK(!st.ok() && st.code == nexus::core::platform::Code::too_long);
+}
+
 }  // namespace
 
 int main() {
@@ -486,5 +718,8 @@ int main() {
     test_ssh_owner_domains_pq_flags_and_auto_ledger();
     test_github_sec02_and_social_pq_tls_enforcement();
     test_dial_fd_socket_stream_parity();
+    test_r241_nexus_secrets_live_vault_prompt();
+    test_r242_nexus_session_open();
+    test_adversarial_jsonrpc_framing_and_redaction_torture();
     return check::finish("app_broker_test");
 }

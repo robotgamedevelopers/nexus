@@ -39,7 +39,7 @@ enum class Code {
     os,         // the OS refused for another reason (os_error says which)
 };
 
-struct Status {
+struct [[nodiscard]] Status {
     Code code = Code::ok;
     int os_error = 0;  // errno on POSIX, GetLastError() on Windows; 0 when the refusal is core's own
     std::string what;  // "<call> <subject>: <reason>"

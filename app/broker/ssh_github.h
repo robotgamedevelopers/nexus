@@ -63,6 +63,11 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
 
 BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                                  const BrokerDirectory& dir, ProcessRunner& runner,
-                                 const std::vector<std::string>& inherited_env);
+                                 const std::vector<std::string>& inherited_env,
+                                 VaultPromptHost* vault_prompt = nullptr, VaultSecretStore* vault_store = nullptr,
+                                 SecretRedactor* redactor = nullptr);
+
+BrokerInfraResult handle_session_open(const CallerContext& caller, const JsonValue& args,
+                                      const PolicyEvaluator& policy, SessionManagerHost* session_host);
 
 }  // namespace nexus::app::broker

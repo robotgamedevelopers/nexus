@@ -29,6 +29,9 @@ struct BrokerConfig {
     AuditSink* audit_sink = nullptr;
     PqTlsTransport* tls_transport = nullptr;
     ProcessRunner* process_runner = nullptr;
+    VaultPromptHost* vault_prompt_host = nullptr;
+    VaultSecretStore* vault_store = nullptr;
+    SessionManagerHost* session_host = nullptr;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
 };

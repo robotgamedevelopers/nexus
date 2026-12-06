@@ -364,10 +364,16 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
             }
             return handler.on_input(msg.input);
         }
-        default:
+        case MessageKind::hello:
+        case MessageKind::hello_reply:
+        case MessageKind::ready:
+        case MessageKind::process_request:
+        case MessageKind::surface:
             return refuse(Code::invalid, std::string("app dispatch: unexpected message ") +
                                              core::interface::kind_name(msg.kind));
     }
+    return refuse(Code::invalid, std::string("app dispatch: unexpected message ") +
+                                     core::interface::kind_name(msg.kind));
 }
 
 Status AppHost::recv_once(const Handle& connection, AppHandler& handler, std::uint64_t now_ms) {

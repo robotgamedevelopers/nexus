@@ -13,7 +13,7 @@ using nexus::app::broker::CallerContext;
 using nexus::app::broker::McpServer;
 
 int usage() {
-    std::cerr << "usage: nexus_broker_host --ai NAME --owner OWNER --session ID [--org ORG] [--admin] [--child] "
+    std::cerr << "usage: nexus_broker_host --ai NAME --owner OWNER --session ID [--org ORG] [--account ACCT] [--admin] [--child] "
                  "[--dial-fd N | --stdio]\n";
     return 2;
 }
@@ -39,6 +39,8 @@ int main(int argc, char** argv) {
             if (!need(caller.owner)) return usage();
         } else if (arg == "--org") {
             if (!need(caller.workspace_org)) return usage();
+        } else if (arg == "--account") {
+            if (!need(caller.account)) return usage();
         } else if (arg == "--session") {
             if (!need(caller.session_id)) return usage();
         } else if (arg == "--admin") {
