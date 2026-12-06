@@ -364,8 +364,9 @@ public:
     // The routes a native send to an AI outside Nexus takes (BusRelay::setRoutes): the config's bus launcher and
     // bus-names, and each inbox this server hooks with its Redis address. The server sets them at each read of the bus
     // roster.
-    void setBusRoutes(std::string launcher, bool prefixed, std::map<std::string, std::string> inboxes) {
-        relay_.setRoutes(std::move(launcher), prefixed, std::move(inboxes));
+    void setBusRoutes(std::string launcher, bool prefixed, std::map<std::string, std::string> inboxes,
+                      std::map<std::string, std::string> lookupProblems = {}) {
+        relay_.setRoutes(std::move(launcher), prefixed, std::move(inboxes), std::move(lookupProblems));
     }
     std::vector<SwapSession> swapSessions() const;
     // The sessions the store holds closed (install's `processes`: a driver of one ended by the person's close).

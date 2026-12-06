@@ -5,3 +5,8 @@
 #
 # re-1a2b3c4d  what changed, in a few words
 re-8ef092a8  who says why a driver is down (exit status and reason, the account a sign-in needs); an admin AI starts it again with nexus_bus_status start, never past a sign-in
+re-2df00a28  return summary renders incoming requests and waiting mail before outgoing unconfirmed sends
+re-439b2ed2  Codex GitGrant sockets and git-connect helper live under ~/.nexus/git outside Seatbelt's /tmp and /var/tmp glob denials so walled git clone/fetch/push succeed
+re-de245ee5  unfinished nexus_ssh run jobs are automatically declared on the AI's ledger and released when nexus_ssh wait observes completion
+re-eec03a90  nexus_fleet resolves ~/.local/bin/nova-fleet from the fleet install rather than a stale bundled copy, and nexus-deploy-main stages drivers/source + NEXUS-SOURCE
+re-5272df89  transient message-bus roster lookup and send failures report transient lookup/send errors rather than blaming missing nova-config inbox configuration

@@ -24,6 +24,7 @@ public:
     const std::map<std::string, std::set<std::string>>& knownSenders() const { return grants_.knownSenders(); }
     // Each inbox this server hooks, with its Redis address: where its AI sends from (server/bus_relay.h).
     const std::map<std::string, std::string>& inboxes() const { return inboxes_; }
+    const std::map<std::string, std::string>& lookupProblems() const { return grants_.lookupProblems(); }
     BusListeners listeners;
 
 private:

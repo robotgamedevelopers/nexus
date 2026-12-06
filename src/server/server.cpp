@@ -2717,7 +2717,8 @@ PassOrder::Outcome Server::wait(std::string* why) {
     pass_.busRosterRefreshed = !drain_.draining() && now >= nextBusRefresh_;
     if (pass_.busRosterRefreshed) {
         bus_->refresh(dirNow("drivers"), hub_->accounts(), now, settings_.prefixedBusNames ? sprintBus_ : std::string());
-        drivers_->setBusRoutes(settings_.busLauncher, settings_.prefixedBusNames, bus_->inboxes());
+        drivers_->setBusRoutes(settings_.busLauncher, settings_.prefixedBusNames, bus_->inboxes(),
+                               bus_->lookupProblems());
         nextBusRefresh_ = now + kResolveMs;
     }
     pass_.fds = {pollfd{listen_, POLLIN, 0}};

@@ -236,9 +236,9 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
         # from the AI's shell). That one directory, never another AI's or the rest of ~/.nexus.
         access[str(Path(memory_dir).resolve(strict=True))] = "write"
     if git_grant:
-        access[str(git_grant.directory)] = "read"
+        access[str(Path(git_grant.directory).resolve())] = "read"
         if git_grant.helper:
-            access[str(git_grant.helper)] = "read"
+            access[str(Path(git_grant.helper).resolve())] = "read"
     # The push guard the launcher gave this driver (nexus_policy push_guard): Codex's git runs its hooks, so they and
     # what they run are read (docs/security.md, "The push guard").
     hooks = push_guard(os.environ if environ is None else environ)
@@ -267,7 +267,7 @@ def permission_settings(home, cwd, *, keep_out=(), limited=False, write_dirs=(),
     filesystem = ", ".join(
         f"{json.dumps(path, ensure_ascii=False)}={json.dumps(mode)}" for path, mode in access.items()
     )
-    unix_sockets = ", ".join(f'{json.dumps(str(path), ensure_ascii=False)}="allow"'
+    unix_sockets = ", ".join(f'{json.dumps(str(Path(path).resolve()), ensure_ascii=False)}="allow"'
                              for path in (git_grant.sockets if git_grant else ()))
     shell_env = {}
     if tmp_dir:
