@@ -719,6 +719,17 @@ class Turn:
             return result(str(why), True)
         return await self.mail_request("house", {"action": action, **fields}, result)
 
+    async def mox_mail_request(self, args):
+        """nexus_mail (t-v1-mail-min): one `mail` line, answered by the server's bus-result."""
+        from .mail_tool import Refused, mail_fields
+        def result(message, failed=False):
+            return {"isError": failed, "content": [{"type": "text", "text": message}]}
+        try:
+            fields = mail_fields(args)
+        except Refused as why:
+            return result(str(why), True)
+        return await self.mail_request("mail", fields, result, wait=35)
+
     async def bsky_request(self, args):
         """nexus_bsky: one `bsky` line, answered by the server's bus-result after server-side AT Protocol execution."""
         from .bsky_tool import Refused, bsky_fields
@@ -996,8 +1007,9 @@ class Turn:
             ui = getattr(self, "ui", False)
             version = getattr(self, "version", False)
             bsky = getattr(self, "bsky", False)
+            mox_mail = getattr(self, "mox_mail", False)
             if (project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint
-                    or nova or asker or source or house or ui or version or bsky):
+                    or nova or asker or source or house or ui or version or bsky or mox_mail):
                 from .project_tools import project_tools
                 self.tool_link = ToolLink(self.harness).carry(replaced)
                 # A harness walled whole on Linux reaches no unix socket: its MCP command is nexus-sandbox dial, over
@@ -1007,7 +1019,7 @@ class Turn:
                     home, self.cwd if project else None, self.keep_out, getattr(self, "bus_sender", None),
                     native_send=self.send_mail if native else None, health=self.health, query_bus=self.query_bus if getattr(self, "bus_status", False) else None,
                     ledger=self.ask_ledger if getattr(self, "ledger_ask", False) else None,
-                    source=source, house=self.house_request if house else None, ui=self.house_request if ui else None, version=self.house_request if version else None, bsky=self.bsky_request if bsky else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
+                    source=source, house=self.house_request if house else None, ui=self.house_request if ui else None, version=self.house_request if version else None, bsky=self.bsky_request if bsky else None, mail=self.mox_mail_request if mox_mail else None, roadmap=roadmap, fleet_config=fleet_config, vault=vault, cairn=cairn, reserve=reserve,
                     toolkit_path=toolkit, wall=getattr(self, "sandbox", None), admin=admin, sprint=sprint, nova=nova,
                     routes=getattr(self, "work_routes", None) if project else None,
                     git_grant=grant if project else None, broker=broker, resume=self.args.resume,
@@ -1486,6 +1498,7 @@ async def serve(args, reader=None):
                 args.house = "house" in msg["features"]
                 args.ui = "ui" in msg["features"]          # nexus_ui (docs/ui-configuration.md)
                 args.version = "version" in msg["features"]
+                args.mox_mail = "mail" in msg["features"]
                 args.bsky = "bsky" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):

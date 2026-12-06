@@ -76,6 +76,23 @@ def _is_host(s):
     # A host as a call names it: [A-Za-z0-9][A-Za-z0-9.-]{0,252}; never an option ("-oProxyCommand=...").
     return _str(s) and len(s) >= 1 and len(s) <= 253 and s[0] in _ALNUM and _only(s, _ALNUM + ".-")
 
+def _is_email(s):
+    # A mailbox address (<local>@<domain>): single @, safe printable characters, no CR/LF/angle/comma/quotes.
+    if not _str(s) or len(s) < 3 or len(s) > 254:
+        return False
+    parts = s.split("@")
+    if len(parts) != 2:
+        return False
+    local, dom = parts[0], parts[1]
+    if not local or len(local) > 64 or not _only(local, _ALNUM + "._+-"):
+        return False
+    if local[0] == "." or local[-1] == "." or ".." in local:
+        return False
+    return _is_host(dom) and "." in dom and dom[0] != "." and dom[-1] != "." and ".." not in dom
+
+def _is_port(v):
+    return type(v) == "int" and v >= 1 and v <= 65535
+
 _DEFAULT_BSKY_PDS = "https://bsky.social"
 
 def _is_bsky_handle(s):
@@ -248,8 +265,8 @@ def _check_hosts(hosts, path):
             return _where(path) + ": " + repr(h) + " is not a host name or pattern"
     return None
 
-def _check_entry(c, e, path, allow_bsky=False):
-    allowed = ["github", "ssh", "repos", "hosts"] + (["bsky"] if allow_bsky else [])
+def _check_entry(c, e, path, allow_per_ai=False):
+    allowed = ["github", "ssh", "repos", "hosts"] + (["bsky", "mail"] if allow_per_ai else [])
     err = _fields(e, allowed, path)
     if err:
         return err
@@ -265,6 +282,12 @@ def _check_entry(c, e, path, allow_bsky=False):
         for s in e["ssh"]:
             if s not in c["identities"]:
                 return _where(path + ".ssh") + " names " + repr(s) + ", which identities does not define"
+    if "mail" in e:
+        m = e["mail"]
+        if not _str(m):
+            return _where(path + ".mail") + " must be a Mox mailbox entry name (one per AI)"
+        if m not in c["mail"]:
+            return _where(path + ".mail") + " names " + repr(m) + ", which mail does not define"
     if "bsky" in e:
         b = e["bsky"]
         if not _str(b):
@@ -291,12 +314,13 @@ def parse(file):
     (None, the error naming the place)."""
     if file == None:
         file = {}
-    err = _fields(file, ["logins", "identities", "bsky", "default", "ais"], "the file")
+    err = _fields(file, ["logins", "identities", "bsky", "mail", "default", "ais"], "the file")
     if err:
         return None, err
     c = {"logins": file.get("logins", {}), "identities": file.get("identities", {}),
-         "bsky": file.get("bsky", {}), "default": file.get("default", {}), "ais": file.get("ais", {})}
-    for key in ["logins", "identities", "bsky", "ais"]:
+         "bsky": file.get("bsky", {}), "mail": file.get("mail", {}),
+         "default": file.get("default", {}), "ais": file.get("ais", {})}
+    for key in ["logins", "identities", "bsky", "mail", "ais"]:
         if type(c[key]) != "dict":
             return None, _where(key) + " must be an object of names"
     for n in c["logins"]:
@@ -315,6 +339,42 @@ def parse(file):
         err = _check_hosts(i["hosts"], "identities." + n + ".hosts")
         if err:
             return None, err
+    seen_mail_secrets = {}
+    seen_mail_addrs = {}
+    for n in c["mail"]:
+        m = c["mail"][n]
+        if not _is_name(n):
+            return None, _where("mail.") + n + " needs a valid entry name"
+        err = _fields(m, ["address", "secret", "host", "imap_port", "smtp_port", "tls"], "mail." + n)
+        if err:
+            return None, err
+        addr = m.get("address")
+        if not _is_email(addr):
+            return None, _where("mail." + n + ".address") + " must be an email address"
+        sec = m.get("secret")
+        if not _is_secret(sec) or not sec.startswith("MOX_"):
+            return None, _where("mail." + n + ".secret") + " must be a nova-secrets key name starting with MOX_"
+        host = m.get("host")
+        if not _is_host(host):
+            return None, _where("mail." + n + ".host") + " must be a mail server host name"
+        if "imap_port" in m and not _is_port(m["imap_port"]):
+            return None, _where("mail." + n + ".imap_port") + " must be a TCP port from 1 to 65535"
+        if "smtp_port" in m and not _is_port(m["smtp_port"]):
+            return None, _where("mail." + n + ".smtp_port") + " must be a TCP port from 1 to 65535"
+        if "tls" in m:
+            if type(m["tls"]) != "bool":
+                return None, _where("mail." + n + ".tls") + " must be true or false"
+            if not m["tls"] and host != "127.0.0.1":
+                return None, _where("mail." + n + ".tls") + " may be false only for 127.0.0.1 (tests)"
+        norm_addr = addr.lower()
+        if norm_addr in seen_mail_addrs:
+            return None, (_where("mail." + n + ".address") + " shares address " + addr + " with mail." +
+                          seen_mail_addrs[norm_addr] + "; each AI must have its own Mox mailbox")
+        if sec in seen_mail_secrets:
+            return None, (_where("mail." + n + ".secret") + " shares secret " + sec + " with mail." +
+                          seen_mail_secrets[sec] + "; each AI must have its own Mox secret")
+        seen_mail_addrs[norm_addr] = n
+        seen_mail_secrets[sec] = n
     seen_bsky_secrets = {}
     for n in c["bsky"]:
         b = c["bsky"][n]
@@ -334,11 +394,16 @@ def parse(file):
             return None, (_where("bsky." + n + ".secret") + " shares secret " + sec + " with bsky." +
                           seen_bsky_secrets[sec] + "; each AI must have its own Bluesky secret")
         seen_bsky_secrets[sec] = n
+    if type(c["default"]) == "dict" and "mail" in c["default"]:
+        return None, _where("default.mail") + " is not allowed: each AI must have its own Mox mailbox in ais.<ai>.mail"
     if type(c["default"]) == "dict" and "bsky" in c["default"]:
         return None, _where("default.bsky") + " is not allowed: each AI must have its own Bluesky account in ais.<ai>.bsky"
     err = _check_entry(c, c["default"], "default", False)
     if err:
         return None, err
+    used_mail_entries = {}
+    used_mail_secrets = {}
+    used_mail_addrs = {}
     used_bsky_entries = {}
     used_bsky_secrets = {}
     for ai in c["ais"]:
@@ -347,6 +412,22 @@ def parse(file):
         err = _check_entry(c, c["ais"][ai], "ais." + ai, True)
         if err:
             return None, err
+        mn = c["ais"][ai].get("mail", "")
+        if mn:
+            if mn in used_mail_entries:
+                return None, (_where("ais." + ai + ".mail") + " shares Mox mailbox " + repr(mn) + " with " +
+                              used_mail_entries[mn] + "; each AI must have its own Mox mailbox")
+            sec = c["mail"][mn]["secret"]
+            addr = c["mail"][mn]["address"].lower()
+            if sec in used_mail_secrets:
+                return None, (_where("ais." + ai + ".mail") + " shares secret " + sec + " with " +
+                              used_mail_secrets[sec] + "; each AI must have its own Mox secret")
+            if addr in used_mail_addrs:
+                return None, (_where("ais." + ai + ".mail") + " shares address " + c["mail"][mn]["address"] +
+                              " with " + used_mail_addrs[addr] + "; each AI must have its own Mox mailbox")
+            used_mail_entries[mn] = ai
+            used_mail_secrets[sec] = ai
+            used_mail_addrs[addr] = ai
         bn = c["ais"][ai].get("bsky", "")
         if bn:
             if bn in used_bsky_entries:
@@ -385,6 +466,9 @@ def choice_text(ch):
     """A credential as the log line and show print it: names only."""
     if ch["kind"] == "ssh":
         return "ssh=" + ch["name"] + " user=" + ch["account"] + " key=" + ch["secret"] + " from=" + ch["from"]
+    if ch["kind"] == "mail":
+        return ("mail=" + ch["name"] + " address=" + ch["account"] + " key=" + ch["secret"] +
+                " host=" + ch["host"] + " from=" + ch["from"])
     if ch["kind"] == "bsky":
         return ("bsky=" + ch["name"] + " handle=" + ch["account"] + " key=" + ch["secret"] +
                 " pds=" + ch.get("pds", _DEFAULT_BSKY_PDS) + " from=" + ch["from"])
@@ -483,6 +567,25 @@ def for_ssh(c, ai, admin, host):
         return refusal
     return ssh(c, ai, host)
 
+def for_mail(c, ai):
+    """The AI's own Mox mailbox from ais.<ai>.mail: never from default, never from another AI."""
+    if not _is_name(ai):
+        return _no_credential("no Mox mailbox for an unnamed AI")
+    n = _own(c, ai).get("mail", "")
+    if n:
+        m = c["mail"][n]
+        ans = _ran("mail", n, m["address"], m["secret"], "ai")
+        ans["host"] = m["host"]
+        ans["imap_port"] = str(m.get("imap_port", 993))
+        ans["smtp_port"] = str(m.get("smtp_port", 587))
+        ans["tls"] = "true" if m.get("tls", True) else "false"
+        return ans
+    return _no_credential(
+        "no Mox mailbox for " + ai + "; " +
+        _way_out("adding \"mail\" and ais." + ai + ".mail in nexus-config/" + FILE +
+                 " and setting its MOX_ password in nova-secrets seat nexus-server",
+                 "a Mox mailbox for " + ai))
+
 def for_bsky(c, ai):
     """The AI's own Bluesky credential from ais.<ai>.bsky: never from default, never from another AI."""
     if not _is_name(ai):
@@ -544,6 +647,8 @@ def show(c, ais):
                                " for " + " ".join(i["hosts"]))
         if not seen:
             out.append("  ssh: no identity: name one in ais." + ai + ".ssh or default.ssh")
+        if _own(c, ai).get("mail", ""):
+            out.append("  " + choice_text(for_mail(c, ai)))
         if _own(c, ai).get("bsky", ""):
             out.append("  " + choice_text(for_bsky(c, ai)))
         if admin:
@@ -583,9 +688,11 @@ def credentials(context):
         answer = for_github(c, ai, context.get("admin", False), target, context.get("write", False))
     elif op == "ssh":
         answer = for_ssh(c, ai, context.get("admin", False), target)
+    elif op == "mail":
+        answer = for_mail(c, ai)
     elif op == "bsky":
         answer = for_bsky(c, ai)
     else:
-        fail("credentials: no operation named " + repr(op) + " (github, ssh, bsky or show)")
+        fail("credentials: no operation named " + repr(op) + " (github, ssh, bsky, mail or show)")
     answer["line"] = log_line(op, ai, target, answer)
     return answer

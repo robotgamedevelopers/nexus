@@ -58,6 +58,7 @@ import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
 import { houseTools, offerHouse, type HouseBinding, type HouseFields, type HouseServer } from './house.js';
 import { bskyTool, offerBsky, type BskyBinding, type BskyFields } from './bsky.js';
+import { mailTool, offerMail, type MailBinding, type MailFields } from './mail.js';
 import { healthText, healthTool, type HealthBus } from './health.js';
 import { toolLinkNote, toolsBack } from './tool-link.js';
 import { runningReadout } from './slots.js';
@@ -125,6 +126,7 @@ export interface HarnessStart {
     supportsNativeMail?: () => boolean;
     house?: HouseBinding;               // nexus_source, nexus_rough_edge and nexus_asked (house.ts)
     bsky?: BskyBinding;                 // nexus_bsky (bsky.ts)
+    mail?: MailBinding;                 // nexus_mail (mail.ts, roadmap t-v1-mail-min)
     askSecret: (account: string, what: string, why: string) => Promise<string>;
     broker?: () => BrokerContext | undefined;   // nexus_github and nexus_ssh, for a walled AI (broker.ts)
     health?: () => Promise<string>;     // nexus_health's answer (health.ts, Driver.health)
@@ -514,7 +516,7 @@ export const kSecretToolTimeoutMs = servedTimeout(kSecretToolName) * 1000;
 export const kMcpServerTimeoutMs = kTimerMaxMs;
 
 /** The in-process SDK MCP server that gives Claude the nexus_ask_secret(account, what, why) tool (docs/secrets.md). */
-export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill, bsky?: BskyBinding): McpSdkServerConfigWithInstance {
+export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?: string, sendMail?: NativeSend, supportsNativeMail?: () => boolean, roadmap?: () => string | undefined, cairn?: () => SessionToolContext | undefined, reserve?: () => ReserveContext | undefined, toolkit?: () => string | undefined, vault?: () => VaultContext | undefined, fleetConfig?: () => ReserveContext | undefined, queryBus?: BusStatus, sprint?: () => SprintContext | undefined, nova?: () => NovaContext | undefined, broker?: () => BrokerContext | undefined, ledger?: LedgerAsk, house?: HouseBinding, health?: () => Promise<string>, spill?: Spill, bsky?: BskyBinding, mail?: MailBinding): McpSdkServerConfigWithInstance {
     const mcp = createSdkMcpServer({
         name: 'nexus',
         version: '0.1.0',
@@ -537,6 +539,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
             ...(roadmap ? [roadmapTool(roadmap, () => reserve?.()?.project)] : []),
             ...(house ? houseTools(house) : []),
             ...(bsky ? [bskyTool(bsky)] : []),
+            ...(mail ? [mailTool(mail)] : []),
             ...(health ? [healthTool(health)] : []),
             ...(sendMail ? [nativeBusTool(sendMail, busSender ? busSendTool(busSender) : undefined, supportsNativeMail)] : busSender ? [busSendTool(busSender)] : []),
             tool(...served(kSecretToolName), async raw => {
@@ -547,6 +550,7 @@ export function secretMcpServer(askSecret: HarnessStart['askSecret'], busSender?
     });
     if (house) offerHouse(mcp, house);
     if (bsky) offerBsky(mcp, bsky);
+    if (mail) offerMail(mcp, mail);
     return mcp;
 }
 
@@ -566,7 +570,7 @@ function spillOf(cwd: string): Spill {
 export function nexusMcpServer(start: HarnessStart): McpSdkServerConfigWithInstance {
     return secretMcpServer(start.askSecret, start.busSender, start.sendMail, start.supportsNativeMail, start.roadmap,
         start.cairn, start.reserve, start.toolkit, start.vault, start.fleetConfig, start.queryBus, start.sprint, start.nova, start.broker, start.ledger, start.house, start.health,
-        spillOf(start.cwd), start.bsky);
+        spillOf(start.cwd), start.bsky, start.mail);
 }
 
 /** The AI's name in a bus grant (ai@address), or undefined with none. */
@@ -659,6 +663,8 @@ export class Driver {
     private houseChanged: (() => void) | undefined;
     private bskyOffered = false;
     private bskyChanged: (() => void) | undefined;
+    private mailFeature = false;
+    private mailChanged: (() => void) | undefined;
     private secrets = false;                     // the server line named "secrets"
     private asks = 0;                            // the last ask-secret number minted
     private asking: { ask: number; resolve: (answer: string) => void } | undefined;
@@ -868,6 +874,16 @@ export class Driver {
         return this.request({kind: 'house', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields});
     }
 
+    private async moxMailSend(generation: number, fields: MailFields) {
+        if (this.ended || generation !== this.generation)
+            return {receipt: '', error: 'Use this from a live nexus session; this one has ended.'};
+        if (!this.mailFeature)
+            return {receipt: '', error: 'This nexus server does not offer nexus_mail.'};
+        if (!this.ready || this.lastTurn === 0 || this.open?.stopping === true)
+            return {receipt: '', error: 'Use this from a live nexus session, after its first prompt and not while it is being stopped.'};
+        return this.request({kind: 'mail', turn: this.lastTurn, nonce: randomUUID().replaceAll('-', ''), ...fields}, undefined, 35000);
+    }
+
     private async bskySend(generation: number, fields: BskyFields) {
         if (this.ended || generation !== this.generation)
             return {receipt: '', error: 'Use this from a live nexus session; this one has ended.'};
@@ -1044,6 +1060,8 @@ export class Driver {
             call: (fields) => this.houseSend(generation, fields)};
         start.bsky = {offered: () => this.bskyOffered, watch: (changed) => { this.bskyChanged = changed; },
             call: (fields) => this.bskySend(generation, fields)};
+        start.mail = {server: () => this.mailFeature, watch: (changed) => { this.mailChanged = changed; },
+            call: (fields) => this.moxMailSend(generation, fields)};
         if (this.args.noSandbox) start.noSandbox = true;
         // GitHub and ssh on the person's logins for every walled AI, as the RPC drivers give theirs (broker.ts); the
         // admin, unwalled, has gh and ssh themselves. Logged as the AI's bus name, else the server's tool principal.
@@ -1384,6 +1402,8 @@ export class Driver {
                     this.houseChanged?.();
                     this.bskyOffered = m.features.includes('bsky');
                     this.bskyChanged?.();
+                    this.mailFeature = m.features.includes('mail');
+                    this.mailChanged?.();
                     if (this.secrets || this.nativeBus) {
                         this.record('server');
                     }

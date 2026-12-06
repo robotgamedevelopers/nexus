@@ -1163,7 +1163,7 @@ def served_methods(turn):
         roadmap=get("roadmap"), nova=get("nova"), sandbox=get("sandbox"), query_bus=get("bus_status"),
         native_send=get("native_bus"), sender=get("bus_sender"), ask_secret=secret_tool.served(turn),
         ledger=get("ledger_ask"),
-        source=get("source"), house=get("house"), ui=get("ui"), version=get("version"), bsky=get("bsky"))}
+        source=get("source"), house=get("house"), ui=get("ui"), version=get("version"), bsky=get("bsky"), mail=get("mox_mail"))}
 
 
 def serve_project_methods(rpc, turn, sid):

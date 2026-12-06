@@ -359,6 +359,22 @@ struct LedgerQuery {
     bool operator==(const LedgerQuery&) const = default;
 };
 
+// The AI's nexus_mail call (docs/roadmap.sexp t-v1-mail-min): written only after a `server` line naming "mail",
+// answered by one bus-result with the same nonce. The server resolves the AI's own Mox mailbox from
+// credentials.json and executes IMAP/SMTP off-loop; no credential or AI selector is passed here.
+struct MailCall {
+    std::uint64_t turn = 0;
+    std::string nonce;
+    std::string action;
+    std::string folder{};
+    std::string uid{};
+    std::vector<std::string> to{};
+    std::string subject{};
+    std::string body{};
+    std::optional<std::uint64_t> limit{};
+    bool operator==(const MailCall&) const = default;
+};
+
 // The AI's nexus_bsky call (docs/roadmap.sexp t-v1-bsky-min): written only after a `server` line naming "bsky",
 // answered by one bus-result with the same nonce. The server resolves the AI's own Bluesky credential from
 // credentials.json and executes AT Protocol calls off-loop; no credential or AI selector is passed here.
@@ -394,7 +410,7 @@ struct SessionName {
 };
 
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, BskyCall, Wake, Busy, GoalReport, Compaction, SessionName, Unknown>;
+    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, BskyCall, MailCall, Wake, Busy, GoalReport, Compaction, SessionName, Unknown>;
 
 // ---- Encoding and decoding ----
 
