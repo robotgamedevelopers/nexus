@@ -2971,6 +2971,118 @@ void testCreditsAtStart() {
     wall = 1796090400ull * 1000;
     Supervisor past(c, was, kStart, &o);
     CHECK(past.credits().out && !past.creditsHeld() && !past.held() && kinds(o) == std::vector<Kind>{Kind::Start});
+    // Out at start with future resetAt wakes automatically at `resetAt` via `tick()` and `deadline()`.
+    wall = 1796090000ull * 1000;
+    c.outAtStart = sync::Credits{true, 1796090400, "first"};
+    Supervisor autoStart(c, was, kStart, &o);
+    CHECK(autoStart.creditsHeld() && autoStart.creditsHold() && autoStart.limitWake());
+    CHECK(autoStart.deadline() == kStart + 400'000);
+    wall = 1796090400ull * 1000;
+    o = autoStart.tick(kStart + 400'000);
+    CHECK(!autoStart.creditsHeld() && !autoStart.creditsHold() && !autoStart.limitWake() && !autoStart.held());
+    CHECK(kinds(o) == std::vector<Kind>{Kind::Start});
+}
+
+// Automatic wakeup & continuation when a 5-hour / quota limit expires (Glenn, 2026-12-05):
+// - Both `autoAccount == false` and exhausted `autoAccount == true` rotations set `creditsHold_` and `limitWake_` when
+//   `resetAt` is ahead (`deadline()` includes the wait).
+// - Once `wallMs >= resetAt * 1000`, `tick()` lifts `creditsHold_` and injects `kInterruptedPrompt` (or delivers a held
+//   `Wake` from finished sub-agents).
+// - Anti-spin: re-hitting the same `resetAt` does not immediately fire again (`lastWokeResetAt_`).
+// - `stop()`, `setAccount()`, and `resetContext(false)` clear `limitWake_`.
+void testCreditsResetAutoWake() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    c.maxRecoveries = 3;
+    std::uint64_t wall = 1796090000ull * 1000;
+    c.wallMs = [&wall] { return wall; };
+    Output o;
+
+    // 1. Auto-wake after usage-limit with future resetAt, plus anti-spin on identical resetAt.
+    {
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("ship v1.0.31", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart + 10);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 11);
+        s.rotationExhausted();
+        CHECK(s.creditsHold() && s.limitWake() && s.held());
+        CHECK(s.deadline() == kStart + 11 + 400'000);
+
+        wall = 1796090399ull * 1000;
+        o = s.tick(kStart + 399'000);
+        CHECK(o.commands.empty() && s.creditsHold() && s.limitWake());
+
+        wall = 1796090400ull * 1000;
+        o = s.tick(kStart + 400'000);
+        CHECK(!s.creditsHold() && !s.limitWake() && !s.held());
+        CHECK(sends(o, 2, kInterruptedPrompt));
+        CHECK(s.credits().out);   // bubble stays until Done(Ok)
+
+        // Same resetAt returned again while wall == 1796090400: anti-spin refuses to arm limitWake_ for <= lastWokeResetAt_.
+        s.message(Error{"usage limit reached", "wait", 2, ErrorCode::UsageLimit, 1796090400}, kStart + 400'001);
+        s.message(Done{2, Outcome::Error, std::nullopt, std::nullopt}, kStart + 400'002);
+        s.rotationExhausted();
+        CHECK(!s.limitWake());
+
+        // Later future resetAt arms again, and Done(Ok) clears everything.
+        s.prompt("retry", kStart + 400'010);
+        s.message(Error{"usage limit reached", "wait", 3, ErrorCode::UsageLimit, 1796091000}, kStart + 400'011);
+        s.message(Done{3, Outcome::Error, std::nullopt, std::nullopt}, kStart + 400'012);
+        s.rotationExhausted();
+        CHECK(s.creditsHold() && s.limitWake());
+        wall = 1796091000ull * 1000;
+        o = s.tick(kStart + 1'000'000);
+        CHECK(sends(o, 4, kInterruptedPrompt));
+        s.message(Done{4, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 1'000'005);
+        CHECK(!s.credits().out && !s.creditsHold() && !s.limitWake());
+    }
+
+    // 2. Held Wake during `outHeld()` stays queued until `resetAt`, then fires cleanly.
+    {
+        wall = 1796090000ull * 1000;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("subagents running", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart + 10);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 11);
+        s.rotationExhausted();
+        CHECK(s.creditsHold() && s.limitWake());
+        o = s.message(Wake{"2 sub-agents finished."}, kStart + 20);
+        CHECK(s.wakeHeld() && written(o).empty());
+        wall = 1796090400ull * 1000;
+        o = s.tick(kStart + 400'000);
+        CHECK(!s.creditsHold() && !s.limitWake() && !s.wakeHeld());
+        CHECK(written(o) == std::vector<ServerMessage>{ServerMessage(Send{2, "2 sub-agents finished.", true})});
+    }
+
+    // 3. `stop()`, `setAccount()`, and `resetContext(false)` clear `limitWake_`.
+    {
+        auto hitLimit = [&](Supervisor& s) {
+            s.prompt("work", kStart);
+            s.message(Hello{1, "h"}, kStart);
+            s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart + 10);
+            s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 11);
+            s.rotationExhausted();
+            CHECK(s.creditsHold() && s.limitWake());
+        };
+        wall = 1796090000ull * 1000;
+        Supervisor s1(c, {}, kStart, &o);
+        hitLimit(s1);
+        s1.stop(kStart + 12);
+        CHECK(!s1.limitWake());
+
+        Supervisor s2(c, {}, kStart, &o);
+        hitLimit(s2);
+        s2.setAccount("second", kStart + 12, true);
+        CHECK(!s2.creditsHold() && !s2.limitWake());
+
+        Supervisor s3(c, {}, kStart, &o);
+        hitLimit(s3);
+        s3.resetContext(false, kStart + 12);
+        CHECK(!s3.limitWake());
+    }
 }
 
 // Held (the owner, 2026-11-30; Supervisor::creditsHeld, models/OutOfCredits.tla NothingSentWhileHeld): out of credits
@@ -3003,9 +3115,9 @@ void testCreditsHeld() {
     s.message(Done{2, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
     CHECK(s.credits().out && s.creditsHeld() && !s.held() && s.owed());
     CHECK(s.shownActivity() == sync::Activity::Down);
-    // A wake: dropped.
+    // A wake: kept during outHeld(), so finished sub-agents deliver when `resetAt` expires!
     o = s.message(Wake{"Sub-agents finished."}, kStart + 3);
-    CHECK(written(o).empty() && s.state().openTurn == 0 && s.state().waiting.empty());
+    CHECK(written(o).empty() && s.state().openTurn == 0 && s.state().waiting.empty() && s.wakeHeld());
     // A prompt of the server's: not taken, nothing changes.
     o = s.prompt("from the bus", kStart + 4, false);
     CHECK(o.effects.empty() && o.commands.empty() && s.state().waiting.empty());
@@ -3013,7 +3125,7 @@ void testCreditsHeld() {
     CHECK(!s.recoveryDue());
     o = s.tick(kStart + 100'000);
     CHECK(o.commands.empty() && s.owed() && s.state().openTurn == 0);
-    // The reset time comes: the recovery runs, and what waits goes on.
+    // The reset time comes: the hold lifts, recovery runs, and the kept wake delivers!
     wall = 1796090400ull * 1000;
     CHECK(!s.creditsHeld() && s.credits().out);
     o = s.tick(kStart + 100'001);
@@ -4370,6 +4482,7 @@ const Group kGroups[] = {
     {"out_of_credits", testOutOfCredits},
     {"credits_held", testCreditsHeld},
     {"credits_at_start", testCreditsAtStart},
+    {"credits_reset_wake", testCreditsResetAutoWake},
     {"unreachable", testUnreachable},
     {"fable_only_limit", testFableOnlyLimit},
     {"credits_kept", testCreditsKept},

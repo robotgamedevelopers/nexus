@@ -1,5 +1,5 @@
 {
- "about": "nexus_health's answer, the same on every harness (roadmap fa-health; Aurora, 2026-12-01: a short call before long work: tool connections, bus delivery, spawn capacity). Defined once, here; every case is answered by its harness's driver from what it read (drops: each time its tools dropped and came back on this host, cause and outcome, oldest first; bus: the server's answer to a pending query, or the kind of bus the AI has when there is none to ask; capacity: the slots' readout, tests/driver/slots_cases.json): drivers/rpc/test_health_cases.py for Codex, Grok, Antigravity and Muse (nexus_rpc.health.health_text, through Turn.health), drivers/claude/test/unit/health-cases.test.ts for Claude (health.ts healthText, through the driver's nexus_health). A Claude case's agents are the sub-agents its harness started, by the description each was given, for the driver to be shown. A harness with no case, or a case no driver answers, fails both tests.",
+ "about": "nexus_health's answer, the same on every harness (roadmap fa-health, t-fh-status-meter; Aurora, 2026-12-01: a short call before long work: tool connections, bus delivery, spawn capacity, session status meter). Defined once, here; every case is answered by its harness's driver from what it read (drops: each time its tools dropped and came back on this host, cause and outcome, oldest first; bus: the server's answer to a pending query, or the kind of bus the AI has when there is none to ask; capacity: the slots' readout, tests/driver/slots_cases.json; meter: the session's live context, token, cost and quota snapshot, or absent before usage is reported): drivers/rpc/test_health_cases.py for Codex, Grok, Antigravity and Muse (nexus_rpc.health.health_text, through Turn.health), drivers/claude/test/unit/health-cases.test.ts for Claude (health.ts healthText, through the driver's nexus_health). A Claude case's agents are the sub-agents its harness started, by the description each was given, for the driver to be shown. A harness with no case, or a case no driver answers, fails both tests.",
  "cases": [
   {
    "name": "claude, the bus delivering, nothing waiting",
@@ -11,7 +11,7 @@
     "text": "Waiting 0"
    },
    "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 32 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet.",
    "agents": []
   },
   {
@@ -24,7 +24,7 @@
     "text": "Waiting 1\nNexus message from emma  card 12"
    },
    "capacity": "Sub-agents: 1 running; at most 32 at once.\nHeld by:\n- Audit the sprint store",
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\nSub-agents: 1 running; at most 32 at once.\nHeld by:\n- Audit the sprint store",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\nSub-agents: 1 running; at most 32 at once.\nHeld by:\n- Audit the sprint store\nMeter: no usage reported yet.",
    "agents": [
     "Audit the sprint store"
    ]
@@ -39,7 +39,7 @@
     "text": "nexus did not confirm delivery in time."
    },
    "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them).\nBus: not answering: nexus did not confirm delivery in time.\nSub-agents: none running; at most 32 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: not answering: nexus did not confirm delivery in time.\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet.",
    "agents": []
   },
   {
@@ -50,7 +50,7 @@
     "kind": "native"
    },
    "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them).\nBus: nexus_bus_send is yours; delivery is not checked here (this nexus server answers no bus query: update it).\nSub-agents: none running; at most 32 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: nexus_bus_send is yours; delivery is not checked here (this nexus server answers no bus query: update it).\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet.",
    "agents": []
   },
   {
@@ -61,7 +61,7 @@
     "kind": "sender"
    },
    "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them).\nBus: you send over the message bus (nexus_bus_send); delivery is not checked here.\nSub-agents: none running; at most 32 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: you send over the message bus (nexus_bus_send); delivery is not checked here.\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet.",
    "agents": []
   },
   {
@@ -72,7 +72,46 @@
     "kind": "none"
    },
    "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running; at most 32 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet.",
+   "agents": []
+  },
+  {
+   "name": "claude, status meter with context, cached tokens, cost, and quotas",
+   "harness": "claude",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "meter": {
+    "context_used": 182400,
+    "context_window": 1000000,
+    "tokens": {
+     "input": 15400,
+     "output": 2300,
+     "cached_read": 120000,
+     "cached_write": 4200
+    },
+    "cost_usd": 0.42,
+    "quota": [
+     {
+      "minutes": 300,
+      "used_percent": 22
+     },
+     {
+      "minutes": 10080,
+      "used_percent": 39
+     },
+     {
+      "minutes": 10080,
+      "model": "Fable",
+      "used_percent": 18
+     }
+    ]
+   },
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 32 at once.\nMeter: context 182.4k/1M (18%); tokens 15.4k in (124.2k cached), 2.3k out; cost $0.42; quota 5h 78% left, 7d 61% left, 7d Fable 82% left.",
    "agents": []
   },
   {
@@ -85,7 +124,39 @@
     "text": "Waiting 3 (2 in driver, oldest 18m)"
    },
    "capacity": "Sub-agents: 2 running; at most 32 at once.\nHeld by:\n- /root/a\n- /root/b",
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 3 messages waiting for this turn (2 in driver, oldest 18m).\nSub-agents: 2 running; at most 32 at once.\nHeld by:\n- /root/a\n- /root/b"
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 3 messages waiting for this turn (2 in driver, oldest 18m).\nSub-agents: 2 running; at most 32 at once.\nHeld by:\n- /root/a\n- /root/b\nMeter: no usage reported yet."
+  },
+  {
+   "name": "codex, status meter with context, uncached tokens, and quotas",
+   "harness": "codex",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "meter": {
+    "context_used": 999,
+    "context_window": 258400,
+    "tokens": {
+     "input": 1000,
+     "output": 5,
+     "cached_read": 0,
+     "cached_write": 0
+    },
+    "quota": [
+     {
+      "minutes": 300,
+      "used_percent": 12.6
+     },
+     {
+      "minutes": 10080,
+      "used_percent": 5
+     }
+    ]
+   },
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 32 at once.\nMeter: context 999/258.4k (0%); tokens 1k in, 5 out; quota 5h 87% left, 7d 95% left."
   },
   {
    "name": "muse, its tools dropped twice",
@@ -106,7 +177,39 @@
     "text": "Waiting 2"
    },
    "capacity": "Sub-agent slots: 2 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a",
-   "answer": "Tools: up (this call came over them). They dropped and came back 2 times on this host; the last cause: the socket closed.\nBus: delivering; 2 messages waiting for this turn.\nSub-agent slots: 2 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a"
+   "answer": "Tools: up (this call came over them). They dropped and came back 2 times on this host; the last cause: the socket closed.\nBus: delivering; 2 messages waiting for this turn.\nSub-agent slots: 2 of 8 in use (your own turn holds one).\nHeld by:\n- main/a/1 (running): build a\nMeter: no usage reported yet."
+  },
+  {
+   "name": "muse, status meter without context window and zero cost",
+   "harness": "muse",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "capacity": "Sub-agent slots: 1 of 8 in use (your own turn holds one).",
+   "meter": {
+    "context_used": 999950,
+    "tokens": {
+     "input": 4200,
+     "output": 800,
+     "cached_read": 0,
+     "cached_write": 0
+    },
+    "cost_usd": 0.0,
+    "quota": [
+     {
+      "minutes": 300,
+      "used_percent": 10
+     },
+     {
+      "minutes": 10080,
+      "used_percent": 0
+     }
+    ]
+   },
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agent slots: 1 of 8 in use (your own turn holds one).\nMeter: context 1M; tokens 4.2k in, 800 out; cost $0.00; quota 5h 90% left, 7d 100% left."
   },
   {
    "name": "grok, its tools dropped once, the bus not answering",
@@ -123,7 +226,36 @@
     "text": "nexus did not confirm delivery before the timeout."
    },
    "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them). They dropped and came back 1 time on this host; the last cause: the socket closed.\nBus: not answering: nexus did not confirm delivery before the timeout.\nSub-agents: none running; at most 32 at once."
+   "answer": "Tools: up (this call came over them). They dropped and came back 1 time on this host; the last cause: the socket closed.\nBus: not answering: nexus did not confirm delivery before the timeout.\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet."
+  },
+  {
+   "name": "grok, status meter with sub-cent cost and monthly zero quota",
+   "harness": "grok",
+   "drops": [],
+   "bus": {
+    "kind": "query",
+    "error": false,
+    "text": "Waiting 0"
+   },
+   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "meter": {
+    "context_used": 250000,
+    "context_window": 256000,
+    "tokens": {
+     "input": 50000,
+     "output": 1200,
+     "cached_read": 0,
+     "cached_write": 0
+    },
+    "cost_usd": 0.0002,
+    "quota": [
+     {
+      "minutes": 43200,
+      "used_percent": 100
+     }
+    ]
+   },
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 32 at once.\nMeter: context 250k/256k (98%); tokens 50k in, 1.2k out; cost $0.0002; quota 30d 0% left."
   },
   {
    "name": "antigravity, no bus",
@@ -133,7 +265,28 @@
     "kind": "none"
    },
    "capacity": "Sub-agents: 1 running; antigravity has no setting for how many run at once, so nexus sets none.\nHeld by:\n- nexus-worker",
-   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 1 running; antigravity has no setting for how many run at once, so nexus sets none.\nHeld by:\n- nexus-worker"
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: 1 running; antigravity has no setting for how many run at once, so nexus sets none.\nHeld by:\n- nexus-worker\nMeter: no usage reported yet."
+  },
+  {
+   "name": "antigravity, status meter with context, cached tokens, and tiny cost",
+   "harness": "antigravity",
+   "drops": [],
+   "bus": {
+    "kind": "none"
+   },
+   "capacity": "Sub-agents: none running; antigravity has no setting for how many run at once, so nexus sets none.",
+   "meter": {
+    "context_used": 15,
+    "context_window": 1000000,
+    "tokens": {
+     "input": 17,
+     "output": 10,
+     "cached_read": 2,
+     "cached_write": 1
+    },
+    "cost_usd": 0.00004
+   },
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running; antigravity has no setting for how many run at once, so nexus sets none.\nMeter: context 15/1M (0%); tokens 17 in (3 cached), 10 out; cost <$0.0001."
   }
  ]
 }

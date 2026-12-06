@@ -268,8 +268,9 @@ Arrive ==
     /\ UNCHANGED hubVars
     /\ UNCHANGED modelVars
 
-\* Time passes. The reset time the harness gave the supervisor comes (h): nothing is held any more (the credits are
-\* still out until a turn is answered). The wait the provider stated passes (w): it holds nothing any more. The reset
+\* Time passes. The reset time the harness gave the supervisor comes (h): the credit hold lifts and interrupted work
+\* or a kept wake may resume once ticked (ServerTurnWith / DeliverWith / LiftCreditHold), while credits remain out
+\* until a turn is answered. The wait the provider stated passes (w): it holds nothing any more. The reset
 \* times of the "out" answers in S arrive: those answers stand no more and their bubble goes, inside the reuse time or
 \* not. The answers in F leave the reuse time: they are asked for again at the next switch, and a bubble already shown
 \* stays. What was kept stays kept: it goes by Deliver.
@@ -481,9 +482,16 @@ RestartWith(mode) ==
     /\ UNCHANGED modelVars
 Restart == RestartWith("fixed")
 
+\* Once the supervisor's limit hold has passed its reset time, tick() lifts blockedOn even if no turn waits to open.
+LiftCreditHold ==
+    /\ ~held /\ blockedOn # "none" /\ blockedOn' = "none"
+    /\ UNCHANGED <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, waits, due>>
+    /\ UNCHANGED hubVars
+    /\ UNCHANGED modelVars
+
 NextWith(mode) ==
     Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ AnsweredWith(mode) \/
-    Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
+    Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ LiftCreditHold \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
     ModelLimitWith(mode) \/ AutoSwitch \/ SwitchModelWith(mode) \/ StopHeld
 
 Spec == Init /\ [][NextWith("fixed")]_vars

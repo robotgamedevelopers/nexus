@@ -1920,3 +1920,134 @@ void test('nexus_own and nexus_duty check their fields before asking', async () 
     assert.deepEqual(asked, [{action: 'list', id: undefined, what: undefined, until: undefined, how_to_stop: undefined},
         {action: 'duty', state: 'available', until: undefined, note: undefined}]);
 });
+
+void test('nexus_health status meter tracks real Claude fixture shapes, sub-agents, process replacement, and lost resume reset', async () => {
+    const bgshell = readFileSync(join(import.meta.dirname, '..', '..', '..', 'test', 'fixtures', 'claude-2.1.322-bgshell.jsonl'), 'utf8')
+        .trim().split('\n').map((l) => JSON.parse(l) as SDKMessage);
+    const { host, driver } = await started();
+    const health = host.harness.start.health;
+    assert.ok(health);
+
+    // 1. Before any usage event arrives.
+    assert.ok((await health()).endsWith('\nMeter: no usage reported yet.'));
+
+    // 2. Replay init, quota events, root assistant messages (with msg_id deduplication and sub-agent exclusion),
+    //    then result with multi-model modelUsage.
+    driver.feed(line({ kind: 'send', turn: 1, prompt: 'Inspect usage' }));
+    await settle();
+    for (const msg of bgshell.slice(0, 6)) {
+        host.harness.emit({ ...(msg as unknown as Record<string, unknown>), session_id: S } as unknown as SDKMessage);
+    }
+    host.harness.emit(rateLimit(S, { rateLimitType: 'five_hour', utilization: 0.22 }));
+    host.harness.emit(rateLimit(S, { rateLimitType: 'seven_day', utilization: 0.39 }));
+    host.harness.emit(rateLimit(S, { rateLimitType: 'seven_day_fable', utilization: 0.18 }));
+    // Root assistant call (deduped by message.id) + sub-agent call (excluded from root context_used/live tokens).
+    host.harness.emit({
+        type: 'assistant',
+        parent_tool_use_id: null,
+        session_id: S,
+        uuid: '00000000-0000-0000-0000-000000000101',
+        message: {
+            id: 'msg_live',
+            model: 'claude-opus-5-5',
+            content: [{ type: 'text', text: 'working' }],
+            usage: { input_tokens: 18000, output_tokens: 2000, cache_read_input_tokens: 120000, cache_creation_input_tokens: 4000 },
+        },
+    } as unknown as SDKMessage);
+    host.harness.emit({
+        type: 'assistant',
+        parent_tool_use_id: 'tool-sub',
+        session_id: S,
+        uuid: '00000000-0000-0000-0000-000000000102',
+        message: {
+            id: 'msg_sub',
+            model: 'claude-haiku-4-5',
+            content: [{ type: 'text', text: 'child' }],
+            usage: { input_tokens: 999999, output_tokens: 50000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+    } as unknown as SDKMessage);
+    await settle();
+    assert.ok((await health()).endsWith('\nMeter: context 144k; tokens 18k in (124k cached), 2k out; quota 5h 78% left, 7d 61% left, 7d Fable 82% left.'));
+
+    // Result updates authoritative multi-model process totals, keeps primary model window (1M vs subagent 200k), and sets cost.
+    host.harness.emit({
+        ...(result(S, { cost: 0.42 }) as unknown as Record<string, unknown>),
+        modelUsage: {
+            'claude-opus-5-5': { inputTokens: 18000, outputTokens: 2000, cacheReadInputTokens: 120000, cacheCreationInputTokens: 4000, contextWindow: 1000000 },
+            'claude-haiku-4-5': { inputTokens: 1200, outputTokens: 300, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 200000 },
+        },
+    } as unknown as SDKMessage);
+    await settle();
+    assert.ok((await health()).endsWith(
+        '\nMeter: context 144k/1M (14%); tokens 19.2k in (124k cached), 2.3k out; cost $0.42; quota 5h 78% left, 7d 61% left, 7d Fable 82% left.',
+    ));
+
+    // 3. Process replacement (newProcess on unrecoverable tool drop) folds prior process cost/tokens cleanly.
+    const replacedHost = new TestHost();
+    replacedHost.untraced = 'The model does not carry tool status or telemetry.';
+    let failTools = false;
+    let procCount = 0;
+    replacedHost.prepare = (h) => {
+        const idx = procCount++;
+        Object.assign(h, {
+            mcpServerStatus: () => Promise.resolve([{
+                name: 'nexus',
+                status: idx === 0 && failTools ? 'failed' : 'connected',
+                error: 'drop',
+            }]),
+        });
+    };
+    const replacedDriver = new Driver(replacedHost, { account: 'main', cwd: '/work', settingSources: [] });
+    replacedDriver.start();
+    await settle();
+    replacedDriver.feed(line({ kind: 'send', turn: 1, prompt: 'first proc' }));
+    await settle();
+    replacedHost.harness.emit(init(S));
+    replacedHost.harness.emit({
+        ...(result(S, { cost: 0.1 }) as unknown as Record<string, unknown>),
+        modelUsage: { 'claude-opus-5-5': { inputTokens: 100, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1000000 } },
+    } as unknown as SDKMessage);
+    await settle();
+    failTools = true;
+    replacedDriver.feed(line({ kind: 'send', turn: 2, prompt: 'second proc' }));
+    await settle();
+    assert.equal(replacedHost.harnesses.length, 2);
+    replacedHost.harness.emit(init(S));
+    replacedHost.harness.emit({
+        ...(result(S, { cost: 0.05 }) as unknown as Record<string, unknown>),
+        modelUsage: { 'claude-opus-5-5': { inputTokens: 20, outputTokens: 10, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1000000 } },
+    } as unknown as SDKMessage);
+    await settle();
+    const replacedHealth = replacedHost.harness.start.health;
+    assert.ok(replacedHealth);
+    assert.ok((await replacedHealth()).endsWith('\nMeter: context window 1M; tokens 120 in, 60 out; cost $0.15.'));
+    replacedDriver.end();
+
+    // 4. Lost --resume id resets conversation meter while keeping quota.
+    const lost = new TestHost();
+    const lostDriver = new Driver(lost, { account: 'main', cwd: '/work', resume: 'gone-meter', settingSources: [] });
+    lostDriver.start();
+    await settle();
+    lost.take();
+    lostDriver.feed(line({ kind: 'send', turn: 1, prompt: 'warm' }));
+    await settle();
+    lost.harness.emit(init(S));
+    lost.harness.emit(rateLimit(S, { rateLimitType: 'five_hour', utilization: 0.25 }));
+    lost.harness.emit({
+        ...(result(S, { cost: 0.05 }) as unknown as Record<string, unknown>),
+        modelUsage: { 'claude-opus-5-5': { inputTokens: 200, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 1000000 } },
+    } as unknown as SDKMessage);
+    await settle();
+    const lostHealthBefore = lost.harness.start.health;
+    assert.ok(lostHealthBefore);
+    assert.match(await lostHealthBefore(), /cost \$0\.05; quota 5h 75% left\.$/u);
+
+    lost.harness.finish(new Error('Claude Code returned an error result: No conversation found with session ID: gone-meter'));
+    await settle();
+    const lostHealthAfter = lost.harness.start.health;
+    assert.ok(lostHealthAfter);
+    assert.ok((await lostHealthAfter()).endsWith('\nMeter: quota 5h 75% left.'));
+
+    lostDriver.end();
+    driver.end();
+});

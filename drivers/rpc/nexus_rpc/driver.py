@@ -454,6 +454,27 @@ class Turn:
         # server has chosen since (renew, backends).
         self.session_model = self.session_effort = None
         self.configs = []
+        meter = getattr(args, "meter", None)
+        if meter is None:
+            from .health import SessionMeter
+            meter = SessionMeter()
+            args.meter = meter
+        self.meter = meter
+        self.meter.begin_turn()
+
+    def current_meter(self):
+        """The process-wide session telemetry meter, attached lazily so Turn.__new__ test doubles work."""
+        meter = getattr(self, "meter", None)
+        if meter is None:
+            args = getattr(self, "args", None)
+            meter = getattr(args, "meter", None) if args is not None else None
+        if meter is None:
+            from .health import SessionMeter
+            meter = SessionMeter()
+            self.meter = meter
+            if args is not None:
+                args.meter = meter
+        return meter
 
     def renew(self, prompt, number, wake):
         """The next nexus turn on the host this one kept, at the model and effort the server last set: the harness's
@@ -465,6 +486,7 @@ class Turn:
         self.effort = self.args.effort
         self.writing = self.abandoned = self.settled = False
         self.usage, self.session_cost = {}, None
+        self.current_meter().begin_turn()
         self.steers = []
         self.target = None
         self.flight, self.refused = set(), set()
@@ -665,8 +687,8 @@ class Turn:
         return await self.mail_request("bus-query", query, result, wait)
 
     async def health(self):
-        """nexus_health: one short answer an AI reads before long work: are its tools up, does the bus answer, and
-        how many of its sub-agent slots are in use (project_tools.HEALTH)."""
+        """nexus_health: one short answer an AI reads before long work: are its tools up, does the bus answer,
+        how many of its sub-agent slots are in use, and the session status meter (project_tools.HEALTH)."""
         from .health import health_text
         drops = getattr(getattr(self, "tool_link", None), "drops", None) or []
         if getattr(self, "bus_status", False):
@@ -678,7 +700,8 @@ class Turn:
             bus = {"kind": "sender"}
         else:
             bus = {"kind": "none"}
-        return {"isError": False, "content": [{"type": "text", "text": health_text(drops, bus, self.capacity())}]}
+        return {"isError": False, "content": [{"type": "text", "text": health_text(
+            drops, bus, self.capacity(), self.current_meter().snapshot())}]}
 
     def capacity(self):
         """The AI's sub-agent slots, as nexus_health reads them out: for Muse, used of limit and who holds them
@@ -788,14 +811,17 @@ class Turn:
 
     def missing(self):
         self.args.resume = None
+        self.current_meter().reset_session()
         error("session-not-found", "The harness could not find the saved conversation.", turn=self.number)
 
-    def quota(self, minutes, percent):
+    def quota(self, minutes, percent, model=""):
         if (type(minutes) is int and 1 <= minutes <= 525600
-                and type(percent) in (int, float) and 0 <= percent <= 2147483647):
-            emit("quota", minutes=minutes, used_percent=round(percent))
+                and type(percent) in (int, float) and not isinstance(percent, bool)
+                and math.isfinite(percent) and 0 <= percent <= 2147483647):
+            emit("quota", minutes=minutes, used_percent=round(percent), **({"model": model} if model else {}))
+            self.current_meter().record_quota(minutes, percent, model)
 
-    def tokens(self, input=None, output=None, cache_read=None, cache_write=None):
+    def tokens(self, input=None, output=None, cache_read=None, cache_write=None, *, meter=True):
         """Adds one report of the harness's token counts to the turn's (its done's `usage`, docs/driver-protocol.md):
         `input` the input not read from or written to a cache, as Claude's input_tokens. A count the harness did not
         give, or one that is not a whole number from zero, is left out, never guessed."""
@@ -803,12 +829,15 @@ class Turn:
                            ("cache_write_tokens", cache_write)):
             if type(value) is int and 0 <= value < 2**53:
                 self.usage[key] = min(self.usage.get(key, 0) + value, 2**53 - 1)
+        if meter:
+            self.current_meter().add_tokens(input, output, cache_read, cache_write)
 
     def cost(self, usd):
         """The harness's own estimate of what the whole session has cost so far, in US dollars (its done's
         `session_cost_usd`); the latest it gave stands."""
-        if type(usd) in (int, float) and math.isfinite(usd) and usd >= 0:
+        if type(usd) in (int, float) and not isinstance(usd, bool) and math.isfinite(usd) and usd >= 0:
             self.session_cost = float(usd)
+            self.current_meter().set_cost(usd)
 
     def child_agents(self, count=None):
         """Reports the turn's running child agents, and the background programs the harness runs for the AI, when
@@ -1127,6 +1156,7 @@ class Turn:
                 turn=self.number,
             )
         finally:
+            self.current_meter().finalize_live_tokens()
             if asker:
                 # The turn's end, before its done: its open ask is cancelled (RpcAskSecret.tla Close).
                 asker.closed()

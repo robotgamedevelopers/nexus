@@ -2573,6 +2573,15 @@ std::string Drivers::adminStart(sync::SessionId from, const std::string& name) {
             log(sid, who + " asked nexus to start " + name + "'s driver again: not started, " + whose + " needs a sign-in");
             continue;
         }
+        if (const std::string zero = hub_->zeroQuotaWindow(s->info.account, s->info.harness, s->info.model);
+                !zero.empty()) {
+            const std::string whose = s->info.account.empty() ? name + "'s harness" : name + "'s account " + s->info.account;
+            say(sid, whose + " has 0% credits left (" + zero + "), so " + name +
+                " was not started: switch its account or wait for its credits to reset.");
+            log(sid, who + " asked nexus to start " + name + "'s driver again: not started, " + whose +
+                " has 0% credits left (" + zero + ")");
+            continue;
+        }
         if (!sup.adminStartable()) {
             say(sid, name + " is down: " + why + ". A start does not mend that: " +
                 (sup.unconfigured() || !sup.present() ? "the person or an AI fixes ais.json or the drivers file, and nexus "

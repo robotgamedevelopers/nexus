@@ -57,7 +57,7 @@ import { roadmapTool } from './roadmap.js';
 import { capped, type Spill, spillFor } from './result-cap.js';
 import { sprintTool, type SprintContext } from './sprint.js';
 import { houseTools, offerHouse, type HouseBinding, type HouseFields, type HouseServer } from './house.js';
-import { healthText, healthTool, type HealthBus } from './health.js';
+import { healthText, healthTool, type HealthBus, type MeterQuota, type MeterSnapshot, type MeterTokens } from './health.js';
 import { toolLinkNote, toolsBack } from './tool-link.js';
 import { runningReadout } from './slots.js';
 import type { SessionTitle } from './session-title.js';
@@ -659,6 +659,16 @@ export class Driver {
     private toolNote: string | undefined;        // the AI's tools dropped and are back: said with the next prompt
     private stoppedNote: string | undefined;     // a new process stopped the old one's work: said with the next prompt
     private toolDrops: [string, string][] = [];  // each time they dropped and came back in this process (nexus_health)
+    private meterPriorTokens: TokenCounts = { input: 0, output: 0, cachedRead: 0, cachedWrite: 0 };
+    private meterProcessTokens: TokenCounts | undefined;
+    private readonly meterTurnMessages = new Map<string, TokenCounts>();
+    private meterPriorCost = 0;
+    private meterProcessCost: number | undefined;
+    private meterContextUsed: number | undefined;
+    private meterContextWindow: number | undefined;
+    private meterPrimaryModel: string | undefined;
+    private readonly meterModelWindows = new Map<string, number>();
+    private readonly meterQuota = new Map<string, { minutes: number; usedPercent: number; model?: string | undefined }>();
 
     constructor(host: Host, args: Arguments) {
         this.host = host;
@@ -818,7 +828,141 @@ export class Driver {
         const ids = [...this.children.keys()];
         const agents = ids.filter((id) => !this.described.get(id)?.startsWith('c')).map((id) => this.labels.get(id) ?? '');
         return healthText(this.toolDrops, bus,
-            runningReadout('claude', agents, ids.length - agents.length, this.args.maxSubagents ?? kDefaultMaxSubagents));
+            runningReadout('claude', agents, ids.length - agents.length, this.args.maxSubagents ?? kDefaultMaxSubagents),
+            this.meterSnapshot());
+    }
+
+    private recordQuota(minutes: number, usedPercent: number, model?: string): void {
+        if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 525600) return;
+        if (!Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 2147483647) return;
+        const name = model !== undefined && model !== '' ? model : undefined;
+        this.meterQuota.set(`${minutes}:${name ?? ''}`, { minutes, usedPercent, ...(name === undefined ? {} : { model: name }) });
+    }
+
+    private applyPrimaryModel(model: unknown): void {
+        if (typeof model !== 'string' || model === '') return;
+        this.meterPrimaryModel = model;
+        const win = this.meterModelWindows.get(model);
+        if (win !== undefined) this.meterContextWindow = win;
+    }
+
+    private foldTurnMeter(): void {
+        if (this.meterProcessTokens !== undefined) {
+            this.meterPriorTokens = addTokenCounts(this.meterPriorTokens, this.meterProcessTokens);
+            this.meterProcessTokens = undefined;
+        }
+        for (const counts of this.meterTurnMessages.values()) {
+            this.meterPriorTokens = addTokenCounts(this.meterPriorTokens, counts);
+        }
+        this.meterTurnMessages.clear();
+        if (this.meterProcessCost !== undefined) {
+            this.meterPriorCost += this.meterProcessCost;
+            this.meterProcessCost = undefined;
+        }
+    }
+
+    private resetConversationMeter(): void {
+        this.meterPriorTokens = { input: 0, output: 0, cachedRead: 0, cachedWrite: 0 };
+        this.meterProcessTokens = undefined;
+        this.meterTurnMessages.clear();
+        this.meterPriorCost = 0;
+        this.meterProcessCost = undefined;
+        this.meterContextUsed = undefined;
+        this.meterContextWindow = undefined;
+    }
+
+    private meterSnapshot(): MeterSnapshot {
+        const hasTokens = this.meterProcessTokens !== undefined
+            || this.meterTurnMessages.size > 0
+            || this.meterPriorTokens.input > 0
+            || this.meterPriorTokens.output > 0
+            || this.meterPriorTokens.cachedRead > 0
+            || this.meterPriorTokens.cachedWrite > 0;
+        let tokens: MeterTokens | undefined;
+        if (hasTokens) {
+            let sum = addTokenCounts(this.meterPriorTokens, this.meterProcessTokens ?? kZeroTokens);
+            for (const counts of this.meterTurnMessages.values()) sum = addTokenCounts(sum, counts);
+            tokens = {
+                input: sum.input,
+                output: sum.output,
+                cached_read: sum.cachedRead,
+                cached_write: sum.cachedWrite,
+            };
+        }
+        const costUsd = this.meterProcessCost !== undefined || this.meterPriorCost > 0
+            ? this.meterPriorCost + (this.meterProcessCost ?? 0)
+            : undefined;
+        const quota: MeterQuota[] = [...this.meterQuota.values()].map((q) => ({
+            minutes: q.minutes,
+            used_percent: q.usedPercent,
+            ...(q.model === undefined ? {} : { model: q.model }),
+        }));
+        return {
+            ...(this.meterContextUsed === undefined ? {} : { context_used: this.meterContextUsed }),
+            ...(this.meterContextWindow === undefined ? {} : { context_window: this.meterContextWindow }),
+            ...(tokens === undefined ? {} : { tokens }),
+            ...(costUsd === undefined ? {} : { cost_usd: costUsd }),
+            ...(quota.length === 0 ? {} : { quota }),
+        };
+    }
+
+    private recordResultMeter(r: SDKResultMessage): void {
+        if (Number.isFinite(r.total_cost_usd) && r.total_cost_usd >= 0) {
+            this.meterProcessCost = r.total_cost_usd;
+        }
+        const modelUsage = (r as { modelUsage?: unknown }).modelUsage;
+        if (typeof modelUsage === 'object' && modelUsage !== null) {
+            const entries = Object.entries(modelUsage as Record<string, unknown>);
+            let sum: TokenCounts = { input: 0, output: 0, cachedRead: 0, cachedWrite: 0 };
+            let sawAny = false;
+            for (const [model, raw] of entries) {
+                if (typeof raw !== 'object' || raw === null) continue;
+                const m = raw as Record<string, unknown>;
+                const win = wholeCount(m['contextWindow']);
+                if (win !== undefined && win > 0 && model !== '') {
+                    this.meterModelWindows.set(model, win);
+                }
+                const inp = wholeCount(m['inputTokens']);
+                const out = wholeCount(m['outputTokens']);
+                const read = wholeCount(m['cacheReadInputTokens']);
+                const write = wholeCount(m['cacheCreationInputTokens']);
+                if (inp !== undefined || out !== undefined || read !== undefined || write !== undefined) {
+                    sawAny = true;
+                    sum = addTokenCounts(sum, {
+                        input: inp ?? 0,
+                        output: out ?? 0,
+                        cachedRead: read ?? 0,
+                        cachedWrite: write ?? 0,
+                    });
+                }
+            }
+            if (this.meterPrimaryModel !== undefined && this.meterModelWindows.has(this.meterPrimaryModel)) {
+                this.meterContextWindow = this.meterModelWindows.get(this.meterPrimaryModel);
+            } else if (entries.length === 1 && entries[0] !== undefined) {
+                const onlyWin = this.meterModelWindows.get(entries[0][0]);
+                if (onlyWin !== undefined) this.meterContextWindow = onlyWin;
+            }
+            if (sawAny) {
+                this.meterTurnMessages.clear();
+                this.meterProcessTokens = sum;
+                return;
+            }
+        }
+        // Fallback for synthetic harnesses or results that only populate result.usage.
+        const u = r.usage as unknown as Record<string, unknown>;
+        const inp = wholeCount(u['input_tokens']);
+        const out = wholeCount(u['output_tokens']);
+        const read = wholeCount(u['cache_read_input_tokens']);
+        const write = wholeCount(u['cache_creation_input_tokens']);
+        if (inp !== undefined || out !== undefined || read !== undefined || write !== undefined) {
+            this.meterTurnMessages.clear();
+            this.meterProcessTokens = addTokenCounts(this.meterProcessTokens ?? kZeroTokens, {
+                input: inp ?? 0,
+                output: out ?? 0,
+                cachedRead: read ?? 0,
+                cachedWrite: write ?? 0,
+            });
+        }
     }
 
     /** Writes `msg` and waits for the server's bus-result with its nonce, at most waitMs (30 seconds unless given). */
@@ -1138,14 +1282,18 @@ export class Driver {
             if (!current()) return;
             for (const [minutes, percent] of [[300, usage.rate_limits?.five_hour?.utilization],
                 [10080, usage.rate_limits?.seven_day?.utilization]] as const) {
-                if (typeof percent === 'number' && percent >= 0 && percent <= 100)
+                if (typeof percent === 'number' && percent >= 0 && percent <= 100) {
                     this.write({kind: 'quota', minutes, used_percent: Math.round(percent)});
+                    this.recordQuota(minutes, percent);
+                }
             }
             for (const bucket of usage.rate_limits?.model_scoped ?? []) {
                 const percent = bucket.utilization;
                 if (bucket.display_name.trim().toLowerCase().startsWith('fable') &&
-                    typeof percent === 'number' && percent >= 0 && percent <= 100)
+                    typeof percent === 'number' && percent >= 0 && percent <= 100) {
                     this.write({kind: 'quota', minutes: 10080, model: 'Fable', used_percent: Math.round(percent)});
+                    this.recordQuota(10080, percent, 'Fable');
+                }
             }
         }).catch(() => process.stderr.write('Claude subscription usage is unavailable.\n'));
         this.ready = true;
@@ -1170,6 +1318,7 @@ export class Driver {
         this.error(`Claude does not know the session ${id} in ${this.args.cwd}; the conversation goes on in a new session, without the earlier history`,
             'nothing to do: the new session is reported next', 'session-not-found', t?.turn);
         delete this.args.resume;
+        this.resetConversationMeter();
         this.interrupting = 0;
         this.replace();
         this.launch(undefined);
@@ -1555,6 +1704,7 @@ export class Driver {
         this.harness?.close();
         this.replace();
         this.toolDrops = [];
+        this.foldTurnMeter();
         this.args.resume = this.session;
         this.launch(this.session);
         return true;
@@ -1925,6 +2075,9 @@ export class Driver {
                 // Rising before falling: the server never reads a count of zero ahead of the busy that follows it.
                 this.syncBusy();
                 if (this.children.size !== before) this.writeChildren();
+                if (m.subtype === 'init') {
+                    this.applyPrimaryModel((m as { model?: unknown }).model);
+                }
                 if (m.subtype === 'init' && m.apiKeySource !== 'none') {
                     this.write({ kind: 'credential', billing: 'api-key', ...(this.plan === '' ? {} : { plan: this.plan }) });
                     this.refuseCredential(`Claude started a turn billing an API key (apiKeySource ${m.apiKeySource}), not the subscription login; nexus runs Claude only on a subscription`,
@@ -1937,8 +2090,10 @@ export class Driver {
                 const info = m.rate_limit_info;
                 const fable = String(info.rateLimitType) === 'seven_day_fable';
                 const minutes = info.rateLimitType === 'five_hour' ? 300 : info.rateLimitType === 'seven_day' || fable ? 10080 : 0;
-                if (minutes && typeof info.utilization === 'number' && info.utilization >= 0 && info.utilization <= 1)
+                if (minutes && typeof info.utilization === 'number' && info.utilization >= 0 && info.utilization <= 1) {
                     this.write({kind: 'quota', minutes, ...(fable ? {model: 'Fable'} : {}), used_percent: Math.round(info.utilization * 100)});
+                    this.recordQuota(minutes, info.utilization * 100, fable ? 'Fable' : undefined);
+                }
                 const turn = this.current();
                 if (turn && info.status === 'rejected') {
                     // Only turn failures consume this observation. Service throttling and quota warnings do not move accounts.
@@ -2043,6 +2198,26 @@ export class Driver {
             this.record('assistant-error', { code: traceFailure(t.failure) });
             return;
         }
+        const msg = m.message as { id?: unknown; model?: unknown; usage?: unknown };
+        this.applyPrimaryModel(msg.model);
+        if (typeof msg.usage === 'object' && msg.usage !== null) {
+            const u = msg.usage as Record<string, unknown>;
+            const inp = wholeCount(u['input_tokens']);
+            const out = wholeCount(u['output_tokens']);
+            const read = wholeCount(u['cache_read_input_tokens']);
+            const write = wholeCount(u['cache_creation_input_tokens']);
+            if (inp !== undefined || out !== undefined || read !== undefined || write !== undefined) {
+                this.meterContextUsed = (inp ?? 0) + (read ?? 0) + (write ?? 0) + (out ?? 0);
+            }
+            if (typeof msg.id === 'string' && msg.id !== '' && (inp !== undefined || out !== undefined)) {
+                this.meterTurnMessages.set(msg.id, {
+                    input: inp ?? 0,
+                    output: out ?? 0,
+                    cachedRead: read ?? 0,
+                    cachedWrite: write ?? 0,
+                });
+            }
+        }
         for (const b of m.message.content) {
             if (b.type === 'text' && !t.streamed.has(m.message.id)) {
                 this.text(t, b.text);
@@ -2104,6 +2279,7 @@ export class Driver {
         if (Number.isFinite(r.total_cost_usd) && r.total_cost_usd > 0) {
             this.cost = r.total_cost_usd;
         }
+        this.recordResultMeter(r);
         if (t.own === 'first' && !t.stopping) {
             // Claude's own turn ended inside a send that crossed the wake: now that send's prompt.
             delete t.own;
@@ -2361,6 +2537,28 @@ function failure(code: NonNullable<SDKAssistantMessage['error']>, said: string, 
             }
             return { cause: `Claude failed the turn (${detail})`, code: 'harness', fix: kFixAgain };
     }
+}
+
+interface TokenCounts {
+    input: number;
+    output: number;
+    cachedRead: number;
+    cachedWrite: number;
+}
+
+const kZeroTokens: TokenCounts = { input: 0, output: 0, cachedRead: 0, cachedWrite: 0 };
+
+function wholeCount(v: unknown): number | undefined {
+    return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+}
+
+function addTokenCounts(a: TokenCounts, b: TokenCounts): TokenCounts {
+    return {
+        input: Math.min(a.input + b.input, Number.MAX_SAFE_INTEGER),
+        output: Math.min(a.output + b.output, Number.MAX_SAFE_INTEGER),
+        cachedRead: Math.min(a.cachedRead + b.cachedRead, Number.MAX_SAFE_INTEGER),
+        cachedWrite: Math.min(a.cachedWrite + b.cachedWrite, Number.MAX_SAFE_INTEGER),
+    };
 }
 
 /** A fresh session id. */

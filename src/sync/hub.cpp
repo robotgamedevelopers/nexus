@@ -323,6 +323,23 @@ bool printable(const std::string& text) {
     return std::all_of(text.begin(), text.end(), [](char c) { return c >= 0x20 && c <= 0x7e; });
 }
 
+bool containsInsensitive(std::string_view haystack, std::string_view needle) {
+    if (needle.empty()) return true;
+    auto lower = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c); };
+    return std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(),
+                       [&](char a, char b) {
+                           return lower(static_cast<unsigned char>(a)) == lower(static_cast<unsigned char>(b));
+                       }) != haystack.end();
+}
+
+std::string quotaWindowText(unsigned minutes, const std::string& model, unsigned percent) {
+    if (minutes == 0) return "at its usage limit";
+    const std::string span = minutes % 1440 == 0 ? std::to_string(minutes / 1440) + "d"
+        : minutes % 60 == 0 ? std::to_string(minutes / 60) + "h" : std::to_string(minutes) + "m";
+    return span + (model.empty() ? "" : " " + model) + " " +
+        std::to_string(100 - std::min(percent, 100u)) + "% left";
+}
+
 bool isSet(ActionKind kind) {
     return kind == ActionKind::SetAccount || kind == ActionKind::SetModel || kind == ActionKind::SetEffort;
 }
@@ -909,6 +926,7 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                     ? "last online " + busSentLine(*f.lastOnlineMs).substr(6)
                     : "not online since this server started " + busSentLine(startedMs_).substr(6));
             }
+            if (f.blocked) head += "\tblocked on prompt";
             // Its presence, when it said one (docs/coming-back.md).
             if (const auto presence = presenceOf(f.name); presence.duty != Duty::On || presence.until || !presence.note.empty())
                 head += "\t" + presenceLine(presence, goalClock_());
@@ -1036,6 +1054,7 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
             if (const auto kids = children_.find(s->id); kids != children_.end())
                 f.children.insert(f.children.end(), kids->second.begin(), kids->second.end());
             if (const auto* stored = store_.find(s->id)) {
+                if (sessionBlocked(s->id, stored, s->info.account)) f.blocked = true;
                 // A message from another AI waiting for the driver: its header names its id, and Nexus gave it to
                 // this session (its mail receipt). Read from the waiting prompts alone, never the session's history.
                 for (const auto& waiting : stored->driver.waiting) {
@@ -1046,6 +1065,8 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
                             store_.applied(mailKey(s->id, std::string(line.substr(open + 5, line.size() - open - 6)))))
                         ++f.waiting;
                 }
+            } else if (sessionBlocked(s->id, nullptr, s->info.account)) {
+                f.blocked = true;
             }
             if (const auto r2 = restarts_.find(s->id); r2 != restarts_.end() && r2->second.first == today)
                 f.restartsToday += r2->second.second;
@@ -1060,22 +1081,6 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
                 since = it->second.second;
                 f.forMs = now - since;
             }
-            // Offline, and why: its driver broken, its account signed out, or out of credits.
-            const auto* account = accounts_->account(shown->info.account);
-            const auto ends = driverEnds_.find(shown->id);
-            if (ends != driverEnds_.end()) f.lastEnd = cut(ends->second.second, 300);
-            // Down, and why (Rowan, 2026-12-04, rough edge re-8ef092a8: "driver down since" with no cause, and nobody
-            // could act on it): the supervisor's reason, its account named when it needs a sign-in.
-            if (shownRank == 2) {
-                f.offline = since ? "driver down since " + busSentLine(since).substr(6) : "driver down";
-                if (ends != driverEnds_.end() && !ends->second.first.empty())
-                    f.offline += ": " + cut(ends->second.first, 300);
-            }
-            // Signed out as the hold says it (holdReason): refused in this run, or a verified login not there.
-            else if (account && signedOutOf(account->name))
-                f.offline = "signed out of " + creditsAccountText(account->name);
-            else if (shown->credits.out)
-                f.offline = "out of credits, back " + resetText(shown->credits.resetAt);
             f.goal = cut(shown->info.goal, 200);
             f.model = shown->info.model;
             f.effort = shown->info.effort;
@@ -1083,21 +1088,45 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
             f.account = creditsAccountText(shown->info.account);
             f.outOfCredits = shown->credits.out;
             f.resetAt = shown->credits.resetAt;
+            const bool fallbackCredits = accountHasFallbackCredits(shown->info.account, f.harness);
             if (const auto quota = quota_.find(shown->info.account); quota != quota_.end())
                 for (const auto& [window, sample] : quota->second) {
                     const auto [minutes, model] = window;
+                    f.credits.push_back(quotaWindowText(minutes, model, sample.percent));
                     if (minutes == 0) {
-                        f.credits.push_back("at its usage limit");
-                        f.leastLeft = 0;
+                        if (!fallbackCredits) f.leastLeft = 0;
                         continue;
                     }
+                    if (!model.empty() && (f.model.empty() || !containsInsensitive(f.model, model))) continue;
+                    if (fallbackCredits) continue;
                     const unsigned left = 100 - std::min(sample.percent, 100u);
                     f.leastLeft = std::min(f.leastLeft.value_or(100u), left);
-                    const std::string span = minutes % 1440 == 0 ? std::to_string(minutes / 1440) + "d"
-                        : minutes % 60 == 0 ? std::to_string(minutes / 60) + "h" : std::to_string(minutes) + "m";
-                    f.credits.push_back(span + (model.empty() ? "" : " " + model) + " " +
-                        std::to_string(100 - std::min(sample.percent, 100u)) + "% left");
                 }
+            // Offline, and why: its driver broken, its account signed out, or out of credits.
+            const auto* account = accounts_->account(shown->info.account);
+            const auto ends = driverEnds_.find(shown->id);
+            if (ends != driverEnds_.end()) f.lastEnd = cut(ends->second.second, 300);
+            // Down, and why (Rowan, 2026-12-04, rough edge re-8ef092a8: "driver down since" with no cause, and nobody
+            // could act on it): the supervisor's reason, its account named when it needs a sign-in, and 0% credits
+            // when a tracked quota window for its model is spent.
+            if (shownRank == 2) {
+                f.offline = since ? "driver down since " + busSentLine(since).substr(6) : "driver down";
+                if (ends != driverEnds_.end() && !ends->second.first.empty())
+                    f.offline += ": " + cut(ends->second.first, 300);
+                if (!zeroQuotaWindow(shown->info.account, f.harness, f.model).empty() &&
+                        f.offline.find("0% credits") == f.offline.npos &&
+                        f.offline.find("out of credits") == f.offline.npos)
+                    f.offline += " (0% credits left)";
+            }
+            // Signed out as the hold says it (holdReason): refused in this run, or a verified login not there.
+            else if (account && signedOutOf(account->name))
+                f.offline = "signed out of " + creditsAccountText(account->name);
+            else if (shown->credits.out)
+                f.offline = "out of credits, back " + resetText(shown->credits.resetAt);
+            else if (shownRank == 1) {
+                if (const std::string zero = zeroQuotaWindow(shown->info.account, f.harness, f.model); !zero.empty())
+                    f.offline = "0% credits left (" + zero + ")";
+            }
             if (shownRank == 3 && !shown->entries.empty() && shown->entries.back()->kind == EntryKind::Tool) {
                 // The tool's name only (the line is "<name>: <summary>", Supervisor): never its arguments, which carry
                 // command lines and paths no friend reads.
@@ -3185,6 +3214,10 @@ bool Hub::reportLimit(const std::string& account, std::uint64_t resetAt) {
 
 bool Hub::reportAnswered(SessionId id, const std::string& account) {
     allOutSaid_.erase(id);
+    if (!account.empty()) {
+        if (auto q = quota_.find(account); q != quota_.end() && q->second.erase({0u, std::string{}}) > 0)
+            friendsChanged();
+    }
     const auto changed = checks_.turnAnswered(id, account, creditsNow());
     refreshAll(changed);
     return !changed.empty();
@@ -3874,6 +3907,7 @@ void Hub::signInEffects(const SignInEffects& effects) {
     }
     if (effects.changed) {
         state_.setOffers(publicOffers());
+        friendsChanged();
     }
     if (signInHooks_) {
         for (const std::string& account : effects.stop) {
@@ -4146,6 +4180,7 @@ void Hub::secretEffects(const SecretEffects& effects) {
     }
     if (effects.changed) {
         state_.setRequests(desk_.open());
+        friendsChanged();
     }
     if (secretEvents_ != nullptr) {
         for (const SecretReply& r : effects.replies) {
@@ -4513,6 +4548,37 @@ std::string Hub::creditsAccountText(const std::string& account) const {
     if (known && !known->email.empty()) return known->email;
     if (known && !known->label.empty()) return known->label;
     return account;
+}
+
+bool Hub::accountHasFallbackCredits(const std::string& account, const std::string& harness) const {
+    return harness == "antigravity" || (!account.empty() && creditsAvailable_.contains(account));
+}
+
+std::string Hub::zeroQuotaWindow(const std::string& account, const std::string& harness,
+                                 const std::string& model) const {
+    if (account.empty() || accountHasFallbackCredits(account, harness)) return {};
+    const auto quota = quota_.find(account);
+    if (quota == quota_.end()) return {};
+    for (const auto& [window, sample] : quota->second) {
+        const auto [minutes, quotaModel] = window;
+        if (sample.percent < 100) continue;
+        if (!quotaModel.empty() && (model.empty() || !containsInsensitive(model, quotaModel))) continue;
+        return quotaWindowText(minutes, quotaModel, sample.percent);
+    }
+    return {};
+}
+
+bool Hub::sessionBlocked(SessionId id, const StoredSession* stored, const std::string& account) const {
+    if (stored && stored->driver.modelLimitPending) return true;
+    for (const SecretRequest& r : desk_.open()) {
+        if (r.asker == id || (r.asker == 0 && !account.empty() && r.account == account)) return true;
+    }
+    if (!account.empty()) {
+        for (const SignInOffer& o : signIns_.offers()) {
+            if (o.account == account && (!o.opener.empty() || o.codeWanted)) return true;
+        }
+    }
+    return false;
 }
 
 bool Hub::setCredits(SessionId id, Credits credits) {

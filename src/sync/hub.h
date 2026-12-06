@@ -642,6 +642,13 @@ public:
     // The text the "Out of credits" bubble names `account` by (Glenn, 2026-11-30: "Out of credits on <account email>"):
     // its email, else its label, else the name itself; empty for none.
     std::string creditsAccountText(const std::string& account) const;
+    // True when `harness` or `account` draws on fallback credits past included quota windows (Antigravity's
+    // useG1Credits, or Codex accounts whose lookup reported extra credits available).
+    bool accountHasFallbackCredits(const std::string& account, const std::string& harness) const;
+    // Non-empty window summary (e.g. "7d 0% left") when `account` has a tracked quota window at 0% left that applies
+    // to `model` on `harness` and has no fallback credits; empty otherwise.
+    std::string zeroQuotaWindow(const std::string& account, const std::string& harness,
+                                const std::string& model = {}) const;
 
     // Attention (sync/attention.h, models/Attention.tla): which sessions want the person. An AI's closed reply marks
     // a driver's error in plain words (an entry with a detail) marks its session NeedsYou, when no window views
@@ -1137,6 +1144,7 @@ private:
     // The time for the credits (the hub's clock), with the policy's reuse time taken as it is now.
     std::uint64_t creditsNow();
     std::string resetText(std::uint64_t resetAt) const;
+    bool sessionBlocked(SessionId id, const StoredSession* stored, const std::string& account) const;
     std::set<std::string> signedIn_;
     std::set<std::string> refused_;     // refused for auth in this run (refused()): never read from disk
     bool selectFault_ = false;          // injectSignInSelectFault: the walk's faulty run alone
