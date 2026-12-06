@@ -7,3 +7,5 @@
 # 2026-12-04: "OK sounds good."); the same check fails a layer past its row.
 platform 1850
 boot 400
+crypto 900
+link 1500

@@ -85,3 +85,19 @@ foreach(seed 1 2 3)
 endforeach()
 core_tlc(core_tlc_boot_trace_faulty CoreBootTrace CoreBootTrace.cfg invariant PROPERTY Matches
          WALK core_boot_walk DATA CoreBootTraceData SEED 1 STEPS 1 FAULTY earlypromote)
+
+# The connection (CoreConnection.tla, layer 4).
+core_tlc(core_tlc_connection CoreConnection CoreConnection.cfg pass)
+core_tlc(core_tlc_connection_auth CoreConnection witnesses/WConnectionAuth.cfg invariant PROPERTY AuthBeforeRoam)
+core_tlc(core_tlc_connection_replay CoreConnection witnesses/WConnectionReplay.cfg invariant PROPERTY NoReplayAccepted)
+core_tlc(core_tlc_connection_drop_outage CoreConnection witnesses/WConnectionDropOutage.cfg invariant PROPERTY SessionPreserved)
+core_tlc(core_tlc_connection_no_roam CoreConnection witnesses/WConnectionNoRoam.cfg temporal PROPERTY ResumesAfterOutageAndRoam)
+core_tlc(core_tlc_connection_unordered CoreConnection witnesses/WConnectionUnordered.cfg invariant PROPERTY OrderedDelivery)
+core_tlc(core_tlc_connection_nonce_reuse CoreConnection witnesses/WConnectionNonceReuse.cfg invariant PROPERTY MonotonicNonce)
+core_tlc(core_tlc_connection_weak_key CoreConnection witnesses/WConnectionWeakKey.cfg invariant PROPERTY PostQuantumKey)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_connection_trace_${seed} CoreConnectionTrace CoreConnectionTrace.cfg pass
+             WALK core_link_walk DATA CoreConnectionTraceData SEED ${seed} STEPS 120)
+endforeach()
+core_tlc(core_tlc_connection_trace_faulty CoreConnectionTrace CoreConnectionTrace.cfg invariant PROPERTY Matches NODEADLOCK
+         WALK core_link_walk DATA CoreConnectionTraceData SEED 1 STEPS 1 FAULTY noauth)
