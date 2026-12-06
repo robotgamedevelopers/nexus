@@ -10,7 +10,8 @@ namespace {
 bool is_safe_segment(std::string_view v) noexcept {
     if (v.empty() || v.size() > 128) return false;
     if (v == "." || v == ".." || v.find("..") != std::string_view::npos) return false;
-    for (unsigned char c : v) {
+    for (char rc : v) {
+        const unsigned char c = static_cast<unsigned char>(rc);
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                         c == '_' || c == '-' || c == '.' || c == ':';
         if (!ok) return false;
@@ -130,7 +131,8 @@ Status SecretDialogController::paste(std::string_view text) {
     }
     if (text.empty()) return Status::refused("pasted secret is empty");
     if (text.size() > 16384) return Status::refused("pasted secret exceeds 16 KiB");
-    for (unsigned char c : text) {
+    for (char rc : text) {
+        const unsigned char c = static_cast<unsigned char>(rc);
         if (c == '\0' || c == '\r' || c == '\n') {
             return Status::refused("secret contains forbidden control byte");
         }

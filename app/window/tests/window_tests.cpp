@@ -274,8 +274,8 @@ void test_issue_1098_image_quote_rich_copy_and_math() {
     CHECK(u_cb.rtf.find("\\u252?") != std::string::npos);     // ü (U+00FC)
     CHECK(u_cb.rtf.find("\\u960?") != std::string::npos);     // π (U+03C0)
     CHECK(u_cb.rtf.find("\\u-10179?\\u-8576?") != std::string::npos);  // 🚀 (U+1F680 UTF-16 surrogates 0xD83D, 0xDE80)
-    for (unsigned char ch : u_cb.rtf) {
-        CHECK(ch < 0x80u);
+    for (char raw_ch : u_cb.rtf) {
+        CHECK(static_cast<unsigned char>(raw_ch) < 0x80u);
     }
 }
 
