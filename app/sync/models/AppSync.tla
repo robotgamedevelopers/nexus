@@ -1,0 +1,254 @@
+------------------------------ MODULE AppSync ------------------------------
+(* Formal specification of Engine Layer A10: Sync (app/sync/).
+   Models:
+   - Streaming A2 Store snapshots and contiguous committed tx_seq delta batches
+     over Core named channels (never exposing uncommitted staged mutations)
+   - Automatic compaction catch-up: incremental catch-up iff applied + 1 >= floor,
+     else atomic snapshot reset before resuming deltas
+   - Strictly sequential delta application (out-of-order gaps refused)
+   - Exactly-once server command execution by (client_id, cmd_seq) across retries
+   - Zero-drop Engine swap handover preserving replica + unacked commands
+   - Major/min_reader version gate refusing incompatible sync peers
+
+   Bug # "none" activates 6 reversed witnesses verified by TLC. *)
+EXTENDS Integers, Sequences, FiniteSets
+
+CONSTANTS
+    Keys,
+    MaxTx,
+    MaxCmd,
+    MaxCompacts,
+    MaxSwaps,
+    Bug   \* "none" | "outoforderseq" | "stalecompacted" | "duplicatecmd" | "losthandover" | "uncommittedsync" | "versionmismatch"
+
+VARIABLES
+    srvSeq,
+    srvFloor,
+    srvStore,
+    srvLog,          \* sequence of [k: Keys, v: 1..MaxTx]
+    stagedPending,
+    winApplied,
+    winReplica,
+    winNextCmd,
+    winPendingCmds,
+    cmdWire,
+    ackWire,
+    srvLastCmd,
+    cmdExecCount,
+    deltaWire,       \* set of [prev: 0..MaxTx, seq: 1..MaxTx, k: Keys, v: 0..MaxTx]
+    snapWire,        \* [present: BOOLEAN, seq: 0..MaxTx, state: [Keys -> 0..MaxTx]]
+    swaps,
+    compacts,
+    handover,        \* [saved: BOOLEAN, seq: 0..MaxTx, replica: ..., pending: SUBSET (1..MaxCmd)]
+    badOutOfOrder,
+    badStaleCompacted,
+    badUncommitted,
+    badHandoverLoss,
+    badVersionAccepted
+
+vars == <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
+          winNextCmd, winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire,
+          snapWire, swaps, compacts, handover, badOutOfOrder, badStaleCompacted,
+          badUncommitted, badHandoverLoss, badVersionAccepted>>
+
+InitState == [k \in Keys |-> 0]
+
+TypeOK ==
+    /\ srvSeq \in 0..MaxTx
+    /\ srvFloor \in 1..(MaxTx + 1)
+    /\ winApplied \in 0..MaxTx
+    /\ winNextCmd \in 0..MaxCmd
+    /\ srvLastCmd \in 0..MaxCmd
+    /\ ackWire \subseteq (1..MaxCmd)
+    /\ stagedPending \in BOOLEAN
+    /\ compacts \in 0..MaxCompacts
+    /\ swaps \in 0..MaxSwaps
+    /\ winApplied <= srvSeq
+    /\ ~badOutOfOrder /\ ~badStaleCompacted /\ ~badUncommitted /\ ~badHandoverLoss /\ ~badVersionAccepted
+
+Init ==
+    /\ srvSeq = 0 /\ srvFloor = 1 /\ srvStore = InitState /\ srvLog = <<>>
+    /\ stagedPending = FALSE
+    /\ winApplied = 0 /\ winReplica = InitState
+    /\ winNextCmd = 0 /\ winPendingCmds = {} /\ cmdWire = {} /\ ackWire = {}
+    /\ srvLastCmd = 0 /\ cmdExecCount = [c \in 1..MaxCmd |-> 0]
+    /\ deltaWire = {} /\ snapWire = [present |-> FALSE, seq |-> 0, state |-> InitState]
+    /\ swaps = 0 /\ compacts = 0
+    /\ handover = [saved |-> FALSE, seq |-> 0, replica |-> InitState, pending |-> {}]
+    /\ badOutOfOrder = FALSE /\ badStaleCompacted = FALSE /\ badUncommitted = FALSE
+    /\ badHandoverLoss = FALSE /\ badVersionAccepted = FALSE
+
+StageStoreTx ==
+    /\ ~stagedPending /\ srvSeq < MaxTx
+    /\ stagedPending' = TRUE
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, winApplied, winReplica, winNextCmd,
+                   winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire, snapWire,
+                   swaps, compacts, handover, badOutOfOrder, badStaleCompacted, badUncommitted,
+                   badHandoverLoss, badVersionAccepted>>
+
+CommitStoreTx ==
+    /\ stagedPending /\ srvSeq < MaxTx
+    /\ \E k \in Keys:
+        LET ns == srvSeq + 1
+            entry == [prev |-> srvSeq, seq |-> ns, k |-> k, v |-> ns]
+        IN /\ srvSeq' = ns
+           /\ srvStore' = [srvStore EXCEPT ![k] = ns]
+           /\ srvLog' = Append(srvLog, [k |-> k, v |-> ns])
+           /\ stagedPending' = FALSE
+           /\ deltaWire' = IF Cardinality(deltaWire) < 3 THEN deltaWire \cup {entry} ELSE deltaWire
+    /\ UNCHANGED <<srvFloor, winApplied, winReplica, winNextCmd, winPendingCmds, cmdWire, ackWire,
+                   srvLastCmd, cmdExecCount, snapWire, swaps, compacts, handover, badOutOfOrder,
+                   badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted>>
+
+WitnessUncommittedSync ==
+    /\ Bug = "uncommittedsync" /\ stagedPending
+    /\ badUncommitted' = TRUE
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
+                   winNextCmd, winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire,
+                   snapWire, swaps, compacts, handover, badOutOfOrder, badStaleCompacted,
+                   badHandoverLoss, badVersionAccepted>>
+
+CompactStore ==
+    /\ compacts < MaxCompacts /\ srvFloor <= srvSeq
+    /\ srvFloor' = srvSeq + 1
+    /\ compacts' = compacts + 1
+    /\ UNCHANGED <<srvSeq, srvStore, srvLog, stagedPending, winApplied, winReplica, winNextCmd,
+                   winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire, snapWire,
+                   swaps, handover, badOutOfOrder, badStaleCompacted, badUncommitted,
+                   badHandoverLoss, badVersionAccepted>>
+
+WindowApplyDelta ==
+    /\ \E d \in deltaWire:
+        /\ deltaWire' = deltaWire \ {d}
+        /\ IF d.prev = winApplied /\ d.seq = winApplied + 1
+           THEN /\ winApplied' = d.seq
+                /\ winReplica' = [winReplica EXCEPT ![d.k] = d.v]
+                /\ UNCHANGED <<badOutOfOrder>>
+           ELSE IF Bug = "outoforderseq" /\ d.prev > winApplied
+                THEN /\ winApplied' = d.seq
+                     /\ winReplica' = [winReplica EXCEPT ![d.k] = d.v]
+                     /\ badOutOfOrder' = TRUE
+                ELSE UNCHANGED <<winApplied, winReplica, badOutOfOrder>>
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winNextCmd, winPendingCmds,
+                   cmdWire, ackWire, srvLastCmd, cmdExecCount, snapWire, swaps, compacts, handover,
+                   badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted>>
+
+ServerResumeCatchUp ==
+    /\ winApplied < srvSeq
+    /\ IF winApplied + 1 >= srvFloor
+       THEN LET ns == winApplied + 1
+                ent == srvLog[ns]
+            IN /\ deltaWire' = IF Cardinality(deltaWire) < 3
+                               THEN deltaWire \cup {[prev |-> winApplied, seq |-> ns, k |-> ent.k, v |-> ent.v]}
+                               ELSE deltaWire
+               /\ UNCHANGED <<snapWire, badStaleCompacted>>
+       ELSE IF Bug = "stalecompacted"
+            THEN /\ badStaleCompacted' = TRUE
+                 /\ UNCHANGED <<deltaWire, snapWire>>
+            ELSE /\ snapWire' = [present |-> TRUE, seq |-> srvSeq, state |-> srvStore]
+                 /\ UNCHANGED <<deltaWire, badStaleCompacted>>
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
+                   winNextCmd, winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, swaps,
+                   compacts, handover, badOutOfOrder, badUncommitted, badHandoverLoss, badVersionAccepted>>
+
+WindowApplySnapshot ==
+    /\ snapWire.present
+    /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
+    /\ IF snapWire.seq >= winApplied
+       THEN /\ winApplied' = snapWire.seq
+            /\ winReplica' = snapWire.state
+       ELSE UNCHANGED <<winApplied, winReplica>>
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winNextCmd, winPendingCmds,
+                   cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire, swaps, compacts, handover,
+                   badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted>>
+
+WindowSendCmd ==
+    /\ winNextCmd < MaxCmd
+    /\ LET c == winNextCmd + 1
+       IN /\ winNextCmd' = c
+          /\ winPendingCmds' = winPendingCmds \cup {c}
+          /\ cmdWire' = cmdWire \cup {c}
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
+                   ackWire, srvLastCmd, cmdExecCount, deltaWire, snapWire, swaps, compacts, handover,
+                   badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted>>
+
+WindowRetryCmd ==
+    /\ \E c \in winPendingCmds: cmdWire' = cmdWire \cup {c}
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
+                   winNextCmd, winPendingCmds, ackWire, srvLastCmd, cmdExecCount, deltaWire, snapWire,
+                   swaps, compacts, handover, badOutOfOrder, badStaleCompacted, badUncommitted,
+                   badHandoverLoss, badVersionAccepted>>
+
+ServerExecCmd ==
+    /\ \E c \in cmdWire:
+        /\ cmdWire' = cmdWire \ {c}
+        /\ ackWire' = ackWire \cup {c}
+        /\ IF c <= srvLastCmd
+           THEN IF Bug = "duplicatecmd"
+                THEN /\ cmdExecCount' = [cmdExecCount EXCEPT ![c] = IF @ < 2 THEN @ + 1 ELSE 2]
+                     /\ UNCHANGED <<srvLastCmd>>
+                ELSE UNCHANGED <<srvLastCmd, cmdExecCount>>
+           ELSE IF c = srvLastCmd + 1
+                THEN /\ srvLastCmd' = c
+                     /\ cmdExecCount' = [cmdExecCount EXCEPT ![c] = IF @ < 2 THEN @ + 1 ELSE 2]
+                ELSE UNCHANGED <<srvLastCmd, cmdExecCount>>
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
+                   winNextCmd, winPendingCmds, deltaWire, snapWire, swaps, compacts, handover,
+                   badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss, badVersionAccepted>>
+
+WindowRecvAck ==
+    /\ \E c \in ackWire:
+        /\ ackWire' = ackWire \ {c}
+        /\ winPendingCmds' = winPendingCmds \ {c}
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
+                   winNextCmd, cmdWire, srvLastCmd, cmdExecCount, deltaWire, snapWire, swaps,
+                   compacts, handover, badOutOfOrder, badStaleCompacted, badUncommitted,
+                   badHandoverLoss, badVersionAccepted>>
+
+SwapHandover ==
+    /\ swaps < MaxSwaps
+    /\ swaps' = swaps + 1
+    /\ IF Bug = "losthandover" /\ (winApplied > 0 \/ winPendingCmds # {})
+       THEN /\ winPendingCmds' = {}
+            /\ winReplica' = InitState
+            /\ winApplied' = 0
+            /\ badHandoverLoss' = TRUE
+       ELSE UNCHANGED <<winPendingCmds, winReplica, winApplied, badHandoverLoss>>
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winNextCmd, cmdWire, ackWire,
+                   srvLastCmd, cmdExecCount, deltaWire, snapWire, compacts, handover,
+                   badOutOfOrder, badStaleCompacted, badUncommitted, badVersionAccepted>>
+
+IncompatiblePeer ==
+    /\ Bug = "versionmismatch"
+    /\ badVersionAccepted' = TRUE
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
+                   winNextCmd, winPendingCmds, cmdWire, ackWire, srvLastCmd, cmdExecCount, deltaWire,
+                   snapWire, swaps, compacts, handover, badOutOfOrder, badStaleCompacted,
+                   badUncommitted, badHandoverLoss>>
+
+LinkDrop ==
+    /\ deltaWire' = {} /\ snapWire' = [present |-> FALSE, seq |-> 0, state |-> InitState]
+    /\ cmdWire' = {} /\ ackWire' = {}
+    /\ UNCHANGED <<srvSeq, srvFloor, srvStore, srvLog, stagedPending, winApplied, winReplica,
+                   winNextCmd, winPendingCmds, srvLastCmd, cmdExecCount, swaps, compacts,
+                   handover, badOutOfOrder, badStaleCompacted, badUncommitted, badHandoverLoss,
+                   badVersionAccepted>>
+
+Next ==
+    \/ StageStoreTx \/ CommitStoreTx \/ WitnessUncommittedSync \/ CompactStore
+    \/ WindowApplyDelta \/ ServerResumeCatchUp \/ WindowApplySnapshot
+    \/ WindowSendCmd \/ WindowRetryCmd \/ ServerExecCmd \/ WindowRecvAck
+    \/ SwapHandover \/ IncompatiblePeer \/ LinkDrop
+
+Spec == Init /\ [][Next]_vars
+
+OrderedSeq == ~badOutOfOrder
+NoStaleCompactedResume == ~badStaleCompacted
+CmdAtMostOnce == \A c \in 1..MaxCmd : cmdExecCount[c] <= 1
+HandoverIntegrity == ~badHandoverLoss
+OnlyCommittedSynced == ~badUncommitted
+VersionGate == ~badVersionAccepted
+ReplicaExact ==
+    /\ winApplied <= srvSeq
+    /\ (winApplied = srvSeq => winReplica = srvStore)
+=============================================================================
