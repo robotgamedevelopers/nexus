@@ -43,6 +43,7 @@
 
 #include "bus_line.h"
 #include "joined_shape.h"
+#include "pending_dash.h"
 #include "peer_talk.h"
 #include "credits_bubble.h"
 #include "scanner_glow.h"
@@ -928,19 +929,22 @@ void paintBubbleOutline(const View& view, PrVec2 size, PrDrawList* list) {
     const auto& settings = look.transcriptStyle;
     const float scale = look.ui.scale(look.textSteps);
     const float width = settings.pendingOutlineWidth * scale;
-    const float inset = width * 0.5f;
-    if (size.x <= width || size.y <= width || width <= 0) return;
-    const float pattern[] = {look.ui.pending_dash_length * width, look.ui.pending_dash_gap * width};
+    const auto dash = pendingDashPattern(size.x, size.y, width, settings.radius * scale,
+        look.ui.pending_dash_length, look.ui.pending_dash_gap, view.pendingDashStep);
+    if (!dash.draw) return;
+    const float pattern[] = {dash.dash, dash.gap};
     auto stroke = prDrawStrokeDefault();
-    stroke.shape.width = width;
-    stroke.shape.dashes = pattern;
-    stroke.shape.dashCount = 2;
-    stroke.shape.dashOffset = -5 * width * view.pendingDashStep / 64;
+    stroke.shape.width = dash.width;
+    if (dash.dashed) {
+        stroke.shape.dashes = pattern;
+        stroke.shape.dashCount = 2;
+        stroke.shape.dashOffset = dash.dashOffset;
+    }
     PrDrawPaint paint{};
     paint.color = prColor16FromColor(rgb(look.prompt.caretInk));
     paint.stroke = &stroke;
-    prDrawListCornerRect(list, prCornerRectRound({inset, inset, size.x - inset, size.y - inset},
-        std::max(0.f, look.transcriptStyle.radius * scale - inset)), paint);
+    prDrawListCornerRect(list, prCornerRectRound({dash.inset, dash.inset, size.x - dash.inset, size.y - dash.inset},
+        dash.radius), paint);
 }
 
 void paintPendingOutline(void* context, PrVec2 size, PrDrawList* list) {
@@ -5605,8 +5609,13 @@ struct Builder {
                 const bool moving = settings.pendingDashSeconds > 0 && idleAnimation(view.lastInput);
                 view.energyAnimating |= moving;
                 view.pendingDashStep = moving ? unsigned(64 * std::fmod(view.time, settings.pendingDashSeconds) / settings.pendingDashSeconds) : 0;
-                outlineBubble(bubble, paintPendingOutline, prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep),
-                    prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k()))));
+                const auto dashHash = prHashMixKeys(
+                    std::hash<float>{}(look.ui.pending_dash_length), std::hash<float>{}(look.ui.pending_dash_gap));
+                const auto styleHash = prHashMixKeys(
+                    prHashMixKeys(std::hash<float>{}(settings.pendingOutlineWidth * k()), std::hash<float>{}(settings.radius * k())),
+                    dashHash);
+                outlineBubble(bubble, paintPendingOutline,
+                    prHashMixKeys(prHashMixKeys(look.prompt.caretInk, view.pendingDashStep), styleHash));
             };
             // A prompt the server holds in its queue shows as a sent bubble, nothing more: there is no third look (Glenn,
             // 2026-12-02: "an extra state was invented for the bubble").

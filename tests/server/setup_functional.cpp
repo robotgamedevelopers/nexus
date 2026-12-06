@@ -1223,6 +1223,7 @@ int macWindow(const std::string& program, const std::string& root) {
     CHECK(code2 == kExitOk);
     CHECK((f.order == std::vector<std::string>{unit.launchdLabel, clientLabel, clientLabel}));
     CHECK(has(joined(again.out), "loaded the window's login item") && has(joined(again.out), "SERVING: build "));
+    CHECK(has(read(clientFile), "<key>AssociatedBundleIdentifiers</key>\n    <string>com.robotgamedevelopers.nexus</string>"));
 
     stopServer(ctx.serverDir + "/current/bin/nexus-server", ctx.serverDir, f);
     if (failures == 0) removeAll(root);

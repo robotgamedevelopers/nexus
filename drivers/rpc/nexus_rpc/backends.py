@@ -16,6 +16,7 @@ from . import secret_tool
 from .catalog import (account_lock, account_path, acp_models, acp_option, acp_values, generation,
                       listed_catalog, read_cache, session_catalog, write_json)
 from .codex_goal import CodexGoal, goal_request
+from .codex_images import CodexTurnImages
 from .codex_account import PERSONAL_PAID_PLANS
 from . import spawn_slots
 from .spawn_slots import SpawnSlots
@@ -1041,6 +1042,7 @@ async def codex_turn(rpc, turn, tid):
     await turn.steering(rpc, "turn/steer",
                         lambda said: {"threadId": sid, "expectedTurnId": tid, "input": [text(said)]})
     failure_notice = None
+    images = CodexTurnImages(turn)
     while True:
         method, params = await rpc.event()
         codex_background(turn, method, params)
@@ -1053,6 +1055,8 @@ async def codex_turn(rpc, turn, tid):
             item = params["item"]
             if item.get("type") == "agentMessage":
                 turn.block(item["text"])
+            elif item.get("type") == "imageGeneration":
+                images.handle(item)
             elif item.get("type") == "collabAgentToolCall" and item.get("tool") == "wait":
                 turn.results.clear()
         if method == "error" and params.get("turnId") == tid and params.get("willRetry") is False:
@@ -1067,6 +1071,8 @@ async def codex_turn(rpc, turn, tid):
                 raise rate_limit("codex")
             if completed["status"] != "completed":
                 raise Failure("Codex did not complete the turn.")
+            for item in completed.get("items") or ():
+                images.handle(item)
             return
 
 

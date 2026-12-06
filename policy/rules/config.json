@@ -273,7 +273,7 @@
   },
   "tab_style": {
     "fill": "#000000",
-    "height": 80.8,
+    "height": 52,
     "ink": "#999999",
     "opacity": 1,
     "reserve_width": true,
@@ -282,6 +282,7 @@
     "selected_opacity": 0.5,
     "selected_radius": 8,
     "selected_weight": 700,
+    "tab_height": 42,
     "weight": 400
   },
   "transcript_style": {

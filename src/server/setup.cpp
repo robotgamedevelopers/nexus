@@ -1282,6 +1282,8 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
                 "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
                 "<plist version=\"1.0\">\n<dict>\n"
                 "    <key>Label</key>\n    <string>" + std::string(kClientLabel) + "</string>\n"
+                "    <key>AssociatedBundleIdentifiers</key>\n"
+                "    <string>" + std::string(supervision::kBundleIdentifier) + "</string>\n"
                 "    <key>LimitLoadToSessionType</key>\n    <string>Aqua</string>\n"
                 "    <key>ProcessType</key>\n    <string>Interactive</string>\n"
                 "    <key>RunAtLoad</key>\n    <true/>\n"
