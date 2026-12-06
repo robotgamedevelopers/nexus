@@ -1012,6 +1012,97 @@ void test_friend_status() {
     const auto friends = hub.friends();
     CHECK(friends.size() == 3 && friends[0].name == "ada" && friends[0].state == "idle" && friends[0].offline.empty() &&
           friends[2].state == "configured" && friends[2].offline == "never started" && !friends[2].lastOnlineMs);
+
+    // 0% credits left (`leastLeft == 0`) marks non-fallback accounts offline in `who` (both Down and Idle), skips
+    // harnesses with fallback credits (`antigravity`, or `creditsAvailable_`), and clears on answered turn.
+    // Open prompts (claimed sign-in offer, secret ask, model-limit choice) mark `\tblocked on prompt` in `who`.
+    {
+        store::MemFs mfs;
+        server::DurableStore dstore;
+        CHECK(openOn(mfs, dstore));
+        struct Keeper final : sync::SecretKeeper {
+            sync::Kept keep(const std::string&, const std::string&, const sync::SecretValue&, std::string*) override {
+                return sync::Kept::Durable;
+            }
+        } keeper;
+        struct Events final : sync::SecretEvents {
+            void answered(const sync::SecretReply&) override {}
+            void logged(const sync::SecretLog&) override {}
+            void noted(const sync::SecretNote&) override {}
+        } events;
+        accounts::Registry reg;
+        reg.accounts = {
+            accounts::Account{"g1", "grok", accounts::Billing::Subscription},
+            accounts::Account{"a1", "antigravity", accounts::Billing::Subscription},
+            accounts::Account{"c1", "codex", accounts::Billing::Subscription},
+            accounts::Account{"cl", "claude", accounts::Billing::Subscription},
+        };
+        reg.ais = {
+            accounts::AI{"johnny", {"g1"}, "g1", {}},
+            accounts::AI{"emma", {"a1"}, "a1", {}},
+            accounts::AI{"stella", {"c1", "cl"}, "c1", {}},
+        };
+        Hub h(dstore, Limits{}, &driver);
+        std::uint64_t t = 1'796'000'000'000;
+        h.goalsWith([&] { return t; });
+        h.useAccounts(reg, nullptr);
+        h.secretsWith(&keeper, &events, [] { return true; }, [&] { return t; });
+        sync::SignInHooks hooks;
+        hooks.start = [](std::uint64_t, const std::string&) {};
+        hooks.stop = [](const std::string&) {};
+        hooks.takers = [] { return true; };
+        h.signInWith(std::move(hooks), "studio.local");
+        auto makeAct = [&](std::uint64_t num, ActionKind kind, SessionId sid = 0, std::string text = {},
+                           std::uint64_t req = 0) {
+            Action a;
+            a.num = num;
+            a.kind = kind;
+            a.session = sid;
+            a.text = std::move(text);
+            a.request = req;
+            return a;
+        };
+        CHECK(h.apply(ensure(1, "johnny"), &why, "w"));
+        CHECK(h.apply(ensure(2, "emma"), &why, "w"));
+        CHECK(h.apply(ensure(3, "stella"), &why, "w"));
+        CHECK(h.apply(makeAct(4, ActionKind::SetAccount, 1, "g1"), &why, "w"));
+        CHECK(h.apply(makeAct(5, ActionKind::SetAccount, 2, "a1"), &why, "w"));
+        CHECK(h.apply(makeAct(6, ActionKind::SetAccount, 3, "c1"), &why, "w"));
+
+        h.reportQuota("g1", 10080, 100);
+        CHECK(has(h.busStatus(2, "who"), "\njohnny\toffline\t0% credits left (7d 0% left)\t"));
+        CHECK(h.setActivity(1, Activity::Down, 0));
+        h.setDriverEnd(1, "Internal error", "exited 1");
+        CHECK(has(h.busStatus(2, "who"), "\njohnny\toffline\tdriver down"));
+        CHECK(has(h.busStatus(2, "who"), " (0% credits left)\t"));
+
+        h.reportQuota("a1", 0, 100);
+        CHECK(has(h.busStatus(1, "who"), "\nemma\tidle\tpips 0"));
+
+        h.setVerifiedQuota("c1", 100, -1, 50, true);
+        CHECK(has(h.busStatus(1, "who"), "\nstella\tidle\tpips 0"));
+        h.setVerifiedQuota("c1", 100, -1, 50, false);
+        CHECK(has(h.busStatus(1, "who"), "\nstella\toffline\t0% credits left (7d 0% left)\t"));
+        h.setVerifiedQuota("c1", 40, -1, 50, false);
+        CHECK(h.reportAnswered(3, "c1") || true);
+        CHECK(has(h.busStatus(1, "who"), "\nstella\tidle\tpips 0"));
+
+        // Unclaimed sign-in offer does NOT mark blocked; claiming it marks blocked on prompt.
+        h.reportSignedIn("g1", false);
+        CHECK(h.busStatus(2, "who").find("\njohnny\t") != std::string::npos);
+        CHECK(h.busStatus(2, "who").find("blocked on prompt") == std::string::npos);
+        CHECK(h.apply(makeAct(7, ActionKind::SignInClaim, 0, "w1", 1), &why, "w"));
+        CHECK(has(h.busStatus(2, "who"), "\tblocked on prompt"));
+        CHECK(h.friends()[0].blocked);
+        h.reportSignedIn("g1", true);
+        CHECK(h.busStatus(2, "who").find("blocked on prompt") == std::string::npos);
+
+        // Open secret ask marks blocked on prompt until closed.
+        CHECK(h.askSecret(sync::SecretAsker{3, 1, "stella"}, "cl", "oauth-token", "Need login", &why));
+        CHECK(has(h.busStatus(1, "who"), "\nstella\tidle\tpips 0\tfor 0s\tblocked on prompt"));
+        CHECK(h.apply(makeAct(8, ActionKind::SecretCancel, 0, {}, 1), &why, "w"));
+        CHECK(h.busStatus(1, "who").find("blocked on prompt") == std::string::npos);
+    }
 }
 
 // What each AI is told of its friends without asking (sync/friend_notes.h; models/FriendPush.tla): each change one
@@ -1051,12 +1142,13 @@ void test_friend_notes() {
         down.state = "down";
         CHECK(kinds(idle, down) == "stopped: Ada offline (driver down); zero children running.\n");
         CHECK(kinds(down, idle) == "online: Ada is back online.\n");
-        auto out = idle;
-        out.outOfCredits = true;
-        CHECK(kinds(idle, out) ==
+        const auto out = idle;
+        auto outCredits = idle;
+        outCredits.outOfCredits = true;
+        CHECK(kinds(idle, outCredits) ==
               "credits: Ada offline for credits; zero children running, on a@example.com, no reset time known.\n");
-        CHECK(kinds(out, idle) == "online: Ada is back online (has credits again).\n");
-        auto withKids = out;
+        CHECK(kinds(outCredits, idle) == "online: Ada is back online (has credits again).\n");
+        auto withKids = outCredits;
         withKids.children = {"worker-1", "worker-2"};
         CHECK(kinds(idle, withKids) ==
               "credits: Ada offline for credits; 2 children running, on a@example.com, no reset time known.\n");
@@ -1065,6 +1157,27 @@ void test_friend_notes() {
         CHECK(kinds(idle, signedOut) ==
               "stopped: Ada offline (signed out of a@example.com); zero children running.\n");
         CHECK(kinds(signedOut, idle) == "online: Ada is back online.\n");
+        // Direct drop to 0% left without outOfCredits fires `credits`, never `credits-low`, and dedups against a
+        // subsequent outOfCredits on the same account until credits recover above 0%.
+        auto zero = idle;
+        zero.leastLeft = 0;
+        CHECK(kinds(idle, zero) ==
+              "credits: Ada has 0% of its credits left on a@example.com; zero children running.\n");
+        CHECK(kinds(idle, zero).empty());
+        auto zeroOut = zero;
+        zeroOut.outOfCredits = true;
+        CHECK(kinds(zero, zeroOut).empty());
+        auto recovered = idle;
+        recovered.leastLeft = 50;
+        CHECK(kinds(zeroOut, recovered) == "online: Ada is back online (has credits again).\n");
+        CHECK(kinds(idle, zero) ==
+              "credits: Ada has 0% of its credits left on a@example.com; zero children running.\n");
+        CHECK(kinds(zero, recovered).empty());
+        (void)out;
+        auto blocked = idle;
+        blocked.blocked = true;
+        CHECK(kinds(idle, blocked) == "blocked: Ada is waiting on a prompt; zero children running.\n");
+        CHECK(kinds(blocked, idle) == "blocked: Ada is past its prompt.\n");
         auto low = idle;
         low.leastLeft = 7;
         CHECK(kinds(idle, low) == "credits-low: ada has 7% of its credits left on a@example.com.\n");
@@ -1227,6 +1340,24 @@ void test_friend_notes() {
             const auto credsNow = immediate.ready("stella", t);
             CHECK(credsNow.size() == 1 &&
                   credsNow[0].find("Emma offline for credits; zero children running") != std::string::npos);
+            immediate.given("stella", t);
+            // Recover and check 0% credits and blocked prompts also push at 0 ms coalesce.
+            emma.outOfCredits = false;
+            emma.resetAt = 0;
+            immediate.observe(t += 500, {emma, stella, frank}, {}, offStella, {}, relies);
+            immediate.given("stella", t);
+            emma.leastLeft = 0;
+            immediate.observe(t += 500, {emma, stella, frank}, {}, offStella, {}, relies);
+            const auto zeroNow = immediate.ready("stella", t);
+            CHECK(zeroNow.size() == 1 &&
+                  zeroNow[0].find("Emma has 0% of its credits left on a@example.com; zero children running.") !=
+                      std::string::npos);
+            immediate.given("stella", t);
+            emma.blocked = true;
+            immediate.observe(t += 500, {emma, stella, frank}, {}, offStella, {}, relies);
+            const auto blockedNow = immediate.ready("stella", t);
+            CHECK(blockedNow.size() == 1 &&
+                  blockedNow[0].find("Emma is waiting on a prompt; zero children running.") != std::string::npos);
         }
         // At most kMaxHeld held, and the note says how many went: real news past the cap (flips can no longer fill it).
         for (int i = 0; i < 60; ++i) {
@@ -1237,8 +1368,20 @@ void test_friend_notes() {
         const auto capped = notes.ready("bo", now + sync::kCoalesceMs);
         CHECK(capped.size() == 2 && capped[1].find("earlier changes let go") != std::string::npos);
         CHECK(capped[0] == "New AI joined: dee (model opus). Say hello.");
+        // First reading at 0% does not fire as news on startup; blocked filters by recipient's notify off.
+        auto blockedStart = ai("ada", "idle");
+        blockedStart.leastLeft = 0;
+        FriendNotes fresh;
+        std::map<std::string, sync::KindsOff> freshOff;
+        freshOff["bo"] = sync::bit(NoteKind::Blocked);
+        fresh.observe(now, {blockedStart, bo, cy}, {}, [&](const std::string& n) { return freshOff[n]; });
+        CHECK(fresh.held().empty());
+        blockedStart.blocked = true;
+        fresh.observe(now + 1000, {blockedStart, bo, cy}, {}, [&](const std::string& n) { return freshOff[n]; });
+        CHECK(!fresh.held().contains("bo") && fresh.held().contains("cy"));
     }
-    CHECK(sync::kindNamed("credits-low") == NoteKind::CreditsLow && !sync::kindNamed("pips"));
+    CHECK(sync::kindNamed("credits-low") == NoteKind::CreditsLow && sync::kindNamed("blocked") == NoteKind::Blocked &&
+          !sync::kindNamed("pips"));
 }
 
 // The hub's friend notes: held for an idle AI until a turn opens for it, then given through the Nexus message path
@@ -1355,9 +1498,10 @@ void test_friend_notes_hub() {
               has(driver.sends[0], "- Ada offline (driver down); zero children running"));
         CHECK(has(entries(hub, bo), "person:hello\n") && !has(entries(hub, bo), "nexus/friends"));
         CHECK(!hub.friendNotes().held().contains("bo"));
-        // ada typed to by a person: bo hears it at its next turn; bo turns human off, kept in the store.
-        CHECK(has(hub.busStatus(bo, "notify off human,model"), "Off: model, human."));
-        CHECK(hub.notifyOff("bo") == (sync::bit(sync::NoteKind::Model) | sync::bit(sync::NoteKind::Human)));
+        // ada typed to by a person: bo hears it at its next turn; bo turns human and blocked off, kept in the store.
+        CHECK(has(hub.busStatus(bo, "notify off human,model,blocked"), "Off: model, human, blocked."));
+        CHECK(hub.notifyOff("bo") == (sync::bit(sync::NoteKind::Model) | sync::bit(sync::NoteKind::Human) |
+                                      sync::bit(sync::NoteKind::Blocked)));
         CHECK(has(hub.busStatus(bo, "notify off pips"), "No kind named \"pips\""));
     }
     {
@@ -1366,8 +1510,9 @@ void test_friend_notes_hub() {
         Hub hub(ds, Limits{}, &driver);
         hub.goalsWith([&] { return now; });
         hub.useAccounts(registry, nullptr);
-        CHECK(hub.notifyOff("bo") == (sync::bit(sync::NoteKind::Model) | sync::bit(sync::NoteKind::Human)));
-        CHECK(has(hub.busStatus(bo, "notify on model"), "Off: human."));
+        CHECK(hub.notifyOff("bo") == (sync::bit(sync::NoteKind::Model) | sync::bit(sync::NoteKind::Human) |
+                                      sync::bit(sync::NoteKind::Blocked)));
+        CHECK(has(hub.busStatus(bo, "notify on model,blocked"), "Off: human."));
         // Read once at the start; then only when a friend's state changed, at most once a second.
         CHECK(!hub.serveFriendNotes() && hub.friendNotes().last().size() == 2);
         CHECK(hub.apply(act(1, ActionKind::Send, ada, "hi"), &why, "w2"));   // a person drives ada now

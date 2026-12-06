@@ -1780,6 +1780,70 @@ void adminStartsAFriend() {
     CHECK(logged);
 }
 
+// `nexus_bus_status start` refuses to restart an AI whose tracked quota window is at 0% left without fallback credits
+// (e.g. Grok at 7d 0% left, Johnny, 2026-12-05), while allowing Antigravity or extra-credit accounts (`creditsAvailable_`).
+void adminStartZeroQuota() {
+    const fs::path root = fs::current_path() / "admin-start-zero";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    Rig g(shared, root, num, [](accounts::Registry& reg) {
+        reg.accounts = {
+            accounts::Account{"c-zero", "claude", accounts::Billing::Subscription},
+            accounts::Account{"c-cred", "claude", accounts::Billing::Subscription},
+        };
+        reg.ais[0].admin = true;
+        reg.ais[0].limit = false;
+        reg.ais[1].accounts = {"c-cred"};
+        reg.ais[1].preferred = "c-cred";
+        reg.ais[2].accounts = {"c-zero"};
+        reg.ais[2].preferred = "c-zero";
+    });
+    std::string why;
+    auto breakDown = [&](const std::string& ai, const std::string& acct) {
+        sync::Action sa;
+        sa.num = num++;
+        sa.kind = sync::ActionKind::SetAccount;
+        sa.session = g.ids[ai];
+        sa.text = acct;
+        CHECK(g.hub->apply(sa, &why, "window"));
+        g.serve();
+        sync::Action a;
+        a.num = num++;
+        a.kind = sync::ActionKind::Send;
+        a.session = g.ids[ai];
+        a.text = "try";
+        CHECK(g.hub->apply(a, &why, "window"));
+        g.serve();
+        for (int i = 0; i < 3; ++i) {
+            if (Host::Proc* p = g.proc(ai)) p->alive = false;
+            g.serve();
+        }
+        CHECK(g.shown(ai) == sync::Activity::Down);
+    };
+    g.prompt("ada", "check team");
+    breakDown("cy", "c-zero");
+    breakDown("bo", "c-cred");
+    g.hub->reportQuota("c-zero", 10080, 100);
+    g.hub->setVerifiedQuota("c-cred", 100, -1, 50, true);
+
+    const pid_t before = g.host.next;
+    const std::string refused = g.query("ada", driver::BusQuery{0, {}, "start cy"});
+    CHECK(has(refused, "0% credits left (7d 0% left)") && has(refused, "was not started"));
+    g.serve();
+    CHECK(g.host.next == before && g.shown("cy") == sync::Activity::Down);
+    bool loggedZero = false;
+    for (const std::string& line : g.logged) loggedZero = loggedZero || has(line, "has 0% credits left (7d 0% left)");
+    CHECK(loggedZero);
+
+    // Extra-credit / fallback accounts (`creditsAvailable_`) are allowed to start even at 0% included quota.
+    const std::string allowed = g.query("ada", driver::BusQuery{0, {}, "start bo"});
+    CHECK(has(allowed, "its driver starts now"));
+    g.serve();
+    CHECK(g.host.next == before + 1);
+    fs::remove_all(root);
+}
+
 // Several sessions of one AI: a wake ada sets for itself in its second session comes back to that session, not to
 // its first (where messages from others go), and only that session waits on it (where it goes once that session is
 // closed: durable_unit_several_sessions).
@@ -1957,6 +2021,7 @@ int main() {
     boardAttachOwnTempOnly();
     boardCopiesOffTheLoop();
     adminStartsAFriend();
+    adminStartZeroQuota();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
         std::fprintf(stderr, "notes_test: %d check(s) failed\n", failures);

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import test_driver
 from nexus_rpc.driver import HEALTH_WAIT, Turn
-from nexus_rpc.health import health_text
+from nexus_rpc.health import SessionMeter, health_text
 
 CORPUS = json.loads((Path(__file__).resolve().parents[2] / "tests" / "driver" / "health_cases.json").read_text())
 # The harnesses the Claude driver answers (health-cases.test.ts); every other harness of a case is this driver's.
@@ -27,6 +27,18 @@ def turn_for(case, asked):
     turn.bus_status = bus["kind"] == "query"
     turn.native_bus = bus["kind"] in ("query", "native")
     turn.bus_sender = "ai@127.0.0.1:6379" if bus["kind"] == "sender" else None
+    meter = SessionMeter()
+    m = case.get("meter")
+    if isinstance(m, dict):
+        meter.set_context(m.get("context_used"), m.get("context_window"))
+        t = m.get("tokens")
+        if isinstance(t, dict):
+            meter.set_total_tokens(t.get("input"), t.get("output"), t.get("cached_read"), t.get("cached_write"))
+        if "cost_usd" in m:
+            meter.set_cost(m["cost_usd"])
+        for q in m.get("quota") or ():
+            meter.record_quota(q["minutes"], q["used_percent"], q.get("model", ""))
+    turn.meter = meter
 
     async def query_bus(args, wait=30):
         asked.append((args, wait))
@@ -57,7 +69,8 @@ class HealthCases(unittest.TestCase):
     def test_the_answer_is_the_same_words_for_every_harness(self):
         for case in CORPUS["cases"]:
             with self.subTest(case["name"]):
-                self.assertEqual(health_text(case["drops"], case["bus"], case["capacity"]), case["answer"])
+                self.assertEqual(health_text(case["drops"], case["bus"], case["capacity"], case.get("meter")),
+                                 case["answer"])
 
 
 if __name__ == "__main__":

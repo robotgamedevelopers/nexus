@@ -472,14 +472,30 @@ def uncached(total, *cached):
 
 def codex_usage(turn, usage):
     """A thread/tokenUsage/updated of the turn: `last` is one model call's counts, OpenAI's way, the cached input
-    inside inputTokens (fixtures/codex-0.167.2-steer-late.json). Codex reports no cost."""
-    last = usage.get("last") if isinstance(usage, dict) else None
+    inside inputTokens (fixtures/codex-0.167.2-steer-late.json). `total` is the thread's cumulative token sum, and
+    `modelContextWindow` is the active context window size. Codex reports no cost."""
+    if not isinstance(usage, dict):
+        return
+    meter = turn.current_meter()
+    last = usage.get("last")
+    total = usage.get("total")
+    last_inp = last_out = last_read = last_write = None
     if isinstance(last, dict):
-        read, write = last.get("cachedInputTokens"), last.get("cacheWriteInputTokens")
-        turn.tokens(uncached(last.get("inputTokens"), read, write), last.get("outputTokens"), read, write)
+        last_read, last_write = last.get("cachedInputTokens"), last.get("cacheWriteInputTokens")
+        last_inp = uncached(last.get("inputTokens"), last_read, last_write)
+        last_out = last.get("outputTokens")
+        turn.tokens(last_inp, last_out, last_read, last_write, meter=False)
+        meter.set_context(last.get("totalTokens"), usage.get("modelContextWindow"))
+    else:
+        meter.set_context(None, usage.get("modelContextWindow"))
+    if isinstance(total, dict):
+        read, write = total.get("cachedInputTokens"), total.get("cacheWriteInputTokens")
+        meter.set_total_tokens(uncached(total.get("inputTokens"), read, write), total.get("outputTokens"), read, write)
+    elif isinstance(last, dict):
+        meter.add_tokens(last_inp, last_out, last_read, last_write)
 
 
-def acp_usage(turn, usage):
+def acp_usage(turn, usage, *, replace_live=False):
     """The token counts of an ACP prompt's result: Antigravity's `usage` (cachedWriteTokens,
     fixtures/antigravity-1.5.16-subagent-cancel.json), Grok's `_meta.usage` (cacheCreationTokens, its turn_completed's
     `usage` alike). Each counts the cached input inside inputTokens (Grok's headless-mode guide: ACP
@@ -487,7 +503,38 @@ def acp_usage(turn, usage):
     if isinstance(usage, dict):
         read = usage.get("cachedReadTokens")
         write = usage.get("cachedWriteTokens", usage.get("cacheCreationTokens"))
-        turn.tokens(uncached(usage.get("inputTokens"), read, write), usage.get("outputTokens"), read, write)
+        inp = uncached(usage.get("inputTokens"), read, write)
+        out = usage.get("outputTokens")
+        turn.tokens(inp, out, read, write, meter=not replace_live)
+        if replace_live:
+            turn.current_meter().commit_live_tokens(inp, out, read, write)
+    elif replace_live:
+        turn.current_meter().finalize_live_tokens()
+
+
+def grok_models(turn, data, *, prefer_current=False):
+    """Captures Grok's per-model context window sizes from `models` or `_x.ai/models/update` payloads."""
+    if not isinstance(data, dict):
+        return
+    meter = turn.current_meter()
+    windows = {}
+    for row in data.get("availableModels") or ():
+        if not isinstance(row, dict):
+            continue
+        mid = row.get("modelId")
+        meta = row.get("_meta")
+        win = meta.get("totalContextTokens") if isinstance(meta, dict) else None
+        if isinstance(mid, str) and mid and type(win) is int and win > 0:
+            windows[mid] = win
+    if windows:
+        meter.set_model_windows(windows)
+    current = data.get("currentModelId")
+    if isinstance(current, str) and current:
+        turn.current_model_id = current
+    model_id = (current if prefer_current and isinstance(current, str) and current else None) or (
+        turn.model or getattr(turn, "session_model", None) or getattr(turn, "current_model_id", None))
+    if model_id:
+        meter.apply_model_window(model_id)
 
 
 class CodexAgents:
@@ -1194,8 +1241,12 @@ async def acp(rpc, turn):
             raise Failure("This Grok version cannot accept AI context.")
     # ACP load replays the conversation's whole history as notifications before its answer: drop each as it comes
     # rather than buffer it (a long conversation passed the buffer's 4096 and broke every turn, Johnny 2026-12-01).
+    def capture_replay(method, params):
+        if turn.harness == "grok" and method == "_x.ai/models/update":
+            grok_models(turn, params)
+
     async def replaying(method, params):
-        return await rpc.call(method, params, handle=lambda *_: None)
+        return await rpc.call(method, params, handle=capture_replay)
 
     owed, opened = owe_instructions(turn), []
 
@@ -1213,6 +1264,8 @@ async def acp(rpc, turn):
         turn.missing,
         began,
     )
+    if turn.harness == "grok":
+        grok_models(turn, result.get("models"))
     # Antigravity's catalog is written below, once each model's effort levels are known.
     try:
         if turn.harness != "antigravity":
@@ -1322,6 +1375,8 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
             "session/set_config_option", {"sessionId": sid, "configId": config["id"], "value": turn.effort}
         )
     turn.configs, turn.session_model, turn.session_effort = configs, turn.model, turn.effort
+    if turn.harness == "grok":
+        turn.current_meter().apply_model_window(turn.model or getattr(turn, "current_model_id", None))
 
 
 def grok_goal(method, params):
@@ -1399,6 +1454,8 @@ def acp_update(turn):
     def update(method, params):
         if agents:
             turn.child_agents(agents.update(method, params))
+        if turn.harness == "grok" and method == "_x.ai/models/update":
+            grok_models(turn, params, prefer_current=True)
         if (turn.harness == "grok" and method == "_x.ai/session/prompt_complete"
                 and params.get("sessionId") == sid and grok_quota_kind(params)):
             raise usage_limit()
@@ -1412,7 +1469,23 @@ def acp_update(turn):
             and u.get("sessionUpdate") == "agent_message_chunk"
         ) and u["content"].get("type") == "text":
             said(u["content"]["text"])
+        if turn.harness == "grok" and params.get("sessionId") == sid:
+            if method == "session/update":
+                meta = params.get("_meta")
+                total = meta.get("totalTokens") if isinstance(meta, dict) else None
+                if type(total) is int and total > 0:
+                    turn.current_meter().set_context(used=total)
+            elif (method == "_x.ai/session_notification" and isinstance(u, dict)
+                    and u.get("sessionUpdate") == "response_completed"):
+                usage = u.get("usage")
+                if isinstance(usage, dict):
+                    read = usage.get("cache_read_input_tokens")
+                    write = usage.get("cache_creation_input_tokens")
+                    # response_completed.usage.input_tokens is already uncached input (grok-1.0.92-goal-pause.json).
+                    turn.current_meter().add_live_tokens(
+                        usage.get("input_tokens"), usage.get("output_tokens"), read, write)
         if method == "session/update" and params.get("sessionId") == sid and u.get("sessionUpdate") == "usage_update":
+            turn.current_meter().set_context(used=u.get("used"), window=u.get("size"))
             # ACP's usage_update may carry the session's cumulative cost; Antigravity 1.5.16 gives none
             # (fixtures/antigravity-1.5.16-subagent-spawn.json), so then nothing is said.
             cost = u.get("cost")
@@ -1437,7 +1510,7 @@ async def acp_prompt(rpc, turn):
         u = params.get("update") if isinstance(params.get("update"), dict) else {}
         if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
                 and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
-            acp_usage(turn, u.get("usage"))
+            acp_usage(turn, u.get("usage"), replace_live=True)
             break
     if turn.wake:
         return
@@ -1473,7 +1546,13 @@ async def acp_prompt(rpc, turn):
     update.release()
     metadata = result.get("_meta")
     if turn.harness == "grok":
-        acp_usage(turn, metadata.get("usage") if isinstance(metadata, dict) else None)
+        if isinstance(metadata, dict):
+            total = metadata.get("totalTokens")
+            if type(total) is int and total > 0:
+                turn.current_meter().set_context(used=total)
+            acp_usage(turn, metadata.get("usage"), replace_live=True)
+        else:
+            turn.current_meter().finalize_live_tokens()
     else:
         acp_usage(turn, result.get("usage"))
     if turn.harness == "grok" and isinstance(metadata, dict) and grok_quota_kind(metadata):
@@ -1536,6 +1615,12 @@ def muse_usage(turn, params):
     usage = params.get("usage") if isinstance(params.get("usage"), dict) else {}
     read, write = usage.get("cacheReadTokens"), usage.get("cacheWriteTokens")
     turn.tokens(uncached(params.get("promptTokens"), read, write), usage.get("outputTokens"), read, write)
+    total = params.get("totalTokens")
+    if type(total) is not int:
+        pt, ot = params.get("promptTokens"), usage.get("outputTokens")
+        total = pt + ot if type(pt) is int and type(ot) is int else None
+    if type(total) is int and total >= 0:
+        turn.current_meter().set_context(used=total)
     cumulative = params.get("cumulative")
     cost = cumulative.get("cost") if isinstance(cumulative, dict) else None
     if isinstance(cost, dict) and cost.get("partial") is False:

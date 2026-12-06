@@ -1537,7 +1537,7 @@ tlc_test(tlc_grey_cursor_trace_faulty_lost_solid_rejected GreyCursorTrace GreyCu
 # and a turn the person did not type opened before a wait a provider stated with a rate limit (waitsent); the walks
 # keep what comes during that wait and send it after (a wake, a bus message).
 # Seeds whose walks reach every part, the model limit's and a restart while held too (the walk fails one that does not).
-foreach(seed 2 107 198 215)
+foreach(seed 2 107 198 240)
     tlc_test(tlc_out_of_credits_trace_seed_${seed} OutOfCreditsTrace OutOfCreditsTrace.cfg pass
              SIMPLEWALK credits_walk DATA OutOfCreditsTraceData SEED ${seed} STEPS 1000)
 endforeach()

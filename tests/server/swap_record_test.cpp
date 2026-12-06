@@ -119,6 +119,11 @@ Supervisor::Snapshot fullSnapshot() {
     s.settled = true;
     s.creditsShown = {true, 1700000000, {}};
     s.creditsReported = 1700000500;
+    s.creditsHold = true;
+    s.limitWake = true;
+    s.limitInterrupted = true;
+    s.lastWokeResetAt = 1700000100;
+    s.lastNow = 50000;
     s.turnErrorRecovers = true;
     s.recoveries = 2;
     s.forgetAt = 90000;
@@ -202,16 +207,27 @@ void testCodec() {
     expected.sessions.front().sup.written.front().goalCommand = false;
     CHECK(old == expected);
     CHECK(encodeSwapRecord(expected) == legacy);
-    // `continuing`, `driver-read`, and `clients` are emitted only when present: records without them match pre-feature builds.
+    // `continuing`, `driver-read`, auto-wakeup limit fields, and `clients` are emitted only when present.
     CHECK(text.find("\ncontinuing 1\n") != std::string::npos);
+    CHECK(text.find("\ncredits-hold 1\n") != std::string::npos);
     SwapRecord unset = r;
     for (auto& s : unset.sessions) {
         s.sup.continuing = false;
         s.sup.driverReads.clear();
+        s.sup.creditsHold = false;
+        s.sup.limitWake = false;
+        s.sup.limitInterrupted = false;
+        s.sup.lastWokeResetAt = 0;
+        s.sup.lastNow = 0;
     }
     unset.clients.clear();
     const std::string plain = encodeSwapRecord(unset);
     CHECK(plain.find("continuing") == std::string::npos);
+    CHECK(plain.find("credits-hold") == std::string::npos);
+    CHECK(plain.find("limit-wake") == std::string::npos);
+    CHECK(plain.find("limit-interrupted") == std::string::npos);
+    CHECK(plain.find("last-woke-reset-at") == std::string::npos);
+    CHECK(plain.find("last-now") == std::string::npos);
     CHECK(plain.find("driver-reads ") == std::string::npos);
     CHECK(plain.find("\nclients ") == std::string::npos);
     CHECK(decodeSwapRecord(plain, &back, &why) && back == unset);
@@ -504,6 +520,42 @@ void testSupervisor() {
             const Supervisor adoptedOut = Supervisor::adopt(c, carried.sessions[0].sup);
             CHECK(adoptedOut.credits() == out.credits());
             CHECK(adoptedOut.snapshot() == out.snapshot());
+        }
+    }
+
+    // Auto-wakeup at `resetAt` survives a server swap (`creditsHold_`, `limitWake_`, `lastNow_`): `deadline()` aims at
+    // `resetAt` and `tick()` wakes the continuation turn once `resetAt` passes.
+    {
+        std::uint64_t wall = 1796090000ull * 1000;
+        Config c = config();
+        c.account = "first";
+        c.autoAccount = false;
+        c.wallMs = [&wall] { return wall; };
+        Output o;
+        Supervisor sup(c, {}, kStart, &o);
+        sup.prompt("go", kStart);
+        sup.message(Hello{1, "h"}, kStart);
+        sup.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        sup.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        sup.rotationExhausted();
+        CHECK(sup.creditsHold() && sup.limitWake());
+        SwapRecord rec;
+        rec.storeLock = 3;
+        SwapProcess p;
+        p.pid = 100;
+        p.in = 4;
+        p.out = 5;
+        rec.sessions.push_back(SwapSession{1, sup.snapshot(), p});
+        SwapRecord carried;
+        std::string why;
+        CHECK(decodeSwapRecord(encodeSwapRecord(rec), &carried, &why) && carried.sessions.size() == 1);
+        if (carried.sessions.size() == 1) {
+            Supervisor adoptedWake = Supervisor::adopt(c, carried.sessions[0].sup);
+            CHECK(adoptedWake.snapshot() == sup.snapshot());
+            CHECK(adoptedWake.deadline() == kStart + 400'000);
+            wall = 1796090400ull * 1000;
+            const Output wakeOut = adoptedWake.tick(kStart + 1000);
+            CHECK(!adoptedWake.creditsHeld() && !adoptedWake.limitWake() && !wakeOut.commands.empty());
         }
     }
 

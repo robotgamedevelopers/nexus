@@ -1105,7 +1105,8 @@ void testCollaboratorAvailability() {
     finishTurn(stellaPid2, resumeTurn, "Noted.");
     serveAll();
 
-    // 3. Advance clock past Emma's predicted resetAt: Emma MUST stay offline and emit NO recovery update.
+    // 3. Advance clock past Emma's predicted resetAt: v1.0.34 resetAt auto-wakeup may open a retry turn, yet
+    // Emma MUST stay offline for credits and emit NO recovery update until a turn actually succeeds (Outcome::Ok).
     nowMs = (resetAtSec + 120) * 1000;
     serveAll();
     CHECK(img.drivers->supervisor(emma)->credits().out);
@@ -1125,9 +1126,12 @@ void testCollaboratorAvailability() {
     CHECK(img.drivers->supervisor(stella)->activity() == sync::Activity::Working);
     CHECK(!img.drivers->supervisor(stella)->turnOpen());
 
-    // 4. Send a real online event for Emma (a prompt completes cleanly -> Credits::answered()).
-    sendHuman(emma, "try again after reset");
-    const std::uint64_t emmaTurn2 = img.drivers->supervisor(emma)->state().openTurn;
+    // 4. Answer Emma's post-reset turn cleanly (-> Credits::answered()).
+    std::uint64_t emmaTurn2 = img.drivers->supervisor(emma)->state().openTurn;
+    if (emmaTurn2 == 0) {
+        sendHuman(emma, "try again after reset");
+        emmaTurn2 = img.drivers->supervisor(emma)->state().openTurn;
+    }
     CHECK(emmaTurn2 != 0);
     host.find(emmaPid)->out += encode(Text{emmaTurn2, "Back online."}).line + encode(TextEnd{emmaTurn2}).line +
                                encode(Done{emmaTurn2, Outcome::Ok, std::nullopt, std::nullopt}).line;

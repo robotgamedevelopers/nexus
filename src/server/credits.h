@@ -80,6 +80,24 @@ public:
     bool heldOut(std::uint64_t wallMs) const {
         return shown_.out && shown_.resetAt != 0 && shown_.resetAt <= kMaxResetAt && shown_.resetAt * 1000 > wallMs;
     }
+    // Out, and the reset time the harness gave (Unix seconds) has come (`wallMs >= resetAt * 1000`).
+    bool resetExpired(std::uint64_t wallMs) const {
+        return shown_.out && shown_.resetAt != 0 && shown_.resetAt <= kMaxResetAt && shown_.resetAt * 1000 <= wallMs;
+    }
+    // Milliseconds remaining until an active hold (`resetAt` or `waitUntil`) expires, or none when none is ahead.
+    std::optional<std::uint64_t> holdRemainingMs(std::uint64_t wallMs) const {
+        std::optional<std::uint64_t> rem;
+        const auto consider = [&](std::uint64_t unixSec) {
+            if (unixSec == 0 || unixSec > kMaxResetAt) return;
+            const std::uint64_t atMs = unixSec * 1000;
+            if (atMs <= wallMs) return;
+            const std::uint64_t d = atMs - wallMs;
+            if (!rem || d < *rem) rem = d;
+        };
+        if (shown_.out) consider(shown_.resetAt);
+        consider(waitUntil_);
+        return rem;
+    }
     // The wait the provider stated with a rate limit or an overload is after `wallMs`.
     bool waits(std::uint64_t wallMs) const { return waitUntil_ != 0 && waitUntil_ * 1000 > wallMs; }
     // Nothing but the person's own prompt goes to the account: out with a reset time ahead, or a stated wait ahead.

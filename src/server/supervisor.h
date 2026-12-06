@@ -436,10 +436,11 @@ public:
         return phase_ == Phase::Idle && state_.openTurn == 0 && turn + 1 == state_.nextTurn;
     }
 
-    std::optional<Millis> deadline() const;     // when tick() next has something to do: the soonest of these three
+    std::optional<Millis> deadline() const;     // when tick() next has something to do: soonest phase, recovery, forget, or credit expiry
     std::optional<Millis> phaseDeadline() const { return deadline_; }  // the phase's: hello, a stop's done, a grace
     std::optional<Millis> recoveryDue() const;  // when the recovery owed runs, while it can run now (phase none or idle)
     std::optional<Millis> forgetDue() const;    // when the window of the recoveries run ends, the AI well
+    std::optional<Millis> creditDeadline() const;  // when an active limit/throttle hold expires or awaits immediate delivery
     int recoveries() const { return recoveries_; }  // recoveries run in the window
     bool owed() const { return owed_; }             // a recovery is owed
     bool owedWork() const { return owedWork_; }     // and the AI was working: it is told to go on
@@ -517,8 +518,10 @@ public:
     bool throttleHeld() const;
     // When the provider's stated wait ends, Unix seconds; 0 when none was stated.
     std::uint64_t throttledUntil() const { return credits_.waitUntil(); }
-    // A wake kept through a provider's stated wait, to go once it passes (OutOfCredits.tla due).
+    // A wake kept through a provider's stated wait or 5h limit hold, to go once it passes (OutOfCredits.tla due).
     bool wakeHeld() const { return heldWake_.has_value(); }
+    bool creditsHold() const { return creditsHold_; }
+    bool limitWake() const { return limitWake_; }
     // Off duty: other AIs' messages that wait are not written (Config::presence).
     bool mailHeld() const;
     // Something waits that may be written now: a prompt that is not another AI's message held by mailHeld.
@@ -626,6 +629,11 @@ public:
         bool continuing = false;
         bool signInHeld = false;
         std::string signInAccount;
+        bool creditsHold = false;
+        bool limitWake = false;
+        bool limitInterrupted = false;
+        std::uint64_t lastWokeResetAt = 0;
+        Millis lastNow = 0;
         bool operator==(const Snapshot&) const = default;
     };
     Snapshot snapshot() const;
@@ -727,7 +735,7 @@ public:
 private:
     // A wake could open the next turn now: a driver at rest, nothing open or waiting, nothing that keeps it from
     // starting (the credits' holds are the caller's).
-    bool wakeable(const std::string& prompt) const;
+    bool wakeable(const std::string& prompt, bool allowCreditsHold = false) const;
     Supervisor() = default;
     void effect(Effect::What what, std::string text, std::uint64_t turn = 0);
     void command(Command::Kind kind, std::vector<std::string> argv = {}, std::string line = {});
@@ -744,6 +752,8 @@ private:
     void cutWritten();
     void clearSteering();
     void clearContinuation();
+    void liftCreditsHold();
+    bool tryLimitWake() const;
     void markWorking();
     void owe(bool work, Millis now);
     void dropOwed();
@@ -798,9 +808,14 @@ private:
     // AI. Reset, with the count, when the driver exits. models/RpcWake.tla sBusy, GreyMeansStopped.
     bool harnessBusy_ = false;
     bool wakeNext_ = false;             // the oldest waiting prompt is the driver's wake: its send says so
-    // A wake that came while only a provider's stated wait held the account (OutOfCredits.tla Arrive): sent once the wait
-    // passes (tick; Deliver), taken by the next turn sent before then. In memory only, as the wait is.
+    // A wake that came while a provider's stated wait or out-of-credits reset time held the account (OutOfCredits.tla
+    // Arrive): sent once the wait passes (tick; Deliver), taken by the next turn sent before then. In memory only.
     std::optional<std::string> heldWake_;
+    bool creditsHold_ = false;          // held_ was set because the account hit its limit with a future resetAt
+    bool limitWake_ = false;            // interrupted work should resume automatically via kInterruptedPrompt at resetAt
+    bool limitInterrupted_ = false;     // the active turn hit ErrorCode::UsageLimit before rotationExhausted ran
+    std::uint64_t lastWokeResetAt_ = 0; // last resetAt (Unix sec) we already auto-woke for, to prevent retry loops
+    Millis lastNow_ = 0;                // most recent monotonic timestamp seen, for computing creditDeadline()
     sync::Duty lastDuty_ = sync::Duty::On;   // the presence presenceSeen last saw
     // Set by takeQueue: the next take joins the queued prompts with this text into one prompt. In memory only: a
     // server that restarts takes its queue one prompt per turn, each once, as before.

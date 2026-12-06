@@ -12,3 +12,5 @@ re-eec03a90  nexus_fleet resolves ~/.local/bin/nova-fleet from the fleet install
 re-5272df89  transient message-bus roster lookup and send failures report transient lookup/send errors rather than blaming missing nova-config inbox configuration
 re-3324edea  Antigravity isolated settings enable useG1Credits past the 5-hour base window; Claude's nexus_ssh broker forwards temporary directories cleanly and bounds catalog locks and grep
 re-8bb30aec  SSH_AUTH_SOCK and SSH_AGENT_PID are stripped unconditionally from driver and launcher environments so neither walled nor admin sessions inherit the user's ssh-agent socket
+re-26391371  friend notes, who, and nexus_bus_status start detect 0% credits left without fallback usage even before an outOfCredits turn error
+re-282c3b69  friend notes and who report blocked-on-prompt status when an AI waits on an approval, secret, or sign-in prompt
