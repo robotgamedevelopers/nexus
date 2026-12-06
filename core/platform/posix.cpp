@@ -4,12 +4,16 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <climits>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 
+#include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/resource.h>
@@ -36,8 +40,11 @@
 #if defined(__linux__)
 #include <sys/syscall.h>
 #endif
-#if defined(__FreeBSD__)
+#if defined(__APPLE__) || defined(__FreeBSD__)
 #include <sys/sysctl.h>
+#endif
+#if defined(__FreeBSD__)
+#include <sys/user.h>
 #endif
 
 #if !defined(__APPLE__)
@@ -90,9 +97,13 @@ void set_cloexec(int fd) { ::fcntl(fd, F_SETFD, FD_CLOEXEC); }
 // fsync, and on Apple F_FULLFSYNC, which asks the drive to empty its own cache (fsync there does not).
 int sync_fd(int fd) {
 #if defined(__APPLE__)
-    if (::fcntl(fd, F_FULLFSYNC) == 0) return 0;
+    int r;
+    while ((r = ::fcntl(fd, F_FULLFSYNC)) != 0 && errno == EINTR) {}
+    if (r == 0) return 0;
 #endif
-    return ::fsync(fd);
+    int f;
+    while ((f = ::fsync(fd)) != 0 && errno == EINTR) {}
+    return f;
 }
 
 std::string directory_of(const std::string& path) {
@@ -128,7 +139,14 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
     const std::string temp = temp_path(path);
 
     const mode_t mode = executable ? 0700 : 0600;
-    int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    ::unlink(temp.c_str());
+    int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+    if (fd < 0 && (errno == EEXIST || errno == EISDIR)) {
+        struct stat lst{};
+        if (::lstat(temp.c_str(), &lst) == 0 && S_ISDIR(lst.st_mode) && ::rmdir(temp.c_str()) == 0) {
+            fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+        }
+    }
     if (fd < 0) return from_errno(call + ": open " + temp);
     Handle file(fd);
     // A leftover temporary keeps the mode it was made with; the replace gives the one asked for.
@@ -232,6 +250,263 @@ Status read_file(const std::string& path, std::size_t limit, std::string& out) {
     return Status{};
 }
 
+bool is_no_space(const Status& status) {
+    return status.os_error == ENOSPC || status.os_error == EDQUOT;
+}
+
+Status list_directory(const std::string& path, std::vector<std::string>& entries) {
+    entries.clear();
+    const std::string call = "list_directory " + path;
+    if (path.empty() || has_nul(path)) return refuse(Code::invalid, 0, call + ": not a directory path");
+    DIR* dir = ::opendir(path.c_str());
+    if (dir == nullptr) return from_errno(call);
+    while (struct dirent* ent = ::readdir(dir)) {
+        if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
+        entries.emplace_back(ent->d_name);
+    }
+    ::closedir(dir);
+    return Status{};
+}
+
+Status remove_tree(const std::string& path) {
+    const std::string call = "remove_tree " + path;
+    if (path.empty() || has_nul(path) || path == "/") return refuse(Code::invalid, 0, call + ": invalid path");
+    std::string trimmed = path;
+    while (trimmed.size() > 1 && trimmed.back() == '/') trimmed.pop_back();
+    struct stat st{};
+    if (::lstat(trimmed.c_str(), &st) != 0) {
+        if (errno == ENOENT) return Status{};
+        return from_errno(call);
+    }
+    if (S_ISDIR(st.st_mode)) {
+        std::vector<std::string> children;
+        Status s = list_directory(trimmed, children);
+        if (!s.ok()) return s;
+        for (const std::string& name : children) {
+            s = remove_tree(trimmed + "/" + name);
+            if (!s.ok()) return s;
+        }
+        if (::rmdir(trimmed.c_str()) != 0 && errno != ENOENT) return from_errno(call + ": rmdir");
+    } else if (::unlink(trimmed.c_str()) != 0 && errno != ENOENT) {
+        return from_errno(call + ": unlink");
+    }
+    int dfd = ::open(directory_of(trimmed).c_str(), O_RDONLY | O_CLOEXEC);
+    if (dfd >= 0) {
+        Handle dir_h(dfd);
+        (void)sync_fd(dfd);
+    }
+    return Status{};
+}
+
+Status file_size(const std::string& path, std::uint64_t& size_out) {
+    size_out = 0;
+    const std::string call = "file_size " + path;
+    if (path.empty() || has_nul(path)) return refuse(Code::invalid, 0, call + ": not a file path");
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0) return from_errno(call);
+    if (S_ISDIR(st.st_mode)) return refuse(Code::invalid, 0, call + ": a directory");
+    size_out = static_cast<std::uint64_t>(st.st_size);
+    return Status{};
+}
+
+Status preallocate_file(const std::string& path, std::uint64_t bytes) {
+    const std::string call = "preallocate_file " + path;
+    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
+    struct stat pre{};
+    const bool existed = (::lstat(path.c_str(), &pre) == 0);
+    if (existed && S_ISDIR(pre.st_mode)) return refuse(Code::invalid, 0, call + ": a directory");
+    int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return from_errno(call);
+    Handle file(fd);
+    struct stat st{};
+    if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
+    std::uint64_t cur = static_cast<std::uint64_t>(st.st_size);
+    if (cur < bytes) {
+        static constexpr char kZeros[16384]{};
+        std::uint64_t off = cur;
+        while (off < bytes) {
+            const std::size_t chunk = static_cast<std::size_t>(std::min<std::uint64_t>(bytes - off, sizeof kZeros));
+            ssize_t n = ::pwrite(fd, kZeros, chunk, static_cast<off_t>(off));
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                Status s = from_errno(call + ": pwrite");
+                file.reset();
+                if (!existed) ::unlink(path.c_str());
+                return s;
+            }
+            off += static_cast<std::size_t>(n);
+        }
+    }
+    if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
+    int dfd = ::open(directory_of(path).c_str(), O_RDONLY | O_CLOEXEC);
+    if (dfd < 0) return from_errno(call + ": open directory");
+    Handle dir_h(dfd);
+    if (sync_fd(dfd) != 0) return from_errno(call + ": fsync directory");
+    return Status{};
+}
+
+Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size) {
+    const std::string call = "overwrite_file_inplace " + path;
+    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
+    int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return from_errno(call);
+    Handle file(fd);
+    struct stat st{};
+    if (::fstat(fd, &st) != 0) return from_errno(call + ": fstat");
+    if (!S_ISREG(st.st_mode)) return refuse(Code::invalid, 0, call + ": not a regular file");
+    if (static_cast<std::uint64_t>(size) > static_cast<std::uint64_t>(st.st_size)) {
+        return refuse(Code::too_long, 0, call + ": payload exceeds preallocated slot");
+    }
+    const auto* bytes = static_cast<const char*>(data);
+    std::size_t done = 0;
+    while (done < size) {
+        ssize_t n = ::pwrite(fd, bytes + done, std::min<std::size_t>(size - done, 1u << 30), static_cast<off_t>(done));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return from_errno(call + ": pwrite");
+        }
+        done += static_cast<std::size_t>(n);
+    }
+    if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
+    return Status{};
+}
+
+Status truncate_file(const std::string& path, std::uint64_t size) {
+    const std::string call = "truncate_file " + path;
+    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": not a file path");
+    int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return from_errno(call);
+    Handle file(fd);
+    if (::ftruncate(fd, static_cast<off_t>(size)) != 0) return from_errno(call + ": ftruncate");
+    if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
+    int dfd = ::open(directory_of(path).c_str(), O_RDONLY | O_CLOEXEC);
+    if (dfd >= 0) {
+        Handle dir_h(dfd);
+        (void)sync_fd(dfd);
+    }
+    return Status{};
+}
+
+Status remove_file(const std::string& path) {
+    const std::string call = "remove_file " + path;
+    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": invalid path");
+    if (::unlink(path.c_str()) != 0) {
+        if (errno == ENOENT) return Status{};
+        return from_errno(call);
+    }
+    int dfd = ::open(directory_of(path).c_str(), O_RDONLY | O_CLOEXEC);
+    if (dfd >= 0) {
+        Handle dir_h(dfd);
+        (void)sync_fd(dfd);
+    }
+    return Status{};
+}
+
+bool directory_exists(const std::string& path) {
+    if (path.empty() || has_nul(path)) return false;
+    struct stat st{};
+    return ::stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+Status random_bytes(void* dst, std::size_t count) {
+    if (count == 0) return Status{};
+    if (dst == nullptr) return refuse(Code::invalid, 0, "random_bytes: null destination");
+#if defined(__APPLE__) || defined(__FreeBSD__)
+    ::arc4random_buf(dst, count);
+    return Status{};
+#else
+    int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return from_errno("random_bytes: open /dev/urandom");
+    Handle h(fd);
+    auto* out = static_cast<unsigned char*>(dst);
+    std::size_t done = 0;
+    while (done < count) {
+        ssize_t n = ::read(fd, out + done, count - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return from_errno("random_bytes: read /dev/urandom");
+        }
+        if (n == 0) return refuse(Code::os, 0, "random_bytes: unexpected EOF on /dev/urandom");
+        done += static_cast<std::size_t>(n);
+    }
+    return Status{};
+#endif
+}
+
+Status ancestor_pids(std::vector<std::int64_t>& out) {
+    out.clear();
+    pid_t cur = ::getppid();
+    for (int depth = 0; depth < 64 && cur > 1; ++depth) {
+        out.push_back(static_cast<std::int64_t>(cur));
+        pid_t next = 0;
+#if defined(__APPLE__)
+        int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, cur};
+        struct kinfo_proc kp{};
+        std::size_t len = sizeof kp;
+        if (::sysctl(mib, 4, &kp, &len, nullptr, 0) != 0 || len == 0) break;
+        next = kp.kp_eproc.e_ppid;
+#elif defined(__FreeBSD__)
+        int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, cur};
+        struct kinfo_proc kp{};
+        std::size_t len = sizeof kp;
+        if (::sysctl(mib, 4, &kp, &len, nullptr, 0) != 0 || len == 0) break;
+        next = kp.ki_ppid;
+#else
+        std::string stat_path = "/proc/" + std::to_string(cur) + "/stat";
+        std::string text;
+        if (!read_file(stat_path, 4096, text).ok()) break;
+        std::size_t rp = text.rfind(')');
+        if (rp == std::string::npos || rp + 2 >= text.size()) break;
+        const char* p = text.c_str() + rp + 2;
+        while (*p != '\0' && *p != ' ') ++p;
+        while (*p == ' ') ++p;
+        char* end = nullptr;
+        long pp = std::strtol(p, &end, 10);
+        if (end == p) break;
+        next = static_cast<pid_t>(pp);
+#endif
+        if (next <= 0 || next == cur) break;
+        cur = next;
+    }
+    return Status{};
+}
+
+Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& pid) {
+    held = false;
+    pid = 0;
+    const std::string call = "read_lock_holder " + path;
+    if (path.empty() || has_nul(path) || path.back() == '/') return refuse(Code::invalid, 0, call + ": invalid path");
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT) return Status{};
+        return from_errno(call);
+    }
+    Handle file(fd);
+    if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+        ::flock(fd, LOCK_UN);
+        return Status{};
+    }
+    if (errno != EWOULDBLOCK && errno != EAGAIN) return from_errno(call + ": flock");
+    held = true;
+    char holder[32] = {};
+    ssize_t n = ::pread(fd, holder, sizeof holder - 1, 0);
+    if (n > 0) {
+        char* end = nullptr;
+        long parsed = std::strtol(holder, &end, 10);
+        if (end != holder && parsed > 0) pid = static_cast<std::int64_t>(parsed);
+    }
+    return Status{};
+}
+
+namespace internal {
+Status open_spare_handle(Handle& out) {
+    int fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return from_errno("reserve_fd: open /dev/null");
+    out = Handle(fd);
+    return Status{};
+}
+}  // namespace internal
+
 // ---- The single-owner lock ----
 
 // flock locks the open file description: the kernel drops it when the last descriptor of it closes, which happens
@@ -254,7 +529,9 @@ Status Lock::try_acquire(const std::string& path, Lock& out) {
         return refuse(Code::busy, 0, call + ": held" + (who.empty() ? std::string() : " by process " + who));
     }
     const std::string pid = std::to_string(::getpid()) + "\n";
-    if (::ftruncate(fd, 0) != 0 || ::pwrite(fd, pid.data(), pid.size(), 0) != static_cast<ssize_t>(pid.size())) {
+    if (::ftruncate(fd, 0) != 0) return from_errno(call + ": write the holder's process id");
+    if (::pwrite(fd, pid.data(), pid.size(), 0) != static_cast<ssize_t>(pid.size()) &&
+        errno != ENOSPC && errno != EDQUOT) {
         return from_errno(call + ": write the holder's process id");
     }
     out.release();
@@ -288,7 +565,7 @@ ExitStatus decode(int raw) {
     return status;
 }
 
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) || TARGET_OS_OSX
 // Closes every descriptor from `low` to `high` inclusive, in the child after fork (async-signal-safe calls only).
 void close_span(int low, int high, int open_max) {
     if (low > high) return;
@@ -359,42 +636,107 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         sources.emplace_back(copy);
     }
 
+    const bool has_limits =
+        options.limits.max_memory_bytes > 0 || options.limits.max_processes > 0 || options.limits.max_open_files > 0;
 #if defined(__APPLE__)
-    // posix_spawn with POSIX_SPAWN_CLOEXEC_DEFAULT: the child gets exactly the descriptors the file actions name.
-    posix_spawn_file_actions_t actions;
-    posix_spawnattr_t attributes;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawnattr_init(&attributes);
-    for (std::size_t i = 0; i < sources.size(); ++i) {
-        posix_spawn_file_actions_adddup2(&actions, static_cast<int>(sources[i].get()), options.handles[i].first);
+#if !TARGET_OS_OSX
+    if (has_limits) {
+        return refuse(Code::invalid, 0, call + ": resource limits are not available on this OS");
     }
-#if defined(CORE_SPAWN_ADDCHDIR)
-    if (!options.directory.empty()) CORE_SPAWN_ADDCHDIR(&actions, options.directory.c_str());
+    const bool use_posix_spawn = true;
 #else
-    if (!options.directory.empty()) {
+    const bool use_posix_spawn = options.limits.max_processes == 0 && options.limits.max_open_files == 0;
+#endif
+    if (use_posix_spawn) {
+        // posix_spawn with POSIX_SPAWN_CLOEXEC_DEFAULT: the child gets exactly the descriptors the file actions name.
+        posix_spawn_file_actions_t actions;
+        posix_spawnattr_t attributes;
+        int rc = posix_spawn_file_actions_init(&actions);
+        if (rc != 0) return refuse(code_for(rc), rc, call + ": posix_spawn_file_actions_init");
+        rc = posix_spawnattr_init(&attributes);
+        if (rc != 0) {
+            posix_spawn_file_actions_destroy(&actions);
+            return refuse(code_for(rc), rc, call + ": posix_spawnattr_init");
+        }
+        auto fail_spawn = [&](int err, const char* step) {
+            posix_spawn_file_actions_destroy(&actions);
+            posix_spawnattr_destroy(&attributes);
+            return refuse(code_for(err), err, call + ": " + step);
+        };
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            rc = posix_spawn_file_actions_adddup2(&actions, static_cast<int>(sources[i].get()), options.handles[i].first);
+            if (rc != 0) return fail_spawn(rc, "posix_spawn_file_actions_adddup2");
+        }
+#if defined(CORE_SPAWN_ADDCHDIR)
+        if (!options.directory.empty()) {
+            rc = CORE_SPAWN_ADDCHDIR(&actions, options.directory.c_str());
+            if (rc != 0) return fail_spawn(rc, "posix_spawn chdir");
+        }
+#else
+        if (!options.directory.empty()) return fail_spawn(ENOTSUP, "a working directory for the child is not available on this OS");
+#endif
+        sigset_t none, all;
+        sigemptyset(&none);
+        sigfillset(&all);
+        if ((rc = posix_spawnattr_setsigmask(&attributes, &none)) != 0) return fail_spawn(rc, "setsigmask");
+        if ((rc = posix_spawnattr_setsigdefault(&attributes, &all)) != 0) return fail_spawn(rc, "setsigdefault");
+        if ((rc = posix_spawnattr_setpgroup(&attributes, 0)) != 0) return fail_spawn(rc, "setpgroup");
+        if ((rc = posix_spawnattr_setflags(&attributes, static_cast<short>(POSIX_SPAWN_SETPGROUP |
+                                                                          POSIX_SPAWN_CLOEXEC_DEFAULT |
+                                                                          POSIX_SPAWN_SETSIGMASK |
+                                                                          POSIX_SPAWN_SETSIGDEF))) != 0) {
+            return fail_spawn(rc, "setflags");
+        }
+        pid_t pid = 0;
+        int err = posix_spawn(&pid, argv[0], &actions, &attributes, argv.data(), env);
         posix_spawn_file_actions_destroy(&actions);
         posix_spawnattr_destroy(&attributes);
-        return refuse(Code::invalid, 0, call + ": a working directory for the child is not available on this OS");
+        if (err != 0) return refuse(code_for(err), err, call);
+        out = Process();
+        out.pid_ = pid;
+        return Status{};
     }
 #endif
-    sigset_t none, all;
-    sigemptyset(&none);
-    sigfillset(&all);
-    posix_spawnattr_setsigmask(&attributes, &none);
-    posix_spawnattr_setsigdefault(&attributes, &all);
-    posix_spawnattr_setpgroup(&attributes, 0);
-    posix_spawnattr_setflags(&attributes, static_cast<short>(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT |
-                                                             POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF));
-    pid_t pid = 0;
-    int err = posix_spawn(&pid, argv[0], &actions, &attributes, argv.data(), env);
-    posix_spawn_file_actions_destroy(&actions);
-    posix_spawnattr_destroy(&attributes);
-    if (err != 0) return refuse(code_for(err), err, call);
-#else
-    // fork and exec. The child reports a failure before exec (or exec's own) over a close-on-exec pipe: the parent
-    // reads nothing when exec succeeded, or the child's errno.
+#if !defined(__APPLE__) || TARGET_OS_OSX
+    // Compute clamped rlimits before fork so the child calls only async-signal-safe setrlimit().
+    struct ClampedLimit {
+        bool set = false;
+        struct rlimit rl{};
+    };
+    auto clamp_lim = [&](int res, std::uint64_t val, ClampedLimit& dst) -> Status {
+        if (val == 0) return Status{};
+        struct rlimit cur{};
+        if (::getrlimit(res, &cur) != 0) return from_errno(call + ": getrlimit");
+        rlim_t want = static_cast<rlim_t>(val);
+        if (static_cast<std::uint64_t>(want) != val) want = cur.rlim_max;
+        if (cur.rlim_max != RLIM_INFINITY && want > cur.rlim_max) want = cur.rlim_max;
+        dst.set = true;
+        dst.rl.rlim_cur = want;
+        dst.rl.rlim_max = want;
+        return Status{};
+    };
+    ClampedLimit lim_mem, lim_proc, lim_nofile;
+    (void)has_limits;
+    (void)lim_mem;
+#if !defined(__APPLE__) && defined(RLIMIT_AS)
+    if (Status ls = clamp_lim(RLIMIT_AS, options.limits.max_memory_bytes, lim_mem); !ls.ok()) return ls;
+#endif
+#ifdef RLIMIT_NPROC
+    if (Status ls = clamp_lim(RLIMIT_NPROC, options.limits.max_processes, lim_proc); !ls.ok()) return ls;
+#endif
+#ifdef RLIMIT_NOFILE
+    if (Status ls = clamp_lim(RLIMIT_NOFILE, options.limits.max_open_files, lim_nofile); !ls.ok()) return ls;
+#endif
+    (void)has_limits;
+
+    // fork and exec. The child reports a failure before exec (or exec's own) over a close-on-exec pipe.
     int report[2];
+#if defined(__APPLE__)
+    if (::pipe(report) != 0) return from_errno(call + ": pipe");
+    set_cloexec(report[0]);
+#else
     if (::pipe2(report, O_CLOEXEC) != 0) return from_errno(call + ": pipe");
+#endif
     Handle report_read(report[0]);
     int report_fd = ::fcntl(report[1], F_DUPFD_CLOEXEC, max_target + 1);
     int pipe_err = errno;
@@ -406,6 +748,11 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
                            limit.rlim_cur < static_cast<rlim_t>(INT_MAX)
                        ? static_cast<int>(limit.rlim_cur)
                        : 65536;
+    open_max = std::max(open_max, 4096);
+#if defined(F_MAXFD)
+    int max_fd = ::fcntl(0, F_MAXFD);
+    if (max_fd >= open_max && max_fd < INT_MAX) open_max = max_fd + 1;
+#endif
     std::vector<int> targets, froms;
     for (std::size_t i = 0; i < sources.size(); ++i) {
         targets.push_back(options.handles[i].first);
@@ -413,9 +760,6 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
     }
     const char* directory = options.directory.empty() ? nullptr : options.directory.c_str();
 
-    // Every signal is blocked across fork, so none runs the parent's handler in the child before exec; the child sets
-    // every disposition to its default (as the Apple path's POSIX_SPAWN_SETSIGDEF does) and only then unblocks.
-    // The last signal number: realtime signals run past NSIG on some systems (FreeBSD's NSIG is 32).
     int last_signal = NSIG - 1;
 #if defined(SIGRTMAX)
     last_signal = std::max(last_signal, static_cast<int>(SIGRTMAX));
@@ -443,11 +787,20 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         close_span(max_target + 1, report_fd - 1, open_max);
         close_span(report_fd + 1, INT_MAX, open_max);
         if (directory != nullptr && ::chdir(directory) != 0) child_fail(report_fd, errno);
+#if !defined(__APPLE__) && defined(RLIMIT_AS)
+        if (lim_mem.set && ::setrlimit(RLIMIT_AS, &lim_mem.rl) != 0) child_fail(report_fd, errno);
+#endif
+#ifdef RLIMIT_NPROC
+        if (lim_proc.set && ::setrlimit(RLIMIT_NPROC, &lim_proc.rl) != 0) child_fail(report_fd, errno);
+#endif
+#ifdef RLIMIT_NOFILE
+        if (lim_nofile.set && ::setrlimit(RLIMIT_NOFILE, &lim_nofile.rl) != 0) child_fail(report_fd, errno);
+#endif
         struct sigaction defaults;
         std::memset(&defaults, 0, sizeof defaults);
         defaults.sa_handler = SIG_DFL;
         sigemptyset(&defaults.sa_mask);
-        for (int sig = 1; sig <= last_signal; ++sig) ::sigaction(sig, &defaults, nullptr);  // SIGKILL, SIGSTOP refuse
+        for (int sig = 1; sig <= last_signal; ++sig) ::sigaction(sig, &defaults, nullptr);
         sigset_t none;
         sigemptyset(&none);
         ::sigprocmask(SIG_SETMASK, &none, nullptr);
@@ -455,7 +808,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         child_fail(report_fd, errno);
     }
     ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
-    ::setpgid(pid, pid);  // also from the parent, so the group exists before spawn returns
+    ::setpgid(pid, pid);
     report_write.reset();
     int child_err = 0;
     ssize_t n;
@@ -467,10 +820,12 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         }
         return refuse(code_for(child_err), child_err, call);
     }
-#endif
     out = Process();
     out.pid_ = pid;
     return Status{};
+#else
+    return refuse(Code::invalid, 0, call);
+#endif
 }
 
 Process::Process(Process&& other) noexcept : pid_(other.pid_), reaped_(other.reaped_) { other.pid_ = 0; }
@@ -584,9 +939,16 @@ Status self_path(std::string& out) {
     return Status{};
 #else
     char path[PATH_MAX];
-    ssize_t n = ::readlink("/proc/self/exe", path, sizeof path - 1);
+    ssize_t n = ::readlink("/proc/self/exe", path, sizeof path);
     if (n < 0) return from_errno("self_path: readlink /proc/self/exe");
-    out.assign(path, static_cast<std::size_t>(n));
+    if (static_cast<std::size_t>(n) >= sizeof path) return refuse(Code::too_long, 0, "self_path: executable path truncated");
+    std::string exe(path, static_cast<std::size_t>(n));
+    static const std::string kDeleted = " (deleted)";
+    if (exe.size() > kDeleted.size() &&
+        exe.compare(exe.size() - kDeleted.size(), kDeleted.size(), kDeleted) == 0) {
+        return refuse(Code::not_found, 0, "self_path: executable was unlinked (" + exe + ")");
+    }
+    out = std::move(exe);
     return Status{};
 #endif
 }
@@ -594,6 +956,34 @@ Status self_path(std::string& out) {
 native_handle standard_handle(int which) {
     return which >= 0 && which <= 2 && ::fcntl(which, F_GETFD) != -1 ? which : invalid_handle;
 }
+
+bool environment_value(const std::string& name, std::string& value) {
+    value.clear();
+    if (name.empty() || has_nul(name) || name.find('=') != std::string::npos) return false;
+    char** env = process_environment();
+    if (env == nullptr) return false;
+    const std::size_t n = name.size();
+    for (char** p = env; *p != nullptr; ++p) {
+        if (std::strncmp(*p, name.c_str(), n) == 0 && (*p)[n] == '=') {
+            value = *p + n + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> environment_entries() {
+    std::vector<std::string> out;
+    char** env = process_environment();
+    if (env == nullptr) return out;
+    for (char** p = env; *p != nullptr; ++p) {
+        const char* eq = std::strchr(*p, '=');
+        if (eq != nullptr && eq != *p) out.emplace_back(*p);
+    }
+    return out;
+}
+
+std::int64_t process_group_id() { return static_cast<std::int64_t>(::getpgrp()); }
 
 // ---- Local connections ----
 
@@ -754,6 +1144,7 @@ Status write_all(const Handle& connection, const void* data, std::size_t size) {
             if (errno == EINTR) continue;
             return from_errno("write");
         }
+        if (n == 0) return refuse(Code::closed, 0, "write: zero progress");
         done += static_cast<std::size_t>(n);
     }
     return Status{};
@@ -768,8 +1159,74 @@ Status read_some(const Handle& connection, void* data, std::size_t capacity, std
             got = static_cast<std::size_t>(n);
             return Status{};
         }
-        if (errno == ECONNRESET) return Status{};  // the other end is gone: as a close
         if (errno != EINTR) return from_errno("read");
+    }
+}
+
+Status write_all_timeout(const Handle& connection, const void* data, std::size_t size, int timeout_ms) {
+    if (timeout_ms < 0) return write_all(connection, data, size);
+    const int fd = static_cast<int>(connection.get());
+    const char* bytes = static_cast<const char*>(data);
+    std::size_t done = 0;
+    const auto start = std::chrono::steady_clock::now();
+    while (done < size) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        const int rem = timeout_ms == 0 ? 0 : static_cast<int>(std::max<std::int64_t>(0, timeout_ms - elapsed));
+        struct pollfd pfd{fd, POLLOUT, 0};
+        int pr = ::poll(&pfd, 1, rem);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return from_errno("write: poll");
+        }
+        if (pr == 0) return refuse(Code::busy, EAGAIN, "write: timed out");
+        if ((pfd.revents & (POLLERR | POLLNVAL)) != 0 && (pfd.revents & POLLOUT) == 0) {
+            return refuse(Code::closed, EPIPE, "write: connection error");
+        }
+        ssize_t n = ::send(fd, bytes + done, size - done, send_flags | MSG_DONTWAIT);
+        if (n < 0 && errno == ENOTSOCK) n = ::write(fd, bytes + done, size - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                if (timeout_ms == 0 || elapsed >= timeout_ms) return refuse(Code::busy, errno, "write: timed out");
+                continue;
+            }
+            return from_errno("write");
+        }
+        if (n == 0) return refuse(Code::closed, 0, "write: zero progress");
+        done += static_cast<std::size_t>(n);
+    }
+    return Status{};
+}
+
+Status read_some_timeout(const Handle& connection, void* data, std::size_t capacity, int timeout_ms, std::size_t& got) {
+    if (timeout_ms < 0) return read_some(connection, data, capacity, got);
+    got = 0;
+    const int fd = static_cast<int>(connection.get());
+    const auto start = std::chrono::steady_clock::now();
+    for (;;) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - start).count();
+        const int rem = timeout_ms == 0 ? 0 : static_cast<int>(std::max<std::int64_t>(0, timeout_ms - elapsed));
+        struct pollfd pfd{fd, POLLIN, 0};
+        int pr = ::poll(&pfd, 1, rem);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return from_errno("read: poll");
+        }
+        if (pr == 0) return refuse(Code::busy, EAGAIN, "read: timed out");
+        ssize_t n = ::recv(fd, data, capacity, MSG_DONTWAIT);
+        if (n < 0 && errno == ENOTSOCK) n = ::read(fd, data, capacity);
+        if (n >= 0) {
+            got = static_cast<std::size_t>(n);
+            return Status{};
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            if (timeout_ms == 0 || elapsed >= timeout_ms) return refuse(Code::busy, errno, "read: timed out");
+            continue;
+        }
+        return from_errno("read");
     }
 }
 
@@ -836,10 +1293,12 @@ Status recv_handle(const Handle& connection, Handle& out) {
     std::vector<Handle> received;
     for (cmsghdr* h = CMSG_FIRSTHDR(&message); h != nullptr; h = CMSG_NXTHDR(&message, h)) {
         if (h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) continue;
+        if (h->cmsg_len < CMSG_LEN(0)) continue;
         std::size_t count = (h->cmsg_len - CMSG_LEN(0)) / sizeof(int);
         for (std::size_t i = 0; i < count; ++i) {
-            int fd;
+            int fd = -1;
             std::memcpy(&fd, CMSG_DATA(h) + i * sizeof(int), sizeof fd);
+            if (fd < 0) continue;
             set_cloexec(fd);
             received.emplace_back(fd);
         }

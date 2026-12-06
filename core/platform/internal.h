@@ -21,5 +21,6 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
 
 // The name of the temporary file durable_replace writes for `path`.
 std::string temp_path(const std::string& path);
+Status open_spare_handle(Handle& out);
 
 }  // namespace nexus::core::platform::internal
