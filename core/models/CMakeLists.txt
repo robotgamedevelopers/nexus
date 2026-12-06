@@ -160,3 +160,17 @@ foreach(seed 1 2 3)
 endforeach()
 core_tlc(core_tlc_supervisor_trace_faulty CoreSupervisorTrace CoreSupervisorTrace.cfg invariant PROPERTY Matches
          WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED 1 STEPS 1 FAULTY earlygood)
+
+# L9: Minimal bare-metal rescue view (RescueView.tla).
+core_tlc(core_tlc_rescue RescueView RescueView.cfg pass)
+core_tlc(core_tlc_rescue_chordleak RescueView witnesses/WRescueChordLeak.cfg invariant PROPERTY ChordNeverLeaks)
+core_tlc(core_tlc_rescue_scrolloverflow RescueView witnesses/WRescueScrollOverflow.cfg invariant PROPERTY ScrollbackBounded)
+core_tlc(core_tlc_rescue_oscunbounded RescueView witnesses/WRescueOscUnbounded.cfg invariant PROPERTY OscBounded)
+core_tlc(core_tlc_rescue_cursoroob RescueView witnesses/WRescueCursorOob.cfg invariant PROPERTY CursorInBounds)
+core_tlc(core_tlc_rescue_stuckactive RescueView witnesses/WRescueStuckActive.cfg temporal PROPERTY CanRecover)
+foreach(seed 1 2 3)
+    core_tlc(core_tlc_rescue_trace_${seed} RescueViewTrace RescueViewTrace.cfg pass
+             WALK core_rescue_walk DATA RescueViewTraceData SEED ${seed} STEPS 200)
+endforeach()
+core_tlc(core_tlc_rescue_trace_faulty RescueViewTrace RescueViewTrace.cfg deadlock
+         WALK core_rescue_walk DATA RescueViewTraceData SEED 1 STEPS 1 FAULTY earlyreturn)

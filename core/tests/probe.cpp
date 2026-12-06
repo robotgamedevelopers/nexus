@@ -10,6 +10,7 @@
 #include "link/link.h"
 #include "platform/platform.h"
 #include "record/record.h"
+#include "rescue/rescue.h"
 #include "supervisor/adapters.h"
 #include "supervisor/supervisor.h"
 
@@ -74,6 +75,12 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::valid_build_id),
         reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::default_verifier),
         reinterpret_cast<std::uintptr_t>(&nexus::core::supervisor::place_package),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::resolve_rgb),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::compute_layout),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::banner_from_snapshot),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::format_banner_lines),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::render_frame),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::rescue::encode_key),
     };
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
@@ -89,8 +96,12 @@ int main(int argc, char**) {
         nexus::core::supervisor::CoreHeldHostAdapter held_host(mgr);
         nexus::core::supervisor::InterfaceAppPeer peer({}, {});
         nexus::core::supervisor::Supervisor sup(".", rec_store, held_host, peer, nexus::core::boot::system_clock());
-        sup.start(); sup.step(); sup.on_frame_tick(); sup.snapshot();
+        sup.start(); sup.step(); sup.on_frame_tick(); auto snap = sup.snapshot();
+        nexus::core::rescue::RescueSession rs; (void)rs.init(80, 24); rs.sync_supervisor(snap);
+        std::vector<std::uint8_t> px(640u * 400u * 4u, 0);
+        nexus::core::rescue::RenderTarget rt{px.data(), 640, 400, 640 * 4u, 1, nexus::core::rescue::RenderTarget::PixelFormat::bgra8};
+        (void)rs.render(rt);
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
-    return present == 53 ? 0 : 1;
+    return present == 59 ? 0 : 1;
 }

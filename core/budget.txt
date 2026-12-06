@@ -10,3 +10,4 @@ link 1500
 held 600
 interface 650
 supervisor 2000
+rescue 900

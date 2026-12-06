@@ -27,11 +27,18 @@ endif()
 option(NEXUS_CORE_TESTS "Build and register core's unit and functional tests" ${tests_default})
 option(NEXUS_CORE_MODELS "Register core's TLA+ model checks (needs java and TLA2TOOLS_JAR)" OFF)
 option(NEXUS_TLC_UNCAPPED "No ctest TIMEOUT on a model check (the nightly)" OFF)
+option(NEXUS_CORE_FUZZER "Build core LibFuzzer targets" OFF)
 
 if(MSVC)
     set(core_warnings /W4 /WX /permissive- /utf-8)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(core_rescue_warnings ${core_warnings} -Wswitch-enum)
+    else()
+        set(core_rescue_warnings ${core_warnings} /w44061 /w44062)
+    endif()
 else()
     set(core_warnings -Wall -Wextra -Wpedantic -Werror)
+    set(core_rescue_warnings ${core_warnings} -Wswitch-enum)
 endif()
 
 # ---- Layer 1: platform ----
@@ -141,18 +148,45 @@ target_link_libraries(nexus_core_supervisor PUBLIC
     nexus_core_link)
 target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 
+# ---- Vendored 8x16 VGA font table (MIT u_vga16 + box/block bitmaps) for Layer 9 ----
+
+add_library(nexus_core_rescue_font STATIC
+    vendor/rescue_font/rescue_font.h
+    vendor/rescue_font/rescue_font.c)
+target_include_directories(nexus_core_rescue_font PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(nexus_core_rescue_font PRIVATE /W2)
+else()
+    target_compile_options(nexus_core_rescue_font PRIVATE -Wall -Wextra)
+endif()
+
+# ---- Layer 9: minimal bare-metal rescue view (VT parser, cell grid, banner, 8x16 rasterizer) ----
+
+add_library(nexus_core_rescue STATIC
+    rescue/rescue.h
+    rescue/grid.cpp
+    rescue/vt.cpp
+    rescue/render.cpp)
+target_link_libraries(nexus_core_rescue PUBLIC
+    nexus_core_platform
+    nexus_core_interface
+    nexus_core_supervisor
+    nexus_core_rescue_font)
+target_compile_options(nexus_core_rescue PRIVATE ${core_rescue_warnings})
+
 # Check every library core links. Anything forbidden (including Prax) fails the build.
 include(cmake/core_inputs.cmake)
 foreach(tgt
         nexus_core_platform nexus_core_boot nexus_core_record
         nexus_core_bearssl nexus_core_crypto nexus_core_link
-        nexus_core_held nexus_core_schema nexus_core_interface nexus_core_supervisor)
+        nexus_core_held nexus_core_schema nexus_core_interface nexus_core_supervisor
+        nexus_core_rescue_font nexus_core_rescue)
     core_check_link_libraries(${tgt})
 endforeach()
 
-# The probe: calls every layer L1-L7 of core.
+# The probe: calls every layer L1-L7 and L9 of core.
 add_executable(nexus_core_probe tests/probe.cpp)
-target_link_libraries(nexus_core_probe PRIVATE nexus_core_supervisor)
+target_link_libraries(nexus_core_probe PRIVATE nexus_core_supervisor nexus_core_rescue)
 target_compile_options(nexus_core_probe PRIVATE ${core_warnings})
 core_add_inputs_check(nexus_core_probe)
 

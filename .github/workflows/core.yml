@@ -93,7 +93,7 @@ jobs:
               'nexus_core_platform.lib', 'nexus_core_boot.lib', 'nexus_core_record.lib',
               'nexus_core_bearssl.lib', 'nexus_core_crypto.lib', 'nexus_core_link.lib',
               'nexus_core_held.lib', 'nexus_core_schema.lib', 'nexus_core_interface.lib',
-              'nexus_core_supervisor.lib', 'nexus_core_probe.exe')) {
+              'nexus_core_supervisor.lib', 'nexus_core_rescue_font.lib', 'nexus_core_rescue.lib', 'nexus_core_probe.exe')) {
             if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
           }
           "CORE_BUILD=$dir" >> $env:GITHUB_ENV

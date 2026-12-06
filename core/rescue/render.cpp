@@ -1,0 +1,300 @@
+#include "rescue/rescue.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "vendor/rescue_font/rescue_font.h"
+
+namespace nexus::core::rescue {
+
+namespace {
+
+constexpr std::uint32_t kDefaultFg = 0xE6EDF3u, kDefaultBg = 0x0D1117u;
+constexpr std::uint32_t kBanFg0 = 0xFFF5F5u, kBanBg0 = 0x6E1B24u, kBanFg1 = 0xFFE3B8u, kBanBg1 = 0x3D151Au;
+constexpr std::uint32_t kAnsi16[16] = {
+    0x1C2128u, 0xF47067u, 0x57AB5Au, 0xC69026u, 0x539BF5u, 0xB083F0u, 0x39C5CFu, 0xACBAC7u,
+    0x636E7Bu, 0xFF938Au, 0x6BC46Du, 0xE3B341u, 0x6CB6FFu, 0xDCBDFEu, 0x56D4DDu, 0xFFFFFFu,
+};
+struct KeySymEntry { std::uint32_t sym; KeyCode code; };
+constexpr KeySymEntry kKeySyms[] = {
+    {10, KeyCode::enter}, {13, KeyCode::enter}, {0xFF0Du, KeyCode::enter}, {9, KeyCode::tab}, {0xFF09u, KeyCode::tab},
+    {8, KeyCode::backspace}, {127, KeyCode::backspace}, {0xFF08u, KeyCode::backspace}, {27, KeyCode::escape}, {0xFF1Bu, KeyCode::escape},
+    {0xFF51u, KeyCode::left}, {0xFF52u, KeyCode::up}, {0xFF53u, KeyCode::right}, {0xFF54u, KeyCode::down},
+    {0xFF50u, KeyCode::home}, {0xFF57u, KeyCode::end}, {0xFF55u, KeyCode::page_up}, {0xFF56u, KeyCode::page_down},
+    {0xFF63u, KeyCode::ins}, {0xFFFFu, KeyCode::del}, {0xFFBEu, KeyCode::f1}, {0xFFBFu, KeyCode::f2},
+    {0xFFC0u, KeyCode::f3}, {0xFFC1u, KeyCode::f4}, {0xFFC2u, KeyCode::f5}, {0xFFC3u, KeyCode::f6},
+    {0xFFC4u, KeyCode::f7}, {0xFFC5u, KeyCode::f8}, {0xFFC6u, KeyCode::f9}, {0xFFC7u, KeyCode::f10}, {0xFFC8u, KeyCode::f11}, {0xFFC9u, KeyCode::f12},
+};
+struct KeySeqEntry { KeyCode code; char kind; char letter; const char* num; };
+constexpr KeySeqEntry kKeySeqs[] = {
+    {KeyCode::up, 'L', 'A', nullptr}, {KeyCode::down, 'L', 'B', nullptr}, {KeyCode::right, 'L', 'C', nullptr}, {KeyCode::left, 'L', 'D', nullptr},
+    {KeyCode::home, 'L', 'H', nullptr}, {KeyCode::end, 'L', 'F', nullptr}, {KeyCode::f1, 'L', 'P', nullptr}, {KeyCode::f2, 'L', 'Q', nullptr},
+    {KeyCode::f3, 'L', 'R', nullptr}, {KeyCode::f4, 'L', 'S', nullptr}, {KeyCode::ins, '~', 0, "2"}, {KeyCode::del, '~', 0, "3"},
+    {KeyCode::page_up, '~', 0, "5"}, {KeyCode::page_down, '~', 0, "6"}, {KeyCode::f5, '~', 0, "15"}, {KeyCode::f6, '~', 0, "17"},
+    {KeyCode::f7, '~', 0, "18"}, {KeyCode::f8, '~', 0, "19"}, {KeyCode::f9, '~', 0, "20"}, {KeyCode::f10, '~', 0, "21"},
+    {KeyCode::f11, '~', 0, "23"}, {KeyCode::f12, '~', 0, "24"},
+};
+
+void copy_cstr(char* dst, std::size_t cap, const char* src) noexcept {
+    if (cap == 0) return;
+    std::size_t n = src ? std::min(std::strlen(src), cap - 1) : 0;
+    if (n > 0) std::memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+const char* phase_label(nexus::core::supervisor::Phase p) noexcept {
+    using P = nexus::core::supervisor::Phase;
+    switch (p) {
+    case P::stopped: return "stopped"; case P::running: return "running"; case P::checking: return "checking";
+    case P::ready_to_switch: return "ready_to_switch"; case P::probation: return "probation";
+    case P::rollback_pending: return "rollback_pending"; case P::restarting_last_good: return "restarting_last_good"; case P::rescue: return "rescue";
+    }
+    return "unknown";
+}
+
+void write_px(std::uint8_t* p, RenderTarget::PixelFormat fmt, std::uint32_t rgb) noexcept {
+    std::uint8_t r = static_cast<std::uint8_t>(rgb >> 16u), g = static_cast<std::uint8_t>(rgb >> 8u), b = static_cast<std::uint8_t>(rgb);
+    switch (fmt) {
+    case RenderTarget::PixelFormat::rgba8: p[0] = r; p[1] = g; p[2] = b; p[3] = 0xFFu; break;
+    case RenderTarget::PixelFormat::bgra8: p[0] = b; p[1] = g; p[2] = r; p[3] = 0xFFu; break;
+    }
+}
+
+void blit_cell(const RenderTarget& t, std::uint16_t px, std::uint16_t py, std::uint8_t sc,
+               std::uint32_t cp, std::uint32_t fg, std::uint32_t bg, std::uint8_t attrs) noexcept {
+    const std::uint8_t* g = nexus_rescue_glyph_8x16(cp);
+    if ((attrs & attr::inverse) != 0) std::swap(fg, bg);
+    if ((attrs & attr::dim) != 0) fg = (((fg >> 16u) & 0xFFu) * 2u / 3u) << 16u | (((fg >> 8u) & 0xFFu) * 2u / 3u) << 8u | ((fg & 0xFFu) * 2u / 3u);
+    for (std::uint32_t gy = 0; gy < NEXUS_RESCUE_FONT_HEIGHT; ++gy) {
+        std::uint8_t bits = ((attrs & attr::underline) != 0 && gy == NEXUS_RESCUE_FONT_HEIGHT - 1u) ? 0xFFu : g[gy];
+        for (std::uint32_t sy = 0; sy < sc; ++sy) {
+            std::uint32_t y = py + gy * sc + sy;
+            if (y >= t.height_px) break;
+            std::uint8_t* row = t.pixels + static_cast<std::size_t>(y) * t.stride_bytes;
+            for (std::uint32_t gx = 0; gx < NEXUS_RESCUE_FONT_WIDTH; ++gx) {
+                bool on = (bits & (0x80u >> gx)) != 0 || ((attrs & attr::bold) != 0 && gx > 0 && (bits & (0x80u >> (gx - 1u))) != 0);
+                for (std::uint32_t sx = 0; sx < sc; ++sx)
+                    if (std::uint32_t x = px + gx * sc + sx; x < t.width_px) write_px(row + static_cast<std::size_t>(x) * 4u, t.format, on ? fg : bg);
+            }
+        }
+    }
+}
+
+bool append_bytes(std::uint8_t* out, std::size_t cap, std::size_t& pos, const void* src, std::size_t len) noexcept {
+    if (!out || pos + len > cap) return false;
+    std::memcpy(out + pos, src, len); pos += len; return true;
+}
+
+std::uint8_t xterm_mod(std::uint32_t mods) noexcept {
+    using namespace nexus::core::interface::mod;
+    return static_cast<std::uint8_t>(1u + ((mods & shift) ? 1u : 0u) + ((mods & alt) ? 2u : 0u) + ((mods & control) ? 4u : 0u));
+}
+
+KeyCode map_keysym(std::uint32_t sym) noexcept { for (const auto& e : kKeySyms) if (e.sym == sym) return e.code; return KeyCode::unknown; }
+
+} // namespace
+
+std::uint32_t resolve_rgb(const Color& c, bool is_fg) noexcept {
+    switch (c.kind) {
+    case Color::Kind::default_fg: case Color::Kind::default_bg: return is_fg ? kDefaultFg : kDefaultBg;
+    case Color::Kind::rgb: return (std::uint32_t(c.r) << 16u) | (std::uint32_t(c.g) << 8u) | c.b;
+    case Color::Kind::indexed:
+        if (c.index < 16u) return kAnsi16[c.index];
+        if (c.index < 232u) {
+            static constexpr std::uint8_t kCube[6] = {0, 95, 135, 175, 215, 255};
+            std::uint8_t i = static_cast<std::uint8_t>(c.index - 16u);
+            return (std::uint32_t(kCube[i / 36u]) << 16u) | (std::uint32_t(kCube[(i / 6u) % 6u]) << 8u) | kCube[i % 6u];
+        }
+        std::uint32_t v = 8u + (c.index - 232u) * 10u; return (v << 16u) | (v << 8u) | v;
+    }
+    return is_fg ? kDefaultFg : kDefaultBg;
+}
+
+FrameLayout compute_layout(std::uint32_t width_px, std::uint32_t height_px, std::uint8_t scale) noexcept {
+    std::uint8_t sc = scale < 1 ? 1 : (scale > 4 ? 4 : scale);
+    std::uint16_t cw = static_cast<std::uint16_t>(NEXUS_RESCUE_FONT_WIDTH * sc), ch = static_cast<std::uint16_t>(NEXUS_RESCUE_FONT_HEIGHT * sc);
+    std::uint16_t tc = static_cast<std::uint16_t>(std::min<std::uint32_t>(width_px / cw, kMaxCols));
+    std::uint16_t tr = static_cast<std::uint16_t>(std::min<std::uint32_t>(height_px / ch, kMaxRows));
+    std::uint16_t br = tr > kBannerRows ? kBannerRows : tr;
+    return {sc, cw, ch, tc, tr, br, static_cast<std::uint16_t>(tr - br)};
+}
+
+BannerInfo banner_from_snapshot(const nexus::core::supervisor::StatusSnapshot& snap, std::uint32_t restart_budget) noexcept {
+    BannerInfo b{snap.phase, static_cast<std::uint32_t>(snap.lg_crashes_in_window), restart_budget, static_cast<std::uint32_t>(snap.shun_count),
+                 snap.last_good.empty(), snap.phase == nexus::core::supervisor::Phase::rescue && !snap.last_good.empty(), {}, {}, {}, "Ctrl+Alt+Shift+Esc"};
+    copy_cstr(b.reason, sizeof(b.reason), snap.rescue_reason.empty() ? phase_label(snap.phase) : snap.rescue_reason.c_str());
+    copy_cstr(b.active_build, sizeof(b.active_build), !snap.rescue_build.empty() ? snap.rescue_build.c_str() : (!snap.candidate.empty() ? snap.candidate.c_str() : "none"));
+    copy_cstr(b.last_good_build, sizeof(b.last_good_build), snap.last_good.empty() ? "none" : snap.last_good.c_str());
+    return b;
+}
+
+void format_banner_lines(const BannerInfo& info, std::uint16_t cols, char (&l0)[kMaxCols + 1], char (&l1)[kMaxCols + 1]) noexcept {
+    const char* act = info.active_build[0] ? info.active_build : "none", *lg = info.last_good_build[0] ? info.last_good_build : "none";
+    const char* rsn = info.reason[0] ? info.reason : phase_label(info.phase), *tag = info.no_good_build ? "NO-GOOD-BUILD" : (info.crash_loop ? "CRASH-LOOP" : "MANUAL");
+    std::snprintf(l0, sizeof(l0), "RESCUE [%s|%s] build:%s crashes:%u/%u shun:%u", phase_label(info.phase), tag, act, info.crash_count, info.restart_budget, info.shun_count);
+    std::snprintf(l1, sizeof(l1), "reason:%s | last-good:%s | cmds: status logs rollback last-good | %s", rsn, lg, info.chord_hint[0] ? info.chord_hint : "Ctrl+Alt+Shift+Esc");
+    std::uint16_t lim = cols <= kMaxCols ? cols : kMaxCols;
+    for (char* b : {l0, l1}) { std::size_t n = std::strlen(b); if (n < lim) std::memset(b + n, ' ', lim - n); b[lim] = '\0'; }
+}
+
+Status render_frame(const Grid& grid, const BannerInfo& banner, const RenderTarget& target, bool show_cursor) noexcept {
+    if (!target.pixels || target.width_px == 0 || target.height_px == 0) return {Code::invalid, 0, "render_frame: null target"};
+    if (target.stride_bytes < target.width_px * 4u) return {Code::invalid, 0, "render_frame: bad stride"};
+    FrameLayout ly = compute_layout(target.width_px, target.height_px, target.scale);
+    if (ly.total_cols == 0 || ly.total_rows == 0) return {Code::invalid, 0, "render_frame: target below 1 cell"};
+    for (std::uint32_t y = 0; y < target.height_px; ++y)
+        for (std::uint32_t x = 0; x < target.width_px; ++x)
+            write_px(target.pixels + static_cast<std::size_t>(y) * target.stride_bytes + static_cast<std::size_t>(x) * 4u, target.format, kDefaultBg);
+    char l0[kMaxCols + 1]{}, l1[kMaxCols + 1]{};
+    format_banner_lines(banner, ly.total_cols, l0, l1);
+    for (std::uint16_t r = 0; r < ly.banner_rows; ++r) {
+        const char* s = (r == 0) ? l0 : l1;
+        for (std::uint16_t c = 0; c < ly.total_cols; ++c)
+            blit_cell(target, static_cast<std::uint16_t>(c * ly.cell_w_px), static_cast<std::uint16_t>(r * ly.cell_h_px),
+                      ly.scale, static_cast<std::uint8_t>(s[c]), r == 0 ? kBanFg0 : kBanFg1, r == 0 ? kBanBg0 : kBanBg1, r == 0 ? attr::bold : 0);
+    }
+    std::uint16_t dr = std::min(ly.pty_rows, grid.rows()), dc = std::min(ly.total_cols, grid.cols());
+    for (std::uint16_t r = 0; r < dr; ++r) {
+        const Cell* row = grid.view_row(r);
+        if (!row) continue;
+        std::uint16_t py = static_cast<std::uint16_t>((ly.banner_rows + r) * ly.cell_h_px);
+        for (std::uint16_t c = 0; c < dc; ++c) {
+            std::uint8_t a = row[c].attrs;
+            if (show_cursor && grid.cursor_visible() && grid.viewport_offset() == 0 && r == grid.cursor_row() && c == grid.cursor_col()) a ^= attr::inverse;
+            blit_cell(target, static_cast<std::uint16_t>(c * ly.cell_w_px), py, ly.scale, row[c].cp, resolve_rgb(row[c].fg, true), resolve_rgb(row[c].bg, false), a);
+        }
+    }
+    return {};
+}
+
+std::size_t encode_key(const KeyEvent& ev, std::uint8_t* out, std::size_t out_cap) noexcept {
+    if (!out || out_cap == 0) return 0;
+    using namespace nexus::core::interface::mod;
+    std::size_t pos = 0;
+    if (ev.code == KeyCode::enter || ev.code == KeyCode::tab || ev.code == KeyCode::escape) {
+        std::uint8_t ch = ev.code == KeyCode::enter ? '\r' : (ev.code == KeyCode::tab ? '\t' : 0x1Bu);
+        (void)append_bytes(out, out_cap, pos, &ch, 1); return pos;
+    }
+    if (ev.code == KeyCode::backspace) { std::uint8_t s[2] = {0x1Bu, 0x7Fu}; (void)append_bytes(out, out_cap, pos, (ev.modifiers & alt) ? s : s + 1, (ev.modifiers & alt) ? 2 : 1); return pos; }
+    for (const auto& k : kKeySeqs) {
+        if (k.code == ev.code) {
+            char buf[16]{}; std::uint8_t m = xterm_mod(ev.modifiers);
+            int n = (k.kind == '~') ? (m > 1 ? std::snprintf(buf, sizeof(buf), "\x1b[%s;%u~", k.num, m) : std::snprintf(buf, sizeof(buf), "\x1b[%s~", k.num))
+                                    : (m > 1 ? std::snprintf(buf, sizeof(buf), "\x1b[1;%u%c", m, k.letter) : std::snprintf(buf, sizeof(buf), "\x1b[%c", k.letter));
+            if (n > 0) (void)append_bytes(out, out_cap, pos, buf, static_cast<std::size_t>(n));
+            return pos;
+        }
+    }
+    if (ev.cp == 0 || ev.cp > 0x10FFFFu) return 0;
+    if ((ev.modifiers & alt) != 0) (void)append_bytes(out, out_cap, pos, "\x1b", 1);
+    if ((ev.modifiers & control) != 0 && ((ev.cp >= 'a' && ev.cp <= 'z') || (ev.cp >= '@' && ev.cp <= '_'))) {
+        std::uint8_t c = static_cast<std::uint8_t>(ev.cp >= 'a' ? ev.cp - 'a' + 1u : ev.cp - '@');
+        (void)append_bytes(out, out_cap, pos, &c, 1); return pos;
+    }
+    std::uint8_t u[4]{}; std::size_t n = 1;
+    if (ev.cp < 0x80u) u[0] = static_cast<std::uint8_t>(ev.cp);
+    else {
+        n = ev.cp < 0x800u ? 2u : (ev.cp < 0x10000u ? 3u : 4u);
+        for (std::size_t i = n; i-- > 1u;) u[i] = static_cast<std::uint8_t>(0x80u | ((ev.cp >> (6u * (n - 1u - i))) & 0x3Fu));
+        u[0] = static_cast<std::uint8_t>(((0xF0u << (4u - n)) & 0xFFu) | (ev.cp >> (6u * (n - 1u))));
+    }
+    (void)append_bytes(out, out_cap, pos, u, n);
+    return pos;
+}
+
+std::size_t encode_paste(const std::uint8_t* data, std::size_t len, bool bracketed, std::uint8_t* out, std::size_t out_cap) noexcept {
+    if (!out || out_cap == 0 || (!data && len > 0)) return 0;
+    std::size_t pos = 0;
+    if ((bracketed && !append_bytes(out, out_cap, pos, "\x1b[200~", 6)) ||
+        (len > 0 && !append_bytes(out, out_cap, pos, data, len)) ||
+        (bracketed && !append_bytes(out, out_cap, pos, "\x1b[201~", 6))) return 0;
+    return pos;
+}
+
+void RescueSession::emit(const char* action) const noexcept {
+    if (!obs_) return;
+    std::uint8_t osc = parser_.osc_overflow() ? 2u : (parser_.state() == VtState::osc_string || parser_.state() == VtState::osc_escape ? 1u : 0u);
+    obs_({action, active_, grid_.alt_active(), pty_open_, good_build_ready_, grid_.pending_wrap(), trigger_, grid_.scrollback_len(),
+          grid_.viewport_offset(), grid_.cursor_row(), grid_.cursor_col(), grid_.rows(), grid_.cols(), osc, parser_.osc_len()}, obs_user_);
+}
+
+Status RescueSession::init(std::uint16_t cols, std::uint16_t rows, std::uint16_t scrollback_cap, Observer obs, void* user) {
+    obs_ = obs; obs_user_ = user; active_ = pty_open_ = false; good_build_ready_ = true; trigger_ = Trigger::none;
+    fault_mode_ = 0; parser_.reset(); banner_ = BannerInfo{};
+    Status s = grid_.init(cols, rows, scrollback_cap);
+    if (!s.ok()) return s;
+    emit("Init"); return {};
+}
+
+void RescueSession::sync_supervisor(const nexus::core::supervisor::StatusSnapshot& snap, std::uint32_t restart_budget) noexcept {
+    banner_ = banner_from_snapshot(snap, restart_budget);
+    if (snap.phase == nexus::core::supervisor::Phase::rescue) {
+        active_ = pty_open_ = true; good_build_ready_ = false;
+        trigger_ = snap.last_good.empty() ? Trigger::no_good_build : Trigger::crash_loop;
+        emit(trigger_ == Trigger::no_good_build ? "ActivateNoGoodBuild" : "ActivateCrashLoop");
+    } else if ((snap.phase == nexus::core::supervisor::Phase::running || snap.phase == nexus::core::supervisor::Phase::probation) && !good_build_ready_) {
+        good_build_ready_ = true; emit("AppRecovered");
+    }
+}
+
+void RescueSession::activate_chord() noexcept { if (!active_) { active_ = pty_open_ = true; trigger_ = Trigger::chord; emit("ActivateByChord"); } }
+void RescueSession::mark_good_build_ready(bool ready) noexcept { good_build_ready_ = ready; if (ready) emit("AppRecovered"); }
+
+Status RescueSession::try_return_to_app() noexcept {
+    if (!active_) return {};
+    if (!good_build_ready_ && fault_mode_ != 1) return {Code::invalid, 0, "cannot return to app without good build"};
+    active_ = pty_open_ = false; trigger_ = Trigger::none; emit("RecoverToApp"); return {};
+}
+
+Status RescueSession::on_input(const nexus::core::interface::Input& input, const nexus::core::interface::RescueChord& chord,
+                               std::uint8_t* pty_out, std::size_t pty_cap, InputResult& result) noexcept {
+    result = InputResult{};
+    if (nexus::core::interface::is_rescue_chord(input, chord)) {
+        result.consumed = true;
+        if (input.kind != nexus::core::interface::InputKind::key_down || input.repeated) return {};
+        if (!active_) { activate_chord(); result.toggled = true; }
+        else if (good_build_ready_) { active_ = pty_open_ = false; trigger_ = Trigger::none; result.toggled = true; emit("ToggleCloseByChord"); }
+        return {};
+    }
+    if (!active_) return {};
+    result.consumed = true;
+    if (!pty_open_) return {Code::closed, 0, "rescue pty closed"};
+    using K = nexus::core::interface::InputKind;
+    switch (input.kind) {
+    case K::key_down: {
+        KeyCode kc = map_keysym(input.key_sym);
+        if ((input.modifiers & nexus::core::interface::mod::shift) != 0 && (kc == KeyCode::page_up || kc == KeyCode::page_down)) {
+            scroll_view(kc == KeyCode::page_up ? std::max<std::int32_t>(1, grid_.rows() / 2) : -std::max<std::int32_t>(1, grid_.rows() / 2));
+            return {};
+        }
+        result.bytes_written = encode_key({kc, input.modifiers, kc != KeyCode::unknown ? 0u : input.key_sym, input.repeated}, pty_out, pty_cap);
+        emit("RouteInput"); return {};
+    }
+    case K::text:
+        if (!input.text.empty() && pty_out && input.text.size() <= pty_cap) { std::memcpy(pty_out, input.text.data(), input.text.size()); result.bytes_written = input.text.size(); emit("RouteInput"); }
+        return {};
+    case K::scroll: if (std::int32_t d = static_cast<std::int32_t>(input.dy); d != 0) scroll_view(d); return {};
+    case K::key_up: case K::pointer_down: case K::pointer_up: case K::pointer_move: case K::pointer_cancel: case K::resize: case K::focus: return {};
+    }
+    return {};
+}
+
+void RescueSession::feed_pty(const std::uint8_t* data, std::size_t len) noexcept {
+    if (!data || len == 0) return;
+    bool wa = grid_.alt_active(), wov = parser_.osc_overflow();
+    std::uint16_t osb = grid_.scrollback_len();
+    VtState ost = parser_.state();
+    parser_.feed(grid_, data, len);
+    (void)wov;
+    if (grid_.alt_active() != wa) emit(grid_.alt_active() ? "EnterAlt" : "LeaveAlt");
+    else if ((ost == VtState::osc_string || ost == VtState::osc_escape) && parser_.state() == VtState::ground) emit("OscTerminate");
+    else if (ost == VtState::osc_string || parser_.state() == VtState::osc_string || parser_.state() == VtState::osc_escape) emit("OscChunk");
+    else if (grid_.scrollback_len() != osb || len > 0) emit("FeedPty");
+}
+
+Status RescueSession::resize(std::uint16_t c, std::uint16_t r) noexcept { Status s = grid_.resize(c, r); if (s.ok()) emit("Resize"); return s; }
+void RescueSession::scroll_view(std::int32_t delta) noexcept { grid_.scroll_view(delta); emit(delta >= 0 ? "ScrollViewUp" : "ScrollViewDown"); }
+Status RescueSession::render(const RenderTarget& target) const noexcept { return render_frame(grid_, banner_, target, active_); }
+
+} // namespace nexus::core::rescue
