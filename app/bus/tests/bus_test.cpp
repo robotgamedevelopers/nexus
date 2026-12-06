@@ -1,0 +1,495 @@
+#include "bus.h"
+
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace nexus::app::bus;
+
+int g_checks = 0;
+int g_failed = 0;
+
+void check(bool cond, const char* msg) {
+    ++g_checks;
+    if (!cond) {
+        ++g_failed;
+        std::fprintf(stderr, "CHECK FAILED: %s\n", msg);
+    }
+}
+
+class TestWakeSink final : public WakeSink {
+public:
+    WakeDeliveryOutcome::Kind next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    ReconcileProbe probe_result = ReconcileProbe::ConfirmedAccepted;
+    std::string fail_detail = "mock driver launch failed";
+    std::vector<WakeDeliveryRequest> delivered;
+
+    WakeDeliveryOutcome deliver(const WakeDeliveryRequest& req) override {
+        delivered.push_back(req);
+        if (next_kind == WakeDeliveryOutcome::Kind::FailedStart) {
+            return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::FailedStart, {}, fail_detail};
+        }
+        if (next_kind == WakeDeliveryOutcome::Kind::BusyRetryLater) {
+            return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::BusyRetryLater, {}, "driver busy"};
+        }
+        if (next_kind == WakeDeliveryOutcome::Kind::DispatchedPendingConfirm) {
+            return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::DispatchedPendingConfirm, {}, {}};
+        }
+        return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::AcceptedInTurn,
+                                   "vt-" + std::to_string(req.expected_attempt), {}};
+    }
+
+    ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+        return probe_result;
+    }
+};
+
+void test_addressing_and_sessions() {
+    std::printf("-- addressing_and_sessions\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+
+    const std::string guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
+    check(!bus.init_home("not-a-guid").ok, "bad server guid refused");
+    check(bus.init_home(guid, "000000000000000a").ok, "init_home succeeds");
+
+    // #1016 §2.4 uniqueness-by-construction name validation
+    check(!bus.add_ai("rowan.2").ok, "AI name ending in .<digits> refused");
+    check(!bus.add_ai(guid).ok, "AI name shaped like GUID refused");
+    check(bus.add_ai("emma", "studio", {"emma-code"}).ok, "add emma + emma-code");
+    check(bus.add_ai("rowan", "studio", {"rowan-code"}).ok, "add rowan + rowan-code");
+
+    std::uint64_t e1 = 0, e2 = 0, r1 = 0;
+    check(bus.open_session("emma", e1, "Core L3!!", "studio", true).ok, "open emma session 1");
+    check(bus.open_session("emma", e2, "second", "studio", true).ok, "open emma session 2");
+    check(bus.open_session("rowan", r1, "coord", "studio", false).ok, "open rowan session 1");
+
+    // Precedence & normalization (#1016 §2.1-2.2)
+    check(bus.set_session_slug(e1, "code").code == "address_taken", "slug 'code' refused against outside emma-code");
+    check(bus.set_session_slug(e1, "test.99").code == "bad_slug", "slug ending in .<digits> refused");
+
+    // Bare name reaches continuing session (e1); self-send refused, cross-session same-AI works
+    SendReceipt self = bus.send(SendRequest{e1, {}, "emma", "hi", "body", {}, {}});
+    check(!self.status.ok && self.status.code == "self_send", "direct self-send to same session refused");
+
+    SendReceipt cross_same = bus.send(SendRequest{e1, {}, "emma." + std::to_string(e2), "self-other", "cross session", {}, {}});
+    check(cross_same.status.ok && cross_same.target_session == e2, "cross-session same-AI delivery succeeds");
+
+    // nexus/ stripping + case-insensitive lookup + short slug lookup
+    SendReceipt prefixed = bus.send(SendRequest{r1, {}, "NEXUS/EMMA", "prefixed", "hello emma", {}, {}});
+    check(prefixed.status.ok && prefixed.target_session == e1, "nexus/emma routes to continuing e1");
+
+    SendReceipt by_slug = bus.send(SendRequest{r1, {}, "EMMA-CORE-L3", "by-slug", "hi slug", {}, {}});
+    check(by_slug.status.ok && by_slug.target_session == e1, "case-insensitive slug routing works");
+
+    // Permanent <server_guid>.<id> identity
+    const std::string perm_e2 = guid + "." + std::to_string(e2);
+    SendReceipt by_perm = bus.send(SendRequest{r1, {}, perm_e2, "by-guid", "hi permanent id", {}, {}});
+    check(by_perm.status.ok && by_perm.target_session == e2, "permanent <guid>.<id> routing works");
+
+    // Foreign nexus identity refused until v2-coordination
+    SendReceipt foreign = bus.send(SendRequest{r1, {}, "11111111-2222-7333-8444-555555555555.42", "x", "hi", {}, {}});
+    check(!foreign.status.ok && foreign.status.code == "cross_nexus_unsupported", "foreign GUID refused cleanly");
+
+    // Outside-session endpoint (<ai>-code) must NOT carry nexus/
+    SendReceipt bad_code = bus.send(SendRequest{e1, {}, "nexus/rowan-code", "x", "hi", {}, {}});
+    check(!bad_code.status.ok && bad_code.status.code == "outside_not_local", "nexus/<ai>-code refused");
+
+    std::string relayed_to;
+    bus.set_outside_relay_fn([&](const std::string& ep, const SendRequest&) {
+        relayed_to = ep;
+        return Status::Ok();
+    });
+    SendReceipt ok_code = bus.send(SendRequest{e1, {}, "rowan-code", "outside", "outside ping", {}, {}});
+    check(ok_code.status.ok && ok_code.outside_bridge && relayed_to == "rowan-code", "rowan-code routes to outside bridge");
+
+    // Reply strictly validates original sender identity
+    bus.dispatch_session(e2);
+    SendReceipt bad_reply = bus.send(SendRequest{e2, {}, "emma", "re", "wrong recipient", by_perm.message_id, {}});
+    check(!bad_reply.status.ok && bad_reply.status.code == "reply_target_mismatch", "reply target mismatch refused");
+    SendReceipt good_reply = bus.send(SendRequest{e2, {}, "rowan", "re", "good reply", by_perm.message_id, {}});
+    check(good_reply.status.ok, "reply to original sender succeeds");
+
+    // Archive continuing session e1 -> continuing advances to e2; untaken mail moves; archived short addr refused
+    check(bus.archive_session(e1).ok, "archive e1 succeeds");
+    SendReceipt after_arch_short = bus.send(SendRequest{r1, {}, "emma-core-l3", "s", "should fail", {}, {}});
+    check(!after_arch_short.status.ok && after_arch_short.status.code == "archived_short_address" &&
+          after_arch_short.status.message.find(guid + ".1") != std::string::npos,
+          "archived short address refused naming lastHolder and continuing session");
+
+    SendReceipt after_arch_perm = bus.send(SendRequest{r1, {}, guid + ".1", "id-fwd", "should forward to e2", {}, {}});
+    check(after_arch_perm.status.ok && after_arch_perm.target_session == e2, "archived permanent identity forwards to e2");
+    check(bus.delivery_status("rowan", prefixed.message_id).find("waiting") != std::string::npos,
+          "moved untaken message moved from e1 to e2");
+
+    // Lowercase bridge receive + upstream_id dedup + 7d drain window
+    SendReceipt upper_bridge = bus.receive_bridge(BridgeReceiveRequest{"nexus/Emma.2", "u-1", "rowan-code", "hi", "body", {}});
+    check(!upper_bridge.status.ok && upper_bridge.status.code == "bad_bridge_stream", "uppercase bridge stream refused");
+    SendReceipt br1 = bus.receive_bridge(BridgeReceiveRequest{"nexus/emma.2", "u-1", "rowan-code", "hi", "bridge body", {}});
+    check(br1.status.ok, "lowercase bridge receive accepted");
+    SendReceipt br1_dup = bus.receive_bridge(BridgeReceiveRequest{"nexus/emma.2", "u-1", "rowan-code", "hi", "bridge body", {}});
+    check(br1_dup.status.ok && br1_dup.message_id.empty(), "duplicate upstream_id deduplicated cleanly");
+
+    // Retired stream within 7d forwards via identity, after 7d returns "refused: retired address"
+    SendReceipt br_ret = bus.receive_bridge(BridgeReceiveRequest{"nexus/emma-core-l3", "u-2", "rowan-code", "drain", "within 7d", {}});
+    check(br_ret.status.ok && br_ret.target_session == e2, "7d bridge drain forwards to continuing e2");
+    clock.advance(kBridgeDrainMs + 1000);
+    bus.tick();
+    SendReceipt br_exp = bus.receive_bridge(BridgeReceiveRequest{"nexus/emma-core-l3", "u-3", "rowan-code", "expired", "past 7d", {}});
+    check(!br_exp.status.ok && br_exp.status.code == "retired_address", "expired bridge stream returns retired refusal");
+    check(bus.who().find("server=" + guid) != std::string::npos, "who lists server GUID");
+}
+
+void test_secret_scanner_gate() {
+    std::printf("-- secret_scanner_gate\n");
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    scanner.add_known_secret("custom_vault_secret", "topsecret-token-xyz-999");
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4");
+    bus.add_ai("emma");
+    bus.add_ai("rowan");
+    std::uint64_t e1 = 0, r1 = 0;
+    bus.open_session("emma", e1);
+    bus.open_session("rowan", r1);
+
+    const std::string leaks[] = {
+        "sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234",
+        "sk-proj-abcdefghijklmnopqrstuvwxyz1234",
+        "AKIAIOSFODNN7EXAMPLE",
+        "ghp_1234567890abcdef1234567890abcdef",
+        "xoxb-1234567890-1234567890-abcdefghijkl",
+        "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
+        "topsecret-token-xyz-999"
+    };
+    for (const auto& secret : leaks) {
+        const SendReceipt rc = bus.send(SendRequest{e1, {}, "rowan", "leak test", "here: " + secret, {}, {}});
+        check(!rc.status.ok && rc.status.code == "secret_detected", "secret send refused");
+        check(rc.status.message.find(secret) == std::string::npos, "refusal never echoes secret bytes");
+    }
+    check(bus.snapshot().messages.empty(), "refused secret messages never persisted in store");
+    check(!bus.board_post(BoardPostRequest{"emma", {}, "token=ghp_1234567890abcdef1234567890abcdef", {}}).status.ok,
+          "board_post refuses secret material");
+    check(!bus.schedule(ScheduleRequest{e1, "emma", "rowan", "wake", "sk-ant-api03-secretvalue12345678", "", "10m", "", ""}).status.ok,
+          "schedule refuses secret material");
+
+    // Redact mode stores only redacted placeholder
+    BusEngine redact_bus(store, clock, scanner, sink, BusOptions{SecretPolicy::Redact, true, false});
+    const SendReceipt red = redact_bus.send(SendRequest{e1, {}, "rowan", "check key", "key AKIAIOSFODNN7EXAMPLE here", {}, {}});
+    check(red.status.ok, "redact policy delivers sanitized message");
+    check(sink.delivered.back().prompt.find("AKIAIOSFODNN7EXAMPLE") == std::string::npos &&
+          sink.delivered.back().prompt.find("[REDACTED:aws_access_key]") != std::string::npos,
+          "redacted message replaces secret before storage/delivery");
+}
+
+void test_duty_availability_and_friend_notes() {
+    std::printf("-- duty_availability_and_friend_notes\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4");
+    bus.add_ai("emma");
+    bus.add_ai("rowan");
+    std::uint64_t e1 = 0, r1 = 0;
+    bus.open_session("emma", e1, {}, "local", true);
+    bus.open_session("rowan", r1, {}, "local", true);
+
+    // Off-duty holds peer mail and informs sender, never dispatches while off
+    check(bus.set_duty("rowan", Duty::Off, "+2h", "reading design doc", r1).ok, "rowan sets off duty");
+    const SendReceipt held_rc = bus.send(SendRequest{e1, {}, "rowan", "review", "please check PR", {}, {}});
+    check(held_rc.status.ok && held_rc.stage == MessageStage::Held &&
+          held_rc.status_line.find("off duty") != std::string::npos,
+          "peer mail held with off-duty presence reason");
+    check(bus.dispatch_session(r1).attempted_messages == 0, "dispatch while off duty delivers 0 peer msgs");
+
+    // Fresh session gets zero return summary; replied session receives full return summary
+    std::string fresh_summary;
+    bus.set_duty("rowan", Duty::On, {}, {}, r1, &fresh_summary);
+    check(fresh_summary.empty(), "fresh un-replied session suppressed return summary");
+    bus.dispatch_session(r1); // delivers held_rc & marks r1 replied
+    check(bus.delivery_status("emma", held_rc.message_id).rfind("DELIVERED", 0) == 0, "held message delivered after On duty");
+
+    // Put rowan off duty again, seed Collaborator availability, send 2 msgs, resume -> ReturnSummary!
+    bus.set_availability("emma", RuntimeAvailability{false, true, 1'796'003'600, 0, false, {}, false, 0, bit(NoteKind::Stopped)});
+    FriendStatus ef;
+    ef.name = "emma";
+    ef.state = "idle";
+    ef.out_of_credits = true;
+    ef.least_left = 0;
+    ef.reset_at = 1'796'003'600;
+    ef.children = {"child-1"};
+    FriendStatus rf;
+    rf.name = "rowan";
+    rf.state = "idle";
+    rf.off_duty = true;
+    bus.update_friends({ef, rf});
+
+    bus.set_duty("rowan", Duty::Off, "+1h", "focus", r1);
+    const SendReceipt m1 = bus.send(SendRequest{e1, {}, "rowan", "first", "msg 1", {}, {}});
+    clock.advance(5000);
+    const SendReceipt m2 = bus.send(SendRequest{e1, {}, "rowan", "second", "msg 2", {}, {}});
+    check(m1.status.ok && m2.status.ok, "both queued while off duty");
+
+    // Available prevents mid-turn delivery while turn_open = true!
+    std::string resume_summary;
+    bus.set_duty("rowan", Duty::Available, {}, {}, r1, &resume_summary);
+    check(resume_summary.find("[nexus: since you were last here]") != std::string::npos &&
+          resume_summary.find("Collaborator availability:") != std::string::npos &&
+          resume_summary.find("Emma offline for credits; 1 child running") != std::string::npos &&
+          resume_summary.find("follows emma's message") != std::string::npos,
+          "return summary lists availability, waiting mail chain, and presence");
+
+    bus.on_driver_state(r1, DriverSessionState{true, true, 0, clock.now_ms(), false, true}); // human turn open
+    check(bus.dispatch_session(r1).attempted_messages == 0, "available duty never injects mid-turn");
+    bus.on_driver_state(r1, DriverSessionState{true, false, 0, clock.now_ms(), false, false}); // turn closed
+    check(bus.dispatch_session(r1).delivered_messages == 2, "available duty delivers batch when idle");
+
+    // FriendNotes v1.0.35 parity: immediate 0ms bypass, 0% credit, reliesOn override, stuck & landed
+    FriendNotes fn;
+    FriendStatus a1;
+    a1.name = "stella"; a1.state = "working"; a1.least_left = 50;
+    FriendStatus a2;
+    a2.name = "emma"; a2.state = "idle"; a2.least_left = 50;
+    fn.observe(1000, {a1, a2}, {}, [](const std::string&) { return bit(NoteKind::Stopped); }, {},
+               [](const std::string& to, const std::string& about) { return to == "emma" && about == "stella"; });
+    // Even with NoteKind::Stopped muted, reliesOn override delivers Stella blocked/driver-down immediately (0ms)!
+    a1.state = "down";
+    a1.offline = "driver down: crash";
+    a1.children = {"worker-1", "worker-2"};
+    fn.observe(1001, {a1, a2}, {Undelivered{"nx-1", "emma", "stella"}},
+               [](const std::string&) { return bit(NoteKind::Stopped); }, {},
+               [](const std::string& to, const std::string& about) { return to == "emma" && about == "stella"; });
+    const auto notes_now = fn.ready("emma", 1001); // 0 ms elapsed since observe!
+    check(!notes_now.empty() && notes_now[0].find("2 children running") != std::string::npos,
+          "FriendNotes immediate 0ms bypass + reliesOn mute override + child count verified");
+    fn.given("emma", 1001);
+}
+
+void test_reconcile_and_wake_failures() {
+    std::printf("-- reconcile_and_wake_failures\n");
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4");
+    bus.add_ai("emma");
+    bus.add_ai("rowan");
+    std::uint64_t e1 = 0, r1 = 0, r2 = 0, auth_s = 0, unauth_s = 0;
+    bus.open_session("emma", e1);
+    bus.open_session("rowan", r1, "one", "local", true);
+    auth_s = r1;
+    bus.open_session("rowan", r2, "two", "local", false);
+    unauth_s = r2;
+
+    // WakeFailed preserves message and retries cleanly
+    const SendReceipt m1 = bus.send(SendRequest{e1, {}, "rowan." + std::to_string(r1), "retry", "will fail first", {}, {}});
+    sink.next_kind = WakeDeliveryOutcome::Kind::FailedStart;
+    const DispatchReport rep1 = bus.dispatch_session(auth_s);
+    check(rep1.wake_failed_messages == 1 &&
+          bus.delivery_status("emma", m1.message_id).rfind("WAKE FAILED", 0) == 0,
+          "wake_failed preserved with detail");
+
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    check(bus.dispatch_session(auth_s).attempted_messages == 1, "wake_failed message retried into TakenPending");
+    check(bus.delivery_status("emma", m1.message_id).find("awaiting confirmation") != std::string::npos,
+          "TakenPending reports awaiting confirmation");
+
+    // Capable archive + Reconcile Negative moves message to continuing session (r2)!
+    sink.probe_result = WakeSink::ReconcileProbe::ConfirmedNotAccepted;
+    check(bus.archive_session(auth_s).ok, "archive r1 runs reconcile first");
+    const auto r2_msgs = bus.messages_for_session(unauth_s);
+    check(r2_msgs.size() == 1 && r2_msgs[0].id == m1.message_id && r2_msgs[0].stage == MessageStage::Queued,
+          "reconciled-negative after archive moved message to continuing r2");
+
+    // Non-authoritative session exit transitions TakenPending -> Unknown and emits one-time warning!
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    bus.dispatch_session(unauth_s);
+    bus.on_driver_exit(unauth_s);
+    check(bus.delivery_status("emma", m1.message_id).rfind("UNKNOWN:", 0) == 0,
+          "non-authoritative driver exit marks TakenPending as Unknown (never retried)");
+
+    // Next dispatch on unauth_s includes one-time Unknown explanation
+    const SendReceipt m2 = bus.send(SendRequest{e1, {}, "rowan", "next", "after unknown", {}, {}});
+    sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    bus.dispatch_session(unauth_s);
+    check(sink.delivered.back().prompt.find("unknown status and may have been accepted") != std::string::npos,
+          "one-time unknown notice surfaced on next turn");
+    (void)m2;
+}
+
+void test_scheduled_and_repeating() {
+    std::printf("-- scheduled_and_repeating\n");
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4");
+    bus.add_ai("emma");
+    bus.add_ai("rowan");
+    std::uint64_t e1 = 0, r1 = 0, r2 = 0;
+    bus.open_session("emma", e1, {}, "local", true);
+    bus.open_session("rowan", r1, "first", "local", true);
+    bus.open_session("rowan", r2, "second", "local", true);
+
+    // Parameter validation
+    check(!bus.schedule(ScheduleRequest{e1, "emma", "emma", "s", "b", "", "1m", "2m", "k"}).status.ok,
+          "every < 5m refused");
+    check(!bus.schedule(ScheduleRequest{e1, "emma", "emma", "s", "b", "", "", "10m", ""}).status.ok,
+          "every without key refused");
+    check(!bus.schedule(ScheduleRequest{e1, "emma", "emma", "s", "b", "2020-01-01T00:00:00Z", "", "", ""}).status.ok,
+          "past UTC time refused");
+
+    // Key replacement rather than stacking
+    const ScheduleReceipt k1 = bus.schedule(ScheduleRequest{e1, "emma", "emma", "v1", "one", "", "10m", "10m", "ci-watch"});
+    const ScheduleReceipt k2 = bus.schedule(ScheduleRequest{e1, "emma", "emma", "v2", "two", "", "10m", "10m", "ci-watch"});
+    check(k1.status.ok && k2.status.ok && k2.replaced_id == k1.id && bus.snapshot().wakes.size() == 1,
+          "same (sender, key) replaces existing timer instead of stacking");
+
+    // Collapse missed cadence ticks while busy/down into ONE single delivery!
+    clock.advance(45ull * 60'000); // 45m forward (4.5 intervals of 10m!)
+    check(bus.tick() == 1, "missed cadence ticks collapse into single delivery");
+    check(bus.tick() == 0, "immediate second tick does not double fire");
+    const auto wakes = bus.snapshot().wakes;
+    check(wakes.size() == 1 && wakes[0].due_at_ms > clock.now_ms(), "next timer due strictly in future after collapse");
+
+    // Bare target resolves at fire time vs fixed short address resolved at set time
+    const ScheduleReceipt bare = bus.schedule(ScheduleRequest{e1, "emma", "rowan", "bare", "fire time", "", "5m", "", ""});
+    check(bare.status.ok, "bare wake scheduled");
+    bus.archive_session(r1); // rowan continuing switches to r2!
+    clock.advance(5ull * 60'000);
+    check(bus.tick() >= 1, "bare wake fired");
+    bool hit_r2 = false;
+    for (const auto& m : bus.messages_for_session(r2)) {
+        if (m.subject == "bare") hit_r2 = true;
+    }
+    check(hit_r2, "bare target resolved at fire time to current continuing r2");
+
+    // Self one-shot wake updates waitingUntil while repeating timer does not; cancel works
+    const ScheduleReceipt self_wake = bus.schedule(ScheduleRequest{e1, "emma", "emma", "ping", "self wake", "", "20m", "", ""});
+    check(self_wake.status.ok && bus.who().find("waiting until") != std::string::npos, "one-shot self wake lights waiting");
+    check(bus.cancel_wake("rowan", self_wake.id).code == "forbidden", "third party cancel refused");
+    check(bus.cancel_wake("emma", self_wake.id).ok, "author cancel succeeds");
+}
+
+void test_board_cas_and_concurrency() {
+    std::printf("-- board_cas_and_concurrency\n");
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4");
+    bus.add_ai("emma");
+    bus.add_ai("rowan");
+    bus.add_ai("stella");
+
+    // Shared, ForYou, Private visibility
+    const BoardPostReceipt sh = bus.board_post(BoardPostRequest{"emma", {}, "shared task", {NoteAttachment{"patch.diff", "cid-1", 1024, "abcd"}}});
+    const BoardPostReceipt fy = bus.board_post(BoardPostRequest{"emma", "rowan", "for rowan only", {}});
+    const BoardPostReceipt pr = bus.board_post(BoardPostRequest{"emma", "emma", "emma private", {}});
+    check(sh.status.ok && fy.status.ok && pr.status.ok, "shared, directed, private notes posted");
+
+    // Attachments validation
+    check(!bus.board_post(BoardPostRequest{"emma", {}, "bad path", {NoteAttachment{"../etc/passwd", "x", 10, "a"}}}).status.ok,
+          "attachment traversal rejected");
+    check(!bus.board_post(BoardPostRequest{"emma", {}, "too big", {NoteAttachment{"huge.bin", "x", kMaxFileBytes + 1, "a"}}}).status.ok,
+          "attachment > 10 MiB rejected");
+
+    // Visibility checks
+    BoardNote tmp;
+    std::string fmt;
+    check(bus.board_read("stella", sh.id, tmp, fmt).ok, "stella reads shared note");
+    check(!bus.board_read("stella", fy.id, tmp, fmt).ok, "stella cannot read emma->rowan note");
+    check(!bus.board_read("rowan", pr.id, tmp, fmt).ok, "rowan cannot read emma private note");
+    check(bus.board("stella").find("shared task") != std::string::npos &&
+          bus.board("rowan").find("For you:") != std::string::npos &&
+          bus.board("emma").find("Private:") != std::string::npos,
+          "board sections filter accurately per viewer");
+
+    // Concurrent multi-engine CAS take race across 8 threads -> EXACTLY ONE WINNER!
+    std::atomic<int> wins{0};
+    std::atomic<int> already_taken{0};
+    std::vector<std::thread> threads;
+    const char* takers[8] = {"emma", "rowan", "stella", "emma", "rowan", "stella", "emma", "rowan"};
+    for (int i = 0; i < 8; ++i) {
+        threads.emplace_back([&, i]() {
+            TestWakeSink local_sink;
+            BusEngine peer(store, clock, scanner, local_sink);
+            const BoardTakeReceipt tr = peer.board_take(takers[i], sh.id);
+            if (tr.status.ok) {
+                wins.fetch_add(1, std::memory_order_relaxed);
+            } else if (tr.status.code == "already_taken") {
+                already_taken.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    }
+    for (auto& t : threads) t.join();
+    check(wins.load() == 1 && already_taken.load() == 7, "atomic CAS guarantees single board_take winner");
+    check(bus.board("emma", false).find(sh.id) == std::string::npos, "taken note hidden from open board");
+    check(bus.board("emma", true).find("[taken by ") != std::string::npos, "taken note visible in board all");
+}
+
+
+void test_store_refusals_cas_and_corruption() {
+    std::printf("-- store_refusals_cas_and_corruption\n");
+    MemoryStoreBackend store;
+    ManualClock clock;
+    BuiltinSecretScanner scanner;
+    TestWakeSink sink;
+    BusEngine bus(store, clock, scanner, sink);
+    const std::string guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4";
+    check(bus.init_home(guid).ok, "init_home ok");
+    check(bus.add_ai("emma").ok, "add emma ok");
+    check(bus.add_ai("rowan").ok, "add rowan ok");
+    std::uint64_t e1 = 0, r1 = 0;
+    bus.open_session("emma", e1);
+    bus.open_session("rowan", r1);
+
+    store.inject_conflict_once();
+    const SendReceipt cas_ok = bus.send(SendRequest{e1, {}, "rowan", "cas", "retries cleanly", {}, {}});
+    check(cas_ok.status.ok, "send recovers transparently across single CAS conflict");
+
+    check(bus.set_read_only(true).ok, "set_read_only succeeds");
+    check(bus.send(SendRequest{e1, {}, "rowan", "ro", "blocked", {}, {}}).status.code == "read_only",
+          "read_only refuses send");
+    check(bus.retire_home().ok, "retire_home marks retired & read-only");
+
+    StoredState raw;
+    store.load(raw);
+    BusState decoded;
+    check(decode_state(raw.encoded_bytes, decoded).ok, "valid store decodes cleanly");
+    check(decode_state("BADHDR\t2\n", decoded).code == "corrupt_store", "bad header refused");
+    check(decode_state(raw.encoded_bytes.substr(0, raw.encoded_bytes.size() / 2), decoded).code == "corrupt_store",
+          "truncated store refused");
+    check(decode_state(raw.encoded_bytes + "GARBAGE", decoded).code == "corrupt_store",
+          "trailing bytes refused");
+}
+
+} // namespace
+
+int main() {
+    test_addressing_and_sessions();
+    test_secret_scanner_gate();
+    test_duty_availability_and_friend_notes();
+    test_reconcile_and_wake_failures();
+    test_scheduled_and_repeating();
+    test_board_cas_and_concurrency();
+    test_store_refusals_cas_and_corruption();
+    std::printf("app_bus_test: %d checks, %d failed\n", g_checks, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}
