@@ -6,6 +6,7 @@
 
 #include "boot/boot.h"
 #include "crypto/crypto.h"
+#include "held/held.h"
 #include "link/link.h"
 #include "platform/platform.h"
 #include "record/record.h"
@@ -54,6 +55,9 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&recv_handle),
         reinterpret_cast<std::uintptr_t>(&durable_make_directory),
         reinterpret_cast<std::uintptr_t>(&standard_handle),
+        reinterpret_cast<std::uintptr_t>(&environment_value),
+        reinterpret_cast<std::uintptr_t>(&environment_entries),
+        reinterpret_cast<std::uintptr_t>(&process_group_id),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::verb),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::launch),
         reinterpret_cast<std::uintptr_t>(&nexus::core::boot::install),
@@ -76,6 +80,9 @@ int main(int argc, char**) {
         reinterpret_cast<std::uintptr_t>(&nexus::core::link::encode_instruction),
         reinterpret_cast<std::uintptr_t>(&nexus::core::link::decode_diff),
         reinterpret_cast<std::uintptr_t>(&nexus::core::link::Aes256OcbCipher::create),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::held::state_name),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::held::check_install_origin),
+        reinterpret_cast<std::uintptr_t>(&nexus::core::held::install),
     };
     int present = 0;
     for (std::uintptr_t p : parts) present += p != 0 ? 1 : 0;
@@ -103,7 +110,12 @@ int main(int argc, char**) {
         bool got = false;
         sock.receive(ep, pkt, got);
         sock.close();
+        nexus::core::held::Manager manager;
+        nexus::core::held::Epoch ep_held = 0;
+        manager.open();
+        manager.begin_app(ep_held);
+        manager.shutdown();
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
-    return present == 36 ? 0 : 1;
+    return present == 42 ? 0 : 1;
 }
