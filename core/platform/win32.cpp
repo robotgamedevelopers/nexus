@@ -150,7 +150,7 @@ private: std::vector<unsigned char> user_;
 
 struct Staged { native_handle channel, handle; HANDLE ack; };
 struct StagedPool { std::mutex mu; std::atomic<std::size_t> count{0}; std::vector<Staged> list; };
-StagedPool& staged_pool() { static auto* p = new StagedPool(); return *p; }
+StagedPool& staged_pool() { static auto* p = [] { auto* sp = new StagedPool(); sp->list.reserve(16); return sp; }(); return *p; }
 
 std::wstring ack_name(ULONG pid, native_handle h) {
     return L"Local\\nx-ack-" + std::to_wstring(pid) + L"-" + std::to_wstring(static_cast<std::uintptr_t>(h));
@@ -1226,7 +1226,7 @@ Status write_all_timeout(const Handle& connection, const void* data, std::size_t
         bool timed_out = false;
         if (!overlapped_timeout(h, [&](OVERLAPPED* o) { return WriteFile(h, bytes + done, chunk, nullptr, o); }, rem,
                                 wrote, timed_out)) {
-            if (timed_out) return refuse(Code::busy, ERROR_TIMEOUT, "write: timed out");
+            if (timed_out) return timeout_ms == 0 ? Status{Code::busy, ERROR_TIMEOUT, "busy"} : refuse(Code::busy, ERROR_TIMEOUT, "write: timed out");
             return from_last("write");
         }
         if (wrote == 0) return refuse(Code::closed, 0, "write: zero progress");
@@ -1250,17 +1250,17 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
         const auto start = std::chrono::steady_clock::now();
         while (avail == 0) {
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-            if (timeout_ms == 0 || elapsed >= timeout_ms) return refuse(Code::busy, ERROR_TIMEOUT, "read: timed out");
+            if (timeout_ms == 0) return Status{Code::busy, ERROR_TIMEOUT, "busy"}; if (elapsed >= timeout_ms) return refuse(Code::busy, ERROR_TIMEOUT, "read: timed out");
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             if (Status ps = peek_or(); ps.code == Code::closed) return Status{}; else if (!ps.ok()) return ps;
         }
     }
     if (!internal::is_overlapped(h)) return read_some(connection, data, capacity, got);
-    if (avail == 0 && timeout_ms == 0) return refuse(Code::busy, ERROR_TIMEOUT, "read: timed out");
+    if (avail == 0 && timeout_ms == 0) return Status{Code::busy, ERROR_TIMEOUT, "busy"};
     DWORD n = 0, chunk = static_cast<DWORD>(std::min<std::size_t>(capacity, 1u << 24)); bool timed_out = false;
     if (!overlapped_timeout(h, [&](OVERLAPPED* o) { return ReadFile(h, data, chunk, nullptr, o); }, static_cast<DWORD>(timeout_ms), n, timed_out)) {
         DWORD err = GetLastError();
-        if (timed_out) return refuse(Code::busy, ERROR_TIMEOUT, "read: timed out");
+        if (timed_out) return timeout_ms == 0 ? Status{Code::busy, ERROR_TIMEOUT, "busy"} : refuse(Code::busy, ERROR_TIMEOUT, "read: timed out");
         return pipe_gone(err) ? Status{} : refuse(code_for(err), err, "read");
     }
     got = n;
