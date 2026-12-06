@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -106,8 +107,11 @@ struct ConnectInfo {
     std::uint16_t port = 0;
     std::vector<std::uint8_t> key;
     ConnectInfo() = default;
-    ConnectInfo(const ConnectInfo&) = default;
-    ConnectInfo& operator=(const ConnectInfo&) = default;
+    ConnectInfo(const ConnectInfo& o) : port(o.port), key(o.key) {}
+    ConnectInfo& operator=(const ConnectInfo& o) {
+        if (this != &o) { secure_zero(key.data(), key.size()); port = o.port; key = o.key; }
+        return *this;
+    }
     ConnectInfo(ConnectInfo&& o) noexcept : port(o.port), key(std::move(o.key)) { o.port = 0; }
     ConnectInfo& operator=(ConnectInfo&& o) noexcept {
         if (this != &o) { secure_zero(key.data(), key.size()); port = o.port; key = std::move(o.key); o.port = 0; }
@@ -269,7 +273,7 @@ private:
         std::vector<std::uint8_t> tx_buf, rx_ready;
         std::uint32_t peer_window = 65536;
         bool local_closed = false, close_sent = false, close_acked = false, rx_eof_seen = false;
-        std::uint64_t close_state = 0, rx_contiguous = 0, rx_eof_offset = 0, ack_state = 0, ack_sent_offset = 0;
+        std::uint64_t close_state = 0, rx_contiguous = 0, rx_eof_offset = 0, ack_state = 0, ack_sent_offset = 0, peer_window_state = 0;
         std::map<std::uint64_t, std::vector<std::uint8_t>> rx_ooo;
         bool ack_sent_eof = false, ack_sent = false, ack_dirty = false;
     };
@@ -277,8 +281,9 @@ private:
     bool accept_replay(std::uint64_t seq) noexcept;
     Status process_packet(const Endpoint& from, const std::vector<std::uint8_t>& raw);
     Status apply_instruction(const WireInstruction& inst);
-    Status apply_diff(const WireDiff& diff);
+    Status apply_diff(const WireDiff& diff, std::uint64_t pkt_state);
     bool has_pending_tx() const noexcept;
+    bool has_unsent_tx() const noexcept;
     Status transmit(std::int64_t now, bool heartbeat_only);
     void notify(Step step, std::uint64_t seq, ChannelId ch, std::uint64_t num, const Endpoint& ep, std::size_t bytes);
 
@@ -290,13 +295,16 @@ private:
     bool has_rx_ = false, has_peer_timestamp_ = false, in_outage_ = false;
     std::uint16_t peer_timestamp_ms_ = 0;
     std::uint64_t rx_highest_seq_ = 0, rx_replay_mask_ = 0, last_roam_seq_ = 0, tx_seq_ = 0;
-    std::uint64_t next_fragment_id_ = 1, tx_state_num_ = 0, rx_state_num_ = 0, peer_acked_state_ = 0;
+    bool is_retired(ChannelId id) const noexcept;
+    void prune_retired();
+    std::uint64_t next_fragment_id_ = 1, tx_state_num_ = 0, rx_state_num_ = 0, peer_acked_state_ = 0, last_tx_diff_state_ = 0;
     std::uint32_t next_channel_num_ = 0;
     std::size_t tx_rr_cursor_ = 0;
     std::int64_t srtt_ms_ = 0, rto_ms_ = 200, last_tx_ms_ = -1, last_rx_ms_ = -1, next_tx_ms_ = 0;
     std::uint64_t roams_ = 0, replay_drops_ = 0, auth_drops_ = 0;
     FragmentAssembly assembly_;
     std::map<ChannelId, Channel> channels_;
+    std::deque<ChannelId> retired_;
 };
 
 Status resolve_executable(const std::string& program, std::string& out_path);
