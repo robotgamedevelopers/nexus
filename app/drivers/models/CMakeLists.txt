@@ -38,6 +38,7 @@ app_drivers_tlc(app_drivers_tlc_admin_zero AppDrivers witnesses/WAppDriversAdmin
 app_drivers_tlc(app_drivers_tlc_unverified_cli AppDrivers witnesses/WAppDriversUnverifiedCli.cfg invariant PROPERTY VerifiedCliOnly)
 app_drivers_tlc(app_drivers_tlc_lost_return AppDrivers witnesses/WAppDriversLostTurnReturn.cfg invariant PROPERTY NoLostTurnReturn)
 app_drivers_tlc(app_drivers_tlc_stale_instr AppDrivers witnesses/WAppDriversStaleInstructions.cfg invariant PROPERTY InstructionsCommittedOnly)
+app_drivers_tlc(app_drivers_tlc_cancel_preempt AppDrivers witnesses/WAppDriversCancelOnPreempt.cfg invariant PROPERTY NoCancelOnPersonPreempt)
 
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_trace_${seed} AppDriversTrace AppDriversTrace.cfg pass
@@ -56,3 +57,5 @@ app_drivers_tlc(app_drivers_tlc_trace_faulty_return AppDriversTrace AppDriversTr
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY lostturnreturn)
 app_drivers_tlc(app_drivers_tlc_trace_faulty_instr AppDriversTrace AppDriversTrace.cfg invariant PROPERTY InstructionsCommittedOnly NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY staleinstructions)
+app_drivers_tlc(app_drivers_tlc_trace_faulty_preempt AppDriversTrace AppDriversTrace.cfg invariant PROPERTY NoCancelOnPersonPreempt NODEADLOCK
+                WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY cancelonpreempt)

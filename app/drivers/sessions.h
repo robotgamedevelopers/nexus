@@ -27,6 +27,8 @@ struct DriverFaultToggles {
     bool allow_admin_start_zero_quota = false;
     bool drop_turn_return_on_crash = false;
     bool allow_dirty_instructions = false;
+    bool send_cancel_on_person_preempt = false;
+    bool allow_unsealed_notice_order = false;
 };
 
 struct SessionConfig {
@@ -71,6 +73,21 @@ struct SessionSnapshot {
     std::string instructions_commit_sha;
     std::string instructions_sha256;
     bool loaded_from_dirty_tree = false;
+    bool open_turn_is_peer = false;
+    bool mcp_wait_active = false;
+    std::string mcp_wait_nonce;
+    std::string mcp_wait_tool;
+    std::uint32_t mcp_preempt_count = 0;
+    std::string last_mcp_yield_notice;
+    bool last_steer_sent_cancel = false;
+    std::string growing_text;
+    struct TranscriptItem {
+        enum class Kind { UserPrompt, AiText, Notice };
+        Kind kind = Kind::Notice;
+        std::uint64_t turn = 0;
+        std::string text;
+    };
+    std::vector<TranscriptItem> transcript;
     std::optional<SessionMeter> meter;
     SessionCredits credits;
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
@@ -99,11 +116,18 @@ public:
     // Spawns driver process (setting durable_live BEFORE spawn so unseen crash preserves RETURNED).
     Status start_driver(const std::string& session_id, std::vector<int> preserve_fds = {});
 
-    // Submits a human prompt: opens a turn immediately if idle, else appends to queue (`OneTurn`).
-    Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr);
+    // Submits a prompt (user or peer): opens a turn immediately if idle, else appends to queue (`OneTurn`).
+    Status submit_prompt(const std::string& session_id, std::string prompt, std::uint64_t* turn_out = nullptr,
+                         bool is_peer = false);
 
-    // Sends mid-turn steer (`steer` feature) or queues follow-up (`follow-up`).
-    Status steer_open_turn(const std::string& session_id, std::string text);
+    // Tracks blocked MCP tool waits for live person-steer preemption on prompt-queuing harnesses (Antigravity).
+    Status begin_mcp_wait(const std::string& session_id, std::string call_id, std::string tool_name = "mcp");
+    Status finish_mcp_wait(const std::string& session_id, std::string_view call_id);
+
+    // Sends mid-turn steer (`steer` feature); when `person == true` on a prompt-queuing harness blocked in MCP,
+    // immediately preempts the MCP wait with a fast yield notice without sending `session/cancel`.
+    Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
+                           std::string* yield_notice_out = nullptr);
 
     // Stops the open turn safely.
     Status stop_open_turn(const std::string& session_id);
@@ -129,6 +153,21 @@ public:
                               const std::vector<std::pair<std::string, std::string>>& drops,
                               const HealthBusStatus& bus, std::string_view capacity) const;
 
+    // R244: Applies Cloud Code / G1 Antigravity quota JSON and formats `/usage` report.
+    Status apply_antigravity_quota_json(const std::string& session_id, std::string_view quota_json,
+                                        std::uint64_t now_ms);
+    std::string usage_report(const std::string& session_id) const;
+
+    // R243: Seals any non-empty streaming `growing` block before appending mid-turn user slash-command notices.
+    Status seal_growing_text(const std::string& session_id);
+    Status append_mid_turn_notice(const std::string& session_id, std::string notice_text);
+    Status submit_user_command(const std::string& session_id, std::string command_text,
+                               std::string* notice_out = nullptr);
+
+    // Feeds a raw byte chunk through a zero-alloc steady-state LineReader::scan pipeline.
+    Status feed_raw_chunk(const std::string& session_id, proto::LineReader& reader, std::string_view chunk,
+                          std::uint64_t now_ms);
+
     // Quiet check across all sessions sharing `harness` (for safe-moment CLI updates).
     bool all_turns_quiet(Harness harness) const;
 
@@ -151,8 +190,10 @@ private:
     Status persist_session(const SessionSnapshot& snap);
     Status recover_from_store();
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
-                              std::uint64_t* turn_out);
+                              std::uint64_t* turn_out, bool is_peer = false);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
+    void seal_growing_internal(Runtime& rt);
+    static void reset_dead_driver(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
 
     store::Store& store_;

@@ -18,9 +18,13 @@ option(APP_DRIVERS_MODELS "Register app/drivers TLA+ model and trace checks (req
 option(APP_DRIVERS_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
 
 if(MSVC)
-    set(app_drivers_warnings /W4 /WX /permissive- /utf-8)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(app_drivers_warnings /W4 /WX /permissive- /utf-8 -Wswitch-enum)
+    else()
+        set(app_drivers_warnings /W4 /WX /permissive- /utf-8 /w44061 /w44062)
+    endif()
 else()
-    set(app_drivers_warnings -Wall -Wextra -Wpedantic -Werror)
+    set(app_drivers_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
 endif()
 
 if(NOT TARGET nexus_app_store)

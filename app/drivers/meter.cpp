@@ -183,6 +183,56 @@ bool account_has_fallback_credits(Harness harness, bool account_has_fallback) {
     return harness == Harness::Antigravity || account_has_fallback;
 }
 
+std::string format_usage_report(Harness harness, const std::optional<SessionMeter>& meter, bool account_has_fallback,
+                                bool active) {
+    if (!active) return "**Usage**\nNo subscription bound";
+    std::vector<std::string> lines = {"**Usage**"};
+    std::vector<MeterQuota> rows;
+    if (meter.has_value()) {
+        for (const auto& q : meter->quota) {
+            if (std::isfinite(q.used_percent) && q.used_percent >= 0.0) {
+                rows.push_back(q);
+            }
+        }
+    }
+    std::sort(rows.begin(), rows.end(), [](const MeterQuota& a, const MeterQuota& b) {
+        if (a.model != b.model) return a.model < b.model;
+        return a.minutes < b.minutes;
+    });
+    bool any_exhausted = false;
+    for (const auto& q : rows) {
+        const int pct_used = std::max(0, std::min(100, static_cast<int>(std::floor(q.used_percent + 0.5))));
+        if (pct_used >= 100) any_exhausted = true;
+        std::string label = q.model;
+        if (label.empty()) {
+            if (q.minutes == 300) label = "5-hour";
+            else if (q.minutes == 10080) label = "Weekly";
+            else if (q.minutes == 43200) label = "Monthly";
+            else if (q.minutes == 0) label = "Included";
+            else label = span_label(q.minutes);
+        }
+        lines.push_back(label + " " + std::to_string(100 - pct_used) + "% left");
+    }
+    if (any_exhausted && account_has_fallback_credits(harness, account_has_fallback)) {
+        lines.push_back(harness == Harness::Antigravity ? "Using G1 credits" : "Using API Rate");
+    }
+    if (meter.has_value()) {
+        const std::string ml = meter_line(meter);
+        if (ml != "Meter: no usage reported yet.") {
+            lines.push_back(ml);
+        }
+    }
+    if (lines.size() == 1) {
+        lines.push_back("No usage reported yet.");
+    }
+    std::string out;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (i > 0) out.push_back('\n');
+        out += lines[i];
+    }
+    return out;
+}
+
 std::string zero_quota_window(Harness harness, bool account_has_fallback, const std::vector<MeterQuota>& quota,
                               std::string_view model) {
     if (account_has_fallback_credits(harness, account_has_fallback)) return {};

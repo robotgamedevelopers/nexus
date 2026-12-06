@@ -25,6 +25,45 @@
 #include <windows.h>
 #endif
 
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define NEXUS_DRIVERS_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define NEXUS_DRIVERS_SANITIZER 1
+#else
+#define NEXUS_DRIVERS_SANITIZER 0
+#endif
+#else
+#define NEXUS_DRIVERS_SANITIZER 0
+#endif
+
+namespace {
+
+bool g_count_allocs = false;
+std::uint64_t g_alloc_count = 0;
+
+} // namespace
+
+#if !NEXUS_DRIVERS_SANITIZER
+#if defined(__GNUC__) && !defined(__clang__)
+#define NEXUS_TEST_NOINLINE __attribute__((noinline))
+#else
+#define NEXUS_TEST_NOINLINE
+#endif
+NEXUS_TEST_NOINLINE void* operator new(std::size_t sz) {
+    if (g_count_allocs) ++g_alloc_count;
+    void* p = std::malloc(sz == 0 ? 1 : sz);
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+NEXUS_TEST_NOINLINE void operator delete(void* p) noexcept { std::free(p); }
+NEXUS_TEST_NOINLINE void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+NEXUS_TEST_NOINLINE void* operator new[](std::size_t sz) { return ::operator new(sz); }
+NEXUS_TEST_NOINLINE void operator delete[](void* p) noexcept { ::operator delete(p); }
+NEXUS_TEST_NOINLINE void operator delete[](void* p, std::size_t) noexcept { ::operator delete(p); }
+#undef NEXUS_TEST_NOINLINE
+#endif
+
 namespace {
 
 using namespace nexus::app::drivers;
@@ -1157,6 +1196,246 @@ void test_codex_generated_image_staging_and_adapter() {
     std::printf("  PASS test_codex_generated_image_staging_and_adapter\n");
 }
 
+void test_person_steer_preempts_antigravity_mcp_without_cancel() {
+    const TempDir tmp("preempt");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "p1", st::OpenOptions{}, store).is_ok());
+
+    std::vector<std::string> written;
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        written.emplace_back(line);
+        return {};
+    });
+
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "g-preempt", tmp.path.string(), mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "agy-1";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Antigravity;
+    cfg.binary = "/bin/agy";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    // Open a peer turn on Antigravity (QUEUES) with an active background subagent + blocked BusQuery MCP wait.
+    std::uint64_t turn_num = 0;
+    CHECK(mgr->submit_prompt("agy-1", "[peer message from stella]", &turn_num, /*is_peer=*/true).is_ok());
+    CHECK(turn_num == 1);
+    CHECK(mgr->session("agy-1")->open_turn_is_peer);
+
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"sub-9","kind":"subagent","title":"worker child"}}})");
+    host.enqueue_stdout_all(proto::encode_driver_message(
+        proto::BusQuery{turn_num, "nonce-wait-1", "pending", "", "", "", "", {}}));
+    // Also test direct ACP mcp tool call tracking + BusQuery wait.
+    CHECK(mgr->poll_session("agy-1", 0, 1000).is_ok());
+    CHECK(mgr->begin_mcp_wait("agy-1", "nonce-wait-1", "nexus_bus_status").is_ok());
+    CHECK(mgr->session("agy-1")->child_count == 1);
+    CHECK(mgr->session("agy-1")->mcp_wait_active);
+
+    // Non-person steer (person == false) MUST NOT preempt the MCP wait!
+    std::string non_person_yield;
+    CHECK(mgr->steer_open_turn("agy-1", "automated note", /*person=*/false, &non_person_yield).is_ok());
+    CHECK(non_person_yield.empty());
+    CHECK(mgr->session("agy-1")->mcp_wait_active);
+    CHECK(mgr->session("agy-1")->mcp_preempt_count == 0);
+
+    // Live user steer (person == true) MUST preempt immediately with fast yield notice, ZERO session/cancel, preserving child!
+    written.clear();
+    std::string yield_notice;
+    CHECK(mgr->steer_open_turn("agy-1", "glenn live steer!", /*person=*/true, &yield_notice).is_ok());
+    CHECK(!yield_notice.empty());
+    CHECK(yield_notice.find("PREEMPTED") != std::string::npos);
+    CHECK(yield_notice.find("peer") != std::string::npos);
+    CHECK(!mgr->session("agy-1")->mcp_wait_active);
+    CHECK(mgr->session("agy-1")->mcp_preempt_count == 1);
+    CHECK(!mgr->session("agy-1")->last_steer_sent_cancel);
+    CHECK(mgr->session("agy-1")->child_count == 1);
+    bool saw_bus_yield = false;
+    bool saw_cancel = false;
+    bool saw_steer_prompt = false;
+    for (const auto& w : written) {
+        if (w.find("bus-result") != std::string::npos && w.find("nonce-wait-1") != std::string::npos) saw_bus_yield = true;
+        if (w.find("session/cancel") != std::string::npos) saw_cancel = true;
+        if (w.find("session/prompt") != std::string::npos) saw_steer_prompt = true;
+    }
+    CHECK(saw_bus_yield);
+    CHECK(!saw_cancel);
+    CHECK(saw_steer_prompt);
+    std::printf("  PASS test_person_steer_preempts_antigravity_mcp_without_cancel\n");
+}
+
+void test_r244_antigravity_quota_usage_update_and_usage_report() {
+    // 1. Parse Google Cloud Code / G1 retrieveUserQuota buckets JSON + ISO-8601 resetTime.
+    const std::string cloud_code_json = R"({
+        "_meta": {"antigravity": {"tier": {"id": "g1-pro-tier", "name": "Google AI Pro"}}},
+        "buckets": [
+            {"modelId": "gemini-3-pro", "remainingFraction": 0.82, "resetTime": "2026-12-06T20:00:00Z"},
+            {"modelId": "claude-sonnet-4-5", "remainingFraction": 0.0, "windowDurationMins": 10080}
+        ]
+    })";
+    std::vector<proto::Quota> qrows;
+    CHECK(parse_antigravity_quota_json(cloud_code_json, 1796500000000ULL, qrows).is_ok());
+    CHECK(qrows.size() == 2);
+    CHECK(qrows[0].model == "gemini-3-pro" && qrows[0].used_percent == 18 && qrows[0].has_fallback_credits);
+    CHECK(qrows[0].resets_at.has_value());
+    CHECK(qrows[1].model == "claude-sonnet-4-5" && qrows[1].used_percent == 100 && qrows[1].minutes == 10080);
+
+    // 2. Wire Cloud Code quota + live ACP usage_update + result.usage into DriverSessionManager::usage_report().
+    const TempDir tmp("r244");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "u1", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "g-r244", tmp.path.string(), mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "agy-u1";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Antigravity;
+    cfg.account = "glenn-google";
+    cfg.binary = "/bin/agy";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    CHECK(mgr->apply_antigravity_quota_json("agy-u1", cloud_code_json, 1796500000000ULL).is_ok());
+    CHECK(mgr->submit_prompt("agy-u1", "report usage").is_ok());
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-s1","update":{"sessionUpdate":"usage_update","used":42000,"size":1000000,"cost":{"currency":"USD","amount":0.0},"usage":{"inputTokens":12000,"outputTokens":850,"cachedTokens":9000}}}})");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn","usage":{"inputTokens":15000,"outputTokens":1100,"cachedReadTokens":11500,"contextUsed":45000,"contextWindow":1000000}}})");
+    CHECK(mgr->poll_session("agy-u1", 0, 2000).is_ok());
+
+    const auto& meter = mgr->session("agy-u1")->meter;
+    CHECK(meter.has_value());
+    CHECK(meter->context_used.value_or(0) == 45000);
+    CHECK(meter->context_window.value_or(0) == 1000000);
+    CHECK(meter->tokens.has_value());
+    CHECK(meter->tokens->input == 15000);
+    CHECK(meter->tokens->output == 1100);
+    CHECK(meter->tokens->cached_read.value_or(0) == 11500);
+
+    const std::string report = mgr->usage_report("agy-u1");
+    CHECK(report.find("Antigravity does not report usage") == std::string::npos);
+    CHECK(report.find("gemini-3-pro 82% left") != std::string::npos);
+    CHECK(report.find("claude-sonnet-4-5 0% left") != std::string::npos);
+    CHECK(report.find("Using G1 credits") != std::string::npos);
+    CHECK(report.find("context 45k/1M") != std::string::npos);
+    CHECK(report.find("tokens 15k in (11.5k cached), 1.1k out") != std::string::npos);
+    std::printf("  PASS test_r244_antigravity_quota_usage_update_and_usage_report\n");
+}
+
+void test_r243_seal_growing_text_before_mid_turn_commands() {
+    const TempDir tmp("r243");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "r243", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "g-r243", tmp.path.string(), mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "agy-seal";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Antigravity;
+    cfg.account = "glenn";
+    cfg.model = "gemini-3-pro";
+    cfg.binary = "/bin/agy";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->submit_prompt("agy-seal", "write a long reply").is_ok());
+
+    // Stream first partial chunk (held in `growing_text`, unsealed).
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"First half before command. "}}}})");
+    CHECK(mgr->poll_session("agy-seal", 0, 1000).is_ok());
+    CHECK(mgr->session("agy-seal")->growing_text == "First half before command. ");
+
+    // Mid-turn user slash command `/usage` MUST seal `growing_text` FIRST so notice renders chronologically below!
+    std::string usage_out;
+    CHECK(mgr->submit_user_command("agy-seal", "/usage", &usage_out).is_ok());
+    CHECK(mgr->session("agy-seal")->growing_text.empty());
+
+    // Stream second chunk + end turn.
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Second half after command."}}}})");
+    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}})");
+    CHECK(mgr->poll_session("agy-seal", 0, 2000).is_ok());
+
+    const auto& tr = mgr->session("agy-seal")->transcript;
+    CHECK(tr.size() == 4);
+    CHECK(tr[0].kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
+    CHECK(tr[1].kind == SessionSnapshot::TranscriptItem::Kind::AiText);
+    CHECK(tr[1].text == "First half before command. ");
+    CHECK(tr[2].kind == SessionSnapshot::TranscriptItem::Kind::Notice);
+    CHECK(tr[2].text.find("**Usage**") != std::string::npos);
+    CHECK(tr[3].kind == SessionSnapshot::TranscriptItem::Kind::AiText);
+    CHECK(tr[3].text == "Second half after command.");
+    std::printf("  PASS test_r243_seal_growing_text_before_mid_turn_commands\n");
+}
+
+void test_zero_alloc_steady_state_line_scanner_and_adversarial() {
+    proto::LineReader scanner(4096);
+
+    // Warm up split-line buffer once (outside zero-alloc measurement) with one multi-chunk line.
+    int warm_seen = 0;
+    CHECK(scanner.scan(R"({"warm":)", [&](std::string_view) { ++warm_seen; return Status::ok(); }).is_ok());
+    CHECK(scanner.scan("true}\r\n", [&](std::string_view sv) {
+        CHECK(sv == R"({"warm":true})");
+        ++warm_seen;
+        return Status::ok();
+    }).is_ok());
+    CHECK(warm_seen == 1);
+
+    // Steady state: 3,000 whole lines + 1,000 split lines with CRLF -> MUST incur ZERO heap allocations!
+    const std::string single_batch =
+        "{\"id\":1}\n{\"id\":2}\r\n{\"id\":3}\n";
+    const std::string part_a = "{\"split\":";
+    const std::string part_b = "123}\r\n";
+
+    std::size_t count = 0;
+    g_alloc_count = 0;
+    g_count_allocs = true;
+    for (int i = 0; i < 1000; ++i) {
+        Status s1 = scanner.scan(single_batch, [&](std::string_view sv) {
+            (void)sv.size();
+            ++count;
+            return Status::ok();
+        });
+        Status s2 = scanner.scan(part_a, [&](std::string_view) { return Status::ok(); });
+        Status s3 = scanner.scan(part_b, [&](std::string_view sv) {
+            if (sv.size() != 13) return Status::failed("unexpected split length");
+            ++count;
+            return Status::ok();
+        });
+        if (!s1.is_ok() || !s2.is_ok() || !s3.is_ok()) {
+            g_count_allocs = false;
+            CHECK(false);
+        }
+    }
+    g_count_allocs = false;
+    CHECK(count == 4000);
+#if !NEXUS_DRIVERS_SANITIZER
+    CHECK(g_alloc_count == 0);
+#endif
+
+    // Adversarial oversized frame exceeding max_line_bytes must fail cleanly and clear buffer.
+    proto::LineReader tight(32);
+    const std::string too_big(40, 'x');
+    CHECK(!tight.scan(too_big, [&](std::string_view) { return Status::ok(); }).is_ok());
+    CHECK(tight.buffered_bytes() == 0);
+    std::printf("  PASS test_zero_alloc_steady_state_line_scanner_and_adversarial\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1180,6 +1459,10 @@ int main(int argc, char** argv) {
         test_harness_updater_pq_verify_canary_and_rollback();
         test_committed_head_instructions_and_memory_md();
         test_codex_generated_image_staging_and_adapter();
+        test_person_steer_preempts_antigravity_mcp_without_cancel();
+        test_r244_antigravity_quota_usage_update_and_usage_report();
+        test_r243_seal_growing_text_before_mid_turn_commands();
+        test_zero_alloc_steady_state_line_scanner_and_adversarial();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");

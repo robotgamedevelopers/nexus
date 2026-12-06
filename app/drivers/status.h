@@ -49,4 +49,18 @@ inline constexpr bool takes_read_dirs(Harness) {
     return true;
 }
 
+// Harnesses whose running turn queues incoming prompts (Antigravity ACP session/prompt).
+inline constexpr bool harness_queues(Harness h) {
+    switch (h) {
+        case Harness::Antigravity: return true;
+        case Harness::Claude:
+        case Harness::Codex:
+        case Harness::Grok:
+        case Harness::Muse:
+        case Harness::Mock:
+            return false;
+    }
+    return false;
+}
+
 } // namespace nexus::app::drivers

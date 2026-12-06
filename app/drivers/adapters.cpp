@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <initializer_list>
 
 namespace nexus::app::drivers {
 
@@ -44,6 +45,58 @@ const JsonValue* find_acp_config(const JsonValue& configs_arr, std::string_view 
         }
     }
     return nullptr;
+}
+
+std::optional<std::uint64_t> parse_iso8601_utc_seconds(std::string_view s) {
+    if (s.size() < 20 || s[4] != '-' || s[7] != '-' || (s[10] != 'T' && s[10] != ' ') ||
+        s[13] != ':' || s[16] != ':') {
+        return std::nullopt;
+    }
+    auto num = [&](std::size_t pos, std::size_t len, int& out) -> bool {
+        int v = 0;
+        for (std::size_t i = 0; i < len; ++i) {
+            const char c = s[pos + i];
+            if (c < '0' || c > '9') return false;
+            v = v * 10 + (c - '0');
+        }
+        out = v;
+        return true;
+    };
+    int yr = 0, mo = 0, dy = 0, hr = 0, mn = 0, sc = 0;
+    if (!num(0, 4, yr) || !num(5, 2, mo) || !num(8, 2, dy) ||
+        !num(11, 2, hr) || !num(14, 2, mn) || !num(17, 2, sc)) {
+        return std::nullopt;
+    }
+    if (mo < 1 || mo > 12 || dy < 1 || dy > 31 || hr > 23 || mn > 59 || sc > 60) return std::nullopt;
+    std::int64_t y = yr - (mo <= 2 ? 1 : 0);
+    const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const std::int64_t yoe = y - era * 400;
+    const std::int64_t doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + dy - 1;
+    const std::int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    const std::int64_t days = era * 146097 + doe - 719468;
+    const std::int64_t secs = days * 86400 + hr * 3600 + mn * 60 + sc;
+    return secs >= 0 ? std::optional<std::uint64_t>(static_cast<std::uint64_t>(secs)) : std::nullopt;
+}
+
+bool parse_acp_usage_fields(const JsonValue& u, proto::Usage& out) {
+    bool any = false;
+    auto pick_u64 = [&](std::initializer_list<const char*> keys, std::optional<std::uint64_t>& dst) {
+        for (const char* k : keys) {
+            if (auto v = u.get_u64(k)) {
+                dst = v;
+                any = true;
+                return;
+            }
+        }
+    };
+    pick_u64({"inputTokens", "input_tokens", "promptTokens", "prompt_tokens"}, out.input);
+    pick_u64({"outputTokens", "output_tokens", "completionTokens", "completion_tokens"}, out.output);
+    pick_u64({"cachedReadTokens", "cacheReadTokens", "cachedTokens", "cached_tokens",
+              "cached_read_tokens", "cache_read_input_tokens"}, out.cache_read);
+    pick_u64({"cacheCreationTokens", "cachedWriteTokens", "cache_creation_input_tokens"}, out.cache_write);
+    pick_u64({"contextUsed", "context_used", "used", "usedTokens", "totalTokens", "total_tokens"}, out.context_used);
+    pick_u64({"contextWindow", "context_window", "size", "sizeTokens"}, out.context_window);
+    return any;
 }
 
 std::string build_jsonrpc_req(std::uint64_t req_id, std::string_view method, JsonValue params) {
@@ -220,6 +273,86 @@ Status parse_acp_catalog(Harness h, const JsonValue& session_new_result, std::ui
     return out.models.empty() ? Status::refused("ACP catalog had zero models") : Status::ok();
 }
 
+Status parse_antigravity_quota(const JsonValue& doc, std::uint64_t now_ms, std::vector<proto::Quota>& out) {
+    out.clear();
+    if (!doc.is_object()) return Status::refused("Antigravity quota must be a JSON object");
+
+    const JsonValue* meta_agy = nullptr;
+    if (const JsonValue* m = doc.get("_meta")) meta_agy = m->get("antigravity");
+    const JsonValue* tier_obj = doc.get("tier");
+    if (!tier_obj && meta_agy) tier_obj = meta_agy->get("tier");
+    bool has_g1_fallback = doc.get_bool("hasFallbackCredits").value_or(false) ||
+                           doc.get_bool("useG1Credits").value_or(false);
+    if (tier_obj && tier_obj->is_object()) {
+        const std::string tid = tier_obj->get_str("id").value_or("");
+        if (tid.find("g1-") != std::string::npos || tid.find("pro") != std::string::npos ||
+            tid.find("ultra") != std::string::npos) {
+            has_g1_fallback = true;
+        }
+    }
+
+    const JsonValue* list = doc.get("buckets");
+    if (!list) list = doc.get("quotaBuckets");
+    if (!list) list = doc.get("models");
+    if (!list && meta_agy) {
+        if (const JsonValue* mq = meta_agy->get("quota")) {
+            list = mq->get("buckets") ? mq->get("buckets") : (mq->as_array() ? mq : nullptr);
+        }
+        if (!list) list = meta_agy->get("buckets");
+    }
+    if (!list || !list->as_array()) {
+        return Status::refused("Antigravity quota JSON missing buckets/models array");
+    }
+
+    for (const auto& b : *list->as_array()) {
+        if (!b.is_object()) continue;
+        std::string model = b.get_str("modelId").value_or("");
+        if (model.empty()) model = b.get_str("model").value_or("");
+        if (model.empty()) model = b.get_str("name").value_or("");
+        if (!model.empty() && !is_valid_catalog_id(model)) continue;
+
+        double used_pct_f = -1.0;
+        if (auto rf = b.get_double("remainingFraction")) {
+            const double clamped = std::max(0.0, std::min(1.0, *rf));
+            used_pct_f = (1.0 - clamped) * 100.0;
+        } else if (auto rp = b.get_double("remainingPercent")) {
+            const double norm = (*rp <= 1.0 && *rp >= 0.0 && b.get_bool("fraction").value_or(false)) ? (*rp * 100.0) : *rp;
+            used_pct_f = 100.0 - std::max(0.0, std::min(100.0, norm));
+        } else if (auto up = b.get_double("usedPercent")) {
+            used_pct_f = std::max(0.0, std::min(100.0, *up));
+        } else if (auto uf = b.get_double("usedFraction")) {
+            used_pct_f = std::max(0.0, std::min(100.0, *uf)) * 100.0;
+        }
+        if (used_pct_f < 0.0) continue;
+
+        proto::Quota q;
+        q.model = model;
+        q.minutes = static_cast<unsigned>(b.get_u64("windowDurationMins").value_or(
+            b.get_u64("windowMinutes").value_or(300)));
+        if (q.minutes == 0) q.minutes = 300;
+        q.used_percent = static_cast<unsigned>(std::max(0, std::min(100, static_cast<int>(used_pct_f + 0.5))));
+        q.has_fallback_credits = has_g1_fallback || b.get_bool("hasFallbackCredits").value_or(false);
+        if (auto rt_s = b.get_str("resetTime")) {
+            q.resets_at = parse_iso8601_utc_seconds(*rt_s);
+        } else if (auto rms = b.get_u64("resetsAtMs")) {
+            q.resets_at = *rms / 1000ULL;
+        } else if (auto rs = b.get_u64("resetsAt")) {
+            q.resets_at = *rs;
+        } else if (auto sec_left = b.get_u64("resetInSeconds")) {
+            q.resets_at = (now_ms / 1000ULL) + *sec_left;
+        }
+        out.push_back(std::move(q));
+    }
+    return out.empty() ? Status::refused("Antigravity quota contained zero valid buckets") : Status::ok();
+}
+
+Status parse_antigravity_quota_json(std::string_view json_text, std::uint64_t now_ms, std::vector<proto::Quota>& out) {
+    JsonValue doc;
+    Status ps = parse_json(json_text, doc);
+    if (!ps.is_ok()) return ps;
+    return parse_antigravity_quota(doc, now_ms, out);
+}
+
 std::optional<std::pair<std::string, JsonValue>> CodexGoalTracker::make_request(std::string_view prompt) const {
     if (prompt == "/goal") {
         JsonValue::Object p;
@@ -359,6 +492,18 @@ std::vector<std::string> HarnessAdapter::active_child_labels() const {
         if (it != active_children_.end()) out.push_back(it->second);
     }
     return out;
+}
+
+bool HarnessAdapter::seal_text_block(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out) {
+    if (!in_text_block_) return false;
+    in_text_block_ = false;
+    events_out.push_back(proto::TextEnd{active_turn});
+    return true;
+}
+
+std::string HarnessAdapter::active_mcp_title() const {
+    if (active_mcp_calls_.empty()) return {};
+    return active_mcp_calls_.begin()->second;
 }
 
 proto::ChildAgents HarnessAdapter::make_child_agents_msg() const {
@@ -725,16 +870,61 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 events_out.push_back(proto::Session{*tid});
             }
         }
-        if (auto stop_reason = result->get_str("stopReason")) {
-            if (in_text_block_) {
-                in_text_block_ = false;
-                events_out.push_back(proto::TextEnd{active_turn});
+        const JsonValue* meta_agy = nullptr;
+        if (const JsonValue* meta = result->get("_meta")) meta_agy = meta->get("antigravity");
+        if (meta_agy) {
+            if (const JsonValue* tier = meta_agy->get("tier"); tier && tier->is_object()) {
+                std::string plan = tier->get_str("name").value_or(tier->get_str("id").value_or(""));
+                if (!plan.empty()) events_out.push_back(proto::Credential{proto::Billing::Subscription, plan});
             }
+            std::vector<proto::Quota> qrows;
+            if (parse_antigravity_quota(*result, 0, qrows).is_ok()) {
+                for (auto& qr : qrows) events_out.push_back(std::move(qr));
+            }
+        } else if (result->get("buckets") || result->get("quotaBuckets")) {
+            std::vector<proto::Quota> qrows;
+            if (parse_antigravity_quota(*result, 0, qrows).is_ok()) {
+                for (auto& qr : qrows) events_out.push_back(std::move(qr));
+            }
+        }
+
+        proto::Usage parsed_usage;
+        bool has_usage = false;
+        if (const JsonValue* u = result->get("usage"); u && u->is_object()) {
+            has_usage = parse_acp_usage_fields(*u, parsed_usage);
+        } else if (meta_agy) {
+            if (const JsonValue* mu = meta_agy->get("usage"); mu && mu->is_object()) {
+                has_usage = parse_acp_usage_fields(*mu, parsed_usage);
+            }
+        }
+        if (auto cu = result->get_u64("contextUsed").value_or(0); cu > 0 && !parsed_usage.context_used) {
+            parsed_usage.context_used = cu;
+            has_usage = true;
+        }
+        if (auto cw = result->get_u64("contextWindow").value_or(0); cw > 0 && !parsed_usage.context_window) {
+            parsed_usage.context_window = cw;
+            has_usage = true;
+        }
+        std::optional<double> result_cost = result->get_double("costUsd");
+        if (!result_cost) {
+            if (const JsonValue* c = result->get("cost"); c && c->is_object() &&
+                c->get_str("currency").value_or("USD") == "USD") {
+                result_cost = c->get_double("amount");
+            }
+        }
+
+        if (auto stop_reason = result->get_str("stopReason")) {
+            (void)seal_text_block(active_turn, events_out);
             turn_active_ = false;
+            active_mcp_calls_.clear();
             proto::Done dn;
             dn.turn = active_turn;
             dn.outcome = (*stop_reason == "cancelled") ? proto::Outcome::Stopped : proto::Outcome::Ok;
+            dn.session_cost_usd = result_cost;
+            if (has_usage) dn.usage = parsed_usage;
             events_out.push_back(std::move(dn));
+        } else if (has_usage) {
+            events_out.push_back(std::move(parsed_usage));
         }
         return Status::ok();
     }
@@ -752,27 +942,56 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         } else if (kind == "tool_call") {
             const auto tid = upd->get_str("toolCallId").value_or("");
-            const auto title = upd->get_str("title").value_or(upd->get_str("kind").value_or("tool"));
+            const auto call_kind = upd->get_str("kind").value_or("");
+            const auto title = upd->get_str("title").value_or(call_kind.empty() ? std::string("tool") : call_kind);
             events_out.push_back(proto::Tool{active_turn, title, ""});
-            if (upd->get_str("kind").value_or("") == "subagent" && !tid.empty()) {
+            if (call_kind == "subagent" && !tid.empty()) {
                 record_child_start(tid, title);
                 events_out.push_back(make_child_agents_msg());
+            } else if (!tid.empty() && (call_kind == "mcp" || title.rfind("mcp_", 0) == 0 ||
+                                        title.rfind("nexus_", 0) == 0 || upd->get_bool("mcp").value_or(false))) {
+                active_mcp_calls_[tid] = safe_label_trunc(title);
             }
         } else if (kind == "tool_call_update") {
             const auto tid = upd->get_str("toolCallId").value_or("");
             const auto st = upd->get_str("status").value_or("");
-            if ((st == "completed" || st == "failed") && !tid.empty() && record_child_end(tid)) {
-                events_out.push_back(make_child_agents_msg());
-                if (!turn_active_ && active_children_.empty()) {
-                    events_out.push_back(proto::Wake{"Subagent finished work."});
+            if ((st == "completed" || st == "failed") && !tid.empty()) {
+                active_mcp_calls_.erase(tid);
+                if (record_child_end(tid)) {
+                    events_out.push_back(make_child_agents_msg());
                 }
             }
         } else if (kind == "usage_update") {
             proto::MeterUpdate mu;
-            mu.context_used = upd->get_u64("usedTokens");
-            mu.context_window = upd->get_u64("sizeTokens");
-            if (const JsonValue* cost = upd->get("cost")) {
+            mu.context_used = upd->get_u64("used");
+            if (!mu.context_used) mu.context_used = upd->get_u64("usedTokens");
+            if (!mu.context_used) mu.context_used = upd->get_u64("contextUsed");
+            if (!mu.context_used) mu.context_used = upd->get_u64("context_used");
+            mu.context_window = upd->get_u64("size");
+            if (!mu.context_window) mu.context_window = upd->get_u64("sizeTokens");
+            if (!mu.context_window) mu.context_window = upd->get_u64("contextWindow");
+            if (!mu.context_window) mu.context_window = upd->get_u64("context_window");
+            if (const JsonValue* cost = upd->get("cost"); cost && cost->is_object() &&
+                cost->get_str("currency").value_or("USD") == "USD") {
                 mu.cost_usd = cost->get_double("amount");
+            } else if (auto cu = upd->get_double("costUsd")) {
+                mu.cost_usd = cu;
+            }
+            proto::Usage u;
+            bool got_tok = false;
+            if (const JsonValue* uobj = upd->get("usage"); uobj && uobj->is_object()) {
+                got_tok = parse_acp_usage_fields(*uobj, u);
+            } else {
+                got_tok = parse_acp_usage_fields(*upd, u);
+            }
+            if (got_tok) {
+                if (!mu.context_used && u.context_used) mu.context_used = u.context_used;
+                if (!mu.context_window && u.context_window) mu.context_window = u.context_window;
+                mu.usage = std::move(u);
+            }
+            std::vector<proto::Quota> qrows;
+            if (parse_antigravity_quota(*upd, 0, qrows).is_ok()) {
+                mu.quota = std::move(qrows);
             }
             events_out.push_back(std::move(mu));
         }

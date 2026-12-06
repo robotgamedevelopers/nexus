@@ -146,6 +146,7 @@ std::string encode_server_message(const ServerMessage& msg) {
         o["prompt"] = s->prompt;
         if (s->wake) o["wake"] = true;
         if (s->goal_command) o["goalCommand"] = true;
+        if (s->peer) o["peer"] = true;
     } else if (const auto* st = std::get_if<Stop>(&msg)) {
         o["kind"] = "stop";
         o["turn"] = JsonValue(st->turn);
@@ -173,6 +174,7 @@ std::string encode_server_message(const ServerMessage& msg) {
         o["id"] = JsonValue(sr->id);
         o["text"] = sr->text;
         if (sr->goal_command) o["goalCommand"] = true;
+        o["person"] = sr->person;
     } else if (const auto* fu = std::get_if<FollowUp>(&msg)) {
         o["kind"] = "follow-up";
         o["turn"] = JsonValue(fu->turn);
@@ -329,6 +331,7 @@ Status decode_server_message(std::string_view line, ServerMessage& out) {
         m.prompt = *prompt;
         m.wake = doc.get_bool("wake").value_or(false);
         m.goal_command = doc.get_bool("goalCommand").value_or(false);
+        m.peer = doc.get_bool("peer").value_or(false);
         out = std::move(m);
     } else if (*kind == "stop") {
         auto turn = doc.get_u64("turn");
@@ -360,7 +363,8 @@ Status decode_server_message(std::string_view line, ServerMessage& out) {
         auto id = doc.get_u64("id");
         auto text = doc.get_str("text");
         if (!turn || *turn == 0 || !id || *id == 0 || !text) return Status::refused("invalid steer");
-        out = Steer{*turn, *id, *text, doc.get_bool("goalCommand").value_or(false)};
+        out = Steer{*turn, *id, *text, doc.get_bool("goalCommand").value_or(false),
+                    doc.get_bool("person").value_or(true)};
     } else if (*kind == "follow-up") {
         auto turn = doc.get_u64("turn");
         auto id = doc.get_u64("id");
@@ -538,32 +542,10 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
 
 Status LineReader::feed(std::string_view chunk, std::vector<std::string>& lines_out) {
     lines_out.clear();
-    std::size_t pos = 0;
-    while (pos < chunk.size()) {
-        const std::size_t nl = chunk.find('\n', pos);
-        if (nl == std::string_view::npos) {
-            const std::size_t rem = chunk.size() - pos;
-            if (buf_.size() + rem > max_line_bytes_) {
-                buf_.clear();
-                return Status::refused("driver protocol line exceeds maximum length");
-            }
-            buf_.append(chunk.data() + pos, rem);
-            break;
-        }
-        const std::size_t seg = nl - pos;
-        if (buf_.size() + seg > max_line_bytes_) {
-            buf_.clear();
-            return Status::refused("driver protocol line exceeds maximum length");
-        }
-        buf_.append(chunk.data() + pos, seg);
-        if (!buf_.empty() && buf_.back() == '\r') {
-            buf_.pop_back();
-        }
-        lines_out.push_back(std::move(buf_));
-        buf_.clear();
-        pos = nl + 1;
-    }
-    return Status::ok();
+    return scan(chunk, [&](std::string_view line) {
+        lines_out.emplace_back(line);
+        return Status::ok();
+    });
 }
 
 } // namespace nexus::app::drivers::proto

@@ -20,9 +20,13 @@ option(APP_STORE_MODELS "Register app/store TLA+ model and trace checks (require
 option(APP_STORE_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
 
 if(MSVC)
-    set(app_store_warnings /W4 /WX /permissive- /utf-8)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(app_store_warnings /W4 /WX /permissive- /utf-8 -Wswitch-enum)
+    else()
+        set(app_store_warnings /W4 /WX /permissive- /utf-8 /w44061 /w44062)
+    endif()
 else()
-    set(app_store_warnings -Wall -Wextra -Wpedantic -Werror)
+    set(app_store_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
 endif()
 
 if(WIN32)

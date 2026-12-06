@@ -44,6 +44,28 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["credits_reset_at"] = JsonValue(s.credits.reset_at());
     o["credits_account"] = s.credits.out_account();
     o["credits_last_woke"] = JsonValue(s.credits.last_woke_reset_at());
+    o["open_turn_is_peer"] = s.open_turn_is_peer;
+    o["mcp_wait_active"] = s.mcp_wait_active;
+    o["mcp_wait_nonce"] = s.mcp_wait_nonce;
+    o["mcp_wait_tool"] = s.mcp_wait_tool;
+    o["mcp_preempt_count"] = JsonValue(static_cast<std::uint64_t>(s.mcp_preempt_count));
+    o["last_mcp_yield_notice"] = s.last_mcp_yield_notice;
+    o["growing_text"] = s.growing_text;
+    JsonValue::Array ta;
+    for (const auto& ti : s.transcript) {
+        JsonValue::Object to;
+        const char* ks = "notice";
+        switch (ti.kind) {
+            case SessionSnapshot::TranscriptItem::Kind::UserPrompt: ks = "user"; break;
+            case SessionSnapshot::TranscriptItem::Kind::AiText: ks = "ai"; break;
+            case SessionSnapshot::TranscriptItem::Kind::Notice: ks = "notice"; break;
+        }
+        to["kind"] = ks;
+        to["turn"] = JsonValue(ti.turn);
+        to["text"] = ti.text;
+        ta.emplace_back(std::move(to));
+    }
+    o["transcript"] = JsonValue(std::move(ta));
     JsonValue::Array qa;
     for (const auto& q : s.queue) qa.emplace_back(q);
     o["queue"] = JsonValue(std::move(qa));
@@ -91,6 +113,25 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
                         doc.get_u64("credits_reset_at").value_or(0),
                         doc.get_str("credits_account").value_or(""),
                         doc.get_u64("credits_last_woke").value_or(0));
+    out.open_turn_is_peer = doc.get_bool("open_turn_is_peer").value_or(false);
+    out.mcp_wait_active = doc.get_bool("mcp_wait_active").value_or(false);
+    out.mcp_wait_nonce = doc.get_str("mcp_wait_nonce").value_or("");
+    out.mcp_wait_tool = doc.get_str("mcp_wait_tool").value_or("");
+    out.mcp_preempt_count = static_cast<std::uint32_t>(doc.get_u64("mcp_preempt_count").value_or(0));
+    out.last_mcp_yield_notice = doc.get_str("last_mcp_yield_notice").value_or("");
+    out.growing_text = doc.get_str("growing_text").value_or("");
+    if (const JsonValue* ta = doc.get("transcript"); ta && ta->as_array()) {
+        for (const auto& item : *ta->as_array()) {
+            const auto ks = item.get_str("kind").value_or("notice");
+            SessionSnapshot::TranscriptItem ti;
+            if (ks == "user") ti.kind = SessionSnapshot::TranscriptItem::Kind::UserPrompt;
+            else if (ks == "ai") ti.kind = SessionSnapshot::TranscriptItem::Kind::AiText;
+            else ti.kind = SessionSnapshot::TranscriptItem::Kind::Notice;
+            ti.turn = item.get_u64("turn").value_or(0);
+            ti.text = item.get_str("text").value_or("");
+            out.transcript.push_back(std::move(ti));
+        }
+    }
     if (const JsonValue* qa = doc.get("queue"); qa && qa->as_array()) {
         for (const auto& item : *qa->as_array()) {
             if (const auto* qs = item.as_string()) out.queue.push_back(*qs);
@@ -195,8 +236,10 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     if (it->second.snap.config.account != cfg.account) {
         it->second.snap.credits.account_changed();
     }
+    if (it->second.snap.config.harness != cfg.harness || !it->second.adapter) {
+        it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
+    }
     it->second.snap.config = cfg;
-    it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
     it->second.adapter->set_image_scope(CodexImageScope{cfg.project_dir, cfg.account_home, cfg.keep_out});
     if (!cfg.binary.empty()) {
         updater_.use(std::string(harness_name(cfg.harness)), cfg.binary);
@@ -320,7 +363,8 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
 }
 
 Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt, bool is_wake,
-                                                std::uint64_t now_ms, std::uint64_t* turn_out) {
+                                                std::uint64_t now_ms, std::uint64_t* turn_out,
+                                                bool is_peer) {
     (void)now_ms;
     if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
         return Status::conflict("OneTurn invariant: session already has open turn " +
@@ -345,6 +389,15 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     const std::uint64_t turn = rt.snap.next_turn++;
     rt.snap.open_turn = turn;
+    rt.snap.open_turn_is_peer = is_peer;
+    rt.snap.mcp_wait_active = false;
+    rt.snap.mcp_wait_nonce.clear();
+    rt.snap.mcp_wait_tool.clear();
+    rt.adapter->set_turn_active(true);
+    if (!is_wake && !prompt.empty()) {
+        rt.snap.transcript.push_back(
+            SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, prompt});
+    }
     if (is_wake) rt.snap.wake_pending = false;
 
     Status ps = persist_session(rt.snap);
@@ -352,7 +405,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 
     std::string line;
     if (rt.snap.config.harness == Harness::Mock) {
-        line = proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false});
+        line = proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false, is_peer});
     } else {
         line = rt.adapter->encode_turn_start(rt.next_req_id++, turn, rt.snap.vendor_session_id,
                                              full_prompt, rt.snap.config.model, rt.snap.config.effort);
@@ -365,30 +418,94 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
 }
 
 Status DriverSessionManager::submit_prompt(const std::string& session_id, std::string prompt,
-                                           std::uint64_t* turn_out) {
+                                           std::uint64_t* turn_out, bool is_peer) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
 
     if (rt.snap.open_turn != 0 && !faults_.allow_overlapping_turns) {
-        // Strict OneTurn: enqueue instead of overlapping two turns!
         rt.snap.queue.push_back(std::move(prompt));
         if (turn_out) *turn_out = 0;
         return persist_session(rt.snap);
     }
-    return open_turn_internal(rt, std::move(prompt), false, 0, turn_out);
+    return open_turn_internal(rt, std::move(prompt), false, 0, turn_out, is_peer);
 }
 
-Status DriverSessionManager::steer_open_turn(const std::string& session_id, std::string text) {
+Status DriverSessionManager::begin_mcp_wait(const std::string& session_id, std::string call_id,
+                                            std::string tool_name) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    rt.snap.mcp_wait_active = true;
+    rt.snap.mcp_wait_nonce = std::move(call_id);
+    rt.snap.mcp_wait_tool = std::move(tool_name);
+    return persist_session(rt.snap);
+}
+
+Status DriverSessionManager::finish_mcp_wait(const std::string& session_id, std::string_view call_id) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    if (call_id.empty() || rt.snap.mcp_wait_nonce == call_id) {
+        rt.snap.mcp_wait_active = false;
+        rt.snap.mcp_wait_nonce.clear();
+        rt.snap.mcp_wait_tool.clear();
+    }
+    return persist_session(rt.snap);
+}
+
+Status DriverSessionManager::steer_open_turn(const std::string& session_id, std::string text, bool person,
+                                             std::string* yield_notice_out) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
     if (rt.snap.open_turn == 0 || !rt.proc) {
         return Status::refused("no open turn to steer");
     }
-    const std::string line = rt.adapter->encode_steer(rt.next_req_id++, rt.snap.open_turn, rt.next_steer_id++,
-                                                      rt.snap.vendor_session_id, text);
-    return rt.proc->write_line(line);
+    rt.snap.last_steer_sent_cancel = false;
+    const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
+    if (person && harness_queues(rt.snap.config.harness) && mcp_busy) {
+        const std::string tool = !rt.snap.mcp_wait_tool.empty()
+                                     ? rt.snap.mcp_wait_tool
+                                     : (rt.adapter->has_active_mcp_call() ? rt.adapter->active_mcp_title() : "mcp");
+        std::string notice = std::string("PREEMPTED: live user steer arrived") +
+                             (rt.snap.open_turn_is_peer ? " during peer turn" : "") +
+                             "; yielding blocked MCP tool wait (" + tool + ") without cancelling turn/subagents.";
+        if (!rt.snap.mcp_wait_nonce.empty()) {
+            const std::string bus_yield =
+                proto::encode_server_message(proto::BusResult{rt.snap.mcp_wait_nonce, "", notice});
+            Status bs = rt.proc->write_line(bus_yield);
+            if (!bs.is_ok()) return bs;
+        }
+        rt.snap.mcp_wait_active = false;
+        rt.snap.mcp_wait_nonce.clear();
+        rt.snap.mcp_wait_tool.clear();
+        rt.adapter->clear_mcp_calls();
+        ++rt.snap.mcp_preempt_count;
+        rt.snap.last_mcp_yield_notice = notice;
+        if (yield_notice_out) *yield_notice_out = std::move(notice);
+
+        if (faults_.send_cancel_on_person_preempt) {
+            rt.snap.last_steer_sent_cancel = true;
+            const std::string stop_line =
+                rt.adapter->encode_stop(rt.next_req_id++, rt.snap.open_turn, rt.snap.vendor_session_id);
+            (void)rt.proc->write_line(stop_line);
+            rt.snap.child_count = 0;
+            rt.snap.child_labels.clear();
+        }
+    }
+
+    std::string line;
+    if (rt.snap.config.harness == Harness::Mock) {
+        line = proto::encode_server_message(
+            proto::Steer{rt.snap.open_turn, rt.next_steer_id++, text, false, person});
+    } else {
+        line = rt.adapter->encode_steer(rt.next_req_id++, rt.snap.open_turn, rt.next_steer_id++,
+                                        rt.snap.vendor_session_id, text);
+    }
+    Status ws = rt.proc->write_line(line);
+    if (!ws.is_ok()) return ws;
+    return persist_session(rt.snap);
 }
 
 Status DriverSessionManager::stop_open_turn(const std::string& session_id) {
@@ -442,10 +559,53 @@ void DriverSessionManager::update_meter_from_usage(Runtime& rt, const proto::Usa
     if (cost) m.cost_usd = cost;
 }
 
+void DriverSessionManager::seal_growing_internal(Runtime& rt) {
+    if (!rt.snap.growing_text.empty()) {
+        rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+            SessionSnapshot::TranscriptItem::Kind::AiText, rt.snap.open_turn, std::move(rt.snap.growing_text)});
+        rt.snap.growing_text.clear();
+    }
+    std::vector<proto::DriverMessage> unused;
+    (void)rt.adapter->seal_text_block(rt.snap.open_turn, unused);
+}
+
 Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::DriverMessage& msg,
                                                   std::uint64_t now_ms) {
     if (const auto* h = std::get_if<proto::Hello>(&msg)) {
         rt.snap.features = h->features;
+        return Status::ok();
+    }
+    if (const auto* tx = std::get_if<proto::Text>(&msg)) {
+        rt.snap.growing_text += tx->delta;
+        return Status::ok();
+    }
+    if (std::get_if<proto::TextEnd>(&msg) != nullptr) {
+        seal_growing_internal(rt);
+        return Status::ok();
+    }
+    if (const auto* tl = std::get_if<proto::Tool>(&msg)) {
+        if (harness_queues(rt.snap.config.harness) &&
+            (rt.adapter->has_active_mcp_call() || tl->name.rfind("mcp_", 0) == 0 ||
+             tl->name.rfind("nexus_", 0) == 0)) {
+            rt.snap.mcp_wait_active = true;
+            rt.snap.mcp_wait_tool = tl->name;
+        }
+        return Status::ok();
+    }
+    if (const auto* bq = std::get_if<proto::BusQuery>(&msg)) {
+        if (rt.snap.open_turn != 0) {
+            rt.snap.mcp_wait_active = true;
+            rt.snap.mcp_wait_nonce = bq->nonce;
+            rt.snap.mcp_wait_tool = "nexus_bus_status:" + bq->action;
+        }
+        return Status::ok();
+    }
+    if (const auto* bd = std::get_if<proto::BusSend>(&msg)) {
+        if (rt.snap.open_turn != 0) {
+            rt.snap.mcp_wait_active = true;
+            rt.snap.mcp_wait_nonce = bd->nonce;
+            rt.snap.mcp_wait_tool = "nexus_bus_send";
+        }
         return Status::ok();
     }
     if (const auto* ses = std::get_if<proto::Session>(&msg)) {
@@ -523,7 +683,13 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         } else if (er->code == proto::ErrorCode::RateLimit) {
             rt.snap.credits.throttled(er->resets_at);
         }
+        seal_growing_internal(rt);
+        rt.adapter->set_turn_active(false);
         rt.snap.open_turn = 0;
+        rt.snap.open_turn_is_peer = false;
+        rt.snap.mcp_wait_active = false;
+        rt.snap.mcp_wait_nonce.clear();
+        rt.snap.mcp_wait_tool.clear();
         rt.snap.return_carried = false; // Turn did not confirm!
         return persist_session(rt.snap);
     }
@@ -540,7 +706,13 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (dn->usage || dn->session_cost_usd) {
             update_meter_from_usage(rt, dn->usage.value_or(proto::Usage{}), dn->session_cost_usd);
         }
+        seal_growing_internal(rt);
+        rt.adapter->set_turn_active(false);
         rt.snap.open_turn = 0;
+        rt.snap.open_turn_is_peer = false;
+        rt.snap.mcp_wait_active = false;
+        rt.snap.mcp_wait_nonce.clear();
+        rt.snap.mcp_wait_tool.clear();
         if (dn->outcome == proto::Outcome::Ok) {
             rt.snap.credits.answered();
             if (!rt.snap.config.account.empty()) (void)CreditsBook::record_back(store_, rt.snap.config.account);
@@ -596,11 +768,7 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
         const bool had_open = (rt.snap.open_turn != 0);
         const bool had_children = (rt.snap.child_count > 0);
         rt.proc.reset();
-        rt.snap.driver_alive = false;
-        rt.snap.durable_live = false;
-        rt.snap.open_turn = 0;
-        rt.snap.child_count = 0;
-        rt.snap.child_labels.clear();
+        reset_dead_driver(rt);
         if ((had_open || had_children) && !faults_.drop_turn_return_on_crash) {
             ++rt.snap.return_owed;
             rt.snap.last_return_notice = "RETURNED: driver exited while turn/background work was open.";
@@ -615,6 +783,21 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
     return Status::ok();
 }
 
+void DriverSessionManager::reset_dead_driver(Runtime& rt) {
+    rt.snap.driver_alive = false;
+    rt.snap.durable_live = false;
+    rt.snap.open_turn = 0;
+    rt.snap.open_turn_is_peer = false;
+    rt.snap.mcp_wait_active = false;
+    rt.snap.mcp_wait_nonce.clear();
+    rt.snap.mcp_wait_tool.clear();
+    rt.snap.child_count = 0;
+    rt.snap.child_labels.clear();
+    rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
+    rt.adapter->set_image_scope(
+        CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
+}
+
 Status DriverSessionManager::handle_driver_crash(const std::string& session_id, std::string reason) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
@@ -625,11 +808,7 @@ Status DriverSessionManager::handle_driver_crash(const std::string& session_id, 
     }
     const bool had_open = (rt.snap.open_turn != 0);
     const bool had_work = had_open || rt.snap.child_count > 0 || rt.snap.durable_live;
-    rt.snap.driver_alive = false;
-    rt.snap.durable_live = false;
-    rt.snap.open_turn = 0;
-    rt.snap.child_count = 0;
-    rt.snap.child_labels.clear();
+    reset_dead_driver(rt);
     rt.snap.driver_down = true;
     rt.snap.return_carried = false;
     if (had_work && !faults_.drop_turn_return_on_crash) {
@@ -707,6 +886,96 @@ std::string DriverSessionManager::health_report(const std::string& session_id,
     auto it = sessions_.find(session_id);
     const std::optional<SessionMeter> meter = (it == sessions_.end()) ? std::nullopt : it->second.snap.meter;
     return health_text(drops, bus, capacity, meter);
+}
+
+Status DriverSessionManager::apply_antigravity_quota_json(const std::string& session_id,
+                                                            std::string_view quota_json, std::uint64_t now_ms) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    std::vector<proto::Quota> rows;
+    Status ps = parse_antigravity_quota_json(quota_json, now_ms, rows);
+    if (!ps.is_ok()) return ps;
+    for (const auto& q : rows) {
+        Status as = apply_driver_message(it->second, q, now_ms);
+        if (!as.is_ok()) return as;
+    }
+    return persist_session(it->second.snap);
+}
+
+std::string DriverSessionManager::usage_report(const std::string& session_id) const {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return "**Usage**\nNo subscription bound";
+    const auto& s = it->second.snap;
+    const bool active = !s.config.account.empty() || !s.config.account_home.empty() || s.meter.has_value();
+    return format_usage_report(s.config.harness, s.meter, s.config.account_has_fallback, active);
+}
+
+Status DriverSessionManager::seal_growing_text(const std::string& session_id) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    seal_growing_internal(it->second);
+    return persist_session(it->second.snap);
+}
+
+Status DriverSessionManager::append_mid_turn_notice(const std::string& session_id, std::string notice_text) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    if (!faults_.allow_unsealed_notice_order) {
+        // R243 invariant: always seal any non-empty streaming `growing` block BEFORE appending notice!
+        seal_growing_internal(rt);
+    }
+    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
+        SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, std::move(notice_text)});
+    return persist_session(rt.snap);
+}
+
+Status DriverSessionManager::submit_user_command(const std::string& session_id, std::string command_text,
+                                                 std::string* notice_out) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    std::string notice;
+    if (command_text == "/usage" || command_text.rfind("/usage ", 0) == 0) {
+        notice = usage_report(session_id);
+    } else if (command_text == "/model" || command_text.rfind("/model ", 0) == 0) {
+        if (command_text.size() > 7) {
+            rt.snap.config.model = command_text.substr(7);
+            notice = "Model set to `" + rt.snap.config.model + "`";
+        } else {
+            notice = "**Models**\n- `" +
+                     (rt.snap.config.model.empty() ? std::string("default") : rt.snap.config.model) +
+                     "` **(current)**";
+        }
+    } else if (command_text == "/info" || command_text.rfind("/info ", 0) == 0) {
+        notice = "**Session info**\n- **AI:** " + rt.snap.config.ai_name + "\n- **Harness:** " +
+                 std::string(harness_name(rt.snap.config.harness));
+    } else {
+        notice = "Executed `" + command_text + "`";
+    }
+    Status as = append_mid_turn_notice(session_id, notice);
+    if (!as.is_ok()) return as;
+    if (notice_out) *notice_out = std::move(notice);
+    return Status::ok();
+}
+
+Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto::LineReader& reader,
+                                            std::string_view chunk, std::uint64_t now_ms) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    std::vector<proto::DriverMessage> evs;
+    evs.reserve(4);
+    return reader.scan(chunk, [&](std::string_view line) {
+        evs.clear();
+        Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs);
+        if (!fs.is_ok()) return fs;
+        for (const auto& ev : evs) {
+            Status as = apply_driver_message(rt, ev, now_ms);
+            if (!as.is_ok()) return as;
+        }
+        return Status::ok();
+    });
 }
 
 bool DriverSessionManager::all_turns_quiet(Harness harness) const {

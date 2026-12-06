@@ -12,7 +12,7 @@ namespace nexus::app::store {
 //   Failed    disk I/O failure or unrecoverable mid-log/snapshot corruption; fails loudly with cause & recovery.
 //   Busy      another live writer holds the exclusive OS directory/file lock.
 //   Conflict  optimistic version check (expect_version / put_if_version / erase_if_version) did not match.
-class Status {
+class [[nodiscard]] Status {
 public:
     enum class Code { Ok, Refused, NotFound, Failed, Busy, Conflict };
 

@@ -36,6 +36,7 @@ struct Send {
     std::string prompt;
     bool wake = false;
     bool goal_command = false;
+    bool peer = false;
 };
 
 struct Stop {
@@ -68,6 +69,7 @@ struct Steer {
     std::uint64_t id = 0;
     std::string text;
     bool goal_command = false;
+    bool person = true;
 };
 
 struct FollowUp {
@@ -238,13 +240,59 @@ std::string encode_driver_message(const DriverMessage& msg);
 Status decode_server_message(std::string_view line, ServerMessage& out);
 Status decode_driver_message(std::string_view line, DriverMessage& out);
 
-// Bounded line cutter (`kMaxLineBytes`) reading UTF-8 NDJSON/JSON-RPC lines without buffering unbounded oversized lines.
+// Zero-alloc steady-state bounded JSON-RPC/NDJSON stream line scanner (`kMaxLineBytes`).
+// Complete lines inside a single read chunk yield zero-copy string_view slices without touching `buf_`;
+// split lines reuse `buf_`'s warm pre-reserved storage cleanly with zero heap allocations in steady state.
 class LineReader {
 public:
-    explicit LineReader(std::size_t max_line_bytes = kMaxLineBytes) : max_line_bytes_(max_line_bytes) {}
+    explicit LineReader(std::size_t max_line_bytes = kMaxLineBytes) : max_line_bytes_(max_line_bytes) {
+        if (max_line_bytes_ > 0) {
+            buf_.reserve(max_line_bytes_ < 16384u ? max_line_bytes_ : 16384u);
+        }
+    }
+
+    template <typename Callback>
+    Status scan(std::string_view chunk, Callback&& on_line) {
+        std::size_t pos = 0;
+        while (pos < chunk.size()) {
+            const std::size_t nl = chunk.find('\n', pos);
+            if (nl == std::string_view::npos) {
+                const std::size_t rem = chunk.size() - pos;
+                if (buf_.size() + rem > max_line_bytes_) {
+                    buf_.clear();
+                    return Status::refused("driver protocol line exceeds maximum length");
+                }
+                buf_.append(chunk.data() + pos, rem);
+                break;
+            }
+            const std::size_t seg = nl - pos;
+            if (buf_.empty()) {
+                if (seg > max_line_bytes_) {
+                    return Status::refused("driver protocol line exceeds maximum length");
+                }
+                std::string_view line(chunk.data() + pos, seg);
+                if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+                Status cb = on_line(line);
+                if (!cb.is_ok()) return cb;
+            } else {
+                if (buf_.size() + seg > max_line_bytes_) {
+                    buf_.clear();
+                    return Status::refused("driver protocol line exceeds maximum length");
+                }
+                buf_.append(chunk.data() + pos, seg);
+                if (!buf_.empty() && buf_.back() == '\r') buf_.pop_back();
+                Status cb = on_line(std::string_view(buf_));
+                buf_.clear();
+                if (!cb.is_ok()) return cb;
+            }
+            pos = nl + 1;
+        }
+        return Status::ok();
+    }
 
     Status feed(std::string_view chunk, std::vector<std::string>& lines_out);
     void clear() { buf_.clear(); }
+    std::size_t buffered_bytes() const { return buf_.size(); }
 
 private:
     std::size_t max_line_bytes_;

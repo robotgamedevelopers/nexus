@@ -45,11 +45,17 @@ struct TraceStep {
     std::uint64_t return_owed = 0;
     std::uint64_t cli_active = 1;
     bool loaded_from_dirty = false;
+    bool fault_cancel_preempt = false;
+    bool mcp_wait = false;
 };
 
 std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
 
-std::string make_usage_limit_json(std::uint64_t turn, std::uint64_t reset_at, const char* msg) {
+std::string make_usage_limit_json(Harness h, std::uint64_t turn, std::uint64_t reset_at, const char* msg) {
+    if (h == Harness::Antigravity) {
+        return std::string(R"({"jsonrpc":"2.0","error":{"code":-32029,"message":")") + msg +
+               R"(","data":{"resetsAt":)" + std::to_string(reset_at) + "}}}";
+    }
     proto::Error e;
     e.cause = msg;
     e.fix = "wait";
@@ -59,11 +65,34 @@ std::string make_usage_limit_json(std::uint64_t turn, std::uint64_t reset_at, co
     return proto::encode_driver_message(e);
 }
 
-std::string make_done_ok_json(std::uint64_t turn) {
+std::string make_done_ok_json(Harness h, std::uint64_t turn) {
+    if (h == Harness::Antigravity) {
+        return R"({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}})";
+    }
     proto::Done d;
     d.turn = turn;
     d.outcome = proto::Outcome::Ok;
     return proto::encode_driver_message(d);
+}
+
+std::string make_child_msg_json(Harness h, std::uint32_t count, const char* cid, bool start) {
+    if (h == Harness::Antigravity) {
+        if (start) {
+            return std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":")") +
+                   cid + R"(","kind":"subagent","title":"worker"}}})";
+        }
+        return std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":")") +
+               cid + R"(","status":"completed"}}})";
+    }
+    proto::ChildAgents ca;
+    ca.count = count;
+    for (std::uint32_t i = 0; i < count; ++i) ca.labels.push_back("sub-" + std::to_string(i + 1));
+    return proto::encode_driver_message(ca);
+}
+
+std::string make_mcp_call_json(const char* cid, const char* title) {
+    return std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":")") +
+           cid + R"(","kind":"mcp","title":")" + title + R"("}}})";
 }
 
 
@@ -98,6 +127,7 @@ int main(int argc, char** argv) {
     if (faulty == "adminstartzero") faults.allow_admin_start_zero_quota = true;
     if (faulty == "lostturnreturn") faults.drop_turn_return_on_crash = true;
     if (faulty == "staleinstructions") faults.allow_dirty_instructions = true;
+    if (faulty == "cancelonpreempt") faults.send_cancel_on_person_preempt = true;
 
     std::unique_ptr<DriverSessionManager> mgr;
     if (!DriverSessionManager::open(*store, host, "srv-guid-walk", "/srv", mgr, faults).is_ok()) return 1;
@@ -138,7 +168,7 @@ int main(int argc, char** argv) {
 
     auto emit_state = [&](std::string op, bool val = false, bool ver = false, bool can = false,
                           bool f_ov = false, bool f_wk = false, bool f_az = false, bool f_cl = false,
-                          bool f_lr = false, bool f_di = false) -> TraceStep {
+                          bool f_lr = false, bool f_di = false, bool f_cp = false) -> TraceStep {
         const SessionSnapshot* snap = mgr->session("s1");
         TraceStep ts;
         ts.op = std::move(op);
@@ -151,6 +181,8 @@ int main(int argc, char** argv) {
         ts.fault_cli = f_cl;
         ts.fault_lost_return = f_lr;
         ts.fault_dirty = f_di;
+        ts.fault_cancel_preempt = f_cp;
+        ts.mcp_wait = snap->mcp_wait_active;
         ts.clock = clock;
         ts.open_turns = (open_turns_shadow > 1) ? open_turns_shadow : (snap->open_turn != 0 ? 1 : 0);
         ts.children = snap->child_count;
@@ -168,6 +200,39 @@ int main(int argc, char** argv) {
 
     std::vector<TraceStep> trace;
     trace.push_back(emit_state("init"));
+
+    auto drain_and_switch = [&](bool want_fallback, Harness want_harness) -> bool {
+        if (cfg.harness == want_harness && has_fallback == want_fallback) return false;
+        if (open_turns_shadow == 1) {
+            host.enqueue_stdout_all(make_done_ok_json(cfg.harness, mgr->session("s1")->open_turn));
+            (void)mgr->poll_session("s1", 0, clock * 1000ULL);
+            open_turns_shadow = 0;
+            quota_zero = false;
+            trace.push_back(emit_state("complete_ok"));
+            return true;
+        }
+        if (children_shadow > 0) {
+            const std::uint32_t old_c = children_shadow;
+            --children_shadow;
+            host.enqueue_stdout_all(
+                make_child_msg_json(cfg.harness, children_shadow, old_c == 2 ? "sub-2" : "sub-1", false));
+            (void)mgr->poll_session("s1", 0, clock * 1000ULL);
+            trace.push_back(emit_state("finish_child"));
+            return true;
+        }
+        if (mgr->session("s1")->driver_alive) {
+            (void)mgr->handle_driver_crash("s1", "harness switch");
+            durable_live_shadow = false;
+            trace.push_back(emit_state("crash"));
+            return true;
+        }
+        has_fallback = want_fallback;
+        cfg.account_has_fallback = want_fallback;
+        cfg.harness = want_harness;
+        (void)mgr->create_or_update_session(cfg);
+        trace.push_back(emit_state("fallback", want_fallback));
+        return true;
+    };
 
     bool fault_fired = false;
     for (std::uint64_t step = 0; trace.size() < min_steps + 40 && step < 1200; ++step) {
@@ -194,12 +259,12 @@ int main(int argc, char** argv) {
                     }
                 }
             } else if (faulty == "wakewhilethrottled") {
-                if (has_fallback && open_turns_shadow == 0) {
-                    cfg.account_has_fallback = false;
-                    has_fallback = false;
-                    (void)mgr->create_or_update_session(cfg);
-                    trace.push_back(emit_state("fallback", false));
-                    continue;
+                if (drain_and_switch(false, Harness::Mock)) continue;
+                if (snap->driver_down && (!quota_zero || has_fallback) && !snap->credits.out()) {
+                    if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
+                        trace.push_back(emit_state("admin_start"));
+                        continue;
+                    }
                 }
                 if (!snap->credits.out() && open_turns_shadow == 0 && !snap->driver_down) {
                     if (mgr->submit_prompt("s1", "pre-limit").is_ok()) {
@@ -210,7 +275,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (open_turns_shadow == 1 && !has_fallback) {
-                    host.enqueue_stdout_all(make_usage_limit_json(1, clock + 1, "limit"));
+                    host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, 1, clock + 1, "limit"));
                     (void)mgr->poll_session("s1", 0, clock * 1000ULL);
                     open_turns_shadow = 0;
                     quota_zero = true;
@@ -226,12 +291,12 @@ int main(int argc, char** argv) {
                     }
                 }
             } else if (faulty == "adminstartzero") {
-                if (has_fallback && open_turns_shadow == 0) {
-                    cfg.account_has_fallback = false;
-                    has_fallback = false;
-                    (void)mgr->create_or_update_session(cfg);
-                    trace.push_back(emit_state("fallback", false));
-                    continue;
+                if (drain_and_switch(false, Harness::Mock)) continue;
+                if (snap->driver_down && !quota_zero && !snap->credits.out()) {
+                    if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
+                        trace.push_back(emit_state("admin_start"));
+                        continue;
+                    }
                 }
                 if (!snap->driver_down && open_turns_shadow == 0) {
                     if (mgr->submit_prompt("s1", "pre-zero").is_ok()) {
@@ -242,7 +307,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (open_turns_shadow == 1 && !has_fallback) {
-                    host.enqueue_stdout_all(make_usage_limit_json(1, clock + 1, "0% quota"));
+                    host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, 1, clock + 1, "0% quota"));
                     (void)mgr->poll_session("s1", 0, clock * 1000ULL);
                     open_turns_shadow = 0;
                     quota_zero = true;
@@ -251,14 +316,14 @@ int main(int argc, char** argv) {
                 }
                 if (snap->driver_down && quota_zero && !has_fallback) {
                     if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
-                            fault_fired = true;
+                        fault_fired = true;
                         trace.push_back(emit_state("admin_start", false, false, false, false, false, true));
                         break;
                     }
                 }
             } else if (faulty == "unverifiedcli") {
                 if (open_turns_shadow == 1) {
-                    host.enqueue_stdout_all(make_done_ok_json(1));
+                    host.enqueue_stdout_all(make_done_ok_json(cfg.harness, 1));
                     (void)mgr->poll_session("s1", 0, clock * 1000ULL);
                     open_turns_shadow = 0;
                     quota_zero = false;
@@ -298,6 +363,33 @@ int main(int argc, char** argv) {
                     trace.push_back(emit_state("dirty", false, false, false, false, false, false, false, false, true));
                     break;
                 }
+            } else if (faulty == "cancelonpreempt") {
+                if (drain_and_switch(true, Harness::Antigravity)) continue;
+                {
+                    if (open_turns_shadow == 0 && !snap->driver_down) {
+                        if (mgr->submit_prompt("s1", "peer-turn", nullptr, true).is_ok()) {
+                            open_turns_shadow = 1;
+                            durable_live_shadow = true;
+                            trace.push_back(emit_state("open"));
+                            continue;
+                        }
+                    }
+                    if (open_turns_shadow == 1 && !snap->mcp_wait_active) {
+                        host.enqueue_stdout_all(make_mcp_call_json("mcp-f", "nexus_bus_status"));
+                        (void)mgr->poll_session("s1", 0, clock * 1000ULL);
+                        trace.push_back(emit_state("begin_mcp"));
+                        continue;
+                    }
+                    if (open_turns_shadow == 1 && snap->mcp_wait_active) {
+                        std::string yield_note;
+                        if (mgr->steer_open_turn("s1", "live user steer", true, &yield_note).is_ok()) {
+                            children_shadow = 0;
+                            fault_fired = true;
+                            trace.push_back(emit_state("preempt_mcp", false, false, false, false, false, false, false, false, false, true));
+                            break;
+                        }
+                    }
+                }
             }
         }
 
@@ -309,13 +401,13 @@ int main(int argc, char** argv) {
                 trace.push_back(emit_state("open"));
             }
         } else if (c < 36 && open_turns_shadow == 1) {
-            host.enqueue_stdout_all(make_done_ok_json(snap->open_turn));
+            host.enqueue_stdout_all(make_done_ok_json(cfg.harness, snap->open_turn));
             (void)mgr->poll_session("s1", 0, clock * 1000ULL);
             open_turns_shadow = 0;
             quota_zero = false;
             trace.push_back(emit_state("complete_ok"));
         } else if (c < 46 && open_turns_shadow == 1 && !snap->credits.out()) {
-            host.enqueue_stdout_all(make_usage_limit_json(snap->open_turn, clock + 1, "usage limit"));
+            host.enqueue_stdout_all(make_usage_limit_json(cfg.harness, snap->open_turn, clock + 1, "usage limit"));
             (void)mgr->poll_session("s1", 0, clock * 1000ULL);
             open_turns_shadow = 0;
             quota_zero = true;
@@ -330,27 +422,38 @@ int main(int argc, char** argv) {
             if (mgr->admin_start("s1", true, clock * 1000ULL).is_ok()) {
                 trace.push_back(emit_state("admin_start"));
             }
-        } else if (c < 74 && snap->driver_alive && children_shadow < 2) {
+        } else if (c < 71 && snap->driver_alive && children_shadow < 2) {
             ++children_shadow;
-            host.enqueue_stdout_all(proto::encode_driver_message(
-                proto::ChildAgents{children_shadow, std::vector<std::string>(children_shadow, "worker")}));
+            host.enqueue_stdout_all(
+                make_child_msg_json(cfg.harness, children_shadow, children_shadow == 1 ? "sub-1" : "sub-2", true));
             (void)mgr->poll_session("s1", 0, clock * 1000ULL);
             trace.push_back(emit_state("spawn_child"));
-        } else if (c < 80 && children_shadow > 0) {
+        } else if (c < 76 && children_shadow > 0) {
+            const std::uint32_t old_children = children_shadow;
             --children_shadow;
-            host.enqueue_stdout_all(proto::encode_driver_message(
-                proto::ChildAgents{children_shadow, std::vector<std::string>(children_shadow, "worker")}));
+            host.enqueue_stdout_all(
+                make_child_msg_json(cfg.harness, children_shadow, old_children == 2 ? "sub-2" : "sub-1", false));
             (void)mgr->poll_session("s1", 0, clock * 1000ULL);
             trace.push_back(emit_state("finish_child"));
+        } else if (c < 79 && cfg.harness == Harness::Antigravity && open_turns_shadow == 1 && !snap->mcp_wait_active) {
+            host.enqueue_stdout_all(make_mcp_call_json("mcp-1", "nexus_bus_status"));
+            (void)mgr->poll_session("s1", 0, clock * 1000ULL);
+            trace.push_back(emit_state("begin_mcp"));
+        } else if (c < 82 && cfg.harness == Harness::Antigravity && open_turns_shadow == 1 && snap->mcp_wait_active && faulty != "cancelonpreempt") {
+            std::string yield_note;
+            if (mgr->steer_open_turn("s1", "live user check", true, &yield_note).is_ok()) {
+                trace.push_back(emit_state("preempt_mcp"));
+            }
         } else if (c < 86 && durable_live_shadow && faulty.empty()) {
             (void)mgr->handle_driver_crash("s1", "simulated crash");
             durable_live_shadow = false;
             open_turns_shadow = 0;
             children_shadow = 0;
             trace.push_back(emit_state("crash"));
-        } else if (c < 90 && open_turns_shadow == 0) {
+        } else if (c < 90 && open_turns_shadow == 0 && children_shadow == 0 && !snap->driver_alive) {
             has_fallback = !has_fallback;
             cfg.account_has_fallback = has_fallback;
+            cfg.harness = has_fallback ? Harness::Antigravity : Harness::Mock;
             (void)mgr->create_or_update_session(cfg);
             trace.push_back(emit_state("fallback", has_fallback));
         } else if (c < 94 && !dirty_tree && faulty.empty()) {
@@ -410,6 +513,7 @@ int main(int argc, char** argv) {
             << ", faultCli |-> " << tbool(r.fault_cli)
             << ", faultLostReturn |-> " << tbool(r.fault_lost_return)
             << ", faultDirty |-> " << tbool(r.fault_dirty)
+            << ", faultCancelPreempt |-> " << tbool(r.fault_cancel_preempt)
             << ", clock |-> " << r.clock
             << ", openTurns |-> " << r.open_turns
             << ", children |-> " << r.children
@@ -421,7 +525,8 @@ int main(int argc, char** argv) {
             << ", driverDown |-> " << tbool(r.driver_down)
             << ", returnOwed |-> " << r.return_owed
             << ", cliActive |-> " << r.cli_active
-            << ", loadedFromDirty |-> " << tbool(r.loaded_from_dirty) << "]";
+            << ", loadedFromDirty |-> " << tbool(r.loaded_from_dirty)
+            << ", mcpWait |-> " << tbool(r.mcp_wait) << "]";
         if (i + 1 < trace.size()) out << ",";
         out << "\n";
     }

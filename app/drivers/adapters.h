@@ -50,6 +50,10 @@ Status parse_codex_catalog(const JsonValue& model_list_result, std::uint64_t now
 Status parse_muse_catalog(const JsonValue& model_list_result, std::uint64_t now_ms, HarnessCatalog& out);
 Status parse_acp_catalog(Harness h, const JsonValue& session_new_result, std::uint64_t now_ms, HarnessCatalog& out);
 
+// R244: Parses Antigravity Cloud Code / G1 quota buckets (`retrieveUserQuota`, `_meta.antigravity.quota`, etc.).
+Status parse_antigravity_quota(const JsonValue& doc, std::uint64_t now_ms, std::vector<proto::Quota>& out);
+Status parse_antigravity_quota_json(std::string_view json_text, std::uint64_t now_ms, std::vector<proto::Quota>& out);
+
 // Codex goal state tracker (`CodexGoal.tla` revision fence).
 struct CodexGoalTracker {
     std::string thread_id;
@@ -92,6 +96,15 @@ public:
     Status feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                             std::vector<proto::DriverMessage>& events_out);
 
+    // R243: Seals any active streamed text block before appending a mid-turn user notice.
+    void set_turn_active(bool v) { turn_active_ = v; }
+    bool seal_text_block(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    bool in_text_block() const { return in_text_block_; }
+
+    bool has_active_mcp_call() const { return !active_mcp_calls_.empty(); }
+    std::string active_mcp_title() const;
+    void clear_mcp_calls() { active_mcp_calls_.clear(); }
+
     std::string vendor_session_id() const { return vendor_sid_; }
     std::size_t active_child_count() const { return active_children_.size(); }
     std::vector<std::string> active_child_labels() const;
@@ -107,6 +120,7 @@ private:
     std::string vendor_sid_;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
     std::vector<std::string> child_order_;
+    std::map<std::string, std::string> active_mcp_calls_;
     bool in_text_block_ = false;
     bool turn_active_ = false;
     CodexGoalTracker goal_;

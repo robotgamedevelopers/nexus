@@ -1,7 +1,11 @@
 if(MSVC)
-    set(app_drivers_test_warnings /W4 /WX /permissive- /utf-8)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(app_drivers_test_warnings /W4 /WX /permissive- /utf-8 -Wswitch-enum)
+    else()
+        set(app_drivers_test_warnings /W4 /WX /permissive- /utf-8 /w44061 /w44062)
+    endif()
 else()
-    set(app_drivers_test_warnings -Wall -Wextra -Wpedantic -Werror)
+    set(app_drivers_test_warnings -Wall -Wextra -Wpedantic -Wswitch-enum -Werror)
 endif()
 
 add_executable(app_drivers_walk drivers_walk.cpp)
