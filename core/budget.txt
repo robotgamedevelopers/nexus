@@ -9,3 +9,4 @@ platform 1850
 boot 400
 record 250
 link 1500
+held 600

@@ -2,6 +2,7 @@
 // status, the group kill reaching a grandchild, no zombie after a drop, exactly the descriptors named, the lock across
 // processes and never inherited, and every refusal. Real processes and a little real time (waiting for a killed
 // grandchild to be gone), so not a unit test.
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -250,6 +251,18 @@ void environment_and_directory() {
     there.directory = fs::absolute("work/elsewhere").string();
     CHECK_OK(start({"cwd"}, f, there));
     CHECK(fs::equivalent(read_all(f.output), "work/elsewhere"));
+
+    std::string env_val;
+    CHECK(environment_value("CORE_TEST_INHERITED", env_val) && env_val == "from the parent");
+    CHECK(!environment_value("CORE_TEST_NO_SUCH_VAR_XYZ", env_val) && env_val.empty());
+    CHECK(!environment_value("BAD=KEY", env_val));
+    const std::vector<std::string> entries = environment_entries();
+    CHECK(std::find(entries.begin(), entries.end(), "CORE_TEST_INHERITED=from the parent") != entries.end());
+#if defined(_WIN32)
+    CHECK(process_group_id() == 0);
+#else
+    CHECK(process_group_id() > 0);
+#endif
 }
 
 #if !defined(_WIN32)
