@@ -47,12 +47,16 @@ if(vault_platform STREQUAL "apple")
     find_program(vault_inputs_tool NAMES otool llvm-otool REQUIRED)
     set(vault_inputs_format macho)
 elseif(vault_platform STREQUAL "windows")
+    get_filename_component(linker_dir "${CMAKE_LINKER}" DIRECTORY)
     get_filename_component(compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
     find_program(vault_inputs_tool NAMES llvm-readobj HINTS "${compiler_dir}" NO_DEFAULT_PATH)
     set(vault_inputs_format coff-readobj)
     if(NOT vault_inputs_tool)
-        find_program(vault_inputs_tool NAMES dumpbin HINTS "${compiler_dir}")
+        find_program(vault_inputs_tool NAMES dumpbin HINTS "${linker_dir}" "${compiler_dir}")
         set(vault_inputs_format coff-dumpbin)
+    endif()
+    if(NOT vault_inputs_tool)
+        message(FATAL_ERROR "build_unit_vault_inputs: neither llvm-readobj nor dumpbin beside ${CMAKE_CXX_COMPILER} or ${CMAKE_LINKER}")
     endif()
 else()
     if(CMAKE_READELF)
@@ -63,11 +67,17 @@ else()
     set(vault_inputs_format elf)
 endif()
 
+if(SANITIZED OR CMAKE_CXX_FLAGS MATCHES "fsanitize" OR CMAKE_EXE_LINKER_FLAGS MATCHES "fsanitize")
+    set(vault_inputs_sanitized ON)
+else()
+    set(vault_inputs_sanitized OFF)
+endif()
+
 function(vault_add_inputs_check program)
     add_custom_target(build_unit_vault_inputs ALL
         COMMAND ${CMAKE_COMMAND} -DPLATFORM=${vault_platform} -DFORMAT=${vault_inputs_format}
-                -DTOOL=${vault_inputs_tool} -DBINARY=$<TARGET_FILE:${program}>
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/vault_inputs_check.cmake
+                -DTOOL=${vault_inputs_tool} -DSANITIZED=${vault_inputs_sanitized}
+                -DBINARY=$<TARGET_FILE:${program}> -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/vault_inputs_check.cmake
         DEPENDS ${program}
         COMMENT "build_unit_vault_inputs: verify linked shared libraries of $<TARGET_FILE_NAME:${program}>"
         VERBATIM)

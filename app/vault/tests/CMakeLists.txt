@@ -50,7 +50,12 @@ vault_check_test(vault_inputs_planted_ssl "forbidden library"
                  ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libssl.so.3 -P ${inputs_script})
 vault_check_test(vault_inputs_planted_empty "found no library"
                  ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES= -P ${inputs_script})
+vault_check_test(vault_inputs_planted_asan_requires_flag "forbidden library"
+                 ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs_script})
+vault_check_test(vault_inputs_planted_sanitized_refuses_ssl "forbidden library"
+                 ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libssl.so.3 -P ${inputs_script})
 
 add_test(NAME vault_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=5 -P ${size_script})
 add_test(NAME vault_inputs_allowed COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6 -P ${inputs_script})
-set_tests_properties(vault_size_counts vault_inputs_allowed PROPERTIES LABELS check)
+add_test(NAME vault_inputs_planted_sanitized COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libubsan.so.1 -P ${inputs_script})
+set_tests_properties(vault_size_counts vault_inputs_allowed vault_inputs_planted_sanitized PROPERTIES LABELS check)

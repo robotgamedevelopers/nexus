@@ -16,9 +16,10 @@ endif()
 option(NEXUS_VAULT_TESTS "Build and register A3 vault unit and functional tests" ${tests_default})
 option(NEXUS_VAULT_MODELS "Register A3 vault TLA+ model and trace checks (requires java and TLA2TOOLS_JAR)" OFF)
 option(NEXUS_TLC_UNCAPPED "Disable ctest TIMEOUT on TLA+ checks" OFF)
+option(SANITIZED "Allow sanitizer runtime shared libraries in build_unit_vault_inputs" OFF)
 
 if(MSVC)
-    set(vault_warnings /W4 /WX /permissive-)
+    set(vault_warnings /W4 /WX /permissive- /utf-8)
 else()
     set(vault_warnings -Wall -Wextra -Wpedantic -Werror)
 endif()
@@ -49,9 +50,7 @@ vault_check_link_libraries(nexus_app_vault)
 add_executable(nexus_vault_probe tests/probe.cpp)
 target_link_libraries(nexus_vault_probe PRIVATE nexus_app_vault)
 target_compile_options(nexus_vault_probe PRIVATE ${vault_warnings})
-if(NOT CMAKE_CXX_FLAGS MATCHES "fsanitize" AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "fsanitize")
-    vault_add_inputs_check(nexus_vault_probe)
-endif()
+vault_add_inputs_check(nexus_vault_probe)
 
 add_custom_target(build_unit_vault_size ALL
     COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/vault_size.cmake

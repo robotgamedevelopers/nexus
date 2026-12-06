@@ -409,18 +409,23 @@ void test_seats_durability_minting_broker_and_exec() {
     CHECK_REFUSED(reloaded.authorize_secrets_exec("alice"), ErrorCode::exec_denied);
 
     const fs_std::path job_path = root / "test-job.json";
+#if defined(_WIN32)
+    const char* sample_exe = "C:/bin/deploy.exe";
+#else
+    const char* sample_exe = "/usr/local/bin/deploy";
+#endif
     {
         std::ofstream jf(job_path);
-        jf << "{\"argv\":[\"/usr/local/bin/deploy\"],\"keys\":[\"GITHUB_TOKEN\"]}\n";
+        jf << "{\"argv\":[\"" << sample_exe << "\"],\"keys\":[\"GITHUB_TOKEN\"]}\n";
     }
+    VaultJobSpec jspec;
 #if !defined(_WIN32)
     CHECK(::chmod(job_path.c_str(), 0644) == 0);
-    VaultJobSpec jspec;
     CHECK_REFUSED(VaultStore::validate_operator_job_file(job_path.string(), jspec), ErrorCode::io_error);
     CHECK(::chmod(job_path.c_str(), 0600) == 0);
-    CHECK_OK(VaultStore::validate_operator_job_file(job_path.string(), jspec));
-    CHECK(jspec.argv.size() == 1 && jspec.argv[0] == "/usr/local/bin/deploy" && jspec.keys[0] == "GITHUB_TOKEN");
 #endif
+    CHECK_OK(VaultStore::validate_operator_job_file(job_path.string(), jspec));
+    CHECK(jspec.argv.size() == 1 && jspec.argv[0] == sample_exe && jspec.keys[0] == "GITHUB_TOKEN");
     fs_std::remove_all(root, ec);
 }
 

@@ -71,12 +71,53 @@ Status ensure_private_dir(const std::string& path) {
     if (!f.ok()) return f;
 
 #if defined(_WIN32)
-    if (!::CreateDirectoryA(path.c_str(), nullptr)) {
-        const DWORD e = ::GetLastError();
-        if (e != ERROR_ALREADY_EXISTS) {
-            return Status::fail(ErrorCode::io_error, "cannot create directory " + path, {}, {}, {},
-                                "ensure parent directory exists and is writable", static_cast<int>(e));
+    auto is_sep = [](char c) { return c == '/' || c == '\\'; };
+    auto is_drive_only = [](const std::string& s) {
+        return (s.size() == 2 && s[1] == ':') || (s.size() == 3 && s[1] == ':' && (s[2] == '/' || s[2] == '\\'));
+    };
+    std::string norm = path;
+    while (norm.size() > 1 && is_sep(norm.back()) && !is_drive_only(norm)) norm.pop_back();
+    std::size_t unc_skip = 0;
+    if (norm.size() >= 2 && is_sep(norm[0]) && is_sep(norm[1])) {
+        std::size_t slashes = 0;
+        for (std::size_t j = 2; j < norm.size(); ++j) {
+            if (is_sep(norm[j]) && ++slashes == 2) {
+                unc_skip = j;
+                break;
+            }
         }
+        if (unc_skip == 0) unc_skip = norm.size();
+    }
+    std::string cur;
+    for (std::size_t i = 0; i < norm.size(); ++i) {
+        cur.push_back(norm[i]);
+        if (!is_sep(norm[i]) && i + 1 < norm.size()) continue;
+        std::string comp = cur;
+        while (comp.size() > 1 && is_sep(comp.back()) && !is_drive_only(comp)) comp.pop_back();
+        if (comp.empty() || comp == "/" || comp == "\\" || is_drive_only(comp) ||
+            (unc_skip > 0 && comp.size() <= unc_skip)) {
+            continue;
+        }
+        const DWORD attr = ::GetFileAttributesA(comp.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES) {
+            if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                return Status::fail(ErrorCode::io_error, comp + " exists and is not a directory");
+            }
+            continue;
+        }
+        if (!::CreateDirectoryA(comp.c_str(), nullptr)) {
+            const DWORD e = ::GetLastError();
+            if (e != ERROR_ALREADY_EXISTS) {
+                return Status::fail(ErrorCode::io_error, "cannot create directory " + comp, {}, {}, {},
+                                    "ensure parent directory exists and is writable", static_cast<int>(e));
+            }
+        }
+    }
+    const DWORD final_attr = ::GetFileAttributesA(norm.c_str());
+    if (final_attr == INVALID_FILE_ATTRIBUTES || !(final_attr & FILE_ATTRIBUTE_DIRECTORY) ||
+        (final_attr & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return Status::fail(ErrorCode::io_error, "refusing symlink or non-directory vault path: " + norm, {}, {}, {},
+                            "replace reparse point with a real directory", static_cast<int>(::GetLastError()));
     }
     return Status::success();
 #else
@@ -165,7 +206,20 @@ Status durable_replace(const std::string& path, const void* data, std::size_t le
         ::DeleteFileA(tmp.c_str());
         return f.ok() ? Status::fail(ErrorCode::io_error, "MoveFileExA failed", {}, {}, {}, {}, static_cast<int>(e)) : f;
     }
-    if (auto f = maybe_fault(FsOp::sync_dir, parent_dir(path)); !f.ok()) return f;
+    const std::string dir = parent_dir(path);
+    if (auto f = maybe_fault(FsOp::sync_dir, dir); !f.ok()) return f;
+    HANDLE dh = ::CreateFileA(dir.c_str(), GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (dh != INVALID_HANDLE_VALUE) {
+        const BOOL flushed = ::FlushFileBuffers(dh);
+        const DWORD e = flushed ? 0 : ::GetLastError();
+        ::CloseHandle(dh);
+        if (!flushed && e != ERROR_ACCESS_DENIED && e != ERROR_INVALID_FUNCTION) {
+            return Status::fail(ErrorCode::io_error, "directory FlushFileBuffers failed for " + dir, {}, {}, {},
+                                "directory metadata not yet durable; retry flush", static_cast<int>(e));
+        }
+    }
     return Status::success();
 #else
     const std::string tmp = path + ".tmp";
@@ -362,11 +416,19 @@ Status SlotLock::acquire(const std::string& lock_path, SlotLock& out) {
     out.release();
     if (lock_path.empty()) return Status::fail(ErrorCode::invalid_argument, "empty lock path");
 #if defined(_WIN32)
-    HANDLE h = ::CreateFileA(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
-                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE h = ::CreateFileA(lock_path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        return Status::fail(ErrorCode::lock_busy, "vault lock busy: " + lock_path, {}, {}, {}, {},
+        return Status::fail(ErrorCode::io_error, "cannot open lock " + lock_path, {}, {}, {}, {},
                             static_cast<int>(::GetLastError()));
+    }
+    OVERLAPPED ov{};
+    if (!::LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)) {
+        const DWORD e = ::GetLastError();
+        ::CloseHandle(h);
+        return Status::fail((e == ERROR_LOCK_VIOLATION || e == ERROR_IO_PENDING) ? ErrorCode::lock_busy
+                                                                                 : ErrorCode::io_error,
+                            "vault lock unavailable: " + lock_path, {}, {}, {}, {}, static_cast<int>(e));
     }
     out.handle_ = reinterpret_cast<std::intptr_t>(h);
     return Status::success();
@@ -388,9 +450,12 @@ Status SlotLock::acquire(const std::string& lock_path, SlotLock& out) {
 }
 
 void SlotLock::release() noexcept {
-    if (handle_ < 0) return;
+    if (handle_ == -1) return;
 #if defined(_WIN32)
-    ::CloseHandle(reinterpret_cast<HANDLE>(handle_));
+    OVERLAPPED ov{};
+    HANDLE h = reinterpret_cast<HANDLE>(handle_);
+    ::UnlockFileEx(h, 0, 1, 0, &ov);
+    ::CloseHandle(h);
 #else
     ::close(static_cast<int>(handle_));
 #endif

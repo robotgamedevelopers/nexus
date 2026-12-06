@@ -6,9 +6,6 @@
 #include <set>
 #include <sstream>
 
-#if !defined(_WIN32)
-#include <unistd.h>
-#endif
 
 namespace nexus::app::vault {
 namespace {
@@ -922,8 +919,18 @@ Status VaultStore::validate_operator_job_file(const std::string& path, VaultJobS
         return Status::fail(ErrorCode::invalid_argument, "invalid operator vault job spec: " + path, {}, {}, {},
                             "job JSON must contain non-empty string arrays argv and keys");
     }
-    if (out.argv[0].empty() || out.argv[0][0] != '/') {
-        return Status::fail(ErrorCode::invalid_argument, "vault job argv[0] must be an absolute path: " + out.argv[0]);
+    const auto& exe = out.argv[0];
+#if defined(_WIN32)
+    const bool has_drive = exe.size() >= 3 &&
+                           ((exe[0] >= 'A' && exe[0] <= 'Z') || (exe[0] >= 'a' && exe[0] <= 'z')) &&
+                           exe[1] == ':' && (exe[2] == '/' || exe[2] == '\\');
+    const bool is_abs = has_drive || (exe.size() >= 2 && exe[0] == '\\' && exe[1] == '\\') ||
+                        (!exe.empty() && exe[0] == '/');
+#else
+    const bool is_abs = !exe.empty() && exe[0] == '/';
+#endif
+    if (!is_abs) {
+        return Status::fail(ErrorCode::invalid_argument, "vault job argv[0] must be an absolute path: " + exe);
     }
     for (const auto& k : out.keys) {
         if (!is_valid_secret_name(k)) {

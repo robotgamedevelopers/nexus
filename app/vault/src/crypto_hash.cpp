@@ -75,7 +75,22 @@ std::string Status::format() const {
     if (!expected_recipient.empty()) oss << " [expected_recipient=" << expected_recipient << "]";
     if (!got_recipient.empty()) oss << " [got_recipient=" << got_recipient << "]";
     if (!fix.empty()) oss << " fix: " << fix;
-    if (os_error != 0) oss << " (os_error=" << os_error << ": " << std::strerror(os_error) << ")";
+    if (os_error != 0) {
+#if defined(_WIN32)
+        char buf[256]{};
+        const DWORD n = ::FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
+                                         static_cast<DWORD>(os_error), 0, buf, static_cast<DWORD>(sizeof(buf)), nullptr);
+        std::size_t end = static_cast<std::size_t>(n);
+        while (end > 0 && (buf[end - 1] == '\r' || buf[end - 1] == '\n' || buf[end - 1] == ' ' || buf[end - 1] == '.')) {
+            --end;
+        }
+        oss << " (os_error=" << os_error;
+        if (end > 0) oss << ": " << std::string_view(buf, end);
+        oss << ")";
+#else
+        oss << " (os_error=" << os_error << ": " << std::strerror(os_error) << ")";
+#endif
+    }
     return oss.str();
 }
 
@@ -178,8 +193,16 @@ bool random_bytes(void* out, std::size_t len) {
     if (len == 0) return true;
     if (!out) return false;
 #if defined(_WIN32)
-    return BCryptGenRandom(nullptr, static_cast<PUCHAR>(out), static_cast<ULONG>(len),
-                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+    auto* dst = static_cast<std::uint8_t*>(out);
+    std::size_t off = 0;
+    while (off < len) {
+        const ULONG chunk = static_cast<ULONG>(std::min<std::size_t>(len - off, 1u << 24));
+        if (::BCryptGenRandom(nullptr, static_cast<PUCHAR>(dst + off), chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+            return false;
+        }
+        off += static_cast<std::size_t>(chunk);
+    }
+    return true;
 #elif defined(__APPLE__) || defined(__FreeBSD__)
     ::arc4random_buf(out, len);
     return true;
