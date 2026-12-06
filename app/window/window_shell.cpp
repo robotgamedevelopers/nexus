@@ -34,6 +34,9 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.str(t.draft_text);
         w.u64(t.selection_start);
         w.u64(t.selection_end);
+        w.u8(t.ai_opened_secondary ? 1 : 0);
+        w.u8(t.auto_close_on_turn_end ? 1 : 0);
+        w.str(t.brief);
     };
 
     w.u32(static_cast<std::uint32_t>(st.tabs.size()));
@@ -110,6 +113,9 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         t.draft_text = r.str();
         t.selection_start = static_cast<std::size_t>(r.u64());
         t.selection_end = static_cast<std::size_t>(r.u64());
+        t.ai_opened_secondary = r.u8() != 0;
+        t.auto_close_on_turn_end = r.u8() != 0;
+        t.brief = r.str();
         return r.ok();
     };
 
@@ -218,6 +224,131 @@ Status WindowShell::open_tab(TabState tab) {
     return Status::ok();
 }
 
+Status WindowShell::open_ai_named_session(std::uint64_t tab_id,
+                                          std::uint64_t session_id,
+                                          std::string name,
+                                          std::string brief) {
+    Status s = tabs_.open_ai_named_session(tab_id, session_id, std::move(name), std::move(brief));
+    if (!s.is_ok()) return s;
+    (void)cursor_for_session(session_id);
+    return Status::ok();
+}
+
+void WindowShell::on_ai_turn_finished(std::uint64_t session_id) {
+    if (session_id == 0) return;
+    auto it = cursors_.find(session_id);
+    if (it != cursors_.end()) {
+        it->second.apply_sync_cursor(sync::CursorState::None, 0, true);
+    }
+    for (const TabState& t : tabs_.tabs()) {
+        if (t.session_id == session_id) {
+            (void)tabs_.set_tab_activity(t.tab_id, 0u, t.unread_count);
+        }
+    }
+}
+
+void WindowShell::set_secret_save_handler(SecretDialogController::SaveSecretFn fn) {
+    secret_save_fn_ = std::move(fn);
+}
+
+void WindowShell::refresh_secret_overlay() {
+    if (!secrets_.is_open()) {
+        secret_modal_id_ = kInvalidNode;
+        secret_pill_id_ = kInvalidNode;
+        overlay_tree_.clear();
+        return;
+    }
+    overlay_tree_ = live_tree_;
+    if (overlay_tree_.root() == kInvalidNode) {
+        WidgetNode root_node;
+        root_node.kind = WidgetKind::Column;
+        (void)overlay_tree_.add_node(std::move(root_node));
+    }
+    secrets_.append_to_tree(overlay_tree_, overlay_tree_.root(), &secret_modal_id_, &secret_pill_id_);
+    renderer_.set_active_modal_id(secret_modal_id_);
+    if (secret_pill_id_ != kInvalidNode) {
+        renderer_.set_focused_widget_id(secret_pill_id_);
+    }
+}
+
+void WindowShell::restore_composer_focus() {
+    secret_modal_id_ = kInvalidNode;
+    secret_pill_id_ = kInvalidNode;
+    overlay_tree_.clear();
+    renderer_.set_active_modal_id(kInvalidNode);
+    if (renderer_.prompt_widget_id() != kInvalidNode) {
+        renderer_.set_focused_widget_id(renderer_.prompt_widget_id());
+        return;
+    }
+    for (const WidgetNode& n : live_tree_.nodes()) {
+        if (n.kind == WidgetKind::Composer && n.visible && n.enabled) {
+            renderer_.set_focused_widget_id(n.id);
+            return;
+        }
+    }
+    if (pre_secret_focus_id_ != kInvalidNode) {
+        renderer_.set_focused_widget_id(pre_secret_focus_id_);
+    }
+}
+
+Status WindowShell::open_secret_prompt(std::uint64_t tab_id,
+                                       std::string ai_name,
+                                       std::string account,
+                                       std::string key_name) {
+    if (tabs_.find_tab(tab_id) == nullptr) {
+        return Status::not_found("unknown tab_id for secret prompt");
+    }
+    if (!secrets_.is_open()) {
+        pre_secret_focus_id_ = renderer_.focused_widget_id();
+    }
+    Status s = secrets_.open_user_prompt(tab_id, std::move(ai_name), std::move(account), std::move(key_name));
+    if (!s.is_ok()) return s;
+    refresh_secret_overlay();
+    return Status::ok();
+}
+
+Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
+                                         std::string ai_name,
+                                         std::string account,
+                                         std::string key_name,
+                                         std::string request_id) {
+    const TabState* tab = tabs_.find_tab(tab_id);
+    if (tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
+    if (tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
+    if (!secrets_.is_open()) {
+        pre_secret_focus_id_ = renderer_.focused_widget_id();
+    }
+    Status s = secrets_.open_ai_vault_prompt(
+        tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id));
+    if (!s.is_ok()) return s;
+    refresh_secret_overlay();
+    return Status::ok();
+}
+
+Status WindowShell::paste_into_secret_dialog(std::string_view text) {
+    Status s = secrets_.paste(text);
+    if (!s.is_ok()) return s;
+    refresh_secret_overlay();
+    return Status::ok();
+}
+
+SecretPromptOutcome WindowShell::submit_secret_dialog(const SecretDialogController::SaveSecretFn& save_fn) {
+    const auto& fn = save_fn ? save_fn : secret_save_fn_;
+    const SecretPromptOutcome out = secrets_.press_enter(fn);
+    if (out == SecretPromptOutcome::Stored) {
+        restore_composer_focus();
+    } else if (secrets_.is_open()) {
+        refresh_secret_overlay();
+    }
+    return out;
+}
+
+SecretResultNotice WindowShell::cancel_secret_dialog(bool refused) {
+    SecretResultNotice notice = secrets_.cancel(refused);
+    restore_composer_focus();
+    return notice;
+}
+
 Status WindowShell::select_tab(std::uint64_t tab_id, double now_sec) {
     Status s = tabs_.select_tab(tab_id);
     if (!s.is_ok()) return s;
@@ -279,7 +410,12 @@ Status WindowShell::game_attempt_lock_override(const std::string& action) {
     return lock_.reject_game_lock_action("game_starlark", action);
 }
 
-void WindowShell::set_panel_tree(std::uint32_t, WidgetTree tree) { live_tree_ = std::move(tree); }
+void WindowShell::set_panel_tree(std::uint32_t, WidgetTree tree) {
+    live_tree_ = std::move(tree);
+    if (secrets_.is_open()) {
+        refresh_secret_overlay();
+    }
+}
 
 void WindowShell::set_panel_starlark_error(std::uint32_t panel_id,
                                            std::string panel_name,
@@ -312,7 +448,8 @@ ResponsiveMetrics WindowShell::responsive_metrics() const noexcept {
 
 RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step) {
     const ResponsiveMetrics m = responsive_metrics();
-    return renderer_.render_frame(live_tree_, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step);
+    const WidgetTree& active_tree = secrets_.is_open() ? overlay_tree_ : live_tree_;
+    return renderer_.render_frame(active_tree, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step);
 }
 
 UiAction WindowShell::click(float px, float py, double now_sec) {
@@ -338,8 +475,28 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         return UiAction{UiActionKind::BlockedWhileLocked, kInvalidNode, {}, 0};
     }
     (void)lock_.input(now_sec);
+    if (secrets_.is_open()) {
+        if (ev.key == KeyCode::Enter) {
+            const SecretPromptOutcome res = submit_secret_dialog();
+            return UiAction{res == SecretPromptOutcome::Stored ? UiActionKind::ActivateWidget : UiActionKind::None,
+                            renderer_.focused_widget_id(),
+                            res == SecretPromptOutcome::Stored ? std::string_view("ask_pill_stored")
+                                                               : std::string_view("ask_pill_retry"),
+                            0};
+        }
+        if (ev.key == KeyCode::Escape) {
+            (void)cancel_secret_dialog(false);
+            return UiAction{UiActionKind::DismissModal, kInvalidNode, "ask_card_cancelled", 0};
+        }
+        if (ev.key == KeyCode::Backspace) {
+            secrets_.backspace();
+            refresh_secret_overlay();
+            return UiAction{UiActionKind::None, secret_pill_id_, "ask_pill_backspace", 0};
+        }
+    }
     const ResponsiveMetrics m = responsive_metrics();
-    UiAction act = renderer_.route_key(ev, live_tree_, lock_, m);
+    const WidgetTree& active_tree = secrets_.is_open() ? overlay_tree_ : live_tree_;
+    UiAction act = renderer_.route_key(ev, active_tree, lock_, m);
     if (act.kind == UiActionKind::ShortcutUndoCloseTab) {
         (void)undo_close_tab(now_sec);
     } else if (act.kind == UiActionKind::ShortcutCloseTab && tabs_.active_tab_id() != 0) {

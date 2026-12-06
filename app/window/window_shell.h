@@ -6,6 +6,7 @@
 #include "chrome.h"
 #include "client_lock.h"
 #include "codec.h"
+#include "secret_dialog.h"
 #include "terminal_audio.h"
 #include "transcript.h"
 #include "widget_renderer.h"
@@ -47,6 +48,11 @@ public:
 
     [[nodiscard]] Status apply_chrome_config(const ChromeConfig& cfg);
     [[nodiscard]] Status open_tab(TabState tab);
+    [[nodiscard]] Status open_ai_named_session(std::uint64_t tab_id,
+                                               std::uint64_t session_id,
+                                               std::string name,
+                                               std::string brief);
+    void on_ai_turn_finished(std::uint64_t session_id);
     [[nodiscard]] Status select_tab(std::uint64_t tab_id, double now_sec);
     [[nodiscard]] Status close_tab(std::uint64_t tab_id, double now_sec);
     [[nodiscard]] Status undo_close_tab(double now_sec, std::uint64_t* out_id = nullptr);
@@ -57,6 +63,24 @@ public:
                           std::uint64_t heard_ms_ago,
                           double dt_sec,
                           const AnimationPolicy& anim);
+
+    // Secrets entry dialog (R240 AskCard/AskPill & R241 AI vault entry):
+    void set_secret_save_handler(SecretDialogController::SaveSecretFn fn);
+    [[nodiscard]] Status open_secret_prompt(std::uint64_t tab_id,
+                                            std::string ai_name,
+                                            std::string account,
+                                            std::string key_name);
+    [[nodiscard]] Status open_ai_vault_prompt(std::uint64_t tab_id,
+                                              std::string ai_name,
+                                              std::string account,
+                                              std::string key_name,
+                                              std::string request_id);
+    [[nodiscard]] Status paste_into_secret_dialog(std::string_view text);
+    SecretPromptOutcome submit_secret_dialog(const SecretDialogController::SaveSecretFn& save_fn = {});
+    SecretResultNotice cancel_secret_dialog(bool refused = false);
+
+    SecretDialogController& secret_dialog() noexcept { return secrets_; }
+    const SecretDialogController& secret_dialog() const noexcept { return secrets_; }
 
     // Lock gate:
     std::uint64_t request_unlock(double now_sec);
@@ -125,7 +149,16 @@ private:
     std::map<std::uint64_t, DraftState> drafts_;
     std::map<std::uint64_t, TranscriptSelection> selections_;
 
+    void refresh_secret_overlay();
+    void restore_composer_focus();
+
     WidgetTree live_tree_;
+    WidgetTree overlay_tree_;
+    SecretDialogController secrets_;
+    SecretDialogController::SaveSecretFn secret_save_fn_;
+    std::uint32_t secret_modal_id_ = kInvalidNode;
+    std::uint32_t secret_pill_id_ = kInvalidNode;
+    std::uint32_t pre_secret_focus_id_ = kInvalidNode;
     std::vector<DiagnosticBannerState> diagnostics_;
     std::vector<std::string> ai_diagnostics_;
 };

@@ -92,6 +92,11 @@ struct TabState {
     std::string draft_text;
     std::size_t selection_start = 0;
     std::size_t selection_end = 0;
+
+    // R242: secondary AI-opened named sessions (never steal focus, never auto-close on turn end):
+    bool ai_opened_secondary = false;
+    bool auto_close_on_turn_end = false;
+    std::string brief;
 };
 
 struct TabRect {
@@ -174,6 +179,11 @@ public:
 
     [[nodiscard]] Status validate_config(const ChromeConfig& cfg) const;
     [[nodiscard]] Status add_tab(TabState tab);
+    [[nodiscard]] Status add_background_tab(TabState tab);
+    [[nodiscard]] Status open_ai_named_session(std::uint64_t tab_id,
+                                               std::uint64_t session_id,
+                                               std::string name,
+                                               std::string brief);
     [[nodiscard]] Status select_tab(std::uint64_t tab_id);
     [[nodiscard]] Status close_tab(std::uint64_t tab_id);
     [[nodiscard]] Status undo_close_tab(std::uint64_t* out_restored_id = nullptr);

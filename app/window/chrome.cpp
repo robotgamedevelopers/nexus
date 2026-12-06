@@ -1,6 +1,7 @@
 #include "chrome.h"
 
 #include <algorithm>
+#include <string_view>
 #include <cmath>
 #include <utility>
 
@@ -87,6 +88,30 @@ std::pair<std::size_t, std::size_t> TabStrip::group_bounds(TabGroup group) const
     return {first, last};
 }
 
+namespace {
+
+bool normalize_short_lowercase_name(std::string_view raw, std::string& out) {
+    std::size_t b = 0;
+    std::size_t e = raw.size();
+    while (b < e && (raw[b] == ' ' || raw[b] == '\t' || raw[b] == '\r' || raw[b] == '\n')) ++b;
+    while (e > b && (raw[e - 1] == ' ' || raw[e - 1] == '\t' || raw[e - 1] == '\r' || raw[e - 1] == '\n')) --e;
+    if (b >= e || (e - b) > 64) return false;
+    out.clear();
+    out.reserve(e - b);
+    for (std::size_t i = b; i < e; ++i) {
+        const unsigned char c = static_cast<unsigned char>(raw[i]);
+        if (c < 0x20 || c == 0x7F) return false;
+        if (c >= 'A' && c <= 'Z') {
+            out.push_back(static_cast<char>(c - 'A' + 'a'));
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 Status TabStrip::add_tab(TabState tab) {
     if (tab.tab_id == 0) return Status::refused("tab_id must be non-zero");
     if (tab.title.size() > 512) return Status::refused("tab title exceeds 512 bytes (R/3.2.5)");
@@ -96,6 +121,38 @@ Status TabStrip::add_tab(TabState tab) {
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(idx), std::move(tab));
     if (active_tab_id_ == 0) active_tab_id_ = tid;
     return Status::ok();
+}
+
+Status TabStrip::add_background_tab(TabState tab) {
+    if (tab.tab_id == 0) return Status::refused("tab_id must be non-zero");
+    if (tab.title.size() > 512) return Status::refused("tab title exceeds 512 bytes (R/3.2.5)");
+    if (find_tab(tab.tab_id) != nullptr) return Status::refused("duplicate tab_id");
+    const std::size_t idx = group_insert_index(tab.group);
+    tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(idx), std::move(tab));
+    return Status::ok();
+}
+
+Status TabStrip::open_ai_named_session(std::uint64_t tab_id,
+                                       std::uint64_t session_id,
+                                       std::string name,
+                                       std::string brief) {
+    if (tab_id == 0) return Status::refused("tab_id must be non-zero");
+    if (session_id == 0) return Status::refused("session_id must be non-zero");
+    if (brief.size() > 16384) return Status::refused("session brief exceeds 16 KiB");
+    std::string normalized_title;
+    if (!normalize_short_lowercase_name(name, normalized_title)) {
+        return Status::refused("AI named session title must be non-empty <= 64 printable chars");
+    }
+    TabState tab;
+    tab.tab_id = tab_id;
+    tab.session_id = session_id;
+    tab.group = TabGroup::Ai;
+    tab.title = std::move(normalized_title);
+    tab.closable = true;
+    tab.ai_opened_secondary = true;
+    tab.auto_close_on_turn_end = false;
+    tab.brief = std::move(brief);
+    return add_background_tab(std::move(tab));
 }
 
 Status TabStrip::select_tab(std::uint64_t tab_id) {

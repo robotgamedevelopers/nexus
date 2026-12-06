@@ -522,6 +522,263 @@ void test_window_handover_roundtrip_and_crc_corruption() {
     CHECK(undone == 3);
 }
 
+void test_r240_r241_secrets_dialog() {
+    // Test on Phone form factor too so focus restoration CANNOT rely on focus_prompt_each_frame alone!
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Phone, 390.0f, 844.0f, {}, true);
+    CHECK(shell.open_tab([&] {
+        TabState t;
+        t.tab_id = 1;
+        t.session_id = 10;
+        t.group = TabGroup::Ai;
+        t.title = "Emma";
+        return t;
+    }()).is_ok());
+
+    WidgetTree ui;
+    WidgetNode root;
+    root.kind = WidgetKind::Column;
+    const std::uint32_t root_id = ui.add_node(std::move(root));
+
+    WidgetNode other_btn;
+    other_btn.kind = WidgetKind::Button;
+    other_btn.label = "Send";
+    other_btn.focusable = true;
+    other_btn.interactive = true;
+    other_btn.style.fixed_h = 36.0f;
+    (void)ui.add_node(std::move(other_btn), root_id);
+
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.action_id = "chat_composer";
+    composer.label = "Ask Emma...";
+    composer.focusable = true;
+    composer.interactive = true;
+    composer.style.fixed_h = 56.0f;
+    const std::uint32_t composer_id = ui.add_node(std::move(composer), root_id);
+
+    shell.set_panel_tree(0, std::move(ui));
+    shell.renderer().set_prompt_widget_id(composer_id);
+    shell.renderer().set_focused_widget_id(composer_id);
+    CHECK(shell.render_active_frame().focused_widget_id == composer_id);
+
+    // R240: Open secret dialog, paste value -> stays open with centered masked text;
+    // fail on first Enter -> stays open with error; succeed on retry Enter -> closes immediately
+    // with zero confirmation dialog and restores keyboard focus directly to Composer!
+    CHECK(shell.open_secret_prompt(1, "emma", "default", "OPENAI_API_KEY").is_ok());
+    CHECK(shell.secret_dialog().is_open());
+    CHECK(!shell.secret_dialog().card().show_confirmation_message);
+    CHECK(shell.secret_dialog().card().pill.text_align == TextAlign::Center);
+
+    const std::string raw_secret_a = "sk-top-secret-r240-9876";
+    CHECK(shell.paste_into_secret_dialog(raw_secret_a + "\n").is_ok());
+    // Paste MUST populate masked field and MUST NOT auto-close before Enter!
+    CHECK(shell.secret_dialog().is_open());
+
+    const RenderedFrame rf_pasted = shell.render_active_frame(1);
+    bool found_centered_pill_mask = false;
+    for (std::size_t i = 0; i < rf_pasted.cmd_count; ++i) {
+        const DrawCmd& cmd = rf_pasted.cmds[i];
+        CHECK(cmd.text.find("sk-top-secret") == std::string_view::npos);
+        if (cmd.kind == DrawCmdKind::TextRun && cmd.text == std::string(raw_secret_a.size(), '*')) {
+            CHECK(cmd.text_align == TextAlign::Center);
+            found_centered_pill_mask = true;
+        }
+    }
+    CHECK(found_centered_pill_mask);
+
+    int save_calls = 0;
+    bool fail_next_save = true;
+    std::string saved_scope;
+    std::string saved_key;
+    std::string saved_val;
+    shell.set_secret_save_handler([&](const std::string& scope, const std::string& key, const std::string& val) {
+        ++save_calls;
+        saved_scope = scope;
+        saved_key = key;
+        saved_val = val;
+        if (fail_next_save) {
+            return nexus::app::store::Status::failed("vault write refused: retry " + val);
+        }
+        return nexus::app::store::Status::ok();
+    });
+
+    KeyEvent enter_ev;
+    enter_ev.key = KeyCode::Enter;
+    const UiAction fail_act = shell.key_press(enter_ev, 2.0);
+    CHECK(fail_act.action_id == "ask_pill_retry");
+    CHECK(save_calls == 1);
+    CHECK(saved_scope == "vault/emma/default");
+    CHECK(saved_key == "OPENAI_API_KEY");
+    CHECK(saved_val == raw_secret_a);
+    // Must stay open on failure AND scrub any accidental secret echo in error_message!
+    CHECK(shell.secret_dialog().is_open());
+    CHECK(!shell.secret_dialog().card().show_confirmation_message);
+    CHECK(shell.secret_dialog().card().error_message.find("vault write refused") != std::string::npos);
+    CHECK(shell.secret_dialog().card().error_message.find(raw_secret_a) == std::string::npos);
+
+    const RenderedFrame rf_err = shell.render_active_frame(2);
+    bool saw_err_banner = false;
+    for (std::size_t i = 0; i < rf_err.cmd_count; ++i) {
+        CHECK(rf_err.cmds[i].text.find("sk-top-secret") == std::string_view::npos);
+        if (rf_err.cmds[i].kind == DrawCmdKind::TextRun &&
+            rf_err.cmds[i].text.find("vault write refused") != std::string_view::npos) {
+            saw_err_banner = true;
+        }
+    }
+    CHECK(saw_err_banner);
+
+    // Retry Enter succeeds -> closes immediately with NO confirmation popup + focuses Composer directly!
+    fail_next_save = false;
+    const UiAction ok_act = shell.key_press(enter_ev, 3.0);
+    CHECK(ok_act.action_id == "ask_pill_stored");
+    CHECK(save_calls == 2);
+    CHECK(!shell.secret_dialog().is_open());
+    CHECK(!shell.secret_dialog().card().show_confirmation_message);
+    CHECK(shell.secret_dialog().card().pill.secret_bytes.empty());
+    CHECK(shell.renderer().active_modal_id() == kInvalidNode);
+    CHECK(shell.renderer().focused_widget_id() == composer_id);
+
+    const RenderedFrame rf_after = shell.render_active_frame(3);
+    CHECK(rf_after.focused_widget_id == composer_id);
+    for (std::size_t i = 0; i < rf_after.cmd_count; ++i) {
+        CHECK(rf_after.cmds[i].text.find("Stored") == std::string_view::npos);
+        CHECK(rf_after.cmds[i].text.find("sk-top-secret") == std::string_view::npos);
+    }
+
+    // R241: AI-initiated vault entry prefilled with MINIMAX_API_KEY bound to vault/<ai>/<account>
+    CHECK(!shell.open_ai_vault_prompt(1, "emma", "glenn", "../BAD", "req-bad").is_ok());
+    CHECK(!shell.open_ai_vault_prompt(1, "emma", "glenn", "MINIMAX_API_KEY", "").is_ok());
+    CHECK(!shell.open_ai_vault_prompt(999, "emma", "glenn", "MINIMAX_API_KEY", "req-no-tab").is_ok());
+
+    CHECK(shell.open_ai_vault_prompt(1, "emma", "glenn", "MINIMAX_API_KEY", "req-r241-1").is_ok());
+    CHECK(shell.secret_dialog().is_open());
+    CHECK(shell.secret_dialog().card().ai_initiated);
+    CHECK(shell.secret_dialog().card().tab_id == 1);
+    CHECK(shell.secret_dialog().card().vault_scope == "vault/emma/glenn");
+    CHECK(shell.secret_dialog().card().pill.key_name == "MINIMAX_API_KEY");
+    CHECK(shell.secret_dialog().card().pill.text_align == TextAlign::Center);
+
+    const std::string raw_secret_b = "mm-live-secret-54321";
+    CHECK(shell.paste_into_secret_dialog(raw_secret_b).is_ok());
+    CHECK(shell.secret_dialog().is_open());
+    const SecretPromptOutcome st_ok = shell.submit_secret_dialog();
+    CHECK(st_ok == SecretPromptOutcome::Stored);
+    CHECK(!shell.secret_dialog().is_open());
+    CHECK(!shell.secret_dialog().card().show_confirmation_message);
+    CHECK(shell.renderer().focused_widget_id() == composer_id);
+    CHECK(shell.secret_dialog().last_notice().has_value());
+    CHECK(shell.secret_dialog().last_notice()->outcome_token() == "stored");
+    CHECK(shell.secret_dialog().last_notice()->vault_scope == "vault/emma/glenn");
+    CHECK(shell.secret_dialog().last_notice()->key_name == "MINIMAX_API_KEY");
+    CHECK(shell.secret_dialog().last_notice()->request_id == "req-r241-1");
+    CHECK(shell.secret_dialog().last_notice()->audit_summary().find(raw_secret_b) == std::string::npos);
+
+    // Cancel path returns only cancelled with zero secret bytes anywhere
+    CHECK(shell.open_ai_vault_prompt(1, "emma", "glenn", "ANTHROPIC_API_KEY", "req-r241-2").is_ok());
+    CHECK(shell.paste_into_secret_dialog("ant-cancel-999").is_ok());
+    KeyEvent esc_ev;
+    esc_ev.key = KeyCode::Escape;
+    const UiAction cancel_act = shell.key_press(esc_ev, 4.0);
+    CHECK(cancel_act.kind == UiActionKind::DismissModal);
+    CHECK(!shell.secret_dialog().is_open());
+    CHECK(shell.secret_dialog().card().pill.secret_bytes.empty());
+    CHECK(shell.renderer().focused_widget_id() == composer_id);
+    CHECK(shell.secret_dialog().last_notice()->outcome_token() == "cancelled");
+    CHECK(shell.secret_dialog().last_notice()->audit_summary().find("ant-cancel-999") == std::string::npos);
+    for (const auto& d : shell.forwarded_ai_diagnostics()) {
+        CHECK(d.find(raw_secret_a) == std::string::npos);
+        CHECK(d.find(raw_secret_b) == std::string::npos);
+        CHECK(d.find("ant-cancel-999") == std::string::npos);
+    }
+}
+
+void test_r242_ai_opened_named_session() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Phone, 390.0f, 844.0f, {}, true);
+
+    CHECK(shell.open_tab([&] {
+        TabState t;
+        t.tab_id = 1;
+        t.session_id = 10;
+        t.group = TabGroup::Dashboard;
+        t.title = "Sprint";
+        return t;
+    }()).is_ok());
+    CHECK(shell.open_tab([&] {
+        TabState t;
+        t.tab_id = 2;
+        t.session_id = 20;
+        t.group = TabGroup::Ai;
+        t.title = "Emma";
+        return t;
+    }()).is_ok());
+    CHECK(shell.select_tab(2, 1.0).is_ok());
+
+    WidgetTree ui;
+    WidgetNode root;
+    root.kind = WidgetKind::Column;
+    const std::uint32_t root_id = ui.add_node(std::move(root));
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.label = "Active prompt";
+    composer.focusable = true;
+    composer.interactive = true;
+    const std::uint32_t composer_id = ui.add_node(std::move(composer), root_id);
+    shell.set_panel_tree(0, std::move(ui));
+    shell.renderer().set_prompt_widget_id(composer_id);
+    shell.renderer().set_focused_widget_id(composer_id);
+    CHECK(shell.render_active_frame().focused_widget_id == composer_id);
+
+    // Invalid names rejected cleanly
+    CHECK(!shell.open_ai_named_session(40, 200, "", "empty name").is_ok());
+    CHECK(!shell.open_ai_named_session(40, 200, "   ", "blank name").is_ok());
+    CHECK(!shell.open_ai_named_session(40, 200, std::string(65, 'a'), "too long").is_ok());
+
+    // Valid AI-opened named session creates short lowercase tab without stealing focus or switching session
+    CHECK(shell.open_ai_named_session(40, 200, "  Hydrogen Pro ", "Investigate kernel race").is_ok());
+    CHECK(shell.tab_strip().active_tab_id() == 2);
+    CHECK(shell.renderer().focused_widget_id() == composer_id);
+    CHECK(shell.responsive_metrics().show_phone_back_bar);
+
+    const TabState* hydro = shell.tab_strip().find_tab(40);
+    CHECK(hydro != nullptr);
+    CHECK(hydro->group == TabGroup::Ai);
+    CHECK(hydro->title == "hydrogen pro");
+    CHECK(hydro->session_id == 200);
+    CHECK(hydro->ai_opened_secondary);
+    CHECK(!hydro->auto_close_on_turn_end);
+    CHECK(hydro->brief == "Investigate kernel race");
+
+    // Start work on secondary session, then finish its turn -> MUST NOT auto-close!
+    shell.cursor_for_session(200).apply_sync_cursor(sync_ns::CursorState::Working, 2, false);
+    AnimationPolicy anim;
+    shell.cursor_for_session(200).tick(0.05, anim);
+    CHECK(shell.cursor_for_session(200).state().look == sync_ns::CursorLook::Pulse);
+    CHECK(shell.tab_strip().set_tab_activity(40, 2, 1).is_ok());
+
+    shell.on_ai_turn_finished(200);
+    CHECK(shell.cursor_for_session(200).state().look != sync_ns::CursorLook::Pulse);
+    const TabState* after_turn = shell.tab_strip().find_tab(40);
+    CHECK(after_turn != nullptr);
+    CHECK(after_turn->working_agents == 0);
+    CHECK(after_turn->title == "hydrogen pro");
+    CHECK(shell.tab_strip().active_tab_id() == 2);
+    CHECK(shell.renderer().focused_widget_id() == composer_id);
+
+    // Must survive L7 Engine handover roundtrip intact
+    const auto blob = shell.save_handover();
+    WindowShell restored(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(restored.restore_handover(store_ns::ByteSpan(blob)).is_ok());
+    CHECK(restored.tab_strip().active_tab_id() == 2);
+    const TabState* r_hydro = restored.tab_strip().find_tab(40);
+    CHECK(r_hydro != nullptr);
+    CHECK(r_hydro->title == "hydrogen pro");
+    CHECK(r_hydro->ai_opened_secondary);
+    CHECK(!r_hydro->auto_close_on_turn_end);
+    CHECK(r_hydro->brief == "Investigate kernel race");
+}
+
 }  // namespace
 
 int main() {
@@ -533,6 +790,8 @@ int main() {
     test_client_lock_platforms_blanking_and_starlark_refusal();
     test_all_32_widgets_virtual_scroll_modal_and_diagnostic_banner();
     test_window_handover_roundtrip_and_crc_corruption();
+    test_r240_r241_secrets_dialog();
+    test_r242_ai_opened_named_session();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }

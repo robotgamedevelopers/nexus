@@ -64,6 +64,12 @@ enum class Justify : std::uint8_t {
     SpaceBetween,
 };
 
+enum class TextAlign : std::uint8_t {
+    Start,
+    Center,
+    End,
+};
+
 struct Rect {
     float x = 0.0f;
     float y = 0.0f;
@@ -88,6 +94,7 @@ struct WidgetStyle {
     float split_ratio = 0.5f;
     std::uint16_t grid_cols = 2;
     Justify justify = Justify::Start;
+    TextAlign text_align = TextAlign::Start;
     std::uint32_t fill_rgba = 0x1E2228FFu;
     std::uint32_t border_rgba = 0x282A2EFFu;
     std::uint32_t text_rgba = 0xF3F3F3FFu;
@@ -232,6 +239,7 @@ struct DrawCmd {
     float x2 = 0.0f;
     float y2 = 0.0f;
     std::string_view text;
+    TextAlign text_align = TextAlign::Start;
 };
 
 enum class HitRole : std::uint8_t {
@@ -347,6 +355,7 @@ public:
 
     std::uint32_t focused_widget_id() const noexcept { return focused_widget_id_; }
     void set_focused_widget_id(std::uint32_t id) noexcept { focused_widget_id_ = id; }
+    std::uint32_t prompt_widget_id() const noexcept { return prompt_widget_id_; }
     void set_prompt_widget_id(std::uint32_t id) noexcept { prompt_widget_id_ = id; }
     void set_active_modal_id(std::uint32_t id) noexcept { active_modal_id_ = id; }
     std::uint32_t active_modal_id() const noexcept { return active_modal_id_; }

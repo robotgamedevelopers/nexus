@@ -25,6 +25,9 @@ int main() {
     ResponsiveMetrics metrics = compute_responsive_metrics(cfg, FormFactor::Desktop, 1000.0f, 780.0f, {}, false, false);
     const RenderedFrame rf = renderer.render_frame(tree, nullptr, 0, lock, metrics, 0);
     WindowShell shell;
+    SecretDialogController sdc;
+    (void)sdc.is_open();
+    (void)shell.open_ai_named_session(99, 990, "probe pro", "probe brief");
     (void)shell.save_handover();
     std::printf("app_window_probe: dash=%d locked=%d cmds=%zu\n",
                 dash.dashed ? 1 : 0, rf.locked ? 1 : 0, rf.cmd_count);

@@ -190,8 +190,7 @@ void WidgetRenderer::solve_node(const WidgetTree& tree, std::uint32_t idx, Rect 
     }
     if (vis_count == 0) return;
 
-    if (node.kind == WidgetKind::Stack || node.kind == WidgetKind::Modal || node.kind == WidgetKind::Card ||
-        node.kind == WidgetKind::Section) {
+    if (node.kind == WidgetKind::Stack || node.kind == WidgetKind::Card || node.kind == WidgetKind::Section) {
         for (std::uint32_t c = node.first_child; c != kInvalidNode; c = nodes[c].next_sibling) {
             solve_node(tree, c, inner, metrics);
         }
@@ -277,13 +276,13 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
     case WidgetKind::Grid:
         break;
     case WidgetKind::Scroll:
-        push_cmd(DrawCmd{DrawCmdKind::ClipPush, r, 0.0f, 0.0f, 0, 0, idx, 0, 0.0f, 0.0f, 0.0f, {}});
+        push_cmd(DrawCmd{DrawCmdKind::ClipPush, r, 0.0f, 0.0f, 0, 0, idx, 0, 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
         if (node.row_height > 0.0f && boxes_[idx].last_virtual_row > boxes_[idx].first_virtual_row) {
             for (std::uint32_t row = boxes_[idx].first_virtual_row; row < boxes_[idx].last_virtual_row; ++row) {
                 const float ry = r.y + node.style.padding + static_cast<float>(row) * node.row_height - node.scroll_y;
                 if (ry + node.row_height < r.y || ry > r.y + r.h) continue;
                 push_cmd(DrawCmd{DrawCmdKind::FillRect, Rect{r.x + node.style.padding, ry, r.w - 2.0f * node.style.padding, node.row_height - 2.0f},
-                                 0.0f, 0.0f, (row & 1u) ? 0x1A1E24FFu : 0x16191EFFu, 0, idx, row, 0.0f, 0.0f, 0.0f, {}});
+                                 0.0f, 0.0f, (row & 1u) ? 0x1A1E24FFu : 0x16191EFFu, 0, idx, row, 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
             }
         }
         break;
@@ -293,12 +292,12 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
     case WidgetKind::Toolbar:
     case WidgetKind::Modal:
         push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, node.style.radius, node.style.border_width,
-                         node.style.fill_rgba, node.style.border_rgba, idx, 0, 0.0f, 0.0f, 0.0f, node.label});
+                         node.style.fill_rgba, node.style.border_rgba, idx, 0, 0.0f, 0.0f, 0.0f, node.label, node.style.text_align});
         break;
     case WidgetKind::Tabs:
     case WidgetKind::Segmented:
         push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, node.style.radius, 1.0f,
-                         node.style.fill_rgba, node.style.border_rgba, idx, node.active_index, 0.0f, 0.0f, 0.0f, node.label});
+                         node.style.fill_rgba, node.style.border_rgba, idx, node.active_index, 0.0f, 0.0f, 0.0f, node.label, node.style.text_align});
         break;
     case WidgetKind::Text:
     case WidgetKind::Markdown:
@@ -311,21 +310,21 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
     case WidgetKind::Composer:
         push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, node.style.radius, node.style.border_width,
                          node.style.fill_rgba, focused ? node.style.accent_rgba : node.style.border_rgba,
-                         idx, 0, 0.0f, 0.0f, 0.0f, {}});
+                         idx, 0, 0.0f, 0.0f, 0.0f, {}, node.style.text_align});
         if (!node.text.empty() || !node.label.empty()) {
             push_cmd(DrawCmd{DrawCmdKind::TextRun, r, 0.0f, 0.0f, node.style.text_rgba, 0, idx, 0, 0.0f, 0.0f, 0.0f,
-                             node.text.empty() ? std::string_view(node.label) : std::string_view(node.text)});
+                             node.text.empty() ? std::string_view(node.label) : std::string_view(node.text), node.style.text_align});
         }
         break;
     case WidgetKind::Badge:
         push_cmd(DrawCmd{DrawCmdKind::BadgePill, r, node.style.radius, 0.0f, node.style.accent_rgba,
-                         node.style.text_rgba, idx, 0, 0.0f, 0.0f, 0.0f, node.label});
+                         node.style.text_rgba, idx, 0, 0.0f, 0.0f, 0.0f, node.label, node.style.text_align});
         break;
     case WidgetKind::CursorPip:
         push_cmd(DrawCmd{DrawCmdKind::CursorCell, Rect{r.x, r.y, 17.3f * metrics.zoom_k, 28.0f * metrics.zoom_k},
                          3.36f * metrics.zoom_k, 1.0f,
                          node.cursor_look == sync::CursorLook::Pulse ? node.style.accent_rgba : 0x555555FFu,
-                         static_cast<std::uint32_t>(node.cursor_look), idx, node.cursor_agents, 1.0f, 0.0f, 0.0f, {}});
+                         static_cast<std::uint32_t>(node.cursor_look), idx, node.cursor_agents, 1.0f, 0.0f, 0.0f, {}, TextAlign::Start});
         break;
     case WidgetKind::KnightRider: {
         const std::uint32_t lamps = std::max<std::uint32_t>(1, node.cursor_agents);
@@ -337,16 +336,16 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
             const float lx = r.x + static_cast<float>(l) * (lw + gap);
             const float glow = (node.cursor_look == sync::CursorLook::Pulse) ? (l == active_lamp ? 1.0f : 0.35f) : 0.0f;
             push_cmd(DrawCmd{DrawCmdKind::KnightRiderLamp, Rect{lx, r.y, lw, lh}, 3.36f * metrics.zoom_k, 1.0f,
-                             node.style.accent_rgba, static_cast<std::uint32_t>(node.cursor_look), idx, l, glow, 0.0f, 0.0f, {}});
+                             node.style.accent_rgba, static_cast<std::uint32_t>(node.cursor_look), idx, l, glow, 0.0f, 0.0f, {}, TextAlign::Start});
         }
         break;
     }
     case WidgetKind::Meter: {
         const float pct = std::clamp(node.meter_value, 0.0f, 1.0f);
         push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, node.style.radius, 1.0f, node.style.fill_rgba,
-                         node.style.border_rgba, idx, 0, 0.0f, 0.0f, 0.0f, {}});
+                         node.style.border_rgba, idx, 0, 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
         push_cmd(DrawCmd{DrawCmdKind::MeterFill, Rect{r.x, r.y, r.w * pct, r.h}, node.style.radius, 0.0f,
-                         node.style.accent_rgba, 0, idx, 0, pct, 0.0f, 0.0f, {}});
+                         node.style.accent_rgba, 0, idx, 0, pct, 0.0f, 0.0f, {}, TextAlign::Start});
         break;
     }
     case WidgetKind::Sparkline: {
@@ -358,7 +357,7 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
                 const float y1 = r.y + r.h * (1.0f - std::clamp(node.series[i], 0.0f, 1.0f));
                 const float y2 = r.y + r.h * (1.0f - std::clamp(node.series[i + 1], 0.0f, 1.0f));
                 push_cmd(DrawCmd{DrawCmdKind::SparklineSegment, Rect{x1, y1, x2 - x1, y2 - y1}, 0.0f, 1.5f,
-                                 node.style.accent_rgba, 0, idx, static_cast<std::uint32_t>(i), 0.0f, x2, y2, {}});
+                                 node.style.accent_rgba, 0, idx, static_cast<std::uint32_t>(i), 0.0f, x2, y2, {}, TextAlign::Start});
             }
         }
         break;
@@ -371,9 +370,10 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
         push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, node.style.radius, focused ? 2.0f : node.style.border_width,
                          node.checked ? node.style.accent_rgba : node.style.fill_rgba,
                          focused ? node.style.accent_rgba : node.style.border_rgba,
-                         idx, node.checked ? 1u : 0u, 0.0f, 0.0f, 0.0f, node.label});
-        if (!node.label.empty()) {
-            push_cmd(DrawCmd{DrawCmdKind::TextRun, r, 0.0f, 0.0f, node.style.text_rgba, 0, idx, 0, 0.0f, 0.0f, 0.0f, node.label});
+                         idx, node.checked ? 1u : 0u, 0.0f, 0.0f, 0.0f, node.label, node.style.text_align});
+        if (!node.text.empty() || !node.label.empty()) {
+            push_cmd(DrawCmd{DrawCmdKind::TextRun, r, 0.0f, 0.0f, node.style.text_rgba, 0, idx, 0, 0.0f, 0.0f, 0.0f,
+                             node.text.empty() ? std::string_view(node.label) : std::string_view(node.text), node.style.text_align});
         }
         break;
     }
@@ -396,9 +396,9 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
                 push_cmd(DrawCmd{DrawCmdKind::DiagnosticOverlay, banner, 6.0f, 1.0f, 0x831A18E0u, 0xEA3D38FFu, idx,
                                  static_cast<std::uint32_t>(di), 0.0f, 0.0f, 0.0f,
                                  diagnostics[di].summary.empty() ? std::string_view("Starlark error — last-good view kept")
-                                                                 : std::string_view(diagnostics[di].summary)});
+                                                                 : std::string_view(diagnostics[di].summary), TextAlign::Start});
                 push_cmd(DrawCmd{DrawCmdKind::BadgePill, send_btn, 5.0f, 0.0f, 0xEA3D38FFu, 0xFFFFFFFFu, idx,
-                                 static_cast<std::uint32_t>(di), 0.0f, 0.0f, 0.0f, "Send error to AI"});
+                                 static_cast<std::uint32_t>(di), 0.0f, 0.0f, 0.0f, "Send error to AI", TextAlign::Center});
                 push_hit(HitEntry{send_btn, idx, static_cast<std::uint32_t>(hit_count_ + 1), HitRole::DiagnosticSendToAi,
                                   static_cast<std::uint32_t>(di), "send_diagnostic_to_ai"});
             }
@@ -412,7 +412,7 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
     }
 
     if (node.kind == WidgetKind::Scroll) {
-        push_cmd(DrawCmd{DrawCmdKind::ClipPop, r, 0.0f, 0.0f, 0, 0, idx, 0, 0.0f, 0.0f, 0.0f, {}});
+        push_cmd(DrawCmd{DrawCmdKind::ClipPop, r, 0.0f, 0.0f, 0, 0, idx, 0, 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
     }
 }
 
@@ -455,7 +455,7 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
     if (!lock.draws_content()) {
         const Rect full{0.0f, 0.0f, last_vp_w_, last_vp_h_};
         push_cmd(DrawCmd{DrawCmdKind::LockScreenOverlay, full, 0.0f, 0.0f, 0x0C0F13FFu, 0x282A2EFFu,
-                         kInvalidNode, static_cast<std::uint32_t>(lock.reason()), 0.0f, 0.0f, 0.0f, "Nexus Locked"});
+                         kInvalidNode, static_cast<std::uint32_t>(lock.reason()), 0.0f, 0.0f, 0.0f, "Nexus Locked", TextAlign::Center});
         const Rect unlock_rect{0.5f * (last_vp_w_ - 220.0f), 0.5f * (last_vp_h_ - 44.0f), 220.0f, 44.0f};
         push_hit(HitEntry{unlock_rect, kInvalidNode, 0, HitRole::LockUnlockPrompt, 0, "prompt_unlock"});
 
