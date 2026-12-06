@@ -114,3 +114,56 @@ add_test(NAME app_inputs_command_allowed
     COMMAND ${CMAKE_COMMAND} "-DCHECK_COMMAND=nexus_app_host server" -P ${inputs_script})
 set_tests_properties(app_inputs_allowed app_inputs_allowed_san_linux app_inputs_allowed_san_macos
     app_inputs_command_allowed PROPERTIES LABELS check)
+
+# Compile-time smart-C++ safety gates: verify ignoring [[nodiscard]] or omitting enum arm fails to build.
+add_library(app_nodiscard_planted_obj OBJECT EXCLUDE_FROM_ALL planted_nodiscard.cpp)
+target_include_directories(app_nodiscard_planted_obj PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_nodiscard_planted_obj PRIVATE ${app_warnings})
+target_compile_features(app_nodiscard_planted_obj PRIVATE cxx_std_17)
+
+add_library(app_switch_enum_planted_obj OBJECT EXCLUDE_FROM_ALL planted_switch_enum.cpp)
+target_include_directories(app_switch_enum_planted_obj PRIVATE ${PROJECT_SOURCE_DIR}/.. ${PROJECT_SOURCE_DIR}/../core)
+target_compile_options(app_switch_enum_planted_obj PRIVATE ${app_warnings})
+target_compile_features(app_switch_enum_planted_obj PRIVATE cxx_std_17)
+
+set(app_planted_config_arg)
+if(CMAKE_CONFIGURATION_TYPES)
+    set(app_planted_config_arg --config $<CONFIG>)
+endif()
+set(app_expect_switch_msg "switch-enum")
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(app_expect_switch_msg "C4061")
+endif()
+app_check_test(app_nodiscard_planted "nodiscard"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target app_nodiscard_planted_obj ${app_planted_config_arg})
+app_check_test(app_switch_enum_planted "${app_expect_switch_msg}"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target app_switch_enum_planted_obj ${app_planted_config_arg})
+set_tests_properties(app_nodiscard_planted app_switch_enum_planted PROPERTIES RESOURCE_LOCK app_planted_build)
+
+if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
+   EXISTS "${PROJECT_SOURCE_DIR}/vault/CMakeLists.txt" AND
+   EXISTS "${PROJECT_SOURCE_DIR}/bus/CMakeLists.txt")
+    set(APP_STORE_TESTS OFF CACHE BOOL "" FORCE)
+    set(APP_STORE_MODELS OFF CACHE BOOL "" FORCE)
+    set(NEXUS_VAULT_TESTS OFF CACHE BOOL "" FORCE)
+    set(NEXUS_VAULT_MODELS OFF CACHE BOOL "" FORCE)
+    set(NEXUS_APP_BUS_TESTS OFF CACHE BOOL "" FORCE)
+    set(NEXUS_APP_BUS_MODELS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(${PROJECT_SOURCE_DIR}/store app_store_bench_deps EXCLUDE_FROM_ALL)
+    add_subdirectory(${PROJECT_SOURCE_DIR}/vault app_vault_bench_deps EXCLUDE_FROM_ALL)
+    add_subdirectory(${PROJECT_SOURCE_DIR}/bus app_bus_bench_deps EXCLUDE_FROM_ALL)
+
+    add_executable(engine_foundation_bench engine_foundation_bench.cpp)
+    target_link_libraries(engine_foundation_bench PRIVATE
+        nexus_app_runtime nexus_app_store nexus_app_vault nexus_app_bus)
+    target_include_directories(engine_foundation_bench PRIVATE
+        ${PROJECT_SOURCE_DIR}/..
+        ${PROJECT_SOURCE_DIR}/../core
+        ${PROJECT_SOURCE_DIR}/store
+        ${PROJECT_SOURCE_DIR}/vault/include
+        ${PROJECT_SOURCE_DIR}/bus)
+    target_compile_definitions(engine_foundation_bench PRIVATE ${test_definitions})
+    target_compile_options(engine_foundation_bench PRIVATE ${test_warnings})
+    add_test(NAME engine_foundation_bench_quick COMMAND engine_foundation_bench --quick)
+    set_tests_properties(engine_foundation_bench_quick PROPERTIES LABELS unit TIMEOUT 60)
+endif()

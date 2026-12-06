@@ -91,7 +91,7 @@ void Writer::bytes(ByteSpan v) {
     raw(v);
 }
 
-void Writer::str(const std::string& v) {
+void Writer::str(std::string_view v) {
     bytes(ByteSpan(reinterpret_cast<const std::uint8_t*>(v.data()), v.size()));
 }
 

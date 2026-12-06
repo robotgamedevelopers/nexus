@@ -71,12 +71,12 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
             if (end_hdr != std::string_view::npos) {
                 const std::size_t end_tail = s.find("PRIVATE KEY-----", end_hdr);
                 if (end_tail != std::string_view::npos) {
-                    repl = "[REDACTED:PRIVATE_KEY]";
+                    repl.assign("[REDACTED:PRIVATE_KEY]");
                     return (end_tail + 16) - pos;
                 }
             }
             // Unclosed PEM private key in input buffer still scrubs to end
-            repl = "[REDACTED:PRIVATE_KEY]";
+            repl.assign("[REDACTED:PRIVATE_KEY]");
             return s.size() - pos;
         }
     }
@@ -87,7 +87,7 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
             std::size_t end = pos + pfx.size();
             while (end < s.size() && is_token_char(static_cast<unsigned char>(s[end]))) ++end;
             if (end - (pos + pfx.size()) >= 16) {
-                repl = "[REDACTED:PRIVATE_KEY]";
+                repl.assign("[REDACTED:PRIVATE_KEY]");
                 return end - pos;
             }
         }
@@ -99,7 +99,7 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
             std::size_t end = pos + pfx.size();
             while (end < s.size() && is_word_token_char(static_cast<unsigned char>(s[end]))) ++end;
             if (end - (pos + pfx.size()) >= 10) {
-                repl = "[REDACTED:API_KEY]";
+                repl.assign("[REDACTED:API_KEY]");
                 return end - pos;
             }
         }
@@ -110,7 +110,7 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
         std::size_t end = pos + 11;
         while (end < s.size() && is_word_token_char(static_cast<unsigned char>(s[end]))) ++end;
         if (end - (pos + 11) >= 20) {
-            repl = "[REDACTED:GITHUB_TOKEN]";
+            repl.assign("[REDACTED:GITHUB_TOKEN]");
             return end - pos;
         }
     }
@@ -119,7 +119,7 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
             std::size_t end = pos + pfx.size();
             while (end < s.size() && is_alnum(static_cast<unsigned char>(s[end]))) ++end;
             if (end - (pos + pfx.size()) >= 16) {
-                repl = "[REDACTED:GITHUB_TOKEN]";
+                repl.assign("[REDACTED:GITHUB_TOKEN]");
                 return end - pos;
             }
         }
@@ -131,7 +131,7 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
             std::size_t end = pos + pfx.size();
             while (end < s.size() && is_word_token_char(static_cast<unsigned char>(s[end]))) ++end;
             if (end - (pos + pfx.size()) >= 10) {
-                repl = "[REDACTED:SLACK_TOKEN]";
+                repl.assign("[REDACTED:SLACK_TOKEN]");
                 return end - pos;
             }
         }
@@ -148,7 +148,7 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
             }
         }
         if (ok && (pos + 20 == s.size() || !is_word_token_char(static_cast<unsigned char>(s[pos + 20])))) {
-            repl = "[REDACTED:AWS_ACCESS_KEY]";
+            repl.assign("[REDACTED:AWS_ACCESS_KEY]");
             return 20;
         }
     }
@@ -163,7 +163,7 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
             }
         }
         if (ok) {
-            repl = "[REDACTED:GOOGLE_API_KEY]";
+            repl.assign("[REDACTED:GOOGLE_API_KEY]");
             return 39;
         }
     }
@@ -179,7 +179,7 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
                 std::size_t p3 = p2 + 1;
                 while (p3 < s.size() && is_b64url_char(static_cast<unsigned char>(s[p3]))) ++p3;
                 if (p3 - (p2 + 1) >= 6) {
-                    repl = "[REDACTED:JWT]";
+                    repl.assign("[REDACTED:JWT]");
                     return p3 - pos;
                 }
             }
@@ -198,7 +198,7 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
                 std::size_t p3 = p2 + 1;
                 while (p3 < s.size() && is_word_token_char(static_cast<unsigned char>(s[p3]))) ++p3;
                 if (p3 - (p2 + 1) >= 25) {
-                    repl = "[REDACTED:DISCORD_TOKEN]";
+                    repl.assign("[REDACTED:DISCORD_TOKEN]");
                     return p3 - pos;
                 }
             }
@@ -213,7 +213,8 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
             std::size_t tok_end = tok_start;
             while (tok_end < s.size() && is_token_char(static_cast<unsigned char>(s[tok_end]))) ++tok_end;
             if (tok_end - tok_start >= 8) {
-                repl = std::string(s.substr(pos, tok_start - pos)) + "[REDACTED:AUTH_TOKEN]";
+                repl.assign(s.data() + pos, tok_start - pos);
+                repl.append("[REDACTED:AUTH_TOKEN]");
                 return tok_end - pos;
             }
         }
@@ -222,21 +223,38 @@ std::size_t match_structural(std::string_view s, std::size_t pos, std::string& r
     return 0;
 }
 
-std::string replace_exact_all(std::string text, const std::string& needle, const std::string& repl) {
-    if (needle.empty()) return text;
-    std::string out;
+bool might_start_structural(char c) noexcept {
+    switch (c) {
+    case '-':
+    case 'a':
+    case 'A':
+    case 'b':
+    case 'B':
+    case 'e':
+    case 'g':
+    case 'M':
+    case 'n':
+    case 'N':
+    case 'r':
+    case 's':
+    case 'x':
+        return true;
+    default:
+        return false;
+    }
+}
+
+void replace_exact_all_into(std::string_view text, std::string_view needle, std::string_view repl, std::string& out) {
+    out.clear();
     std::size_t pos = 0;
     std::size_t hit = text.find(needle, pos);
-    if (hit == std::string::npos) return text;
-    out.reserve(text.size());
-    while (hit != std::string::npos) {
-        out.append(text, pos, hit - pos);
-        out.append(repl);
+    while (hit != std::string_view::npos) {
+        out.append(text.data() + pos, hit - pos);
+        out.append(repl.data(), repl.size());
         pos = hit + needle.size();
         hit = text.find(needle, pos);
     }
-    out.append(text, pos, text.size() - pos);
-    return out;
+    out.append(text.data() + pos, text.size() - pos);
 }
 
 } // namespace
@@ -296,29 +314,53 @@ void Redactor::rebuild_order() {
     max_literal_len_ = rules_.empty() ? 0 : rules_.front().needle.size();
 }
 
-std::string Redactor::scrub(std::string_view input) const {
-    std::string work(input);
-    // Pass 1: registered exact secrets and their encoded representations, longest first.
+void Redactor::scrub_into(std::string_view input, RedactScratch& scratch, std::string& out) const {
+    std::string_view cur = input;
+    // Pass 1: registered exact secrets and their encoded representations, longest first (lazy copy on hit).
     for (const auto& rule : rules_) {
-        work = replace_exact_all(std::move(work), rule.needle, rule.replacement);
-    }
-    if (!cfg_.scrub_structural_keys) return work;
-
-    // Pass 2: linear-time structural key & token scanner (no backtracking regex).
-    std::string out;
-    out.reserve(work.size());
-    std::size_t i = 0;
-    std::string repl;
-    while (i < work.size()) {
-        const std::size_t hit_len = match_structural(work, i, repl);
-        if (hit_len > 0) {
-            out.append(repl);
-            i += hit_len;
-        } else {
-            out.push_back(work[i]);
-            ++i;
+        if (!rule.needle.empty() && cur.find(rule.needle) != std::string_view::npos) {
+            replace_exact_all_into(cur, rule.needle, rule.replacement, scratch.tmp);
+            scratch.work.swap(scratch.tmp);
+            cur = scratch.work;
         }
     }
+    if (!cfg_.scrub_structural_keys) {
+        out.assign(cur.data(), cur.size());
+        return;
+    }
+
+    // Pass 2: linear-time structural key & token scanner (no backtracking regex, zero-copy when clean).
+    std::size_t i = 0;
+    std::size_t copied = 0;
+    bool any_hit = false;
+    while (i < cur.size()) {
+        if (might_start_structural(cur[i])) {
+            const std::size_t hit_len = match_structural(cur, i, scratch.repl);
+            if (hit_len > 0) {
+                if (!any_hit) {
+                    out.clear();
+                    any_hit = true;
+                }
+                out.append(cur.data() + copied, i - copied);
+                out.append(scratch.repl);
+                i += hit_len;
+                copied = i;
+                continue;
+            }
+        }
+        ++i;
+    }
+    if (!any_hit) {
+        out.assign(cur.data(), cur.size());
+    } else {
+        out.append(cur.data() + copied, cur.size() - copied);
+    }
+}
+
+std::string Redactor::scrub(std::string_view input) const {
+    RedactScratch scratch;
+    std::string out;
+    scrub_into(input, scratch, out);
     return out;
 }
 

@@ -8,6 +8,24 @@ namespace {
 
 constexpr int kMaxCasRetries = 16;
 
+bool ascii_iequals_local(std::string_view a, std::string_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        char ca = a[i], cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') ca = static_cast<char>(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = static_cast<char>(cb - 'A' + 'a');
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+Presence find_presence_ci(const BusState& st, std::string_view ai_name) {
+    for (const auto& [k, v] : st.presences) {
+        if (ascii_iequals_local(k, ai_name)) return v;
+    }
+    return Presence{};
+}
+
 std::string build_message_id(std::uint64_t from_session, std::uint64_t seq) {
     return "nx-" + std::to_string(from_session) + "-" + std::to_string(seq);
 }
@@ -232,7 +250,7 @@ Status BusEngine::remove_ai(std::string name) {
         const std::string ai_low = ascii_lower(ai->name);
         for (const auto& s : st.sessions) {
             if (s.ai_uid == ai->ai_uid) {
-                reconcile_state_locked(st, s.id, true, now_ms);
+                if (const Status rs = reconcile_state_locked(st, s.id, true, now_ms); !rs.ok) return rs;
             }
         }
         for (auto& m : st.messages) {
@@ -350,7 +368,7 @@ Status BusEngine::archive_session(std::uint64_t session_id) {
         if (!sess) return Status::Refused("unknown_session", "session not found", "check session id");
         if (sess->archived) return Status::Ok();
 
-        reconcile_state_locked(st, session_id, true, now_ms);
+        if (const Status rs = reconcile_state_locked(st, session_id, true, now_ms); !rs.ok) return rs;
 
         const std::string id_addr = session_id_address(*sess);
         const std::string slug_addr = session_short_slug_address(*sess);
@@ -624,7 +642,10 @@ SendReceipt BusEngine::send(const SendRequest& req) {
     }
 
     if (!mst.ok) return fail(mst);
-    if (opts_.auto_dispatch && auto_dispatch_sid != 0) dispatch_session(auto_dispatch_sid);
+    if (opts_.auto_dispatch && auto_dispatch_sid != 0) {
+        const DispatchReport rep = dispatch_session(auto_dispatch_sid);
+        (void)rep;  // auto-dispatch is best-effort after durable send; queue state already persisted
+    }
     return rc;
 }
 
@@ -826,7 +847,8 @@ void BusEngine::set_availability(std::string ai_name, RuntimeAvailability avail)
     const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
     avail_[ascii_lower(ai_name)] = std::move(avail);
-    mutate([&](BusState& st) {
+    // Availability state updated in memory; persist held-message release best-effort within void contract.
+    (void)mutate([&](BusState& st) {
         release_held_if_ready_locked(st, now_ms);
         return Status::Ok();
     });
@@ -884,15 +906,80 @@ std::vector<std::string> BusEngine::friends_to_wake(const std::function<bool(con
 }
 
 DispatchReport BusEngine::dispatch_session(std::uint64_t session_id) {
+    DispatchScratch scratch;
+    return dispatch_session(session_id, scratch);
+}
+
+DispatchReport BusEngine::dispatch_session(std::uint64_t session_id, DispatchScratch& scratch) {
     DispatchReport rep;
     const std::uint64_t now_ms = clock_.now_ms();
-    WakeDeliveryRequest req;
+    scratch.req.session_id = 0;
+    scratch.req.recipient_ai.clear();
+    scratch.req.recipient_address.clear();
+    scratch.req.message_ids.clear();
+    scratch.req.prompt.clear();
+    scratch.req.peer_talk = true;
+    scratch.req.is_turn_open_steer = false;
+    scratch.req.expected_attempt = 0;
     std::uint64_t attempt_id = 0;
-    std::string recipient_ai;
 
     Status take_st;
     {
         std::lock_guard<std::mutex> lock(mu_);
+        // Zero-alloc fast check on unchanged state when no Held messages require clock-based release.
+        if (fault_ == BusFault::None) {
+            const Status ls = store_.load(scratch.raw);
+            if (!ls.ok) {
+                rep.status = ls;
+                return rep;
+            }
+            if (!scratch.cached_valid || scratch.cached_version != scratch.raw.version ||
+                scratch.cached_bytes != scratch.raw.encoded_bytes) {
+                if (scratch.raw.encoded_bytes.empty()) {
+                    scratch.st = BusState{};
+                } else {
+                    const Status ds = decode_state(scratch.raw.encoded_bytes, scratch.st);
+                    if (!ds.ok) {
+                        rep.status = ds;
+                        return rep;
+                    }
+                }
+                scratch.cached_valid = true;
+                scratch.cached_version = scratch.raw.version;
+                scratch.cached_bytes.assign(scratch.raw.encoded_bytes.data(), scratch.raw.encoded_bytes.size());
+            }
+            bool any_held = false;
+            bool any_for_sess = false;
+            const auto dit_fast = drivers_.find(session_id);
+            const bool fast_turn_open = (dit_fast != drivers_.end()) && dit_fast->second.turn_open;
+            for (const auto& m : scratch.st.messages) {
+                if (m.stage == MessageStage::Held) {
+                    any_held = true;
+                    break;
+                }
+                if (m.to_session == session_id &&
+                    (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed) &&
+                    !(fast_turn_open && m.from_timer)) {
+                    any_for_sess = true;
+                }
+            }
+            if (!any_held) {
+                if (scratch.st.read_only) {
+                    rep.status = Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
+                    return rep;
+                }
+                const auto* fast_sess = find_session(scratch.st, session_id);
+                if (!fast_sess || fast_sess->archived) {
+                    rep.status = Status::Refused("not_live", "session is not live", "dispatch live session");
+                    return rep;
+                }
+                const Presence fast_pres = find_presence_ci(scratch.st, fast_sess->ai_name);
+                if (fast_pres.duty == Duty::Off || (fast_pres.duty == Duty::Available && fast_turn_open) || !any_for_sess) {
+                    rep.status = Status::Ok();
+                    return rep;
+                }
+            }
+        }
         take_st = mutate([&](BusState& st) {
             if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
             release_held_if_ready_locked(st, now_ms);
@@ -939,11 +1026,14 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id) {
                 return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
             };
 
-            std::string combined;
+            scratch.combined.clear();
             if (!drv.turn_open) {
                 const std::string rs = build_return_summary(st, session_id, friend_notes_.last(),
                                                             avail_, drivers_, relies, woke_off, now_ms);
-                if (!rs.empty()) combined += rs + "\n\n";
+                if (!rs.empty()) {
+                    scratch.combined += rs;
+                    scratch.combined += "\n\n";
+                }
                 st.interrupted_turns.erase(session_id);
                 if (auto dit = drivers_.find(session_id); dit != drivers_.end()) {
                     dit->second.restarted_since_last_turn = false;
@@ -954,43 +1044,50 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id) {
             for (auto& um : st.messages) {
                 if (um.to_session == session_id && um.stage == MessageStage::Unknown && !um.unknown_told_to_ai) {
                     um.unknown_told_to_ai = true;
-                    combined += "[nexus: earlier message " + um.id + " from " + um.from_ai +
-                                " has unknown status and may have been accepted before driver exit]\n" +
-                                um.prompt + "\n\n";
+                    scratch.combined += "[nexus: earlier message ";
+                    scratch.combined += um.id;
+                    scratch.combined += " from ";
+                    scratch.combined += um.from_ai;
+                    scratch.combined += " has unknown status and may have been accepted before driver exit]\n";
+                    scratch.combined += um.prompt;
+                    scratch.combined += "\n\n";
                 }
             }
 
+            scratch.req.message_ids.clear();
             for (std::size_t i = 0; i < batch.size(); ++i) {
                 BusMessage* m = batch[i];
-                if (i > 0) combined += "\n\n";
-                if (m->own_moved) combined += "[nexus: your own message, moved]\n";
-                combined += m->prompt;
+                if (i > 0) scratch.combined += "\n\n";
+                if (m->own_moved) scratch.combined += "[nexus: your own message, moved]\n";
+                scratch.combined += m->prompt;
                 m->stage = MessageStage::TakenPending;
                 m->origin_session = session_id;
                 m->attempt = attempt_id;
                 m->turn = turn_no;
                 m->given_at_ms = now_ms;
                 m->wake_error.clear();
-                req.message_ids.push_back(m->id);
+                scratch.req.message_ids.push_back(m->id);
             }
 
             if (!drv.turn_open) {
                 const auto fnotes = friend_notes_.ready(sess->ai_name, now_ms);
                 if (!fnotes.empty()) {
-                    combined += "\n\nnexus friend status (from nexus itself; no reply is needed):";
-                    for (const auto& line : fnotes) combined += "\n" + line;
+                    scratch.combined += "\n\nnexus friend status (from nexus itself; no reply is needed):";
+                    for (const auto& line : fnotes) {
+                        scratch.combined += "\n";
+                        scratch.combined += line;
+                    }
                     friend_notes_.given(sess->ai_name, now_ms);
                 }
             }
 
-            recipient_ai = sess->ai_name;
-            req.session_id = session_id;
-            req.recipient_ai = sess->ai_name;
-            req.recipient_address = primary_address(st, *sess);
-            req.prompt = std::move(combined);
-            req.peer_talk = true;
-            req.is_turn_open_steer = drv.turn_open;
-            req.expected_attempt = attempt_id;
+            scratch.req.session_id = session_id;
+            scratch.req.recipient_ai.assign(sess->ai_name.data(), sess->ai_name.size());
+            scratch.req.recipient_address = primary_address(st, *sess);
+            scratch.req.prompt.swap(scratch.combined);
+            scratch.req.peer_talk = true;
+            scratch.req.is_turn_open_steer = drv.turn_open;
+            scratch.req.expected_attempt = attempt_id;
             return Status::Ok();
         });
     }
@@ -999,13 +1096,13 @@ DispatchReport BusEngine::dispatch_session(std::uint64_t session_id) {
         rep.status = std::move(take_st);
         return rep;
     }
-    if (req.message_ids.empty()) {
+    if (scratch.req.message_ids.empty()) {
         rep.status = Status::Ok();
         return rep;
     }
 
-    rep.attempted_messages = req.message_ids.size();
-    WakeDeliveryOutcome outcome = sink_.deliver(req);
+    rep.attempted_messages = scratch.req.message_ids.size();
+    WakeDeliveryOutcome outcome = sink_.deliver(scratch.req);
     if (opts_.auto_commit_sink && outcome.kind == WakeDeliveryOutcome::Kind::DispatchedPendingConfirm) {
         outcome.kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
         outcome.vendor_turn_id = "auto-turn-" + std::to_string(attempt_id);
@@ -1174,7 +1271,7 @@ Status BusEngine::simulate_restart_recovery() {
         for (const auto& s : st.sessions) {
             if (!s.archived) {
                 st.interrupted_turns[s.id] = 1;
-                reconcile_state_locked(st, s.id, true, now_ms);
+                if (const Status rs = reconcile_state_locked(st, s.id, true, now_ms); !rs.ok) return rs;
             }
         }
         release_held_if_ready_locked(st, now_ms);
@@ -1233,7 +1330,7 @@ std::size_t BusEngine::tick() {
 
     {
         std::lock_guard<std::mutex> lock(mu_);
-        mutate([&](BusState& st) {
+        const Status mst = mutate([&](BusState& st) {
             if (st.read_only) return Status::Ok();
             drop_old_taken_notes(st, now_ms);
             prune_retired_bridges(st, now_ms);
@@ -1325,6 +1422,7 @@ std::size_t BusEngine::tick() {
             }
             return Status::Ok();
         });
+        if (!mst.ok) return 0;
     }
 
     if (opts_.auto_dispatch) dispatch_all();
@@ -1377,7 +1475,12 @@ BoardTakeReceipt BusEngine::board_take(std::string_view ai_name, std::string_vie
         StoredState raw;
         if (!store_.load(raw).ok) return rc;
         BusState st;
-        if (!raw.encoded_bytes.empty()) decode_state(raw.encoded_bytes, st);
+        if (!raw.encoded_bytes.empty()) {
+            if (const Status ds = decode_state(raw.encoded_bytes, st); !ds.ok) {
+                rc.status = ds;
+                return rc;
+            }
+        }
         for (auto& n : st.board) {
             if (n.id == note_id) {
                 n.taken_by = std::string(ai_name);

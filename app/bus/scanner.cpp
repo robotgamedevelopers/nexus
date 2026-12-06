@@ -79,13 +79,35 @@ void scan_pem_keys(std::string_view text, std::vector<ScanFinding>& out) {
     }
 }
 
+char ascii_tolower_ch(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+std::size_t find_ci(std::string_view hay, std::string_view lower_needle, std::size_t from) noexcept {
+    if (lower_needle.empty()) return from <= hay.size() ? from : std::string_view::npos;
+    if (hay.size() < lower_needle.size() || from > hay.size() - lower_needle.size()) return std::string_view::npos;
+    const char first = lower_needle[0];
+    const std::size_t limit = hay.size() - lower_needle.size();
+    for (std::size_t i = from; i <= limit; ++i) {
+        if (ascii_tolower_ch(hay[i]) != first) continue;
+        bool eq = true;
+        for (std::size_t j = 1; j < lower_needle.size(); ++j) {
+            if (ascii_tolower_ch(hay[i + j]) != lower_needle[j]) {
+                eq = false;
+                break;
+            }
+        }
+        if (eq) return i;
+    }
+    return std::string_view::npos;
+}
+
 void scan_bearer_and_kv(std::string_view text, std::vector<ScanFinding>& out) {
-    const std::string lower = ascii_lower(text);
     // "bearer <token>"
     std::size_t pos = 0;
-    while (pos < lower.size()) {
-        const auto hit = lower.find("bearer ", pos);
-        if (hit == std::string::npos) break;
+    while (pos < text.size()) {
+        const auto hit = find_ci(text, "bearer ", pos);
+        if (hit == std::string_view::npos) break;
         std::size_t tstart = hit + 7;
         while (tstart < text.size() && text[tstart] == ' ') ++tstart;
         std::size_t tend = tstart;
@@ -106,10 +128,10 @@ void scan_bearer_and_kv(std::string_view text, std::vector<ScanFinding>& out) {
     for (const auto& [name, rule] : kFields) {
         const std::string_view key_sv(name);
         std::size_t fpos = 0;
-        while (fpos < lower.size()) {
-            const auto hit = lower.find(key_sv, fpos);
-            if (hit == std::string::npos) break;
-            if (hit > 0 && is_tok_char(lower[hit - 1])) {
+        while (fpos < text.size()) {
+            const auto hit = find_ci(text, key_sv, fpos);
+            if (hit == std::string_view::npos) break;
+            if (hit > 0 && is_tok_char(text[hit - 1])) {
                 fpos = hit + key_sv.size();
                 continue;
             }
@@ -144,13 +166,21 @@ void BuiltinSecretScanner::add_known_secret(std::string rule_name, std::string s
 }
 
 ScanResult BuiltinSecretScanner::scan(std::string_view text, SecretPolicy policy) const {
+    ScanScratch scratch;
     ScanResult res;
-    if (text.empty()) {
-        res.clean = true;
-        return res;
-    }
+    scan_into(text, policy, scratch, res);
+    return res;
+}
 
-    std::vector<ScanFinding> raw;
+void BuiltinSecretScanner::scan_into(std::string_view text, SecretPolicy policy,
+                                     ScanScratch& scratch, ScanResult& res) const {
+    res.clean = true;
+    res.findings.clear();
+    res.redacted_text.clear();
+    if (text.empty()) return;
+
+    scratch.raw.clear();
+    auto& raw = scratch.raw;
     scan_prefix(text, "sk-ant-", "anthropic_api_key", 10, is_tok_char, raw);
     scan_prefix(text, "sk-", "api_key", 20, is_tok_char, raw);
     scan_prefix(text, "AKIA", "aws_access_key", 16, is_upper_alnum, raw);
@@ -185,8 +215,8 @@ ScanResult BuiltinSecretScanner::scan(std::string_view text, SecretPolicy policy
 
     if (raw.empty()) {
         res.clean = true;
-        if (policy == SecretPolicy::Redact) res.redacted_text.assign(text);
-        return res;
+        if (policy == SecretPolicy::Redact) res.redacted_text.assign(text.data(), text.size());
+        return;
     }
 
     std::sort(raw.begin(), raw.end(), [](const ScanFinding& a, const ScanFinding& b) {
@@ -215,7 +245,6 @@ ScanResult BuiltinSecretScanner::scan(std::string_view text, SecretPolicy policy
         }
         res.redacted_text.append(text.substr(cursor));
     }
-    return res;
 }
 
 } // namespace nexus::app::bus

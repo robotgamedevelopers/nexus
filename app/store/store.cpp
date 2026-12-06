@@ -31,19 +31,54 @@ bool WatchFilter::matches(const WatchEvent& e) const {
     return true;
 }
 
-std::optional<Record> Transaction::get(const std::string& kind, const std::string& key) const {
+std::optional<Record> Transaction::get(std::string_view kind, std::string_view key) const {
     if (finished_) {
         return std::nullopt;
     }
-    const RecordKey rk{kind, key};
-    auto sit = staged_.find(rk);
+    auto sit = staged_.find(RecordKeyView{kind, key});
     if (sit != staged_.end()) {
         if (sit->second.op == HistoryOp::Erase) {
             return std::nullopt;
         }
-        return Record{kind, key, store_.seq() + 1, sit->second.schema, sit->second.value};
+        return Record{std::string(kind), std::string(key), store_.seq() + 1, sit->second.schema, sit->second.value};
     }
     return store_.get(kind, key);
+}
+
+bool Transaction::get_into(std::string_view kind, std::string_view key, Record& out) const {
+    if (finished_) {
+        return false;
+    }
+    auto sit = staged_.find(RecordKeyView{kind, key});
+    if (sit != staged_.end()) {
+        if (sit->second.op == HistoryOp::Erase) {
+            return false;
+        }
+        out.kind.assign(kind.data(), kind.size());
+        out.key.assign(key.data(), key.size());
+        out.version = store_.seq() + 1;
+        out.schema = sit->second.schema;
+        out.value.assign(sit->second.value.begin(), sit->second.value.end());
+        return true;
+    }
+    return store_.get_into(kind, key, out);
+}
+
+bool Transaction::try_get_bytes(std::string_view kind, std::string_view key, Bytes& out_value,
+                                std::uint64_t* out_version) const {
+    if (finished_) {
+        return false;
+    }
+    auto sit = staged_.find(RecordKeyView{kind, key});
+    if (sit != staged_.end()) {
+        if (sit->second.op == HistoryOp::Erase) {
+            return false;
+        }
+        out_value.assign(sit->second.value.begin(), sit->second.value.end());
+        if (out_version != nullptr) *out_version = store_.seq() + 1;
+        return true;
+    }
+    return store_.try_get_bytes(kind, key, out_value, out_version);
 }
 
 std::vector<Record> Transaction::list(const std::string& kind, const std::string& key_prefix) const {
@@ -171,7 +206,7 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
 
         // Verify all optimistic preconditions atomically before touching disk.
         for (const auto& exp : expectations_) {
-            const auto it = store_.records_.find(RecordKey{exp.kind, exp.key});
+            const auto it = store_.records_.find(RecordKeyView{exp.kind, exp.key});
             const std::uint64_t actual = (it == store_.records_.end()) ? 0 : it->second.version;
             if (actual != exp.expected_version) {
                 return Status::conflict("version conflict on " + exp.kind + "/" + exp.key + ": expected " +
@@ -191,6 +226,8 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
         std::map<std::string, SchemaVersion> staged_kinds = store_.disk_kinds_;
         std::uint16_t batch_min_reader = store_.opts_.manifest.min_reader_major;
         Writer w;
+        w.out().swap(store_.batch_writer_scratch_);
+        w.out().clear();
         w.u32(static_cast<std::uint32_t>(staged_.size()));
         for (const auto& [rk, st] : staged_) {
             if (st.op == HistoryOp::Put) {
@@ -217,7 +254,6 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
         }
 
         target_seq = store_.seq_ + 1;
-        const Bytes batch_payload = w.take();
 
         if (store_.opts_.fault_watch_before_sync && !store_.watchers_.empty()) {
             // Test-only negative fault: emit watches before durability!
@@ -231,8 +267,9 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
         }
 
         Status jc = store_.journal_.commit_batch(target_seq, batch_min_reader,
-                                                 static_cast<std::uint32_t>(staged_.size()), batch_payload);
+                                                 static_cast<std::uint32_t>(staged_.size()), w.out());
         if (!jc.is_ok()) {
+            store_.batch_writer_scratch_ = w.take();
             if (jc.code() == Status::Code::Failed) {
                 store_.failed_ = true;
             }
@@ -240,7 +277,8 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
         }
 
         // Batch is durable on disk! Apply atomically to in-memory state and bounded history.
-        Status ap = store_.apply_batch_bytes(target_seq, batch_payload, &watch_events);
+        Status ap = store_.apply_batch_bytes(target_seq, w.out(), &watch_events);
+        store_.batch_writer_scratch_ = w.take();
         if (!ap.is_ok()) {
             store_.failed_ = true;
             return ap;
@@ -376,20 +414,45 @@ Status Store::transact(const std::function<Status(Transaction&)>& fn, std::uint6
     return tx->commit(committed_seq);
 }
 
-std::optional<Record> Store::get(const std::string& kind, const std::string& key) const {
+std::optional<Record> Store::get(std::string_view kind, std::string_view key) const {
     std::lock_guard<std::mutex> g(mu_);
-    const auto it = records_.find(RecordKey{kind, key});
+    const auto it = records_.find(RecordKeyView{kind, key});
     if (it == records_.end()) {
         return std::nullopt;
     }
     return it->second;
 }
 
+bool Store::get_into(std::string_view kind, std::string_view key, Record& out) const {
+    std::lock_guard<std::mutex> g(mu_);
+    const auto it = records_.find(RecordKeyView{kind, key});
+    if (it == records_.end()) {
+        return false;
+    }
+    out.kind.assign(it->second.kind.data(), it->second.kind.size());
+    out.key.assign(it->second.key.data(), it->second.key.size());
+    out.version = it->second.version;
+    out.schema = it->second.schema;
+    out.value.assign(it->second.value.begin(), it->second.value.end());
+    return true;
+}
+
+bool Store::try_get_bytes(std::string_view kind, std::string_view key, Bytes& out_value,
+                          std::uint64_t* out_version) const {
+    std::lock_guard<std::mutex> g(mu_);
+    const auto it = records_.find(RecordKeyView{kind, key});
+    if (it == records_.end()) {
+        return false;
+    }
+    out_value.assign(it->second.value.begin(), it->second.value.end());
+    if (out_version != nullptr) *out_version = it->second.version;
+    return true;
+}
+
 std::vector<Record> Store::list(const std::string& kind, const std::string& key_prefix) const {
     std::lock_guard<std::mutex> g(mu_);
     std::vector<Record> out;
-    RecordKey lower{kind, key_prefix};
-    for (auto it = records_.lower_bound(lower); it != records_.end(); ++it) {
+    for (auto it = records_.lower_bound(RecordKeyView{kind, key_prefix}); it != records_.end(); ++it) {
         if (it->first.kind != kind) break;
         if (!key_prefix.empty() && it->first.key.compare(0, key_prefix.size(), key_prefix) != 0) break;
         out.push_back(it->second);
@@ -499,7 +562,7 @@ Status Store::apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
                                 std::vector<WatchEvent>* out_events) {
     Reader r(payload);
     const std::uint32_t count = r.u32();
-    if (!r.ok() || count == 0) {
+    if (!r.ok() || count == 0 || count > r.remaining()) {
         return Status::failed("journal batch seq " + std::to_string(batch_seq) + " has empty or corrupt op count");
     }
     for (std::uint32_t i = 0; i < count; ++i) {
@@ -518,7 +581,14 @@ Status Store::apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
             if (!r.ok()) {
                 return Status::failed("journal batch seq " + std::to_string(batch_seq) + " put payload truncated");
             }
-            records_[RecordKey{kind, key}] = Record{kind, key, batch_seq, sv, val};
+            auto rit = records_.find(RecordKeyView{kind, key});
+            if (rit != records_.end()) {
+                rit->second.version = batch_seq;
+                rit->second.schema = sv;
+                rit->second.value.assign(val.begin(), val.end());
+            } else {
+                records_.emplace(RecordKey{kind, key}, Record{kind, key, batch_seq, sv, val});
+            }
             disk_kinds_[kind] = sv;
             history_.push_back(HistoryEntry{next_history_seq_++, batch_seq, HistoryOp::Put, kind, key,
                                             batch_seq, sv, val});
@@ -526,7 +596,8 @@ Status Store::apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
                 out_events->push_back(WatchEvent{batch_seq, HistoryOp::Put, kind, key, batch_seq, sv, std::move(val)});
             }
         } else if (raw_op == static_cast<std::uint8_t>(HistoryOp::Erase)) {
-            records_.erase(RecordKey{kind, key});
+            auto rit = records_.find(RecordKeyView{kind, key});
+            if (rit != records_.end()) records_.erase(rit);
             history_.push_back(HistoryEntry{next_history_seq_++, batch_seq, HistoryOp::Erase, kind, key,
                                             0, {}, {}});
             if (out_events != nullptr) {
@@ -596,6 +667,9 @@ Status Store::decode_snapshot(ByteSpan payload) {
     history_floor_seq_ = r.u64();
 
     const std::uint32_t kind_count = r.u32();
+    if (!r.ok() || kind_count > r.remaining()) {
+        return Status::failed("corrupt snapshot body in " + dir_);
+    }
     for (std::uint32_t i = 0; i < kind_count && r.ok(); ++i) {
         const std::string kind = r.str();
         SchemaVersion sv;
@@ -606,6 +680,9 @@ Status Store::decode_snapshot(ByteSpan payload) {
     }
 
     const std::uint32_t rec_count = r.u32();
+    if (!r.ok() || rec_count > r.remaining()) {
+        return Status::failed("corrupt snapshot body in " + dir_);
+    }
     for (std::uint32_t i = 0; i < rec_count && r.ok(); ++i) {
         Record rec;
         rec.kind = r.str();
@@ -619,11 +696,19 @@ Status Store::decode_snapshot(ByteSpan payload) {
     }
 
     const std::uint32_t hist_count = r.u32();
+    if (!r.ok() || hist_count > r.remaining()) {
+        return Status::failed("corrupt snapshot body in " + dir_);
+    }
     for (std::uint32_t i = 0; i < hist_count && r.ok(); ++i) {
         HistoryEntry h;
         h.history_seq = r.u64();
         h.tx_seq = r.u64();
-        h.op = static_cast<HistoryOp>(r.u8());
+        const std::uint8_t raw_op = r.u8();
+        if (!r.ok() || (raw_op != static_cast<std::uint8_t>(HistoryOp::Put) &&
+                        raw_op != static_cast<std::uint8_t>(HistoryOp::Erase))) {
+            return Status::failed("corrupt snapshot body in " + dir_);
+        }
+        h.op = static_cast<HistoryOp>(raw_op);
         h.kind = r.str();
         h.key = r.str();
         h.record_version = r.u64();

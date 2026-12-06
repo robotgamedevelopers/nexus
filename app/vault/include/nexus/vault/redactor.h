@@ -16,6 +16,12 @@ struct RedactRule {
     std::string needle;
 };
 
+struct RedactScratch {
+    std::string work;
+    std::string tmp;
+    std::string repl;
+};
+
 struct RedactorConfig {
     // Minimum raw secret length to register for variant expansion / unprompted scanning (short values explicitly
     // handed in exec can set min_exact_len lower if needed, while general scans avoid scrubbing short English words).
@@ -42,6 +48,7 @@ public:
     void clear();
 
     std::string scrub(std::string_view input) const;
+    void scrub_into(std::string_view input, RedactScratch& scratch, std::string& out) const;
 
 private:
     friend class StreamRedactor;

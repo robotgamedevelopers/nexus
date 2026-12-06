@@ -36,19 +36,20 @@ int main(int argc, char**) {
         Listener listener;
         ExitStatus status;
         bool ended = false;
-        process.poll(ended, status);
-        process.kill_group();
-        process.wait(status);
+        // Symbol-retention probe on unspawned/unconnected objects; results intentionally discarded.
+        (void)process.poll(ended, status);
+        (void)process.kill_group();
+        (void)process.wait(status);
         Handle h;
-        listener.accept(h);
+        (void)listener.accept(h);
         nexus::core::boot::system_clock().now_ms();
         iface::Session session(iface::Role::core);
         iface::Message msg;
-        session.send(h, msg);
-        session.recv(h, msg);
+        (void)session.send(h, msg);
+        (void)session.recv(h, msg);
         iface::Hello hello;
-        session.accept_hello(h, hello);
-        session.client_handshake(h, hello);
+        (void)session.accept_hello(h, hello);
+        (void)session.client_handshake(h, hello);
     }
     std::printf("nexus core probe: %d parts, %s\n", present, code_name(Code::ok));
     return present == 27 ? 0 : 1;

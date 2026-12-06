@@ -489,9 +489,9 @@ Process::~Process() { drop(); }
 
 void Process::drop() {
     if (running()) {
-        kill_group();
+        (void)kill_group();  // best-effort cleanup in destructor/drop
         ExitStatus ignored;
-        wait(ignored);
+        (void)wait(ignored);
     }
     pid_ = 0;
     reaped_ = false;

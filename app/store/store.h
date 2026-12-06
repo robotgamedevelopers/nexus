@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -32,6 +33,27 @@ struct RecordKey {
         return kind != o.kind ? kind < o.kind : key < o.key;
     }
     bool operator==(const RecordKey& o) const { return kind == o.kind && key == o.key; }
+};
+
+struct RecordKeyView {
+    std::string_view kind;
+    std::string_view key;
+};
+
+struct RecordKeyLess {
+    using is_transparent = void;
+    static std::pair<std::string_view, std::string_view> as_view(const RecordKey& k) noexcept {
+        return {k.kind, k.key};
+    }
+    static std::pair<std::string_view, std::string_view> as_view(RecordKeyView k) noexcept {
+        return {k.kind, k.key};
+    }
+    template <class A, class B>
+    bool operator()(const A& a, const B& b) const noexcept {
+        const auto va = as_view(a);
+        const auto vb = as_view(b);
+        return va.first != vb.first ? va.first < vb.first : va.second < vb.second;
+    }
 };
 
 struct Record {
@@ -111,7 +133,10 @@ public:
     Transaction(const Transaction&) = delete;
     Transaction& operator=(const Transaction&) = delete;
 
-    std::optional<Record> get(const std::string& kind, const std::string& key) const;
+    std::optional<Record> get(std::string_view kind, std::string_view key) const;
+    bool get_into(std::string_view kind, std::string_view key, Record& out) const;
+    bool try_get_bytes(std::string_view kind, std::string_view key, Bytes& out_value,
+                       std::uint64_t* out_version = nullptr) const;
     std::vector<Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
 
     Status expect_version(const std::string& kind, const std::string& key, std::uint64_t expected_version);
@@ -143,7 +168,7 @@ private:
 
     Store& store_;
     std::vector<Expectation> expectations_;
-    std::map<RecordKey, StagedMutation> staged_;
+    std::map<RecordKey, StagedMutation, RecordKeyLess> staged_;
     bool finished_ = false;
 };
 
@@ -162,7 +187,10 @@ public:
     std::unique_ptr<Transaction> begin();
     Status transact(const std::function<Status(Transaction&)>& fn, std::uint64_t* committed_seq = nullptr);
 
-    std::optional<Record> get(const std::string& kind, const std::string& key) const;
+    std::optional<Record> get(std::string_view kind, std::string_view key) const;
+    bool get_into(std::string_view kind, std::string_view key, Record& out) const;
+    bool try_get_bytes(std::string_view kind, std::string_view key, Bytes& out_value,
+                       std::uint64_t* out_version = nullptr) const;
     std::vector<Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
 
     std::vector<HistoryEntry> history(const std::string& kind = {}, const std::string& key = {},
@@ -220,8 +248,9 @@ private:
     std::uint64_t history_floor_seq_ = 0;
 
     std::map<std::string, SchemaVersion> disk_kinds_;
-    std::map<RecordKey, Record> records_;
+    std::map<RecordKey, Record, RecordKeyLess> records_;
     std::vector<HistoryEntry> history_;
+    Bytes batch_writer_scratch_;
 
     std::uint64_t next_watcher_id_ = 1;
     std::vector<Watcher> watchers_;

@@ -112,7 +112,7 @@ void test_addressing_and_sessions() {
     check(ok_code.status.ok && ok_code.outside_bridge && relayed_to == "rowan-code", "rowan-code routes to outside bridge");
 
     // Reply strictly validates original sender identity
-    bus.dispatch_session(e2);
+    check(bus.dispatch_session(e2).status.ok, "dispatch e2 ok");
     SendReceipt bad_reply = bus.send(SendRequest{e2, {}, "emma", "re", "wrong recipient", by_perm.message_id, {}});
     check(!bad_reply.status.ok && bad_reply.status.code == "reply_target_mismatch", "reply target mismatch refused");
     SendReceipt good_reply = bus.send(SendRequest{e2, {}, "rowan", "re", "good reply", by_perm.message_id, {}});
@@ -156,12 +156,12 @@ void test_secret_scanner_gate() {
     scanner.add_known_secret("custom_vault_secret", "topsecret-token-xyz-999");
     TestWakeSink sink;
     BusEngine bus(store, clock, scanner, sink);
-    bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4");
-    bus.add_ai("emma");
-    bus.add_ai("rowan");
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
+    check(bus.add_ai("emma").ok, "add emma");
+    check(bus.add_ai("rowan").ok, "add rowan");
     std::uint64_t e1 = 0, r1 = 0;
-    bus.open_session("emma", e1);
-    bus.open_session("rowan", r1);
+    check(bus.open_session("emma", e1).ok, "open e1");
+    check(bus.open_session("rowan", r1).ok, "open r1");
 
     const std::string leaks[] = {
         "sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234",
@@ -200,12 +200,12 @@ void test_duty_availability_and_friend_notes() {
     BuiltinSecretScanner scanner;
     TestWakeSink sink;
     BusEngine bus(store, clock, scanner, sink);
-    bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4");
-    bus.add_ai("emma");
-    bus.add_ai("rowan");
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
+    check(bus.add_ai("emma").ok, "add emma");
+    check(bus.add_ai("rowan").ok, "add rowan");
     std::uint64_t e1 = 0, r1 = 0;
-    bus.open_session("emma", e1, {}, "local", true);
-    bus.open_session("rowan", r1, {}, "local", true);
+    check(bus.open_session("emma", e1, {}, "local", true).ok, "open e1");
+    check(bus.open_session("rowan", r1, {}, "local", true).ok, "open r1");
 
     // Off-duty holds peer mail and informs sender, never dispatches while off
     check(bus.set_duty("rowan", Duty::Off, "+2h", "reading design doc", r1).ok, "rowan sets off duty");
@@ -217,9 +217,9 @@ void test_duty_availability_and_friend_notes() {
 
     // Fresh session gets zero return summary; replied session receives full return summary
     std::string fresh_summary;
-    bus.set_duty("rowan", Duty::On, {}, {}, r1, &fresh_summary);
+    check(bus.set_duty("rowan", Duty::On, {}, {}, r1, &fresh_summary).ok, "set duty On");
     check(fresh_summary.empty(), "fresh un-replied session suppressed return summary");
-    bus.dispatch_session(r1); // delivers held_rc & marks r1 replied
+    check(bus.dispatch_session(r1).status.ok, "dispatch r1"); // delivers held_rc & marks r1 replied
     check(bus.delivery_status("emma", held_rc.message_id).rfind("DELIVERED", 0) == 0, "held message delivered after On duty");
 
     // Put rowan off duty again, seed Collaborator availability, send 2 msgs, resume -> ReturnSummary!
@@ -237,7 +237,7 @@ void test_duty_availability_and_friend_notes() {
     rf.off_duty = true;
     bus.update_friends({ef, rf});
 
-    bus.set_duty("rowan", Duty::Off, "+1h", "focus", r1);
+    check(bus.set_duty("rowan", Duty::Off, "+1h", "focus", r1).ok, "set duty Off");
     const SendReceipt m1 = bus.send(SendRequest{e1, {}, "rowan", "first", "msg 1", {}, {}});
     clock.advance(5000);
     const SendReceipt m2 = bus.send(SendRequest{e1, {}, "rowan", "second", "msg 2", {}, {}});
@@ -245,7 +245,7 @@ void test_duty_availability_and_friend_notes() {
 
     // Available prevents mid-turn delivery while turn_open = true!
     std::string resume_summary;
-    bus.set_duty("rowan", Duty::Available, {}, {}, r1, &resume_summary);
+    check(bus.set_duty("rowan", Duty::Available, {}, {}, r1, &resume_summary).ok, "set duty Available");
     check(resume_summary.find("[nexus: since you were last here]") != std::string::npos &&
           resume_summary.find("Collaborator availability:") != std::string::npos &&
           resume_summary.find("Emma offline for credits; 1 child running") != std::string::npos &&
@@ -285,14 +285,14 @@ void test_reconcile_and_wake_failures() {
     BuiltinSecretScanner scanner;
     TestWakeSink sink;
     BusEngine bus(store, clock, scanner, sink);
-    bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4");
-    bus.add_ai("emma");
-    bus.add_ai("rowan");
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
+    check(bus.add_ai("emma").ok, "add emma");
+    check(bus.add_ai("rowan").ok, "add rowan");
     std::uint64_t e1 = 0, r1 = 0, r2 = 0, auth_s = 0, unauth_s = 0;
-    bus.open_session("emma", e1);
-    bus.open_session("rowan", r1, "one", "local", true);
+    check(bus.open_session("emma", e1).ok, "open e1");
+    check(bus.open_session("rowan", r1, "one", "local", true).ok, "open r1");
     auth_s = r1;
-    bus.open_session("rowan", r2, "two", "local", false);
+    check(bus.open_session("rowan", r2, "two", "local", false).ok, "open r2");
     unauth_s = r2;
 
     // WakeFailed preserves message and retries cleanly
@@ -317,15 +317,15 @@ void test_reconcile_and_wake_failures() {
 
     // Non-authoritative session exit transitions TakenPending -> Unknown and emits one-time warning!
     sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
-    bus.dispatch_session(unauth_s);
-    bus.on_driver_exit(unauth_s);
+    check(bus.dispatch_session(unauth_s).status.ok, "dispatch unauth_s pending");
+    check(bus.on_driver_exit(unauth_s).ok, "on_driver_exit unauth_s");
     check(bus.delivery_status("emma", m1.message_id).rfind("UNKNOWN:", 0) == 0,
           "non-authoritative driver exit marks TakenPending as Unknown (never retried)");
 
     // Next dispatch on unauth_s includes one-time Unknown explanation
     const SendReceipt m2 = bus.send(SendRequest{e1, {}, "rowan", "next", "after unknown", {}, {}});
     sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
-    bus.dispatch_session(unauth_s);
+    check(bus.dispatch_session(unauth_s).status.ok, "dispatch unauth_s after unknown");
     check(sink.delivered.back().prompt.find("unknown status and may have been accepted") != std::string::npos,
           "one-time unknown notice surfaced on next turn");
     (void)m2;
@@ -338,13 +338,13 @@ void test_scheduled_and_repeating() {
     BuiltinSecretScanner scanner;
     TestWakeSink sink;
     BusEngine bus(store, clock, scanner, sink);
-    bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4");
-    bus.add_ai("emma");
-    bus.add_ai("rowan");
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
+    check(bus.add_ai("emma").ok, "add emma");
+    check(bus.add_ai("rowan").ok, "add rowan");
     std::uint64_t e1 = 0, r1 = 0, r2 = 0;
-    bus.open_session("emma", e1, {}, "local", true);
-    bus.open_session("rowan", r1, "first", "local", true);
-    bus.open_session("rowan", r2, "second", "local", true);
+    check(bus.open_session("emma", e1, {}, "local", true).ok, "open e1");
+    check(bus.open_session("rowan", r1, "first", "local", true).ok, "open r1");
+    check(bus.open_session("rowan", r2, "second", "local", true).ok, "open r2");
 
     // Parameter validation
     check(!bus.schedule(ScheduleRequest{e1, "emma", "emma", "s", "b", "", "1m", "2m", "k"}).status.ok,
@@ -370,7 +370,7 @@ void test_scheduled_and_repeating() {
     // Bare target resolves at fire time vs fixed short address resolved at set time
     const ScheduleReceipt bare = bus.schedule(ScheduleRequest{e1, "emma", "rowan", "bare", "fire time", "", "5m", "", ""});
     check(bare.status.ok, "bare wake scheduled");
-    bus.archive_session(r1); // rowan continuing switches to r2!
+    check(bus.archive_session(r1).ok, "archive r1"); // rowan continuing switches to r2!
     clock.advance(5ull * 60'000);
     check(bus.tick() >= 1, "bare wake fired");
     bool hit_r2 = false;
@@ -393,10 +393,10 @@ void test_board_cas_and_concurrency() {
     BuiltinSecretScanner scanner;
     TestWakeSink sink;
     BusEngine bus(store, clock, scanner, sink);
-    bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4");
-    bus.add_ai("emma");
-    bus.add_ai("rowan");
-    bus.add_ai("stella");
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
+    check(bus.add_ai("emma").ok, "add emma");
+    check(bus.add_ai("rowan").ok, "add rowan");
+    check(bus.add_ai("stella").ok, "add stella");
 
     // Shared, ForYou, Private visibility
     const BoardPostReceipt sh = bus.board_post(BoardPostRequest{"emma", {}, "shared task", {NoteAttachment{"patch.diff", "cid-1", 1024, "abcd"}}});
@@ -457,8 +457,8 @@ void test_store_refusals_cas_and_corruption() {
     check(bus.add_ai("emma").ok, "add emma ok");
     check(bus.add_ai("rowan").ok, "add rowan ok");
     std::uint64_t e1 = 0, r1 = 0;
-    bus.open_session("emma", e1);
-    bus.open_session("rowan", r1);
+    check(bus.open_session("emma", e1).ok, "open e1");
+    check(bus.open_session("rowan", r1).ok, "open r1");
 
     store.inject_conflict_once();
     const SendReceipt cas_ok = bus.send(SendRequest{e1, {}, "rowan", "cas", "retries cleanly", {}, {}});
@@ -470,7 +470,7 @@ void test_store_refusals_cas_and_corruption() {
     check(bus.retire_home().ok, "retire_home marks retired & read-only");
 
     StoredState raw;
-    store.load(raw);
+    check(store.load(raw).ok, "store load ok");
     BusState decoded;
     check(decode_state(raw.encoded_bytes, decoded).ok, "valid store decodes cleanly");
     check(decode_state("BADHDR\t2\n", decoded).code == "corrupt_store", "bad header refused");

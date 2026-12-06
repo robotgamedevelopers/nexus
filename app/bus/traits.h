@@ -38,7 +38,7 @@ struct ScanFinding {
     std::size_t length = 0;
 };
 
-struct ScanResult {
+struct [[nodiscard]] ScanResult {
     bool clean = true;
     std::string redacted_text;
     std::vector<ScanFinding> findings;
@@ -46,18 +46,28 @@ struct ScanResult {
 
 enum class SecretPolicy : std::uint8_t { Refuse = 0, Redact = 1 };
 
+struct ScanScratch {
+    std::vector<ScanFinding> raw;
+};
+
 // A3 boundary: scans outbound/inbound bus text for credentials and secret tokens.
 // Must never embed matched secret bytes into diagnostic rule names or error strings.
 class SecretScanner {
 public:
     virtual ~SecretScanner() = default;
     virtual ScanResult scan(std::string_view text, SecretPolicy policy) const = 0;
+    virtual void scan_into(std::string_view text, SecretPolicy policy,
+                           ScanScratch& /*scratch*/, ScanResult& out) const {
+        out = scan(text, policy);
+    }
 };
 
 class BuiltinSecretScanner final : public SecretScanner {
 public:
     void add_known_secret(std::string rule_name, std::string secret_value);
     ScanResult scan(std::string_view text, SecretPolicy policy) const override;
+    void scan_into(std::string_view text, SecretPolicy policy,
+                   ScanScratch& scratch, ScanResult& out) const override;
 
 private:
     mutable std::mutex mu_;

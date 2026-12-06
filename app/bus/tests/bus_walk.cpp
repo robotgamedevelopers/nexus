@@ -40,6 +40,8 @@ const char* stage_str(MessageStage st) {
         case MessageStage::Delivered: return "delivered";
         case MessageStage::WakeFailed: return "wake_failed";
         case MessageStage::Unknown: return "unknown";
+        case MessageStage::Returned: return "returned";
+        case MessageStage::Refused: return "refused";
         default: return "lost";
     }
 }
@@ -84,12 +86,12 @@ int main(int argc, char** argv) {
     };
 
     auto engine = make_engine(false);
-    engine->init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4", "0000000000000001");
-    engine->add_ai("a");
-    engine->add_ai("b");
+    if (!engine->init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4", "0000000000000001").ok) return 1;
+    if (!engine->add_ai("a").ok) return 1;
+    if (!engine->add_ai("b").ok) return 1;
     std::uint64_t s1 = 0, s2 = 0;
-    engine->open_session("a", s1, {}, "local", true);
-    engine->open_session("b", s2, {}, "local", false);
+    if (!engine->open_session("a", s1, {}, "local", true).ok) return 1;
+    if (!engine->open_session("b", s2, {}, "local", false).ok) return 1;
 
     walk::Random rng(args.seed);
     std::vector<std::string> msg_ids;
@@ -160,7 +162,8 @@ int main(int argc, char** argv) {
                 const Duty db = st.presences.count("b") ? st.presences.at("b").duty : Duty::On;
                 if (db != Duty::Off && !(db == Duty::Available && turn_open[2])) {
                     sink.mode = WalkWakeSink::Mode::FailStart;
-                    engine->dispatch_session(2);
+                    const DispatchReport dr = engine->dispatch_session(2);
+                    if (!dr.status.ok && dr.status.code != "wake_failed") return 1;
                     turn_open[2] = true;
                     engine->on_driver_state(2, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
                     snapshot_rec("dispatch", false, 2, q2, "b", "on", "k1", "none", "pending");
@@ -203,7 +206,8 @@ int main(int argc, char** argv) {
                     sink.mode = (mode_pick == 0) ? WalkWakeSink::Mode::AcceptSync
                               : (mode_pick == 1) ? WalkWakeSink::Mode::FailStart
                                                  : WalkWakeSink::Mode::DispatchedPending;
-                    engine->dispatch_session(sid);
+                    const DispatchReport dr = engine->dispatch_session(sid);
+                    if (!dr.status.ok && (sink.mode != WalkWakeSink::Mode::FailStart || dr.status.code != "wake_failed")) return 1;
                     turn_open[sid] = true;
                     engine->on_driver_state(sid, DriverSessionState{true, true, 0, clock.now_ms(), false, false});
                     if (sink.mode == WalkWakeSink::Mode::DispatchedPending) {
@@ -240,7 +244,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (rng.below(2) == 0 && !batched.empty()) {
-                    engine->confirm_vendor_turn(osid, chosen_att, "vt-" + std::to_string(step));
+                    if (!engine->confirm_vendor_turn(osid, chosen_att, "vt-" + std::to_string(step)).ok) return 1;
                     snapshot_rec("deliver", true, static_cast<int>(osid), batched);
                     continue;
                 } else {
@@ -257,7 +261,7 @@ int main(int argc, char** argv) {
                             snapshot_rec("end_turn", false, static_cast<int>(osid));
                         }
                         sink.probe_mode = WakeSink::ReconcileProbe::ConfirmedNotAccepted;
-                        engine->reconcile_pending(osid);
+                        if (!engine->reconcile_pending(osid).ok) return 1;
                         snapshot_rec(osid == s1 ? "reconcile_neg" : "mark_unknown", true,
                                      static_cast<int>(osid), all_sess_pending);
                         continue;
@@ -268,7 +272,7 @@ int main(int argc, char** argv) {
             const std::string ai = rng.below(2) == 0 ? "a" : "b";
             const Duty cur = st.presences.count(ai) ? st.presences.at(ai).duty : Duty::On;
             const Duty next = (cur == Duty::On) ? Duty::Available : (cur == Duty::Available ? Duty::Off : Duty::On);
-            engine->set_duty(ai, next);
+            if (!engine->set_duty(ai, next).ok) return 1;
             snapshot_rec("set_duty", true, 0, {}, ai, duty_str(next));
             continue;
         } else if (op == 4) {
@@ -348,7 +352,7 @@ int main(int argc, char** argv) {
                 engine = make_engine(false);
                 turn_open[1] = false;
                 turn_open[2] = false;
-                engine->simulate_restart_recovery();
+                if (!engine->simulate_restart_recovery().ok) return 1;
                 snapshot_rec("crash", true);
                 continue;
             }

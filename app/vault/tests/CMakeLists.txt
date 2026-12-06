@@ -24,6 +24,16 @@ target_link_libraries(vault_walk PRIVATE nexus_app_vault)
 target_include_directories(vault_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(vault_walk PRIVATE ${vault_warnings})
 
+add_executable(vault_fuzz_corpus_test fuzz_corpus_test.cpp)
+target_link_libraries(vault_fuzz_corpus_test PRIVATE nexus_app_vault)
+target_include_directories(vault_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/fuzz ${PROJECT_SOURCE_DIR}/include)
+target_compile_definitions(vault_fuzz_corpus_test PRIVATE
+    ${test_definitions}
+    NEXUS_VAULT_FUZZ_CORPUS_DIR="${PROJECT_SOURCE_DIR}/tests/fuzz_corpus")
+target_compile_options(vault_fuzz_corpus_test PRIVATE ${vault_warnings})
+add_test(NAME vault_fuzz_corpus_test COMMAND vault_fuzz_corpus_test)
+set_tests_properties(vault_fuzz_corpus_test PROPERTIES LABELS check TIMEOUT 30)
+
 # Verify trace walk builds & passes sanity check even when NEXUS_VAULT_MODELS is OFF.
 set(walk_smoke_dir ${CMAKE_CURRENT_BINARY_DIR}/run/vault_walk_smoke)
 file(MAKE_DIRECTORY ${walk_smoke_dir})
@@ -59,3 +69,27 @@ add_test(NAME vault_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_
 add_test(NAME vault_inputs_allowed COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6 -P ${inputs_script})
 add_test(NAME vault_inputs_planted_sanitized COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libubsan.so.1 -P ${inputs_script})
 set_tests_properties(vault_size_counts vault_inputs_allowed vault_inputs_planted_sanitized PROPERTIES LABELS check)
+
+add_library(vault_nodiscard_planted_obj OBJECT EXCLUDE_FROM_ALL planted_nodiscard.cpp)
+target_include_directories(vault_nodiscard_planted_obj PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_compile_options(vault_nodiscard_planted_obj PRIVATE ${vault_warnings})
+target_compile_features(vault_nodiscard_planted_obj PRIVATE cxx_std_17)
+
+add_library(vault_switch_enum_planted_obj OBJECT EXCLUDE_FROM_ALL planted_switch_enum.cpp)
+target_include_directories(vault_switch_enum_planted_obj PRIVATE ${PROJECT_SOURCE_DIR}/include)
+target_compile_options(vault_switch_enum_planted_obj PRIVATE ${vault_warnings})
+target_compile_features(vault_switch_enum_planted_obj PRIVATE cxx_std_17)
+
+set(vault_planted_config_arg)
+if(CMAKE_CONFIGURATION_TYPES)
+    set(vault_planted_config_arg --config $<CONFIG>)
+endif()
+set(vault_expect_switch_msg "switch-enum")
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(vault_expect_switch_msg "C4061")
+endif()
+vault_check_test(vault_nodiscard_planted "nodiscard"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target vault_nodiscard_planted_obj ${vault_planted_config_arg})
+vault_check_test(vault_switch_enum_planted "${vault_expect_switch_msg}"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target vault_switch_enum_planted_obj ${vault_planted_config_arg})
+set_tests_properties(vault_nodiscard_planted vault_switch_enum_planted PROPERTIES RESOURCE_LOCK vault_planted_build)

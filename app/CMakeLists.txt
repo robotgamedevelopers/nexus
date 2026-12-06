@@ -24,9 +24,13 @@ set(NEXUS_CORE_MODELS OFF CACHE BOOL "" FORCE)
 add_subdirectory(../core core_build EXCLUDE_FROM_ALL)
 
 if(MSVC)
-    set(app_warnings /W4 /WX /permissive- /utf-8)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(app_warnings /W4 /WX /permissive- /utf-8 -Wswitch-enum)
+    else()
+        set(app_warnings /W4 /WX /permissive- /utf-8 /we4061 /we4062)
+    endif()
 else()
-    set(app_warnings -Wall -Wextra -Wpedantic -Werror)
+    set(app_warnings -Wall -Wextra -Wpedantic -Werror -Wswitch-enum)
 endif()
 
 add_library(nexus_app_runtime STATIC

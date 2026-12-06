@@ -42,9 +42,9 @@ ParsedHeader parse_header(const std::uint8_t* p, std::uint32_t expected_magic) {
     return h;
 }
 
-Bytes encode_batch(std::uint64_t seq, std::uint16_t min_reader_major, std::uint32_t op_count,
-                   ByteSpan payload) {
-    Bytes out(Journal::kBatchHeaderBytes + payload.size());
+void encode_batch_into(std::uint64_t seq, std::uint16_t min_reader_major, std::uint32_t op_count,
+                       ByteSpan payload, Bytes& out) {
+    out.resize(Journal::kBatchHeaderBytes + payload.size());
     std::uint8_t* p = out.data();
     put_u32(p + 0, kBatchMagic);
     put_u16(p + 4, Journal::kFormatMajor);
@@ -57,7 +57,6 @@ Bytes encode_batch(std::uint64_t seq, std::uint16_t min_reader_major, std::uint3
     if (!payload.empty()) {
         std::copy(payload.begin(), payload.end(), out.begin() + Journal::kBatchHeaderBytes);
     }
-    return out;
 }
 
 Bytes encode_snapshot(std::uint64_t seq, std::uint16_t min_reader_major, ByteSpan payload) {
@@ -391,16 +390,16 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
                                " bytes) exceeds limit (" + std::to_string(max_payload_) + ")");
     }
 
-    const Bytes framed = encode_batch(seq, min_reader_major, op_count, payload);
+    encode_batch_into(seq, min_reader_major, op_count, payload, batch_scratch_);
     if (fault_ == Fault::SplitWrite) {
         // Test-only fault: write half and sync only if undamaged (models broken non-atomic multi-write).
-        const std::size_t half = framed.size() / 2;
-        Status w1 = log_->append(ByteSpan(framed.data(), half));
+        const std::size_t half = batch_scratch_.size() / 2;
+        Status w1 = log_->append(ByteSpan(batch_scratch_.data(), half));
         if (!w1.is_ok()) return fail_unsynced(w1);
-        Status w2 = log_->append(ByteSpan(framed.data() + half, framed.size() - half));
+        Status w2 = log_->append(ByteSpan(batch_scratch_.data() + half, batch_scratch_.size() - half));
         if (!w2.is_ok()) return fail_unsynced(w2);
     } else {
-        Status wr = log_->append(framed);
+        Status wr = log_->append(batch_scratch_);
         if (!wr.is_ok()) {
             return fail_unsynced(wr);
         }
@@ -415,7 +414,7 @@ Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, 
 
     last_seq_ = seq;
     durable_seq_ = seq;
-    log_bytes_ += framed.size();
+    log_bytes_ += batch_scratch_.size();
     durable_bytes_ = log_bytes_;
     return Status::ok();
 }

@@ -38,7 +38,7 @@ inline constexpr std::size_t kMaxHeldNotes = 50;
 inline constexpr std::uint64_t kReturnGapMs = 2ull * 60 * 60 * 1000;
 inline constexpr std::size_t kMaxReturnMail = 20;
 
-struct Status {
+struct [[nodiscard]] Status {
     bool ok = true;
     std::string code;
     std::string message;
@@ -220,7 +220,7 @@ struct SendRequest {
     std::string upstream_id;
 };
 
-struct SendReceipt {
+struct [[nodiscard]] SendReceipt {
     Status status;
     std::string message_id;
     std::uint64_t seq = 0;
@@ -268,7 +268,7 @@ struct ScheduledWake {
     std::string subject, body, key;
 };
 
-struct ScheduleReceipt {
+struct [[nodiscard]] ScheduleReceipt {
     Status status;
     std::string id;
     std::string replaced_id;
@@ -308,12 +308,12 @@ struct BoardPostRequest {
     std::vector<NoteAttachment> files;
 };
 
-struct BoardPostReceipt {
+struct [[nodiscard]] BoardPostReceipt {
     Status status;
     std::string id;
 };
 
-struct BoardTakeReceipt {
+struct [[nodiscard]] BoardTakeReceipt {
     Status status;
     BoardNote note;
     std::string already_taken_by;

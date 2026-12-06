@@ -111,7 +111,7 @@ public:
         const auto r = std::from_chars(sv_.data(), sv_.data() + col, len);
         if (r.ec != std::errc{} || r.ptr != sv_.data() + col) return false;
         sv_.remove_prefix(col + 1);
-        if (sv_.size() < len + 1 || sv_[len] != '\n') return false;
+        if (len >= sv_.size() || sv_[len] != '\n') return false;
         dst.assign(sv_.substr(0, len));
         sv_.remove_prefix(len + 1);
         return true;

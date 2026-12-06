@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <array>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nexus::app::store {
@@ -54,7 +55,7 @@ public:
     void u32(std::uint32_t v);
     void u64(std::uint64_t v);
     void bytes(ByteSpan v);
-    void str(const std::string& v);
+    void str(std::string_view v);
     void raw(ByteSpan v) { out_.insert(out_.end(), v.begin(), v.end()); }
 
     const Bytes& out() const { return out_; }

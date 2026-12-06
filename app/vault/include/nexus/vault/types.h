@@ -34,7 +34,7 @@ enum class ErrorCode {
 
 const char* error_name(ErrorCode code) noexcept;
 
-struct Status {
+struct [[nodiscard]] Status {
     ErrorCode code = ErrorCode::ok;
     int os_error = 0;
     std::string message;

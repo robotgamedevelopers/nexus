@@ -88,6 +88,7 @@ private:
     std::uint64_t log_bytes_ = 0;
     std::uint64_t durable_bytes_ = 0;
     std::uint64_t max_payload_ = kMaxPayloadBytes;
+    Bytes batch_scratch_;
 };
 
 } // namespace nexus::app::store

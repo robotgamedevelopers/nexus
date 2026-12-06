@@ -23,12 +23,22 @@ struct BusOptions {
     bool auto_commit_sink = false;
 };
 
-struct DispatchReport {
+struct [[nodiscard]] DispatchReport {
     Status status;
     std::size_t attempted_messages = 0;
     std::size_t delivered_messages = 0;
     std::size_t wake_failed_messages = 0;
     std::string failure_detail;
+};
+
+struct DispatchScratch {
+    StoredState raw;
+    BusState st;
+    bool cached_valid = false;
+    std::uint64_t cached_version = 0;
+    std::string cached_bytes;
+    std::string combined;
+    WakeDeliveryRequest req;
 };
 
 class BusEngine {
@@ -76,6 +86,7 @@ public:
 
     // Dispatch & A8 vendor turn reconciliation (#1016 §3.5)
     DispatchReport dispatch_session(std::uint64_t session_id);
+    DispatchReport dispatch_session(std::uint64_t session_id, DispatchScratch& scratch);
     std::size_t dispatch_all();
     Status confirm_vendor_turn(std::uint64_t session_id, std::uint64_t attempt_id, std::string vendor_turn_id);
     Status on_driver_exit(std::uint64_t session_id);
