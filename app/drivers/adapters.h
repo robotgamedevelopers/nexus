@@ -4,6 +4,7 @@
 #include "json.h"
 #include "meter.h"
 #include "protocol.h"
+#include "codex_images.h"
 #include "status.h"
 
 #include <cstdint>
@@ -72,6 +73,7 @@ public:
     explicit HarnessAdapter(Harness harness);
 
     Harness harness() const { return harness_; }
+    void set_image_scope(CodexImageScope scope);
 
     // Encodes control / turn JSON lines sent to the child CLI's stdin.
     std::string encode_initialize(std::uint64_t req_id, std::string_view startup_context = {}) const;
@@ -98,6 +100,8 @@ private:
     proto::ChildAgents make_child_agents_msg() const;
     void record_child_start(const std::string& id, std::string_view label);
     bool record_child_end(const std::string& id);
+    void emit_codex_image(const JsonValue& item, std::uint64_t active_turn,
+                          std::vector<proto::DriverMessage>& events_out);
 
     Harness harness_;
     std::string vendor_sid_;
@@ -106,6 +110,8 @@ private:
     bool in_text_block_ = false;
     bool turn_active_ = false;
     CodexGoalTracker goal_;
+    CodexImageScope image_scope_;
+    CodexTurnImages codex_images_;
 };
 
 } // namespace nexus::app::drivers

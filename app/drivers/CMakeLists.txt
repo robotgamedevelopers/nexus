@@ -49,6 +49,8 @@ add_library(nexus_app_drivers STATIC
     wall_spec.cpp
     memory_loader.h
     memory_loader.cpp
+    codex_images.h
+    codex_images.cpp
     adapters.h
     adapters.cpp
     credits.h

@@ -166,6 +166,8 @@ Status DriverSessionManager::recover_from_store() {
         Runtime rt;
         rt.snap = std::move(s);
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
+        rt.adapter->set_image_scope(
+            CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
     return Status::ok();
@@ -181,6 +183,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         rt.snap.global_id = server_guid_ + "." + cfg.session_id;
         rt.snap.config = cfg;
         rt.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
+        rt.adapter->set_image_scope(CodexImageScope{cfg.project_dir, cfg.account_home, cfg.keep_out});
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
         if (!cfg.binary.empty()) {
@@ -194,6 +197,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     }
     it->second.snap.config = cfg;
     it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
+    it->second.adapter->set_image_scope(CodexImageScope{cfg.project_dir, cfg.account_home, cfg.keep_out});
     if (!cfg.binary.empty()) {
         updater_.use(std::string(harness_name(cfg.harness)), cfg.binary);
     }

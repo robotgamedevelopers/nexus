@@ -13,6 +13,7 @@
 
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #else
 #ifndef WIN32_LEAN_AND_MEAN
@@ -771,6 +772,391 @@ void test_real_os_subprocess_cli() {
     std::printf("  PASS test_real_os_subprocess_cli\n");
 }
 
+
+std::string test_b64_encode(const std::vector<std::uint8_t>& bytes) {
+    static constexpr char kAlpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((bytes.size() + 2u) / 3u) * 4u);
+    for (std::size_t i = 0; i < bytes.size(); i += 3u) {
+        const std::uint32_t b0 = bytes[i];
+        const bool has1 = (i + 1u < bytes.size());
+        const bool has2 = (i + 2u < bytes.size());
+        const std::uint32_t b1 = has1 ? bytes[i + 1u] : 0u;
+        const std::uint32_t b2 = has2 ? bytes[i + 2u] : 0u;
+        const std::uint32_t n = (b0 << 16) | (b1 << 8) | b2;
+        out.push_back(kAlpha[(n >> 18) & 63u]);
+        out.push_back(kAlpha[(n >> 12) & 63u]);
+        out.push_back(has1 ? kAlpha[(n >> 6) & 63u] : '=');
+        out.push_back(has2 ? kAlpha[n & 63u] : '=');
+    }
+    return out;
+}
+
+void write_bytes_file(const fs::path& file, const std::vector<std::uint8_t>& data) {
+    fs::create_directories(file.parent_path());
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    CHECK(static_cast<bool>(out));
+    if (!data.empty()) {
+        out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    }
+    CHECK(static_cast<bool>(out));
+}
+
+std::vector<std::uint8_t> read_bytes_file(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    CHECK(static_cast<bool>(in));
+    return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::vector<std::uint8_t> make_png(std::uint32_t w, std::uint32_t h) {
+    auto push_be32 = [](std::vector<std::uint8_t>& v, std::uint32_t x) {
+        v.push_back(static_cast<std::uint8_t>((x >> 24) & 0xFFu));
+        v.push_back(static_cast<std::uint8_t>((x >> 16) & 0xFFu));
+        v.push_back(static_cast<std::uint8_t>((x >> 8) & 0xFFu));
+        v.push_back(static_cast<std::uint8_t>(x & 0xFFu));
+    };
+    std::vector<std::uint8_t> out = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    push_be32(out, 13u);
+    out.insert(out.end(), {'I', 'H', 'D', 'R'});
+    push_be32(out, w);
+    push_be32(out, h);
+    out.insert(out.end(), {8, 2, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82});
+    return out;
+}
+
+void test_codex_generated_image_staging_and_adapter() {
+    TempDir tmp("codeximg");
+    const std::vector<std::uint8_t> png_1x1 = make_png(1, 1);
+    const std::vector<std::uint8_t> png_2x2 = make_png(2, 2);
+    const std::vector<std::uint8_t> gif_1x1 = {
+        'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, '!', 0xF9, 4, 1, 0, 0, 0, 0,
+        ',', 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 'D', 1, 0, ';',
+    };
+    const std::vector<std::uint8_t> jpeg_1x1 = {
+        0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
+    };
+    const std::vector<std::uint8_t> webp_vp8x = {
+        'R', 'I', 'F', 'F', 0x20, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'X',
+        0,   0,   0,   0,   0,    0, 0, 0, 9,   0,   0,   9,   0,   0,
+    };
+    const std::string png_1x1_b64 = test_b64_encode(png_1x1);
+    const std::string png_2x2_b64 = test_b64_encode(png_2x2);
+
+    const fs::path home = tmp.path / "acct";
+    const fs::path codex_gen = home / ".codex" / "generated_images" / "provider-session";
+    const fs::path gen_file = codex_gen / "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3.png";
+    write_bytes_file(gen_file, png_1x1);
+
+    const fs::path cwd = tmp.path / "workspace";
+    fs::create_directories(cwd);
+    std::string real_cwd;
+    CHECK(posix_realpath(cwd.string(), real_cwd).is_ok());
+
+    // 1. Authentic codex app-server wire flow: item/started -> item/completed -> agentMessage -> turn/completed.
+    HarnessAdapter adapter(Harness::Codex);
+    adapter.set_image_scope(CodexImageScope{cwd.string(), home.string(), {}});
+
+    auto make_img_line = [](const char* method, const std::string& id, const std::string& status,
+                            const std::string& prompt, const std::string& saved, const std::string& b64,
+                            bool fail_obj = false) {
+        JsonValue item = JsonValue::object();
+        (*item.as_object_mut())["type"] = "imageGeneration";
+        (*item.as_object_mut())["id"] = id;
+        (*item.as_object_mut())["status"] = status;
+        (*item.as_object_mut())["revisedPrompt"] = prompt;
+        (*item.as_object_mut())["result"] = b64;
+        (*item.as_object_mut())["failure"] = fail_obj ? JsonValue("quota") : JsonValue(nullptr);
+        if (!saved.empty()) (*item.as_object_mut())["savedPath"] = saved;
+
+        JsonValue params = JsonValue::object();
+        (*params.as_object_mut())["threadId"] = "provider-session";
+        (*params.as_object_mut())["turnId"] = "t1";
+        (*params.as_object_mut())["item"] = std::move(item);
+
+        JsonValue root = JsonValue::object();
+        (*root.as_object_mut())["method"] = method;
+        (*root.as_object_mut())["params"] = std::move(params);
+        return root.dump();
+    };
+
+    std::vector<proto::DriverMessage> collected;
+    auto feed = [&](const std::string& ln) {
+        std::vector<proto::DriverMessage> evs;
+        CHECK(adapter.feed_vendor_line(ln, 1, evs).is_ok());
+        for (auto& ev : evs) collected.push_back(std::move(ev));
+    };
+
+    feed(R"({"method":"turn/started","params":{"turn":{"id":"t1"}}})");
+    feed(make_img_line("item/started", "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3", "in_progress", "", "", ""));
+    const std::string completed_line = make_img_line(
+        "item/completed", "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3", "completed", "a poster", gen_file.string(),
+        png_1x1_b64);
+    feed(completed_line);
+    // Duplicate item/completed and different item id pointing to exact same savedPath are deduped.
+    feed(completed_line);
+    feed(make_img_line("item/completed", "exec-dup-path", "completed", "a poster", gen_file.string(), png_1x1_b64));
+    feed(R"({"method":"item/agentMessage/delta","params":{"delta":"Done."}})");
+    {
+        JsonValue item = JsonValue::object();
+        (*item.as_object_mut())["type"] = "imageGeneration";
+        (*item.as_object_mut())["id"] = "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3";
+        (*item.as_object_mut())["status"] = "completed";
+        (*item.as_object_mut())["revisedPrompt"] = "a poster";
+        (*item.as_object_mut())["savedPath"] = gen_file.string();
+
+        JsonValue items = JsonValue::array();
+        std::get<JsonValue::Array>(items.data).push_back(std::move(item));
+        JsonValue turn_obj = JsonValue::object();
+        (*turn_obj.as_object_mut())["id"] = "t1";
+        (*turn_obj.as_object_mut())["status"] = "completed";
+        (*turn_obj.as_object_mut())["items"] = std::move(items);
+        JsonValue params = JsonValue::object();
+        (*params.as_object_mut())["threadId"] = "provider-session";
+        (*params.as_object_mut())["turn"] = std::move(turn_obj);
+        JsonValue root = JsonValue::object();
+        (*root.as_object_mut())["method"] = "turn/completed";
+        (*root.as_object_mut())["params"] = std::move(params);
+        feed(root.dump());
+    }
+
+    const fs::path expected_staged =
+        fs::path(real_cwd) / "incoming" / "generated" / "exec-9442eb44-65ca-4854-b481-5f13ccc84bb3.png";
+    CHECK(collected.size() == 5u);
+    CHECK(std::holds_alternative<proto::Text>(collected[0]));
+    CHECK(std::get<proto::Text>(collected[0]).delta ==
+          ("![a poster](" + expected_staged.generic_string() + ")"));
+    CHECK(std::holds_alternative<proto::TextEnd>(collected[1]));
+    CHECK(std::holds_alternative<proto::Text>(collected[2]));
+    CHECK(std::get<proto::Text>(collected[2]).delta == "Done.");
+    CHECK(std::holds_alternative<proto::TextEnd>(collected[3]));
+    CHECK(std::holds_alternative<proto::Done>(collected[4]));
+    CHECK(std::get<proto::Done>(collected[4]).outcome == proto::Outcome::Ok);
+    CHECK(read_bytes_file(expected_staged) == png_1x1);
+#if !defined(_WIN32)
+    {
+        struct stat st_out{};
+        CHECK(::lstat(expected_staged.c_str(), &st_out) == 0);
+        CHECK((st_out.st_mode & 0777) == 0644);
+        CHECK(st_out.st_nlink == 1);
+    }
+#endif
+
+    // 2. Fallback item in turn/completed items flushes open text block before Done, and maps turn.status cleanly.
+    collected.clear();
+    feed(R"({"method":"turn/started","params":{"turn":{"id":"t2"}}})");
+    feed(R"({"method":"item/agentMessage/delta","params":{"delta":"Rendered:"}})");
+    {
+        JsonValue item = JsonValue::object();
+        (*item.as_object_mut())["type"] = "imageGeneration";
+        (*item.as_object_mut())["id"] = "fallback-1";
+        (*item.as_object_mut())["status"] = "completed";
+        (*item.as_object_mut())["revisedPrompt"] = "late poster";
+        (*item.as_object_mut())["result"] = png_2x2_b64;
+
+        JsonValue items = JsonValue::array();
+        std::get<JsonValue::Array>(items.data).push_back(std::move(item));
+        JsonValue turn_obj = JsonValue::object();
+        (*turn_obj.as_object_mut())["id"] = "t2";
+        (*turn_obj.as_object_mut())["status"] = "failed";
+        (*turn_obj.as_object_mut())["items"] = std::move(items);
+        JsonValue params = JsonValue::object();
+        (*params.as_object_mut())["turn"] = std::move(turn_obj);
+        JsonValue root = JsonValue::object();
+        (*root.as_object_mut())["method"] = "turn/completed";
+        (*root.as_object_mut())["params"] = std::move(params);
+        feed(root.dump());
+    }
+    CHECK(collected.size() == 5u);
+    CHECK(std::get<proto::Text>(collected[0]).delta == "Rendered:");
+    CHECK(std::holds_alternative<proto::TextEnd>(collected[1]));
+    CHECK(std::get<proto::Text>(collected[2]).delta.find("incoming/generated/fallback-1.png") != std::string::npos);
+    CHECK(std::holds_alternative<proto::TextEnd>(collected[3]));
+    CHECK(std::get<proto::Done>(collected[4]).outcome == proto::Outcome::Error);
+
+    // 3. Preserve clean non-hidden cwd path vs hidden .codex/ dir staging vs keep_out refusal.
+    const fs::path direct = cwd / "outputs" / "direct.png";
+    write_bytes_file(direct, png_1x1);
+    const fs::path hidden_cwd = cwd / ".codex" / "hidden.png";
+    write_bytes_file(hidden_cwd, png_1x1);
+    const fs::path kept_out_dir = cwd / "kept-out";
+    const fs::path kept_out_img = kept_out_dir / "secret.png";
+    write_bytes_file(kept_out_img, png_1x1);
+
+    CodexTurnImages handler;
+    const CodexImageScope scope{cwd.string(), home.string(), {kept_out_dir.string()}};
+
+    auto item_obj = [](const std::string& id, const std::string& status, const std::string& saved,
+                       const std::string& result, const std::string& prompt = "") {
+        JsonValue it = JsonValue::object();
+        (*it.as_object_mut())["type"] = "imageGeneration";
+        (*it.as_object_mut())["id"] = id;
+        (*it.as_object_mut())["status"] = status;
+        (*it.as_object_mut())["savedPath"] = saved;
+        (*it.as_object_mut())["result"] = result;
+        if (!prompt.empty()) (*it.as_object_mut())["revisedPrompt"] = prompt;
+        return it;
+    };
+
+    std::string real_direct;
+    CHECK(posix_realpath(direct.string(), real_direct).is_ok());
+    const auto md_direct = handler.handle_item(item_obj("d1", "completed", direct.string(), "", "keep"), scope);
+    CHECK(md_direct.has_value() && *md_direct == ("![keep](" + real_direct + ")"));
+
+    const auto md_hidden = handler.handle_item(item_obj("h1", "completed", hidden_cwd.string(), "", "hid"), scope);
+    CHECK(md_hidden.has_value());
+    CHECK(md_hidden->find("incoming/generated/hidden.png") != std::string::npos);
+
+    CHECK(!handler.handle_item(item_obj("k1", "completed", kept_out_img.string(), "", "ko"), scope).has_value());
+
+    // 4. Hardlinks, outside paths, traversal, SVG, oversize, corrupt dimensions, and symlinks refused.
+    const fs::path outside = tmp.path / "outside.png";
+    write_bytes_file(outside, png_1x1);
+    const fs::path hard = codex_gen / "hard.png";
+    std::error_code ec;
+    fs::create_hard_link(outside, hard, ec);
+    if (!ec) {
+        CHECK(!handler.handle_item(item_obj("hl1", "completed", hard.string(), ""), scope).has_value());
+    }
+    CHECK(!handler.handle_item(item_obj("out1", "completed", outside.string(), ""), scope).has_value());
+    CHECK(!handler.handle_item(item_obj("tr1", "completed", (codex_gen / "../../outside.png").string(), ""), scope)
+               .has_value());
+#if !defined(_WIN32)
+    {
+        const fs::path sym_out = codex_gen / "sym-out.png";
+        fs::create_symlink(outside, sym_out);
+        CHECK(!handler.handle_item(item_obj("sy1", "completed", sym_out.string(), ""), scope).has_value());
+
+        const fs::path sym_in = cwd / "sym-in.png";
+        fs::create_symlink(direct, sym_in);
+        CHECK(!handler.handle_item(item_obj("sy2", "completed", sym_in.string(), ""), scope).has_value());
+
+        const fs::path sym_cwd = tmp.path / "sym-incoming-cwd";
+        const fs::path outside_inc = tmp.path / "outside-inc";
+        fs::create_directories(sym_cwd);
+        fs::create_directories(outside_inc);
+        fs::create_symlink(outside_inc, sym_cwd / "incoming");
+        CHECK(!handler.handle_item(item_obj("sy3", "completed", "", png_1x1_b64),
+                                   CodexImageScope{sym_cwd.string(), home.string(), {}}).has_value());
+        CHECK(!fs::exists(outside_inc / "generated"));
+    }
+#endif
+
+    const std::string svg_b64 = test_b64_encode({'<', 's', 'v', 'g', '/', '>'});
+    CHECK(!handler.handle_item(item_obj("bad1", "completed", "", svg_b64), scope).has_value());
+    CHECK(!handler.handle_item(item_obj("bad2", "completed", "", "data:image/svg+xml;base64," + svg_b64), scope)
+               .has_value());
+    CHECK(!handler.handle_item(item_obj("bad3", "completed", "", "not-base64!!!"), scope).has_value());
+    const std::vector<std::uint8_t> huge_png = make_png(9000u, 100u);
+    CHECK(!handler.handle_item(item_obj("bad4", "completed", "", test_b64_encode(huge_png)), scope).has_value());
+    const std::string oversize_b64(((kMaxGeneratedImageBytes + 4u) / 3u) * 4u + 8u, 'A');
+    CHECK(!handler.handle_item(item_obj("bad5", "completed", "", oversize_b64), scope).has_value());
+    CHECK(!handler.handle_item(item_obj("bad6", "in_progress", "", png_1x1_b64), scope).has_value());
+    CHECK(!handler.handle_item(item_obj("bad7", "failed", "", png_1x1_b64), scope).has_value());
+    {
+        JsonValue f = item_obj("bad8", "completed", "", png_1x1_b64);
+        (*f.as_object_mut())["failure"] = JsonValue("denied");
+        CHECK(!handler.handle_item(f, scope).has_value());
+    }
+
+    // 5. Spaces/parens in cwd, JPEG/GIF/WebP formats, collision hash suffix, and alt-text sanitization.
+    const fs::path space_cwd = tmp.path / "my work (2)";
+    fs::create_directories(space_cwd);
+    const CodexImageScope space_scope{space_cwd.string(), home.string(), {}};
+
+    const auto md_jpg =
+        handler.handle_item(item_obj("fmt1", "completed", "/bad/photo.txt", test_b64_encode(jpeg_1x1),
+                                     "A [poster]\nwith `bad` (parens) <tags>"),
+                            space_scope);
+    CHECK(md_jpg.has_value());
+    CHECK(md_jpg->rfind("![A poster with bad parens tags](<", 0) == 0);
+    CHECK(md_jpg->find("/incoming/generated/photo.txt.jpg>)") != std::string::npos);
+
+    const auto md_gif = handler.handle_item(
+        item_obj("fmt2", "completed", "", "data:image/gif;base64," + test_b64_encode(gif_1x1),
+                 std::string(100, 'x')),
+        space_scope);
+    CHECK(md_gif.has_value());
+    CHECK(md_gif->find("\xe2\x80\xa6](<") != std::string::npos);
+    CHECK(md_gif->find("/incoming/generated/fmt2.gif>)") != std::string::npos);
+
+    const auto md_webp = handler.handle_item(
+        item_obj("fmt3", "completed", "", "DATA:IMAGE/WEBP;BASE64," + test_b64_encode(webp_vp8x), ""),
+        space_scope);
+    CHECK(md_webp.has_value());
+    CHECK(md_webp->rfind("![Generated image](<", 0) == 0);
+    CHECK(md_webp->find("/incoming/generated/fmt3.webp>)") != std::string::npos);
+
+    // Collision handling: same basename with different content appends SHA-256 prefix without clobbering.
+    const auto md_col1 = handler.handle_item(
+        item_obj("col1", "completed", "/tmp/poster.png", png_1x1_b64, "c1"), space_scope);
+    const auto md_col_same = handler.handle_item(
+        item_obj("col2", "completed", "/tmp/poster.png", png_1x1_b64, "c2"), space_scope);
+    const auto md_col_diff = handler.handle_item(
+        item_obj("col3", "completed", "/tmp/poster.png", png_2x2_b64, "c3"), space_scope);
+    CHECK(md_col1.has_value() && md_col1->find("/incoming/generated/poster.png>)") != std::string::npos);
+    CHECK(md_col_same.has_value() && md_col_same->find("/incoming/generated/poster.png>)") != std::string::npos);
+    CHECK(md_col_diff.has_value() && md_col_diff->find("/incoming/generated/poster-") != std::string::npos);
+    CHECK(md_col_diff->find("/incoming/generated/poster.png>)") == std::string::npos);
+
+    // 6. DriverSessionManager end-to-end scope wiring through poll_session().
+    const fs::path store_dir = tmp.path / "store";
+    fs::create_directories(store_dir);
+    auto os_fs = st::make_os_fs();
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(*os_fs, store_dir.string(), st::OpenOptions{}, store).is_ok());
+
+    const fs::path mgr_img = codex_gen / "mgr-exec.png";
+    write_bytes_file(mgr_img, png_1x1);
+
+    MockProcessHost mock_host([&](std::string_view line) -> std::vector<std::string> {
+        if (line.find("\"thread/start\"") != std::string_view::npos) {
+            return {R"({"id":2,"result":{"thread":{"id":"thr-mgr"}}})"};
+        }
+        if (line.find("\"turn/start\"") != std::string_view::npos) {
+            JsonValue item = JsonValue::object();
+            (*item.as_object_mut())["type"] = "imageGeneration";
+            (*item.as_object_mut())["id"] = "mgr-exec";
+            (*item.as_object_mut())["status"] = "completed";
+            (*item.as_object_mut())["revisedPrompt"] = "wired";
+            (*item.as_object_mut())["savedPath"] = mgr_img.string();
+
+            JsonValue ip = JsonValue::object();
+            (*ip.as_object_mut())["threadId"] = "thr-mgr";
+            (*ip.as_object_mut())["item"] = std::move(item);
+            JsonValue ev_item = JsonValue::object();
+            (*ev_item.as_object_mut())["method"] = "item/completed";
+            (*ev_item.as_object_mut())["params"] = std::move(ip);
+
+            return {
+                R"({"method":"turn/started","params":{"turn":{"id":"t1"}}})",
+                ev_item.dump(),
+                R"({"method":"turn/completed","params":{"threadId":"thr-mgr","turn":{"id":"t1","status":"completed"}}})",
+            };
+        }
+        return {};
+    });
+
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, mock_host, "g-codex", tmp.path.string(), mgr).is_ok());
+    SessionConfig sc;
+    sc.session_id = "codex-1";
+    sc.ai_name = "stella";
+    sc.harness = Harness::Codex;
+    sc.binary = "/bin/codex";
+    sc.account_home = home.string();
+    sc.project_dir = cwd.string();
+    sc.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(sc).is_ok());
+    CHECK(mgr->submit_prompt("codex-1", "make a poster").is_ok());
+    CHECK(mgr->poll_session("codex-1", 0, 1000).is_ok());
+    CHECK(mgr->session("codex-1")->open_turn == 0);
+    const fs::path expected_mgr_staged = fs::path(real_cwd) / "incoming" / "generated" / "mgr-exec.png";
+    CHECK(fs::exists(expected_mgr_staged));
+    CHECK(read_bytes_file(expected_mgr_staged) == png_1x1);
+
+    std::printf("  PASS test_codex_generated_image_staging_and_adapter\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -793,6 +1179,7 @@ int main(int argc, char** argv) {
         test_one_turn_child_separation_and_ended_work_return();
         test_harness_updater_pq_verify_canary_and_rollback();
         test_committed_head_instructions_and_memory_md();
+        test_codex_generated_image_staging_and_adapter();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");

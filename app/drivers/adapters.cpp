@@ -555,6 +555,22 @@ std::string HarnessAdapter::encode_catalog_query(std::uint64_t req_id) const {
     return {};
 }
 
+void HarnessAdapter::set_image_scope(CodexImageScope scope) {
+    image_scope_ = std::move(scope);
+}
+
+void HarnessAdapter::emit_codex_image(const JsonValue& item, std::uint64_t active_turn,
+                                      std::vector<proto::DriverMessage>& events_out) {
+    auto md = codex_images_.handle_item(item, image_scope_);
+    if (!md) return;
+    if (in_text_block_) {
+        in_text_block_ = false;
+        events_out.push_back(proto::TextEnd{active_turn});
+    }
+    events_out.push_back(proto::Text{active_turn, std::move(*md)});
+    events_out.push_back(proto::TextEnd{active_turn});
+}
+
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out) {
     events_out.clear();
@@ -781,17 +797,36 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             in_text_block_ = true;
             events_out.push_back(proto::Text{active_turn, *delta});
         }
+    } else if (method == "item/completed" && params && harness_ == Harness::Codex) {
+        if (const JsonValue* item = params->get("item"); item && item->is_object()) {
+            emit_codex_image(*item, active_turn, events_out);
+        }
     } else if (method == "turn/started") {
         turn_active_ = true;
+        codex_images_.reset();
     } else if (method == "turn/completed" && params) {
+        const JsonValue* turn_obj = params->get("turn");
+        if (harness_ == Harness::Codex) {
+            const JsonValue* items = (turn_obj && turn_obj->is_object() && turn_obj->get("items"))
+                                         ? turn_obj->get("items")
+                                         : params->get("items");
+            if (items && items->as_array()) {
+                for (const auto& item : *items->as_array()) {
+                    if (item.is_object()) emit_codex_image(item, active_turn, events_out);
+                }
+            }
+        }
         if (in_text_block_) {
             in_text_block_ = false;
             events_out.push_back(proto::TextEnd{active_turn});
         }
         turn_active_ = false;
+        codex_images_.reset();
         proto::Done dn;
         dn.turn = active_turn;
-        const auto st = params->get_str("status").value_or("completed");
+        const auto st = (turn_obj && turn_obj->is_object() && turn_obj->get_str("status"))
+                            ? *turn_obj->get_str("status")
+                            : params->get_str("status").value_or("completed");
         dn.outcome = (st == "interrupted") ? proto::Outcome::Stopped
                      : (st == "failed")    ? proto::Outcome::Error
                                            : proto::Outcome::Ok;
