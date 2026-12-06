@@ -91,7 +91,7 @@ inline int run(int argc, char** argv) {
         // forever: only a kill of the group ends it.
 #if defined(_WIN32)
         std::string self;
-        self_path(self);
+        if (!self_path(self).ok()) return 5;
         static Process grandchild;  // never destroyed: the child is killed, not ended
         SpawnOptions options;
         options.argv = {self, "child", "sleep"};

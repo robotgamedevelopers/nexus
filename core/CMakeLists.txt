@@ -34,11 +34,14 @@ option(NEXUS_TLC_UNCAPPED "No ctest TIMEOUT on a model check (the nightly)" OFF)
 if(MSVC)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set(core_warnings /W4 /WX /permissive- /utf-8 -Wswitch-enum)
+        set(schema_warnings /W4 /WX /permissive- /utf-8 /wd4305 -Wno-switch-enum)
     else()
-        set(core_warnings /W4 /WX /permissive- /utf-8 /we4061 /we4062)
+        set(core_warnings /W4 /WX /permissive- /utf-8 /w44061 /w44062)
+        set(schema_warnings /W4 /WX /permissive- /utf-8 /wd4305 /wd4061 /wd4062)
     endif()
 else()
     set(core_warnings -Wall -Wextra -Wpedantic -Werror -Wswitch-enum)
+    set(schema_warnings -Wall -Wextra -Wpedantic -Werror -Wno-switch-enum)
 endif()
 
 # ---- Layer 1: the platform ----
@@ -123,16 +126,7 @@ target_compile_options(nexus_core_held PRIVATE ${core_warnings})
 
 add_library(nexus_core_schema STATIC gen/CoreTable.cpp gen/NexuscoreView.cpp)
 target_include_directories(nexus_core_schema PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/gen)
-target_compile_options(nexus_core_schema PRIVATE ${core_warnings})
-if(MSVC)
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-        target_compile_options(nexus_core_schema PRIVATE /wd4305 -Wno-switch-enum)
-    else()
-        target_compile_options(nexus_core_schema PRIVATE /wd4305 /wd4061 /wd4062)
-    endif()
-else()
-    target_compile_options(nexus_core_schema PRIVATE -Wno-switch-enum)
-endif()
+target_compile_options(nexus_core_schema PRIVATE ${schema_warnings})
 
 # ---- Layer 6: core/application interface ----
 
