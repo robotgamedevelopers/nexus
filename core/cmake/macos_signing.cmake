@@ -65,32 +65,39 @@ function(_nexus_core_trial_codesign identity keychain requirement_var out_team o
     endif()
 endfunction()
 
+function(_nexus_core_probe_sign_dir candidate out_selected)
+    execute_process(COMMAND /bin/sh -c [=[
+d="$1"
+if [ -e "$d/macos-signing.keychain-db" ] || [ -L "$d/macos-signing.keychain-db" ] \
+   || [ -e "$d/pass" ] || [ -L "$d/pass" ] \
+   || [ -e "$d/cert-sha1" ] || [ -L "$d/cert-sha1" ]; then
+    exit 0
+fi
+mkdir -p -m 700 "$d" && chmod 700 "$d" && touch "$d/.probe" && rm -f "$d/.probe"
+]=] -- "${candidate}" RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET TIMEOUT 15)
+    if(rc EQUAL 0)
+        set(${out_selected} "${candidate}" PARENT_SCOPE)
+    else()
+        set(${out_selected} "" PARENT_SCOPE)
+    endif()
+endfunction()
+
 function(_nexus_core_setup_local_signer out_hash out_keychain out_ok out_err)
-    set(sign_dir "")
+    set(candidates "")
     if(NOT "${NEXUS_LOCAL_SIGN_DIR}" STREQUAL "")
-        execute_process(COMMAND /bin/sh -c
-            "mkdir -p \"$1\" && chmod 700 \"$1\" && touch \"$1/.probe\" && rm -f \"$1/.probe\""
-            -- "${NEXUS_LOCAL_SIGN_DIR}" RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET TIMEOUT 15)
-        if(rc EQUAL 0)
-            set(sign_dir "${NEXUS_LOCAL_SIGN_DIR}")
-        endif()
+        list(APPEND candidates "${NEXUS_LOCAL_SIGN_DIR}")
     elseif(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "")
-        execute_process(COMMAND /bin/sh -c
-            "mkdir -p \"$1\" && chmod 700 \"$1\" && touch \"$1/.probe\" && rm -f \"$1/.probe\""
-            -- "$ENV{HOME}/.nexus/signing" RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET TIMEOUT 15)
-        if(rc EQUAL 0)
-            set(sign_dir "$ENV{HOME}/.nexus/signing")
-        endif()
+        list(APPEND candidates "$ENV{HOME}/.nexus/signing")
     endif()
-    if("${sign_dir}" STREQUAL "")
-        set(fallback "${CMAKE_BINARY_DIR}/.nexus-signing")
-        execute_process(COMMAND /bin/sh -c
-            "mkdir -p \"$1\" && chmod 700 \"$1\" && touch \"$1/.probe\" && rm -f \"$1/.probe\""
-            -- "${fallback}" RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET TIMEOUT 15)
-        if(rc EQUAL 0)
-            set(sign_dir "${fallback}")
+    list(APPEND candidates "${CMAKE_BINARY_DIR}/.nexus-signing")
+
+    set(sign_dir "")
+    foreach(candidate IN LISTS candidates)
+        _nexus_core_probe_sign_dir("${candidate}" sign_dir)
+        if(NOT "${sign_dir}" STREQUAL "")
+            break()
         endif()
-    endif()
+    endforeach()
     if("${sign_dir}" STREQUAL "")
         set(${out_ok} FALSE PARENT_SCOPE)
         set(${out_err} "no writable directory for local signing keychain" PARENT_SCOPE)
@@ -102,34 +109,86 @@ set -eu
 sign_dir="$1"
 kc="$sign_dir/macos-signing.keychain-db"
 pf="$sign_dir/pass"
+fp="$sign_dir/cert-sha1"
 lock="$sign_dir/.init.lock"
 tmp=""
+have_lock=0
 cleanup() {
     [ -n "$tmp" ] && rm -rf "$tmp" || true
-    rmdir "$lock" 2>/dev/null || true
+    if [ "$have_lock" = 1 ]; then
+        rmdir "$lock" 2>/dev/null || true
+    fi
 }
 trap cleanup EXIT
+
+has_existing() {
+    [ -e "$kc" ] || [ -L "$kc" ] || [ -e "$pf" ] || [ -L "$pf" ] || [ -e "$fp" ] || [ -L "$fp" ]
+}
+
+mkdir -p -m 700 "$sign_dir"
+
+max_tries="${NEXUS_LOCAL_SIGN_LOCK_RETRIES:-100}"
+case "$max_tries" in
+    ''|*[!0-9]*) max_tries=100 ;;
+esac
+[ "$max_tries" -lt 1 ] && max_tries=1
 
 i=0
 while ! mkdir "$lock" 2>/dev/null; do
     i=$((i + 1))
-    if [ "$i" -ge 100 ]; then
+    if [ "$i" -ge "$max_tries" ]; then
         echo "timed out waiting for signing keychain lock" >&2
         exit 1
     fi
     sleep 0.05
 done
+have_lock=1
 
-mkdir -p "$sign_dir"
-chmod 700 "$sign_dir"
-
-if [ ! -f "$kc" ] || [ ! -f "$pf" ]; then
-    pw=$(/usr/bin/openssl rand -hex 24 | tr -d '\r\n')
-    printf '%s' "$pw" > "$pf.tmp"
-    chmod 600 "$pf.tmp"
-    mv -f "$pf.tmp" "$pf"
-
+if has_existing; then
+    if [ ! -f "$kc" ] || [ ! -f "$pf" ]; then
+        echo "partial local signing initialization in $sign_dir; preserving existing files" >&2
+        exit 1
+    fi
+    pw=$(cat "$pf" 2>/dev/null | tr -d '\r\n') || {
+        echo "failed to read existing local signing passphrase at $pf; preserving existing files" >&2
+        exit 1
+    }
+    if [ -z "$pw" ]; then
+        echo "empty local signing passphrase at $pf; preserving existing files" >&2
+        exit 1
+    fi
+    cert_hash=$(/usr/bin/security find-certificate -a -Z -c "Nexus Local Signer" "$kc" 2>/dev/null | \
+        sed -n 's/^SHA-1 hash: \([0-9A-Fa-f]*\).*/\1/p' | head -n 1 | tr 'A-F' 'a-f')
+    if [ -z "$cert_hash" ]; then
+        echo "could not locate Nexus Local Signer certificate in $kc; preserving existing files" >&2
+        exit 1
+    fi
+    if [ -e "$fp" ] || [ -L "$fp" ]; then
+        if [ ! -f "$fp" ]; then
+            echo "invalid local signing fingerprint path $fp; preserving existing files" >&2
+            exit 1
+        fi
+        expected_hash=$(cat "$fp" 2>/dev/null | tr -d '\r\n[:space:]' | tr 'A-F' 'a-f') || {
+            echo "failed to read existing local signing fingerprint at $fp; preserving existing files" >&2
+            exit 1
+        }
+        if [ -z "$expected_hash" ] || [ "$expected_hash" != "$cert_hash" ]; then
+            echo "local signing fingerprint mismatch at $fp; preserving existing files" >&2
+            exit 1
+        fi
+    fi
+    if ! /usr/bin/security unlock-keychain -p "$pw" "$kc"; then
+        echo "failed to unlock existing local signing keychain $kc; preserving existing files" >&2
+        exit 1
+    fi
+else
     tmp=$(mktemp -d "$sign_dir/.tmp.XXXXXX")
+    chmod 700 "$tmp"
+
+    pw=$(/usr/bin/openssl rand -hex 24 | tr -d '\r\n')
+    printf '%s' "$pw" > "$tmp/pass"
+    chmod 600 "$tmp/pass"
+
     cat > "$tmp/ext.cnf" << 'CNF'
 [req]
 distinguished_name = dn
@@ -148,27 +207,34 @@ CNF
     /usr/bin/openssl pkcs12 -export -inkey "$tmp/key.pem" -in "$tmp/cert.pem" -out "$tmp/signer.p12" \
         -passout "pass:$pw"
 
-    rm -f "$kc"
-    /usr/bin/security create-keychain -p "$pw" "$kc"
-    /usr/bin/security set-keychain-settings "$kc"
-    /usr/bin/security unlock-keychain -p "$pw" "$kc"
-    /usr/bin/security import "$tmp/signer.p12" -k "$kc" -P "$pw" -T /usr/bin/codesign >/dev/null
-    /usr/bin/security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$kc" >/dev/null
+    staged_kc="$tmp/macos-signing.keychain-db"
+    /usr/bin/security create-keychain -p "$pw" "$staged_kc"
+    /usr/bin/security set-keychain-settings "$staged_kc"
+    /usr/bin/security unlock-keychain -p "$pw" "$staged_kc"
+    /usr/bin/security import "$tmp/signer.p12" -k "$staged_kc" -P "$pw" -T /usr/bin/codesign >/dev/null
+    /usr/bin/security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$staged_kc" >/dev/null
+
+    cert_hash=$(/usr/bin/security find-certificate -a -Z -c "Nexus Local Signer" "$staged_kc" | \
+        sed -n 's/^SHA-1 hash: \([0-9A-Fa-f]*\).*/\1/p' | head -n 1 | tr 'A-F' 'a-f')
+    if [ -z "$cert_hash" ]; then
+        echo "could not locate Nexus Local Signer certificate hash" >&2
+        exit 1
+    fi
+    printf '%s\n' "$cert_hash" > "$tmp/cert-sha1"
+    chmod 600 "$tmp/cert-sha1"
+
+    if has_existing; then
+        echo "signing files appeared in $sign_dir during initialization; preserving existing files" >&2
+        exit 1
+    fi
+    mv "$staged_kc" "$kc"
+    mv "$tmp/cert-sha1" "$fp"
+    mv "$tmp/pass" "$pf"
     rm -rf "$tmp"
     tmp=""
-else
-    chmod 600 "$pf" 2>/dev/null || true
-    pw=$(cat "$pf" | tr -d '\r\n')
-    /usr/bin/security set-keychain-settings "$kc"
     /usr/bin/security unlock-keychain -p "$pw" "$kc"
 fi
 
-cert_hash=$(/usr/bin/security find-certificate -a -Z -c "Nexus Local Signer" "$kc" | \
-    sed -n 's/^SHA-1 hash: \([0-9A-Fa-f]*\).*/\1/p' | head -n 1 | tr 'A-F' 'a-f')
-if [ -z "$cert_hash" ]; then
-    echo "could not locate Nexus Local Signer certificate hash" >&2
-    exit 1
-fi
 printf '%s\n' "$cert_hash"
 ]=])
 
