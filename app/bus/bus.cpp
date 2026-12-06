@@ -1,0 +1,1419 @@
+#include "bus.h"
+
+#include <algorithm>
+
+namespace nexus::app::bus {
+
+namespace {
+
+constexpr int kMaxCasRetries = 16;
+
+std::string build_message_id(std::uint64_t from_session, std::uint64_t seq) {
+    return "nx-" + std::to_string(from_session) + "-" + std::to_string(seq);
+}
+
+bool default_relies_on(const BusState& st, const std::string& ai, const std::string& collaborator) {
+    const std::string low_ai = ascii_lower(ai);
+    const std::string low_c = ascii_lower(collaborator);
+    if (low_ai == low_c) return false;
+    for (const auto& m : st.messages) {
+        if ((m.stage == MessageStage::Held || m.stage == MessageStage::Queued ||
+             m.stage == MessageStage::TakenPending || m.stage == MessageStage::WakeFailed) &&
+            ascii_lower(m.from_ai) == low_ai && ascii_lower(m.to_ai) == low_c) {
+            return true;
+        }
+    }
+    for (const auto& w : st.wakes) {
+        if (ascii_lower(w.author_ai) == low_ai && ascii_lower(w.target_ai) == low_c) return true;
+    }
+    for (const auto& b : st.board) {
+        if (b.taken_by.empty() && ascii_lower(b.author_ai) == low_ai && relies_on_mention(b.text, collaborator)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void push_nexus_notice(BusState& st, std::string_view to_ai, std::string_view subject,
+                       std::string_view body, std::uint64_t now_ms, bool from_timer) {
+    BusMessage notice;
+    notice.seq = st.next_seq++;
+    notice.id = build_message_id(0, notice.seq);
+    notice.sent_at_ms = now_ms;
+    notice.from_server = st.server_guid;
+    notice.from_ai = "nexus";
+    notice.from_address = "nexus";
+    notice.to_ai = std::string(to_ai);
+    if (const auto* auth = find_ai(st, to_ai); auth && !auth->removed) {
+        if (const auto cont = continuing_session_id(st, auth->ai_uid)) {
+            notice.to_session = *cont;
+            notice.origin_session = *cont;
+        }
+    }
+    notice.to_address = std::string(to_ai);
+    notice.subject = std::string(subject);
+    notice.body = std::string(body);
+    notice.prompt = format_bus_prompt("Notice from nexus (id " + notice.id + ")", "nexus", {},
+                                      notice.subject, notice.body);
+    notice.stage = notice.to_session != 0 ? MessageStage::Queued : MessageStage::Held;
+    notice.from_timer = from_timer;
+    st.messages.push_back(std::move(notice));
+}
+
+void claim_homeless_held(BusState& st, std::string_view ai_name, std::uint64_t cont, std::uint64_t now_ms) {
+    const std::string ai_low = ascii_lower(ai_name);
+    for (auto& m : st.messages) {
+        if (m.to_session == 0 && ascii_lower(m.to_ai) == ai_low && m.stage == MessageStage::Held) {
+            m.to_session = cont;
+            m.origin_session = cont;
+            m.moved_to = cont;
+            m.moved_at_ms = now_ms;
+        }
+    }
+}
+
+std::string format_findings_rule_list(const ScanResult& res) {
+    std::string rules;
+    for (std::size_t i = 0; i < res.findings.size(); ++i) {
+        if (i > 0) rules += ", ";
+        rules += res.findings[i].rule + "@" + std::to_string(res.findings[i].offset);
+    }
+    return rules;
+}
+
+} // namespace
+
+BusEngine::BusEngine(StoreBackend& store, Clock& clock, SecretScanner& scanner, WakeSink& sink, BusOptions opts)
+    : store_(store), clock_(clock), scanner_(scanner), sink_(sink), opts_(opts) {}
+
+BusState BusEngine::load_unlocked() const {
+    StoredState raw;
+    if (!store_.load(raw).ok || raw.encoded_bytes.empty()) return BusState{};
+    BusState st;
+    if (!decode_state(raw.encoded_bytes, st).ok) return BusState{};
+    return st;
+}
+
+Status BusEngine::mutate(const std::function<Status(BusState&)>& fn) {
+    for (int attempt = 0; attempt < kMaxCasRetries; ++attempt) {
+        StoredState raw;
+        if (const Status ls = store_.load(raw); !ls.ok) return ls;
+        BusState st;
+        if (!raw.encoded_bytes.empty()) {
+            if (const Status ds = decode_state(raw.encoded_bytes, st); !ds.ok) return ds;
+        }
+        if (const Status fs = fn(st); !fs.ok) return fs;
+        StoredState next;
+        next.version = raw.version;
+        next.encoded_bytes = encode_state(st);
+        const Status cs = store_.commit(raw.version, next);
+        if (cs.ok) return Status::Ok();
+        if (cs.code != "cas_conflict") return cs;
+    }
+    return Status::Refused("cas_exhausted", "store commit conflicted across retries", "retry operation");
+}
+
+Status BusEngine::mutate_writable(const std::function<Status(BusState&)>& fn) {
+    return mutate([&](BusState& st) {
+        if (st.read_only) return Status::Refused("read_only", "read-only store refuses writes", "open writable store");
+        return fn(st);
+    });
+}
+
+void BusEngine::notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower) {
+    withdraw_colliding_addresses(st, reserved_lower);
+}
+
+Status BusEngine::init_home(std::string server_guid, std::string epoch) {
+    if (!is_guid_shape(server_guid)) {
+        return Status::Refused("bad_guid", "server GUID must have UUID 8-4-4-4-12 hex shape", "supply valid UUID");
+    }
+    if (epoch.empty()) {
+        return Status::Refused("bad_epoch", "store epoch cannot be empty", "supply 16-hex epoch");
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate([&](BusState& st) {
+        st.server_guid = ascii_lower(server_guid);
+        st.epoch = epoch;
+        st.read_only = false;
+        st.retired = false;
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::set_read_only(bool ro) {
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate([&](BusState& st) {
+        st.read_only = ro;
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::retire_home() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate([&](BusState& st) {
+        st.retired = true;
+        st.read_only = true;
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::register_predecessor(std::string old_guid, std::uint64_t next_session_id) {
+    if (!is_guid_shape(old_guid) || next_session_id == 0) {
+        return Status::Refused("bad_predecessor", "predecessor requires valid GUID and positive next_session",
+                               "check predecessor arguments");
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        const std::string low = ascii_lower(old_guid);
+        for (const auto& p : st.predecessors) {
+            if (p.guid == low) return Status::Ok();
+        }
+        st.predecessors.push_back(PredecessorServer{low, next_session_id});
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::add_ai(std::string name, std::string default_instance,
+                         std::vector<std::string> outside_endpoints) {
+    std::string why;
+    if (!valid_ai_name(name, &why)) return Status::Refused("bad_ai_name", why, "choose valid AI name");
+    if (default_instance.empty()) default_instance = "local";
+    for (const auto& ep : outside_endpoints) {
+        if (!valid_ai_name(ep, &why)) {
+            return Status::Refused("bad_outside_endpoint", "invalid endpoint '" + ep + "': " + why,
+                                   "use valid endpoint name");
+        }
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        if (const auto* existing = find_ai(st, name)) {
+            if (!existing->removed) return Status::Ok();
+        }
+        AiEndpoint ep;
+        ep.ai_uid = st.next_ai_uid++;
+        ep.name = name;
+        ep.default_instance = default_instance;
+        ep.outside_endpoints = outside_endpoints;
+        notify_sent_and_bridge_withdraw(st, ascii_lower(name));
+        for (const auto& o : ep.outside_endpoints) notify_sent_and_bridge_withdraw(st, ascii_lower(o));
+        st.ais.push_back(std::move(ep));
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::add_outside_endpoint(std::string ai_name, std::string endpoint_name) {
+    std::string why;
+    if (!valid_ai_name(endpoint_name, &why)) {
+        return Status::Refused("bad_outside_endpoint", why, "choose valid endpoint name such as '<ai>-code'");
+    }
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        auto* ai = find_ai_mut(st, ai_name);
+        if (!ai || ai->removed) return Status::Refused("unknown_ai", "AI '" + ai_name + "' not found", "add AI first");
+        const std::string low = ascii_lower(endpoint_name);
+        for (const auto& e : ai->outside_endpoints) {
+            if (ascii_lower(e) == low) return Status::Ok();
+        }
+        ai->outside_endpoints.push_back(endpoint_name);
+        notify_sent_and_bridge_withdraw(st, low);
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::remove_ai(std::string name) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        auto* ai = find_ai_mut(st, name);
+        if (!ai) return Status::Refused("unknown_ai", "AI '" + name + "' not found", "check AI list");
+        if (ai->removed) return Status::Ok();
+
+        const std::string ai_low = ascii_lower(ai->name);
+        for (const auto& s : st.sessions) {
+            if (s.ai_uid == ai->ai_uid) {
+                reconcile_state_locked(st, s.id, true, now_ms);
+            }
+        }
+        for (auto& m : st.messages) {
+            if (ascii_lower(m.to_ai) == ai_low &&
+                (m.stage == MessageStage::Queued || m.stage == MessageStage::Held || m.stage == MessageStage::WakeFailed)) {
+                m.stage = MessageStage::Returned;
+                m.hold_reason = "recipient AI '" + ai->name + "' removed";
+                friend_notes_.returned(now_ms, m.from_ai, ai->name);
+            }
+        }
+        st.continuing_sessions.erase(ai->ai_uid);
+        for (auto it = st.wakes.begin(); it != st.wakes.end();) {
+            if (ascii_lower(it->author_ai) == ai_low) {
+                it = st.wakes.erase(it);
+            } else if (ascii_lower(it->target_ai) == ai_low) {
+                push_nexus_notice(st, it->author_ai, "Timer cancelled: recipient removed",
+                                  "Scheduled wake " + it->id + " for " + ai->name + " was cancelled because " + ai->name + " was removed.",
+                                  now_ms, false);
+                it = st.wakes.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        ai->removed = true;
+        friend_notes_.forget(ai->name);
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::open_session(std::string ai_name, std::uint64_t& session_id_out, std::string slug,
+                               std::string instance, bool authoritative_acceptance) {
+    session_id_out = 0;
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        if (st.server_guid.empty()) {
+            return Status::Refused("no_home", "home server GUID is not initialized", "call init_home first");
+        }
+        const auto* ai = find_ai(st, ai_name);
+        if (!ai || ai->removed) {
+            return Status::Refused("unknown_ai", "AI '" + ai_name + "' is unknown or removed", "add AI first");
+        }
+        if (!slug.empty()) {
+            const std::string norm = normalize_slug(slug);
+            if (norm.empty() || ends_with_dot_digits(norm)) {
+                return Status::Refused("bad_slug", "invalid session slug '" + slug + "'", "avoid ending in .<digits>");
+            }
+            const std::string cand = ascii_lower(ai->name) + "-" + norm;
+            if (short_address_taken(st, cand)) {
+                return Status::Refused("address_taken", "'" + cand + "' is already registered; pick another name",
+                                       "choose an unused session name");
+            }
+        }
+
+        SessionEndpoint sess;
+        sess.id = st.next_session_id++;
+        sess.ai_uid = ai->ai_uid;
+        sess.ai_name = ai->name;
+        sess.instance = instance.empty() ? ai->default_instance : instance;
+        sess.slug = slug;
+        sess.authoritative_acceptance = authoritative_acceptance;
+        st.sessions.push_back(sess);
+        const std::uint64_t cont = ensure_continuing_session(st, ai->ai_uid);
+
+        claim_homeless_held(st, ai->name, cont, now_ms);
+        release_held_if_ready_locked(st, now_ms);
+        session_id_out = sess.id;
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::set_session_slug(std::uint64_t session_id, std::string slug) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        auto* sess = find_session_mut(st, session_id);
+        if (!sess || sess->archived) {
+            return Status::Refused("unknown_session", "live session not found", "choose a live session");
+        }
+        if (!slug.empty()) {
+            const std::string norm = normalize_slug(slug);
+            if (norm.empty() || ends_with_dot_digits(norm)) {
+                return Status::Refused("bad_slug", "slug cannot be empty or end in .<digits>", "pick another slug");
+            }
+            const std::string cand = ascii_lower(sess->ai_name) + "-" + norm;
+            if (short_address_taken(st, cand, session_id)) {
+                return Status::Refused("address_taken", "'" + cand + "' is already an address in the table; pick another name",
+                                       "choose a distinct slug");
+            }
+        }
+        const std::string old_short = session_short_slug_address(*sess);
+        if (!old_short.empty()) {
+            retire_bridge_stream(st, "nexus/" + old_short, sess->id, sess->ai_name, now_ms);
+        }
+        sess->slug = std::move(slug);
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::mark_session_replied(std::uint64_t session_id) {
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        auto* sess = find_session_mut(st, session_id);
+        if (!sess) return Status::Refused("unknown_session", "session not found", "check session id");
+        sess->has_replied = true;
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::archive_session(std::uint64_t session_id) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        auto* sess = find_session_mut(st, session_id);
+        if (!sess) return Status::Refused("unknown_session", "session not found", "check session id");
+        if (sess->archived) return Status::Ok();
+
+        reconcile_state_locked(st, session_id, true, now_ms);
+
+        const std::string id_addr = session_id_address(*sess);
+        const std::string slug_addr = session_short_slug_address(*sess);
+        const std::string ident = session_identity(st, sess->id);
+        st.last_holders[id_addr] = ident;
+        retire_bridge_stream(st, "nexus/" + id_addr, sess->id, sess->ai_name, now_ms);
+        if (!slug_addr.empty()) {
+            st.last_holders[slug_addr] = ident;
+            retire_bridge_stream(st, "nexus/" + slug_addr, sess->id, sess->ai_name, now_ms);
+        }
+
+        sess->archived = true;
+        if (const auto cit = st.continuing_sessions.find(sess->ai_uid);
+            cit != st.continuing_sessions.end() && cit->second == session_id) {
+            st.continuing_sessions.erase(cit);
+        }
+        const std::uint64_t new_cont = ensure_continuing_session(st, sess->ai_uid);
+
+        for (auto& m : st.messages) {
+            if (m.to_session != session_id) continue;
+            if (m.stage == MessageStage::Queued || m.stage == MessageStage::Held || m.stage == MessageStage::WakeFailed) {
+                m.to_session = new_cont;
+                m.moved_to = new_cont;
+                m.moved_at_ms = now_ms;
+                if (new_cont != 0 && m.from_session == new_cont) m.own_moved = true;
+                if (new_cont == 0) {
+                    m.stage = MessageStage::Held;
+                    m.hold_reason = "held, no session";
+                }
+            }
+        }
+        release_held_if_ready_locked(st, now_ms);
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::load_session(std::uint64_t session_id) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        auto* sess = find_session_mut(st, session_id);
+        if (!sess) return Status::Refused("unknown_session", "session not found", "check session id");
+        const auto* ai = find_ai(st, sess->ai_name);
+        if (!ai || ai->removed) {
+            return Status::Refused("removed_ai", "cannot load session of removed AI", "restore AI or use another");
+        }
+        if (!sess->archived) return Status::Ok();
+        const std::string slug_addr = session_short_slug_address(*sess);
+        if (!slug_addr.empty() && short_address_taken(st, slug_addr, sess->id)) {
+            sess->slug.clear();
+        }
+        sess->archived = false;
+        const std::uint64_t cont = ensure_continuing_session(st, sess->ai_uid);
+        claim_homeless_held(st, ai->name, cont, now_ms);
+        release_held_if_ready_locked(st, now_ms);
+        return Status::Ok();
+    });
+}
+
+void BusEngine::release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const {
+    for (auto& m : st.messages) {
+        if (m.stage != MessageStage::Held || m.to_session == 0) continue;
+        const auto* target = find_session(st, m.to_session);
+        if (!target || target->archived) continue;
+        const std::string reason = compute_hold_reason(st, *target, avail_, now_ms, m.from_timer, m.from_ai, false);
+        if (reason.empty()) {
+            m.stage = MessageStage::Queued;
+            m.hold_reason.clear();
+        } else {
+            m.hold_reason = reason;
+        }
+    }
+}
+
+void BusEngine::refresh_held_locked(BusState& st, std::uint64_t now_ms) const {
+    release_held_if_ready_locked(st, now_ms);
+}
+
+SendReceipt BusEngine::send(const SendRequest& req) {
+    SendReceipt rc;
+    auto fail = [&](Status st) {
+        rc.status = std::move(st);
+        rc.stage = MessageStage::Refused;
+        return rc;
+    };
+    if (!utf8_valid(req.subject) || !utf8_valid(req.body)) {
+        return fail(Status::Refused("bad_utf8", "subject and body must be valid UTF-8", "encode text as UTF-8"));
+    }
+    if (!bus_subject_one_line(req.subject) || req.subject.empty() || req.subject.size() > kMaxSubjectBytes) {
+        return fail(Status::Refused("bad_subject", "subject must be non-empty single-line text <= 4096 bytes",
+                                    "remove newlines and control characters from subject"));
+    }
+    if (req.body.empty()) {
+        return fail(Status::Refused("empty_body", "message body cannot be empty", "provide non-empty body"));
+    }
+
+    std::string subj = req.subject;
+    std::string body = req.body;
+    BusFault active_fault = BusFault::None;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        active_fault = fault_;
+    }
+    if (active_fault != BusFault::SecretMessage) {
+        const ScanResult sub_scan = scanner_.scan(subj, opts_.secret_policy);
+        const ScanResult body_scan = scanner_.scan(body, opts_.secret_policy);
+        if (!sub_scan.clean || !body_scan.clean) {
+            if (opts_.secret_policy == SecretPolicy::Refuse) {
+                std::string detail = "potential secret detected (";
+                if (!sub_scan.clean) detail += "subject:" + format_findings_rule_list(sub_scan);
+                if (!sub_scan.clean && !body_scan.clean) detail += "; ";
+                if (!body_scan.clean) detail += "body:" + format_findings_rule_list(body_scan);
+                detail += ")";
+                return fail(Status::Refused("secret_detected", detail,
+                                            "remove secret material or pass opaque secret name via vault"));
+            }
+            if (!sub_scan.clean) subj = sub_scan.redacted_text;
+            if (!body_scan.clean) body = body_scan.redacted_text;
+        }
+    }
+
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::uint64_t auto_dispatch_sid = 0;
+
+    Status mst;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        mst = mutate_writable([&](BusState& st) {
+            if (!req.upstream_id.empty() && st.seen_upstream_ids.count(req.upstream_id)) {
+                return Status::Refused("duplicate_upstream", "upstream id already accepted", "idempotent duplicate");
+            }
+
+            std::string from_ai = req.from_ai;
+            std::string from_addr = req.from_ai;
+            if (req.from_session != 0) {
+                const auto* src = find_session(st, req.from_session);
+                if (!src || src->archived) {
+                    return Status::Refused("bad_sender_session", "sending session is unknown or archived",
+                                           "send from a live session");
+                }
+                const auto* sai = find_ai(st, src->ai_name);
+                if (!sai || sai->removed) {
+                    return Status::Refused("removed_sender", "sending AI was removed", "send from an active AI");
+                }
+                from_ai = sai->name;
+                from_addr = primary_address(st, *src);
+            } else if (from_ai.empty()) {
+                return Status::Refused("missing_sender", "sender session or from_ai is required", "identify sender");
+            }
+
+            const ResolvedTarget target = resolve_target(st, req.to);
+            if (!target.error.ok) return target.error;
+
+            if (target.kind == ResolvedTarget::Kind::Session && req.from_session != 0 &&
+                target.session_id == req.from_session) {
+                return Status::Refused("self_send", "cannot send directly to your own current session",
+                                       "address another session or use schedule(at/in/every) for a self-wake");
+            }
+
+            if (!req.reply_to.empty()) {
+                if (req.reply_to.size() > kMaxReplyToBytes) {
+                    return Status::Refused("bad_reply_to", "reply_to id too long", "pass valid message id");
+                }
+                const BusMessage* orig = nullptr;
+                for (const auto& m : st.messages) {
+                    if (m.id == req.reply_to) { orig = &m; break; }
+                }
+                if (!orig) {
+                    return Status::Refused("unknown_reply_to", "reply_to message '" + req.reply_to + "' not found",
+                                           "reply with a valid received message id");
+                }
+                if (req.from_session != 0 && orig->to_session != req.from_session) {
+                    return Status::Refused("reply_wrong_session", "reply_to was not delivered to this session",
+                                           "reply from the session that received the message");
+                }
+                if (orig->from_ai.empty() && orig->from_session == 0) {
+                    return Status::Refused("no_reply_identity", "original message has no sender identity",
+                                           "send directly instead of reply_to");
+                }
+                if (ascii_lower(target.ai_name) != ascii_lower(orig->from_ai)) {
+                    return Status::Refused("reply_target_mismatch",
+                                           "reply_to target must match original sender AI '" + orig->from_ai + "'",
+                                           "address the original sender by identity");
+                }
+            }
+
+            if (target.kind == ResolvedTarget::Kind::OutsideBridge) {
+                if (!outside_relay_fn_) {
+                    return Status::Refused("no_bridge_relay",
+                                           "no outside bridge relay configured for '" + target.bridge_endpoint + "'",
+                                           "register outside relay callback");
+                }
+                const Status rst = outside_relay_fn_(target.bridge_endpoint, req);
+                if (!rst.ok) return rst;
+                rc.status = Status::Ok();
+                rc.seq = st.next_seq++;
+                rc.message_id = build_message_id(req.from_session, rc.seq);
+                rc.sent_at_ms = now_ms;
+                rc.stage = MessageStage::Queued;
+                rc.outside_bridge = true;
+                rc.resolved_address = target.bridge_endpoint;
+                rc.status_line = "QUEUED " + utc_time(now_ms) + ": relayed to outside endpoint " + target.bridge_endpoint;
+                return Status::Ok();
+            }
+
+            if (!req.upstream_id.empty()) st.seen_upstream_ids.insert(req.upstream_id);
+
+            BusMessage msg;
+            msg.seq = st.next_seq++;
+            msg.id = build_message_id(req.from_session, msg.seq);
+            msg.upstream_id = req.upstream_id;
+            msg.sent_at_ms = now_ms;
+            msg.from_server = st.server_guid;
+            msg.from_ai = from_ai;
+            msg.from_address = from_addr;
+            msg.from_session = req.from_session;
+            msg.to_address = target.canonical_address;
+            msg.to_ai = target.ai_name;
+            msg.to_session = target.session_id;
+            msg.origin_session = target.session_id;
+            msg.reply_to = req.reply_to;
+            msg.subject = subj;
+            msg.body = body;
+            const std::string from_disp = (req.from_session != 0)
+                ? from_addr + " (" + from_ai + "." + std::to_string(req.from_session) + ")"
+                : from_addr;
+            const std::string head = "Nexus message from " + from_disp + " (id " + msg.id + ")\nSent: " + utc_time(now_ms);
+            std::string extra_note;
+            if (target.via_moved_identity) {
+                extra_note = "Note: forwarded from archived session to " + target.canonical_address;
+            }
+            msg.prompt = format_bus_prompt(head, from_ai, req.reply_to, subj, body, extra_note, msg.seq);
+
+            if (target.kind == ResolvedTarget::Kind::ContinuingNoLiveSession) {
+                msg.stage = MessageStage::Held;
+                msg.hold_reason = "held, no session";
+            } else {
+                const auto* tsess = find_session(st, target.session_id);
+                bool older_held = false;
+                for (const auto& existing : st.messages) {
+                    if (existing.to_session == target.session_id && existing.stage == MessageStage::Held) {
+                        older_held = true;
+                        break;
+                    }
+                }
+                const std::string hr = tsess ? compute_hold_reason(st, *tsess, avail_, now_ms, false, {}, older_held)
+                                             : "held, no session";
+                if (!hr.empty()) {
+                    msg.stage = MessageStage::Held;
+                    msg.hold_reason = hr;
+                } else {
+                    msg.stage = MessageStage::Queued;
+                }
+            }
+
+            rc.status = Status::Ok();
+            rc.message_id = msg.id;
+            rc.seq = msg.seq;
+            rc.sent_at_ms = msg.sent_at_ms;
+            rc.stage = msg.stage;
+            rc.target_session = msg.to_session;
+            rc.resolved_address = msg.to_address;
+            rc.status_line = (msg.stage == MessageStage::Held)
+                ? ("QUEUED since " + utc_time(now_ms) + ": nexus holds it. " + msg.hold_reason)
+                : ("QUEUED " + utc_time(now_ms) + ": waiting in inbox for " + msg.to_address);
+
+            if (msg.stage == MessageStage::Queued) auto_dispatch_sid = msg.to_session;
+            st.messages.push_back(std::move(msg));
+            return Status::Ok();
+        });
+    }
+
+    if (!mst.ok) return fail(mst);
+    if (opts_.auto_dispatch && auto_dispatch_sid != 0) dispatch_session(auto_dispatch_sid);
+    return rc;
+}
+
+SendReceipt BusEngine::receive_bridge(const BridgeReceiveRequest& req) {
+    SendReceipt rc;
+    auto fail = [&](Status st) {
+        rc.status = std::move(st);
+        rc.stage = MessageStage::Refused;
+        return rc;
+    };
+    if (ascii_lower(req.stream_name) != req.stream_name || req.stream_name.rfind("nexus/", 0) != 0) {
+        return fail(Status::Refused("bad_bridge_stream",
+                                    "bridge stream '" + req.stream_name + "' must be lowercase 'nexus/<name>'",
+                                    "open lowercase bridge stream nexus/<ai>.<id> or nexus/<ai>-<slug>"));
+    }
+    if (req.upstream_id.empty()) {
+        return fail(Status::Refused("missing_upstream_id", "bridge message missing upstream_id", "supply upstream id"));
+    }
+
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::string target_addr;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        const BusState st = load_unlocked();
+        if (st.seen_upstream_ids.count(req.upstream_id)) {
+            rc.status = Status::Ok();
+            rc.status_line = "DUPLICATE upstream_id ignored";
+            return rc;
+        }
+        const std::string short_part = req.stream_name.substr(6);
+        const ResolvedTarget direct = resolve_target(st, short_part);
+        if (direct.kind == ResolvedTarget::Kind::Session) {
+            target_addr = direct.canonical_address;
+        } else {
+            const RetiredBridgeStream* matched_ret = nullptr;
+            for (const auto& rb : st.retired_bridges) {
+                if (rb.stream_name == req.stream_name) { matched_ret = &rb; break; }
+            }
+            if (!matched_ret) {
+                return fail(Status::Refused("retired_address", "refused: retired address",
+                                            "address continuing session or permanent identity"));
+            }
+            if (now_ms > matched_ret->retired_at_ms + kBridgeDrainMs) {
+                return fail(Status::Refused("retired_address", "refused: retired address",
+                                            "stream passed 7-day drain window"));
+            }
+            target_addr = session_identity(st, matched_ret->session_id);
+        }
+    }
+
+    SendRequest sreq;
+    sreq.from_session = 0;
+    sreq.from_ai = req.sender_name;
+    sreq.to = target_addr;
+    sreq.subject = req.subject;
+    sreq.body = req.body;
+    sreq.reply_to = req.reply_to;
+    sreq.upstream_id = req.upstream_id;
+    return send(sreq);
+}
+
+std::string BusEngine::delivery_status(std::string_view caller_ai, std::string_view message_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const BusState st = load_unlocked();
+    const std::string low = ascii_lower(caller_ai);
+    for (const auto& m : st.messages) {
+        if (m.id != message_id) continue;
+        if (ascii_lower(m.from_ai) != low) return {};
+        switch (m.stage) {
+            case MessageStage::Delivered:
+                return "DELIVERED " + utc_time(m.delivered_at_ms) + ": " + m.to_ai + " was given it in turn " +
+                       std::to_string(m.turn) + ".";
+            case MessageStage::Held:
+                return "QUEUED since " + utc_time(m.sent_at_ms) + ": nexus holds it. " + m.hold_reason;
+            case MessageStage::Queued:
+                return "QUEUED " + utc_time(m.sent_at_ms) + ": waiting in inbox for " + m.to_address;
+            case MessageStage::TakenPending:
+                return "QUEUED " + utc_time(m.given_at_ms) + ": awaiting confirmation from " + m.to_address;
+            case MessageStage::WakeFailed:
+                return "WAKE FAILED " + utc_time(m.sent_at_ms) + ": " + m.wake_error;
+            case MessageStage::Unknown:
+                return "UNKNOWN: may have been accepted by " + m.to_address;
+            case MessageStage::Returned:
+                return "RETURNED: " + m.hold_reason;
+            case MessageStage::Refused:
+                return "REFUSED";
+        }
+    }
+    return {};
+}
+
+std::string BusEngine::who() const {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    const BusState st = load_unlocked();
+    std::string out = "As of " + utc_time(now_ms) + "\tserver=" + st.server_guid;
+    if (st.read_only) out += "\tread-only";
+    for (const auto& ai : st.ais) {
+        if (ai.removed) continue;
+        Presence p;
+        if (const auto pit = st.presences.find(ascii_lower(ai.name)); pit != st.presences.end()) p = pit->second;
+        out += "\n" + ai.name + "\t" + presence_line(p, now_ms);
+        if (const auto until = waiting_until_ms(st, ai.name); until != 0) {
+            out += "\twaiting until " + utc_minute(until);
+        }
+        for (const auto& ep : ai.outside_endpoints) {
+            out += "\noutside\t" + ep + "\tof=" + ai.name;
+        }
+    }
+    for (const auto& s : st.sessions) {
+        if (s.archived) continue;
+        const auto addrs = session_addresses(st, s);
+        std::string addr_list;
+        for (std::size_t i = 0; i < addrs.size(); ++i) {
+            if (i > 0) addr_list += ",";
+            addr_list += addrs[i];
+        }
+        const auto cont = continuing_session_id(st, [&]() -> std::uint64_t {
+            for (const auto& a : st.ais) if (ascii_lower(a.name) == ascii_lower(s.ai_name)) return a.ai_uid;
+            return 0;
+        }());
+        const bool is_cont = (cont && *cont == s.id);
+        out += "\nsession\t" + s.ai_name + "\t" + addr_list + "\t" + session_identity(st, s.id) + "\t" +
+               (s.slug.empty() ? "-" : normalize_slug(s.slug)) + "\t" + (is_cont ? "continuing" : "-");
+    }
+    return out;
+}
+
+Status BusEngine::set_duty(std::string_view ai_name, Duty duty, std::string_view until_text,
+                           std::string_view note, std::uint64_t caller_session,
+                           std::string* return_summary_out) {
+    if (return_summary_out) return_summary_out->clear();
+    if (!note.empty() && !one_line(note, kMaxDutyNoteBytes)) {
+        return Status::Refused("bad_note", "duty note must be single-line UTF-8 <= 200 bytes",
+                               "shorten note to one clean line");
+    }
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::uint64_t until_ms = 0;
+    if (!until_text.empty()) {
+        const auto u = until_of(until_text, now_ms);
+        if (!u) {
+            return Status::Refused("bad_until", "invalid until '" + std::string(until_text) + "'",
+                                   "use +<n>m, +<n>h (<= 7d), or future UTC timestamp");
+        }
+        until_ms = *u;
+    }
+
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate_writable([&](BusState& st) {
+        const auto* ai = find_ai(st, ai_name);
+        if (!ai || ai->removed) {
+            return Status::Refused("unknown_ai", "AI '" + std::string(ai_name) + "' not found", "use active AI");
+        }
+        const std::string ai_low = ascii_lower(ai->name);
+        Presence prev = st.presences[ai_low];
+        Presence next;
+        next.duty = duty;
+        next.since_ms = now_ms;
+        next.until_ms = until_ms;
+        next.note = std::string(note);
+        next.generation = prev.generation + 1;
+        st.presences[ai_low] = next;
+
+        if (duty == Duty::Off) {
+            for (auto& m : st.messages) {
+                if (ascii_lower(m.to_ai) == ai_low &&
+                    (m.stage == MessageStage::Queued || m.stage == MessageStage::WakeFailed)) {
+                    m.stage = MessageStage::Held;
+                    m.hold_reason = ai->name + " is " + presence_line(next, now_ms) +
+                                    "; nexus gives it when back on duty.";
+                }
+            }
+        } else {
+            release_held_if_ready_locked(st, now_ms);
+            if (prev.duty == Duty::Off && caller_session != 0) {
+                if (return_summary_out) {
+                    const auto relies = [&](const std::string& r, const std::string& c) {
+                        return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
+                    };
+                    *return_summary_out = build_return_summary(st, caller_session, friend_notes_.last(),
+                                                               avail_, drivers_, relies, true, now_ms);
+                } else {
+                    woke_from_off_.insert(caller_session);
+                }
+            }
+        }
+        return Status::Ok();
+    });
+}
+
+Presence BusEngine::presence(std::string_view ai_name) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const BusState st = load_unlocked();
+    const auto it = st.presences.find(ascii_lower(ai_name));
+    return it != st.presences.end() ? it->second : Presence{};
+}
+
+void BusEngine::set_availability(std::string ai_name, RuntimeAvailability avail) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    avail_[ascii_lower(ai_name)] = std::move(avail);
+    mutate([&](BusState& st) {
+        release_held_if_ready_locked(st, now_ms);
+        return Status::Ok();
+    });
+}
+
+void BusEngine::on_driver_state(std::uint64_t session_id, DriverSessionState st) {
+    std::lock_guard<std::mutex> lock(mu_);
+    drivers_[session_id] = st;
+}
+
+void BusEngine::set_relies_on_fn(ReliesOnFn fn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    relies_on_fn_ = std::move(fn);
+}
+
+void BusEngine::set_outside_relay_fn(OutsideRelayFn fn) {
+    std::lock_guard<std::mutex> lock(mu_);
+    outside_relay_fn_ = std::move(fn);
+}
+
+void BusEngine::update_friends(const std::vector<FriendStatus>& friends,
+                               const std::vector<Undelivered>& landed) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    const BusState st = load_unlocked();
+    std::vector<Undelivered> stuck;
+    for (const auto& m : st.messages) {
+        if ((m.stage == MessageStage::Held || m.stage == MessageStage::Queued ||
+             m.stage == MessageStage::WakeFailed || m.stage == MessageStage::TakenPending) &&
+            now_ms >= m.sent_at_ms + kStuckMs) {
+            stuck.push_back(Undelivered{m.id, m.from_ai, m.to_ai});
+        }
+    }
+    const auto off_fn = [&](const std::string& ai) -> KindsOff {
+        const auto it = avail_.find(ascii_lower(ai));
+        return it != avail_.end() ? it->second.kinds_off : 0;
+    };
+    const auto relies_fn = [&](const std::string& recipient, const std::string& about) -> bool {
+        return (relies_on_fn_ && relies_on_fn_(recipient, about)) || default_relies_on(st, recipient, about);
+    };
+    friend_notes_.observe(now_ms, friends, stuck, off_fn, landed, relies_fn);
+}
+
+std::vector<std::string> BusEngine::take_ready_friend_notes(std::string_view ai_name) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    auto notes = friend_notes_.ready(std::string(ai_name), now_ms);
+    if (!notes.empty()) friend_notes_.given(std::string(ai_name), now_ms);
+    return notes;
+}
+
+std::vector<std::string> BusEngine::friends_to_wake(const std::function<bool(const std::string&)>& working) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return friend_notes_.to_wake(working);
+}
+
+DispatchReport BusEngine::dispatch_session(std::uint64_t session_id) {
+    DispatchReport rep;
+    const std::uint64_t now_ms = clock_.now_ms();
+    WakeDeliveryRequest req;
+    std::uint64_t attempt_id = 0;
+    std::string recipient_ai;
+
+    Status take_st;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        take_st = mutate([&](BusState& st) {
+            if (st.read_only) return Status::Refused("read_only", "read-only store refuses dispatch", "open writable store");
+            release_held_if_ready_locked(st, now_ms);
+            const auto* sess = find_session(st, session_id);
+            if (!sess || sess->archived) {
+                return Status::Refused("not_live", "session is not live", "dispatch live session");
+            }
+            const std::string ai_low = ascii_lower(sess->ai_name);
+            const Presence pres = st.presences.count(ai_low) ? st.presences.at(ai_low) : Presence{};
+            const DriverSessionState drv = drivers_.count(session_id) ? drivers_.at(session_id) : DriverSessionState{};
+
+            if (pres.duty == Duty::Off && fault_ != BusFault::DeliverWhileOff) {
+                return Status::Ok(); // held cleanly while off duty
+            }
+            if (pres.duty == Duty::Available && drv.turn_open && fault_ != BusFault::MidTurnAvailable) {
+                return Status::Ok(); // available never injects mid-turn
+            }
+
+            // Hold checks (credits, sign-out, blocked, person queue, wake-from-others).
+            std::vector<BusMessage*> batch;
+            for (auto& m : st.messages) {
+                if (m.to_session != session_id) continue;
+                if (m.stage != MessageStage::Queued && m.stage != MessageStage::WakeFailed &&
+                    !(fault_ == BusFault::DeliverWhileOff && m.stage == MessageStage::Held)) {
+                    continue;
+                }
+                if (drv.turn_open && m.from_timer) continue; // timed notes never inject into an open turn
+                if (fault_ != BusFault::DeliverWhileOff) {
+                    const std::string hr = compute_hold_reason(st, *sess, avail_, now_ms, m.from_timer, m.from_ai, false);
+                    if (!hr.empty()) {
+                        m.stage = MessageStage::Held;
+                        m.hold_reason = hr;
+                        break; // keep order: older blocked holds newer mail
+                    }
+                }
+                batch.push_back(&m);
+            }
+            if (batch.empty()) return Status::Ok();
+
+            attempt_id = st.next_attempt++;
+            const std::uint64_t turn_no = ++st.session_turns[session_id];
+            const bool woke_off = woke_from_off_.erase(session_id) > 0;
+            const auto relies = [&](const std::string& r, const std::string& c) {
+                return (relies_on_fn_ && relies_on_fn_(r, c)) || default_relies_on(st, r, c);
+            };
+
+            std::string combined;
+            if (!drv.turn_open) {
+                const std::string rs = build_return_summary(st, session_id, friend_notes_.last(),
+                                                            avail_, drivers_, relies, woke_off, now_ms);
+                if (!rs.empty()) combined += rs + "\n\n";
+                st.interrupted_turns.erase(session_id);
+                if (auto dit = drivers_.find(session_id); dit != drivers_.end()) {
+                    dit->second.restarted_since_last_turn = false;
+                }
+            }
+
+            // Surface any one-time unknown notices cleanly on next prompt.
+            for (auto& um : st.messages) {
+                if (um.to_session == session_id && um.stage == MessageStage::Unknown && !um.unknown_told_to_ai) {
+                    um.unknown_told_to_ai = true;
+                    combined += "[nexus: earlier message " + um.id + " from " + um.from_ai +
+                                " has unknown status and may have been accepted before driver exit]\n" +
+                                um.prompt + "\n\n";
+                }
+            }
+
+            for (std::size_t i = 0; i < batch.size(); ++i) {
+                BusMessage* m = batch[i];
+                if (i > 0) combined += "\n\n";
+                if (m->own_moved) combined += "[nexus: your own message, moved]\n";
+                combined += m->prompt;
+                m->stage = MessageStage::TakenPending;
+                m->origin_session = session_id;
+                m->attempt = attempt_id;
+                m->turn = turn_no;
+                m->given_at_ms = now_ms;
+                m->wake_error.clear();
+                req.message_ids.push_back(m->id);
+            }
+
+            if (!drv.turn_open) {
+                const auto fnotes = friend_notes_.ready(sess->ai_name, now_ms);
+                if (!fnotes.empty()) {
+                    combined += "\n\nnexus friend status (from nexus itself; no reply is needed):";
+                    for (const auto& line : fnotes) combined += "\n" + line;
+                    friend_notes_.given(sess->ai_name, now_ms);
+                }
+            }
+
+            recipient_ai = sess->ai_name;
+            req.session_id = session_id;
+            req.recipient_ai = sess->ai_name;
+            req.recipient_address = primary_address(st, *sess);
+            req.prompt = std::move(combined);
+            req.peer_talk = true;
+            req.is_turn_open_steer = drv.turn_open;
+            req.expected_attempt = attempt_id;
+            return Status::Ok();
+        });
+    }
+
+    if (!take_st.ok) {
+        rep.status = std::move(take_st);
+        return rep;
+    }
+    if (req.message_ids.empty()) {
+        rep.status = Status::Ok();
+        return rep;
+    }
+
+    rep.attempted_messages = req.message_ids.size();
+    WakeDeliveryOutcome outcome = sink_.deliver(req);
+    if (opts_.auto_commit_sink && outcome.kind == WakeDeliveryOutcome::Kind::DispatchedPendingConfirm) {
+        outcome.kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+        outcome.vendor_turn_id = "auto-turn-" + std::to_string(attempt_id);
+    }
+
+    std::lock_guard<std::mutex> lock(mu_);
+    const std::uint64_t finish_ms = clock_.now_ms();
+    const Status finish_st = mutate([&](BusState& st) {
+        for (auto it = st.messages.begin(); it != st.messages.end();) {
+            if (it->attempt != attempt_id || it->stage != MessageStage::TakenPending) {
+                ++it;
+                continue;
+            }
+            if (outcome.kind == WakeDeliveryOutcome::Kind::AcceptedInTurn) {
+                it->stage = MessageStage::Delivered;
+                it->delivered_at_ms = finish_ms;
+                it->vendor_turn = outcome.vendor_turn_id;
+                ++rep.delivered_messages;
+                ++it;
+            } else if (outcome.kind == WakeDeliveryOutcome::Kind::BusyRetryLater) {
+                it->stage = MessageStage::Queued;
+                it->attempt = 0;
+                it->given_at_ms = 0;
+                ++it;
+            } else if (outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
+                if (fault_ == BusFault::SilentlyLost) {
+                    it = st.messages.erase(it);
+                } else {
+                    it->stage = MessageStage::WakeFailed;
+                    it->attempt = 0;
+                    it->wake_error = outcome.detail.empty() ? "driver failed to start" : outcome.detail;
+                    ++rep.wake_failed_messages;
+                    ++it;
+                }
+            } else {
+                ++it;
+            }
+        }
+        if (outcome.kind == WakeDeliveryOutcome::Kind::AcceptedInTurn) {
+            if (auto* s = find_session_mut(st, session_id)) s->has_replied = true;
+            drivers_[session_id].last_turn_at_ms = finish_ms;
+            drivers_[session_id].restarted_since_last_turn = false;
+        }
+        return Status::Ok();
+    });
+
+    if (outcome.kind == WakeDeliveryOutcome::Kind::FailedStart) {
+        rep.failure_detail = outcome.detail;
+        rep.status = Status::Refused("wake_failed", outcome.detail.empty() ? "wake sink failed to start" : outcome.detail,
+                                     "message remains queued; retry dispatch when driver recovers");
+    } else {
+        rep.status = finish_st;
+    }
+    return rep;
+}
+
+std::size_t BusEngine::dispatch_all() {
+    std::vector<std::uint64_t> ids;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        const BusState st = load_unlocked();
+        for (const auto& s : st.sessions) {
+            if (!s.archived) ids.push_back(s.id);
+        }
+    }
+    std::size_t total = 0;
+    for (std::uint64_t id : ids) {
+        total += dispatch_session(id).attempted_messages;
+    }
+    return total;
+}
+
+Status BusEngine::confirm_vendor_turn(std::uint64_t session_id, std::uint64_t attempt_id, std::string vendor_turn_id) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    return mutate([&](BusState& st) {
+        if (st.read_only) return Status::Refused("read_only", "read-only store", "open writable store");
+        bool any = false;
+        for (auto& m : st.messages) {
+            if (m.origin_session == session_id && m.attempt == attempt_id && m.stage == MessageStage::TakenPending) {
+                m.stage = MessageStage::Delivered;
+                m.delivered_at_ms = now_ms;
+                m.vendor_turn = vendor_turn_id;
+                any = true;
+            }
+        }
+        if (any) {
+            if (auto* s = find_session_mut(st, session_id)) s->has_replied = true;
+            drivers_[session_id].last_turn_at_ms = now_ms;
+            drivers_[session_id].restarted_since_last_turn = false;
+        }
+        return Status::Ok();
+    });
+}
+
+Status BusEngine::reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited,
+                                         std::uint64_t now_ms) {
+    if (!driver_exited) return Status::Ok();
+    const auto* origin = find_session(st, session_id);
+    if (!origin) return Status::Ok();
+    const bool authoritative = origin->authoritative_acceptance;
+
+    for (auto& m : st.messages) {
+        if (m.origin_session != session_id || m.stage != MessageStage::TakenPending) continue;
+        if (!authoritative) {
+            m.stage = MessageStage::Unknown;
+            continue;
+        }
+        const auto probe = sink_.probe_attempt(session_id, m.attempt, m.id);
+        if (probe == WakeSink::ReconcileProbe::ConfirmedAccepted) {
+            m.stage = MessageStage::Delivered;
+            m.delivered_at_ms = now_ms;
+            m.vendor_turn = "reconciled-positive";
+        } else if (probe == WakeSink::ReconcileProbe::ConfirmedNotAccepted) {
+            const auto* ai = find_ai(st, m.to_ai);
+            if (!ai || ai->removed) {
+                m.stage = MessageStage::Returned;
+                m.hold_reason = "reconciled negative after recipient AI removed";
+            } else if (!origin->archived) {
+                m.stage = MessageStage::Queued;
+                m.attempt = 0;
+                m.given_at_ms = 0;
+            } else if (const auto cont = continuing_session_id(st, ai->ai_uid)) {
+                m.to_session = *cont;
+                m.moved_to = *cont;
+                m.moved_at_ms = now_ms;
+                m.stage = MessageStage::Queued;
+                m.attempt = 0;
+                m.given_at_ms = 0;
+            } else {
+                m.to_session = 0;
+                m.stage = MessageStage::Held;
+                m.hold_reason = "held, no session after reconcile";
+                m.attempt = 0;
+            }
+        }
+    }
+    return Status::Ok();
+}
+
+Status BusEngine::on_driver_exit(std::uint64_t session_id) {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    drivers_[session_id].driver_running = false;
+    drivers_[session_id].turn_open = false;
+    drivers_[session_id].restarted_since_last_turn = true;
+    return mutate([&](BusState& st) {
+        if (st.read_only) return Status::Ok();
+        return reconcile_state_locked(st, session_id, true, now_ms);
+    });
+}
+
+Status BusEngine::reconcile_pending(std::uint64_t session_id) {
+    return on_driver_exit(session_id);
+}
+
+Status BusEngine::simulate_restart_recovery() {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    for (auto& [sid, drv] : drivers_) {
+        drv.driver_running = false;
+        drv.turn_open = false;
+        drv.restarted_since_last_turn = true;
+    }
+    return mutate([&](BusState& st) {
+        for (const auto& s : st.sessions) {
+            if (!s.archived) {
+                st.interrupted_turns[s.id] = 1;
+                reconcile_state_locked(st, s.id, true, now_ms);
+            }
+        }
+        release_held_if_ready_locked(st, now_ms);
+        return Status::Ok();
+    });
+}
+
+ScheduleReceipt BusEngine::schedule(const ScheduleRequest& req) {
+    ScheduleReceipt rc;
+    if (opts_.secret_policy == SecretPolicy::Refuse && fault_ != BusFault::SecretMessage) {
+        const ScanResult s1 = scanner_.scan(req.subject, SecretPolicy::Refuse);
+        const ScanResult s2 = scanner_.scan(req.body, SecretPolicy::Refuse);
+        if (!s1.clean || !s2.clean) {
+            rc.status = Status::Refused("secret_detected", "scheduled wake contains secret material",
+                                        "remove secret material before scheduling");
+            return rc;
+        }
+    }
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    const Status mst = mutate_writable([&](BusState& st) {
+        ScheduleRequest cleaned = req;
+        if (cleaned.author_ai.empty() && cleaned.from_session != 0) {
+            if (const auto* s = find_session(st, cleaned.from_session)) cleaned.author_ai = s->ai_name;
+        }
+        if (opts_.secret_policy == SecretPolicy::Redact && fault_ != BusFault::SecretMessage) {
+            cleaned.subject = scanner_.scan(cleaned.subject, SecretPolicy::Redact).redacted_text;
+            cleaned.body = scanner_.scan(cleaned.body, SecretPolicy::Redact).redacted_text;
+        }
+        rc = schedule_wake(st, cleaned, now_ms, fault_);
+        return rc.status;
+    });
+    if (!mst.ok && rc.status.ok) rc.status = mst;
+    return rc;
+}
+
+Status BusEngine::cancel_wake(std::string_view actor_ai, std::string_view wake_id, std::string* summary_out) {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::string summary;
+    const Status mst = mutate_writable([&](BusState& st) {
+        return nexus::app::bus::cancel_wake(st, actor_ai, wake_id, summary);
+    });
+    if (mst.ok && summary_out) *summary_out = std::move(summary);
+    return mst;
+}
+
+std::string BusEngine::scheduled(std::string_view ai_name, std::uint64_t caller_session) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const BusState st = load_unlocked();
+    return format_scheduled_list(st, ai_name, caller_session);
+}
+
+std::size_t BusEngine::tick() {
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::size_t fired_count = 0;
+
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        mutate([&](BusState& st) {
+            if (st.read_only) return Status::Ok();
+            drop_old_taken_notes(st, now_ms);
+            prune_retired_bridges(st, now_ms);
+            release_held_if_ready_locked(st, now_ms);
+
+            const auto due = collect_due_wakes(st, now_ms);
+            for (const auto& w : due) {
+                const std::string occ = w.id + "@" + std::to_string(w.due_at_ms);
+                const auto* target_ai = find_ai(st, w.target_ai);
+
+                // Consume timer occurrence atomically in ONE store transaction (#1016 §3.6).
+                if (w.every_ms > 0 && target_ai && !target_ai->removed) {
+                    for (auto& sw : st.wakes) {
+                        if (sw.id == w.id) {
+                            sw.due_at_ms = next_due(sw.start_at_ms, sw.every_ms, now_ms);
+                            break;
+                        }
+                    }
+                } else {
+                    st.wakes.erase(std::remove_if(st.wakes.begin(), st.wakes.end(),
+                                                  [&](const ScheduledWake& sw) { return sw.id == w.id; }),
+                                   st.wakes.end());
+                }
+
+                if (!st.fired_occurrences.insert(occ).second) continue;
+
+                // Resolve recipient session (#1016 §3.6, §4.3, §4.4).
+                if (!target_ai || target_ai->removed) {
+                    if (const auto* auth = find_ai(st, w.author_ai); auth && !auth->removed) {
+                        push_nexus_notice(st, auth->name, "Scheduled note not delivered: recipient removed",
+                                          "Note " + w.id + " for " + w.target_ai + " was dropped because recipient was removed.",
+                                          now_ms, true);
+                    }
+                    continue;
+                }
+
+                std::uint64_t dest_sid = 0;
+                std::string dest_addr = target_ai->name;
+                bool forwarded = false;
+                if (w.target_is_bare_ai || w.target_identity.empty()) {
+                    if (const auto cont = continuing_session_id(st, target_ai->ai_uid)) {
+                        dest_sid = *cont;
+                        dest_addr = session_identity(st, dest_sid);
+                    }
+                } else {
+                    const ResolvedTarget rt = resolve_target(st, w.target_identity);
+                    if (rt.kind == ResolvedTarget::Kind::Session) {
+                        dest_sid = rt.session_id;
+                        dest_addr = rt.canonical_address;
+                        forwarded = rt.via_moved_identity;
+                    }
+                }
+
+                BusMessage msg;
+                msg.seq = st.next_seq++;
+                msg.id = occ;
+                msg.upstream_id = occ;
+                msg.sent_at_ms = now_ms;
+                msg.from_server = st.server_guid;
+                msg.from_ai = w.author_ai;
+                msg.from_address = w.author_ai;
+                msg.from_session = w.author_session;
+                msg.to_address = dest_addr;
+                msg.to_ai = target_ai->name;
+                msg.to_session = dest_sid;
+                msg.origin_session = dest_sid;
+                msg.subject = w.subject;
+                msg.body = w.body;
+                msg.from_timer = true;
+                msg.prompt = format_wake_prompt(w, w.author_ai);
+                if (forwarded) msg.prompt += "\n[nexus: forwarded from archived target to continuing session]";
+
+                if (dest_sid == 0) {
+                    msg.stage = MessageStage::Held;
+                    msg.hold_reason = "held, no session";
+                } else {
+                    const auto* tsess = find_session(st, dest_sid);
+                    const std::string hr = tsess ? compute_hold_reason(st, *tsess, avail_, now_ms, true, w.author_ai, false)
+                                                 : "held, no session";
+                    if (!hr.empty()) {
+                        msg.stage = MessageStage::Held;
+                        msg.hold_reason = hr;
+                    } else {
+                        msg.stage = MessageStage::Queued;
+                    }
+                }
+                st.messages.push_back(std::move(msg));
+                ++fired_count;
+            }
+            return Status::Ok();
+        });
+    }
+
+    if (opts_.auto_dispatch) dispatch_all();
+    return fired_count;
+}
+
+BoardPostReceipt BusEngine::board_post(const BoardPostRequest& req) {
+    BoardPostReceipt rc;
+    if (opts_.secret_policy == SecretPolicy::Refuse && fault_ != BusFault::SecretMessage) {
+        const ScanResult s = scanner_.scan(req.text, SecretPolicy::Refuse);
+        if (!s.clean) {
+            rc.status = Status::Refused("secret_detected", "board note contains secret material",
+                                        "remove secret material before posting to board");
+            return rc;
+        }
+    }
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    const Status mst = mutate_writable([&](BusState& st) {
+        BoardPostRequest cleaned = req;
+        if (opts_.secret_policy == SecretPolicy::Redact && fault_ != BusFault::SecretMessage) {
+            cleaned.text = scanner_.scan(cleaned.text, SecretPolicy::Redact).redacted_text;
+        }
+        rc = post_board_note(st, cleaned, now_ms);
+        return rc.status;
+    });
+    if (!mst.ok && rc.status.ok) rc.status = mst;
+    return rc;
+}
+
+std::string BusEngine::board(std::string_view ai_name, bool all) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const BusState st = load_unlocked();
+    return format_board_text(st, ai_name, all);
+}
+
+Status BusEngine::board_read(std::string_view ai_name, std::string_view note_id,
+                             BoardNote& note_out, std::string& formatted_out) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const BusState st = load_unlocked();
+    return read_board_note(st, ai_name, note_id, note_out, formatted_out);
+}
+
+BoardTakeReceipt BusEngine::board_take(std::string_view ai_name, std::string_view note_id) {
+    BoardTakeReceipt rc;
+    const std::uint64_t now_ms = clock_.now_ms();
+    std::lock_guard<std::mutex> lock(mu_);
+    if (fault_ == BusFault::DoubleTake) {
+        // Test-only non-atomic read-then-blind-write fault for reversed witness checks.
+        StoredState raw;
+        if (!store_.load(raw).ok) return rc;
+        BusState st;
+        if (!raw.encoded_bytes.empty()) decode_state(raw.encoded_bytes, st);
+        for (auto& n : st.board) {
+            if (n.id == note_id) {
+                n.taken_by = std::string(ai_name);
+                n.taken_at_ms = now_ms;
+                rc.note = n;
+                rc.status = Status::Ok();
+            }
+        }
+        return rc;
+    }
+    const Status mst = mutate_writable([&](BusState& st) {
+        rc = take_board_note(st, ai_name, note_id, now_ms);
+        return rc.status;
+    });
+    if (!mst.ok && rc.status.ok) rc.status = mst;
+    return rc;
+}
+
+BusState BusEngine::snapshot() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return load_unlocked();
+}
+
+std::vector<BusMessage> BusEngine::messages_for_session(std::uint64_t session_id) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const BusState st = load_unlocked();
+    std::vector<BusMessage> out;
+    for (const auto& m : st.messages) {
+        if (m.to_session == session_id) out.push_back(m);
+    }
+    return out;
+}
+
+void BusEngine::set_fault_for_test(BusFault fault) {
+    std::lock_guard<std::mutex> lock(mu_);
+    fault_ = fault;
+}
+
+} // namespace nexus::app::bus
