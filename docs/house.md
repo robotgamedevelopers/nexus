@@ -110,6 +110,14 @@ Takes no arguments and returns `server:` (version, placed build hash or `none`, 
 client bundle version when installed on the server host). Offered whenever `nexus-server` serves the session, including
 dev build trees without `NEXUS-SOURCE`.
 
+## Server-brokered Discord bot: `nexus_discord`
+
+`nexus_discord` runs `guilds`, `channels`, `read`, `send`, `reply` and `react` through `nexus-server` using strictly
+the calling AI's own Discord bot credential in `nexus-config/credentials.json` (`discord` map and `ais.<ai>.discord`,
+no `default.discord`, unique entry and `DISCORD_` secret per AI held in `nova-secrets` seat `nexus-server`). No AI
+process sees a token or can name another AI's credential. Discord messages returned by `read` are framed as untrusted
+external data (`[BOT]` tags on bot authors), redirects are blocked, and sends/replies disable mention parsing.
+
 ## How it works
 
 The server keeps all of this in its own directory, beside the store, in plain text files it alone writes:

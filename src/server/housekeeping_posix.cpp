@@ -122,12 +122,17 @@ std::vector<std::string> processPaths() {
     for (int i = 0; i < n; ++i) {
         const pid_t pid = pids[static_cast<std::size_t>(i)];
         if (pid <= 0) continue;
+        char program[PROC_PIDPATHINFO_MAXSIZE];
+        const bool hasProgram = proc_pidpath(pid, program, sizeof program) > 0;
+        // Spotlight's background indexer transiently opens newly created files and is never work inside a build tree.
+        if (hasProgram && std::strstr(program, "/Metadata.framework/Versions/A/Support/mdworker") != nullptr) {
+            continue;
+        }
+        if (hasProgram) out.emplace_back(program);
         proc_vnodepathinfo vpi{};
         if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &vpi, sizeof vpi) == static_cast<int>(sizeof vpi) &&
             vpi.pvi_cdir.vip_path[0] != 0)
             out.emplace_back(vpi.pvi_cdir.vip_path);
-        char program[PROC_PIDPATHINFO_MAXSIZE];
-        if (proc_pidpath(pid, program, sizeof program) > 0) out.emplace_back(program);
         const int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
         if (size <= 0) continue;
         std::vector<proc_fdinfo> fds(static_cast<std::size_t>(size) / sizeof(proc_fdinfo) + 16);

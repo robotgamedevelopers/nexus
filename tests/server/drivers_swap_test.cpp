@@ -896,6 +896,77 @@ void testVersionFeatureAndRouting() {
     }
 }
 
+void testDiscordFeatureAndAsyncRouting() {
+    auto collectBusResults = [](const FakeHost::Proc& proc) {
+        std::vector<driver::BusResult> out;
+        for (const auto& m : proc.got) {
+            if (const auto* b = std::get_if<driver::BusResult>(&m)) out.push_back(*b);
+        }
+        return out;
+    };
+    auto serverFeatures = [](const FakeHost::Proc& proc) {
+        for (const auto& m : proc.got) {
+            if (const auto* s = std::get_if<driver::ServerInfo>(&m)) return s->features;
+        }
+        return std::vector<std::string>{};
+    };
+
+    // With Drivers::Options::discord set, "discord" is advertised, dispatched asynchronously via startFileJob (so
+    // swappable stays false while running), and answered with BusResult once complete.
+    {
+        Run r;
+        std::vector<std::function<void()>> held;
+        int calls = 0;
+        r.image.runFiles = [&](std::function<void()> work) { held.push_back(std::move(work)); };
+        r.image.discord = [&](const std::string& ai, const driver::House& h) {
+            ++calls;
+            CHECK(ai == "ada" && h.action == "discord" && h.verb == "guilds");
+            return driver::BusResult{h.nonce, "100\tNexus HQ", ""};
+        };
+        r.begin();
+        const auto feats = serverFeatures(r.proc());
+        CHECK(std::find(feats.begin(), feats.end(), "discord") != feats.end());
+        const std::string nonce(32, 'd');
+        driver::House req;
+        req.turn = r.turn;
+        req.nonce = nonce;
+        req.action = "discord";
+        req.verb = "guilds";
+        r.proc().out += driver::encode(req).line;
+        CHECK(r.image.serve());
+        CHECK(calls == 0 && held.size() == 1);
+        r.proc().out += driver::encode(req).line;   // duplicate nonce while in flight stays one job
+        CHECK(r.image.serve());
+        CHECK(calls == 0 && held.size() == 1);
+        std::string why;
+        CHECK(!r.image.drivers->swappable(&why) && contains(why, "discord call"));
+        held[0]();
+        CHECK(calls == 1);
+        CHECK(r.image.serve());
+        CHECK(r.image.drivers->swappable(&why));
+        const auto got = collectBusResults(r.proc());
+        CHECK(got.size() == 1 && got[0] == (driver::BusResult{nonce, "100\tNexus HQ", ""}));
+    }
+
+    // Without Drivers::Options::discord, "discord" is not advertised and a discord house request is refused cleanly.
+    {
+        Run r;
+        r.begin();
+        const auto feats = serverFeatures(r.proc());
+        CHECK(std::find(feats.begin(), feats.end(), "discord") == feats.end());
+        const std::string nonce(32, 'e');
+        driver::House req;
+        req.turn = r.turn;
+        req.nonce = nonce;
+        req.action = "discord";
+        req.verb = "guilds";
+        r.proc().out += driver::encode(req).line;
+        CHECK(r.image.serve());
+        const auto got = collectBusResults(r.proc());
+        CHECK(got.size() == 1 && got[0].nonce == nonce && got[0].receipt.empty() && !got[0].error.empty());
+    }
+}
+
 int main(int argc, char** argv) {
     struct Group {
         const char* name;
@@ -906,7 +977,7 @@ int main(int argc, char** argv) {
                             {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}, {"queued_goal", testQueuedGoal},
                             {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld},
                             {"pinned_claude", testPinnedClaude}, {"archived", testArchived},
-                            {"version", testVersionFeatureAndRouting}};
+                            {"version", testVersionFeatureAndRouting}, {"discord", testDiscordFeatureAndAsyncRouting}};
     bool ran = false;
     for (const Group& g : groups) {
         if (argc > 1 && std::strcmp(argv[1], g.name) != 0) continue;

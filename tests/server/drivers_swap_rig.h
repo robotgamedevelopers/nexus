@@ -183,6 +183,8 @@ struct Image {
     std::string driverLine;      // the drivers file's `driver` line for `harness`; "/fake/driver" when empty
     std::string toolkit;         // its helper, told to each driver at its hello (Options::toolkit)
     std::function<driver::BusResult(const driver::House&)> version;
+    std::function<driver::BusResult(const std::string&, const driver::House&)> discord;
+    std::function<void(std::function<void()>)> runFiles;
     std::string from;            // the build the swap adopts from (Drivers::adopt)
     std::vector<std::string> logged;   // the drivers' log lines (Options::logged)
     // The harnesses retired at idle (Options::retireAtIdle): the default, without which claude (ada's) is kept.
@@ -220,6 +222,8 @@ struct Image {
         o.build = build;
         o.toolkit = toolkit;
         o.version = version;
+        o.discord = discord;
+        o.runFiles = runFiles;
         o.logged = [this](const std::string& line) { logged.push_back(line); };
         if (retireAtIdle) o.retireAtIdle = *retireAtIdle;
         o.swapFault = swapFault;

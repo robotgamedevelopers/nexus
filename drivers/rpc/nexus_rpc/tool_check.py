@@ -26,7 +26,7 @@ def every_tool():
     return (project_tools.listed_tools(shell=True, broker=_ON, toolkit_path=_ON, reserve=_ON, fleet_config=_ON,
                                        sprint=_ON, vault=_ON, cairn=_ON, roadmap=_ON, nova=_ON, sandbox=_ON,
                                        query_bus=True, native_send=True, source={"source": _ON}, house=True, ui=True,
-                                       version=True, bsky=True, mail=True)
+                                       version=True, discord=True, bsky=True, mail=True)
             + project_tools.listed_tools(sender="ada")
             + bus_tool.respond(_GRANT, {"method": "tools/list"})["tools"])
 

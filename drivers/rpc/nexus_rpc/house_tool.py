@@ -16,10 +16,19 @@ ASKED = "nexus_asked"
 HOUSE_NAMES = (EDGE, ASKED)
 UI = "nexus_ui"
 VERSION = "nexus_version"
+DISCORD = "nexus_discord"
 UI_VERBS = ("show", "set", "unset", "undo", "history")
 UI_KEY_MAX = 256              # a setting's dotted key, bytes
 UI_VALUE_MAX = 16384          # a setting's value, bytes
 UI_WHO_MAX = 256              # who asked, bytes
+DISCORD_ACTIONS = ("guilds", "channels", "read", "send", "reply", "react")
+DISCORD_FORBIDDEN = ("ai", "account", "credential", "credentials", "secret", "token", "bot", "bot_token", "discord", "as", "from")
+DISCORD_CROSS_AI_REFUSAL = ("Refused: nexus_discord uses only this AI's own server-held Discord bot credential; "
+                            "naming another AI or credential is not allowed.")
+DISCORD_TEXT_MAX = 2000       # characters (code points), per Discord API
+DISCORD_EMOJI_BYTES = 128
+DISCORD_LIMIT_MAX = 50
+DISCORD_SNOWFLAKE = re.compile(r"^[0-9]{1,22}$")
 
 START = "docs/the-code-that-runs-you.md"
 READ_DEFAULT = 400
@@ -40,6 +49,7 @@ EDGE_TOOL = served.tool(EDGE)
 ASKED_TOOL = served.tool(ASKED)
 UI_TOOL = served.tool(UI)
 VERSION_TOOL = served.tool(VERSION)
+DISCORD_TOOL = served.tool(DISCORD)
 
 
 def server_source(msg):
@@ -272,6 +282,8 @@ def house_fields(name, args):
         args = {}
     if name == UI:
         return ui_fields(args)
+    if name == DISCORD:
+        return discord_fields(args)
     if name == VERSION:
         for key in args:
             raise Refused(f'Unknown field "{key}".')
@@ -330,3 +342,100 @@ def ui_fields(args):
         if key in args:
             fields[key] = _text(args, key, limits[key])
     return "ui", fields
+
+
+# ---- nexus_discord ----
+
+def _snowflake(args, key, verb):
+    val = args.get(key)
+    if isinstance(val, str) and "DISCORD_" in val:
+        raise Refused(DISCORD_CROSS_AI_REFUSAL)
+    if not isinstance(val, str) or not DISCORD_SNOWFLAKE.fullmatch(val):
+        raise Refused(f"{verb} requires {key} as a Discord snowflake (1 to 22 digits).")
+    return val
+
+
+def _discord_text(args):
+    val = args.get("text")
+    if not isinstance(val, str) or not (1 <= len(val) <= DISCORD_TEXT_MAX):
+        raise Refused("text must be valid UTF-8, 1 to 2000 characters.")
+    try:
+        val.encode("utf-8", errors="strict")
+    except UnicodeEncodeError:
+        raise Refused("text must be valid UTF-8, 1 to 2000 characters.") from None
+    return val
+
+
+def _discord_emoji(args):
+    val = args.get("emoji")
+    if not isinstance(val, str) or not val:
+        raise Refused("emoji must be valid UTF-8, 1 to 128 bytes, without whitespace or path separators.")
+    try:
+        raw = val.encode("utf-8", errors="strict")
+    except UnicodeEncodeError:
+        raise Refused("emoji must be valid UTF-8, 1 to 128 bytes, without whitespace or path separators.") from None
+    if len(raw) > DISCORD_EMOJI_BYTES or ".." in val or any(
+            ord(c) <= 0x20 or ord(c) == 0x7F or c in "/?#\\" for c in val):
+        raise Refused("emoji must be valid UTF-8, 1 to 128 bytes, without whitespace or path separators.")
+    return val
+
+
+def discord_fields(args):
+    """The `house` line's fields for one nexus_discord call (action "discord"), or Refused before anything is sent."""
+    if not isinstance(args, dict):
+        args = {}
+    for key in args:
+        if key in DISCORD_FORBIDDEN:
+            raise Refused(DISCORD_CROSS_AI_REFUSAL)
+    known = ("action", "guild_id", "channel_id", "message_id", "text", "emoji", "limit")
+    for key in args:
+        if key not in known:
+            raise Refused(f'Unknown field "{key}".')
+    for key in ("guild_id", "channel_id", "message_id"):
+        val = args.get(key)
+        if isinstance(val, str) and "DISCORD_" in val:
+            raise Refused(DISCORD_CROSS_AI_REFUSAL)
+    verb = args.get("action")
+    if not isinstance(verb, str) or verb not in DISCORD_ACTIONS:
+        shown = verb if isinstance(verb, str) else ""
+        raise Refused(f'Unknown action "{shown}": use guilds, channels, read, send, reply or react.')
+    fields = {"verb": verb}
+    if verb == "guilds":
+        if len(args) > 1:
+            raise Refused("guilds takes only action.")
+        return "discord", fields
+    if verb == "channels":
+        extra = [k for k in args if k not in ("action", "guild_id")]
+        if extra:
+            raise Refused("channels takes only action and guild_id.")
+        fields["guild_id"] = _snowflake(args, "guild_id", verb)
+        return "discord", fields
+    fields["channel_id"] = _snowflake(args, "channel_id", verb)
+    if verb == "read":
+        extra = [k for k in args if k not in ("action", "channel_id", "limit")]
+        if extra:
+            raise Refused("read takes only action, channel_id, and optional limit.")
+        if "limit" in args:
+            lim = args["limit"]
+            if type(lim) is not int or lim < 1 or lim > DISCORD_LIMIT_MAX:
+                raise Refused("limit must be 1 to 50.")
+            fields["limit"] = lim
+        return "discord", fields
+    if verb == "send":
+        extra = [k for k in args if k not in ("action", "channel_id", "text")]
+        if extra:
+            raise Refused("send takes only action, channel_id, and text.")
+        fields["text"] = _discord_text(args)
+        return "discord", fields
+    fields["message_id"] = _snowflake(args, "message_id", verb)
+    if verb == "reply":
+        extra = [k for k in args if k not in ("action", "channel_id", "message_id", "text")]
+        if extra:
+            raise Refused("reply takes only action, channel_id, message_id, and text.")
+        fields["text"] = _discord_text(args)
+        return "discord", fields
+    extra = [k for k in args if k not in ("action", "channel_id", "message_id", "emoji")]
+    if extra:
+        raise Refused("react takes only action, channel_id, message_id, and emoji.")
+    fields["emoji"] = _discord_emoji(args)
+    return "discord", fields
