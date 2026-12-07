@@ -352,7 +352,59 @@ def _cloudcode_post(path: str, token: str, payload: dict, *, timeout: float = 4.
         raise ValueError(f"Cloud Code request failed: HTTP {err.code}") from None
 
 
-def fetch_cloud_code_quota(access_token: str, *, post=None, timeout: float = 4.0) -> dict:
+def _positive_amount(value) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value > 0
+    if isinstance(value, str) and value.strip():
+        try:
+            return float(value.strip()) > 0
+        except ValueError:
+            return False
+    return False
+
+
+def _has_available_credits(load: dict, quota: dict | None = None) -> bool:
+    """True only when Cloud Code reports a positive overage credit balance (e.g. GOOGLE_ONE_AI availableCredits)."""
+    containers = [load]
+    for key in ("paidTier", "currentTier"):
+        tier = load.get(key)
+        if isinstance(tier, dict):
+            containers.append(tier)
+    if isinstance(quota, dict):
+        containers.append(quota)
+    for obj in containers:
+        credits = obj.get("availableCredits")
+        if _positive_amount(credits):
+            return True
+        if isinstance(credits, list):
+            for item in credits:
+                if not isinstance(item, dict) or item.get("disabled") is True:
+                    continue
+                for field in ("creditAmount", "remainingAmount", "availableAmount", "amount", "balance"):
+                    if _positive_amount(item.get(field)):
+                        return True
+    return False
+
+
+def use_g1_credits_enabled(home: Path | None) -> bool:
+    """Whether the isolated Antigravity settings enable G1 AI overage credits (default True per _SETTINGS)."""
+    if home is None:
+        return True
+    try:
+        with _directory(Path(home), _VENDOR_DIR, create=False) as directory:
+            fd = os.open("settings.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, "rb") as stream:
+                data = json.loads(stream.read(65536))
+            if isinstance(data, dict) and "useG1Credits" in data:
+                return bool(data["useG1Credits"])
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        pass
+    return True
+
+
+def fetch_cloud_code_quota(access_token: str, *, post=None, timeout: float = 4.0, use_g1_credits: bool = True) -> dict:
     """Query Cloud Code loadCodeAssist + retrieveUserQuota using `access_token`."""
     call = post or (lambda path, body: _cloudcode_post(path, access_token, body, timeout=timeout))
     load = call(
@@ -368,9 +420,9 @@ def fetch_cloud_code_quota(access_token: str, *, post=None, timeout: float = 4.0
         project = ""
     tier = load.get("currentTier")
     tier_id = tier.get("id") if isinstance(tier, dict) and isinstance(tier.get("id"), str) else ""
-    beyond = bool(tier_id and tier_id != "free-tier")
     req_body = {"project": project} if project else {}
     quota = call("/v1internal:retrieveUserQuota", req_body)
+    beyond = bool(use_g1_credits and tier_id and tier_id != "free-tier" and _has_available_credits(load, quota))
     raw_buckets = quota.get("buckets") if isinstance(quota, dict) else None
     if not isinstance(raw_buckets, list):
         return {"tier": tier_id, "beyond": beyond, "reset_at": 0, "buckets": []}
