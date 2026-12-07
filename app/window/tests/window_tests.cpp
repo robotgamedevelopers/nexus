@@ -1060,38 +1060,62 @@ void test_r244_antigravity_usage_reporting() {
     srv.stop();
 }
 
-void test_r245_knight_rider_half_width_cap_and_grey_overflow_popup() {
-    // 1. Direct layout math: strict <= 1/2 row width cap + accurate overflow count!
-    const KnightRiderLayout unclipped = compute_knight_rider_layout(3, 600.0f, 17.3f, 4.0f);
-    CHECK(!unclipped.clipped);
-    CHECK(unclipped.rendered_lamps == 3);
-    CHECK(unclipped.overflow_count == 0);
-    CHECK(unclipped.bar_width_pt <= 300.0f);
+void test_r246_knight_rider_two_thirds_cap_badge_above_and_clamp() {
+    // 1. Direct layout math: R246 2/3 (66.666667%) cap matching AI text + badge reservation + `above` at 50%..66.67%!
+    const KnightRiderLayout unclipped_half = compute_knight_rider_layout(3, 600.0f, 17.3f, 4.0f);
+    CHECK(!unclipped_half.clipped);
+    CHECK(!unclipped_half.above);
+    CHECK(unclipped_half.rendered_lamps == 3);
+    CHECK(unclipped_half.overflow_count == 0);
+    CHECK(unclipped_half.bar_width_pt <= 300.0f);
 
-    const KnightRiderLayout clipped = compute_knight_rider_layout(40, 600.0f, 17.3f, 4.0f);
+    // 16 lamps at pitch 21.3 = 16*17.3 + 15*4 = 336.8pt: > 50% (300pt) AND <= 2/3 (400pt) -> unclipped, `above` true!
+    const KnightRiderLayout band = compute_knight_rider_layout(16, 600.0f, 17.3f, 4.0f);
+    CHECK(!band.clipped);
+    CHECK(band.above);
+    CHECK(band.rendered_lamps == 16);
+    CHECK(band.bar_width_pt > 300.0f && band.bar_width_pt <= 400.001f);
+
+    const KnightRiderLayout clipped = compute_knight_rider_layout(40, 600.0f, 17.3f, 4.0f, 66.666667f, 41.0f, 50.0f);
     CHECK(clipped.clipped);
+    CHECK(clipped.above);
     CHECK(clipped.rendered_lamps < 40);
     CHECK(clipped.rendered_lamps + clipped.overflow_count == 40);
-    CHECK(clipped.bar_width_pt <= 300.0f);  // MUST NOT exceed 1/2 row width!
-    CHECK(clipped.max_bar_width_pt == 300.0f);
+    CHECK(clipped.drawn_width_pt <= 400.001f);  // Lamps + badge MUST stay inside 2/3 row width!
+    CHECK(std::abs(clipped.max_bar_width_pt - 400.0f) < 0.01f);
 
-    const KnightRiderLayout narrow = compute_knight_rider_layout(10, 120.0f, 17.3f, 4.0f);
+    const KnightRiderLayout narrow = compute_knight_rider_layout(10, 120.0f, 17.3f, 4.0f, 66.666667f, 39.0f, 50.0f);
     CHECK(narrow.clipped);
-    CHECK(narrow.bar_width_pt <= 60.0f);
+    CHECK(narrow.drawn_width_pt <= 80.01f);
     CHECK(narrow.rendered_lamps + narrow.overflow_count == 10);
 
-    // 2. KnightRiderBar state carries capped lamp count & "+N" grey popup text
+    // Aurora's ceiling: cap active_child_agents at kMaxChildAgents (4096) -> kMaxActiveAgents (4097) with zero wrap!
+    CHECK(clamp_active_child_agents(0u) == 0u);
+    CHECK(clamp_active_child_agents(4096u) == 4096u);
+    CHECK(clamp_active_child_agents(UINT32_MAX) == kMaxChildAgents);
+    const KnightRiderLayout max_cap = compute_knight_rider_layout(UINT32_MAX, 600.0f, 17.3f, 4.0f, 66.666667f, 57.0f, 50.0f);
+    CHECK(max_cap.requested_agents == kMaxActiveAgents);
+    CHECK(max_cap.clipped);
+    CHECK(max_cap.rendered_lamps + max_cap.overflow_count == kMaxActiveAgents);
+    CHECK(max_cap.drawn_width_pt <= 400.01f);
+
+    // 2. KnightRiderBar state carries 2/3 capped lamp count, `person_bubbles_above`, & "+N" grey popup text
     KnightRiderBar bar;
-    bar.set_row_width(400.0f, 1.0f);  // max_bar_w = 200 pt -> at most 9 lamps (9*17.3 + 8*4 = 187.7 <= 200)
+    bar.set_row_width(400.0f, 1.0f);  // 2/3 budget = 266.67pt; > 200pt moves person bubbles above!
     bar.apply_sync_cursor(sync_ns::CursorState::Working, 25);
     CHECK(bar.state().requested_agents == 25);
     CHECK(bar.state().clipped);
+    CHECK(bar.state().person_bubbles_above);
     CHECK(bar.state().lamp_count < 25);
-    CHECK(bar.state().bar_width_pt <= 200.0f);
+    CHECK(bar.state().bar_width_pt <= 266.67f);
     CHECK(bar.state().overflow_count == 25 - bar.state().lamp_count);
     CHECK(bar.state().overflow_popup_text == "+" + std::to_string(bar.state().overflow_count));
 
-    // 3. WidgetRenderer emits <= 1/2 width KnightRiderLamps + little grey BadgePill to the right!
+    bar.apply_sync_cursor(sync_ns::CursorState::Working, UINT32_MAX);
+    CHECK(bar.state().requested_agents == kMaxActiveAgents);
+    CHECK(bar.state().lamp_count + bar.state().overflow_count == kMaxActiveAgents);
+
+    // 3. WidgetRenderer emits <= 2/3 width KnightRiderLamps + little grey BadgePill strictly inside 2/3 cap!
     WidgetTree tree;
     WidgetNode root;
     root.kind = WidgetKind::Column;
@@ -1126,17 +1150,18 @@ void test_r245_knight_rider_half_width_cap_and_grey_overflow_popup() {
             popup_cmd = c;
         }
     }
+    const float row_x = rf.boxes[kr_id].rect.x;
     const float row_w = rf.boxes[kr_id].rect.w;
-    const float bar_span = max_lamp_right - rf.boxes[kr_id].rect.x;
+    const float pill_right = popup_cmd.rect.x + popup_cmd.rect.w - row_x;
     CHECK(lamp_count < 30 && lamp_count >= 1);
-    CHECK(bar_span <= row_w * 0.5f + 0.01f);
     CHECK(found_grey_popup);
     CHECK(popup_cmd.rect.x >= max_lamp_right);
+    CHECK(pill_right <= row_w * (2.0f / 3.0f) + 0.02f);
     CHECK(popup_cmd.rgba == 0x282A2EFFu);
     CHECK(popup_cmd.secondary_rgba == 0xAEB5BFFFu);
     CHECK(popup_cmd.text == "+" + std::to_string(30u - lamp_count));
 
-    // When agents fit inside <= 1/2 row width, NO overflow popup is emitted!
+    // When agents fit inside <= 2/3 row width, NO overflow popup is emitted!
     tree.nodes_mut()[kr_id].cursor_agents = 3;
     const RenderedFrame rf_fit = renderer.render_frame(tree, nullptr, 0, lock, m, 1);
     std::uint32_t fit_lamps = 0;
@@ -1367,6 +1392,177 @@ void test_r249_standalone_whitespace_reply_dropped_while_continued_preserved() {
     CHECK(entries[2].kind == TranscriptEntryKind::Ai && entries[2].continues && entries[2].text == "   ");
 }
 
+
+void test_v1042_hide_mode_peer_talk_show_and_fold() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(shell.hide_mode());
+    CHECK(shell.hide_mode_config().peer_talk == PeerTalkMode::Show);
+
+    SessionTranscript& tx = shell.transcript_for_session(77);
+    tx.append_person_message("hello");
+    tx.begin_ai_turn(1);
+    tx.append_streaming_ai(1, "Hi there.");
+    tx.finish_ai_turn(1);
+
+    tx.append_bus_message("stella\nCan you check the ring test?", true);
+    tx.append_peer_ai("Noted, checking the ring test.");
+    tx.append_tool_line("Bash: ctest -R ring", true);
+    tx.append_peer_ai("Done with the ring test.");
+    tx.append_tool_line("nexus_bus_send: to stella", true);
+    tx.append_bus_message("stella\nMerged, thank you.", true);
+    tx.begin_ai_turn(2);
+    tx.append_streaming_ai(2, "Streaming peer summary.");
+
+    // 1. Stock hide mode (`peer_talk == Show`): peer AI prose (completed + growing) shows; Bus and Tool hide!
+    bool growing_vis = false;
+    const auto stock_vis = tx.visible_entries(shell.hide_mode_config(), true, true, &growing_vis);
+    CHECK(growing_vis);
+    auto has_text = [](const std::vector<TranscriptEntry>& list, std::string_view sub) {
+        for (const auto& e : list) {
+            if (e.text.find(sub) != std::string::npos) return true;
+        }
+        return false;
+    };
+    CHECK(has_text(stock_vis, "hello") && has_text(stock_vis, "Hi there."));
+    CHECK(has_text(stock_vis, "Noted, checking the ring test.") && has_text(stock_vis, "Done with the ring test."));
+    CHECK(has_text(stock_vis, "Streaming peer summary."));
+    CHECK(!has_text(stock_vis, "Can you check the ring test?") && !has_text(stock_vis, "Merged, thank you."));
+    CHECK(!has_text(stock_vis, "Bash: ctest -R ring") && !has_text(stock_vis, "nexus_bus_send"));
+
+    // 2. Cmd+H toggles hide mode off -> Bus and Tool appear; Cmd+H again restores hide mode!
+    KeyEvent cmd_h;
+    cmd_h.key = KeyCode::CharH;
+    cmd_h.super_or_cmd = true;
+    CHECK(shell.key_press(cmd_h, 1.0).kind == UiActionKind::ShortcutToggleHideMode);
+    CHECK(!shell.hide_mode());
+    const auto shown_all = tx.visible_entries(shell.hide_mode_config(), true, true);
+    CHECK(has_text(shown_all, "Can you check the ring test?") && has_text(shown_all, "Bash: ctest -R ring"));
+    CHECK(!has_text(shown_all, "nexus_bus_send"));  // hidden_tool_prefixes always hidden
+
+    CHECK(shell.key_press(cmd_h, 1.2).kind == UiActionKind::ShortcutToggleHideMode);
+    CHECK(shell.hide_mode());
+    const auto rehidden = tx.visible_entries(shell.hide_mode_config(), true, true);
+    CHECK(!has_text(rehidden, "Can you check the ring test?") && has_text(rehidden, "Done with the ring test."));
+
+    // 3. Explicit `PeerTalkMode::Fold`: hides all peer entries + growing peer text except ending question once settled!
+    HideModeConfig fold_cfg = shell.hide_mode_config();
+    fold_cfg.peer_talk = PeerTalkMode::Fold;
+    SessionTranscript fold_tx;
+    fold_tx.append_person_message("start");
+    fold_tx.append_bus_message("stella\nping", true);
+    fold_tx.append_peer_ai("Working on it.");
+    fold_tx.append_peer_ai("Should I ship this now?");
+    bool fold_growing_vis = true;
+    const auto while_busy = fold_tx.visible_entries(fold_cfg, true, true, &fold_growing_vis);
+    CHECK(!fold_growing_vis);
+    CHECK(while_busy.size() == 1 && while_busy[0].text == "start");
+
+    const auto when_idle = fold_tx.visible_entries(fold_cfg, false, false);
+    CHECK(when_idle.size() == 2);
+    CHECK(when_idle[0].text == "start");
+    CHECK(when_idle[1].text == "Should I ship this now?");
+}
+
+void test_v1038_out_of_credits_clears_mid_turn_and_step_text_end() {
+    // 1. Mid-turn OutOfCredits clears immediately to pulsing blue Knight Rider bar (5f22e58f)
+    KnightRiderBar bar;
+    bar.set_row_width(600.0f, 1.0f);
+    bar.apply_sync_cursor(sync_ns::CursorState::None, 0);
+    CHECK(bar.state().look == sync_ns::CursorLook::None);
+    bar.apply_sync_cursor(sync_ns::CursorState::Busy, 3);
+    CHECK(bar.state().look == sync_ns::CursorLook::Pulse);
+    CHECK(bar.state().lamp_count == 3);
+
+    // 2. ACP/Grok step text-end boundary separates consecutive blocks cleanly (7d701c36)
+    SessionTranscript tx;
+    tx.begin_ai_turn(9);
+    tx.append_streaming_ai(9, "Step one finished.");
+    tx.end_ai_text_block(9);
+    tx.append_streaming_ai(9, "Step two begins.");
+    tx.finish_ai_turn(9);
+    CHECK(tx.committed_entries().size() == 2);
+    CHECK(tx.committed_entries()[0].text == "Step one finished." && !tx.committed_entries()[0].continues);
+    CHECK(tx.committed_entries()[1].text == "Step two begins." && !tx.committed_entries()[1].continues);
+}
+
+void test_handover_preserves_terminal_bytes_and_session_transcript() {
+    WindowShell a(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState ai_tab;
+    ai_tab.tab_id = 1;
+    ai_tab.session_id = 101;
+    ai_tab.group = TabGroup::Ai;
+    ai_tab.title = "Emma";
+    CHECK(a.open_tab(ai_tab).is_ok());
+
+    TabState term_tab;
+    term_tab.tab_id = 2;
+    term_tab.session_id = 202;
+    term_tab.group = TabGroup::Terminal;
+    term_tab.title = "zsh";
+    CHECK(a.open_tab(term_tab).is_ok());
+    CHECK(a.select_tab(2, 1.0).is_ok());
+
+    // Populate terminal tab with ANSI title, OSC 7 cwd, scrollback lines, active grid bytes, and cursor pos!
+    TerminalTabView& term = a.terminal_for_tab(2, 202);
+    term.resize(80, 4);
+    term.feed_output("\x1b]0;build-shell\x07\x1b]7;file://vision/tmp/emma-v1042-sync\x07");
+    term.feed_output("line-0 scrollback\r\nline-1 scrollback\r\nline-2 scrollback\r\n");
+    term.feed_output("line-3 grid\r\nline-4 grid\r\nprompt> echo ok");
+    term.scroll().set_offset(18.0f);
+    const std::size_t expected_total = term.total_lines();
+    const std::size_t expected_row = term.cursor_row();
+    const std::size_t expected_col = term.cursor_col();
+    const std::string expected_last = term.line_text(expected_total - 1);
+
+    // Populate session transcript with committed entries, peer flag, streaming tail, and scroll_y!
+    a.set_hide_mode(false);
+    SessionTranscript& tx = a.transcript_for_session(101);
+    tx.append_person_message("Run tests");
+    tx.append_bus_message("stella\nCheck A11", true);
+    tx.append_peer_ai("Running A11 tests now.");
+    tx.begin_ai_turn(42);
+    tx.append_streaming_ai(42, "All green so far");
+    tx.set_scroll_y(245.5f);
+
+    const auto blob = a.save_handover();
+
+    // Corrupt byte fails CRC without altering target!
+    auto corrupt = blob;
+    corrupt[corrupt.size() - 8] ^= 0x22u;
+    WindowShell b(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(!b.restore_handover(store_ns::ByteSpan(corrupt)).is_ok());
+    CHECK(b.find_terminal_for_tab(2) == nullptr);
+    CHECK(b.find_transcript_for_session(101) == nullptr);
+
+    // Valid restore into fresh WindowShell preserves exact terminal bytes & transcript entries!
+    CHECK(b.restore_handover(store_ns::ByteSpan(blob)).is_ok());
+    CHECK(!b.hide_mode());
+    const TerminalTabView* rt = b.find_terminal_for_tab(2);
+    CHECK(rt != nullptr);
+    CHECK(rt->held_id() == 202);
+    CHECK(rt->cols() == 80 && rt->rows() == 4);
+    CHECK(rt->title() == "build-shell");
+    CHECK(rt->cwd() == "/tmp/emma-v1042-sync");
+    CHECK(rt->total_lines() == expected_total);
+    CHECK(rt->cursor_row() == expected_row && rt->cursor_col() == expected_col);
+    CHECK(rt->line_text(0) == "line-0 scrollback");
+    CHECK(rt->line_text(1) == "line-1 scrollback");
+    CHECK(rt->line_text(expected_total - 1) == expected_last);
+    CHECK(std::abs(rt->scroll().offset() - 18.0f) < 0.01f);
+
+    const SessionTranscript* rtx = b.find_transcript_for_session(101);
+    CHECK(rtx != nullptr);
+    CHECK(std::abs(rtx->scroll_y() - 245.5f) < 0.01f);
+    CHECK(rtx->open_turn_id() == 42);
+    CHECK(rtx->streaming_text() == "All green so far");
+    const auto rent = rtx->rendered_entries();
+    CHECK(rent.size() == 4);
+    CHECK(rent[0].kind == TranscriptEntryKind::Person && rent[0].text == "Run tests");
+    CHECK(rent[1].kind == TranscriptEntryKind::Bus && rent[1].peer && rent[1].text == "stella\nCheck A11");
+    CHECK(rent[2].kind == TranscriptEntryKind::Ai && rent[2].peer && rent[2].text == "Running A11 tests now.");
+    CHECK(rent[3].kind == TranscriptEntryKind::Ai && !rent[3].closed && rent[3].text == "All green so far");
+}
+
 int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
@@ -1380,9 +1576,12 @@ int main() {
     test_r242_ai_opened_named_session();
     test_r243_streaming_command_ordering();
     test_r244_antigravity_usage_reporting();
-    test_r245_knight_rider_half_width_cap_and_grey_overflow_popup();
+    test_r246_knight_rider_two_thirds_cap_badge_above_and_clamp();
     test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selection();
     test_r249_standalone_whitespace_reply_dropped_while_continued_preserved();
+    test_v1042_hide_mode_peer_talk_show_and_fold();
+    test_v1038_out_of_credits_clears_mid_turn_and_step_text_end();
+    test_handover_preserves_terminal_bytes_and_session_transcript();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }

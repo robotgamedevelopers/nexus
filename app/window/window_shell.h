@@ -39,6 +39,9 @@ struct WindowHandoverState {
     std::string find_query;
     bool phone_in_tab = false;
     VoiceBarPhase voice_phase = VoiceBarPhase::Hidden;
+    bool hide_mode = true;
+    std::vector<TerminalHandoverState> terminals;
+    std::map<std::uint64_t, TranscriptHandoverState> session_transcripts;
 };
 
 [[nodiscard]] store::Bytes encode_window_handover(const WindowHandoverState& st);
@@ -135,11 +138,19 @@ public:
     WidgetRenderer& renderer() noexcept { return renderer_; }
     const WidgetRenderer& renderer() const noexcept { return renderer_; }
 
+    bool hide_mode() const noexcept { return hide_mode_.enabled; }
+    void set_hide_mode(bool on) noexcept { hide_mode_.enabled = on; }
+    void toggle_hide_mode() noexcept { hide_mode_.enabled = !hide_mode_.enabled; }
+    HideModeConfig& hide_mode_config() noexcept { return hide_mode_; }
+    const HideModeConfig& hide_mode_config() const noexcept { return hide_mode_; }
+
     KnightRiderBar& cursor_for_session(std::uint64_t session_id);
     TerminalTabView& terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id = 0);
+    const TerminalTabView* find_terminal_for_tab(std::uint64_t tab_id) const noexcept;
     DraftState& draft_for_session(std::uint64_t session_id);
     TranscriptSelection& selection_for_session(std::uint64_t session_id);
     SessionTranscript& transcript_for_session(std::uint64_t session_id);
+    const SessionTranscript* find_transcript_for_session(std::uint64_t session_id) const noexcept;
     const sync::SessionMeter* meter_for_session(std::uint64_t session_id) const noexcept;
     std::string format_usage_for_session(std::uint64_t session_id) const;
     void append_session_command_notice(std::uint64_t session_id,
@@ -157,6 +168,7 @@ private:
     bool phone_in_tab_ = false;
     VoiceBarPhase voice_phase_ = VoiceBarPhase::Hidden;
     std::string find_query_;
+    HideModeConfig hide_mode_;
     std::uint64_t frame_counter_ = 0;
 
     TabStrip tabs_;

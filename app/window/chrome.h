@@ -68,6 +68,7 @@ struct ChromeConfig {
     float tablet_threshold_pt = 600.0f;
     float prompt_width_percent = 66.0f;
     float person_bubble_max_percent = 50.0f;
+    float scanner_share_percent = 66.666667f;  // R246: 2/3 matching AI reply width
     float footer_padding = 12.0f;
     float min_touch_target = 44.0f;
     bool mobile_full_width_replies = true;
@@ -152,6 +153,7 @@ struct ResponsiveMetrics {
     float panel_width = 0.0f;
     float reply_width_percent = 66.0f;
     float person_bubble_max_percent = 50.0f;
+    float scanner_share_percent = 66.666667f;
     float min_target_pt = 26.0f;
     bool show_tab_strip = true;
     bool show_phone_list = false;

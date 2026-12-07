@@ -300,6 +300,7 @@ enum class KeyCode : std::uint16_t {
     CharT,
     CharW,
     CharF,
+    CharH,
 };
 
 struct KeyEvent {
@@ -322,6 +323,7 @@ enum class UiActionKind : std::uint8_t {
     ShortcutCloseTab,
     ShortcutUndoCloseTab,
     ShortcutFind,
+    ShortcutToggleHideMode,
     PromptUnlock,
     BlockedWhileLocked,
 };

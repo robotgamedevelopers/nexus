@@ -237,7 +237,50 @@ struct TranscriptEntry {
     bool continues = false;
     bool answer = false;
     bool from_person = false;
+    bool peer = false;
+    bool compaction = false;
     std::string text;
+};
+
+// R254 (v1.0.42 8e89e925): Command-H hide mode and peer-talk visibility (`PeerShown`).
+enum class PeerShown : std::uint8_t {
+    Hidden,
+    Ask,
+    Undecided,
+};
+
+enum class PeerTalkMode : std::uint8_t {
+    Show,  // v1.0.42 stock: AI prose in peer turns stays visible; Bus/Tool entries hide by `kinds`.
+    Fold,  // explicit fold: peer entries hide completely except an AI question ending a peer turn.
+};
+
+struct HideModeConfig {
+    bool enabled = true;
+    PeerTalkMode peer_talk = PeerTalkMode::Show;
+    std::vector<TranscriptEntryKind> kinds{TranscriptEntryKind::Tool, TranscriptEntryKind::Bus};
+    std::vector<std::string> notice_fragments;
+    std::vector<std::string> hidden_tool_prefixes{
+        "Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"};
+    bool show_tools = true;
+    bool show_notices = true;
+
+    bool hides_entry(const TranscriptEntry& e) const;
+};
+
+bool entry_asks_question(std::string_view reply);
+PeerShown peer_shown(const std::vector<TranscriptEntry>& transcript,
+                     std::size_t i,
+                     bool busy,
+                     bool growing_peer) noexcept;
+
+struct TranscriptHandoverState {
+    std::uint64_t next_id = 1;
+    std::uint64_t open_turn_id = 0;
+    std::uint64_t streaming_entry_id = 0;
+    bool next_chunk_continues = false;
+    std::string streaming_text;
+    float scroll_y = 0.0f;
+    std::vector<TranscriptEntry> entries;
 };
 
 // R244: Antigravity /usage formatter (never emits "Antigravity does not report usage").
@@ -247,7 +290,12 @@ class SessionTranscript {
 public:
     void begin_ai_turn(std::uint64_t turn_id);
     void append_streaming_ai(std::uint64_t turn_id, std::string_view delta);
+    // R255 (v1.0.42 7d701c36): seal an open assistant text block at ACP/Grok step boundaries.
+    void end_ai_text_block(std::uint64_t turn_id);
     void append_person_message(std::string text);
+    void append_bus_message(std::string text, bool peer = true);
+    void append_tool_line(std::string text, bool peer = false);
+    void append_peer_ai(std::string text, bool continues = false);
     void append_command_notice(std::string text,
                                bool is_answer = true,
                                std::string_view harness = {},
@@ -255,13 +303,23 @@ public:
     void finish_ai_turn(std::uint64_t turn_id);
     void clear();
 
+    void set_scroll_y(float y) noexcept { scroll_y_ = y < 0.0f ? 0.0f : y; }
+    float scroll_y() const noexcept { return scroll_y_; }
+
     bool has_open_turn() const noexcept { return open_turn_id_ != 0; }
     std::uint64_t open_turn_id() const noexcept { return open_turn_id_; }
     const std::string& streaming_text() const noexcept { return streaming_text_; }
     const std::vector<TranscriptEntry>& committed_entries() const noexcept { return entries_; }
 
     std::vector<TranscriptEntry> rendered_entries() const;
+    std::vector<TranscriptEntry> visible_entries(const HideModeConfig& cfg,
+                                                 bool busy = false,
+                                                 bool growing_peer = false,
+                                                 bool* out_growing_visible = nullptr) const;
     std::vector<TranscriptBlock> rendered_blocks() const;
+
+    TranscriptHandoverState export_handover() const;
+    void restore_handover(const TranscriptHandoverState& st);
 
 private:
     void commit_shown_streaming_chunk(bool cut = false);
@@ -271,23 +329,39 @@ private:
     std::uint64_t streaming_entry_id_ = 0;
     bool next_chunk_continues_ = false;
     std::string streaming_text_;
+    float scroll_y_ = 0.0f;
     std::vector<TranscriptEntry> entries_;
 };
 
-// R245: Knight Rider Bar hard-capped at <= 1/2 row width + grey overflow popup on right when clipped.
+// Aurora's ceiling + R246 (v1.0.39 3e38ba32):
+// Cap child agents at kMaxChildAgents (4096) -> kMaxActiveAgents (4097), cap bar at 2/3 row width
+// (`scanner_share_percent = 66.666667`, matching AI reply text) reserving grey `+N` pill width, and
+// report `above = true` once drawn strip passes `100 - person_max_percent` (50% desktop).
+inline constexpr std::uint32_t kMaxChildAgents = sync::kMaxChildAgents;
+inline constexpr std::uint32_t kMaxActiveAgents = sync::kMaxActiveAgents;
+
+inline constexpr std::uint32_t clamp_active_child_agents(std::uint32_t active_child_agents) noexcept {
+    return active_child_agents > kMaxChildAgents ? kMaxChildAgents : active_child_agents;
+}
+
 struct KnightRiderLayout {
     std::uint32_t requested_agents = 1;
     std::uint32_t rendered_lamps = 1;
     std::uint32_t overflow_count = 0;
     bool clipped = false;
+    bool above = false;
     float bar_width_pt = 0.0f;
     float max_bar_width_pt = 0.0f;
+    float drawn_width_pt = 0.0f;
 };
 
 KnightRiderLayout compute_knight_rider_layout(std::uint32_t requested_agents,
                                               float row_width_pt,
                                               float cell_width_pt = 17.3f,
-                                              float gap_pt = 4.0f) noexcept;
+                                              float gap_pt = 4.0f,
+                                              float share_percent = 66.666667f,
+                                              float badge_width_pt = 0.0f,
+                                              float person_max_percent = 50.0f) noexcept;
 
 struct KnightRiderRenderState {
     sync::CursorState cursor_state = sync::CursorState::None;
@@ -296,6 +370,7 @@ struct KnightRiderRenderState {
     std::uint32_t lamp_count = 1;
     std::uint32_t overflow_count = 0;
     bool clipped = false;
+    bool person_bubbles_above = false;
     float bar_width_pt = 0.0f;
     std::string overflow_popup_text;
     bool animating = false;
@@ -307,6 +382,7 @@ struct KnightRiderRenderState {
 
 class KnightRiderBar {
 public:
+    void set_layout_policy(float scanner_share_percent, float person_bubble_max_percent) noexcept;
     void set_row_width(float row_width_pt, float zoom_k = 1.0f) noexcept;
     void apply_sync_cursor(sync::CursorState state, std::uint32_t active_agents, bool suppressed_reset = false) noexcept;
     void apply_window_sync(const sync::WindowSync& win,
@@ -327,6 +403,8 @@ private:
     std::uint32_t agents_ = 0;
     float row_width_pt_ = 0.0f;
     float zoom_k_ = 1.0f;
+    float scanner_share_percent_ = 66.666667f;
+    float person_bubble_max_percent_ = 50.0f;
     bool optimistic_working_ = false;
     double phase_sec_ = 0.0;
     float direction_ = 1.0f;
