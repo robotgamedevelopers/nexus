@@ -211,10 +211,13 @@ its words become `running`. Shown in hide mode. nexus's own `/compact` writes no
 ```
 
 The session's state while its account is out of credits, never an entry (R102, R103, R105): drawn at the foot in both
-modes, never stacked, gone when credits return or the account changes, surviving `/clear`. Caption geometry, left
+modes, never stacked, gone when credits return or the account changes, surviving `/clear`. Credits return — clearing the
+out-of-credits bubble and restoring the pulsing blue Knight Rider bar — immediately on live non-errored turn progress
+(`Text`, `Tool`, or `ChildAgents`), as well as on `Done(Ok)`, so long turns held open by background subagents never
+leave a stale "Out of credits" card on screen while the AI works (R247, refining R102, R103, R156). Caption geometry, left
 edge, outline `credits_outline_width`; lines in `ui_colors.credits_ink`: `ui_text.credits_out` (Strong), the account's
 email else its name (Body), `ui_text.credits_resets_at` in local time with the `clock` names (Body). No state cursor
-draws while out (part 06).
+draws while out or before a check turn emits live progress (part 06).
 
 Every harness shows this same bubble (R225). Grok is the case that needs reading: when Grok refuses a prompt with a
 generic error, its driver logs the error's code and data (emails and token-like runs redacted) and reads Grok's own

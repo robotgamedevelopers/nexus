@@ -1289,10 +1289,11 @@ nexus paths cite v1.0.35 (`git show v1.0.35:<path>`, ac4191e3).
 - 11 (toolkit pin): CMakeLists.txt:144-148 (`prax` `77764d7c`)
 - 11.4 (buttons in modals): src/view.cpp:7226, :7236 (vault buttons)
 
-## R240–R245 revisions (v2 adoption)
+## R240–R247 revisions (v1.0.38 & v2 adoption)
 
 - 7.7, 7.8, 10.12 (R240/R241 secrets dialog & AI vault prompt): `app/window/secret_dialog.{h,cpp}`, `app/window/widget_renderer.{h,cpp}`, `app/window/window_shell.{h,cpp}` (`2a302bb5`, PR #1108)
 - 3.7, 7.16, 10.17 (R242 `nexus_session_open` background visible secondary session): `app/window/chrome.{h,cpp}`, `app/window/window_shell.{h,cpp}` (`2a302bb5`, PR #1108)
 - 4.3.1, 10.15 (R243 slash command seals visible `growing` text first): `docs/ui-spec/04-transcript.md`, `docs/ui-spec/10-keys-behaviour-b.md`
-- 2.9, 4.5.2, 10.15 (R244 Antigravity `/usage` Cloud Code / G1 quota + `SessionMeter`): `app/drivers/meter.{h,cpp}`
-- 2.9, 3.13, 5.2, 6.4, 6.10, 10.15 (R245 Knight Rider `<= 1/2` width + grey `+N` overflow pill): `docs/ui-spec/06-knight-rider-bar.md`, `game/views/ui_dsl.star`, `game/sprint/dashboard.star`
+- 2.9, 4.5.2, 10.15 (R244 Antigravity `/usage` Cloud Code / G1 quota + `SessionMeter`): `app/drivers/meter.{h,cpp}`, `drivers/rpc/nexus_rpc/antigravity_account.py`
+- 2.9, 3.13, 5.2, 6.2, 6.4, 6.10, 10.15 (R245/R246 Knight Rider `<= 2/3` (`66.666667%`) width matching AI text + grey `+N` `CaptionBubble` overflow pill + `> 50%` person-bubble non-overlap): `policy/rules/config.json`, `src/view.cpp`, `docs/ui-spec/06-knight-rider-bar.md`, `game/views/ui_dsl.star`, `game/sprint/dashboard.star`
+- 0.2.4, 4.3.9, 6.3 (R247 immediate `"Out of credits"` clearance & blue Knight Rider recovery on live `Text`/`Tool`/`ChildAgents` turn progress): `src/server/supervisor.cpp`, `models/OutOfCredits.tla`, `tests/server/credits_walk.cpp`, `drivers/rpc/nexus_rpc/backends.py`

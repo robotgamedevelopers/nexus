@@ -409,9 +409,10 @@ token counts instead of `"Antigravity does not report usage"` (R244).
 | (fixed) usage | Usage |
 | (fixed) api-rate | Using API Rate |
 
-**`/agents` (R093, R223, R245).** `/agents` answers in one bubble holding one table and no heading line (layout: 4),
-giving the full per-model/effort breakdown while the knight rider bar stays capped at half its row with a little grey
-`+N` overflow pill to the right when clipped (R245). The table's words are Starlark literals in the server policy:
+**`/agents` (R093, R223, R245, R246).** `/agents` answers in one bubble holding one table and no heading line (layout: 4),
+giving the full per-model/effort breakdown while the knight rider bar stays capped at two thirds of its row (`2/3`,
+`66.666667%`, matching AI reply text) with a little grey `+N` `CaptionBubble` overflow pill to the right when clipped
+(R245, R246). The table's words are Starlark literals in the server policy:
 
 | key | words |
 |---|---|

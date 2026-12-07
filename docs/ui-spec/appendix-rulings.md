@@ -610,14 +610,14 @@ customization may change anything here (R209, R018).
 - Date: 2026-12-05. Source: live.
 - Words: "there is no need to limit the knight rider bar like this" / "Unless you are truly at the right of the screen, then you do :)"
 - Rule: The bar has one lamp per active agent across the full width of its row; only lamps past the right edge are not drawn.
-- Note: Bar width cap superseded on 2026-12-06 by **R245** (restricted to `<= 1/2` row width / `50%`).
+- Note: Bar width cap superseded on 2026-12-06 by **R245** and **R246** (capped at `<= 2/3` row width / `66.666667%`, matching AI reply text).
 
 ### R093 — No count caption; /agents
 
 - Date: 2026-12-05. Source: live.
 - Words: "OK cut the 100/55/56 thing. Just let me go /agents and you print out how may you have, OK?"
 - Rule: The bar has no count caption; the command `/agents` answers in one bubble with the number of active agents, like `/usage`.
-- Note: Supersedes the same day's earlier ruling on a count caption at the bar's end, which is void and not listed. On 2026-12-06, **R245** restores the little grey overflow number popup to the right when cells are clipped at 50% width, while `/agents` remains.
+- Note: Supersedes the same day's earlier ruling on a count caption at the bar's end, which is void and not listed. On 2026-12-06, **R245** and **R246** restore the little grey `+N` `CaptionBubble` overflow pill to the right when cells are clipped at the `2/3`-row (`66.666667%`) cap, while `/agents` remains.
 
 ### R094 — Command-N shows the AI at work
 
@@ -676,7 +676,7 @@ customization may change anything here (R209, R018).
 
 - Date: 2026-11-30. Source: AGENTS.md@main:143.
 - Words: "It is important to show a dark red bubble "Out of credits" with bold white text when an AI is out of credits.", "This is a regular output bubble, align left.", "but you can outline it thin with a nice red outline if you want.", "if we are no longer out of credits, return to blue and remove the "Out of credits" bubble", "if you can show something nice as well in the bubble like "Resets at <date and time>" that would be cool too :)", "This part should not be bold."
-- Rule: Out of credits is one dark-red, left-aligned bubble with bold white text and a thin red outline, its reset time not bold; it goes when credits return.
+- Rule: Out of credits is one dark-red, left-aligned bubble with bold white text and a thin red outline, its reset time not bold; it goes when credits return (immediately upon live non-errored `Text`, `Tool`, or `ChildAgents` progress as well as `Done(Ok)`, R247).
 
 ### R103 — Out of credits is a status display
 
@@ -1553,7 +1553,20 @@ customization may change anything here (R209, R018).
 - Date: 2026-12-06. Source: live / `app/drivers/meter.{h,cpp}` (`SessionMeter`).
 - Rule: Antigravity `/usage` reports real Cloud Code / G1 quota windows (where available) together with live `SessionMeter` context usage (`context used/window (pct%)`) and token counts (`tokens in (cached), out`) instead of `"Antigravity does not report usage"`.
 
-### R245 — Knight Rider bar restricted to <= 1/2 row width with grey overflow pill
+### R245 — Knight Rider bar restricted from full-width wrap with grey overflow pill
 
 - Date: 2026-12-06. Source: live / `docs/ui-spec/06-knight-rider-bar.md`, `game/views/ui_dsl.star`, `game/sprint/dashboard.star`.
-- Rule: Restrict the Knight Rider bar to at most `1/2` of its row width (`50%`, `max_width_fraction = 0.5`, never full-width wrap), restoring the little grey overflow number popup/pill (`+N`) to the right of the lamps whenever active agent cells are clipped to fit (refining R092 and R093).
+- Rule: Restrict the Knight Rider bar from wrapping or spanning the full row width, restoring the little grey overflow number popup/pill (`+N`) to the right of the lamps whenever active agent cells are clipped to fit (refining R092 and R093).
+- Note: Initial `1/2` (`50%`) cap widened on 2026-12-06 by **R246** to `2/3` (`66.666667%`) matching AI reply text.
+
+### R246 — Knight Rider bar widened to 2/3 row width matching AI reply text
+
+- Date: 2026-12-06. Source: live (`policy/rules/config.json`, `src/view.cpp`, `docs/ui-spec/05-prompt-entry.md`, `docs/ui-spec/06-knight-rider-bar.md`).
+- Words: "Please increase the knight rider bar to the 2/3rds matching AI text" / "Please update the specification to match."
+- Rule: `ui_style.scanner_share_percent` is `66.666667` (`2/3`, matching AI reply width `reply_width` / `bubble_max_percent`). Whenever active agent pips exceed what fits inside that `2/3` cap (reserving room for the badge), lamps are clipped so the lamps plus badge stay within `2/3` and the clipped `+N` count renders in a grey `CaptionBubble` pill to the right. While the strip fits alongside right-aligned person bubbles (`<= 100 - person_bubble_max_percent`, `50%` on desktop), they share the pinned row; once the strip widens past `50%` (into `50%..66.67%`), trailing/pending person bubbles take the line above so nothing ever overlaps (refining R076 and R245).
+
+### R247 — Immediate Out-of-Credits clearance on live turn progress
+
+- Date: 2026-12-06. Source: live repro on `Emma` tab (`src/server/supervisor.cpp`, `models/OutOfCredits.tla`, `tests/server/credits_walk.cpp`, `drivers/rpc/nexus_rpc/backends.py`).
+- Words: "It still says you are out of credits. Is this a bug?"
+- Rule: `"Out of credits"` (`shown.out`) clears and the pulsing blue Knight Rider bar returns immediately on real non-errored turn progress (`Text`, `Tool`, or `ChildAgents`), not solely on `Done(Ok)`, so turns held open by background subagents clear the red status bubble and restore the working cursor as soon as credits work again (refining R102, R103, and R156).

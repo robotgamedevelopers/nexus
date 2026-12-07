@@ -61,7 +61,9 @@ shipped) under the last text, or under the panel's top (`margin.top = above - (f
 `margin.bottom = conversation_panel ? 0 : below`). When the last transcript entry is the person's own bubble (with
 `!afterTranscript`, 04), or a sending or held bubble shows while `!afterTranscript`, the row leaves the flow and sits
 pinned to the column's foot, its bottom the caret's room below (24.6), and the person's bubbles stand beside it in
-front until the bar passes `ui_style.scanner_share_percent` (shipped 50) of the row, then on the line above (R076).
+front while the strip fits within `100 - ui_style.person_bubble_max_percent` (`50%` on desktop), moving to the line
+above once the strip widens past `50%` (up to `ui_style.scanner_share_percent`, shipped `66.666667`, `2/3` matching AI
+text) so nothing ever overlaps (R076, R246).
 Whenever anything stands after the transcript (`afterTranscript`: a growing AI reply, "Compacting…", a problem line,
 sign-in feedback, a cut line, or the out-of-credits bubble), the bar stays in its own flow row below them (`ownLine`)
 so nothing draws over or under the bar (`#1055`).
@@ -87,7 +89,7 @@ glow is never cut.
 | key | value |
 |---|---|
 | `ui_style.cursor_gap` | 14 (0 to 4096) |
-| `ui_style.scanner_share_percent` | 50 (5.2) |
+| `ui_style.scanner_share_percent` | 66.666667 (`2/3`, matching AI reply width; 5.2, R246) |
 | (fixed) glow room factor | 1.5 |
 
 ## 6.3 The states
@@ -102,7 +104,7 @@ window's side: a lost link, a prompt just pressed (and a session just asked for)
 | Idle | stopped and waiting on nothing (all five pending-operation classes false, R032, R239) | one solid cell in the prompt's grey |
 | Down | broken: driver crashed or keeps failing to start, no login, the last turn ended in an error, a limit waiting on the person's choice, no driver configured, the AI's place gone | one solid red cell |
 | Lost | not connected, or nothing heard from the server for the Lost silence, or no state holds the session | one hollow cell |
-| Credits check | out of credits, and a turn runs to check | nothing |
+| Credits check | out of credits, and a turn has started to check before any live `Text`, `Tool`, or `ChildAgents` progress | nothing |
 | None | out of credits and idle; no server; not an AI tab | nothing |
 
 ### Working: one blue lamp per active agent
@@ -173,10 +175,13 @@ Lost resets the row: one cell, no spread, nothing carried over. The Disconnected
 
 ### Out of credits: no cursor
 
-While the session's account is out of credits, no cursor is drawn, whether the AI is idle or a turn runs to check the
-credits (R103). The "Out of credits" bubble at the foot of the transcript is the status (part 04). Down stays red while
-out of credits when the break is something besides the credits. Lost stays Lost. When credits come back, or the person
-switches to an account with credits, the bar returns to the server's state: the working row or the grey cell (R156).
+While the session's account is out of credits, no cursor is drawn, whether the AI is idle or a turn has just started to
+check the credits before emitting any live progress (R103, R247). The "Out of credits" bubble at the foot of the
+transcript is the status (part 04). Down stays red while out of credits when the break is something besides the credits.
+Lost stays Lost. As soon as a non-errored turn emits real progress (`Text`, `Tool`, or `ChildAgents`), as well as on
+`Done(Ok)` or when the person switches to an account with credits, `"Out of credits"` clears immediately and the bar
+returns to the server's state: the pulsing blue working row or the grey cell (R156, R247) — never staying stuck behind
+long multi-subagent turns.
 
 The window has a breathing red for a credits check (from the Down colour less the credits-check drops, up to the Down
 colour), but neither the bar nor the session light draws it (6.11).
@@ -211,26 +216,30 @@ shown in v1.0.35's `sessionList`).
 
 ## 6.4 The sweep
 
-### Lamp count: at most half the row (50%), with grey overflow pill (R245)
+### Lamp count: at most two thirds of the row (2/3, matching AI text), with grey overflow pill (R245, R246)
 
-The bar is restricted to at most `1/2` of its row width (`50%`, `ui_style.scanner_share_percent = 50` / `max_width_fraction = 0.5`;
-never full-width wrap, R245, superseding R092's unbounded full-row span). The row's room is the prompt's width less
-`left edge inset` and `ui_style.bubble_padding_x × k` when `conversation_panel` is on (`0` when panel is off):
+The bar is capped at `2/3` of its row width (`66.666667%`, `ui_style.scanner_share_percent = 66.666667` /
+`max_width_fraction = 2/3`, matching AI reply width `reply_width` / `bubble_max_percent`; never full-width wrap, R245,
+R246, superseding R092's unbounded full-row span). The row's room is the prompt's width less `left edge inset` and
+`ui_style.bubble_padding_x × k` when `conversation_panel` is on (`0` when panel is off):
 
 ```
-room       = window width × prompt_style.width / 100 - (conversation_panel ? left edge inset + bubble_padding_x × k : 0)
-bar_budget = max(0, room) × (ui_style.scanner_share_percent / 100)   // <= 1/2 row width (50%, R245)
-pitch      = (cell width + transcript_style.scanner_gap) × k
-fits       = floor((bar_budget + transcript_style.scanner_gap × k + 0.01) / pitch)
-lamps      = min(count, clamp(fits, 1, 1000000))
-overflow   = max(0, count - lamps)
+room        = window width × prompt_style.width / 100 - (conversation_panel ? left edge inset + bubble_padding_x × k : 0)
+bar_budget  = max(0, room) × (ui_style.scanner_share_percent / 100)   // <= 2/3 row width (66.666667%, R246)
+pitch       = (cell width + transcript_style.scanner_gap) × k
+fits_plain  = floor((bar_budget + transcript_style.scanner_gap × k + 0.01) / pitch)
+// When count > fits_plain, reserve badge_room (gap + CaptionBubble("+N") width) inside bar_budget:
+fits_badged = floor((max(0, bar_budget - badge_room) + transcript_style.scanner_gap × k + 0.01) / pitch)
+lamps       = count <= clamp(fits_plain, 1, 1000000) ? count : clamp(fits_badged, 1, 1000000)
+overflow    = max(0, count - lamps)
 ```
 
 Because `n` lamps need `n - 1` gaps (`scannerFit`, `src/scanner_glow.h`), one gap is added back before dividing by `pitch`,
-with no `+ 1` pitch extra. However narrow the room, the bar shows at least one lamp. Whenever active agent cells are
-clipped to fit (`count > lamps`), the bar restores the little grey overflow number popup/pill (`+<count - lamps>`, `Meta`
-role in status/muted tone) immediately to the right of the lamps (R245, updating R093; `/agents` continues to report the
-per-model and per-effort table in one bubble, R223, 4.5.4, part 10). The gap between lamps is `transcript_style.scanner_gap`,
+with no `+ 1` pitch extra. However narrow the room, the bar shows at least one lamp. Whenever active agent cells exceed
+what fits inside that `2/3` cap (`count > lamps`), lamps are clipped so the lamps **plus** badge stay within `2/3` and
+the clipped `+N` count (`+<count - lamps>`) renders in a little grey `CaptionBubble` pill (`Meta` role in status/muted
+tone) immediately to the right of the lamps (R245, R246, updating R093; `/agents` continues to report the per-model and
+per-effort table in one bubble, R223, 4.5.4, part 10). The gap between lamps is `transcript_style.scanner_gap`,
 4.2 points (0.15 of the body size).
 
 ### The head: curve and motion
@@ -493,9 +502,10 @@ is not:
 
 ## 6.10 Many agents, narrow windows, platforms
 
-- **Many agents.** The bar stays capped at `<= 1/2` (`50%`) of its row width and never wraps to full width; whenever
-  cells are clipped to fit, the little grey `+<N>` overflow pill shows to the right of the lamps (R245). `/agents` gives
-  the per-model/effort breakdown. The `50%` cap also bounds layout work for large fleets.
+- **Many agents.** The bar stays capped at `<= 2/3` (`66.666667%`, matching AI reply width) of its row width and never
+  wraps; whenever cells exceed what fits inside that `2/3` cap (including badge room), the little grey `+<N>`
+  `CaptionBubble` overflow pill shows to the right of the lamps within the `2/3` cap (R245, R246). `/agents` gives the
+  per-model/effort breakdown. The `2/3` cap also bounds layout work for large fleets.
 - **Narrow windows.** The room follows `prompt_style.width`; on a tablet the prompt is the window less
   `ui_style.tablet_edge` a side (part 05). However narrow, at least one lamp shows.
 - **Zoom.** Every length scales with k; the lamp count follows the zoomed pitch.

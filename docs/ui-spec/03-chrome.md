@@ -488,8 +488,8 @@ Every glyph is fixed.
   trailing spaces removed. The phone title keeps what fits, then it. The voice tail is it plus the reply's last
   280 bytes. A tool line is cut at the last whole character that fits, with no mark.
 - **`+`**: after the find count when the match list is capped (2 owns `ui_text.find_count`); the iPadOS new-terminal
-  button; and the knight rider bar's little grey `+<N>` overflow pill to the right of the lamps whenever active agent
-  cells are clipped at the `1/2`-row (`50%`) width cap (R245, updating R093).
+  button; and the knight rider bar's little grey `+<N>` `CaptionBubble` overflow pill to the right of the lamps whenever
+  active agent cells are clipped at the `2/3`-row (`66.666667%`, matching AI text) width cap (R245, R246, updating R093).
 - **Secret mask** `••••••••` in place of a stored secret (7).
 - Built elsewhere: `account_menu.mark` (7), `ui_text.attachment_more`, the "Account · " caption and the `/usage`
   separator (2), the help sheet's key caps (7, 10).

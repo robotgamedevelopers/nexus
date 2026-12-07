@@ -66,10 +66,14 @@ window, centred, so they share their left and right edges. The dashboard and ter
   transcript (`!afterTranscript`, 04, 06); whenever a growing AI reply, "Compacting…", a problem line, sign-in feedback,
   a cut line, or the out-of-credits bubble stands after the transcript, the bar stays in its own flow row below them
   and person bubbles render above it.
-- The bar is restricted to at most `1/2` (`50%`, `ui_style.scanner_share_percent`, never full-width wrap) of its row
-  width, with a little grey `+N` overflow pill to the right whenever cells are clipped to fit (R245, refining R092/R093).
-  The person's bubbles that share the bar's row stand beside it cleanly when `!afterTranscript`, moving to the line above
-  whenever the bar's layout requires or `afterTranscript` holds (R076).
+- The bar is capped at `2/3` (`66.666667%`, `ui_style.scanner_share_percent`, matching AI reply width `reply_width` /
+  `bubble_max_percent` and never wrapping) of its row width; whenever active agent cells exceed what fits inside that
+  `2/3` cap (reserving room for the badge), lamps are clipped to stay within `2/3` and the clipped `+N` count renders in
+  a little grey `CaptionBubble` pill to the right (R245, R246, refining R092/R093). While `!afterTranscript` and the
+  strip (lamps plus any `+N` pill) fits alongside right-aligned person bubbles (`<= 100 - person_bubble_max_percent`,
+  i.e. `50%` on desktop), person bubbles share the bar's row; once the strip widens past `50%` (into `50%..66.67%`) or
+  `afterTranscript` holds, trailing/pending person bubbles take the line above the bar so nothing ever overlaps (R076,
+  R246).
 - The bubbles at the foot stand, top to bottom: sent and unread (oldest first), then sending, then the held bubble,
   always lowest, nearest the prompt (fixed). Each is its own entry, `ui_style.entry_gap` apart.
 - Enter or Command-Enter with a draft or a held bubble jumps the transcript to its end on that press, with no glide

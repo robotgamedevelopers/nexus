@@ -45,7 +45,7 @@ The window shows what the person asked for and what they must act on. The server
 conversation; it logs (R095). The only lines it shows are the kept ones: what the person sent that was not sent, a
 switch the person asked for that did not happen, a login that will end, and the account-switch, compaction and
 out-of-credits bubbles. Commands that take effect print nothing (`/model`, `/effort`, `/name <text>`, `/name clear`;
-R155, R143, R144); a command that asks answers in one bubble (bare `/name`, `/usage`, `/agents`; R144, R093, R244, R245). No line
+R155, R143, R144); a command that asks answers in one bubble (bare `/name`, `/usage`, `/agents`; R144, R093, R244, R245, R246). No line
 says only that something was a command or was not sent (R096). A broken AI is a red cursor, not text (R033). Peer talk
 shows nothing in hide mode (R099). No tab carries an attention dot (R012). The window's own one-line answer under the
 transcript is not a transcript entry, and the person's next key clears it.
@@ -55,8 +55,8 @@ Example: hide mode (see 4.6).
 ### 0.2.4 Grey means stopped
 
 A solid grey cell under an AI tab's last text means one thing: the AI is stopped and waiting for the person (R032).
-Light blue is at work, up to half the row width with a grey `+N` overflow pill when clipped (R245, refining R092); steady red is broken (R033); a hollow grey outline is a lost
-link (R032, R034). Out of credits shows no cursor; the red bubble is the status (R103). Nothing pressed shows grey ahead
+Light blue is at work, up to two thirds of the row width matching AI reply text (`66.666667%`) with a grey `+N` overflow pill when clipped (R245, R246, refining R092); steady red is broken (R033); a hollow grey outline is a lost
+link (R032, R034). Out of credits shows no cursor while out or checking; the red bubble is the status (R103) and clears immediately back to pulsing blue as soon as a non-errored turn produces live progress (`Text`, `Tool`, or `ChildAgents`, R247). Nothing pressed shows grey ahead
 of the server. A session's light in a menu follows the same scheme (R035).
 
 Build this: the session menu's light is light blue while the harness waits on tools, a hollow outline when the link is

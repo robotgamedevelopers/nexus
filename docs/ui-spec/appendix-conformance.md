@@ -376,7 +376,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 - Manual: `/compact` writes no line of its own.
 
 ### 4.3.9
-- `outOfCreditsBubbleShowsInHideMode`, `switchChecksCreditsFrameByFrame`.
+- `outOfCreditsBubbleShowsInHideMode`, `switchChecksCreditsFrameByFrame`; `supervisor_test` & `OutOfCredits.tla` / `credits_walk.cpp` (R247: `"Out of credits"` clears and pulsing blue Knight Rider bar returns immediately on live non-errored `Text`, `Tool`, or `ChildAgents` progress as well as `Done(Ok)`).
 
 ### 4.3.10
 - `namedBusBubbles`, `busMessagesShowWhole`, `busLines` (tests/window/reading_test.cpp).
@@ -397,7 +397,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 
 ### 4.5
 - `usageReportBubble`, `sessionInfoRows` (reading_test.cpp), `commandAnswersShowInHideMode`.
-- Manual (R243, R244, R245): running `/model` or `/usage` while `growing` text is on screen seals/commits the visible text first so the command renders below it; Antigravity `/usage` shows real Cloud Code / G1 quota (where available) + live `SessionMeter` context & token counts; `/agents` answers one bubble matching the total active count while the Knight Rider bar caps at 50% width + `+N` grey pill; `nexus_session_open(name, brief)` opens a visible background secondary session with a short lowercase name without stealing focus and never auto-closes on finish (R242, `app/window/tests/window_tests.cpp`).
+- Manual (R243, R244, R245, R246): running `/model` or `/usage` while `growing` text is on screen seals/commits the visible text first so the command renders below it; Antigravity `/usage` shows real Cloud Code / G1 quota (where available) + live `SessionMeter` context & token counts; `/agents` answers one bubble matching the total active count while the Knight Rider bar caps at `2/3` (`66.666667%`, matching AI text) width + `+N` grey `CaptionBubble` pill; `nexus_session_open(name, brief)` opens a visible background secondary session with a short lowercase name without stealing focus and never auto-closes on finish (R242, `app/window/tests/window_tests.cpp`).
 
 ### 4.6
 - `hideModeTranscript`, `hideModeKeepsOnlyProseKinds`, `hideModeClassificationIsPolicy`, `commandHTogglesHideMode`, `hideModeKeepsTheTopEntryInPlace`, `hideModeChangesWithoutFlicker`, `heldHideKeyNeverFlickers`, `peerTalkHiddenShowsNothing`, `peerShownDecides`.
@@ -431,7 +431,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 - `window_input` `insertionCaretAndPromptMargins`: the left edge (23.4) and the room below (24.6) at k = 1.
 - `window_input` `sendingKeepsBubbleOnScannerRow`: the state row is pinned beside the person's bubbles.
 - `window_input` `promptReturnsToLatest`: Enter jumps the transcript to its end.
-- Manual (target, R076): give an AI enough active agents that the bar passes half its row with a person's bubble at the foot; the bubble moves to the line above the bar, and comes back beside it once the bar is under half.
+- Manual (target, R076, R246): while the Knight Rider strip fits within `<= 50%` (`100 - person_bubble_max_percent` on desktop), a person's bubble at the foot shares the row; once active agents widen the strip past `50%` (into `50%..66.67%`), the person's bubble moves to the line above so nothing overlaps, and returns beside it once the strip drops back to `<= 50%`.
 - Manual: a tablet layout gives `100 × (W - 2 × tablet_edge) / W` percent.
 
 ### 5.3
@@ -480,7 +480,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 - Manual: with the bar pinned, the first lamp's glow is not clipped on the left.
 
 ### 6.3
-- tests/server/supervisor_test.cpp `testActivity` (states from the server), `testCreditsCursor`, `testOutOfCredits`, `testCreditsSwitch` (no cursor out of credits; back on switch).
+- tests/server/supervisor_test.cpp `testActivity` (states from the server), `testCreditsCursor`, `testOutOfCredits`, `testCreditsSwitch` (no cursor out of credits; back immediately on switch or live `Text`/`Tool`/`ChildAgents` turn progress, R247; `models/OutOfCredits.tla`, `tests/server/credits_walk.cpp`).
 - tests/server/grey_cursor_walk.cpp, models/GreyCursor.tla (grey only when stopped).
 - app/sync/tests/sync_test.cpp `test_session_cursor_pending_waits`, `test_functional_session_cursor_restart_handover_and_sync`; app/sync/models/AppSyncCursor.tla (`GreyMeansStopped`, `WaitingNeverGrey`, `BrokenRedWhenNotRunning`, `LostAlwaysOutline`, `CreditsHidesNonBroken`), 6 witnesses (`WAppSyncCursor*.cfg`), and `AppSyncCursorTrace.tla` (`app_sync_walk --cursor`) enforcing R239 across restarts and swaps.
 - tests/window/pressed_look_walk.cpp, models/PressedLook.tla `PressedIsNeverGrey` (pressed look); on main also `PendingIsActive` (Command-N).
@@ -491,7 +491,7 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 
 ### 6.4
 - tests/window/scanner_glow_test.cpp `decaySettingDrivesTheGlow`, `noGlowBeforeTheSweep`, `sameTimeSameFrame`, `sweepNeverFlickers`, `aPipComesAndGoesWhole`, `caretIsTheOppositePip`, `motionIsTheSetting`, `aCountThatComesAndGoesDrawsNothing`, `aChangeThatHoldsShowsOnceWhole`.
-- Manual (R245): with more agents than fit in `1/2` of the row (`50%`), the lamps stay capped at `<= 50%` width without wrapping and show the little grey `+N` overflow pill to the right; `/agents` answers with the per-model/effort breakdown.
+- Manual (R245, R246): with more agents than fit in `2/3` of the row (`66.666667%`, matching AI text), the lamps plus little grey `+N` `CaptionBubble` overflow pill stay capped within `<= 2/3` width without wrapping; `/agents` answers with the per-model/effort breakdown.
 - Manual: leave a working tab and return; the head is where its clock puts it, not on the left.
 
 ### 6.5
