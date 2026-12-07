@@ -607,17 +607,17 @@ EnsureUserPlan plan_ensure_user(const EnsureUserSpec& spec, const OsAccountBacke
         }
     }
 
-    // Owner ACL FIRST before chown so owner never loses access, then strict 0700 (AIUser.tla PersonKeeps).
+    // Owner ACL FIRST before non-following chown (-h, NEVER -R!) + strict 0700; recursive subtree tightening
+    // runs via descriptor-anchored FsOps::secure_tree_0700 (openat O_NOFOLLOW | O_DIRECTORY + fchownat).
     for (const std::string& dir : {spec.home_dir, spec.tmp_dir}) {
         if (spec.os == wall::TargetOS::macos) {
-            plan.acl_commands.push_back({"/bin/chmod", "-R", "+a", detail::owner_ace(spec.owner_user), dir});
+            plan.acl_commands.push_back({"/bin/chmod", "+a", detail::owner_ace(spec.owner_user), dir});
         } else {
-            plan.acl_commands.push_back({"/usr/bin/setfacl", "-R", "-m",
+            plan.acl_commands.push_back({"/usr/bin/setfacl", "-m",
                                          "u:" + spec.owner_user + ":rwX,d:u:" + spec.owner_user + ":rwX", dir});
         }
-        plan.acl_commands.push_back({"/usr/sbin/chown", "-R", spec.slug + ":" + spec.slug, dir});
+        plan.acl_commands.push_back({"/usr/sbin/chown", "-h", spec.slug + ":" + spec.slug, dir});
         plan.acl_commands.push_back({"/bin/chmod", "0700", dir});
-        plan.acl_commands.push_back({"/bin/chmod", "-R", "go-rwx", dir});
     }
     return plan;
 }

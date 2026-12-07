@@ -8,9 +8,15 @@
 #include <cstring>
 
 #if !defined(_WIN32)
+#include <dirent.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <pwd.h>
 #include <sys/stat.h>
+#if defined(__APPLE__)
+#include <membership.h>
+#include <sys/acl.h>
+#endif
 #include <sys/types.h>
 #include <unistd.h>
 #endif
@@ -104,22 +110,226 @@ public:
 #endif
     }
 
-    bool path_reachable_by(const std::string& dir, const std::string& /*user*/,
-                           const std::vector<std::string>& /*groups*/) const override {
+    Status secure_tree_0700(const std::string& path, std::uint32_t uid, std::uint32_t gid,
+                            bool allow_chown_from_owner, std::uint32_t owner_uid) override {
+#if !defined(_WIN32)
+        Status top = ensure_dir_0700(path, uid, gid, allow_chown_from_owner, owner_uid);
+        if (!top.ok) return top;
+
+        auto walk_fd = [&](auto& self, int dirfd, const std::string& rel_ctx, int depth) -> Status {
+            if (depth > 64) {
+                return {false, "tree_too_deep", "directory tree exceeds maximum depth 64: " + rel_ctx};
+            }
+            const int dup_fd = ::dup(dirfd);
+            if (dup_fd < 0) {
+                return {false, "dup_failed", "dup dirfd failed at " + rel_ctx + ": " + std::strerror(errno)};
+            }
+            DIR* dp = ::fdopendir(dup_fd);
+            if (dp == nullptr) {
+                const int err = errno;
+                ::close(dup_fd);
+                return {false, "fdopendir_failed", "fdopendir failed at " + rel_ctx + ": " + std::strerror(err)};
+            }
+            std::vector<std::string> names;
+            while (struct dirent* de = ::readdir(dp)) {
+                if (std::strcmp(de->d_name, ".") == 0 || std::strcmp(de->d_name, "..") == 0) continue;
+                names.emplace_back(de->d_name);
+            }
+            ::closedir(dp);
+
+            for (const std::string& name : names) {
+                const std::string child_ctx = rel_ctx + "/" + name;
+                struct stat lst {};
+                if (::fstatat(dirfd, name.c_str(), &lst, AT_SYMLINK_NOFOLLOW) != 0) {
+                    return {false, "fstatat_failed", "fstatat " + child_ctx + ": " + std::strerror(errno)};
+                }
+                if (S_ISLNK(lst.st_mode)) {
+                    return {false, "symlink_refused",
+                            "refusing symlink inside AI directory tree (AT_SYMLINK_NOFOLLOW): " + child_ctx};
+                }
+                const bool owner_ok = (static_cast<std::uint32_t>(lst.st_uid) == uid) ||
+                                      (allow_chown_from_owner && static_cast<std::uint32_t>(lst.st_uid) == owner_uid);
+                if (!owner_ok) {
+                    return {false, "foreign_owner",
+                            "entry " + child_ctx + " owned by unexpected UID " + std::to_string(lst.st_uid)};
+                }
+                if (S_ISDIR(lst.st_mode)) {
+                    const int subfd = ::openat(dirfd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                    if (subfd < 0) {
+                        return {false, "openat_nofollow_failed",
+                                "openat O_NOFOLLOW|O_DIRECTORY " + child_ctx + ": " + std::strerror(errno)};
+                    }
+                    struct stat dst {};
+                    if (::fstat(subfd, &dst) != 0 || !S_ISDIR(dst.st_mode) ||
+                        dst.st_dev != lst.st_dev || dst.st_ino != lst.st_ino) {
+                        ::close(subfd);
+                        return {false, "race_detected", "directory inode changed during walk: " + child_ctx};
+                    }
+                    if (static_cast<std::uint32_t>(dst.st_uid) != uid || static_cast<std::uint32_t>(dst.st_gid) != gid) {
+                        if (::fchown(subfd, static_cast<uid_t>(uid), static_cast<gid_t>(gid)) != 0) {
+                            const int err = errno;
+                            ::close(subfd);
+                            return {false, "fchown_failed", "fchown " + child_ctx + ": " + std::strerror(err)};
+                        }
+                    }
+                    if (::fchmod(subfd, 0700) != 0) {
+                        const int err = errno;
+                        ::close(subfd);
+                        return {false, "fchmod_failed", "fchmod 0700 " + child_ctx + ": " + std::strerror(err)};
+                    }
+                    Status ws = self(self, subfd, child_ctx, depth + 1);
+                    ::close(subfd);
+                    if (!ws.ok) return ws;
+                } else if (S_ISREG(lst.st_mode)) {
+                    if (lst.st_nlink != 1) {
+                        return {false, "hardlink_refused", "refusing multi-linked regular file: " + child_ctx};
+                    }
+                    const int ffd = ::openat(dirfd, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+                    if (ffd < 0) {
+                        return {false, "openat_file_failed",
+                                "openat O_NOFOLLOW " + child_ctx + ": " + std::strerror(errno)};
+                    }
+                    struct stat fst {};
+                    if (::fstat(ffd, &fst) != 0 || !S_ISREG(fst.st_mode) ||
+                        fst.st_dev != lst.st_dev || fst.st_ino != lst.st_ino || fst.st_nlink != 1) {
+                        ::close(ffd);
+                        return {false, "race_detected", "file inode changed during walk: " + child_ctx};
+                    }
+                    if (static_cast<std::uint32_t>(fst.st_uid) != uid || static_cast<std::uint32_t>(fst.st_gid) != gid) {
+                        if (::fchown(ffd, static_cast<uid_t>(uid), static_cast<gid_t>(gid)) != 0) {
+                            const int err = errno;
+                            ::close(ffd);
+                            return {false, "fchown_failed", "fchown " + child_ctx + ": " + std::strerror(err)};
+                        }
+                    }
+                    const mode_t clean_mode = static_cast<mode_t>(fst.st_mode & 0700);
+                    if ((fst.st_mode & 0777) != clean_mode) {
+                        if (::fchmod(ffd, clean_mode) != 0) {
+                            const int err = errno;
+                            ::close(ffd);
+                            return {false, "fchmod_failed", "fchmod go-rwx " + child_ctx + ": " + std::strerror(err)};
+                        }
+                    }
+                    ::close(ffd);
+                } else {
+                    return {false, "special_file_refused", "refusing special file inside AI home: " + child_ctx};
+                }
+            }
+            return {true, {}, {}};
+        };
+
+        const int root_fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (root_fd < 0) {
+            return {false, "open_nofollow_failed",
+                    "open O_NOFOLLOW|O_DIRECTORY " + path + ": " + std::strerror(errno)};
+        }
+        Status ws = walk_fd(walk_fd, root_fd, path, 0);
+        ::close(root_fd);
+        return ws;
+#else
+        (void)path; (void)uid; (void)gid; (void)allow_chown_from_owner; (void)owner_uid;
+        return {false, "unsupported", "POSIX required"};
+#endif
+    }
+
+    bool path_reachable_by(const std::string& dir, const std::string& user,
+                           const std::vector<std::string>& groups) const override {
 #if !defined(_WIN32)
         const std::string clean = detail::trim_slashes(dir);
         if (clean.empty() || clean[0] != '/') return false;
+
+        bool have_uid = false;
+        uid_t target_uid = 0;
+        std::vector<gid_t> target_gids;
+
+        if (!user.empty()) {
+            char pwbuf[4096];
+            struct passwd pw {};
+            struct passwd* pwp = nullptr;
+            if (::getpwnam_r(user.c_str(), &pw, pwbuf, sizeof(pwbuf), &pwp) == 0 && pwp != nullptr) {
+                have_uid = true;
+                target_uid = pw.pw_uid;
+                target_gids.push_back(pw.pw_gid);
+            }
+        }
+        for (const std::string& gname : groups) {
+            if (gname.empty()) continue;
+            char grbuf[4096];
+            struct group gr {};
+            struct group* grp = nullptr;
+            if (::getgrnam_r(gname.c_str(), &gr, grbuf, sizeof(grbuf), &grp) == 0 && grp != nullptr) {
+                if (std::find(target_gids.begin(), target_gids.end(), gr.gr_gid) == target_gids.end()) {
+                    target_gids.push_back(gr.gr_gid);
+                }
+            }
+        }
+
+        auto check_dir_search = [&](const std::string& anc) -> bool {
+            struct stat st {};
+            if (::stat(anc.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+            if (have_uid && target_uid == 0) return true;
+
+#if defined(__APPLE__)
+            // Check Darwin extended ACL entries when present before falling back to mode bits.
+            if (have_uid) {
+                uuid_t user_uuid{};
+                if (mbr_uid_to_uuid(target_uid, user_uuid) == 0) {
+                    acl_t acl = ::acl_get_file(anc.c_str(), ACL_TYPE_EXTENDED);
+                    if (acl != nullptr) {
+                        acl_entry_t entry = nullptr;
+                        int entry_id = ACL_FIRST_ENTRY;
+                        int acl_verdict = 0; // 0 = undecided, 1 = allow, -1 = deny
+                        while (::acl_get_entry(acl, entry_id, &entry) == 0) {
+                            entry_id = ACL_NEXT_ENTRY;
+                            acl_tag_t tag{};
+                            if (::acl_get_tag_type(entry, &tag) != 0) continue;
+                            uuid_t* qual = static_cast<uuid_t*>(::acl_get_qualifier(entry));
+                            if (qual == nullptr) continue;
+                            int match = 0;
+                            if (tag == ACL_EXTENDED_ALLOW || tag == ACL_EXTENDED_DENY) {
+                                int is_Member = 0;
+                                if (::uuid_compare(*qual, user_uuid) == 0 ||
+                                    (mbr_check_membership(user_uuid, *qual, &is_Member) == 0 && is_Member != 0)) {
+                                    match = 1;
+                                }
+                            }
+                            ::acl_free(qual);
+                            if (!match) continue;
+                            acl_permset_t perms{};
+                            if (::acl_get_permset(entry, &perms) == 0 &&
+                                ::acl_get_perm_np(perms, ACL_EXECUTE) == 1) {
+                                acl_verdict = (tag == ACL_EXTENDED_ALLOW) ? 1 : -1;
+                                break;
+                            }
+                        }
+                        ::acl_free(acl);
+                        if (acl_verdict == 1) return true;
+                        if (acl_verdict == -1) return false;
+                    }
+                }
+            }
+#endif
+            // Standard POSIX owner -> group -> other precedence!
+            if (have_uid && st.st_uid == target_uid) {
+                return (st.st_mode & S_IXUSR) != 0;
+            }
+            if (std::find(target_gids.begin(), target_gids.end(), st.st_gid) != target_gids.end()) {
+                return (st.st_mode & S_IXGRP) != 0;
+            }
+            return (st.st_mode & S_IXOTH) != 0;
+        };
+
+        if (!check_dir_search("/")) return false;
         std::size_t pos = 1;
         while (pos < clean.size()) {
             const std::size_t slash = clean.find('/', pos);
             const std::string anc = (slash == std::string::npos) ? clean : clean.substr(0, slash);
-            struct stat st {};
-            if (::stat(anc.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+            if (!check_dir_search(anc)) return false;
             pos = (slash == std::string::npos) ? clean.size() : slash + 1;
         }
         return true;
 #else
-        (void)dir;
+        (void)dir; (void)user; (void)groups;
         return false;
 #endif
     }
@@ -295,9 +505,9 @@ EnsureUserResult ensure_user(const EnsureUserSpec& spec, OsAccountBackend& os, F
         }
     }
 
-    // Enforce target uid:gid and strict 0700 without following symlinks after ACL/chown.
+    // Enforce target uid:gid and strict 0700 across the entire tree via descriptor-anchored openat(O_NOFOLLOW).
     for (const std::string& dir : {spec.home_dir, spec.tmp_dir}) {
-        const Status sec = fs.ensure_dir_0700(dir, res.plan.uid, res.plan.gid, true, spec.owner_uid);
+        const Status sec = fs.secure_tree_0700(dir, res.plan.uid, res.plan.gid, true, spec.owner_uid);
         if (!sec.ok) {
             res.plan.refusals.push_back({sec.code, sec.message});
             res.detail = sec.message;

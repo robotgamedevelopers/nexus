@@ -574,5 +574,55 @@ int main() {
         nul_bin.push_back('\0');
         CHECK(!parse_helper_argv({nul_bin, "user-add", "emma"}).ok);
     }
+    // F4-F6 Slice 2 audit regression suite:
+    // - Zero '-R' flags in plan.acl_commands (no recursive pathname chown/chmod/setfacl)
+    // - PosixFsOps::secure_tree_0700 walks via openat(O_NOFOLLOW | O_DIRECTORY) and refuses symlinks inside tree
+    // - PosixFsOps::path_reachable_by enforces real POSIX mode/ACL bits (0700 owned by current user blocks stranger)
+    {
+        RecordingBackend os_chk;
+        os_chk.users["glenn"] = {true, "glenn", 501, 20, "/Users/glenn", "/bin/zsh", {"staff"}};
+        MockFsOps fs_chk;
+        EnsureUserSpec sp;
+        sp.slug = "emma";
+        sp.uid = 451;
+        sp.gid = 451;
+        sp.owner_user = "glenn";
+        sp.owner_uid = 501;
+        sp.home_dir = "/Users/Shared/nexus-ais/emma";
+        sp.tmp_dir = "/tmp/nexus-ais/emma";
+        sp.os = wall::TargetOS::macos;
+        const auto pl = plan_ensure_user(sp, os_chk, fs_chk);
+        CHECK(pl.ok());
+        for (const auto& cmd : pl.acl_commands) {
+            for (const auto& tok : cmd) {
+                CHECK(tok != "-R");
+            }
+        }
+#if !defined(_WIN32)
+        auto real_fs = make_posix_fs_ops();
+        const std::string troot = "/tmp/nexus-users-f4-" + std::to_string(static_cast<long>(::getpid()));
+        std::filesystem::remove_all(troot);
+        std::filesystem::create_directories(troot + "/sub");
+        ::chmod(troot.c_str(), 0700);
+        ::chmod((troot + "/sub").c_str(), 0755);
+        const auto cur_u = static_cast<std::uint32_t>(::getuid());
+        const auto cur_g = static_cast<std::uint32_t>(::getgid());
+        CHECK(real_fs->secure_tree_0700(troot, cur_u, cur_g, true, cur_u).ok);
+        struct stat sub_st {};
+        CHECK(::lstat((troot + "/sub").c_str(), &sub_st) == 0 && (sub_st.st_mode & 077) == 0);
+
+        // Plant a symlink inside troot/sub -> /etc and prove secure_tree_0700 refuses with symlink_refused!
+        CHECK(::symlink("/etc", (troot + "/sub/escape").c_str()) == 0);
+        const Status sym_st = real_fs->secure_tree_0700(troot, cur_u, cur_g, true, cur_u);
+        CHECK(!sym_st.ok && sym_st.code == "symlink_refused");
+
+        // path_reachable_by: troot is 0700 owned by cur_u -> unreachable by nonexistent/other user "nobody_nonexistent_xyz"!
+        CHECK(!real_fs->path_reachable_by(troot + "/sub", "nobody_nonexistent_xyz", {}));
+        ::chmod(troot.c_str(), 0755);
+        ::chmod((troot + "/sub").c_str(), 0755);
+        CHECK(real_fs->path_reachable_by(troot + "/sub", "nobody_nonexistent_xyz", {}));
+        std::filesystem::remove_all(troot);
+#endif
+    }
     return wall_check::finish("app_users_test");
 }
