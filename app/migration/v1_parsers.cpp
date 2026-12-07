@@ -20,6 +20,11 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#else
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 namespace nexus::app::migration {
@@ -1808,10 +1813,13 @@ Status parse_v1_terminals(std::string_view text, std::vector<std::string>& out) 
 
 namespace {
 
-Status read_regular_nofollow(const std::string& path, std::vector<std::uint8_t>& out,
-                             bool& exists, std::size_t max_bytes = 64u * 1024u * 1024u) {
+Status read_regular_nofollow_stat(const std::string& path, std::vector<std::uint8_t>& out,
+                                  bool& exists, std::int64_t& mtime_ns, std::uint64_t& ino,
+                                  std::size_t max_bytes = 64u * 1024u * 1024u) {
     out.clear();
     exists = false;
+    mtime_ns = 0;
+    ino = 0;
 #if !defined(_WIN32)
     int flags = O_RDONLY | O_CLOEXEC;
 #ifdef O_NOFOLLOW
@@ -1842,21 +1850,34 @@ Status read_regular_nofollow(const std::string& path, std::vector<std::uint8_t>&
         return Status::Refused("file exceeds safety size cap: " + path);
     }
     exists = true;
-    out.resize(static_cast<std::size_t>(st.st_size));
-    std::size_t off = 0;
-    while (off < out.size()) {
-        const ssize_t got = ::read(fd, out.data() + off, out.size() - off);
+    out.reserve(static_cast<std::size_t>(st.st_size));
+    std::uint8_t chunk[16384];
+    for (;;) {
+        const ssize_t got = ::read(fd, chunk, sizeof(chunk));
         if (got < 0) {
             if (errno == EINTR) continue;
             ::close(fd);
             return Status::IoError("read failed for " + path);
         }
-        if (got == 0) {
-            out.resize(off);
-            break;
+        if (got == 0) break;
+        if (out.size() + static_cast<std::size_t>(got) > max_bytes) {
+            ::close(fd);
+            return Status::Refused("file grew beyond safety size cap: " + path);
         }
-        off += static_cast<std::size_t>(got);
+        out.insert(out.end(), chunk, chunk + got);
     }
+    if (::fstat(fd, &st) != 0) {
+        ::close(fd);
+        return Status::IoError("post-read fstat failed for " + path);
+    }
+#if defined(__APPLE__)
+    mtime_ns = static_cast<std::int64_t>(st.st_mtimespec.tv_sec) * 1'000'000'000LL +
+               static_cast<std::int64_t>(st.st_mtimespec.tv_nsec);
+#else
+    mtime_ns = static_cast<std::int64_t>(st.st_mtim.tv_sec) * 1'000'000'000LL +
+               static_cast<std::int64_t>(st.st_mtim.tv_nsec);
+#endif
+    ino = static_cast<std::uint64_t>(st.st_ino);
     ::close(fd);
     return Status::Ok();
 #else
@@ -1866,12 +1887,53 @@ Status read_regular_nofollow(const std::string& path, std::vector<std::uint8_t>&
     if (fs::is_symlink(st) || !fs::is_regular_file(st)) {
         return Status::Refused("refusing non-regular or symlink file: " + path);
     }
+    const std::wstring wpath = fs::path(path).wstring();
+    HANDLE h = ::CreateFileW(wpath.c_str(), GENERIC_READ,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        if (::GetLastError() == ERROR_FILE_NOT_FOUND || ::GetLastError() == ERROR_PATH_NOT_FOUND)
+            return Status::Ok();
+        return Status::IoError("CreateFileW failed for " + path);
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        ::CloseHandle(h);
+        return Status::Refused("refusing reparse point or directory at " + path);
+    }
     exists = true;
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return Status::IoError("open failed for " + path);
-    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    ino = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) |
+          static_cast<std::uint64_t>(info.nFileIndexLow);
+    const std::uint64_t ticks =
+        (static_cast<std::uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) |
+        static_cast<std::uint64_t>(info.ftLastWriteTime.dwLowDateTime);
+    mtime_ns = static_cast<std::int64_t>(ticks * 100ULL);
+    std::uint8_t chunk[16384];
+    for (;;) {
+        DWORD got = 0;
+        if (!::ReadFile(h, chunk, sizeof(chunk), &got, nullptr)) {
+            ::CloseHandle(h);
+            return Status::IoError("ReadFile failed for " + path);
+        }
+        if (got == 0) break;
+        if (out.size() + got > max_bytes) {
+            ::CloseHandle(h);
+            return Status::Refused("file exceeds safety size cap: " + path);
+        }
+        out.insert(out.end(), chunk, chunk + got);
+    }
+    ::CloseHandle(h);
     return Status::Ok();
 #endif
+}
+
+Status read_regular_nofollow(const std::string& path, std::vector<std::uint8_t>& out,
+                             bool& exists, std::size_t max_bytes = 64u * 1024u * 1024u) {
+    std::int64_t mtime_ns = 0;
+    std::uint64_t ino = 0;
+    return read_regular_nofollow_stat(path, out, exists, mtime_ns, ino, max_bytes);
 }
 
 Status read_text_nofollow(const std::string& path, std::string& out, bool& exists,
@@ -1946,17 +2008,23 @@ Status walk_dir_digests(const std::string& root, const std::string& scope,
             return Status::Refused("refusing symlink inside persistent tree: " + p.string());
         }
         const std::string rel = rel_prefix.empty() ? name : (rel_prefix + "/" + name);
+        if (scope == "server" && rel == ".cutover.lock") continue;
         if (fs::is_directory(pst)) {
             Status dst = walk_dir_digests(p.string(), scope, rel, out);
             if (!dst.ok()) return dst;
         } else if (fs::is_regular_file(pst)) {
             std::vector<std::uint8_t> bytes;
             bool exists = false;
-            Status rst = read_regular_nofollow(p.string(), bytes, exists);
+            std::int64_t mtime_ns = 0;
+            std::uint64_t ino = 0;
+            Status rst = read_regular_nofollow_stat(p.string(), bytes, exists, mtime_ns, ino);
             if (!rst.ok()) return rst;
             if (exists) {
+                if (scope == "client" && (rel == "kept-drafts.lock" || rel == "composers.lock") && bytes.empty()) {
+                    continue;
+                }
                 out.push_back(V1FileDigest{
-                    scope, rel, static_cast<std::uint64_t>(bytes.size()),
+                    scope, rel, static_cast<std::uint64_t>(bytes.size()), mtime_ns, ino,
                     sha256_hex_of(bytes.data(), bytes.size())
                 });
             }
@@ -2059,7 +2127,7 @@ Status capture_v1_manifest(const V1LoadPaths& paths,
         if (exists) {
             out.files.push_back(V1FileDigest{
                 svc_scope, fs::path(svc_path).filename().string(),
-                static_cast<std::uint64_t>(bytes.size()),
+                static_cast<std::uint64_t>(bytes.size()), 0, 0,
                 sha256_hex_of(bytes.data(), bytes.size())
             });
         }
@@ -2071,7 +2139,8 @@ Status capture_v1_manifest(const V1LoadPaths& paths,
 
     std::string concat;
     for (const V1FileDigest& d : out.files) {
-        concat += d.scope + "|" + d.rel_path + "|" + std::to_string(d.size) + "|" + d.sha256_hex + "\n";
+        concat += d.scope + "|" + d.rel_path + "|" + std::to_string(d.size) + "|" +
+                  std::to_string(d.mtime_ns) + "|" + std::to_string(d.ino) + "|" + d.sha256_hex + "\n";
     }
     out.combined_sha256 = sha256_hex_str(concat);
     return Status::Ok();
@@ -2090,7 +2159,29 @@ Status verify_v1_manifest(const V1LoadPaths& paths,
     return Status::Ok();
 }
 
+Status stat_v1_regular_nofollow(const std::string& path,
+                                bool& exists,
+                                std::uint64_t& size_out,
+                                std::int64_t& mtime_ns_out,
+                                std::uint64_t& ino_out,
+                                std::string& sha256_hex_out) {
+    std::vector<std::uint8_t> bytes;
+    Status st = read_regular_nofollow_stat(path, bytes, exists, mtime_ns_out, ino_out);
+    if (!st.ok()) return st;
+    size_out = static_cast<std::uint64_t>(bytes.size());
+    sha256_hex_out = exists ? sha256_hex_of(bytes.data(), bytes.size()) : std::string{};
+    return Status::Ok();
+}
+
+Status check_v1_flock_not_busy(const std::string& lock_target) {
+    return check_flock_not_busy(lock_target);
+}
+
 Status load_v1_world(const V1LoadPaths& paths, V1World& out) {
+    return load_v1_world_quiesced(paths, out, /*quiesce_locks_held=*/false);
+}
+
+Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quiesce_locks_held) {
     out = V1World{};
     out.host = paths.host;
     out.home_dir = paths.home_dir;
@@ -2105,8 +2196,12 @@ Status load_v1_world(const V1LoadPaths& paths, V1World& out) {
         if (!st.ok()) return st;
         st = check_flock_not_busy(paths.v1_server_dir + "/supervise");
         if (!st.ok()) return st;
+        if (!quiesce_locks_held) {
+            st = check_flock_not_busy(paths.v1_server_dir + "/.cutover.lock");
+            if (!st.ok()) return st;
+        }
     }
-    if (!paths.v1_client_dir.empty()) {
+    if (!paths.v1_client_dir.empty() && !quiesce_locks_held) {
         st = check_flock_not_busy(paths.v1_client_dir + "/kept-drafts.lock");
         if (!st.ok()) return st;
         st = check_flock_not_busy(paths.v1_client_dir + "/composers.lock");
@@ -2351,22 +2446,28 @@ Status load_v1_world(const V1LoadPaths& paths, V1World& out) {
     // 4. Service supervision units (launchd / systemd + macOS client overlay login item)
     out.services.host = paths.host;
     if (!paths.server_service_unit_path.empty()) {
+        std::vector<std::uint8_t> raw;
         bool exists = false;
-        st = read_text_nofollow(paths.server_service_unit_path, out.services.server_unit_bytes, exists);
+        st = read_regular_nofollow_stat(paths.server_service_unit_path, raw, exists,
+                                        out.services.server_unit_mtime_ns, out.services.server_unit_ino);
         if (!st.ok()) return st;
         if (exists) {
             out.services.server_unit_present = true;
             out.services.server_unit_path = paths.server_service_unit_path;
+            out.services.server_unit_bytes.assign(reinterpret_cast<const char*>(raw.data()), raw.size());
             out.services.server_unit_sha256 = sha256_hex_str(out.services.server_unit_bytes);
         }
     }
     if (!paths.macos_client_plist_path.empty()) {
+        std::vector<std::uint8_t> raw;
         bool exists = false;
-        st = read_text_nofollow(paths.macos_client_plist_path, out.services.macos_client_plist_bytes, exists);
+        st = read_regular_nofollow_stat(paths.macos_client_plist_path, raw, exists,
+                                        out.services.macos_client_plist_mtime_ns, out.services.macos_client_plist_ino);
         if (!st.ok()) return st;
         if (exists) {
             out.services.macos_client_plist_present = true;
             out.services.macos_client_plist_path = paths.macos_client_plist_path;
+            out.services.macos_client_plist_bytes.assign(reinterpret_cast<const char*>(raw.data()), raw.size());
             out.services.macos_client_plist_sha256 = sha256_hex_str(out.services.macos_client_plist_bytes);
         }
     }

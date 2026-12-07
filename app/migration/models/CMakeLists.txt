@@ -34,12 +34,14 @@ endfunction()
 app_migration_tlc(app_migration_tlc_model V1ToV2Handover V1ToV2Handover.cfg pass)
 app_migration_tlc(app_migration_tlc_faulted V1ToV2Handover V1ToV2HandoverFaulted.cfg invariant PROPERTY NoSplitBrainWrites)
 app_migration_tlc(app_migration_tlc_mutate_v1 V1ToV2Handover witnesses/WMigMutateV1InPlace.cfg invariant PROPERTY V1ByteIdenticalPreserved)
+app_migration_tlc(app_migration_tlc_late_v1_mutation V1ToV2Handover witnesses/WMigLateV1Mutation.cfg invariant PROPERTY V1ByteIdenticalPreserved)
 app_migration_tlc(app_migration_tlc_skip_quiesce V1ToV2Handover witnesses/WMigSkipQuiesce.cfg invariant PROPERTY SnapshotQuiesced)
 app_migration_tlc(app_migration_tlc_incomplete V1ToV2Handover witnesses/WMigIncompleteImport.cfg invariant PROPERTY ZeroDataLossOnCommit)
 app_migration_tlc(app_migration_tlc_unhealthy V1ToV2Handover witnesses/WMigPromoteUnhealthy.cfg invariant PROPERTY HealthGateEnforced)
 app_migration_tlc(app_migration_tlc_split_brain V1ToV2Handover witnesses/WMigSplitBrainWrite.cfg invariant PROPERTY NoSplitBrainWrites)
 app_migration_tlc(app_migration_tlc_drop_rollback V1ToV2Handover witnesses/WMigDropRollback.cfg invariant PROPERTY FailSafeRollbackOrRescue)
 app_migration_tlc(app_migration_tlc_strand_service V1ToV2Handover witnesses/WMigServiceStranded.cfg invariant PROPERTY ServiceUnitConsistent)
+app_migration_tlc(app_migration_tlc_early_unit_swap V1ToV2Handover witnesses/WMigEarlyUnitSwap.cfg invariant PROPERTY ServiceUnitConsistent)
 
 foreach(seed 1 2 3)
     app_migration_tlc(app_migration_tlc_trace_${seed} V1ToV2HandoverTrace V1ToV2HandoverTrace.cfg pass
@@ -50,3 +52,5 @@ app_migration_tlc(app_migration_tlc_trace_faulty_incomplete V1ToV2HandoverTrace 
                   WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED 1 STEPS 60 FAULTY incomplete)
 app_migration_tlc(app_migration_tlc_trace_faulty_unhealthy V1ToV2HandoverTrace V1ToV2HandoverTrace.cfg deadlock
                   WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED 1 STEPS 60 FAULTY unhealthy)
+app_migration_tlc(app_migration_tlc_trace_faulty_early_swap V1ToV2HandoverTrace V1ToV2HandoverTrace.cfg invariant PROPERTY Matches
+                  WALK app_migration_walk DATA V1ToV2HandoverTraceData SEED 1 STEPS 60 FAULTY early_swap)

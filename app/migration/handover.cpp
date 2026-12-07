@@ -18,6 +18,19 @@
 #include <map>
 #include <memory>
 
+#if !defined(_WIN32)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace nexus::app::migration {
 
 namespace fs = std::filesystem;
@@ -370,12 +383,9 @@ Status stage_all_into_a2_store(const V1World& world,
     // 1. Accounts & AIs + A4 Unix User seat allocation + credentials.json
     for (const V1Account& acc : world.registry.accounts) {
         AdditiveRecordBuilder b(v10);
-        b.add_str(acc.name)
-         .add_str(acc.provider)
+        b.add_str(acc.name).add_str(acc.provider)
          .add_str(acc.billing == V1Billing::Api ? "api" : "subscription")
-         .add_str(acc.label)
-         .add_u64(acc.sign_in_on_use ? 1u : 0u)
-         .add_str(acc.email);
+         .add_str(acc.label).add_u64(acc.sign_in_on_use ? 1u : 0u).add_str(acc.email);
         Status st = put_rec("account", acc.name, b);
         if (!st.ok()) return st;
         ++counts.accounts;
@@ -386,13 +396,9 @@ Status stage_all_into_a2_store(const V1World& world,
         const V1Ai& ai = world.registry.ais[i];
         const bool is_admin_seat = (i == 0 && ai.admin) || (i == 0 && world.registry.ais.size() == 1 && ai.admin);
         AdditiveRecordBuilder b(v10);
-        b.add_str(ai.name)
-         .add_str(ai.preferred)
-         .add_u64(ai.limit ? 1u : 0u)
-         .add_u64(ai.admin ? 1u : 0u)
-         .add_u64(ai.retire_at_idle ? 1u : 0u)
-         .add_str(ai.memory_dir)
-         .add_u64(ai.memory_on.has_value() ? (*ai.memory_on ? 2u : 1u) : 0u)
+        b.add_str(ai.name).add_str(ai.preferred)
+         .add_u64(ai.limit ? 1u : 0u).add_u64(ai.admin ? 1u : 0u).add_u64(ai.retire_at_idle ? 1u : 0u)
+         .add_str(ai.memory_dir).add_u64(ai.memory_on.has_value() ? (*ai.memory_on ? 2u : 1u) : 0u)
          .add_str(ai.cairns_dir)
          .add_u64(ai.max_subagents.value_or(world.registry.max_subagents_default.value_or(32u)))
          .add_u64(static_cast<std::uint64_t>(ai.accounts.size()));
@@ -408,11 +414,7 @@ Status stage_all_into_a2_store(const V1World& world,
         AdditiveRecordBuilder ub(v10);
         const std::string unix_slug = is_admin_seat ? "owner-admin" : to_unix_ai_slug(ai.name);
         const std::uint64_t uid = is_admin_seat ? 0u : next_hidden_uid++;
-        ub.add_str(ai.name)
-          .add_str(unix_slug)
-          .add_u64(is_admin_seat ? 1u : 0u)
-          .add_u64(uid)
-          .add_u64(450u); // nexus-ai shared group
+        ub.add_str(ai.name).add_str(unix_slug).add_u64(is_admin_seat ? 1u : 0u).add_u64(uid).add_u64(450u);
         st = put_rec("ai.user_seat", ai.name, ub);
         if (!st.ok()) return st;
         ++counts.ais;
@@ -439,8 +441,7 @@ Status stage_all_into_a2_store(const V1World& world,
     // 2. Server settings, drivers, credits, house
     {
         AdditiveRecordBuilder sb(v10);
-        sb.add_str(world.server_settings.machine)
-          .add_str(world.server_settings.claude_path)
+        sb.add_str(world.server_settings.machine).add_str(world.server_settings.claude_path)
           .add_str(world.server_settings.bus_launcher)
           .add_u64(world.server_settings.prefixed_bus_names ? 1u : 0u)
           .add_u64(world.server_settings.asked_every_days)
@@ -494,18 +495,10 @@ Status stage_all_into_a2_store(const V1World& world,
         const auto exact_v1_frame = encode_v1_snapshot_payload(single);
 
         AdditiveRecordBuilder sb(v10);
-        sb.add_u64(sid)
-          .add_str(s.info.ai_name)
-          .add_str(s.info.harness)
-          .add_str(s.info.account)
-          .add_str(s.info.model)
-          .add_str(s.info.effort)
-          .add_str(s.info.instance)
-          .add_u64(s.info.closed ? 1u : 0u)
-          .add_u64(s.info.archived ? 1u : 0u)
-          .add_u64(s.info.archived_ms)
-          .add_str(s.info.name)
-          .add_str(s.info.goal)
+        sb.add_u64(sid).add_str(s.info.ai_name).add_str(s.info.harness).add_str(s.info.account)
+          .add_str(s.info.model).add_str(s.info.effort).add_str(s.info.instance)
+          .add_u64(s.info.closed ? 1u : 0u).add_u64(s.info.archived ? 1u : 0u).add_u64(s.info.archived_ms)
+          .add_str(s.info.name).add_str(s.info.goal)
           .add_u64(static_cast<std::uint64_t>(s.transcript.size()))
           .add_u64(static_cast<std::uint64_t>(s.queue.size()))
           .add_bytes(ByteSpan(exact_v1_frame.data(), exact_v1_frame.size()));
@@ -520,14 +513,8 @@ Status stage_all_into_a2_store(const V1World& world,
 
     for (const V1Ownership& own : world.store.ownerships) {
         AdditiveRecordBuilder ob(v10);
-        ob.add_str(own.ai_name)
-          .add_str(own.id)
-          .add_str(own.what)
-          .add_str(own.how_to_stop)
-          .add_u64(own.since_ms)
-          .add_u64(own.until_ms)
-          .add_u64(own.session)
-          .add_u64(own.active ? 1u : 0u);
+        ob.add_str(own.ai_name).add_str(own.id).add_str(own.what).add_str(own.how_to_stop)
+          .add_u64(own.since_ms).add_u64(own.until_ms).add_u64(own.session).add_u64(own.active ? 1u : 0u);
         Status st = put_rec("ledger.own", own.ai_name + "/" + own.id, ob);
         if (!st.ok()) return st;
         if (own.active) ++counts.active_ownerships;
@@ -807,16 +794,415 @@ Status stage_secrets_into_a3_vault(const V1World& world,
 
 } // namespace
 
+namespace {
+
+struct ServiceCommand {
+    std::vector<std::string> argv;
+    bool ignore_stop_error = false;
+};
+
+std::string format_argv_line(const std::vector<std::string>& argv) {
+    std::string out;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        if (i > 0) out.push_back(' ');
+        out += argv[i];
+    }
+    return out;
+}
+
+std::string resolve_systemctl_bin(const std::string& configured) {
+    if (!configured.empty()) return configured;
+    std::error_code ec;
+    return fs::exists("/usr/bin/systemctl", ec) ? "/usr/bin/systemctl" : "/bin/systemctl";
+}
+
+std::string resolve_launchd_domain(const std::string& configured) {
+    if (!configured.empty()) return configured;
+#if !defined(_WIN32)
+    return "gui/" + std::to_string(static_cast<unsigned long>(::geteuid()));
+#else
+    return "gui/0";
+#endif
+}
+
+std::vector<ServiceCommand> build_service_commands(const HandoverOptions& opts,
+                                                   const std::string& launchctl_bin,
+                                                   const std::string& systemctl_bin,
+                                                   const std::string& domain,
+                                                   bool activating_v2) {
+    std::vector<ServiceCommand> cmds;
+    if (opts.v1.host == HostKind::MacOs) {
+        if (!opts.v1.server_service_unit_path.empty()) {
+            const char* stop_lbl = activating_v2
+                ? "/com.robotgamedevelopers.nexus-server"
+                : "/com.robotgamedevelopers.nexus-core";
+            cmds.push_back({{launchctl_bin, "bootout", domain + stop_lbl}, true});
+            cmds.push_back({{launchctl_bin, "bootstrap", domain, opts.v1.server_service_unit_path}, false});
+        }
+        if (!opts.v1.macos_client_plist_path.empty()) {
+            cmds.push_back({{launchctl_bin, "bootout", domain + "/com.robotgamedevelopers.nexus-client"}, true});
+            cmds.push_back({{launchctl_bin, "bootstrap", domain, opts.v1.macos_client_plist_path}, false});
+        }
+    } else if (!opts.v1.server_service_unit_path.empty()) {
+        std::string unit = fs::path(opts.v1.server_service_unit_path).filename().string();
+        if (unit.empty()) unit = "nexus-server.service";
+        cmds.push_back({{systemctl_bin, "--user", "stop", unit}, true});
+        cmds.push_back({{systemctl_bin, "--user", "daemon-reload"}, false});
+        cmds.push_back({{systemctl_bin, "--user", "start", unit}, false});
+    }
+    return cmds;
+}
+
+Status run_posix_service_commands(const std::vector<ServiceCommand>& cmds,
+                                  std::vector<std::string>& actions_out) {
+    for (const ServiceCommand& cmd : cmds) {
+        const std::string formatted = format_argv_line(cmd.argv);
+        actions_out.push_back(formatted);
+        nexus::core::platform::Handle parent_end, child_end;
+        auto pst = nexus::core::platform::local_pair(parent_end, child_end);
+        if (!pst.ok()) return Status::IoError("service local_pair failed: " + pst.what);
+
+        nexus::core::platform::SpawnOptions sopts;
+        sopts.argv = cmd.argv;
+        sopts.handles = {{1, child_end.get()}, {2, child_end.get()}};
+        nexus::core::platform::Process proc;
+        auto sp = nexus::core::platform::Process::spawn(sopts, proc);
+        child_end.reset();
+        if (!sp.ok()) return Status::IoError("service spawn failed (" + formatted + "): " + sp.what);
+
+        std::string output;
+        char buf[1024];
+        for (;;) {
+            std::size_t got = 0;
+            if (!nexus::core::platform::read_some(parent_end, buf, sizeof(buf), got).ok() || got == 0) break;
+            if (output.size() < 4096) output.append(buf, std::min<std::size_t>(got, 4096 - output.size()));
+        }
+        parent_end.reset();
+
+        nexus::core::platform::ExitStatus exit_st{};
+        auto wst = proc.wait(exit_st);
+        if (!wst.ok()) return Status::IoError("service wait failed (" + formatted + "): " + wst.what);
+        if (exit_st.signaled) {
+            return Status::IoError("service command killed by signal " + std::to_string(exit_st.code) + " (" + formatted + ")");
+        }
+        if (exit_st.code != 0 && !cmd.ignore_stop_error) {
+            return Status::IoError("service command exited " + std::to_string(exit_st.code) +
+                                   " (" + formatted + ")" + (output.empty() ? "" : ": " + output));
+        }
+    }
+    return Status::Ok();
+}
+
+Status verify_v1_data_scopes_unchanged(const V1LoadPaths& paths,
+                                       const V1Registry& reg,
+                                       const V1ChecksumManifest& baseline) {
+    V1LoadPaths data_only = paths;
+    data_only.server_service_unit_path.clear();
+    data_only.macos_client_plist_path.clear();
+    V1ChecksumManifest data_now;
+    Status cst = capture_v1_manifest(data_only, &reg, data_now);
+    if (!cst.ok()) return cst;
+
+    std::vector<V1FileDigest> expected_data;
+    for (const V1FileDigest& d : baseline.files) {
+        if (d.scope.rfind("service:", 0) != 0) expected_data.push_back(d);
+    }
+    if (data_now.files != expected_data) {
+        return Status::ConcurrentV1Mutation("v1 file digest/mtime_ns/size/ino changed during cutover");
+    }
+    return Status::Ok();
+}
+
+Status verify_v1_tree_and_live_units_unchanged(const V1LoadPaths& paths,
+                                               const V1World& world,
+                                               const V1ChecksumManifest& baseline) {
+    Status dst = verify_v1_data_scopes_unchanged(paths, world.registry, baseline);
+    if (!dst.ok()) return dst;
+
+    auto chk = [](const std::string& p, bool was_present, const std::string& exp_sha,
+                  std::uint64_t exp_sz, std::int64_t exp_mtime, std::uint64_t exp_ino) -> Status {
+        if (p.empty()) return Status::Ok();
+        bool exists = false;
+        std::uint64_t sz = 0, ino = 0;
+        std::int64_t mtime = 0;
+        std::string sha;
+        Status st = stat_v1_regular_nofollow(p, exists, sz, mtime, ino, sha);
+        if (!st.ok()) return st;
+        if (exists != was_present || (exists && (sz != exp_sz || mtime != exp_mtime || ino != exp_ino || sha != exp_sha))) {
+            return Status::ConcurrentV1Mutation("live service unit mutated on disk at " + p);
+        }
+        return Status::Ok();
+    };
+    Status ust = chk(paths.server_service_unit_path, world.services.server_unit_present,
+                     world.services.server_unit_sha256, world.services.server_unit_bytes.size(),
+                     world.services.server_unit_mtime_ns, world.services.server_unit_ino);
+    if (!ust.ok()) return ust;
+    return chk(paths.macos_client_plist_path, world.services.macos_client_plist_present,
+               world.services.macos_client_plist_sha256, world.services.macos_client_plist_bytes.size(),
+               world.services.macos_client_plist_mtime_ns, world.services.macos_client_plist_ino);
+}
+
+Status verify_v2_stores_equivalence(const V1World& expected, const HandoverOptions& opts) {
+    using nexus::app::store::AdditiveRecordView;
+    using nexus::app::store::ByteSpan;
+    using nexus::app::store::SchemaVersion;
+
+    auto disk_fs = nexus::app::store::make_os_fs();
+    nexus::app::store::OpenOptions store_opts;
+    store_opts.read_only = true;
+    store_opts.create_if_missing = false;
+    std::unique_ptr<nexus::app::store::Store> store;
+    auto ost = nexus::app::store::Store::open(*disk_fs, opts.v2_root_dir + "/store", store_opts, store);
+    if (!ost.is_ok()) return Status::Corrupt("A2 Store::open failed: " + ost.message());
+    if (store->list("account").size() != expected.registry.accounts.size()) return Status::Corrupt("account count mismatch");
+    if (store->list("ai").size() != expected.registry.ais.size() ||
+        store->list("ai.user_seat").size() != expected.registry.ais.size()) return Status::Corrupt("AI / A4 seat mismatch");
+    if (store->list("session").size() != expected.store.sessions.size()) return Status::Corrupt("session count mismatch");
+
+    for (const auto& [sid, exp_sess] : expected.store.sessions) {
+        auto rec = store->get("session", std::to_string(sid));
+        if (!rec) return Status::Corrupt("missing session " + std::to_string(sid));
+        SchemaVersion sv;
+        AdditiveRecordView view;
+        if (!AdditiveRecordView::parse(ByteSpan(rec->value.data(), rec->value.size()), sv, view).is_ok())
+            return Status::Corrupt("corrupt AdditiveRecord for session " + std::to_string(sid));
+        const auto raw_frame = view.bytes(14);
+        if (!raw_frame) return Status::Corrupt("missing session raw frame");
+        V1StoreState decoded;
+        if (!parse_v1_store_bytes(encode_v1_snapshot_file(1, *raw_frame), true, {}, false, decoded).ok() ||
+            decoded.sessions.count(sid) == 0 || !(decoded.sessions.at(sid) == exp_sess))
+            return Status::Corrupt("session " + std::to_string(sid) + " deep field mismatch");
+    }
+    if (store->list("ledger.own").size() != expected.store.ownerships.size()) return Status::Corrupt("own-* ledger mismatch");
+    if (store->list("sync.applied").size() != expected.store.client_counters.size()) return Status::Corrupt("sync counter mismatch");
+    if (store->list("account.credits").size() != expected.credits.size()) return Status::Corrupt("credits book mismatch");
+    if (expected.sprint.present &&
+        (store->list("sprint", "sprint/stream/").size() != expected.sprint.streams.size() ||
+         store->list("sprint", "sprint/card/").size() != expected.sprint.cards.size()))
+        return Status::Corrupt("S7 sprint stream/card mismatch");
+    if (expected.client.present) {
+        if (store->list("client.kept_draft").size() != expected.client.kept_drafts.size() ||
+            store->list("client.composer").size() != expected.client.composers.size())
+            return Status::Corrupt("macOS client kept-drafts/composers mismatch");
+        if (expected.client.ui_layer_present && !store->get("client.ui_layer", "overrides").has_value())
+            return Status::Corrupt("missing client.ui_layer overrides");
+    }
+    {
+        A2BusStoreBackend bus_backend(*store);
+        nexus::app::bus::ManualClock clock(opts.v1.now_ms);
+        nexus::app::bus::BuiltinSecretScanner scanner;
+        nexus::app::bus::NullWakeSink sink;
+        nexus::app::bus::BusEngine bus(bus_backend, clock, scanner, sink);
+        const auto bsnap = bus.snapshot();
+        if (bsnap.wakes.size() != expected.notes.wakes.size() || bsnap.board.size() != expected.notes.board.size())
+            return Status::Corrupt("A9 BusEngine wakes/board mismatch");
+        for (const V1BoardNote& b : expected.notes.board) {
+            for (const V1NoteFile& nf : b.files) {
+                std::string disk_blob;
+                if (!nexus::core::platform::read_file(opts.v2_root_dir + "/blobs/" + b.id + "/" + nf.name,
+                                                      16 * 1024 * 1024, disk_blob).ok() ||
+                    sha256_hex_str(disk_blob) != nf.sha256_hex)
+                    return Status::Corrupt("board attachment SHA-256 mismatch for " + b.id + "/" + nf.name);
+            }
+        }
+    }
+    (void)store->close();
+
+    if (!expected.secrets.empty()) {
+        nexus::app::vault::VaultStore vault(opts.v2_root_dir + "/vault");
+        if (!vault.load().ok()) return Status::Corrupt("A3 VaultStore::load failed");
+        for (const V1SecretFile& sec : expected.secrets) {
+            const std::string seat = resolve_seat_for_account(expected.registry, sec.account);
+            const std::string key_name = canonical_vault_secret_name(sec.account, sec.what);
+            nexus::app::vault::PqIdentity id;
+            if (!vault.load_local_identity(seat, id).ok()) return Status::Corrupt("missing PQ identity for " + seat);
+            nexus::app::vault::SecretBytes plain;
+            if (!vault.unwrap_secret(seat == "server" ? "server" : seat, seat, key_name, id, plain).ok())
+                return Status::Corrupt("failed to unwrap PQ secret " + key_name);
+            if (plain.size() != sec.value.size() || std::memcmp(plain.data(), sec.value.data(), sec.value.size()) != 0)
+                return Status::Corrupt("decrypted PQ secret byte mismatch for " + key_name);
+        }
+    }
+    return Status::Ok();
+}
+
+} // namespace
+
+AdvisoryFileLock::AdvisoryFileLock(AdvisoryFileLock&& other) noexcept
+    : handle_(other.handle_), path_(std::move(other.path_)) { other.handle_ = -1; }
+
+AdvisoryFileLock& AdvisoryFileLock::operator=(AdvisoryFileLock&& other) noexcept {
+    if (this != &other) {
+        release();
+        handle_ = other.handle_;
+        path_ = std::move(other.path_);
+        other.handle_ = -1;
+    }
+    return *this;
+}
+
+AdvisoryFileLock::~AdvisoryFileLock() { release(); }
+
+Status AdvisoryFileLock::try_acquire_exclusive(const std::string& path, AdvisoryFileLock& out) {
+    out.release();
+    if (path.empty()) return Status::Refused("empty advisory lock path");
+    std::error_code ec;
+    const auto lst = fs::symlink_status(path, ec);
+    if (!ec && fs::exists(lst) && fs::is_symlink(lst))
+        return Status::Refused("refusing symlink advisory lock target: " + path);
+#if !defined(_WIN32)
+    int flags = O_RDWR | O_CREAT | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const int fd = ::open(path.c_str(), flags, 0600);
+    if (fd < 0) {
+#ifdef ELOOP
+        if (errno == ELOOP) return Status::Refused("refusing symlink advisory lock target: " + path);
+#endif
+        return Status::IoError("open failed for advisory lock " + path);
+    }
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return Status::Refused("advisory lock target is not a regular file: " + path);
+    }
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        const int e = errno;
+        ::close(fd);
+        if (e == EWOULDBLOCK || e == EAGAIN)
+            return Status::Busy("v1 advisory lock held exclusively: " + path);
+        return Status::IoError("flock(LOCK_EX|LOCK_NB) failed at " + path);
+    }
+    out.handle_ = static_cast<std::intptr_t>(fd);
+    out.path_ = path;
+    return Status::Ok();
+#else
+    SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
+    HANDLE h = ::CreateFileW(fs::path(path).wstring().c_str(), GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, OPEN_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return Status::IoError("CreateFileW failed for " + path);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        ::CloseHandle(h);
+        return Status::Refused("advisory lock target is reparse point or directory: " + path);
+    }
+    OVERLAPPED ov{};
+    if (!::LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD, &ov)) {
+        const DWORD err = ::GetLastError();
+        ::CloseHandle(h);
+        return (err == ERROR_LOCK_VIOLATION) ? Status::Busy("v1 LockFileEx held: " + path)
+                                             : Status::IoError("LockFileEx failed at " + path);
+    }
+    out.handle_ = reinterpret_cast<std::intptr_t>(h);
+    out.path_ = path;
+    return Status::Ok();
+#endif
+}
+
+void AdvisoryFileLock::release() noexcept {
+    if (handle_ == -1) return;
+#if !defined(_WIN32)
+    const int fd = static_cast<int>(handle_);
+    (void)::flock(fd, LOCK_UN);
+    ::close(fd);
+#else
+    HANDLE h = reinterpret_cast<HANDLE>(handle_);
+    OVERLAPPED ov{};
+    (void)::UnlockFileEx(h, 0, MAXDWORD, MAXDWORD, &ov);
+    ::CloseHandle(h);
+#endif
+    handle_ = -1;
+    path_.clear();
+}
+
+DryRunServiceController::DryRunServiceController(std::string launchd_domain)
+    : launchd_domain_(std::move(launchd_domain)) {}
+
+Status DryRunServiceController::activate_v2(const HandoverOptions& opts, std::vector<std::string>& actions_out) {
+    ++activate_calls_;
+    for (const auto& c : build_service_commands(opts, "launchctl", "systemctl", launchd_domain_, true))
+        actions_out.push_back(format_argv_line(c.argv));
+    return Status::Ok();
+}
+
+Status DryRunServiceController::restore_v1(const HandoverOptions& opts, std::vector<std::string>& actions_out) {
+    ++restore_calls_;
+    for (const auto& c : build_service_commands(opts, "launchctl", "systemctl", launchd_domain_, false))
+        actions_out.push_back(format_argv_line(c.argv));
+    return Status::Ok();
+}
+
+PosixSubprocessServiceController::PosixSubprocessServiceController() = default;
+PosixSubprocessServiceController::PosixSubprocessServiceController(Config cfg) : cfg_(std::move(cfg)) {}
+
+Status PosixSubprocessServiceController::activate_v2(const HandoverOptions& opts, std::vector<std::string>& actions_out) {
+    return run_posix_service_commands(
+        build_service_commands(opts, cfg_.launchctl_executable, resolve_systemctl_bin(cfg_.systemctl_executable),
+                               resolve_launchd_domain(cfg_.launchd_domain), true),
+        actions_out);
+}
+
+Status PosixSubprocessServiceController::restore_v1(const HandoverOptions& opts, std::vector<std::string>& actions_out) {
+    return run_posix_service_commands(
+        build_service_commands(opts, cfg_.launchctl_executable, resolve_systemctl_bin(cfg_.systemctl_executable),
+                               resolve_launchd_domain(cfg_.launchd_domain), false),
+        actions_out);
+}
+
 HandoverEngine::HandoverEngine(HandoverObserver* observer) : observer_(observer) {}
+HandoverEngine::~HandoverEngine() { release_quiesce_locks(); }
 
 void HandoverEngine::emit(std::string_view op, std::string_view domain) {
     if (observer_ != nullptr) observer_->on_step(op, domain);
 }
 
+Status HandoverEngine::acquire_quiesce_locks(const V1LoadPaths& paths) {
+    release_quiesce_locks();
+    std::error_code ec;
+    if (!paths.v1_server_dir.empty()) {
+        const auto sst = fs::symlink_status(paths.v1_server_dir, ec);
+        if (!ec && fs::exists(sst)) {
+            if (fs::is_symlink(sst) || !fs::is_directory(sst))
+                return Status::Refused("refusing symlink or non-directory v1_server_dir: " + paths.v1_server_dir);
+            for (const char* sub : {"/store", "/supervise"}) {
+                Status bst = check_v1_flock_not_busy(paths.v1_server_dir + sub);
+                if (!bst.ok()) return bst;
+            }
+            AdvisoryFileLock srv_lock;
+            Status lst = AdvisoryFileLock::try_acquire_exclusive(paths.v1_server_dir + "/.cutover.lock", srv_lock);
+            if (!lst.ok()) return lst;
+            quiesce_locks_.push_back(std::move(srv_lock));
+        }
+    }
+    if (!paths.v1_client_dir.empty()) {
+        const auto cst = fs::symlink_status(paths.v1_client_dir, ec);
+        if (!ec && fs::exists(cst)) {
+            if (fs::is_symlink(cst) || !fs::is_directory(cst)) {
+                release_quiesce_locks();
+                return Status::Refused("refusing symlink or non-directory v1_client_dir: " + paths.v1_client_dir);
+            }
+            for (const char* lname : {"/kept-drafts.lock", "/composers.lock"}) {
+                AdvisoryFileLock cli_lock;
+                Status lst = AdvisoryFileLock::try_acquire_exclusive(paths.v1_client_dir + lname, cli_lock);
+                if (!lst.ok()) {
+                    release_quiesce_locks();
+                    return lst;
+                }
+                quiesce_locks_.push_back(std::move(cli_lock));
+            }
+        }
+    }
+    return Status::Ok();
+}
+
+void HandoverEngine::release_quiesce_locks() noexcept { quiesce_locks_.clear(); }
+
 HandoverReport HandoverEngine::dry_run(const HandoverOptions& opts) {
     HandoverReport rep;
     rep.dry_run = true;
-
     phase_ = HandoverPhase::DryRunOk;
     emit("dry_run_begin");
 
@@ -832,7 +1218,6 @@ HandoverReport HandoverEngine::dry_run(const HandoverOptions& opts) {
     }
     rep.v1_baseline_sha256 = world.baseline_manifest.combined_sha256;
 
-    // Simulate full A2 + A9 import strictly in MemFs (zero disk touches).
     nexus::app::store::MemFs mem_fs;
     nexus::app::store::OpenOptions store_opts;
     std::unique_ptr<nexus::app::store::Store> mem_store;
@@ -853,16 +1238,13 @@ HandoverReport HandoverEngine::dry_run(const HandoverOptions& opts) {
         nexus::app::bus::NullWakeSink sink;
         nexus::app::bus::BusEngine bus(bus_backend, clock, scanner, sink);
         const auto snap = bus.snapshot();
-        if (snap.wakes.size() != world.notes.wakes.size() ||
-            snap.board.size() != world.notes.board.size()) {
+        if (snap.wakes.size() != world.notes.wakes.size() || snap.board.size() != world.notes.board.size())
             rep.status = Status::Corrupt("dry-run A9 BusEngine state count mismatch");
-        }
     }
 
-    // Prove zero disk bytes were changed in v1.
     Status vst = verify_v1_manifest(opts.v1, &world.registry, world.baseline_manifest);
     rep.v1_byte_identical = vst.ok();
-    if (!vst.ok() && rep.status.ok()) rep.status = vst;
+    if (!vst.ok() && rep.status.ok()) rep.status = Status::ConcurrentV1Mutation(vst.message);
 
     phase_ = HandoverPhase::V1Running;
     emit("dry_run_end");
@@ -877,20 +1259,22 @@ HandoverReport HandoverEngine::dry_run(const HandoverOptions& opts) {
 Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
                                                  const V1World* world,
                                                  bool from_health_fail,
+                                                 bool force_unit_restore,
+                                                 bool v1_tree_known_dirty,
                                                  std::string_view reason,
                                                  std::vector<std::string>& service_actions,
                                                  std::string& rescue_banner_out) {
+    DryRunServiceController default_ctrl;
+    ServiceController& ctrl = opts.service_controller ? *opts.service_controller : default_ctrl;
+
     v2_fenced_ = true;
     l3_last_good_ = "v1";
     l3_probation_ = "none";
     cutover_marker_ = CutoverMarker::RolledBack;
-    if (from_health_fail) {
-        v2_shunned_ = true;
-    } else {
-        a2_committed_ = false;
-        v2_health_ = "none";
-    }
+    if (from_health_fail) v2_shunned_ = true;
+    else { a2_committed_ = false; v2_health_ = "none"; }
 
+    Status svc_restore_st = Status::Ok();
     if (!opts.v2_root_dir.empty()) {
         (void)write_durable_text(opts.v2_root_dir + "/v2.fenced", std::string(reason) + "\n");
         (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "rolled_back\n");
@@ -898,13 +1282,10 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         const std::string l3_dir = opts.v2_root_dir + "/core";
         nexus::core::record::CoreRecord rec;
         if (nexus::core::record::load(l3_dir, rec, nullptr, /*allow_missing=*/true).ok()) {
-            if (rec.probation.active) {
-                (void)nexus::core::record::rollback_probation(
-                    rec, std::string(reason), static_cast<std::int64_t>(opts.v1.now_ms));
-            } else if (from_health_fail) {
-                (void)nexus::core::record::shun_build(
-                    rec, opts.v2_build_id, std::string(reason), static_cast<std::int64_t>(opts.v1.now_ms));
-            }
+            if (rec.probation.active)
+                (void)nexus::core::record::rollback_probation(rec, std::string(reason), static_cast<std::int64_t>(opts.v1.now_ms));
+            else if (from_health_fail)
+                (void)nexus::core::record::shun_build(rec, opts.v2_build_id, std::string(reason), static_cast<std::int64_t>(opts.v1.now_ms));
             if (!opts.v1_bootable_on_rollback) {
                 rec.rescue_build = opts.v2_build_id;
                 rec.rescue_reason = std::string(reason);
@@ -912,44 +1293,38 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
             (void)nexus::core::record::save(l3_dir, rec);
         }
 
-        // Restore backed-up v1.0.38/v1.0.39 service units byte-for-byte.
         const std::string backup_dir = opts.v2_root_dir + "/service-backup";
-        if (!opts.v1.server_service_unit_path.empty()) {
-            std::string bak;
-            if (nexus::core::platform::read_file(backup_dir + "/v1-server.unit", 1024 * 1024, bak).ok()) {
-                (void)write_durable_text(opts.v1.server_service_unit_path, bak);
-                if (opts.v1.host == HostKind::MacOs) {
-                    service_actions.push_back("launchctl bootout gui/$UID/com.robotgamedevelopers.nexus-core");
-                    service_actions.push_back("launchctl bootstrap gui/$UID " + opts.v1.server_service_unit_path);
-                    service_actions.push_back("launchctl kickstart -k gui/$UID/com.robotgamedevelopers.nexus-server");
-                } else {
-                    service_actions.push_back("systemctl --user disable --now nexus-core.service");
-                    service_actions.push_back("systemctl --user daemon-reload && systemctl --user restart nexus-server.service");
+        bool any_unit_restored = false;
+        auto restore_if_changed = [&](const std::string& live_path, const std::string& bak_path) {
+            if (live_path.empty()) return;
+            std::string bak, cur;
+            if (nexus::core::platform::read_file(bak_path, 1024 * 1024, bak).ok()) {
+                if (!nexus::core::platform::read_file(live_path, 1024 * 1024, cur).ok() || cur != bak) {
+                    (void)write_durable_text(live_path, bak);
+                    any_unit_restored = true;
                 }
             }
-        }
-        if (opts.v1.host == HostKind::MacOs && !opts.v1.macos_client_plist_path.empty()) {
-            std::string cbak;
-            if (nexus::core::platform::read_file(backup_dir + "/v1-client.plist", 1024 * 1024, cbak).ok()) {
-                (void)write_durable_text(opts.v1.macos_client_plist_path, cbak);
-                service_actions.push_back("launchctl bootout gui/$UID/com.robotgamedevelopers.nexus-client");
-                service_actions.push_back("launchctl bootstrap gui/$UID " + opts.v1.macos_client_plist_path);
-                service_actions.push_back("launchctl kickstart -k gui/$UID/com.robotgamedevelopers.nexus-client");
-            }
-        }
+        };
+        restore_if_changed(opts.v1.server_service_unit_path, backup_dir + "/v1-server.unit");
+        if (opts.v1.host == HostKind::MacOs)
+            restore_if_changed(opts.v1.macos_client_plist_path, backup_dir + "/v1-client.plist");
+        if (any_unit_restored || force_unit_restore)
+            svc_restore_st = ctrl.restore_v1(opts, service_actions);
     }
 
-    bool v1_hash_ok = (v1_baseline_hash_ == 0 || v1_disk_hash_ == v1_baseline_hash_);
-    if (v1_hash_ok && !captured_manifest_.files.empty()) {
-        Status mv = verify_v1_manifest(opts.v1, world ? &world->registry : nullptr, captured_manifest_);
-        if (!mv.ok()) v1_hash_ok = false;
+    bool v1_engine_intact = (v1_baseline_hash_ == 0 || v1_disk_hash_ == v1_baseline_hash_);
+    if (v1_engine_intact && !v1_tree_known_dirty && !captured_manifest_.files.empty()) {
+        if (!verify_v1_manifest(opts.v1, world ? &world->registry : nullptr, captured_manifest_).ok())
+            v1_engine_intact = false;
     }
 
-    if (v1_bootable_ && v1_hash_ok) {
+    if (v1_bootable_ && v1_engine_intact && svc_restore_st.ok()) {
         phase_ = HandoverPhase::RolledBackToV1;
         active_engine_ = ActiveEngine::V1;
         service_owner_ = ServiceOwner::V1;
         v1_quiesced_ = false;
+        v1_concurrent_dirty_ = false;
+        release_quiesce_locks();
     } else {
         phase_ = HandoverPhase::L9Rescue;
         active_engine_ = ActiveEngine::Rescue;
@@ -957,20 +1332,30 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
         rescue_banner_out = "NEXUS L9 RESCUE [Ctrl+Alt+Shift+Esc] — v2 cutover failed (" +
                             std::string(reason) + ") and v1 fallback is unbootable; stores fenced";
     }
-    return Status::Ok();
+    return svc_restore_st;
 }
 
 HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
                                                const HealthProbeFn& health_probe) {
     HandoverReport rep;
-    v1_bootable_ = opts.v1_bootable_on_rollback;
+    auto fill_rep = [&]() {
+        rep.phase = phase_;
+        rep.active_engine = active_engine_;
+        rep.service_owner = service_owner_;
+        rep.marker = cutover_marker_;
+        rep.v2_fenced = v2_fenced_;
+    };
 
-    // Phase 1a: Quiesce v1
+    v1_bootable_ = opts.v1_bootable_on_rollback;
+    Status qst = acquire_quiesce_locks(opts.v1);
+    if (!qst.ok()) { rep.status = qst; fill_rep(); return rep; }
+
     phase_ = HandoverPhase::Quiesced;
     active_engine_ = ActiveEngine::Quiesced;
     service_owner_ = ServiceOwner::V1;
     v1_quiesced_ = true;
     v1_baseline_hash_ = 0;
+    v1_concurrent_dirty_ = false;
     imported_.clear();
     a2_committed_ = false;
     l3_probation_ = "none";
@@ -982,49 +1367,37 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     ++attempts_;
     emit("quiesce");
 
-    if (opts.v2_root_dir.empty()) {
-        (void)perform_rollback_internal(opts, nullptr, false, "empty v2_root_dir",
+    auto abort_pre = [&](const V1World* w, Status st, std::string_view why = {}) -> HandoverReport {
+        (void)perform_rollback_internal(opts, w, false, false, false,
+                                        why.empty() ? std::string_view(st.message) : why,
                                         rep.service_actions, rep.rescue_banner);
         emit("abort_pre");
-        rep.status = Status::Refused("v2_root_dir must not be empty");
-        rep.phase = phase_;
-        rep.active_engine = active_engine_;
-        rep.service_owner = service_owner_;
-        rep.marker = cutover_marker_;
-        rep.v2_fenced = v2_fenced_;
+        rep.status = std::move(st);
+        fill_rep();
         return rep;
-    }
+    };
 
-    if (opts.crash_at == CrashPoint::AfterQuiesce) {
-        (void)perform_rollback_internal(opts, nullptr, false, "simulated crash after quiesce",
-                                        rep.service_actions, rep.rescue_banner);
-        emit("abort_pre");
-        rep.status = Status::IoError("crash injected at AfterQuiesce; rolled back cleanly");
-        rep.phase = phase_;
-        rep.active_engine = active_engine_;
-        rep.service_owner = service_owner_;
-        rep.marker = cutover_marker_;
-        rep.v2_fenced = v2_fenced_;
-        return rep;
-    }
+    if (opts.v2_root_dir.empty())
+        return abort_pre(nullptr, Status::Refused("v2_root_dir must not be empty"), "empty v2_root_dir");
+    if (opts.crash_at == CrashPoint::AfterQuiesce)
+        return abort_pre(nullptr, Status::IoError("crash injected at AfterQuiesce; rolled back cleanly"),
+                         "simulated crash after quiesce");
 
-    // Load & validate all v1.0.38/v1.0.39 files read-only before mutating anything in v2.
     V1World world;
-    Status lst = load_v1_world(opts.v1, world);
-    if (!lst.ok()) {
-        (void)perform_rollback_internal(opts, nullptr, false, lst.message,
-                                        rep.service_actions, rep.rescue_banner);
-        emit("abort_pre");
-        rep.status = lst;
-        rep.phase = phase_;
-        rep.active_engine = active_engine_;
-        rep.service_owner = service_owner_;
-        rep.marker = cutover_marker_;
-        rep.v2_fenced = v2_fenced_;
-        return rep;
-    }
+    Status lst = load_v1_world_quiesced(opts.v1, world, /*quiesce_locks_held=*/true);
+    if (!lst.ok()) return abort_pre(nullptr, std::move(lst));
 
-    // Phase 1b: Capture non-destructive SHA-256 baseline manifest
+    const std::string l3_dir = opts.v2_root_dir + "/core";
+    std::string staged_v2_server_unit, staged_v2_client_plist;
+    if (!opts.v1.server_service_unit_path.empty()) {
+        const auto kind = (opts.v1.host == HostKind::MacOs)
+            ? nexus::core::boot::Service::launchd : nexus::core::boot::Service::systemd;
+        auto bst = nexus::core::boot::service_text(kind, opts.v2_boot_executable, l3_dir, staged_v2_server_unit);
+        if (!bst.ok()) return abort_pre(nullptr, Status::Refused("core::boot::service_text refused: " + bst.what), bst.what);
+    }
+    if (opts.v1.host == HostKind::MacOs && !opts.v1.macos_client_plist_path.empty())
+        staged_v2_client_plist = render_v2_macos_client_plist(opts.v2_window_executable, opts.v2_root_dir);
+
     captured_manifest_ = world.baseline_manifest;
     rep.v1_baseline_sha256 = captured_manifest_.combined_sha256;
     phase_ = HandoverPhase::Snapshotted;
@@ -1032,85 +1405,40 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     emit("snapshot");
 
     (void)write_durable_text(opts.v2_root_dir + "/v2.fenced", "staging\n");
-    (void)write_durable_text(opts.v2_root_dir + "/v1-baseline.sha256",
-                             captured_manifest_.combined_sha256 + "\n");
+    (void)write_durable_text(opts.v2_root_dir + "/v1-baseline.sha256", captured_manifest_.combined_sha256 + "\n");
+    if (opts.crash_at == CrashPoint::AfterSnapshot)
+        return abort_pre(&world, Status::IoError("crash injected at AfterSnapshot; rolled back cleanly"),
+                         "simulated crash after snapshot");
 
-    if (opts.crash_at == CrashPoint::AfterSnapshot) {
-        (void)perform_rollback_internal(opts, &world, false, "simulated crash after snapshot",
-                                        rep.service_actions, rep.rescue_banner);
-        emit("abort_pre");
-        rep.status = Status::IoError("crash injected at AfterSnapshot; rolled back cleanly");
-        rep.phase = phase_;
-        rep.active_engine = active_engine_;
-        rep.service_owner = service_owner_;
-        rep.marker = cutover_marker_;
-        rep.v2_fenced = v2_fenced_;
-        return rep;
-    }
-
-    // Phase 2a: Initialize L3 survival slots (v1 = last_good, v2 = probation) + backup v1 service units
-    const std::string l3_dir = opts.v2_root_dir + "/core";
     {
         std::error_code ec;
-        fs::remove_all(opts.v2_root_dir + "/store", ec);
-        fs::remove_all(opts.v2_root_dir + "/vault", ec);
-        fs::remove_all(opts.v2_root_dir + "/blobs", ec);
-        fs::remove_all(l3_dir, ec);
-
-        nexus::core::record::SurvivalOptions surv;
-        surv.slot_bytes = opts.l3_slot_bytes;
-        surv.ballast_bytes = opts.l3_ballast_bytes;
+        for (const char* sub : {"/store", "/vault", "/blobs", "/core"})
+            fs::remove_all(opts.v2_root_dir + sub, ec);
+        nexus::core::record::SurvivalOptions surv{opts.l3_slot_bytes, opts.l3_ballast_bytes};
         auto ist = nexus::core::record::init_survival_storage(l3_dir, surv);
-        if (!ist.ok()) {
-            (void)perform_rollback_internal(opts, &world, false, "L3 init failed: " + ist.what,
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = Status::IoError("L3 init_survival_storage failed: " + ist.what);
-            rep.phase = phase_;
-            return rep;
-        }
+        if (!ist.ok()) return abort_pre(&world, Status::IoError("L3 init_survival_storage failed: " + ist.what));
+
         nexus::core::record::CoreRecord rec;
-        nexus::core::record::BuildInfo b_v1{opts.v1_build_id, opts.v1.v1_server_dir, 1, 0, 1, 1};
-        nexus::core::record::BuildInfo b_v2{opts.v2_build_id, opts.v2_boot_executable, 1, 0, 2, 1};
-        (void)nexus::core::record::set_last_good(rec, b_v1);
+        (void)nexus::core::record::set_last_good(rec, {opts.v1_build_id, opts.v1.v1_server_dir, 1, 0, 1, 1});
         (void)nexus::core::record::begin_probation(
-            rec, b_v2, static_cast<std::int64_t>(opts.v1.now_ms),
-            static_cast<std::int64_t>(opts.v1.now_ms + 120000));
+            rec, {opts.v2_build_id, opts.v2_boot_executable, 1, 0, 2, 1},
+            static_cast<std::int64_t>(opts.v1.now_ms), static_cast<std::int64_t>(opts.v1.now_ms + 120000));
         auto sst = nexus::core::record::save(l3_dir, rec);
-        if (!sst.ok()) {
-            (void)perform_rollback_internal(opts, &world, false, "L3 save failed: " + sst.what,
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = Status::IoError("L3 save failed: " + sst.what);
-            rep.phase = phase_;
-            return rep;
-        }
+        if (!sst.ok()) return abort_pre(&world, Status::IoError("L3 save failed: " + sst.what));
     }
 
     if (world.services.server_unit_present) {
-        Status bst = write_durable_text(opts.v2_root_dir + "/service-backup/v1-server.unit",
-                                        world.services.server_unit_bytes);
-        if (!bst.ok()) {
-            (void)perform_rollback_internal(opts, &world, false, bst.message,
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = bst;
-            rep.phase = phase_;
-            return rep;
-        }
+        Status bst = write_durable_text(opts.v2_root_dir + "/service-backup/v1-server.unit", world.services.server_unit_bytes);
+        if (!bst.ok()) return abort_pre(&world, std::move(bst));
     }
     if (world.services.macos_client_plist_present) {
-        Status bst = write_durable_text(opts.v2_root_dir + "/service-backup/v1-client.plist",
-                                        world.services.macos_client_plist_bytes);
-        if (!bst.ok()) {
-            (void)perform_rollback_internal(opts, &world, false, bst.message,
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = bst;
-            rep.phase = phase_;
-            return rep;
-        }
+        Status bst = write_durable_text(opts.v2_root_dir + "/service-backup/v1-client.plist", world.services.macos_client_plist_bytes);
+        if (!bst.ok()) return abort_pre(&world, std::move(bst));
     }
+    if (!staged_v2_server_unit.empty())
+        (void)write_durable_text(opts.v2_root_dir + "/service-staged/v2-server.unit", staged_v2_server_unit);
+    if (!staged_v2_client_plist.empty())
+        (void)write_durable_text(opts.v2_root_dir + "/service-staged/v2-client.plist", staged_v2_client_plist);
 
     phase_ = HandoverPhase::Importing;
     l3_probation_ = "v2";
@@ -1118,23 +1446,13 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "staged\n");
     emit("begin_import");
 
-    // Phase 2b: Stage domains into A2 Store, A3 PQ Vault, and A9 Durable Bus
     const std::size_t domain_limit = (opts.trace_bug == TraceBug::IncompleteImport) ? 3u : 6u;
     for (std::size_t i = 0; i < domain_limit; ++i) {
         imported_.insert(kAllDomains[i]);
         emit("import_domain", kAllDomains[i]);
-        if (opts.crash_at == CrashPoint::MidImport && i == 2) {
-            (void)perform_rollback_internal(opts, &world, false, "simulated crash mid-import",
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = Status::IoError("crash injected at MidImport; rolled back cleanly");
-            rep.phase = phase_;
-            rep.active_engine = active_engine_;
-            rep.service_owner = service_owner_;
-            rep.marker = cutover_marker_;
-            rep.v2_fenced = v2_fenced_;
-            return rep;
-        }
+        if (opts.crash_at == CrashPoint::MidImport && i == 2)
+            return abort_pre(&world, Status::IoError("crash injected at MidImport; rolled back cleanly"),
+                             "simulated crash mid-import");
     }
 
     if (opts.trace_bug != TraceBug::IncompleteImport) {
@@ -1142,109 +1460,40 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         nexus::app::store::OpenOptions store_opts;
         std::unique_ptr<nexus::app::store::Store> a2_store;
         auto ost = nexus::app::store::Store::open(*disk_fs, opts.v2_root_dir + "/store", store_opts, a2_store);
-        if (!ost.is_ok()) {
-            (void)perform_rollback_internal(opts, &world, false, "A2 open failed: " + ost.message(),
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = Status::IoError("A2 Store::open failed: " + ost.message());
-            rep.phase = phase_;
-            return rep;
-        }
-        Status sst = stage_all_into_a2_store(world, *a2_store, rep.counts,
-                                             opts.v2_root_dir + "/blobs", /*write_disk_blobs=*/true);
+        if (!ost.is_ok()) return abort_pre(&world, Status::IoError("A2 Store::open failed: " + ost.message()));
+        Status sst = stage_all_into_a2_store(world, *a2_store, rep.counts, opts.v2_root_dir + "/blobs", true);
         (void)a2_store->close();
-        if (!sst.ok()) {
-            (void)perform_rollback_internal(opts, &world, false, sst.message,
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = sst;
-            rep.phase = phase_;
-            return rep;
-        }
-
+        if (!sst.ok()) return abort_pre(&world, std::move(sst));
         Status vst = stage_secrets_into_a3_vault(world, opts.v2_root_dir + "/vault", rep.counts);
-        if (!vst.ok()) {
-            (void)perform_rollback_internal(opts, &world, false, vst.message,
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = vst;
-            rep.phase = phase_;
-            return rep;
-        }
+        if (!vst.ok()) return abort_pre(&world, std::move(vst));
     }
 
-    // Re-verify v1 baseline manifest BEFORE entering CutoverProbation (excluding service files about to stage).
-    {
-        V1LoadPaths data_only = opts.v1;
-        data_only.server_service_unit_path.clear();
-        data_only.macos_client_plist_path.clear();
-        V1ChecksumManifest data_before, data_now;
-        for (const V1FileDigest& d : captured_manifest_.files) {
-            if (d.scope.rfind("service:", 0) != 0) data_before.files.push_back(d);
-        }
-        Status cst = capture_v1_manifest(data_only, &world.registry, data_now);
-        if (!cst.ok() || data_now.files != data_before.files) {
-            (void)perform_rollback_internal(opts, &world, false, "v1 data mutated during import",
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = Status::Corrupt("v1 data files changed during staging");
-            rep.phase = phase_;
-            return rep;
-        }
-    }
+    auto abort_concurrent = [&](Status st) -> HandoverReport {
+        v1_concurrent_dirty_ = true;
+        emit("concurrent_v1_write");
+        (void)perform_rollback_internal(opts, &world, false, false, /*v1_tree_known_dirty=*/true,
+                                        st.message, rep.service_actions, rep.rescue_banner);
+        emit("abort_concurrent_v1");
+        rep.v1_byte_identical = false;
+        rep.status = Status::ConcurrentV1Mutation(st.message, st.fix);
+        fill_rep();
+        return rep;
+    };
 
-    // Stage v2 launchd / systemd service units
-    if (!opts.v1.server_service_unit_path.empty()) {
-        std::string v2_svc;
-        const auto kind = (opts.v1.host == HostKind::MacOs)
-            ? nexus::core::boot::Service::launchd
-            : nexus::core::boot::Service::systemd;
-        auto bst = nexus::core::boot::service_text(kind, opts.v2_boot_executable, l3_dir, v2_svc);
-        if (!bst.ok()) {
-            (void)perform_rollback_internal(opts, &world, false, bst.what,
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = Status::Refused("core::boot::service_text refused: " + bst.what);
-            rep.phase = phase_;
-            return rep;
-        }
-        Status wst = write_durable_text(opts.v1.server_service_unit_path, v2_svc);
-        if (!wst.ok()) {
-            (void)perform_rollback_internal(opts, &world, false, wst.message,
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = wst;
-            rep.phase = phase_;
-            return rep;
-        }
-    }
-    if (opts.v1.host == HostKind::MacOs && !opts.v1.macos_client_plist_path.empty()) {
-        const std::string cplist = render_v2_macos_client_plist(opts.v2_window_executable, opts.v2_root_dir);
-        Status wst = write_durable_text(opts.v1.macos_client_plist_path, cplist);
-        if (!wst.ok()) {
-            (void)perform_rollback_internal(opts, &world, false, wst.message,
-                                            rep.service_actions, rep.rescue_banner);
-            emit("abort_pre");
-            rep.status = wst;
-            rep.phase = phase_;
-            return rep;
-        }
-    }
+    if (Status pre_chk = verify_v1_tree_and_live_units_unchanged(opts.v1, world, captured_manifest_); !pre_chk.ok())
+        return abort_concurrent(std::move(pre_chk));
 
-    // Phase 2c: Enter CutoverProbation under L7 health gate
+    // Enter CutoverProbation WITH live service units STILL owned by v1!
     phase_ = HandoverPhase::CutoverProbation;
     active_engine_ = ActiveEngine::V2Probation;
-    service_owner_ = ServiceOwner::V2Staged;
+    service_owner_ = (opts.trace_bug == TraceBug::EarlyUnitSwap) ? ServiceOwner::V2Staged : ServiceOwner::V1;
     a2_committed_ = (imported_.size() == 6u);
     cutover_marker_ = CutoverMarker::Probation;
     v2_health_ = "probing";
     (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "probation\n");
     emit("enter_probation");
 
-    if (!opts.v1_bootable_on_rollback) {
-        v1_bootable_ = false;
-        emit("v1_unbootable");
-    }
+    if (!opts.v1_bootable_on_rollback) { v1_bootable_ = false; emit("v1_unbootable"); }
 
     if (opts.trace_bug == TraceBug::PromoteUnhealthy) {
         phase_ = HandoverPhase::V2Committed;
@@ -1257,11 +1506,7 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         v2_fenced_ = false;
         emit("faulty_unhealthy");
         rep.status = Status::Ok();
-        rep.phase = phase_;
-        rep.active_engine = active_engine_;
-        rep.service_owner = service_owner_;
-        rep.marker = cutover_marker_;
-        rep.v2_fenced = v2_fenced_;
+        fill_rep();
         return rep;
     }
 
@@ -1270,61 +1515,75 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     if (opts.crash_at == CrashPoint::BeforeHealthProbe) {
         healthy = false;
         health_err = "v2 crashed before L7 initial health probe ready";
+    } else if (Status eq_st = verify_v2_stores_equivalence(world, opts); !eq_st.ok()) {
+        healthy = false;
+        health_err = "v2 store-equivalence probe failed: " + eq_st.message;
     } else if (health_probe) {
         healthy = health_probe(opts.v2_root_dir, health_err);
     }
 
     if (!healthy) {
         v2_health_ = "fail";
-        (void)perform_rollback_internal(opts, &world, /*from_health_fail=*/true,
+        (void)perform_rollback_internal(opts, &world, /*from_health_fail=*/true, false, false,
                                         health_err.empty() ? "L7 health probe failed" : health_err,
                                         rep.service_actions, rep.rescue_banner);
         emit("fail_health");
         rep.status = Status::HealthFailed(health_err.empty() ? "L7 health probe failed" : health_err,
-                                          "v2 shunned in L3 and rolled back automatically");
-        rep.phase = phase_;
-        rep.active_engine = active_engine_;
-        rep.service_owner = service_owner_;
-        rep.marker = cutover_marker_;
-        rep.v2_fenced = v2_fenced_;
-        if (phase_ == HandoverPhase::RolledBackToV1) {
-            rep.v1_byte_identical = verify_v1_manifest(opts.v1, &world.registry, captured_manifest_).ok();
-        }
+                                          "v2 shunned in L3 and rolled back with live v1 units untouched");
+        fill_rep();
+        if (phase_ == HandoverPhase::RolledBackToV1)
+            rep.v1_byte_identical = verify_v1_tree_and_live_units_unchanged(opts.v1, world, captured_manifest_).ok();
         return rep;
     }
 
-    // Phase 3a: Health probe passed -> commit L3 probation, unfence v2!
+    // Post-probe v1_byte_identical re-verification BEFORE live unit file modification or swap!
+    if (Status post_chk = verify_v1_tree_and_live_units_unchanged(opts.v1, world, captured_manifest_); !post_chk.ok())
+        return abort_concurrent(std::move(post_chk));
+
+    // Only now swap launchd/systemd unit files + activate via ServiceController + commit L3 probation!
+    DryRunServiceController default_ctrl;
+    ServiceController& ctrl = opts.service_controller ? *opts.service_controller : default_ctrl;
+
+    v2_health_ = "pass";
+    service_owner_ = ServiceOwner::V2Staged;
+    emit("stage_units");
+
+    auto abort_activation = [&](Status st, bool force_svc, bool dirty) -> HandoverReport {
+        v2_health_ = "fail";
+        (void)perform_rollback_internal(opts, &world, /*from_health_fail=*/true, force_svc, dirty,
+                                        st.message, rep.service_actions, rep.rescue_banner);
+        emit("fail_activation");
+        rep.v1_byte_identical = !dirty && (phase_ == HandoverPhase::RolledBackToV1
+            ? verify_v1_manifest(opts.v1, &world.registry, captured_manifest_).ok() : false);
+        rep.status = std::move(st);
+        fill_rep();
+        return rep;
+    };
+
+    Status unit_st = Status::Ok();
+    if (!opts.v1.server_service_unit_path.empty())
+        unit_st = write_durable_text(opts.v1.server_service_unit_path, staged_v2_server_unit);
+    if (unit_st.ok() && opts.v1.host == HostKind::MacOs && !opts.v1.macos_client_plist_path.empty())
+        unit_st = write_durable_text(opts.v1.macos_client_plist_path, staged_v2_client_plist);
+    if (!unit_st.ok()) return abort_activation(std::move(unit_st), false, false);
+
+    if (Status act_st = ctrl.activate_v2(opts, rep.service_actions); !act_st.ok())
+        return abort_activation(std::move(act_st), true, false);
+
+    if (Status final_chk = verify_v1_data_scopes_unchanged(opts.v1, world.registry, captured_manifest_); !final_chk.ok())
+        return abort_activation(Status::ConcurrentV1Mutation(final_chk.message), true, true);
+
     {
         nexus::core::record::CoreRecord rec;
-        auto lst2 = nexus::core::record::load(l3_dir, rec);
-        if (!lst2.ok() || !nexus::core::record::commit_probation(rec).ok() ||
-            !nexus::core::record::save(l3_dir, rec).ok()) {
-            v2_health_ = "fail";
-            (void)perform_rollback_internal(opts, &world, /*from_health_fail=*/true,
-                                            "L3 commit_probation failed",
-                                            rep.service_actions, rep.rescue_banner);
-            emit("fail_health");
-            rep.status = Status::IoError("L3 commit_probation failed");
-            rep.phase = phase_;
-            return rep;
-        }
+        if (!nexus::core::record::load(l3_dir, rec).ok() ||
+            !nexus::core::record::commit_probation(rec).ok() ||
+            !nexus::core::record::save(l3_dir, rec).ok())
+            return abort_activation(Status::IoError("L3 commit_probation failed"), true, false);
     }
 
     std::error_code ec;
     fs::remove(opts.v2_root_dir + "/v2.fenced", ec);
     (void)write_durable_text(opts.v2_root_dir + "/cutover.marker", "committed\n");
-
-    if (opts.v1.host == HostKind::MacOs) {
-        rep.service_actions.push_back("launchctl bootout gui/$UID/com.robotgamedevelopers.nexus-server");
-        rep.service_actions.push_back("launchctl bootstrap gui/$UID " + opts.v1.server_service_unit_path);
-        rep.service_actions.push_back("launchctl kickstart -k gui/$UID/com.robotgamedevelopers.nexus-core");
-        if (!opts.v1.macos_client_plist_path.empty()) {
-            rep.service_actions.push_back("launchctl kickstart -k gui/$UID/com.robotgamedevelopers.nexus-client");
-        }
-    } else {
-        rep.service_actions.push_back("systemctl --user disable --now nexus-server.service");
-        rep.service_actions.push_back("systemctl --user daemon-reload && systemctl --user enable --now nexus-core.service");
-    }
 
     phase_ = HandoverPhase::V2Committed;
     active_engine_ = ActiveEngine::V2;
@@ -1336,51 +1595,32 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
     v2_fenced_ = false;
     emit("pass_health");
 
-    // Verify v1 data directories remain 100% byte-identical even after v2 commit!
-    {
-        V1LoadPaths data_only = opts.v1;
-        data_only.server_service_unit_path.clear();
-        data_only.macos_client_plist_path.clear();
-        V1ChecksumManifest data_now;
-        rep.v1_byte_identical = capture_v1_manifest(data_only, &world.registry, data_now).ok();
-        for (const V1FileDigest& d : captured_manifest_.files) {
-            if (d.scope.rfind("service:", 0) == 0) continue;
-            if (std::find(data_now.files.begin(), data_now.files.end(), d) == data_now.files.end()) {
-                rep.v1_byte_identical = false;
-            }
-        }
-    }
-
+    rep.v1_byte_identical = true;
     rep.status = Status::Ok();
-    rep.phase = phase_;
-    rep.active_engine = active_engine_;
-    rep.service_owner = service_owner_;
-    rep.marker = cutover_marker_;
-    rep.v2_fenced = v2_fenced_;
+    fill_rep();
     return rep;
 }
 
 HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) {
     HandoverReport rep;
     std::string marker_txt;
-    if (nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker_txt).ok()) {
-        if (marker_txt == "committed\n") {
-            phase_ = HandoverPhase::V2Committed;
-            active_engine_ = ActiveEngine::V2;
-            service_owner_ = ServiceOwner::V2;
-            cutover_marker_ = CutoverMarker::Committed;
-            v2_fenced_ = false;
-            rep.status = Status::Ok();
-            rep.phase = phase_;
-            rep.active_engine = active_engine_;
-            rep.service_owner = service_owner_;
-            rep.marker = cutover_marker_;
-            rep.v2_fenced = v2_fenced_;
-            return rep;
-        }
+    if (nexus::core::platform::read_file(opts.v2_root_dir + "/cutover.marker", 256, marker_txt).ok() &&
+        marker_txt == "committed\n") {
+        phase_ = HandoverPhase::V2Committed;
+        active_engine_ = ActiveEngine::V2;
+        service_owner_ = ServiceOwner::V2;
+        cutover_marker_ = CutoverMarker::Committed;
+        v2_fenced_ = false;
+        rep.status = Status::Ok();
+        rep.phase = phase_;
+        rep.active_engine = active_engine_;
+        rep.service_owner = service_owner_;
+        rep.marker = cutover_marker_;
+        rep.v2_fenced = v2_fenced_;
+        return rep;
     }
     v1_bootable_ = opts.v1_bootable_on_rollback;
-    (void)perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true,
+    (void)perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, false, false,
                                     "interrupted cutover recovered on boot",
                                     rep.service_actions, rep.rescue_banner);
     rep.status = Status::Ok();
@@ -1396,7 +1636,8 @@ Status HandoverEngine::rollback_to_v1(const HandoverOptions& opts, std::string_v
     std::vector<std::string> actions;
     std::string banner;
     v1_bootable_ = opts.v1_bootable_on_rollback;
-    return perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, reason, actions, banner);
+    return perform_rollback_internal(opts, nullptr, /*from_health_fail=*/true, false, false,
+                                     reason, actions, banner);
 }
 
 Status HandoverEngine::accept_v1_live_write() {
@@ -1406,169 +1647,33 @@ Status HandoverEngine::accept_v1_live_write() {
         emit("v1_write");
         return Status::Ok();
     }
-    if (phase_ == HandoverPhase::V1Running && active_engine_ == ActiveEngine::V1) {
-        return Status::Ok();
-    }
+    if (phase_ == HandoverPhase::V1Running && active_engine_ == ActiveEngine::V1) return Status::Ok();
     return Status::Refused("v1 live write refused: v1 is quiesced or superseded by v2");
 }
 
 Status HandoverEngine::accept_v2_live_write(const std::string& v2_root_dir) {
-    if (phase_ == HandoverPhase::RolledBackToV1 || phase_ == HandoverPhase::CutoverProbation) {
-        if (observer_ != nullptr && v2_fenced_ == false) {
-            // Unreachable unless faulty trace mode forced unfenced
-        }
-    }
     std::string fenced_txt;
     const bool disk_fenced = !v2_root_dir.empty() &&
         nexus::core::platform::read_file(v2_root_dir + "/v2.fenced", 256, fenced_txt).ok();
     if (v2_fenced_ || disk_fenced || phase_ != HandoverPhase::V2Committed ||
-        active_engine_ != ActiveEngine::V2 || service_owner_ != ServiceOwner::V2) {
+        active_engine_ != ActiveEngine::V2 || service_owner_ != ServiceOwner::V2)
         return Status::Refused("v2 live write refused: v2 is fenced or not yet committed");
-    }
     ++v2_live_writes_;
     emit("v2_write");
     return Status::Ok();
 }
 
 Status HandoverEngine::verify_v2_parity(const V1World& expected, const HandoverOptions& opts) {
-    using nexus::app::store::AdditiveRecordView;
-    using nexus::app::store::ByteSpan;
-    using nexus::app::store::SchemaVersion;
-
-    // 1. Open A2 Store from cold disk in read-only mode
-    auto disk_fs = nexus::app::store::make_os_fs();
-    nexus::app::store::OpenOptions store_opts;
-    store_opts.read_only = true;
-    store_opts.create_if_missing = false;
-    std::unique_ptr<nexus::app::store::Store> store;
-    auto ost = nexus::app::store::Store::open(*disk_fs, opts.v2_root_dir + "/store", store_opts, store);
-    if (!ost.is_ok()) {
-        return Status::Corrupt("verify_v2_parity: A2 Store::open failed: " + ost.message());
-    }
-
-    if (store->list("account").size() != expected.registry.accounts.size()) {
-        return Status::Corrupt("verify_v2_parity: account count mismatch in A2");
-    }
-    if (store->list("ai").size() != expected.registry.ais.size() ||
-        store->list("ai.user_seat").size() != expected.registry.ais.size()) {
-        return Status::Corrupt("verify_v2_parity: AI / A4 seat count mismatch in A2");
-    }
-    if (store->list("session").size() != expected.store.sessions.size()) {
-        return Status::Corrupt("verify_v2_parity: session count mismatch in A2");
-    }
-
-    // Verify every single session's exact transcript, queue, and 0xA1..0xAE driver/info fields!
-    for (const auto& [sid, exp_sess] : expected.store.sessions) {
-        auto rec = store->get("session", std::to_string(sid));
-        if (!rec) return Status::Corrupt("verify_v2_parity: missing session " + std::to_string(sid));
-        SchemaVersion sv;
-        AdditiveRecordView view;
-        if (!AdditiveRecordView::parse(ByteSpan(rec->value.data(), rec->value.size()), sv, view).is_ok()) {
-            return Status::Corrupt("verify_v2_parity: corrupt AdditiveRecord for session " + std::to_string(sid));
-        }
-        const auto raw_frame = view.bytes(14);
-        if (!raw_frame) return Status::Corrupt("verify_v2_parity: missing session raw frame");
-        const auto snap_file = encode_v1_snapshot_file(1, *raw_frame);
-        V1StoreState decoded;
-        Status pst = parse_v1_store_bytes(snap_file, true, {}, false, decoded);
-        if (!pst.ok() || decoded.sessions.count(sid) == 0 || !(decoded.sessions.at(sid) == exp_sess)) {
-            return Status::Corrupt("verify_v2_parity: session " + std::to_string(sid) + " deep field mismatch");
-        }
-    }
-
-    if (store->list("ledger.own").size() != expected.store.ownerships.size()) {
-        return Status::Corrupt("verify_v2_parity: own-* ledger count mismatch");
-    }
-    if (store->list("sync.applied").size() != expected.store.client_counters.size()) {
-        return Status::Corrupt("verify_v2_parity: client sync counter mismatch");
-    }
-    if (store->list("account.credits").size() != expected.credits.size()) {
-        return Status::Corrupt("verify_v2_parity: credits book count mismatch");
-    }
-    if (expected.sprint.present) {
-        if (store->list("sprint", "sprint/stream/").size() != expected.sprint.streams.size() ||
-            store->list("sprint", "sprint/card/").size() != expected.sprint.cards.size()) {
-            return Status::Corrupt("verify_v2_parity: S7 sprint stream/card mismatch");
-        }
-    }
-    if (expected.client.present) {
-        if (store->list("client.kept_draft").size() != expected.client.kept_drafts.size() ||
-            store->list("client.composer").size() != expected.client.composers.size()) {
-            return Status::Corrupt("verify_v2_parity: macOS client kept-drafts/composers mismatch");
-        }
-        if (expected.client.ui_layer_present && !store->get("client.ui_layer", "overrides").has_value()) {
-            return Status::Corrupt("verify_v2_parity: missing client.ui_layer overrides");
-        }
-    }
-
-    // 2. Verify A9 Durable Bus state from A2 Store
-    {
-        A2BusStoreBackend bus_backend(*store);
-        nexus::app::bus::ManualClock clock(opts.v1.now_ms);
-        nexus::app::bus::BuiltinSecretScanner scanner;
-        nexus::app::bus::NullWakeSink sink;
-        nexus::app::bus::BusEngine bus(bus_backend, clock, scanner, sink);
-        const auto bsnap = bus.snapshot();
-        if (bsnap.wakes.size() != expected.notes.wakes.size() ||
-            bsnap.board.size() != expected.notes.board.size()) {
-            return Status::Corrupt("verify_v2_parity: A9 BusEngine wakes/board mismatch");
-        }
-        for (const V1BoardNote& b : expected.notes.board) {
-            for (const V1NoteFile& nf : b.files) {
-                std::string disk_blob;
-                if (!nexus::core::platform::read_file(
-                        opts.v2_root_dir + "/blobs/" + b.id + "/" + nf.name,
-                        16 * 1024 * 1024, disk_blob).ok() ||
-                    sha256_hex_str(disk_blob) != nf.sha256_hex) {
-                    return Status::Corrupt("verify_v2_parity: board attachment SHA-256 mismatch for " +
-                                           b.id + "/" + nf.name);
-                }
-            }
-        }
-    }
-    (void)store->close();
-
-    // 3. Verify A3 Post-Quantum Vault decryption parity for every migrated v1 secret
-    if (!expected.secrets.empty()) {
-        nexus::app::vault::VaultStore vault(opts.v2_root_dir + "/vault");
-        if (!vault.load().ok()) {
-            return Status::Corrupt("verify_v2_parity: A3 VaultStore::load failed");
-        }
-        for (const V1SecretFile& sec : expected.secrets) {
-            const std::string seat = resolve_seat_for_account(expected.registry, sec.account);
-            const std::string key_name = canonical_vault_secret_name(sec.account, sec.what);
-            nexus::app::vault::PqIdentity id;
-            if (!vault.load_local_identity(seat, id).ok()) {
-                return Status::Corrupt("verify_v2_parity: missing PQ identity for seat " + seat);
-            }
-            nexus::app::vault::SecretBytes plain;
-            const std::string caller = (seat == "server") ? "server" : seat;
-            if (!vault.unwrap_secret(caller, seat, key_name, id, plain).ok()) {
-                return Status::Corrupt("verify_v2_parity: failed to unwrap PQ secret " + key_name);
-            }
-            if (plain.size() != sec.value.size() ||
-                std::memcmp(plain.data(), sec.value.data(), sec.value.size()) != 0) {
-                return Status::Corrupt("verify_v2_parity: decrypted PQ secret byte mismatch for " + key_name);
-            }
-        }
-    }
-
-    // 4. Verify L3 CoreRecord last_good == v2 and v1 preserved in good_ring
-    {
-        nexus::core::record::CoreRecord rec;
-        if (!nexus::core::record::load(opts.v2_root_dir + "/core", rec).ok()) {
-            return Status::Corrupt("verify_v2_parity: L3 CoreRecord load failed");
-        }
-        if (rec.probation.active || rec.last_good.id != opts.v2_build_id) {
-            return Status::Corrupt("verify_v2_parity: L3 last_good is not promoted v2 build");
-        }
-        const bool v1_in_ring = std::any_of(rec.good_ring.begin(), rec.good_ring.end(),
-                                            [&](const auto& b) { return b.id == opts.v1_build_id; });
-        if (!v1_in_ring) {
-            return Status::Corrupt("verify_v2_parity: v1 build missing from L3 good_ring");
-        }
-    }
-
+    Status eq = verify_v2_stores_equivalence(expected, opts);
+    if (!eq.ok()) return Status::Corrupt("verify_v2_parity: " + eq.message);
+    nexus::core::record::CoreRecord rec;
+    if (!nexus::core::record::load(opts.v2_root_dir + "/core", rec).ok())
+        return Status::Corrupt("verify_v2_parity: L3 CoreRecord load failed");
+    if (rec.probation.active || rec.last_good.id != opts.v2_build_id)
+        return Status::Corrupt("verify_v2_parity: L3 last_good is not promoted v2 build");
+    const bool v1_in_ring = std::any_of(rec.good_ring.begin(), rec.good_ring.end(),
+                                        [&](const auto& b) { return b.id == opts.v1_build_id; });
+    if (!v1_in_ring) return Status::Corrupt("verify_v2_parity: v1 build missing from L3 good_ring");
     return Status::Ok();
 }
 

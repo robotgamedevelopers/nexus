@@ -11,8 +11,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -559,7 +561,53 @@ void run_unit_tests() {
         fs::remove(sym);
     }
 #endif
-    std::printf("app_migration_unit: all v1.0.38/v1.0.39 codec & fail-closed security gates passed\n");
+#if !defined(_WIN32)
+    {
+        // Real OS advisory flock contention on <server_home>/.cutover.lock and <client_home>/kept-drafts.lock
+        // MUST cause execute_cutover to refuse with StatusCode::Busy while leaving live unit untouched!
+        for (const std::string& lock_path : {
+                 fx.opts.v1.v1_server_dir + "/.cutover.lock",
+                 fx.opts.v1.v1_client_dir + "/kept-drafts.lock"}) {
+            bool u_exists = false;
+            std::uint64_t u_sz_before = 0, u_ino_before = 0;
+            std::int64_t u_mt_before = 0;
+            std::string u_sha_before;
+            CHECK(stat_v1_regular_nofollow(fx.opts.v1.server_service_unit_path, u_exists,
+                                           u_sz_before, u_mt_before, u_ino_before, u_sha_before).ok() && u_exists);
+
+            AdvisoryFileLock held_lock;
+            CHECK(AdvisoryFileLock::try_acquire_exclusive(lock_path, held_lock).ok());
+            HandoverEngine contended_engine;
+            const HandoverReport busy_rep = contended_engine.execute_cutover(
+                fx.opts, [](const std::string&, std::string&) { return true; });
+            CHECK(busy_rep.status.code == StatusCode::Busy);
+            CHECK(busy_rep.service_owner == ServiceOwner::V1);
+            held_lock.release();
+
+            std::uint64_t u_sz_after = 0, u_ino_after = 0;
+            std::int64_t u_mt_after = 0;
+            std::string u_sha_after;
+            CHECK(stat_v1_regular_nofollow(fx.opts.v1.server_service_unit_path, u_exists,
+                                           u_sz_after, u_mt_after, u_ino_after, u_sha_after).ok());
+            CHECK(u_sz_after == u_sz_before && u_mt_after == u_mt_before &&
+                  u_ino_after == u_ino_before && u_sha_after == u_sha_before);
+        }
+    }
+    {
+        // Atomic rename-over-place with IDENTICAL bytes/SHA-256 changes st_ino -> verify_v1_manifest MUST catch it!
+        V1ChecksumManifest m_before;
+        CHECK(capture_v1_manifest(fx.opts.v1, &world.registry, m_before).ok());
+        const std::string draft_path = fx.opts.v1.v1_client_dir + "/kept-drafts.txt";
+        std::ifstream din(draft_path, std::ios::binary);
+        const std::string exact_bytes((std::istreambuf_iterator<char>(din)), std::istreambuf_iterator<char>());
+        din.close();
+        const std::string tmp_same = draft_path + ".same_content_new_inode";
+        write_file_mode(tmp_same, exact_bytes, 0600);
+        CHECK(::rename(tmp_same.c_str(), draft_path.c_str()) == 0);
+        CHECK(!verify_v1_manifest(fx.opts.v1, &world.registry, m_before).ok());
+    }
+#endif
+    std::printf("app_migration_unit: all v1.0.38/v1.0.39 codec, OS advisory lock & ino/mtime_ns gates passed\n");
 }
 
 void run_functional_rehearsal_for_host(HostKind host) {
@@ -581,9 +629,32 @@ void run_functional_rehearsal_for_host(HostKind host) {
     CHECK(dry.counts.accounts == 4 && dry.counts.ais == 4 && dry.counts.sessions_total == 4);
     CHECK(dry.counts.vault_secrets == 3 && dry.counts.client_composers == 2);
 
-    // Step 2: Failed L7 Health Probe -> Instant Automatic Rollback to byte-identical 1.0.39!
+    bool srv_unit_exists = false;
+    std::uint64_t srv_sz_pre = 0, srv_ino_pre = 0;
+    std::int64_t srv_mt_pre = 0;
+    std::string srv_sha_pre;
+    CHECK(stat_v1_regular_nofollow(fx.opts.v1.server_service_unit_path, srv_unit_exists,
+                                   srv_sz_pre, srv_mt_pre, srv_ino_pre, srv_sha_pre).ok() && srv_unit_exists);
+
+    // Step 2: Failed L7 Health Probe -> live unit file is NEVER modified before or during probe!
     const HandoverReport failed_cut = engine.execute_cutover(
-        fx.opts, [](const std::string&, std::string& why) {
+        fx.opts, [&](const std::string&, std::string& why) {
+            CHECK(engine.phase() == HandoverPhase::CutoverProbation);
+            CHECK(engine.service_owner() == ServiceOwner::V1);
+            CHECK(engine.has_os_quiesce_locks());
+#if !defined(_WIN32)
+            AdvisoryFileLock probe_srv_lock, probe_cli_lock;
+            CHECK(AdvisoryFileLock::try_acquire_exclusive(
+                      fx.opts.v1.v1_server_dir + "/.cutover.lock", probe_srv_lock).code == StatusCode::Busy);
+            CHECK(AdvisoryFileLock::try_acquire_exclusive(
+                      fx.opts.v1.v1_client_dir + "/kept-drafts.lock", probe_cli_lock).code == StatusCode::Busy);
+#endif
+            bool ex = false;
+            std::uint64_t sz = 0, ino = 0;
+            std::int64_t mt = 0;
+            std::string sha;
+            CHECK(stat_v1_regular_nofollow(fx.opts.v1.server_service_unit_path, ex, sz, mt, ino, sha).ok());
+            CHECK(ex && sz == srv_sz_pre && mt == srv_mt_pre && ino == srv_ino_pre && sha == srv_sha_pre);
             why = "simulated v2 startup health-check failure";
             return false;
         });
@@ -602,8 +673,14 @@ void run_functional_rehearsal_for_host(HostKind host) {
     CHECK(!engine.accept_v2_live_write(fx.opts.v2_root_dir).ok());
     CHECK(engine.accept_v1_live_write().ok());
 
-    // Service unit files restored byte-for-byte to 1.0.39!
+    // Live service unit files were NEVER touched during failed probe (exact same ino, mtime_ns, size & bytes)!
     {
+        bool ex = false;
+        std::uint64_t sz = 0, ino = 0;
+        std::int64_t mt = 0;
+        std::string sha;
+        CHECK(stat_v1_regular_nofollow(fx.opts.v1.server_service_unit_path, ex, sz, mt, ino, sha).ok());
+        CHECK(ex && sz == srv_sz_pre && mt == srv_mt_pre && ino == srv_ino_pre && sha == srv_sha_pre);
         std::ifstream su(fx.opts.v1.server_service_unit_path, std::ios::binary);
         const std::string cur_srv((std::istreambuf_iterator<char>(su)), std::istreambuf_iterator<char>());
         CHECK(cur_srv == fx.orig_server_unit);
@@ -685,7 +762,191 @@ void run_functional_rehearsal_for_host(HostKind host) {
     CHECK(verify_v1_manifest(fx.opts.v1, &expected_commit_world.registry,
                              expected_commit_world.baseline_manifest).ok());
 
-    std::printf("v1_to_v2_handover_rehearsal_test (%s): dry-run, fail-rollback, L9 rescue, cutover parity & instant rollback PASSED\n",
+    for (const std::string& act : committed.service_actions) {
+        CHECK(act.find("kickstart") == std::string::npos);
+    }
+
+    // Step 6 (Required Smallest-Check Test): Concurrent writer appending to a v1 draft during execute_cutover
+    // MUST cause execute_cutover to refuse cutover (ConcurrentV1Mutation), set v1_byte_identical == false,
+    // and leave the live unit file on disk byte-for-byte (and inode/mtime) unchanged!
+    {
+        auto conc_fx = build_realistic_v1039_tree(root + "_concurrent_draft", host);
+        bool pre_srv_ex = false, pre_cli_ex = false;
+        std::uint64_t pre_srv_sz = 0, pre_srv_ino = 0, pre_cli_sz = 0, pre_cli_ino = 0;
+        std::int64_t pre_srv_mt = 0, pre_cli_mt = 0;
+        std::string pre_srv_sha, pre_cli_sha;
+        CHECK(stat_v1_regular_nofollow(conc_fx.opts.v1.server_service_unit_path, pre_srv_ex,
+                                       pre_srv_sz, pre_srv_mt, pre_srv_ino, pre_srv_sha).ok() && pre_srv_ex);
+        if (host == HostKind::MacOs) {
+            CHECK(stat_v1_regular_nofollow(conc_fx.opts.v1.macos_client_plist_path, pre_cli_ex,
+                                           pre_cli_sz, pre_cli_mt, pre_cli_ino, pre_cli_sha).ok() && pre_cli_ex);
+        }
+
+        std::promise<void> cutover_in_flight;
+        std::promise<void> draft_appended;
+        auto in_flight_fut = cutover_in_flight.get_future();
+        auto appended_fut = draft_appended.get_future();
+
+        std::thread concurrent_writer([&]() {
+            in_flight_fut.wait();
+            const std::string draft_file = conc_fx.opts.v1.v1_client_dir + "/kept-drafts.txt";
+            std::ofstream out(draft_file, std::ios::binary | std::ios::app);
+            CHECK(static_cast<bool>(out));
+            const std::string extra = "draft studio.local emma 29\nUnsent late concurrent draft!\n";
+            out.write(extra.data(), static_cast<std::streamsize>(extra.size()));
+            out.flush();
+            out.close();
+            draft_appended.set_value();
+        });
+
+        HandoverEngine conc_engine;
+        const HandoverReport conc_rep = conc_engine.execute_cutover(
+            conc_fx.opts, [&](const std::string&, std::string&) {
+                // Verify live unit file has NOT been touched yet when health_probe runs!
+                std::ifstream uin(conc_fx.opts.v1.server_service_unit_path, std::ios::binary);
+                const std::string disk_unit((std::istreambuf_iterator<char>(uin)), std::istreambuf_iterator<char>());
+                CHECK(disk_unit == conc_fx.orig_server_unit);
+                cutover_in_flight.set_value();
+                appended_fut.wait();
+                return true; // v2 health probe itself passes!
+            });
+        concurrent_writer.join();
+
+        CHECK(!conc_rep.status.ok());
+        CHECK(conc_rep.status.code == StatusCode::ConcurrentV1Mutation);
+        CHECK(conc_rep.v1_byte_identical == false);
+        CHECK(conc_rep.phase == HandoverPhase::RolledBackToV1);
+        CHECK(conc_rep.service_owner == ServiceOwner::V1);
+        CHECK(conc_rep.v2_fenced);
+        CHECK(conc_rep.service_actions.empty());
+        CHECK(!conc_engine.accept_v2_live_write(conc_fx.opts.v2_root_dir).ok());
+
+        // Assert live unit file(s) on disk are byte-for-byte, size, mtime_ns, and ino UNCHANGED!
+        {
+            std::ifstream su(conc_fx.opts.v1.server_service_unit_path, std::ios::binary);
+            const std::string post_srv_bytes((std::istreambuf_iterator<char>(su)), std::istreambuf_iterator<char>());
+            CHECK(post_srv_bytes == conc_fx.orig_server_unit);
+
+            bool post_ex = false;
+            std::uint64_t post_sz = 0, post_ino = 0;
+            std::int64_t post_mt = 0;
+            std::string post_sha;
+            CHECK(stat_v1_regular_nofollow(conc_fx.opts.v1.server_service_unit_path, post_ex,
+                                           post_sz, post_mt, post_ino, post_sha).ok() && post_ex);
+            CHECK(post_sz == pre_srv_sz && post_mt == pre_srv_mt &&
+                  post_ino == pre_srv_ino && post_sha == pre_srv_sha);
+
+            if (host == HostKind::MacOs) {
+                std::ifstream cu(conc_fx.opts.v1.macos_client_plist_path, std::ios::binary);
+                const std::string post_cli_bytes((std::istreambuf_iterator<char>(cu)), std::istreambuf_iterator<char>());
+                CHECK(post_cli_bytes == conc_fx.orig_client_plist);
+                CHECK(stat_v1_regular_nofollow(conc_fx.opts.v1.macos_client_plist_path, post_ex,
+                                               post_sz, post_mt, post_ino, post_sha).ok() && post_ex);
+                CHECK(post_sz == pre_cli_sz && post_mt == pre_cli_mt &&
+                      post_ino == pre_cli_ino && post_sha == pre_cli_sha);
+            }
+        }
+    }
+
+    // Step 7: Concurrent v1 draft mutation during import phase (before enter_probation) ALSO fails closed!
+    {
+        class MidImportMutator final : public HandoverObserver {
+        public:
+            explicit MidImportMutator(std::string target) : target_(std::move(target)) {}
+            void on_step(std::string_view op, std::string_view domain) override {
+                if (op == "import_domain" && domain == "sessions_ledger" && !fired_) {
+                    fired_ = true;
+                    std::ofstream out(target_, std::ios::binary | std::ios::app);
+                    out << "draft studio.local rowan 11\nMid-import!\n";
+                }
+            }
+        private:
+            std::string target_;
+            bool fired_ = false;
+        };
+
+        auto mid_fx = build_realistic_v1039_tree(root + "_concurrent_import", host);
+        MidImportMutator mut(mid_fx.opts.v1.v1_client_dir + "/kept-drafts.txt");
+        HandoverEngine mid_eng(&mut);
+        const HandoverReport mid_rep = mid_eng.execute_cutover(
+            mid_fx.opts, [](const std::string&, std::string&) { return true; });
+        CHECK(!mid_rep.status.ok());
+        CHECK(mid_rep.status.code == StatusCode::ConcurrentV1Mutation);
+        CHECK(mid_rep.v1_byte_identical == false);
+        CHECK(mid_rep.service_owner == ServiceOwner::V1);
+        std::ifstream su(mid_fx.opts.v1.server_service_unit_path, std::ios::binary);
+        const std::string disk_srv((std::istreambuf_iterator<char>(su)), std::istreambuf_iterator<char>());
+        CHECK(disk_srv == mid_fx.orig_server_unit);
+    }
+
+#if !defined(_WIN32)
+    // Step 8: Hermetic PosixSubprocessServiceController rehearsal (mock binary in temp dir, NEVER host launchd/systemd):
+    // verifies clean bootout/bootstrap & stop/daemon-reload/start argv AND unit-bytes + restore_v1 rollback on failure!
+    {
+        const std::string sub_root = root + "_subprocess_svc";
+        auto sub_fx = build_realistic_v1039_tree(sub_root, host);
+        const std::string log_file = sub_root + "/svc_calls.log";
+        const std::string fail_flag = sub_root + "/fail_v2_activate";
+        const std::string mock_bin = sub_root + "/mock-service-ctl";
+
+        const std::string script =
+            "#!/bin/sh\n"
+            "echo \"$*\" >> \"" + log_file + "\"\n"
+            "if [ -f \"" + fail_flag + "\" ]; then\n"
+            "  if [ \"$1\" = \"bootstrap\" ] || [ \"$2\" = \"start\" ]; then\n"
+            "    rm -f \"" + fail_flag + "\"\n"
+            "    echo \"simulated service activation failure\" >&2\n"
+            "    exit 1\n"
+            "  fi\n"
+            "fi\n"
+            "exit 0\n";
+        write_file_mode(mock_bin, script, 0700);
+        write_file_mode(fail_flag, "1\n", 0600);
+
+        PosixSubprocessServiceController::Config scfg;
+        scfg.launchctl_executable = mock_bin;
+        scfg.systemctl_executable = mock_bin;
+        scfg.launchd_domain = "gui/501";
+        PosixSubprocessServiceController sub_ctrl(scfg);
+        sub_fx.opts.service_controller = &sub_ctrl;
+
+        // 8a: Activation fails -> unit file bytes restored to v1 AND restore_v1 executed!
+        HandoverEngine sub_eng;
+        const HandoverReport fail_act_rep = sub_eng.execute_cutover(
+            sub_fx.opts, [](const std::string&, std::string&) { return true; });
+        CHECK(!fail_act_rep.status.ok());
+        CHECK(fail_act_rep.phase == HandoverPhase::RolledBackToV1);
+        CHECK(fail_act_rep.service_owner == ServiceOwner::V1);
+        CHECK(fail_act_rep.v2_fenced);
+        {
+            std::ifstream su(sub_fx.opts.v1.server_service_unit_path, std::ios::binary);
+            const std::string cur_srv((std::istreambuf_iterator<char>(su)), std::istreambuf_iterator<char>());
+            CHECK(cur_srv == sub_fx.orig_server_unit);
+            std::ifstream lin(log_file);
+            const std::string calls((std::istreambuf_iterator<char>(lin)), std::istreambuf_iterator<char>());
+            CHECK(calls.find("kickstart") == std::string::npos);
+            if (host == HostKind::MacOs) {
+                CHECK(calls.find("bootout gui/501/com.robotgamedevelopers.nexus-server") != std::string::npos);
+                CHECK(calls.find("bootout gui/501/com.robotgamedevelopers.nexus-core") != std::string::npos);
+                CHECK(calls.find("bootstrap gui/501 ") != std::string::npos);
+            } else {
+                CHECK(calls.find("--user stop nexus-server.service") != std::string::npos);
+                CHECK(calls.find("--user daemon-reload") != std::string::npos);
+                CHECK(calls.find("--user start nexus-server.service") != std::string::npos);
+            }
+        }
+
+        // 8b: Activation succeeds cleanly on retry -> V2Committed!
+        const HandoverReport ok_act_rep = sub_eng.execute_cutover(
+            sub_fx.opts, [](const std::string&, std::string&) { return true; });
+        CHECK(ok_act_rep.status.ok());
+        CHECK(ok_act_rep.phase == HandoverPhase::V2Committed);
+        CHECK(ok_act_rep.service_owner == ServiceOwner::V2);
+        CHECK(ok_act_rep.v1_byte_identical);
+    }
+#endif
+
+    std::printf("v1_to_v2_handover_rehearsal_test (%s): dry-run, OS-quiesce, unit-order, ServiceController, concurrent-v1 guard & rollback PASSED\n",
                 host_label);
 }
 
@@ -709,11 +970,14 @@ void assert_tla_invariants(const HandoverEngine& eng) {
     if (eng.phase() == HandoverPhase::RolledBackToV1 || eng.phase() == HandoverPhase::L9Rescue) {
         CHECK(eng.v2_fenced());
     }
-    // ServiceUnitConsistent
-    if (eng.phase() == HandoverPhase::V1Running || eng.phase() == HandoverPhase::RolledBackToV1) {
+    // ServiceUnitConsistent & ConcurrentV1Mutation guard
+    if (eng.phase() == HandoverPhase::V1Running || eng.phase() == HandoverPhase::DryRunOk ||
+        eng.phase() == HandoverPhase::Quiesced || eng.phase() == HandoverPhase::Snapshotted ||
+        eng.phase() == HandoverPhase::Importing || eng.phase() == HandoverPhase::RolledBackToV1) {
         CHECK(eng.service_owner() == ServiceOwner::V1);
     } else if (eng.phase() == HandoverPhase::V2Committed) {
         CHECK(eng.service_owner() == ServiceOwner::V2);
+        CHECK(!eng.v1_concurrent_dirty());
     } else if (eng.phase() == HandoverPhase::L9Rescue) {
         CHECK(eng.service_owner() == ServiceOwner::Rescue);
     }
