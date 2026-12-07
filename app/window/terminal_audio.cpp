@@ -91,9 +91,70 @@ void TerminalTabView::resize(std::size_t cols, std::size_t rows) {
     sync_scroll_bounds();
 }
 
+void TerminalTabView::set_cwd(std::string cwd) { cwd_ = std::move(cwd); }
+
 void TerminalTabView::set_problem(std::string text) {
     has_problem_ = !text.empty();
     problem_text_ = std::move(text);
+}
+
+TerminalHandoverState TerminalTabView::export_handover(std::uint64_t tab_id) const {
+    TerminalHandoverState st;
+    st.tab_id = tab_id;
+    st.held_id = held_id_;
+    st.cols = cols_;
+    st.rows = rows_;
+    st.cur_row = cur_row_;
+    st.cur_col = cur_col_;
+    st.cur_fg = cur_fg_;
+    st.cur_bg = cur_bg_;
+    st.cur_bold = cur_bold_;
+    st.title = title_;
+    st.cwd = cwd_;
+    st.has_problem = has_problem_;
+    st.problem_text = problem_text_;
+    st.scroll_offset = scroll_.offset();
+    st.selection = selection_;
+    st.scrollback = scrollback_;
+    st.grid = grid_;
+    return st;
+}
+
+void TerminalTabView::restore_handover(const TerminalHandoverState& st) {
+    held_id_ = st.held_id;
+    cols_ = std::max<std::size_t>(1, st.cols);
+    rows_ = std::max<std::size_t>(1, st.rows);
+    scrollback_.clear();
+    scrollback_.reserve(std::min<std::size_t>(st.scrollback.size(), kMaxScrollback));
+    for (const auto& src_row : st.scrollback) {
+        if (scrollback_.size() >= kMaxScrollback) break;
+        std::vector<TerminalCell> row(cols_, blank_cell_);
+        for (std::size_t c = 0; c < std::min(cols_, src_row.size()); ++c) {
+            row[c] = src_row[c];
+        }
+        scrollback_.push_back(std::move(row));
+    }
+    grid_.assign(rows_, std::vector<TerminalCell>(cols_, blank_cell_));
+    for (std::size_t r = 0; r < std::min(rows_, st.grid.size()); ++r) {
+        for (std::size_t c = 0; c < std::min(cols_, st.grid[r].size()); ++c) {
+            grid_[r][c] = st.grid[r][c];
+        }
+    }
+    cur_row_ = std::min(st.cur_row, rows_ - 1);
+    cur_col_ = std::min(st.cur_col, cols_ - 1);
+    cur_fg_ = st.cur_fg;
+    cur_bg_ = st.cur_bg;
+    cur_bold_ = st.cur_bold;
+    parse_state_ = ParseState::Ground;
+    csi_buf_.clear();
+    osc_buf_.clear();
+    title_ = st.title;
+    cwd_ = st.cwd;
+    has_problem_ = st.has_problem;
+    problem_text_ = st.problem_text;
+    selection_ = st.selection;
+    sync_scroll_bounds();
+    scroll_.set_offset(st.scroll_offset);
 }
 
 void TerminalTabView::newline() {
@@ -206,6 +267,14 @@ void TerminalTabView::feed_output(std::string_view bytes) {
             if (c == '\x07') {
                 if (osc_buf_.rfind("0;", 0) == 0 || osc_buf_.rfind("2;", 0) == 0) {
                     title_ = osc_buf_.substr(2);
+                } else if (osc_buf_.rfind("7;", 0) == 0) {
+                    std::string uri = osc_buf_.substr(2);
+                    if (uri.rfind("file://", 0) == 0) {
+                        const std::size_t slash = uri.find('/', 7);
+                        cwd_ = (slash == std::string::npos) ? std::string("/") : uri.substr(slash);
+                    } else {
+                        cwd_ = std::move(uri);
+                    }
                 }
                 parse_state_ = ParseState::Ground;
             } else {

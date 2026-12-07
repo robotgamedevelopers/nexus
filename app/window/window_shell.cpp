@@ -1,6 +1,7 @@
 #include "window_shell.h"
 
 #include <cmath>
+#include <cstring>
 
 #include <algorithm>
 #include <utility>
@@ -9,12 +10,73 @@ namespace nexus::app::window {
 
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
+inline constexpr std::uint16_t kHandoverVersion = 2u;
+
+std::uint32_t float_to_bits(float v) noexcept {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+float bits_to_float(std::uint32_t bits) noexcept {
+    float v = 0.0f;
+    std::memcpy(&v, &bits, sizeof(v));
+    return std::isfinite(v) ? v : 0.0f;
+}
+
+bool is_default_blank_cell(const TerminalCell& c) noexcept {
+    return c.ch == ' ' && c.fg == 0xF3F3F3FFu && c.bg == 0x0C0F13FFu && !c.bold;
+}
+
+void write_term_rows(store::Writer& w, const std::vector<std::vector<TerminalCell>>& rows) {
+    w.u32(static_cast<std::uint32_t>(rows.size()));
+    for (const auto& row : rows) {
+        std::size_t trimmed = row.size();
+        while (trimmed > 0 && is_default_blank_cell(row[trimmed - 1])) {
+            --trimmed;
+        }
+        w.u32(static_cast<std::uint32_t>(trimmed));
+        for (std::size_t i = 0; i < trimmed; ++i) {
+            w.u8(static_cast<std::uint8_t>(row[i].ch));
+            w.u32(row[i].fg);
+            w.u32(row[i].bg);
+            w.u8(row[i].bold ? 1u : 0u);
+        }
+    }
+}
+
+bool read_term_rows(store::Reader& r,
+                    std::size_t max_rows,
+                    std::size_t max_cols,
+                    std::vector<std::vector<TerminalCell>>& out_rows) {
+    const std::uint32_t cnt = r.u32();
+    if (!r.ok() || cnt > max_rows) return false;
+    out_rows.clear();
+    out_rows.reserve(cnt);
+    for (std::uint32_t ri = 0; ri < cnt; ++ri) {
+        const std::uint32_t ccnt = r.u32();
+        if (!r.ok() || ccnt > max_cols) return false;
+        std::vector<TerminalCell> row;
+        row.reserve(ccnt);
+        for (std::uint32_t ci = 0; ci < ccnt; ++ci) {
+            TerminalCell c;
+            c.ch = static_cast<char>(r.u8());
+            c.fg = r.u32();
+            c.bg = r.u32();
+            c.bold = r.u8() != 0;
+            if (!r.ok()) return false;
+            row.push_back(c);
+        }
+        out_rows.push_back(std::move(row));
+    }
+    return r.ok();
+}
 }  // namespace
 
 store::Bytes encode_window_handover(const WindowHandoverState& st) {
     store::Writer w;
     w.u32(kHandoverMagic);
-    w.u16(1);
+    w.u16(kHandoverVersion);
     w.u8(st.lock_enabled ? 1 : 0);
     w.u8(st.locked ? 1 : 0);
     w.u64(st.active_tab_id);
@@ -73,6 +135,60 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.u64(kv.second.end_char);
     }
 
+    // Version 2: hide_mode + terminal tab views (scrollback/grid/cursor/cwd/selection) + session transcripts.
+    w.u8(st.hide_mode ? 1 : 0);
+
+    w.u32(static_cast<std::uint32_t>(st.terminals.size()));
+    for (const TerminalHandoverState& term : st.terminals) {
+        w.u64(term.tab_id);
+        w.u64(term.held_id);
+        w.u32(static_cast<std::uint32_t>(term.cols));
+        w.u32(static_cast<std::uint32_t>(term.rows));
+        w.u32(static_cast<std::uint32_t>(term.cur_row));
+        w.u32(static_cast<std::uint32_t>(term.cur_col));
+        w.u32(term.cur_fg);
+        w.u32(term.cur_bg);
+        w.u8(term.cur_bold ? 1u : 0u);
+        w.str(term.title);
+        w.str(term.cwd);
+        w.u8(term.has_problem ? 1u : 0u);
+        w.str(term.problem_text);
+        w.u32(float_to_bits(term.scroll_offset));
+        w.u8(term.selection.active ? 1u : 0u);
+        w.u64(term.selection.start_line);
+        w.u64(term.selection.start_col);
+        w.u64(term.selection.end_line);
+        w.u64(term.selection.end_col);
+        write_term_rows(w, term.scrollback);
+        write_term_rows(w, term.grid);
+    }
+
+    w.u32(static_cast<std::uint32_t>(st.session_transcripts.size()));
+    for (const auto& kv : st.session_transcripts) {
+        const TranscriptHandoverState& tr = kv.second;
+        w.u64(kv.first);
+        w.u64(tr.next_id);
+        w.u64(tr.open_turn_id);
+        w.u64(tr.streaming_entry_id);
+        w.u8(tr.next_chunk_continues ? 1u : 0u);
+        w.str(tr.streaming_text);
+        w.u32(float_to_bits(tr.scroll_y));
+        w.u32(static_cast<std::uint32_t>(tr.entries.size()));
+        for (const TranscriptEntry& e : tr.entries) {
+            w.u64(e.entry_id);
+            w.u8(static_cast<std::uint8_t>(e.kind));
+            std::uint8_t flags = 0;
+            if (e.closed) flags |= 1u << 0;
+            if (e.continues) flags |= 1u << 1;
+            if (e.answer) flags |= 1u << 2;
+            if (e.from_person) flags |= 1u << 3;
+            if (e.peer) flags |= 1u << 4;
+            if (e.compaction) flags |= 1u << 5;
+            w.u8(flags);
+            w.str(e.text);
+        }
+    }
+
     const std::uint32_t crc = store::crc32c(store::ByteSpan(w.out()));
     w.u32(crc);
     return w.take();
@@ -87,7 +203,8 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
 
     store::Reader r(data.subspan(0, payload_len));
     if (r.u32() != kHandoverMagic) return Status::refused("window handover bad magic");
-    if (r.u16() != 1) return Status::refused("window handover unsupported version");
+    const std::uint16_t version = r.u16();
+    if (version != 1u && version != kHandoverVersion) return Status::refused("window handover unsupported version");
 
     WindowHandoverState st;
     st.lock_enabled = r.u8() != 0;
@@ -178,6 +295,85 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         st.session_selections[sid] = sel;
     }
 
+    if (version >= 2u) {
+        st.hide_mode = r.u8() != 0;
+
+        const std::uint32_t term_cnt = r.u32();
+        if (!r.ok() || term_cnt > 1024u) return Status::refused("window handover invalid terminal count");
+        st.terminals.reserve(term_cnt);
+        for (std::uint32_t i = 0; i < term_cnt; ++i) {
+            TerminalHandoverState term;
+            term.tab_id = r.u64();
+            term.held_id = r.u64();
+            term.cols = r.u32();
+            term.rows = r.u32();
+            if (!r.ok() || term.cols == 0 || term.cols > 1024u || term.rows == 0 || term.rows > 1024u) {
+                return Status::refused("window handover invalid terminal geometry");
+            }
+            term.cur_row = r.u32();
+            term.cur_col = r.u32();
+            if (term.cur_row >= term.rows || term.cur_col >= term.cols) {
+                return Status::refused("window handover invalid terminal cursor");
+            }
+            term.cur_fg = r.u32();
+            term.cur_bg = r.u32();
+            term.cur_bold = r.u8() != 0;
+            term.title = r.str();
+            term.cwd = r.str();
+            term.has_problem = r.u8() != 0;
+            term.problem_text = r.str();
+            term.scroll_offset = bits_to_float(r.u32());
+            term.selection.active = r.u8() != 0;
+            term.selection.start_line = static_cast<std::size_t>(r.u64());
+            term.selection.start_col = static_cast<std::size_t>(r.u64());
+            term.selection.end_line = static_cast<std::size_t>(r.u64());
+            term.selection.end_col = static_cast<std::size_t>(r.u64());
+            if (!read_term_rows(r, 4096u, term.cols, term.scrollback)) {
+                return Status::refused("window handover invalid terminal scrollback");
+            }
+            if (!read_term_rows(r, term.rows, term.cols, term.grid)) {
+                return Status::refused("window handover invalid terminal grid");
+            }
+            st.terminals.push_back(std::move(term));
+        }
+
+        const std::uint32_t tr_cnt = r.u32();
+        if (!r.ok() || tr_cnt > 4096u) return Status::refused("window handover invalid transcript count");
+        for (std::uint32_t i = 0; i < tr_cnt; ++i) {
+            const std::uint64_t sid = r.u64();
+            TranscriptHandoverState tr;
+            tr.next_id = r.u64();
+            tr.open_turn_id = r.u64();
+            tr.streaming_entry_id = r.u64();
+            tr.next_chunk_continues = r.u8() != 0;
+            tr.streaming_text = r.str();
+            tr.scroll_y = bits_to_float(r.u32());
+            const std::uint32_t entry_cnt = r.u32();
+            if (!r.ok() || entry_cnt > 1000000u) return Status::refused("window handover invalid entry count");
+            tr.entries.reserve(entry_cnt);
+            for (std::uint32_t ei = 0; ei < entry_cnt; ++ei) {
+                TranscriptEntry e;
+                e.entry_id = r.u64();
+                const std::uint8_t kind_raw = r.u8();
+                if (kind_raw > static_cast<std::uint8_t>(TranscriptEntryKind::Bus)) {
+                    return Status::refused("window handover invalid transcript entry kind");
+                }
+                e.kind = static_cast<TranscriptEntryKind>(kind_raw);
+                const std::uint8_t flags = r.u8();
+                e.closed = (flags & (1u << 0)) != 0;
+                e.continues = (flags & (1u << 1)) != 0;
+                e.answer = (flags & (1u << 2)) != 0;
+                e.from_person = (flags & (1u << 3)) != 0;
+                e.peer = (flags & (1u << 4)) != 0;
+                e.compaction = (flags & (1u << 5)) != 0;
+                e.text = r.str();
+                if (!r.ok()) return Status::refused("window handover corrupt transcript entry");
+                tr.entries.push_back(std::move(e));
+            }
+            st.session_transcripts[sid] = std::move(tr);
+        }
+    }
+
     if (!r.ok() || !r.done()) return Status::refused("window handover trailing or truncated bytes");
     out = std::move(st);
     return Status::ok();
@@ -203,6 +399,7 @@ void WindowShell::set_viewport(FormFactor ff, float width_pt, float height_pt, S
     phone_in_tab_ = phone_in_tab;
     const ResponsiveMetrics metrics = responsive_metrics();
     for (auto& kv : cursors_) {
+        kv.second.set_layout_policy(metrics.scanner_share_percent, metrics.person_bubble_max_percent);
         kv.second.set_row_width(metrics.panel_width, metrics.zoom_k);
     }
 }
@@ -450,6 +647,7 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
     for (const TabState& t : tabs_.tabs()) {
         if (t.group == TabGroup::Ai && t.session_id != 0) {
             KnightRiderBar& bar = cursor_for_session(t.session_id);
+            bar.set_layout_policy(metrics.scanner_share_percent, metrics.person_bubble_max_percent);
             bar.set_row_width(metrics.panel_width, metrics.zoom_k);
             bar.apply_window_sync(win, t.session_id, link_phase, heard_ms_ago);
             bar.tick(dt_sec, anim);
@@ -601,6 +799,8 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         (void)undo_close_tab(now_sec);
     } else if (act.kind == UiActionKind::ShortcutCloseTab && tabs_.active_tab_id() != 0) {
         (void)close_tab(tabs_.active_tab_id(), now_sec);
+    } else if (act.kind == UiActionKind::ShortcutToggleHideMode) {
+        toggle_hide_mode();
     }
     return act;
 }
@@ -617,6 +817,14 @@ store::Bytes WindowShell::save_handover() const {
     st.find_query = find_query_;
     st.phone_in_tab = phone_in_tab_;
     st.voice_phase = voice_phase_;
+    st.hide_mode = hide_mode_.enabled;
+    st.terminals.reserve(terminals_.size());
+    for (const auto& kv : terminals_) {
+        st.terminals.push_back(kv.second.export_handover(kv.first));
+    }
+    for (const auto& kv : transcripts_) {
+        st.session_transcripts[kv.first] = kv.second.export_handover();
+    }
     return encode_window_handover(st);
 }
 
@@ -630,6 +838,19 @@ Status WindowShell::restore_handover(store::ByteSpan data) {
     find_query_ = std::move(st.find_query);
     phone_in_tab_ = st.phone_in_tab;
     voice_phase_ = st.voice_phase;
+    hide_mode_.enabled = st.hide_mode;
+    terminals_.clear();
+    for (const TerminalHandoverState& term_st : st.terminals) {
+        TerminalTabView tv(term_st.held_id, term_st.cols, term_st.rows);
+        tv.restore_handover(term_st);
+        terminals_.emplace(term_st.tab_id, std::move(tv));
+    }
+    transcripts_.clear();
+    for (const auto& kv : st.session_transcripts) {
+        SessionTranscript tx;
+        tx.restore_handover(kv.second);
+        transcripts_.emplace(kv.first, std::move(tx));
+    }
     if (st.lock_enabled && st.locked) {
         lock_.relock(LockReason::Launch);
     }
@@ -652,7 +873,17 @@ DraftState& WindowShell::draft_for_session(std::uint64_t session_id) { return dr
 
 TranscriptSelection& WindowShell::selection_for_session(std::uint64_t session_id) { return selections_[session_id]; }
 
+const TerminalTabView* WindowShell::find_terminal_for_tab(std::uint64_t tab_id) const noexcept {
+    const auto it = terminals_.find(tab_id);
+    return it == terminals_.end() ? nullptr : &it->second;
+}
+
 SessionTranscript& WindowShell::transcript_for_session(std::uint64_t session_id) { return transcripts_[session_id]; }
+
+const SessionTranscript* WindowShell::find_transcript_for_session(std::uint64_t session_id) const noexcept {
+    const auto it = transcripts_.find(session_id);
+    return it == transcripts_.end() ? nullptr : &it->second;
+}
 
 const sync::SessionMeter* WindowShell::meter_for_session(std::uint64_t session_id) const noexcept {
     auto it = meters_.find(session_id);

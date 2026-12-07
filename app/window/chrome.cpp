@@ -64,6 +64,9 @@ Status TabStrip::validate_config(const ChromeConfig& cfg) const {
     if (cfg.tablet_edge < 0.0f || cfg.tablet_edge > 200.0f) {
         return Status::refused("ui_style.tablet_edge out of range [0, 200]");
     }
+    if (cfg.scanner_share_percent < 1.0f || cfg.scanner_share_percent > 100.0f) {
+        return Status::refused("ui_style.scanner_share_percent out of range [1, 100]");
+    }
     return Status::ok();
 }
 
@@ -406,6 +409,7 @@ ResponsiveMetrics compute_responsive_metrics(const ChromeConfig& cfg,
     m.viewport_h = std::max(100.0f, viewport_h);
     m.safe = safe;
     m.zoom_k = (ff == FormFactor::Desktop) ? cfg.zoom_k : cfg.default_zoom_mobile;
+    m.scanner_share_percent = std::clamp(cfg.scanner_share_percent, 1.0f, 100.0f);
 
     const float usable_w = std::max(60.0f, m.viewport_w - safe.left - safe.right);
     if (ff == FormFactor::Desktop) {

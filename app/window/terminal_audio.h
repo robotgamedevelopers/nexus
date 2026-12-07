@@ -62,6 +62,26 @@ struct TerminalSelection {
     std::size_t end_col = 0;
 };
 
+struct TerminalHandoverState {
+    std::uint64_t tab_id = 0;
+    std::uint64_t held_id = 0;
+    std::size_t cols = 80;
+    std::size_t rows = 24;
+    std::size_t cur_row = 0;
+    std::size_t cur_col = 0;
+    std::uint32_t cur_fg = 0xF3F3F3FFu;
+    std::uint32_t cur_bg = 0x0C0F13FFu;
+    bool cur_bold = false;
+    std::string title;
+    std::string cwd;
+    bool has_problem = false;
+    std::string problem_text;
+    float scroll_offset = 0.0f;
+    TerminalSelection selection;
+    std::vector<std::vector<TerminalCell>> scrollback;
+    std::vector<std::vector<TerminalCell>> grid;
+};
+
 class TerminalTabView {
 public:
     explicit TerminalTabView(std::uint64_t held_id = 0, std::size_t cols = 80, std::size_t rows = 24);
@@ -76,9 +96,14 @@ public:
     std::size_t cursor_row() const noexcept { return cur_row_; }
     std::size_t cursor_col() const noexcept { return cur_col_; }
     const std::string& title() const noexcept { return title_; }
+    const std::string& cwd() const noexcept { return cwd_; }
+    void set_cwd(std::string cwd);
     bool problem() const noexcept { return has_problem_; }
     const std::string& problem_text() const noexcept { return problem_text_; }
     void set_problem(std::string text);
+
+    TerminalHandoverState export_handover(std::uint64_t tab_id) const;
+    void restore_handover(const TerminalHandoverState& st);
 
     std::string line_text(std::size_t line_idx) const;
     const TerminalCell& cell_at(std::size_t visible_row, std::size_t col) const noexcept;
@@ -116,6 +141,7 @@ private:
     std::string csi_buf_;
     std::string osc_buf_;
     std::string title_;
+    std::string cwd_;
     bool has_problem_ = false;
     std::string problem_text_;
 

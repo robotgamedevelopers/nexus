@@ -382,7 +382,25 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
         const float lw = 17.3f * metrics.zoom_k;
         const float lh = 28.0f * metrics.zoom_k;
         const float gap = 4.0f * metrics.zoom_k;
-        const KnightRiderLayout krl = compute_knight_rider_layout(node.cursor_agents, r.w, lw, gap);
+        auto measure_badge = [&](std::uint32_t over) noexcept -> float {
+            std::uint32_t digits = 1u;
+            for (std::uint32_t v = over; v >= 10u; v /= 10u) ++digits;
+            const float pw = std::max(28.0f * metrics.zoom_k,
+                                      static_cast<float>(1u + digits) * 9.0f * metrics.zoom_k + 12.0f * metrics.zoom_k);
+            return pw + 2.0f * metrics.zoom_k;
+        };
+        KnightRiderLayout krl = compute_knight_rider_layout(
+            node.cursor_agents, r.w, lw, gap, metrics.scanner_share_percent, 0.0f, metrics.person_bubble_max_percent);
+        if (node.cursor_look == sync::CursorLook::Pulse && krl.clipped && krl.overflow_count > 0) {
+            for (int pass = 0; pass < 2; ++pass) {
+                const KnightRiderLayout next = compute_knight_rider_layout(
+                    node.cursor_agents, r.w, lw, gap, metrics.scanner_share_percent,
+                    measure_badge(krl.overflow_count), metrics.person_bubble_max_percent);
+                const bool same = (next.rendered_lamps == krl.rendered_lamps && next.above == krl.above);
+                krl = next;
+                if (same) break;
+            }
+        }
         const std::uint32_t lamps = krl.rendered_lamps;
         const std::uint32_t active_lamp = static_cast<std::uint32_t>(anim_step % lamps);
         for (std::uint32_t l = 0; l < lamps; ++l) {
@@ -651,6 +669,7 @@ UiAction WidgetRenderer::route_key(const KeyEvent& ev,
     if (cmd && ev.key == KeyCode::CharT && !ev.shift) return UiAction{UiActionKind::ShortcutNewTerminal, kInvalidNode, "new_terminal", 0};
     if (cmd && ev.key == KeyCode::CharW) return UiAction{UiActionKind::ShortcutCloseTab, kInvalidNode, "close_tab", 0};
     if (cmd && ev.key == KeyCode::CharF) return UiAction{UiActionKind::ShortcutFind, kInvalidNode, "find", 0};
+    if (cmd && ev.key == KeyCode::CharH) return UiAction{UiActionKind::ShortcutToggleHideMode, kInvalidNode, "hide_mode", 0};
 
     const bool popup_active = has_open_menu_or_popup(tree);
     if (ev.key == KeyCode::Escape && popup_active) {
