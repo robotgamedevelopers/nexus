@@ -1,0 +1,74 @@
+# nexus game layers S2+S4 (game/, Starlark policy & small tools): per pull request and push on fleet runners, < 2m,
+# reusing the runner's warmed starlark-rust target cache (cmake/policy.cmake convention). Zero TLC on PRs (#966).
+
+name: game
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: game-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: game (linux)
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            game
+            .github
+      - name: Build and test game layers S2+S4
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/game-linux"
+          rm -rf "$dir"
+          cmake -S game -B "$dir" -G Ninja
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          bash .github/ctest.sh --test-dir "$dir" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  macos:
+    name: game (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            game
+            .github
+      - name: Build and test game layers S2+S4
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/game-macos"
+          rm -rf "$dir"
+          cmake -S game -B "$dir"
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          bash .github/ctest.sh --test-dir "$dir" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  game-everywhere:
+    needs: [linux, macos]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every game target passed
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then echo "::error::a game-everywhere job did not pass ($RESULTS)"; exit 1; fi
+          done
+          echo "game-everywhere: every target passed ($RESULTS)"
