@@ -612,6 +612,88 @@ static void test_v1042_peer_talk_show_and_aurora_4096_clamp() {
           "Aurora kMaxChildAgents=4096 ceiling must clamp requested_lamps to 4097");
 }
 
+static void test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle() {
+    ViewsHost host;
+    CompileReport rep = host.load_from_directory(g_repo_root, true);
+    check_str(rep.ok, "load_from_directory for v1.0.43 failed: " + rep.error);
+
+    // 1. v1.0.43 Frame-1 blue working cursor & bubble suppression while trying from Out of credits (`TryingIsBlue`)
+    CallOutcome pip_try = host.call(
+        "game/views/ui_dsl.star",
+        "resolve_cursor_pip",
+        R"([{"credits_out": true, "open_turn": true}])");
+    check_str(pip_try.ok, "resolve_cursor_pip credits_out+open_turn failed: " + pip_try.error);
+    check(pip_try.result_json == "\"pulse_blue\"", "expected pulse_blue while trying from out of credits");
+
+    CallOutcome pip_f1 = host.call(
+        "game/views/ui_dsl.star",
+        "resolve_cursor_pip",
+        R"([{"credits_out": true, "optimistic_sending": true}])");
+    check_str(pip_f1.ok, "resolve_cursor_pip optimistic_sending failed: " + pip_f1.error);
+    check(pip_f1.result_json == "\"pulse_blue\"", "expected Frame-1 pulse_blue on prompt send");
+
+    CallOutcome bubble_try = host.call(
+        "game/views/ui_dsl.star",
+        "shows_out_of_credits",
+        R"([{"credits_out": true, "open_turn": true}])");
+    check_str(bubble_try.ok, "shows_out_of_credits trying failed: " + bubble_try.error);
+    check(bubble_try.result_json == "false", "Out-of-credits bubble must hide while trying");
+
+    CallOutcome pip_rest = host.call(
+        "game/views/ui_dsl.star",
+        "resolve_cursor_pip",
+        R"([{"credits_out": true}])");
+    check_str(pip_rest.ok, "resolve_cursor_pip idle out failed: " + pip_rest.error);
+    check(pip_rest.result_json == "\"none\"", "expected none at rest out of credits");
+
+    CallOutcome bubble_rest = host.call(
+        "game/views/ui_dsl.star",
+        "shows_out_of_credits",
+        R"([{"credits_out": true}])");
+    check_str(bubble_rest.ok, "shows_out_of_credits rest failed: " + bubble_rest.error);
+    check(bubble_rest.result_json == "true", "Out-of-credits bubble must show at rest");
+
+    // 2. v1.0.43 Cmd+H zero-shuffle adjacent AI reply spacing (`line_pitch = 39.76`) & cross-mode backfill
+    const std::string entries_on =
+        R"([[{"id":1,"kind":"person","text":"Prompt","height":54.0},)"
+        R"({"id":2,"kind":"ai","text":"StepA","height":48.0},)"
+        R"({"id":3,"kind":"ai","text":"StepB","height":48.0},)"
+        R"({"id":4,"kind":"tool","text":"Agent: verifier","height":30.0},)"
+        R"({"id":5,"kind":"ai","text":"StepC","height":48.0}], true, "show", ["tool","bus"], [], false, false, "Live follow-up"])";
+    CallOutcome lay_on = host.call("game/views/ui_dsl.star", "layout_transcript_items", entries_on);
+    check_str(lay_on.ok, "layout_transcript_items hide_mode=true failed: " + lay_on.error);
+
+    const std::string entries_off_args =
+        R"([[{"id":1,"kind":"person","text":"Prompt","height":0.0},)"
+        R"({"id":2,"kind":"ai","text":"StepA","height":0.0},)"
+        R"({"id":3,"kind":"ai","text":"StepB","height":0.0},)"
+        R"({"id":4,"kind":"tool","text":"Agent: verifier","height":0.0},)"
+        R"({"id":5,"kind":"ai","text":"StepC","height":0.0}], false, "show", ["tool","bus"], [], false, false, "Live follow-up", 39.76, 44.8, 600.0, )" +
+        lay_on.result_json + "]";
+    CallOutcome lay_off = host.call("game/views/ui_dsl.star", "layout_transcript_items", entries_off_args);
+    check_str(lay_off.ok, "layout_transcript_items hide_mode=false failed: " + lay_off.error);
+    check(lay_on.result_json.find("\"continues_reply\":true") != std::string::npos &&
+              lay_off.result_json.find("\"continues_reply\":true") != std::string::npos,
+          "adjacent AI entries and growing tail must set continues_reply=true in both modes");
+
+    detail::JsonValue on_v, off_v;
+    std::string jerr;
+    check(detail::parse_json(lay_on.result_json, on_v, jerr) && on_v.as_object(), "parse lay_on json");
+    check(detail::parse_json(lay_off.result_json, off_v, jerr) && off_v.as_object(), "parse lay_off json");
+    const auto* h_on_ptr = std::get_if<double>(&on_v.as_object()->at("total_height").data);
+    const auto* h_off_ptr = std::get_if<double>(&off_v.as_object()->at("total_height").data);
+    check(h_on_ptr != nullptr && h_off_ptr != nullptr, "total_height must be double");
+    check(std::abs(*h_on_ptr - *h_off_ptr) < 1e-6, "Cmd+H total_height must match to 0.00 px when nothing visible changes");
+
+    // 3. Anchored scroll offset across Cmd+H stays at exact 0.00 px delta
+    CallOutcome anc = host.call(
+        "game/views/ui_dsl.star",
+        "anchor_scroll_for_hide_toggle",
+        "[" + lay_on.result_json + ", " + lay_off.result_json + ", 90.0, 200.0, false]");
+    check_str(anc.ok, "anchor_scroll_for_hide_toggle failed: " + anc.error);
+    check_str(anc.result_json == "90.0" || anc.result_json == "90", "scrolled-up Cmd+H anchor must remain 90.0 px, got " + anc.result_json);
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -629,6 +711,7 @@ int main(int argc, char** argv) {
     test_sprint_dashboard_regressions_and_r245();
     test_r248_prompt_caret_and_selection_suppressed_under_menus_and_modals();
     test_v1042_peer_talk_show_and_aurora_4096_clamp();
+    test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";
