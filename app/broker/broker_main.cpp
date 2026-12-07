@@ -13,9 +13,19 @@ using nexus::app::broker::CallerContext;
 using nexus::app::broker::HostProcessRunner;
 using nexus::app::broker::McpServer;
 
-std::string take_and_scrub_env(const char* name) {
+std::string read_host_env(const char* name) {
+#if defined(_WIN32)
+    char* val = nullptr; std::size_t len = 0;
+    if (_dupenv_s(&val, &len, name) != 0 || val == nullptr) return {};
+    std::string out(val); std::free(val); return out;
+#else
     const char* raw = std::getenv(name);
-    std::string out = raw != nullptr ? std::string(raw) : std::string();
+    return raw != nullptr ? std::string(raw) : std::string();
+#endif
+}
+
+std::string take_and_scrub_env(const char* name) {
+    std::string out = read_host_env(name);
 #if defined(_WIN32)
     _putenv_s(name, "");
 #else
@@ -25,11 +35,9 @@ std::string take_and_scrub_env(const char* name) {
 }
 
 void collect_safe_host_env(std::vector<std::string>& dst) {
-    for (const char* k : {"PATH", "HOME", "LANG", "TMPDIR", "NOVA_BUS_REDIS", "NOVA_BUS_USER",
-                          "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB"}) {
-        if (const char* v = std::getenv(k); v != nullptr && *v != '\0') {
-            dst.push_back(std::string(k) + "=" + v);
-        }
+    for (const char* k : {"PATH", "HOME", "LANG", "TMPDIR", "NOVA_BUS_REDIS", "NOVA_BUS_USER", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB"}) {
+        const std::string v = read_host_env(k);
+        if (!v.empty()) dst.push_back(std::string(k) + "=" + v);
     }
 }
 

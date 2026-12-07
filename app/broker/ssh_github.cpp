@@ -8,7 +8,14 @@
 #include <chrono>
 #include <cstdlib>
 #include <set>
-#include <thread>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <poll.h>
+#endif
 
 namespace nexus::app::broker {
 namespace {
@@ -230,10 +237,14 @@ std::string resolve_nova_bin_dir(const BrokerDirectory& dir, const std::vector<s
     if (!dir.nova_bin_dir.empty()) return dir.nova_bin_dir;
     std::string home = find_env_val(inherited, "HOME");
     if (home.empty()) {
+#if defined(_WIN32)
+        char* val = nullptr; std::size_t len = 0;
+        if (_dupenv_s(&val, &len, "USERPROFILE") == 0 && val != nullptr) { home = val; std::free(val); }
+#else
         if (const char* h = std::getenv("HOME")) home = h;
+#endif
     }
-    if (!home.empty() && !has_ctrl_or_nul(home)) return home + "/.local/bin";
-    return "/usr/local/bin";
+    return (!home.empty() && !has_ctrl_or_nul(home)) ? (home + "/.local/bin") : std::string("/usr/local/bin");
 }
 
 void split_ws_words(std::string_view s, std::vector<std::string>& out) {
@@ -260,10 +271,7 @@ bool is_spoof_cli_flag(std::string_view arg) {
 
 CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_seconds, std::string_view stdin_data) {
     CommandOutput out;
-    if (spec.program.empty()) {
-        out.spawn_error = "empty program path";
-        return out;
-    }
+    if (spec.program.empty()) { out.spawn_error = "empty program path"; return out; }
     core::platform::Handle in_a, in_b, out_a, out_b, err_a, err_b;
     if (const auto s = core::platform::local_pair(in_a, in_b); !s.ok()) { out.spawn_error = s.what; return out; }
     if (const auto s = core::platform::local_pair(out_a, out_b); !s.ok()) { out.spawn_error = s.what; return out; }
@@ -280,49 +288,51 @@ CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_second
 
     core::platform::Process proc;
     const core::platform::Status sp = core::platform::Process::spawn(opts, proc);
-    in_b.reset();
-    out_b.reset();
-    err_b.reset();
-    if (!sp.ok()) {
-        out.spawn_error = sp.what;
-        return out;
-    }
+    in_b.reset(); out_b.reset(); err_b.reset();
+    if (!sp.ok()) { out.spawn_error = sp.what; return out; }
 
     if (!stdin_data.empty()) (void)core::platform::write_all(in_a, stdin_data.data(), stdin_data.size());
     in_a.reset();
 
     constexpr std::size_t kMaxCapture = 4u * 1024u * 1024u;
-    auto drain = [](const core::platform::Handle& h, std::string& dst) {
-        char buf[4096];
-        while (true) {
-            std::size_t got = 0;
-            const auto rs = core::platform::read_some(h, buf, sizeof buf, got);
-            if (!rs.ok() || got == 0) break;
-            if (dst.size() < kMaxCapture) {
-                dst.append(buf, std::min<std::size_t>(got, kMaxCapture - dst.size()));
-            }
-        }
+    auto read_chunk = [](const core::platform::Handle& h, std::string& dst, std::size_t cap, bool& open_f) {
+        if (!open_f) return;
+        char buf[4096]; std::size_t got = 0;
+        const auto rs = core::platform::read_some(h, buf, std::min<std::size_t>(sizeof buf, cap), got);
+        if (!rs.ok() || got == 0) { open_f = false; return; }
+        if (dst.size() < kMaxCapture) dst.append(buf, std::min<std::size_t>(got, kMaxCapture - dst.size()));
     };
-    std::thread t_out([&]() { drain(out_a, out.stdout_text); });
-    std::thread t_err([&]() { drain(err_a, out.stderr_text); });
-
-    const int eff_s = timeout_seconds <= 0 ? 120 : timeout_seconds;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(eff_s);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds <= 0 ? 120 : timeout_seconds);
     core::platform::ExitStatus es{};
-    bool ended = false;
-    while (true) {
-        const auto ps = proc.poll(ended, es);
-        if (!ps.ok() || ended) break;
-        if (std::chrono::steady_clock::now() >= deadline) {
-            out.timed_out = true;
-            (void)proc.kill_group();
-            (void)proc.wait(es);
-            break;
+    bool ended = false, out_open = true, err_open = true;
+    while (!ended) {
+#if defined(_WIN32)
+        bool prog = false;
+        for (int idx = 0; idx < 2; ++idx) {
+            const auto& h = (idx == 0) ? out_a : err_a;
+            bool& op = (idx == 0) ? out_open : err_open;
+            if (!op) continue;
+            DWORD avail = 0;
+            if (!PeekNamedPipe(reinterpret_cast<HANDLE>(h.get()), nullptr, 0, nullptr, &avail, nullptr)) op = false;
+            else if (avail > 0) { read_chunk(h, idx == 0 ? out.stdout_text : out.stderr_text, avail, op); prog = true; }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+#else
+        struct pollfd pfds[2] = {{out_open ? static_cast<int>(out_a.get()) : -1, POLLIN, 0},
+                                 {err_open ? static_cast<int>(err_a.get()) : -1, POLLIN, 0}};
+        if (out_open || err_open) (void)::poll(pfds, 2, 10);
+        if (out_open && (pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) != 0) read_chunk(out_a, out.stdout_text, 4096, out_open);
+        if (err_open && (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) != 0) read_chunk(err_a, out.stderr_text, 4096, err_open);
+#endif
+        if (const auto ps = proc.poll(ended, es); !ps.ok() || ended) break;
+        if (std::chrono::steady_clock::now() >= deadline) {
+            out.timed_out = true; (void)proc.kill_group(); (void)proc.wait(es); break;
+        }
+#if defined(_WIN32)
+        if (!prog) ::Sleep(5);
+#endif
     }
-    t_out.join();
-    t_err.join();
+    while (out_open) read_chunk(out_a, out.stdout_text, 4096, out_open);
+    while (err_open) read_chunk(err_a, out.stderr_text, 4096, err_open);
     out.exit_code = out.timed_out ? -1 : (es.signaled ? (128 + es.code) : es.code);
     return out;
 }
@@ -585,10 +595,7 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
                                  dec.domain, dec.key_names};
     }
     std::string text = out.stdout_text;
-    if (!out.stderr_text.empty()) {
-        if (!text.empty() && text.back() != '\n') text.push_back('\n');
-        text += out.stderr_text;
-    }
+    if (!out.stderr_text.empty()) { if (!text.empty() && text.back() != '\n') text.push_back('\n'); text += out.stderr_text; }
     return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false,
                              text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
                              dec.capability, repo, gh_args[0], dec.domain, dec.key_names};
@@ -987,25 +994,16 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
         cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
         writes = (action != "help" && action != "plays" && action != "show" && action != "check" && action != "health");
     } else if (tool_name == "nexus_reserve") {
-        bin_name = "nova-reserve";
-        split_ws_words(action.empty() ? "status" : action, cli_argv);
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        bin_name = "nova-reserve"; split_ws_words(action.empty() ? "status" : action, cli_argv);
+        cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
         writes = (action == "set" || action == "run");
     } else if (tool_name == "nexus_sandbox") {
-        bin_name = "nova-sandbox";
-        split_ws_words(action.empty() ? "check" : action, cli_argv);
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        bin_name = "nova-sandbox"; split_ws_words(action.empty() ? "check" : action, cli_argv);
+        cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
         writes = (action == "run");
     } else if (tool_name == "nexus_roadmap") {
-        bin_name = "nova-roadmap";
-        split_ws_words(action.empty() ? "check" : action, cli_argv);
-        cli_argv.emplace_back("--as");
-        cli_argv.push_back(caller.ai_name);
-        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        bin_name = "nova-roadmap"; split_ws_words(action.empty() ? "check" : action, cli_argv);
+        cli_argv.insert(cli_argv.end(), {"--as", caller.ai_name}); cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
         writes = (action == "render");
     } else if (tool_name == "nexus_go_cache_clean") {
         bin_name = "nova-go-cache-clean";
@@ -1025,10 +1023,8 @@ BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_vi
     if (!dec.allowed) return make_refusal(action, bin_name, dec.capability, dec.domain, dec.key_names, dec.reason);
 
     const std::string bin_dir = resolve_nova_bin_dir(dir, inherited_env);
-    CommandSpec spec;
-    spec.program = bin_dir + "/" + bin_name;
-    spec.argv.push_back(spec.program);
-    spec.argv.insert(spec.argv.end(), cli_argv.begin(), cli_argv.end());
+    CommandSpec spec; spec.program = bin_dir + "/" + bin_name;
+    spec.argv.push_back(spec.program); spec.argv.insert(spec.argv.end(), cli_argv.begin(), cli_argv.end());
     spec.env = clean_nova_bridge_env(inherited_env, caller);
 
     const CommandOutput out = runner.run(spec, timeout_s, {});
