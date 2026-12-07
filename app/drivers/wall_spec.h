@@ -98,9 +98,13 @@ bool grok_version_audited(std::string_view version_output);
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
                                                 std::string_view effort, bool with_project_tools);
 
-// Renders Muse excluded built-ins + subagent note.
+// v1.0.41: Checks isolated Antigravity config/settings for useAiCredits / useG1Credits (default true).
+bool antigravity_use_g1_credits_enabled(std::string_view account_home);
+
+// Renders Muse excluded built-ins + subagent note + room agent definitions (v1.0.42: muse-spark-1.3 default).
 std::vector<std::string> muse_excluded_tools();
 std::string muse_subagent_instructions();
+Status write_muse_room(std::string_view account_home, bool include_project_tools);
 
 // Wraps vendor CLI argv with platform process wall (`nexus-sandbox` with `--read-dir`/`--write`/`--deny-write`/
 // `--keep-out`/`--dial-fd` on Linux, `/usr/bin/sandbox-exec` on macOS).

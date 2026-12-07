@@ -77,6 +77,8 @@ struct SessionSnapshot {
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
     bool open_turn_is_wake = false;
+    bool turn_errored = false;
+    bool turn_answered = false;
     bool mcp_wait_active = false;
     std::string mcp_wait_nonce;
     std::string mcp_wait_tool;
@@ -115,6 +117,16 @@ public:
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                        std::unique_ptr<DriverSessionManager>& out,
                        DriverFaultToggles faults = {});
+
+    // Spot #2: Intentional Engine swap handover — reattaches held live driver processes without killing or marking down.
+    static Status open_for_swap(store::Store& store, ProcessHost& host, std::string server_guid,
+                                std::string server_home,
+                                const std::map<std::string, HandoverProcessState>& live_handovers,
+                                std::unique_ptr<DriverSessionManager>& out,
+                                DriverFaultToggles faults = {});
+    Status detach_session_for_handover(const std::string& session_id, HandoverProcessState& out);
+    Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state);
+    std::int64_t driver_pid(const std::string& session_id) const;
 
     Status create_or_update_session(const SessionConfig& cfg);
     const SessionSnapshot* session(const std::string& session_id) const;
@@ -202,7 +214,8 @@ private:
                          DriverFaultToggles faults);
 
     Status persist_session(const SessionSnapshot& snap);
-    Status recover_from_store();
+    Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr);
+    void mark_turn_answered(Runtime& rt, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);

@@ -231,6 +231,7 @@ std::string encode_driver_message(const DriverMessage& msg) {
         o["kind"] = "child-agents";
         o["count"] = JsonValue(static_cast<std::uint64_t>(ca->count));
         if (!ca->labels.empty()) o["labels"] = JsonValue(to_str_array(ca->labels));
+        if (ca->wake_required) o["wakeRequired"] = true;
     } else if (const auto* dn = std::get_if<Done>(&msg)) {
         o["kind"] = "done";
         o["turn"] = JsonValue(dn->turn);
@@ -437,6 +438,7 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
             if (ca.labels.size() >= kMaxChildLabels || ca.labels.size() >= ca.count) break;
             ca.labels.push_back(sanitize_child_label(lbl));
         }
+        ca.wake_required = doc.get_bool("wakeRequired").value_or(false);
         out = std::move(ca);
     } else if (*kind == "done") {
         auto turn = doc.get_u64("turn");

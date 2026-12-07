@@ -572,6 +572,45 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
     ::close(cli_fd);
     if (!st.is_ok()) return st;
 
+    // v1.0.41 (63e052dd): Seed userSettings.useAiCredits = true in <home>/.gemini/config/config.json,
+    // preserving existing keys, healing malformed files, and tightening vendor-created 0755 dirs to 0700.
+    {
+        int cfg_fd = -1;
+        st = open_or_mkdir_chain(cfg.home_dir, {".gemini", "config"}, cfg_fd);
+        if (!st.is_ok()) return st;
+        struct stat cst{};
+        if (::fstat(cfg_fd, &cst) == 0 && (cst.st_mode & 0077u) != 0) {
+            (void)::fchmod(cfg_fd, 0700);
+        }
+        JsonValue::Object root_obj;
+        const int rfd = ::openat(cfg_fd, "config.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        if (rfd >= 0) {
+            struct stat fst{};
+            if (::fstat(rfd, &fst) == 0 && S_ISREG(fst.st_mode) && fst.st_uid == ::getuid() &&
+                fst.st_nlink == 1 && fst.st_size <= 65536) {
+                std::string raw(static_cast<std::size_t>(fst.st_size), '\0');
+                const ssize_t nr = raw.empty() ? 0 : ::read(rfd, raw.data(), raw.size());
+                if (nr >= 0) {
+                    raw.resize(static_cast<std::size_t>(nr));
+                    JsonValue parsed;
+                    if (parse_json(raw, parsed).is_ok() && parsed.as_object()) {
+                        root_obj = *parsed.as_object();
+                    }
+                }
+            }
+            ::close(rfd);
+        }
+        JsonValue::Object us_obj;
+        if (auto it = root_obj.find("userSettings"); it != root_obj.end() && it->second.as_object()) {
+            us_obj = *it->second.as_object();
+        }
+        us_obj["useAiCredits"] = true;
+        root_obj["userSettings"] = JsonValue(std::move(us_obj));
+        st = write_private_file_at(cfg_fd, "config.json", JsonValue(std::move(root_obj)).dump() + "\n");
+        ::close(cfg_fd);
+        if (!st.is_ok()) return st;
+    }
+
     int dlg_fd = -1;
     st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents", "agents", "nexus-dialogue"}, dlg_fd);
     if (!st.is_ok()) return st;
@@ -613,6 +652,15 @@ Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
     Status st = write_win32_file(home / ".gemini" / "antigravity-cli", "settings.json",
                                  render_antigravity_settings_json());
     if (!st.is_ok()) return st;
+    {
+        JsonValue::Object us_obj;
+        us_obj["useAiCredits"] = true;
+        JsonValue::Object root_obj;
+        root_obj["userSettings"] = JsonValue(std::move(us_obj));
+        st = write_win32_file(home / ".gemini" / "config", "config.json",
+                              JsonValue(std::move(root_obj)).dump() + "\n");
+        if (!st.is_ok()) return st;
+    }
 
     const fs::path agents_dir = home / "room" / ".agents";
     st = write_win32_file(agents_dir / "agents" / "nexus-dialogue", "agent.md",
@@ -731,15 +779,174 @@ std::vector<std::string> muse_excluded_tools() {
             "report_progress", "read_skill", "snooze_reminder"};
 }
 
+bool antigravity_use_g1_credits_enabled(std::string_view account_home) {
+    if (account_home.empty()) return true;
+#if !defined(_WIN32)
+    auto read_dict = [](const std::string& home, const std::vector<std::string>& parts,
+                        const char* file, JsonValue& out) -> bool {
+        int fd = ::open(home.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (fd < 0) return false;
+        for (const auto& p : parts) {
+            const int nfd = ::openat(fd, p.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+            ::close(fd);
+            if (nfd < 0) return false;
+            struct stat dst{};
+            if (::fstat(nfd, &dst) != 0 || dst.st_uid != ::getuid()) {
+                ::close(nfd);
+                return false;
+            }
+            fd = nfd;
+        }
+        const int rfd = ::openat(fd, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        ::close(fd);
+        if (rfd < 0) return false;
+        struct stat fst{};
+        if (::fstat(rfd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_uid != ::getuid() ||
+            fst.st_nlink != 1 || fst.st_size > 65536) {
+            ::close(rfd);
+            return false;
+        }
+        std::string raw(static_cast<std::size_t>(fst.st_size), '\0');
+        const ssize_t nr = raw.empty() ? 0 : ::read(rfd, raw.data(), raw.size());
+        ::close(rfd);
+        if (nr < 0) return false;
+        raw.resize(static_cast<std::size_t>(nr));
+        return parse_json(raw, out).is_ok() && out.is_object();
+    };
+    const std::string home(account_home);
+    JsonValue cfg;
+    if (read_dict(home, {".gemini", "config"}, "config.json", cfg)) {
+        for (const char* sec_k : {"userSettings", "user_settings"}) {
+            if (const JsonValue* sec = cfg.get(sec_k); sec && sec->is_object()) {
+                for (const char* fk : {"useAiCredits", "use_ai_credits"}) {
+                    if (auto b = sec->get_bool(fk); b.has_value() && !*b) return false;
+                }
+            }
+        }
+    }
+    JsonValue set_doc;
+    if (read_dict(home, {".gemini", "antigravity-cli"}, "settings.json", set_doc)) {
+        if (auto b = set_doc.get_bool("useG1Credits"); b.has_value()) return *b;
+    }
+    return true;
+#else
+    (void)account_home;
+    return true;
+#endif
+}
+
+namespace {
+constexpr std::string_view kMuseChildToolsNote =
+    "Your tools: your shell is the nexus MCP tool mcp__nexus__project_shell, which runs in your parent's project; "
+    "reach fleet machines with mcp__nexus__nexus_ssh and run work on a bench with mcp__nexus__nexus_reserve. "
+    "Muse's line that shell execution or file writes are disabled is about Muse's own tools only and does not "
+    "apply to these: use them.";
+
+std::string render_muse_subagent_md(std::string_view name, std::string_view model,
+                                    std::string_view effort, std::string_view desc) {
+    std::string out = "---\n";
+    out += "name: " + std::string(name) + "\n";
+    out += "description: " + std::string(desc) + "\n";
+    out += "model: " + std::string(model) + "\n";
+    out += "effort: " + std::string(effort) + "\n";
+    out += "---\n";
+    out += "Complete the delegated task using only the effective capabilities supplied for this agent. "
+           "Return a concise result to the parent.\n\n";
+    out += std::string(kMuseChildToolsNote) + "\n";
+    return out;
+}
+} // namespace
+
 std::string muse_subagent_instructions() {
-    return "\nYou can start sub-agents with subagent_spawn: each has your nexus tools and no others. "
+    return "\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
+           " effort; wonder: muse-wonder-1.0, high): each has your nexus tools and no others. "
            "They keep running after your reply ends, and when they finish nexus gives you their results in a new turn. "
            "A sub-agent does not see these instructions, and Muse tells it its shell is disabled: "
-           "begin every subagent_spawn objective with this note, word for word, then the task:\n"
-           "Your tools: your shell is the nexus MCP tool mcp__nexus__project_shell, which runs in your parent's project; "
-           "reach fleet machines with mcp__nexus__nexus_ssh and run work on a bench with mcp__nexus__nexus_reserve. "
-           "Muse's line that shell execution or file writes are disabled is about Muse's own tools only and does not "
-           "apply to these: use them.";
+           "begin every subagent_spawn objective with this note, word for word, then the task:\n" +
+           std::string(kMuseChildToolsNote);
+}
+
+Status write_muse_room(std::string_view account_home, bool include_project_tools) {
+    if (account_home.empty()) return Status::refused("Muse account_home must not be empty");
+    struct Def { const char* name; const char* model; const char* effort; const char* desc; };
+    static constexpr Def kDefs[] = {
+        {"general-purpose", "muse-spark-1.3", "medium",
+         "General-purpose sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."},
+        {"spark", "muse-spark-1.3", "medium",
+         "Sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."},
+        {"wonder", "muse-wonder-1.0", "high",
+         "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at high effort."},
+    };
+#if !defined(_WIN32)
+    int room_fd = -1;
+    Status st = open_or_mkdir_chain(std::string(account_home), {"room"}, room_fd);
+    if (!st.is_ok()) return st;
+    struct stat rst{};
+    if (::fstat(room_fd, &rst) != 0 || (rst.st_mode & 0077u) != 0) {
+        ::close(room_fd);
+        return Status::refused("Muse room directory must be owner-only 0700");
+    }
+    ::close(room_fd);
+
+    if (include_project_tools) {
+        int ag_fd = -1;
+        st = open_or_mkdir_chain(std::string(account_home), {"room", ".agents", "agents"}, ag_fd);
+        if (!st.is_ok()) return st;
+        struct stat ast{};
+        if (::fstat(ag_fd, &ast) != 0 || (ast.st_mode & 0077u) != 0) {
+            ::close(ag_fd);
+            return Status::refused("Muse .agents/agents directory must be owner-only 0700");
+        }
+        for (const auto& d : kDefs) {
+            st = write_private_file_at(ag_fd, std::string(d.name) + ".md",
+                                       render_muse_subagent_md(d.name, d.model, d.effort, d.desc));
+            if (!st.is_ok()) {
+                ::close(ag_fd);
+                return st;
+            }
+        }
+        ::close(ag_fd);
+    } else {
+        int fd = ::open(std::string(account_home).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (fd >= 0) {
+            for (const char* p : {"room", ".agents", "agents"}) {
+                const int nfd = ::openat(fd, p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                ::close(fd);
+                fd = nfd;
+                if (fd < 0) break;
+                struct stat pst{};
+                if (::fstat(fd, &pst) != 0 || pst.st_uid != ::getuid() || (pst.st_mode & 0077u) != 0) {
+                    ::close(fd);
+                    return Status::refused("Muse room path has unsafe ownership or permissions");
+                }
+            }
+            if (fd >= 0) {
+                for (const auto& d : kDefs) {
+                    const std::string fn = std::string(d.name) + ".md";
+                    (void)::unlinkat(fd, fn.c_str(), 0);
+                }
+                ::close(fd);
+            }
+        }
+    }
+    return Status::ok();
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path ag_dir = fs::path(std::string(account_home)) / "room" / ".agents" / "agents";
+    if (include_project_tools) {
+        for (const auto& d : kDefs) {
+            Status st = write_win32_file(ag_dir, std::string(d.name) + ".md",
+                                         render_muse_subagent_md(d.name, d.model, d.effort, d.desc));
+            if (!st.is_ok()) return st;
+        }
+    } else {
+        for (const auto& d : kDefs) {
+            fs::remove(ag_dir / (std::string(d.name) + ".md"), ec);
+        }
+    }
+    return Status::ok();
+#endif
 }
 
 Status wrap_with_wall(Harness harness, const WallOptions& wall, const std::vector<std::string>& inner_argv,

@@ -390,7 +390,7 @@ KillChild(s) ==
             /\ UNCHANGED <<children, wakePending>>
        ELSE /\ staleKilledChild' = staleKilledChild
             /\ children' = [children EXCEPT ![s] = @ - 1]
-            /\ wakePending' = [wakePending EXCEPT ![s] = ((openTurns[s] = 0 /\ children'[s] = 0) \/ @)]
+            /\ UNCHANGED wakePending
     /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                  creditsOut, quotaZero, hasFallback, resetAt, driverDown,
                  signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,

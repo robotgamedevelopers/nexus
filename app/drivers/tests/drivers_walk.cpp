@@ -89,6 +89,7 @@ std::string make_child_msg_json(Harness h, std::uint32_t count, const char* cid,
     }
     proto::ChildAgents ca;
     ca.count = count;
+    ca.wake_required = !start;
     for (std::uint32_t i = 0; i < count; ++i) ca.labels.push_back("sub-" + std::to_string(i + 1));
     return proto::encode_driver_message(ca);
 }

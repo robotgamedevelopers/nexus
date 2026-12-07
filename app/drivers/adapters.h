@@ -142,7 +142,7 @@ private:
         std::vector<std::string> conversation_ids;
     };
 
-    proto::ChildAgents make_child_agents_msg() const;
+    proto::ChildAgents make_child_agents_msg(bool wake_required = false) const;
     void record_child_start(const std::string& id, std::string_view label);
     bool record_child_end(const std::string& id);
     void clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out);
