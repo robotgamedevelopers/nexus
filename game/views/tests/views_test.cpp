@@ -1,0 +1,582 @@
+#include "views_host.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace nexus::views;
+namespace fs = std::filesystem;
+
+std::string g_repo_root;
+
+void check(bool cond, const char* msg) {
+    if (!cond) {
+        std::cerr << "FAIL: " << msg << "\n";
+        std::exit(1);
+    }
+}
+
+void check_str(bool cond, const std::string& msg) {
+    if (!cond) {
+        std::cerr << "FAIL: " << msg << "\n";
+        std::exit(1);
+    }
+}
+
+std::vector<ModuleSource> read_default_sources(const std::string& root) {
+    std::vector<ModuleSource> out;
+    for (const auto& rel : ViewsHost::default_module_paths(true)) {
+        std::ifstream in(fs::path(root) / rel, std::ios::in | std::ios::binary);
+        check_str(in.is_open(), "unable to open module: " + rel);
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        out.push_back(ModuleSource{rel, ss.str()});
+    }
+    return out;
+}
+
+void seed_fleet_records(CapabilityHost& caps) {
+    caps.set_store_value("fleet/machine/vision", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("vision")},
+        {"arch", detail::JsonValue("linux-x64")},
+        {"online", detail::JsonValue(true)},
+        {"cpu_pct", detail::JsonValue(static_cast<int64_t>(22))},
+    }));
+    caps.set_store_value("fleet/friend/emma", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("emma")},
+        {"working", detail::JsonValue(true)},
+        {"enabled", detail::JsonValue(true)},
+    }));
+    caps.set_store_value("fleet/rented/gpu-1", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("gpu-1")},
+        {"provider", detail::JsonValue("vast")},
+        {"price", detail::JsonValue("$1.25/hr")},
+        {"return_by", detail::JsonValue("2026-12-06T18:00:00Z")},
+        {"destroyed", detail::JsonValue(false)},
+    }));
+}
+
+void seed_mail_records(CapabilityHost& caps) {
+    caps.set_store_value("a7/mail/m1", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("m1")},
+        {"channel", detail::JsonValue("mail")},
+        {"sender", detail::JsonValue("rowan@example.com")},
+        {"subject", detail::JsonValue("UI Spec Ready")},
+        {"body", detail::JsonValue("Please review S3 & S9 views.")},
+        {"unread", detail::JsonValue(true)},
+        {"priority", detail::JsonValue(static_cast<int64_t>(5))},
+        {"ts", detail::JsonValue("2026-12-06T18:30:00Z")},
+        {"secret_token", detail::JsonValue("TOP_SECRET_CREDENTIAL_NEVER_LEAK")},
+    }));
+}
+
+void seed_sprint_records(CapabilityHost& caps) {
+    caps.set_store_value("sprint/meta", detail::JsonValue(detail::JsonObject{
+        {"epoch", detail::JsonValue(static_cast<int64_t>(1))},
+        {"coordinator", detail::JsonValue("emma")},
+    }));
+    caps.set_store_value("sprint/stream/s1", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("s1")},
+        {"mode", detail::JsonValue("auto")},
+        {"done_emitted", detail::JsonValue(false)},
+        {"base_sha", detail::JsonValue("1111111111111111111111111111111111111111")},
+    }));
+    caps.set_store_value("sprint/metrics/s1", detail::JsonValue(detail::JsonObject{
+        {"good_cards_per_hour", detail::JsonValue(detail::JsonArray{detail::JsonValue(9.0), detail::JsonValue(12.5)})},
+        {"judge_pass_rate", detail::JsonValue(detail::JsonArray{detail::JsonValue(96.0)})},
+    }));
+    caps.set_store_value("sprint/card/c1", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("c1")},
+        {"stream", detail::JsonValue("s1")},
+        {"state", detail::JsonValue("failed")},
+        {"attempt", detail::JsonValue(static_cast<int64_t>(1))},
+        {"owner_seat", detail::JsonValue("w1")},
+        {"head_sha", detail::JsonValue("aaaa111111111111111111111111111111111111")},
+        {"the_one_thing_left", detail::JsonValue("fix lock")},
+        {"paths_proposed", detail::JsonValue(detail::JsonArray{detail::JsonValue("game/views/theme.star")})},
+        {"read_ok", detail::JsonValue(true)},
+        {"gate_ok", detail::JsonValue(false)},
+        {"ci_ok", detail::JsonValue(false)},
+    }));
+    caps.set_store_value("sprint/row/emma", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("emma")},
+        {"role", detail::JsonValue("coordinator")},
+        {"held", detail::JsonValue(true)},
+        {"online", detail::JsonValue(true)},
+    }));
+    caps.set_store_value("sprint/row/w1", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("w1")},
+        {"role", detail::JsonValue("worker")},
+        {"held", detail::JsonValue(false)},
+        {"online", detail::JsonValue(true)},
+        {"pending_self_wake", detail::JsonValue(true)},
+    }));
+    caps.set_store_value("sprint/judge/j1", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("j1")},
+        {"card_id", detail::JsonValue("c1")},
+        {"stream", detail::JsonValue("s1")},
+        {"kind", detail::JsonValue("land-rate")},
+        {"state", detail::JsonValue("open")},
+    }));
+}
+
+void test_initial_load_broken_rollback_and_ephemeral() {
+    ViewsHost host;
+    auto base_sources = read_default_sources(g_repo_root);
+    CompileReport rep1 = host.load_from_sources(base_sources);
+    check_str(rep1.ok, "initial S3+S9 load failed: " + rep1.error);
+    check(rep1.generation == 1, "generation == 1 after initial load");
+    check(rep1.module_count == base_sources.size(), "all S3+S9 modules compiled");
+    check(rep1.test_count >= 12, "all inline test_* functions ran before publishing");
+
+    // Seed ephemeral UI state on both surviving and doomed keys.
+    EphemeralWidgetState keep_state;
+    keep_state.scroll_offset = 240.0;
+    keep_state.filter_text = "vision";
+    keep_state.selected_id = "vision";
+    keep_state.focus_key = "fleet.table";
+    host.set_ephemeral("fleet.table", keep_state);
+
+    EphemeralWidgetState drop_state;
+    drop_state.scroll_offset = 55.0;
+    drop_state.selected_id = "obsolete";
+    host.set_ephemeral("fleet.obsolete_removed_key", drop_state);
+
+    // 1. Broken syntax edit MUST keep last_good (gen 1) live and preserve ephemeral state.
+    {
+        auto bad = base_sources;
+        for (auto& m : bad) {
+            if (m.name == "game/views/workspace.star") {
+                m.source += "\ndef syntax_broken(\n";
+            }
+        }
+        CompileReport bad_rep = host.load_from_sources(bad);
+        check(!bad_rep.ok, "syntax error edit must fail");
+        check_str(bad_rep.error.find("game/views/workspace.star:") != std::string::npos,
+                  "expected file:line diagnostic, got: " + bad_rep.error);
+        check(host.live_generation() == 1, "last_good gen 1 preserved after syntax failure");
+        check(host.rejected_reloads() == 1, "rejected_reloads == 1");
+    }
+
+    // 2. Failing inline self-test MUST fail before swap and keep gen 1 live.
+    {
+        auto bad_test = base_sources;
+        for (auto& m : bad_test) {
+            if (m.name == "game/views/mail_app.star") {
+                m.source += "\ndef test_injected_failure():\n    fail(\"intentional failure\")\n";
+            }
+        }
+        CompileReport bad_rep = host.load_from_sources(bad_test);
+        check(!bad_rep.ok, "failing inline test must fail reload");
+        check_str(bad_rep.error.find("intentional failure") != std::string::npos,
+                  "expected failure text in diagnostic: " + bad_rep.error);
+        check(host.live_generation() == 1, "last_good gen 1 preserved after failing inline test");
+    }
+
+    // 3. Duplicate widget key during surface validation MUST fail before swap.
+    {
+        auto bad_surf = base_sources;
+        for (auto& m : bad_surf) {
+            if (m.name == "game/views/fleet_app.star") {
+                auto pos = m.source.rfind("return ui.surface(");
+                check(pos != std::string::npos, "found return ui.surface in fleet_app");
+                m.source.insert(pos,
+                    "body = ui.column([ui.text(\"a\", key=\"dup\"), ui.text(\"b\", key=\"dup\")])\n    ");
+            }
+        }
+        CompileReport bad_rep = host.load_from_sources(bad_surf);
+        check(!bad_rep.ok, "duplicate widget key must fail surface validation");
+        check_str(bad_rep.error.find("duplicate widget key: dup") != std::string::npos,
+                  "expected duplicate key diagnostic: " + bad_rep.error);
+        check(host.live_generation() == 1, "last_good gen 1 preserved after invalid surface");
+    }
+
+    // 4. Clean edit adding a custom view keeps live ephemeral state & prunes removed keys.
+    {
+        auto next = base_sources;
+        next.push_back(ModuleSource{
+            "game/views/custom_notes.star",
+            "load(\"game/views/ui_dsl.star\", \"ui\")\n"
+            "def build_custom_surface():\n"
+            "    return ui.surface(\"custom.notes\", \"Notes\", root=ui.column([ui.text(\"ok\", key=\"notes.txt\")], key=\"notes.root\"))\n"
+            "def test_custom_surface():\n"
+            "    s = build_custom_surface()\n"
+            "    v = ui.validate_surface(s)\n"
+            "    assert_true(v[\"ok\"], \"custom notes valid\")\n",
+        });
+        CompileReport good_rep = host.load_from_sources(next);
+        check_str(good_rep.ok, "clean reload failed: " + good_rep.error);
+        check(host.live_generation() == 2, "generation incremented to 2 on clean reload");
+
+        EphemeralWidgetState survived;
+        check(host.get_ephemeral("fleet.table", survived), "surviving key fleet.table retained");
+        check(survived.scroll_offset == 240.0, "scroll_offset retained across reload");
+        check(survived.filter_text == "vision", "filter_text retained across reload");
+        check(survived.selected_id == "vision", "selected_id retained across reload");
+
+        EphemeralWidgetState pruned;
+        check(!host.get_ephemeral("fleet.obsolete_removed_key", pruned),
+              "stale widget key removed in bundle must be pruned");
+    }
+}
+
+void test_ui_layer_locked_settings_and_theme() {
+    ViewsHost host;
+    auto base_sources = read_default_sources(g_repo_root);
+    check(host.load_from_sources(base_sources).ok, "load ok for layer test");
+
+    // Locked keys must ALL be refused cleanly with zero state mutation.
+    const char* locked[] = {
+        "rescue_chord",
+        "client_lock",
+        "ui_flags.protect_overlay_focus",
+        "ui_keys.submit",
+        "ui_scroll",
+        "ui_style.scanner_share_percent",
+        "ui_style.knight_rider_max_width_fraction",
+    };
+    for (const char* lk : locked) {
+        LayerOpOutcome bad = host.apply_ui_layer_op("set", lk, detail::JsonValue("override"), "emma", "test");
+        check_str(!bad.ok, std::string("expected locked refusal for ") + lk);
+    }
+
+    // Low-contrast custom foreground must be refused by WCAG luminance validator.
+    LayerOpOutcome low_c =
+        host.apply_ui_layer_op("set", "ui_colors.control_ink", detail::JsonValue("#181920"), "emma", "too dark");
+    check(!low_c.ok, "low-contrast ink override must be refused");
+
+    // Valid high_contrast theme_mode switch + undo must succeed cleanly.
+    LayerOpOutcome hc =
+        host.apply_ui_layer_op("set", "theme_mode", detail::JsonValue("high_contrast"), "emma", "accessibility", 10);
+    check_str(hc.ok, "high_contrast layer set failed: " + hc.error);
+    auto snap = host.snapshot();
+    check(snap && snap->resolved_theme.as_object() != nullptr, "snapshot has resolved theme");
+    const auto* mode_val = snap->resolved_theme.as_object()->count("theme_mode")
+        ? &snap->resolved_theme.as_object()->at("theme_mode")
+        : nullptr;
+    check(mode_val && mode_val->as_string_or("") == "high_contrast", "resolved theme switched to high_contrast");
+
+    LayerOpOutcome undone = host.apply_ui_layer_op("undo", "", detail::JsonValue(nullptr), "emma", "revert", 20);
+    check_str(undone.ok, "undo layer set failed: " + undone.error);
+    auto snap2 = host.snapshot();
+    const auto* mode_val2 = snap2->resolved_theme.as_object()->count("theme_mode")
+        ? &snap2->resolved_theme.as_object()->at("theme_mode")
+        : nullptr;
+    check(mode_val2 && mode_val2->as_string_or("") == "dark", "undo reverted theme_mode back to dark");
+}
+
+void test_surfaces_redaction_and_sprint_dashboard() {
+    ViewsHost host;
+    check(host.load_from_sources(read_default_sources(g_repo_root)).ok, "load ok");
+    seed_fleet_records(host.capabilities());
+    seed_mail_records(host.capabilities());
+    seed_sprint_records(host.capabilities());
+
+    CallOutcome fl = host.call("game/views/fleet_app.star", "build_fleet_surface", "[]");
+    check_str(fl.ok, "build_fleet_surface failed: " + fl.error);
+    check(fl.result_json.find("gpu-1") != std::string::npos, "rented gpu-1 shown");
+    check(fl.result_json.find("Teardown Expired (1)") != std::string::npos, "overdue rental flagged");
+    check(fl.result_json.find("pulse_blue") != std::string::npos, "R239 friend wait pip is pulse_blue");
+
+    CallOutcome ml = host.call("game/views/mail_app.star", "build_mail_surface", "[]");
+    check_str(ml.ok, "build_mail_surface failed: " + ml.error);
+    check(ml.result_json.find("TOP_SECRET_CREDENTIAL_NEVER_LEAK") == std::string::npos,
+          "secret_token must never leak into mail surface");
+
+    CallOutcome sd = host.call("game/sprint/dashboard.star", "build_sprint_dashboard", "[\"all\", \"\", \"c1\", \"diff\"]");
+    check_str(sd.ok, "build_sprint_dashboard failed: " + sd.error);
+    check(sd.result_json.find("good_cards/hr") != std::string::npos, "dashboard sparkline present");
+    check(sd.result_json.find("pulse_blue") != std::string::npos, "dashboard worker R239 pip pulse_blue");
+
+    CallOutcome lr = host.call(
+        "game/sprint/dashboard.star",
+        "dispatch_dashboard_action",
+        "[\"sprint.retry_card\", {\"judge\": \"j1\", \"card\": \"c1\"}, \"emma\", 1000]");
+    check_str(lr.ok, "dispatch_dashboard_action failed: " + lr.error);
+    check(lr.result_json.find("post_done_retry_refused") != std::string::npos,
+          "post-done land-rate retry must be refused cleanly");
+}
+
+void test_concurrent_reader_reload_contention() {
+    ViewsHost host;
+    auto base_sources = read_default_sources(g_repo_root);
+    check(host.load_from_sources(base_sources).ok, "initial concurrent load ok");
+    seed_fleet_records(host.capabilities());
+    seed_sprint_records(host.capabilities());
+
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> reader_calls{0};
+    std::atomic<int> failures{0};
+
+    std::vector<std::thread> readers;
+    for (int t = 0; t < 4; ++t) {
+        readers.emplace_back([&, t]() {
+            while (!stop.load(std::memory_order_acquire)) {
+                auto snap = host.snapshot();
+                if (!snap || !snap->bundle) {
+                    failures.fetch_add(1);
+                    continue;
+                }
+                const auto* obj = snap->resolved_theme.as_object();
+                if (!obj || obj->count("tab_style") == 0) {
+                    failures.fetch_add(1);
+                    continue;
+                }
+                CallOutcome res = (t % 2 == 0)
+                    ? host.call_snapshot(*snap, "game/views/fleet_app.star", "build_fleet_surface", "[]")
+                    : host.call_snapshot(*snap, "game/sprint/dashboard.star", "build_sprint_dashboard", "[]");
+                if (!res.ok || res.generation != snap->generation) {
+                    failures.fetch_add(1);
+                }
+                reader_calls.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    }
+
+    for (int i = 0; i < 6; ++i) {
+        auto mutated = base_sources;
+        for (auto& m : mutated) {
+            if (m.name == "game/views/fleet_app.star") {
+                m.source += "\n# reload_gen=" + std::to_string(i) + "\n";
+            }
+        }
+        CompileReport cr = host.load_from_sources(mutated);
+        if (!cr.ok) {
+            failures.fetch_add(1);
+        }
+        // Interleave broken reload that MUST be rejected without tearing readers.
+        auto broken = mutated;
+        broken[0].source += "\ndef broken_syntax(\n";
+        CompileReport br = host.load_from_sources(broken);
+        if (br.ok) {
+            failures.fetch_add(1);
+        }
+    }
+
+    stop.store(true, std::memory_order_release);
+    for (auto& r : readers) {
+        r.join();
+    }
+    check(failures.load() == 0, "zero reader or reload failures under concurrent TSan stress");
+    check(reader_calls.load() > 20, "readers completed substantial work across swaps");
+}
+
+
+void test_sprint_dashboard_regressions_and_r245() {
+    ViewsHost host;
+    check(host.load_from_sources(read_default_sources(g_repo_root)).ok, "load ok for regression test");
+    auto& caps = host.capabilities();
+
+    // 1. Empty metrics on brand-new stream must NOT become [100.0].
+    caps.set_store_value("sprint/meta", detail::JsonValue(detail::JsonObject{
+        {"epoch", detail::JsonValue(static_cast<int64_t>(1))},
+        {"coordinator", detail::JsonValue("emma")},
+    }));
+    caps.set_store_value("sprint/stream/s_new", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("s_new")},
+        {"mode", detail::JsonValue("auto")},
+        {"done_emitted", detail::JsonValue(false)},
+        {"base_sha", detail::JsonValue("1111111111111111111111111111111111111111")},
+    }));
+    caps.set_store_value("sprint/card/c_open", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("c_open")},
+        {"stream", detail::JsonValue("s_new")},
+        {"state", detail::JsonValue("held")},
+        {"attempt", detail::JsonValue(static_cast<int64_t>(2))},
+    }));
+    caps.set_store_value("sprint/card/c_closed", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("c_closed")},
+        {"stream", detail::JsonValue("s_new")},
+        {"state", detail::JsonValue("failed")},
+        {"attempt", detail::JsonValue(static_cast<int64_t>(1))},
+    }));
+    caps.set_store_value("sprint/row/emma", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("emma")},
+        {"role", detail::JsonValue("coordinator")},
+        {"held", detail::JsonValue(true)},
+        {"online", detail::JsonValue(true)},
+    }));
+    caps.set_store_value("sprint/row/w_wide", detail::JsonValue(detail::JsonObject{
+        {"name", detail::JsonValue("w_wide")},
+        {"role", detail::JsonValue("worker")},
+        {"held", detail::JsonValue(false)},
+        {"online", detail::JsonValue(true)},
+        {"open_turn", detail::JsonValue(true)},
+        {"child_agents", detail::JsonValue(static_cast<int64_t>(20))},
+    }));
+    caps.set_store_value("sprint/judge/j0_closed", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("j0_closed")},
+        {"card_id", detail::JsonValue("c_open")},
+        {"stream", detail::JsonValue("s_new")},
+        {"kind", detail::JsonValue("gate-red")},
+        {"state", detail::JsonValue("closed")},
+        {"choices", detail::JsonValue(detail::JsonArray{detail::JsonValue("retry"), detail::JsonValue("hold")})},
+        {"reason", detail::JsonValue("old")},
+    }));
+    caps.set_store_value("sprint/judge/j1_open", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("j1_open")},
+        {"card_id", detail::JsonValue("c_open")},
+        {"stream", detail::JsonValue("s_new")},
+        {"kind", detail::JsonValue("gate-red")},
+        {"state", detail::JsonValue("open")},
+        {"choices", detail::JsonValue(detail::JsonArray{detail::JsonValue("retry"), detail::JsonValue("hold")})},
+        {"reason", detail::JsonValue("current")},
+    }));
+    caps.set_store_value("sprint/judge/j2_only_closed", detail::JsonValue(detail::JsonObject{
+        {"id", detail::JsonValue("j2_only_closed")},
+        {"card_id", detail::JsonValue("c_closed")},
+        {"stream", detail::JsonValue("s_new")},
+        {"kind", detail::JsonValue("gate-red")},
+        {"state", detail::JsonValue("closed")},
+        {"choices", detail::JsonValue(detail::JsonArray{detail::JsonValue("retry")})},
+        {"reason", detail::JsonValue("old")},
+    }));
+
+    CallOutcome d_open = host.call(
+        "game/sprint/dashboard.star",
+        "build_sprint_dashboard",
+        R"(["all", "", "c_open", "diff", 200.0])");
+    check_str(d_open.ok, "build_sprint_dashboard failed: " + d_open.error);
+    check(d_open.result_json.find("\"values\":[]") != std::string::npos,
+          "empty metrics must render empty values []");
+    check(d_open.result_json.find("100.0") == std::string::npos,
+          "brand-new stream must not show fabricated 100.0 judge_pass_rate");
+    check(d_open.result_json.find("\"sprint/metrics/\"") != std::string::npos,
+          "watches must include sprint/metrics/");
+    check(d_open.result_json.find("\"sprint/meta\"") != std::string::npos,
+          "watches must include sprint/meta");
+    check(d_open.result_json.find("\"sprint/streams/\"") != std::string::npos &&
+              d_open.result_json.find("\"sprint/cards/\"") != std::string::npos &&
+              d_open.result_json.find("\"sprint/workers/\"") != std::string::npos,
+          "watches must include plural compatibility prefixes");
+
+    // 2. Metrics-only and meta-only watch match & live output invalidation.
+    CallOutcome wm = host.call(
+        "game/views/ui_dsl.star",
+        "surface_matches_watch",
+        "[" + d_open.result_json + ", \"sprint/metrics/s_new\"]");
+    check_str(wm.ok && wm.result_json == "true", "metrics write must invalidate dashboard watch");
+    CallOutcome wmeta = host.call(
+        "game/views/ui_dsl.star",
+        "surface_matches_watch",
+        "[" + d_open.result_json + ", \"sprint/meta\"]");
+    check_str(wmeta.ok && wmeta.result_json == "true", "meta write must invalidate dashboard watch");
+
+    caps.set_store_value("sprint/metrics/s_new", detail::JsonValue(detail::JsonObject{
+        {"good_cards_per_hour", detail::JsonValue(detail::JsonArray{detail::JsonValue(11.5)})},
+        {"judge_pass_rate", detail::JsonValue(detail::JsonArray{detail::JsonValue(87.5)})},
+    }));
+    caps.set_store_value("sprint/meta", detail::JsonValue(detail::JsonObject{
+        {"epoch", detail::JsonValue(static_cast<int64_t>(2))},
+        {"coordinator", detail::JsonValue("rowan")},
+    }));
+    CallOutcome d_updated = host.call(
+        "game/sprint/dashboard.star",
+        "build_sprint_dashboard",
+        R"(["all", "", "c_open", "diff", 200.0])");
+    check_str(d_updated.ok, "build_sprint_dashboard after metrics/meta update failed: " + d_updated.error);
+    check(d_updated.result_json.find("87.5") != std::string::npos, "metrics update must propagate to sparkline");
+    check(d_updated.result_json.find("coordinator=rowan") != std::string::npos,
+          "meta update must propagate to coordinator banner");
+
+    // 3. Closed historical + open retry-eligible receipt -> Retry targets j1_open; closed-only -> omits Retry.
+    check(d_open.result_json.find("\"judge\":\"j1_open\"") != std::string::npos,
+          "Retry button must select open retry-eligible j1_open rather than closed j0_closed");
+    check(d_open.result_json.find("\"judge\":\"j0_closed\"") == std::string::npos,
+          "Retry button must never target closed j0_closed");
+    CallOutcome bad_retry = host.call(
+        "game/sprint/dashboard.star",
+        "dispatch_dashboard_action",
+        R"(["sprint.retry_card", {"judge": "j0_closed", "card": "c_open"}, "emma", 2000])");
+    check_str(bad_retry.ok && bad_retry.result_json.find("judgement_not_retry_eligible") != std::string::npos,
+              "direct retry on closed judgement must be refused");
+
+    CallOutcome d_closed = host.call(
+        "game/sprint/dashboard.star",
+        "build_sprint_dashboard",
+        R"(["all", "", "c_closed", "diff", 200.0])");
+    check_str(d_closed.ok, "build_sprint_dashboard for c_closed failed: " + d_closed.error);
+    check(d_closed.result_json.find("sprint.act.retry") == std::string::npos,
+          "card with only closed receipts must omit Retry button completely");
+
+    // 4. R245: Knight Rider <= 50% width + muted grey +N overflow pill.
+    check(d_open.result_json.find("\"max_width_fraction\":0.5") != std::string::npos &&
+              d_open.result_json.find("\"wrap\":false") != std::string::npos &&
+              d_open.result_json.find("\"+17\"") != std::string::npos &&
+              d_open.result_json.find("\"overflow_tone\":\"muted\"") != std::string::npos,
+          "R245 knight_rider must enforce <= 0.5 width, no wrap, and grey +17 overflow pill");
+}
+
+} // namespace
+
+
+static void test_r248_prompt_caret_and_selection_suppressed_under_menus_and_modals() {
+    ViewsHost host;
+    CompileReport rep = host.load_from_directory(g_repo_root, true);
+    check_str(rep.ok, "load_from_directory for R248 failed: " + rep.error);
+
+    // 1. Active composer shows caret + selection range when no menu/modal is open.
+    CallOutcome active_res = host.call(
+        "game/views/ui_dsl.star",
+        "resolve_composer_prompt_state",
+        R"(["draft with highlight", 20, 11, true, false])");
+    check_str(active_res.ok, "resolve_composer_prompt_state active failed: " + active_res.error);
+    check(active_res.result_json.find("\"show_caret\":true") != std::string::npos &&
+              active_res.result_json.find("\"show_selection\":true") != std::string::npos &&
+              active_res.result_json.find("\"selection_range\":[11,20]") != std::string::npos,
+          "active composer must expose show_caret=true, show_selection=true, and selection_range=[11,20]");
+
+    // 2. While any menu/popup/dialog is open, both show_caret and show_selection are false while draft offsets stay intact.
+    CallOutcome suppressed_res = host.call(
+        "game/views/ui_dsl.star",
+        "resolve_composer_prompt_state",
+        R"(["draft with highlight", 20, 11, true, true])");
+    check_str(suppressed_res.ok, "resolve_composer_prompt_state suppressed failed: " + suppressed_res.error);
+    check(suppressed_res.result_json.find("\"show_caret\":false") != std::string::npos &&
+              suppressed_res.result_json.find("\"show_selection\":false") != std::string::npos &&
+              suppressed_res.result_json.find("\"focused\":false") != std::string::npos &&
+              suppressed_res.result_json.find("\"selection_range\":null") != std::string::npos &&
+              suppressed_res.result_json.find("\"draft_caret\":20") != std::string::npos &&
+              suppressed_res.result_json.find("\"draft_selection_anchor\":11") != std::string::npos,
+          "suppressed composer must hide caret/selection/focus while preserving draft_caret=20 and draft_selection_anchor=11");
+
+    // 3. Escape dismisses open overlay cleanly via workspace.star key dispatcher.
+    CallOutcome esc_res = host.call(
+        "game/views/workspace.star",
+        "dispatch_key",
+        R"(["Escape", "ai", true, false, {}, [], true])");
+    check_str(esc_res.ok, "dispatch_key Escape overlay failed: " + esc_res.error);
+    check(esc_res.result_json.find("\"dismiss_overlay\"") != std::string::npos,
+          "Escape while overlay_open=true must dispatch dismiss_overlay");
+}
+
+int main(int argc, char** argv) {
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::string(argv[i]) == "--root") {
+            g_repo_root = argv[i + 1];
+        }
+    }
+    if (g_repo_root.empty()) {
+        std::cerr << "usage: nexus_game_views_test --root <repo_root>\n";
+        return 2;
+    }
+
+    test_initial_load_broken_rollback_and_ephemeral();
+    test_ui_layer_locked_settings_and_theme();
+    test_surfaces_redaction_and_sprint_dashboard();
+    test_sprint_dashboard_regressions_and_r245();
+    test_r248_prompt_caret_and_selection_suppressed_under_menus_and_modals();
+    test_concurrent_reader_reload_contention();
+
+    std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";
+    return 0;
+}
