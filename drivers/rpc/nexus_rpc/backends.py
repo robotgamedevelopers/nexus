@@ -1720,6 +1720,15 @@ def acp_update(turn):
         if text:
             turn.delta(text)
 
+    def end_step():
+        nonlocal held
+        if held:
+            release()
+        if getattr(turn, "writing", False):
+            turn.end()
+        if turn.harness == "antigravity":
+            held = []
+
     def update(method, params):
         if agents:
             turn.child_agents(agents.update(method, params))
@@ -1736,11 +1745,17 @@ def acp_update(turn):
             su = u.get("sessionUpdate")
             if su in ("tool_call", "tool_call_update"):
                 turn.tools_used = True
+                subagent_tool = (turn.harness == "antigravity"
+                                 and isinstance(u.get("toolCallId"), str) and ":" in u["toolCallId"])
+                if not subagent_tool:
+                    end_step()
                 if turn.harness == "antigravity" and isinstance(u.get("toolCallId"), str):
                     turn.note_acp_tool(u["toolCallId"], u.get("name"), u.get("status"))
-            elif su in ("agent_thought_chunk", "plan") and turn.harness == "antigravity":
-                if hasattr(turn, "note_acp_step_activity"):
-                    turn.note_acp_step_activity()
+            elif su in ("agent_thought_chunk", "plan", "user_message_chunk"):
+                end_step()
+                if su in ("agent_thought_chunk", "plan") and turn.harness == "antigravity":
+                    if hasattr(turn, "note_acp_step_activity"):
+                        turn.note_acp_step_activity()
         if (
             method == "session/update"
             and params.get("sessionId") == sid
@@ -1758,14 +1773,16 @@ def acp_update(turn):
                 if type(total) is int and total > 0:
                     turn.current_meter().set_context(used=total)
             elif (method == "_x.ai/session_notification" and isinstance(u, dict)
-                    and u.get("sessionUpdate") == "response_completed"):
-                usage = u.get("usage")
-                if isinstance(usage, dict):
-                    read = usage.get("cache_read_input_tokens")
-                    write = usage.get("cache_creation_input_tokens")
-                    # response_completed.usage.input_tokens is already uncached input (grok-1.0.92-goal-pause.json).
-                    turn.current_meter().add_live_tokens(
-                        usage.get("input_tokens"), usage.get("output_tokens"), read, write)
+                    and u.get("sessionUpdate") in ("response_completed", "turn_completed", "tool_call_delta_chunk")):
+                end_step()
+                if u.get("sessionUpdate") == "response_completed":
+                    usage = u.get("usage")
+                    if isinstance(usage, dict):
+                        read = usage.get("cache_read_input_tokens")
+                        write = usage.get("cache_creation_input_tokens")
+                        # response_completed.usage.input_tokens is already uncached input (grok-1.0.92-goal-pause.json).
+                        turn.current_meter().add_live_tokens(
+                            usage.get("input_tokens"), usage.get("output_tokens"), read, write)
         if method == "session/update" and params.get("sessionId") == sid and u.get("sessionUpdate") == "usage_update":
             turn.current_meter().set_context(used=u.get("used"), window=u.get("size"))
             # ACP's usage_update may carry the session's cumulative cost; Antigravity 1.5.16 gives none
@@ -1775,6 +1792,7 @@ def acp_update(turn):
                 turn.cost(cost.get("amount"))
             turn.emit_meter()
     update.release = release
+    update.end_step = end_step
     return update
 
 
@@ -1793,6 +1811,7 @@ async def acp_prompt(rpc, turn):
         u = params.get("update") if isinstance(params.get("update"), dict) else {}
         if (method == "_x.ai/session_notification" and params.get("sessionId") == sid
                 and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
+            update.end_step()
             acp_usage(turn, u.get("usage"), replace_live=True)
             break
     if turn.wake and own:
