@@ -39,7 +39,7 @@
 EXTENDS Naturals, Sequences, TLC, RpcChildAgentsTraceData
 
 VARIABLES turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up,
-          falseRestart, fresh, falseNotice, i
+          falseRestart, fresh, falseNotice, toldEnded, i
 
 M == INSTANCE RpcChildAgents WITH Agents <- TraceAgents, MaxTurn <- TraceMaxTurn, MaxWork <- TraceMaxWork,
                                   Keeps <- TraceKeeps, Parks <- TraceParks
@@ -69,7 +69,7 @@ TraceMatches ==
              /\ sCount = r.sCount /\ sBusy = r.sBusy
 
 traceVars == <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up,
-               falseRestart, fresh, falseNotice, i>>
+               falseRestart, fresh, falseNotice, toldEnded, i>>
 
 TraceInit == M!Init /\ i = 1
 
@@ -90,4 +90,5 @@ ZeroWhenIdle == M!ZeroWhenIdle
 ParkedQuiet == M!ParkedQuiet
 NoFalseRestart == M!NoFalseRestart
 NoFalseNotice == M!NoFalseNotice
+NoPhantomEnded == M!NoPhantomEnded
 =============================================================================

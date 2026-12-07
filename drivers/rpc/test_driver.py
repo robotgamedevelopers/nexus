@@ -2660,6 +2660,72 @@ class AntigravityAgentCount(unittest.TestCase):
             self.call("manage_subagents", "k2", "completed", Action="kill_all"),
         ]), [1, 2, 2, 2, 0])
 
+    def test_one_card_workers_killed_individually_never_accumulate_and_list_reconciles_live_state(self):
+        # Glenn, 2026-12-06: 300+ pips accumulated because AntigravityAgents keyed running by toolCallId and ignored
+        # manage_subagents(Action="kill", ConversationIds=[...]) and Action="list".
+        agents = backends.AntigravityAgents(self.ROOT)
+
+        def spawn_and_kill_wave(wave):
+            cid = f"5b82c89a-0000-4000-8000-{wave:012d}"
+            inv = f"inv-{wave}"
+            kill = f"kill-{wave}"
+            c1 = agents.update("session/update", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": inv, "name": "invoke_subagent",
+                "status": "in_progress", "rawInput": {"Role": f"Card {wave}", "TypeName": "nexus-worker"}}})
+            c2 = agents.update("session/update", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": inv, "status": "completed",
+                "rawOutput": f'Created the following subagent:\n{{\n  "conversationId":  "{cid}"\n}}'}})
+            c3 = agents.update("session/update", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call", "toolCallId": kill, "name": "manage_subagents",
+                "status": "in_progress", "rawInput": {"Action": "kill", "ConversationIds": [cid]}}})
+            c4 = agents.update("session/update", {"sessionId": self.ROOT, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": kill, "status": "completed"}})
+            return c1, c2, c3, c4
+
+        # Spawn and kill 20 sequential 1-card workers while one persistent coordinator helper stays alive:
+        agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "inv-keep", "name": "invoke_subagent",
+            "status": "in_progress", "rawInput": {"Role": "Persistent Helper", "TypeName": "nexus-worker"}}})
+        self.assertEqual(agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "inv-keep", "status": "completed",
+            "content": [{"type": "content", "content": {
+                "type": "text",
+                "text": 'Created the following subagent:\n{\n  "conversationId": "cid-keep"\n}',
+            }}]}}), 1)
+
+        for w in range(1, 21):
+            self.assertEqual(spawn_and_kill_wave(w), (1, 2, 2, 1))
+        self.assertEqual(agents.labels(), ["Persistent Helper"])
+
+        # Spawn Worker 2, then manage_subagents(Action="list") reports Persistent Helper idle and Worker 2 running:
+        agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "inv-w2", "name": "invoke_subagent",
+            "status": "completed", "rawInput": {"Role": "Worker 2"},
+            "rawOutput": 'Created the following subagent:\n{\n  "conversationId": "cid-w2"\n}'}})
+        self.assertEqual((len(agents.running), agents.labels()), (2, ["Persistent Helper", "Worker 2"]))
+
+        list_out = ("You have 2 active subagent(s):\n" + json.dumps([
+            {"conversationId": "cid-keep", "role": "Persistent Helper", "type": "nexus-worker", "state": "idle"},
+            {"conversationId": "cid-w2", "role": "Worker 2", "type": "nexus-worker", "state": "running"},
+        ]))
+        self.assertEqual(agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "list-1", "name": "manage_subagents",
+            "status": "completed", "rawInput": {"Action": "list"}, "rawOutput": list_out}}), 1)
+        self.assertEqual(agents.labels(), ["Worker 2"])
+
+        # Waking the idle Persistent Helper via send_message marks it running again with its Role preserved:
+        self.assertEqual(agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "msg-1", "name": "send_message",
+            "status": "completed", "rawInput": {"Recipient": "cid-keep", "Message": "Next step"}}}), 2)
+        self.assertEqual(agents.labels(), ["Worker 2", "Persistent Helper"])
+
+        # Listing "You have 0 active subagent(s)." clears everything:
+        self.assertEqual(agents.update("session/update", {"sessionId": self.ROOT, "update": {
+            "sessionUpdate": "tool_call_update", "toolCallId": "list-2", "name": "manage_subagents",
+            "status": "completed", "rawInput": {"Action": "list"},
+            "rawOutput": "You have 0 active subagent(s)."}}), 0)
+        self.assertEqual(agents.labels(), [])
+
     def test_other_sessions_tools_and_malformed_updates_change_nothing(self):
         self.assertEqual(self.counts([
             self.call("invoke_subagent", "a", "completed"),
