@@ -428,3 +428,18 @@ def test_sprint_dashboard_r246_knight_rider_and_clamp():
         fail("R246 expected 4 visible lamps and +17 overflow at row_width=200, got " + str(kr_wide))
     if kr_max["props"]["requested_lamps"] != 4097 or kr_max["props"]["lamps"] + kr_max["props"]["overflow_count"] != 4097:
         fail("Aurora 4096 child_agents clamp violated on dashboard: " + str(kr_max["props"]))
+
+def test_sprint_dashboard_v1043_out_of_credits_trying():
+    store_reset()
+    store_cas_tx({}, {
+        KEY_ROW + "w_try": {"name": "w_try", "role": "worker", "held": False, "online": True, "open_turn": True, "credits_out": True, "child_agents": 1, "hand": []},
+        KEY_ROW + "w_rest": {"name": "w_rest", "role": "worker", "held": False, "online": True, "open_turn": False, "credits_out": True, "child_agents": 0, "hand": []},
+    })
+    surf = build_sprint_dashboard()
+    rows_ui = surf["root"]["children"][2]["children"][0]["children"]
+    pips = {wn["children"][0]["props"]["label"]: wn["children"][0]["props"]["look"] for wn in rows_ui}
+    krs = {wn["children"][0]["props"]["label"]: wn["children"][1]["props"]["active"] for wn in rows_ui}
+    if pips.get("w_try") != "pulse_blue" or not krs.get("w_try", False):
+        fail("v1.0.43 TryingIsBlue failed for w_try: " + str(pips) + " " + str(krs))
+    if pips.get("w_rest") != "none" or krs.get("w_rest", True):
+        fail("v1.0.43 expected none/inactive for w_rest: " + str(pips) + " " + str(krs))

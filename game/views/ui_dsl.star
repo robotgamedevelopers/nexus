@@ -73,12 +73,13 @@ def resolve_cursor_pip(state_or_inputs):
             return s
         return "grey"
     inp = state_or_inputs if type(state_or_inputs) == "dict" else {}
-    if inp.get("credits_out", False):
-        return "none"
     if inp.get("link_lost", False):
         return "outline"
-    has_wait = bool(inp.get("child_agents", 0) > 0) or bool(str(inp.get("goal", "")).strip())
+    credits_out = bool(inp.get("credits_out", False))
+    has_wait = bool(inp.get("optimistic_sending", False)) or bool(inp.get("child_agents", 0) > 0) or bool(str(inp.get("goal", "")).strip())
     for k in WAIT_SIGNAL_FIELDS:
+        if k == "recovery_owed" and credits_out:
+            continue
         if inp.get(k, False):
             has_wait = True
             break
@@ -86,7 +87,17 @@ def resolve_cursor_pip(state_or_inputs):
         return "pulse_blue"
     if inp.get("held", False) or inp.get("broken_config", False) or inp.get("crashed", False) or inp.get("turn_errored", False):
         return "red"
+    if credits_out:
+        return "none"
     return "grey"
+
+def shows_out_of_credits(state_or_inputs):
+    """v1.0.43 (7bbd9d29): hide Out-of-credits bubble on Frame 1 while trying (pulse_blue); show at rest or broken while out."""
+    if type(state_or_inputs) != "dict":
+        return False
+    if not bool(state_or_inputs.get("credits_out", False)):
+        return False
+    return resolve_cursor_pip(state_or_inputs) != "pulse_blue"
 
 # Layout builders (12)
 def column(children = [], gap = 8, padding = 0, align = "stretch", key = None):
@@ -459,6 +470,103 @@ def filter_transcript_entries(entries, hide_mode = True, peer_talk = "show", kin
         out.append(e)
     return out
 
+def layout_transcript_items(entries, hide_mode = True, peer_talk = "show", kinds = ["tool", "bus"], notice_fragments = [], busy = False, growing_peer = False, growing_text = "", line_pitch = 39.76, entry_gap = 44.8, column_width = 600.0, known_layout = None):
+    """v1.0.43 (bf4c8464): keep adjacent AI reply paragraph spacing (line_pitch) identical in both hide modes and backfill single-entry cross-mode heights."""
+    vis = list(filter_transcript_entries(entries, hide_mode, peer_talk, kinds, notice_fragments, busy, growing_peer))
+    folds = bool(hide_mode) and peer_talk == "fold"
+    if growing_text and not (folds and growing_peer):
+        vis.append({"id": "__growing__", "kind": "ai", "text": str(growing_text), "growing": True, "height": 0.0})
+    items = []
+    for i, e in enumerate(vis):
+        kind = e.get("kind", "ai")
+        prev_kind = vis[i - 1].get("kind", "ai") if i > 0 else ""
+        # Never gate continues_reply on hide_mode: adjacent visible AI entries (and live growing AI reply) always read as one reply.
+        continues = (i > 0 and kind == "ai" and prev_kind == "ai")
+        gap_above = 0.0 if i == 0 else (float(line_pitch) if continues else float(entry_gap))
+        h = float(e.get("height", 0.0))
+        items.append({
+            "id": e.get("id", i),
+            "kind": kind,
+            "entry_count": int(e.get("entry_count", 1)),
+            "piece_count": int(e.get("piece_count", 1)),
+            "continues_reply": continues,
+            "growing": bool(e.get("growing", False)),
+            "gap_above": gap_above,
+            "height": max(0.0, h),
+            "text": str(e.get("text", "")),
+        })
+
+    if type(known_layout) == "dict":
+        kw = float(known_layout.get("width", 0.0))
+        cw = float(column_width)
+        if cw < 1.0 or kw < 1.0 or abs(cw - kw) < 1.0:
+            known_items = known_layout.get("items", [])
+            known_by_id = {}
+            for j, ki in enumerate(known_items):
+                if int(ki.get("entry_count", 1)) == 1 and int(ki.get("piece_count", 1)) == 1 and float(ki.get("height", 0.0)) > 0.0:
+                    known_by_id[ki.get("id")] = j
+            shorter = max(0.0, float(entry_gap) - float(line_pitch))
+            for m, it in enumerate(items):
+                if it["height"] > 0.0 or it["entry_count"] != 1 or it["piece_count"] != 1 or it["kind"] == "tool":
+                    continue
+                j = known_by_id.get(it["id"], -1)
+                if j >= 0:
+                    ki = known_items[j]
+                    known_short = (j + 1 < len(known_items)) and bool(known_items[j + 1].get("continues_reply", False))
+                    item_short = (m + 1 < len(items)) and bool(items[m + 1].get("continues_reply", False))
+                    adj_h = float(ki["height"]) + (shorter if known_short else 0.0) - (shorter if item_short else 0.0)
+                    it["height"] = max(0.0, adj_h)
+
+    y = 0.0
+    laid = []
+    for i, it in enumerate(items):
+        if i > 0:
+            y += it["gap_above"]
+        top = y
+        y += it["height"]
+        entry_out = dict(it)
+        entry_out["top"] = top
+        entry_out["bottom"] = y
+        laid.append(entry_out)
+    return {
+        "width": float(column_width),
+        "hide_mode": bool(hide_mode),
+        "total_height": y,
+        "items": laid,
+    }
+
+def anchor_scroll_for_hide_toggle(prev_layout, next_layout, scroll_y, viewport_h, pinned_to_bottom = False):
+    """v1.0.43 (bf4c8464): preserve exact scroll offset when toggling Cmd+H at foot or scrolled up."""
+    next_max = max(0.0, float(next_layout.get("total_height", 0.0)) - max(0.0, float(viewport_h)))
+    next_items = next_layout.get("items", [])
+    if pinned_to_bottom or not next_items:
+        return next_max
+    prev_items = prev_layout.get("items", [])
+    anchor = None
+    for it in prev_items:
+        if float(it.get("bottom", 0.0)) > float(scroll_y):
+            anchor = it
+            break
+    if anchor == None:
+        return next_max
+    into = float(scroll_y) - float(anchor.get("top", 0.0))
+    anchor_id = anchor.get("id")
+    for ni in next_items:
+        if ni.get("id") == anchor_id:
+            return max(0.0, min(next_max, float(ni["top"]) + into))
+    # Fallback when anchor entry was hidden in next mode: land at first shown item after it.
+    seen_ids = {}
+    past_anchor = False
+    for it in prev_items:
+        if it.get("id") == anchor_id:
+            past_anchor = True
+        elif past_anchor:
+            seen_ids[it.get("id")] = True
+    for ni in next_items:
+        if ni.get("id") in seen_ids:
+            return max(0.0, min(next_max, float(ni["top"]) + into))
+    return next_max
+
 def surface_matches_watch(surf, mutated_key):
     if type(surf) != "dict" or type(mutated_key) != "string":
         return False
@@ -470,7 +578,7 @@ def surface_matches_watch(surf, mutated_key):
 ui = struct(
     surface = surface, action = action, command = command,
     MAX_CHILD_AGENTS = MAX_CHILD_AGENTS, MAX_ACTIVE_AGENTS = MAX_ACTIVE_AGENTS, clamp_child_agents = clamp_child_agents,
-    resolve_cursor_pip = resolve_cursor_pip, resolve_knight_rider = resolve_knight_rider, filter_transcript_entries = filter_transcript_entries,
+    resolve_cursor_pip = resolve_cursor_pip, shows_out_of_credits = shows_out_of_credits, resolve_knight_rider = resolve_knight_rider, filter_transcript_entries = filter_transcript_entries, layout_transcript_items = layout_transcript_items, anchor_scroll_for_hide_toggle = anchor_scroll_for_hide_toggle,
     resolve_composer_prompt_state = resolve_composer_prompt_state, suppress_prompt_for_overlay = suppress_prompt_for_overlay,
     validate_surface = validate_surface, ephemeral_keys = ephemeral_keys, surface_matches_watch = surface_matches_watch,
     column = column, row = row, stack = stack, split = split, grid = grid, scroll = scroll,
@@ -521,8 +629,14 @@ def test_all_widget_builders_and_r239():
         fail("R239 violation for goal")
     if ui.resolve_cursor_pip({"held": True}) != "red":
         fail("expected red when held without wait")
-    if ui.resolve_cursor_pip({"credits_out": True, "open_turn": True}) != "none":
-        fail("expected none when credits_out")
+    if ui.resolve_cursor_pip({"credits_out": True, "open_turn": True}) != "pulse_blue" or ui.shows_out_of_credits({"credits_out": True, "open_turn": True}):
+        fail("v1.0.43 TryingIsBlue: expected pulse_blue and hidden bubble when trying from out of credits")
+    if ui.resolve_cursor_pip({"credits_out": True, "optimistic_sending": True}) != "pulse_blue" or ui.shows_out_of_credits({"credits_out": True, "optimistic_sending": True}):
+        fail("v1.0.43 Frame-1 send: expected pulse_blue and hidden bubble on prompt press")
+    if ui.resolve_cursor_pip({"credits_out": True}) != "none" or not ui.shows_out_of_credits({"credits_out": True}):
+        fail("expected none and bubble shown when idle out of credits")
+    if ui.resolve_cursor_pip({"credits_out": True, "crashed": True}) != "red" or not ui.shows_out_of_credits({"credits_out": True, "crashed": True}):
+        fail("expected red and bubble shown when broken while out of credits")
     if ui.resolve_cursor_pip({}) != "grey":
         fail("expected grey when completely idle")
 
@@ -585,3 +699,36 @@ def test_composer_r248_menu_suppression_and_restore():
     }
     if validate_surface(raw_bad)["ok"]:
         fail("expected validate_surface to reject composer showing caret/selection while modal is open")
+
+
+def test_v1043_cmd_h_adjacent_ai_spacing_and_height_backfill():
+    for with_growing in [False, True]:
+        entries = []
+        for t in range(8):
+            h_p = 54.0 if with_growing or t >= 0 else 54.0
+            entries.append({"id": t * 10 + 1, "kind": "person", "text": "Prompt " + str(t), "height": h_p})
+            entries.append({"id": t * 10 + 2, "kind": "ai", "text": "StepA " + str(t), "height": 48.0})
+            entries.append({"id": t * 10 + 3, "kind": "ai", "text": "StepB " + str(t), "height": 48.0})
+            entries.append({"id": t * 10 + 4, "kind": "tool", "text": "Agent: sub " + str(t), "height": 32.0})
+            entries.append({"id": t * 10 + 5, "kind": "tool", "text": "SendMessage: sub " + str(t), "height": 32.0})
+            entries.append({"id": t * 10 + 6, "kind": "ai", "text": "StepC " + str(t), "height": 48.0})
+            entries.append({"id": t * 10 + 7, "kind": "tool", "text": "nexus_bus_send: note " + str(t), "height": 32.0})
+            entries.append({"id": t * 10 + 8, "kind": "ai", "text": "StepD " + str(t), "height": 48.0})
+
+        grow = "Live streaming follow-up" if with_growing else ""
+        on_lay = ui.layout_transcript_items(entries, hide_mode = True, growing_text = grow, column_width = 600.0)
+        # Simulate unmeasured entries (height=0) in hide_mode=False backfilled from hide_mode=True!
+        unmeasured = [dict(e, height = 0.0) for e in entries]
+        off_lay = ui.layout_transcript_items(unmeasured, hide_mode = False, growing_text = grow, column_width = 600.0, known_layout = on_lay)
+        if len(on_lay["items"]) != len(off_lay["items"]) or abs(on_lay["total_height"] - off_lay["total_height"]) > 1e-6:
+            fail("v1.0.43 Cmd+H shuffled heights: " + str(on_lay["total_height"]) + " vs " + str(off_lay["total_height"]))
+        for idx, it_on in enumerate(on_lay["items"]):
+            it_off = off_lay["items"][idx]
+            if it_on["continues_reply"] != it_off["continues_reply"] or abs(it_on["top"] - it_off["top"]) > 1e-6 or abs(it_on["bottom"] - it_off["bottom"]) > 1e-6:
+                fail("v1.0.43 Cmd+H item mismatch at " + str(idx))
+            if idx > 0 and it_off["kind"] == "ai" and off_lay["items"][idx - 1]["kind"] == "ai":
+                if not it_off["continues_reply"] or abs(it_off["gap_above"] - 39.76) > 1e-4:
+                    fail("v1.0.43 adjacent AI must use line_pitch in hide_mode=False too: " + str(it_off))
+        mid = on_lay["total_height"] * 0.42
+        if ui.anchor_scroll_for_hide_toggle(on_lay, off_lay, mid, 300.0, False) != mid:
+            fail("v1.0.43 scrolled-up Cmd+H toggle shifted!")
