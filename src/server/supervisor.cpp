@@ -1310,7 +1310,10 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         end(brokeProtocol("wrote " + kindOf(message) + " for turn " + std::to_string(turnOf(message)) + (open == 0
             ? std::string(" with no turn open") : " while turn " + std::to_string(open) + " is open")), now);
     } else if (const Text* t = std::get_if<Text>(&message)) {
-        if (!t->delta.empty() && !turnErrored_) {
+        const bool hasNonSpace = std::any_of(t->delta.begin(), t->delta.end(), [](char c) {
+            return c != ' ' && c != '\t' && c != '\n' && c != '\r';
+        });
+        if (hasNonSpace && !turnErrored_) {
             markTurnAnswered();
         }
         gathered_ += t->delta;
@@ -1823,6 +1826,14 @@ Output Supervisor::flushOpen(Millis now) {
 }
 
 void Supervisor::flush(bool cut) {
+    const auto isAsciiSpace = [](char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    };
+    if (!cut && !continuing_ && !gathered_.empty() &&
+            std::all_of(gathered_.begin(), gathered_.end(), isAsciiSpace)) {
+        gathered_.clear();
+        return;
+    }
     if (!gathered_.empty()) {
         effect(Effect::What::Reply, std::move(gathered_), state_.openTurn);
         out_.effects.back().continues = continuing_;

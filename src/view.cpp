@@ -1275,7 +1275,7 @@ struct Builder {
     // (the next frame takes them). Paste is nexus's own (view.paste). With mac mode off the keys are Control's
     // (window.star _ui_keys), which the area reads as they come.
     void commandCopyAsSuper(PrLayoutNode box, bool quoteSelected) {
-        if (quoteSelected || pickerInput || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
+        if (quoteSelected || promptInactive() || view.prompt == kPrLayoutNodeNone || prUiFocus(ui) != view.prompt ||
                 prUiTextEditIsComposing(ui, view.prompt)) return;
         const auto& keys = view.windowApp.surface.keys;
         for (const std::string_view chord : {std::string_view(keys.copy), std::string_view(keys.cut)}) {
@@ -6332,7 +6332,19 @@ struct Builder {
     }
 
     void promptCaret(PrLayoutNode parent, PrLayoutNode edit) {
-        if (pickerInput || asking || prUiFocus(ui) != edit) return;
+        auto clearEditCaret = [&] {
+            PrLayoutCaret existing{};
+            if (prLayoutTreeCarets(tree, &existing, 1) == 1) {
+                auto ancestor = existing.position.node;
+                while (ancestor != edit && ancestor != kPrLayoutNodeNone)
+                    ancestor = prLayoutNodeParent(tree, ancestor);
+                if (ancestor == edit) prLayoutTreeFrameSetCarets(tree, nullptr, 0);
+            }
+        };
+        if (promptInactive() || prUiFocus(ui) != edit) {
+            clearEditCaret();
+            return;
+        }
         const auto selection = prUiTextEditSelection(ui, edit);
         PrLayoutCaret caret{};
         if (selection.anchor != selection.caret || prLayoutTreeCarets(tree, &caret, 1) != 1) return;
@@ -6498,7 +6510,7 @@ struct Builder {
             // is in the span or on either edge of it, or a selection overlaps it, they show, dimmed (promptMarkdown).
             // The edge the caret stands on because the person just typed the closing marker is the exception: the
             // span renders as the marker completes it, until the caret moves.
-            const bool focused = view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt;
+            const bool focused = !promptInactive() && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt;
             const auto selection = focused ? prUiTextEditSelection(ui, view.prompt) : PrUiTextSelection{};
             const size_t from = std::min(selection.anchor, selection.caret), to = std::max(selection.anchor, selection.caret);
             for (size_t s = 0; s < spans; ++s) {
@@ -6739,7 +6751,7 @@ struct Builder {
         // it is set again over them, as the edit sets it: while the area has focus and the selection is not empty.
         // It is not read back from the leaf, which until the frame's commit still holds a selection the edit has
         // since dropped.
-        if (prUiFocus(ui) == edit) {
+        if (!promptInactive() && prUiFocus(ui) == edit) {
             const auto selection = prUiTextEditSelection(ui, edit);
             if (selection.anchor != selection.caret)
                 add(std::min(selection.anchor, selection.caret), std::max(selection.anchor, selection.caret), PrColor16{},
@@ -6935,7 +6947,8 @@ struct Builder {
         view.promptBox = box;
         // The remove key with the caret at the prompt's start and nothing selected removes the last attachment; it is
         // captured only then, so everywhere else the key edits the text as it always does.
-        if (!pickerInput && view.attachments && view.removeAttachment && view.prompt != kPrLayoutNodeNone &&
+        const bool inactive = promptInactive();
+        if (!inactive && view.attachments && view.removeAttachment && view.prompt != kPrLayoutNodeNone &&
                 prUiFocus(ui) == view.prompt) {
             const auto list = view.attachments->of(model.tab(active).id);
             const auto at = prUiTextEditSelection(ui, view.prompt);
@@ -6944,19 +6957,19 @@ struct Builder {
         }
         // Each is one press: a held key's repeats are captured and dropped, so holding Enter sends, takes the queue or
         // nudges once (Glenn, 2026-12-02: "it should correspond to a press, not a hold of enter").
-        bool send = !pickerInput && uiKey(box, view.windowApp.surface.keys.submit);
-        bool queue = !pickerInput && uiKey(box, view.windowApp.surface.keys.queue);
-        const bool forceSend = !pickerInput && uiKey(box, view.windowApp.surface.keys.force_send);
+        bool send = !inactive && uiKey(box, view.windowApp.surface.keys.submit);
+        bool queue = !inactive && uiKey(box, view.windowApp.surface.keys.queue);
+        const bool forceSend = !inactive && uiKey(box, view.windowApp.surface.keys.force_send);
         // Command-V reads the clipboard through the host, which cuts the text to the room left before the area sees it,
         // and hands it on in one event.
-        if (!pickerInput && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
+        if (!inactive && view.paste && uiKey(box, view.windowApp.surface.keys.paste)) {
             view.paste();
         }
         // A copy or a cut of a selection that holds a quote is the draft's Markdown, the quote's `> ` lines whole; the
         // cut takes the quote whole. Any other selection the area copies and cuts itself.
         const auto& shown = promptShownOf(view, model.tab(active).draft);
         bool quoteSelected = false;
-        if (!pickerInput && view.copy && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt &&
+        if (!inactive && view.copy && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt &&
                 !prUiTextEditIsComposing(ui, view.prompt)) {
             const auto at = prUiTextEditSelection(ui, view.prompt);
             const std::size_t from = std::min(at.anchor, at.caret), to = std::max(at.anchor, at.caret);
@@ -6992,6 +7005,10 @@ struct Builder {
             {PrKitTextRole_Body, PrKitTone_Secondary}};      // kPromptHidden: a span's markers out of sight
         area.styles = promptText;
         area.styleCount = kPromptStyles;
+        if (!inactive && view.windowApp.surface.focusPrompt && !view.promptDismissed && !view.find.open &&
+                view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt) &&
+                prUiFocus(ui) != view.prompt)
+            prUiSetFocus(ui, view.prompt);
         const bool hadBuffer = view.promptBuffer != nullptr;
         promptStyledBuffer(area);
         // The edit takes the caller's buffer or the value afresh, so a change of form (a closing marker typed, or the
@@ -7002,16 +7019,23 @@ struct Builder {
         area.disabled = pickerInput;
         auto& highlight = kit->theme.palette.textSelection;
         const auto savedHighlight = highlight;
-        const bool focused = !pickerInput && !asking && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt;
-        const auto selected = focused ? prUiTextEditSelection(ui, view.prompt) : PrUiTextSelection{};
-        highlight = faded(promptPulse(selected.anchor != selected.caret, look.ui.selection_pulse_amplitude), look.ui.selection_opacity);
+        const bool focused = !inactive && view.prompt != kPrLayoutNodeNone && prUiFocus(ui) == view.prompt;
+        const auto priorSelection = view.prompt != kPrLayoutNodeNone ? prUiTextEditSelection(ui, view.prompt) : PrUiTextSelection{};
+        const auto selected = focused ? priorSelection : PrUiTextSelection{};
+        highlight = focused ? faded(promptPulse(selected.anchor != selected.caret, look.ui.selection_pulse_amplitude), look.ui.selection_opacity) : PrColor{};
         const auto selectionFill = highlight;
         PrLayoutNode edit = prKitTextArea(kit, box, area, PrKitFieldStyle{});
         view.textFields.push_back(edit);
         highlight = savedHighlight;
-        if (formChanged && focused && !prUiTextEditIsComposing(ui, edit)) {
+        if (formChanged && view.prompt != kPrLayoutNodeNone && !prUiTextEditIsComposing(ui, edit)) {
             const auto end = uint32_t(area.text.size);
-            prUiTextEditSetSelection(ui, edit, PrUiTextSelection{std::min(selected.anchor, end), std::min(selected.caret, end)});
+            prUiTextEditSetSelection(ui, edit, PrUiTextSelection{std::min(priorSelection.anchor, end), std::min(priorSelection.caret, end)});
+        }
+        if (inactive || prUiFocus(ui) != edit) {
+            textNodes(tree, edit, [&](PrLayoutNode leaf) {
+                if (prLayoutTreeFrameOrder(tree, leaf) != kPrLayoutFrameNotCreated)
+                    prLayoutTreeFrameSetHighlights(tree, leaf, nullptr, 0);
+            });
         }
         PrKitPlace fill{};
         fill.flex = PrKitFlex_Fill;
@@ -7128,8 +7152,7 @@ struct Builder {
         view.prompt = edit;
         // The focus is the secret dialog's while it shows (secretDialog), and the account dialog's while it shows
         // (accountDialog): Prax's modal takes focus into its content, and its Escape closes it.
-        if (!pickerInput && asking == nullptr && view.accounts.dialog == AccountMenuView::Dialog::None &&
-                view.windowApp.surface.focusPrompt && prUiFocus(ui) != edit && !view.promptDismissed &&
+        if (!inactive && view.windowApp.surface.focusPrompt && prUiFocus(ui) != edit && !view.promptDismissed &&
                 !view.find.open)
             prUiSetFocus(ui, edit);
         PrStringView changed{};
@@ -7137,14 +7160,14 @@ struct Builder {
         view.cutComing = false;     // the cut text, pushed for this frame, is in the area's events of its first round
         // A caret an edit left for this round (a quote removed whole, so the area's text was replaced), once the area
         // shows the new text.
-        if (view.promptShownCaret && !pickerInput) {
+        if (view.promptShownCaret && !inactive) {
             const auto at = std::min<uint32_t>(*view.promptShownCaret, uint32_t(view.promptShown.text.size()));
             prUiTextEditSetSelection(ui, edit, PrUiTextSelection{at, at});
             view.promptShownCaret.reset();
             view.promptAnchorBefore = view.promptCaretBefore = at;
         }
         bool edited = false;
-        if (!pickerInput && prKitTextChanged(kit, edit, &changed)) {
+        if (!inactive && prKitTextChanged(kit, edit, &changed)) {
             // What the area changed in what shows, as a change of the draft: a quote it touched goes whole
             // (prompt_quotes.h). A draft with no quote in it shows as it is, and takes the area's text as it is.
             const PromptShown before = view.promptShown;
@@ -7170,7 +7193,7 @@ struct Builder {
         }
         // The caret and the ends of a selection step over a quote as over one character, and a selection holds a
         // quote whole or not at all: an end a move left inside one goes to its far side (snapPromptOffset).
-        if (!pickerInput && !edited && !view.promptShownCaret && !prUiTextEditIsComposing(ui, edit)) {
+        if (!inactive && !edited && !view.promptShownCaret && !prUiTextEditIsComposing(ui, edit)) {
             const auto& now = promptShownOf(view, model.tab(active).draft);
             const auto selection = prUiTextEditSelection(ui, edit);
             const auto anchor = uint32_t(snapPromptOffset(now, view.promptAnchorBefore, selection.anchor));
@@ -7182,7 +7205,7 @@ struct Builder {
             if (view.promptSettled && (anchor != caret || caret != *view.promptSettled)) view.promptSettled.reset();
         }
         // The faces and the markers in sight follow this round's edit and caret in the same frame (promptRestyleRound).
-        if (!pickerInput && !prUiTextEditIsComposing(ui, edit)) promptRestyleRound(box, promptShownOf(view, model.tab(active).draft).text);
+        if (!prUiTextEditIsComposing(ui, edit)) promptRestyleRound(box, promptShownOf(view, model.tab(active).draft).text);
         if (value != kPrLayoutNodeNone)
             ink(value, look.prompt.ink, false, std::clamp(prUiDisplay(ui).headroom, 1.f, look.prompt.textPeak));
         promptMarkdown(edit, selectionFill);
@@ -7198,7 +7221,7 @@ struct Builder {
                 view.cutTab = ~std::size_t(0);
             }
         }
-        if (!pickerInput && !composing && asking == nullptr) {
+        if (!inactive && !composing) {
             if (send)
                 submitPromptKey(active, "Enter");
             if (queue)
@@ -7206,9 +7229,10 @@ struct Builder {
             if (forceSend)
                 submitPromptKey(active, "Command+Shift+Enter");
         }
-        // An AI's draft comes back with the caret at its end.
-        if (pickerInput) {
-            view.prompted = ~std::size_t(0);
+        // An AI's draft comes back with the caret at its end when switching tabs; a menu or modal opened and dismissed
+        // on the same tab keeps the prompt's selection and caret where they were.
+        if (inactive) {
+            if (view.prompted != model.tab(active).id) view.prompted = ~std::size_t(0);
         } else if (view.prompted != model.tab(active).id) {
             view.prompted = model.tab(active).id;
             const auto& now = promptShownOf(view, model.tab(active).draft);
@@ -7443,6 +7467,43 @@ struct Builder {
     }
 
     bool pickerInput = false;
+
+    bool tabMenuOpen() const {
+        const bool sessionOpen = view.sessionMenu.gesture.open() && model.tab_count() &&
+            model.tab(model.active()).id == view.sessionMenu.tab && !view.sessionMenu.rows.empty() &&
+            asking == nullptr && !view.help.open;
+        const bool accountOpen = view.accounts.gesture.open() && model.tab_count() &&
+            model.tab(model.active()).id == view.accounts.tab && !view.accounts.rows.empty();
+        const auto& panels = view.windowApp.panels;
+        const bool phoneOpen = view.menuShown ||
+            std::find(panels.begin(), panels.end(), Panel::Menu) != panels.end();
+        return sessionOpen || accountOpen || phoneOpen;
+    }
+
+    bool modalCardOpen() const {
+        if (!view.modal || asking != nullptr || !model.tab_count() ||
+                model.tab(model.active()).id != view.modal->tab)
+            return false;
+        return view.windowApp.surface.modals.find(view.modal->id) != view.windowApp.surface.modals.end();
+    }
+
+    bool accountDialogOpen() const {
+        return view.accounts.dialog != AccountMenuView::Dialog::None && model.tab_count() &&
+            model.tab(model.active()).id == view.accounts.dialogTab && asking == nullptr;
+    }
+
+    bool promptInactive() const {
+        return pickerInput || asking != nullptr || tabMenuOpen() || modalCardOpen() ||
+            accountDialogOpen() || (view.serverChoice && view.serverChoice->asking());
+    }
+
+    void returnFocusToPrompt(PrLayoutNode roundNode) {
+        if (!promptInactive() && view.prompt != kPrLayoutNodeNone && view.windowApp.surface.focusPrompt &&
+                !view.promptDismissed && !view.find.open) {
+            prUiSetFocus(ui, view.prompt);
+            promptAnotherRound(roundNode);
+        }
+    }
     PrLayoutNode popupParent_ = kPrLayoutNodeNone;   // the page's window this round: popups are declared under it
     std::vector<PrLayoutNode> modalLayers_{};         // the layers centreOverWholeWindow placed this round
     bool transcriptFlush_ = false;   // this round's panel meets the line under the tabs (transcript, flushTop)
@@ -7821,10 +7882,11 @@ struct Builder {
             if (!menu.slotPicker()) modalOutline(prLayoutTreeFrameParent(tree, body));   // the slot picker's card is outlined in accountSelector
         }
         if (body == kPrLayoutNodeNone) {
+            menu.dialogShown = false;
             if (!fresh) {
                 menu.dialog = Dialog::None;
+                returnFocusToPrompt(window);
             }
-            menu.dialogShown = false;
             return;
         }
         auto about = textStyle(PrKitTextRole_Body, PrKitTone_Primary);
@@ -8108,6 +8170,7 @@ struct Builder {
             // Prax's own dismissal (a press outside): no.
             view.modalShown = false;
             answerModal(view, false);
+            returnFocusToPrompt(window);
             return;
         }
         popupShown("modal", card);
@@ -8162,8 +8225,11 @@ struct Builder {
             modalOutline(prLayoutTreeFrameParent(tree, body));
         }
         if (body == kPrLayoutNodeNone) {
-            if (!fresh) choice->cancel();
             view.serverShown = false;
+            if (!fresh) {
+                choice->cancel();
+                returnFocusToPrompt(window);
+            }
             return;
         }
         auto about = textStyle(PrKitTextRole_Body, PrKitTone_Primary);
@@ -9871,6 +9937,7 @@ bool routePromptHistory(View& view, PrUi* ui, const PrAppEvent& event) {
     const bool focused = view.prompt != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, view.prompt) &&
         prUiFocus(ui) == view.prompt;
     if (!focused || view.find.open || view.selectorVisible() || view.accountPicker || !view.choiceKind.empty() ||
+            view.sessionMenu.gesture.open() || view.accounts.gesture.open() || view.menuShown || view.modal ||
             prUiTextEditIsComposing(ui, view.prompt))
         return false;
     const auto& draft = tab.draft;
@@ -10218,7 +10285,10 @@ bool routeSessionMenu(View& view, PrUi* ui, const PrAppEvent& event) {
         // select sound."; "when you press enter. just for feedbakc").
         const auto& row = rows[*chosen];
         if (view.playChirp) view.playChirp(view.windowApp.surface.confirmChirp);
-        if (!row.shown && view.showSession) view.showSession(row.id);
+        if (!row.shown && view.showSession) {
+            view.prompted = ~std::size_t(0);
+            view.showSession(row.id);
+        }
     };
     switch (event.kind) {
         case PrAppEventKind_Text:
