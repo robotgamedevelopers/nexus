@@ -61,6 +61,14 @@ public:
     // A turn answered with no error: the credits are back, and the bubble goes; a provider's stated wait is over too.
     void answered() { clear(); }
 
+    // Another session on the account answered, or a usage lookup reported credits available: the out-of-credits state
+    // clears, while any stated rate-limit wait (`waitUntil_`) on this session stays until its time or an answered turn.
+    void available() {
+        shown_ = {};
+        reported_ = 0;
+        account_.clear();
+    }
+
     // The provider throttled the open turn or was overloaded (a driver's rate-limit, after the harness's own retries),
     // and said when to come back (Unix seconds), or did not. A stated wait holds what the person did not ask for until
     // it passes (waits), as a reset time holds out of credits, with no bubble and nothing in the transcript (the owner,

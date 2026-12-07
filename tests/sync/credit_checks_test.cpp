@@ -512,11 +512,20 @@ void hub_turns_and_answers() {
     CHECK(!w.hub.usageLooked("two", UsageReading{20, -1, 100, false, kReset}) && w.credits(1) == Credits{});
     w.hub.setActivity(1, Activity::Idle, 0);
     CHECK(w.credits(1) == Credits{});
-    // bea switches to two: known out, shown at once. Her prompt runs (the check); answered, the bubble goes.
+    // bea switches to two: known out, shown at once. Her prompt runs (the check): hidden while trying, back if
+    // unanswered, and gone across every session on `two` once answered or once a lookup reads Available.
     CHECK(w.to(2, "two") && w.credits(2).out);
     w.hub.setActivity(2, Activity::Busy, 0);
-    CHECK(w.credits(2).out);                                        // it stays while the turn checks
-    CHECK(w.hub.reportAnswered(2, "two") && w.credits(2) == Credits{});
+    CHECK(!w.credits(2).out);                                       // hidden while the turn tries
+    w.hub.setActivity(2, Activity::Idle, 0);
+    CHECK(w.credits(2).out);                                        // back if stopped before answering
+    w.hub.setActivity(2, Activity::Busy, 0);
+    CHECK(!w.credits(2).out);
+    // Sibling session 1 on the same account `two` also hit the limit earlier: answering on session 2 clears both.
+    CHECK(w.to(1, "two") && w.hub.setCredits(1, Credits{true, kReset, "two"}) && w.credits(1).out);
+    CHECK(w.hub.reportAnswered(2, "two") && w.credits(2) == Credits{} && w.credits(1) == Credits{});
+    w.hub.setActivity(2, Activity::Idle, 0);
+    CHECK(w.credits(2) == Credits{} && w.credits(1) == Credits{});
     CHECK(w.hub.creditChecks().known("two").verdict == CreditVerdict::Available);
     // The session's own turn reaching the limit is the supervisor's bubble: one bubble, the same account.
     CHECK(w.to(1, "one") && w.to(1, "two") && w.credits(1) == Credits{});

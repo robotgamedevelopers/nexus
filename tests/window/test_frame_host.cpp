@@ -1710,6 +1710,54 @@ void aQuietLinkDrawsNoCaption() {
     CHECK(w.view.status == "Connecting to studio");
 }
 
+// Sending a prompt on an out-of-credits session turns the cursor blue and hides the "Out of credits" bubble on the
+// press itself, ahead of the server's round trip; if the turn ends still out of credits, the bubble returns at once.
+void outOfCreditsClearsAndTurnsBlueOnThePress() {
+    Window w("chat");
+    auto chat = std::make_shared<sync::SessionView>();
+    chat->id = 41;
+    chat->info = {"chat", "antigravity", "first", "", ""};
+    const auto publish = [&](sync::Activity activity, sync::Credits credits) {
+        auto current = std::make_shared<sync::SessionView>(*chat);
+        current->activity = activity;
+        current->credits = std::move(credits);
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.state.sessions = sync::Sessions({current});
+        w.link.state.sessions.setAIs({{"chat", {{"first", "First", false}}}});
+        w.link.state.sessions.setNextAction(w.link.sent.size() + 1);
+        w.link.changed = true;
+        w.host.pollLink();
+    };
+    const sync::Credits out{true, 1796090400, "person@example.test"};
+    publish(sync::Activity::Idle, out);
+    const std::size_t idx = w.tabOf("chat");
+    const std::size_t tabId = w.model.tab(idx).id;
+    CHECK(w.view.cursor(tabId) == CursorState::None);
+    CHECK((w.view.outOfCredits(tabId) == std::optional<CreditsShown>{CreditsShown{1796090400, "person@example.test"}}));
+    // Frame 1 on the press, before pollLink hears the server: blue working cursor, no "Out of credits" bubble.
+    w.model.set_draft(idx, "HI!");
+    w.view.submit(idx, false);
+    CHECK(w.link.sent.back().kind == sync::ActionKind::Send && w.link.sent.back().text == "HI!");
+    CHECK(w.view.cursor(tabId) == CursorState::Busy && cursorLook(w.view.cursor(tabId)) == CursorLook::Pulse);
+    CHECK(!w.view.outOfCredits(tabId).has_value());
+    // While the server runs the turn (cold trajectory load + tools): stays blue with no bubble.
+    publish(sync::Activity::Busy, {});
+    CHECK(w.view.cursor(tabId) == CursorState::Busy && !w.view.outOfCredits(tabId).has_value());
+    publish(sync::Activity::Working, {});
+    CHECK(w.view.cursor(tabId) == CursorState::Working && !w.view.outOfCredits(tabId).has_value());
+    // Still out of credits: the turn ends at the limit, and the bubble returns immediately.
+    publish(sync::Activity::Idle, out);
+    CHECK(w.view.cursor(tabId) == CursorState::None);
+    CHECK((w.view.outOfCredits(tabId) == std::optional<CreditsShown>{CreditsShown{1796090400, "person@example.test"}}));
+    // Try again -> answered: stays cleared and settles to Idle (grey).
+    w.model.set_draft(idx, "HI again!");
+    w.view.submit(idx, false);
+    CHECK(w.view.cursor(tabId) == CursorState::Busy && !w.view.outOfCredits(tabId).has_value());
+    publish(sync::Activity::Idle, {});
+    CHECK(w.view.cursor(tabId) == CursorState::Idle && cursorLook(w.view.cursor(tabId)) == CursorLook::Grey);
+    CHECK(!w.view.outOfCredits(tabId).has_value());
+}
+
 int main() {
     signInSentencesAreThePolicys();
     accountSwitchShowsOnThePress();
@@ -1753,6 +1801,7 @@ int main() {
     theFirstStateWithNoDashboardsLeavesNoTab();
     removedTabIsNoChoice();
     savedTabArrivingIsNoChoice();
+    outOfCreditsClearsAndTurnsBlueOnThePress();
     waitOutlastsOtherAIs();
     loggableEscapesAndCuts();
     if (failures != 0) {

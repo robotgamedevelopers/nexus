@@ -392,6 +392,9 @@ public:
     void acceptModelChoice(const sync::DriverState& durable);
     bool awaitingRotation() const;
     Output rotationExhausted();
+    // Another session on `account` answered a turn with no error, or a usage lookup reported `account` has credits:
+    // if this session was out of credits on `account`, its bubble and credit hold clear at once (the owner, 2026-12-06).
+    Output creditsAvailable(const std::string& account, Millis now);
     // The session's instance changed (sync::Hub settles it, or a reload moved it): its directory is `cwd`, and `here`
     // says whether it is on this server's machine. A driver started in another directory, or any driver once the
     // instance is elsewhere, is ended quietly once no turn is open, like an account change; the next starts in `cwd`.

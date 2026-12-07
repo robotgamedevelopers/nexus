@@ -148,7 +148,7 @@ struct Layer : sync::Responder {
 int main(int argc, char** argv) {
     bool stack = false, said = false, stays = false, sentFault = false, lost = false, switchFault = false, red = false;
     bool staleFault = false, blind = false, resetFault = false, modelOutFault = false, modelKeptFault = false,
-         waitSentFault = false, forgetFault = false;
+         waitSentFault = false, forgetFault = false, tryingFault = false;
     std::vector<const char*> args;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--faulty-stack") == 0) stack = true;
@@ -165,6 +165,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--faulty-modelkept") == 0) modelKeptFault = true;
         else if (std::strcmp(argv[i], "--faulty-waitsent") == 0) waitSentFault = true;
         else if (std::strcmp(argv[i], "--faulty-forget") == 0) forgetFault = true;
+        else if (std::strcmp(argv[i], "--faulty-trying") == 0) tryingFault = true;
         else args.push_back(argv[i]);
     }
     if (args.size() != 3) {
@@ -296,16 +297,30 @@ int main(int argc, char** argv) {
         const sync::Activity a = sup->shownActivity();
         return a == sync::Activity::Busy || a == sync::Activity::Working;
     };
+    const auto cursorState = [&] {
+        const sync::Credits shown = blind ? sup->credits() : sentCredits();
+        const sync::Activity a = sup->shownActivity();
+        const CursorState base = sync::cursorFrom(sync::LinkPhase::Connected, 0, &a);
+        // --faulty-trying: the rule before 2026-12-06, hiding the blue working cursor while an out-of-credits turn tried.
+        if (tryingFault && (sup->credits().out || (!blind && hub->creditChecks().shownRaw(sid).has_value())) &&
+            (base == CursorState::Busy || base == CursorState::Working)) {
+            return CursorState::None;
+        }
+        return sync::withCredits(base, shown);
+    };
     const auto look = [&] {
         // --faulty-blind: the window before the check, which knew only the supervisor's own bubble.
         const sync::Credits shown = blind ? sup->credits() : sentCredits();
         // --faulty-red: the window before Glenn's "No cursor is fine", red while out and pulsing red while it checks.
-        if (red && shown.out)
+        if (red && (shown.out || (running() && sup->credits().out)))
             return sup->shownActivity() == sync::Activity::Busy || sup->shownActivity() == sync::Activity::Working
                 ? std::string("redpulse") : std::string("red");
-        const sync::Activity a = sup->shownActivity();
-        return std::string(lookName(cursorLook(sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &a),
-            shown))));
+        return std::string(lookName(cursorLook(cursorState())));
+    };
+    const auto bubbleShown = [&] {
+        if (tryingFault) return sup->credits().out || (!blind && hub->creditChecks().shownRaw(sid).has_value());
+        const sync::Credits shown = blind ? sup->credits() : sentCredits();
+        return sync::showsOutOfCredits(cursorState(), shown);
     };
     const auto resetName = [&](std::uint64_t at) { return at == 0 ? "none" : at * 1000 > gWall ? "ahead" : "past"; };
     // The account the bubble names, and the one whose limit holds starting: "none", or a name the spec does not know
@@ -365,7 +380,7 @@ int main(int argc, char** argv) {
           << bubbles << ", said |-> " << told << ", sent |-> " << sent << ", reset |-> \""
           << resetName(sup->credits().resetAt) << "\", given |-> \"" << resetName(givenAt) << "\", account |-> \""
           << account << "\", outOn |-> \"" << outOn() << "\", blockedOn |-> \"" << blockedOn() << "\", look |-> \""
-          << look() << "\"" << hubRecord() << ", model |-> \"" << model << "\", pending |-> "
+          << look() << "\", shown |-> " << flag(bubbleShown()) << hubRecord() << ", model |-> \"" << model << "\", pending |-> "
           << flag(sup->state().modelLimitPending) << ", modelOut |-> " << modelOut << ", waits |-> "
           << flag(sup->throttleHeld()) << ", due |-> " << flag(busDue || sup->wakeHeld()) << "]";
         return r.str();
@@ -421,7 +436,7 @@ int main(int argc, char** argv) {
         switchesOut = 0, blocked = 0, throttles = 0, waitTries = 0, keptTicks = 0, wakesDelivered = 0, wakesKept = 0,
         busDelivered = 0, midTurnCleared = 0, midTurnRelimited = 0;
     const bool anyFaultEarly = stack || said || stays || sentFault || lost || switchFault || red || staleFault ||
-        blind || resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault;
+        blind || resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
     for (long k = 0; k < steps; ++k) {
         ++now;
         const std::uint64_t open = sup->state().openTurn;
@@ -620,6 +635,16 @@ int main(int argc, char** argv) {
                     else if (kind == 6) reading = sync::UsageReading{100, -1, 3, true, gWall / 1000 + 500};
                     const bool wasShown = hub->creditChecks().shownRaw(sid).has_value();
                     hub->usageLooked(name, reading);
+                    if (!blind && hub->creditChecks().known(name).verdict == sync::CreditVerdict::Available) {
+                        const bool keptWake = sup->wakeHeld();
+                        take(sup->creditsAvailable(name, now), wasOut);
+                        settle();
+                        if (keptWake && !sup->wakeHeld() && sup->state().openTurn != 0) ++wakesDelivered;
+                        if (!sup->credits().out) {
+                            bubbles = 0;
+                            givenAt = 0;
+                        }
+                    }
                     // --faulty-stale: a result kept per session and applied when it lands, to whatever account the
                     // session is on by then.
                     if (staleFault && name != account && kind < 3) hub->reportLimit(account, reading->resetAt);
@@ -823,7 +848,7 @@ int main(int argc, char** argv) {
         << (switchFault ? ", faulty-switch" : "") << (staleFault ? ", faulty-stale" : "")
         << (blind ? ", faulty-blind" : "") << (resetFault ? ", faulty-reset" : "")
         << (modelOutFault ? ", faulty-modelout" : "") << (modelKeptFault ? ", faulty-modelkept" : "")
-        << (waitSentFault ? ", faulty-waitsent" : "") << ".\n";
+        << (waitSentFault ? ", faulty-waitsent" : "") << (tryingFault ? ", faulty-trying" : "") << ".\n";
     out << "EXTENDS TLC\nTrace == <<\n";
     for (std::size_t i = 0; i < trace.size(); ++i) out << "  " << trace[i] << (i + 1 < trace.size() ? ",\n" : "\n");
     out << ">>\n====\n";
@@ -842,7 +867,7 @@ int main(int argc, char** argv) {
         "by the server, %d by the person's /model, %d efforts that kept the hold, %d restarts and %d stops while held\n",
         modelLimits, fableReadings, autoSwitches, modelChoices, effortsHeld, heldRestarts, heldStops);
     const bool anyFault = stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind ||
-        resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault;
+        resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault;
     std::printf("credits_walk: the stated wait: %d throttles, %d server turns tried while a stated wait was ahead, %d "
         "wakes kept, %d sent after it by the server's pass (%d passes with one kept), %d bus messages sent after it\n",
         throttles, waitTries, wakesKept, wakesDelivered, keptTicks, busDelivered);
@@ -857,7 +882,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (!(stack || said || stays || sentFault || lost || switchFault || red || staleFault || blind || resetFault ||
-          modelOutFault || modelKeptFault || waitSentFault || forgetFault) &&
+          modelOutFault || modelKeptFault || waitSentFault || forgetFault || tryingFault) &&
             steps >= 500 && (reused == 0 || rotations == 0 || rotationsRefused == 0 || asks == 0 || refusedStarts == 0 ||
             resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 ||
             knownResets == 0 || aged == 0 || keptPastReuse == 0)) {

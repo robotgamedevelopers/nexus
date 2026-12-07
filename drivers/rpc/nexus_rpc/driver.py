@@ -1414,6 +1414,9 @@ class Turn:
                 command = await asyncio.to_thread(
                     self.provider.chat_command, self.binary, home, self.cwd, **options
                 )
+                if self.harness == "muse" and self.resume:
+                    from .muse_account import settle_session_subagents
+                    await asyncio.to_thread(settle_session_subagents, home, self.resume)
             except (OSError, ValueError, subprocess.SubprocessError) as err:
                 raise Failure(
                     "The isolated harness could not start. Check its installed version and workspace path.",

@@ -2618,13 +2618,16 @@ void out_of_credits_reaches_the_window() {
     for (Activity a : {Activity::Busy, Activity::Working}) {
         v.activity = a;
         CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
-        CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == CursorState::CreditsCheck);
-        CHECK(cursorLook(CursorState::CreditsCheck) == CursorLook::None);
+        const CursorState want = a == Activity::Busy ? CursorState::Busy : CursorState::Working;
+        CHECK(cursorOf(LinkPhase::Connected, 0, mirror, id) == want);
+        CHECK(cursorLook(want) == CursorLook::Pulse);
+        CHECK(!showsOutOfCredits(want, mirror.credits(id)));
         CHECK(cursorOf(LinkPhase::Failed, 0, mirror, id) == CursorState::Lost);    // lost stays lost
     }
     v.activity = Activity::Idle;      // idle while out: no cursor, the bubble alone
     CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(v)})));
     CHECK(cursorLook(cursorOf(LinkPhase::Connected, 0, mirror, id)) == CursorLook::None);
+    CHECK(showsOutOfCredits(cursorOf(LinkPhase::Connected, 0, mirror, id), mirror.credits(id)));
     // The credits back: the bubble goes, and the cursor is as before.
     v.credits = Credits{};
     v.activity = Activity::Busy;

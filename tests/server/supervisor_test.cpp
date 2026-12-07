@@ -2914,6 +2914,26 @@ void testOutOfCredits() {
     CHECK(o.answeredOn && *o.answeredOn == "first");            // the account has credits (Hub::reportAnswered)
     CHECK(!s.credits().out && s.credits() == sync::Credits{});
     CHECK(s.shownActivity() == sync::Activity::Idle);
+    // Another session on the same account answered (creditsAvailable): clears this session's bubble and credit hold,
+    // while leaving another account's untouched.
+    {
+        std::uint64_t wall = 1796090000ull * 1000;
+        Config sibCfg = c;
+        sibCfg.wallMs = [&wall] { return wall; };
+        Output so;
+        Supervisor sib(sibCfg, {}, kStart, &so);
+        sib.prompt("go", kStart);
+        sib.message(Hello{1, "h"}, kStart);
+        sib.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        sib.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        sib.rotationExhausted();
+        sib.message(Wake{"agents finished"}, kStart);
+        CHECK(sib.credits().out && sib.creditsHeld() && sib.wakeHeld());
+        sib.creditsAvailable("second", kStart + 1);
+        CHECK(sib.credits().out && sib.creditsHeld() && sib.wakeHeld());
+        sib.creditsAvailable("first", kStart + 2);
+        CHECK(!sib.credits().out && !sib.creditsHeld() && !sib.held() && !sib.wakeHeld() && sib.state().openTurn == 2);
+    }
     // Out again, then the server restarts: in memory only, it is gone.
     s.prompt("sixth", kStart);
     s.message(Error{"usage limit reached", "wait", 6, ErrorCode::UsageLimit, 1796090400}, kStart);

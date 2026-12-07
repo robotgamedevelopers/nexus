@@ -236,7 +236,7 @@ enum class Part : unsigned char {
     ScannerSegment,
     Spacer,
     Paragraphs,
-    ContinuedReply,     // a ReplyRow that continues the AI's reply above it, a paragraph's gap below it (hide mode)
+    ContinuedReply,     // a ReplyRow that continues the AI's reply above it, a paragraph's gap below it
     CreditsBubble,      // "Out of credits": a CaptionBubble's place and shape, dark red with a thin red outline
     SwitchBubble,       // "Switched to <email>": the same place and shape, light blue with a thin lighter blue outline
     CompactionBubble,   // "Compacting…" / "Compacted": the same place and shape, light blue with a lighter blue outline (the switch bubble's colours)
@@ -383,7 +383,7 @@ struct BoxRecipe {
                 break;
             case Part::ContinuedReply:
                 // The column's gap less a paragraph's is taken back above it: the AI's text reads on as one reply where
-                // hide mode left out what stood between (docs/policy.md, "Hide mode").
+                // nothing shown stands between (docs/policy.md, "Hide mode").
                 box.display = PrLayoutDisplay_Flex;
                 box.margin[PrRectSide_Top] = px(-(look.ui.entry_gap - look.ui.line_pitch) * k);
                 break;
@@ -767,13 +767,6 @@ PrColor cursorFill(const Look& look, CursorState state, int level) {
         case CursorState::Idle: c = {s.cursor_idle_lightness, s.cursor_idle_chroma, s.cursor_idle_hue}; break;
         case CursorState::Down: c = {s.cursor_down_lightness, s.cursor_down_chroma, s.cursor_down_hue}; break;
         case CursorState::Lost: c = {s.cursor_lost_lightness, s.cursor_lost_chroma, s.cursor_lost_hue}; break;
-        case CursorState::CreditsCheck: {
-            // Out of credits, checking: the down red breathes, from a dimmer red up to itself (cursor.cpp kDownDim).
-            const float f = float(std::clamp(level, 0, kBreathLevels - 1)) / (kBreathLevels - 1);
-            c = {std::lerp(s.cursor_down_lightness - 0.20f, s.cursor_down_lightness, f),
-                 std::lerp(std::max(0.f, s.cursor_down_chroma - 0.06f), s.cursor_down_chroma, f), s.cursor_down_hue};
-            break;
-        }
         case CursorState::None: break;
     }
     const double in[3] = {c.l, c.c, c.h};
@@ -2608,9 +2601,9 @@ struct Builder {
                 items.height.back() = 0;    // it grew: laid out again before its height is known
                 continue;
             }
-            // AI text after AI text with only hidden entries between reads as one reply (hide mode only: with every
-            // entry shown, the transcript stands as it always has).
-            const bool continues = hide && e.kind == EntryKind::AI && !items.first.empty() &&
+            // AI text after AI text with nothing shown between reads as one reply in both modes, so toggling hide mode
+            // never shuffles adjacent AI blocks when nothing visible stands between them.
+            const bool continues = e.kind == EntryKind::AI && !items.first.empty() &&
                 entries[items.first.back()].kind == EntryKind::AI;
             if (continues && items.height.back() > 0)
                 items.height.back() = std::max(items.height.back() - shorter, 0.0f);
@@ -2671,6 +2664,23 @@ struct Builder {
             items.pieces.push_back(piece);
         }
         items.entries = laidOut;
+        // Backfill heights measured in the other mode since these items were grouped (for example, after toggling hide
+        // mode at the foot, scrolling up in one mode, and toggling again).
+        if (known != nullptr && (items.width < 1 || known->width < 1 || std::abs(items.width - known->width) < 1)) {
+            for (std::size_t m = 0; m < items.first.size(); ++m) {
+                if (items.height[m] > 0 || items.count[m] != 1 || items.pieces[m].count != 1) continue;
+                const std::uint32_t entry = items.first[m];
+                if (entries[entry].kind == EntryKind::Tool) continue;
+                const auto at = std::lower_bound(known->first.begin(), known->first.end(), entry);
+                const auto j = std::size_t(at - known->first.begin());
+                if (at != known->first.end() && *at == entry && known->count[j] == 1 &&
+                        known->pieces[j].count == 1 && known->height[j] > 0) {
+                    const bool knownShort = j + 1 < known->continues.size() && known->continues[j + 1] == kItemContinuesReply;
+                    const bool itemShort = m + 1 < items.continues.size() && items.continues[m + 1] == kItemContinuesReply;
+                    items.height[m] = std::max(known->height[j] + (knownShort ? shorter : 0) - (itemShort ? shorter : 0), 0.0f);
+                }
+            }
+        }
         return items;
     }
 
@@ -2873,10 +2883,10 @@ struct Builder {
             items.width = view.extent.x * look.prompt.width / 100;
     }
 
-    // The gap below an item: the column's, an entry's, or a paragraph's where the next item continues its reply (hide
-    // mode, TranscriptItems::continues), which stands that much higher (Part::ContinuedReply).
+    // The gap below an item: the column's, an entry's, or a paragraph's where the next item continues its reply
+    // (TranscriptItems::continues), which stands that much higher (Part::ContinuedReply).
     float gapAfter(const TranscriptItems& items, std::size_t i) const { return gapAbove(items, i + 1); }
-    // The gap above an item: an entry's, a paragraph's where it continues its reply (hide mode) or its entry after a
+    // The gap above an item: an entry's, a paragraph's where it continues its reply or its entry after a
     // paragraph, a list's between two items of a list, none inside a paragraph (TranscriptItems::continues).
     float gapAbove(const TranscriptItems& items, std::size_t i) const {
         switch (i < items.continues.size() ? items.continues[i] : kItemAfterEntry) {
@@ -5513,8 +5523,8 @@ struct Builder {
         // joins the transcript, closed, when its block ends.
         const std::size_t shownGrowing = grows ? chatShownWhileGrowing(*growing) : 0;
         if (shownGrowing != 0 && !drawnInItem) {
-            // In hide mode, growing under the AI's last text with only hidden entries between, it reads on as one reply.
-            const bool continued = view.hideMode && !items.first.empty() &&
+            // Growing under the AI's last text with nothing shown between, it reads on as one reply in both modes.
+            const bool continued = !items.first.empty() &&
                 tab.transcript[items.first.back()].kind == EntryKind::AI;
             // Peer talk growing shows nothing in hide mode from its first word (docs/peer-talk.md): never drawn and
             // then taken away. A question that ends its turn shows once it closes and the turn is over (itemsOf).
@@ -6061,7 +6071,7 @@ struct Builder {
         const auto& served = view.serverCursor ? view.serverCursor : view.cursor;
         const CursorState now = served ? served(tab.id) : CursorState::None;
         policy::MessageState state{tab.draft, aiName, tab.model, tab.queue.size(),
-            now == CursorState::Busy || now == CursorState::Working || now == CursorState::CreditsCheck,
+            now == CursorState::Busy || now == CursorState::Working,
             {}, {}, {}, !view.windowApp.signInAccount.name.empty()};
         if (std::string_view(key) == "Command+Enter" &&
                 std::any_of(view.outgoing.begin(), view.outgoing.end(), [&](const auto& bubble) {
@@ -9708,6 +9718,7 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
             look.transcriptStyle.hiddenNoticeFragments != askedTranscript.hiddenNoticeFragments ||
             look.transcriptStyle.hiddenToolPrefixes != askedTranscript.hiddenToolPrefixes ||
             look.transcriptStyle.hideModeKinds != askedTranscript.hideModeKinds ||
+            look.transcriptStyle.hideModeFoldsPeerTalk != askedTranscript.hideModeFoldsPeerTalk ||
             look.transcriptStyle.hideModeNoticeFragments != askedTranscript.hideModeNoticeFragments ||
             look.transcriptStyle.showTools != askedTranscript.showTools ||
             look.transcriptStyle.codeSizeOffset != askedTranscript.codeSizeOffset ||
@@ -9716,8 +9727,10 @@ bool beginWindowFrame(View& view, PrKit* kit, PrFontSet* fonts) {
             look.transcriptStyle.leadGapLines != askedTranscript.leadGapLines ||
             look.transcriptStyle.listGap != askedTranscript.listGap ||
             look.transcriptStyle.replyWidth != askedTranscript.replyWidth ||
-            look.prompt.width != askedPrompt.width)
+            look.prompt.width != askedPrompt.width) {
             view.items.clear();
+            view.hiddenItems.clear();
+        }
         look.transcriptStyle = askedTranscript;
         look.messageCard = view.windowApp.messageCard;
         look.tabs = view.windowApp.surface.tabs;

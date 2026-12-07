@@ -541,6 +541,36 @@ Output Supervisor::rotationExhausted() {
     return finish();
 }
 
+Output Supervisor::creditsAvailable(const std::string& account, Millis now) {
+    lastNow_ = now;
+    if (account.empty() || (!credits_.out() && credits_.reportedAccount() != account) ||
+        (credits_.out() && credits_.shown().account != account)) {
+        return finish();
+    }
+    const bool wasOut = credits_.out();
+    credits_.available();
+    lastWokeResetAt_ = 0;
+    if (wasOut) {
+        if (creditsHold_ || (held_ && !noCredential_ && !signInHeld_ && failed_ == 0)) {
+            held_ = false;
+            creditsHold_ = false;
+        }
+        if (turnErrored_ && limitErrored_) {
+            turnErrored_ = false;
+            limitErrored_ = false;
+        }
+        out_.durable = true;
+        if (heldWake_ && !creditsHeld() && wakeable(*heldWake_)) {
+            limitWake_ = false;
+            limitInterrupted_ = false;
+            putFirst(*std::exchange(heldWake_, std::nullopt));
+            wakeNext_ = true;
+        }
+        advance(now);
+    }
+    return finish();
+}
+
 Output Supervisor::resetContext(bool compact, Millis now) {
     lastNow_ = now;
     if (!compact) {
