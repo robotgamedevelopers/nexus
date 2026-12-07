@@ -909,7 +909,17 @@ void LinkSecrets::type(std::string_view text) {
 
 void LinkSecrets::submit() {
     if (vault_.page != VaultPage::None) {
-        if (vault_.page == VaultPage::Write && !vaultValue_.empty() && activeVault && activeVault() == binding_) fetchVault();
+        if (vault_.page != VaultPage::Write || vaultValue_.empty() || !activeVault || activeVault() != binding_) return;
+        if (vaultName_ == "API_KEY" || vaultName_.ends_with("_API_KEY")) {
+            // A bearer key copied from a page may include clipboard padding.
+            const std::string_view value = vaultValue_.bytes();
+            constexpr std::string_view padding = " \t\r\n";
+            const auto first = value.find_first_not_of(padding);
+            if (first == std::string_view::npos) return;
+            const auto last = value.find_last_not_of(padding);
+            vaultValue_ = sync::SecretValue(value.substr(first, last - first + 1));
+        }
+        fetchVault();
         return;
     }
     if (code_ && signIn != nullptr) {
