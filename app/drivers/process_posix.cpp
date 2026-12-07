@@ -1,0 +1,218 @@
+#include "process.h"
+
+#include <algorithm>
+#include <cstring>
+
+#if !defined(_WIN32)
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace nexus::app::drivers {
+
+#if !defined(_WIN32)
+namespace {
+
+class PosixHandle final : public ProcessHandle {
+public:
+    PosixHandle(pid_t pid, int in_fd, int out_fd)
+        : pid_(pid), in_fd_(in_fd), out_fd_(out_fd), reader_(proto::kMaxLineBytes) {}
+
+    ~PosixHandle() override {
+        if (in_fd_ >= 0) ::close(in_fd_);
+        if (out_fd_ >= 0) ::close(out_fd_);
+        if (pid_ > 0 && !reaped_) {
+            ::kill(-pid_, SIGKILL);
+            int st = 0;
+            (void)::waitpid(pid_, &st, 0);
+            reaped_ = true;
+        }
+    }
+
+    Status write_line(std::string_view line) override {
+        if (in_fd_ < 0) return Status::failed("driver stdin closed");
+        if (line.size() > proto::kMaxLineBytes) return Status::refused("line exceeds kMaxLineBytes");
+        std::string framed(line);
+        framed.push_back('\n');
+        std::size_t off = 0;
+        while (off < framed.size()) {
+            const ssize_t n = ::write(in_fd_, framed.data() + off, framed.size() - off);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    struct pollfd pfd{in_fd_, POLLOUT, 0};
+                    (void)::poll(&pfd, 1, 100);
+                    continue;
+                }
+                return Status::failed("write to driver stdin failed: errno " + std::to_string(errno));
+            }
+            off += static_cast<std::size_t>(n);
+        }
+        return Status::ok();
+    }
+
+    Status close_stdin() override {
+        if (in_fd_ >= 0) {
+            ::close(in_fd_);
+            in_fd_ = -1;
+        }
+        return Status::ok();
+    }
+
+    Status read_lines(int timeout_ms, std::vector<std::string>& lines_out, bool& eof_out) override {
+        lines_out.clear();
+        eof_out = false;
+        if (out_fd_ < 0) {
+            eof_out = true;
+            return Status::ok();
+        }
+        struct pollfd pfd{out_fd_, POLLIN, 0};
+        const int pr = ::poll(&pfd, 1, timeout_ms);
+        if (pr < 0) {
+            if (errno == EINTR) return Status::ok();
+            return Status::failed("poll driver stdout failed: errno " + std::to_string(errno));
+        }
+        if (pr == 0) return Status::ok();
+        char buf[16384];
+        for (;;) {
+            const ssize_t n = ::read(out_fd_, buf, sizeof(buf));
+            if (n > 0) {
+                std::vector<std::string> chunk_lines;
+                Status fs = reader_.feed(std::string_view(buf, static_cast<std::size_t>(n)), chunk_lines);
+                if (!fs.is_ok()) return fs;
+                lines_out.insert(lines_out.end(), std::make_move_iterator(chunk_lines.begin()),
+                                 std::make_move_iterator(chunk_lines.end()));
+                continue;
+            }
+            if (n == 0) {
+                ::close(out_fd_);
+                out_fd_ = -1;
+                eof_out = true;
+                break;
+            }
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            return Status::failed("read driver stdout failed: errno " + std::to_string(errno));
+        }
+        return Status::ok();
+    }
+
+    ProcessExit poll_exit() override {
+        if (pid_ <= 0) return {};
+        if (!reaped_) {
+            int st = 0;
+            const pid_t r = ::waitpid(pid_, &st, WNOHANG);
+            if (r == pid_) {
+                reaped_ = true;
+                if (WIFEXITED(st)) exit_status_ = WEXITSTATUS(st);
+                else if (WIFSIGNALED(st)) exit_signal_ = WTERMSIG(st);
+            }
+        }
+        return ProcessExit{reaped_, exit_status_, exit_signal_};
+    }
+
+    Status terminate(bool force) override {
+        if (pid_ > 0 && !reaped_) {
+            const int sig = force ? SIGKILL : SIGTERM;
+            (void)::kill(-pid_, sig);
+        }
+        return Status::ok();
+    }
+
+    std::int64_t pid() const override { return static_cast<std::int64_t>(pid_); }
+
+private:
+    pid_t pid_ = -1;
+    int in_fd_ = -1;
+    int out_fd_ = -1;
+    bool reaped_ = false;
+    std::optional<int> exit_status_;
+    std::optional<int> exit_signal_;
+    proto::LineReader reader_;
+};
+
+class PosixProcessHost final : public ProcessHost {
+public:
+    Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
+                 std::unique_ptr<ProcessHandle>& out) override {
+        out.reset();
+        if (spec.argv.empty()) return Status::refused("empty launch argv");
+        int in_pipe[2]{-1, -1};
+        int out_pipe[2]{-1, -1};
+        if (::pipe(in_pipe) != 0) return Status::failed("stdin pipe failed");
+        if (::pipe(out_pipe) != 0) {
+            ::close(in_pipe[0]); ::close(in_pipe[1]);
+            return Status::failed("stdout pipe failed");
+        }
+        const pid_t pid = ::fork();
+        if (pid < 0) {
+            ::close(in_pipe[0]); ::close(in_pipe[1]);
+            ::close(out_pipe[0]); ::close(out_pipe[1]);
+            return Status::failed("fork failed");
+        }
+        if (pid == 0) {
+            (void)::setpgid(0, 0);
+            ::dup2(in_pipe[0], STDIN_FILENO);
+            ::dup2(out_pipe[1], STDOUT_FILENO);
+            ::close(in_pipe[0]); ::close(in_pipe[1]);
+            ::close(out_pipe[0]); ::close(out_pipe[1]);
+            if (!spec.cwd.empty()) {
+                if (::chdir(spec.cwd.c_str()) != 0) ::_exit(126);
+            }
+            for (int pfd : preserve_fds) {
+                if (pfd >= 3) {
+                    const int flags = ::fcntl(pfd, F_GETFD);
+                    if (flags >= 0) (void)::fcntl(pfd, F_SETFD, flags & ~FD_CLOEXEC);
+                }
+            }
+            std::vector<std::string> env_strs;
+            env_strs.reserve(spec.env.size());
+            std::vector<char*> envp;
+            for (const auto& [k, v] : spec.env) {
+                env_strs.push_back(k + "=" + v);
+            }
+            for (auto& s : env_strs) envp.push_back(s.data());
+            envp.push_back(nullptr);
+
+            std::vector<std::string> argv_strs = spec.argv;
+            std::vector<char*> argv;
+            for (auto& s : argv_strs) argv.push_back(s.data());
+            argv.push_back(nullptr);
+
+            ::execve(argv[0], argv.data(), envp.data());
+            // Fallback to PATH if argv[0] is non-absolute in test fixtures.
+            ::execvp(argv[0], argv.data());
+            ::_exit(127);
+        }
+        ::close(in_pipe[0]);
+        ::close(out_pipe[1]);
+        (void)::fcntl(in_pipe[1], F_SETFL, ::fcntl(in_pipe[1], F_GETFL) | O_NONBLOCK);
+        (void)::fcntl(out_pipe[0], F_SETFL, ::fcntl(out_pipe[0], F_GETFL) | O_NONBLOCK);
+        (void)::fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
+        (void)::fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
+        out = std::make_unique<PosixHandle>(pid, in_pipe[1], out_pipe[0]);
+        return Status::ok();
+    }
+};
+
+} // namespace
+
+std::unique_ptr<ProcessHost> make_os_process_host() {
+    return std::make_unique<PosixProcessHost>();
+}
+
+std::unique_ptr<ProcessHost> make_posix_process_host() {
+    return make_os_process_host();
+}
+#else
+std::unique_ptr<ProcessHost> make_posix_process_host() {
+    return nullptr;
+}
+#endif
+
+} // namespace nexus::app::drivers
