@@ -72,7 +72,7 @@ jobs:
           echo "TEST_JOBS=$(( by_cores < by_mem ? by_cores : by_mem ))" >> "$GITHUB_ENV"
       # Without the link's transport (mosh), which no check program uses.
       - name: Configure (Release)
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON
+        run: cmake -S . -DNEXUS_V1_LEGACY=ON -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON
       - name: Build the model checks
         run: cmake --build build --parallel "$JOBS" --target model_checks
       - name: The largest instances
@@ -152,7 +152,7 @@ jobs:
             launcher=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
                       -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache)
           fi
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON "${launcher[@]}"
+          cmake -S . -DNEXUS_V1_LEGACY=ON -B build -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_TLC_UNCAPPED=ON "${launcher[@]}"
       - name: Build the label, account-picker and window-login trace programs
         run: cmake --build build --parallel "$JOBS" --target label_walk account_picker_trace window_login_walk
       - name: Check tab-label, account-picker and window-login traces
@@ -245,7 +245,7 @@ jobs:
           else
             echo "::warning::no ccache on $(hostname -s): Prax compiles from scratch (install ccache there through the fleet play)"
           fi
-          cmake -S . -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release "${launcher[@]}" \
+          cmake -S . -DNEXUS_V1_LEGACY=ON -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release "${launcher[@]}" \
             -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto"
           for option in NEXUS_WINDOW_LOGIC NEXUS_LINK NEXUS_SANDBOX_TOOLS; do
             [ "$(sed -n "s/^$option:BOOL=//p" build/CMakeCache.txt)" = ON ] || { echo "::error::$option is not ON inside WSL2"; exit 1; }
@@ -279,7 +279,7 @@ jobs:
           persist-credentials: false
       - name: Build and exercise the server lock under contention
         run: |
-          cmake -S . -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_WINDOW=OFF
+          cmake -S . -DNEXUS_V1_LEGACY=ON -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_WINDOW=OFF
           cmake --build build --parallel "$(sh .github/job-cores.sh)" --target server_lock
           bash .github/ctest.sh --test-dir build -R '^server_lock_functional$' --output-on-failure
 
@@ -344,7 +344,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B "$SANDBOX_BUILD" -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
+          cmake -S . -DNEXUS_V1_LEGACY=ON -B "$SANDBOX_BUILD" -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
             -DNEXUS_WINDOW_LOGIC=OFF -DNEXUS_SANDBOX_TOOLS=ON > /dev/null
           cmake --build "$SANDBOX_BUILD" --target nexus_sandbox_tools --parallel "$(sh .github/job-cores.sh)"
           "$NEXUS_SANDBOX_BIN/bwrap/bwrap" --version
@@ -510,7 +510,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B build -DNEXUS_TLC_UNCAPPED=ON -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_SANDBOX_TOOLS=OFF \
+          cmake -S . -DNEXUS_V1_LEGACY=ON -B build -DNEXUS_TLC_UNCAPPED=ON -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_SANDBOX_TOOLS=OFF \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--thinlto-cache-dir=$NEXUS_CACHES/lto" > /dev/null
           cmake --build build --parallel "$JOBS" --target nexus-link-relay nexus-server nexus_fake_driver
@@ -547,7 +547,7 @@ jobs:
           downloads="$HOME/Library/Caches/nexus-ci/$RUNNER_NAME/prax-downloads"
           mkdir -p "$downloads"
           export PR_DOWNLOAD_DIR="$downloads"
-          cmake -S . -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_E2E_TAILNET=
+          cmake -S . -DNEXUS_V1_LEGACY=ON -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_E2E_TAILNET=
           cmake --build build --parallel "$(sh .github/job-cores.sh)" --target nexus_frame_tests
       - name: Frame budget, alone
         shell: bash
@@ -916,7 +916,7 @@ jobs:
             if [ ! -e /usr/bin/ld.lld ] && [ -x /usr/bin/ld.lld-18 ]; then sudo ln -s ld.lld-18 /usr/bin/ld.lld; fi
             linker=(-DCMAKE_LINKER_TYPE=LLD)
           fi
-          cmake -S . -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF ${linker[@]+"${linker[@]}"}
+          cmake -S . -DNEXUS_V1_LEGACY=ON -B build -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF ${linker[@]+"${linker[@]}"}
       - name: Build the conformance test
         run: cmake --build build --parallel "$JOBS" --target driver_conformance_test
       - name: Conformance of the Claude driver
@@ -1176,7 +1176,7 @@ jobs:
         working-directory: ${{ env.SRC }}
         run: |
           # The page's configure, and NEXUS_TLC_UNCAPPED=ON as every nightly configure has (no test TIMEOUT).
-          cmake -S . -B build -A x64 -DNEXUS_TLC_UNCAPPED=ON
+          cmake -S . -DNEXUS_V1_LEGACY=ON -B build -A x64 -DNEXUS_TLC_UNCAPPED=ON
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
@@ -1369,7 +1369,7 @@ jobs:
           fi
           build="$RUNNER_WORKSPACE/fleet-build/claude-driver-linux"
           echo "DRIVER_BUILD=$build" >> "$GITHUB_ENV"
-          cmake -S . -B "$build" -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD
+          cmake -S . -DNEXUS_V1_LEGACY=ON -B "$build" -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD
       - name: Build the conformance test
         run: cmake --build "$DRIVER_BUILD" --parallel "$JOBS" --target driver_conformance_test
       - name: Conformance of the Claude driver
@@ -1438,7 +1438,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S . -B "$SANDBOX_BUILD" -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
+          cmake -S . -DNEXUS_V1_LEGACY=ON -B "$SANDBOX_BUILD" -DNEXUS_TLC_UNCAPPED=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
             -DNEXUS_WINDOW_LOGIC=OFF -DNEXUS_SANDBOX_TOOLS=ON > /dev/null
           cmake --build "$SANDBOX_BUILD" --target nexus_sandbox_tools --parallel "$(sh .github/job-cores.sh)"
           "$NEXUS_SANDBOX_BIN/bwrap/bwrap" --version

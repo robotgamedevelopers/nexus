@@ -178,7 +178,7 @@ runs:
         }
         function Configure {
           cmake -S . -B $env:NEXUS_BUILD -A x64 "-DFETCHCONTENT_SOURCE_DIR_PRAX=$env:PRAX_SOURCE" `
-            -DNEXUS_WINDOW=ON -DNEXUS_WINDOW_LOGIC=ON -DNEXUS_LINK=OFF "-DNEXUS_LTO=$env:NEXUS_LTO" "-DNEXUS_TLC_UNCAPPED=$env:TLC_UNCAPPED" 2>&1 |
+            -DNEXUS_V1_LEGACY=ON -DNEXUS_WINDOW=ON -DNEXUS_WINDOW_LOGIC=ON -DNEXUS_LINK=OFF "-DNEXUS_LTO=$env:NEXUS_LTO" "-DNEXUS_TLC_UNCAPPED=$env:TLC_UNCAPPED" 2>&1 |
             Tee-Object -Variable script:configureOutput | Out-Host
           return $LASTEXITCODE
         }

@@ -1,0 +1,573 @@
+// True Whole-Stack 3-Tier Integration Test (tests/v2_full_stack_e2e_test):
+// Exercises REAL Kernel (core/ L1-L9) + REAL Engine (app/ A1-A13 + nexus-engine + application.{dylib,so})
+// + REAL Game (game/ S1-S9 .star modules) together in one end-to-end runtime.
+
+#include "app/engine/engine.h"
+#include "core/boot/boot.h"
+#include "core/held/held.h"
+#include "core/interface/interface.h"
+#include "core/link/link.h"
+#include "core/platform/platform.h"
+#include "core/record/record.h"
+#include "core/rescue/rescue.h"
+#include "core/supervisor/supervisor.h"
+#include "core/window/window.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
+#define E2E_CHECK(cond)                                                                         \
+    do {                                                                                        \
+        if (!(cond)) {                                                                          \
+            std::fprintf(stderr, "E2E CHECK FAILED at %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            std::abort();                                                                       \
+        }                                                                                       \
+    } while (0)
+
+namespace {
+
+namespace cp = nexus::core::platform;
+namespace cb = nexus::core::boot;
+namespace ch = nexus::core::held;
+namespace ci = nexus::core::interface;
+namespace cs = nexus::core::supervisor;
+namespace cw = nexus::core::window;
+namespace cr = nexus::core::rescue;
+namespace cl = nexus::core::link;
+namespace ae = nexus::app::engine;
+
+struct SpawnedEnginePeer {
+    cp::Process proc;
+    cp::Handle core_conn;
+    ci::Session core_sess{ci::Role::core};
+};
+
+SpawnedEnginePeer spawn_supervised_engine(
+    const std::string& engine_exe,
+    const std::string& module_path,
+    const std::string& state_dir,
+    const std::string& repo_root,
+    bool expect_handover,
+    const std::vector<std::uint8_t>& handover_bytes,
+    bool send_lent_descriptor) {
+    SpawnedEnginePeer peer;
+    cp::Handle child_conn;
+    E2E_CHECK(cp::local_pair(peer.core_conn, child_conn).ok());
+
+    cp::SpawnOptions sopts;
+    sopts.argv = {
+        engine_exe,
+        "server",
+        "--state-dir", state_dir,
+        "--repo-root", repo_root,
+        "--connection-fd", "3",
+    };
+    if (!module_path.empty()) {
+        sopts.argv.push_back("--module");
+        sopts.argv.push_back(module_path);
+    }
+    if (expect_handover) {
+        sopts.argv.push_back("--expect-handover");
+    }
+    if (send_lent_descriptor) {
+        sopts.argv.push_back("--expected-held");
+        sopts.argv.push_back("1");
+    }
+    sopts.inherit_environment = false;
+    sopts.environment = {
+        "PATH=/usr/local/bin:/usr/bin:/bin",
+        "NEXUS_ENGINE_STATE_DIR=" + state_dir,
+        "NEXUS_REPO_ROOT=" + repo_root,
+        "NEXUS_NOVA_BIN_DIR=" + state_dir + "/mock-nova-bin",
+    };
+    sopts.handles = {
+        {1, 1},
+        {2, 2},
+        {3, child_conn.get()},
+    };
+
+    E2E_CHECK(cp::Process::spawn(sopts, peer.proc).ok());
+    child_conn.reset();
+
+    ci::Hello hello{};
+    E2E_CHECK(peer.core_sess.accept_hello(peer.core_conn, hello).ok());
+    E2E_CHECK(hello.side == ci::Side::server);
+    E2E_CHECK(hello.major == ci::kInterfaceMajor);
+
+    if (expect_handover) {
+        ci::Message hmsg;
+        hmsg.kind = ci::MessageKind::handover;
+        hmsg.handover.side = ci::Side::server;
+        hmsg.handover.generation = 1;
+        hmsg.handover.payload = handover_bytes;
+        E2E_CHECK(peer.core_sess.send(peer.core_conn, hmsg).ok());
+    }
+
+    if (send_lent_descriptor) {
+        cp::Handle lent_a, lent_b;
+        E2E_CHECK(cp::local_pair(lent_a, lent_b).ok());
+        const char held_beacon[] = "HELD_DESCRIPTOR_ALIVE\n";
+        E2E_CHECK(cp::write_all(lent_b, held_beacon, sizeof(held_beacon) - 1).ok());
+
+        ci::Message lmsg;
+        lmsg.kind = ci::MessageKind::process_notice;
+        lmsg.process_notice.op = ci::ProcessNoticeOp::lent;
+        lmsg.process_notice.process_id = 42;
+        lmsg.process_notice.descriptor_slot = 0;
+        lmsg.handle = std::move(lent_a);
+        E2E_CHECK(peer.core_sess.send(peer.core_conn, lmsg).ok());
+    }
+
+    ci::Message rmsg{};
+    E2E_CHECK(peer.core_sess.recv(peer.core_conn, rmsg).ok());
+    E2E_CHECK(rmsg.kind == ci::MessageKind::ready);
+    E2E_CHECK(rmsg.ready.side == ci::Side::server);
+    return peer;
+}
+
+std::string l6_rpc(SpawnedEnginePeer& peer, std::uint64_t chan_id, const std::string& json_req) {
+    ci::Message msg;
+    msg.kind = ci::MessageKind::channel;
+    msg.channel.op = ci::ChannelOp::data;
+    msg.channel.id = chan_id;
+    msg.channel.name = "nexus.mcp";
+    msg.channel.payload.assign(json_req.begin(), json_req.end());
+    E2E_CHECK(peer.core_sess.send(peer.core_conn, msg).ok());
+
+    ci::Message reply{};
+    E2E_CHECK(peer.core_sess.recv(peer.core_conn, reply).ok());
+    E2E_CHECK(reply.kind == ci::MessageKind::channel);
+    E2E_CHECK(reply.channel.name == "nexus.mcp");
+    return std::string(reinterpret_cast<const char*>(reply.channel.payload.data()),
+                       reply.channel.payload.size());
+}
+
+void run_whole_stack_3tier_e2e(
+    const std::string& engine_exe,
+    const std::string& app_module_path,
+    const std::string& repo_root) {
+    namespace fs = std::filesystem;
+    const std::string base_dir =
+        (fs::temp_directory_path() / ("nexus-v2-3tier-e2e-" + std::to_string(::getpid()))).string();
+    fs::remove_all(base_dir);
+    fs::create_directories(base_dir + "/core-root");
+    fs::create_directories(base_dir + "/engine-state/mock-nova-bin");
+    // Stage executable mock nova-sprint & nova-cairn CLIs to verify Day-1 host CLI bridge!
+    {
+        const std::string sprint_sh = "#!/bin/sh\necho \"nova-sprint-day1-bridge:$*\"\n";
+        const std::string cairn_sh = "#!/bin/sh\necho \"nova-cairn-day1-bridge:$*\"\n";
+        E2E_CHECK(cp::durable_replace(
+            base_dir + "/engine-state/mock-nova-bin/nova-sprint",
+            sprint_sh.data(), sprint_sh.size(), true).ok());
+        E2E_CHECK(cp::durable_replace(
+            base_dir + "/engine-state/mock-nova-bin/nova-cairn",
+            cairn_sh.data(), cairn_sh.size(), true).ok());
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 1: Kernel Boot (L1/L2/L3) + L5 Held Child & Descriptor Lending + L7/L6
+    // -------------------------------------------------------------------------
+    const std::int64_t boot_now = cb::system_clock().now_ms();
+    E2E_CHECK(boot_now > 0);
+
+    cs::FileRecordStore core_store(base_dir + "/core-root", nexus::core::record::SurvivalOptions{65536, 65536}, true);
+    E2E_CHECK(core_store.init_survival().ok());
+    cs::SupervisorRecord sup_rec;
+    sup_rec.last_good = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    sup_rec.good_ring = {sup_rec.last_good};
+    E2E_CHECK(core_store.save(sup_rec).ok());
+
+    ch::Manager held_mgr;
+    E2E_CHECK(held_mgr.open().ok());
+
+    // Spawn a real L5 held background process ("/bin/sleep 30") in its own process group
+    cp::Process held_bg_proc;
+    {
+        cp::SpawnOptions bg_opts;
+        bg_opts.argv = {"/bin/sleep", "30"};
+        E2E_CHECK(cp::Process::spawn(bg_opts, held_bg_proc).ok());
+    }
+
+    // Spawn supervised `nexus-engine` (loading `application.dylib` / `application.so`) over L6 IPC,
+    // lending a real descriptor across L6 SCM_RIGHTS!
+    SpawnedEnginePeer eng1 = spawn_supervised_engine(
+        engine_exe, app_module_path, base_dir + "/engine-state", repo_root, false, {}, true);
+
+    // Verify L6 Heartbeat roundtrip
+    {
+        ci::Message hb;
+        hb.kind = ci::MessageKind::heartbeat;
+        hb.heartbeat.side = ci::Side::server;
+        hb.heartbeat.round = 7;
+        E2E_CHECK(eng1.core_sess.send(eng1.core_conn, hb).ok());
+        ci::Message hbr{};
+        E2E_CHECK(eng1.core_sess.recv(eng1.core_conn, hbr).ok());
+        E2E_CHECK(hbr.kind == ci::MessageKind::heartbeat && hbr.heartbeat.round == 7);
+    }
+    std::printf("[PASS] Phase 1: Kernel L1/L2/L3 boot + L5 held descriptor lent + L7/L6 nexus-engine ready\n");
+
+    // -------------------------------------------------------------------------
+    // Phase 2: A7 MCP Broker -> A13 Starlark -> S2/S4/S5/S7 -> A2 Store + A9 Bus
+    // -------------------------------------------------------------------------
+    const std::string mcp_tools = l6_rpc(
+        eng1, 1, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
+    E2E_CHECK(mcp_tools.find("\"tools\"") != std::string::npos);
+
+    const std::string s2_pol = l6_rpc(
+        eng1, 2,
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{"
+        "\"name\":\"nexus_game_call\",\"arguments\":{"
+        "\"module\":\"game/policy/ssh_github.star\",\"fn\":\"classify_domain\","
+        "\"args\":[\"github.com/robotgamedevelopers/nexus\"]}}}");
+    E2E_CHECK(s2_pol.find("\"result\"") != std::string::npos);
+
+    const std::string s4_tools = l6_rpc(
+        eng1, 3,
+        "{\"op\":\"starlark.call\",\"module\":\"game/tools/bus_routing.star\","
+        "\"fn\":\"finish_turn_visibility\",\"args\":[{\"text\":\"done\"},\"fold\"]}");
+    E2E_CHECK(s4_tools.find("\"ok\":true") != std::string::npos);
+
+    const std::string s5_fleet_1 = l6_rpc(
+        eng1, 4,
+        "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+        "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"vision\","
+        "\"actor\":\"rowan\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}");
+    E2E_CHECK(s5_fleet_1.find("\"ok\":true") != std::string::npos);
+
+    const std::string s5_fleet_2 = l6_rpc(
+        eng1, 5,
+        "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+        "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"mini-m5\","
+        "\"actor\":\"rowan\",\"reason\":\"cutover\",\"fields\":{\"user\":\"glenn\",\"os\":\"macos\",\"arch\":\"arm64\",\"cores\":18,\"roles\":[\"bench\"]}}]}");
+    E2E_CHECK(s5_fleet_2.find("\"ok\":true") != std::string::npos);
+
+    E2E_CHECK(l6_rpc(
+        eng1, 6,
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "\"fn\":\"set_identity\",\"args\":[\"Emma Antigravity\",\"emma@mas-bandwidth.com\"]}")
+                  .find("\"ok\":true") != std::string::npos);
+    E2E_CHECK(l6_rpc(
+        eng1, 7,
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "\"fn\":\"hook_seat\",\"args\":[\"emma\",\"worker\",\"live-emma\"]}")
+                  .find("\"ok\":true") != std::string::npos);
+    E2E_CHECK(l6_rpc(
+        eng1, 8,
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "\"fn\":\"add_stream\",\"args\":[\"v2-unified\",\"robotgamedevelopers/nexus\",\"v2\",\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"]}")
+                  .find("\"ok\":true") != std::string::npos);
+    E2E_CHECK(l6_rpc(
+        eng1, 9,
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "\"fn\":\"add_card\",\"args\":[\"v2-unified\",\"card-31-layers\",[\"app/\",\"core/\",\"game/\"],[\"ctest --output-on-failure\"]]}")
+                  .find("\"ok\":true") != std::string::npos);
+
+    const std::string s8_tick = l6_rpc(
+        eng1, 10,
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/run.star\",\"fn\":\"run_tick\",\"args\":[1000]}");
+    E2E_CHECK(s8_tick.find("card-31-layers") != std::string::npos || s8_tick.find("\"dealt_work\"") != std::string::npos);
+
+    E2E_CHECK(l6_rpc(
+        eng1, 11,
+        "{\"op\":\"store.put\",\"kind\":\"cutover\",\"key\":\"milestone\",\"value\":\"macos-client-linux-server-v2\"}")
+                  .find("\"ok\":true") != std::string::npos);
+    const std::string bus_rcpt = l6_rpc(
+        eng1, 12,
+        "{\"op\":\"bus.send\",\"to\":\"emma\",\"subject\":\"v2-cutover\",\"body\":\"all 31 layers live\"}");
+    E2E_CHECK(bus_rcpt.find("\"ok\":true") != std::string::npos);
+
+    // Day-1 host CLI bridge check: nova-sprint & nova-cairn bridged cleanly without live DB migration!
+    const std::string day1_sprint = l6_rpc(
+        eng1, 13,
+        "{\"op\":\"nova.cli.bridge\",\"tool\":\"nova-sprint\",\"args\":[\"status\",\"--json\"]}");
+    E2E_CHECK(day1_sprint.find("\"ok\":true") != std::string::npos);
+    E2E_CHECK(day1_sprint.find("nova-sprint-day1-bridge:status --json") != std::string::npos);
+    const std::string day1_cairn = l6_rpc(
+        eng1, 14,
+        "{\"op\":\"nova.cli.bridge\",\"tool\":\"nova-cairn\",\"args\":[\"index\"]}");
+    E2E_CHECK(day1_cairn.find("\"ok\":true") != std::string::npos);
+    E2E_CHECK(day1_cairn.find("nova-cairn-day1-bridge:index") != std::string::npos);
+    std::printf("[PASS] Phase 2: A7 MCP -> A13 Starlark -> S2/S4/S5/S7/S8 -> A2 Store + A9 Bus committed\n");
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Declarative ui.star / S3 / S9 -> A13/ui_kit -> A11 -> L8 Window
+    //          Frame-Boundary Handover (IOSurface on macOS, SHM on Linux)
+    // -------------------------------------------------------------------------
+    cr::DisplayRuntime display;
+    cw::WindowOptions wopts;
+    wopts.headless = true;
+    wopts.overlay = true;
+    wopts.initial.width_px = 960;
+    wopts.initial.height_px = 600;
+    wopts.initial.scale = 1.0f;
+    E2E_CHECK(display.open(wopts, 3).ok());
+    E2E_CHECK(display.presenter().activate_initial(1).ok());
+
+    ae::EngineConfig win_cfg;
+    win_cfg.repo_root = repo_root;
+    win_cfg.viewport_w = 960;
+    win_cfg.viewport_h = 600;
+    ae::UnifiedWindowEngine win_owner1(win_cfg);
+    E2E_CHECK(win_owner1.open(nullptr).ok());
+
+    // Render S1 `ui.star` and S9 `dashboard.star` on Owner 1
+    std::vector<std::uint8_t> frame1_rgba;
+    E2E_CHECK(win_owner1.render_surface_rgba(
+        "game/sprint/dashboard.star", "build_sprint_dashboard", "", 1, 960, 600, frame1_rgba).ok());
+
+    cw::SurfaceDesc sdesc;
+    sdesc.frame_number = 1;
+    sdesc.width_px = 960;
+    sdesc.height_px = 600;
+    sdesc.scale = 1.0f;
+#if defined(__APPLE__)
+    sdesc.kind = ci::SurfaceKind::iosurface;
+#else
+    sdesc.kind = ci::SurfaceKind::shm;
+#endif
+    sdesc.stride = 960u * 4u;
+    sdesc.format = cw::PixelFormat::rgba8;
+    E2E_CHECK(display.presenter().submit_surface(1, sdesc, frame1_rgba.data()).ok());
+    ci::FrameTick ftick{};
+    E2E_CHECK(display.presenter().tick_frame(ftick).ok());
+    E2E_CHECK(display.presenter().snapshot().presented_owner == 1);
+
+    std::vector<std::uint8_t> win_handover;
+    E2E_CHECK(win_owner1.save_handover(win_handover).ok());
+    E2E_CHECK(!win_handover.empty());
+    E2E_CHECK(display.presenter().request_swap(2).ok());
+    E2E_CHECK(display.presenter().snapshot().presented_owner == 1);
+    E2E_CHECK(!display.presenter().snapshot().blank_on_swap);
+
+    ae::UnifiedWindowEngine win_owner2(win_cfg);
+    E2E_CHECK(win_owner2.open(nullptr).ok());
+    E2E_CHECK(win_owner2.restore_handover(win_handover).ok());
+    std::vector<std::uint8_t> frame2_rgba;
+    E2E_CHECK(win_owner2.render_surface_rgba(
+        "game/views/fleet_app.star", "build_fleet_surface", "", 2, 960, 600, frame2_rgba).ok());
+    sdesc.frame_number = 2;
+    E2E_CHECK(display.presenter().submit_surface(2, sdesc, frame2_rgba.data()).ok());
+    E2E_CHECK(display.presenter().tick_frame(ftick).ok());
+    E2E_CHECK(display.presenter().snapshot().presented_owner == 2);
+    E2E_CHECK(!display.presenter().snapshot().blank_on_swap);
+
+    std::uint32_t rbw = 0, rbh = 0;
+    std::vector<std::uint8_t> rb_pixels;
+    E2E_CHECK(display.presenter().readback_presented(rbw, rbh, rb_pixels).ok());
+    E2E_CHECK(rbw == 960 && rbh == 600);
+    std::printf("[PASS] Phase 3: S3/S9 -> A13/ui_kit -> A11 -> L8 (%s) frame-boundary handover verified\n",
+                cw::backend_name(display.presenter().backend()));
+
+    // -------------------------------------------------------------------------
+    // Phase 4: Injected `nexus-engine` Crash -> L9 Rescue View Fallback ->
+    //          Hot-Restart `nexus-engine` with Zero Lost A2 Store / A9 Bus State
+    // -------------------------------------------------------------------------
+    {
+        ci::Message crash_msg;
+        crash_msg.kind = ci::MessageKind::channel;
+        crash_msg.channel.op = ci::ChannelOp::data;
+        crash_msg.channel.id = 99;
+        crash_msg.channel.name = "nexus.debug.crash";
+        E2E_CHECK(eng1.core_sess.send(eng1.core_conn, crash_msg).ok());
+    }
+    cp::ExitStatus crash_exit{};
+    E2E_CHECK(eng1.proc.wait(crash_exit).ok());
+    eng1.core_conn.reset();
+    E2E_CHECK(crash_exit.code == 137 || crash_exit.signaled);
+
+    bool bg_ended = false;
+    cp::ExitStatus bg_status{};
+    E2E_CHECK(held_bg_proc.poll(bg_ended, bg_status).ok());
+    E2E_CHECK(!bg_ended);
+
+    const char vt_diag[] = "\x1b[1;31m[L9 RESCUE] nexus-engine exited 137; restarting from durable A2 Store...\x1b[0m\r\n";
+    display.feed_pty(reinterpret_cast<const std::uint8_t*>(vt_diag), sizeof(vt_diag) - 1);
+    E2E_CHECK(display.presenter().notify_owner_fault(2, false).ok());
+    E2E_CHECK(display.presenter().snapshot().presented_owner == 2);
+    E2E_CHECK(display.presenter().enter_rescue().ok());
+    E2E_CHECK(display.presenter().snapshot().rescue_active);
+
+    std::vector<std::uint8_t> rescue_rgba(640u * 360u * 4u, 0);
+    cr::RenderTarget rtarget;
+    rtarget.pixels = rescue_rgba.data();
+    rtarget.width_px = 640;
+    rtarget.height_px = 360;
+    rtarget.stride_bytes = 640u * 4u;
+    rtarget.scale = 1;
+    rtarget.format = cr::RenderTarget::PixelFormat::rgba8;
+    E2E_CHECK(display.rescue().render(rtarget).ok());
+    E2E_CHECK(display.presenter().submit_rescue_rgba(640, 360, 640u * 4u, rescue_rgba.data()).ok());
+    E2E_CHECK(display.presenter().tick_frame(ftick).ok());
+
+    SpawnedEnginePeer eng2 = spawn_supervised_engine(
+        engine_exe, app_module_path, base_dir + "/engine-state", repo_root, true, {}, true);
+
+    const std::string after_store = l6_rpc(
+        eng2, 20, "{\"op\":\"store.get\",\"kind\":\"cutover\",\"key\":\"milestone\"}");
+    E2E_CHECK(after_store.find("\"found\":true") != std::string::npos);
+    E2E_CHECK(after_store.find("macos-client-linux-server-v2") != std::string::npos);
+
+    const std::string after_bus = l6_rpc(eng2, 21, "{\"op\":\"bus.status\",\"message_id\":\"\"}");
+    E2E_CHECK(after_bus.find("emma") != std::string::npos);
+    E2E_CHECK(after_bus.find("rowan") != std::string::npos);
+
+    const std::string after_fleet = l6_rpc(
+        eng2, 22,
+        "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+        "\"fn\":\"api_list\",\"args\":[\"machine\"]}");
+    E2E_CHECK(after_fleet.find("vision") != std::string::npos);
+    E2E_CHECK(after_fleet.find("mini-m5") != std::string::npos);
+
+    const std::string after_sprint = l6_rpc(
+        eng2, 23,
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/mcp_verbs.star\","
+        "\"fn\":\"verb_show\",\"args\":[\"card-31-layers\",true]}");
+    E2E_CHECK(after_sprint.find("v2-unified") != std::string::npos);
+    E2E_CHECK(after_sprint.find("card-31-layers") != std::string::npos);
+
+    sdesc.frame_number = 3;
+    E2E_CHECK(display.presenter().submit_surface(1, sdesc, frame1_rgba.data()).ok());
+    E2E_CHECK(display.presenter().exit_rescue(1).ok());
+    E2E_CHECK(!display.presenter().snapshot().rescue_active);
+    E2E_CHECK(display.presenter().snapshot().presented_owner == 1);
+
+    {
+        ci::Message drain_msg;
+        drain_msg.kind = ci::MessageKind::channel;
+        drain_msg.channel.op = ci::ChannelOp::data;
+        drain_msg.channel.id = 24;
+        drain_msg.channel.name = "nexus.runtime.drain";
+        E2E_CHECK(eng2.core_sess.send(eng2.core_conn, drain_msg).ok());
+        ci::Message ho_reply{};
+        E2E_CHECK(eng2.core_sess.recv(eng2.core_conn, ho_reply).ok());
+        E2E_CHECK(ho_reply.kind == ci::MessageKind::handover);
+    }
+    eng2.core_conn.reset();
+    cp::ExitStatus eng2_exit{};
+    E2E_CHECK(eng2.proc.wait(eng2_exit).ok());
+    (void)held_bg_proc.kill_group();
+    (void)held_bg_proc.wait(bg_status);
+    (void)held_mgr.shutdown();
+    display.close();
+    std::printf("[PASS] Phase 4: Crash -> L9 Rescue View -> Hot-Restart with ZERO lost A2/A9/S5/S7 state\n");
+
+    // -------------------------------------------------------------------------
+    // Phase 5: Real Core Layer 4 SSP (AES-256-OCB3 UDP) Client <-> Server E2E
+    // -------------------------------------------------------------------------
+    const std::string ssp_state = base_dir + "/ssp-server-state";
+    const std::string ready_file = base_dir + "/ssp.ready";
+    cp::Process ssp_srv;
+    {
+        cp::SpawnOptions sopts;
+        sopts.argv = {
+            engine_exe,
+            "ssp-server",
+            "--state-dir", ssp_state,
+            "--repo-root", repo_root,
+            "--bind", "127.0.0.1",
+            "--port", "0",
+            "--ready-file", ready_file,
+            "--max-ms", "15000",
+        };
+        sopts.handles = {{1, 1}, {2, 2}};
+        E2E_CHECK(cp::Process::spawn(sopts, ssp_srv).ok());
+    }
+
+    cl::ConnectInfo cinfo;
+    for (int attempt = 0; attempt < 200; ++attempt) {
+        if (fs::exists(ready_file)) {
+            std::ifstream ifs(ready_file);
+            std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            if (!content.empty() && cl::parse_connect(content, cinfo).ok() && cinfo.port != 0) {
+                break;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    E2E_CHECK(cinfo.port != 0);
+
+    ae::EngineConfig client_cfg;
+    client_cfg.repo_root = repo_root;
+    client_cfg.viewport_w = 800;
+    client_cfg.viewport_h = 500;
+    ae::SspClientReport ssp_rep;
+    E2E_CHECK(ae::run_ssp_client_e2e(client_cfg, "127.0.0.1", cinfo.port, cinfo.key, true, ssp_rep).ok());
+    E2E_CHECK(ssp_rep.connected);
+    E2E_CHECK(ssp_rep.policy_ok);
+    E2E_CHECK(ssp_rep.sprint_landed);
+    E2E_CHECK(ssp_rep.sync_replicated);
+    E2E_CHECK(ssp_rep.iosurface_or_shm_presented);
+
+    cp::ExitStatus ssp_exit{};
+    E2E_CHECK(ssp_srv.wait(ssp_exit).ok());
+    E2E_CHECK(ssp_exit.code == 0);
+    std::printf("[PASS] Phase 5: Core L4 SSP encrypted UDP + A10 ServerSync/WindowSync + L8 %s (%ux%u, non_bg=%zu)\n",
+                ssp_rep.window_backend.c_str(), ssp_rep.rendered_w, ssp_rep.rendered_h, ssp_rep.non_bg_pixels);
+
+    // -------------------------------------------------------------------------
+    // Phase 6: Day-1 Cutover Host CLI Bridge (nova-tools & nova-sprint passthrough,
+    //          zero forced Postgres/Redis migration -> instant lossless 1.0.x rollback)
+    // -------------------------------------------------------------------------
+    const std::string nova_bin = base_dir + "/nova-bin";
+    fs::create_directories(nova_bin);
+    for (const char* tool : {"nova-sprint", "nova-cairn"}) {
+        const std::string script_path = nova_bin + "/" + tool;
+        {
+            std::ofstream ofs(script_path);
+            ofs << "#!/bin/sh\n"
+                << "printf '{\"bridged_tool\":\"" << tool << "\",\"arg1\":\"%s\",\"day1_lossless\":true}\\n' \"$1\"\n";
+        }
+        fs::permissions(
+            script_path,
+            fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec |
+                fs::perms::group_read | fs::perms::group_exec |
+                fs::perms::others_read | fs::perms::others_exec);
+    }
+    {
+        ae::EngineConfig bridge_cfg;
+        bridge_cfg.state_dir = base_dir + "/bridge-state";
+        bridge_cfg.repo_root = repo_root;
+        bridge_cfg.day1_bridge_nova_clis = true;
+        bridge_cfg.nova_bin_dir = nova_bin;
+        ae::UnifiedServerEngine bridge_eng(bridge_cfg);
+        E2E_CHECK(bridge_eng.open(false).ok());
+
+        const std::string sprint_out = bridge_eng.handle_rpc(
+            "emma", R"({"op":"nova.cli.bridge","tool":"nova-sprint","args":["status"]})");
+        E2E_CHECK(sprint_out.find(R"("ok":true)") != std::string::npos);
+        E2E_CHECK(sprint_out.find("nova-sprint") != std::string::npos);
+        E2E_CHECK(sprint_out.find("status") != std::string::npos);
+
+        const std::string cairn_out = bridge_eng.handle_rpc(
+            "emma", R"({"op":"nova.cli.bridge","tool":"nova-cairn","args":["index"]})");
+        E2E_CHECK(cairn_out.find(R"("ok":true)") != std::string::npos);
+        E2E_CHECK(cairn_out.find("nova-cairn") != std::string::npos);
+
+        const std::string denied_out = bridge_eng.handle_rpc(
+            "emma", R"({"op":"nova.cli.bridge","tool":"sh","args":["-c","id"]})");
+        E2E_CHECK(denied_out.find(R"("ok":false)") != std::string::npos);
+        bridge_eng.close();
+    }
+    std::printf("[PASS] Phase 6: Day-1 nova-tools & nova-sprint host CLI bridge verified (lossless 1.0.x rollback preserved)\n");
+
+    fs::remove_all(base_dir);
+}
+
+}  // namespace
+
+int main() {
+    run_whole_stack_3tier_e2e(NEXUS_E2E_ENGINE_BIN, NEXUS_E2E_APP_MODULE, NEXUS_E2E_REPO_ROOT);
+    std::printf("ALL 31 LAYERS (KERNEL L1-L9 + ENGINE A1-A13 + GAME S1-S9) WHOLE-STACK E2E PASSED\n");
+    return 0;
+}

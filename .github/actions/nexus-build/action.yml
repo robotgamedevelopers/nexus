@@ -123,7 +123,7 @@ runs:
         linux_window=(-DNEXUS_WINDOW=ON -DNEXUS_WINDOW_LOGIC=ON -DNEXUS_LINK=ON -DNEXUS_SANDBOX_TOOLS=OFF)
         case "$LTO" in ON|OFF) ;; *) echo "::error::nexus-build: lto is '$LTO', not ON or OFF"; exit 1 ;; esac
         case "$TLC_UNCAPPED" in ON|OFF) ;; *) echo "::error::nexus-build: tlc-uncapped is '$TLC_UNCAPPED', not ON or OFF"; exit 1 ;; esac
-        launch+=("-DNEXUS_TLC_UNCAPPED=$TLC_UNCAPPED")
+        launch+=("-DNEXUS_TLC_UNCAPPED=$TLC_UNCAPPED" "-DNEXUS_V1_LEGACY=ON")
         case "$CONFIG" in
           mac-release)
             cmake -S . -B "$DIR" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release "${launch[@]}" \

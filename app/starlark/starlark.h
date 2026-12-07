@@ -86,7 +86,14 @@ public:
     void set_pin_value(std::string name, std::string json_value);
     [[nodiscard]] std::optional<std::string> get_pin_value(const std::string& name) const;
 
+    using CustomDispatcher = std::function<bool(
+        const std::string& capability,
+        const std::string& args_json,
+        std::string& out_json,
+        bool& handled)>;
+
     void set_trace_sink(std::function<void(const TraceRecord&)> sink);
+    void set_custom_dispatcher(CustomDispatcher dispatcher);
 
     [[nodiscard]] bool dispatch(const std::string& capability, const std::string& args_json, std::string& out);
     void reset_dry_run_state();
@@ -120,6 +127,7 @@ private:
     std::vector<TraceRecord> traces_;
     std::vector<AuditEntry> audits_;
     std::function<void(const TraceRecord&)> trace_sink_;
+    CustomDispatcher custom_dispatcher_;
 };
 
 class CompiledBundle {
@@ -192,6 +200,10 @@ public:
     [[nodiscard]] ReloadResult load_from_directory(
         const std::string& dir_path,
         const std::vector<std::string>& prelude_dirs = {},
+        std::optional<EvalLimits> compile_limits = std::nullopt);
+
+    [[nodiscard]] ReloadResult load_game_tree(
+        const std::string& repo_root,
         std::optional<EvalLimits> compile_limits = std::nullopt);
 
     [[nodiscard]] ReloadResult reload_if_changed(

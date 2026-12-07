@@ -183,13 +183,13 @@ Status GitEngine::authorize_domain(const CallerIdentity& caller, const RepoRef& 
     }
     AccessDomain repo_dom = AccessDomain::robot;
     if (!lookup_domain_grant(policy_.domain_grants, repo.org, repo_dom)) {
-        audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
+        (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
                       "ungranted org");
         return Status{Code::invalid, 0, "git domain: org '" + repo.org + "' is not granted"};
     }
     if (repo_dom == AccessDomain::mas) {
         if (caller.owner != AiOwner::glenn) {
-            audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
                           "non-glenn owner denied mas access");
             return Status{Code::invalid, 0, "git domain: robot/patrick owner cannot read mas-bandwidth"};
         }
@@ -197,7 +197,7 @@ Status GitEngine::authorize_domain(const CallerIdentity& caller, const RepoRef& 
             AccessDomain ws_dom = AccessDomain::robot;
             if (!lookup_domain_grant(policy_.domain_grants, caller.workspace_org, ws_dom) ||
                 ws_dom != AccessDomain::mas) {
-                audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
+                (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:domain:" + repo.org, "refused",
                               "robot/unknown workspace denied mas access");
                 return Status{Code::invalid, 0, "git domain: robot workspace cannot cross into mas-bandwidth"};
             }
@@ -218,14 +218,14 @@ Status GitEngine::authorize_domain(const CallerIdentity& caller, const RepoRef& 
         }
         for (const MirrorDomainConfig& mc : policy_.mirrors) {
             if (mc.domain != repo_dom && starts_with_path_dir(requested_mirror_path, mc.mirror_root)) {
-                audit_.record(AuditKind::capability_refused, caller.principal, "git:mirror", "refused",
+                (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:mirror", "refused",
                               "cross-domain mirror " + std::string(access_domain_name(mc.domain)));
                 return Status{Code::invalid, 0, "git mirror: cross-domain mirror cache refused"};
             }
         }
         if (domain_mirror != nullptr && !domain_mirror->mirror_root.empty() &&
             !starts_with_path_dir(requested_mirror_path, domain_mirror->mirror_root)) {
-            audit_.record(AuditKind::capability_refused, caller.principal, "git:mirror", "refused",
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:mirror", "refused",
                           "mirror outside domain root");
             return Status{Code::invalid, 0, "git mirror: cache path outside authorized domain mirror root"};
         }
@@ -265,7 +265,7 @@ Status GitEngine::prepare_env(const CallerIdentity& caller, const DomainDecision
         std::string ssh_cmd;
         Status ss = build_git_ssh_command(policy_.pinned_ssh_path, policy_.ssh_policy, key_path, ssh_cmd);
         if (!ss.ok()) {
-            audit_.record(AuditKind::capability_refused, caller.principal, "git:pq-ssh", "refused", ss.what);
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:pq-ssh", "refused", ss.what);
             return ss;
         }
         out_env.push_back("GIT_SSH_COMMAND=" + ssh_cmd);
@@ -275,7 +275,7 @@ Status GitEngine::prepare_env(const CallerIdentity& caller, const DomainDecision
         std::string hooks;
         Status gs = check_push_guard_dir(policy_.push_guard.push_guard_dir, hooks);
         if (!gs.ok()) {
-            audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard", "refused", gs.what);
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard", "refused", gs.what);
             return gs;
         }
         out_env.push_back("GIT_CONFIG_COUNT=1");
@@ -349,7 +349,7 @@ Status GitEngine::clone(const CallerIdentity& caller, const CloneRequest& req, C
 
     CommandResult cr;
     Status rs = run_git(caller, "clone", {}, args, {req.dest_dir}, ro, &dec, req.remote_url, false, cr);
-    audit_.record(AuditKind::job_spawn, caller.principal, "edge:git:clone:" + repo.org + "/" + repo.name,
+    (void)audit_.record(AuditKind::job_spawn, caller.principal, "edge:git:clone:" + repo.org + "/" + repo.name,
                   rs.ok() ? "ok" : "failed",
                   "domain=" + std::string(access_domain_name(dec.repo_domain)) +
                   ",owner=" + ai_owner_name(caller.owner) +
@@ -439,7 +439,7 @@ Status GitEngine::verify_push_guard_commits(const CallerIdentity& caller, const 
         for (const std::string& guarded_raw : policy_.push_guard.guarded_author_emails) {
             const std::string guarded = lower_ascii(guarded_raw);
             if (ae == guarded || ce == guarded) {
-                audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + sha, "refused",
+                (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push-guard:" + sha, "refused",
                               "guarded email " + guarded);
                 return Status{Code::invalid, 0,
                               "push_guard: refusing commit " + sha + " authored/committed as guarded address"};
@@ -465,17 +465,17 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
 
     if (policy_.push_guard.enabled) {
         if (req.delete_branch && !policy_.push_guard.allow_branch_delete) {
-            audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
                           "branch delete forbidden");
             return Status{Code::invalid, 0, "push_guard: branch deletion is forbidden"};
         }
         if (req.force && !policy_.push_guard.allow_force_push) {
-            audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
                           "force push forbidden");
             return Status{Code::invalid, 0, "push_guard: force push is forbidden"};
         }
         if (branch_is_protected(req.branch, policy_.push_guard.protected_branches)) {
-            audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
+            (void)audit_.record(AuditKind::capability_refused, caller.principal, "git:push:" + req.branch, "refused",
                           "protected branch");
             return Status{Code::invalid, 0, "push_guard: direct push to protected branch '" + req.branch + "' refused"};
         }
@@ -490,7 +490,7 @@ Status GitEngine::push(const CallerIdentity& caller, const PushRequest& req, Pus
 
     CommandResult cr;
     Status rs = run_git(caller, "push", req.repo_dir, args, {req.repo_dir}, {}, &dec, req.remote_url, true, cr);
-    audit_.record(AuditKind::job_spawn, caller.principal, "edge:git:push:" + repo.org + "/" + repo.name,
+    (void)audit_.record(AuditKind::job_spawn, caller.principal, "edge:git:push:" + repo.org + "/" + repo.name,
                   rs.ok() ? "ok" : "failed", "branch=" + req.branch);
     if (!rs.ok()) return rs;
 

@@ -435,7 +435,7 @@ jobs:
           # the status file is written whole once the configure ends. Prax's download cache is safe to share: each file
           # lands under a name of its own and is renamed into place (pr_dependency.cmake).
           rm -f "$RUNNER_TEMP/configure-plain.rc"
-          ( rc=0; cmake -S . -B "$plain" > "$RUNNER_TEMP/configure-plain.log" 2>&1 || rc=$?
+          ( rc=0; cmake -S . -B "$plain" -DNEXUS_V1_LEGACY=ON > "$RUNNER_TEMP/configure-plain.log" 2>&1 || rc=$?
             echo "$rc" > "$RUNNER_TEMP/configure-plain.rc.part" && mv "$RUNNER_TEMP/configure-plain.rc.part" "$RUNNER_TEMP/configure-plain.rc"
           ) < /dev/null > /dev/null 2>&1 &
           echo $! > "$RUNNER_TEMP/configure-plain.pid"

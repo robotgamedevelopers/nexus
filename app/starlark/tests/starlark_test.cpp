@@ -677,6 +677,46 @@ def div_zero(ctx):
     std::printf("[PASS] test_eval_ui_arena_limits_and_security\n");
 }
 
+
+void test_full_game_s1_s9_tree_and_ui_surfaces() {
+    CapabilityHost caps;
+    StarlarkHost host(caps);
+    std::filesystem::path repo_root = std::filesystem::path(NEXUS_S1_PRELUDE_DIR).parent_path().parent_path();
+    ReloadResult rep = host.load_game_tree(repo_root.string());
+    if (!rep.ok) {
+        std::fprintf(stderr, "load_game_tree error: %s\n", rep.error.c_str());
+    }
+    CHECK(rep.ok);
+    CHECK(rep.module_count == 35u);
+    CHECK(rep.test_count >= 43u);
+
+    std::vector<uint8_t> arena_bytes;
+    auto s9 = host.eval_ui("game/sprint/dashboard.star", "build_sprint_dashboard", "", arena_bytes);
+    if (!s9.ok) {
+        std::fprintf(stderr, "dashboard eval_ui error: %s\n", s9.error.c_str());
+    }
+    CHECK(s9.ok);
+    CHECK(arena_bytes.size() >= 60u);
+    CHECK(arena_bytes[0] == 'N' && arena_bytes[1] == 'X' && arena_bytes[2] == 'U' && arena_bytes[3] == 'I');
+
+    auto s3_fleet = host.eval_ui("game/views/fleet_app.star", "build_fleet_surface", "", arena_bytes);
+    if (!s3_fleet.ok) {
+        std::fprintf(stderr, "fleet_app eval_ui error: %s\n", s3_fleet.error.c_str());
+    }
+    CHECK(s3_fleet.ok);
+    CHECK(arena_bytes.size() >= 60u);
+
+    auto s3_mail = host.eval_ui("game/views/mail_app.star", "build_mail_surface", "", arena_bytes);
+    if (!s3_mail.ok) {
+        std::fprintf(stderr, "mail_app eval_ui error: %s\n", s3_mail.error.c_str());
+    }
+    CHECK(s3_mail.ok);
+    CHECK(arena_bytes.size() >= 60u);
+
+    std::printf("[PASS] test_full_game_s1_s9_tree_and_ui_surfaces (%zu modules, %zu self-tests)\n",
+                rep.module_count, rep.test_count);
+}
+
 } // namespace
 
 int main() {
@@ -688,6 +728,7 @@ int main() {
     test_concurrent_readers_during_live_reload();
     test_reload_benchmark_under_100ms();
     test_eval_ui_arena_limits_and_security();
+    test_full_game_s1_s9_tree_and_ui_surfaces();
     std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
     return 0;
 }

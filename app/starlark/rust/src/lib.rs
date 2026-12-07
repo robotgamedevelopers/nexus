@@ -1,5 +1,6 @@
 #![deny(warnings)]
 
+mod game_builtins;
 mod ui_arena;
 mod value;
 
@@ -406,10 +407,12 @@ impl<'e> BeforeStmtFuncDyn<'e> for StepGuard {
 // ---------------------------------------------------------------------------
 
 #[derive(ProvidesStaticType)]
-struct EvalContext {
+pub(crate) struct EvalContext {
     callbacks: NexusA13HostCallbacks,
     in_toplevel_load: bool,
-    is_test_mode: bool,
+    pub(crate) is_test_mode: bool,
+    pub(crate) current_module: String,
+    pub(crate) game_state: game_builtins::DryRunGameState,
     limiter: Arc<EvalLimiter>,
 }
 
@@ -422,6 +425,40 @@ impl EvalContext {
         extra
             .downcast_mut::<EvalContext>()
             .ok_or_else(|| anyhow::anyhow!("unexpected EvalContext type"))
+    }
+
+    pub(crate) fn try_invoke_custom_host(&self, cap: &str, args: &JsonValue) -> anyhow::Result<Option<JsonValue>> {
+        if self.in_toplevel_load {
+            anyhow::bail!("effectful capability '{}' is forbidden during module top-level load", cap);
+        }
+        let Some(invoke) = self.callbacks.host_invoke else {
+            return Ok(None);
+        };
+        let args_str = serde_json::to_string(args)?;
+        let mut resp = NexusA13RespBuf { ok: false, data: Vec::new() };
+        unsafe {
+            invoke(
+                self.callbacks.host_ctx,
+                cap.as_ptr() as *const c_char,
+                cap.len(),
+                args_str.as_ptr() as *const c_char,
+                args_str.len(),
+                &mut resp as *mut NexusA13RespBuf,
+            );
+        }
+        let text = String::from_utf8(resp.data).context("host capability response is not valid UTF-8")?;
+        if !resp.ok {
+            if text.starts_with("unknown host capability ") {
+                return Ok(None);
+            }
+            anyhow::bail!("{}", text);
+        }
+        if text.is_empty() {
+            return Ok(Some(JsonValue::Null));
+        }
+        let parsed: JsonValue = serde_json::from_str(&text)
+            .with_context(|| format!("invalid JSON returned from host capability '{}'", cap))?;
+        Ok(Some(parsed))
     }
 
     fn invoke_host(&self, cap: &str, args: &JsonValue) -> anyhow::Result<JsonValue> {
@@ -507,6 +544,35 @@ fn invoke_vault_secret_ref<'v>(
 #[starlark_module]
 fn register_capabilities(globals: &mut GlobalsBuilder) {
     fn store_get<'v>(key: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
+        let is_sprint_or_views = {
+            let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
+            ctx.current_module.contains("sprint/")
+                || ctx.current_module.contains("views/")
+                || key.starts_with("sprint/")
+                || key.starts_with("fleet/")
+                || key.starts_with("mail/")
+                || key.starts_with("bus/")
+                || key.starts_with("cairn/")
+                || key.starts_with("config/")
+        };
+        if is_sprint_or_views {
+            let v = {
+                let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
+                if !ctx.is_test_mode {
+                    if let Some(res) = ctx
+                        .try_invoke_custom_host("sprint_store_get", &serde_json::json!({ "key": key }))
+                        .map_err(starlark::Error::new_other)?
+                    {
+                        return json_to_starlark(&res, eval.heap(), 0).map_err(starlark::Error::new_other);
+                    }
+                }
+                match ctx.game_state.sprint_records.get(key) {
+                    Some((ver, val)) => serde_json::json!({"exists": true, "version": *ver, "value": val}),
+                    None => serde_json::json!({"exists": false, "version": 0, "value": JsonValue::Null}),
+                }
+            };
+            return json_to_starlark(&v, eval.heap(), 0).map_err(starlark::Error::new_other);
+        }
         invoke_capability(eval, "store_get", serde_json::json!({ "key": key }))
     }
 
@@ -540,20 +606,42 @@ fn register_capabilities(globals: &mut GlobalsBuilder) {
     }
 
     fn trace_emit<'v>(
-        action: &str,
+        action_or_rec: Value<'v>,
         #[starlark(default = NoneType)] fields: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> starlark::Result<Value<'v>> {
-        let fields_json = if fields.is_none() {
-            serde_json::json!({})
-        } else {
-            starlark_to_host_json(fields, 0).map_err(starlark::Error::new_other)?
-        };
-        invoke_capability(
+        if let Some(action) = action_or_rec.unpack_str() {
+            let fields_json = if fields.is_none() {
+                serde_json::json!({})
+            } else {
+                starlark_to_host_json(fields, 0).map_err(starlark::Error::new_other)?
+            };
+            return invoke_capability(
+                eval,
+                "trace_emit",
+                serde_json::json!({ "action": action, "fields": fields_json }),
+            );
+        }
+        let rec_json = starlark_to_plain_json(action_or_rec, 0).map_err(starlark::Error::new_other)?;
+        {
+            let ctx = EvalContext::from_eval(eval).map_err(starlark::Error::new_other)?;
+            if ctx.is_test_mode {
+                ctx.game_state.traces.push(rec_json);
+                return Ok(Value::new_bool(true));
+            }
+        }
+        let action = rec_json
+            .get("action")
+            .or_else(|| rec_json.get("event"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("game.trace")
+            .to_owned();
+        let _ = invoke_capability(
             eval,
             "trace_emit",
-            serde_json::json!({ "action": action, "fields": fields_json }),
-        )
+            serde_json::json!({ "action": action, "fields": rec_json }),
+        )?;
+        Ok(Value::new_bool(true))
     }
 
     fn config_pin<'v>(name: &str, eval: &mut Evaluator<'v, '_, '_>) -> starlark::Result<Value<'v>> {
@@ -687,6 +775,7 @@ fn shared_globals() -> &'static Globals {
         ];
         let mut builder = GlobalsBuilder::extended_by(&extensions);
         register_secret_ref_type(&mut builder);
+        game_builtins::register_game_builtins(&mut builder);
         register_capabilities(&mut builder);
         builder.namespace("store", register_store_ns);
         builder.namespace("vault", register_vault_ns);
@@ -806,14 +895,22 @@ fn find_symbol_span(ast: &AstModule, source: &str, symbol: &str) -> FileSpan {
 }
 
 struct BundleFileLoader<'a> {
+    importer: &'a str,
     modules: &'a HashMap<String, FrozenModule>,
 }
 
 impl<'a> FileLoader for BundleFileLoader<'a> {
     fn load(&self, path: &str) -> starlark::Result<FrozenModule> {
-        self.modules.get(path).cloned().ok_or_else(|| {
-            starlark::Error::new_other(anyhow::anyhow!("unknown module '{}'", path))
-        })
+        if let Some(m) = self.modules.get(path) {
+            return Ok(m.clone());
+        }
+        let known: HashSet<&str> = self.modules.keys().map(String::as_str).collect();
+        if let Some(resolved) = game_builtins::resolve_load_id(self.importer, path, &known) {
+            if let Some(m) = self.modules.get(&resolved) {
+                return Ok(m.clone());
+            }
+        }
+        Err(starlark::Error::new_other(anyhow::anyhow!("unknown module '{}'", path)))
     }
 }
 
@@ -854,12 +951,14 @@ fn topo_sort_modules(
         let ast = parsed
             .get(node)
             .ok_or_else(|| format!("{}:1:1: missing AST for module '{}'", node, node))?;
+        let known: HashSet<&str> = parsed.keys().map(String::as_str).collect();
         for load in ast.loads() {
-            let dep = load.module_id;
-            if !parsed.contains_key(dep) {
-                return Err(format_located_error(Some(&load.span), node, format!("unknown module '{}' in load()", dep),));
-            }
-            match visit(dep, parsed, state, stack, order) {
+            let raw_dep = load.module_id;
+            let Some(resolved_dep) = game_builtins::resolve_load_id(node, raw_dep, &known) else {
+                return Err(format_located_error(Some(&load.span), node, format!("unknown module '{}' in load()", raw_dep)));
+            };
+            let dep_key = parsed.get_key_value(resolved_dep.as_str()).map(|(k, _)| k.as_str()).unwrap();
+            match visit(dep_key, parsed, state, stack, order) {
                 Ok(()) => {}
                 Err(msg) if msg.starts_with("cyclic load detected:") => {
                     return Err(format_located_error(Some(&load.span), node, msg));
@@ -1166,6 +1265,7 @@ fn compile_bundle_impl(
         let pin_span = find_symbol_span(&ast, src, "PINS");
 
         let loader = BundleFileLoader {
+            importer: mod_name.as_str(),
             modules: &frozen_modules,
         };
         let frozen = Module::with_temp_heap(|module| -> Result<FrozenModule, String> {
@@ -1174,6 +1274,8 @@ fn compile_bundle_impl(
                 callbacks,
                 in_toplevel_load: true,
                 is_test_mode: false,
+                current_module: mod_name.clone(),
+                game_state: game_builtins::DryRunGameState::default(),
                 limiter: Arc::clone(&limiter),
             };
             {
@@ -1189,6 +1291,7 @@ fn compile_bundle_impl(
             })
         })?;
 
+        if !mod_name.ends_with("fleet/records.star") {
         if let Ok(Some(owned)) = frozen.get_option("SCHEMAS") {
             let jval = starlark_to_plain_json(owned.value(), 0)
                 .map_err(|e| format_located_error(Some(&schema_span), mod_name, e))?;
@@ -1200,6 +1303,7 @@ fn compile_bundle_impl(
                 schema_locs.insert(k.clone(), (mod_name.clone(), schema_span.clone()));
                 all_schemas.insert(k, v);
             }
+        }
         }
 
         if let Ok(Some(owned)) = frozen.get_option("PINS") {
@@ -1278,6 +1382,8 @@ fn compile_bundle_impl(
                     callbacks,
                     in_toplevel_load: false,
                     is_test_mode: true,
+                    current_module: mod_name.clone(),
+                    game_state: game_builtins::DryRunGameState::default(),
                     limiter: Arc::clone(&limiter),
                 };
                 let mut eval = Evaluator::new(&eval_mod);
@@ -1361,6 +1467,8 @@ fn bundle_call_impl(
                 callbacks,
                 in_toplevel_load: false,
                 is_test_mode: false,
+                current_module: module_name.to_owned(),
+                game_state: game_builtins::DryRunGameState::default(),
                 limiter: Arc::clone(&limiter),
             };
             let mut eval = Evaluator::new(&eval_mod);
@@ -1435,6 +1543,8 @@ fn bundle_eval_ui_impl(
                 callbacks,
                 in_toplevel_load: false,
                 is_test_mode: false,
+                current_module: module_name.to_owned(),
+                game_state: game_builtins::DryRunGameState::default(),
                 limiter: Arc::clone(&limiter),
             };
             let mut eval = Evaluator::new(&eval_mod);

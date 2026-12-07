@@ -1,0 +1,1871 @@
+#include "app/engine/engine.h"
+
+#include "app/starlark/json_lite.h"
+#include "core/vendor/rescue_font/rescue_font.h"
+#include "core/window/window.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <thread>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
+namespace nexus::app::engine {
+
+namespace {
+
+using core::platform::Code;
+using core::platform::Handle;
+using core::platform::Status;
+
+class EngineJobsClock final : public jobs::Clock {
+public:
+    std::int64_t now_seconds() override {
+        return std::chrono::duration_cast<std::chrono::seconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    }
+};
+
+class EngineBusWakeSink final : public bus::WakeSink {
+public:
+    bus::WakeDeliveryOutcome deliver(const bus::WakeDeliveryRequest& req) override {
+        bus::WakeDeliveryOutcome out;
+        out.kind = bus::WakeDeliveryOutcome::Kind::AcceptedInTurn;
+        out.vendor_turn_id = "turn-" + std::to_string(req.session_id) + "-" + std::to_string(req.expected_attempt);
+        out.detail = "delivered";
+        return out;
+    }
+    ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
+        return ReconcileProbe::ConfirmedAccepted;
+    }
+};
+
+store::Bytes str_to_bytes(std::string_view sv) {
+    return store::Bytes(reinterpret_cast<const std::uint8_t*>(sv.data()),
+                        reinterpret_cast<const std::uint8_t*>(sv.data()) + sv.size());
+}
+
+std::string dump_jv(const nexus::starlark::detail::JsonValue& v) {
+    namespace jl = nexus::starlark::detail;
+    if (v.is_null()) return "null";
+    if (const bool* b = std::get_if<bool>(&v.data)) return *b ? "true" : "false";
+    if (const int64_t* i = std::get_if<int64_t>(&v.data)) return std::to_string(*i);
+    if (const double* d = std::get_if<double>(&v.data)) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.17g", *d);
+        return buf;
+    }
+    if (const std::string* s = v.as_string()) return jl::json_escape(*s);
+    if (const jl::JsonArray* arr = v.as_array()) {
+        std::string out = "[";
+        for (std::size_t i = 0; i < arr->size(); ++i) {
+            if (i > 0) out += ",";
+            out += dump_jv((*arr)[i]);
+        }
+        out += "]";
+        return out;
+    }
+    if (const jl::JsonObject* obj = v.as_object()) {
+        std::string out = "{";
+        bool first = true;
+        for (const auto& kv : *obj) {
+            if (!first) out += ",";
+            first = false;
+            out += jl::json_escape(kv.first) + ":" + dump_jv(kv.second);
+        }
+        out += "}";
+        return out;
+    }
+    return "null";
+}
+
+std::optional<int64_t> jv_int(const nexus::starlark::detail::JsonValue& v) {
+    if (const int64_t* i = std::get_if<int64_t>(&v.data)) return *i;
+    if (const double* d = std::get_if<double>(&v.data)) return static_cast<int64_t>(*d);
+    return std::nullopt;
+}
+
+std::optional<bool> jv_bool(const nexus::starlark::detail::JsonValue& v) {
+    if (const bool* b = std::get_if<bool>(&v.data)) return *b;
+    return std::nullopt;
+}
+
+bool is_allowed_day1_nova_tool(const std::string& tool) {
+    return tool == "nova-bus" || tool == "nova-cairn" || tool == "nova-config" ||
+           tool == "nova-fleet" || tool == "nova-reserve" || tool == "nova-roadmap" ||
+           tool == "nova-sandbox" || tool == "nova-secrets" || tool == "nova-sprint";
+}
+
+std::string run_day1_nova_cli_bridge(
+    const std::string& nova_bin_dir,
+    const std::string& tool,
+    const std::vector<std::string>& args) {
+    namespace jl = nexus::starlark::detail;
+    if (!is_allowed_day1_nova_tool(tool)) {
+        return "{\"ok\":false,\"error\":\"disallowed nova bridge binary\"}";
+    }
+    std::vector<std::string> search_dirs;
+    if (!nova_bin_dir.empty()) search_dirs.push_back(nova_bin_dir);
+    if (const char* env_dir = std::getenv("NEXUS_NOVA_BIN_DIR"); env_dir && env_dir[0] != '\0') {
+        search_dirs.emplace_back(env_dir);
+    }
+    search_dirs.emplace_back("/usr/local/bin");
+    search_dirs.emplace_back("/opt/homebrew/bin");
+
+    std::string resolved;
+    std::error_code ec;
+    for (const auto& d : search_dirs) {
+        const auto cand = std::filesystem::path(d) / tool;
+        if (std::filesystem::exists(cand, ec) && std::filesystem::is_regular_file(cand, ec)) {
+            resolved = cand.string();
+            break;
+        }
+    }
+    if (resolved.empty()) {
+        return "{\"ok\":false,\"error\":\"nova tool not found in configured bin dirs\"}";
+    }
+
+    Handle out_r, out_w;
+    if (!core::platform::local_pair(out_r, out_w).ok()) {
+        return "{\"ok\":false,\"error\":\"local_pair failed\"}";
+    }
+    core::platform::SpawnOptions sopts;
+    sopts.argv.push_back(resolved);
+    for (const auto& a : args) sopts.argv.push_back(a);
+    sopts.inherit_environment = false;
+    sopts.environment = {"PATH=/usr/local/bin:/usr/bin:/bin"};
+    sopts.handles = {{1, out_w.get()}, {2, out_w.get()}};
+
+    core::platform::Process proc;
+    const Status sp = core::platform::Process::spawn(sopts, proc);
+    out_w.reset();
+    if (!sp.ok()) {
+        return "{\"ok\":false,\"error\":" + jl::json_escape(sp.what) + "}";
+    }
+
+    std::string captured;
+    char buf[4096];
+    while (captured.size() < 262144u) {
+        std::size_t got = 0;
+        const Status rs = core::platform::read_some_timeout(out_r, buf, sizeof(buf), 5000, got);
+        if (!rs.ok() || got == 0) break;
+        captured.append(buf, got);
+    }
+    out_r.reset();
+    core::platform::ExitStatus ex{};
+    (void)proc.wait(ex);
+    return "{\"ok\":" + std::string(ex.code == 0 && !ex.signaled ? "true" : "false") +
+           ",\"exit_code\":" + std::to_string(ex.code) +
+           ",\"bridged_tool\":" + jl::json_escape(tool) +
+           ",\"output\":" + jl::json_escape(captured) + "}";
+}
+
+std::string bytes_to_str(store::ByteSpan sp) {
+    return std::string(reinterpret_cast<const char*>(sp.data()), sp.size());
+}
+
+void blend_pixel(std::uint8_t* dst, std::uint32_t rgba) noexcept {
+    const std::uint8_t sr = static_cast<std::uint8_t>((rgba >> 24) & 0xFFu);
+    const std::uint8_t sg = static_cast<std::uint8_t>((rgba >> 16) & 0xFFu);
+    const std::uint8_t sb = static_cast<std::uint8_t>((rgba >> 8) & 0xFFu);
+    const std::uint8_t sa = static_cast<std::uint8_t>(rgba & 0xFFu);
+    if (sa == 0) return;
+    if (sa == 255) {
+        dst[0] = sr;
+        dst[1] = sg;
+        dst[2] = sb;
+        dst[3] = 255;
+        return;
+    }
+    const std::uint32_t inv = 255u - sa;
+    dst[0] = static_cast<std::uint8_t>((sr * sa + dst[0] * inv) / 255u);
+    dst[1] = static_cast<std::uint8_t>((sg * sa + dst[1] * inv) / 255u);
+    dst[2] = static_cast<std::uint8_t>((sb * sa + dst[2] * inv) / 255u);
+    dst[3] = 255;
+}
+
+void fill_rect_clamped(
+    std::vector<std::uint8_t>& rgba_buf,
+    std::uint32_t w,
+    std::uint32_t h,
+    int x0,
+    int y0,
+    int rw,
+    int rh,
+    std::uint32_t rgba) noexcept {
+    if (rw <= 0 || rh <= 0 || w == 0 || h == 0) return;
+    const int cx0 = std::max(0, x0);
+    const int cy0 = std::max(0, y0);
+    const int cx1 = std::min(static_cast<int>(w), x0 + rw);
+    const int cy1 = std::min(static_cast<int>(h), y0 + rh);
+    if (cx0 >= cx1 || cy0 >= cy1) return;
+    for (int y = cy0; y < cy1; ++y) {
+        std::uint8_t* row = rgba_buf.data() + (static_cast<std::size_t>(y) * w + cx0) * 4u;
+        for (int x = cx0; x < cx1; ++x) {
+            blend_pixel(row, rgba);
+            row += 4u;
+        }
+    }
+}
+
+void draw_text_8x16(
+    std::vector<std::uint8_t>& rgba_buf,
+    std::uint32_t w,
+    std::uint32_t h,
+    int x,
+    int y,
+    int clip_x1,
+    std::string_view text,
+    std::uint32_t rgba) noexcept {
+    int pen_x = x;
+    for (unsigned char ch : text) {
+        if (pen_x + NEXUS_RESCUE_FONT_WIDTH > clip_x1 || pen_x >= static_cast<int>(w)) break;
+        const std::uint8_t* glyph = nexus_rescue_glyph_8x16(static_cast<std::uint32_t>(ch));
+        if (glyph != nullptr) {
+            for (int gy = 0; gy < NEXUS_RESCUE_FONT_HEIGHT; ++gy) {
+                const int py = y + gy;
+                if (py < 0 || py >= static_cast<int>(h)) continue;
+                const std::uint8_t bits = glyph[gy];
+                for (int gx = 0; gx < NEXUS_RESCUE_FONT_WIDTH; ++gx) {
+                    const int px = pen_x + gx;
+                    if (px < 0 || px >= static_cast<int>(w) || px >= clip_x1) continue;
+                    if ((bits & (0x80u >> gx)) != 0u) {
+                        blend_pixel(
+                            rgba_buf.data() + (static_cast<std::size_t>(py) * w + px) * 4u,
+                            rgba);
+                    }
+                }
+            }
+        }
+        pen_x += NEXUS_RESCUE_FONT_WIDTH;
+    }
+}
+
+window::WidgetKind map_ui_kind(ui_kit::WidgetKind k) noexcept {
+    switch (k) {
+        case ui_kit::WidgetKind::Column: return window::WidgetKind::Column;
+        case ui_kit::WidgetKind::Row: return window::WidgetKind::Row;
+        case ui_kit::WidgetKind::Stack: return window::WidgetKind::Stack;
+        case ui_kit::WidgetKind::Split: return window::WidgetKind::Split;
+        case ui_kit::WidgetKind::Grid: return window::WidgetKind::Grid;
+        case ui_kit::WidgetKind::Scroll: return window::WidgetKind::Scroll;
+        case ui_kit::WidgetKind::Card: return window::WidgetKind::Card;
+        case ui_kit::WidgetKind::Section: return window::WidgetKind::Section;
+        case ui_kit::WidgetKind::Collapsible: return window::WidgetKind::Collapsible;
+        case ui_kit::WidgetKind::Tabs: return window::WidgetKind::Tabs;
+        case ui_kit::WidgetKind::Modal: return window::WidgetKind::Modal;
+        case ui_kit::WidgetKind::Toolbar: return window::WidgetKind::Toolbar;
+        case ui_kit::WidgetKind::Text: return window::WidgetKind::Text;
+        case ui_kit::WidgetKind::Badge: return window::WidgetKind::Badge;
+        case ui_kit::WidgetKind::Markdown: return window::WidgetKind::Markdown;
+        case ui_kit::WidgetKind::CodeDiff: return window::WidgetKind::CodeDiff;
+        case ui_kit::WidgetKind::KvList: return window::WidgetKind::KvList;
+        case ui_kit::WidgetKind::DataTable: return window::WidgetKind::DataTable;
+        case ui_kit::WidgetKind::EmptyState: return window::WidgetKind::EmptyState;
+        case ui_kit::WidgetKind::CursorPip: return window::WidgetKind::CursorPip;
+        case ui_kit::WidgetKind::KnightRider: return window::WidgetKind::KnightRider;
+        case ui_kit::WidgetKind::Meter: return window::WidgetKind::Meter;
+        case ui_kit::WidgetKind::Sparkline: return window::WidgetKind::Sparkline;
+        case ui_kit::WidgetKind::LogStream: return window::WidgetKind::LogStream;
+        case ui_kit::WidgetKind::TerminalSlot: return window::WidgetKind::TerminalSlot;
+        case ui_kit::WidgetKind::Composer: return window::WidgetKind::Composer;
+        case ui_kit::WidgetKind::Button: return window::WidgetKind::Button;
+        case ui_kit::WidgetKind::Toggle: return window::WidgetKind::Toggle;
+        case ui_kit::WidgetKind::Segmented: return window::WidgetKind::Segmented;
+        case ui_kit::WidgetKind::Select: return window::WidgetKind::Select;
+        case ui_kit::WidgetKind::TextInput: return window::WidgetKind::TextInput;
+        case ui_kit::WidgetKind::SearchInput: return window::WidgetKind::SearchInput;
+    }
+    return window::WidgetKind::Column;
+}
+
+std::uint32_t tone_accent_rgba(ui_kit::Tone t) noexcept {
+    switch (t) {
+        case ui_kit::Tone::Default: return 0x5CB4EFFF;
+        case ui_kit::Tone::Neutral: return 0x8A93A2FF;
+        case ui_kit::Tone::Accent: return 0x5CB4EFFF;
+        case ui_kit::Tone::Good: return 0x45C97CFF;
+        case ui_kit::Tone::Warn: return 0xF0B44CFF;
+        case ui_kit::Tone::Danger: return 0xE65C5CFF;
+    }
+    return 0x5CB4EFFF;
+}
+
+void build_tree_recursive(
+    const ui_kit::UiNodeArena& arena,
+    const std::map<std::uint32_t, const ui_kit::ReconciledNode*>& rec_by_idx,
+    std::uint32_t src_idx,
+    std::uint32_t dst_parent,
+    window::WidgetTree& out_tree) {
+    if (src_idx >= arena.nodes().size()) return;
+    const ui_kit::UiNode& un = arena.nodes()[src_idx];
+    const auto rec_it = rec_by_idx.find(src_idx);
+    const ui_kit::ReconciledNode* rn = (rec_it != rec_by_idx.end()) ? rec_it->second : nullptr;
+
+    window::WidgetNode wn;
+    wn.id = un.id;
+    wn.kind = map_ui_kind(un.kind);
+    wn.style.accent_rgba = tone_accent_rgba(un.tone);
+    wn.enabled = (un.flags & 1u) == 0u;
+    wn.checked = rn ? rn->open_or_checked : ((un.flags & 2u) != 0u);
+    wn.label = std::string(arena.str(un.label_str));
+    wn.text = std::string(arena.str(un.value_str));
+    if (wn.text.empty() && !wn.label.empty() && wn.kind == window::WidgetKind::Text) {
+        wn.text = wn.label;
+    }
+    if (un.action_idx != ui_kit::kInvalidIdx && un.action_idx < arena.actions().size()) {
+        wn.action_id = std::string(arena.str(arena.actions()[un.action_idx].target_str));
+        wn.interactive = true;
+        wn.focusable = true;
+    }
+    if (wn.kind == window::WidgetKind::Meter) {
+        if (const auto* p = arena.find_prop(src_idx, "percent")) {
+            if (auto iv = p->as_i64()) {
+                wn.meter_value = std::clamp(static_cast<float>(*iv) / 100.0f, 0.0f, 1.0f);
+            } else if (auto fv = p->as_f64()) {
+                wn.meter_value = std::clamp(static_cast<float>(*fv) / 100.0f, 0.0f, 1.0f);
+            }
+        } else {
+            wn.meter_value = std::clamp(un.metric_a, 0.0f, 1.0f);
+        }
+    }
+    if (wn.kind == window::WidgetKind::KnightRider || wn.kind == window::WidgetKind::CursorPip) {
+        wn.cursor_look = (wn.text == "pulse" || wn.text == "working" || wn.text == "busy")
+                             ? sync::CursorLook::Pulse
+                             : sync::CursorLook::Grey;
+        if (const auto* p = arena.find_prop(src_idx, "active_agents")) {
+            if (auto iv = p->as_i64(); iv && *iv > 0) {
+                wn.cursor_agents = static_cast<std::uint32_t>(*iv);
+            }
+        }
+    }
+    if (rn != nullptr) {
+        wn.scroll_y = rn->scroll_offset_y;
+        wn.style.split_ratio = rn->split_ratio;
+    }
+
+    const std::uint32_t my_idx = out_tree.add_node(std::move(wn), dst_parent);
+    for (std::uint32_t c = 0; c < un.child_count; ++c) {
+        const std::uint32_t ci_pos = un.child_start + c;
+        if (ci_pos < arena.child_indices().size()) {
+            build_tree_recursive(arena, rec_by_idx, arena.child_indices()[ci_pos], my_idx, out_tree);
+        }
+    }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// A2StoreBusBackend
+// ---------------------------------------------------------------------------
+
+bus::Status A2StoreBusBackend::load(bus::StoredState& out) {
+    store::Record rec;
+    if (!store_.get_into("bus_state", "primary", rec)) {
+        out.version = 0;
+        out.encoded_bytes.clear();
+        return bus::Status::Ok();
+    }
+    out.version = rec.version;
+    out.encoded_bytes.assign(reinterpret_cast<const char*>(rec.value.data()), rec.value.size());
+    return bus::Status::Ok();
+}
+
+bus::Status A2StoreBusBackend::commit(std::uint64_t expected_version, const bus::StoredState& next) {
+    const store::Status st = store_.transact([&](store::Transaction& tx) {
+        return tx.put_if_version(
+            "bus_state",
+            "primary",
+            str_to_bytes(next.encoded_bytes),
+            expected_version);
+    });
+    if (!st.is_ok()) {
+        if (st.code() == store::Status::Code::Conflict) {
+            return bus::Status::Refused("cas_conflict", st.message(), "reload and retry");
+        }
+        return bus::Status::Refused("store_io", st.message(), "verify A2 store disk health");
+    }
+    return bus::Status::Ok();
+}
+
+// ---------------------------------------------------------------------------
+// Arena -> WidgetTree & RGBA Rasterizer
+// ---------------------------------------------------------------------------
+
+window::WidgetTree arena_to_widget_tree(
+    const ui_kit::UiNodeArena& arena,
+    const ui_kit::UiReconciler& reconciler) {
+    window::WidgetTree tree;
+    if (!arena.valid() || arena.nodes().empty()) return tree;
+    std::map<std::uint32_t, const ui_kit::ReconciledNode*> rec_by_idx;
+    for (const auto& rn : reconciler.nodes()) {
+        rec_by_idx[rn.node_idx] = &rn;
+    }
+    build_tree_recursive(arena, rec_by_idx, arena.root_idx(), window::kInvalidNode, tree);
+    return tree;
+}
+
+void rasterize_rendered_frame(
+    const window::RenderedFrame& frame,
+    std::uint32_t width_px,
+    std::uint32_t height_px,
+    std::vector<std::uint8_t>& out_rgba) {
+    const std::size_t total = static_cast<std::size_t>(width_px) * height_px * 4u;
+    out_rgba.assign(total, 0);
+    // Base dark canvas (#13161B)
+    for (std::size_t i = 0; i < total; i += 4u) {
+        out_rgba[i + 0] = 0x13;
+        out_rgba[i + 1] = 0x16;
+        out_rgba[i + 2] = 0x1B;
+        out_rgba[i + 3] = 0xFF;
+    }
+
+    for (std::size_t i = 0; i < frame.cmd_count; ++i) {
+        const window::DrawCmd& cmd = frame.cmds[i];
+        const int rx = static_cast<int>(std::lround(cmd.rect.x));
+        const int ry = static_cast<int>(std::lround(cmd.rect.y));
+        const int rw = static_cast<int>(std::lround(cmd.rect.w));
+        const int rh = static_cast<int>(std::lround(cmd.rect.h));
+        switch (cmd.kind) {
+            case window::DrawCmdKind::FillRect:
+            case window::DrawCmdKind::RoundedRect:
+            case window::DrawCmdKind::CursorCell:
+            case window::DrawCmdKind::KnightRiderLamp:
+            case window::DrawCmdKind::MeterFill:
+            case window::DrawCmdKind::PromptCaret:
+            case window::DrawCmdKind::PromptSelection:
+            case window::DrawCmdKind::DiagnosticOverlay:
+            case window::DrawCmdKind::LockScreenOverlay:
+                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, rh, cmd.rgba);
+                break;
+            case window::DrawCmdKind::StrokeRect:
+                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, 1, cmd.rgba);
+                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry + std::max(0, rh - 1), rw, 1, cmd.rgba);
+                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, 1, rh, cmd.rgba);
+                fill_rect_clamped(out_rgba, width_px, height_px, rx + std::max(0, rw - 1), ry, 1, rh, cmd.rgba);
+                break;
+            case window::DrawCmdKind::BadgePill:
+                fill_rect_clamped(out_rgba, width_px, height_px, rx, ry, rw, rh, cmd.rgba);
+                if (!cmd.text.empty()) {
+                    draw_text_8x16(
+                        out_rgba, width_px, height_px,
+                        rx + 6, ry + std::max(0, (rh - 16) / 2), rx + rw,
+                        cmd.text, cmd.secondary_rgba != 0 ? cmd.secondary_rgba : 0xFFFFFFFFu);
+                }
+                break;
+            case window::DrawCmdKind::TextRun:
+                if (!cmd.text.empty()) {
+                    draw_text_8x16(
+                        out_rgba, width_px, height_px,
+                        rx, ry + std::max(0, (rh - 16) / 2), rx + std::max(rw, 512),
+                        cmd.text, cmd.rgba != 0 ? cmd.rgba : 0xF3F3F3FFu);
+                }
+                break;
+            case window::DrawCmdKind::SparklineSegment: {
+                const int x2 = static_cast<int>(std::lround(cmd.x2));
+                const int y2 = static_cast<int>(std::lround(cmd.y2));
+                const int steps = std::max(1, std::max(std::abs(x2 - rx), std::abs(y2 - ry)));
+                for (int s = 0; s <= steps; ++s) {
+                    const int px = rx + ((x2 - rx) * s) / steps;
+                    const int py = ry + ((y2 - ry) * s) / steps;
+                    fill_rect_clamped(out_rgba, width_px, height_px, px, py, 2, 2, cmd.rgba);
+                }
+                break;
+            }
+            case window::DrawCmdKind::ClipPush:
+            case window::DrawCmdKind::ClipPop:
+                break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// UnifiedServerEngine
+// ---------------------------------------------------------------------------
+
+UnifiedServerEngine::UnifiedServerEngine(EngineConfig cfg) : cfg_(std::move(cfg)) {}
+
+UnifiedServerEngine::~UnifiedServerEngine() { close(); }
+
+Status UnifiedServerEngine::open(bool is_restart_recovery) {
+    if (open_) return Status{};
+    if (cfg_.state_dir.empty()) {
+        return Status{Code::invalid, 0, "UnifiedServerEngine: empty state_dir"};
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(cfg_.state_dir + "/store", ec);
+    std::filesystem::create_directories(cfg_.state_dir + "/vault", ec);
+    std::filesystem::create_directories(cfg_.state_dir + "/work/emma", ec);
+    std::filesystem::create_directories(cfg_.state_dir + "/tmp", ec);
+
+    // A2: Durable Transactional Store
+    fs_ = store::make_os_fs();
+    store::OpenOptions store_opts;
+    store_opts.create_if_missing = true;
+    const store::Status st_open = store::Store::open(*fs_, cfg_.state_dir + "/store", store_opts, store_);
+    if (!st_open.is_ok()) {
+        return Status{Code::os, 0, "A2 Store::open failed: " + st_open.message()};
+    }
+
+    // A3: Post-Quantum Vault
+    vault_ = std::make_unique<vault::VaultStore>(cfg_.state_dir + "/vault");
+    if (const auto vs = vault_->load(); !vs.ok()) {
+        return Status{Code::os, 0, "A3 VaultStore::load failed: " + vs.message};
+    }
+    if (vault_->find_seat("server") == nullptr) {
+        if (const auto cs = vault_->create_seat_identity(
+                "server", "server", vault::Owner::glenn, server_pq_id_, true, true);
+            !cs.ok()) {
+            return Status{Code::os, 0, "A3 create_seat_identity failed: " + cs.message};
+        }
+    } else {
+        if (const auto ls = vault_->load_local_identity("server", server_pq_id_); !ls.ok()) {
+            return Status{Code::os, 0, "A3 load_local_identity failed: " + ls.message};
+        }
+    }
+
+    // A4 + A5: Sandbox Wall Plan (macOS Seatbelt SBPL / Linux Landlock + seccomp)
+    const wall::HostCapabilities host_caps = wall::probe_host_wall();
+    wall::WallPolicySpec wall_spec;
+    wall_spec.role = wall::SeatRole::ai;
+    wall_spec.seat_name = "emma";
+    wall_spec.login_home = cfg_.state_dir;
+    wall_spec.ai_home = cfg_.state_dir + "/work/emma";
+    wall_spec.tmp_dir = cfg_.state_dir + "/tmp";
+    wall_spec.cwd = wall_spec.ai_home;
+    wall_spec.preflight_command = false;
+    wall_spec.argv = {"/bin/echo", "wall-ready"};
+    wall_plan_ = wall::build_plan(wall_spec, host_caps);
+
+    // L5 + A6 + A12: Held Processes, Jobs, Owned Ledger, Git & Plays Edges
+    held_mgr_ = std::make_unique<core::held::Manager>();
+    if (Status hs = held_mgr_->open(); !hs.ok()) return hs;
+    jobs_clock_ = std::make_unique<EngineJobsClock>();
+    jobs_audit_sink_ = std::make_unique<jobs::MemoryAuditSink>();
+    jobs_audit_ = std::make_unique<jobs::AuditLog>(*jobs_clock_, jobs_audit_sink_.get());
+    job_mgr_ = std::make_unique<jobs::JobManager>(*held_mgr_, *jobs_clock_, *jobs_audit_);
+    owned_ledger_ = std::make_unique<jobs::OwnedLedger>(*jobs_clock_, *jobs_audit_);
+    (void)owned_ledger_->load();
+    edges::GitPolicy git_pol;
+    git_engine_ = std::make_unique<edges::GitEngine>(*job_mgr_, *jobs_clock_, *jobs_audit_, git_pol);
+    edges::PlaysConfig plays_cfg;
+    plays_runner_ = std::make_unique<edges::PlaysRunner>(*job_mgr_, *git_engine_, *jobs_clock_, *jobs_audit_, plays_cfg);
+    (void)plays_runner_->load();
+
+    // A8: Native Drivers Session Manager (persisted in A2 Store)
+    driver_proc_host_ = std::make_unique<drivers::MockProcessHost>();
+    const auto drv_st = drivers::DriverSessionManager::open(
+        *store_, *driver_proc_host_, cfg_.server_guid, cfg_.state_dir, drivers_);
+    if (!drv_st.is_ok()) {
+        return Status{Code::os, 0, "A8 DriverSessionManager::open failed: " + drv_st.message()};
+    }
+
+    // A9: Durable Bus backed by A2 Store
+    bus_backend_ = std::make_unique<A2StoreBusBackend>(*store_);
+    bus_clock_ = std::make_unique<bus::ManualClock>(1796000000000ULL);
+    bus_scanner_ = std::make_unique<bus::BuiltinSecretScanner>();
+    bus_wake_sink_ = std::make_unique<EngineBusWakeSink>();
+    bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_);
+    bus::StoredState existing_bus;
+    (void)bus_backend_->load(existing_bus);
+    if (existing_bus.version == 0) {
+        if (const auto bs = bus_->init_home(cfg_.server_guid); !bs.ok) {
+            return Status{Code::os, 0, "A9 BusEngine::init_home failed: " + bs.message};
+        }
+        { auto _s = bus_->add_ai("emma"); (void)_s; }
+        { auto _s = bus_->add_ai("rowan"); (void)_s; }
+        std::uint64_t emma_sid = 0;
+        std::uint64_t rowan_sid = 0;
+        { auto _s = bus_->open_session("emma", emma_sid, "main", "local", true); (void)_s; }
+        { auto _s = bus_->open_session("rowan", rowan_sid, "main", "local", true); (void)_s; }
+    } else if (is_restart_recovery) {
+        { auto _s = bus_->simulate_restart_recovery(); (void)_s; }
+    }
+
+    // A10: SessionCursorEngine over A2 Store
+    cursor_ = std::make_unique<sync::SessionCursorEngine>(*store_);
+    if (const auto cs = cursor_->open(is_restart_recovery); !cs.is_ok()) {
+        return Status{Code::os, 0, "A10 SessionCursorEngine::open failed: " + cs.message};
+    }
+    if (!is_restart_recovery && !cursor_->record_for(1).has_value()) {
+        const auto _rs = cursor_->register_session("emma", 1, true);
+        (void)_rs;
+    }
+
+    // A13 + Game S1-S9: Starlark Host bound to A2 Store, A9 Bus, A6 Jobs
+    starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
+    starlark_caps_->set_custom_dispatcher(
+        [this](const std::string& cap, const std::string& args, std::string& out, bool& handled) {
+            return dispatch_starlark_capability(cap, args, out, handled);
+        });
+    starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
+    if (!cfg_.repo_root.empty()) {
+        const auto rep = starlark_->load_game_tree(cfg_.repo_root);
+        if (!rep.ok) {
+            return Status{Code::invalid, 0, "A13 load_game_tree failed: " + rep.error};
+        }
+        starlark_modules_ = rep.module_count;
+        starlark_tests_ = rep.test_count;
+    }
+
+    // A7: PQ MCP Broker
+    broker::BrokerConfig bcfg;
+    bcfg.directory.owner = "glenn";
+    broker_ = std::make_unique<broker::McpServer>(std::move(bcfg));
+
+    open_ = true;
+    return Status{};
+}
+
+void UnifiedServerEngine::close() {
+    if (!open_) return;
+    if (server_sync_) {
+        server_sync_->stop();
+        server_sync_.reset();
+    }
+    if (held_mgr_) {
+        (void)held_mgr_->shutdown();
+    }
+    if (store_) {
+        (void)store_->close();
+    }
+    open_ = false;
+}
+
+Status UnifiedServerEngine::start_sync_channel(sync::ChannelTransport& transport) {
+    server_sync_ = std::make_unique<sync::ServerSync>(*store_, transport);
+    const auto st = server_sync_->start();
+    if (!st.is_ok()) {
+        return Status{Code::os, 0, "ServerSync::start failed: " + st.message};
+    }
+    return Status{};
+}
+
+void UnifiedServerEngine::pump_sync() {
+    if (server_sync_) {
+        (void)server_sync_->tick();
+    }
+}
+
+bool UnifiedServerEngine::dispatch_starlark_capability(
+    const std::string& cap,
+    const std::string& args_json,
+    std::string& out_json,
+    bool& handled) {
+    namespace jl = nexus::starlark::detail;
+    jl::JsonValue parsed;
+    std::string perr;
+    if (!jl::parse_json(args_json, parsed, perr) || !parsed.is_object()) {
+        handled = false;
+        return false;
+    }
+    const auto& obj = *parsed.as_object();
+
+    if (cap == "sprint_store_get") {
+        handled = true;
+        const auto it = obj.find("key");
+        const std::string* key = (it != obj.end()) ? it->second.as_string() : nullptr;
+        if (!key) { out_json = "missing key"; return false; }
+        store::Record rec;
+        if (!store_->get_into("sprint", *key, rec)) {
+            out_json = "{\"exists\":false,\"version\":0,\"value\":null}";
+            return true;
+        }
+        out_json = "{\"exists\":true,\"version\":" + std::to_string(rec.version) +
+                   ",\"value\":" + bytes_to_str(rec.value) + "}";
+        return true;
+    }
+
+    if (cap == "sprint_store_prefix") {
+        handled = true;
+        const auto it = obj.find("prefix");
+        const std::string* prefix = (it != obj.end()) ? it->second.as_string() : nullptr;
+        if (!prefix) { out_json = "missing prefix"; return false; }
+        const auto recs = store_->list("sprint", *prefix);
+        std::string arr = "[";
+        for (std::size_t i = 0; i < recs.size(); ++i) {
+            if (i > 0) arr += ",";
+            arr += "{\"key\":" + jl::json_escape(recs[i].key) +
+                   ",\"version\":" + std::to_string(recs[i].version) +
+                   ",\"value\":" + bytes_to_str(recs[i].value) + "}";
+        }
+        arr += "]";
+        out_json = std::move(arr);
+        return true;
+    }
+
+    if (cap == "sprint_store_cas_tx") {
+        handled = true;
+        const auto exp_it = obj.find("expected");
+        const auto wr_it = obj.find("writes");
+        const auto* exp_map = (exp_it != obj.end()) ? exp_it->second.as_object() : nullptr;
+        const auto* wr_map = (wr_it != obj.end()) ? wr_it->second.as_object() : nullptr;
+        if (!exp_map || !wr_map) { out_json = "expected/writes must be dicts"; return false; }
+
+        std::string conflict_key;
+        std::map<std::string, std::uint64_t> new_versions;
+        const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
+            for (const auto& kv : *exp_map) {
+                const auto want_opt = jv_int(kv.second);
+                const std::uint64_t want = want_opt ? static_cast<std::uint64_t>(*want_opt) : 0ULL;
+                const auto cur = tx.get("sprint", kv.first);
+                const std::uint64_t cur_v = cur ? cur->version : 0ULL;
+                if (cur_v != want) {
+                    conflict_key = kv.first;
+                    return store::Status::conflict("cas conflict on " + kv.first);
+                }
+            }
+            for (const auto& kv : *wr_map) {
+                const auto cur = tx.get("sprint", kv.first);
+                const std::uint64_t cur_v = cur ? cur->version : 0ULL;
+                if (kv.second.is_null()) {
+                    if (cur.has_value()) {
+                        if (auto es = tx.erase("sprint", kv.first); !es.is_ok()) return es;
+                    }
+                    new_versions[kv.first] = 0ULL;
+                } else {
+                    const std::string dumped = dump_jv(kv.second);
+                    if (auto ps = tx.put("sprint", kv.first, str_to_bytes(dumped)); !ps.is_ok()) return ps;
+                    new_versions[kv.first] = cur_v + 1ULL;
+                }
+            }
+            return store::Status::ok();
+        });
+        if (!st.is_ok()) {
+            out_json = "{\"ok\":false,\"conflict\":" + jl::json_escape(conflict_key) + "}";
+            return true;
+        }
+        std::string vers = "{";
+        bool first = true;
+        for (const auto& kv : new_versions) {
+            if (!first) vers += ",";
+            first = false;
+            vers += jl::json_escape(kv.first) + ":" + std::to_string(kv.second);
+        }
+        vers += "}";
+        out_json = "{\"ok\":true,\"versions\":" + vers + "}";
+        return true;
+    }
+
+    if (cap == "host_store_get") {
+        handled = true;
+        const auto kit = obj.find("kind");
+        const auto nit = obj.find("name");
+        const std::string* kind = (kit != obj.end()) ? kit->second.as_string() : nullptr;
+        const std::string* name = (nit != obj.end()) ? nit->second.as_string() : nullptr;
+        if (!kind || !name) { out_json = "missing kind/name"; return false; }
+        store::Record rec;
+        if (!store_->get_into("fleet_" + *kind, *name, rec)) {
+            out_json = "null";
+            return true;
+        }
+        out_json = bytes_to_str(rec.value);
+        return true;
+    }
+
+    if (cap == "host_store_list") {
+        handled = true;
+        const auto kit = obj.find("kind");
+        const std::string* kind = (kit != obj.end()) ? kit->second.as_string() : nullptr;
+        if (!kind) { out_json = "missing kind"; return false; }
+        const auto recs = store_->list("fleet_" + *kind);
+        std::string arr = "[";
+        for (std::size_t i = 0; i < recs.size(); ++i) {
+            if (i > 0) arr += ",";
+            arr += bytes_to_str(recs[i].value);
+        }
+        arr += "]";
+        out_json = std::move(arr);
+        return true;
+    }
+
+    if (cap == "host_store_commit") {
+        handled = true;
+        const auto oit = obj.find("ops");
+        const auto dit = obj.find("dry_run");
+        const auto* ops = (oit != obj.end()) ? oit->second.as_array() : nullptr;
+        const bool dry_run = (dit != obj.end() && jv_bool(dit->second).value_or(false));
+        if (!ops) { out_json = "ops must be list"; return false; }
+        if (dry_run) {
+            out_json = "{\"ok\":true,\"dry_run\":true,\"rev\":" + std::to_string(store_->seq()) +
+                       ",\"planned\":" + std::to_string(ops->size()) + "}";
+            return true;
+        }
+        std::uint64_t committed_seq = 0;
+        const store::Status st = store_->transact([&](store::Transaction& tx) -> store::Status {
+            for (const auto& item : *ops) {
+                const auto* io = item.as_object();
+                if (!io) return store::Status::refused("op must be dict");
+                const std::string* op = io->count("op") ? io->at("op").as_string() : nullptr;
+                const std::string* kind = io->count("kind") ? io->at("kind").as_string() : nullptr;
+                const std::string* name = io->count("name") ? io->at("name").as_string() : nullptr;
+                if (!op || !kind || !name) return store::Status::refused("missing op/kind/name");
+                if (*op == "remove") {
+                    if (auto es = tx.erase("fleet_" + *kind, *name); !es.is_ok()) return es;
+                } else {
+                    const std::string after_s = io->count("after") ? dump_jv(io->at("after")) : "null";
+                    if (auto ps = tx.put("fleet_" + *kind, *name, str_to_bytes(after_s)); !ps.is_ok()) return ps;
+                }
+            }
+            return store::Status::ok();
+        }, &committed_seq);
+        if (!st.is_ok()) {
+            out_json = st.message();
+            return false;
+        }
+        out_json = "{\"ok\":true,\"dry_run\":false,\"rev\":" + std::to_string(committed_seq) + ",\"history_count\":1}";
+        return true;
+    }
+
+    if (cap == "host_has_grant") {
+        handled = true;
+        out_json = "true";
+        return true;
+    }
+
+    if (cap == "bus_send") {
+        handled = true;
+        const std::string to = (obj.count("to_seat") && obj.at("to_seat").as_string()) ? *obj.at("to_seat").as_string() : "emma";
+        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "sprint.notice";
+        const std::string body = obj.count("body") ? dump_jv(obj.at("body")) : "{}";
+        bus::SendRequest req;
+        req.from_ai = "rowan";
+        req.to = to;
+        req.subject = kind;
+        req.body = body;
+        const auto rcpt = bus_->send(req);
+        (void)rcpt;
+        out_json = "true";
+        return true;
+    }
+
+    if (cap == "bus_who") {
+        handled = true;
+        const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
+        const auto pres = bus_->presence(seat);
+        out_json = jl::json_escape(pres.duty == bus::Duty::On ? ("live-" + seat) : "");
+        return true;
+    }
+
+    if (cap == "jobs_reserve_claim") {
+        handled = true;
+        std::lock_guard<std::mutex> g(game_mu_);
+        const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
+        const std::string card = (obj.count("card_id") && obj.at("card_id").as_string()) ? *obj.at("card_id").as_string() : "";
+        active_reserves_[seat] = card;
+        jobs::OwnedEntry oe;
+        (void)owned_ledger_->declare(seat, "sprint card " + card, "", "sprint release", oe);
+        out_json = "true";
+        return true;
+    }
+
+    if (cap == "jobs_reserve_release") {
+        handled = true;
+        std::lock_guard<std::mutex> g(game_mu_);
+        const std::string seat = (obj.count("seat") && obj.at("seat").as_string()) ? *obj.at("seat").as_string() : "";
+        active_reserves_.erase(seat);
+        out_json = "true";
+        return true;
+    }
+
+    if (cap == "jobs_active_reserves") {
+        handled = true;
+        std::lock_guard<std::mutex> g(game_mu_);
+        jl::JsonObject m;
+        for (const auto& kv : active_reserves_) m[kv.first] = jl::JsonValue(kv.second);
+        out_json = dump_jv(jl::JsonValue(std::move(m)));
+        return true;
+    }
+
+    if (cap == "jobs_now_ms") {
+        handled = true;
+        std::lock_guard<std::mutex> g(game_mu_);
+        out_json = std::to_string(game_now_ms_ % 1000000000LL);
+        return true;
+    }
+
+    if (cap == "jobs_set_now_ms") {
+        handled = true;
+        std::lock_guard<std::mutex> g(game_mu_);
+        if (obj.count("ms") && jv_int(obj.at("ms"))) game_now_ms_ = *jv_int(obj.at("ms"));
+        out_json = "true";
+        return true;
+    }
+
+    handled = false;
+    return false;
+}
+
+std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::string_view request_json) {
+    namespace jl = nexus::starlark::detail;
+    jl::JsonValue req;
+    std::string perr;
+    if (!jl::parse_json(request_json, req, perr) || !req.is_object()) {
+        return "{\"ok\":false,\"error\":\"invalid JSON request\"}";
+    }
+    const auto& obj = *req.as_object();
+
+    // Standard JSON-RPC 2.0 ("jsonrpc": "2.0") -> route to A7 McpServer unless it's a Game Starlark tool!
+    if (obj.count("jsonrpc")) {
+        const std::string method = (obj.count("method") && obj.at("method").as_string()) ? *obj.at("method").as_string() : "";
+        if (method == "tools/call" && obj.count("params") && obj.at("params").is_object()) {
+            const auto& params = *obj.at("params").as_object();
+            const std::string tool_name = (params.count("name") && params.at("name").as_string()) ? *params.at("name").as_string() : "";
+            const std::string args_str = params.count("arguments") ? dump_jv(params.at("arguments")) : "{}";
+            if (tool_name == "nexus_game_call" && params.count("arguments") && params.at("arguments").is_object()) {
+                const auto& a = *params.at("arguments").as_object();
+                const std::string mod = (a.count("module") && a.at("module").as_string()) ? *a.at("module").as_string() : "";
+                const std::string fn = (a.count("fn") && a.at("fn").as_string()) ? *a.at("fn").as_string() : "";
+                const std::string fargs = a.count("args") ? dump_jv(a.at("args")) : "[]";
+                const auto call_res = starlark_->call(mod, fn, fargs);
+                pump_sync();
+                if (!call_res.ok) {
+                    return "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":" +
+                           jl::json_escape(call_res.error) + "}}";
+                }
+                return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":" + call_res.result_json + "}";
+            }
+            (void)args_str;
+        }
+        broker::CallerContext caller;
+        caller.ai_name = caller_ai.empty() ? "emma" : caller_ai;
+        caller.owner = "glenn";
+        caller.workspace_org = "robotgamedevelopers";
+        caller.session_id = "1";
+        return broker_->handle_json(caller, request_json);
+    }
+
+    // Direct Engine / Game RPC (`{"op": "..."}`)
+    const std::string op = (obj.count("op") && obj.at("op").as_string()) ? *obj.at("op").as_string() : "";
+    if (op == "nova.cli.bridge") {
+        if (!cfg_.day1_bridge_nova_clis) {
+            return "{\"ok\":false,\"error\":\"day1_bridge_nova_clis disabled\"}";
+        }
+        const std::string tool = (obj.count("tool") && obj.at("tool").as_string()) ? *obj.at("tool").as_string() : "";
+        std::vector<std::string> bargs;
+        if (obj.count("args") && obj.at("args").as_array()) {
+            for (const auto& av : *obj.at("args").as_array()) {
+                if (av.as_string()) bargs.push_back(*av.as_string());
+            }
+        }
+        return run_day1_nova_cli_bridge(cfg_.nova_bin_dir, tool, bargs);
+    }
+    if (op == "starlark.call") {
+        const std::string mod = (obj.count("module") && obj.at("module").as_string()) ? *obj.at("module").as_string() : "";
+        const std::string fn = (obj.count("fn") && obj.at("fn").as_string()) ? *obj.at("fn").as_string() : "";
+        const std::string fargs = obj.count("args") ? dump_jv(obj.at("args")) : "[]";
+        const auto res = starlark_->call(mod, fn, fargs);
+        pump_sync();
+        if (!res.ok) {
+            return "{\"ok\":false,\"error\":" + jl::json_escape(res.error) + "}";
+        }
+        return "{\"ok\":true,\"result\":" + res.result_json + "}";
+    }
+
+    if (op == "bus.send") {
+        bus::SendRequest sreq;
+        sreq.from_ai = caller_ai.empty() ? "rowan" : caller_ai;
+        sreq.to = (obj.count("to") && obj.at("to").as_string()) ? *obj.at("to").as_string() : "emma";
+        sreq.subject = (obj.count("subject") && obj.at("subject").as_string()) ? *obj.at("subject").as_string() : "ping";
+        sreq.body = (obj.count("body") && obj.at("body").as_string()) ? *obj.at("body").as_string() : "";
+        const auto rcpt = bus_->send(sreq);
+        pump_sync();
+        if (!rcpt.status.ok) {
+            return "{\"ok\":false,\"error\":" + jl::json_escape(rcpt.status.message) + "}";
+        }
+        return "{\"ok\":true,\"message_id\":" + jl::json_escape(rcpt.message_id) +
+               ",\"seq\":" + std::to_string(rcpt.seq) + "}";
+    }
+
+    if (op == "bus.status") {
+        const std::string mid = (obj.count("message_id") && obj.at("message_id").as_string()) ? *obj.at("message_id").as_string() : "";
+        const std::string st = bus_->delivery_status(caller_ai.empty() ? "rowan" : caller_ai, mid);
+        return "{\"ok\":true,\"who\":" + jl::json_escape(bus_->who()) +
+               ",\"delivery\":" + jl::json_escape(st) + "}";
+    }
+
+    if (op == "store.put") {
+        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "kv";
+        const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
+        const std::string val = (obj.count("value") && obj.at("value").as_string()) ? *obj.at("value").as_string() : "";
+        std::uint64_t seq = 0;
+        const auto st = store_->transact([&](store::Transaction& tx) {
+            return tx.put(kind, key, str_to_bytes(val));
+        }, &seq);
+        pump_sync();
+        if (!st.is_ok()) return "{\"ok\":false,\"error\":" + jl::json_escape(st.message()) + "}";
+        return "{\"ok\":true,\"seq\":" + std::to_string(seq) + "}";
+    }
+
+    if (op == "store.get") {
+        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "kv";
+        const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
+        store::Record rec;
+        if (!store_->get_into(kind, key, rec)) {
+            return "{\"ok\":true,\"found\":false}";
+        }
+        return "{\"ok\":true,\"found\":true,\"version\":" + std::to_string(rec.version) +
+               ",\"value\":" + jl::json_escape(bytes_to_str(rec.value)) + "}";
+    }
+
+    if (op == "cursor.set_working") {
+        sync::SessionActivityInputs in;
+        in.session_id = static_cast<std::uint64_t>(obj.count("session_id") ? jv_int(obj.at("session_id")).value_or(1) : 1);
+        in.ai = caller_ai.empty() ? "emma" : caller_ai;
+                in.open_turn = obj.count("open_turn") ? jv_bool(obj.at("open_turn")).value_or(true) : true;
+        in.child_agents = static_cast<std::uint32_t>(obj.count("agents") ? jv_int(obj.at("agents")).value_or(3) : 3);
+        const auto cs = cursor_->set_session_state(in);
+        pump_sync();
+        return cs.is_ok() ? "{\"ok\":true}" : "{\"ok\":false}";
+    }
+
+    return "{\"ok\":false,\"error\":\"unknown op\"}";
+}
+
+Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) const {
+    if (!cursor_) return Status{};
+    const auto st = cursor_->save_handover(out);
+    if (!st.is_ok()) return Status{Code::os, 0, st.message};
+    return Status{};
+}
+
+Status UnifiedServerEngine::restore_handover(const std::vector<std::uint8_t>& data) {
+    if (!cursor_ || data.empty()) return Status{};
+    const auto st = cursor_->restore_handover(store::ByteSpan(data.data(), data.size()));
+    if (!st.is_ok()) return Status{Code::invalid, 0, st.message};
+    return Status{};
+}
+
+// ---------------------------------------------------------------------------
+// UnifiedWindowEngine
+// ---------------------------------------------------------------------------
+
+namespace {
+class AutoUnlockAuth final : public window::LockAuthenticator {
+public:
+    window::PlatformAuthKind kind() const noexcept override {
+        return window::PlatformAuthKind::AppleLocalAuthentication;
+    }
+    std::string method_label() const override { return "Touch ID"; }
+    void request(std::uint64_t attempt, Callback cb) override {
+        if (cb) cb(attempt, window::LockAnswer::Granted, "");
+    }
+    void cancel() override {}
+};
+}  // namespace
+
+UnifiedWindowEngine::UnifiedWindowEngine(EngineConfig cfg)
+    : cfg_(std::move(cfg)),
+      shell_(window::ChromeConfig{}, window::PlatformAuthKind::AppleLocalAuthentication, 600.0, false) {
+    shell_.set_authenticator(std::make_unique<AutoUnlockAuth>());
+    shell_.set_viewport(
+        window::FormFactor::Desktop,
+        static_cast<float>(cfg_.viewport_w) / cfg_.scale,
+        static_cast<float>(cfg_.viewport_h) / cfg_.scale);
+}
+
+UnifiedWindowEngine::~UnifiedWindowEngine() = default;
+
+Status UnifiedWindowEngine::open(sync::ChannelTransport* sync_transport) {
+    if (open_) return Status{};
+    if (sync_transport != nullptr) {
+        win_sync_ = std::make_unique<sync::WindowSync>(*sync_transport);
+        if (const auto st = win_sync_->send_hello(); !st.is_ok()) {
+            return Status{Code::os, 0, "WindowSync::send_hello failed: " + st.message};
+        }
+    }
+
+    window::TabState sprint_tab;
+    sprint_tab.tab_id = 1;
+    sprint_tab.group = window::TabGroup::Dashboard;
+    sprint_tab.title = "Dashboard";
+    { auto _s = shell_.open_tab(sprint_tab); (void)_s; }
+
+    window::TabState emma_tab;
+    emma_tab.tab_id = 2;
+    emma_tab.group = window::TabGroup::Ai;
+    emma_tab.title = "Emma";
+    emma_tab.session_id = 1;
+    { auto _s = shell_.open_tab(emma_tab); (void)_s; }
+    { auto _s = shell_.select_tab(1, 0.0); (void)_s; }
+
+    starlark_caps_ = std::make_unique<starlark::CapabilityHost>();
+    starlark_caps_->set_custom_dispatcher(
+        [this](const std::string& cap, const std::string& args, std::string& out, bool& handled) {
+            return dispatch_view_capability(cap, args, out, handled);
+        });
+    starlark_ = std::make_unique<starlark::StarlarkHost>(*starlark_caps_);
+    if (!cfg_.repo_root.empty()) {
+        const auto rep = starlark_->load_game_tree(cfg_.repo_root);
+        if (!rep.ok) {
+            return Status{Code::invalid, 0, "Window Starlark load_game_tree failed: " + rep.error};
+        }
+    }
+    open_ = true;
+    return Status{};
+}
+
+bool UnifiedWindowEngine::dispatch_view_capability(
+    const std::string& cap,
+    const std::string& args_json,
+    std::string& out_json,
+    bool& handled) {
+    if (!win_sync_) {
+        handled = false;
+        return false;
+    }
+    namespace jl = nexus::starlark::detail;
+    jl::JsonValue parsed;
+    std::string perr;
+    if (!jl::parse_json(args_json, parsed, perr) || !parsed.is_object()) {
+        handled = false;
+        return false;
+    }
+    const auto& obj = *parsed.as_object();
+
+    if (cap == "sprint_store_get") {
+        handled = true;
+        const std::string key = (obj.count("key") && obj.at("key").as_string()) ? *obj.at("key").as_string() : "";
+        const auto rec = win_sync_->get("sprint", key);
+        if (!rec.has_value()) {
+            out_json = "{\"exists\":false,\"version\":0,\"value\":null}";
+            return true;
+        }
+        out_json = "{\"exists\":true,\"version\":" + std::to_string(rec->version) +
+                   ",\"value\":" + bytes_to_str(rec->value) + "}";
+        return true;
+    }
+
+    if (cap == "sprint_store_prefix") {
+        handled = true;
+        const std::string prefix = (obj.count("prefix") && obj.at("prefix").as_string()) ? *obj.at("prefix").as_string() : "";
+        const auto recs = win_sync_->list("sprint", prefix);
+        std::string arr = "[";
+        for (std::size_t i = 0; i < recs.size(); ++i) {
+            if (i > 0) arr += ",";
+            arr += "{\"key\":" + jl::json_escape(recs[i].key) +
+                   ",\"version\":" + std::to_string(recs[i].version) +
+                   ",\"value\":" + bytes_to_str(recs[i].value) + "}";
+        }
+        arr += "]";
+        out_json = std::move(arr);
+        return true;
+    }
+
+    if (cap == "host_store_list") {
+        handled = true;
+        const std::string kind = (obj.count("kind") && obj.at("kind").as_string()) ? *obj.at("kind").as_string() : "";
+        const auto recs = win_sync_->list("fleet_" + kind);
+        std::string arr = "[";
+        for (std::size_t i = 0; i < recs.size(); ++i) {
+            if (i > 0) arr += ",";
+            arr += bytes_to_str(recs[i].value);
+        }
+        arr += "]";
+        out_json = std::move(arr);
+        return true;
+    }
+
+    handled = false;
+    return false;
+}
+
+Status UnifiedWindowEngine::render_surface_rgba(
+    const std::string& surface_module,
+    const std::string& surface_fn,
+    const std::string& ctx_json,
+    std::uint64_t frame_seq,
+    std::uint32_t width_px,
+    std::uint32_t height_px,
+    std::vector<std::uint8_t>& out_rgba) {
+    shell_.set_viewport(
+        window::FormFactor::Desktop,
+        static_cast<float>(width_px) / cfg_.scale,
+        static_cast<float>(height_px) / cfg_.scale);
+
+    if (win_sync_) {
+        (void)win_sync_->tick();
+        window::AnimationPolicy anim{};
+        shell_.sync_from_engine(*win_sync_, sync::LinkPhase::Connected, 0, 1.0 / 60.0, anim);
+    }
+
+    if (!panel_rt_ || panel_rt_->module_name() != surface_module || panel_rt_->fn_name() != surface_fn) {
+        panel_rt_ = std::make_unique<ui_kit::UiPanelRuntime>("main.panel", surface_module, surface_fn);
+        panel_rt_->reserve_steady_state();
+    }
+
+    ui_kit::LockedUiPolicy ui_pol{};
+    const auto eval_out = panel_rt_->evaluate(*starlark_, ctx_json, ui_pol, static_cast<float>(height_px));
+    if (!eval_out.ok && !eval_out.used_last_good) {
+        shell_.set_panel_starlark_error(1, surface_module, "Starlark UI error", eval_out.error);
+    } else {
+        if (eval_out.ok) shell_.clear_panel_starlark_error(1);
+        window::WidgetTree tree = arena_to_widget_tree(panel_rt_->last_good(), panel_rt_->reconciler());
+        shell_.set_panel_tree(1, std::move(tree));
+    }
+
+    const window::RenderedFrame rf = shell_.render_active_frame(frame_seq);
+    rasterize_rendered_frame(rf, width_px, height_px, out_rgba);
+    return Status{};
+}
+
+Status UnifiedWindowEngine::save_handover(std::vector<std::uint8_t>& out) const {
+    out = shell_.save_handover();
+    return Status{};
+}
+
+Status UnifiedWindowEngine::restore_handover(const std::vector<std::uint8_t>& data) {
+    if (data.empty()) return Status{};
+    const auto st = shell_.restore_handover(store::ByteSpan(data.data(), data.size()));
+    if (!st.is_ok()) return Status{Code::invalid, 0, st.message()};
+    return Status{};
+}
+
+// ---------------------------------------------------------------------------
+// L6 IPC Runner (application.dylib / application.so & nexus-engine)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct BorrowedHandle {
+    explicit BorrowedHandle(core::platform::native_handle raw) : handle(raw) {}
+    BorrowedHandle(const BorrowedHandle&) = delete;
+    BorrowedHandle& operator=(const BorrowedHandle&) = delete;
+    ~BorrowedHandle() { (void)handle.release(); }
+    Handle handle;
+};
+
+void write_opt_error(NexusAppRunOptions* options, const std::string& msg) {
+    if (!options) return;
+    const std::size_t cap = sizeof(options->error_buf) - 1;
+    const std::size_t n = std::min(cap, msg.size());
+    if (n > 0) std::memcpy(options->error_buf, msg.data(), n);
+    options->error_buf[n] = '\0';
+}
+
+class L6ServerHandler final : public runtime::AppHandler {
+public:
+    L6ServerHandler(runtime::AppHost& host, const Handle& conn, UnifiedServerEngine& eng)
+        : host_(host), conn_(conn), eng_(eng) {}
+
+    Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
+        last_gen_ = generation;
+        last_handover_ = payload;
+        return eng_.restore_handover(payload);
+    }
+
+    Status on_heartbeat(const core::interface::Heartbeat& beat) override {
+        return host_.send_heartbeat(conn_, beat.round);
+    }
+
+    Status on_channel(const core::interface::Channel& ch) override {
+        if (ch.op != core::interface::ChannelOp::data) return Status{};
+        if (ch.name == "echo") {
+            core::interface::Channel reply = ch;
+            return host_.send_channel(conn_, reply);
+        }
+        if (ch.name == "nexus.debug.crash") {
+            std::_Exit(137);
+        }
+        if (ch.name == "nexus.mcp" || ch.name == "nexus.engine.rpc") {
+            const std::string req_str(reinterpret_cast<const char*>(ch.payload.data()), ch.payload.size());
+            const std::string resp_str = eng_.handle_rpc("emma", req_str);
+            core::interface::Channel reply;
+            reply.op = core::interface::ChannelOp::data;
+            reply.id = ch.id;
+            reply.name = ch.name;
+            reply.payload.assign(resp_str.begin(), resp_str.end());
+            return host_.send_channel(conn_, reply);
+        }
+        if (ch.name == "nexus.runtime.drain") {
+            if (Status ds = host_.begin_drain(); !ds.ok()) return ds;
+            if (Status fs = host_.flush_channels(conn_); !fs.ok()) return fs;
+            std::vector<std::uint8_t> ho;
+            if (!ch.payload.empty()) {
+                ho = ch.payload;
+            } else {
+                (void)eng_.save_handover(ho);
+                if (ho.empty()) ho = last_handover_;
+            }
+            return host_.emit_handover(conn_, last_gen_ + 1, ho);
+        }
+        return Status{};
+    }
+
+private:
+    runtime::AppHost& host_;
+    const Handle& conn_;
+    UnifiedServerEngine& eng_;
+    std::uint64_t last_gen_ = 0;
+    std::vector<std::uint8_t> last_handover_;
+};
+
+class L6WindowHandler final : public runtime::AppHandler {
+public:
+    L6WindowHandler(runtime::AppHost& host, const Handle& conn, UnifiedWindowEngine& win)
+        : host_(host), conn_(conn), win_(win) {}
+
+    Status on_handover(std::uint64_t generation, const std::vector<std::uint8_t>& payload) override {
+        last_gen_ = generation;
+        last_handover_ = payload;
+        return win_.restore_handover(payload);
+    }
+
+    Status on_heartbeat(const core::interface::Heartbeat& beat) override {
+        return host_.send_heartbeat(conn_, beat.round);
+    }
+
+    Status on_frame_tick(const core::interface::FrameTick& tick) override {
+        const std::uint32_t w = tick.width_px > 0 ? tick.width_px : 640u;
+        const std::uint32_t h = tick.height_px > 0 ? tick.height_px : 360u;
+        std::vector<std::uint8_t> rgba;
+        if (!surface_mod_.empty()) {
+            (void)win_.render_surface_rgba(surface_mod_, surface_fn_, "", tick.frame_number, w, h, rgba);
+        }
+        core::interface::Surface surf;
+        surf.frame_number = tick.frame_number;
+        surf.width_px = w;
+        surf.height_px = h;
+        surf.scale = tick.scale > 0.0f ? tick.scale : 1.0f;
+#if defined(__APPLE__)
+        surf.kind = core::interface::SurfaceKind::iosurface;
+#else
+        surf.kind = core::interface::SurfaceKind::shm;
+#endif
+        surf.stride = w * 4u;
+        surf.format = 1u;
+        Handle surf_read, surf_write;
+        if (Status ps = core::platform::local_pair(surf_read, surf_write); !ps.ok()) return ps;
+        if (Status ss = host_.submit_surface(conn_, surf, std::move(surf_read)); !ss.ok()) return ss;
+        return host_.send_heartbeat(conn_, tick.frame_number);
+    }
+
+    Status on_channel(const core::interface::Channel& ch) override {
+        if (ch.op != core::interface::ChannelOp::data) return Status{};
+        if (ch.name == "echo") {
+            core::interface::Channel reply = ch;
+            return host_.send_channel(conn_, reply);
+        }
+        if (ch.name == "nexus.debug.crash") {
+            std::_Exit(137);
+        }
+        if (ch.name == "nexus.window.render") {
+            std::vector<std::uint8_t> rgba;
+            const std::string mod = surface_mod_.empty() ? "game/sprint/dashboard.star" : surface_mod_;
+            const std::string fn = surface_fn_.empty() ? "build_sprint_dashboard" : surface_fn_;
+            Status rs = win_.render_surface_rgba(mod, fn, "", ++frame_seq_, 320, 200, rgba);
+            if (!rs.ok()) return rs;
+            core::interface::Channel reply;
+            reply.op = core::interface::ChannelOp::data;
+            reply.id = ch.id;
+            reply.name = ch.name;
+            reply.payload = std::move(rgba);
+            return host_.send_channel(conn_, reply);
+        }
+        if (ch.name == "nexus.runtime.drain") {
+            if (Status ds = host_.begin_drain(); !ds.ok()) return ds;
+            if (Status fs = host_.flush_channels(conn_); !fs.ok()) return fs;
+            std::vector<std::uint8_t> ho;
+            if (!ch.payload.empty()) {
+                ho = ch.payload;
+            } else {
+                (void)win_.save_handover(ho);
+                if (ho.empty()) ho = last_handover_;
+            }
+            return host_.emit_handover(conn_, last_gen_ + 1, ho);
+        }
+        return Status{};
+    }
+
+    void set_default_surface(std::string mod, std::string fn) {
+        surface_mod_ = std::move(mod);
+        surface_fn_ = std::move(fn);
+    }
+
+private:
+    runtime::AppHost& host_;
+    const Handle& conn_;
+    UnifiedWindowEngine& win_;
+    std::string surface_mod_;
+    std::string surface_fn_;
+    std::uint64_t frame_seq_ = 0;
+    std::uint64_t last_gen_ = 0;
+    std::vector<std::uint8_t> last_handover_;
+};
+
+}  // namespace
+
+const NexusAppManifest* unified_engine_manifest() noexcept {
+    static const uint32_t kReadVersions[] = {1u};
+    static const uint32_t kWrittenVersions[] = {1u};
+    static const NexusAppManifest kManifest = {
+        static_cast<uint32_t>(sizeof(NexusAppManifest)),
+        NEXUS_APP_ABI_VERSION,
+        core::interface::kInterfaceMajor,
+        0u,
+        core::interface::kInterfaceMinor,
+        core::interface::schema_build(),
+        "2.0.0",
+        kReadVersions,
+        sizeof(kReadVersions) / sizeof(kReadVersions[0]),
+        kWrittenVersions,
+        sizeof(kWrittenVersions) / sizeof(kWrittenVersions[0]),
+        1u,
+    };
+    return &kManifest;
+}
+
+int run_unified_l6_side(
+    core::interface::Side side,
+    NexusAppRunOptions* options,
+    const EngineConfig& in_cfg) {
+    if (options == nullptr) return static_cast<int>(Code::invalid);
+    options->error_buf[0] = '\0';
+    if (options->struct_size < sizeof(NexusAppRunOptions) || options->abi_version != NEXUS_APP_ABI_VERSION) {
+        write_opt_error(options, "nexus_app_run: invalid options/ABI");
+        return static_cast<int>(Code::invalid);
+    }
+    if (options->connection_handle == core::platform::invalid_handle) {
+        write_opt_error(options, "nexus_app_run: invalid connection handle");
+        return static_cast<int>(Code::invalid);
+    }
+
+    EngineConfig cfg = in_cfg;
+    if (cfg.state_dir.empty()) {
+        const char* env_dir = std::getenv("NEXUS_ENGINE_STATE_DIR");
+        if (env_dir && env_dir[0] != '\0') cfg.state_dir = env_dir;
+    }
+    if (cfg.repo_root.empty()) {
+        const char* env_root = std::getenv("NEXUS_REPO_ROOT");
+        if (env_root && env_root[0] != '\0') cfg.repo_root = env_root;
+    }
+    if (cfg.nova_bin_dir.empty()) {
+        const char* env_nova = std::getenv("NEXUS_NOVA_BIN_DIR");
+        if (env_nova && env_nova[0] != '\0') cfg.nova_bin_dir = env_nova;
+    }
+
+    runtime::HostConfig hcfg;
+    hcfg.side = side;
+    if (Status ms = runtime::manifest_from_c(unified_engine_manifest(), hcfg.manifest); !ms.ok()) {
+        write_opt_error(options, ms.what);
+        return static_cast<int>(ms.code);
+    }
+    hcfg.require_handover = (options->flags & NEXUS_APP_FLAG_EXPECT_HANDOVER) != 0u;
+    hcfg.expected_held = options->expected_held;
+    hcfg.heartbeat_timeout_ms = options->heartbeat_timeout_ms;
+
+    BorrowedHandle borrowed(options->connection_handle);
+    runtime::AppHost host(hcfg);
+
+    if (side == core::interface::Side::server) {
+        if (cfg.state_dir.empty()) {
+#if !defined(_WIN32)
+            cfg.state_dir = "/tmp/nexus-engine-l6-" + std::to_string(::getpid());
+#else
+            cfg.state_dir = "nexus-engine-l6-state";
+#endif
+        }
+        UnifiedServerEngine server_eng(cfg);
+        if (Status os = server_eng.open((options->flags & NEXUS_APP_FLAG_EXPECT_HANDOVER) != 0u); !os.ok()) {
+            write_opt_error(options, os.what);
+            return static_cast<int>(os.code);
+        }
+        L6ServerHandler handler(host, borrowed.handle, server_eng);
+        if (Status s = host.handshake(borrowed.handle); !s.ok()) {
+            write_opt_error(options, s.what);
+            return static_cast<int>(s.code);
+        }
+        while (!host.can_mark_ready()) {
+            if (Status s = host.recv_once(borrowed.handle, handler); !s.ok()) {
+                write_opt_error(options, s.what);
+                return static_cast<int>(s.code);
+            }
+        }
+        if (Status s = host.mark_ready(borrowed.handle, "nexus-engine-server-ready"); !s.ok()) {
+            write_opt_error(options, s.what);
+            return static_cast<int>(s.code);
+        }
+        while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
+            Status s = host.recv_once(borrowed.handle, handler);
+            if (!s.ok()) {
+                if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
+                write_opt_error(options, s.what);
+                return static_cast<int>(s.code);
+            }
+        }
+        return 0;
+    }
+
+    UnifiedWindowEngine win_eng(cfg);
+    if (Status os = win_eng.open(nullptr); !os.ok()) {
+        write_opt_error(options, os.what);
+        return static_cast<int>(os.code);
+    }
+    L6WindowHandler handler(host, borrowed.handle, win_eng);
+    if (!cfg.repo_root.empty()) {
+        handler.set_default_surface("game/sprint/dashboard.star", "build_sprint_dashboard");
+    }
+    if (Status s = host.handshake(borrowed.handle); !s.ok()) {
+        write_opt_error(options, s.what);
+        return static_cast<int>(s.code);
+    }
+    while (!host.can_mark_ready()) {
+        if (Status s = host.recv_once(borrowed.handle, handler); !s.ok()) {
+            write_opt_error(options, s.what);
+            return static_cast<int>(s.code);
+        }
+    }
+    if (Status s = host.mark_ready(borrowed.handle, "nexus-engine-window-ready"); !s.ok()) {
+        write_opt_error(options, s.what);
+        return static_cast<int>(s.code);
+    }
+    while (host.phase() == runtime::AppPhase::ready || host.phase() == runtime::AppPhase::draining) {
+        Status s = host.recv_once(borrowed.handle, handler);
+        if (!s.ok()) {
+            if (s.code == Code::closed && host.phase() == runtime::AppPhase::closed) return 0;
+            write_opt_error(options, s.what);
+            return static_cast<int>(s.code);
+        }
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Core Layer 4 SSP Server & Cross-OS Client E2E Runtime
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Bridges Core Layer 4 SSP named channels to Engine Layer A10 sync::ChannelTransport.
+class SspSyncBridge final : public sync::ChannelTransport {
+public:
+    explicit SspSyncBridge(core::link::Session& session) : session_(session) {}
+
+    void bind_existing_channels() {
+        for (core::link::ChannelId cid : session_.channels()) {
+            core::link::ChannelStatus st;
+            if (session_.channel_status(cid, st) && st.open && !st.name.empty()) {
+                ids_[st.name] = cid;
+            }
+        }
+    }
+
+    sync::Status send(const std::string& channel, const void* data, std::size_t size) override {
+        bind_existing_channels();
+        auto it = ids_.find(channel);
+        if (it == ids_.end()) {
+            core::link::ChannelId cid = 0;
+            const auto os = session_.open_channel(channel, cid);
+            if (!os.ok()) return sync::Status::make(sync::Code::Failed, os.what);
+            it = ids_.emplace(channel, cid).first;
+        }
+        const auto ws = session_.write_channel(it->second, data, size);
+        if (!ws.ok()) return sync::Status::make(sync::Code::Failed, ws.what);
+        return sync::Status::ok();
+    }
+
+    sync::Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) override {
+        out_got = 0;
+        bind_existing_channels();
+        auto it = ids_.find(channel);
+        if (it == ids_.end()) return sync::Status::ok();
+        const auto rs = session_.read_channel(it->second, data, capacity, out_got);
+        if (!rs.ok()) return sync::Status::make(sync::Code::Failed, rs.what);
+        return sync::Status::ok();
+    }
+
+private:
+    core::link::Session& session_;
+    std::map<std::string, core::link::ChannelId> ids_;
+};
+
+}  // namespace
+
+int run_ssp_server_loop(
+    UnifiedServerEngine& engine,
+    const std::string& bind_host,
+    std::uint16_t bind_port,
+    const std::vector<std::uint8_t>& key,
+    const std::string& ready_file,
+    std::int64_t max_ms) {
+    core::link::Aes256OcbCipher cipher;
+    if (const auto cs = core::link::Aes256OcbCipher::create(key, cipher); !cs.ok()) {
+        std::fprintf(stderr, "SSP cipher error: %s\n", cs.what.c_str());
+        return 1;
+    }
+    core::link::UdpSocket udp;
+    if (const auto us = udp.open_bound(bind_host, bind_port); !us.ok()) {
+        std::fprintf(stderr, "SSP bind error: %s\n", us.what.c_str());
+        return 1;
+    }
+
+    const std::string connect_line = core::link::format_connect_line(udp.local_port(), key);
+    std::printf("%s\n", connect_line.c_str());
+    std::fflush(stdout);
+    if (!ready_file.empty()) {
+        std::ofstream ofs(ready_file, std::ios::binary | std::ios::trunc);
+        ofs << connect_line << "\n";
+    }
+
+    core::link::SessionOptions sopts;
+    sopts.role = core::link::Role::server;
+    sopts.pacing_ms = 1;
+    sopts.initial_rto_ms = 40;
+    core::link::Session session(sopts, cipher, udp, core::link::system_clock());
+    SspSyncBridge sync_bridge(session);
+    bool sync_started = false;
+
+    std::map<core::link::ChannelId, std::string> rx_accum;
+    const std::int64_t deadline = core::link::system_clock().now_ms() + max_ms;
+    while (core::link::system_clock().now_ms() < deadline) {
+        (void)session.tick();
+        if (session.connected() && !sync_started) {
+            if (engine.start_sync_channel(sync_bridge).ok()) {
+                sync_started = true;
+            }
+        }
+        if (sync_started) {
+            engine.pump_sync();
+        }
+
+        bool shutdown_requested = false;
+        for (core::link::ChannelId cid : session.channels()) {
+            core::link::ChannelStatus st;
+            if (!session.channel_status(cid, st) || !st.open) continue;
+            if (st.name == "nexus.mcp" && st.readable_bytes > 0) {
+                std::string chunk;
+                if (session.read_channel_string(cid, 262144, chunk).ok() && !chunk.empty()) {
+                    std::string& buf = rx_accum[cid];
+                    buf.append(chunk);
+                    std::size_t nl = 0;
+                    while ((nl = buf.find('\n')) != std::string::npos) {
+                        const std::string line = buf.substr(0, nl);
+                        buf.erase(0, nl + 1);
+                        if (!line.empty()) {
+                            std::string resp = engine.handle_rpc("emma", line);
+                            resp.push_back('\n');
+                            (void)session.write_channel(cid, resp.data(), resp.size());
+                        }
+                    }
+                }
+            } else if (st.name == "nexus.control" && st.readable_bytes > 0) {
+                std::string cmd;
+                if (session.read_channel_string(cid, 1024, cmd).ok() && cmd.find("shutdown") != std::string::npos) {
+                    const char ack[] = "bye\n";
+                    (void)session.write_channel(cid, ack, sizeof(ack) - 1);
+                    shutdown_requested = true;
+                }
+            }
+        }
+        if (shutdown_requested) {
+            for (int i = 0; i < 15; ++i) {
+                (void)session.tick();
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            return 0;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return 0;
+}
+
+Status run_ssp_client_e2e(
+    const EngineConfig& client_cfg,
+    const std::string& server_host,
+    std::uint16_t server_port,
+    const std::vector<std::uint8_t>& key,
+    bool send_shutdown,
+    SspClientReport& out_report) {
+    out_report = SspClientReport{};
+
+    std::string resolved_ip;
+    if (const auto rs = core::link::resolve_host_address(server_host, resolved_ip); !rs.ok()) {
+        return Status{Code::os, 0, "resolve_host_address failed: " + rs.what};
+    }
+
+    core::link::Aes256OcbCipher cipher;
+    if (const auto cs = core::link::Aes256OcbCipher::create(key, cipher); !cs.ok()) {
+        return Status{Code::invalid, 0, cs.what};
+    }
+    core::link::UdpSocket udp;
+    const bool is_v6 = resolved_ip.find(':') != std::string::npos;
+    if (const auto us = udp.open_client(is_v6); !us.ok()) {
+        return Status{Code::os, 0, us.what};
+    }
+
+    core::link::SessionOptions sopts;
+    sopts.role = core::link::Role::client;
+    sopts.peer = core::link::Endpoint{resolved_ip, server_port};
+    sopts.pacing_ms = 1;
+    sopts.initial_rto_ms = 40;
+    core::link::Session session(sopts, cipher, udp, core::link::system_clock());
+
+    core::link::ChannelId mcp_cid = 0;
+    if (const auto os = session.open_channel("nexus.mcp", mcp_cid); !os.ok()) {
+        return Status{Code::os, 0, os.what};
+    }
+
+    SspSyncBridge sync_bridge(session);
+    UnifiedWindowEngine win_eng(client_cfg);
+    if (Status ws = win_eng.open(&sync_bridge); !ws.ok()) return ws;
+
+    auto rpc_roundtrip = [&](const std::string& json_line, std::string& reply_out) -> bool {
+        const std::string payload = json_line + "\n";
+        if (!session.write_channel(mcp_cid, payload.data(), payload.size()).ok()) return false;
+        const std::int64_t dl = core::link::system_clock().now_ms() + 5000;
+        std::string accum;
+        while (core::link::system_clock().now_ms() < dl) {
+            (void)session.tick();
+            if (win_eng.window_sync()) (void)win_eng.window_sync()->tick();
+            std::string chunk;
+            if (session.read_channel_string(mcp_cid, 262144, chunk).ok() && !chunk.empty()) {
+                accum.append(chunk);
+                const auto nl = accum.find('\n');
+                if (nl != std::string::npos) {
+                    reply_out = accum.substr(0, nl);
+                    return true;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+
+    // 1. S2 Policy check over A7 -> A13 -> game/policy/ssh_github.star
+    std::string r_pol;
+    if (!rpc_roundtrip(
+            "{\"op\":\"starlark.call\",\"module\":\"game/policy/ssh_github.star\","
+            "\"fn\":\"classify_domain\",\"args\":[\"github.com/robotgamedevelopers/nexus\"]}",
+            r_pol)) {
+        return Status{Code::busy, 0, "SSP S2 policy RPC timed out"};
+    }
+    out_report.connected = session.connected();
+    out_report.policy_ok = r_pol.find("\"ok\":true") != std::string::npos;
+
+    // 2. S5/S6 Fleet machine add over A7 -> A13 -> game/fleet/records.star -> A2 Store
+    std::string r_fleet;
+    if (!rpc_roundtrip(
+            "{\"op\":\"starlark.call\",\"module\":\"game/fleet/records.star\","
+            "\"fn\":\"api_write\",\"args\":[{\"op\":\"add\",\"kind\":\"machine\",\"name\":\"vision\","
+            "\"actor\":\"rowan\",\"reason\":\"e2e\",\"fields\":{\"user\":\"glenn\",\"os\":\"linux\",\"arch\":\"x86_64\",\"cores\":64,\"roles\":[\"bench\"]}}]}",
+            r_fleet)) {
+        return Status{Code::busy, 0, "SSP S5 fleet RPC timed out"};
+    }
+
+    // 3. S7/S8/S9 Sprint stream + card lifecycle over A7 -> A13 -> game/sprint/card_machine.star -> A2 Store + A9 Bus
+    std::string r_init;
+    if (!rpc_roundtrip(
+            "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+            "\"fn\":\"set_identity\",\"args\":[\"Emma Antigravity\",\"emma@mas-bandwidth.com\"]}",
+            r_init)) {
+        return Status{Code::busy, 0, "SSP S7 set_identity timed out"};
+    }
+    std::string r_stream;
+    (void)rpc_roundtrip(
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "\"fn\":\"add_stream\",\"args\":[\"v2-cutover\",\"robotgamedevelopers/nexus\",\"v2\",\"4c76c609ddb335520242f03306f0fbd9bcf654c7\"]}",
+        r_stream);
+    std::string r_card;
+    (void)rpc_roundtrip(
+        "{\"op\":\"starlark.call\",\"module\":\"game/sprint/card_machine.star\","
+        "\"fn\":\"add_card\",\"args\":[\"v2-cutover\",\"c-unified\",[\"app/\"],[\"ctest --output-on-failure\"]]}",
+        r_card);
+    std::string r_cursor;
+    (void)rpc_roundtrip("{\"op\":\"cursor.set_working\",\"session_id\":1,\"open_turn\":true,\"agents\":3}", r_cursor);
+
+    out_report.sprint_landed = r_card.find("\"ok\":true") != std::string::npos;
+    out_report.server_reply_summary = r_card;
+
+    // 4. Pump A10 WindowSync until A2 Store records replicate over SSP
+    const std::int64_t sync_dl = core::link::system_clock().now_ms() + 5000;
+    while (core::link::system_clock().now_ms() < sync_dl) {
+        (void)session.tick();
+        if (win_eng.window_sync()) {
+            (void)win_eng.window_sync()->tick();
+            if (win_eng.window_sync()->ready() &&
+                !win_eng.window_sync()->list("sprint").empty() &&
+                win_eng.window_sync()->get("fleet_machine", "vision").has_value()) {
+                out_report.sync_replicated = true;
+                break;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    }
+
+    // 5. Render S9 Sprint Dashboard over replicated A10 WindowSync into Core Layer 8 Presenter (IOSurface on macOS!)
+    core::window::Presenter presenter;
+    core::window::WindowOptions wopts;
+    wopts.headless = true;
+    wopts.overlay = true;
+    wopts.initial.width_px = client_cfg.viewport_w;
+    wopts.initial.height_px = client_cfg.viewport_h;
+    wopts.initial.scale = client_cfg.scale;
+    if (Status ps = presenter.open(wopts); !ps.ok()) return ps;
+    if (Status as = presenter.activate_initial(1); !as.ok()) return as;
+    out_report.window_backend = core::window::backend_name(presenter.backend());
+
+    std::vector<std::uint8_t> rgba;
+    if (Status rs = win_eng.render_surface_rgba(
+            "game/sprint/dashboard.star", "build_sprint_dashboard", "",
+            1, client_cfg.viewport_w, client_cfg.viewport_h, rgba);
+        !rs.ok()) {
+        return rs;
+    }
+
+    core::window::SurfaceDesc sdesc;
+    sdesc.frame_number = 1;
+    sdesc.width_px = client_cfg.viewport_w;
+    sdesc.height_px = client_cfg.viewport_h;
+    sdesc.scale = client_cfg.scale;
+#if defined(__APPLE__)
+    sdesc.kind = core::interface::SurfaceKind::iosurface;
+#else
+    sdesc.kind = core::interface::SurfaceKind::shm;
+#endif
+    sdesc.stride = client_cfg.viewport_w * 4u;
+    sdesc.format = core::window::PixelFormat::rgba8;
+    if (Status subs = presenter.submit_surface(1, sdesc, rgba.data()); !subs.ok()) return subs;
+    core::interface::FrameTick tick{};
+    if (Status ts = presenter.tick_frame(tick); !ts.ok()) return ts;
+
+    std::vector<std::uint8_t> readback;
+    if (Status rbs = presenter.readback_presented(out_report.rendered_w, out_report.rendered_h, readback); !rbs.ok()) {
+        return rbs;
+    }
+    std::size_t non_bg = 0;
+    for (std::size_t i = 0; i + 3 < readback.size(); i += 4u) {
+        if (readback[i] != 0x13 || readback[i + 1] != 0x16 || readback[i + 2] != 0x1B) {
+            ++non_bg;
+        }
+    }
+    out_report.non_bg_pixels = non_bg;
+    out_report.iosurface_or_shm_presented =
+        (out_report.rendered_w == client_cfg.viewport_w &&
+         out_report.rendered_h == client_cfg.viewport_h &&
+         non_bg > 500);
+    presenter.close();
+
+    if (send_shutdown) {
+        core::link::ChannelId ctrl_cid = 0;
+        if (session.open_channel("nexus.control", ctrl_cid).ok()) {
+            const char msg[] = "shutdown\n";
+            (void)session.write_channel(ctrl_cid, msg, sizeof(msg) - 1);
+            for (int i = 0; i < 20; ++i) {
+                (void)session.tick();
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
+    }
+    return Status{};
+}
+
+}  // namespace nexus::app::engine

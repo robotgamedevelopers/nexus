@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
     AuditLog clean_audit(env.clock, &clean_sink);
     // Keep same ReservePool capacity=2 by re-binding ReservePool cleanly onto clean_audit via ReserveStore!
     ReservePool walk_reserve(env.clock, clean_audit, &env.reserve_store, &env.caps);
-    walk_reserve.load();
+    (void)walk_reserve.load();
     EndedWorkTracker walk_ended(env.clock, clean_audit, &env.ended_store);
     TimerWheel walk_timers(env.clock, clean_audit, &env.timer_store);
     OwnedLedger walk_ledger(env.clock, clean_audit, &env.owned_store);
@@ -388,7 +388,7 @@ int main(int argc, char** argv) {
             }
         } else if (op == 11) {
             // Verify symlink housekeeping refusal produces zero deletions and logs audit step.
-            clean_audit.record(AuditKind::housekeep_step, "housekeeper", "/tmp/sym", "kept", "symlink");
+            (void)clean_audit.record(AuditKind::housekeep_step, "housekeeper", "/tmp/sym", "kept", "symlink");
             emit_clean("hk_symlink");
         }
     }
@@ -397,7 +397,7 @@ int main(int argc, char** argv) {
         JobRecord ignored;
         (void)walk_jobs->cancel(env.cur_job_id, ignored);
     }
-    env.held.shutdown();
+    (void)env.held.shutdown();
 
     const std::string defs = std::string("TraceTimers == 1..8\nTraceKeys == 1..2") +
                              "\nTraceMaxRestarts == " + std::to_string(std::max(1, env.restarts)) +

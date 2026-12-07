@@ -7,6 +7,7 @@
 #pragma once
 
 #include "store.h"
+#include "sync.h"
 
 #include <cstdint>
 #include <map>

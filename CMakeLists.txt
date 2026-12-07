@@ -4,6 +4,65 @@
 # default (-DNEXUS_WINDOW=ON): a Linux configure without it builds and tests the server and the parts without a window.
 cmake_minimum_required(VERSION 3.28)
 
+option(NEXUS_V1_LEGACY "Build legacy Nexus v1 targets instead of unified Nexus v2 (core + app + game)" OFF)
+
+if(NOT NEXUS_V1_LEGACY AND NOT CMAKE_SYSTEM_NAME STREQUAL "watchOS" AND
+   NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
+    if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0 CACHE STRING "Minimum macOS deployment target for Nexus v2")
+    endif()
+    project(nexus_v2 VERSION 2.0.0 LANGUAGES C CXX)
+    set(CMAKE_CXX_STANDARD 17)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+        set(CMAKE_BUILD_TYPE Release CACHE STRING "Default build type" FORCE)
+    endif()
+    if(APPLE)
+        enable_language(OBJCXX)
+    endif()
+
+    option(NEXUS_TLC_UNCAPPED "No ctest TIMEOUT on a model check (the nightly)" OFF)
+    enable_testing()
+
+    # Tier 1: Kernel (core/ L1-L9, <= 12,000 LOC)
+    add_subdirectory(core)
+
+    # Tier 2 & Tier 3: Engine (app/ A1-A13 + nexus-engine + application.{dylib,so} + Nexus.app)
+    # and Game (game/ S1-S9) on macOS client + macOS/Linux server cutover targets.
+    if(NOT CMAKE_CROSSCOMPILING AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+        add_subdirectory(app)
+        add_subdirectory(game)
+
+        if(MSVC)
+            set(v2_e2e_warnings /W4 /WX /permissive- /utf-8)
+        else()
+            set(v2_e2e_warnings -Wall -Wextra -Wpedantic -Werror -Wswitch-enum)
+        endif()
+
+        add_executable(v2_full_stack_e2e_test tests/v2_full_stack_e2e_test.cpp)
+        target_link_libraries(v2_full_stack_e2e_test PRIVATE nexus_app_engine)
+        target_compile_options(v2_full_stack_e2e_test PRIVATE ${v2_e2e_warnings})
+        target_compile_definitions(v2_full_stack_e2e_test PRIVATE
+            NEXUS_E2E_ENGINE_BIN="$<TARGET_FILE:nexus-engine>"
+            NEXUS_E2E_APP_MODULE="$<TARGET_FILE:application>"
+            NEXUS_E2E_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+        add_dependencies(v2_full_stack_e2e_test nexus-engine application)
+        set_target_properties(v2_full_stack_e2e_test PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+
+        add_test(NAME v2_full_stack_e2e_test COMMAND $<TARGET_FILE:v2_full_stack_e2e_test>)
+        set_tests_properties(v2_full_stack_e2e_test PROPERTIES
+            LABELS "e2e;functional"
+            TIMEOUT 180)
+    endif()
+
+    include(cmake/no_test_timeouts.cmake)
+    return()
+endif()
+
+
 # Prax runs on macOS 26 or newer; set before project(), which reads it.
 set(CMAKE_OSX_DEPLOYMENT_TARGET 26.0 CACHE STRING "Oldest macOS the build runs on")
 

@@ -149,7 +149,7 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
 
     if (req.action == "set") {
         if (caps_ == nullptr || req.principal.empty() || !caps_->granted(req.principal, "reserve.set")) {
-            audit_.record(AuditKind::capability_refused, req.principal, "reserve.set", "refused");
+            (void)audit_.record(AuditKind::capability_refused, req.principal, "reserve.set", "refused");
             return Status{Code::invalid, 0, "reserve set: reserve.set capability required"};
         }
         if (!req.has_slots || req.slots < 1 || req.slots > kMaxReserveCapacity) {
@@ -199,7 +199,7 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
                 reply.exit_code_hint = kReserveNoSlotExit;
                 reply.has_lease = true;
                 reply.your_lease = *mine;
-                audit_.record(AuditKind::reserve_busy, req.owner, "pool", "busy");
+                (void)audit_.record(AuditKind::reserve_busy, req.owner, "pool", "busy");
                 return Status{};
             }
             if (req.has_exclusive && want_excl != mine->exclusive) {
@@ -216,7 +216,7 @@ Status ReservePool::execute(const ReserveRequest& req, ReserveReply& reply) {
         if (reply.available < want || (want_excl && reply.available != capacity_)) {
             reply.state = "busy";
             reply.exit_code_hint = kReserveNoSlotExit;
-            audit_.record(AuditKind::reserve_busy, req.owner, "pool", "busy",
+            (void)audit_.record(AuditKind::reserve_busy, req.owner, "pool", "busy",
                           "want=" + std::to_string(want_excl ? capacity_ : want) + ",avail=" + std::to_string(reply.available));
             return Status{};
         }

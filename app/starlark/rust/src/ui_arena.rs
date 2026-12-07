@@ -117,11 +117,11 @@ impl Tone {
     pub fn from_name(name: &str) -> anyhow::Result<Self> {
         match name {
             "default" => Ok(Self::Default),
-            "neutral" => Ok(Self::Neutral),
-            "accent" => Ok(Self::Accent),
-            "good" => Ok(Self::Good),
-            "warn" => Ok(Self::Warn),
-            "danger" => Ok(Self::Danger),
+            "neutral" | "muted" => Ok(Self::Neutral),
+            "accent" | "info" | "primary" => Ok(Self::Accent),
+            "good" | "success" | "ok" => Ok(Self::Good),
+            "warn" | "warning" => Ok(Self::Warn),
+            "danger" | "error" | "critical" => Ok(Self::Danger),
             other => anyhow::bail!("unknown UI tone '{}'", other),
         }
     }
@@ -434,12 +434,12 @@ fn encode_action<'v>(builder: &mut ArenaBuilder, val: Value<'v>) -> anyhow::Resu
             match ks {
                 "kind" if !v.is_none() => {
                     kind = match expect_str(v, "action.kind")? {
-                        "command" => IntentKind::Command as u8,
+                        "command" | "action" => IntentKind::Command as u8,
                         "set_local" => IntentKind::SetLocal as u8,
                         other => anyhow::bail!("unknown action intent kind '{}'", other),
                     };
                 }
-                "target" => target_val = Some(v),
+                "target" | "command" => target_val = Some(v),
                 "payload" | "args" => {
                     if payload_val.is_none() || !v.is_none() {
                         payload_val = Some(v);
@@ -647,7 +647,7 @@ fn encode_node<'v>(
     for (k, v) in dict.iter() {
         if let Some(ks) = k.unpack_str() {
             match ks {
-                "kind" if !v.is_none() => kind_opt = Some(expect_str(v, "node.kind")?),
+                "kind" | "type" if !v.is_none() => kind_opt = Some(expect_str(v, "node.kind")?),
                 "tone" if !v.is_none() => tone_opt = Some(expect_str(v, "node.tone")?),
                 "key" if !v.is_none() => key_opt = Some(expect_str(v, "node.key")?),
                 "label" if !v.is_none() => label_opt = Some(expect_str(v, "node.label")?),
@@ -694,6 +694,43 @@ fn encode_node<'v>(
                 "metric_a" => metric_a = parse_f32(v, "node.metric_a", 0.0)?,
                 "metric_b" => metric_b = parse_f32(v, "node.metric_b", 0.0)?,
                 _ => {}
+            }
+        }
+    }
+
+    if let Some(pv_dict) = props_val {
+        if let Some(pdict) = DictRef::from_value(pv_dict) {
+            for (pk, pv) in pdict.iter() {
+                if let Some(pks) = pk.unpack_str() {
+                    if pv.is_none() {
+                        continue;
+                    }
+                    match pks {
+                        "tone" if tone_opt.is_none() => tone_opt = Some(expect_str(pv, "node.props.tone")?),
+                        "label" | "title" if label_opt.is_none() => {
+                            if let Some(s) = pv.unpack_str() {
+                                label_opt = Some(s);
+                            }
+                        }
+                        "value" | "text" if value_val.is_none() => value_val = Some(pv),
+                        "action" | "on_click" | "on_change" if action_val.is_none() => {
+                            if DictRef::from_value(pv).is_some() {
+                                action_val = Some(pv);
+                            }
+                        }
+                        "disabled" => {
+                            if parse_bool(pv, "node.props.disabled", false)? {
+                                flags |= FLAG_DISABLED;
+                            }
+                        }
+                        "open" | "checked" => {
+                            if parse_bool(pv, pks, false)? {
+                                flags |= FLAG_OPEN_OR_CHECKED;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     }
@@ -841,7 +878,7 @@ fn encode_command<'v>(builder: &mut ArenaBuilder, val: Value<'v>) -> anyhow::Res
             match ks {
                 "id" if !v.is_none() => id_opt = Some(expect_str(v, "command.id")?),
                 "title" if !v.is_none() => title_opt = Some(expect_str(v, "command.title")?),
-                "handler" if !v.is_none() => handler_opt = Some(expect_str(v, "command.handler")?),
+                "handler" | "handler_intent" if !v.is_none() => handler_opt = Some(expect_str(v, "command.handler")?),
                 "shortcut" if !v.is_none() => shortcut_opt = Some(expect_str(v, "command.shortcut")?),
                 "capability" if !v.is_none() => capability_opt = Some(expect_str(v, "command.capability")?),
                 "confirm" if !v.is_none() => confirm_val = Some(v),
@@ -920,6 +957,21 @@ pub fn encode_surface_to_bytes<'v>(surface: Value<'v>, out: &mut Vec<u8>) -> any
             }
         }
 
+        let mut direct_widget = false;
+        if id_opt.is_none() && root_val.is_none() {
+            for (k, v) in dict.iter() {
+                if let Some(ks) = k.unpack_str() {
+                    if (ks == "type" || ks == "kind") && !v.is_none() {
+                        direct_widget = true;
+                        break;
+                    }
+                }
+            }
+            if direct_widget {
+                id_opt = Some("workspace.root");
+                root_val = Some(surface);
+            }
+        }
         let surface_id =
             id_opt.ok_or_else(|| anyhow::anyhow!("surface missing required 'id'"))?;
         if surface_id.is_empty() {

@@ -1,0 +1,185 @@
+// nexus-engine: Unified Nexus v2 13-Layer Engine + 9-Layer Game Runtime Executable.
+#include "app/engine/engine.h"
+#include "app/runtime/loader.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+bool hex_to_bytes(const std::string& hex, std::vector<std::uint8_t>& out) {
+    if (hex.size() != 64) return false;
+    out.resize(32);
+    for (std::size_t i = 0; i < 32; ++i) {
+        auto nibble = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+            return -1;
+        };
+        const int hi = nibble(hex[i * 2]);
+        const int lo = nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = static_cast<std::uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
+std::vector<std::uint8_t> default_test_key() {
+    std::vector<std::uint8_t> k(32);
+    for (std::size_t i = 0; i < 32; ++i) k[i] = static_cast<std::uint8_t>(0xA5u ^ (i * 7u + 3u));
+    return k;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    using namespace nexus::app::engine;
+
+    if (argc < 2) {
+        std::fprintf(stderr,
+                     "usage: nexus-engine <server|window|ssp-server|ssp-client|self-check> [options]\n");
+        return 2;
+    }
+
+    const std::string mode = argv[1];
+    EngineConfig cfg;
+    std::string module_path;
+    std::string bind_host = "0.0.0.0";
+    std::string server_host = "127.0.0.1";
+    std::string ready_file;
+    std::string key_hex;
+    std::uint16_t port = 0;
+    std::int64_t max_ms = 30000;
+    std::intptr_t conn_fd = nexus::core::platform::invalid_handle;
+    bool expect_handover = false;
+    bool send_shutdown = false;
+    std::uint32_t expected_held = 0;
+    std::uint64_t hb_timeout_ms = 0;
+
+    for (int i = 2; i < argc; ++i) {
+        const std::string arg = argv[i];
+        auto next_val = [&]() -> std::string {
+            return (i + 1 < argc) ? std::string(argv[++i]) : std::string{};
+        };
+        if (arg == "--state-dir") cfg.state_dir = next_val();
+        else if (arg == "--repo-root") cfg.repo_root = next_val();
+        else if (arg == "--module") module_path = next_val();
+        else if (arg == "--bind") bind_host = next_val();
+        else if (arg == "--host") server_host = next_val();
+        else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
+        else if (arg == "--key-hex") key_hex = next_val();
+        else if (arg == "--ready-file") ready_file = next_val();
+        else if (arg == "--max-ms") max_ms = std::strtoll(next_val().c_str(), nullptr, 10);
+        else if (arg == "--connection-fd") conn_fd = static_cast<std::intptr_t>(std::strtoll(next_val().c_str(), nullptr, 10));
+        else if (arg == "--expect-handover") expect_handover = true;
+        else if (arg == "--expected-held") expected_held = static_cast<std::uint32_t>(std::strtoul(next_val().c_str(), nullptr, 10));
+        else if (arg == "--heartbeat-timeout-ms") hb_timeout_ms = std::strtoull(next_val().c_str(), nullptr, 10);
+        else if (arg == "--shutdown") send_shutdown = true;
+    }
+
+    if (mode == "self-check" || mode == "--self-check") {
+        if (cfg.state_dir.empty()) {
+            std::fprintf(stderr, "nexus-engine self-check: --state-dir required\n");
+            return 2;
+        }
+        UnifiedServerEngine eng(cfg);
+        if (const auto st = eng.open(false); !st.ok()) {
+            std::fprintf(stderr, "nexus-engine self-check failed: %s\n", st.what.c_str());
+            return 1;
+        }
+        std::printf("nexus-engine self-check ok: wall=%s modules=%zu self_tests=%zu\n",
+                    eng.active_wall_plan().ok() ? "ok" : "refused",
+                    eng.loaded_starlark_modules(),
+                    eng.passed_starlark_tests());
+        return 0;
+    }
+
+    if (mode == "server" || mode == "window") {
+        const auto side = (mode == "server") ? nexus::core::interface::Side::server
+                                             : nexus::core::interface::Side::window;
+        NexusAppRunOptions opts{};
+        opts.struct_size = static_cast<std::uint32_t>(sizeof(NexusAppRunOptions));
+        opts.abi_version = NEXUS_APP_ABI_VERSION;
+        opts.connection_handle = conn_fd;
+        opts.flags = expect_handover ? NEXUS_APP_FLAG_EXPECT_HANDOVER : 0u;
+        opts.expected_held = expected_held;
+        opts.heartbeat_timeout_ms = hb_timeout_ms;
+
+        if (!module_path.empty()) {
+            nexus::app::runtime::AppModule app_mod;
+            if (const auto ls = nexus::app::runtime::AppModule::load(module_path, app_mod); !ls.ok()) {
+                std::fprintf(stderr, "nexus-engine module load failed: %s\n", ls.what.c_str());
+                return 1;
+            }
+            nexus::core::platform::Handle conn_h(conn_fd);
+            const auto rs = app_mod.run(side, conn_h, expect_handover, expected_held, hb_timeout_ms);
+            (void)conn_h.release();
+            if (!rs.ok()) {
+                std::fprintf(stderr, "nexus-engine module failed: %s\n", rs.what.c_str());
+                return 1;
+            }
+            return 0;
+        }
+
+        const int rc = run_unified_l6_side(side, &opts, cfg);
+        if (rc != 0) std::fprintf(stderr, "nexus-engine %s exited %d: %s\n", mode.c_str(), rc, opts.error_buf);
+        return rc;
+    }
+
+    if (mode == "ssp-server") {
+        if (cfg.state_dir.empty()) {
+            std::fprintf(stderr, "nexus-engine ssp-server: --state-dir required\n");
+            return 2;
+        }
+        std::vector<std::uint8_t> key = default_test_key();
+        if (!key_hex.empty() && !hex_to_bytes(key_hex, key)) {
+            std::fprintf(stderr, "nexus-engine ssp-server: --key-hex must be 64 hex chars\n");
+            return 2;
+        }
+        UnifiedServerEngine eng(cfg);
+        if (const auto st = eng.open(false); !st.ok()) {
+            std::fprintf(stderr, "nexus-engine ssp-server open failed: %s\n", st.what.c_str());
+            return 1;
+        }
+        return run_ssp_server_loop(eng, bind_host, port, key, ready_file, max_ms);
+    }
+
+    if (mode == "ssp-client") {
+        if (port == 0) {
+            std::fprintf(stderr, "nexus-engine ssp-client: --port required\n");
+            return 2;
+        }
+        std::vector<std::uint8_t> key = default_test_key();
+        if (!key_hex.empty() && !hex_to_bytes(key_hex, key)) {
+            std::fprintf(stderr, "nexus-engine ssp-client: --key-hex must be 64 hex chars\n");
+            return 2;
+        }
+        SspClientReport rep;
+        if (const auto st = run_ssp_client_e2e(cfg, server_host, port, key, send_shutdown, rep); !st.ok()) {
+            std::fprintf(stderr, "nexus-engine ssp-client failed: %s\n", st.what.c_str());
+            return 1;
+        }
+        std::printf(
+            "nexus-engine ssp-client ok: backend=%s connected=%d policy=%d sprint=%d sync=%d surface=%d (%ux%u, non_bg=%zu)\n",
+            rep.window_backend.c_str(),
+            rep.connected ? 1 : 0,
+            rep.policy_ok ? 1 : 0,
+            rep.sprint_landed ? 1 : 0,
+            rep.sync_replicated ? 1 : 0,
+            rep.iosurface_or_shm_presented ? 1 : 0,
+            rep.rendered_w,
+            rep.rendered_h,
+            rep.non_bg_pixels);
+        return (rep.connected && rep.policy_ok && rep.sprint_landed &&
+                rep.sync_replicated && rep.iosurface_or_shm_presented)
+                   ? 0
+                   : 1;
+    }
+
+    std::fprintf(stderr, "nexus-engine: unknown mode '%s'\n", mode.c_str());
+    return 2;
+}

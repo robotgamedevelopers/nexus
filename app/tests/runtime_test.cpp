@@ -223,7 +223,7 @@ void test_dlopen_server_and_window_end_to_end() {
     Hello hello;
     CHECK_OK(core_sess.accept_hello(core_conn, hello));
     CHECK(hello.side == Side::server);
-    CHECK(hello.record_versions.size() == 1 && hello.record_versions[0] == 1u);
+    CHECK(hello.min_readable_state_epoch == 1u && hello.current_state_epoch == 1u);
 
     Message ho;
     ho.kind = MessageKind::handover;

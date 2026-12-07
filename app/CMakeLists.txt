@@ -18,9 +18,18 @@ option(NEXUS_APP_MODELS "Register app TLA+ model checks (needs java and TLA2TOOL
 option(NEXUS_TLC_UNCAPPED "No ctest TIMEOUT on a model check" OFF)
 
 # Reuse core's kernel libraries standalone without registering core's test/model suite inside app's ctest run.
-set(NEXUS_CORE_TESTS OFF CACHE BOOL "" FORCE)
-set(NEXUS_CORE_MODELS OFF CACHE BOOL "" FORCE)
-add_subdirectory(../core core_build EXCLUDE_FROM_ALL)
+if(NOT TARGET nexus_core_platform)
+    set(NEXUS_CORE_TESTS OFF CACHE BOOL "" FORCE)
+    set(NEXUS_CORE_MODELS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(../core core_build EXCLUDE_FROM_ALL)
+endif()
+
+set(unified_engine_default OFF)
+if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING AND
+   (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    set(unified_engine_default ON)
+endif()
+option(NEXUS_UNIFIED_ENGINE "Build all 13 Engine layers, nexus-engine, application.{dylib,so}, and macOS Nexus.app" ${unified_engine_default})
 
 if(MSVC)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -96,6 +105,137 @@ app_check_link_libraries(nexus_application)
 app_check_link_libraries(nexus_app_host)
 app_check_link_libraries(nexus_broker_host)
 app_add_inputs_check(${CMAKE_CURRENT_SOURCE_DIR} nexus_application nexus_app_host nexus_broker_host)
+
+if(NEXUS_UNIFIED_ENGINE)
+    if(APPLE)
+        enable_language(OBJCXX)
+        include(${CMAKE_CURRENT_SOURCE_DIR}/../core/cmake/macos_signing.cmake)
+    endif()
+
+    add_subdirectory(store)
+    add_subdirectory(vault)
+    add_subdirectory(wall)
+    add_subdirectory(users)
+    add_subdirectory(jobs)
+    add_subdirectory(edges)
+    add_subdirectory(drivers)
+    add_subdirectory(bus)
+    add_subdirectory(sync)
+    add_subdirectory(window)
+    add_subdirectory(starlark)
+    add_subdirectory(ui_kit)
+    add_subdirectory(migration)
+
+    add_library(nexus_app_engine STATIC
+        engine/engine.h
+        engine/engine.cpp)
+    target_include_directories(nexus_app_engine PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+        ${CMAKE_CURRENT_SOURCE_DIR}/../core
+        ${CMAKE_CURRENT_SOURCE_DIR}/store
+        ${CMAKE_CURRENT_SOURCE_DIR}/vault/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/users
+        ${CMAKE_CURRENT_SOURCE_DIR}/wall
+        ${CMAKE_CURRENT_SOURCE_DIR}/jobs
+        ${CMAKE_CURRENT_SOURCE_DIR}/edges
+        ${CMAKE_CURRENT_SOURCE_DIR}/drivers
+        ${CMAKE_CURRENT_SOURCE_DIR}/bus
+        ${CMAKE_CURRENT_SOURCE_DIR}/sync
+        ${CMAKE_CURRENT_SOURCE_DIR}/window
+        ${CMAKE_CURRENT_SOURCE_DIR}/starlark
+        ${CMAKE_CURRENT_SOURCE_DIR}/ui_kit
+        ${CMAKE_CURRENT_SOURCE_DIR}/migration)
+    target_link_libraries(nexus_app_engine PUBLIC
+        nexus_app_runtime
+        nexus_app_broker
+        nexus_app_store
+        nexus_app_vault
+        nexus_app_wall
+        nexus_app_users
+        nexus_app_jobs
+        nexus_app_edges
+        nexus_app_drivers
+        nexus_app_bus
+        nexus_app_sync
+        nexus_app_window
+        nexus_app_starlark
+        nexus_ui_kit
+        nexus_app_migration
+        nexus_core_held
+        nexus_core_link
+        nexus_core_window
+        nexus_core_rescue
+        nexus_core_rescue_font
+        nexus_core_supervisor
+        nexus_core_interface
+        nexus_core_record
+        nexus_core_boot
+        nexus_core_crypto
+        nexus_core_platform
+        ${CMAKE_DL_LIBS})
+    target_compile_options(nexus_app_engine PRIVATE ${app_warnings})
+
+    add_library(application SHARED engine/engine_entry.cpp)
+    target_compile_definitions(application PRIVATE
+        NEXUS_APP_MODULE_EXPORTS
+        NEXUS_APP_VERSION_STR="2.0.0")
+    target_link_libraries(application PRIVATE nexus_app_engine)
+    target_compile_options(application PRIVATE ${app_warnings})
+    set_target_properties(application PROPERTIES
+        PREFIX ""
+        OUTPUT_NAME "application"
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+    add_executable(nexus-engine engine/engine_main.cpp)
+    target_link_libraries(nexus-engine PRIVATE nexus_app_engine)
+    target_compile_options(nexus-engine PRIVATE ${app_warnings})
+    set_target_properties(nexus-engine PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+
+    if(APPLE)
+        nexus_core_sign_program(application)
+        nexus_core_sign_program(nexus-engine)
+
+        add_executable(Nexus MACOSX_BUNDLE engine/macos_client_main.mm)
+        target_link_libraries(Nexus PRIVATE
+            nexus_app_engine
+            "-framework AppKit"
+            "-framework Cocoa"
+            "-framework IOSurface"
+            "-framework QuartzCore"
+            "-framework CoreGraphics"
+            "-framework Foundation")
+        target_compile_options(Nexus PRIVATE ${app_warnings})
+        set_target_properties(Nexus PROPERTIES
+            MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/engine/Info.plist.in"
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+            BUNDLE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+        add_dependencies(Nexus application)
+        add_custom_command(TARGET Nexus POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:application>"
+                "$<TARGET_BUNDLE_CONTENT_DIR:Nexus>/MacOS/application.dylib"
+            COMMENT "Staging application.dylib into Nexus.app/Contents/MacOS")
+        nexus_core_sign_program(Nexus)
+
+        if(NEXUS_APP_TESTS)
+            add_test(NAME macos_nexus_app_client_e2e
+                COMMAND $<TARGET_FILE:Nexus> --verify-client
+                    --dylib "$<TARGET_BUNDLE_CONTENT_DIR:Nexus>/MacOS/application.dylib"
+                    --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
+            set_tests_properties(macos_nexus_app_client_e2e PROPERTIES LABELS "e2e;functional" TIMEOUT 120)
+        endif()
+    endif()
+
+    if(NEXUS_APP_TESTS)
+        add_test(NAME nexus_engine_self_check
+            COMMAND $<TARGET_FILE:nexus-engine> self-check
+                --state-dir "${CMAKE_CURRENT_BINARY_DIR}/engine_self_check_state"
+                --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
+        set_tests_properties(nexus_engine_self_check PROPERTIES LABELS "unit;functional" TIMEOUT 90)
+    endif()
+endif()
 
 if(NEXUS_APP_TESTS)
     enable_testing()

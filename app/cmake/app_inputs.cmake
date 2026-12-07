@@ -107,7 +107,7 @@ function(app_add_inputs_check source_root)
             COMMAND ${CMAKE_COMMAND} -DSOURCE_ROOT=${source_root} -DPLATFORM=${app_platform}
                     -DFORMAT=${app_inputs_format} -DTOOL=${app_inputs_tool}
                     -DBINARY=$<TARGET_FILE:${binary_target}> -DSANITIZED=${sanitized}
-                    -P ${PROJECT_SOURCE_DIR}/cmake/app_inputs_check.cmake)
+                    -P ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/app_inputs_check.cmake)
     endforeach()
     add_custom_target(build_unit_app_inputs ALL
         ${commands}

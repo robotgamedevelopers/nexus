@@ -1,0 +1,256 @@
+// Nexus v2 Unified Engine Runtime (Layers A1-A13 + Game S1-S9 over Kernel L1-L9).
+// Hosts A1 Runtime, A2 Transactional Store, A3 PQ Vault, A4 AI Users, A5 Sandbox Wall
+// (macOS Seatbelt / Linux Landlock), A6 Jobs & Owned Ledger, A7 PQ MCP Broker,
+// A8 Native Drivers, A9 Durable Bus, A10 Server/Window Sync, A11 Window Shell & 240Hz
+// Renderer, A12 PQ Work Edges, and A13 Starlark + ui_kit + Game S1-S9.
+#pragma once
+
+#include "app/broker/mcp_server.h"
+#include "app/bus/bus.h"
+#include "app/drivers/sessions.h"
+#include "app/edges/edges.h"
+#include "app/jobs/jobs.h"
+#include "app/runtime/abi.h"
+#include "app/runtime/runtime.h"
+#include "app/starlark/starlark.h"
+#include "app/store/fs.h"
+#include "app/store/store.h"
+#include "app/sync/session_cursor.h"
+#include "app/sync/sync.h"
+#include "app/ui_kit/ui_reconciler.h"
+#include "app/users/users.h"
+#include "app/vault/include/nexus/vault/vault.h"
+#include "app/wall/wall.h"
+#include "app/window/window_shell.h"
+#include "core/held/held.h"
+#include "core/interface/interface.h"
+#include "core/link/link.h"
+#include "core/platform/platform.h"
+
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace nexus::app::engine {
+
+struct EngineConfig {
+    std::string state_dir;
+    std::string repo_root;
+    std::string server_guid = "0193a2b4-7c8d-7000-8000-000000000001";
+    std::string build_tag = "v2.0.0";
+    // Day-1 Cutover Bridge: keep nova-tools & nova-sprint bridged to host CLIs/services
+    // without forcing a live Postgres/Redis store migration, keeping 1.0.x rollback instant & lossless.
+    bool day1_bridge_nova_clis = true;
+    std::string nova_bin_dir;
+    std::uint32_t viewport_w = 1280;
+    std::uint32_t viewport_h = 720;
+    float scale = 1.0f;
+};
+
+// Durable A9 BusEngine StoreBackend persisted atomically inside A2 Store ("bus_state" kind).
+class A2StoreBusBackend final : public bus::StoreBackend {
+public:
+    explicit A2StoreBusBackend(store::Store& store) : store_(store) {}
+
+    [[nodiscard]] bus::Status load(bus::StoredState& out) override;
+    [[nodiscard]] bus::Status commit(std::uint64_t expected_version, const bus::StoredState& next) override;
+
+private:
+    store::Store& store_;
+};
+
+// Converts a reconciled ui_kit::UiNodeArena + UiReconciler into an A11 window::WidgetTree.
+[[nodiscard]] window::WidgetTree arena_to_widget_tree(
+    const ui_kit::UiNodeArena& arena,
+    const ui_kit::UiReconciler& reconciler);
+
+// Software rasterizer converting an A11 RenderedFrame (DrawCmd stream + 8x16 bitmap font)
+// into crisp RGBA8 pixels ready for Core Layer 8 IOSurface / SHM presentation.
+void rasterize_rendered_frame(
+    const window::RenderedFrame& frame,
+    std::uint32_t width_px,
+    std::uint32_t height_px,
+    std::vector<std::uint8_t>& out_rgba);
+
+// Unified Server-Side Engine (A1-A10, A12, A13 + Game S1-S9).
+class UnifiedServerEngine {
+public:
+    explicit UnifiedServerEngine(EngineConfig cfg);
+    ~UnifiedServerEngine();
+
+    UnifiedServerEngine(const UnifiedServerEngine&) = delete;
+    UnifiedServerEngine& operator=(const UnifiedServerEngine&) = delete;
+
+    [[nodiscard]] core::platform::Status open(bool is_restart_recovery = false);
+    void close();
+
+    [[nodiscard]] bool is_open() const noexcept { return open_; }
+    [[nodiscard]] const EngineConfig& config() const noexcept { return cfg_; }
+    [[nodiscard]] const wall::WallPlan& active_wall_plan() const noexcept { return wall_plan_; }
+    [[nodiscard]] std::size_t loaded_starlark_modules() const noexcept { return starlark_modules_; }
+    [[nodiscard]] std::size_t passed_starlark_tests() const noexcept { return starlark_tests_; }
+
+    store::Store& store() noexcept { return *store_; }
+    vault::VaultStore& vault() noexcept { return *vault_; }
+    bus::BusEngine& bus() noexcept { return *bus_; }
+    sync::SessionCursorEngine& cursor_engine() noexcept { return *cursor_; }
+    starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
+    broker::McpServer& broker() noexcept { return *broker_; }
+    jobs::OwnedLedger& owned_ledger() noexcept { return *owned_ledger_; }
+    drivers::DriverSessionManager& drivers() noexcept { return *drivers_; }
+
+    // Attaches or pumps an A10 ServerSync bound to a transport channel.
+    [[nodiscard]] core::platform::Status start_sync_channel(sync::ChannelTransport& transport);
+    void pump_sync();
+
+    // Dispatches unified Engine + A7 MCP + A13/Game S2/S4/S5/S7 JSON-RPC or verb calls.
+    // Supports standard MCP JSON-RPC 2.0 ("tools/list", "tools/call") as well as direct
+    // structured Engine/Game commands.
+    [[nodiscard]] std::string handle_rpc(const std::string& caller_ai, std::string_view request_json);
+
+    // Saves/restores A10 cursor & engine handover across live L7 swaps.
+    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
+    [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
+
+private:
+    bool dispatch_starlark_capability(
+        const std::string& cap,
+        const std::string& args_json,
+        std::string& out_json,
+        bool& handled);
+
+    EngineConfig cfg_;
+    bool open_ = false;
+    std::size_t starlark_modules_ = 0;
+    std::size_t starlark_tests_ = 0;
+
+    std::unique_ptr<store::Fs> fs_;
+    std::unique_ptr<store::Store> store_;
+    std::unique_ptr<vault::VaultStore> vault_;
+    vault::PqIdentity server_pq_id_;
+
+    wall::WallPlan wall_plan_;
+
+    std::unique_ptr<core::held::Manager> held_mgr_;
+    std::unique_ptr<jobs::Clock> jobs_clock_;
+    std::unique_ptr<jobs::MemoryAuditSink> jobs_audit_sink_;
+    std::unique_ptr<jobs::AuditLog> jobs_audit_;
+    std::unique_ptr<jobs::JobManager> job_mgr_;
+    std::unique_ptr<jobs::OwnedLedger> owned_ledger_;
+    std::unique_ptr<edges::GitEngine> git_engine_;
+    std::unique_ptr<edges::PlaysRunner> plays_runner_;
+
+    std::unique_ptr<drivers::MockProcessHost> driver_proc_host_;
+    std::unique_ptr<drivers::DriverSessionManager> drivers_;
+
+    std::unique_ptr<A2StoreBusBackend> bus_backend_;
+    std::unique_ptr<bus::ManualClock> bus_clock_;
+    std::unique_ptr<bus::BuiltinSecretScanner> bus_scanner_;
+    std::unique_ptr<bus::WakeSink> bus_wake_sink_;
+    std::unique_ptr<bus::BusEngine> bus_;
+
+    std::unique_ptr<sync::SessionCursorEngine> cursor_;
+    std::unique_ptr<sync::ServerSync> server_sync_;
+
+    std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
+    std::unique_ptr<starlark::StarlarkHost> starlark_;
+    std::unique_ptr<broker::McpServer> broker_;
+
+    mutable std::mutex game_mu_;
+    std::map<std::string, std::string> active_reserves_;
+    std::int64_t game_now_ms_ = 1796000000000LL;
+};
+
+// Unified Window-Side Engine (A10 WindowSync + A13/ui_kit + S1/S3/S9 Views + A11 WindowShell).
+class UnifiedWindowEngine {
+public:
+    explicit UnifiedWindowEngine(EngineConfig cfg);
+    ~UnifiedWindowEngine();
+
+    UnifiedWindowEngine(const UnifiedWindowEngine&) = delete;
+    UnifiedWindowEngine& operator=(const UnifiedWindowEngine&) = delete;
+
+    [[nodiscard]] core::platform::Status open(sync::ChannelTransport* sync_transport = nullptr);
+
+    window::WindowShell& shell() noexcept { return shell_; }
+    const window::WindowShell& shell() const noexcept { return shell_; }
+    sync::WindowSync* window_sync() noexcept { return win_sync_.get(); }
+
+    // Feeds replicated store records directly into Starlark view evaluation & renders RGBA frame.
+    [[nodiscard]] core::platform::Status render_surface_rgba(
+        const std::string& surface_module,
+        const std::string& surface_fn,
+        const std::string& ctx_json,
+        std::uint64_t frame_seq,
+        std::uint32_t width_px,
+        std::uint32_t height_px,
+        std::vector<std::uint8_t>& out_rgba);
+
+    [[nodiscard]] core::platform::Status save_handover(std::vector<std::uint8_t>& out) const;
+    [[nodiscard]] core::platform::Status restore_handover(const std::vector<std::uint8_t>& data);
+
+private:
+    bool dispatch_view_capability(
+        const std::string& cap,
+        const std::string& args_json,
+        std::string& out_json,
+        bool& handled);
+
+    EngineConfig cfg_;
+    bool open_ = false;
+    window::WindowShell shell_;
+    std::unique_ptr<sync::WindowSync> win_sync_;
+    std::unique_ptr<starlark::CapabilityHost> starlark_caps_;
+    std::unique_ptr<starlark::StarlarkHost> starlark_;
+    std::unique_ptr<ui_kit::UiPanelRuntime> panel_rt_;
+};
+
+// Runs UnifiedServerEngine or UnifiedWindowEngine over a Core Layer 6 IPC socket/pipe handle.
+[[nodiscard]] const NexusAppManifest* unified_engine_manifest() noexcept;
+
+[[nodiscard]] int run_unified_l6_side(
+    core::interface::Side side,
+    NexusAppRunOptions* options,
+    const EngineConfig& cfg);
+
+// Runs UnifiedServerEngine over a real Core Layer 4 SSP (AES-256-OCB3 UDP) server socket.
+// Prints `NEXUS_SSP_CONNECT <port> <key_b64>` to stdout (and optional ready_file) when bound,
+// then serves `"nexus.mcp"` and `"nexus.sync"` channels until `"nexus.control"` sends `"shutdown"`
+// or `max_ms` elapses.
+[[nodiscard]] int run_ssp_server_loop(
+    UnifiedServerEngine& engine,
+    const std::string& bind_host,
+    std::uint16_t bind_port,
+    const std::vector<std::uint8_t>& key,
+    const std::string& ready_file,
+    std::int64_t max_ms);
+
+// Connects from a client (e.g. macOS mini-m5) to a remote UnifiedServerEngine (e.g. Linux vision)
+// over real Core Layer 4 SSP UDP, executes an RPC sequence over `"nexus.mcp"`, syncs A2 Store
+// state over `"nexus.sync"` into UnifiedWindowEngine, and renders the synced Sprint & Fleet UI
+// into a real Core Layer 8 Presenter (IOSurface on macOS, SHM on Linux).
+struct SspClientReport {
+    bool connected = false;
+    bool policy_ok = false;
+    bool sprint_landed = false;
+    bool sync_replicated = false;
+    bool iosurface_or_shm_presented = false;
+    std::uint32_t rendered_w = 0;
+    std::uint32_t rendered_h = 0;
+    std::size_t non_bg_pixels = 0;
+    std::string server_reply_summary;
+    std::string window_backend;
+};
+
+[[nodiscard]] core::platform::Status run_ssp_client_e2e(
+    const EngineConfig& client_cfg,
+    const std::string& server_host,
+    std::uint16_t server_port,
+    const std::vector<std::uint8_t>& key,
+    bool send_shutdown,
+    SspClientReport& out_report);
+
+}  // namespace nexus::app::engine

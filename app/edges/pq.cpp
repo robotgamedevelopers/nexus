@@ -289,7 +289,7 @@ Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& pri
         char buf[2048];
         std::size_t got = 0;
         while (core::platform::read_some(*handles[idx], buf, sizeof buf, got).ok() && got > 0) {
-            jobs.append_log(rec.id, std::string(buf, got));
+            (void)jobs.append_log(rec.id, std::string(buf, got));
         }
     }
 

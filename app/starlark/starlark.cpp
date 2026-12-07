@@ -330,6 +330,11 @@ void CapabilityHost::set_trace_sink(std::function<void(const TraceRecord&)> sink
     trace_sink_ = std::move(sink);
 }
 
+void CapabilityHost::set_custom_dispatcher(CustomDispatcher dispatcher) {
+    std::lock_guard<std::mutex> lock(mu_);
+    custom_dispatcher_ = std::move(dispatcher);
+}
+
 bool CapabilityHost::validate_key_locked(const std::string& key, std::string& err) const {
     if (key.empty() || key.size() > 256) {
         err = "store key must be 1..256 bytes";
@@ -375,6 +380,23 @@ bool CapabilityHost::dispatch(
     std::function<void(const TraceRecord&)> sink_copy;
     TraceRecord emitted{};
     bool emit_sink = false;
+
+    CustomDispatcher custom_copy;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!dry_run_) {
+            custom_copy = custom_dispatcher_;
+        }
+    }
+    if (custom_copy) {
+        bool handled = false;
+        const bool ok = custom_copy(capability, args_json, out, handled);
+        if (handled) {
+            std::lock_guard<std::mutex> lock(mu_);
+            record_audit_locked(capability, ok, ok ? "engine" : out);
+            return ok;
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -777,6 +799,55 @@ ReloadResult StarlarkHost::load_modules(
     out.test_count = res.test_count;
     out.compile_duration_us = elapsed_us;
     return out;
+}
+
+ReloadResult StarlarkHost::load_game_tree(
+    const std::string& repo_root,
+    std::optional<EvalLimits> compile_limits) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path game_dir = fs::path(repo_root) / "game";
+    if (!fs::exists(game_dir, ec) || !fs::is_directory(game_dir, ec)) {
+        ReloadResult rep{};
+        rep.ok = false;
+        rep.generation = live_generation();
+        rep.error = "game directory does not exist: " + game_dir.string();
+        return rep;
+    }
+
+    static const char* kSubdirs[] = {"prelude", "policy", "tools", "fleet", "sprint", "views"};
+    std::vector<fs::path> star_files;
+    for (const char* sub : kSubdirs) {
+        const fs::path d = game_dir / sub;
+        if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
+        for (const auto& entry : fs::directory_iterator(d, ec)) {
+            if (ec) break;
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".star") {
+                star_files.push_back(entry.path());
+            }
+        }
+    }
+    std::sort(star_files.begin(), star_files.end());
+
+    std::vector<ModuleSource> modules;
+    modules.reserve(star_files.size());
+    for (const auto& p : star_files) {
+        std::ifstream ifs(p, std::ios::binary);
+        if (!ifs) {
+            ReloadResult rep{};
+            rep.ok = false;
+            rep.generation = live_generation();
+            rep.error = "failed to read Starlark file: " + p.string();
+            return rep;
+        }
+        std::string content(
+            (std::istreambuf_iterator<char>(ifs)),
+            std::istreambuf_iterator<char>());
+        const fs::path rel = fs::relative(p, fs::path(repo_root), ec);
+        modules.push_back(ModuleSource{rel.generic_string(), std::move(content)});
+    }
+    EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+    return load_modules(modules, eff);
 }
 
 ReloadResult StarlarkHost::load_from_directory(
