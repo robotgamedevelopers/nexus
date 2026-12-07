@@ -452,6 +452,7 @@ SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind ho
     fx.opts.v1.v1_client_dir = cli;
     fx.opts.v1.now_ms = 1'796'600'000'000ull;
     fx.opts.v2_root_dir = root + "/v2-root";
+    fx.opts.allow_dry_run_controller = true;
     return fx;
 }
 
@@ -908,6 +909,16 @@ void run_functional_rehearsal_for_host(HostKind host) {
         scfg.systemctl_executable = mock_bin;
         scfg.launchd_domain = "gui/501";
         PosixSubprocessServiceController sub_ctrl(scfg);
+        sub_fx.opts.allow_dry_run_controller = false;
+        {
+            DryRunServiceController bad_dry;
+            HandoverOptions bad_opts = sub_fx.opts;
+            bad_opts.service_controller = &bad_dry;
+            HandoverEngine guard_eng;
+            const HandoverReport guard_rep = guard_eng.execute_cutover(
+                bad_opts, [](const std::string&, std::string&) { return true; });
+            CHECK(!guard_rep.status.ok() && guard_rep.status.code == StatusCode::Refused);
+        }
         sub_fx.opts.service_controller = &sub_ctrl;
 
         // 8a: Activation fails -> unit file bytes restored to v1 AND restore_v1 executed!

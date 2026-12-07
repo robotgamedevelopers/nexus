@@ -176,6 +176,7 @@ struct HandoverOptions {
     bool v1_bootable_on_rollback = true;
     TraceBug trace_bug = TraceBug::None;
     ServiceController* service_controller = nullptr;
+    bool allow_dry_run_controller = false;
 };
 
 class HandoverObserver {

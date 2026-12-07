@@ -3,6 +3,7 @@
 #include "app/runtime/loader.h"
 
 #include <cstdio>
+#include <filesystem>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -57,6 +58,7 @@ int main(int argc, char** argv) {
     std::intptr_t conn_fd = nexus::core::platform::invalid_handle;
     bool expect_handover = false;
     bool send_shutdown = false;
+    bool ephemeral_state = false;
     bool cutover_dry_run = false;
     bool cutover_rollback = false;
     std::string home_dir;
@@ -89,6 +91,7 @@ int main(int argc, char** argv) {
         else if (arg == "--expected-held") expected_held = static_cast<std::uint32_t>(std::strtoul(next_val().c_str(), nullptr, 10));
         else if (arg == "--heartbeat-timeout-ms") hb_timeout_ms = std::strtoull(next_val().c_str(), nullptr, 10);
         else if (arg == "--shutdown") send_shutdown = true;
+        else if (arg == "--ephemeral-state") ephemeral_state = true;
         else if (arg == "--dry-run") cutover_dry_run = true;
         else if (arg == "--rollback") cutover_rollback = true;
         else if (arg == "--home-dir") home_dir = next_val();
@@ -106,6 +109,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine self-check: --state-dir required\n");
             return 2;
         }
+        std::error_code ec_clean;
+        if (ephemeral_state) std::filesystem::remove_all(cfg.state_dir, ec_clean);
         UnifiedServerEngine eng(cfg);
         if (const auto st = eng.open(false); !st.ok()) {
             std::fprintf(stderr, "nexus-engine self-check failed: %s\n", st.what.c_str());

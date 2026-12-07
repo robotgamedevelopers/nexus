@@ -108,6 +108,7 @@ void seed_minimal_v1(const std::string& root, HandoverOptions& opts) {
     opts.v1.v1_client_dir = cli;
     opts.v1.server_service_unit_path = root + "/svc/nexus-server.service";
     opts.v2_root_dir = root + "/v2";
+    opts.allow_dry_run_controller = true;
 }
 
 } // namespace

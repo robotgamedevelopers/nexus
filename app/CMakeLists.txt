@@ -232,7 +232,7 @@ if(NEXUS_UNIFIED_ENGINE)
 
     if(NEXUS_APP_TESTS)
         add_test(NAME nexus_engine_self_check
-            COMMAND $<TARGET_FILE:nexus-engine> self-check
+            COMMAND $<TARGET_FILE:nexus-engine> self-check --ephemeral-state
                 --state-dir "${CMAKE_CURRENT_BINARY_DIR}/engine_self_check_state"
                 --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
         set_tests_properties(nexus_engine_self_check PROPERTIES LABELS "unit;functional" TIMEOUT 90)

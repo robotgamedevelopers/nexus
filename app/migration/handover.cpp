@@ -1264,8 +1264,8 @@ Status HandoverEngine::perform_rollback_internal(const HandoverOptions& opts,
                                                  std::string_view reason,
                                                  std::vector<std::string>& service_actions,
                                                  std::string& rescue_banner_out) {
-    DryRunServiceController default_ctrl;
-    ServiceController& ctrl = opts.service_controller ? *opts.service_controller : default_ctrl;
+    DryRunServiceController dry_ctrl; PosixSubprocessServiceController live_ctrl;
+    ServiceController& ctrl = opts.service_controller ? *opts.service_controller : (opts.allow_dry_run_controller ? static_cast<ServiceController&>(dry_ctrl) : static_cast<ServiceController&>(live_ctrl));
 
     v2_fenced_ = true;
     l3_last_good_ = "v1";
@@ -1346,6 +1346,7 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         rep.v2_fenced = v2_fenced_;
     };
 
+    if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) { rep.status = Status::Refused("live cutover refuses DryRunServiceController unless allow_dry_run_controller is set"); fill_rep(); return rep; }
     v1_bootable_ = opts.v1_bootable_on_rollback;
     Status qst = acquire_quiesce_locks(opts.v1);
     if (!qst.ok()) { rep.status = qst; fill_rep(); return rep; }
@@ -1541,8 +1542,8 @@ HandoverReport HandoverEngine::execute_cutover(const HandoverOptions& opts,
         return abort_concurrent(std::move(post_chk));
 
     // Only now swap launchd/systemd unit files + activate via ServiceController + commit L3 probation!
-    DryRunServiceController default_ctrl;
-    ServiceController& ctrl = opts.service_controller ? *opts.service_controller : default_ctrl;
+    DryRunServiceController dry_ctrl; PosixSubprocessServiceController live_ctrl;
+    ServiceController& ctrl = opts.service_controller ? *opts.service_controller : (opts.allow_dry_run_controller ? static_cast<ServiceController&>(dry_ctrl) : static_cast<ServiceController&>(live_ctrl));
 
     v2_health_ = "pass";
     service_owner_ = ServiceOwner::V2Staged;
@@ -1633,6 +1634,7 @@ HandoverReport HandoverEngine::recover_interrupted(const HandoverOptions& opts) 
 }
 
 Status HandoverEngine::rollback_to_v1(const HandoverOptions& opts, std::string_view reason) {
+    if (!opts.allow_dry_run_controller && dynamic_cast<DryRunServiceController*>(opts.service_controller) != nullptr) return Status::Refused("live rollback refuses DryRunServiceController unless allow_dry_run_controller is set");
     std::vector<std::string> actions;
     std::string banner;
     v1_bootable_ = opts.v1_bootable_on_rollback;
