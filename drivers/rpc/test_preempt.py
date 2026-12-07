@@ -37,7 +37,13 @@ class PreemptTools(unittest.IsolatedAsyncioTestCase):
         calls = []
 
         class Rpc:
+            saw_background = False
+
             async def event(self):
+                if not self.saw_background:
+                    self.saw_background = True
+                    return "item/completed", {"sessionId": turn.sid, "item": {
+                        "turnId": "background", "kind": "agentMessage", "text": "Background result"}}
                 tid = "person" if any(kind == "turn/start" for kind, _ in calls) else "background"
                 return "turn/completed", {"sessionId": turn.sid, "turnId": tid, "terminal": "completed"}
 
@@ -50,9 +56,10 @@ class PreemptTools(unittest.IsolatedAsyncioTestCase):
                 calls.append((params["expectedTurnId"], params["input"][0]["text"]))
                 turn.steer_answer(1, True)
 
-        with mock.patch.object(driver, "emit"):
+        with mock.patch.object(driver, "emit") as emitted:
             turn.take_steer(1, "correction: high", person=True)
             await asyncio.wait_for(backends.muse_prompt(Rpc(), turn), 2)
+        emitted.assert_any_call("text", turn=1, delta="Background result", beforePrompt=True)
         self.assertEqual(calls, [("turn/start", "medium"), ("person", "correction: high")])
 
     async def test_person_steer_preempts_project_shell_and_peer_steer_does_not(self):

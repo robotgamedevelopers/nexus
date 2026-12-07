@@ -261,7 +261,7 @@ private:
     std::size_t next_ = 1;
     std::size_t exits_ = 0;
     std::uint32_t agents_ = 0;
-    std::string join_;
+    std::string join_ = "\n\n";
     bool fired_ = false;
     bool steered_ = false;
     bool keptAgents_ = false;

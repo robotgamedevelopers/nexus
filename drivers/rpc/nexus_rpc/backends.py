@@ -2153,6 +2153,7 @@ async def acp_prompt(rpc, turn):
     own = turn.adopt
     turn.adopt = None
     rpc.interrupt = {"method": "session/cancel", "params": {"sessionId": sid}}
+    turn.before_prompt = bool(own and not turn.wake)
     while own:
         method, params = await rpc.event()
         update(method, params)
@@ -2162,6 +2163,7 @@ async def acp_prompt(rpc, turn):
             update.end_step()
             acp_usage(turn, u.get("usage"), replace_live=True)
             break
+    turn.before_prompt = False
     if turn.wake and own:
         return
     if (turn.model, turn.effort) != (turn.session_model, turn.session_effort):
@@ -2427,7 +2429,11 @@ async def muse_prompt(rpc, turn):
     if own:
         rpc.interrupt = {"id": -1, "method": "turn/interrupt",
                          "params": {"commandId": uuid7(), "sessionId": sid, "turnId": own}}
-        await muse_turn(rpc, turn, own, steer=turn.wake)
+        turn.before_prompt = not turn.wake
+        try:
+            await muse_turn(rpc, turn, own, steer=turn.wake)
+        finally:
+            turn.before_prompt = False
     if turn.wake:
         return
     prompt, images = with_images(turn, True)

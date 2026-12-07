@@ -3997,6 +3997,13 @@ void testComingBack() {
 
 void testSteerPlace() {
     {
+        Supervisor s = steered();
+        const Output background = s.message(Text{1, "previous", true}, kStart + 2);
+        CHECK(background.effects.size() == 1 && background.effects[0].deliveryStatus);
+        CHECK(s.message(TextEnd{1}, kStart + 3).effects.front().text == "previous");
+        CHECK(s.message(Text{1, "current"}, kStart + 4).effects.empty());
+    }
+    {
         Supervisor s = steered({"steer", "settled"});
         s.queued("low", kStart + 2);
         s.queued("high", kStart + 3);

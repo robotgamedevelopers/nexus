@@ -103,6 +103,7 @@ std::vector<DriverMessage> driverMessages() {
         AskSecret{1, "work", "oauth-token", "the login expired"},
         AskSecret{kMaxInteger, "caf\xc3\xa9", "oauth-token", "\"quoted\" \\ \xe2\x9c\x93"},
         AskSecret{2, "a", "b", ""},
+        Text{2, "Earlier background reply", true},
     };
     for (const std::string& t : kTexts)
         all.push_back(Text{2, t});

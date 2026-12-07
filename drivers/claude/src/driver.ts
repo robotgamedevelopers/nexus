@@ -2317,7 +2317,7 @@ export class Driver {
                 n--;
             }
             t.textOpen = true;
-            this.write({ kind: 'text', turn: t.turn, delta: whole(s.slice(0, n)) });
+            this.write({ kind: 'text', turn: t.turn, delta: whole(s.slice(0, n)), ...(t.own === 'first' ? { beforePrompt: true } : {}) });
             s = s.slice(n);
         }
         return wrote;
@@ -2328,7 +2328,7 @@ export class Driver {
             const held = t.held;
             t.held = '';
             t.textOpen = true;
-            this.write({ kind: 'text', turn: t.turn, delta: whole(held) });
+            this.write({ kind: 'text', turn: t.turn, delta: whole(held), ...(t.own === 'first' ? { beforePrompt: true } : {}) });
         }
         if (t.textOpen) {
             t.textOpen = false;
@@ -2348,11 +2348,11 @@ export class Driver {
         this.recordResultMeter(r);
         if (t.own === 'first' && !t.stopping) {
             // Claude's own turn ended inside a send that crossed the wake: now that send's prompt.
+            this.closeText(t);
             delete t.own;
             delete t.failure;
             delete t.rejectedLimit;
             delete t.rejectedResetsAt;
-            this.closeText(t);
             t.pushed = false;
             t.taken = false;
             t.streamed = new Set();

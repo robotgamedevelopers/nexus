@@ -232,8 +232,8 @@ void test('wake: a send that crosses the wake carries Claude\'s own turn first, 
     await settle();
     assert.deepEqual(host.take().filter((m) => m.kind !== 'text-end'), [
         { kind: 'busy', busy: false },
-        { kind: 'text', turn: 2, delta: 'Here is ' },
-        { kind: 'text', turn: 2, delta: 'what it found.' },
+        { kind: 'text', turn: 2, delta: 'Here is ', beforePrompt: true },
+        { kind: 'text', turn: 2, delta: 'what it found.', beforePrompt: true },
         { kind: 'text', turn: 2, delta: 'Now this.' },
         { kind: 'done', turn: 2, outcome: 'ok', session_cost_usd: 0.01,
             usage: { input_tokens: 100, output_tokens: 20, cache_read_tokens: 5, cache_write_tokens: 0 } },

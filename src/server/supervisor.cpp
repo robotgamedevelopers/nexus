@@ -1366,15 +1366,19 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         });
         // A terminal reply can reach Nexus after the person sent a correction but before
         // the harness took it. Record the receipt before streaming that text to any window.
-        if (hasNonSpace && !deliveryStatusShown_ &&
-                (personWaitsForNextTurn_ || !queue_.empty() ||
-                 std::any_of(written_.rbegin(), written_.rend(), [this](const Written& w) {
-                     return !peerWritten_.contains(w.id) && !taken(w.id);
-                 }))) {
-            flush(true);
-            effect(Effect::What::Notice, "Reply started before delivery of your latest message was confirmed.", open);
-            out_.effects.back().deliveryStatus = true;
-            deliveryStatusShown_ = true;
+        if (hasNonSpace && !deliveryStatusShown_) {
+            const auto lastPerson = std::find_if(written_.rbegin(), written_.rend(), [this](const Written& w) {
+                return !peerWritten_.contains(w.id);
+            });
+            if (t->beforePrompt || personWaitsForNextTurn_ || !queue_.empty() ||
+                    (lastPerson != written_.rend() && !taken(lastPerson->id))) {
+                flush(true);
+                effect(Effect::What::Notice, t->beforePrompt
+                    ? "Reply from background work that began before your message."
+                    : "This reply arrived while your latest message was still awaiting confirmation.", open);
+                out_.effects.back().deliveryStatus = true;
+                deliveryStatusShown_ = true;
+            }
         }
         if (hasNonSpace && !turnErrored_) {
             markTurnAnswered();
