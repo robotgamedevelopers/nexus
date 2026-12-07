@@ -126,8 +126,8 @@ rulings on its width and edge (R073) treat it as unboxed text, and R040's dark r
   `user_message_chunk`, and `steered_end` on Antigravity) close open assistant text blocks via `text-end` so consecutive
   model steps never concatenate across a period without whitespace, while Antigravity sub-agent `<subagentId>:<callId>`
   tool calls never split mid-sentence parent streaming and each new Antigravity step re-arms quota prefix buffering
-  (R255). In hide mode, AI text after AI text with only hidden entries between stands
-  as a continuation: top margin −(`entry_gap` − `line_pitch`), reading as one reply with a paragraph's gap.
+  (R255). In **both** modes (hide mode on and off), AI text after AI text with nothing shown between (directly adjacent, separated only by tools hidden in both modes by `hidden_tool_prefixes` or `!show_tools`, or separated by entries hide mode omits) — as well as live growing AI text immediately after a visible AI item — stands
+  as a continuation (`Part::ContinuedReply`, `kItemContinuesReply`): top margin −(`entry_gap` − `line_pitch`), reading as one reply with a paragraph's gap (`ui_style.line_pitch`) so toggling Command-H never shuffles adjacent AI blocks when nothing visible changes (R258).
 - **Edges.** An empty reply is an empty block with the entry gap around it (Not determined: whether the server ever
   stores one). A word longer than a line breaks inside itself. Nothing scrolls sideways; there is no minimum width.
 
@@ -225,8 +225,8 @@ out-of-credits bubble and restoring the pulsing blue Knight Rider bar — immedi
 (`Text`, `Tool`, or `ChildAgents`), as well as on `Done(Ok)`, so long turns held open by background subagents never
 leave a stale "Out of credits" card on screen while the AI works (R247, refining R102, R103, R156). Caption geometry, left
 edge, outline `credits_outline_width`; lines in `ui_colors.credits_ink`: `ui_text.credits_out` (Strong), the account's
-email else its name (Body), `ui_text.credits_resets_at` in local time with the `clock` names (Body). No state cursor
-draws while out or before a check turn emits live progress (part 06). On Antigravity ACP (`agy acp`), launching
+email else its name (Body), `ui_text.credits_resets_at` in local time with the `clock` names (Body). At rest while out (`Idle`), no state cursor
+draws (`None`); as soon as the person sends a prompt (`view->outgoing` Frame 1 `Busy`) or a turn tries to run (`Busy`/`Working`), `sync::showsOutOfCredits` and `Hub::refresh` suppress the bubble (`view.credits.out == false`) while the blue working strip pulses (keeping `Hub::rawCredits` friend presence and ethical `Supervisor::creditsHeld` / `waitUntil_` holds intact), returning the bubble immediately if the turn hits the usage limit again. Whenever any session on the account answers without error (`out.answeredOn`) or a usage lookup reports `CreditVerdict::Available`, `Credits::available`, `Supervisor::creditsAvailable`, `Drivers::accountCreditsAvailable`, and `Hub::clearAccountCredits` clear the bubble, `creditsHold_`, and `<dir>/credits` (`CreditsBook`) across every sibling session using that account (R257; part 06). On Antigravity ACP (`agy acp`), launching
 with `userSettings.useAiCredits = true` seeded in `<home>/.gemini/config/config.json` enables Google One AI overage
 credits (`beyond = true` only when spendable credit balance meets `minimumCreditAmountForUsage` / `minimumUsableCreditAmount`,
 filtering dust balances), and `Hub::usageLooked` returns `CreditVerdict::Available` for `antigravity` alongside `codex`
@@ -510,7 +510,7 @@ never draws) except the AI's text that ends a peer turn with a question (its las
 full-width question mark, fixed), shown once the turn is over; until that is known, nothing after it is laid out.
 
 **On toggle** each scrolled-up AI tab keeps the entry at its top, as far into it (if now hidden, the first shown entry
-after it); at the end it stays at the end. No flicker; the find count is recounted.
+after it); at the end it stays at the end. Unmeasured single-entry non-tool item heights in `itemsOf()` are backfilled from heights measured later in the other mode (adjusting for `kItemContinuesReply` gap differences when column widths match within `1 px`), and live `transcriptStyle` changes clear `view.hiddenItems` alongside `view.items`, guaranteeing `0.00 px` vertical or horizontal movement across Command-H toggles when nothing visible comes or goes (R258). No flicker; the find count is recounted.
 
 ## 4.7 Find: what matches
 

@@ -58,11 +58,11 @@ Example: hide mode (see 4.6).
 
 A solid grey cell under an AI tab's last text means one thing: the AI is stopped and waiting for the person (R032).
 Light blue is at work, up to two thirds of the row width matching AI reply text (`66.666667%`) with a grey `+N` overflow pill when clipped (R245, R246, refining R092); steady red is broken (R033); a hollow grey outline is a lost
-link (R032, R034). Out of credits shows no cursor while out or checking; the red bubble is the status (R103) and clears immediately back to pulsing blue as soon as a non-errored turn produces live progress (`Text`, `Tool`, or `ChildAgents`, R247). Nothing pressed shows grey ahead
+link (R032, R034). Out of credits shows no cursor at rest (`None`); as soon as the person sends a prompt (Frame 1 ahead of the server) or a turn tries to run (`Busy`/`Working`), the red bubble hides and the pulsing blue working strip returns immediately (`TryingIsBlue`), returning to the bubble if the turn reaches the usage limit again, while an answered turn or `Available` usage lookup clears out-of-credits state across every sibling session on that account (R103, R247, R257). Nothing pressed shows grey ahead
 of the server. A session's light in a menu follows the same scheme (R035).
 
-Build this: the session menu's light is light blue while the harness waits on tools, a hollow outline when the link is
-lost, the state cursor's own stopped grey when stopped, and absent while out of credits or in a credits check.
+Build this: the session menu's light is light blue while the harness waits on tools or tries to run, a hollow outline when the link is
+lost, the state cursor's own stopped grey when stopped, and absent while idle out of credits (`CursorState::CreditsCheck` retired in v1.0.43, R257).
 
 Example: the state cursor's states (part 06).
 
@@ -242,7 +242,7 @@ being the account picker (R122), takes the cards' fill, its email in the AI's li
 | `prompt_style.caret_ink` | Person: caret, held outline, modal outline, goal outline | 05 |
 | `transcript_style.person_ink` | Person: text in their sent bubble | 04 |
 | `prompt_style.fill` | Stopped: the idle cell and every stopped light; the lost outline's stroke | 05 |
-| `ui_style.cursor_down_*`; `ui_colors.credits_*` | Broken: the red cursor (and its breathing in a credits check); the out-of-credits bubble | 06, 03 |
+| `ui_style.cursor_down_*`; `ui_colors.credits_*` | Broken: the red cursor; the out-of-credits bubble | 06, 03 |
 | `ui_colors.background`, `.control_*`, `.clock_ink`, `.connecting_ink`, `.table_highlight_ink`; `transcript_style.panel_fill`, `.fill`, `.ink`, `.notice_ink`, `.status_ink`, `.code_fill`; `message_card.fill`, `.ink`; `tab_style.fill` | Neutral | 03, 04, 07 |
 | `ui_colors.find_match`, `.find_current` | Outside the scheme: find matches | 03 |
 | `ui_style.cursor_working_*`, `cursor_lost_*` | Session menu lights in v1.0.35 (orange working, solid grey lost); unused once 0.2.4's target aligns them with the state cursor | 06 |

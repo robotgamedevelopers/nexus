@@ -150,7 +150,7 @@ keys and trackpad still scroll it.
 - **Each AI keeps its place** across tab switches: at the end (or never shown) comes back at the end, following;
   scrolled up comes back at the same offset from the top.
 - **Hide mode keeps the reader's place** (Command-H, part 10): each scrolled-up transcript stands again on the entry
-  at its top, as far into it; if that entry is now hidden, on the next shown one; with none, at the end.
+  at its top, as far into it; if that entry is now hidden, on the next shown one; with none, at the end. Single-entry non-tool item heights unmeasured in one mode are backfilled from heights measured in the other mode (adjusting for `kItemContinuesReply` gap differences when width matches within `1 px`) and `view.hiddenItems` clears with `view.items` on live `transcriptStyle` changes, keeping `0.00 px` movement across Command-H toggles when nothing visible changes (R258).
 - **Keys** (`transcript_scroll_keys`, part 10; R167; only on an AI tab with the prompt open; an open account picker's
   keys win): page up/down move `scroll_page_fraction` of the visible height (vanilla 0.9 keeps a tenth in sight),
   clamped; top and bottom go to the oldest and newest entry. All at once.

@@ -361,17 +361,17 @@ Line numbers are v1.0.35 (tag v1.0.35, commit ac4191e3) throughout. Every value 
 | 5.4 | per-session slash command history recall (PromptCommands) | src/prompt_history.h:49-107 |
 | 6.2 | glow room factor | src/view.cpp:5803 |
 | 6.2 | red cell placed by cursor_gap, not on the state row | src/view.cpp:495-501 |
-| 6.3 | look of each state (credits check draws none) | src/cursor.cpp:5-17 |
+| 6.3 | look of each state (`CreditsCheck` retired in v1.0.43; trying pulses blue, idle out draws none, R257) | src/cursor.cpp:5-17; 7bbd9d29 |
 | 6.3 | Lost outline stroke | src/cursor.h:36 |
 | 6.3 | link quiet time (kQuietMs) | src/sync/client.h:29 |
-| 6.3 | credits-check dim lightness offset | src/view.cpp:772 |
-| 6.3 | credits-check dim chroma offset | src/view.cpp:773 |
+| 6.3 | credits-check dim lightness/chroma offsets (retired in v1.0.43 alongside `CreditsCheck`) | 7bbd9d29 |
 | 6.3 | pressed look (Busy over the server's idle) | src/frame_host.cpp:1194-1213 |
 | 6.4 | ease shape (half cosine) | src/scanner_glow.h:51 |
 | 6.4 | scanner_share_percent 66.666667 (`2/3` cap + `+N` CaptionBubble overflow pill, R246) | policy/rules/config.json; src/view.cpp |
 | 6.4 | kMaxChildAgents = 4096 (`kMaxActiveAgents = 4097` ceiling on Knight Rider & A10 sync) | app/sync/session_cursor.h; app/window/transcript.h; game/views/ui_dsl.star |
 | 5.8 | PARENT_TOOL_HOLD_MAX_SECONDS = 120.0 s (Antigravity parent tool steer hold bound, R252) | drivers/rpc/nexus_rpc/driver.py |
 | 10.15 | Muse `subagent_spawn` agent pins (`general-purpose`/`spark`: `muse-spark-1.3` `medium`; `wonder`: `muse-wonder-1.0` `high`, R256) | drivers/rpc/nexus_rpc/muse_account.py |
+| 6.4 / 10.15 | Muse root `agents.execution_capacity = 64` (settled pre-resume via `settle_session_subagents`, `re-f1cfac82`, R259) | drivers/rpc/nexus_rpc/muse_account.py |
 | 6.4 | head shape (Gaussian) | src/scanner_glow.h:112-115 |
 | 6.4 | afterglow step | src/scanner_glow.h:119 |
 | 6.4 | afterglow horizon | src/scanner_glow.h:121 |
