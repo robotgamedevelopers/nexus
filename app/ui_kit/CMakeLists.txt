@@ -37,6 +37,7 @@ endif()
 add_library(nexus_ui_kit STATIC
     ui_arena.cpp
     ui_reconciler.cpp
+    ui_panel_runtime.cpp
     ui_test_harness.cpp
 )
 target_include_directories(nexus_ui_kit PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

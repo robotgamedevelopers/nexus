@@ -259,15 +259,64 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 endif()
 
 # The core executable (production daemon `core run <root> <id>` + boot & recovery CLI subcommands).
+set(nexus_core_exe_libs nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue)
 add_executable(nexus_core supervisor/cli_main.cpp)
 set_target_properties(nexus_core PROPERTIES OUTPUT_NAME core)
-target_link_libraries(nexus_core PRIVATE nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue)
+target_link_libraries(nexus_core PRIVATE ${nexus_core_exe_libs})
 target_compile_options(nexus_core PRIVATE ${core_warnings})
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     nexus_core_sign_program(nexus_core)
 endif()
+add_custom_command(TARGET nexus_core POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:nexus_core>" "$<TARGET_FILE_DIR:nexus_core>/nexus-core${CMAKE_EXECUTABLE_SUFFIX}"
+    VERBATIM)
 if(NOT NEXUS_CORE_FUZZ)
     core_add_inputs_check(nexus_core)
+endif()
+
+# macOS single-bundle `Nexus.app` (`Contents/MacOS/Nexus` = pure core linking zero Prax + `Contents/Info.plist` + `nexus.icns`).
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(nexus_app_icon "${CMAKE_CURRENT_SOURCE_DIR}/cmake/nexus.icns")
+    set_source_files_properties("${nexus_app_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    add_executable(nexus_app MACOSX_BUNDLE supervisor/cli_main.cpp "${nexus_app_icon}")
+    set_target_properties(nexus_app PROPERTIES
+        OUTPUT_NAME "Nexus"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in"
+        MACOSX_BUNDLE_EXECUTABLE_NAME "Nexus"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "${NEXUS_SIGN_ID}"
+        MACOSX_BUNDLE_BUNDLE_NAME "Nexus"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "2.0.0"
+        MACOSX_BUNDLE_BUNDLE_VERSION "2.0.0")
+    target_link_libraries(nexus_app PRIVATE ${nexus_core_exe_libs})
+    target_compile_options(nexus_app PRIVATE ${core_warnings})
+    nexus_core_sign_bundle(nexus_app)
+    if(NOT NEXUS_CORE_FUZZ)
+        core_add_inputs_check(nexus_app)
+    endif()
+endif()
+
+# Minimal signed cutover application shared module (`application.{dylib,so,dll}`), loaded dynamically by `core app <role>`.
+if(NOT IOS)
+    add_library(nexus_application_module SHARED cmake/application_stub.cpp)
+    set_target_properties(nexus_application_module PROPERTIES PREFIX "" OUTPUT_NAME "application")
+    target_compile_options(nexus_application_module PRIVATE ${core_warnings})
+    if(MSVC)
+        target_compile_definitions(nexus_application_module PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        nexus_core_sign_program(nexus_application_module)
+    endif()
+endif()
+
+install(TARGETS nexus_core RUNTIME DESTINATION bin BUNDLE DESTINATION .)
+if(NOT IOS)
+    install(PROGRAMS "$<TARGET_FILE_DIR:nexus_core>/nexus-core${CMAKE_EXECUTABLE_SUFFIX}" DESTINATION bin)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    install(TARGETS nexus_app BUNDLE DESTINATION .)
+endif()
+if(NOT IOS)
+    install(TARGETS nexus_application_module LIBRARY DESTINATION lib/nexus RUNTIME DESTINATION lib/nexus)
 endif()
 
 # The probe: one program that calls every part of core and checks every Status.

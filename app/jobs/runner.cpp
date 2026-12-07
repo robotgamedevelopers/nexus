@@ -478,7 +478,7 @@ Status JobManager::poll(std::uint64_t job_id, JobRecord& out) {
             if (!ps.ok()) return ps;
             (void)audit_.record(AuditKind::job_exit, e->record.principal, "job-" + std::to_string(job_id), "exited",
                           "code=" + std::to_string(e->record.exit_status.code));
-            record_end_line(*e, EndedOutcome::finished_on_own);
+            (void)record_end_line(*e, EndedOutcome::finished_on_own);
         }
     }
     out = e->record;
@@ -516,7 +516,7 @@ Status JobManager::cancel(std::uint64_t job_id, JobRecord& out) {
     if (!ps.ok()) return ps;
     out = e->record;
     (void)audit_.record(AuditKind::job_cancel, e->record.principal, "job-" + std::to_string(job_id), "cancelled");
-    record_end_line(*e, EndedOutcome::ended);
+    (void)record_end_line(*e, EndedOutcome::ended);
     return Status{};
 }
 
@@ -538,7 +538,7 @@ Status JobManager::adopt_swap() {
                 Status ps = store_->upsert(e.record);
                 if (!ps.ok()) return ps;
                 (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "lost");
-                record_end_line(e, EndedOutcome::driver_unknown);
+                (void)record_end_line(e, EndedOutcome::driver_unknown);
             } else {
                 Status ls = lend_into(e);
                 if (!ls.ok()) return ls;
@@ -549,7 +549,7 @@ Status JobManager::adopt_swap() {
                     Status ps = store_->upsert(e.record);
                     if (!ps.ok()) return ps;
                     (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "exited");
-                    record_end_line(e, EndedOutcome::finished_on_own);
+                    (void)record_end_line(e, EndedOutcome::finished_on_own);
                 } else {
                     if (!e.record.session_id.empty()) {
                         live_sessions.insert(e.record.session_id);

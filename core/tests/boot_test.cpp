@@ -165,6 +165,8 @@ void service_files() {
         CHECK_REFUSED(boot::service_text(kind, "/b", "", out), Code::invalid);
         CHECK_REFUSED(boot::service_text(kind, "/b\nExecStartPre=/bin/evil", "/r", out), Code::invalid);
         CHECK_REFUSED(boot::service_text(kind, "/b", std::string("/r\x7f", 3), out), Code::invalid);
+        CHECK_REFUSED(boot::service_text(kind, "/r/apps/0123456789abcdef/Nexus", "/r", out), Code::invalid);
+        CHECK_REFUSED(boot::service_text(kind, "/r/cores/0123456789abcdef/core", "/r", out), Code::invalid);
     }
 }
 

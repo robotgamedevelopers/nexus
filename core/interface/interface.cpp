@@ -9,8 +9,11 @@
 #include <limits>
 
 #if defined(_MSC_VER) && !defined(__clang__)
-#define NEXUS_PUSH_GEN_SWITCH __pragma(warning(push)) __pragma(warning(disable : 4061 4062))
+#define NEXUS_PUSH_GEN_SWITCH __pragma(warning(push)) __pragma(warning(disable : 4061 4062 4305))
 #define NEXUS_POP_GEN_SWITCH __pragma(warning(pop))
+#elif defined(_MSC_VER)
+#define NEXUS_PUSH_GEN_SWITCH __pragma(warning(push)) __pragma(warning(disable : 4305)) _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wswitch-enum\"")
+#define NEXUS_POP_GEN_SWITCH _Pragma("GCC diagnostic pop") __pragma(warning(pop))
 #else
 #define NEXUS_PUSH_GEN_SWITCH _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wswitch-enum\"")
 #define NEXUS_POP_GEN_SWITCH _Pragma("GCC diagnostic pop")

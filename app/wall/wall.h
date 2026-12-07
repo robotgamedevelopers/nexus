@@ -132,6 +132,7 @@ struct WallPolicySpec {
     std::vector<std::string> caller_env;  // ambient/caller env from which pass_env draws
     std::vector<std::string> explicit_env;
     std::vector<std::string> argv;
+    std::vector<int> preserve_fds;
 };
 
 struct BpfInsn {

@@ -307,9 +307,10 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
 
 Status service_text(Service kind, const std::string& boot, const std::string& root, std::string& out) {
     for (const std::string* path : {&boot, &root}) {
-        if (!printable_absolute(*path)) {
-            return refuse(Code::invalid, "service: '" + *path + "' is not an absolute path of printable characters");
-        }
+        if (!printable_absolute(*path)) return refuse(Code::invalid, "service: '" + *path + "' is not an absolute path of printable characters");
+    }
+    if (boot.find("/apps/") != std::string::npos || boot.find("/cores/") != std::string::npos) {
+        return refuse(Code::invalid, "service: boot path '" + boot + "' must point at boot, never inside apps/ or cores/");
     }
     const std::string b = escaped(boot, kind), r = escaped(root, kind);
     if (kind == Service::launchd) {

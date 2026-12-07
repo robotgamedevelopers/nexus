@@ -50,10 +50,24 @@ rm -rf "$dir"
 start=$(date +%s)
 cmake -S core -B "$dir" "${args[@]}"
 cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
-for made in libnexus_core_platform.a libnexus_core_boot.a libnexus_core_record.a libnexus_core_bearssl.a libnexus_core_monocypher.a libnexus_core_pqclean.a libnexus_core_crypto.a libnexus_core_link.a libnexus_core_held.a libnexus_core_schema.a libnexus_core_interface.a libnexus_core_supervisor.a libnexus_core_window.a libnexus_core_rescue_font.a libnexus_core_rescue.a core nexus_core_probe; do
+for made in libnexus_core_platform.a libnexus_core_boot.a libnexus_core_record.a libnexus_core_bearssl.a libnexus_core_monocypher.a libnexus_core_pqclean.a libnexus_core_crypto.a libnexus_core_link.a libnexus_core_held.a libnexus_core_schema.a libnexus_core_interface.a libnexus_core_supervisor.a libnexus_core_window.a libnexus_core_rescue_font.a libnexus_core_rescue.a core nexus-core nexus_core_probe; do
   if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
     echo "::error::core-build.sh $target: the build made no $made" >&2
     exit 1
   fi
 done
+if [ "$target" = "macos" ]; then
+  for bundle_part in "Nexus.app/Contents/Info.plist" "Nexus.app/Contents/MacOS/Nexus" "Nexus.app/Contents/Resources/nexus.icns" "application.dylib"; do
+    if [ ! -e "$dir/$bundle_part" ]; then
+      echo "::error::core-build.sh macos: missing $bundle_part" >&2
+      exit 1
+    fi
+  done
+  /usr/bin/codesign --verify --deep --strict "$dir/Nexus.app"
+elif [ "$target" != "ios" ]; then
+  if [ -z "$(find "$dir" -maxdepth 3 -name "application.so" -print -quit)" ]; then
+    echo "::error::core-build.sh $target: the build made no application.so" >&2
+    exit 1
+  fi
+fi
 echo "core-build.sh $target: built in $(( $(date +%s) - start )) s"

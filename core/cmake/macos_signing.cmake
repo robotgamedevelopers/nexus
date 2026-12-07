@@ -372,3 +372,21 @@ function(nexus_core_sign_program target)
             VERBATIM)
     endif()
 endfunction()
+
+function(nexus_core_sign_bundle target)
+    if(NEXUS_MAC_SIGN STREQUAL "-")
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND /usr/bin/codesign --force --sign - --identifier "${NEXUS_SIGN_ID}" --timestamp=none
+                "$<TARGET_BUNDLE_DIR:${target}>"
+            VERBATIM)
+    else()
+        set(kc_args)
+        if(NOT "${NEXUS_MAC_SIGN_KEYCHAIN}" STREQUAL "")
+            set(kc_args --keychain "${NEXUS_MAC_SIGN_KEYCHAIN}")
+        endif()
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND /usr/bin/codesign --force --sign "${NEXUS_MAC_SIGN}" ${kc_args} --identifier "${NEXUS_SIGN_ID}"
+                --timestamp=none "-r=${NEXUS_SIGN_REQUIREMENT}" "$<TARGET_BUNDLE_DIR:${target}>"
+            VERBATIM)
+    endif()
+endfunction()

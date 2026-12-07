@@ -25,7 +25,7 @@ if(NOT TARGET nexus_core_platform)
 endif()
 
 set(unified_engine_default OFF)
-if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CROSSCOMPILING AND
+if(CMAKE_PROJECT_NAME STREQUAL "nexus_v2" AND NOT CMAKE_CROSSCOMPILING AND
    (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     set(unified_engine_default ON)
 endif()
@@ -125,6 +125,7 @@ if(NEXUS_UNIFIED_ENGINE)
     add_subdirectory(starlark)
     add_subdirectory(ui_kit)
     add_subdirectory(migration)
+    add_subdirectory(application)
 
     add_library(nexus_app_engine STATIC
         engine/engine.h

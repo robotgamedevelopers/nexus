@@ -34,11 +34,7 @@ namespace internal { std::string temp_path(const std::string& path) { return pat
 Status EmergencyFdReserve::reserve(std::size_t count) { target_ = count; return replenish(); }
 
 Status EmergencyFdReserve::replenish() {
-    while (fds_.size() < target_) {
-        Handle h;
-        if (Status s = internal::open_spare_handle(h); !s.ok()) return s;
-        fds_.push_back(std::move(h));
-    }
+    while (fds_.size() < target_) { Handle h; if (Status s = internal::open_spare_handle(h); !s.ok()) return s; fds_.push_back(std::move(h)); }
     while (fds_.size() > target_) fds_.pop_back();
     return Status{};
 }
