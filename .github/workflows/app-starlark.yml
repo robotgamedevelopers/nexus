@@ -1,0 +1,116 @@
+# Engine Layer A13 (app/starlark) + Game Layer S1 (game/prelude): per pull request and push to main/v2, on the
+# fleet's own nexus-pr runners, each job in 2 minutes, using cached CARGO_HOME / RUSTUP_HOME and NEXUS_CARGO_TARGET_DIR
+# from fleet-build (.github/actions/fleet-build). No TLC runs in pull-request CI (#966); AppStarlark.tla + 5 reversed
+# witnesses + seeded traces belong to nightly/bench verification.
+
+name: app-starlark
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-starlark-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-gcc
+            cc: gcc
+            cxx: g++
+          - target: linux-clang
+            cc: clang
+            cxx: clang++
+    name: app-starlark (${{ matrix.target }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: app-starlark-${{ matrix.target }}
+          rust: "true"
+      - name: Configure, build, and test app/starlark
+        shell: bash
+        env:
+          BUILD_CC: ${{ matrix.cc }}
+          BUILD_CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S app/starlark -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$BUILD_CC" \
+            -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
+            -DNEXUS_STARLARK_TESTS=ON \
+            -DNEXUS_STARLARK_MODELS=OFF \
+            -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          env -u CC -u CXX -u CFLAGS -u CXXFLAGS \
+            cargo test --release --locked --offline \
+              --manifest-path app/starlark/rust/Cargo.toml \
+              --target-dir "$NEXUS_CARGO_TARGET_DIR"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+
+  macos:
+    name: app-starlark (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: app-starlark-macos
+          rust: "true"
+      - name: Configure, build, and test app/starlark
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S app/starlark -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNEXUS_STARLARK_TESTS=ON \
+            -DNEXUS_STARLARK_MODELS=OFF \
+            -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          env -u CC -u CXX -u CFLAGS -u CXXFLAGS \
+            cargo test --release --locked --offline \
+              --manifest-path app/starlark/rust/Cargo.toml \
+              --target-dir "$NEXUS_CARGO_TARGET_DIR"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+
+  app-starlark-everywhere:
+    needs: [linux, macos]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every target built and tested
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then
+              echo "::error::an app-starlark-everywhere job did not pass ($RESULTS)"
+              exit 1
+            fi
+          done
+          echo "app-starlark-everywhere: all targets passed ($RESULTS)"
