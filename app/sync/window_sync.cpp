@@ -16,8 +16,89 @@ store::SchemaVersion read_schema(store::Reader& r) {
 
 }  // namespace
 
+namespace {
+
+struct SpanReader {
+    const std::uint8_t* p = nullptr;
+    std::size_t rem = 0;
+    bool ok = true;
+
+    explicit SpanReader(store::ByteSpan sp) noexcept : p(sp.data()), rem(sp.size()) {}
+
+    std::uint8_t u8() noexcept {
+        if (rem < 1) { ok = false; return 0; }
+        std::uint8_t v = *p++;
+        --rem;
+        return v;
+    }
+    std::uint16_t u16() noexcept {
+        if (rem < 2) { ok = false; return 0; }
+        std::uint16_t v = static_cast<std::uint16_t>(static_cast<unsigned>(p[0]) | (static_cast<unsigned>(p[1]) << 8));
+        p += 2;
+        rem -= 2;
+        return v;
+    }
+    std::uint32_t u32() noexcept {
+        if (rem < 4) { ok = false; return 0; }
+        std::uint32_t v = store::get_u32(p);
+        p += 4;
+        rem -= 4;
+        return v;
+    }
+    std::uint64_t u64() noexcept {
+        if (rem < 8) { ok = false; return 0; }
+        std::uint64_t lo = store::get_u32(p);
+        std::uint64_t hi = store::get_u32(p + 4);
+        p += 8;
+        rem -= 8;
+        return lo | (hi << 32);
+    }
+    std::string_view sv() noexcept {
+        const std::uint32_t n = u32();
+        if (!ok || rem < n) { ok = false; return {}; }
+        std::string_view out(reinterpret_cast<const char*>(p), n);
+        p += n;
+        rem -= n;
+        return out;
+    }
+    store::ByteSpan span() noexcept {
+        const std::uint32_t n = u32();
+        if (!ok || rem < n) { ok = false; return {}; }
+        store::ByteSpan out(p, n);
+        p += n;
+        rem -= n;
+        return out;
+    }
+};
+
+const std::string& ch_state_str() {
+    static const std::string s(kChannelState);
+    return s;
+}
+const std::string& ch_cmd_str() {
+    static const std::string s(kChannelCmd);
+    return s;
+}
+const std::string& ch_blob_str() {
+    static const std::string s(kChannelBlob);
+    return s;
+}
+
+}  // namespace
+
+void WindowSync::init_scratch_unlocked() {
+    rx_frames_[ch_state_str()].reserve(8192);
+    rx_frames_[ch_cmd_str()].reserve(4096);
+    rx_frames_[ch_blob_str()].reserve(8192);
+    rx_body_scratch_.reserve(4096);
+    lookup_scratch_.kind.reserve(64);
+    lookup_scratch_.key.reserve(64);
+}
+
 WindowSync::WindowSync(ChannelTransport& transport, WindowOptions opts)
-    : transport_(transport), opts_(std::move(opts)) {}
+    : transport_(transport), opts_(std::move(opts)) {
+    init_scratch_unlocked();
+}
 
 void WindowSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count) {
     if (opts_.observer) opts_.observer->on_step({step, seq, cmd_seq, count});
@@ -165,28 +246,29 @@ Status WindowSync::handle_snapshot_end(store::ByteSpan body) {
 }
 
 Status WindowSync::handle_delta_batch(store::ByteSpan body) {
-    store::Reader r(body);
-    std::uint64_t prev_seq = r.u64();
-    std::uint64_t tx_seq = r.u64();
-    std::uint32_t ev_count = r.u32();
-    std::vector<store::WatchEvent> events;
-    events.reserve(ev_count);
-    for (std::uint32_t i = 0; i < ev_count && r.ok(); ++i) {
-        auto op = static_cast<store::HistoryOp>(r.u8());
-        std::string kind = r.str();
-        std::string key = r.str();
-        if (op == store::HistoryOp::Put) {
-            std::uint64_t ver = r.u64();
-            store::SchemaVersion sv = read_schema(r);
-            store::Bytes val = r.bytes();
-            events.push_back(store::WatchEvent{tx_seq, op, std::move(kind), std::move(key), ver, sv, std::move(val)});
-        } else if (op == store::HistoryOp::Erase) {
-            events.push_back(store::WatchEvent{tx_seq, op, std::move(kind), std::move(key), 0, {}, {}});
-        } else {
+    SpanReader vr(body);
+    const std::uint64_t prev_seq = vr.u64();
+    const std::uint64_t tx_seq = vr.u64();
+    const std::uint32_t ev_count = vr.u32();
+    // Each event encodes at least op(1) + kind_len(4) + key_len(4) = 9 bytes.
+    if (!vr.ok || ev_count > vr.rem / 9u) {
+        return Status::make(Code::Failed, "malformed DeltaBatch count");
+    }
+    for (std::uint32_t i = 0; i < ev_count && vr.ok; ++i) {
+        const std::uint8_t raw_op = vr.u8();
+        (void)vr.sv();
+        (void)vr.sv();
+        if (raw_op == static_cast<std::uint8_t>(store::HistoryOp::Put)) {
+            (void)vr.u64();
+            (void)vr.u16();
+            (void)vr.u16();
+            (void)vr.u16();
+            (void)vr.span();
+        } else if (raw_op != static_cast<std::uint8_t>(store::HistoryOp::Erase)) {
             return Status::make(Code::Failed, "bad delta history op");
         }
     }
-    if (!r.ok() || !r.done()) return Status::make(Code::Failed, "malformed DeltaBatch");
+    if (!vr.ok || vr.rem != 0) return Status::make(Code::Failed, "malformed DeltaBatch");
 
     if (tx_seq <= applied_seq_) return Status::ok();
     if (prev_seq != applied_seq_ || tx_seq != prev_seq + 1) {
@@ -196,24 +278,68 @@ Status WindowSync::handle_delta_batch(store::ByteSpan body) {
         wr.str(opts_.client_id);
         wr.u64(applied_seq_);
         store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::ResyncRequest, wr.out());
-        transport_.send(kChannelState, frame.data(), frame.size());
+        transport_.send(ch_state_str(), frame.data(), frame.size());
         return Status::make(Code::OutOfOrder, "out-of-order delta seq refused");
     }
 
-    for (const auto& ev : events) {
-        store::RecordKey rk{ev.kind, ev.key};
-        if (ev.op == store::HistoryOp::Put) {
-            kinds_[ev.kind] = ev.schema;
-            records_[rk] = store::Record{ev.kind, ev.key, ev.version, ev.schema, ev.value};
+    const bool need_watch = !watchers_.empty() && ev_count > 0;
+    std::vector<store::WatchEvent> events;
+    if (need_watch) events.reserve(ev_count);
+
+    SpanReader ar(body);
+    (void)ar.u64();
+    (void)ar.u64();
+    (void)ar.u32();
+    for (std::uint32_t i = 0; i < ev_count; ++i) {
+        const auto op = static_cast<store::HistoryOp>(ar.u8());
+        const std::string_view kind_sv = ar.sv();
+        const std::string_view key_sv = ar.sv();
+        lookup_scratch_.kind.assign(kind_sv.data(), kind_sv.size());
+        lookup_scratch_.key.assign(key_sv.data(), key_sv.size());
+        if (op == store::HistoryOp::Put) {
+            const std::uint64_t ver = ar.u64();
+            const std::uint16_t mj = ar.u16();
+            const std::uint16_t mn = ar.u16();
+            const std::uint16_t mrm = ar.u16();
+            const store::SchemaVersion sv{mj, mn, mrm};
+            const store::ByteSpan val_sp = ar.span();
+
+            auto kit = kinds_.find(lookup_scratch_.kind);
+            if (kit != kinds_.end()) kit->second = sv;
+            else kinds_.emplace(lookup_scratch_.kind, sv);
+
+            auto rit = records_.find(lookup_scratch_);
+            if (rit != records_.end()) {
+                rit->second.version = ver;
+                rit->second.schema = sv;
+                rit->second.value.assign(val_sp.begin(), val_sp.end());
+            } else {
+                store::Record rec;
+                rec.kind = lookup_scratch_.kind;
+                rec.key = lookup_scratch_.key;
+                rec.version = ver;
+                rec.schema = sv;
+                rec.value.reserve(std::max<std::size_t>(256u, val_sp.size()));
+                rec.value.assign(val_sp.begin(), val_sp.end());
+                records_.emplace(lookup_scratch_, std::move(rec));
+            }
+            if (need_watch) {
+                events.push_back(store::WatchEvent{
+                    tx_seq, op, lookup_scratch_.kind, lookup_scratch_.key, ver, sv,
+                    store::Bytes(val_sp.begin(), val_sp.end())});
+            }
         } else {
-            records_.erase(rk);
+            records_.erase(lookup_scratch_);
+            if (need_watch) {
+                events.push_back(store::WatchEvent{tx_seq, op, lookup_scratch_.kind, lookup_scratch_.key, 0, {}, {}});
+            }
         }
     }
     applied_seq_ = tx_seq;
     ready_ = true;
     ++deltas_applied_;
-    observe(SyncStep::ApplyDelta, applied_seq_, 0, events.size());
-    if (!events.empty() && !watchers_.empty()) queued_watches_.push_back({tx_seq, events});
+    observe(SyncStep::ApplyDelta, applied_seq_, 0, ev_count);
+    if (need_watch) queued_watches_.push_back({tx_seq, std::move(events)});
     return Status::ok();
 }
 
@@ -242,7 +368,9 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
     std::uint32_t crc = r.u32();
     std::uint64_t offset = r.u64();
     store::Bytes data = r.bytes();
-    if (!r.ok() || !r.done() || blob_id.empty()) return Status::make(Code::Failed, "malformed BlobChunk");
+    if (!r.ok() || !r.done() || blob_id.empty() || total_size > kMaxFrameBytes) {
+        return Status::make(Code::Failed, "malformed BlobChunk");
+    }
 
     auto& sb = staging_blobs_[blob_id];
     if (offset == 0) {
@@ -251,7 +379,8 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
         sb.crc = crc;
         sb.bytes.clear();
     }
-    if (!sb.active || sb.total_size != total_size || sb.crc != crc || offset != sb.bytes.size()) {
+    if (!sb.active || sb.total_size != total_size || sb.crc != crc || offset != sb.bytes.size() ||
+        data.size() > sb.total_size - offset) {
         staging_blobs_.erase(blob_id);
         return Status::make(Code::OutOfOrder, "blob chunk offset mismatch");
     }
@@ -270,9 +399,12 @@ Status WindowSync::handle_blob_chunk(store::ByteSpan body) {
 
 Status WindowSync::handle_sync_error(store::ByteSpan body) {
     store::Reader r(body);
-    Code code = static_cast<Code>(r.u32());
+    const std::uint32_t raw_code = r.u32();
     std::string msg = r.str();
-    if (!r.ok() || !r.done()) return Status::make(Code::Failed, "malformed SyncError");
+    if (!r.ok() || !r.done() || raw_code > static_cast<std::uint32_t>(Code::GapCompacted)) {
+        return Status::make(Code::Failed, "malformed SyncError");
+    }
+    Code code = static_cast<Code>(raw_code);
     last_error_ = Status::make(code, std::move(msg));
     if (code == Code::VersionMismatch) observe(SyncStep::VersionRefused, applied_seq_, 0, 1);
     return last_error_;
@@ -295,9 +427,8 @@ Status WindowSync::pump_channel(const std::string& ch) {
 
     for (;;) {
         wire::FrameHeader hdr;
-        store::Bytes body;
         bool got_frame = false;
-        Status ps = wire::pop_frame(buf, hdr, body, got_frame);
+        Status ps = wire::pop_frame(buf, hdr, rx_body_scratch_, got_frame);
         if (!ps.is_ok()) { last_error_ = ps; return ps; }
         if (!got_frame) break;
         if (!SyncVersion::compatible(opts_.version, hdr.version)) {
@@ -305,6 +436,7 @@ Status WindowSync::pump_channel(const std::string& ch) {
             last_error_ = Status::make(Code::VersionMismatch, "server sync version incompatible");
             return last_error_;
         }
+        const store::ByteSpan body(rx_body_scratch_);
         Status hs;
         switch (hdr.type) {
             case wire::MsgType::ServerHello: hs = handle_server_hello(body); break;
@@ -315,7 +447,12 @@ Status WindowSync::pump_channel(const std::string& ch) {
             case wire::MsgType::CommandAck: hs = handle_command_ack(body); break;
             case wire::MsgType::BlobChunk: hs = handle_blob_chunk(body); break;
             case wire::MsgType::SyncError: hs = handle_sync_error(body); break;
-            default: hs = Status::make(Code::Refused, "unexpected server message type"); break;
+            case wire::MsgType::WindowHello:
+            case wire::MsgType::Command:
+            case wire::MsgType::ResyncRequest:
+            case wire::MsgType::BlobRequest:
+                hs = Status::make(Code::Refused, "unexpected server message type");
+                break;
         }
         if (!hs.is_ok()) {
             last_error_ = hs;
@@ -344,9 +481,9 @@ Status WindowSync::tick() {
             observe(SyncStep::SendHello, applied_seq_, next_cmd_seq_, 0);
         }
         final_status = flush_pending_commands();
-        if (final_status.is_ok()) final_status = pump_channel(kChannelState);
-        if (final_status.is_ok()) final_status = pump_channel(kChannelCmd);
-        if (final_status.is_ok()) final_status = pump_channel(kChannelBlob);
+        if (final_status.is_ok()) final_status = pump_channel(ch_state_str());
+        if (final_status.is_ok()) final_status = pump_channel(ch_cmd_str());
+        if (final_status.is_ok()) final_status = pump_channel(ch_blob_str());
         if (!queued_watches_.empty()) {
             to_dispatch = std::move(queued_watches_);
             queued_watches_.clear();
@@ -405,6 +542,7 @@ Status WindowSync::restore_handover(store::ByteSpan data) {
     staging_ = StagingSnapshot{};
     staging_blobs_.clear();
     rx_frames_.clear();
+    init_scratch_unlocked();
     queued_watches_.clear();
     needs_hello_ = true;
     ready_ = false;
@@ -419,8 +557,21 @@ Status WindowSync::last_error() const { std::lock_guard<std::mutex> g(mu_); retu
 
 std::optional<store::Record> WindowSync::get(const std::string& kind, const std::string& key) const {
     std::lock_guard<std::mutex> g(mu_);
-    auto it = records_.find(store::RecordKey{kind, key});
+    lookup_scratch_.kind.assign(kind.data(), kind.size());
+    lookup_scratch_.key.assign(key.data(), key.size());
+    auto it = records_.find(lookup_scratch_);
     return it == records_.end() ? std::nullopt : std::optional<store::Record>(it->second);
+}
+
+bool WindowSync::read_record_span(std::string_view kind, std::string_view key,
+                                  bool (*fn)(store::ByteSpan, void*), void* ctx) const {
+    if (fn == nullptr) return false;
+    std::lock_guard<std::mutex> g(mu_);
+    lookup_scratch_.kind.assign(kind.data(), kind.size());
+    lookup_scratch_.key.assign(key.data(), key.size());
+    auto it = records_.find(lookup_scratch_);
+    if (it == records_.end()) return false;
+    return fn(store::ByteSpan(it->second.value), ctx);
 }
 
 std::vector<store::Record> WindowSync::list(const std::string& kind, const std::string& key_prefix) const {

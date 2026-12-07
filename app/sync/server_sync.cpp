@@ -412,7 +412,16 @@ Status ServerSync::pump_channel(const std::string& ch) {
             case wire::MsgType::Command: hs = handle_command(body); break;
             case wire::MsgType::ResyncRequest: hs = handle_resync(body); break;
             case wire::MsgType::BlobRequest: hs = handle_blob_request(body); break;
-            default: hs = Status::make(Code::Refused, "unexpected client message type"); break;
+            case wire::MsgType::ServerHello:
+            case wire::MsgType::SnapshotBegin:
+            case wire::MsgType::SnapshotChunk:
+            case wire::MsgType::SnapshotEnd:
+            case wire::MsgType::DeltaBatch:
+            case wire::MsgType::CommandAck:
+            case wire::MsgType::BlobChunk:
+            case wire::MsgType::SyncError:
+                hs = Status::make(Code::Refused, "unexpected client message type");
+                break;
         }
         if (!hs.is_ok()) return hs;
     }

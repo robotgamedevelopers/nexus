@@ -1,6 +1,7 @@
 #include "sync.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace nexus::app::sync {
 namespace {
@@ -255,8 +256,13 @@ CursorState with_credits(CursorState state, bool credits_out) noexcept {
         case CursorState::Busy:
         case CursorState::Working: return CursorState::CreditsCheck;
         case CursorState::Idle: return CursorState::None;
-        default: return state;
+        case CursorState::None:
+        case CursorState::Down:
+        case CursorState::Lost:
+        case CursorState::CreditsCheck:
+            return state;
     }
+    return state;
 }
 
 CursorLook cursor_look(CursorState state) noexcept {
@@ -375,18 +381,56 @@ std::optional<SessionMeter> read_replicated_session_meter(const WindowSync& win,
     return out;
 }
 
+namespace {
+
+std::string_view format_u64_stack(std::uint64_t v, char (&buf)[24]) noexcept {
+    char* end = buf + sizeof(buf);
+    char* p = end;
+    do {
+        *--p = static_cast<char>('0' + (v % 10u));
+        v /= 10u;
+    } while (v != 0);
+    return std::string_view(p, static_cast<std::size_t>(end - p));
+}
+
+struct FastCursorView {
+    Activity activity = Activity::Idle;
+    std::uint32_t active_agents = 0;
+    bool credits_out = false;
+};
+
+bool decode_cursor_fast_cb(store::ByteSpan data, void* raw_ctx) {
+    if (data.size() < 1u + 8u + 4u + 1u + 4u + 1u) return false;
+    const std::uint8_t* p = data.data();
+    if (p[0] != 1u) return false;
+    const std::uint32_t ai_len = store::get_u32(p + 9);
+    const std::size_t need = 13u + static_cast<std::size_t>(ai_len) + 6u;
+    if (data.size() != need) return false;
+    const std::uint8_t act_raw = p[13u + ai_len];
+    if (act_raw > static_cast<std::uint8_t>(Activity::Down)) return false;
+    auto* out = static_cast<FastCursorView*>(raw_ctx);
+    out->activity = static_cast<Activity>(act_raw);
+    out->active_agents = store::get_u32(p + 14u + ai_len);
+    out->credits_out = p[18u + ai_len] != 0;
+    return true;
+}
+
+}  // namespace
+
 CursorState replicated_cursor_of(const WindowSync& win,
                                  std::uint64_t session_id,
                                  LinkPhase phase,
                                  std::uint64_t heard_ms_ago,
                                  std::uint32_t* out_active_agents) {
-    auto rec = read_replicated_session_cursor(win, session_id);
-    if (!rec.has_value()) {
+    char sid_buf[24];
+    const std::string_view sid_sv = format_u64_stack(session_id, sid_buf);
+    FastCursorView view;
+    if (!win.read_record_span(kKindSessionCursor, sid_sv, &decode_cursor_fast_cb, &view)) {
         if (out_active_agents) *out_active_agents = 0;
         return cursor_from(phase, heard_ms_ago, nullptr);
     }
-    if (out_active_agents) *out_active_agents = rec->active_agents;
-    return with_credits(cursor_from(phase, heard_ms_ago, &rec->activity), rec->credits_out);
+    if (out_active_agents) *out_active_agents = view.active_agents;
+    return with_credits(cursor_from(phase, heard_ms_ago, &view.activity), view.credits_out);
 }
 
 SessionCursorEngine::SessionCursorEngine(store::Store& store) : store_(store) {}
@@ -832,6 +876,268 @@ Status SessionCursorEngine::restore_handover(store::ByteSpan data) {
     ledger_ = std::move(next_ledger);
     sessions_ = std::move(next_sessions);
     return flush_all_cursors_unlocked();
+}
+
+
+KnightRiderCapMetadata compute_knight_rider_cap(std::uint32_t active_agents,
+                                                float row_width_pt,
+                                                float cell_width_pt,
+                                                float gap_pt) noexcept {
+    KnightRiderCapMetadata out;
+    out.requested_agents = active_agents;
+    const float safe_row = (std::isfinite(row_width_pt) && row_width_pt > 0.0f) ? row_width_pt : 0.0f;
+    const float safe_cell = (std::isfinite(cell_width_pt) && cell_width_pt > 0.1f) ? cell_width_pt : 17.3f;
+    const float safe_gap = (std::isfinite(gap_pt) && gap_pt >= 0.0f) ? gap_pt : 4.0f;
+    out.max_bar_width_pt = 0.5f * safe_row;
+    if (active_agents == 0) {
+        return out;
+    }
+    std::uint32_t max_lamps = 1;
+    if (out.max_bar_width_pt >= safe_cell) {
+        const float extra = (out.max_bar_width_pt - safe_cell) / (safe_cell + safe_gap);
+        const auto add = extra > 0.0f ? static_cast<std::uint32_t>(std::floor(extra)) : 0u;
+        max_lamps = 1u + std::min<std::uint32_t>(add, 4096u);
+    }
+    out.rendered_lamps = std::min<std::uint32_t>(active_agents, max_lamps);
+    out.overflow_agents = active_agents - out.rendered_lamps;
+    out.clipped = out.overflow_agents > 0;
+    out.bar_width_pt = static_cast<float>(out.rendered_lamps) * safe_cell +
+                       static_cast<float>(out.rendered_lamps - 1u) * safe_gap;
+    if (out.max_bar_width_pt >= safe_cell && out.bar_width_pt > out.max_bar_width_pt) {
+        out.bar_width_pt = out.max_bar_width_pt;
+    }
+    return out;
+}
+
+KnightRiderCapMetadata replicated_knight_rider_cap(const WindowSync& win,
+                                                   std::uint64_t session_id,
+                                                   LinkPhase phase,
+                                                   std::uint64_t heard_ms_ago,
+                                                   float row_width_pt,
+                                                   CursorState* out_state) noexcept {
+    std::uint32_t active = 0;
+    const CursorState st = replicated_cursor_of(win, session_id, phase, heard_ms_ago, &active);
+    if (out_state) *out_state = st;
+    if (cursor_look(st) != CursorLook::Pulse) {
+        return compute_knight_rider_cap(0, row_width_pt);
+    }
+    return compute_knight_rider_cap(std::max<std::uint32_t>(1u, active), row_width_pt);
+}
+
+store::Bytes encode_synced_transcript(std::uint64_t session_id,
+                                      std::uint64_t open_turn_id,
+                                      const std::vector<SyncedTranscriptEntry>& entries) {
+    store::Writer w;
+    w.u8(1u);
+    w.u64(session_id);
+    w.u64(open_turn_id);
+    w.u32(static_cast<std::uint32_t>(entries.size()));
+    for (const SyncedTranscriptEntry& e : entries) {
+        w.u64(e.entry_seq);
+        w.u64(e.turn_id);
+        w.u8(static_cast<std::uint8_t>(e.kind));
+        std::uint8_t flags = 0;
+        if (e.sealed) flags |= 1u << 0;
+        if (e.continues) flags |= 1u << 1;
+        w.u8(flags);
+        w.str(e.text);
+    }
+    return w.take();
+}
+
+bool decode_synced_transcript(store::ByteSpan data,
+                              std::uint64_t& out_session_id,
+                              std::uint64_t& out_open_turn_id,
+                              std::vector<SyncedTranscriptEntry>& out_entries) {
+    store::Reader r(data);
+    if (r.u8() != 1u) return false;
+    out_session_id = r.u64();
+    out_open_turn_id = r.u64();
+    const std::uint32_t count = r.u32();
+    if (!r.ok() || count > r.remaining() / 22u) return false;
+    out_entries.clear();
+    out_entries.reserve(count);
+    for (std::uint32_t i = 0; i < count && r.ok(); ++i) {
+        SyncedTranscriptEntry e;
+        e.entry_seq = r.u64();
+        e.turn_id = r.u64();
+        const std::uint8_t kr = r.u8();
+        if (kr > static_cast<std::uint8_t>(SyncedTranscriptKind::CommandNotice)) return false;
+        e.kind = static_cast<SyncedTranscriptKind>(kr);
+        const std::uint8_t flags = r.u8();
+        e.sealed = (flags & 1u) != 0;
+        e.continues = (flags & 2u) != 0;
+        e.text = r.str();
+        out_entries.push_back(std::move(e));
+    }
+    return r.ok() && r.done();
+}
+
+namespace {
+
+struct R243ScanCtx {
+    std::uint32_t count = 0;
+    bool valid = false;
+};
+
+bool verify_r243_fast_cb(store::ByteSpan data, void* raw_ctx) {
+    auto* ctx = static_cast<R243ScanCtx*>(raw_ctx);
+    if (data.size() < 21u) return false;
+    const std::uint8_t* p = data.data();
+    std::size_t rem = data.size();
+    if (p[0] != 1u) return false;
+    p += 17u;  // ver(1) + session_id(8) + open_turn_id(8)
+    rem -= 17u;
+    const std::uint32_t count = store::get_u32(p);
+    p += 4u;
+    rem -= 4u;
+    if (count > rem / 22u) return false;
+
+    std::uint64_t prev_seq = 0;
+    std::uint64_t sealed_before_cmd_turn = 0;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (rem < 22u) return false;
+        const std::uint64_t seq = static_cast<std::uint64_t>(store::get_u32(p)) |
+                                  (static_cast<std::uint64_t>(store::get_u32(p + 4)) << 32);
+        const std::uint64_t turn_id = static_cast<std::uint64_t>(store::get_u32(p + 8)) |
+                                      (static_cast<std::uint64_t>(store::get_u32(p + 12)) << 32);
+        const std::uint8_t kr = p[16];
+        const std::uint8_t flags = p[17];
+        const std::uint32_t tlen = store::get_u32(p + 18);
+        p += 22u;
+        rem -= 22u;
+        if (rem < tlen || kr > static_cast<std::uint8_t>(SyncedTranscriptKind::CommandNotice)) return false;
+        p += tlen;
+        rem -= tlen;
+
+        if (seq <= prev_seq) return false;
+        prev_seq = seq;
+
+        const bool sealed = (flags & 1u) != 0;
+        const bool continues = (flags & 2u) != 0;
+        const auto kind = static_cast<SyncedTranscriptKind>(kr);
+
+        // R243 invariant 1: Only the final entry in the timeline may be unsealed; no unsealed AI chunk
+        // can ever sit before a CommandNotice or later entry!
+        if (!sealed && (i + 1u < count || kind != SyncedTranscriptKind::Ai)) return false;
+
+        if (kind == SyncedTranscriptKind::CommandNotice) {
+            if (!sealed) return false;
+            if (i > 0) sealed_before_cmd_turn = turn_id;
+        } else if (kind == SyncedTranscriptKind::Ai && sealed_before_cmd_turn != 0 &&
+                   turn_id == sealed_before_cmd_turn) {
+            // R243 invariant 2: Streaming resumed in the same turn after a CommandNotice must mark continues=true.
+            if (!continues) return false;
+            sealed_before_cmd_turn = 0;
+        }
+    }
+    if (rem != 0) return false;
+    ctx->count = count;
+    ctx->valid = true;
+    return true;
+}
+
+}  // namespace
+
+bool verify_replicated_r243_sealed(const WindowSync& win,
+                                   std::uint64_t session_id,
+                                   std::uint32_t* out_entry_count) noexcept {
+    char sid_buf[24];
+    const std::string_view sid_sv = format_u64_stack(session_id, sid_buf);
+    R243ScanCtx ctx;
+    if (!win.read_record_span(kKindSessionTranscript, sid_sv, &verify_r243_fast_cb, &ctx)) {
+        if (out_entry_count) *out_entry_count = 0;
+        return true;
+    }
+    if (out_entry_count) *out_entry_count = ctx.count;
+    return ctx.valid;
+}
+
+SessionTranscriptSequencer::SessionTranscriptSequencer(store::Store& store) : store_(store) {}
+
+store::Status SessionTranscriptSequencer::persist_unlocked(store::Transaction& tx,
+                                                           std::uint64_t session_id,
+                                                           const SessionState& st) {
+    return tx.put(kKindSessionTranscript, std::to_string(session_id),
+                  encode_synced_transcript(session_id, st.open_turn_id, st.entries));
+}
+
+Status SessionTranscriptSequencer::append_streaming_ai(std::uint64_t session_id,
+                                                       std::uint64_t turn_id,
+                                                       std::string_view delta) {
+    if (session_id == 0 || turn_id == 0) return Status::make(Code::Refused, "invalid session or turn");
+    std::lock_guard<std::mutex> g(mu_);
+    SessionState& st = states_[session_id];
+    if (st.open_turn_id != turn_id) {
+        if (!st.entries.empty() && !st.entries.back().sealed) {
+            st.entries.back().sealed = true;
+        }
+        st.open_turn_id = turn_id;
+        st.next_chunk_continues = false;
+    }
+    if (!delta.empty()) {
+        if (!st.entries.empty() && !st.entries.back().sealed &&
+            st.entries.back().kind == SyncedTranscriptKind::Ai && st.entries.back().turn_id == turn_id) {
+            st.entries.back().text.append(delta.data(), delta.size());
+        } else {
+            SyncedTranscriptEntry e;
+            e.entry_seq = st.next_seq++;
+            e.turn_id = turn_id;
+            e.kind = SyncedTranscriptKind::Ai;
+            e.sealed = false;
+            e.continues = st.next_chunk_continues;
+            e.text.assign(delta.data(), delta.size());
+            st.entries.push_back(std::move(e));
+            st.next_chunk_continues = false;
+        }
+    }
+    auto res = store_.transact([&](store::Transaction& tx) { return persist_unlocked(tx, session_id, st); });
+    return res.is_ok() ? Status::ok() : Status::make(Code::Failed, res.message());
+}
+
+Status SessionTranscriptSequencer::seal_growing_text_before_command(std::uint64_t session_id,
+                                                                    std::string_view command_notice) {
+    if (session_id == 0) return Status::make(Code::Refused, "invalid session_id");
+    std::lock_guard<std::mutex> g(mu_);
+    SessionState& st = states_[session_id];
+    std::uint64_t interrupted_turn = 0;
+    if (!st.entries.empty() && !st.entries.back().sealed) {
+        st.entries.back().sealed = true;
+        interrupted_turn = st.entries.back().turn_id;
+        st.next_chunk_continues = true;
+    }
+    SyncedTranscriptEntry cmd;
+    cmd.entry_seq = st.next_seq++;
+    cmd.turn_id = interrupted_turn != 0 ? interrupted_turn : st.open_turn_id;
+    cmd.kind = SyncedTranscriptKind::CommandNotice;
+    cmd.sealed = true;
+    cmd.continues = false;
+    cmd.text.assign(command_notice.data(), command_notice.size());
+    st.entries.push_back(std::move(cmd));
+
+    auto res = store_.transact([&](store::Transaction& tx) { return persist_unlocked(tx, session_id, st); });
+    return res.is_ok() ? Status::ok() : Status::make(Code::Failed, res.message());
+}
+
+Status SessionTranscriptSequencer::finish_turn(std::uint64_t session_id, std::uint64_t turn_id) {
+    if (session_id == 0) return Status::make(Code::Refused, "invalid session_id");
+    std::lock_guard<std::mutex> g(mu_);
+    SessionState& st = states_[session_id];
+    if (turn_id == 0 || st.open_turn_id == turn_id) {
+        if (!st.entries.empty() && !st.entries.back().sealed) {
+            st.entries.back().sealed = true;
+        }
+        st.open_turn_id = 0;
+        st.next_chunk_continues = false;
+    }
+    auto res = store_.transact([&](store::Transaction& tx) { return persist_unlocked(tx, session_id, st); });
+    return res.is_ok() ? Status::ok() : Status::make(Code::Failed, res.message());
+}
+
+std::vector<SyncedTranscriptEntry> SessionTranscriptSequencer::entries_for(std::uint64_t session_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = states_.find(session_id);
+    return it == states_.end() ? std::vector<SyncedTranscriptEntry>{} : it->second.entries;
 }
 
 }  // namespace nexus::app::sync
