@@ -123,7 +123,7 @@ Line numbers are v1.0.35 (tag v1.0.35, commit ac4191e3) throughout; prax paths a
 - 6.7: stale doc: `docs/policy.md` says a take "is a send and does not flash" and that the sweep holds "briefly at each end"; the code flashes on the take and the shipped curve has no hold (docs/policy.md:1221, :1211)
 - 6.11: a session whose harness waits on tools or child agents (Working) is lit orange, `cursor_working_*`, not blue (src/view.cpp:7630-7631, :765)
 - 6.11: a lost session's light is a solid dark-grey dot, `cursor_lost_*`, not a hollow ring (src/view.cpp:768, :7630-7631)
-- 6.11: a credits-check session's light is the Down red at the top of its breath, not none (src/view.cpp:7630-7631, :769-775)
+- 6.11: a credits-check session's light is the Down red at the top of its breath, not none (src/view.cpp:7630-7631, :769-775; `CreditsCheck` retired in v1.0.43 per R257)
 - 6.11: the stopped (and None) light is `tab_style.ink`, not the prompt's grey (src/view.cpp:7630-7631)
 
 ## 07 Cards, menus and bars

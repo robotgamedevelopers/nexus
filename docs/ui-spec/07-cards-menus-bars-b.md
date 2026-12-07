@@ -68,7 +68,7 @@ has two live sessions or more, nothing lit. A touch screen with a hardware keybo
 any finger press closes it. It does not open over a modal (a selection dialog, a rounded modal, the help sheet).
 
 **Rows.** A round light, half a tab-label em across, in a column one em wide (fixed); its colour is 06's (6.11:
-steady at `kBreathLevels - 1`; Build this: align Working/Idle/Lost/CreditsCheck with the state cursor, R035). Then
+steady at `kBreathLevels - 1`; Build this: align Working/Idle/Lost and out-of-credits trying/at-rest with the state cursor, R035, R257 (`CreditsCheck` retired in v1.0.43)). Then
 the session's `/name`, harness name, first prompt name, or the first non-empty line of its **first** non-slash,
 non-opening prompt, at most 48 characters (fixed), cut with "…", or "new session" (02). The mark on the shown
 session. Picking a row calls `FrameHost::switchSession` (`#1047`) so `mirror.show` and `mirror.apply` populate the

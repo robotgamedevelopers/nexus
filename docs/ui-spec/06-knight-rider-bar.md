@@ -130,7 +130,7 @@ One solid cell, steady, in `prompt_style.fill`, with the cursor glow in that gre
 folded to one cell. It does not breathe.
 
 **Grey vs. Pulsing Blue pending-wait rule (R239).** `Idle` (`CursorLook::Grey`) means the AI has stopped and is waiting
-on nothing. Unless the session is broken (`Red`), out of credits (`None` / `CreditsCheck`), or link-lost (`Outline`),
+on nothing. Unless the session is broken (`Red`), out of credits at rest (`None`), or link-lost (`Outline`),
 the session MUST remain `Busy` / `Working` (`CursorLook::Pulse`) — never falling back to `Grey`, including across
 server restarts and live engine swaps — whenever ANY of the following holds:
 
@@ -173,19 +173,11 @@ Lost resets the row: one cell, no spread, nothing carried over. The Disconnected
   [ ]      a thin grey ring, hollow, no glow
 ```
 
-### Out of credits: no cursor
+### Out of credits: no cursor at rest; blue while trying (R257)
 
-While the session's account is out of credits (note: verified Antigravity overage credits with `beyond = true`
-and spendable credit balance above minimum threshold clear `"Out"` immediately per R253), no cursor is drawn, whether
-the AI is idle or a turn has just started to check the credits before emitting any live progress (R103, R247). The "Out of credits" bubble at the foot of the
-transcript is the status (part 04). Down stays red while out of credits when the break is something besides the credits.
-Lost stays Lost. As soon as a non-errored turn emits real progress (`Text`, `Tool`, or `ChildAgents`), as well as on
-`Done(Ok)` or when the person switches to an account with credits, `"Out of credits"` clears immediately and the bar
-returns to the server's state: the pulsing blue working row or the grey cell (R156, R247) — never staying stuck behind
-long multi-subagent turns.
-
-The window has a breathing red for a credits check (from the Down colour less the credits-check drops, up to the Down
-colour), but neither the bar nor the session light draws it (6.11).
+While the session's account is out of credits at rest (`Idle`, note: verified Antigravity overage credits with `beyond = true`
+and spendable credit balance above minimum threshold clear `"Out"` immediately per R253), no cursor is drawn (`CursorState::None`) and the "Out of credits" bubble at the foot of the
+transcript is the status (R103; part 04). As soon as the person sends a prompt (`view->outgoing` -> Frame 1 `Busy`, ahead of any server round trip) or a turn tries to run (`Activity::Busy` or `Activity::Working`, while booting the harness, loading trajectory, running tools, or streaming), `sync::withCredits` preserves `Busy`/`Working` (`CursorLook::Pulse`, pulsing the blue working strip immediately) and `sync::showsOutOfCredits` + `Hub::refresh` hide the "Out of credits" bubble (`TryingIsBlue`, R257; `CursorState::CreditsCheck` and v1.0.35's breathing-red helper are retired in v1.0.43). All ethical account holds (`Supervisor::creditsHeld`, `HoldOutlivesRestart`, and stated `waitUntil_`) and `Hub::rawCredits` friend presence remain intact while trying: if the turn reaches the usage limit again without answering, the "Out of credits" bubble returns immediately at rest (`CursorState::None`); if the turn answers or emits live progress (`Text`, `Tool`, or `ChildAgents`, R247), or a usage lookup reads `CreditVerdict::Available`, out-of-credits clears and `Credits::available` / `Supervisor::creditsAvailable` / `Drivers::accountCreditsAvailable` / `Hub::clearAccountCredits` clear bubbles, `creditsHold_`, and `<dir>/credits` (`CreditsBook`) across every sibling session sharing that account (R257). Down stays red while out of credits when the break is something besides the credits. Lost stays Lost.
 
 ### A prompt just sent: working from the press
 
@@ -210,10 +202,9 @@ shown in v1.0.35's `sessionList`).
 | `ui_style.cursor_glow_radius` | 6 (0 to 64) |
 | `ui_style.cursor_glow_strength` | 0.5 (0 to 1) |
 | `transcript_style.scanner_ink` | unset: `tab_style.selected_fill` (`#RRGGBB`) |
-| (fixed) state looks, pressed look | as above: each state's look, none in a credits check; Idle to Busy only |
+| (fixed) state looks, pressed look | as above: each state's look, none at rest out of credits, Pulse while trying (`Busy`/`Working`); Idle/None to Busy on prompt press |
 | (fixed) Lost silence | 6000 ms |
 | (fixed) Lost stroke | 1.5 |
-| (fixed) credits-check drops | lightness 0.20, chroma 0.06 |
 
 ## 6.4 The sweep
 
@@ -242,7 +233,7 @@ what fits inside that `2/3` cap (`count > lamps`), lamps are clipped so the lamp
 the clipped `+N` count (`+<count - lamps>`) renders in a little grey `CaptionBubble` pill (`Meta` role in status/muted
 tone) immediately to the right of the lamps (R245, R246, updating R093; `/agents` continues to report the per-model and
 per-effort table in one bubble, R223, 4.5.4, part 10). The gap between lamps is `transcript_style.scanner_gap`,
-4.2 points (0.15 of the body size). Active child agents are clamped at `kMaxChildAgents = 4096` (`kMaxActiveAgents = 4097` including the parent session) before layout and overflow calculation so uint32 arithmetic never wraps or inflates `+N`. On Antigravity (`AntigravityAgents`), running lamp count binds each completed `invoke_subagent` to its returned `conversationId` and `Role` label (never `Prompt`), decrements individual killed workers on `manage_subagents(Action="kill", ConversationIds=[...])`, reconciles active vs idle workers on `manage_subagents(Action="list")`, re-activates messaged workers on `send_message(Recipient=...)`, and clears all on `manage_subagents(Action="kill_all")` or turn end so short-lived workers never accumulate (R251). On Muse (`muse_account.py`), when project tools are served, `.agents/agents/{general-purpose,spark,wonder}.md` are staged in the private `--trust-workspace` room to pin default `subagent_spawn` (`general-purpose` and `spark`) to `muse-spark-1.3` at `medium` effort (`wonder` to `muse-wonder-1.0` at `high` effort) without changing the parent session's model or effort (R256).
+4.2 points (0.15 of the body size). Active child agents are clamped at `kMaxChildAgents = 4096` (`kMaxActiveAgents = 4097` including the parent session) before layout and overflow calculation so uint32 arithmetic never wraps or inflates `+N`. On Antigravity (`AntigravityAgents`), running lamp count binds each completed `invoke_subagent` to its returned `conversationId` and `Role` label (never `Prompt`), decrements individual killed workers on `manage_subagents(Action="kill", ConversationIds=[...])`, reconciles active vs idle workers on `manage_subagents(Action="list")`, re-activates messaged workers on `send_message(Recipient=...)`, and clears all on `manage_subagents(Action="kill_all")` or turn end so short-lived workers never accumulate (R251). On Muse (`muse_account.py`), when project tools are served, `.agents/agents/{general-purpose,spark,wonder}.md` are staged in the private `--trust-workspace` room to pin default `subagent_spawn` (`general-purpose` and `spark`) to `muse-spark-1.3` at `medium` effort (`wonder` to `muse-wonder-1.0` at `high` effort) without changing the parent session's model or effort (R256). Before spawning `muse serve` on a resumed Muse session, `muse_account.settle_session_subagents(home, session_id)` traverses the session directory with `O_NOFOLLOW`, takes a non-blocking `flock(LOCK_EX | LOCK_NB)` writer lease on `.session.lock`, and appends + `fsync`s `subagent.control.status_updated` (`"closed"`) for any unfinished child not yet `resultReady` or `closed` so crashed `recoveryPending` rows never leak `agents.execution_capacity = 64` root slots (`re-f1cfac82`, R259).
 
 ### The head: curve and motion
 
@@ -517,25 +508,24 @@ is not:
 
 In the session menu under an AI's tab (part 07 owns the menu), each row starts with a round light for that session's
 state: a circle of the light size across, the light gap before the label, radius half its size. The row of the session
-the tab shows takes the tab's own cursor, so a prompt just sent, or a session just asked for, shows working at once, and
-during a credits check or while idle out of credits it shows no light, as the cursor shows none; other rows take the
+the tab shows takes the tab's own cursor, so a prompt just sent (even from out of credits), or a session just asked for, shows working at once, and
+while idle out of credits it shows no light, as the cursor shows none; other rows take the
 server's state.
 
 Each session-menu light is steady, never breathing (`kBreathLevels - 1`, `src/view.cpp:7630-7631`).
 
-Build this: align session-menu lights with the state cursor (R035): light blue (`cursor_busy_bright_*`) while its AI
-works (`Busy` or `Working`), `prompt_style.fill` grey when stopped (`Idle`/`None`), a hollow outline in
-`prompt_style.fill` when `Lost`, red (`cursor_down_*`) when `Down`, and nothing while out of credits or in a credits
-check.
+Build this: align session-menu lights with the state cursor (R035, R257): light blue (`cursor_busy_bright_*`) while its AI
+works or tries (`Busy` or `Working`, including from out of credits), `prompt_style.fill` grey when stopped (`Idle`/`None`), a hollow outline in
+`prompt_style.fill` when `Lost`, red (`cursor_down_*`) when `Down`, and nothing while idle out of credits (`CursorState::CreditsCheck` retired in v1.0.43).
 
-| State | Target light (Build this, R035) | Live v1.0.35 (`src/view.cpp:754-783, 7630-7631`) |
+| State | Target light (Build this, R035, R257) | Live v1.0.35 (`src/view.cpp:754-783, 7630-7631`) |
 |---|---|---|
 | Busy | `ui_style.cursor_busy_bright_*` (light blue, `#8ddcff`) | same |
 | Working | `ui_style.cursor_busy_bright_*` (light blue) | `ui_style.cursor_working_*` (orange) |
 | Idle, None | `prompt_style.fill` (prompt grey) | `tab_style.ink` (`#999999`) |
 | Out of credits, idle | none: no light | `tab_style.ink` (`#999999`, not hidden) |
 | Down | `ui_style.cursor_down_*` (red, `#ea3d38`) | same |
-| Credits check | none: no light | bright red (`cursor_down_*`) |
+| Out of credits, trying (`Busy`/`Working`) | `ui_style.cursor_busy_bright_*` (light blue; v1.0.43 retired `CreditsCheck`) | bright red (`cursor_down_*`) |
 | Lost | hollow ring in `prompt_style.fill` | solid grey dot in `ui_style.cursor_lost_*` |
 
 The light is drawn at the top of the cursor's breath (`kBreathLevels - 1`).
