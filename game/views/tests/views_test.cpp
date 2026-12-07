@@ -518,6 +518,47 @@ void test_sprint_dashboard_regressions_and_r245() {
 
 } // namespace
 
+
+static void test_r248_prompt_caret_and_selection_suppressed_under_menus_and_modals() {
+    ViewsHost host;
+    CompileReport rep = host.load_from_directory(g_repo_root, true);
+    check_str(rep.ok, "load_from_directory for R248 failed: " + rep.error);
+
+    // 1. Active composer shows caret + selection range when no menu/modal is open.
+    CallOutcome active_res = host.call(
+        "game/views/ui_dsl.star",
+        "resolve_composer_prompt_state",
+        R"(["draft with highlight", 20, 11, true, false])");
+    check_str(active_res.ok, "resolve_composer_prompt_state active failed: " + active_res.error);
+    check(active_res.result_json.find("\"show_caret\":true") != std::string::npos &&
+              active_res.result_json.find("\"show_selection\":true") != std::string::npos &&
+              active_res.result_json.find("\"selection_range\":[11,20]") != std::string::npos,
+          "active composer must expose show_caret=true, show_selection=true, and selection_range=[11,20]");
+
+    // 2. While any menu/popup/dialog is open, both show_caret and show_selection are false while draft offsets stay intact.
+    CallOutcome suppressed_res = host.call(
+        "game/views/ui_dsl.star",
+        "resolve_composer_prompt_state",
+        R"(["draft with highlight", 20, 11, true, true])");
+    check_str(suppressed_res.ok, "resolve_composer_prompt_state suppressed failed: " + suppressed_res.error);
+    check(suppressed_res.result_json.find("\"show_caret\":false") != std::string::npos &&
+              suppressed_res.result_json.find("\"show_selection\":false") != std::string::npos &&
+              suppressed_res.result_json.find("\"focused\":false") != std::string::npos &&
+              suppressed_res.result_json.find("\"selection_range\":null") != std::string::npos &&
+              suppressed_res.result_json.find("\"draft_caret\":20") != std::string::npos &&
+              suppressed_res.result_json.find("\"draft_selection_anchor\":11") != std::string::npos,
+          "suppressed composer must hide caret/selection/focus while preserving draft_caret=20 and draft_selection_anchor=11");
+
+    // 3. Escape dismisses open overlay cleanly via workspace.star key dispatcher.
+    CallOutcome esc_res = host.call(
+        "game/views/workspace.star",
+        "dispatch_key",
+        R"(["Escape", "ai", true, false, {}, [], true])");
+    check_str(esc_res.ok, "dispatch_key Escape overlay failed: " + esc_res.error);
+    check(esc_res.result_json.find("\"dismiss_overlay\"") != std::string::npos,
+          "Escape while overlay_open=true must dispatch dismiss_overlay");
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -533,6 +574,7 @@ int main(int argc, char** argv) {
     test_ui_layer_locked_settings_and_theme();
     test_surfaces_redaction_and_sprint_dashboard();
     test_sprint_dashboard_regressions_and_r245();
+    test_r248_prompt_caret_and_selection_suppressed_under_menus_and_modals();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";
