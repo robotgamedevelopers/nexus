@@ -1,3 +1,7 @@
+#include <algorithm>
+#if !defined(_WIN32)
+#include <signal.h>
+#endif
 #include "sessions.h"
 
 #include <array>
@@ -786,6 +790,37 @@ void test_real_os_subprocess_cli() {
     }
     CHECK(mgr->session("1")->open_turn == 0);
     CHECK(mgr->session("1")->vendor_session_id == "fake-acp-sid-1");
+
+#if !defined(_WIN32)
+    // Spot #2 Smallest-Check Test: detach live POSIX child driver, destroy old manager/PosixHandle,
+    // reattach in a new DriverSessionManager via open_for_swap, and prove exact same OS PID stays alive & serves!
+    const std::int64_t orig_pid = mgr->driver_pid("1");
+    CHECK(orig_pid > 0);
+    CHECK(::kill(static_cast<pid_t>(orig_pid), 0) == 0);
+
+    HandoverProcessState ho{};
+    CHECK(mgr->detach_session_for_handover("1", ho).is_ok());
+    CHECK(ho.pid == orig_pid && ho.stdin_fd >= 0 && ho.stdout_fd >= 0);
+    mgr.reset(); // ~PosixHandle runs here — MUST NOT kill detached process group!
+    CHECK(::kill(static_cast<pid_t>(orig_pid), 0) == 0);
+
+    std::unique_ptr<DriverSessionManager> mgr_swapped;
+    CHECK(DriverSessionManager::open_for_swap(*store, *host, "real-guid", tmp.path.string(),
+                                              {{"1", ho}}, mgr_swapped).is_ok());
+    CHECK(mgr_swapped->session("1")->driver_alive);
+    CHECK(!mgr_swapped->session("1")->driver_down);
+    CHECK(mgr_swapped->session("1")->return_owed == 0);
+    CHECK(mgr_swapped->driver_pid("1") == orig_pid);
+
+    CHECK(mgr_swapped->submit_prompt("1", "post-swap ping").is_ok());
+    for (int i = 0; i < 50 && mgr_swapped->session("1")->open_turn != 0; ++i) {
+        CHECK(mgr_swapped->poll_session("1", 50, static_cast<std::uint64_t>(2000 + i)).is_ok());
+    }
+    CHECK(mgr_swapped->session("1")->open_turn == 0);
+    CHECK(mgr_swapped->driver_pid("1") == orig_pid);
+    CHECK(::kill(static_cast<pid_t>(orig_pid), 0) == 0);
+    mgr = std::move(mgr_swapped);
+#endif
 
     // Verify canary runner works against compiled fake_vendor_cli --check!
     HarnessLaunchOptions ck;
@@ -1787,6 +1822,202 @@ void test_zero_alloc_steady_state_line_scanner_and_adversarial() {
     std::printf("  PASS test_zero_alloc_steady_state_line_scanner_and_adversarial\n");
 }
 
+
+void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
+    // 1. Inline #1: missing native_bus_sender field in serialized JSON defaults to false.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "legacy", st::OpenOptions{}, store).is_ok());
+        const std::string raw = R"({"session_id":"s-legacy","ai_name":"emma","harness":"claude"})";
+        CHECK(store->transact([&](st::Transaction& tx) {
+            return tx.put("driver_session", "s-legacy",
+                          st::Bytes(reinterpret_cast<const std::uint8_t*>(raw.data()),
+                                    reinterpret_cast<const std::uint8_t*>(raw.data()) + raw.size()),
+                          st::SchemaVersion{1, 0, 1});
+        }).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-leg", "/srv", mgr).is_ok());
+        CHECK(mgr->session("s-legacy") != nullptr);
+        CHECK(!mgr->session("s-legacy")->config.native_bus_sender);
+    }
+
+    // 2. Inline #2 + #3 + v1.0.38 (5f22e58f): mid-turn progress clears OutOfCredits immediately,
+    // seal_growing_text drops standalone whitespace when non-continuing, and ChildAgents 1->0
+    // only arms wake_pending when wake_required == true!
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "v138", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g1", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s1";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.account = "codex-main";
+        cfg.binary = "/bin/mock";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        std::uint64_t t1 = 0;
+        CHECK(mgr->submit_prompt("s1", "hello", &t1).is_ok());
+        // Simulate mid-turn whitespace-only growing text before slash command: must be dropped!
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{t1, "   \n\t  "}));
+        CHECK(mgr->poll_session("s1", 0, 100).is_ok());
+        CHECK(mgr->seal_growing_text("s1").is_ok());
+        CHECK(mgr->session("s1")->growing_text.empty());
+        CHECK(!mgr->session("s1")->growing_continuing);
+        CHECK(mgr->session("s1")->transcript.size() == 1); // only UserPrompt, whitespace AiText dropped!
+
+        // Hit UsageLimit on turn 1 -> credits.out() == true, driver_down == true.
+        proto::Error lim;
+        lim.turn = t1;
+        lim.code = proto::ErrorCode::UsageLimit;
+        lim.resets_at = 5;
+        host.enqueue_stdout_all(proto::encode_driver_message(lim));
+        CHECK(mgr->poll_session("s1", 0, 1000).is_ok());
+        CHECK(mgr->session("s1")->credits.out());
+
+        // Advance past resetAt (5000ms) -> check_reset_auto_wakes opens turn 2!
+        const auto woke = mgr->check_reset_auto_wakes(6000);
+        CHECK(woke.size() == 1 && woke[0] == "s1");
+        const std::uint64_t t2 = mgr->session("s1")->open_turn;
+        CHECK(t2 != 0);
+        // Suppose quota 100% set credits.out() mid-turn, then real Text progress arrives -> clears credits.out()!
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::Quota{300, 100, "gpt", 50, false}));
+        CHECK(mgr->poll_session("s1", 0, 7000).is_ok());
+        CHECK(mgr->session("s1")->credits.out());
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{t2, "real progress"}));
+        CHECK(mgr->poll_session("s1", 0, 7100).is_ok());
+        CHECK(!mgr->session("s1")->credits.out());
+
+        // Spawn child (count=1), close turn, then send ChildAgents{0, {}, false} (unrequired wake) -> wake_pending stays false!
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{1, {"w1"}, false}));
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::Done{t2, proto::Outcome::Ok, {}, {}}));
+        CHECK(mgr->poll_session("s1", 0, 7200).is_ok());
+        CHECK(mgr->session("s1")->open_turn == 0 && mgr->session("s1")->child_count == 1);
+        CHECK(!mgr->session("s1")->wake_pending);
+
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{0, {}, false}));
+        CHECK(mgr->poll_session("s1", 0, 7300).is_ok());
+        CHECK(mgr->session("s1")->child_count == 0);
+        CHECK(!mgr->session("s1")->wake_pending);
+
+        // Now spawn child and finish with wake_required = true -> wake_pending becomes true!
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{1, {"w2"}, false}));
+        CHECK(mgr->poll_session("s1", 0, 7400).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{0, {}, true}));
+        CHECK(mgr->poll_session("s1", 0, 7500).is_ok());
+        CHECK(mgr->session("s1")->wake_pending);
+    }
+
+    // 3. v1.0.39 (24b480cb): steered pasted images attached on Antigravity session/prompt!
+    {
+        TempDir tmp("steer-img");
+        const std::string hex24 = "0123456789abcdef01234567";
+        const fs::path img_dir = tmp.path / "incoming" / hex24;
+        fs::create_directories(img_dir);
+#if !defined(_WIN32)
+        ::chmod((tmp.path / "incoming").c_str(), 0700);
+        ::chmod(img_dir.c_str(), 0700);
+#endif
+        // Minimal valid 1x1 PNG header + IEND
+        const std::uint8_t png1x1[] = {
+            0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE
+        };
+        {
+            std::ofstream out(img_dir / "shot.png", std::ios::binary);
+            out.write(reinterpret_cast<const char*>(png1x1), sizeof(png1x1));
+        }
+        HarnessAdapter agy(Harness::Antigravity);
+        agy.set_image_scope(CodexImageScope{tmp.path.string(), "", {}});
+        const std::string steer_json = agy.encode_steer(9, 1, 42, "sid-agy",
+                                                        "check incoming/" + hex24 + "/shot.png please");
+        CHECK(steer_json.find(R"("type":"image")") != std::string::npos);
+        CHECK(steer_json.find(R"("mimeType":"image/png")") != std::string::npos);
+    }
+
+    // 4. v1.0.41 (63e052dd): Antigravity .gemini/config/config.json useAiCredits + dust credit filtering!
+    {
+        TempDir tmp("agy-g1");
+        AntigravityRoomConfig rc;
+        rc.home_dir = tmp.path.string();
+        rc.project_dir = tmp.path.string();
+        rc.include_project_tools = false;
+        CHECK(write_antigravity_room(rc).is_ok());
+        CHECK(antigravity_use_g1_credits_enabled(tmp.path.string()));
+        std::ifstream cf(tmp.path / ".gemini" / "config" / "config.json");
+        std::string ctxt((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+        CHECK(ctxt.find(R"("useAiCredits":true)") != std::string::npos);
+
+        // Dust credit balance below minimumCreditAmountForUsage MUST NOT report has_fallback_credits!
+        std::vector<proto::Quota> q_dust;
+        CHECK(parse_antigravity_quota_json(
+            R"({"availableCredits":[{"creditAmount":5,"minimumCreditAmountForUsage":25}],"buckets":[{"modelId":"gemini-3","usedPercent":100}]})",
+            1000, q_dust).is_ok());
+        CHECK(q_dust.size() == 1 && !q_dust[0].has_fallback_credits);
+
+        std::vector<proto::Quota> q_ok;
+        CHECK(parse_antigravity_quota_json(
+            R"({"availableCredits":[{"creditAmount":50,"minimumCreditAmountForUsage":25}],"buckets":[{"modelId":"gemini-3","usedPercent":100}]})",
+            1000, q_ok).is_ok());
+        CHECK(q_ok.size() == 1 && q_ok[0].has_fallback_credits);
+    }
+
+    // 5. v1.0.42 (7d701c36 + d52bf581): Grok & ACP step boundary TextEnd (without subagent split) + Muse room agents!
+    {
+        HarnessAdapter agy(Harness::Antigravity);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Step 1."}}}})",
+            1, evs).is_ok());
+        // Subagent tool call ('sub:c1') MUST NOT emit TextEnd mid-sentence!
+        evs.clear();
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"sub1:call1","kind":"mcp","title":"project_shell"}}})",
+            1, evs).is_ok());
+        CHECK(std::none_of(evs.begin(), evs.end(), [](const auto& m) { return std::holds_alternative<proto::TextEnd>(m); }));
+
+        // Parent tool call ('call2') MUST emit TextEnd before Tool!
+        evs.clear();
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"call2","kind":"mcp","title":"project_shell"}}})",
+            1, evs).is_ok());
+        CHECK(!evs.empty() && std::holds_alternative<proto::TextEnd>(evs[0]));
+
+        // Grok response_completed emits TextEnd!
+        HarnessAdapter grok(Harness::Grok);
+        evs.clear();
+        CHECK(grok.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Grok step."}}}})",
+            1, evs).is_ok());
+        evs.clear();
+        CHECK(grok.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"update":{"sessionUpdate":"response_completed"}}})",
+            1, evs).is_ok());
+        CHECK(!evs.empty() && std::holds_alternative<proto::TextEnd>(evs[0]));
+
+        // Muse room staging (.agents/agents/{general-purpose,spark,wonder}.md -> muse-spark-1.3 @ medium)
+        TempDir mtmp("muse-room");
+        CHECK(write_muse_room(mtmp.path.string(), true).is_ok());
+        std::ifstream gpf(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md");
+        std::string gptxt((std::istreambuf_iterator<char>(gpf)), std::istreambuf_iterator<char>());
+        CHECK(gptxt.find("model: muse-spark-1.3") != std::string::npos);
+        CHECK(gptxt.find("effort: medium") != std::string::npos);
+        CHECK(muse_subagent_instructions().find("muse-spark-1.3, medium effort") != std::string::npos);
+        // Chat-only mode removes staged agent files:
+        CHECK(write_muse_room(mtmp.path.string(), false).is_ok());
+        CHECK(!fs::exists(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md"));
+    }
+    std::printf("  PASS test_v1_0_38_to_42_ports_and_slice2_inline_fixes\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1817,6 +2048,7 @@ int main(int argc, char** argv) {
         test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
         test_r251_antigravity_agents_manage_subagents_kill_and_kill_all();
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
+        test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");

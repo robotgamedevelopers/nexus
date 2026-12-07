@@ -55,6 +55,15 @@ public:
 
     std::int64_t pid() const override { return pid_; }
 
+    Status detach_for_handover(HandoverProcessState& out) override {
+        if (exited_) return Status::refused("mock process already exited");
+        out.pid = pid_;
+        out.stdin_fd = 0;
+        out.stdout_fd = 1;
+        out.stderr_fd = -1;
+        return Status::ok();
+    }
+
     void crash(int sig) {
         exited_ = true;
         exit_signal_ = sig;
@@ -78,6 +87,14 @@ Status MockProcessHost::spawn(const HarnessLaunchSpec& spec, const std::vector<i
     (void)preserve_fds;
     spawned_.push_back(spec);
     auto h = std::make_unique<MockHandle>(*this, static_cast<std::int64_t>(1000 + spawned_.size()), on_write_);
+    handles_.push_back(h.get());
+    out = std::move(h);
+    return Status::ok();
+}
+
+Status MockProcessHost::adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) {
+    if (state.pid <= 0) return Status::refused("invalid mock pid");
+    auto h = std::make_unique<MockHandle>(*this, state.pid, on_write_);
     handles_.push_back(h.get());
     out = std::move(h);
     return Status::ok();

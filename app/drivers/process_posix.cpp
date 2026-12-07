@@ -126,6 +126,19 @@ public:
 
     std::int64_t pid() const override { return static_cast<std::int64_t>(pid_); }
 
+    Status detach_for_handover(HandoverProcessState& out) override {
+        if (pid_ <= 0 || reaped_) return Status::refused("cannot detach non-running POSIX driver");
+        out.pid = static_cast<std::int64_t>(pid_);
+        out.stdin_fd = in_fd_;
+        out.stdout_fd = out_fd_;
+        out.stderr_fd = -1;
+        pid_ = -1;
+        in_fd_ = -1;
+        out_fd_ = -1;
+        reaped_ = true;
+        return Status::ok();
+    }
+
 private:
     pid_t pid_ = -1;
     int in_fd_ = -1;
@@ -196,6 +209,24 @@ public:
         (void)::fcntl(in_pipe[1], F_SETFD, FD_CLOEXEC);
         (void)::fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
         out = std::make_unique<PosixHandle>(pid, in_pipe[1], out_pipe[0]);
+        return Status::ok();
+    }
+
+    Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) override {
+        out.reset();
+        if (state.pid <= 0 || state.stdout_fd < 0) {
+            return Status::refused("invalid HandoverProcessState for POSIX driver adoption");
+        }
+        if (::kill(static_cast<pid_t>(state.pid), 0) != 0 && errno == ESRCH) {
+            return Status::not_found("held driver process no longer exists");
+        }
+        if (state.stdin_fd >= 0) {
+            (void)::fcntl(state.stdin_fd, F_SETFL, ::fcntl(state.stdin_fd, F_GETFL) | O_NONBLOCK);
+            (void)::fcntl(state.stdin_fd, F_SETFD, FD_CLOEXEC);
+        }
+        (void)::fcntl(state.stdout_fd, F_SETFL, ::fcntl(state.stdout_fd, F_GETFL) | O_NONBLOCK);
+        (void)::fcntl(state.stdout_fd, F_SETFD, FD_CLOEXEC);
+        out = std::make_unique<PosixHandle>(static_cast<pid_t>(state.pid), state.stdin_fd, state.stdout_fd);
         return Status::ok();
     }
 };

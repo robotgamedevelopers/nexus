@@ -19,6 +19,13 @@ struct ProcessExit {
     std::optional<int> signal;
 };
 
+struct HandoverProcessState {
+    std::int64_t pid = -1;
+    int stdin_fd = -1;
+    int stdout_fd = -1;
+    int stderr_fd = -1;
+};
+
 class ProcessHandle {
 public:
     virtual ~ProcessHandle() = default;
@@ -29,6 +36,10 @@ public:
     virtual ProcessExit poll_exit() = 0;
     virtual Status terminate(bool force = false) = 0;
     virtual std::int64_t pid() const = 0;
+    virtual Status detach_for_handover(HandoverProcessState& out) {
+        (void)out;
+        return Status::refused("detach_for_handover unsupported on this ProcessHandle");
+    }
 };
 
 class ProcessHost {
@@ -37,6 +48,11 @@ public:
 
     virtual Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                          std::unique_ptr<ProcessHandle>& out) = 0;
+    virtual Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) {
+        (void)state;
+        out.reset();
+        return Status::refused("adopt unsupported on this ProcessHost");
+    }
 };
 
 // Real OS subprocess host (POSIX fork/execvp; Win32 CreateProcessW + pipes).
@@ -54,6 +70,7 @@ public:
 
     Status spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
                  std::unique_ptr<ProcessHandle>& out) override;
+    Status adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) override;
 
     const std::vector<HarnessLaunchSpec>& spawned_specs() const { return spawned_; }
     void inject_crash_all(int sig = 9);

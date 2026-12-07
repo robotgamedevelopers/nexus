@@ -45,6 +45,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["credits_account"] = s.credits.out_account();
     o["credits_last_woke"] = JsonValue(s.credits.last_woke_reset_at());
     o["open_turn_is_peer"] = s.open_turn_is_peer;
+    o["turn_answered"] = s.turn_answered;
     o["mcp_wait_active"] = s.mcp_wait_active;
     o["mcp_wait_nonce"] = s.mcp_wait_nonce;
     o["mcp_wait_tool"] = s.mcp_wait_tool;
@@ -95,7 +96,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.config.admin = doc.get_bool("admin").value_or(false);
     out.config.limited = doc.get_bool("limited").value_or(true);
     out.config.include_project_tools = doc.get_bool("include_project_tools").value_or(true);
-    out.config.native_bus_sender = doc.get_bool("native_bus_sender").value_or(true);
+    out.config.native_bus_sender = doc.get_bool("native_bus_sender").value_or(false);
     out.next_turn = doc.get_u64("next_turn").value_or(1);
     out.open_turn = doc.get_u64("open_turn").value_or(0);
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
@@ -114,6 +115,7 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
                         doc.get_str("credits_account").value_or(""),
                         doc.get_u64("credits_last_woke").value_or(0));
     out.open_turn_is_peer = doc.get_bool("open_turn_is_peer").value_or(false);
+    out.turn_answered = doc.get_bool("turn_answered").value_or(false);
     out.mcp_wait_active = doc.get_bool("mcp_wait_active").value_or(false);
     out.mcp_wait_nonce = doc.get_str("mcp_wait_nonce").value_or("");
     out.mcp_wait_tool = doc.get_str("mcp_wait_tool").value_or("");
@@ -156,7 +158,21 @@ Status DriverSessionManager::open(store::Store& store, ProcessHost& host, std::s
     if (server_guid.empty()) return Status::refused("server_guid must not be empty");
     std::unique_ptr<DriverSessionManager> mgr(
         new DriverSessionManager(store, host, std::move(server_guid), std::move(server_home), faults));
-    Status rs = mgr->recover_from_store();
+    Status rs = mgr->recover_from_store(nullptr);
+    if (!rs.is_ok()) return rs;
+    out = std::move(mgr);
+    return Status::ok();
+}
+
+Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& host, std::string server_guid,
+                                           std::string server_home,
+                                           const std::map<std::string, HandoverProcessState>& live_handovers,
+                                           std::unique_ptr<DriverSessionManager>& out,
+                                           DriverFaultToggles faults) {
+    if (server_guid.empty()) return Status::refused("server_guid must not be empty");
+    std::unique_ptr<DriverSessionManager> mgr(
+        new DriverSessionManager(store, host, std::move(server_guid), std::move(server_home), faults));
+    Status rs = mgr->recover_from_store(&live_handovers);
     if (!rs.is_ok()) return rs;
     out = std::move(mgr);
     return Status::ok();
@@ -169,17 +185,32 @@ Status DriverSessionManager::persist_session(const SessionSnapshot& snap) {
     });
 }
 
-Status DriverSessionManager::recover_from_store() {
+Status DriverSessionManager::recover_from_store(
+    const std::map<std::string, HandoverProcessState>* live_handovers) {
     (void)updater_.load_from_store(store_);
     for (const auto& r : store_.list(std::string(kSessionKind))) {
         SessionSnapshot s;
         Status ds = deserialize_session(ByteSpan(r.value), s);
         if (!ds.is_ok()) return ds;
 
+        std::unique_ptr<ProcessHandle> adopted_proc;
+        if (live_handovers != nullptr) {
+            auto hit = live_handovers->find(s.config.session_id);
+            if (hit != live_handovers->end()) {
+                if (host_.adopt(hit->second, adopted_proc).is_ok() && adopted_proc != nullptr) {
+                    s.driver_alive = true;
+                    s.durable_live = true;
+                    s.driver_down = false;
+                } else {
+                    adopted_proc.reset();
+                }
+            }
+        }
+
         bool mutated = false;
-        // EndedWork / cut-turn recovery: a driver started before crash/swap with no observed exit MUST emit
+        // EndedWork / cut-turn recovery: an un-adopted driver started before crash with no observed exit MUST emit
         // an explicit RETURNED notice and never silently drop unconfirmed notices!
-        if (s.durable_live || s.open_turn != 0) {
+        if (!adopted_proc && (s.durable_live || s.open_turn != 0)) {
             s.durable_live = false;
             const bool was_open = (s.open_turn != 0);
             s.open_turn = 0;
@@ -206,12 +237,44 @@ Status DriverSessionManager::recover_from_store() {
         }
         Runtime rt;
         rt.snap = std::move(s);
+        rt.proc = std::move(adopted_proc);
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
         rt.adapter->set_image_scope(
             CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
     return Status::ok();
+}
+
+Status DriverSessionManager::detach_session_for_handover(const std::string& session_id, HandoverProcessState& out) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    if (!rt.proc || !rt.snap.driver_alive) return Status::refused("session driver is not running");
+    Status ds = rt.proc->detach_for_handover(out);
+    if (!ds.is_ok()) return ds;
+    rt.proc.reset();
+    return persist_session(rt.snap);
+}
+
+Status DriverSessionManager::reattach_held_driver(const std::string& session_id, const HandoverProcessState& state) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    Runtime& rt = it->second;
+    std::unique_ptr<ProcessHandle> adopted;
+    Status as = host_.adopt(state, adopted);
+    if (!as.is_ok()) return as;
+    rt.proc = std::move(adopted);
+    rt.snap.driver_alive = true;
+    rt.snap.durable_live = true;
+    rt.snap.driver_down = false;
+    return persist_session(rt.snap);
+}
+
+std::int64_t DriverSessionManager::driver_pid(const std::string& session_id) const {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end() || !it->second.proc) return -1;
+    return it->second.proc->pid();
 }
 
 Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) {
@@ -296,6 +359,9 @@ Status DriverSessionManager::load_instructions_and_room(const std::string& sessi
         room.include_project_tools = rt.snap.config.include_project_tools;
         Status ws = write_antigravity_room(room);
         if (!ws.is_ok()) return ws;
+    } else if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
+        Status ws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
+        if (!ws.is_ok()) return ws;
     }
     return persist_session(rt.snap);
 }
@@ -334,6 +400,10 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.wall.keep_out = rt.snap.config.keep_out;
     lopts.wall.deny_write = rt.snap.config.deny_write;
 
+    if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
+        Status mws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
+        if (!mws.is_ok()) return mws;
+    }
     HarnessLaunchSpec spec;
     Status ls = build_launch_spec(lopts, spec);
     if (!ls.is_ok()) return ls;
@@ -395,6 +465,8 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     rt.snap.open_turn = turn;
     rt.snap.open_turn_is_peer = is_peer;
     rt.snap.open_turn_is_wake = is_wake;
+    rt.snap.turn_errored = false;
+    rt.snap.turn_answered = false;
     rt.snap.growing_continuing = false;
     rt.snap.pending_steers.clear();
     rt.snap.in_flight_steers.clear();
@@ -609,11 +681,22 @@ void DriverSessionManager::update_meter_from_usage(Runtime& rt, const proto::Usa
     if (cost) m.cost_usd = cost;
 }
 
+void DriverSessionManager::mark_turn_answered(Runtime& rt, bool force) {
+    if (!force && rt.snap.turn_answered && !rt.snap.credits.out() && rt.snap.credits.wait_until() == 0) {
+        return;
+    }
+    rt.snap.turn_answered = true;
+    rt.snap.credits.answered();
+    if (!rt.snap.config.account.empty()) {
+        (void)CreditsBook::record_back(store_, rt.snap.config.account);
+    }
+}
+
 void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
     const auto is_ascii_space = [](char c) {
         return c == ' ' || c == '\t' || c == '\n' || c == '\r';
     };
-    if (!cut && !rt.snap.growing_continuing && !rt.snap.growing_text.empty() &&
+    if (!rt.snap.growing_continuing && !rt.snap.growing_text.empty() &&
         std::all_of(rt.snap.growing_text.begin(), rt.snap.growing_text.end(), is_ascii_space)) {
         rt.snap.growing_text.clear();
         std::vector<proto::DriverMessage> unused;
@@ -639,6 +722,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         return Status::ok();
     }
     if (const auto* tx = std::get_if<proto::Text>(&msg)) {
+        if (rt.snap.open_turn != 0 && !tx->delta.empty() && !rt.snap.turn_errored) {
+            mark_turn_answered(rt);
+        }
         rt.snap.growing_text += tx->delta;
         return Status::ok();
     }
@@ -647,6 +733,9 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         return Status::ok();
     }
     if (const auto* tl = std::get_if<proto::Tool>(&msg)) {
+        if (rt.snap.open_turn != 0 && !rt.snap.turn_errored) {
+            mark_turn_answered(rt);
+        }
         if (harness_queues(rt.snap.config.harness) &&
             (rt.adapter->has_active_mcp_call() || tl->name.rfind("mcp_", 0) == 0 ||
              tl->name.rfind("nexus_", 0) == 0)) {
@@ -682,7 +771,10 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         const std::uint32_t prev_count = rt.snap.child_count;
         rt.snap.child_count = ca->count;
         rt.snap.child_labels = ca->labels;
-        if (prev_count > 0 && ca->count == 0 && rt.snap.open_turn == 0) {
+        if (rt.snap.open_turn != 0 && ca->count > 0 && !rt.snap.turn_errored) {
+            mark_turn_answered(rt);
+        }
+        if (ca->wake_required && prev_count > 0 && ca->count == 0 && rt.snap.open_turn == 0) {
             rt.snap.wake_pending = true;
         }
         return Status::ok();
@@ -700,7 +792,14 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (!found) {
             rt.snap.meter->quota.push_back(MeterQuota{q->minutes, static_cast<double>(q->used_percent), q->model});
         }
-        if (q->has_fallback_credits) rt.snap.config.account_has_fallback = true;
+        if (q->has_fallback_credits) {
+            rt.snap.config.account_has_fallback = true;
+            if (rt.snap.credits.out()) {
+                rt.snap.credits.answered();
+                rt.snap.driver_down = false;
+                if (!rt.snap.config.account.empty()) (void)CreditsBook::record_back(store_, rt.snap.config.account);
+            }
+        }
         if (q->used_percent >= 100 && !account_has_fallback_credits(rt.snap.config.harness,
                                                                     rt.snap.config.account_has_fallback)) {
             rt.snap.credits.limit_reported(q->resets_at, rt.snap.config.account);
@@ -730,6 +829,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         return Status::ok();
     }
     if (const auto* er = std::get_if<proto::Error>(&msg)) {
+        rt.snap.turn_errored = true;
+        rt.snap.turn_answered = false;
         if (er->code == proto::ErrorCode::NoCredential) {
             rt.snap.sign_in_held = true;
             rt.snap.driver_down = true;
@@ -753,6 +854,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.open_turn = 0;
         rt.snap.open_turn_is_peer = false;
         rt.snap.open_turn_is_wake = false;
+        rt.snap.turn_errored = false;
+        rt.snap.turn_answered = false;
         rt.snap.growing_continuing = false;
         rt.snap.pending_steers.clear();
         rt.snap.in_flight_steers.clear();
@@ -781,15 +884,16 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.open_turn = 0;
         rt.snap.open_turn_is_peer = false;
         rt.snap.open_turn_is_wake = false;
+        rt.snap.turn_errored = false;
+        rt.snap.turn_answered = false;
         rt.snap.growing_continuing = false;
         rt.snap.pending_steers.clear();
         rt.snap.in_flight_steers.clear();
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
-        if (dn->outcome == proto::Outcome::Ok) {
-            rt.snap.credits.answered();
-            if (!rt.snap.config.account.empty()) (void)CreditsBook::record_back(store_, rt.snap.config.account);
+        if (dn->outcome == proto::Outcome::Ok && !rt.snap.turn_errored) {
+            mark_turn_answered(rt, true);
             if (rt.snap.return_carried) {
                 // Confirm step of EndedWork.tla: ONLY clear RETURNED on confirmed completion!
                 rt.snap.return_owed = 0;

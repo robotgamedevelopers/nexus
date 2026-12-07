@@ -2,7 +2,21 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <initializer_list>
+
+#if !defined(_WIN32)
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
+#include <filesystem>
+#include <fstream>
+#endif
 
 namespace nexus::app::drivers {
 
@@ -433,6 +447,300 @@ void extract_manage_subagents_fields(const JsonValue* src, std::string& action_o
     }
 }
 
+std::optional<double> parse_credit_amount(const JsonValue* v) {
+    if (!v || v->is_bool()) return std::nullopt;
+    if (auto d = v->as_double()) {
+        return std::isfinite(*d) ? d : std::nullopt;
+    }
+    if (auto s = v->as_string()) {
+        std::string trimmed(*s);
+        while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front()))) trimmed.erase(trimmed.begin());
+        while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back()))) trimmed.pop_back();
+        if (trimmed.empty()) return std::nullopt;
+        char* endp = nullptr;
+        const double num = std::strtod(trimmed.c_str(), &endp);
+        if (endp != trimmed.c_str() && *endp == '\0' && std::isfinite(num)) return num;
+    }
+    return std::nullopt;
+}
+
+bool doc_has_spendable_available_credits(const JsonValue& doc, const JsonValue* meta_agy) {
+    std::vector<const JsonValue*> containers = {&doc};
+    if (meta_agy && meta_agy->is_object()) containers.push_back(meta_agy);
+    for (const char* k : {"paidTier", "currentTier", "tier"}) {
+        if (const JsonValue* t = doc.get(k); t && t->is_object()) containers.push_back(t);
+        if (meta_agy) {
+            if (const JsonValue* t = meta_agy->get(k); t && t->is_object()) containers.push_back(t);
+        }
+    }
+    for (const JsonValue* c : containers) {
+        for (const char* arr_k : {"availableCredits", "credits"}) {
+            const JsonValue* arr_v = c->get(arr_k);
+            if (!arr_v || !arr_v->as_array()) continue;
+            for (const auto& item : *arr_v->as_array()) {
+                if (!item.is_object() || item.get_bool("disabled").value_or(false)) continue;
+                double min_usable = 0.0;
+                for (const char* mf : {"minimumCreditAmountForUsage", "minimumUsableCreditAmount"}) {
+                    if (auto pm = parse_credit_amount(item.get(mf)); pm && *pm > min_usable) min_usable = *pm;
+                }
+                for (const char* af : {"creditAmount", "remainingAmount", "availableAmount", "amount", "balance"}) {
+                    if (auto amt = parse_credit_amount(item.get(af)); amt && *amt > 0.0 && *amt >= min_usable) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+struct PastedImagePart {
+    std::string relative;
+    std::string mime_type;
+    std::string base64_data;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+constexpr std::size_t kMaxPastedImageBytes = (5u * 1024u * 1024u * 3u) / 4u;
+constexpr std::uint32_t kMaxPastedImageSide = 8000u;
+constexpr std::size_t kMaxPastedImageCount = 20u;
+
+std::string base64_encode_bytes(const std::uint8_t* data, std::size_t len) {
+    static constexpr char kTab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((len + 2u) / 3u) * 4u);
+    std::size_t i = 0;
+    while (i + 3u <= len) {
+        const std::uint32_t v = (static_cast<std::uint32_t>(data[i]) << 16) |
+                                (static_cast<std::uint32_t>(data[i + 1]) << 8) |
+                                static_cast<std::uint32_t>(data[i + 2]);
+        out.push_back(kTab[(v >> 18) & 0x3Fu]);
+        out.push_back(kTab[(v >> 12) & 0x3Fu]);
+        out.push_back(kTab[(v >> 6) & 0x3Fu]);
+        out.push_back(kTab[v & 0x3Fu]);
+        i += 3u;
+    }
+    if (i < len) {
+        std::uint32_t v = static_cast<std::uint32_t>(data[i]) << 16;
+        if (i + 1u < len) v |= static_cast<std::uint32_t>(data[i + 1]) << 8;
+        out.push_back(kTab[(v >> 18) & 0x3Fu]);
+        out.push_back(kTab[(v >> 12) & 0x3Fu]);
+        out.push_back((i + 1u < len) ? kTab[(v >> 6) & 0x3Fu] : '=');
+        out.push_back('=');
+    }
+    return out;
+}
+
+bool parse_image_magic_and_extent(const std::vector<std::uint8_t>& d, std::string& mime,
+                                  std::uint32_t& w, std::uint32_t& h, bool& known_magic) {
+    known_magic = false;
+    w = 0;
+    h = 0;
+    if (d.size() >= 8 && std::memcmp(d.data(), "\x89PNG\r\n\x1a\n", 8) == 0) {
+        known_magic = true;
+        mime = "image/png";
+        if (d.size() >= 24 && std::memcmp(d.data() + 12, "IHDR", 4) == 0) {
+            w = (static_cast<std::uint32_t>(d[16]) << 24) | (static_cast<std::uint32_t>(d[17]) << 16) |
+                (static_cast<std::uint32_t>(d[18]) << 8) | d[19];
+            h = (static_cast<std::uint32_t>(d[20]) << 24) | (static_cast<std::uint32_t>(d[21]) << 16) |
+                (static_cast<std::uint32_t>(d[22]) << 8) | d[23];
+            return w > 0 && h > 0;
+        }
+        return false;
+    }
+    if (d.size() >= 6 && (std::memcmp(d.data(), "GIF87a", 6) == 0 || std::memcmp(d.data(), "GIF89a", 6) == 0)) {
+        known_magic = true;
+        mime = "image/gif";
+        if (d.size() >= 10) {
+            w = static_cast<std::uint32_t>(d[6]) | (static_cast<std::uint32_t>(d[7]) << 8);
+            h = static_cast<std::uint32_t>(d[8]) | (static_cast<std::uint32_t>(d[9]) << 8);
+            return w > 0 && h > 0;
+        }
+        return false;
+    }
+    if (d.size() >= 12 && std::memcmp(d.data(), "RIFF", 4) == 0 && std::memcmp(d.data() + 8, "WEBP", 4) == 0) {
+        known_magic = true;
+        mime = "image/webp";
+        if (d.size() < 30) return false;
+        if (std::memcmp(d.data() + 12, "VP8X", 4) == 0) {
+            w = (static_cast<std::uint32_t>(d[24]) | (static_cast<std::uint32_t>(d[25]) << 8) |
+                 (static_cast<std::uint32_t>(d[26]) << 16)) + 1u;
+            h = (static_cast<std::uint32_t>(d[27]) | (static_cast<std::uint32_t>(d[28]) << 8) |
+                 (static_cast<std::uint32_t>(d[29]) << 16)) + 1u;
+            return w > 0 && h > 0;
+        }
+        if (std::memcmp(d.data() + 12, "VP8 ", 4) == 0) {
+            w = (static_cast<std::uint32_t>(d[26]) | (static_cast<std::uint32_t>(d[27]) << 8)) & 0x3FFFu;
+            h = (static_cast<std::uint32_t>(d[28]) | (static_cast<std::uint32_t>(d[29]) << 8)) & 0x3FFFu;
+            return w > 0 && h > 0;
+        }
+        if (std::memcmp(d.data() + 12, "VP8L", 4) == 0 && d[20] == 0x2Fu) {
+            const std::uint32_t bits = static_cast<std::uint32_t>(d[21]) | (static_cast<std::uint32_t>(d[22]) << 8) |
+                                       (static_cast<std::uint32_t>(d[23]) << 16) | (static_cast<std::uint32_t>(d[24]) << 24);
+            w = (bits & 0x3FFFu) + 1u;
+            h = ((bits >> 14) & 0x3FFFu) + 1u;
+            return w > 0 && h > 0;
+        }
+        return false;
+    }
+    if (d.size() >= 3 && d[0] == 0xFFu && d[1] == 0xD8u && d[2] == 0xFFu) {
+        known_magic = true;
+        mime = "image/jpeg";
+        std::size_t at = 2;
+        while (at + 4 <= d.size()) {
+            if (d[at] != 0xFFu) return false;
+            const std::uint8_t marker = d[at + 1];
+            if (marker == 0xFFu) { ++at; continue; }
+            if (marker == 0xD8u || marker == 0x01u || (marker >= 0xD0u && marker <= 0xD7u)) { at += 2; continue; }
+            if (marker == 0xD9u || marker == 0xDAu) return false;
+            const std::size_t seglen = (static_cast<std::size_t>(d[at + 2]) << 8) | d[at + 3];
+            if (seglen < 2) return false;
+            if (marker >= 0xC0u && marker <= 0xCFu && marker != 0xC4u && marker != 0xC8u && marker != 0xCCu) {
+                if (at + 9 > d.size()) return false;
+                h = (static_cast<std::uint32_t>(d[at + 5]) << 8) | d[at + 6];
+                w = (static_cast<std::uint32_t>(d[at + 7]) << 8) | d[at + 8];
+                return w > 0 && h > 0;
+            }
+            at += 2 + seglen;
+        }
+        return false;
+    }
+    return false;
+}
+
+bool is_incoming_boundary(char c) {
+    const unsigned char u = static_cast<unsigned char>(c);
+    return !(std::isalnum(u) || c == '_' || c == '.' || c == '/' || c == '-');
+}
+
+bool is_lower_hex24(std::string_view s) {
+    if (s.size() != 24) return false;
+    for (char c : s) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+std::string collect_prompt_with_images(std::string_view source, std::string_view cwd, bool takes_images,
+                                       std::vector<PastedImagePart>& images_out) {
+    images_out.clear();
+    if (cwd.empty() || source.find("incoming/") == std::string_view::npos) {
+        return std::string(source);
+    }
+    std::map<std::string, std::vector<std::size_t>> starts;
+    for (std::size_t pos = 0; pos < source.size();) {
+        const std::size_t hit = source.find("incoming/", pos);
+        if (hit == std::string_view::npos) break;
+        if ((hit == 0 || is_incoming_boundary(source[hit - 1])) && hit + 34 <= source.size() &&
+            source[hit + 33] == '/' && is_lower_hex24(source.substr(hit + 9, 24))) {
+            starts[std::string(source.substr(hit + 9, 24))].push_back(hit);
+        }
+        pos = hit + 9;
+    }
+    if (starts.empty()) return std::string(source);
+
+    std::vector<std::string> refused;
+#if !defined(_WIN32)
+    struct Candidate {
+        std::size_t where = 0;
+        std::string relative;
+        std::string hex_name;
+        std::string file_name;
+    };
+    std::vector<Candidate> named;
+    std::map<std::string, int> folders;
+    for (const auto& [hex_name, positions] : starts) {
+        int root_fd = ::open(std::string(cwd).c_str(), O_RDONLY | O_DIRECTORY);
+        if (root_fd < 0) continue;
+        const int inc_fd = ::openat(root_fd, "incoming", O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        ::close(root_fd);
+        if (inc_fd < 0) continue;
+        const int hex_fd = ::openat(inc_fd, hex_name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        ::close(inc_fd);
+        if (hex_fd < 0) continue;
+        const int dup_fd = ::dup(hex_fd);
+        if (dup_fd < 0) { ::close(hex_fd); continue; }
+        DIR* dp = ::fdopendir(dup_fd);
+        if (!dp) { ::close(dup_fd); ::close(hex_fd); continue; }
+        std::vector<std::string> names;
+        while (struct dirent* de = ::readdir(dp)) {
+            if (de->d_name[0] != '.') names.emplace_back(de->d_name);
+        }
+        ::closedir(dp);
+        std::sort(names.begin(), names.end());
+        folders[hex_name] = hex_fd;
+        for (const auto& nm : names) {
+            const std::string rel = "incoming/" + hex_name + "/" + nm;
+            for (std::size_t st_pos : positions) {
+                if (source.substr(st_pos).rfind(rel, 0) == 0) {
+                    named.push_back(Candidate{st_pos, rel, hex_name, nm});
+                    break;
+                }
+            }
+        }
+    }
+    std::sort(named.begin(), named.end(), [](const Candidate& a, const Candidate& b) {
+        return a.where != b.where ? a.where < b.where : a.relative < b.relative;
+    });
+    for (const auto& c : named) {
+        const int ffd = ::openat(folders[c.hex_name], c.file_name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        if (ffd < 0) continue;
+        struct stat st{};
+        if (::fstat(ffd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1) {
+            ::close(ffd);
+            continue;
+        }
+        std::vector<std::uint8_t> buf;
+        const std::size_t cap = kMaxPastedImageBytes + 1u;
+        std::uint8_t tmp[16384];
+        while (buf.size() < cap) {
+            const std::size_t want = std::min<std::size_t>(sizeof(tmp), cap - buf.size());
+            const ssize_t nr = ::read(ffd, tmp, want);
+            if (nr <= 0) break;
+            buf.insert(buf.end(), tmp, tmp + nr);
+        }
+        ::close(ffd);
+        std::string mime;
+        std::uint32_t w = 0, h = 0;
+        bool known_magic = false;
+        const bool ok_ext = parse_image_magic_and_extent(buf, mime, w, h, known_magic);
+        if (!known_magic) continue;
+        if (buf.size() > kMaxPastedImageBytes) {
+            refused.push_back(c.relative + " is " + std::to_string(st.st_size) + " bytes, past the " +
+                              std::to_string(kMaxPastedImageBytes) + " an image may be");
+            continue;
+        }
+        if (!ok_ext) {
+            refused.push_back(c.relative + " is a damaged image: no size could be read");
+        } else if (std::max(w, h) > kMaxPastedImageSide) {
+            refused.push_back(c.relative + " is " + std::to_string(w) + " x " + std::to_string(h) +
+                              " pixels, past the " + std::to_string(kMaxPastedImageSide) + " a side an image may be");
+        } else if (images_out.size() >= kMaxPastedImageCount) {
+            refused.push_back(c.relative + " is past the " + std::to_string(kMaxPastedImageCount) +
+                              " images one prompt gives");
+        } else {
+            images_out.push_back(PastedImagePart{c.relative, mime, base64_encode_bytes(buf.data(), buf.size()), w, h});
+        }
+    }
+    for (const auto& [_, fd] : folders) ::close(fd);
+#endif
+    if (!images_out.empty() && !takes_images) {
+        for (const auto& im : images_out) {
+            refused.push_back(im.relative + ": this harness takes no images from nexus");
+        }
+        images_out.clear();
+    }
+    std::string out(source);
+    if (!refused.empty()) {
+        out.push_back('\n');
+        for (const auto& why : refused) {
+            out += "\n(nexus: " + why + "; it was not attached as an image. Open the file to see it.)";
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 bool ModelCatalogStore::needs_refresh(const std::optional<HarnessCatalog>& current, std::uint64_t now_ms,
@@ -607,7 +915,12 @@ Status parse_antigravity_quota(const JsonValue& doc, std::uint64_t now_ms, std::
     const JsonValue* tier_obj = doc.get("tier");
     if (!tier_obj && meta_agy) tier_obj = meta_agy->get("tier");
     bool has_g1_fallback = doc.get_bool("hasFallbackCredits").value_or(false) ||
-                           doc.get_bool("useG1Credits").value_or(false);
+                           doc.get_bool("useG1Credits").value_or(false) ||
+                           doc.get_bool("useAiCredits").value_or(false) ||
+                           doc_has_spendable_available_credits(doc, meta_agy);
+    if (const JsonValue* us = doc.get("userSettings"); us && us->is_object()) {
+        if (us->get_bool("useAiCredits").value_or(false)) has_g1_fallback = true;
+    }
     if (tier_obj && tier_obj->is_object()) {
         const std::string tid = tier_obj->get_str("id").value_or("");
         if (tid.find("g1-") != std::string::npos || tid.find("pro") != std::string::npos ||
@@ -934,10 +1247,11 @@ std::string HarnessAdapter::active_mcp_title() const {
     return active_mcp_calls_.begin()->second;
 }
 
-proto::ChildAgents HarnessAdapter::make_child_agents_msg() const {
+proto::ChildAgents HarnessAdapter::make_child_agents_msg(bool wake_required) const {
     proto::ChildAgents msg;
     msg.count = static_cast<std::uint32_t>(active_children_.size());
     msg.labels = active_child_labels();
+    msg.wake_required = wake_required;
     return msg;
 }
 
@@ -1028,22 +1342,51 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
         }
         case Harness::Antigravity:
         case Harness::Grok: {
+            std::vector<PastedImagePart> imgs;
+            const std::string body = collect_prompt_with_images(prompt, image_scope_.cwd,
+                                                                harness_ == Harness::Antigravity, imgs);
+            JsonValue::Array parts;
             JsonValue::Object block;
             block["type"] = "text";
-            block["text"] = std::string(prompt);
+            block["text"] = body;
+            parts.push_back(JsonValue(std::move(block)));
+            for (const auto& im : imgs) {
+                JsonValue::Object ib;
+                ib["type"] = "image";
+                ib["mimeType"] = im.mime_type;
+                ib["data"] = im.base64_data;
+                parts.push_back(JsonValue(std::move(ib)));
+            }
             JsonValue::Object p;
             p["sessionId"] = std::string(vendor_sid);
-            p["prompt"] = JsonValue(JsonValue::Array{JsonValue(std::move(block))});
+            p["prompt"] = JsonValue(std::move(parts));
             return build_jsonrpc_req(req_id, "session/prompt", JsonValue(std::move(p)));
         }
         case Harness::Codex:
         case Harness::Muse: {
+            std::vector<PastedImagePart> imgs;
+            const std::string body = collect_prompt_with_images(prompt, image_scope_.cwd, true, imgs);
+            JsonValue::Array parts;
             JsonValue::Object item;
             item["type"] = "text";
-            item["text"] = std::string(prompt);
+            item["text"] = body;
+            parts.push_back(JsonValue(std::move(item)));
+            for (const auto& im : imgs) {
+                JsonValue::Object ib;
+                ib["type"] = "image";
+                if (harness_ == Harness::Codex) {
+                    ib["url"] = "data:" + im.mime_type + ";base64," + im.base64_data;
+                } else {
+                    ib["mediaType"] = im.mime_type;
+                    ib["base64Data"] = im.base64_data;
+                    ib["width"] = JsonValue(static_cast<std::uint64_t>(im.width));
+                    ib["height"] = JsonValue(static_cast<std::uint64_t>(im.height));
+                }
+                parts.push_back(JsonValue(std::move(ib)));
+            }
             JsonValue::Object p;
             p[harness_ == Harness::Codex ? "threadId" : "sessionId"] = std::string(vendor_sid);
-            p["input"] = JsonValue(JsonValue::Array{JsonValue(std::move(item))});
+            p["input"] = JsonValue(std::move(parts));
             if (!model.empty()) p["model"] = std::string(model);
             if (!effort.empty()) p["effort"] = std::string(effort);
             return build_jsonrpc_req(req_id, "turn/start", JsonValue(std::move(p)));
@@ -1059,12 +1402,29 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
     switch (harness_) {
         case Harness::Codex:
         case Harness::Muse: {
+            std::vector<PastedImagePart> imgs;
+            const std::string body = collect_prompt_with_images(text, image_scope_.cwd, true, imgs);
+            JsonValue::Array parts;
             JsonValue::Object item;
             item["type"] = "text";
-            item["text"] = std::string(text);
+            item["text"] = body;
+            parts.push_back(JsonValue(std::move(item)));
+            for (const auto& im : imgs) {
+                JsonValue::Object ib;
+                ib["type"] = "image";
+                if (harness_ == Harness::Codex) {
+                    ib["url"] = "data:" + im.mime_type + ";base64," + im.base64_data;
+                } else {
+                    ib["mediaType"] = im.mime_type;
+                    ib["base64Data"] = im.base64_data;
+                    ib["width"] = JsonValue(static_cast<std::uint64_t>(im.width));
+                    ib["height"] = JsonValue(static_cast<std::uint64_t>(im.height));
+                }
+                parts.push_back(JsonValue(std::move(ib)));
+            }
             JsonValue::Object p;
             p[harness_ == Harness::Codex ? "threadId" : "sessionId"] = std::string(vendor_sid);
-            p["input"] = JsonValue(JsonValue::Array{JsonValue(std::move(item))});
+            p["input"] = JsonValue(std::move(parts));
             return build_jsonrpc_req(req_id, "turn/steer", JsonValue(std::move(p)));
         }
         case Harness::Grok: {
@@ -1075,12 +1435,23 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
         }
         case Harness::Antigravity: {
             (void)req_id;
+            std::vector<PastedImagePart> imgs;
+            const std::string body = collect_prompt_with_images(text, image_scope_.cwd, true, imgs);
+            JsonValue::Array parts;
             JsonValue::Object block;
             block["type"] = "text";
-            block["text"] = std::string(text);
+            block["text"] = body;
+            parts.push_back(JsonValue(std::move(block)));
+            for (const auto& im : imgs) {
+                JsonValue::Object ib;
+                ib["type"] = "image";
+                ib["mimeType"] = im.mime_type;
+                ib["data"] = im.base64_data;
+                parts.push_back(JsonValue(std::move(ib)));
+            }
             JsonValue::Object p;
             p["sessionId"] = std::string(vendor_sid);
-            p["prompt"] = JsonValue(JsonValue::Array{JsonValue(std::move(block))});
+            p["prompt"] = JsonValue(std::move(parts));
             return build_jsonrpc_str_req(std::string(kSteerIdPrefix) + std::to_string(steer_id),
                                          "session/prompt", JsonValue(std::move(p)));
         }
@@ -1424,6 +1795,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                         saw_prompt_reply_ = false;
                     }
                     if (ahead_ || !in_flight_steers_.empty() || has_pending_steers_) {
+                        (void)seal_text_block(active_turn, events_out);
                         if (has_usage) events_out.push_back(std::move(parsed_usage));
                         return Status::ok();
                     }
@@ -1431,6 +1803,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 } else if (p0_req_id_ != 0 && num_id.has_value() && *num_id == p0_req_id_) {
                     ahead_ = false;
                     if (!in_flight_steers_.empty()) {
+                        (void)seal_text_block(active_turn, events_out);
                         prompt_generating_ = true;
                         saw_prompt_reply_ = false;
                         parent_tools_.clear();
@@ -1440,6 +1813,7 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     prompt_generating_ = false;
                     saw_prompt_reply_ = false;
                     if (has_pending_steers_) {
+                        (void)seal_text_block(active_turn, events_out);
                         if (has_usage) events_out.push_back(std::move(parsed_usage));
                         return Status::ok();
                     }
@@ -1714,6 +2088,9 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         } else if (kind == "tool_call") {
             tools_used_ = true;
             const auto tid = upd->get_str("toolCallId").value_or("");
+            const bool subagent_tool = (harness_ == Harness::Antigravity && !tid.empty() &&
+                                        tid.find(':') != std::string::npos);
+            if (!subagent_tool) (void)seal_text_block(active_turn, events_out);
             const auto call_kind = upd->get_str("kind").value_or("");
             const auto title = upd->get_str("title").value_or(call_kind.empty() ? std::string("tool") : call_kind);
             events_out.push_back(proto::Tool{active_turn, title, ""});
@@ -1728,13 +2105,18 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         } else if (kind == "tool_call_update") {
             tools_used_ = true;
             const auto tid = upd->get_str("toolCallId").value_or("");
+            const bool subagent_tool = (harness_ == Harness::Antigravity && !tid.empty() &&
+                                        tid.find(':') != std::string::npos);
+            if (!subagent_tool) (void)seal_text_block(active_turn, events_out);
             const auto st = upd->get_str("status").value_or("");
             if ((st == "completed" || st == "failed") && !tid.empty()) {
                 active_mcp_calls_.erase(tid);
                 if (!handled_agy_subagent && agy_spawned_ids_.count(tid) == 0 && record_child_end(tid)) {
-                    events_out.push_back(make_child_agents_msg());
+                    events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
                 }
             }
+        } else if (kind == "agent_thought_chunk" || kind == "plan" || kind == "user_message_chunk") {
+            (void)seal_text_block(active_turn, events_out);
         } else if (kind == "usage_update") {
             proto::MeterUpdate mu;
             mu.context_used = upd->get_u64("used");
@@ -1770,6 +2152,19 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             events_out.push_back(std::move(mu));
         }
     } else if (method == "_x.ai/session_notification" && params) {
+        const JsonValue* u = params->get("update");
+        const std::string su = (u && u->is_object()) ? u->get_str("sessionUpdate").value_or("")
+                                                     : params->get_str("sessionUpdate").value_or("");
+        if (su == "response_completed" || su == "turn_completed" || su == "tool_call_delta_chunk") {
+            (void)seal_text_block(active_turn, events_out);
+            if (su == "response_completed") {
+                const JsonValue* usage_obj = (u && u->is_object()) ? u->get("usage") : params->get("usage");
+                if (usage_obj && usage_obj->is_object()) {
+                    proto::Usage gu;
+                    if (parse_acp_usage_fields(*usage_obj, gu)) events_out.push_back(std::move(gu));
+                }
+            }
+        }
         const auto ev_type = params->get_str("type").value_or("");
         const auto sub_sid = params->get_str("subagentSessionId").value_or("");
         if (ev_type == "subagent_started" && !sub_sid.empty()) {

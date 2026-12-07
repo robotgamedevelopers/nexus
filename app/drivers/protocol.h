@@ -139,6 +139,7 @@ struct Quota {
 struct ChildAgents {
     std::uint32_t count = 0;
     std::vector<std::string> labels;
+    bool wake_required = false;
 };
 
 enum class Outcome { Ok, Stopped, Error };
