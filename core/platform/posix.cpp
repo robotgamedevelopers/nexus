@@ -385,6 +385,8 @@ bool has_open_path_under(const std::string& dir) {
     };
 #if defined(__APPLE__) && defined(F_GETPATH)
     for (int fd = 0; fd < 256; ++fd) { char p[PATH_MAX]{}; if (::fcntl(fd, F_GETPATH, p) == 0 && match(p)) return true; }
+#elif defined(__FreeBSD__) && defined(F_KINFO)
+    for (int fd = 0; fd < 256; ++fd) { struct kinfo_file kf{}; kf.kf_structsize = sizeof kf; if (::fcntl(fd, F_KINFO, &kf) == 0 && match(kf.kf_path)) return true; }
 #else
     if (DIR* d = ::opendir("/proc/self/fd")) {
         const int dfd = ::dirfd(d);

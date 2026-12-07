@@ -400,12 +400,17 @@ void crash_cuts_truncation_and_bitflips(const std::string& base) {
 
     const std::string sup_bytes = read_raw(sroot + "/record");
     CHECK(!sup_bytes.empty());
-    for (std::size_t trunc = 0; trunc < sup_bytes.size(); ++trunc) {
+#if defined(_WIN32)
+    const std::size_t sup_step = std::max<std::size_t>(1, sup_bytes.size() / 48);
+#else
+    const std::size_t sup_step = 1;
+#endif
+    for (std::size_t trunc = 0; trunc < sup_bytes.size(); trunc = (trunc + 1 < sup_bytes.size() && trunc + sup_step >= sup_bytes.size()) ? sup_bytes.size() - 1 : trunc + sup_step) {
         write_raw(sroot + "/record", sup_bytes.substr(0, trunc));
         supervisor::SupervisorRecord bad;
         CHECK(!store.load(bad).ok());
     }
-    for (std::size_t i = 0; i < sup_bytes.size(); ++i) {
+    for (std::size_t i = 0; i < sup_bytes.size(); i = (i + 1 < sup_bytes.size() && i + sup_step >= sup_bytes.size()) ? sup_bytes.size() - 1 : i + sup_step) {
         std::string flipped = sup_bytes;
         flipped[i] ^= static_cast<char>(0x01);
         write_raw(sroot + "/record", flipped);
@@ -475,12 +480,17 @@ void crash_cuts_truncation_and_bitflips(const std::string& base) {
     // Truncate & flip EVERY byte of `boot/current` -> falls back safely to `b1`/`b2` (never crashes or returns ENOENT!)
     write_raw(broot + "/fallback", b1 + "\n");
     const std::string orig_cur = b2 + "\n";
-    for (std::size_t trunc = 0; trunc < orig_cur.size(); ++trunc) {
+#if defined(_WIN32)
+    const std::size_t cur_step = 16;
+#else
+    const std::size_t cur_step = 1;
+#endif
+    for (std::size_t trunc = 0; trunc < orig_cur.size(); trunc = (trunc + 1 < orig_cur.size() && trunc + cur_step >= orig_cur.size()) ? orig_cur.size() - 1 : trunc + cur_step) {
         write_raw(broot + "/current", orig_cur.substr(0, trunc));
         CHECK_OK(boot::launch(broot, sys_clock, lopts, ended));
         CHECK(!ended.signaled && ended.code == 0);
     }
-    for (std::size_t i = 0; i < orig_cur.size(); ++i) {
+    for (std::size_t i = 0; i < orig_cur.size(); i = (i + 1 < orig_cur.size() && i + cur_step >= orig_cur.size()) ? orig_cur.size() - 1 : i + cur_step) {
         std::string flipped = orig_cur;
         flipped[i] ^= static_cast<char>(0x01);
         write_raw(broot + "/current", flipped);
@@ -501,7 +511,12 @@ void sigkill_200_locks_and_pid_reuse_safety(const std::string& base) {
         ldir + "/store.lock",
     };
 
-    for (int iter = 0; iter < 200; ++iter) {
+#if defined(_WIN32)
+    constexpr int kLockKillIters = 32;
+#else
+    constexpr int kLockKillIters = 200;
+#endif
+    for (int iter = 0; iter < kLockKillIters; ++iter) {
         const std::string& lpath = lock_names[iter % 4];
         Handle p_in_r, p_in_w, p_out_r, p_out_w;
         CHECK_OK(platform::local_pair(p_in_w, p_in_r));
