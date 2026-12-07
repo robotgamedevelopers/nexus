@@ -1235,7 +1235,11 @@ void storedVault(Window& w) {
     for (const auto name : {"MINIMAX_API_KEY", "API_KEY", "PASSPHRASE"}) {
         CHECK(w.host.secrets.openVault("set", name));
         w.frames(3);
-        w.paste("  disposable-value  ");
+        constexpr std::string_view padded = "  disposable-value  ";
+        PrAppEvent paste{};
+        paste.kind = PrAppEventKind_Paste;
+        paste.input.text = PrStringView{padded.data(), padded.size()};
+        w.push(paste);
         w.frame();
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
         w.frames(3);
