@@ -1834,6 +1834,23 @@ class Protocol(unittest.TestCase):
                 else:
                     self.assertEqual(seen["images"], [f"image/png;{b64}"])
 
+    def test_pasted_images_reach_antigravity_on_steered_prompt(self):
+        png = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c4944415408d763"
+                            "f8cfc000000301010018dd8db00000000049454e44ae426082")
+        shown = "930452db8840e48a2441a45b"
+        with self.driver("antigravity") as (p, account):
+            root = account.parents[4]
+            (root / "workspace" / "incoming" / shown).mkdir(parents=True)
+            (root / "workspace" / "incoming" / shown / "pasted-image.png").write_bytes(png)
+            (account / "steers").write_text("1")
+            self.send(p, "send", turn=1, prompt="steer-wait")
+            self.send(p, "steer", turn=1, id=1, text=f"incoming/{shown}/pasted-image.png\n\nis this a bug then?")
+            events = self.until(p, "done")
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            b64 = base64.b64encode(png).decode("ascii")
+            steered_imgs = [json.loads(line) for line in (account / "steered-images.jsonl").read_text().splitlines()]
+            self.assertEqual(steered_imgs, [[f"image/png;{b64}"]])
+
 
 class PastedImages(unittest.TestCase):
     """backends.pasted_images over a workspace the AI changes while it is read."""

@@ -353,7 +353,12 @@ for line in sys.stdin:
         # on in this one, which it answers when that turn ends
         # (fixtures/antigravity-1.5.16-subagent-prompt-during.json). The held prompt ends once the expected steers came.
         assert p["sessionId"] == session
-        said = p["text"] if m == "_x.ai/interject" else [x["text"] for x in p["prompt"]]
+        said = p["text"] if m == "_x.ai/interject" else [x["text"] for x in p["prompt"] if x.get("type") == "text"]
+        if m == "session/prompt":
+            imgs = [f"{x.get('mimeType')};{x.get('data')}" for x in p["prompt"] if x.get("type") == "image"]
+            if imgs:
+                with open(home / "steered-images.jsonl", "a") as f:
+                    f.write(json.dumps(imgs) + "\n")
         with open(home / "steered.jsonl", "a") as f:
             f.write(json.dumps(said) + "\n")
         if m == "_x.ai/interject":
@@ -375,7 +380,7 @@ for line in sys.stdin:
         assert p["expectedTurnId"] == "t" and p.get("threadId" if mode == "codex" else "sessionId") == session
         assert held is not None
         with open(home / "steered.jsonl", "a") as f:
-            f.write(json.dumps([x["text"] for x in p["input"]]) + "\n")
+            f.write(json.dumps([x["text"] for x in p["input"] if x.get("type") == "text"]) + "\n")
         steers_left -= 1
         if steers_left == 0:
             pending, held = held, None

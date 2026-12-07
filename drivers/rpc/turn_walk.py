@@ -52,14 +52,14 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from child_agents_walk import Harness, Provider as AcpProvider
+from child_agents_walk import SID, Harness, Provider as AcpProvider
 from nexus_rpc import backends, codex_account, driver
 from wake_walk import App, Clock, Provider
 
 AGENTS = [f"a{i}" for i in range(1, 201)]
 MAX_QUEUE = 200     # TurnStop.tla MaxQueue: the queue's bound and the messages written into turns, in all
 TOOL_PID = 990001   # the tool command's process, in a group of its own: a row of the walk's process table only
-FAULTS = ("ends-unanswered", "interrupt-kills", "tool-survives", "held-behind-agents")
+FAULTS = ("ends-unanswered", "interrupt-kills", "tool-survives", "held-behind-agents", "steer-during-tool")
 
 
 class SteeredApp(App):
@@ -91,6 +91,20 @@ class QueuedApp(Harness):
         super().__init__("antigravity", rng)
         self.steers = []    # the steer prompts written to this server, unanswered, oldest first
         self.ahead = False  # the turn's own prompt is unanswered
+        self.tool_id = None
+
+    def start_tool(self):
+        self.seq += 1
+        self.tool_id = f"walk-tool-{self.seq}"
+        self.event("session/update", sessionId=SID, update={
+            "sessionUpdate": "tool_call", "toolCallId": self.tool_id,
+            "name": "call_mcp_tool", "status": "in_progress"})
+
+    def end_tool(self):
+        if self.tool_id is not None:
+            tid, self.tool_id = self.tool_id, None
+            self.event("session/update", sessionId=SID, update={
+                "sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "completed"})
 
     def request(self, msg):
         if msg.get("method") == "session/prompt" and isinstance(msg.get("id"), str):
@@ -263,6 +277,8 @@ class Walk:
 
         def init(turn, *a, **k):
             real_init(turn, *a, **k)
+            if walk.faulty == "steer-during-tool":
+                turn._ignore_parent_tools = True
             walk.turn = turn
 
         async def run(turn):
@@ -341,8 +357,9 @@ class Walk:
             c += [(("start", ""), 4)]
         if self.queue < MAX_QUEUE:
             c += [(("queue", ""), 1)]
-        if d == "working":
+        if d == "working" or (self.queues and d == "ending" and self.app is not None and self.app.running() is not None):
             c += [(("tool", ""), 2)] if not self.tool else []
+        if d == "working":
             c += [(("complete", ""), 3)] if not self.tool else []
             fresh = [a for a in AGENTS if a not in self.spawned]
             c += [(("spawn", fresh[0]), 1)] if fresh and self.turn.children == 0 and not self.queues else []
@@ -357,7 +374,7 @@ class Walk:
         if self.queues and self.app is not None and self.app.alive and d in ("working", "ending"):
             # The steer agy runs is answered (once its sub-agents end); one behind it may be refused.
             running = self.app.running()
-            c += [(("answer", str(running)), 3)] if running is not None and d == "ending" else []
+            c += [(("answer", str(running)), 3)] if running is not None and d == "ending" and not self.tool else []
             c += [(("refuse", str(ident)), 1) for ident in self.app.steers if ident != running]
         elif self.app is not None and self.app.alive and d in ("working", "ending"):
             for ident in sorted(self.app.steers):
@@ -385,8 +402,12 @@ class Walk:
             self.queue += 1
         elif op == "tool":
             self.tool = True
+            if self.queues and self.app is not None:
+                self.app.start_tool()
         elif op == "tool-ends":
             self.tool = False
+            if self.queues and self.app is not None:
+                self.app.end_tool()
         elif op == "complete":
             if self.queues:
                 self.app.complete()
@@ -468,7 +489,7 @@ def main():
             faulty = arg.removeprefix("--faulty-")
         else:
             raise SystemExit(f"turn_walk.py: unknown argument {arg}")
-    if seed > 100 or faulty == "held-behind-agents":
+    if seed > 100 or faulty in ("held-behind-agents", "steer-during-tool"):
         harness = "antigravity"     # how tests/driver/CMakeLists.txt asks for it: tlc.cmake passes a seed and a fault
     # Concurrent walks each play a separate server and account; their model-discovery locks are separate too.
     with (tempfile.TemporaryDirectory(dir=Path(out).resolve().parent) as room,

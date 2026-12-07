@@ -96,6 +96,9 @@ STEERS = {"antigravity", "codex", "grok", "muse"}
 # (fixtures/antigravity-1.5.16-subagent-prompt-during.json). Its turn runs on while any prompt is unanswered
 # (Turn.steered_end, Turn.running).
 QUEUES = {"antigravity"}
+# Upper bound for holding a QUEUES steer behind an open parent tool_call if the harness drops its tool_call_update.
+PARENT_TOOL_HOLD_MAX_SECONDS = 120.0
+_TERMINAL_TOOL_STATUSES = frozenset({"completed", "failed", "cancelled", "canceled"})
 # The JSON-RPC id prefix of the steer commands the driver sends, by the message's id; their answers are routed to
 # the turn (Rpc.read, Turn.steer_answer), never to a call.
 STEER = "nexus-steer-"
@@ -455,6 +458,9 @@ class Turn:
         self.steers = []        # (id, text) of the messages the server wrote into this turn, not yet given the AI
         self.person_steers = set()   # ids of live person steers not yet taken into the harness
         self.preempt_events = set()  # in-flight MCP wait events woken on live person steer
+        self.parent_tools = {}       # ACP parent toolCallId (no ':'): loop.time() started
+        self.subagent_mcp_tools = set()  # ACP sub-agent call_mcp_tool toolCallIds ('<subagent>:<call>') in flight
+        self._parent_tool_guard = None   # bounded timer releasing stale parent_tools if tool_call_update never came
         self.settled = False
         self.target = None      # (rpc, params of a turn/steer for a text) while a turn the harness steers runs
         self.flight = set()     # ids of the steers written to the harness, not yet answered
@@ -522,6 +528,8 @@ class Turn:
         for ev in list(getattr(self, "preempt_events", ())):
             ev.set()
         if hasattr(self, "preempt_events"): self.preempt_events.clear()
+        self.clear_parent_tools(push=False)
+        if hasattr(self, "subagent_mcp_tools"): self.subagent_mcp_tools.clear()
         self.target = None
         self.flight, self.refused = set(), set()
         self.sent, self.ahead = [], True
@@ -614,12 +622,113 @@ class Turn:
             self.person_steers.add(ident)
         self.queue_report()
 
+    def _loop_time(self):
+        try:
+            return asyncio.get_running_loop().time()
+        except RuntimeError:
+            return time.monotonic()
+
+    def _schedule_push_steers(self):
+        if self.target is None or self.settled:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self.push_steers())
+
+    def _arm_parent_tool_guard(self):
+        guard = getattr(self, "_parent_tool_guard", None)
+        if guard is not None:
+            guard.cancel()
+            self._parent_tool_guard = None
+        tools = getattr(self, "parent_tools", None)
+        if not tools:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        delay = max(0.0, min(tools.values()) + PARENT_TOOL_HOLD_MAX_SECONDS - loop.time())
+        self._parent_tool_guard = loop.call_later(delay, self._expire_parent_tools)
+
+    def _expire_parent_tools(self):
+        self._parent_tool_guard = None
+        if not self.parent_tool_active():
+            self._schedule_push_steers()
+        else:
+            self._arm_parent_tool_guard()
+
+    def parent_tool_active(self):
+        if self.harness not in QUEUES or getattr(self, "_ignore_parent_tools", False):
+            return False
+        tools = getattr(self, "parent_tools", None)
+        if not tools:
+            return False
+        now = self._loop_time()
+        expired = [k for k, started in tools.items() if now - started >= PARENT_TOOL_HOLD_MAX_SECONDS]
+        for k in expired:
+            tools.pop(k, None)
+        if not tools:
+            guard = getattr(self, "_parent_tool_guard", None)
+            if guard is not None:
+                guard.cancel()
+                self._parent_tool_guard = None
+            return False
+        return True
+
+    def clear_parent_tools(self, push=False):
+        guard = getattr(self, "_parent_tool_guard", None)
+        if guard is not None:
+            guard.cancel()
+            self._parent_tool_guard = None
+        tools = getattr(self, "parent_tools", None)
+        was_active = bool(tools)
+        if tools:
+            tools.clear()
+        if push and was_active:
+            self._schedule_push_steers()
+
+    def note_acp_tool(self, key, name, status):
+        """Tracks ACP parent vs sub-agent tool calls on Antigravity: sub-agent toolCallIds carry '<subagentId>:<callId>',
+        while parent toolCallIds carry no ':'. Holding QUEUES steers while a parent tool call runs stops session/prompt
+        from queuing invisibly behind a tool loop, and flushes as soon as parent tools complete."""
+        if not isinstance(key, str) or not key:
+            return
+        terminal = status in _TERMINAL_TOOL_STATUSES
+        if ":" in key:
+            sub_mcp = getattr(self, "subagent_mcp_tools", None)
+            if sub_mcp is None:
+                sub_mcp = self.subagent_mcp_tools = set()
+            if terminal:
+                sub_mcp.discard(key)
+            elif name == "call_mcp_tool":
+                sub_mcp.add(key)
+            return
+        tools = getattr(self, "parent_tools", None)
+        if tools is None:
+            tools = self.parent_tools = {}
+        if terminal:
+            was_active = bool(tools)
+            tools.pop(key, None)
+            self._arm_parent_tool_guard()
+            if was_active and not tools:
+                self._schedule_push_steers()
+        else:
+            tools.setdefault(key, self._loop_time())
+            self._arm_parent_tool_guard()
+
+    def _only_subagent_mcp_active(self):
+        return bool(getattr(self, "subagent_mcp_tools", None)) and not self.parent_tool_active()
+
     def preempt_person_steer(self):
+        if self._only_subagent_mcp_active():
+            return
         for ev in list(getattr(self, "preempt_events", ())):
             ev.set()
 
     def has_pending_person_steer(self):
-        if self.harness not in QUEUES:
+        if self.harness not in QUEUES or self._only_subagent_mcp_active():
             return False
         person = getattr(self, "person_steers", ())
         return any(i in person and i not in self.refused for i, _ in self.steers)
@@ -645,7 +754,7 @@ class Turn:
         rpc, method, params = self.target
         if self.codex_goal is not None and self.codex_goal.steer is not None:
             return
-        if self.harness in QUEUES and any(i in self.flight for i, _ in self.steers):
+        if self.harness in QUEUES and (self.parent_tool_active() or any(i in self.flight for i, _ in self.steers)):
             return
         for ident, text in self.steers:
             if ident not in self.flight and ident not in self.refused:
@@ -667,7 +776,10 @@ class Turn:
         took it in ends."""
         if ident not in self.flight:
             return
+        was_running = all(i != ident for i, _ in self.steers)
         self.flight.discard(ident)
+        if was_running:
+            self.clear_parent_tools(push=False)
         if ok:
             self.taken(ident)
         else:
@@ -710,6 +822,7 @@ class Turn:
         did; held for the next turn, it waited until every sub-agent ended (Emma, 2026-12-02: 59 and 22 minutes).
         models/TurnStop.tla Queues: Steer (PromptOpen), Complete, Answer; NotHeldBehindAgents."""
         self.ahead = False
+        self.clear_parent_tools(push=False)
         if self.harness in QUEUES:
             self.running()
             await self.push_steers()
@@ -724,6 +837,9 @@ class Turn:
                 handle(msg["method"], msg.get("params") or {})
             else:
                 rpc.events.append((msg["method"], msg.get("params") or {}))
+        self.clear_parent_tools(push=False)
+        if hasattr(self, "subagent_mcp_tools"):
+            self.subagent_mcp_tools.clear()
         self.target = None
         rpc.push_steers = None
 
@@ -1286,6 +1402,9 @@ class Turn:
                 turn=self.number,
             )
         finally:
+            self.clear_parent_tools(push=False)
+            if hasattr(self, "subagent_mcp_tools"):
+                self.subagent_mcp_tools.clear()
             self.current_meter().finalize_live_tokens()
             if asker:
                 # The turn's end, before its done: its open ask is cancelled (RpcAskSecret.tla Close).

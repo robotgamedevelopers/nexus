@@ -372,10 +372,11 @@ def pasted_images(prompt, cwd):
     return images, refused
 
 
-def with_images(turn, takes_images):
+def with_images(turn, takes_images, prompt=None):
     """The prompt's text, with a line for each pasted image not given as one; and the images to give. Each one not
     given is also told to the person, as a notice (an error line with no turn)."""
-    images, refused = pasted_images(turn.prompt, turn.args.cwd)
+    source = turn.prompt if prompt is None else prompt
+    images, refused = pasted_images(source, turn.args.cwd)
     if images and not takes_images:
         refused += [f"{relative}: this harness takes no images from nexus" for relative, _, _ in images]
         images = []
@@ -383,7 +384,7 @@ def with_images(turn, takes_images):
         emit_notice(f"A pasted image was not given to {turn.harness} as an image: {why}.")
     notes = "".join(
         f"\n(nexus: {why}; it was not attached as an image. Open the file to see it.)" for why in refused)
-    return turn.prompt + ("\n" + notes if notes else ""), images
+    return source + ("\n" + notes if notes else ""), images
 
 
 def emit_notice(cause):
@@ -1233,9 +1234,16 @@ async def codex_goal_turn_id(rpc, turn, *, check):
 async def codex_turn(rpc, turn, tid):
     sid = turn.sid
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
+    def codex_input(said):
+        body, imgs = with_images(turn, True, prompt=said)
+        return [text(body)] + [
+            {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"}
+            for _, kind, data in imgs
+        ]
+
     # Messages the server writes into the turn go to Codex as they come (fixtures/codex-0.167.2-steer-wait.json).
     await turn.steering(rpc, "turn/steer",
-                        lambda said: {"threadId": sid, "expectedTurnId": tid, "input": [text(said)]})
+                        lambda said: {"threadId": sid, "expectedTurnId": tid, "input": codex_input(said)})
     failure_notice = None
     images = CodexTurnImages(turn)
     while True:
@@ -1666,10 +1674,21 @@ def acp_update(turn):
             turn.goal(report["state"], report.get("text", ""))
         u = params.get("update", {})
         if (
+            turn.harness == "antigravity"
+            and method == "session/update"
+            and params.get("sessionId") == sid
+            and isinstance(u, dict)
+            and u.get("sessionUpdate") in ("tool_call", "tool_call_update")
+            and isinstance(u.get("toolCallId"), str)
+        ):
+            turn.note_acp_tool(u["toolCallId"], u.get("name"), u.get("status"))
+        if (
             method == "session/update"
             and params.get("sessionId") == sid
             and u.get("sessionUpdate") == "agent_message_chunk"
         ) and u["content"].get("type") == "text":
+            if turn.harness == "antigravity" and u["content"]["text"]:
+                turn.clear_parent_tools(push=True)
             said(u["content"]["text"])
         if turn.harness == "grok" and params.get("sessionId") == sid:
             if method == "session/update":
@@ -1720,9 +1739,16 @@ async def acp_prompt(rpc, turn):
     if (turn.model, turn.effort) != (turn.session_model, turn.session_effort):
         # A model or effort chosen since the host started.
         await acp_select(rpc, turn, sid, turn.configs, False, model=turn.model != turn.session_model)
-    prompt, images = with_images(turn, bool(caps.get("promptCapabilities", {}).get("image")))
-    parts = [text(prompt)] + [
-        {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode("ascii")} for _, kind, data in images]
+    takes_image = bool(caps.get("promptCapabilities", {}).get("image"))
+
+    def acp_parts(said):
+        body, imgs = with_images(turn, takes_image, prompt=said)
+        return [text(body)] + [
+            {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode("ascii")}
+            for _, kind, data in imgs
+        ]
+
+    parts = acp_parts(turn.prompt)
     if turn.harness == "grok" and take_instructions(turn):
         parts.insert(
             0,
@@ -1742,7 +1768,7 @@ async def acp_prompt(rpc, turn):
     if turn.harness == "grok":
         into = ("_x.ai/interject", lambda said: {"sessionId": sid, "interjectionId": uuid7(), "text": said})
     else:
-        into = ("session/prompt", lambda said: {"sessionId": sid, "prompt": [text(said)]})
+        into = ("session/prompt", lambda said: {"sessionId": sid, "prompt": acp_parts(said)})
     result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
                             quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
     await turn.steered_end(rpc, update)
@@ -1897,8 +1923,12 @@ async def muse_turn(rpc, turn, tid):
     """Reads the turn tid of the session to its end: its replies, its sub-agents and its quota. Messages the
     server writes into it go to Muse as they come (fixtures/muse-1.4.25-steer-wait.json)."""
     sid, agents = turn.sid, turn.agents
+    def muse_input(said):
+        body, imgs = with_images(turn, True, prompt=said)
+        return [text(body)] + [muse_image(kind, data) for _, kind, data in imgs]
+
     await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
-                                                         "expectedTurnId": tid, "input": [text(said)]})
+                                                         "expectedTurnId": tid, "input": muse_input(said)})
     await muse_owed(rpc, turn, tid)
     while True:
         method, params = await rpc.event()
