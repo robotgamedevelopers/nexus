@@ -92,12 +92,14 @@ def build_command_palette(surfaces = [], filter_query = "", window_cmds = DEFAUL
             filtered.append(c)
     return sorted(filtered, key = lambda c: (c.get("category", "general"), c["title"], c["id"]))
 
-def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False, custom_bindings = {}, surfaces = []):
+def dispatch_key(chord, active_tab_kind = "ai", mac_mode = True, repeat = False, custom_bindings = {}, surfaces = [], overlay_open = False):
     norm = _translate_chord(chord, mac_mode)
     if not norm:
         return {"handled": False, "reason": "empty_chord"}
     if norm == "Command+Backquote":
         return {"handled": True, "command": "window.rescue", "intent": "window.rescue", "args": {}}
+    if overlay_open and norm == "Escape":
+        return {"handled": True, "command": "ui.dismiss", "intent": "dismiss_overlay", "args": {}}
     # R165/R166: only tab_1..tab_10 and tab_prev/tab_next repeat while held.
     if norm in ["Command+ArrowUp", "Command+ArrowDown"]:
         if active_tab_kind != "ai":
@@ -147,11 +149,22 @@ def render_workspace(state, surfaces = [], palette_open = False, palette_query =
     active_surface = surf_map.get(active_tab.get("surface_id", ""), None)
     main_pane = active_surface["root"] if active_surface != None else ui.empty_state("No active surface", "Open a tab or select an AI.")
 
+    tab_menus = state.get("tab_menus", {})
+    active_tab_menu = str(tab_menus.get(active_id, "")) if type(tab_menus) == "dict" else ""
+    overlay_open = bool(
+        palette_open or
+        active_tab_menu or
+        state.get("menu_open", False) or
+        state.get("picker_open", False) or
+        state.get("secret_dialog_open", False)
+    )
+    effective_main = ui.suppress_prompt_for_overlay(main_pane, overlay_open)
+
     secondary_id = state.get("split_surface_id", "")
     if idiom == "desktop" and secondary_id and secondary_id in surf_map:
-        body = ui.split(main_pane, surf_map[secondary_id]["root"], direction = "horizontal", ratio = 0.58, key = "ws.split")
+        body = ui.split(effective_main, surf_map[secondary_id]["root"], direction = "horizontal", ratio = 0.58, key = "ws.split")
     else:
-        body = main_pane
+        body = effective_main
 
     children = []
     if idiom == "desktop" or idiom == "tablet":
@@ -181,6 +194,8 @@ def render_workspace(state, surfaces = [], palette_open = False, palette_query =
             ),
         ], gap = 8, key = "ws.palette_col")
         children.append(ui.modal("Command Palette", pal_body, actions = [ui.action("palette.close")], open = True, key = "ws.palette_modal"))
+    elif active_tab_menu:
+        children.append(ui.modal(active_tab_menu, ui.text("Menu: " + active_tab_menu), actions = [ui.action("ui.dismiss")], open = True, key = "ws.tab_menu_modal"))
 
     return ui.surface(
         "nexus.workspace",
@@ -234,3 +249,53 @@ def test_workspace_routing_r142_and_responsive():
     ws_phone = render_workspace(st_phone, [s_sprint])
     if ws_phone["root"]["children"][-1]["type"] != "segmented":
         fail("phone workspace should render bottom segmented nav")
+
+
+def test_workspace_r248_overlay_prompt_suppression():
+    ai_surf = ui.surface(
+        "ai.emma",
+        "Emma",
+        root = ui.column([
+            ui.markdown("Hello Glenn"),
+            ui.composer("selected text here", caret = 13, selection_anchor = 0, key = "emma.prompt"),
+        ], key = "emma.col"),
+    )
+    base_state = {
+        "idiom": "desktop",
+        "active_tab": "emma",
+        "tabs": [
+            {"id": "emma", "kind": "ai", "name": "Emma", "surface_id": "ai.emma"},
+            {"id": "stella", "kind": "ai", "name": "Stella", "surface_id": "ai.emma"},
+        ],
+    }
+    ws_normal = render_workspace(base_state, [ai_surf], palette_open = False)
+    comp_normal = ws_normal["root"]["children"][1]["children"][1]["props"]
+    if not comp_normal["show_caret"] or not comp_normal["show_selection"] or comp_normal["selection_range"] != [0, 13]:
+        fail("expected normal workspace AI tab to show prompt caret and selection: " + str(comp_normal))
+
+    # Command palette, session_menu, account_menu, phone_menu, picker, and secret_dialog all suppress prompt caret & selection!
+    ws_pal = render_workspace(base_state, [ai_surf], palette_open = True, palette_query = "")
+    comp_pal = ws_pal["root"]["children"][1]["children"][1]["props"]
+    if comp_pal["show_caret"] or comp_pal["show_selection"] or comp_pal["focused"]:
+        fail("R248 violated under palette_open: " + str(comp_pal))
+
+    for kind in ["session_menu", "account_menu", "phone_menu", "picker", "secret_dialog"]:
+        st_menu = dict(base_state)
+        st_menu["tab_menus"] = {"emma": kind}
+        ws_menu = render_workspace(st_menu, [ai_surf])
+        comp_m = ws_menu["root"]["children"][1]["children"][1]["props"]
+        if comp_m["show_caret"] or comp_m["show_selection"] or comp_m["focused"]:
+            fail("R248 violated under tab menu " + kind + ": " + str(comp_m))
+        if comp_m["draft_caret"] != 13 or comp_m["draft_selection_anchor"] != 0:
+            fail("R248 lost draft positions under " + kind)
+
+    # Menu open on inactive tab 'stella' must NOT suppress active tab 'emma'!
+    st_other = dict(base_state)
+    st_other["tab_menus"] = {"stella": "session_menu"}
+    ws_other = render_workspace(st_other, [ai_surf])
+    comp_other = ws_other["root"]["children"][1]["children"][1]["props"]
+    if not comp_other["show_caret"] or not comp_other["show_selection"]:
+        fail("menu on inactive tab must not suppress active tab prompt")
+
+    if dispatch_key("Escape", "ai", True, overlay_open = True)["intent"] != "dismiss_overlay":
+        fail("Escape with overlay_open must return dismiss_overlay")

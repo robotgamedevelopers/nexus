@@ -217,8 +217,46 @@ def log_stream(lines = [], follow = True, max_lines = 500, mono = True, key = No
 def terminal_slot(session_id, title = "", active = False, key = None):
     return _node("terminal_slot", {"session_id": str(session_id), "title": title, "active": bool(active)}, [], key)
 
-def composer(value = "", placeholder = "Type a message...", submit_action = None, hold_on_enter = True, disabled = False, attachments = [], key = None):
-    props = {"value": str(value), "placeholder": placeholder, "hold_on_enter": bool(hold_on_enter), "disabled": bool(disabled), "attachments": list(attachments)}
+def resolve_composer_prompt_state(value = "", caret = 0, selection_anchor = 0, focused = True, menu_open = False):
+    """Enforce R248: suppress prompt focus, caret, and selection highlight while any menu/popup/modal is open, preserving draft positions for restore."""
+    s_val = str(value)
+    n = len(s_val)
+    c_pos = max(0, min(n, int(caret)))
+    a_pos = max(0, min(n, int(selection_anchor)))
+    suppressed = bool(menu_open)
+    active = bool(focused) and not suppressed
+    has_sel = active and (a_pos != c_pos)
+    sel_range = [min(a_pos, c_pos), max(a_pos, c_pos)] if has_sel else None
+    return {
+        "draft_caret": c_pos,
+        "draft_selection_anchor": a_pos,
+        "draft_focused": bool(focused),
+        "menu_open": suppressed,
+        "focused": active,
+        "show_caret": active,
+        "show_selection": has_sel,
+        "caret": c_pos if active else None,
+        "selection_range": sel_range,
+    }
+
+def composer(value = "", placeholder = "Type a message...", submit_action = None, hold_on_enter = True, disabled = False, attachments = [], caret = 0, selection_anchor = 0, focused = True, menu_open = False, key = None):
+    st = resolve_composer_prompt_state(value = value, caret = caret, selection_anchor = selection_anchor, focused = focused, menu_open = menu_open)
+    props = {
+        "value": str(value),
+        "placeholder": placeholder,
+        "hold_on_enter": bool(hold_on_enter),
+        "disabled": bool(disabled),
+        "attachments": list(attachments),
+        "draft_caret": st["draft_caret"],
+        "draft_selection_anchor": st["draft_selection_anchor"],
+        "draft_focused": st["draft_focused"],
+        "menu_open": st["menu_open"],
+        "focused": st["focused"],
+        "show_caret": st["show_caret"],
+        "show_selection": st["show_selection"],
+        "caret": st["caret"],
+        "selection_range": st["selection_range"],
+    }
     if submit_action != None:
         props["submit_action"] = submit_action
     return _node("composer", props, [], key)
@@ -233,8 +271,72 @@ def toggle(label, checked, on_toggle, disabled = False, key = None):
 def segmented(options = [], selected = "", action_command = "", key = None):
     return _node("segmented", {"options": list(options), "selected": selected, "action_command": action_command}, [], key)
 
-def select(label, options = [], selected = "", action_command = "", key = None):
-    return _node("select", {"label": label, "options": list(options), "selected": selected, "action_command": action_command}, [], key)
+def select(label, options = [], selected = "", action_command = "", open = False, key = None):
+    return _node("select", {"label": label, "options": list(options), "selected": selected, "action_command": action_command, "open": bool(open)}, [], key)
+
+def _has_open_overlay_node(root):
+    if type(root) != "dict":
+        return False
+    work = [root]
+    for _ in range(2048):
+        if not work:
+            return False
+        node = work.pop()
+        if type(node) != "dict":
+            continue
+        ntype = node.get("type", "")
+        np = node.get("props", {})
+        if ntype == "modal" and np.get("open", False):
+            return True
+        if ntype == "select" and np.get("open", False):
+            return True
+        if np.get("menu_open", False) and ntype != "composer":
+            return True
+        for ch in node.get("children", []):
+            work.append(ch)
+    return False
+
+def suppress_prompt_for_overlay(root, suppress = True):
+    """Iteratively updates any composer widget in `root` to suppress (or restore) focus, caret, and selection highlight per R248."""
+    if type(root) != "dict":
+        return root
+    stack = [(root, False)]
+    built = []
+    for _ in range(4096):
+        if not stack:
+            return built[-1] if built else root
+        cur, visited = stack.pop()
+        if type(cur) != "dict":
+            built.append(cur)
+            continue
+        chs = cur.get("children", [])
+        if not visited:
+            stack.append((cur, True))
+            for idx in range(len(chs) - 1, -1, -1):
+                stack.append((chs[idx], False))
+        else:
+            n_ch = len(chs)
+            new_chs = []
+            if n_ch > 0:
+                start = len(built) - n_ch
+                new_chs = built[start:]
+                built = built[:start]
+            props = dict(cur.get("props", {}))
+            if cur.get("type") == "composer":
+                st = resolve_composer_prompt_state(
+                    value = props.get("value", ""),
+                    caret = props.get("draft_caret", 0),
+                    selection_anchor = props.get("draft_selection_anchor", 0),
+                    focused = props.get("draft_focused", True),
+                    menu_open = bool(suppress),
+                )
+                for k, v in st.items():
+                    props[k] = v
+            rebuilt = {"type": cur.get("type", ""), "props": props, "children": new_chs}
+            if "key" in cur and cur["key"]:
+                rebuilt["key"] = cur["key"]
+            built.append(rebuilt)
+    fail("suppress_prompt_for_overlay: widget tree exceeds traversal bound")
 
 def text_input(label = "", value = "", placeholder = "", action_command = "", multiline = False, key = None):
     return _node("text_input", {"label": label, "value": str(value), "placeholder": placeholder, "action_command": action_command, "multiline": bool(multiline)}, [], key)
@@ -245,6 +347,9 @@ def search_input(value = "", placeholder = "Search...", action_command = "", key
 def surface(id, title, icon = "", watches = [], commands = [], theme_overrides = {}, root = None):
     if type(id) != "string" or not id or type(title) != "string" or not title:
         fail("ui.surface requires non-empty id and title")
+    effective_root = root if root != None else column([])
+    if _has_open_overlay_node(effective_root):
+        effective_root = suppress_prompt_for_overlay(effective_root, True)
     s = {
         "kind": "surface",
         "id": id,
@@ -253,7 +358,7 @@ def surface(id, title, icon = "", watches = [], commands = [], theme_overrides =
         "watches": list(watches),
         "commands": list(commands),
         "theme_overrides": dict(theme_overrides),
-        "root": root if root != None else column([]),
+        "root": effective_root,
     }
     res = validate_surface(s)
     if not res["ok"]:
@@ -288,6 +393,7 @@ def validate_surface(surf):
     ser = _check_serializable(surf)
     if not ser["ok"]:
         return ser
+    overlay_open = _has_open_overlay_node(surf["root"])
     seen_keys = {}
     ephemeral = []
     work = [surf["root"]]
@@ -304,6 +410,11 @@ def validate_surface(surf):
                 return {"ok": False, "error": "R245 violation: knight_rider max_width_fraction must be in (0, 0.5]"}
             if np.get("wrap", False):
                 return {"ok": False, "error": "R245 violation: knight_rider must not wrap"}
+        if node.get("type") == "composer":
+            np = node.get("props", {})
+            if overlay_open or np.get("menu_open", False):
+                if np.get("show_caret", False) or np.get("show_selection", False) or np.get("focused", False):
+                    return {"ok": False, "error": "R248 violation: composer must suppress focus, caret, and selection highlight while a modal or menu is open"}
         k = node.get("key", "")
         if k:
             if k in seen_keys:
@@ -332,6 +443,8 @@ ui = struct(
     command = command,
     resolve_cursor_pip = resolve_cursor_pip,
     resolve_knight_rider = resolve_knight_rider,
+    resolve_composer_prompt_state = resolve_composer_prompt_state,
+    suppress_prompt_for_overlay = suppress_prompt_for_overlay,
     validate_surface = validate_surface,
     ephemeral_keys = ephemeral_keys,
     surface_matches_watch = surface_matches_watch,
@@ -437,3 +550,42 @@ def test_knight_rider_r245_and_empty_sparkline():
     sp_empty = ui.sparkline([], label = "judge_pass_%", empty_text = "—")
     if sp_empty["props"]["values"] != [] or sp_empty["props"]["empty_text"] != "—":
         fail("expected empty sparkline values=[] and empty_text='—'")
+
+
+def test_composer_r248_menu_suppression_and_restore():
+    # Active composer with non-empty selection draws both caret and selection range.
+    comp = ui.composer("ship v2 parity", caret = 14, selection_anchor = 5, focused = True, menu_open = False, key = "chat.prompt")
+    if not comp["props"]["focused"] or not comp["props"]["show_caret"] or not comp["props"]["show_selection"]:
+        fail("expected active composer to show focus, caret, and selection: " + str(comp["props"]))
+    if comp["props"]["selection_range"] != [5, 14] or comp["props"]["caret"] != 14:
+        fail("expected selection_range=[5, 14] and caret=14, got " + str(comp["props"]))
+
+    # Opening any modal or select popup in a surface automatically suppresses composer caret & selection while keeping draft positions!
+    with_modal = ui.surface(
+        "test.r248.modal",
+        "Modal Open",
+        root = ui.column([comp, ui.modal("Session Menu", ui.text("Switch session"), open = True, key = "sess.menu")]),
+    )
+    suppressed_comp = with_modal["root"]["children"][0]["props"]
+    if suppressed_comp["focused"] or suppressed_comp["show_caret"] or suppressed_comp["show_selection"] or suppressed_comp["caret"] != None or suppressed_comp["selection_range"] != None:
+        fail("R248 violated: open modal must suppress composer focus, caret, and selection: " + str(suppressed_comp))
+    if suppressed_comp["draft_caret"] != 14 or suppressed_comp["draft_selection_anchor"] != 5:
+        fail("R248 must preserve draft_caret and draft_selection_anchor while suppressed")
+
+    # Restoring after overlay dismissal brings back focus, caret=14, and selection_range=[5, 14].
+    restored = ui.suppress_prompt_for_overlay(with_modal["root"]["children"][0], False)["props"]
+    if not restored["focused"] or not restored["show_caret"] or not restored["show_selection"] or restored["caret"] != 14 or restored["selection_range"] != [5, 14]:
+        fail("R248 failed to restore composer caret and selection on dismissal: " + str(restored))
+
+    # Raw un-suppressed composer under an open modal must be rejected by validate_surface!
+    raw_bad = {
+        "kind": "surface",
+        "id": "bad.r248",
+        "title": "Bad R248",
+        "watches": [],
+        "commands": [],
+        "theme_overrides": {},
+        "root": {"type": "column", "props": {"gap": 4, "padding": 0, "align": "stretch"}, "children": [comp, ui.modal("Menu", ui.text("x"), open = True)]},
+    }
+    if validate_surface(raw_bad)["ok"]:
+        fail("expected validate_surface to reject composer showing caret/selection while modal is open")
