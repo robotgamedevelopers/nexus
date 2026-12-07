@@ -2,10 +2,14 @@
 
 import asyncio
 import errno
+import fcntl
 import json
+import logging
 import os
+import re
 import secrets
 import stat
+import time
 from contextlib import ExitStack, contextmanager
 
 from .account_runtime import DIRECTORY, process_env
@@ -144,6 +148,198 @@ def _sync_room_agents(room, *, enabled):
                         os.unlink(f"{name}.md", dir_fd=fd)
                     except FileNotFoundError:
                         pass
+
+
+_SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+_DATE_PARTS = (re.compile(r"^\d{4}\Z"), re.compile(r"^\d{2}\Z"), re.compile(r"^\d{2}\Z"))
+_SETTLED_SUBAGENT = frozenset(("resultReady", "closed"))
+
+
+def _open_owned_dir(path_or_name, *, dir_fd=None):
+    fd = os.open(path_or_name, DIRECTORY, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise PermissionError("Muse session directory is not owned by the nexus server.")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _find_session_dir_fd(home, session_id):
+    """Open `<home>/.local/share/muse/sessions/<YYYY>/<MM>/<DD>/<session_id>` with `O_NOFOLLOW`, or return `None`."""
+    fd = _open_owned_dir(home)
+    try:
+        for part in (".local", "share", "muse", "sessions"):
+            nxt = _open_owned_dir(part, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+    except OSError:
+        os.close(fd)
+        return None
+
+    def walk_dates(parent_fd, depth):
+        if depth == len(_DATE_PARTS):
+            try:
+                return _open_owned_dir(session_id, dir_fd=parent_fd)
+            except OSError:
+                return None
+        pattern = _DATE_PARTS[depth]
+        try:
+            names = sorted(name for name in os.listdir(parent_fd) if pattern.match(name))
+        except OSError:
+            return None
+        for name in names:
+            try:
+                child_fd = _open_owned_dir(name, dir_fd=parent_fd)
+            except OSError:
+                continue
+            try:
+                found = walk_dates(child_fd, depth + 1)
+                if found is not None:
+                    return found
+            finally:
+                os.close(child_fd)
+        return None
+
+    try:
+        return walk_dates(fd, 0)
+    finally:
+        os.close(fd)
+
+
+def settle_session_subagents(home, session_id):
+    """Mark unfinished durable sub-agents `closed` in `session.jsonl` before `muse serve` resumes `session_id`.
+
+    Muse 1.4.25's `subagent/close` sets `owner_state` to `"closed"` on a crashed `recoveryPending` child without
+    writing `subagent.control.status_updated` (`"control_status": "closed"`): `subagent/list` and Muse's root
+    execution pool (`agents.execution_capacity`) keep counting the child as `recoveryPending` while rejecting later
+    `subagent/close` and `subagent/resume` calls with `owner_already_closed` (rough edge re-f1cfac82). Acquiring
+    Muse's non-blocking `.session.lock` lease while no host is up and appending `status_updated` (`"closed"`) for
+    every child not yet `resultReady` or `closed` folds them cleanly on `session/resume` and frees their slots.
+    """
+    if not isinstance(session_id, str) or not _SESSION_ID.match(session_id):
+        return []
+    from .backends import uuid7
+
+    try:
+        session_fd = _find_session_dir_fd(home, session_id)
+    except OSError:
+        return []
+    if session_fd is None:
+        return []
+
+    with ExitStack() as cleanup:
+        cleanup.callback(os.close, session_fd)
+        try:
+            lock_fd = os.open(".session.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=session_fd)
+        except OSError:
+            return []
+        cleanup.callback(os.close, lock_fd)
+        lock_info = os.fstat(lock_fd)
+        if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_uid != os.getuid():
+            return []
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return []
+        cleanup.callback(fcntl.flock, lock_fd, fcntl.LOCK_UN)
+
+        try:
+            log_fd = os.open("session.jsonl", os.O_RDWR | os.O_NOFOLLOW, dir_fd=session_fd)
+        except OSError:
+            return []
+        cleanup.callback(os.close, log_fd)
+        info = os.fstat(log_fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size <= 0:
+            return []
+        if os.pread(log_fd, 1, info.st_size - 1) != b"\n":
+            return []
+
+        state = {}
+        order = []
+        last_seq = 0
+        last_ts = 0
+        try:
+            os.lseek(log_fd, 0, os.SEEK_SET)
+            with os.fdopen(os.dup(log_fd), "r", encoding="utf-8") as stream:
+                for raw in stream:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    obj = json.loads(line)
+                    if not isinstance(obj, dict):
+                        continue
+                    seq = obj.get("sequence")
+                    if type(seq) is int and seq > last_seq:
+                        last_seq = seq
+                    ts = obj.get("recorded_at")
+                    if type(ts) is int and ts > last_ts:
+                        last_ts = ts
+                    pt = obj.get("payload_type")
+                    payload = obj.get("payload")
+                    rec = payload.get("record") if isinstance(payload, dict) else None
+                    if not isinstance(rec, dict):
+                        continue
+                    child = rec.get("subagent_id")
+                    if not isinstance(child, str) or not child:
+                        continue
+                    if child not in state:
+                        order.append(child)
+                    if pt in ("subagent.control.spawn_accepted", "subagent.control.attempt_admitted"):
+                        state[child] = "accepted"
+                    elif pt == "subagent.control.status_updated":
+                        cs = rec.get("control_status")
+                        if isinstance(cs, str) and cs:
+                            state[child] = cs
+                    elif pt == "subagent.control.recovery_available":
+                        state[child] = "recoveryPending"
+                    elif pt == "subagent.control.result_ready":
+                        state[child] = "resultReady"
+        except (OSError, UnicodeDecodeError, ValueError):
+            return []
+
+        unclosed = [child for child in order if state.get(child) not in _SETTLED_SUBAGENT]
+        if not unclosed:
+            return []
+
+        now_us = max(int(time.time() * 1_000_000), last_ts)
+        lines = []
+        for child in unclosed:
+            last_seq += 1
+            now_us += 1
+            lines.append(json.dumps({
+                "schema_version": 1,
+                "id": uuid7(),
+                "stream": {"kind": "session", "id": session_id},
+                "sequence": last_seq,
+                "recorded_at": now_us,
+                "record_type": "event",
+                "durability": "durable",
+                "causation_id": None,
+                "payload_type": "subagent.control.status_updated",
+                "payload_schema_version": 1,
+                "payload": {
+                    "kind": "subagent_control",
+                    "record": {
+                        "kind": "status_updated",
+                        "subagent_id": child,
+                        "control_status": "closed",
+                    },
+                },
+            }, separators=(",", ":")) + "\n")
+        encoded = "".join(lines).encode("utf-8")
+        os.lseek(log_fd, 0, os.SEEK_END)
+        view = memoryview(encoded)
+        written = 0
+        while written < len(view):
+            written += os.write(log_fd, view[written:])
+        os.fsync(log_fd)
+        os.fsync(session_fd)
+        logging.warning("muse: settled %d unclosed sub-agent%s in session %s before resume: %s",
+                        len(unclosed), "" if len(unclosed) == 1 else "s", session_id, ", ".join(unclosed))
+        return unclosed
 
 
 def chat_command(binary, home, cwd, *, project_socket=None):

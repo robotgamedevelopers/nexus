@@ -776,7 +776,10 @@ async def muse_sweep(rpc, sid, slots=None, ended=None):
     accepted, starting or running until its recovery scan, which runs after session/resume answers (and passes over a
     child that was never bound to a session), and then one recoveryPending until something waits on it. Aurora's
     spawns were refused root_capacity_exhausted all evening of 2026-11-30 by children of hosts that had stopped at
-    15:25 and 15:54. A child it cannot close stays a holder of `slots` (spawn_slots.SpawnSlots). Returns the children
+    15:25 and 15:54. Before `muse serve` starts on a resumed session, `muse_account.settle_session_subagents` also
+    records `status_updated` (`"closed"`) in `session.jsonl` for unfinished children so `recoveryPending` rows whose
+    `owner_state` is already `"closed"` (`owner_already_closed`, re-f1cfac82) never stay counted against the root pool.
+    A child this sweep cannot close stays a holder of `slots` (spawn_slots.SpawnSlots). Returns the children
     closed."""
     try:
         listed = await rpc.call("subagent/list", {"sessionId": sid})

@@ -14,3 +14,4 @@ re-3324edea  Antigravity isolated settings enable useG1Credits past the 5-hour b
 re-8bb30aec  SSH_AUTH_SOCK and SSH_AGENT_PID are stripped unconditionally from driver and launcher environments so neither walled nor admin sessions inherit the user's ssh-agent socket
 re-26391371  friend notes, who, and nexus_bus_status start detect 0% credits left without fallback usage even before an outOfCredits turn error
 re-282c3b69  friend notes and who report blocked-on-prompt status when an AI waits on an approval, secret, or sign-in prompt
+re-f1cfac82  settle unfinished Muse sub-agents to closed in session.jsonl before session/resume so recoveryPending rows never leak root execution slots across restarts

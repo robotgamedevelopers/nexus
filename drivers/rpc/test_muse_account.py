@@ -14,7 +14,14 @@ from pathlib import Path
 from nexus_rpc.account_runtime import process_env, without_browser
 from nexus_rpc.backends import Failure, uuid7
 from nexus_rpc.driver import Rpc
-from nexus_rpc.muse_account import chat_command, grant_stamp, login_command, staged_login, subscription_tier
+from nexus_rpc.muse_account import (
+    chat_command,
+    grant_stamp,
+    login_command,
+    settle_session_subagents,
+    staged_login,
+    subscription_tier,
+)
 
 
 class AccountTests(unittest.TestCase):
@@ -63,6 +70,107 @@ class AccountTests(unittest.TestCase):
         with self.assertRaises(Failure) as refused:
             asyncio.run(subscription_tier(MissingStatus()))
         self.assertFalse(refused.exception.revoked)
+
+    def test_settle_session_subagents_closes_recovery_pending_and_reopened_children_only(self):
+        sid = "01a24dcc-eb12-74e1-80a9-31a8064f82a7"
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            sdir = home / ".local/share/muse/sessions/2026/12/06" / sid
+            sdir.mkdir(parents=True, mode=0o700)
+            sfile = sdir / "session.jsonl"
+
+            def ev(seq, pt, rec):
+                return json.dumps({
+                    "schema_version": 1, "id": uuid7(), "stream": {"kind": "session", "id": sid},
+                    "sequence": seq, "recorded_at": 1_700_000_000_000_000 + seq,
+                    "record_type": "event", "durability": "durable", "causation_id": None,
+                    "payload_type": pt, "payload_schema_version": 1,
+                    "payload": {"kind": "subagent_control", "record": rec},
+                })
+
+            initial = [
+                ev(1, "subagent.control.spawn_accepted", {"kind": "spawn_accepted", "subagent_id": "subagent-1"}),
+                ev(2, "subagent.control.status_updated", {"kind": "status_updated", "subagent_id": "subagent-1", "control_status": "running"}),
+                ev(3, "subagent.control.result_ready", {"kind": "result_ready", "subagent_id": "subagent-1"}),
+                ev(4, "subagent.control.spawn_accepted", {"kind": "spawn_accepted", "subagent_id": "subagent-2"}),
+                ev(5, "subagent.control.status_updated", {"kind": "status_updated", "subagent_id": "subagent-2", "control_status": "running"}),
+                ev(6, "subagent.control.recovery_available", {"kind": "recovery_available", "subagent_id": "subagent-2"}),
+                ev(7, "subagent.control.owner_state_changed", {"kind": "owner_state_changed", "subagent_id": "subagent-2", "owner_state": "closed"}),
+                ev(8, "subagent.control.spawn_accepted", {"kind": "spawn_accepted", "subagent_id": "subagent-3"}),
+                ev(9, "subagent.control.result_ready", {"kind": "result_ready", "subagent_id": "subagent-3"}),
+                ev(10, "subagent.control.attempt_admitted", {"kind": "attempt_admitted", "subagent_id": "subagent-3"}),
+                ev(11, "subagent.control.status_updated", {"kind": "status_updated", "subagent_id": "subagent-3", "control_status": "running"}),
+                ev(12, "subagent.control.spawn_accepted", {"kind": "spawn_accepted", "subagent_id": "subagent-4"}),
+                ev(13, "subagent.control.status_updated", {"kind": "status_updated", "subagent_id": "subagent-4", "control_status": "closed"}),
+            ]
+            sfile.write_text("\n".join(initial) + "\n", encoding="utf-8")
+
+            settled = settle_session_subagents(home, sid)
+            self.assertEqual(settled, ["subagent-2", "subagent-3"])
+            lines = [json.loads(line) for line in sfile.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(lines), len(initial) + 2)
+            self.assertEqual([lines[-2]["sequence"], lines[-1]["sequence"]], [14, 15])
+            for row, expected_id in zip(lines[-2:], ("subagent-2", "subagent-3")):
+                self.assertEqual(row["payload_type"], "subagent.control.status_updated")
+                self.assertEqual(row["payload"]["record"], {
+                    "kind": "status_updated", "subagent_id": expected_id, "control_status": "closed",
+                })
+            # Idempotent on a second call before another turn runs.
+            before = sfile.read_bytes()
+            self.assertEqual(settle_session_subagents(home, sid), [])
+            self.assertEqual(sfile.read_bytes(), before)
+
+    def test_settle_session_subagents_respects_active_lock_torn_tail_and_symlinks(self):
+        import fcntl
+
+        sid = "01a24dcc-eb12-74e1-80a9-31a8064f82a7"
+        record = json.dumps({
+            "schema_version": 1, "id": uuid7(), "stream": {"kind": "session", "id": sid},
+            "sequence": 1, "recorded_at": 1_700_000_000_000_001, "record_type": "event",
+            "durability": "durable", "causation_id": None,
+            "payload_type": "subagent.control.spawn_accepted", "payload_schema_version": 1,
+            "payload": {"kind": "subagent_control", "record": {"kind": "spawn_accepted", "subagent_id": "subagent-1"}},
+        })
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            sdir = home / ".local/share/muse/sessions/2026/12/06" / sid
+            sdir.mkdir(parents=True, mode=0o700)
+            sfile = sdir / "session.jsonl"
+            sfile.write_text(record + "\n", encoding="utf-8")
+
+            # Active .session.lock held by a running Muse host: skip without modifying.
+            lock_fd = os.open(sdir / ".session.lock", os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(settle_session_subagents(home, sid), [])
+                self.assertEqual(len(sfile.read_text(encoding="utf-8").splitlines()), 1)
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+
+            # Torn final line without trailing newline: skip without modifying.
+            sfile.write_text(record + "\n{\"torn\":", encoding="utf-8")
+            self.assertEqual(settle_session_subagents(home, sid), [])
+            self.assertTrue(sfile.read_text(encoding="utf-8").endswith("{\"torn\":"))
+
+            # Symlinked session.jsonl: refused by O_NOFOLLOW.
+            target = home / "outside.jsonl"
+            target.write_text(record + "\n", encoding="utf-8")
+            sfile.unlink()
+            sfile.symlink_to(target)
+            self.assertEqual(settle_session_subagents(home, sid), [])
+            self.assertEqual(len(target.read_text(encoding="utf-8").splitlines()), 1)
+
+            # Invalid session_id path traversal: refused before opening.
+            self.assertEqual(settle_session_subagents(home, "../outside"), [])
+
+    def test_driver_settles_muse_subagents_before_starting_resumed_host(self):
+        import inspect
+        from nexus_rpc import driver as rpc_driver
+
+        source = inspect.getsource(rpc_driver.Turn.run)
+        self.assertIn("from .muse_account import settle_session_subagents", source)
+        self.assertIn("await asyncio.to_thread(settle_session_subagents, home, self.resume)", source)
 
 
 BINARY = os.environ.get("NEXUS_TEST_MUSE_BINARY")
@@ -359,3 +467,155 @@ class NativeMuseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("muse-wonder-1.0", "high"), seen)
         self.assertIn(("muse-spark-1.3", "medium"), seen)
         self.assertEqual(seen[0], ("muse-wonder-1.0", "high"))
+
+    async def test_settle_session_subagents_frees_ghost_slots_after_host_crash(self):
+        import time
+
+        mode = ["hang_child"]
+        spawn_outcomes = []
+        sent_prompts = set()
+
+        def model_row(mid, effort, *, default=False):
+            return {"id": mid, "object": "model", "created": 1, "owned_by": "meta", "metadata": {"muse-code": {
+                "name": mid, "description": mid, "family": "muse", "release_date": "2026-01-01", "is_hidden": False,
+                "roles": ["default"] if default else [], "modalities": {"input": ["text"], "output": ["text"]},
+                "limit": {"context": 200000, "output": 32000}, "cost": {"input": 1.0, "output": 1.0, "cached": 0.1},
+                "options": {"reasoningEffort": effort, "forceReasoning": False, "include": [],
+                            "temperature": None, "top_p": None},
+                "variants": [{"selector": tier, "description": tier, "options": {"reasoningEffort": tier}}
+                             for tier in ("low", "medium", "high")],
+            }}}
+
+        counter = [0]
+
+        class ScriptedMeta(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                body = json.dumps({"object": "list", "data": [
+                    model_row("muse-wonder-1.0", "high", default=True),
+                    model_row("muse-spark-1.3", "medium"),
+                ]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                idx = counter[0]
+                counter[0] += 1
+                rid = f"r_{idx}"
+                users = [str(it.get("content")) for it in req.get("input", [])
+                         if isinstance(it, dict) and it.get("role") == "user"]
+                last_u = users[-1] if users else ""
+                is_child = any("Role: " in u for u in users)
+                for it in req.get("input", []):
+                    if isinstance(it, dict) and it.get("type") == "function_call_output" and str(it.get("call_id", "")).startswith("sp_"):
+                        spawn_outcomes.append((it["call_id"], json.loads(it["output"]).get("status"),
+                                               json.loads(it["output"]).get("reason")))
+                if is_child and mode[0] == "hang_child":
+                    time.sleep(5.0)
+                    return
+                if not is_child and last_u.startswith("SPAWN_") and last_u not in sent_prompts:
+                    sent_prompts.add(last_u)
+                    cid = f"sp_{last_u}"
+                    args = json.dumps({"command_id": f"cmd_{last_u}", "role": "worker", "objective": "work"})
+                    item = {"id": f"fc_{idx}", "type": "function_call", "status": "completed",
+                            "call_id": cid, "name": "subagent_spawn", "arguments": args}
+                    events = [
+                        {"type": "response.created", "response": {"id": rid, "object": "response",
+                                                                  "status": "in_progress", "model": req.get("model"), "output": []}},
+                        {"type": "response.output_item.added", "output_index": 0,
+                         "item": {**item, "status": "in_progress", "arguments": ""}},
+                        {"type": "response.function_call_arguments.done", "output_index": 0,
+                         "item_id": f"fc_{idx}", "arguments": args},
+                        {"type": "response.output_item.done", "output_index": 0, "item": item},
+                        {"type": "response.completed", "response": {"id": rid, "object": "response",
+                                                                    "status": "completed", "model": req.get("model"),
+                                                                    "output": [item],
+                                                                    "usage": {"input_tokens": 5, "output_tokens": 5, "total_tokens": 10}}},
+                    ]
+                else:
+                    msg = {"id": f"m_{idx}", "type": "message", "role": "assistant", "status": "completed",
+                           "content": [{"type": "output_text", "text": "ok", "annotations": []}]}
+                    events = [
+                        {"type": "response.created", "response": {"id": rid, "object": "response",
+                                                                  "status": "in_progress", "model": req.get("model"), "output": []}},
+                        {"type": "response.output_item.added", "output_index": 0, "item": msg},
+                        {"type": "response.output_item.done", "output_index": 0, "item": msg},
+                        {"type": "response.completed", "response": {"id": rid, "object": "response",
+                                                                    "status": "completed", "model": req.get("model"),
+                                                                    "output": [msg],
+                                                                    "usage": {"input_tokens": 5, "output_tokens": 5, "total_tokens": 10}}},
+                    ]
+                wire = "".join(f"event: {ev['type']}\ndata: {json.dumps({**ev, 'sequence_number': i})}\n\n"
+                               for i, ev in enumerate(events)).encode() + b"data: [DONE]\n\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(wire)))
+                self.end_headers()
+                self.wfile.write(wire)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ScriptedMeta)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+        env = {**{k: v for k, v in self.env.items() if "PROXY" not in k.upper()},
+               "META_API_KEY": "fixture-key", "NO_PROXY": "127.0.0.1,localhost"}
+
+        async def open_host():
+            cmd = [*chat_command(BINARY, self.home, self.home / "room", project_socket=self.home / "mcp"),
+                   "-c", f'endpoint_transport.base_url="http://127.0.0.1:{port}/v1"',
+                   "-c", "agents.execution_capacity=2"]
+            proc = await asyncio.create_subprocess_exec(*cmd, env=env, cwd=self.home / "room",
+                                                        stdin=-1, stdout=-1, stderr=subprocess.DEVNULL)
+            rpc = Rpc(proc)
+            await rpc.call("initialize", {"clientInfo": {"name": "nexus", "version": "1"},
+                                          "capabilities": {"experimentalApi": True, "requestedCapabilities": ["sessionMcp"]}})
+            await rpc.notify("initialized", {})
+            return proc, rpc
+
+        # Host 1: spawn subagent-1 under capacity=2 (1 root + 1 child) and terminate host mid-flight.
+        p1, r1 = await open_host()
+        try:
+            started = await r1.call("session/start", {"commandId": uuid7(), "workspaceRoot": str(self.home / "room"),
+                                                      "approvalMode": "promptUnmatched", "modelId": "muse-wonder-1.0"})
+            sid = started["session"]["sessionId"]
+            await r1.call("view/subscribe", {"sessionId": sid, "after": started["viewCursor"]})
+            await r1.call("turn/start", {"sessionId": sid, "commandId": uuid7(), "displayText": "SPAWN_1",
+                                         "input": [{"type": "text", "text": "SPAWN_1"}]})
+            while True:
+                method, params = await asyncio.wait_for(r1.event(), 10)
+                if method == "item/updated" and (params.get("item") or {}).get("controlStatus") == "running":
+                    break
+        finally:
+            p1.kill()
+            await p1.communicate()
+
+        # Settle before Host 2 starts (as Turn.run does): subagent-1 folds to closed and SPAWN_2 is accepted.
+        mode[0] = "normal"
+        self.assertEqual(settle_session_subagents(self.home, sid), ["subagent-1"])
+        p2, r2 = await open_host()
+        try:
+            resumed = await r2.call("session/resume", {"commandId": uuid7(), "sessionId": sid,
+                                                       "excludeItems": True, "missingInputAssets": "report"})
+            await r2.call("view/subscribe", {"sessionId": sid, "after": resumed["viewCursor"]})
+            listed = await r2.call("subagent/list", {"sessionId": sid})
+            self.assertEqual([(row["subagentId"], row["controlStatus"]) for row in listed["subagents"]],
+                             [("subagent-1", "closed")])
+            turn = await r2.call("turn/start", {"sessionId": sid, "commandId": uuid7(), "displayText": "SPAWN_2",
+                                                "input": [{"type": "text", "text": "SPAWN_2"}]})
+            completed = 0
+            while completed < 2:
+                method, params = await asyncio.wait_for(r2.event(), 10)
+                if method == "turn/completed" and params.get("sessionId") == sid:
+                    completed += 1
+        finally:
+            p2.kill()
+            await p2.communicate()
+
+        self.assertIn(("sp_SPAWN_2", "accepted", None), spawn_outcomes)
