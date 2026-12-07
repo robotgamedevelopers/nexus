@@ -174,7 +174,7 @@ type tool struct {
 func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "fleet-job" {
 		if err := forwardFleetJob(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "Fleet job refused: check the active vault, the named job grant, host and secret.")
+			fmt.Fprintln(os.Stderr, "Fleet job refused: check the active vault, the named job grant, fleet job and secret.")
 			os.Exit(1)
 		}
 		return

@@ -1103,19 +1103,22 @@ The command must be under a system root (`/usr`, `/bin`, `/opt/homebrew` on macO
 
 An operator can bind one process on a trusted fleet machine to one named secret in
 an AI's active account. Create a named job and its grant as for a local vault job.
-In `vault-jobs/<AI>/<account>/<job>.json`, include the registered SSH host, one
+In `vault-jobs/<AI>/<account>/<job>.json`, set `fleet` to true and include one
 key, and the absolute executable and arguments on that host. For example:
 
 ```json
-{"host":"bench","keys":["MODEL_API_KEY"],"argv":["/opt/bench/bin/probe"]}
+{"fleet":true,"keys":["MODEL_API_KEY"],"argv":["/opt/bench/bin/probe"]}
 ```
 
 Grant `<AI> secrets.exec.<job>` in `tool-grants`. Keep the job file owner-only
 (mode 0600) and the executable and its inputs under the operator's control. The
 AI calls `nexus_ssh` with `{"action":"run","host":"bench","vaultJob":"probe","secret":"MODEL_API_KEY"}`
 for a record named `probe.json`. The driver supplies the account binding. The
-vault helper checks the grant, record, host and single key before writing the
-process arguments and value to SSH's private input. The receiving Unix host
+vault helper checks the grant, fleet record and single key before writing the
+process arguments and value to SSH's private input. The caller may choose any
+registered fleet member for each run. On the server machine the broker starts
+the approved process locally through the same private pipe and keeps its job
+records in the active account's namespace under `fleet-jobs/`. The receiving Unix host
 needs Python 3 at `/usr/bin/python3` and a verified SSH host key.
 
 The process receives the value in its environment. A trusted executable must

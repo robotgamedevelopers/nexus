@@ -104,7 +104,7 @@
         },
         "secret": {
           "type": "string",
-          "description": "For a private run: the exact vault variable name authorized for this job and fleet host."
+          "description": "For a private run: the exact vault variable name authorized for this job on the selected fleet member."
         },
         "job": {
           "type": "string",

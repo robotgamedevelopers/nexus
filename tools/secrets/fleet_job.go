@@ -13,17 +13,17 @@ import (
 // The broker passes the active slot and a private socket wired to SSH stdin.
 // This operation has no MCP dispatch and writes nothing to stdout or stderr.
 func forwardFleetJob(args []string) error {
-	if len(args) != 6 {
+	if len(args) != 5 {
 		return errors.New("missing fleet job binding")
 	}
-	slot, ai, host, job, secret := args[0], args[1], args[2], args[3], args[4]
+	slot, ai, job, secret := args[0], args[1], args[2], args[3]
 	parent := filepath.Dir(slot)
 	vault := filepath.Dir(parent)
 	if !filepath.IsAbs(slot) || filepath.Clean(slot) != slot || filepath.Base(parent) != ai ||
-		filepath.Base(vault) != "vault" || !envName.MatchString(secret) || len(secret) > 128 || host == "" {
+		filepath.Base(vault) != "vault" || !envName.MatchString(secret) || len(secret) > 128 {
 		return errors.New("invalid fleet job binding")
 	}
-	fd, err := strconv.Atoi(args[5])
+	fd, err := strconv.Atoi(args[4])
 	if err != nil || fd < 3 {
 		return errors.New("missing private socket")
 	}
@@ -42,8 +42,8 @@ func forwardFleetJob(args []string) error {
 		if err != nil {
 			return err
 		}
-		if record.Host != host || len(record.Keys) != 1 || record.Keys[0] != secret {
-			return errors.New("job does not authorize this host and secret")
+		if !record.Fleet || len(record.Keys) != 1 || record.Keys[0] != secret {
+			return errors.New("job does not authorize this fleet process and secret")
 		}
 		return writeFleetJob(t, record, secret, socket)
 	})

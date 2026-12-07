@@ -38,9 +38,9 @@ type vaultRequest struct {
 // A model chooses an operator-installed job by name. Only the owner chooses its
 // binary, arguments and environment keys. The child inherits no provider login.
 type vaultJob struct {
-	Host string // empty for a local job
-	Argv []string
-	Keys []string
+	Fleet bool // runs on the fleet member named by the caller
+	Argv  []string
+	Keys  []string
 }
 
 func readJob(root, ai, account, name string) (vaultJob, error) {
@@ -86,7 +86,7 @@ func runJob(t tool, root, ai, account, name string) error {
 	if err != nil {
 		return err
 	}
-	if job.Host != "" {
+	if job.Fleet {
 		return errors.New("a fleet job runs through nexus_ssh")
 	}
 	lookup := t.lookPath

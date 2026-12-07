@@ -759,7 +759,7 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
 # `mkdir "$d"`, but mkdir is not atomic everywhere: on Ubuntu 26.04 it is uutils', and two concurrent calls both
 # succeed. The claim goes with the directory when a collected job is removed.
 JOB_SCRIPT = r"""set -u
-base="$HOME/.nexus-jobs"
+base=${6:-"$HOME/.nexus-jobs"}
 d="$base/$2"
 umask 077
 case $1 in
@@ -772,7 +772,7 @@ run)
   printf '%s\n' "$4" > "$d/command"
   : > "$d/out"
   if [ -n "${5-}" ]; then
-    /usr/bin/python3 -I -c "$5" "$d" 2>/dev/null || {
+    /usr/bin/python3 -I -c "$5" "$d" ${6:+"local"} 2>/dev/null || {
       echo 125 > "$d/exit"
       echo "nexus-job-refused $2 private process could not start"
       exit 0
@@ -828,7 +828,8 @@ try:
     with open(os.devnull, "r+b", buffering=0) as null:
         for fd in (0, 1, 2):
             os.dup2(null.fileno(), fd)
-    code = subprocess.run(argv, env={**os.environ, name: value}).returncode
+    env = dict(os.environ) if len(sys.argv) == 2 else {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
+    code = subprocess.run(argv, cwd=Path.home(), env={**env, name: value}).returncode
     status = code if code >= 0 else 128 - code
 finally:
     (directory / "exit.tmp").write_text(str(status))
@@ -877,11 +878,16 @@ def job_call(arguments):
     return "run", job, seconds, command
 
 
-def job_command(verb, job, seconds, command=None, *, private=False):
+def job_command(verb, job, seconds, command=None, *, private=False, local_base=None):
     """The remote command line for a job's run or wait: JOB_SCRIPT with its arguments, for the login shell ssh starts."""
     # The script counts in sh arithmetic: a wait past FOREVER (about 68 years) is the same as none.
-    words = ["sh", "-c", JOB_SCRIPT, "nexus-job", verb, job, str(served.deadline(seconds)),
-             *([command] if verb == "run" else []), *([PRIVATE_PROCESS] if private else [])]
+    words = ["sh", "-c", JOB_SCRIPT, "nexus-job", verb, job, str(served.deadline(seconds))]
+    if local_base is not None:
+        words.extend([command or "", PRIVATE_PROCESS if private else "", str(local_base)])
+    elif verb == "run":
+        words.append(command)
+        if private:
+            words.append(PRIVATE_PROCESS)
     return " ".join(shlex.quote(w) for w in words)
 
 
@@ -965,7 +971,7 @@ async def run_private(argv, cwd, timeout, registry, ai, arguments, runner):
     reader, writer = socket.socketpair()
     with reader, writer:
         proc = await asyncio.create_subprocess_exec(
-            helper, "fleet-job", slot, ai, arguments["host"], arguments["command"], arguments["secret"],
+            helper, "fleet-job", slot, ai, arguments["command"], arguments["secret"],
             str(writer.fileno()), pass_fds=(writer.fileno(),), env=tool_helper.helper_env(),
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             start_new_session=True)
@@ -974,7 +980,7 @@ async def run_private(argv, cwd, timeout, registry, ai, arguments, runner):
             result = await runner(argv, cwd, timeout=timeout, stdin=reader)
             reader.close()
             if await asyncio.wait_for(proc.wait(), JOB_SLACK):
-                raise ValueError("Fleet job refused: check the active vault, named job grant, host and secret.")
+                raise ValueError("Fleet job refused: check the active vault, named job grant, fleet job and secret.")
             return result
         finally:
             if proc.returncode is None:
@@ -988,6 +994,20 @@ async def run_private(argv, cwd, timeout, registry, ai, arguments, runner):
 async def ssh_checked(arguments, home, cwd, registry, tmp=()):
     """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop."""
     machines = await asyncio.to_thread(fleet_machines, registry)
+    host = arguments.get("host")
+    # The registered server machine can run an approved fleet process itself.
+    # A general shell still uses the active session's normal local wall.
+    if ("secret" in arguments or arguments.get("action") == "wait") and isinstance(host, str) and HOST.fullmatch(host):
+        if is_fleet_machine(host, machines) and await asyncio.to_thread(this_machine, host):
+            if not registry or len(registry) < 2:
+                raise ValueError("A local fleet job needs the active vault binding.")
+            slot = Path(registry[1])
+            if slot.parent.parent.name != "vault":
+                raise ValueError("Invalid active vault binding.")
+            base = slot.parents[2] / "fleet-jobs" / slot.parent.name / slot.name
+            verb, job, seconds, command = job_call(arguments)
+            script = job_command(verb, job, seconds, command, private=verb == "run", local_base=base)
+            return ["/bin/sh", "-c", script], None
     return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp)
 
 
