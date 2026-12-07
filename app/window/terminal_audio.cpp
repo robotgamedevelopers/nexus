@@ -117,6 +117,9 @@ TerminalHandoverState TerminalTabView::export_handover(std::uint64_t tab_id) con
     st.selection = selection_;
     st.scrollback = scrollback_;
     st.grid = grid_;
+    st.parse_state = parse_state_;
+    st.csi_buf = csi_buf_;
+    st.osc_buf = osc_buf_;
     return st;
 }
 
@@ -145,9 +148,10 @@ void TerminalTabView::restore_handover(const TerminalHandoverState& st) {
     cur_fg_ = st.cur_fg;
     cur_bg_ = st.cur_bg;
     cur_bold_ = st.cur_bold;
-    parse_state_ = ParseState::Ground;
-    csi_buf_.clear();
-    osc_buf_.clear();
+    const auto ps_raw = static_cast<std::uint8_t>(st.parse_state);
+    parse_state_ = ps_raw <= static_cast<std::uint8_t>(ParseState::Osc) ? st.parse_state : ParseState::Ground;
+    csi_buf_ = st.csi_buf;
+    osc_buf_ = st.osc_buf;
     title_ = st.title;
     cwd_ = st.cwd;
     has_problem_ = st.has_problem;
@@ -260,7 +264,7 @@ void TerminalTabView::feed_output(std::string_view bytes) {
                 handle_csi(c, csi_buf_);
                 parse_state_ = ParseState::Ground;
             } else {
-                csi_buf_.push_back(c);
+                if (csi_buf_.size() < 4096u) csi_buf_.push_back(c);
             }
             break;
         case ParseState::Osc:
@@ -278,7 +282,7 @@ void TerminalTabView::feed_output(std::string_view bytes) {
                 }
                 parse_state_ = ParseState::Ground;
             } else {
-                osc_buf_.push_back(c);
+                if (osc_buf_.size() < 65536u) osc_buf_.push_back(c);
             }
             break;
         }

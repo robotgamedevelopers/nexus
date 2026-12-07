@@ -141,8 +141,16 @@ public:
     bool hide_mode() const noexcept { return hide_mode_.enabled; }
     void set_hide_mode(bool on) noexcept { hide_mode_.enabled = on; }
     void toggle_hide_mode() noexcept { hide_mode_.enabled = !hide_mode_.enabled; }
+    void set_hide_mode_config(HideModeConfig cfg);
     HideModeConfig& hide_mode_config() noexcept { return hide_mode_; }
     const HideModeConfig& hide_mode_config() const noexcept { return hide_mode_; }
+    TranscriptLayoutCache& transcript_layout_cache(std::uint64_t session_id) { return layout_caches_[session_id]; }
+    void invalidate_transcript_layouts() noexcept;
+
+    void set_session_credits_out(std::uint64_t session_id, OutOfCreditsStatus status);
+    std::optional<OutOfCreditsStatus> out_of_credits_for_session(std::uint64_t session_id) const;
+    std::optional<OutOfCreditsStatus> raw_credits_for_session(std::uint64_t session_id) const;
+    void clear_account_credits(std::string_view account);
 
     KnightRiderBar& cursor_for_session(std::uint64_t session_id);
     TerminalTabView& terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id = 0);
@@ -183,6 +191,8 @@ private:
     std::map<std::uint64_t, DraftState> drafts_;
     std::map<std::uint64_t, TranscriptSelection> selections_;
     std::map<std::uint64_t, SessionTranscript> transcripts_;
+    std::map<std::uint64_t, TranscriptLayoutCache> layout_caches_;
+    std::map<std::uint64_t, OutOfCreditsStatus> session_credits_;
     std::map<std::uint64_t, sync::SessionMeter> meters_;
 
     void refresh_secret_overlay();

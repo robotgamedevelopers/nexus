@@ -1563,6 +1563,205 @@ void test_handover_preserves_terminal_bytes_and_session_transcript() {
     CHECK(rent[3].kind == TranscriptEntryKind::Ai && !rent[3].closed && rent[3].text == "All green so far");
 }
 
+void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState t1;
+    t1.tab_id = 1;
+    t1.session_id = 101;
+    t1.group = TabGroup::Ai;
+    t1.title = "Emma";
+    CHECK(shell.open_tab(t1).is_ok());
+
+    TabState t2;
+    t2.tab_id = 2;
+    t2.session_id = 102;
+    t2.group = TabGroup::Ai;
+    t2.title = "Rowan";
+    CHECK(shell.open_tab(t2).is_ok());
+
+    const OutOfCreditsStatus out_status{true, 1796090400u, "person@example.test"};
+    shell.set_session_credits_out(101, out_status);
+    shell.set_session_credits_out(102, out_status);
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
+    shell.cursor_for_session(102).apply_sync_cursor(sync_ns::CursorState::None, 0);
+
+    // At rest while out of credits: no cursor, bubble shown on both siblings.
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.out_of_credits_for_session(101).has_value());
+    CHECK(shell.out_of_credits_for_session(102).has_value());
+
+    // Frame 1 on optimistic prompt send: pulsing blue immediately, bubble hidden (while raw credits preserved).
+    shell.cursor_for_session(101).on_optimistic_prompt_send();
+    CHECK(shell.cursor_for_session(101).state().cursor_state == sync_ns::CursorState::Busy);
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
+    CHECK(!shell.out_of_credits_for_session(101).has_value());
+    CHECK(shell.raw_credits_for_session(101).has_value());
+
+    // Even if a pre-turn sync snapshot reports None before the server accepts the send, Frame 1 stays blue!
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
+    CHECK(!shell.out_of_credits_for_session(101).has_value());
+
+    // While server runs (Busy, Working, or legacy A10 CreditsCheck), cursor pulses blue and bubble stays hidden.
+    for (sync_ns::CursorState st : {sync_ns::CursorState::CreditsCheck, sync_ns::CursorState::Busy, sync_ns::CursorState::Working}) {
+        shell.cursor_for_session(101).apply_sync_cursor(st, 1);
+        CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
+        CHECK(!shell.out_of_credits_for_session(101).has_value());
+    }
+
+    // If the turn finishes still out of credits, cursor settles to None and Out-of-credits bubble returns immediately.
+    shell.on_ai_turn_finished(101);
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.out_of_credits_for_session(101).has_value());
+
+    // Down / Lost while out of credits preserve Red / Outline and keep bubble visible.
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::Down, 0);
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Red);
+    CHECK(shell.out_of_credits_for_session(101).has_value());
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::Lost, 0);
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Outline);
+    CHECK(shell.out_of_credits_for_session(101).has_value());
+    shell.cursor_for_session(101).apply_sync_cursor(sync_ns::CursorState::None, 0);
+
+    // Sibling recovery: clearing account credits clears BOTH sibling sessions 101 & 102 and settles them to Idle (Grey).
+    shell.clear_account_credits("person@example.test");
+    CHECK(!shell.out_of_credits_for_session(101).has_value());
+    CHECK(!shell.out_of_credits_for_session(102).has_value());
+    CHECK(!shell.raw_credits_for_session(101).has_value());
+    CHECK(!shell.raw_credits_for_session(102).has_value());
+    CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Grey);
+    CHECK(shell.cursor_for_session(102).state().look == sync_ns::CursorLook::Grey);
+}
+
+void test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill() {
+    for (const bool with_growing : {false, true}) {
+        WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+        SessionTranscript& tx = shell.transcript_for_session(88);
+        for (int turn = 0; turn < 14; ++turn) {
+            const std::string tag = std::to_string(turn);
+            tx.append_person_message("Prompt " + tag + ": check sweep pace.");
+            tx.begin_ai_turn(static_cast<std::uint64_t>(turn * 2 + 1));
+            tx.append_streaming_ai(static_cast<std::uint64_t>(turn * 2 + 1), "StepA " + tag + ": reading.");
+            tx.end_ai_text_block(static_cast<std::uint64_t>(turn * 2 + 1));
+            tx.append_streaming_ai(static_cast<std::uint64_t>(turn * 2 + 1), "StepB " + tag + ": pace steady.");
+            tx.finish_ai_turn(static_cast<std::uint64_t>(turn * 2 + 1));
+            tx.append_tool_line("Agent: spawn verifier " + tag, false);
+            tx.append_tool_line("SendMessage: verifier " + tag, false);
+            tx.begin_ai_turn(static_cast<std::uint64_t>(turn * 2 + 2));
+            tx.append_streaming_ai(static_cast<std::uint64_t>(turn * 2 + 2), "StepC " + tag + ": cutoff set.");
+            tx.finish_ai_turn(static_cast<std::uint64_t>(turn * 2 + 2));
+            tx.append_tool_line("nexus_bus_send: status " + tag, false);
+            tx.begin_ai_turn(static_cast<std::uint64_t>(turn * 2 + 100));
+            tx.append_streaming_ai(static_cast<std::uint64_t>(turn * 2 + 100), "StepD " + tag + ": done.");
+            if (!with_growing || turn < 13) {
+                tx.finish_ai_turn(static_cast<std::uint64_t>(turn * 2 + 100));
+            }
+        }
+        if (with_growing) {
+            tx.end_ai_text_block(static_cast<std::uint64_t>(13 * 2 + 100));
+            tx.append_streaming_ai(static_cast<std::uint64_t>(13 * 2 + 100), "Live streaming follow-up.");
+        }
+
+        const TranscriptSpacingStyle spacing{};
+        const float col_w = 600.0f;
+        const float vp_h = 360.0f;
+        const auto measure = [](const TranscriptEntry& e, float) -> float {
+            return e.kind == TranscriptEntryKind::Person ? 54.0f : 48.0f;
+        };
+
+        auto& cache = shell.transcript_layout_cache(88);
+        HideModeConfig cfg_on = shell.hide_mode_config();
+        cfg_on.enabled = true;
+        HideModeConfig cfg_off = shell.hide_mode_config();
+        cfg_off.enabled = false;
+
+        cache.hidden_items = tx.layout_visible_items(cfg_on, col_w, spacing, with_growing, false, measure, nullptr);
+        // Simulate unmeasured items in hide_mode=false backfilled from hide_mode=true (bf4c8464).
+        cache.items = tx.layout_visible_items(cfg_off, col_w, spacing, with_growing, false, {}, &cache.hidden_items);
+
+        CHECK(cache.hidden_items.items.size() == cache.items.items.size());
+        CHECK(cache.hidden_items.items.size() == (with_growing ? (14u * 5u + 1u) : (14u * 5u)));
+        CHECK(cache.hidden_items.total_height == cache.items.total_height);
+
+        // Adjacent AI blocks (StepB, StepC, StepD, and live growing tail) keep line_pitch in BOTH modes!
+        for (std::size_t i = 0; i < cache.items.items.size(); ++i) {
+            const auto& on_it = cache.hidden_items.items[i];
+            const auto& off_it = cache.items.items[i];
+            CHECK(on_it.continues_reply == off_it.continues_reply);
+            CHECK(on_it.gap_above == off_it.gap_above);
+            CHECK(on_it.height == off_it.height);
+            CHECK(on_it.top == off_it.top);
+            CHECK(on_it.bottom == off_it.bottom);
+            if (i > 0 && off_it.kind == TranscriptEntryKind::Ai && cache.items.items[i - 1].kind == TranscriptEntryKind::Ai) {
+                CHECK(off_it.continues_reply);
+                CHECK(std::abs(off_it.gap_above - spacing.line_pitch) < 1e-4f);
+            }
+        }
+
+        // At foot AND scrolled up: toggling Cmd+H moves 0.00 px!
+        float scroll_foot_on = std::max(0.0f, cache.hidden_items.total_height - vp_h);
+        float scroll_foot_off = SessionTranscript::anchor_scroll_for_hide_toggle(
+            cache.hidden_items, cache.items, scroll_foot_on, vp_h, true);
+        CHECK(scroll_foot_off == scroll_foot_on);
+
+        const float mid_scroll = cache.hidden_items.total_height * 0.45f;
+        const float mid_after_off = SessionTranscript::anchor_scroll_for_hide_toggle(
+            cache.hidden_items, cache.items, mid_scroll, vp_h, false);
+        const float mid_after_on = SessionTranscript::anchor_scroll_for_hide_toggle(
+            cache.items, cache.hidden_items, mid_after_off, vp_h, false);
+        CHECK(mid_after_off == mid_scroll);
+        CHECK(mid_after_on == mid_scroll);
+
+        // Live hide_mode_config update clears BOTH items and hidden_items!
+        shell.set_hide_mode_config(cfg_off);
+        CHECK(shell.transcript_layout_cache(88).items.items.empty());
+        CHECK(shell.transcript_layout_cache(88).hidden_items.items.empty());
+    }
+}
+
+void test_handover_preserves_inflight_terminal_csi_osc() {
+    WindowShell a(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState term_tab;
+    term_tab.tab_id = 7;
+    term_tab.session_id = 707;
+    term_tab.group = TabGroup::Terminal;
+    term_tab.title = "zsh";
+    CHECK(a.open_tab(term_tab).is_ok());
+
+    // 1. Split an OSC 0 title across save_handover -> restore_handover!
+    TerminalTabView& term_a = a.terminal_for_tab(7, 707);
+    term_a.resize(80, 6);
+    term_a.feed_output("\x1b]0;handover-");
+    const auto blob_osc = a.save_handover();
+
+    WindowShell b(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(b.restore_handover(store_ns::ByteSpan(blob_osc)).is_ok());
+    TerminalTabView& term_b = b.terminal_for_tab(7, 707);
+    term_b.feed_output("term\x07");
+    CHECK(term_b.title() == "handover-term");
+
+    // 2. Split a CSI SGR color sequence across a second handover!
+    term_b.feed_output("\x1b[3");
+    const auto blob_csi = b.save_handover();
+
+    WindowShell c(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(c.restore_handover(store_ns::ByteSpan(blob_csi)).is_ok());
+    TerminalTabView& term_c = c.terminal_for_tab(7, 707);
+    term_c.feed_output("2mOK\x1b[0m");
+    CHECK(term_c.line_text(0) == "OK");
+    CHECK(term_c.cell_at(0, 0).ch == 'O' && term_c.cell_at(0, 0).fg == 0x4EC96BFFu);
+    CHECK(term_c.cell_at(0, 1).ch == 'K' && term_c.cell_at(0, 1).fg == 0x4EC96BFFu);
+
+    // 3. Split right after ESC (\x1b) before OSC 7 cwd sequence!
+    term_c.feed_output("\x1b");
+    const auto blob_esc = c.save_handover();
+    WindowShell d(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(d.restore_handover(store_ns::ByteSpan(blob_esc)).is_ok());
+    TerminalTabView& term_d = d.terminal_for_tab(7, 707);
+    term_d.feed_output("]7;file://vision/tmp/emma-esc\x07");
+    CHECK(term_d.cwd() == "/tmp/emma-esc");
+}
+
 int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
@@ -1582,6 +1781,9 @@ int main() {
     test_v1042_hide_mode_peer_talk_show_and_fold();
     test_v1038_out_of_credits_clears_mid_turn_and_step_text_end();
     test_handover_preserves_terminal_bytes_and_session_transcript();
+    test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery();
+    test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
+    test_handover_preserves_inflight_terminal_csi_osc();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }

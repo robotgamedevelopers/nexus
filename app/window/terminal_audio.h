@@ -62,6 +62,8 @@ struct TerminalSelection {
     std::size_t end_col = 0;
 };
 
+enum class TerminalParseState : std::uint8_t { Ground, Esc, Csi, Osc };
+
 struct TerminalHandoverState {
     std::uint64_t tab_id = 0;
     std::uint64_t held_id = 0;
@@ -80,6 +82,9 @@ struct TerminalHandoverState {
     TerminalSelection selection;
     std::vector<std::vector<TerminalCell>> scrollback;
     std::vector<std::vector<TerminalCell>> grid;
+    TerminalParseState parse_state = TerminalParseState::Ground;
+    std::string csi_buf;
+    std::string osc_buf;
 };
 
 class TerminalTabView {
@@ -136,7 +141,7 @@ private:
     std::uint32_t cur_bg_ = 0x0C0F13FFu;
     bool cur_bold_ = false;
 
-    enum class ParseState : std::uint8_t { Ground, Esc, Csi, Osc };
+    using ParseState = TerminalParseState;
     ParseState parse_state_ = ParseState::Ground;
     std::string csi_buf_;
     std::string osc_buf_;
