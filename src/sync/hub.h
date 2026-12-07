@@ -934,9 +934,6 @@ public:
                    const std::string& why, std::string* refused = nullptr);
     // Like askSecret(), for storing a named entry in vault/<asker.name>/<account> using the session's active account.
     bool askVaultSecret(const SecretAsker& asker, const std::string& name, std::string* refused = nullptr);
-    // Open a new named secondary session for the calling AI of `originId` inheriting its defaults and starting `brief`.
-    bool openNamedSession(SessionId originId, const std::string& rawName, const std::string& rawBrief,
-                          std::string* receipt, std::string* refused);
     // Every open request past its deadline is refused (timeout).
     void expireSecrets();
     // When expireSecrets() next has something to do (by the clock given to secretsWith), or none.
@@ -1063,8 +1060,7 @@ private:
                             SessionInfo& info, std::string* why);
     bool enqueueSecretAsk(const SecretAsker& asker, const std::string& account, const std::string& what,
                           const std::string& why, bool vault, std::string* refused);
-    bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client,
-              SessionId* createdId = nullptr);
+    bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client);
     // `notes`: friend notes that ride on this prompt when it starts a turn (Hub::apply, a person's prompt), given once
     // it is committed.
     bool commitNoticeOrdered(SessionId id, const StoredSession& session, std::vector<SessionChange>& notices,

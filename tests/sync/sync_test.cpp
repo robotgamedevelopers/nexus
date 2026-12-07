@@ -4449,44 +4449,6 @@ void mid_turn_commands_render_below_growing_text() {
           view->entries[2]->text == "Continued AI output.");
 }
 
-void hub_open_named_session_and_mirror_focus() {
-    MemoryStore store;
-    RecordingResponder r;
-    Limits limits;
-    limits.sessions = 4;
-    Hub hub(store, limits, &r);
-    withSessions(hub, {"ada"});
-    std::string why;
-    CHECK(hub.apply(act(ActionKind::SetAccount, 1, "work"), &why));
-    const std::size_t originEntriesBefore = hub.state().find(1)->entries.size();
-    std::string receipt, refused;
-    CHECK(!hub.openNamedSession(1, "   ", "do work", &receipt, &refused) && !refused.empty());
-    refused.clear();
-    CHECK(!hub.openNamedSession(1, "bad\nname", "do work", &receipt, &refused) && !refused.empty());
-    refused.clear();
-    CHECK(hub.openNamedSession(1, "  Hydrogen Pro  ", "Run checks on Hydrogen Pro", &receipt, &refused));
-    CHECK(receipt == "opened session 2 (\"hydrogen pro\")" && refused.empty());
-    const StoredSession* created = store.find(2);
-    CHECK(created != nullptr && created->info.aiName == "ada" && created->info.account == "work" &&
-          created->info.name == "hydrogen pro");
-    const auto* createdState = hub.state().find(2);
-    const auto* originState = hub.state().find(1);
-    CHECK(createdState != nullptr && !createdState->entries.empty() &&
-          createdState->entries.front()->kind == EntryKind::Person &&
-          createdState->entries.front()->text == "[Opened from session 1 as \"hydrogen pro\"]\nRun checks on Hydrogen Pro");
-    CHECK(originState != nullptr && originState->entries.size() == originEntriesBefore);
-    // Mirror keeps the person's active session (1) selected in the window tab; it never switches focus to session 2.
-    Model m(ais2());
-    Mirror mirror;
-    const std::size_t tabId = m.tab(0).id;
-    CHECK(mirror.apply(m, Sessions({std::make_shared<const SessionView>(tailOf(1, store.find(1)->info, {}, {}, Tail{}))})));
-    CHECK(mirror.session(tabId) == 1);
-    CHECK(mirror.apply(m, hub.state()));
-    CHECK(mirror.session(tabId) == 1 && sessionOf(m, 0, mirror) == 1);
-    const auto rows = sessionRows(hub.state(), "ada", mirror.session(tabId), SessionWords{});
-    CHECK(rows.size() == 2 && rows[0].id == 2 && rows[0].label == "hydrogen pro" && !rows[0].shown);
-}
-
 // heavy: a case too slow for the per-pull-request tier (a second or more in a Debug build), run by `sync_test --heavy`
 // (sync_unit_heavy, in the nightly). slow: a case of half a second or more in a macOS Debug build (several seconds
 // through Android's qemu), run alone as its own test, `sync_test <case>` (sync_unit_slow_<case>; tests/sync/CMakeLists.txt
@@ -4614,7 +4576,6 @@ const Case kCases[] = {
     {"compaction_reaches_the_window", compaction_reaches_the_window},
     {"actions_close_refuses_new_diffs", actions_close_refuses_new_diffs},
     {"mid_turn_commands_render_below_growing_text", mid_turn_commands_render_below_growing_text},
-    {"hub_open_named_session_and_mirror_focus", hub_open_named_session_and_mirror_focus},
 };
 
 // The shard of a plain case: FNV-1a of its name, modulo the shards. A case's shard depends on its name alone, so a

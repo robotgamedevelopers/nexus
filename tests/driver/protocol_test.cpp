@@ -600,6 +600,8 @@ void forward() {
     CHECK(d.message && *d.message == DriverMessage(Text{4, "a"}));
     const Decoded<DriverMessage> u = decodeDriverMessage("{\"kind\":\"thinking\",\"turn\":4,\"text\":7}");
     CHECK(u.message && *u.message == DriverMessage(Unknown{"thinking"}));
+    const auto retired = decodeDriverMessage(R"({"kind":"session-open","turn":1,"nonce":"old","name":"tab","brief":"hello"})");
+    CHECK(retired.message && *retired.message == DriverMessage(Unknown{"session-open"}));
     const Decoded<ServerMessage> s = decodeServerMessage("{\"kind\":\"pause\",\"for\":\"ever\"}");
     CHECK(s.message && *s.message == ServerMessage(Unknown{"pause"}));
     const Decoded<ServerMessage> stop = decodeServerMessage("{\"kind\":\"stop\",\"turn\":2,\"why\":\"later\"}");
@@ -820,7 +822,6 @@ void steering() {
         "{\"kind\":\"steer\",\"turn\":3,\"id\":2,\"text\":\"nudge\",\"person\":true}\n");
     CHECK(roundTrips(ServerMessage{Steer{3, 2, "nudge", false, true}}));
     CHECK(roundTrips(DriverMessage{AskSecret{4, "", "MINIMAX_API_KEY", "", true}}));
-    CHECK(roundTrips(DriverMessage{SessionOpen{2, "0123456789abcdef0123456789abcdef", "hydrogen pro", "Check Hydrogen Pro"}}));
     CHECK(encode(ServerMessage{FollowUp{3, 2, "then test"}}).line ==
         "{\"kind\":\"follow-up\",\"turn\":3,\"id\":2,\"text\":\"then test\"}\n");
     CHECK(encode(DriverMessage{Queue{3, {1}, {2}}}).line ==

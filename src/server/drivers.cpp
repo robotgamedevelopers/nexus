@@ -2626,17 +2626,6 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             });
             continue;
         }
-        if (const auto* open = std::get_if<driver::SessionOpen>(&*item.message)) {
-            const bool validNonce = open->nonce.size() == 32 &&
-                open->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
-            if (!options_.sessionOpen || !hub_ || !t.sup.takesBusSend(open->turn) || !validNonce) {
-                tell(p, driver::encode(driver::BusResult{open->nonce, {},
-                    "Use nexus_session_open from a live nexus session on a server that offers it."}).line, now);
-                continue;
-            }
-            sessionOpens_.push_back({id, p.pid, *open});
-            continue;
-        }
         if (const auto* bsky = std::get_if<driver::BskyCall>(&*item.message)) {
             const bool validNonce = bsky->nonce.size() == 32 &&
                 bsky->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;
@@ -2687,7 +2676,6 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             if (hello) p.harness = hello->harness;
             driver::ServerInfo info;
             if (options_.secrets) info.features.push_back("secrets");
-            if (hub_ != nullptr && options_.sessionOpen) info.features.push_back("session-open");
             if (p.nativeBus) {
                 info.features.push_back("native-bus");
                 info.features.push_back("bus-status");
@@ -3094,21 +3082,6 @@ bool Drivers::serve(Millis now, bool* changed) {
             tell(*sender->second.proc, driver::encode(driver::BusResult{m.nonce, receipt, why}).line, now);
     }
     mail_.clear();
-    const std::vector<OpenSession> sessionOpens = std::move(sessionOpens_);
-    sessionOpens_.clear();
-    for (const OpenSession& req : sessionOpens) {
-        if (hub_ == nullptr) break;
-        std::string receipt, why;
-        const bool ok = hub_->openNamedSession(req.id, req.open.name, req.open.brief, &receipt, &why);
-        if (hub_->failed()) return false;
-        if (changed != nullptr && ok) *changed = true;
-        auto caller = slots_.find(req.id);
-        if (caller != slots_.end() && caller->second.proc && caller->second.proc->pid == req.pid) {
-            tell(*caller->second.proc,
-                 driver::encode(driver::BusResult{req.open.nonce, ok ? receipt : std::string(), ok ? std::string() : why}).line,
-                 now);
-        }
-    }
     if (!serveWakes(changed)) return false;
     serveFileJobs(now, changed);
     // The sends on the message bus that ended: each answer to its driver, if the driver that asked still lives.

@@ -12,9 +12,9 @@ import prefix_table
 # docs/ui-configuration.md), its description trimmed first.
 # Tools rose ~126 tokens on 2026-12-06 for nexus_bsky (roadmap t-v1-bsky-min), ~140 tokens for nexus_mail
 # (t-v1-mail-min), and ~176 tokens for nexus_discord (t-v1-discord-min); measured 7934 (codex) / 8146 (others) + ~3%.
-# Tools rose ~120 tokens on 2026-12-06 for nexus_session_open and nexus_secrets set guidance.
-BUDGET = {"codex": {"startup": 565, "tools": 8350}, "grok": {"startup": 820, "tools": 8570},
-          "antigravity": {"startup": 740, "tools": 8570}, "muse": {"startup": 925, "tools": 8570}}
+# Budgets include the secret-setting guidance and exclude the retired session-opening tool.
+BUDGET = {"codex": {"startup": 565, "tools": 8250}, "grok": {"startup": 820, "tools": 8470},
+          "antigravity": {"startup": 740, "tools": 8470}, "muse": {"startup": 925, "tools": 8470}}
 
 
 class Prefix(unittest.TestCase):
@@ -25,6 +25,11 @@ class Prefix(unittest.TestCase):
         for harness, row in rows.items():
             for part, limit in BUDGET[harness].items():
                 self.assertLessEqual(row[part], limit, f"{harness}'s {part} prefix is {row[part]} tokens, past {limit}")
+
+    def test_session_creation_is_absent_with_all_bindings_enabled(self):
+        for harness in prefix_table.HARNESSES:
+            with self.subTest(harness=harness):
+                self.assertNotIn("nexus_session_open", [tool["name"] for tool in prefix_table.listing(harness)])
 
     def test_the_estimate_is_a_fourth_of_the_bytes_rounded_up(self):
         self.assertEqual([prefix_table.tokens(t) for t in ("", "a", "abcd", "abcde", "é")], [0, 1, 1, 2, 1])

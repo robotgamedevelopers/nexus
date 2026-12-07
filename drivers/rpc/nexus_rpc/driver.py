@@ -1055,17 +1055,6 @@ class Turn:
             return result(str(why), True)
         return await self.mail_request("bsky", fields, result, wait=35)
 
-    async def session_open_request(self, args):
-        """nexus_session_open: one `session-open` line, answered by the server's bus-result."""
-        from .session_open_tool import Refused, session_open_fields
-        def result(message, failed=False):
-            return {"isError": failed, "content": [{"type": "text", "text": message}]}
-        try:
-            fields = session_open_fields(args)
-        except Refused as why:
-            return result(str(why), True)
-        return await self.mail_request("session-open", fields, result, wait=35)
-
     async def mail_request(self, kind, args, result, wait=30):
         self.tools_used = True
         nonce = uuid.uuid4().hex
@@ -1373,9 +1362,8 @@ class Turn:
             discord = getattr(self, "discord", False)
             bsky = getattr(self, "bsky", False)
             mox_mail = getattr(self, "mox_mail", False)
-            session_open = getattr(self, "session_open", False)
             if (project or native or roadmap or fleet_config or vault or cairn or reserve or toolkit or broker or sprint
-                    or nova or asker or source or house or ui or version or discord or bsky or mox_mail or session_open):
+                    or nova or asker or source or house or ui or version or discord or bsky or mox_mail):
                 from .project_tools import project_tools
                 self.tool_link = ToolLink(self.harness).carry(replaced)
                 # A harness walled whole on Linux reaches no unix socket: its MCP command is nexus-sandbox dial, over
@@ -1397,7 +1385,6 @@ class Turn:
                     instructions=self.instructions if self.harness == "antigravity" else None,
                     ask_secret=asker.ask if asker else None,
                     vault_set=asker.set_vault if asker else None,
-                    session_open=self.session_open_request if session_open else None,
                     preempt=self.preempt_handle(),
                     on_tool_call=lambda: setattr(self, "tools_used", True),
                     write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", []),
@@ -1889,7 +1876,6 @@ async def serve(args, reader=None):
                 args.discord = "discord" in msg["features"]
                 args.mox_mail = "mail" in msg["features"]
                 args.bsky = "bsky" in msg["features"]
-                args.session_open = "session-open" in msg["features"]
             line = asyncio.create_task(reader.readline())
     except (ValueError, RecursionError):
         error("protocol", "The server sent an invalid driver message.", **invalid_turn)
