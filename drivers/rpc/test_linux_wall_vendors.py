@@ -159,6 +159,10 @@ class Walled(unittest.TestCase):
         session = process.call(2, "session/new", {"cwd": str(self.home / "room"), "mcpServers": []})
         self.assertIn("error", session, session)
         self.assertRegex(json.dumps(session["error"]).lower(), "auth")
+        cfg = json.loads((self.home / ".gemini/config/config.json").read_text())
+        self.assertIs(cfg["userSettings"]["useAiCredits"], True)
+        logs = "".join(f.read_text(errors="replace") for f in (self.home / ".gemini/antigravity-cli/log").glob("*.log"))
+        self.assertNotIn("failed to parse user config", logs.lower())
 
 
 class DriverCheck(unittest.TestCase):
