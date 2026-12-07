@@ -721,8 +721,160 @@ void test_r243_seal_before_command_and_r245_knight_rider_cap() {
     CHECK(cap.rendered_lamps + cap.overflow_agents == 20u);
     CHECK(cap.bar_width_pt <= 100.0f);
 
+    // Protocol ceiling: child_agents = UINT32_MAX must clamp to kMaxChildAgents (no u32 wrap to 0!).
+    in.child_agents = UINT32_MAX;
+    in.open_turn = true;
+    CHECK(cur.set_session_state(in).is_ok());
+    const auto rec_max = cur.record_for(7);
+    CHECK(rec_max.has_value());
+    CHECK(rec_max->active_agents == sync_ns::kMaxChildAgents + 1u);
+    pump(srv, win);
+    std::uint32_t rep_active = 0;
+    CHECK(sync_ns::replicated_cursor_of(win, 7, sync_ns::LinkPhase::Connected, 0, &rep_active) ==
+          sync_ns::CursorState::Busy);
+    CHECK(rep_active == sync_ns::kMaxChildAgents + 1u);
+    const auto cap_max = sync_ns::replicated_knight_rider_cap(win, 7, sync_ns::LinkPhase::Connected, 0, 200.0f);
+    CHECK(cap_max.requested_agents == sync_ns::kMaxChildAgents + 1u);
+
+    in.open_turn = false;
+    in.child_agents = sync_ns::kMaxChildAgents + 500u;
+    CHECK(cur.set_session_state(in).is_ok());
+    CHECK(cur.record_for(7)->active_agents == sync_ns::kMaxChildAgents);
+
     srv.stop();
     CHECK(store->close().is_ok());
+}
+
+void test_evicted_command_ack_spillover_and_refusal() {
+    auto bytes_of = [](std::string_view s) {
+        return store_ns::Bytes(reinterpret_cast<const std::uint8_t*>(s.data()),
+                               reinterpret_cast<const std::uint8_t*>(s.data()) + s.size());
+    };
+    auto raw_cmd_frame = [&](const std::string& client_id, std::uint64_t seq, const std::string& name,
+                             std::string_view payload) {
+        store_ns::Writer w;
+        w.str(client_id);
+        w.u64(seq);
+        w.str(name);
+        w.bytes(store_ns::ByteSpan(reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size()));
+        return sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::Command, w.out());
+    };
+    auto read_ack = [&](sync_ns::ChannelTransport& win_side) -> sync_ns::CommandResult {
+        std::vector<std::uint8_t> buf;
+        std::uint8_t tmp[4096];
+        std::size_t got = 0;
+        CHECK(win_side.receive(sync_ns::kChannelCmd, tmp, sizeof(tmp), got).is_ok());
+        CHECK(got > 0);
+        buf.assign(tmp, tmp + got);
+        sync_ns::wire::FrameHeader hdr;
+        store_ns::Bytes body;
+        bool ok_f = false;
+        CHECK(sync_ns::wire::pop_frame(buf, hdr, body, ok_f).is_ok());
+        CHECK(ok_f && hdr.type == sync_ns::wire::MsgType::CommandAck);
+        store_ns::Reader r(body);
+        (void)r.str();
+        sync_ns::CommandResult out;
+        out.cmd_seq = r.u64();
+        out.accepted = r.u8() != 0;
+        out.code = r.u32();
+        out.payload = r.bytes();
+        CHECK(r.ok() && r.done());
+        return out;
+    };
+
+    // Case A: max_cmd_history_per_client = 1 with spillover enabled + handover -> replays exact "P1"!
+    {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> store;
+        CHECK(store_ns::Store::open(fs, "spot4a", store_ns::OpenOptions{}, store).is_ok());
+
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::ServerOptions sopts;
+        sopts.max_cmd_history_per_client = 1;
+        sopts.max_spillover_acks_per_client = 8;
+        auto srv1 = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side(), sopts);
+        srv1->set_command_handler([&](const sync_ns::SyncCommand& c, store_ns::Store&) {
+            sync_ns::CommandResult r;
+            r.cmd_seq = c.cmd_seq;
+            r.accepted = true;
+            r.code = 0;
+            r.payload = (c.cmd_seq == 1) ? bytes_of("P1") : bytes_of("P2");
+            return r;
+        });
+        CHECK(srv1->start().is_ok());
+
+        auto c1 = raw_cmd_frame("win-spot4", 1, "op", "in1");
+        auto c2 = raw_cmd_frame("win-spot4", 2, "op", "in2");
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c1);
+        CHECK(srv1->tick().is_ok());
+        auto ack1 = read_ack(ch.window_side());
+        CHECK(ack1.accepted && ack1.payload == bytes_of("P1"));
+
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c2);
+        CHECK(srv1->tick().is_ok());
+        auto ack2 = read_ack(ch.window_side());
+        CHECK(ack2.accepted && ack2.payload == bytes_of("P2"));
+
+        store_ns::Bytes ho;
+        CHECK(srv1->save_handover(ho).is_ok());
+        srv1->stop();
+        srv1.reset();
+
+        auto srv2 = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side(), sopts);
+        CHECK(srv2->restore_handover(ho).is_ok());
+        CHECK(srv2->start().is_ok());
+
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c1);
+        CHECK(srv2->tick().is_ok());
+        auto retry1 = read_ack(ch.window_side());
+        CHECK(retry1.cmd_seq == 1u);
+        CHECK(retry1.accepted);
+        CHECK(retry1.payload == bytes_of("P1"));
+        srv2->stop();
+        CHECK(store->close().is_ok());
+    }
+
+    // Case B: max_cmd_history_per_client = 1, max_spillover_acks_per_client = 0 -> explicit AckEvicted refusal!
+    {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> store;
+        CHECK(store_ns::Store::open(fs, "spot4b", store_ns::OpenOptions{}, store).is_ok());
+
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::ServerOptions sopts;
+        sopts.max_cmd_history_per_client = 1;
+        sopts.max_spillover_acks_per_client = 0;
+        sync_ns::ServerSync srv(*store, ch.server_side(), sopts);
+        srv.set_command_handler([&](const sync_ns::SyncCommand& c, store_ns::Store&) {
+            sync_ns::CommandResult r;
+            r.cmd_seq = c.cmd_seq;
+            r.accepted = true;
+            r.code = 0;
+            r.payload = (c.cmd_seq == 1) ? bytes_of("P1") : bytes_of("P2");
+            return r;
+        });
+        CHECK(srv.start().is_ok());
+
+        auto c1 = raw_cmd_frame("win-spot4b", 1, "op", "in1");
+        auto c2 = raw_cmd_frame("win-spot4b", 2, "op", "in2");
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c1);
+        CHECK(srv.tick().is_ok());
+        (void)read_ack(ch.window_side());
+
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c2);
+        CHECK(srv.tick().is_ok());
+        (void)read_ack(ch.window_side());
+
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c1);
+        CHECK(srv.tick().is_ok());
+        auto retry1 = read_ack(ch.window_side());
+        CHECK(retry1.cmd_seq == 1u);
+        CHECK(!retry1.accepted);
+        CHECK(retry1.code == static_cast<std::uint32_t>(sync_ns::Code::AckEvicted));
+        CHECK(!retry1.payload.empty());
+        srv.stop();
+        CHECK(store->close().is_ok());
+    }
 }
 
 int main(int argc, char** argv) {
@@ -740,6 +892,7 @@ int main(int argc, char** argv) {
         test_session_cursor_pending_waits();
         test_session_meter_replication();
         test_r243_seal_before_command_and_r245_knight_rider_cap();
+        test_evicted_command_ack_spillover_and_refusal();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

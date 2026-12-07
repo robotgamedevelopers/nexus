@@ -42,6 +42,7 @@ enum class Code {
     VersionMismatch,
     OutOfOrder,
     GapCompacted,
+    AckEvicted,
 };
 
 struct Status {
@@ -164,6 +165,7 @@ struct ServerOptions {
     SyncVersion version;
     std::size_t max_chunk_bytes = kDefaultChunkBytes;
     std::size_t max_cmd_history_per_client = 64;
+    std::size_t max_spillover_acks_per_client = 4096;
     SyncObserver* observer = nullptr;
 };
 
@@ -201,6 +203,7 @@ private:
         std::uint64_t stream_seq = 0;
         std::uint64_t last_cmd_seq = 0;
         std::deque<CommandResult> recent_acks;
+        std::deque<CommandResult> spillover_acks;
     };
 
     struct FrameBuf {

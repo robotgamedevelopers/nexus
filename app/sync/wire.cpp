@@ -16,6 +16,7 @@ const char* code_name(Code code) noexcept {
         case Code::VersionMismatch: return "version_mismatch";
         case Code::OutOfOrder: return "out_of_order";
         case Code::GapCompacted: return "gap_compacted";
+        case Code::AckEvicted: return "ack_evicted";
     }
     return "unknown";
 }

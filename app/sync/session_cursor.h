@@ -88,6 +88,9 @@ struct SshJobRecord {
     bool collected = false;
 };
 
+inline constexpr std::uint32_t kMaxChildAgents = 4096u;
+inline constexpr std::uint32_t kMaxActiveAgents = kMaxChildAgents + 1u;
+
 struct SessionActivityInputs {
     std::uint64_t session_id = 0;
     std::string ai;
