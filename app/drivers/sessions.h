@@ -48,7 +48,7 @@ struct SessionConfig {
     bool admin = false;
     bool limited = true;
     bool include_project_tools = true;
-    bool native_bus_sender = true;
+    bool native_bus_sender = false;
     std::vector<std::string> read_dirs;
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;

@@ -1824,6 +1824,7 @@ void test_zero_alloc_steady_state_line_scanner_and_adversarial() {
 
 
 void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
+    CHECK(!SessionConfig{}.native_bus_sender);
     // 1. Inline #1: missing native_bus_sender field in serialized JSON defaults to false.
     {
         st::MemFs mem;
