@@ -953,6 +953,63 @@ CallResult StarlarkHost::call(
     return out;
 }
 
+namespace {
+
+void ui_bytes_sink_trampoline(void* sink_ctx, const uint8_t* ptr, size_t len) {
+    auto* dest = static_cast<std::vector<uint8_t>*>(sink_ctx);
+    if (ptr != nullptr && len > 0) {
+        dest->assign(ptr, ptr + len);
+    } else {
+        dest->clear();
+    }
+}
+
+} // namespace
+
+UiEvalResult StarlarkHost::eval_ui(
+    const std::string& module_name,
+    const std::string& fn_name,
+    const std::string& ctx_json,
+    std::vector<uint8_t>& out_arena_bytes,
+    std::optional<EvalLimits> limits) const {
+    std::shared_ptr<const CompiledBundle> snap = live_bundle();
+    if (!snap) {
+        UiEvalResult out{};
+        out.ok = false;
+        out.error = "no active Starlark bundle loaded";
+        out.err_module = module_name;
+        out.err_line = 1;
+        out.err_col = 1;
+        return out;
+    }
+
+    NexusA13HostCallbacks callbacks{};
+    callbacks.host_ctx = &host_;
+    callbacks.host_invoke = host_invoke_trampoline;
+    callbacks.test_reset = nullptr;
+
+    EvalLimits eff = limits.value_or(default_limits_);
+    NexusA13UiEvalResult res = nexus_a13_bundle_eval_ui(
+        snap->raw(),
+        module_name.c_str(),
+        fn_name.c_str(),
+        ctx_json.c_str(),
+        to_ffi_limits(eff),
+        callbacks,
+        &ui_bytes_sink_trampoline,
+        &out_arena_bytes);
+
+    UiEvalResult out{};
+    out.ok = (res.ok != 0);
+    out.error = take_owned_str(res.error);
+    out.err_module = take_owned_str(res.err_module);
+    out.err_line = res.err_line;
+    out.err_col = res.err_col;
+    out.stats.steps = res.stats.steps;
+    out.stats.duration_us = res.stats.duration_us;
+    return out;
+}
+
 std::shared_ptr<const CompiledBundle> StarlarkHost::live_bundle() const {
     std::lock_guard<std::mutex> lock(live_mu_);
     return live_;
