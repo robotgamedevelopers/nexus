@@ -3,6 +3,7 @@
 from datetime import datetime
 import errno
 import json
+import math
 import os
 import re
 import secrets
@@ -17,6 +18,8 @@ from .account_runtime import DIRECTORY, linux_wall, wall_command
 
 
 _VENDOR_DIR = (".gemini", "antigravity-cli")
+_CONFIG_DIR = (".gemini", "config")
+_MAX_CONFIG = 65536
 _TOKEN = "antigravity-oauth-token"
 LINUX = sys.platform.startswith("linux")
 SUPPORTS_LIMIT = (sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_file()) or (LINUX and linux_wall() is not None)
@@ -180,6 +183,78 @@ def _write_config(fd, name, content):
             pass
 
 
+@contextmanager
+def _open_config_dir(home: Path, *, create: bool):
+    """Open <home>/.gemini/config safely, tightening vendor-created 0755 permissions when writing."""
+    with _directory(home, (".gemini",), create=create) as gemini_fd:
+        if create:
+            try:
+                os.mkdir(_CONFIG_DIR[1], 0o700, dir_fd=gemini_fd)
+            except FileExistsError:
+                pass
+        config_fd = os.open(_CONFIG_DIR[1], DIRECTORY, dir_fd=gemini_fd)
+        try:
+            info = os.fstat(config_fd)
+            if info.st_uid != os.getuid():
+                raise ValueError("Antigravity account directory has unsafe ownership or permissions.")
+            if info.st_mode & 0o077:
+                if not create:
+                    # Read-only quota probes tolerate vendor-created 0755 inside 0700 .gemini before next launch heals it.
+                    pass
+                else:
+                    os.fchmod(config_fd, 0o700)
+            yield config_fd
+        finally:
+            os.close(config_fd)
+
+
+def _read_json_dict_at(dir_fd: int, name: str) -> dict | None:
+    reader = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(reader, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise ValueError("Antigravity config file has unsafe ownership or type.")
+        if info.st_size > _MAX_CONFIG:
+            raise ValueError("Antigravity config file exceeds maximum size.")
+        raw = stream.read(_MAX_CONFIG + 1)
+    if len(raw) > _MAX_CONFIG:
+        raise ValueError("Antigravity config file exceeds maximum size.")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _ensure_user_config(home: Path) -> None:
+    """Seed userSettings.useAiCredits in .gemini/config/config.json while preserving existing vendor keys.
+
+    In agy 1.5.25 ACP mode, ServerBackend wraps the language server in sharedServerLanguageServer, which omits
+    SetUseAICredits(bool), so useG1Credits in antigravity-cli/settings.json is ignored by ACP applySettings.
+    The language server's useAICredits() resolver instead reads UserConfig.userSettings.useAiCredits from
+    <gemini-dir>/config/config.json via protojson.
+    """
+    with _open_config_dir(home, create=True) as fd:
+        config = {}
+        try:
+            loaded = _read_json_dict_at(fd, "config.json")
+            if loaded is not None:
+                config = dict(loaded)
+        except FileNotFoundError:
+            pass
+        legacy = config.pop("user_settings", None)
+        current = config.get("userSettings")
+        merged = {}
+        if isinstance(legacy, dict):
+            merged.update(legacy)
+        if isinstance(current, dict):
+            merged.update(current)
+        merged.pop("use_ai_credits", None)
+        merged["useAiCredits"] = True
+        config["userSettings"] = merged
+        _write_config(fd, "config.json", json.dumps(config, indent=2) + "\n")
+
+
 def _command(binary, home: Path, *, login, project_socket=None, cwd=None, dial_fd=None):
     wall = linux_wall() if LINUX else None
     if LINUX and wall is None:
@@ -195,6 +270,7 @@ def _command(binary, home: Path, *, login, project_socket=None, cwd=None, dial_f
         _write_config(fd, "agent.md", _AGENT)
     with _directory(home, _VENDOR_DIR) as fd:
         _write_config(fd, "settings.json", _SETTINGS)
+    _ensure_user_config(home)
     home = home.resolve(strict=True)
     data = home / ".gemini"
     paths = {"ACCOUNT": home, "BINARY": executable, "DATA": data, "ROOM": home / "room",
@@ -352,21 +428,28 @@ def _cloudcode_post(path: str, token: str, payload: dict, *, timeout: float = 4.
         raise ValueError(f"Cloud Code request failed: HTTP {err.code}") from None
 
 
-def _positive_amount(value) -> bool:
+def _credit_amount(value) -> float | None:
     if isinstance(value, bool):
-        return False
+        return None
     if isinstance(value, (int, float)):
-        return value > 0
+        num = float(value)
+        return num if math.isfinite(num) else None
     if isinstance(value, str) and value.strip():
         try:
-            return float(value.strip()) > 0
+            num = float(value.strip())
         except ValueError:
-            return False
-    return False
+            return None
+        return num if math.isfinite(num) else None
+    return None
+
+
+def _positive_amount(value) -> bool:
+    amt = _credit_amount(value)
+    return amt is not None and amt > 0
 
 
 def _has_available_credits(load: dict, quota: dict | None = None) -> bool:
-    """True only when Cloud Code reports a positive overage credit balance (e.g. GOOGLE_ONE_AI availableCredits)."""
+    """True only when Cloud Code reports a spendable positive overage credit balance (e.g. GOOGLE_ONE_AI)."""
     containers = [load]
     for key in ("paidTier", "currentTier"):
         tier = load.get(key)
@@ -382,24 +465,41 @@ def _has_available_credits(load: dict, quota: dict | None = None) -> bool:
             for item in credits:
                 if not isinstance(item, dict) or item.get("disabled") is True:
                     continue
+                min_usable = 0.0
+                for min_field in ("minimumCreditAmountForUsage", "minimumUsableCreditAmount"):
+                    parsed_min = _credit_amount(item.get(min_field))
+                    if parsed_min is not None and parsed_min > min_usable:
+                        min_usable = parsed_min
                 for field in ("creditAmount", "remainingAmount", "availableAmount", "amount", "balance"):
-                    if _positive_amount(item.get(field)):
+                    amt = _credit_amount(item.get(field))
+                    if amt is not None and amt > 0 and amt >= min_usable:
                         return True
     return False
 
 
 def use_g1_credits_enabled(home: Path | None) -> bool:
-    """Whether the isolated Antigravity settings enable G1 AI overage credits (default True per _SETTINGS)."""
+    """Whether isolated Antigravity config/settings enable G1 AI overage credits (default True)."""
     if home is None:
         return True
+    root = Path(home)
     try:
-        with _directory(Path(home), _VENDOR_DIR, create=False) as directory:
-            fd = os.open("settings.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-            with os.fdopen(fd, "rb") as stream:
-                data = json.loads(stream.read(65536))
+        with _open_config_dir(root, create=False) as directory:
+            data = _read_json_dict_at(directory, "config.json")
+            if isinstance(data, dict):
+                for section_key in ("userSettings", "user_settings"):
+                    section = data.get(section_key)
+                    if isinstance(section, dict):
+                        for flag_key in ("useAiCredits", "use_ai_credits"):
+                            if flag_key in section and not bool(section[flag_key]):
+                                return False
+    except (OSError, ValueError):
+        pass
+    try:
+        with _directory(root, _VENDOR_DIR, create=False) as directory:
+            data = _read_json_dict_at(directory, "settings.json")
             if isinstance(data, dict) and "useG1Credits" in data:
                 return bool(data["useG1Credits"])
-    except (OSError, ValueError, UnicodeError, RecursionError):
+    except (OSError, ValueError):
         pass
     return True
 

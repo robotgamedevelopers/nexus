@@ -424,15 +424,26 @@ void hub_unknown_is_ready() {
     // An API-billed account has no included usage to run out of.
     w.hub.reportLimit("api", kReset);
     CHECK(w.to(1, "api") && w.credits(1) == Credits{});
-    // Antigravity is looked up via Cloud Code quota: all-exhausted shows Out, and partial quota clears back to ready.
+    // Antigravity is looked up via Cloud Code quota: all-exhausted without overage shows Out, overage credits
+    // (beyond=true) keep it Available and clear a prior Out bubble even while 5h buckets remain at 100%, and partial
+    // quota also clears back to ready.
+    const std::uint64_t agyReset = w.now / 1000 + 3600;
     CHECK(w.to(1, "agy") && w.hub.takeUsageAsked() == Names{"agy"} && w.credits(1) == Credits{});
+    CHECK(w.hub.usageLooked("agy", UsageReading{-1, -1, -1, false, agyReset, {QuotaBucket{300, 100, "gemini-4-carbon"}}}) &&
+          w.credits(1) == (Credits{true, agyReset, "agy"}));
+    CHECK(w.hub.usageLooked("agy", UsageReading{-1, -1, -1, true, agyReset, {QuotaBucket{300, 100, "gemini-4-carbon"}}}) &&
+          w.credits(1) == Credits{});
+    CHECK(w.hub.creditChecks().known("agy").verdict == CreditVerdict::Available);
+    w.now += kFive;
+    CHECK(w.to(1, "api") && w.to(1, "agy") && w.hub.takeUsageAsked() == Names{"agy"} && w.credits(1) == Credits{});
+    CHECK(!w.hub.usageLooked("agy", UsageReading{-1, -1, -1, true, agyReset, {QuotaBucket{300, 100, "gemini-4-carbon"}}}) &&
+          w.credits(1) == Credits{});
+    CHECK(w.hub.creditChecks().known("agy").verdict == CreditVerdict::Available);
     CHECK(w.hub.usageLooked("agy", UsageReading{-1, -1, -1, false, 0, {QuotaBucket{300, 100, "gemini-4-carbon"}}}) &&
           w.credits(1) == (Credits{true, 0, "agy"}));
-    w.now += kFive;
-    CHECK(w.to(1, "api") && w.to(1, "agy") && w.hub.takeUsageAsked() == Names{"agy"});
-    // Re-checking after the reuse window cleared the stale Out bubble on switch, so credits remain ready.
-    CHECK(!w.hub.usageLooked("agy", UsageReading{-1, -1, -1, false, 0, {QuotaBucket{300, 20, "gemini-4-carbon"}}}) &&
+    CHECK(w.hub.usageLooked("agy", UsageReading{-1, -1, -1, false, 0, {QuotaBucket{300, 20, "gemini-4-carbon"}}}) &&
           w.credits(1) == Credits{});
+    CHECK(w.hub.creditChecks().known("agy").verdict == CreditVerdict::Available);
 }
 
 // Scrubbing one, two, one, two fast, with the results arriving late and out of order: every frame's bubble belongs to

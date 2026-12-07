@@ -103,6 +103,46 @@ class AntigravityQuotaTests(unittest.TestCase):
         zero_g1 = antigravity_account.fetch_cloud_code_quota("tok", post=fake_post_zero_credits, use_g1_credits=True)
         self.assertFalse(zero_g1["beyond"])
 
+        def fake_post_dust_credits(path, body):
+            if path.endswith("loadCodeAssist"):
+                return {
+                    "cloudaicompanionProject": "projects/my-proj",
+                    "currentTier": {"id": "g1-pro-tier", "name": "Google One AI Pro"},
+                    "paidTier": {
+                        "id": "g1-pro-tier",
+                        "availableCredits": [{
+                            "creditType": "GOOGLE_ONE_AI",
+                            "creditAmount": "4",
+                            "minimumCreditAmountForUsage": "10",
+                        }],
+                    },
+                }
+            return {"buckets": []}
+
+        dust_g1 = antigravity_account.fetch_cloud_code_quota("tok", post=fake_post_dust_credits, use_g1_credits=True)
+        self.assertFalse(dust_g1["beyond"])
+
+        def fake_post_threshold_met_credits(path, body):
+            if path.endswith("loadCodeAssist"):
+                return {
+                    "cloudaicompanionProject": "projects/my-proj",
+                    "currentTier": {"id": "g1-pro-tier", "name": "Google One AI Pro"},
+                    "paidTier": {
+                        "id": "g1-pro-tier",
+                        "availableCredits": [{
+                            "creditType": "GOOGLE_ONE_AI",
+                            "creditAmount": "10",
+                            "minimumCreditAmountForUsage": "10",
+                        }],
+                    },
+                }
+            return {"buckets": []}
+
+        met_g1 = antigravity_account.fetch_cloud_code_quota(
+            "tok", post=fake_post_threshold_met_credits, use_g1_credits=True,
+        )
+        self.assertTrue(met_g1["beyond"])
+
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             home.chmod(0o700)
@@ -110,6 +150,8 @@ class AntigravityQuotaTests(unittest.TestCase):
             vdir.mkdir(parents=True)
             (home / ".gemini").chmod(0o700)
             vdir.chmod(0o700)
+            cdir = home / ".gemini" / "config"
+            cdir.mkdir(mode=0o755)
             tok = vdir / "antigravity-oauth-token"
             tok.write_text(json.dumps({"token": {"access_token": "tok-123", "expiry": "2099-01-01T00:00:00Z"}}))
             tok.chmod(0o600)
@@ -118,6 +160,12 @@ class AntigravityQuotaTests(unittest.TestCase):
             settings.chmod(0o600)
             self.assertFalse(antigravity_account.use_g1_credits_enabled(home))
             settings.write_text(json.dumps({"useG1Credits": True}))
+            self.assertTrue(antigravity_account.use_g1_credits_enabled(home))
+            cfg = cdir / "config.json"
+            cfg.write_text(json.dumps({"userSettings": {"useAiCredits": False}}))
+            cfg.chmod(0o600)
+            self.assertFalse(antigravity_account.use_g1_credits_enabled(home))
+            cfg.write_text(json.dumps({"userSettings": {"useAiCredits": True}}))
             self.assertTrue(antigravity_account.use_g1_credits_enabled(home))
 
             args = SimpleNamespace(

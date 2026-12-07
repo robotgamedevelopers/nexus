@@ -3439,7 +3439,7 @@ bool Hub::usageLooked(const std::string& account, const std::optional<UsageReadi
         const bool used = (read(reading->weekly) && reading->weekly >= 100) ||
             (read(reading->shortWindow) && reading->shortWindow >= 100) ||
             (agy && !read(reading->weekly) && !read(reading->shortWindow) && allBucketsOut);
-        if (used && reading->beyond) verdict = codex ? CreditVerdict::Available : CreditVerdict::Unknown;
+        if (used && reading->beyond) verdict = (codex || agy) ? CreditVerdict::Available : CreditVerdict::Unknown;
         else if (used) verdict = CreditVerdict::Out;
         else if (any) verdict = CreditVerdict::Available;
         if (verdict == CreditVerdict::Out) resetAt = reading->resetAt;
