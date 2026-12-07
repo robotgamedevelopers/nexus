@@ -14,26 +14,33 @@ CONTROL_TYPES = [
     "button", "toggle", "segmented", "select", "text_input", "search_input",
 ]
 ALL_WIDGET_TYPES = LAYOUT_TYPES + CONTENT_TYPES + TELEMETRY_TYPES + CONTROL_TYPES
+DEFAULT_MAX_SUBAGENTS = 1024
+MOST_MAX_SUBAGENTS = 1024
+MUSE_MOST_CAPACITY = 64
+MAX_CHILD_LABELS = 1024
 MAX_CHILD_AGENTS = 4096
 MAX_ACTIVE_AGENTS = MAX_CHILD_AGENTS + 1
 MAX_KNIGHT_RIDER_FRACTION = 2.0 / 3.0
 _HIDDEN_TOOL_PFX = ("Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:")
+_EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 def clamp_child_agents(child_agents):
     return max(0, min(MAX_CHILD_AGENTS, int(child_agents)))
 
-WAIT_SIGNAL_FIELDS = [
+ACTIVE_TRYING_FIELDS = [
     "open_turn",
     "driver_starting",
-    "recovery_owed",
     "harness_busy",
     "queued_prompts",
     "queued_continuations",
     "queued_wakeable_bus",
+]
+PASSIVE_WAIT_FIELDS = [
     "pending_self_wake",
     "wake_retry_pending",
     "pending_nexus_own",
     "pending_ssh_job",
 ]
+WAIT_SIGNAL_FIELDS = ACTIVE_TRYING_FIELDS + ["recovery_owed"] + PASSIVE_WAIT_FIELDS
 
 def _node(wtype, props = {}, children = [], key = None):
     if wtype not in ALL_WIDGET_TYPES:
@@ -66,7 +73,7 @@ def command(id, title, shortcut = "", category = "general", handler_intent = Non
     }
 
 def resolve_cursor_pip(state_or_inputs):
-    """Enforce R239 cursor precedence: never grey while any wait/turn/wake/own/ssh/goal is pending."""
+    """Enforce R239 cursor precedence & v1.0.44 (453d6804): passive waits yield to Out of credits when credits_out=True."""
     if type(state_or_inputs) == "string":
         s = state_or_inputs
         if s in ["pulse_blue", "grey", "red", "outline", "none"]:
@@ -76,14 +83,23 @@ def resolve_cursor_pip(state_or_inputs):
     if inp.get("link_lost", False):
         return "outline"
     credits_out = bool(inp.get("credits_out", False))
-    has_wait = bool(inp.get("optimistic_sending", False)) or bool(inp.get("child_agents", 0) > 0) or bool(str(inp.get("goal", "")).strip())
-    for k in WAIT_SIGNAL_FIELDS:
-        if k == "recovery_owed" and credits_out:
-            continue
-        if inp.get(k, False):
-            has_wait = True
-            break
-    if has_wait:
+    trying = bool(inp.get("optimistic_sending", False)) or bool(inp.get("child_agents", 0) > 0)
+    if not trying:
+        for k in ACTIVE_TRYING_FIELDS:
+            if inp.get(k, False):
+                trying = True
+                break
+    if not trying and not credits_out and bool(inp.get("recovery_owed", False)):
+        trying = True
+    passive = False
+    if not trying and not credits_out:
+        passive = bool(str(inp.get("goal", "")).strip())
+        if not passive:
+            for k in PASSIVE_WAIT_FIELDS:
+                if inp.get(k, False):
+                    passive = True
+                    break
+    if trying or passive:
         return "pulse_blue"
     if inp.get("held", False) or inp.get("broken_config", False) or inp.get("crashed", False) or inp.get("turn_errored", False):
         return "red"
@@ -92,12 +108,124 @@ def resolve_cursor_pip(state_or_inputs):
     return "grey"
 
 def shows_out_of_credits(state_or_inputs):
-    """v1.0.43 (7bbd9d29): hide Out-of-credits bubble on Frame 1 while trying (pulse_blue); show at rest or broken while out."""
+    """v1.0.44 (453d6804): hide Out-of-credits bubble while trying (pulse_blue); show for rest/passive waits/broken while out."""
     if type(state_or_inputs) != "dict":
         return False
     if not bool(state_or_inputs.get("credits_out", False)):
         return False
     return resolve_cursor_pip(state_or_inputs) != "pulse_blue"
+
+def short_agent_model_name(name):
+    """v1.0.44 (78d29433): format short /agents model display name matching server/conversation.star."""
+    s = str(name)
+    if s.endswith("[1m]"):
+        s = s[:-4]
+    if not s.startswith("claude-"):
+        return s
+    parts = s[len("claude-"):].split("-")
+    words = [p.capitalize() for p in parts if p and not p.isdigit()]
+    nums = [p for p in parts if p.isdigit() and len(p) < 8]
+    return " ".join(words + ([".".join(nums)] if nums else []))
+
+def _clean_choice(v):
+    s = str(v) if v != None else ""
+    return "" if s in ["default", "selected"] else s
+
+def _is_alpha_str(s):
+    if not s:
+        return False
+    for ch in s.elems():
+        if not ((ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z")):
+            return False
+    return True
+
+def format_agents_table(total_agents, child_count = 0, parent_model = "", parent_effort = "", child_runs = [], catalog = {}, harness = ""):
+    """v1.0.44 (78d29433): render /agents Markdown table with catalog/prefix resolution and >1024 overflow handling."""
+    unknown = "—"
+    total = min(max(0, int(total_agents)), MAX_ACTIVE_AGENTS)
+    if total == 0:
+        return "No agents at work"
+    cat = catalog if type(catalog) == "dict" else {}
+    models_obj = cat.get("models", {}) if type(cat.get("models")) == "dict" else {}
+    raw_order = cat.get("order", list(models_obj.keys()))
+    order = [str(m) for m in raw_order if str(m) and str(m) != "default"]
+    defaults = cat.get("default_efforts", {}) if type(cat.get("default_efforts")) == "dict" else {}
+    resolved = cat.get("resolved", {}) if type(cat.get("resolved")) == "dict" else {}
+
+    p_model = _clean_choice(parent_model)
+    p_effort = _clean_choice(parent_effort)
+    if not p_model and order:
+        p_model = order[0]
+    if p_model and order and (p_model not in models_obj) and _is_alpha_str(p_model):
+        pfx = p_model + "-"
+        for cand in order:
+            if cand.startswith(pfx):
+                p_model = cand
+                break
+    if not p_effort and p_model:
+        p_effort = _clean_choice(defaults.get(p_model, ""))
+        if not p_effort and harness == "muse" and p_model.startswith("muse-"):
+            p_effort = "high"
+
+    children_n = min(max(0, int(child_count)), total)
+    parents_n = total - children_n
+    runs = list(child_runs)[:MAX_CHILD_LABELS]
+
+    rows = {}
+    levels = []
+    def _add(raw_m, raw_e):
+        m = str(raw_m) if raw_m != None else ""
+        if m == "default" and order:
+            m = order[0]
+        e = str(raw_e) if raw_e != None else ""
+        if m and not e:
+            e = _clean_choice(defaults.get(m, ""))
+        disp = short_agent_model_name(resolved.get(m, m)) if m else unknown
+        lv = e if e else unknown
+        if disp not in rows:
+            rows[disp] = {}
+        rows[disp][lv] = rows[disp].get(lv, 0) + 1
+        if lv not in levels:
+            levels.append(lv)
+
+    for _ in range(parents_n):
+        _add(p_model, p_effort)
+    for i in range(children_n):
+        if i < len(runs) and type(runs[i]) == "dict":
+            _add(runs[i].get("model", ""), runs[i].get("effort", ""))
+        else:
+            _add("", "")
+
+    known = [lv for lv in levels if lv != unknown]
+    columns = []
+    if known:
+        columns = [lv for lv in _EFFORT_ORDER if lv in known] + sorted([lv for lv in known if lv not in _EFFORT_ORDER])
+        if unknown in levels:
+            columns.append(unknown)
+
+    def _row_sum(d):
+        s = 0
+        for v in d.values():
+            s += v
+        return s
+
+    names = sorted(rows.keys(), key = lambda n: (-_row_sum(rows[n]), n))
+    lines = [
+        "| " + " | ".join(["Model", "Agents"] + columns) + " |",
+        "|" + "|".join([":--", ":-:"] + [":-:" for _ in columns]) + "|",
+    ]
+    for name in names:
+        cnts = rows[name]
+        cells = [name, str(_row_sum(cnts))] + [str(cnts[lv]) if cnts.get(lv, 0) else "" for lv in columns]
+        lines.append("| " + " | ".join(cells) + " |")
+    totals = []
+    for lv in columns:
+        t = 0
+        for n in names:
+            t += rows[n].get(lv, 0)
+        totals.append(t)
+    lines.append("| " + " | ".join(["**Total**", "==**" + str(total) + "**=="] + ["**" + str(x) + "**" if x else "" for x in totals]) + " |")
+    return "\n".join(lines)
 
 # Layout builders (12)
 def column(children = [], gap = 8, padding = 0, align = "stretch", key = None):
@@ -577,8 +705,11 @@ def surface_matches_watch(surf, mutated_key):
 
 ui = struct(
     surface = surface, action = action, command = command,
+    DEFAULT_MAX_SUBAGENTS = DEFAULT_MAX_SUBAGENTS, MOST_MAX_SUBAGENTS = MOST_MAX_SUBAGENTS, MUSE_MOST_CAPACITY = MUSE_MOST_CAPACITY, MAX_CHILD_LABELS = MAX_CHILD_LABELS,
     MAX_CHILD_AGENTS = MAX_CHILD_AGENTS, MAX_ACTIVE_AGENTS = MAX_ACTIVE_AGENTS, clamp_child_agents = clamp_child_agents,
-    resolve_cursor_pip = resolve_cursor_pip, shows_out_of_credits = shows_out_of_credits, resolve_knight_rider = resolve_knight_rider, filter_transcript_entries = filter_transcript_entries, layout_transcript_items = layout_transcript_items, anchor_scroll_for_hide_toggle = anchor_scroll_for_hide_toggle,
+    ACTIVE_TRYING_FIELDS = ACTIVE_TRYING_FIELDS, PASSIVE_WAIT_FIELDS = PASSIVE_WAIT_FIELDS,
+    resolve_cursor_pip = resolve_cursor_pip, shows_out_of_credits = shows_out_of_credits, resolve_knight_rider = resolve_knight_rider,
+    short_agent_model_name = short_agent_model_name, format_agents_table = format_agents_table, filter_transcript_entries = filter_transcript_entries, layout_transcript_items = layout_transcript_items, anchor_scroll_for_hide_toggle = anchor_scroll_for_hide_toggle,
     resolve_composer_prompt_state = resolve_composer_prompt_state, suppress_prompt_for_overlay = suppress_prompt_for_overlay,
     validate_surface = validate_surface, ephemeral_keys = ephemeral_keys, surface_matches_watch = surface_matches_watch,
     column = column, row = row, stack = stack, split = split, grid = grid, scroll = scroll,
@@ -732,3 +863,44 @@ def test_v1043_cmd_h_adjacent_ai_spacing_and_height_backfill():
         mid = on_lay["total_height"] * 0.42
         if ui.anchor_scroll_for_hide_toggle(on_lay, off_lay, mid, 300.0, False) != mid:
             fail("v1.0.43 scrolled-up Cmd+H toggle shifted!")
+
+
+def test_v1044_passive_waits_1024_defaults_and_agents_table():
+    if ui.DEFAULT_MAX_SUBAGENTS != 1024 or ui.MOST_MAX_SUBAGENTS != 1024 or ui.MUSE_MOST_CAPACITY != 64 or ui.MAX_CHILD_LABELS != 1024:
+        fail("v1.0.44 constants mismatch")
+    # Passive waits pulse blue when credits healthy, yield to none + bubble when credits_out=True
+    for sig in ui.PASSIVE_WAIT_FIELDS:
+        if ui.resolve_cursor_pip({sig: True}) != "pulse_blue":
+            fail("expected pulse_blue when credits healthy for " + sig)
+        if ui.resolve_cursor_pip({sig: True, "credits_out": True}) != "none":
+            fail("expected passive wait to yield to none when credits_out=True for " + sig)
+        if not ui.shows_out_of_credits({sig: True, "credits_out": True}):
+            fail("expected Out-of-credits bubble when passive wait yields for " + sig)
+        if ui.resolve_cursor_pip({sig: True, "credits_out": True, "open_turn": True}) != "pulse_blue" or ui.shows_out_of_credits({sig: True, "credits_out": True, "open_turn": True}):
+            fail("expected TryingIsBlue during active open_turn alongside passive wait " + sig)
+    if ui.resolve_cursor_pip({"goal": "soak", "credits_out": True}) != "none" or not ui.shows_out_of_credits({"goal": "soak", "credits_out": True}):
+        fail("expected /goal passive wait to yield to Out of credits")
+
+    # 100 and 1025 (1024 default subagents + 1 root) scanner layout fits within 2/3 row width
+    for fleet_n in [100, 1025]:
+        kr = ui.knight_rider(lamps = fleet_n, active = True, row_width = 1200.0, key = "kr." + str(fleet_n))
+        if kr["props"]["overflow_count"] <= 0 or not kr["props"]["above"] or kr["props"]["lamps"] + kr["props"]["overflow_count"] != fleet_n:
+            fail("v1.0.44 large fleet knight_rider check failed for " + str(fleet_n) + ": " + str(kr["props"]))
+
+    # /agents formatting: Antigravity family prefix + >1024 overflow + Muse Spark/Wonder + Claude short name
+    if ui.short_agent_model_name("claude-opus-5-5-20261201[1m]") != "Opus 5.5":
+        fail("unexpected Claude short model name")
+    if ui.format_agents_table(0) != "No agents at work":
+        fail("expected empty /agents line")
+    agy_children = [{"model": "gemini-4-hydrogen", "effort": "high"} for _ in range(1050)]
+    agy_cat = {"order": ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"], "models": {"gemini-4-neon": ["low", "medium", "high", "xhigh"]}, "default_efforts": {"gemini-4-neon": "high"}}
+    agy_tbl = ui.format_agents_table(1051, 1050, "gemini", "", agy_children, agy_cat, "antigravity")
+    expected_agy = "| Model | Agents | high | — |\n|:--|:-:|:-:|:-:|\n| gemini-4-hydrogen | 1024 | 1024 |  |\n| — | 26 |  | 26 |\n| gemini-4-neon | 1 | 1 |  |\n| **Total** | ==**1051**== | **1025** | **26** |"
+    if agy_tbl != expected_agy:
+        fail("unexpected Antigravity >1024 /agents table: " + agy_tbl)
+    muse_children = [{"model": "muse-spark-1.3", "effort": "medium"} for _ in range(100)]
+    muse_cat = {"order": ["muse-wonder-1.0", "muse-spark-1.3"], "models": {"muse-wonder-1.0": ["high"], "muse-spark-1.3": ["medium"]}}
+    muse_tbl = ui.format_agents_table(101, 100, "", "", muse_children, muse_cat, "muse")
+    expected_muse = "| Model | Agents | medium | high |\n|:--|:-:|:-:|:-:|\n| muse-spark-1.3 | 100 | 100 |  |\n| muse-wonder-1.0 | 1 |  | 1 |\n| **Total** | ==**101**== | **100** | **1** |"
+    if muse_tbl != expected_muse:
+        fail("unexpected Muse /agents table: " + muse_tbl)

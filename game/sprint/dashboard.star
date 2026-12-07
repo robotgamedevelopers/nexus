@@ -443,3 +443,21 @@ def test_sprint_dashboard_v1043_out_of_credits_trying():
         fail("v1.0.43 TryingIsBlue failed for w_try: " + str(pips) + " " + str(krs))
     if pips.get("w_rest") != "none" or krs.get("w_rest", True):
         fail("v1.0.43 expected none/inactive for w_rest: " + str(pips) + " " + str(krs))
+
+
+def test_sprint_dashboard_v1044_passive_waits_and_1025_fleet():
+    store_reset()
+    store_cas_tx({}, {
+        KEY_ROW + "w_passive_out": {"name": "w_passive_out", "role": "worker", "held": False, "online": True, "open_turn": False, "credits_out": True, "pending_self_wake": True, "pending_nexus_own": True, "pending_ssh_job": True, "wake_retry_pending": True, "goal": "soak", "hand": []},
+        KEY_ROW + "w_try_out": {"name": "w_try_out", "role": "worker", "held": False, "online": True, "open_turn": True, "credits_out": True, "pending_nexus_own": True, "child_agents": 1024, "hand": []},
+    })
+    surf = build_sprint_dashboard("all", "", "", "", 1200.0)
+    rows_ui = surf["root"]["children"][2]["children"][0]["children"]
+    pips = {wn["children"][0]["props"]["label"]: wn["children"][0]["props"]["look"] for wn in rows_ui}
+    krs = {wn["children"][0]["props"]["label"]: wn["children"][1]["props"] for wn in rows_ui}
+    if pips.get("w_passive_out") != "none" or krs["w_passive_out"]["active"]:
+        fail("v1.0.44 passive wait must yield to Out of credits (none/inactive): " + str(pips) + " " + str(krs))
+    if pips.get("w_try_out") != "pulse_blue" or not krs["w_try_out"]["active"]:
+        fail("v1.0.44 TryingIsBlue failed for w_try_out: " + str(pips))
+    if krs["w_try_out"]["requested_lamps"] != 1025 or krs["w_try_out"]["overflow_count"] <= 0 or krs["w_try_out"]["lamps"] + krs["w_try_out"]["overflow_count"] != 1025:
+        fail("v1.0.44 1025 active lamps check failed: " + str(krs["w_try_out"]))
