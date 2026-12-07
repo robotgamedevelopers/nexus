@@ -50,7 +50,7 @@ IOSurfaceRef import_mach_iosurface(const AppleIoCap& c) noexcept { mach_port_t s
     if (kr == KERN_SUCCESS && (rp.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX) && rp.body.msgh_descriptor_count == 1 && rp.port.name != MACH_PORT_NULL) {
         surf = IOSurfaceLookupFromMachPort(rp.port.name); mach_port_deallocate(mach_task_self(), rp.port.name); }
     mach_port_mod_refs(mach_task_self(), rep, MACH_PORT_RIGHT_RECEIVE, -1); mach_port_deallocate(mach_task_self(), srv); return surf; }
-std::uint32_t map_ns_modifiers() noexcept { CFDictionaryRef d = CGSessionCopyCurrentDictionary();
+bool gui_session_available() noexcept { CFDictionaryRef d = CGSessionCopyCurrentDictionary();
     if (!d) return false;
     CFRelease(d);
     return true; } std::uint32_t map_ns_modifiers(NSEventModifierFlags flags) noexcept { std::uint32_t m = 0;
