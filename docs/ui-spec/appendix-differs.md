@@ -85,7 +85,7 @@ Line numbers are v1.0.35 (tag v1.0.35, commit ac4191e3) throughout; prax paths a
 - 4.3.3: the Details toggle has no keyboard path: no binding, and the prompt takes the focus back each frame (src/view.cpp:2067-2074, :7072-7077)
 - 4.3.6: `cutLine` formats `cut_prompt` from the compiled words, not the policy's (src/view.cpp:9620)
 - 4.4.8: the non-AI image text repeats `ui_text.image_named`'s format in C++ instead of reading it (src/view.cpp:4808); same words today
-- 4.7: find counts matches in peer talk folded away in hide mode (src/view.cpp:4035-4038)
+- 4.7: find counts matches in peer talk folded away under `hide_mode.peer_talk: "fold"` (src/view.cpp:4035-4038; stock default became `"show"` in v1.0.42 per R254)
 - 4.7: find searches a tool line's raw text, not its shown label, so some matches have nothing to light (src/view.cpp:4048-4051)
 - 4.10: no key starts a transcript selection; `output_selection_keys` bind only once a pointer has made one (policy/rules/client/window.star:1222-1224; src/view.cpp:8342-8343)
 - 4.10: output selection steps AI blocks only; quoting a person's message, a notice, a bus message, a work group or a table cell is double-click only (src/view.cpp:8351-8353, :3969-3972, :5191-5194; src/chat_selection.cpp:260-282)

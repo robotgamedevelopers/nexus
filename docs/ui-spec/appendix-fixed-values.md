@@ -369,6 +369,9 @@ Line numbers are v1.0.35 (tag v1.0.35, commit ac4191e3) throughout. Every value 
 | 6.3 | pressed look (Busy over the server's idle) | src/frame_host.cpp:1194-1213 |
 | 6.4 | ease shape (half cosine) | src/scanner_glow.h:51 |
 | 6.4 | scanner_share_percent 66.666667 (`2/3` cap + `+N` CaptionBubble overflow pill, R246) | policy/rules/config.json; src/view.cpp |
+| 6.4 | kMaxChildAgents = 4096 (`kMaxActiveAgents = 4097` ceiling on Knight Rider & A10 sync) | app/sync/session_cursor.h; app/window/transcript.h; game/views/ui_dsl.star |
+| 5.8 | PARENT_TOOL_HOLD_MAX_SECONDS = 120.0 s (Antigravity parent tool steer hold bound, R252) | drivers/rpc/nexus_rpc/driver.py |
+| 10.15 | Muse `subagent_spawn` agent pins (`general-purpose`/`spark`: `muse-spark-1.3` `medium`; `wonder`: `muse-wonder-1.0` `high`, R256) | drivers/rpc/nexus_rpc/muse_account.py |
 | 6.4 | head shape (Gaussian) | src/scanner_glow.h:112-115 |
 | 6.4 | afterglow step | src/scanner_glow.h:119 |
 | 6.4 | afterglow horizon | src/scanner_glow.h:121 |

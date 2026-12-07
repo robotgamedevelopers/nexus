@@ -121,7 +121,12 @@ rulings on its width and edge (R073) treat it as unboxed text, and R040's dark r
   ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`) are dropped without emitting an empty transcript bubble, whereas
   cut or continuing streaming chunks keep their whitespace verbatim so split replies never lose spaces; on Antigravity,
   an ACP empty-model-step refusal on a wake, peer, or post-tool turn completes cleanly with `"ok"` and zero error notice
-  (R249). In hide mode, AI text after AI text with only hidden entries between stands
+  (R249). On Grok and Antigravity ACP turns, step boundaries (`response_completed`, `turn_completed`,
+  `tool_call_delta_chunk` on Grok; parent `tool_call`, `tool_call_update`, `agent_thought_chunk`, `plan`,
+  `user_message_chunk`, and `steered_end` on Antigravity) close open assistant text blocks via `text-end` so consecutive
+  model steps never concatenate across a period without whitespace, while Antigravity sub-agent `<subagentId>:<callId>`
+  tool calls never split mid-sentence parent streaming and each new Antigravity step re-arms quota prefix buffering
+  (R255). In hide mode, AI text after AI text with only hidden entries between stands
   as a continuation: top margin −(`entry_gap` − `line_pitch`), reading as one reply with a paragraph's gap.
 - **Edges.** An empty reply is an empty block with the entry gap around it (Not determined: whether the server ever
   stores one). A word longer than a line breaks inside itself. Nothing scrolls sideways; there is no minimum width.
@@ -221,7 +226,11 @@ out-of-credits bubble and restoring the pulsing blue Knight Rider bar — immedi
 leave a stale "Out of credits" card on screen while the AI works (R247, refining R102, R103, R156). Caption geometry, left
 edge, outline `credits_outline_width`; lines in `ui_colors.credits_ink`: `ui_text.credits_out` (Strong), the account's
 email else its name (Body), `ui_text.credits_resets_at` in local time with the `clock` names (Body). No state cursor
-draws while out or before a check turn emits live progress (part 06).
+draws while out or before a check turn emits live progress (part 06). On Antigravity ACP (`agy acp`), launching
+with `userSettings.useAiCredits = true` seeded in `<home>/.gemini/config/config.json` enables Google One AI overage
+credits (`beyond = true` only when spendable credit balance meets `minimumCreditAmountForUsage` / `minimumUsableCreditAmount`,
+filtering dust balances), and `Hub::usageLooked` returns `CreditVerdict::Available` for `antigravity` alongside `codex`
+whenever `beyond` holds even if all 5-hour quota buckets read 100%, clearing stale `"Out of credits"` bubbles (R253).
 
 Every harness shows this same bubble (R225). Grok is the case that needs reading: when Grok refuses a prompt with a
 generic error, its driver logs the error's code and data (emails and token-like runs redacted) and reads Grok's own
@@ -493,10 +502,12 @@ hide mode 1", then "hide" or "show", fixed). Hidden: entries whose kind is in `h
 says: AI text, the person's messages, entries marked `answer`, compactions, switches. The out-of-credits bubble,
 "Compacting…", the problem line, the sign-in caption and the cut line are not entries and show in both modes.
 
-**Peer talk** (`hide_mode.peer_talk` "fold"): entries marked `peer` show nothing: no line, no count, no gap (R099).
-The exception is the AI's text that ends a peer turn with a question (its last non-blank line ends with "?" or a
+**Peer talk** (`hide_mode.peer_talk` `"show"`, stock since v1.0.42; R254, refining R099): peer entries marked `peer` draw
+by `hide_mode.kinds` (stock `["tool", "bus"]`), so incoming bus messages and tool calls hide while the AI's own white
+prose (completed and growing) stays visible so the person can see the AI acting on and discussing peer messages. When
+explicitly set to `"fold"`, entries marked `peer` show nothing at all (no line, no count, no gap; arriving peer text
+never draws) except the AI's text that ends a peer turn with a question (its last non-blank line ends with `"?"` or a
 full-width question mark, fixed), shown once the turn is over; until that is known, nothing after it is laid out.
-Arriving peer text never draws. "show" draws peer talk as any entry.
 
 **On toggle** each scrolled-up AI tab keeps the entry at its top, as far into it (if now hidden, the first shown entry
 after it); at the end it stays at the end. No flicker; the find count is recounted.
@@ -504,7 +515,8 @@ after it); at the end it stays at the end. No flicker; the find count is recount
 ## 4.7 Find: what matches
 
 The find bar opens only on AI tabs. Build this: find matches only what shows: nothing in an entry left out in the
-current mode, peer talk folded away included. Per entry it searches: for a bus message its label line and body; for a
+current mode (under `"show"`, visible peer AI prose matches while hidden bus/tool entries do not; under `"fold"`,
+peer talk folded away is excluded too). Per entry it searches: for a bus message its label line and body; for a
 tool line its shown label (build this: the label, never the raw text); with Markdown off, the raw text; otherwise each
 parsed paragraph's list marker, table cells and runs, without the quote bar.
 
@@ -584,7 +596,7 @@ Configurable `transcript_style` values (shipped):
 | `transcript_style.show_notices` / `show_tools` / `markdown` / `conversation_panel` | true |
 | `transcript_style.hidden_tool_prefixes` | ["Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:"] |
 | `transcript_style.hidden_notice_fragments` | ["'s sign-in was not finished in 10 minutes:", " was signed in in the browser", "Signed in to ", "Signed out of ", "The previous harness session belongs to a different account.", "The previous harness session has no recorded account."] |
-| `transcript_style.hide_mode.kinds` / `notice_fragments` / `peer_talk` | ["tool", "bus"] / [] / "fold" ("fold" or "show") |
+| `transcript_style.hide_mode.kinds` / `notice_fragments` / `peer_talk` | ["tool", "bus"] / [] / "show" ("show" or "fold") |
 | `transcript_style.compaction.running` / `done` | words: part 02 |
 | `transcript_style.compaction.fill` / `outline` / `ink` | "#1479b0" / "#5cb4ef" / "oklch(1 0 0)" |
 | `transcript_style.tool_gap` | 8.4 |

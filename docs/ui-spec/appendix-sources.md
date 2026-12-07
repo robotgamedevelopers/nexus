@@ -1304,3 +1304,11 @@ nexus paths cite v1.0.35 (`git show v1.0.35:<path>`, ac4191e3).
 - 4.3.1 (R249 silent empty-output Antigravity turns & whitespace-only reply filtering): `drivers/rpc/nexus_rpc/backends.py`, `driver.py`, `src/server/supervisor.cpp`, `app/drivers/`, `app/window/`
 - 5.8 (R250 FIFO Antigravity `session/prompt` steer serialization): `drivers/rpc/nexus_rpc/driver.py`, `backends.py`, `models/TurnStop.tla`, `app/drivers/`
 - 6.4 (R251 Antigravity sub-agent `conversationId`, `Action="kill"`, `Action="list"`, and `send_message` tracking): `drivers/rpc/nexus_rpc/backends.py`, `models/RpcChildAgents.tla`, `app/drivers/adapters.{h,cpp}`, `app/drivers/models/AppDrivers.tla`
+
+## R252–R256 & v1.0.39–v1.0.42 revisions (`297041ab`)
+
+- 5.8 (R252 Antigravity parent tool steer hold, subagent MCP preempt isolation, and steered image attachments): `drivers/rpc/nexus_rpc/driver.py`, `drivers/rpc/nexus_rpc/backends.py`, `models/TurnStop.tla`, `models/witnesses/WTurnSteerDuringTool.cfg` (`24b480cb`)
+- 4.3.9, 6.3 (R253 Antigravity AI overage credits in ACP mode & clearing stale `Out` verdicts): `drivers/rpc/nexus_rpc/antigravity_account.py`, `src/sync/hub.cpp`, `tests/sync/credit_checks_test.cpp` (`63e052dd`)
+- 0.2.3, 4.6, 4.7, 4.11 (R254 `hide_mode.peer_talk` default `"show"` keeping AI prose visible in peer turns under Command-H): `policy/rules/config.json`, `src/window_app.h`, `src/peer_talk.h`, `src/sync/hub.cpp`, `src/sync/sessions.h`, `drivers/rpc/nexus_rpc/tools.json`, `docs/peer-talk.md`, `app/window/transcript.{h,cpp}`, `game/views/` (`8e89e925`)
+- 4.3.1 (R255 `text-end` at Grok and Antigravity ACP step boundaries): `drivers/rpc/nexus_rpc/backends.py`, `drivers/rpc/nexus_rpc/driver.py`, `drivers/rpc/test_driver.py` (`7d701c36`)
+- 6.4, 10.15 (R256 Muse `subagent_spawn` default `muse-spark-1.3` `medium` / `wonder` `muse-wonder-1.0` `high`, plus `kMaxChildAgents = 4096` Knight Rider ceiling): `drivers/rpc/nexus_rpc/muse_account.py`, `app/sync/session_cursor.{h,cpp}`, `app/window/transcript.{h,cpp}`, `game/views/ui_dsl.star`, `game/sprint/dashboard.star` (`d52bf581`, `1af57706`)

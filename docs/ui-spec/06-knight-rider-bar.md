@@ -175,8 +175,9 @@ Lost resets the row: one cell, no spread, nothing carried over. The Disconnected
 
 ### Out of credits: no cursor
 
-While the session's account is out of credits, no cursor is drawn, whether the AI is idle or a turn has just started to
-check the credits before emitting any live progress (R103, R247). The "Out of credits" bubble at the foot of the
+While the session's account is out of credits (note: verified Antigravity overage credits with `beyond = true`
+and spendable credit balance above minimum threshold clear `"Out"` immediately per R253), no cursor is drawn, whether
+the AI is idle or a turn has just started to check the credits before emitting any live progress (R103, R247). The "Out of credits" bubble at the foot of the
 transcript is the status (part 04). Down stays red while out of credits when the break is something besides the credits.
 Lost stays Lost. As soon as a non-errored turn emits real progress (`Text`, `Tool`, or `ChildAgents`), as well as on
 `Done(Ok)` or when the person switches to an account with credits, `"Out of credits"` clears immediately and the bar
@@ -230,8 +231,9 @@ pitch       = (cell width + transcript_style.scanner_gap) × k
 fits_plain  = floor((bar_budget + transcript_style.scanner_gap × k + 0.01) / pitch)
 // When count > fits_plain, reserve badge_room (gap + CaptionBubble("+N") width) inside bar_budget:
 fits_badged = floor((max(0, bar_budget - badge_room) + transcript_style.scanner_gap × k + 0.01) / pitch)
-lamps       = count <= clamp(fits_plain, 1, 1000000) ? count : clamp(fits_badged, 1, 1000000)
-overflow    = max(0, count - lamps)
+bounded_cnt = clamp(count, 1, kMaxActiveAgents)                   // kMaxChildAgents=4096 -> kMaxActiveAgents=4097
+lamps       = bounded_cnt <= clamp(fits_plain, 1, kMaxActiveAgents) ? bounded_cnt : clamp(fits_badged, 1, kMaxActiveAgents)
+overflow    = max(0, bounded_cnt - lamps)
 ```
 
 Because `n` lamps need `n - 1` gaps (`scannerFit`, `src/scanner_glow.h`), one gap is added back before dividing by `pitch`,
@@ -240,7 +242,7 @@ what fits inside that `2/3` cap (`count > lamps`), lamps are clipped so the lamp
 the clipped `+N` count (`+<count - lamps>`) renders in a little grey `CaptionBubble` pill (`Meta` role in status/muted
 tone) immediately to the right of the lamps (R245, R246, updating R093; `/agents` continues to report the per-model and
 per-effort table in one bubble, R223, 4.5.4, part 10). The gap between lamps is `transcript_style.scanner_gap`,
-4.2 points (0.15 of the body size). On Antigravity (`AntigravityAgents`), running lamp count binds each completed `invoke_subagent` to its returned `conversationId` and `Role` label (never `Prompt`), decrements individual killed workers on `manage_subagents(Action="kill", ConversationIds=[...])`, reconciles active vs idle workers on `manage_subagents(Action="list")`, re-activates messaged workers on `send_message(Recipient=...)`, and clears all on `manage_subagents(Action="kill_all")` or turn end so short-lived workers never accumulate (R251).
+4.2 points (0.15 of the body size). Active child agents are clamped at `kMaxChildAgents = 4096` (`kMaxActiveAgents = 4097` including the parent session) before layout and overflow calculation so uint32 arithmetic never wraps or inflates `+N`. On Antigravity (`AntigravityAgents`), running lamp count binds each completed `invoke_subagent` to its returned `conversationId` and `Role` label (never `Prompt`), decrements individual killed workers on `manage_subagents(Action="kill", ConversationIds=[...])`, reconciles active vs idle workers on `manage_subagents(Action="list")`, re-activates messaged workers on `send_message(Recipient=...)`, and clears all on `manage_subagents(Action="kill_all")` or turn end so short-lived workers never accumulate (R251). On Muse (`muse_account.py`), when project tools are served, `.agents/agents/{general-purpose,spark,wonder}.md` are staged in the private `--trust-workspace` room to pin default `subagent_spawn` (`general-purpose` and `spark`) to `muse-spark-1.3` at `medium` effort (`wonder` to `muse-wonder-1.0` at `high` effort) without changing the parent session's model or effort (R256).
 
 ### The head: curve and motion
 
