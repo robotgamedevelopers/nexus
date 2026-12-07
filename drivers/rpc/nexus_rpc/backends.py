@@ -1476,6 +1476,8 @@ async def codex_prompt(rpc, turn):
     # Codex selects the settings for its autonomous turns. turn/steer has no model or effort fields;
     # preserve the selection until Nexus can send it on the next turn/start below.
     if tid:
+        # These notifications were already buffered before we sent this person's input.
+        before_prompt = len(rpc.events)
         try:
             await rpc.call("turn/steer", {"threadId": sid, "expectedTurnId": tid, "input": opts["input"]})
         except Failure as exc:
@@ -1484,7 +1486,7 @@ async def codex_prompt(rpc, turn):
             # The old turn did not take the input. turn/start atomically enters the replacement if one
             # has begun, or starts an ordinary turn. Its returned ID is authoritative for this input.
         else:
-            await codex_turn(rpc, turn, tid)
+            await codex_turn(rpc, turn, tid, before_prompt=before_prompt)
             return
     if turn.model and turn.model != turn.session_model:
         # A model chosen since the host started: Codex runs this turn and those after it on it.
@@ -1523,7 +1525,7 @@ async def codex_goal_turn_id(rpc, turn, *, check):
     return rows[0]["id"] if rows[0]["status"] == "inProgress" else None
 
 
-async def codex_turn(rpc, turn, tid):
+async def codex_turn(rpc, turn, tid, *, before_prompt=0):
     sid = turn.sid
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
     def codex_input(said):
@@ -1540,6 +1542,9 @@ async def codex_turn(rpc, turn, tid):
     images = CodexTurnImages(turn)
     while True:
         method, params = await rpc.event()
+        buffered_before_send = before_prompt > 0
+        if buffered_before_send:
+            before_prompt -= 1
         codex_background(turn, method, params)
         if params.get("threadId") != sid:
             continue
@@ -1549,7 +1554,11 @@ async def codex_turn(rpc, turn, tid):
         if method == "item/completed" and params.get("turnId") == tid:
             item = params["item"]
             if item.get("type") == "agentMessage":
-                turn.block(item["text"])
+                turn.before_prompt = buffered_before_send
+                try:
+                    turn.block(item["text"])
+                finally:
+                    turn.before_prompt = False
             elif item.get("type") == "imageGeneration":
                 images.handle(item)
             elif item.get("type") == "collabAgentToolCall" and item.get("tool") == "wait":
