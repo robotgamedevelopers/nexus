@@ -4,8 +4,14 @@
 #include "app/runtime/runtime.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <vector>
+#if !defined(_WIN32)
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#endif
 
 #ifndef NEXUS_APP_VERSION_STR
 #  define NEXUS_APP_VERSION_STR "1.0.17"
@@ -119,12 +125,43 @@ int run_side(Side side, NexusAppRunOptions* options) {
         write_error(options, s.what);
         return static_cast<int>(s.code);
     }
+    const std::uint64_t adopt_budget_ms = cfg.heartbeat_timeout_ms > 0 ? cfg.heartbeat_timeout_ms : 15000u;
+    const auto adopt_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(adopt_budget_ms);
+    auto set_sock_rcvtimeo = [&](std::uint64_t rem_ms) {
+#if !defined(_WIN32)
+        struct timeval tv {};
+        tv.tv_sec = static_cast<time_t>(rem_ms / 1000u);
+        tv.tv_usec = static_cast<suseconds_t>((rem_ms % 1000u) * 1000u);
+        (void)::setsockopt(static_cast<int>(borrowed.handle.get()), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#else
+        (void)rem_ms;
+#endif
+    };
     while (!host.can_mark_ready()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= adopt_deadline) {
+            set_sock_rcvtimeo(0);
+            write_error(options, "nexus_app_run: pre-ready adoption deadline exceeded");
+            return static_cast<int>(Code::closed);
+        }
+        const auto rem = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(adopt_deadline - now).count()) + 1u;
+        set_sock_rcvtimeo(rem);
         if (Status s = host.recv_once(borrowed.handle, handler); !s.ok()) {
+            set_sock_rcvtimeo(0);
+            if (std::chrono::steady_clock::now() >= adopt_deadline
+#if !defined(_WIN32)
+                || s.os_error == EAGAIN || s.os_error == EWOULDBLOCK
+#endif
+            ) {
+                write_error(options, "nexus_app_run: pre-ready adoption deadline exceeded");
+                return static_cast<int>(Code::closed);
+            }
             write_error(options, s.what);
             return static_cast<int>(s.code);
         }
     }
+    set_sock_rcvtimeo(0);
     const char* ready_detail = side == Side::server ? "app-server-ready" : "app-window-ready";
     if (Status s = host.mark_ready(borrowed.handle, ready_detail); !s.ok()) {
         write_error(options, s.what);

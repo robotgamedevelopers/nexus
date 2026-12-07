@@ -249,6 +249,7 @@ private:
 
     std::map<std::string, SchemaVersion> disk_kinds_;
     std::map<RecordKey, Record, RecordKeyLess> records_;
+    std::map<RecordKey, Record, RecordKeyLess> floor_records_;
     std::vector<HistoryEntry> history_;
     Bytes batch_writer_scratch_;
 

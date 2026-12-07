@@ -631,6 +631,148 @@ void test_concurrent_redactor_and_lock() {
     fs_std::remove(lock_file, ec);
 }
 
+
+void test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat() {
+    phase("a3_vault_hardening");
+
+    // 1. Authenticated HRP in AAD: comment-less age1pq key decodes to exact age1pq recipient, while tampered comment fails!
+    {
+        PqIdentity age_id, decoded_nocomment, decoded_tampered;
+        CHECK_OK(generate_pq_identity(age_id, "age1pq"));
+        const std::string enc = encode_private_identity(age_id);
+        const auto nl = enc.find('\n');
+        CHECK(nl != std::string::npos);
+        const std::string key_line_only = enc.substr(nl + 1);
+        CHECK_OK(decode_private_identity(key_line_only, decoded_nocomment));
+        CHECK(decoded_nocomment.pub.bech32 == age_id.pub.bech32);
+
+        PqIdentity other_nxpq;
+        CHECK_OK(generate_pq_identity(other_nxpq, "nxpq"));
+        const std::string spoof_comment = "# pq_recipient: " + other_nxpq.pub.bech32 + "\n" + key_line_only;
+        CHECK_REFUSED(decode_private_identity(spoof_comment, decoded_tampered), ErrorCode::tampered_or_corrupt);
+    }
+
+    const fs_std::path root = fs_std::current_path() / "vault-a3-hardening-test";
+    std::error_code ec;
+    fs_std::remove_all(root, ec);
+
+    VaultStore store(root.string());
+    CHECK_OK(store.load());
+    PqIdentity id1, id2;
+    CHECK_OK(store.create_seat_identity("emma", "emma", Owner::glenn, id1, true, false));
+    CHECK_OK(store.accept_secret("emma", "API_TOKEN", SecretBytes("super-secret-value-a3"), id1, 256));
+
+    // 2. Exclusive registry.lock in save_registry(): busy lock refuses concurrent registry mutation.
+    {
+        fs::SlotLock held_reg;
+        CHECK_OK(fs::SlotLock::acquire((root / "registry.lock").string(), held_reg));
+        PqIdentity bob_id;
+        CHECK_OK(generate_pq_identity(bob_id));
+        CHECK_REFUSED(store.register_seat("bob", "bob", Owner::patrick, bob_id.pub.bech32), ErrorCode::lock_busy);
+    }
+
+    // 3. acquire_broker_lease enforces exact minted generation!
+    {
+        SecretRef ref_g1;
+        CHECK_OK(store.make_secret_ref("emma", "API_TOKEN", id1, ref_g1));
+        CHECK_OK(store.accept_secret("emma", "API_TOKEN", SecretBytes("rotated-secret-value-a3"), id1, 256));
+        std::unique_ptr<SecretLease> stale_lease;
+        CHECK_REFUSED(store.acquire_broker_lease("nexus_github", ref_g1, id1, stale_lease), ErrorCode::registry_drift);
+        CHECK(!stale_lease);
+
+        SecretRef ref_g2;
+        CHECK_OK(store.make_secret_ref("emma", "API_TOKEN", id1, ref_g2));
+        CHECK(ref_g2.generation > ref_g1.generation);
+        CHECK_OK(store.acquire_broker_lease("nexus_github", ref_g2, id1, stale_lease));
+        CHECK(stale_lease && stale_lease->secret().view_utf8() == "rotated-secret-value-a3");
+    }
+
+    // 4. Crash-atomic rekey_seat:
+    // (a) Fault BEFORE commit-intent durability -> old local key, old vault, and old registry remain untouched!
+    CHECK_OK(generate_pq_identity(id2));
+    fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
+        if (op == fs::FsOp::rename_temp && path.find(".intent") != std::string::npos) {
+            return Status::fail(ErrorCode::io_error, "crash before intent commit");
+        }
+        return Status::success();
+    });
+    CHECK_REFUSED(store.rekey_seat("emma", id1, id2.pub.bech32, /*update_local_key=*/true, &id2), ErrorCode::io_error);
+    fs::set_fault_hook_for_test({});
+    {
+        VaultStore after_abort(root.string());
+        CHECK_OK(after_abort.load());
+        PqIdentity disk_key;
+        CHECK_OK(after_abort.load_local_identity("emma", disk_key));
+        CHECK(disk_key.pub.bech32 == id1.pub.bech32);
+        SecretBytes val;
+        CHECK_OK(after_abort.unwrap_secret("emma", "emma", "API_TOKEN", disk_key, val));
+        CHECK(val.view_utf8() == "rotated-secret-value-a3");
+    }
+
+    // (b) Fault AFTER commit-intent durability (during registry.nvmeta write) -> old .nxkey still intact prior to recovery,
+    // and load() rolls forward to completion so {key, vault, registry} all match id2!
+    fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
+        if (op == fs::FsOp::rename_temp && path.find("registry.nvmeta") != std::string::npos) {
+            return Status::fail(ErrorCode::io_error, "crash mid-rekey before registry rename");
+        }
+        return Status::success();
+    });
+    CHECK_REFUSED(store.rekey_seat("emma", id1, id2.pub.bech32, /*update_local_key=*/true, &id2), ErrorCode::io_error);
+    fs::set_fault_hook_for_test({});
+    {
+        // Verify old .nxkey was NOT overwritten prematurely before registry succeeded!
+        SecretBytes raw_key;
+        CHECK_OK(fs::secure_read_file((root / "keys" / "emma.nxkey").string(), 16384, raw_key, true));
+        PqIdentity pre_rec_key;
+        CHECK_OK(decode_private_identity(raw_key.view_utf8(), pre_rec_key));
+        CHECK(pre_rec_key.pub.bech32 == id1.pub.bech32);
+
+        // Now load() replays the committed intent to completion!
+        VaultStore recovered(root.string());
+        CHECK_OK(recovered.load());
+        PqIdentity post_rec_key;
+        CHECK_OK(recovered.load_local_identity("emma", post_rec_key));
+        CHECK(post_rec_key.pub.bech32 == id2.pub.bech32);
+        SecretBytes val;
+        CHECK_OK(recovered.unwrap_secret("emma", "emma", "API_TOKEN", post_rec_key, val));
+        CHECK(val.view_utf8() == "rotated-secret-value-a3");
+    }
+
+    // (c) Crash-atomic mint_identity_keys: fault on registry.nvmeta AFTER intent -> load() rolls forward minted keys!
+    {
+        VaultStore mstore(root.string());
+        CHECK_OK(mstore.load());
+        fs::set_fault_hook_for_test([](fs::FsOp op, const std::string& path) -> Status {
+            if (op == fs::FsOp::rename_temp && path.find("registry.nvmeta") != std::string::npos) {
+                return Status::fail(ErrorCode::io_error, "crash mid-mint before registry rename");
+            }
+            return Status::success();
+        });
+        CHECK_REFUSED(mstore.mint_identity_keys("emma", id2), ErrorCode::io_error);
+        fs::set_fault_hook_for_test({});
+
+        VaultStore mrec(root.string());
+        CHECK_OK(mrec.load());
+        CHECK(mrec.public_keys("emma").size() == 2);
+        std::vector<std::uint8_t> sig;
+        const std::string msg = "atomic-mint-check";
+        CHECK_OK(mrec.sign_with_minted_key("emma", "emma", "ID_EMMA", id2, msg.data(), msg.size(), "ssh", sig));
+        CHECK(mrec.verify_with_minted_key("emma", "ID_EMMA", msg.data(), msg.size(), "ssh", sig));
+
+        // 5. Missing seat vault file for an initialized seat MUST fail as tampered_or_corrupt (no silent gen-1 reset)!
+        fs_std::remove(root / "seats" / "emma.nv2", ec);
+        SecretBytes out_v;
+        CHECK_REFUSED(mrec.unwrap_secret("emma", "emma", "API_TOKEN", id2, out_v), ErrorCode::tampered_or_corrupt);
+        CHECK_REFUSED(mrec.accept_secret("emma", "NEW_SEC", SecretBytes("abc12345"), id2, 256),
+                      ErrorCode::tampered_or_corrupt);
+        PqIdentity id3;
+        CHECK_OK(generate_pq_identity(id3));
+        CHECK_REFUSED(mrec.rekey_seat("emma", id2, id3.pub.bech32), ErrorCode::tampered_or_corrupt);
+    }
+
+    fs_std::remove_all(root, ec);
+}
+
 } // namespace
 
 int main() {
@@ -639,5 +781,6 @@ int main() {
     test_seats_durability_minting_broker_and_exec();
     test_compat_import_and_redactor();
     test_concurrent_redactor_and_lock();
+    test_a3_vault_crash_atomicity_hrp_aad_lease_gen_and_missing_seat();
     return check::finish("vault_unit_test");
 }

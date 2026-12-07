@@ -116,6 +116,7 @@ struct SeatRecord {
     Owner owner = Owner::unknown;
     bool is_admin = false;
     bool is_server = false;
+    bool has_vault_file = false;
     std::string pq_recipient; // nxpq1... or validated age1pq1...
     std::vector<MintedKeyPublic> minted_keys;
 };

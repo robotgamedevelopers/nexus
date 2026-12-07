@@ -21,6 +21,7 @@ struct BusOptions {
     SecretPolicy secret_policy = SecretPolicy::Refuse;
     bool auto_dispatch = false;
     bool auto_commit_sink = false;
+    std::uint64_t pending_lease_ms = 600000;
 };
 
 struct [[nodiscard]] DispatchReport {
@@ -107,6 +108,7 @@ public:
     BoardTakeReceipt board_take(std::string_view ai_name, std::string_view note_id);
 
     BusState snapshot() const;
+    Status snapshot_checked(BusState& out) const;
     std::vector<BusMessage> messages_for_session(std::uint64_t session_id) const;
 
     // Test-only fault injection (for TLA+ trace walk rejection witnesses).
@@ -116,6 +118,8 @@ private:
     Status mutate(const std::function<Status(BusState&)>& fn);
     Status mutate_writable(const std::function<Status(BusState&)>& fn);
     BusState load_unlocked() const;
+    Status load_checked_unlocked(BusState& out) const;
+    void requeue_expired_pending_locked(BusState& st, std::uint64_t now_ms) const;
     void refresh_held_locked(BusState& st, std::uint64_t now_ms) const;
     void release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const;
     Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <set>
 #include <sstream>
 
@@ -53,6 +54,12 @@ std::string VaultStore::key_file_path(std::string_view seat) const {
 }
 
 std::string VaultStore::registry_path() const { return root_dir_ + "/registry.nvmeta"; }
+
+std::string VaultStore::registry_lock_path() const { return root_dir_ + "/registry.lock"; }
+
+std::string VaultStore::intent_file_path(std::string_view seat) const {
+    return root_dir_ + "/intents/" + std::string(seat) + ".intent";
+}
 
 std::string VaultStore::lock_path(std::string_view seat) const {
     return root_dir_ + "/seats/" + std::string(seat) + ".lock";
@@ -144,16 +151,30 @@ Status VaultStore::load() {
                                     f[1]);
             }
             it->second.minted_keys.push_back(std::move(mk));
+            it->second.has_vault_file = true;
+        } else if (f[0] == "V" && f.size() >= 2) {
+            auto it = loaded_seats.find(f[1]);
+            if (it == loaded_seats.end()) {
+                return Status::fail(ErrorCode::tampered_or_corrupt, "vault marker references unknown seat " + f[1]);
+            }
+            it->second.has_vault_file = true;
         } else {
             return Status::fail(ErrorCode::tampered_or_corrupt, "unrecognized line in vault registry");
         }
     }
+    // Also detect existing .nv2 files on disk for registries saved before V markers were recorded.
+    std::error_code ec;
+    for (auto& [sname, srec] : loaded_seats) {
+        if (std::filesystem::is_regular_file(seat_file_path(sname), ec)) {
+            srec.has_vault_file = true;
+        }
+    }
     seats_ = std::move(loaded_seats);
     recovery_recipient_ = std::move(loaded_rec);
-    return Status::success();
+    return recover_intents();
 }
 
-Status VaultStore::save_registry() {
+Status VaultStore::save_registry_unlocked() {
     Status ds = fs::ensure_private_dir(root_dir_);
     if (!ds.ok()) return ds;
     std::ostringstream oss;
@@ -162,6 +183,9 @@ Status VaultStore::save_registry() {
     for (const auto& [seat_name, rec] : seats_) {
         oss << "S\t" << rec.seat << "\t" << rec.ai_name << "\t" << owner_name(rec.owner) << "\t"
             << (rec.is_admin ? "1" : "0") << "\t" << (rec.is_server ? "1" : "0") << "\t" << rec.pq_recipient << "\n";
+        if (rec.has_vault_file) {
+            oss << "V\t" << rec.seat << "\t1\n";
+        }
         for (const auto& mk : rec.minted_keys) {
             oss << "K\t" << rec.seat << "\t" << mk.key_name << "\t"
                 << (mk.scope == KeyScope::mas ? "mas" : "primary") << "\t" << mk.algorithm << "\t" << mk.fingerprint
@@ -170,6 +194,110 @@ Status VaultStore::save_registry() {
     }
     const std::string body = oss.str();
     return fs::durable_replace(registry_path(), body.data(), body.size());
+}
+
+Status VaultStore::save_registry() {
+    Status ds = fs::ensure_private_dir(root_dir_);
+    if (!ds.ok()) return ds;
+    fs::SlotLock reg_lock;
+    Status ls = fs::SlotLock::acquire(registry_lock_path(), reg_lock);
+    if (!ls.ok()) return ls;
+    return save_registry_unlocked();
+}
+
+Status VaultStore::recover_intents() {
+    namespace fs_std = std::filesystem;
+    std::error_code ec;
+    const fs_std::path intent_dir(root_dir_ + "/intents");
+    std::set<std::string> committed_seats;
+
+    if (fs_std::is_directory(intent_dir, ec)) {
+        for (const auto& entry : fs_std::directory_iterator(intent_dir, ec)) {
+            const fs_std::path ip = entry.path();
+            if (ip.extension() != ".intent") continue;
+            std::string raw;
+            Status rs = fs::secure_read_public_file(ip.string(), 65536, raw);
+            if (!rs.ok()) return rs;
+
+            std::string op, seat, new_rec;
+            bool has_key = false;
+            std::vector<MintedKeyPublic> minted;
+            std::istringstream iss(raw);
+            std::string line;
+            while (std::getline(iss, line)) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.rfind("OP=", 0) == 0) op = line.substr(3);
+                else if (line.rfind("SEAT=", 0) == 0) seat = line.substr(5);
+                else if (line.rfind("NEW_REC=", 0) == 0) new_rec = line.substr(8);
+                else if (line.rfind("HAS_KEY=", 0) == 0) has_key = (line.substr(8) == "1");
+                else if (line.rfind("K\t", 0) == 0) {
+                    std::vector<std::string> f;
+                    std::size_t start = 0;
+                    while (start <= line.size()) {
+                        const std::size_t tab = line.find('\t', start);
+                        if (tab == std::string::npos) { f.push_back(line.substr(start)); break; }
+                        f.push_back(line.substr(start, tab - start));
+                        start = tab + 1;
+                    }
+                    if (f.size() == 7) {
+                        MintedKeyPublic mk;
+                        mk.key_name = f[2];
+                        mk.scope = (f[3] == "mas") ? KeyScope::mas : KeyScope::primary;
+                        mk.algorithm = f[4];
+                        mk.fingerprint = f[5];
+                        mk.public_line = f[6];
+                        minted.push_back(std::move(mk));
+                    }
+                }
+            }
+            auto sit = seats_.find(seat);
+            if (sit == seats_.end()) {
+                fs_std::remove(ip, ec);
+                continue;
+            }
+            committed_seats.insert(seat);
+            const std::string staged_nv2 = seat_file_path(seat) + ".staged";
+            const std::string staged_key = key_file_path(seat) + ".staged";
+
+            SecretBytes nv2_bytes;
+            if (fs::secure_read_file(staged_nv2, 16u * 1024u * 1024u, nv2_bytes, false).ok()) {
+                Status sws = fs::durable_replace(seat_file_path(seat), nv2_bytes.data(), nv2_bytes.size());
+                if (!sws.ok()) return sws;
+            }
+            sit->second.has_vault_file = true;
+            if (op == "rekey" && !new_rec.empty()) {
+                sit->second.pq_recipient = new_rec;
+            } else if (op == "mint") {
+                sit->second.minted_keys = std::move(minted);
+            }
+            Status rws = save_registry();
+            if (!rws.ok()) return rws;
+
+            // Only AFTER both .nv2 and registry.nvmeta durably reference the new key do we replace .nxkey!
+            if (op == "rekey" && has_key) {
+                SecretBytes key_bytes;
+                if (fs::secure_read_file(staged_key, 16384, key_bytes, false).ok()) {
+                    Status kws = fs::durable_replace(key_file_path(seat), key_bytes.data(), key_bytes.size());
+                    if (!kws.ok()) return kws;
+                }
+            }
+            fs_std::remove(staged_nv2, ec);
+            fs_std::remove(staged_key, ec);
+            fs_std::remove(ip, ec);
+        }
+    }
+
+    // Roll back any uncommitted orphan .staged files left by a crash prior to commit-intent durability.
+    for (const char* sub : {"/seats", "/keys"}) {
+        const fs_std::path dir(root_dir_ + sub);
+        if (!fs_std::is_directory(dir, ec)) continue;
+        for (const auto& entry : fs_std::directory_iterator(dir, ec)) {
+            if (entry.path().extension() == ".staged") {
+                fs_std::remove(entry.path(), ec);
+            }
+        }
+    }
+    return Status::success();
 }
 
 Status VaultStore::set_recovery_recipient(std::string_view pq_recipient) {
@@ -283,6 +411,10 @@ Status VaultStore::create_seat_identity(std::string_view seat, std::string_view 
     Status sds = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
     if (!sds.ok()) return sds;
 
+    if (auto it = seats_.find(seat); it != seats_.end()) {
+        it->second.has_vault_file = true;
+        (void)save_registry();
+    }
     identity_out = std::move(id);
     return Status::success();
 }
@@ -370,7 +502,8 @@ Status VaultStore::verify_seat_identity(std::string_view caller_ai, std::string_
 }
 
 Status VaultStore::load_seat_payload(std::string_view caller_ai, std::string_view target_seat,
-                                     const PqIdentity& identity, VaultPayload& out) const {
+                                     const PqIdentity& identity, VaultPayload& out,
+                                     bool allow_uninitialized_empty) const {
     SeatRecord rec;
     Status vs = verify_seat_identity(caller_ai, target_seat, identity, &rec);
     if (!vs.ok()) return vs;
@@ -378,8 +511,20 @@ Status VaultStore::load_seat_payload(std::string_view caller_ai, std::string_vie
     SecretBytes raw_blob;
     Status rs = fs::secure_read_file(seat_file_path(target_seat), 16u * 1024u * 1024u, raw_blob, true);
     if (rs.code == ErrorCode::missing_key) {
-        out = VaultPayload{};
-        return Status::success();
+        if (rec.has_vault_file || !rec.minted_keys.empty()) {
+            return Status::fail(ErrorCode::tampered_or_corrupt,
+                                "encrypted seat vault file missing for initialized seat '" + std::string(target_seat) + "'",
+                                std::string(target_seat), rec.pq_recipient, identity.pub.bech32,
+                                "restore seat vault file from backup; refusing silent empty gen-1 reseal");
+        }
+        if (allow_uninitialized_empty) {
+            out = VaultPayload{};
+            return Status::success();
+        }
+        return Status::fail(ErrorCode::missing_key,
+                            "vault file not yet initialized for seat '" + std::string(target_seat) + "'",
+                            std::string(target_seat), rec.pq_recipient, identity.pub.bech32,
+                            "store an initial secret or create seat identity first");
     }
     if (!rs.ok()) return rs;
 
@@ -416,7 +561,7 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
     if (!ls.ok()) return ls;
 
     VaultPayload payload;
-    Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload);
+    Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/true);
     if (!load_s.ok()) return load_s;
 
     if (is_key_seed) {
@@ -436,7 +581,13 @@ Status VaultStore::upsert_seat_payload(std::string_view seat, std::string_view n
     Status ss = seal_vault_v2(seat, parsed_recs, payload, blob, symmetric_bits);
     if (!ss.ok()) return ss;
 
-    return fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
+    Status drs = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
+    if (!drs.ok()) return drs;
+    if (auto it = seats_.find(seat); it != seats_.end() && !it->second.has_vault_file) {
+        it->second.has_vault_file = true;
+        (void)save_registry();
+    }
+    return Status::success();
 }
 
 Status VaultStore::accept_secret(std::string_view seat, std::string_view name, const SecretBytes& value,
@@ -548,7 +699,7 @@ Status VaultStore::unwrap_secret(std::string_view caller_ai, std::string_view ta
         }
     }
     VaultPayload payload;
-    Status ls = load_seat_payload(caller_ai, target_seat, identity, payload);
+    Status ls = load_seat_payload(caller_ai, target_seat, identity, payload, /*allow_uninitialized_empty=*/true);
     if (!ls.ok()) return ls;
     auto it = payload.secrets.find(std::string(name));
     if (it == payload.secrets.end()) {
@@ -617,7 +768,14 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
         std::vector<std::uint8_t> old_blob(raw_blob.data(), raw_blob.data() + raw_blob.size());
         Status os = open_vault_v2(old_blob, seat, old_or_recovery_identity, payload);
         if (!os.ok()) return os;
-    } else if (rs.code != ErrorCode::missing_key) {
+    } else if (rs.code == ErrorCode::missing_key) {
+        if (rec->has_vault_file || !rec->minted_keys.empty()) {
+            return Status::fail(ErrorCode::tampered_or_corrupt,
+                                "cannot rekey seat '" + std::string(seat) + "': encrypted vault file is missing",
+                                std::string(seat), rec->pq_recipient, old_or_recovery_identity.pub.bech32,
+                                "restore seat vault file from backup before rekeying");
+        }
+    } else {
         return rs;
     }
     ++payload.generation;
@@ -633,22 +791,67 @@ Status VaultStore::rekey_seat(std::string_view seat, const PqIdentity& old_or_re
     Status ss = seal_vault_v2(seat, new_recs, payload, new_blob, 256);
     if (!ss.ok()) return ss;
 
-    if (update_local_key) {
-        const std::string encoded = encode_private_identity(*new_identity);
-        Status kws = fs::durable_replace(key_file_path(seat), encoded.data(), encoded.size());
-        if (!kws.ok()) return kws;
-    }
-    Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size());
-    if (!sws.ok()) return sws;
+    Status ids = fs::ensure_private_dir(root_dir_ + "/intents");
+    if (!ids.ok()) return ids;
 
+    const std::string staged_nv2 = seat_file_path(seat) + ".staged";
+    const std::string staged_key = key_file_path(seat) + ".staged";
+    std::error_code ec;
+    auto cleanup_staged = [&]() {
+        std::filesystem::remove(staged_nv2, ec);
+        std::filesystem::remove(staged_key, ec);
+    };
+
+    // 1. Stage new vault and (optional) new key beside live files without touching old key, old vault, or registry.
+    Status st_nv2 = fs::durable_replace(staged_nv2, new_blob.data(), new_blob.size());
+    if (!st_nv2.ok()) { cleanup_staged(); return st_nv2; }
+
+    std::string encoded_key;
+    if (update_local_key) {
+        encoded_key = encode_private_identity(*new_identity);
+        Status st_k = fs::durable_replace(staged_key, encoded_key.data(), encoded_key.size());
+        if (!st_k.ok()) {
+            wipe_memory(encoded_key.data(), encoded_key.size());
+            cleanup_staged();
+            return st_k;
+        }
+    }
+
+    // 2. Write durable commit-intent record; once durable, load() rolls forward to completion on any crash.
+    const std::string intent = "OP=rekey\nSEAT=" + std::string(seat) + "\nNEW_REC=" + new_pk.bech32 +
+                               "\nHAS_KEY=" + (update_local_key ? "1" : "0") + "\n";
+    Status iws = fs::durable_replace(intent_file_path(seat), intent.data(), intent.size());
+    if (!iws.ok()) {
+        if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
+        cleanup_staged();
+        return iws;
+    }
+
+    // 3. Apply vault + registry first; replace local .nxkey LAST so old key is never lost before vault+registry match.
+    Status sws = fs::durable_replace(seat_file_path(seat), new_blob.data(), new_blob.size());
+    if (!sws.ok()) {
+        if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
+        return sws;
+    }
     auto it = seats_.find(seat);
     const std::string prev_rec = it->second.pq_recipient;
+    const bool prev_has = it->second.has_vault_file;
     it->second.pq_recipient = new_pk.bech32;
+    it->second.has_vault_file = true;
     Status rws = save_registry();
     if (!rws.ok()) {
+        if (!encoded_key.empty()) wipe_memory(encoded_key.data(), encoded_key.size());
         it->second.pq_recipient = prev_rec;
+        it->second.has_vault_file = prev_has;
         return rws;
     }
+    if (update_local_key) {
+        Status kws = fs::durable_replace(key_file_path(seat), encoded_key.data(), encoded_key.size());
+        wipe_memory(encoded_key.data(), encoded_key.size());
+        if (!kws.ok()) return kws;
+    }
+    cleanup_staged();
+    std::filesystem::remove(intent_file_path(seat), ec);
     record_audit({"rekey_seat", rec->ai_name, rec->seat, owner_name(rec->owner), {new_pk.bech32}, "ok", ""});
     return Status::success();
 }
@@ -670,7 +873,7 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     if (!ls.ok()) return ls;
 
     VaultPayload payload;
-    Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload);
+    Status load_s = load_seat_payload(rec.ai_name, seat, identity, payload, /*allow_uninitialized_empty=*/true);
     if (!load_s.ok()) return load_s;
 
     std::vector<MintedKeyPublic> minted;
@@ -717,17 +920,47 @@ Status VaultStore::mint_identity_keys(std::string_view seat, const PqIdentity& i
     std::vector<std::uint8_t> blob;
     Status ss = seal_vault_v2(seat, parsed_recs, payload, blob, 256);
     if (!ss.ok()) return ss;
+
+    Status ids = fs::ensure_private_dir(root_dir_ + "/intents");
+    if (!ids.ok()) return ids;
+    const std::string staged_nv2 = seat_file_path(seat) + ".staged";
+    std::error_code ec;
+    Status st_nv2 = fs::durable_replace(staged_nv2, blob.data(), blob.size());
+    if (!st_nv2.ok()) {
+        std::filesystem::remove(staged_nv2, ec);
+        return st_nv2;
+    }
+
+    std::ostringstream intent_oss;
+    intent_oss << "OP=mint\nSEAT=" << seat << "\n";
+    for (const auto& mk : minted) {
+        intent_oss << "K\t" << seat << "\t" << mk.key_name << "\t"
+                   << (mk.scope == KeyScope::mas ? "mas" : "primary") << "\t" << mk.algorithm << "\t"
+                   << mk.fingerprint << "\t" << mk.public_line << "\n";
+    }
+    const std::string intent = intent_oss.str();
+    Status iws = fs::durable_replace(intent_file_path(seat), intent.data(), intent.size());
+    if (!iws.ok()) {
+        std::filesystem::remove(staged_nv2, ec);
+        return iws;
+    }
+
     Status sws = fs::durable_replace(seat_file_path(seat), blob.data(), blob.size());
     if (!sws.ok()) return sws;
 
     auto it = seats_.find(seat);
     auto prev_keys = it->second.minted_keys;
+    const bool prev_has = it->second.has_vault_file;
     it->second.minted_keys = minted;
+    it->second.has_vault_file = true;
     Status rws = save_registry();
     if (!rws.ok()) {
         it->second.minted_keys = std::move(prev_keys);
+        it->second.has_vault_file = prev_has;
         return rws;
     }
+    std::filesystem::remove(staged_nv2, ec);
+    std::filesystem::remove(intent_file_path(seat), ec);
 
     std::vector<std::string> key_names;
     for (const auto& m : minted) key_names.push_back(m.key_name);
@@ -827,7 +1060,7 @@ Status VaultStore::make_secret_ref(std::string_view seat, std::string_view name,
         return Status::fail(ErrorCode::invalid_argument, "invalid secret name", std::string(seat));
     }
     VaultPayload payload;
-    Status ls = load_seat_payload({}, seat, identity, payload);
+    Status ls = load_seat_payload({}, seat, identity, payload, has_pending_for(seat, name));
     if (!ls.ok()) return ls;
     if (payload.secrets.find(std::string(name)) == payload.secrets.end() && !has_pending_for(seat, name)) {
         return Status::fail(ErrorCode::secret_not_found,
@@ -842,6 +1075,19 @@ Status VaultStore::acquire_broker_lease(std::string_view broker_name, const Secr
     lease_out.reset();
     if (broker_name.empty() || contains_ctrl_or_tab(broker_name)) {
         return Status::fail(ErrorCode::invalid_argument, "invalid broker name", ref.seat);
+    }
+    if (!is_valid_secret_name(ref.name)) {
+        return Status::fail(ErrorCode::invalid_argument, "invalid secret name in SecretRef", ref.seat);
+    }
+    VaultPayload payload;
+    const bool pending_ok = has_pending_for(ref.seat, ref.name);
+    Status ls = load_seat_payload({}, ref.seat, identity, payload, pending_ok);
+    if (!ls.ok()) return ls;
+    if (payload.generation != ref.generation) {
+        return Status::fail(ErrorCode::registry_drift,
+                            "stale or mismatched SecretRef generation for seat '" + ref.seat + "' (ref=" +
+                                std::to_string(ref.generation) + ", vault=" + std::to_string(payload.generation) + ")",
+                            ref.seat, {}, {}, "mint a fresh SecretRef via make_secret_ref");
     }
     SecretBytes val;
     Status us = unwrap_secret({}, ref.seat, ref.name, identity, val);

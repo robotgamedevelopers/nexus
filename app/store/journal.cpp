@@ -36,7 +36,7 @@ ParsedHeader parse_header(const std::uint8_t* p, std::uint32_t expected_magic) {
     h.payload_crc = get_u32(p + 24);
     h.header_crc = get_u32(p + 28);
     h.header_ok = (h.magic == expected_magic) &&
-                  (h.format_major >= 1) &&
+                  (h.format_major == Journal::kFormatMajor) &&
                   (h.min_reader_major >= 1) &&
                   (crc32c(ByteSpan(p, 28)) == h.header_crc);
     return h;

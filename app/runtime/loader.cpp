@@ -202,7 +202,10 @@ Status check_app_manifest(const AppManifest& manifest, std::uint32_t core_major,
                                        std::to_string(manifest.schema_build) + " != core " +
                                        std::to_string(expected_schema_build));
     }
-    if (manifest.record_write != 0 && !manifest.record_versions_read.empty() &&
+    if (manifest.record_versions_read.empty()) {
+        return fail(Code::invalid, "app manifest: record_versions_read must not be empty");
+    }
+    if (manifest.record_write == 0 ||
         !contains_version(manifest.record_versions_read, manifest.record_write)) {
         return fail(Code::invalid, "app manifest: module cannot read its own write record version " +
                                        std::to_string(manifest.record_write));
