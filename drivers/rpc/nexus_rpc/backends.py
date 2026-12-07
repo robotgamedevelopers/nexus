@@ -24,9 +24,10 @@ from pathlib import Path
 
 
 class Failure(Exception):
-    def __init__(self, message, code="harness", *, revoked=False, resets_at=None):
+    def __init__(self, message, code="harness", *, revoked=False, resets_at=None, fix=None):
         super().__init__(message)
         self.code = code
+        self.fix = fix
         self.revoked = revoked
         self.resets_at = resets_at  # a usage limit's reset, Unix seconds, when the provider's failure said it
 
@@ -1569,10 +1570,19 @@ async def codex_turn(rpc, turn, tid, *, before_prompt=0):
             await turn.steered_end(rpc)
             # Turn.run reaps the app server, and its agents with it, then reports zero.
             completed = params["turn"]
-            if completed["status"] == "failed" and turn_quota("codex", completed.get("error") or failure_notice):
-                raise usage_limit()
-            if completed["status"] == "failed" and turn_throttle(completed.get("error") or failure_notice):
-                raise rate_limit("codex")
+            if completed["status"] == "failed":
+                error = completed.get("error") or failure_notice
+                if turn_quota("codex", error):
+                    raise usage_limit()
+                if turn_throttle(error):
+                    raise rate_limit("codex")
+                # Terminal provider metadata only. Never copy arbitrary error bodies into the health readout.
+                if isinstance(error, dict) and error.get("message") in (
+                    "Fatal error: application network permission was revoked",
+                    "application network permission was revoked",
+                ):
+                    raise Failure("Codex reported that application network permission was revoked.",
+                                  fix="Check the provider's access for this account before continuing.")
             if completed["status"] != "completed":
                 raise Failure("Codex did not complete the turn.")
             for item in completed.get("items") or ():

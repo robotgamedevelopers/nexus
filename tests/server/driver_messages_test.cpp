@@ -174,6 +174,9 @@ void the_ids_are_the_right_ones() {
                                          "could not be checked.") == "provider_unreachable");
     CHECK(driverMessageId("starts-held", "Can't reach Google (oauth2.googleapis.com: no DNS answer), so the login "
                                          "could not be checked.") == "provider_unreachable");
+    CHECK(driverMessageId("harness", "Codex reported that application network permission was revoked.") ==
+          "provider_access_denied");
+    CHECK(driverMessageShown("provider_access_denied") == MessageShown::Broken);
     CHECK(driverMessageShown("provider_unreachable") == MessageShown::Broken);
     CHECK(driverMessageId("usage-limit", "anything") == "usage_limit");
     CHECK(driverMessageId("harness", "Claude ended the turn with an error (error_during_execution): Prompt is too long")
