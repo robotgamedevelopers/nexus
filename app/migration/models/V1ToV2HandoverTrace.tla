@@ -7,22 +7,26 @@ VARIABLE cursor
 allVars == <<cursor, vars>>
 
 Step(r) ==
-    CASE r.op = "dry_run_begin"   -> DryRunVerify
-      [] r.op = "dry_run_end"     -> FinishDryRun
-      [] r.op = "quiesce"         -> BeginQuiesce
-      [] r.op = "snapshot"        -> CaptureV1Snapshot
-      [] r.op = "begin_import"    -> BeginImport
-      [] r.op = "import_domain"   -> ImportDomain(r.domain)
-      [] r.op = "enter_probation" -> EnterCutoverProbation
-      [] r.op = "abort_pre"       -> AbortPreCutover
-      [] r.op = "v1_unbootable"   -> InjectV1Unbootable
-      [] r.op = "pass_health"     -> PassHealthGateAndCommit
-      [] r.op = "fail_health"     -> FailHealthGateAndRollback
-      [] r.op = "v1_write"        -> V1AcceptLiveWrite
-      [] r.op = "v2_write"        -> V2AcceptLiveWrite
-      [] r.op = "faulty_unhealthy"-> FaultyPromoteUnhealthy
-      [] r.op = "faulty_split"    -> FaultySplitBrainWrite
-      [] OTHER                    -> FALSE
+    CASE r.op = "dry_run_begin"       -> DryRunVerify
+      [] r.op = "dry_run_end"         -> FinishDryRun
+      [] r.op = "quiesce"             -> BeginQuiesce
+      [] r.op = "snapshot"            -> CaptureV1Snapshot
+      [] r.op = "begin_import"        -> BeginImport
+      [] r.op = "import_domain"       -> ImportDomain(r.domain)
+      [] r.op = "enter_probation"     -> EnterCutoverProbation
+      [] r.op = "concurrent_v1_write" -> ConcurrentV1Write
+      [] r.op = "abort_concurrent_v1" -> AbortOnConcurrentV1Mutation
+      [] r.op = "abort_pre"           -> AbortPreCutover
+      [] r.op = "v1_unbootable"       -> InjectV1Unbootable
+      [] r.op = "stage_units"         -> StageServiceUnits
+      [] r.op = "pass_health"         -> ActivateServiceAndCommit
+      [] r.op = "fail_activation"     -> FailActivationAndRollback
+      [] r.op = "fail_health"         -> FailHealthGateAndRollback
+      [] r.op = "v1_write"            -> V1AcceptLiveWrite
+      [] r.op = "v2_write"            -> V2AcceptLiveWrite
+      [] r.op = "faulty_unhealthy"    -> FaultyPromoteUnhealthy
+      [] r.op = "faulty_split"        -> FaultySplitBrainWrite
+      [] OTHER                        -> FALSE
 
 TraceInit == Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
@@ -38,6 +42,7 @@ Matches == LET r == Trace[cursor] IN
         /\ r.serviceOwner = serviceOwner
         /\ r.v1DiskHash = v1DiskHash
         /\ r.v1BaselineHash = v1BaselineHash
+        /\ r.v1ConcurrentDirty = v1ConcurrentDirty
         /\ r.a2Committed = a2Committed
         /\ r.l3LastGood = l3LastGood
         /\ r.l3Probation = l3Probation

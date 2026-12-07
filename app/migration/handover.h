@@ -1,5 +1,6 @@
-// Atomic 2-Phase v1.0.38/v1.0.39 -> v2 Live State Migration, Dry-Run Verifier,
-// macOS launchd / Linux systemd Cutover, L3/L7 Probation Gate, and Instant Rollback.
+// Atomic 2-Phase v1.0.38/v1.0.39 -> v2 Live State Migration, OS-Locked Quiescence,
+// Dry-Run Verifier, L3/L7 Probation + Store-Equivalence Gate, Post-Probe v1 Integrity
+// Re-Verification, macOS launchd / Linux systemd ServiceController, and Instant Rollback.
 #pragma once
 
 #include "v1_parsers.h"
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -64,6 +66,7 @@ enum class TraceBug : std::uint8_t {
     IncompleteImport = 1,
     PromoteUnhealthy = 2,
     SplitBrain = 3,
+    EarlyUnitSwap = 4,
 };
 
 const char* phase_tla_name(HandoverPhase p) noexcept;
@@ -112,6 +115,54 @@ struct HandoverReport {
     std::vector<std::string> service_actions;
 };
 
+struct HandoverOptions;
+
+// Explicit supervision cutover controller: clean launchctl bootout/bootstrap on macOS
+// and systemctl --user stop/daemon-reload/start on Linux (never kickstart -k).
+class ServiceController {
+public:
+    virtual ~ServiceController() = default;
+    [[nodiscard]] virtual Status activate_v2(const HandoverOptions& opts,
+                                             std::vector<std::string>& actions_out) = 0;
+    [[nodiscard]] virtual Status restore_v1(const HandoverOptions& opts,
+                                            std::vector<std::string>& actions_out) = 0;
+};
+
+class DryRunServiceController final : public ServiceController {
+public:
+    explicit DryRunServiceController(std::string launchd_domain = "gui/$UID");
+    [[nodiscard]] Status activate_v2(const HandoverOptions& opts,
+                                     std::vector<std::string>& actions_out) override;
+    [[nodiscard]] Status restore_v1(const HandoverOptions& opts,
+                                    std::vector<std::string>& actions_out) override;
+    std::size_t activate_calls() const noexcept { return activate_calls_; }
+    std::size_t restore_calls() const noexcept { return restore_calls_; }
+
+private:
+    std::string launchd_domain_;
+    std::size_t activate_calls_ = 0;
+    std::size_t restore_calls_ = 0;
+};
+
+class PosixSubprocessServiceController final : public ServiceController {
+public:
+    struct Config {
+        std::string launchctl_executable = "/bin/launchctl";
+        std::string systemctl_executable;
+        std::string launchd_domain;
+    };
+    PosixSubprocessServiceController();
+    explicit PosixSubprocessServiceController(Config cfg);
+
+    [[nodiscard]] Status activate_v2(const HandoverOptions& opts,
+                                     std::vector<std::string>& actions_out) override;
+    [[nodiscard]] Status restore_v1(const HandoverOptions& opts,
+                                    std::vector<std::string>& actions_out) override;
+
+private:
+    Config cfg_;
+};
+
 struct HandoverOptions {
     V1LoadPaths v1;
     std::string v2_root_dir;
@@ -124,6 +175,7 @@ struct HandoverOptions {
     CrashPoint crash_at = CrashPoint::None;
     bool v1_bootable_on_rollback = true;
     TraceBug trace_bug = TraceBug::None;
+    ServiceController* service_controller = nullptr;
 };
 
 class HandoverObserver {
@@ -134,14 +186,36 @@ public:
 
 using HealthProbeFn = std::function<bool(const std::string& v2_root_dir, std::string& failure_reason)>;
 
+// Non-destructive OS advisory file lock (flock on POSIX, LockFileEx on Windows) held across quiescence.
+class AdvisoryFileLock {
+public:
+    AdvisoryFileLock() = default;
+    AdvisoryFileLock(AdvisoryFileLock&& other) noexcept;
+    AdvisoryFileLock& operator=(AdvisoryFileLock&& other) noexcept;
+    AdvisoryFileLock(const AdvisoryFileLock&) = delete;
+    AdvisoryFileLock& operator=(const AdvisoryFileLock&) = delete;
+    ~AdvisoryFileLock();
+
+    [[nodiscard]] static Status try_acquire_exclusive(const std::string& path, AdvisoryFileLock& out);
+    bool held() const noexcept { return handle_ != -1; }
+    const std::string& path() const noexcept { return path_; }
+    void release() noexcept;
+
+private:
+    std::intptr_t handle_ = -1;
+    std::string path_;
+};
+
 class HandoverEngine {
 public:
     explicit HandoverEngine(HandoverObserver* observer = nullptr);
+    ~HandoverEngine();
 
     // Non-destructive dry-run verifier in MemFs: zero files created or modified on disk.
     [[nodiscard]] HandoverReport dry_run(const HandoverOptions& opts);
 
-    // Atomic 2-phase v1 -> v2 cutover + L7 health gate + automatic fail-safe rollback.
+    // Atomic 2-phase v1 -> v2 cutover + L7 health & store-equivalence gate + post-probe
+    // v1_byte_identical check BEFORE live unit swap + automatic fail-safe rollback.
     [[nodiscard]] HandoverReport execute_cutover(const HandoverOptions& opts,
                                                  const HealthProbeFn& health_probe);
 
@@ -167,6 +241,8 @@ public:
     int v1_baseline_hash() const noexcept { return v1_baseline_hash_; }
     bool v1_quiesced() const noexcept { return v1_quiesced_; }
     bool v1_bootable() const noexcept { return v1_bootable_; }
+    bool v1_concurrent_dirty() const noexcept { return v1_concurrent_dirty_; }
+    bool has_os_quiesce_locks() const noexcept { return !quiesce_locks_.empty(); }
     bool a2_committed() const noexcept { return a2_committed_; }
     const std::string& l3_last_good() const noexcept { return l3_last_good_; }
     const std::string& l3_probation() const noexcept { return l3_probation_; }
@@ -179,9 +255,13 @@ public:
 
 private:
     void emit(std::string_view op, std::string_view domain = {});
+    [[nodiscard]] Status acquire_quiesce_locks(const V1LoadPaths& paths);
+    void release_quiesce_locks() noexcept;
     [[nodiscard]] Status perform_rollback_internal(const HandoverOptions& opts,
                                                    const V1World* world,
                                                    bool from_health_fail,
+                                                   bool force_unit_restore,
+                                                   bool v1_tree_known_dirty,
                                                    std::string_view reason,
                                                    std::vector<std::string>& service_actions,
                                                    std::string& rescue_banner_out);
@@ -195,6 +275,7 @@ private:
     int v1_baseline_hash_ = 0;
     bool v1_quiesced_ = false;
     bool v1_bootable_ = true;
+    bool v1_concurrent_dirty_ = false;
     std::set<std::string> imported_;
     bool a2_committed_ = false;
     std::string l3_last_good_ = "v1";
@@ -206,6 +287,7 @@ private:
     std::uint64_t v2_live_writes_ = 0;
     std::uint64_t attempts_ = 0;
     V1ChecksumManifest captured_manifest_;
+    std::vector<AdvisoryFileLock> quiesce_locks_;
 };
 
 } // namespace nexus::app::migration

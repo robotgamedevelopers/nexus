@@ -82,6 +82,18 @@ struct V1LoadPaths {
                                         const V1Registry* known_registry,
                                         const V1ChecksumManifest& expected);
 
+[[nodiscard]] Status stat_v1_regular_nofollow(const std::string& path,
+                                              bool& exists,
+                                              std::uint64_t& size_out,
+                                              std::int64_t& mtime_ns_out,
+                                              std::uint64_t& ino_out,
+                                              std::string& sha256_hex_out);
+
+[[nodiscard]] Status check_v1_flock_not_busy(const std::string& lock_target);
+
 [[nodiscard]] Status load_v1_world(const V1LoadPaths& paths, V1World& out);
+[[nodiscard]] Status load_v1_world_quiesced(const V1LoadPaths& paths,
+                                            V1World& out,
+                                            bool quiesce_locks_held);
 
 } // namespace nexus::app::migration

@@ -22,6 +22,7 @@ enum class StatusCode : std::uint8_t {
     Refused = 3,
     IoError = 4,
     HealthFailed = 5,
+    ConcurrentV1Mutation = 6,
 };
 
 const char* status_code_name(StatusCode code) noexcept;
@@ -49,6 +50,9 @@ struct [[nodiscard]] Status {
     static Status HealthFailed(std::string msg, std::string fix_hint = {}) {
         return {StatusCode::HealthFailed, std::move(msg), std::move(fix_hint)};
     }
+    static Status ConcurrentV1Mutation(std::string msg, std::string fix_hint = {}) {
+        return {StatusCode::ConcurrentV1Mutation, std::move(msg), std::move(fix_hint)};
+    }
 };
 
 enum class HostKind : std::uint8_t {
@@ -60,10 +64,13 @@ struct V1FileDigest {
     std::string scope;      // "server", "client", "ai_home", "ai_memory", "ai_cairn", "service"
     std::string rel_path;
     std::uint64_t size = 0;
+    std::int64_t mtime_ns = 0;
+    std::uint64_t ino = 0;
     std::string sha256_hex;
 
     bool operator==(const V1FileDigest& o) const {
-        return scope == o.scope && rel_path == o.rel_path && size == o.size && sha256_hex == o.sha256_hex;
+        return scope == o.scope && rel_path == o.rel_path && size == o.size &&
+               mtime_ns == o.mtime_ns && ino == o.ino && sha256_hex == o.sha256_hex;
     }
     bool operator!=(const V1FileDigest& o) const { return !(*this == o); }
 };
@@ -505,10 +512,14 @@ struct V1ServiceUnits {
     std::string server_unit_path;
     std::string server_unit_bytes;
     std::string server_unit_sha256;
+    std::int64_t server_unit_mtime_ns = 0;
+    std::uint64_t server_unit_ino = 0;
     bool macos_client_plist_present = false;
     std::string macos_client_plist_path;
     std::string macos_client_plist_bytes;
     std::string macos_client_plist_sha256;
+    std::int64_t macos_client_plist_mtime_ns = 0;
+    std::uint64_t macos_client_plist_ino = 0;
 };
 
 struct V1World {
