@@ -738,8 +738,19 @@ bool grok_version_audited(std::string_view version_output) {
     return t == kGrokAuditedVersion || t == (std::string(kGrokAuditedVersion) + " [stable]");
 }
 
+unsigned clamp_max_subagents(unsigned n) {
+    if (n == 0) return kDefaultMaxSubagents;
+    return n > kMostMaxSubagents ? kMostMaxSubagents : n;
+}
+
+unsigned muse_execution_capacity(unsigned max_subagents) {
+    const unsigned cap = clamp_max_subagents(max_subagents) + 1u;
+    return cap > kMuseMostCapacity ? kMuseMostCapacity : cap;
+}
+
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
-                                                std::string_view effort, bool with_project_tools) {
+                                                std::string_view effort, bool with_project_tools,
+                                                unsigned max_subagents) {
     std::vector<std::string> out = {
         "-c", "forced_login_method=\"chatgpt\"",
         "-c", "cli_auth_credentials_store=\"file\"",
@@ -766,6 +777,8 @@ std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::st
         out.push_back("-c");
         out.push_back("features.multi_agent=true");
     }
+    out.push_back("-c");
+    out.push_back("agents.max_concurrent_threads_per_session=" + std::to_string(clamp_max_subagents(max_subagents)));
     if (!model.empty()) {
         out.push_back("-c");
         out.push_back("model=" + JsonValue(std::string(model)).dump());
@@ -1305,6 +1318,10 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                 out.argv = std::move(inner);
                 return Status::ok();
             }
+            if (!opts.login) {
+                out.env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] =
+                    std::to_string(clamp_max_subagents(opts.max_subagents));
+            }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }
         case Harness::Codex: {
@@ -1315,7 +1332,8 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                 return Status::ok();
             }
             inner = {opts.binary, "app-server", "--stdio"};
-            const auto ov = codex_config_overrides(opts.wall, opts.model, opts.effort, opts.include_project_tools);
+            const auto ov = codex_config_overrides(opts.wall, opts.model, opts.effort, opts.include_project_tools,
+                                                   opts.max_subagents);
             inner.insert(inner.end(), ov.begin(), ov.end());
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }
@@ -1377,6 +1395,7 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
                 const std::string profile = opts.account_home + "/" +
                                             (opts.include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md");
                 inner = {opts.binary, "agent", "--no-leader", "--agent-profile", profile, "stdio"};
+                out.env["GROK_MAX_CONCURRENT_SUBAGENTS"] = std::to_string(clamp_max_subagents(opts.max_subagents));
             }
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }
@@ -1405,6 +1424,8 @@ Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& ou
             inner.push_back("-c"); inner.push_back("local_session_messaging.enabled=false");
             inner.push_back("-c"); inner.push_back("feature_config.enabled=false");
             inner.push_back("-c"); inner.push_back("telemetry.enabled=false");
+            inner.push_back("-c");
+            inner.push_back("agents.execution_capacity=" + std::to_string(muse_execution_capacity(opts.max_subagents)));
             return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
         }
         case Harness::Mock: {

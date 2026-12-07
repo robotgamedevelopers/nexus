@@ -71,6 +71,16 @@ struct CodexGoalTracker {
 // Formats a permission refusal log line when Grok/MCP rejects an unserved tool (never leaking args).
 std::optional<std::string> format_grok_permission_refusal(const JsonValue& params, const JsonValue& outcome);
 
+// Parent model/effort, catalog defaults, and Antigravity transcript brain root for sub-agent run resolution.
+struct AgentParentContext {
+    std::string model;
+    std::string effort;
+    std::vector<std::string> offered_models;
+    std::map<std::string, std::vector<std::string>> model_efforts;
+    std::map<std::string, std::string> default_efforts;
+    std::string brain_dir;
+};
+
 // Unified native harness adapter translating outgoing commands and incoming JSON lines for all 5 CLIs + Mock.
 class HarnessAdapter {
 public:
@@ -132,35 +142,71 @@ public:
     std::string active_mcp_title() const;
     void clear_mcp_calls() { active_mcp_calls_.clear(); }
 
+    void set_agent_parent_context(AgentParentContext ctx);
+    void set_parent_model_effort(std::string model, std::string effort);
+    void apply_catalog_for_agents(const HarnessCatalog& cat);
+    void park_antigravity_turn(std::vector<proto::DriverMessage>* events_out = nullptr);
+
     std::string vendor_session_id() const { return vendor_sid_; }
+    std::string effective_parent_model() const;
+    std::string effective_parent_effort() const;
     std::size_t active_child_count() const { return active_children_.size(); }
     std::vector<std::string> active_child_labels() const;
+    std::vector<std::pair<std::string, std::string>> active_child_runs() const;
 
 private:
     struct AgyManageOp {
         std::string action;
         std::vector<std::string> conversation_ids;
     };
+    struct AgyInvokeMeta {
+        std::string role;
+        std::string model;
+        std::string type_name;
+    };
 
     proto::ChildAgents make_child_agents_msg(bool wake_required = false) const;
-    void record_child_start(const std::string& id, std::string_view label);
+    void record_child_start(const std::string& id, std::string_view label,
+                            std::string_view model = {}, std::string_view effort = {});
     bool record_child_end(const std::string& id);
     void clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out);
     void emit_codex_image(const JsonValue& item, std::uint64_t active_turn,
                           std::vector<proto::DriverMessage>& events_out);
 
+    std::string default_effort_for_model(std::string_view model) const;
+    std::string muse_default_effort(std::string_view model) const;
+    std::string agy_tier_model(std::string_view spec) const;
+    std::string agy_tier_effort(std::string_view model, std::string_view spec) const;
+    std::pair<std::string, std::string> resolve_agy_spawn(std::string_view req_model,
+                                                          std::string_view type_name) const;
+    bool refresh_agy_transcript_run(const std::string& cid);
+    void apply_acp_config_options(const JsonValue& configs_arr);
+    std::pair<std::string, std::string> resolve_muse_run(
+        const JsonValue& item, const std::pair<std::string, std::string>& prev) const;
+
     Harness harness_;
     std::string vendor_sid_;
     std::map<std::string, std::string> active_children_; // call/session id -> sanitized label
+    std::map<std::string, std::pair<std::string, std::string>> child_runs_; // id -> {model, effort}
     std::vector<std::string> child_order_;
-    std::map<std::string, std::string> agy_invoked_;     // invoke_subagent toolCallId -> Role
+    std::map<std::string, AgyInvokeMeta> agy_invoked_;   // invoke_subagent toolCallId -> {Role, Model, TypeName}
     std::map<std::string, std::string> agy_roles_;       // subagent cid -> Role (running or idle)
+    std::map<std::string, std::pair<std::string, std::string>> agy_models_; // subagent cid -> {model, effort}
+    std::set<std::string> agy_verified_;                 // subagent cids confirmed from transcript or list
     std::set<std::string> agy_spawned_ids_;              // running subagent cids (or toolCallId fallback)
     std::map<std::string, AgyManageOp> agy_managing_;    // manage_subagents toolCallId -> op
     std::map<std::string, std::string> agy_messaged_;    // send_message toolCallId -> Recipient cid
     std::map<std::string, std::string> conv_to_invoke_;  // subagent ConversationId -> invoke toolCallId
     std::map<std::string, std::string> invoke_to_conv_;  // invoke toolCallId -> subagent ConversationId
     std::set<std::string> killed_conv_ids_;              // deduplicated killed ConversationIds
+    std::string parent_model_;
+    std::string parent_effort_;
+    std::string session_model_;
+    std::string session_effort_;
+    std::vector<std::string> offered_models_;
+    std::map<std::string, std::vector<std::string>> model_efforts_;
+    std::map<std::string, std::string> default_efforts_;
+    std::string brain_dir_;
     std::map<std::string, std::string> active_mcp_calls_;
     bool in_text_block_ = false;
     bool turn_active_ = false;

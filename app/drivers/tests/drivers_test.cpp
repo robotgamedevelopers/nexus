@@ -150,13 +150,54 @@ void test_json_parser_and_protocol() {
 
     proto::DriverMessage dm;
     const std::string ca_line = proto::encode_driver_message(
-        proto::ChildAgents{2, {"child\nline1", std::string(600, 'x')}});
+        proto::ChildAgents{2, {"child\nline1", std::string(600, 'x')}, false, {}, {}});
     CHECK(proto::decode_driver_message(ca_line, dm).is_ok());
     const auto& ca = std::get<proto::ChildAgents>(dm);
     CHECK(ca.count == 2);
     CHECK(ca.labels.size() == 2);
     CHECK(ca.labels[0] == "child line1");
     CHECK(ca.labels[1].size() == proto::kMaxChildLabel);
+    CHECK(proto::kMaxChildLabels == 1024);
+    CHECK(proto::kMaxChildModel == 128);
+
+    // 1100 labels cap cleanly at 1024 while count remains 1100; 1024 x 120-byte labels/models/efforts fit kMaxLineBytes.
+    {
+        proto::ChildAgents many;
+        many.count = 1100;
+        many.labels.assign(1100, "w");
+        many.models.assign(1100, "gemini-4-hydrogen");
+        many.efforts.assign(1100, "high");
+        const std::string enc_many = proto::encode_driver_message(many);
+        proto::DriverMessage dec_many_dm;
+        CHECK(proto::decode_driver_message(enc_many, dec_many_dm).is_ok());
+        const auto& dec_many = std::get<proto::ChildAgents>(dec_many_dm);
+        CHECK(dec_many.count == 1100);
+        CHECK(dec_many.labels.size() == 1024);
+        CHECK(dec_many.models.size() == 1024);
+        CHECK(dec_many.efforts.size() == 1024);
+
+        proto::ChildAgents full;
+        full.count = 1024;
+        full.labels.assign(1024, std::string(120, 'w'));
+        full.models.assign(1024, "gemini-4-hydrogen");
+        full.efforts.assign(1024, "high");
+        const std::string enc_full = proto::encode_driver_message(full);
+        CHECK(enc_full.size() <= proto::kMaxLineBytes);
+        proto::DriverMessage dec_full_dm;
+        CHECK(proto::decode_driver_message(enc_full, dec_full_dm).is_ok());
+        const auto& dec_full = std::get<proto::ChildAgents>(dec_full_dm);
+        CHECK(dec_full.count == 1024 && dec_full.labels == full.labels &&
+              dec_full.models == full.models && dec_full.efforts == full.efforts);
+
+        // Bad model/effort with control char or > kMaxChildModel reads leniently as "".
+        proto::DriverMessage dec_bad;
+        CHECK(proto::decode_driver_message(
+            R"({"kind":"child-agents","count":2,"models":["gpt-5.5","bad\nmodel"],"efforts":["high","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]})",
+            dec_bad).is_ok());
+        const auto& cb = std::get<proto::ChildAgents>(dec_bad);
+        CHECK(cb.models.size() == 2 && cb.models[0] == "gpt-5.5" && cb.models[1].empty());
+        CHECK(cb.efforts.size() == 2 && cb.efforts[0] == "high" && cb.efforts[1].empty());
+    }
 
     proto::LineReader lr(32);
     std::vector<std::string> lines;
@@ -589,7 +630,7 @@ void test_one_turn_child_separation_and_ended_work_return() {
 
     // Explicit Done(Ok) confirms delivery and clears return_owed; background child stays non-turn.
     host2.enqueue_stdout_all(proto::encode_driver_message(
-        proto::ChildAgents{1, {"bg-subagent"}}));
+        proto::ChildAgents{1, {"bg-subagent"}, false, {}, {}}));
     {
         proto::Done dn;
         dn.turn = mgr2->session("42")->open_turn; dn.outcome = proto::Outcome::Ok;
@@ -1842,6 +1883,66 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(DriverSessionManager::open(*store, host, "g-leg", "/srv", mgr).is_ok());
         CHECK(mgr->session("s-legacy") != nullptr);
         CHECK(!mgr->session("s-legacy")->config.native_bus_sender);
+        CHECK(!SessionConfig{}.native_bus_sender);
+
+        // Fresh SessionConfig{} fails closed (no nexus_bus_send prompt), while explicit cfg.native_bus_sender = true enables it.
+        TempDir nbs_tmp("nbs-cfg");
+        const fs::path repo_dir = nbs_tmp.path / "ai-home";
+        const fs::path room_default = nbs_tmp.path / "room-default";
+        const fs::path room_enabled = nbs_tmp.path / "room-enabled";
+        fs::create_directories(repo_dir);
+        fs::create_directories(room_default);
+        fs::create_directories(room_enabled);
+#if !defined(_WIN32)
+        ::chmod(room_default.c_str(), 0700);
+        ::chmod(room_enabled.c_str(), 0700);
+#endif
+        auto run_git_cmd = [&](const std::vector<std::string>& args) {
+            GitExecResult gres;
+            CHECK(run_git_direct(repo_dir.string(), args, gres).is_ok());
+            CHECK(gres.exit_status == 0);
+        };
+        run_git_cmd({"init"});
+        run_git_cmd({"config", "user.name", "Test"});
+        run_git_cmd({"config", "user.email", "test@example.com"});
+        write_text_file(repo_dir / "README.md", "Committed README.\n");
+        run_git_cmd({"add", "README.md"});
+        run_git_cmd({"commit", "-m", "init"});
+
+        CommittedInstructionsRequest ireq;
+        ireq.ai_name = "emma";
+        ireq.harness = "antigravity";
+        ireq.model = "gemini";
+        ireq.pronouns = "she/her";
+        ireq.home_repo_dir = repo_dir.string();
+        ireq.prefix = "Standing prefix.";
+        ireq.files = {"README.md"};
+
+        SessionConfig cfg_closed;
+        cfg_closed.session_id = "s-closed";
+        cfg_closed.ai_name = "emma";
+        cfg_closed.harness = Harness::Antigravity;
+        cfg_closed.binary = "/bin/agy";
+        cfg_closed.account_home = room_default.string();
+        cfg_closed.project_dir = nbs_tmp.path.string();
+        CHECK(!cfg_closed.native_bus_sender);
+        CHECK(mgr->create_or_update_session(cfg_closed).is_ok());
+        CHECK(mgr->load_instructions_and_room("s-closed", ireq).is_ok());
+        const std::string worker_closed = read_text_file(room_default / "room/.agents/agents/nexus-worker/agent.md");
+        CHECK(worker_closed.find("Use nexus_bus_send") == std::string::npos);
+
+        SessionConfig cfg_open;
+        cfg_open.session_id = "s-open";
+        cfg_open.ai_name = "emma";
+        cfg_open.harness = Harness::Antigravity;
+        cfg_open.binary = "/bin/agy";
+        cfg_open.account_home = room_enabled.string();
+        cfg_open.project_dir = nbs_tmp.path.string();
+        cfg_open.native_bus_sender = true;
+        CHECK(mgr->create_or_update_session(cfg_open).is_ok());
+        CHECK(mgr->load_instructions_and_room("s-open", ireq).is_ok());
+        const std::string worker_open = read_text_file(room_enabled / "room/.agents/agents/nexus-worker/agent.md");
+        CHECK(worker_open.find("Use nexus_bus_send") != std::string::npos);
     }
 
     // 2. Inline #2 + #3 + v1.0.38 (5f22e58f): mid-turn progress clears OutOfCredits immediately,
@@ -1896,21 +1997,21 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(!mgr->session("s1")->credits.out());
 
         // Spawn child (count=1), close turn, then send ChildAgents{0, {}, false} (unrequired wake) -> wake_pending stays false!
-        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{1, {"w1"}, false}));
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{1, {"w1"}, false, {}, {}}));
         host.enqueue_stdout_all(proto::encode_driver_message(proto::Done{t2, proto::Outcome::Ok, {}, {}}));
         CHECK(mgr->poll_session("s1", 0, 7200).is_ok());
         CHECK(mgr->session("s1")->open_turn == 0 && mgr->session("s1")->child_count == 1);
         CHECK(!mgr->session("s1")->wake_pending);
 
-        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{0, {}, false}));
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{0, {}, false, {}, {}}));
         CHECK(mgr->poll_session("s1", 0, 7300).is_ok());
         CHECK(mgr->session("s1")->child_count == 0);
         CHECK(!mgr->session("s1")->wake_pending);
 
         // Now spawn child and finish with wake_required = true -> wake_pending becomes true!
-        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{1, {"w2"}, false}));
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{1, {"w2"}, false, {}, {}}));
         CHECK(mgr->poll_session("s1", 0, 7400).is_ok());
-        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{0, {}, true}));
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::ChildAgents{0, {}, true, {}, {}}));
         CHECK(mgr->poll_session("s1", 0, 7500).is_ok());
         CHECK(mgr->session("s1")->wake_pending);
     }
@@ -2077,6 +2178,393 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
     std::printf("  PASS test_v1_0_38_to_42_ports_and_slice2_inline_fixes\n");
 }
 
+void test_v1_0_44_max_subagents_child_models_and_swap_credits() {
+    // 1. d25197c2: raise default per-session max_subagents from 32 to 1024, clamping Muse to 64 slots.
+    {
+        CHECK(kDefaultMaxSubagents == 1024);
+        CHECK(kMostMaxSubagents == 1024);
+        CHECK(kMuseMostCapacity == 64);
+        CHECK(SessionConfig{}.max_subagents == 1024);
+        CHECK(muse_execution_capacity(1024) == 64);
+        CHECK(muse_execution_capacity(63) == 64);
+        CHECK(muse_execution_capacity(32) == 33);
+        CHECK(muse_execution_capacity(7) == 8);
+
+        auto has_arg = [](const std::vector<std::string>& argv, std::string_view needle) {
+            return std::find(argv.begin(), argv.end(), needle) != argv.end();
+        };
+
+        HarnessLaunchOptions claude_opts;
+        claude_opts.harness = Harness::Claude;
+        claude_opts.binary = "/usr/bin/claude";
+        claude_opts.account_home = "/srv/claude";
+        HarnessLaunchSpec claude_spec;
+        CHECK(build_launch_spec(claude_opts, claude_spec).is_ok());
+        CHECK(claude_spec.env.at("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS") == "1024");
+        claude_opts.max_subagents = 5;
+        CHECK(build_launch_spec(claude_opts, claude_spec).is_ok());
+        CHECK(claude_spec.env.at("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS") == "5");
+
+        HarnessLaunchOptions codex_opts;
+        codex_opts.harness = Harness::Codex;
+        codex_opts.binary = "/usr/bin/codex";
+        codex_opts.account_home = "/srv/codex";
+        HarnessLaunchSpec codex_spec;
+        CHECK(build_launch_spec(codex_opts, codex_spec).is_ok());
+        CHECK(has_arg(codex_spec.argv, "agents.max_concurrent_threads_per_session=1024"));
+        codex_opts.max_subagents = 32;
+        CHECK(build_launch_spec(codex_opts, codex_spec).is_ok());
+        CHECK(has_arg(codex_spec.argv, "agents.max_concurrent_threads_per_session=32"));
+
+        HarnessLaunchOptions grok_opts;
+        grok_opts.harness = Harness::Grok;
+        grok_opts.binary = "/usr/bin/grok";
+        grok_opts.account_home = "/srv/grok";
+        HarnessLaunchSpec grok_spec;
+        CHECK(build_launch_spec(grok_opts, grok_spec).is_ok());
+        CHECK(grok_spec.env.at("GROK_MAX_CONCURRENT_SUBAGENTS") == "1024");
+        grok_opts.max_subagents = 1;
+        CHECK(build_launch_spec(grok_opts, grok_spec).is_ok());
+        CHECK(grok_spec.env.at("GROK_MAX_CONCURRENT_SUBAGENTS") == "1");
+
+        HarnessLaunchOptions muse_opts;
+        muse_opts.harness = Harness::Muse;
+        muse_opts.binary = "/usr/bin/muse";
+        muse_opts.account_home = "/srv/muse";
+        HarnessLaunchSpec muse_spec;
+        CHECK(build_launch_spec(muse_opts, muse_spec).is_ok());
+        CHECK(has_arg(muse_spec.argv, "agents.execution_capacity=64"));
+        muse_opts.max_subagents = 32;
+        CHECK(build_launch_spec(muse_opts, muse_spec).is_ok());
+        CHECK(has_arg(muse_spec.argv, "agents.execution_capacity=33"));
+        muse_opts.max_subagents = 7;
+        CHECK(build_launch_spec(muse_opts, muse_spec).is_ok());
+        CHECK(has_arg(muse_spec.argv, "agents.execution_capacity=8"));
+
+        HarnessLaunchOptions agy_opts;
+        agy_opts.harness = Harness::Antigravity;
+        agy_opts.binary = "/usr/bin/agy";
+        agy_opts.account_home = "/srv/agy";
+        HarnessLaunchSpec agy_spec;
+        CHECK(build_launch_spec(agy_opts, agy_spec).is_ok());
+        CHECK(agy_spec.env.find("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS") == agy_spec.env.end());
+        CHECK(agy_spec.env.find("GROK_MAX_CONCURRENT_SUBAGENTS") == agy_spec.env.end());
+        CHECK(!has_arg(agy_spec.argv, "agents.execution_capacity=64"));
+    }
+
+    // 2. 78d29433 + 3255fe7d: Muse catalog default_effort, subagent/reminderChild runs(), and preserved parent model across turns.
+    {
+        JsonValue muse_cat_doc;
+        CHECK(parse_json(
+            R"({"models":[{"modelId":"muse-wonder-1.0","isDefault":true,"defaultReasoningEffort":"high","variants":["medium","high"]},{"modelId":"muse-spark-1.3","defaultReasoningEffort":"medium","variants":["low","medium","high"]}]})",
+            muse_cat_doc).is_ok());
+        HarnessCatalog mcat;
+        CHECK(parse_muse_catalog(muse_cat_doc, 1000, mcat).is_ok());
+        CHECK(mcat.models.size() == 2);
+        CHECK(mcat.models[0].default_effort == "high");
+        CHECK(mcat.models[1].default_effort == "medium");
+
+        // Unknown role with no parent emits empty models/efforts vectors.
+        {
+            HarnessAdapter bare_muse(Harness::Muse);
+            std::vector<proto::DriverMessage> evs;
+            CHECK(bare_muse.feed_vendor_line(
+                R"({"jsonrpc":"2.0","method":"item/started","params":{"item":{"kind":"subagent","itemId":"x1","agentPath":"main/custom/1","status":"inProgress"}}})",
+                1, evs).is_ok());
+            CHECK(evs.size() == 1);
+            const auto& ca = std::get<proto::ChildAgents>(evs[0]);
+            CHECK(ca.count == 1 && ca.models.empty() && ca.efforts.empty());
+        }
+
+        HarnessAdapter muse(Harness::Muse);
+        std::vector<proto::DriverMessage> evs;
+        CHECK(muse.feed_vendor_line(
+            R"({"jsonrpc":"2.0","id":1,"result":{"session":{"id":"m-sid","modelId":"muse-wonder-1.0"}}})",
+            0, evs).is_ok());
+        muse.apply_catalog_for_agents(mcat);
+        CHECK(muse.effective_parent_model() == "muse-wonder-1.0");
+        CHECK(muse.effective_parent_effort() == "high");
+
+        CHECK(muse.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"item/started","params":{"item":{"kind":"subagent","itemId":"s1","agentPath":"main/general-purpose/1","role":"general-purpose","status":"inProgress","controlStatus":"running"}}})",
+            1, evs).is_ok());
+        CHECK(muse.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"item/started","params":{"item":{"kind":"subagent","itemId":"s2","agentPath":"main/spark/2","status":"inProgress","controlStatus":"accepted"}}})",
+            1, evs).is_ok());
+        CHECK(muse.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"item/started","params":{"item":{"kind":"subagent","itemId":"s3","agentPath":"main/general-purpose/3","role":"general-purpose","modelId":"muse-ember-1.0","reasoningEffort":"low","status":"inProgress","controlStatus":"running"}}})",
+            1, evs).is_ok());
+        CHECK(muse.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"item/started","params":{"item":{"kind":"reminderChild","itemId":"r1","agentPath":"main/custom/4","status":"inProgress"}}})",
+            1, evs).is_ok());
+        CHECK(muse.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"item/updated","params":{"item":{"kind":"subagent","itemId":"s2","agentPath":"main/spark/2","status":"inProgress","controlStatus":"resultReady"}}})",
+            1, evs).is_ok());
+        CHECK(!evs.empty());
+        const auto& ca = std::get<proto::ChildAgents>(evs.back());
+        CHECK(ca.count == 3);
+        CHECK((ca.labels == std::vector<std::string>{"main/general-purpose/1", "main/general-purpose/3", "main/custom/4"}));
+        CHECK((ca.models == std::vector<std::string>{"muse-spark-1.3", "muse-ember-1.0", "muse-wonder-1.0"}));
+        CHECK((ca.efforts == std::vector<std::string>{"medium", "low", "high"}));
+
+        // 3255fe7d: next turn with unset turn model preserves session default parent model!
+        muse.begin_turn_context(2, "next turn", false, false, 2000);
+        CHECK(muse.effective_parent_model() == "muse-wonder-1.0");
+        CHECK(muse.effective_parent_effort() == "high");
+        CHECK(muse.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"item/started","params":{"item":{"kind":"reminderChild","itemId":"r2","agentPath":"main/custom/5","status":"inProgress"}}})",
+            2, evs).is_ok());
+        CHECK(muse.active_child_runs().back() == std::make_pair(std::string("muse-wonder-1.0"), std::string("high")));
+
+        // 1050 active Muse children emit count=1050 with labels/models/efforts capped at 1024!
+        HarnessAdapter muse_1024(Harness::Muse);
+        muse_1024.set_parent_model_effort("muse-wonder-1.0", "high");
+        for (int i = 0; i < 1050; ++i) {
+            const std::string line =
+                "{\"jsonrpc\":\"2.0\",\"method\":\"item/started\",\"params\":{\"item\":{\"kind\":\"subagent\",\"itemId\":\"s" +
+                std::to_string(i) + "\",\"agentPath\":\"main/general-purpose/" + std::to_string(i) +
+                "\",\"role\":\"general-purpose\",\"status\":\"inProgress\",\"controlStatus\":\"running\"}}}";
+            CHECK(muse_1024.feed_vendor_line(line, 1, evs).is_ok());
+        }
+        CHECK(!evs.empty());
+        const auto& ca_big = std::get<proto::ChildAgents>(evs.back());
+        CHECK(ca_big.count == 1050);
+        CHECK(ca_big.labels.size() == 1024 && ca_big.models.size() == 1024 && ca_big.efforts.size() == 1024);
+        CHECK(ca_big.models[1023] == "muse-spark-1.3" && ca_big.efforts[1023] == "medium");
+    }
+
+    // 3. 78d29433 + 3255fe7d: ACP catalog default_effort, Antigravity tiers/transcript/list/send_message, and park().
+    {
+        JsonValue acp_doc;
+        CHECK(parse_json(
+            R"({"configOptions":[{"id":"model","category":"model","currentValue":"gemini-4-carbon","options":[{"value":"gemini-4-carbon"},{"value":"gemini-4-hydrogen"}]},{"id":"effort","category":"thought_level","currentValue":"high","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]})",
+            acp_doc).is_ok());
+        HarnessCatalog acat;
+        CHECK(parse_acp_catalog(Harness::Antigravity, acp_doc, 1000, acat).is_ok());
+        CHECK(acat.models.size() == 2);
+        CHECK(acat.models[0].id == "gemini-4-carbon" && acat.models[0].default_effort == "high");
+
+        TempDir btmp("agy-runs");
+        const fs::path brain_dir = btmp.path / "brain";
+        fs::create_directories(brain_dir);
+
+        HarnessAdapter agy(Harness::Antigravity);
+        AgentParentContext ctx;
+        ctx.model = "gemini-4-carbon";
+        ctx.effort = "high";
+        ctx.offered_models = {"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-pro-orchestrator"};
+        ctx.model_efforts = {
+            {"gemini-4-neon", {"low", "medium", "high", "xhigh"}},
+            {"gemini-4-carbon", {"low", "medium", "high"}},
+            {"gemini-4-hydrogen", {"low", "medium", "high", "xhigh"}},
+            {"gemini-pro-orchestrator", {}},
+        };
+        ctx.default_efforts = {
+            {"gemini-4-neon", "high"},
+            {"gemini-4-carbon", "high"},
+            {"gemini-4-hydrogen", "high"},
+        };
+        ctx.brain_dir = brain_dir.string();
+        agy.set_agent_parent_context(std::move(ctx));
+
+        std::vector<proto::DriverMessage> evs;
+        CHECK(agy.feed_vendor_line(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"root"}})", 1, evs).is_ok());
+
+        auto spawn_agy = [&](const std::string& call_id, const std::string& cid, const std::string& role,
+                             const std::string& model, const std::string& type_name) {
+            JsonValue::Object raw;
+            raw["Role"] = role;
+            raw["TypeName"] = type_name;
+            if (!model.empty()) raw["Model"] = model;
+            JsonValue::Object upd1, p1, req1;
+            upd1["sessionUpdate"] = "tool_call";
+            upd1["toolCallId"] = call_id;
+            upd1["name"] = "invoke_subagent";
+            upd1["rawInput"] = JsonValue(raw);
+            upd1["status"] = "in_progress";
+            p1["sessionId"] = "root";
+            p1["update"] = JsonValue(upd1);
+            req1["jsonrpc"] = "2.0";
+            req1["method"] = "session/update";
+            req1["params"] = JsonValue(p1);
+            CHECK(agy.feed_vendor_line(JsonValue(req1).dump(), 1, evs).is_ok());
+
+            JsonValue::Object out_obj;
+            out_obj["conversationId"] = cid;
+            JsonValue::Object upd2, p2, req2;
+            upd2["sessionUpdate"] = "tool_call_update";
+            upd2["toolCallId"] = call_id;
+            upd2["status"] = "completed";
+            upd2["rawOutput"] = JsonValue(out_obj).dump();
+            p2["sessionId"] = "root";
+            p2["update"] = JsonValue(upd2);
+            req2["jsonrpc"] = "2.0";
+            req2["method"] = "session/update";
+            req2["params"] = JsonValue(p2);
+            CHECK(agy.feed_vendor_line(JsonValue(req2).dump(), 1, evs).is_ok());
+        };
+
+        spawn_agy("c1", "cid-inherit", "Coordinator", "", "nexus-worker");
+        spawn_agy("c2", "cid-flash", "Solver", "flash", "nexus-worker");
+        spawn_agy("c3", "cid-lite", "Fast", "flash_lite", "nexus-worker");
+        spawn_agy("c4", "cid-pro", "Reviewer", "pro", "nexus-worker");
+        spawn_agy("c5", "cid-browser", "Web", "", "browser");
+        spawn_agy("c6", "cid-orch", "Planner", "gemini-pro-orchestrator", "nexus-worker");
+
+        CHECK(!evs.empty());
+        const auto& ca6 = std::get<proto::ChildAgents>(evs.back());
+        CHECK(ca6.count == 6);
+        CHECK((ca6.labels == std::vector<std::string>{"Coordinator", "Solver", "Fast", "Reviewer", "Web", "Planner"}));
+        CHECK((ca6.models == std::vector<std::string>{
+            "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-hydrogen",
+            "gemini-4-hydrogen", "gemini-4-hydrogen", "gemini-pro-orchestrator"}));
+        CHECK((ca6.efforts == std::vector<std::string>{"high", "high", "low", "xhigh", "high", ""}));
+
+        // Transcript confirmation refines cid-lite from transcript.jsonl once step 1 writes model.
+        const fs::path tdir = brain_dir / "cid-lite" / ".system_generated" / "logs";
+        fs::create_directories(tdir);
+        write_text_file(tdir / "transcript.jsonl",
+                        R"({"stepIndex":1,"type":"model","model":"gemini-4-hydrogen-tiered-medium"})" "\n");
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"usage_update","used":100,"size":1000}}})",
+            1, evs).is_ok());
+        CHECK(agy.active_child_runs()[2] == std::make_pair(std::string("gemini-4-hydrogen"), std::string("medium")));
+
+        // manage_subagents(list) marks cid-flash idle & adopts cid-adopted while preserving cid-flash's bound model/effort across parent switch.
+        agy.set_parent_model_effort("gemini-4-neon", "low");
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call","toolCallId":"m1","name":"manage_subagents","rawInput":{"Action":"list"},"status":"in_progress"}}})",
+            1, evs).is_ok());
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call_update","toolCallId":"m1","status":"completed","rawOutput":[{"conversationId":"cid-inherit","role":"Coordinator","state":"running"},{"conversationId":"cid-flash","role":"Solver","state":"idle"},{"conversationId":"cid-adopted","role":"Adopted","state":"running"}]}}})",
+            1, evs).is_ok());
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call","toolCallId":"s1","name":"send_message","rawInput":{"Recipient":"cid-flash","Message":"resume"},"status":"in_progress"}}})",
+            1, evs).is_ok());
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call_update","toolCallId":"s1","status":"completed"}}})",
+            1, evs).is_ok());
+        const auto& ca_res = std::get<proto::ChildAgents>(evs.back());
+        CHECK(ca_res.count == 3);
+        CHECK((ca_res.labels == std::vector<std::string>{"Coordinator", "Adopted", "Solver"}));
+        CHECK((ca_res.models == std::vector<std::string>{"gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"}));
+        CHECK((ca_res.efforts == std::vector<std::string>{"high", "low", "high"}));
+
+        // 3255fe7d: park_antigravity_turn clears active count to 0 while retaining Role, model, effort for send_message on turn 2!
+        agy.park_antigravity_turn(&evs);
+        CHECK(agy.active_child_count() == 0);
+        agy.begin_turn_context(3, "turn 2", false, false, 3000);
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call","toolCallId":"s2","name":"send_message","rawInput":{"Recipient":"cid-flash","Message":"next turn"},"status":"in_progress"}}})",
+            2, evs).is_ok());
+        CHECK(agy.feed_vendor_line(
+            R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root","update":{"sessionUpdate":"tool_call_update","toolCallId":"s2","status":"completed"}}})",
+            2, evs).is_ok());
+        const auto& ca_t2 = std::get<proto::ChildAgents>(evs.back());
+        CHECK(ca_t2.count == 1);
+        CHECK((ca_t2.labels == std::vector<std::string>{"Solver"}));
+        CHECK((ca_t2.models == std::vector<std::string>{"gemini-4-hydrogen"}));
+        CHECK((ca_t2.efforts == std::vector<std::string>{"high"}));
+    }
+
+    // 4. 3255fe7d + 453d6804: CreditsBook carried across open_for_swap / reattach_held_driver / post-/clear cold restarts,
+    //    and passive wakes behind OutOfCredits never show Busy.
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "swap-cred", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-swap", "/srv", mgr).is_ok());
+
+        SessionConfig cfg;
+        cfg.session_id = "s-cred";
+        cfg.ai_name = "emma";
+        cfg.harness = Harness::Mock;
+        cfg.account = "pro-acct";
+        cfg.binary = "/bin/mock";
+        cfg.max_subagents = 512;
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+        std::uint64_t t1 = 0;
+        CHECK(mgr->submit_prompt("s-cred", "work", &t1).is_ok());
+        {
+            proto::Error lim;
+            lim.turn = t1;
+            lim.code = proto::ErrorCode::UsageLimit;
+            lim.resets_at = 5000ULL;
+            host.enqueue_stdout_all(proto::encode_driver_message(lim));
+        }
+        CHECK(mgr->poll_session("s-cred", 0, 1000000ULL).is_ok());
+        CHECK(mgr->session("s-cred")->credits.out());
+        CHECK(mgr->session("s-cred")->wake_pending);
+        CHECK(CreditsBook::until(*store, "pro-acct", 1000ULL) == 5000ULL);
+        // 453d6804: passive wake_pending behind credits.out() must NEVER report Busy or Working; shown_activity is Idle!
+        CHECK(mgr->session_activity("s-cred", 1000000ULL) == SessionActivity::Down);
+        CHECK(mgr->shown_activity("s-cred", 1000000ULL) == SessionActivity::Idle);
+
+        // 4a. Unseeded snapshot in store (credits_out cleared, as from a sibling write or /clear) + empty handover map:
+        // open_for_swap carries CreditsBook entry across swap adopt!
+        const auto rec_opt = store->get(std::string(DriverSessionManager::kSessionKind), "s-cred");
+        CHECK(rec_opt.has_value());
+        JsonValue sdoc;
+        CHECK(parse_json(std::string(reinterpret_cast<const char*>(rec_opt->value.data()), rec_opt->value.size()), sdoc).is_ok());
+        auto* obj = const_cast<JsonValue::Object*>(sdoc.as_object());
+        CHECK(obj != nullptr);
+        (*obj)["credits_out"] = false;
+        (*obj)["credits_reset_at"] = JsonValue(std::uint64_t{0});
+        (*obj)["credits_account"] = "";
+        (*obj)["durable_live"] = false;
+        (*obj)["driver_down"] = false;
+        const std::string unseeded_dump = sdoc.dump();
+        CHECK(store->transact([&](st::Transaction& tx) {
+            return tx.put(std::string(DriverSessionManager::kSessionKind), "s-cred",
+                          st::Bytes(reinterpret_cast<const std::uint8_t*>(unseeded_dump.data()),
+                                    reinterpret_cast<const std::uint8_t*>(unseeded_dump.data()) + unseeded_dump.size()),
+                          st::SchemaVersion{1, 0, 1});
+        }).is_ok());
+
+        std::unique_ptr<DriverSessionManager> swapped;
+        CHECK(DriverSessionManager::open_for_swap(*store, host, "g-swap", "/srv", {}, swapped, {}, 1000000ULL).is_ok());
+        CHECK(swapped->session("s-cred")->credits.out());
+        CHECK(swapped->session("s-cred")->credits.reset_at() == 5000ULL);
+        CHECK(swapped->session("s-cred")->credits.out_account() == "pro-acct");
+        CHECK(swapped->session("s-cred")->config.max_subagents == 512);
+        CHECK(swapped->session_activity("s-cred", 1000000ULL) == SessionActivity::Down);
+        CHECK(swapped->shown_activity("s-cred", 1000000ULL) == SessionActivity::Idle);
+        CHECK(swapped->send_automated_wake("s-cred", "blocked-early", 1500000ULL).code() == st::Status::Code::Refused);
+
+        // 4b. Post-/clear cold restart via open() also restores CreditsBook entry!
+        CHECK(store->transact([&](st::Transaction& tx) {
+            return tx.put(std::string(DriverSessionManager::kSessionKind), "s-cred",
+                          st::Bytes(reinterpret_cast<const std::uint8_t*>(unseeded_dump.data()),
+                                    reinterpret_cast<const std::uint8_t*>(unseeded_dump.data()) + unseeded_dump.size()),
+                          st::SchemaVersion{1, 0, 1});
+        }).is_ok());
+        std::unique_ptr<DriverSessionManager> cold;
+        CHECK(DriverSessionManager::open(*store, host, "g-swap", "/srv", cold, {}, 1000000ULL).is_ok());
+        CHECK(cold->session("s-cred")->credits.out());
+        CHECK(cold->session("s-cred")->credits.reset_at() == 5000ULL);
+
+        // 4c. reattach_held_driver on an unseeded idle session restores CreditsBook entry as well!
+        CHECK(store->transact([&](st::Transaction& tx) {
+            return tx.put(std::string(DriverSessionManager::kSessionKind), "s-cred",
+                          st::Bytes(reinterpret_cast<const std::uint8_t*>(unseeded_dump.data()),
+                                    reinterpret_cast<const std::uint8_t*>(unseeded_dump.data()) + unseeded_dump.size()),
+                          st::SchemaVersion{1, 0, 1});
+        }).is_ok());
+        // Simulate reattach after opening with expired clock cleared or manual reattach:
+        std::unique_ptr<DriverSessionManager> reatt;
+        CHECK(DriverSessionManager::open(*store, host, "g-swap", "/srv", reatt, {}, 5001000ULL).is_ok());
+        CHECK(!reatt->session("s-cred")->credits.out()); // expired at 5001s
+        CHECK(reatt->reattach_held_driver("s-cred", HandoverProcessState{4242, 0, 1, 2}, 1000000ULL).is_ok());
+        CHECK(reatt->session("s-cred")->credits.out());
+        CHECK(reatt->session("s-cred")->credits.reset_at() == 5000ULL);
+    }
+
+    std::printf("  PASS test_v1_0_44_max_subagents_child_models_and_swap_credits\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2108,6 +2596,7 @@ int main(int argc, char** argv) {
         test_r251_antigravity_agents_manage_subagents_kill_and_kill_all();
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
         test_v1_0_38_to_42_ports_and_slice2_inline_fixes();
+        test_v1_0_44_max_subagents_child_models_and_swap_credits();
     }
     if (run_func) {
         std::printf("Running app_drivers functional tests:\n");
