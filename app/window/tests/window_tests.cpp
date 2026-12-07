@@ -1151,6 +1151,222 @@ void test_r245_knight_rider_half_width_cap_and_grey_overflow_popup() {
 
 }  // namespace
 
+
+void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selection() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 1000.0f, 780.0f);
+
+    TabState t1;
+    t1.tab_id = 1;
+    t1.session_id = 101;
+    t1.group = TabGroup::Ai;
+    t1.title = "Emma";
+    CHECK(shell.open_tab(t1).is_ok());
+
+    TabState t2;
+    t2.tab_id = 2;
+    t2.session_id = 202;
+    t2.group = TabGroup::Ai;
+    t2.title = "Stella";
+    CHECK(shell.open_tab(t2).is_ok());
+    CHECK(shell.select_tab(1, 1.0).is_ok());
+
+    DraftState& d1 = shell.draft_for_session(101);
+    d1.text = "Hello selected prompt draft";
+    d1.selection_anchor = 6;
+    d1.caret = 14; // "selected" highlighted
+
+    DraftState& d2 = shell.draft_for_session(202);
+    d2.text = "Stella draft";
+    d2.selection_anchor = 0;
+    d2.caret = 6;
+
+    auto make_tree = [](bool modal_open = false, bool select_popup_open = false) {
+        WidgetTree tree;
+        WidgetNode root_n;
+        root_n.kind = WidgetKind::Column;
+        const std::uint32_t root_id = tree.add_node(std::move(root_n));
+
+        WidgetNode sel;
+        sel.kind = WidgetKind::Select;
+        sel.label = "Model";
+        sel.focusable = true;
+        sel.interactive = true;
+        sel.menu_popup_open = select_popup_open;
+        sel.style.fixed_h = 32.0f;
+        (void)tree.add_node(std::move(sel), root_id);
+
+        WidgetNode comp;
+        comp.kind = WidgetKind::Composer;
+        comp.action_id = "prompt_send";
+        comp.focusable = true;
+        comp.interactive = true;
+        comp.style.fixed_h = 56.0f;
+        const std::uint32_t comp_id = tree.add_node(std::move(comp), root_id);
+
+        WidgetNode modal;
+        modal.kind = WidgetKind::Modal;
+        modal.label = "Confirm";
+        modal.modal_open = modal_open;
+        modal.style.fixed_h = 120.0f;
+        (void)tree.add_node(std::move(modal), root_id);
+        return std::make_pair(std::move(tree), comp_id);
+    };
+
+    auto count_prompt_visuals = [](const RenderedFrame& rf, std::uint32_t comp_id) {
+        std::uint32_t carets = 0;
+        std::uint32_t selections = 0;
+        for (std::size_t i = 0; i < rf.cmd_count; ++i) {
+            if (rf.cmds[i].widget_id != comp_id) continue;
+            if (rf.cmds[i].kind == DrawCmdKind::PromptCaret) ++carets;
+            if (rf.cmds[i].kind == DrawCmdKind::PromptSelection) ++selections;
+        }
+        return std::make_pair(carets, selections);
+    };
+
+    auto [base_tree, comp_id] = make_tree(false, false);
+    shell.set_panel_tree(0, std::move(base_tree));
+    shell.renderer().set_prompt_widget_id(comp_id);
+    shell.renderer().set_focused_widget_id(comp_id);
+
+    // 1. Baseline: active tab with no menu/popup draws BOTH prompt caret AND prompt selection highlight!
+    {
+        const RenderedFrame rf = shell.render_active_frame(0);
+        const auto [carets, selections] = count_prompt_visuals(rf, comp_id);
+        CHECK(!shell.is_prompt_suppressed());
+        CHECK(rf.focused_widget_id == comp_id);
+        CHECK(carets == 1);
+        CHECK(selections == 1);
+    }
+
+    // 2. Every tab menu kind (SessionMenu, AccountMenu, PhoneMenu, Picker, AccountServerDialog) suppresses BOTH
+    //    caret and selection highlight while open, blocks Enter activation on prompt, and restores both on dismissal!
+    const TabMenuKind menu_kinds[] = {
+        TabMenuKind::SessionMenu,
+        TabMenuKind::AccountMenu,
+        TabMenuKind::PhoneMenu,
+        TabMenuKind::Picker,
+        TabMenuKind::AccountServerDialog,
+    };
+    for (TabMenuKind mk : menu_kinds) {
+        CHECK(shell.open_tab_menu(1, mk).is_ok());
+        CHECK(shell.is_prompt_suppressed());
+        const RenderedFrame rf_open = shell.render_active_frame(1);
+        const auto [open_carets, open_sels] = count_prompt_visuals(rf_open, comp_id);
+        CHECK(rf_open.focused_widget_id != comp_id);
+        CHECK(open_carets == 0);
+        CHECK(open_sels == 0);
+
+        KeyEvent enter_ev;
+        enter_ev.key = KeyCode::Enter;
+        const UiAction blocked_enter = shell.key_press(enter_ev, 2.0);
+        CHECK(blocked_enter.action_id != "prompt_send");
+
+        // Escape dismisses menu and restores focus, caret, and exact selection range!
+        KeyEvent esc_ev;
+        esc_ev.key = KeyCode::Escape;
+        const UiAction dism = shell.key_press(esc_ev, 2.1);
+        CHECK(dism.kind == UiActionKind::DismissModal);
+        CHECK(!shell.is_prompt_suppressed());
+        const RenderedFrame rf_restored = shell.render_active_frame(2);
+        const auto [rest_carets, rest_sels] = count_prompt_visuals(rf_restored, comp_id);
+        CHECK(rf_restored.focused_widget_id == comp_id);
+        CHECK(rest_carets == 1);
+        CHECK(rest_sels == 1);
+        CHECK(shell.draft_for_session(101).text == "Hello selected prompt draft");
+        CHECK(shell.draft_for_session(101).selection_anchor == 6);
+        CHECK(shell.draft_for_session(101).caret == 14);
+    }
+
+    // 3. Per-tab isolation: menu open on inactive tab 2 MUST NOT suppress active tab 1's prompt!
+    CHECK(shell.open_tab_menu(2, TabMenuKind::SessionMenu).is_ok());
+    CHECK(!shell.is_prompt_suppressed());
+    {
+        const RenderedFrame rf_t1 = shell.render_active_frame(3);
+        const auto [c1, s1] = count_prompt_visuals(rf_t1, comp_id);
+        CHECK(c1 == 1 && s1 == 1);
+    }
+    // Switching to tab 2 suppresses tab 2's prompt until tab 2's menu closes!
+    CHECK(shell.select_tab(2, 3.0).is_ok());
+    CHECK(shell.is_prompt_suppressed());
+    {
+        const RenderedFrame rf_t2 = shell.render_active_frame(4);
+        const auto [c2, s2] = count_prompt_visuals(rf_t2, comp_id);
+        CHECK(c2 == 0 && s2 == 0);
+    }
+    shell.close_tab_menu(2);
+    {
+        const RenderedFrame rf_t2_ok = shell.render_active_frame(5);
+        const auto [c2_ok, s2_ok] = count_prompt_visuals(rf_t2_ok, comp_id);
+        CHECK(c2_ok == 1 && s2_ok == 1);
+    }
+    CHECK(shell.select_tab(1, 3.5).is_ok());
+
+    // 4. Secret dialog (`open_secret_prompt`) suppresses prompt caret + selection and restores both on cancel/submit!
+    CHECK(shell.open_secret_prompt(1, "emma", "default", "TEST_KEY").is_ok());
+    CHECK(shell.is_prompt_suppressed());
+    {
+        const RenderedFrame rf_sec = shell.render_active_frame(6);
+        const auto [cs, ss] = count_prompt_visuals(rf_sec, comp_id);
+        CHECK(cs == 0 && ss == 0);
+    }
+    (void)shell.cancel_secret_dialog(false);
+    {
+        const RenderedFrame rf_after_sec = shell.render_active_frame(7);
+        const auto [ca, sa] = count_prompt_visuals(rf_after_sec, comp_id);
+        CHECK(rf_after_sec.focused_widget_id == comp_id);
+        CHECK(ca == 1 && sa == 1);
+    }
+
+    // 5. Declarative WidgetKind::Modal (`modal_open = true`) and Select dropdown (`menu_popup_open = true`) also suppress!
+    {
+        auto [m_tree, m_comp] = make_tree(true, false);
+        shell.set_panel_tree(0, std::move(m_tree));
+        shell.renderer().set_prompt_widget_id(m_comp);
+        const RenderedFrame rf_mod = shell.render_active_frame(8);
+        const auto [cm, sm] = count_prompt_visuals(rf_mod, m_comp);
+        CHECK(cm == 0 && sm == 0);
+
+        KeyEvent esc_ev;
+        esc_ev.key = KeyCode::Escape;
+        CHECK(shell.key_press(esc_ev, 4.0).kind == UiActionKind::DismissModal);
+        const RenderedFrame rf_mod_closed = shell.render_active_frame(9);
+        const auto [cmc, smc] = count_prompt_visuals(rf_mod_closed, m_comp);
+        CHECK(cmc == 1 && smc == 1);
+    }
+    {
+        auto [s_tree, s_comp] = make_tree(false, true);
+        shell.set_panel_tree(0, std::move(s_tree));
+        shell.renderer().set_prompt_widget_id(s_comp);
+        const RenderedFrame rf_sel = shell.render_active_frame(10);
+        const auto [csel, ssel] = count_prompt_visuals(rf_sel, s_comp);
+        CHECK(csel == 0 && ssel == 0);
+    }
+}
+
+void test_r249_standalone_whitespace_reply_dropped_while_continued_preserved() {
+    SessionTranscript tx;
+
+    // 1. Standalone whitespace-only AI turn MUST be dropped completely (zero empty Ai entry).
+    tx.begin_ai_turn(1);
+    tx.append_streaming_ai(1, "   \n\t\r  ");
+    tx.finish_ai_turn(1);
+    CHECK(tx.committed_entries().empty());
+
+    // 2. Normal reply followed by mid-turn command cut + whitespace-only continuation MUST preserve the continuation spaces!
+    tx.begin_ai_turn(2);
+    tx.append_streaming_ai(2, "First part");
+    tx.append_command_notice("Notice in middle", true);
+    tx.append_streaming_ai(2, "   ");
+    tx.finish_ai_turn(2);
+
+    const auto& entries = tx.committed_entries();
+    CHECK(entries.size() == 3);
+    CHECK(entries[0].kind == TranscriptEntryKind::Ai && !entries[0].continues && entries[0].text == "First part");
+    CHECK(entries[1].kind == TranscriptEntryKind::Notice);
+    CHECK(entries[2].kind == TranscriptEntryKind::Ai && entries[2].continues && entries[2].text == "   ");
+}
+
 int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
@@ -1165,6 +1381,8 @@ int main() {
     test_r243_streaming_command_ordering();
     test_r244_antigravity_usage_reporting();
     test_r245_knight_rider_half_width_cap_and_grey_overflow_popup();
+    test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selection();
+    test_r249_standalone_whitespace_reply_dropped_while_continued_preserved();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }

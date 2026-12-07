@@ -121,8 +121,11 @@ struct QuotedImageRef {
 struct DraftState {
     std::string text;
     std::size_t caret = 0;
+    std::size_t selection_anchor = 0;
     std::vector<QuotedImageRef> quoted_images;
     std::vector<std::string> quoted_text_blocks;
+
+    bool has_selection() const noexcept { return selection_anchor != caret; }
 };
 
 struct CopiedImagePayload {
@@ -261,7 +264,7 @@ public:
     std::vector<TranscriptBlock> rendered_blocks() const;
 
 private:
-    void commit_shown_streaming_chunk();
+    void commit_shown_streaming_chunk(bool cut = false);
 
     std::uint64_t next_id_ = 1;
     std::uint64_t open_turn_id_ = 0;

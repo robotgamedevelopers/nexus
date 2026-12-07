@@ -19,6 +19,15 @@
 
 namespace nexus::app::window {
 
+enum class TabMenuKind : std::uint8_t {
+    None,
+    SessionMenu,
+    AccountMenu,
+    PhoneMenu,
+    Picker,
+    AccountServerDialog,
+};
+
 struct WindowHandoverState {
     bool lock_enabled = true;
     bool locked = true;
@@ -81,6 +90,13 @@ public:
 
     SecretDialogController& secret_dialog() noexcept { return secrets_; }
     const SecretDialogController& secret_dialog() const noexcept { return secrets_; }
+
+    // R248: Per-tab menus, pickers & popups suppress prompt caret/selection while open and restore on dismissal:
+    [[nodiscard]] Status open_tab_menu(std::uint64_t tab_id, TabMenuKind kind);
+    void close_tab_menu(std::uint64_t tab_id = 0) noexcept;
+    TabMenuKind tab_menu_for(std::uint64_t tab_id) const noexcept;
+    TabMenuKind active_tab_menu() const noexcept;
+    bool is_prompt_suppressed() const noexcept;
 
     // Lock gate:
     std::uint64_t request_unlock(double now_sec);
@@ -159,6 +175,9 @@ private:
 
     void refresh_secret_overlay();
     void restore_composer_focus();
+    void sync_active_draft_to_tree(WidgetTree& tree) const;
+
+    std::map<std::uint64_t, TabMenuKind> tab_menus_;
 
     WidgetTree live_tree_;
     WidgetTree overlay_tree_;

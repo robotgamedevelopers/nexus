@@ -50,6 +50,7 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.u64(kv.first);
         w.str(kv.second.text);
         w.u64(kv.second.caret);
+        w.u64(kv.second.selection_anchor);
         w.u32(static_cast<std::uint32_t>(kv.second.quoted_images.size()));
         for (const QuotedImageRef& img : kv.second.quoted_images) {
             w.str(img.path);
@@ -144,6 +145,7 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
         DraftState d;
         d.text = r.str();
         d.caret = static_cast<std::size_t>(r.u64());
+        d.selection_anchor = static_cast<std::size_t>(r.u64());
         const std::uint32_t qcnt = r.u32();
         if (!r.ok() || qcnt > 128) return Status::refused("window handover invalid quote count");
         for (std::uint32_t q = 0; q < qcnt; ++q) {
@@ -353,6 +355,71 @@ SecretResultNotice WindowShell::cancel_secret_dialog(bool refused) {
     return notice;
 }
 
+Status WindowShell::open_tab_menu(std::uint64_t tab_id, TabMenuKind kind) {
+    if (tabs_.find_tab(tab_id) == nullptr) {
+        return Status::not_found("unknown tab_id for tab menu");
+    }
+    if (kind == TabMenuKind::None) {
+        tab_menus_.erase(tab_id);
+        if (tab_id == tabs_.active_tab_id()) restore_composer_focus();
+        return Status::ok();
+    }
+    tab_menus_[tab_id] = kind;
+    if (tab_id == tabs_.active_tab_id()) {
+        renderer_.set_active_menu_open(true);
+    }
+    return Status::ok();
+}
+
+void WindowShell::close_tab_menu(std::uint64_t tab_id) noexcept {
+    const std::uint64_t target = (tab_id == 0) ? tabs_.active_tab_id() : tab_id;
+    tab_menus_.erase(target);
+    if (target == tabs_.active_tab_id()) {
+        renderer_.set_active_menu_open(false);
+        if (!secrets_.is_open()) {
+            restore_composer_focus();
+        }
+    }
+}
+
+TabMenuKind WindowShell::tab_menu_for(std::uint64_t tab_id) const noexcept {
+    const auto it = tab_menus_.find(tab_id);
+    return it == tab_menus_.end() ? TabMenuKind::None : it->second;
+}
+
+TabMenuKind WindowShell::active_tab_menu() const noexcept {
+    return tab_menu_for(tabs_.active_tab_id());
+}
+
+bool WindowShell::is_prompt_suppressed() const noexcept {
+    if (active_tab_menu() != TabMenuKind::None) return true;
+    if (secrets_.is_open() && (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id())) {
+        return true;
+    }
+    const WidgetTree& active_tree = (secrets_.is_open() && secrets_.card().tab_id == tabs_.active_tab_id())
+                                        ? overlay_tree_
+                                        : live_tree_;
+    return renderer_.has_open_menu_or_popup(active_tree);
+}
+
+void WindowShell::sync_active_draft_to_tree(WidgetTree& tree) const {
+    const TabState* active = tabs_.find_tab(tabs_.active_tab_id());
+    const std::uint64_t active_sid = (active != nullptr) ? active->session_id : 0;
+    auto& nodes = tree.nodes_mut();
+    for (WidgetNode& n : nodes) {
+        if (n.kind != WidgetKind::Composer) continue;
+        const std::uint64_t sid = (n.session_id != 0) ? n.session_id : active_sid;
+        if (sid == 0) continue;
+        const auto dit = drafts_.find(sid);
+        if (dit == drafts_.end()) continue;
+        if (n.text != dit->second.text) {
+            n.text = dit->second.text;
+        }
+        n.caret_offset = dit->second.caret;
+        n.selection_anchor = dit->second.selection_anchor;
+    }
+}
+
 Status WindowShell::select_tab(std::uint64_t tab_id, double now_sec) {
     Status s = tabs_.select_tab(tab_id);
     if (!s.is_ok()) return s;
@@ -457,7 +524,14 @@ ResponsiveMetrics WindowShell::responsive_metrics() const noexcept {
 
 RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step) {
     const ResponsiveMetrics m = responsive_metrics();
-    const WidgetTree& active_tree = secrets_.is_open() ? overlay_tree_ : live_tree_;
+    const bool secret_on_active = secrets_.is_open() &&
+                                  (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
+    WidgetTree& active_tree = secret_on_active ? overlay_tree_ : live_tree_;
+    sync_active_draft_to_tree(active_tree);
+    renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active);
+    if (secret_on_active) {
+        renderer_.set_active_modal_id(secret_modal_id_);
+    }
     return renderer_.render_frame(active_tree, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step);
 }
 
@@ -484,7 +558,9 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
         return UiAction{UiActionKind::BlockedWhileLocked, kInvalidNode, {}, 0};
     }
     (void)lock_.input(now_sec);
-    if (secrets_.is_open()) {
+    const bool secret_on_active = secrets_.is_open() &&
+                                  (secrets_.card().tab_id == 0 || secrets_.card().tab_id == tabs_.active_tab_id());
+    if (secret_on_active) {
         if (ev.key == KeyCode::Enter) {
             const SecretPromptOutcome res = submit_secret_dialog();
             return UiAction{res == SecretPromptOutcome::Stored ? UiActionKind::ActivateWidget : UiActionKind::None,
@@ -503,9 +579,24 @@ UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
             return UiAction{UiActionKind::None, secret_pill_id_, "ask_pill_backspace", 0};
         }
     }
+    if (active_tab_menu() != TabMenuKind::None) {
+        if (ev.key == KeyCode::Escape) {
+            close_tab_menu();
+            return UiAction{UiActionKind::DismissModal, kInvalidNode, "tab_menu_dismissed", 0};
+        }
+    }
     const ResponsiveMetrics m = responsive_metrics();
-    const WidgetTree& active_tree = secrets_.is_open() ? overlay_tree_ : live_tree_;
+    WidgetTree& active_tree = secret_on_active ? overlay_tree_ : live_tree_;
+    renderer_.set_active_menu_open(active_tab_menu() != TabMenuKind::None || secret_on_active);
     UiAction act = renderer_.route_key(ev, active_tree, lock_, m);
+    if (act.kind == UiActionKind::DismissModal) {
+        for (WidgetNode& n : active_tree.nodes_mut()) {
+            if ((n.kind == WidgetKind::Modal && n.modal_open) || n.menu_popup_open) {
+                n.modal_open = false;
+                n.menu_popup_open = false;
+            }
+        }
+    }
     if (act.kind == UiActionKind::ShortcutUndoCloseTab) {
         (void)undo_close_tab(now_sec);
     } else if (act.kind == UiActionKind::ShortcutCloseTab && tabs_.active_tab_id() != 0) {
