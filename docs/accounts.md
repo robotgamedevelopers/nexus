@@ -324,7 +324,9 @@ going back to an account shows its state at once with no new lookup, and an acco
 minutes. An account known to be out stops being so at its reset time: the bubble goes then, and the next switch to it
 looks it up again. While a lookup runs, and whenever nothing is known, the tab is ready: nexus never shows "Out of
 credits" on a guess. The bubble is always the current account's: a late answer for an account you have left draws
-nothing. It holds nothing back either: your prompt always goes, and an answer with no error removes the bubble.
+nothing. It holds nothing back either: your prompt always goes (hiding the bubble and pulsing the blue working cursor
+from the press while it tries), and a turn answered with no error or a lookup reading available clears the bubble and
+credit hold across every conversation using that account.
 
 The automatic switch at a usage limit (Auto) asks nothing: it uses what is already known, skips accounts known to be
 out, and with all of them out leaves the conversation out of credits and says so once in the server log, with the

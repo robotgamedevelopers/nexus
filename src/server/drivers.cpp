@@ -2121,6 +2121,36 @@ void Drivers::keepBook(const Slot& t) {
     }
 }
 
+bool Drivers::accountCreditsAvailable(const std::string& account, Millis now, bool* changed) {
+    if (account.empty()) return true;
+    bool bookChanged = false;
+    if (!options_.creditsBook.empty() && options_.wall) {
+        bookChanged = creditsBook_.expire(options_.wall() / 1000);
+        bookChanged = creditsBook_.back(account) || bookChanged;
+    }
+    for (auto& [sid, slot] : slots_) {
+        if (slot.booked == account) {
+            slot.booked.clear();
+            if (!options_.creditsBook.empty() && options_.wall) {
+                bookChanged = creditsBook_.back(account) || bookChanged;
+            }
+        }
+    }
+    if (bookChanged && !options_.creditsBook.empty()) {
+        if (saveCreditsBook(options_.creditsBook, creditsBook_)) creditsBookSaid_.clear();
+    }
+    for (auto& [sid, slot] : slots_) {
+        Output out = slot.sup.creditsAvailable(account, now);
+        const bool any = !out.effects.empty() || out.durable || !out.commands.empty() || out.taken != 0;
+        if (any) {
+            if (!run(sid, std::move(out), now, false, changed)) return false;
+        } else if (hub_ != nullptr && showOpen(sid, slot) && changed != nullptr) {
+            *changed = true;
+        }
+    }
+    return true;
+}
+
 std::map<std::string, std::string> Drivers::unreachable() const {
     std::map<std::string, std::string> out;
     for (const auto& [id, slot] : slots_) {
@@ -2864,6 +2894,7 @@ bool Drivers::serve(Millis now, bool* changed) {
     };
     std::vector<Report> reports;
     std::vector<sync::SessionId> modelLimits;   // a model limit just committed: the server may switch the model
+    std::set<std::string> answeredAccounts;
     // The drivers' trees, looked at every kJobRefreshMs while they run; the ended drivers' processes past their grace.
     if (now >= nextLook_ && alive()) {
         nextLook_ = now + kJobRefreshMs;
@@ -2901,7 +2932,10 @@ bool Drivers::serve(Millis now, bool* changed) {
             // below, which never moves a session to an account known to be out (sync/credit_checks.h).
             if (hub_->reportLimit(out.account, out.limitResetAt) && changed != nullptr) *changed = true;
         }
-        if (hub_ && out.answeredOn && hub_->reportAnswered(id, *out.answeredOn) && changed != nullptr) *changed = true;
+        if (hub_ && out.answeredOn) {
+            if (hub_->reportAnswered(id, *out.answeredOn) && changed != nullptr) *changed = true;
+            if (!out.answeredOn->empty()) answeredAccounts.insert(*out.answeredOn);
+        }
         if (hub_) {
             for (const auto& g : out.goals)
                 if (hub_->goalReported(id, g.state, g.text, g.cause) && changed != nullptr) *changed = true;
@@ -2933,6 +2967,9 @@ bool Drivers::serve(Millis now, bool* changed) {
         } else if (showOpen(id, t) && changed != nullptr) {
             *changed = true;    // text that only grew changes nothing durable: it shows as the open entry
         }
+    }
+    for (const std::string& account : answeredAccounts) {
+        if (!accountCreditsAvailable(account, now, changed)) return false;
     }
     // What the drivers said of their accounts, once every slot is served: the hub's sign-in state, and a session
     // whose account reached its usage limit moved to its AI's next signed-in account (a rotation changes the

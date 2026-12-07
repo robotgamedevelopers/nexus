@@ -1235,6 +1235,8 @@ void outOfCredits(Server& s, const std::string& dir, const std::string& fake) {
     setUpAccounts(s, dir, fake, std::string(kHello) + "send\nemit {\"kind\":\"text\",\"delta\":\"Thanks.\"}\n"
         "emit {\"kind\":\"text-end\"}\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\nsend\n" + limit + "send\n" + limit +
         "send\nemit {\"kind\":\"text\",\"delta\":\"Back at it.\"}\nemit {\"kind\":\"text-end\"}\n"
+        "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\nsend\n" + limit +
+        "send\nemit {\"kind\":\"text\",\"delta\":\"Recovered.\"}\nemit {\"kind\":\"text-end\"}\n"
         "emit {\"kind\":\"done\",\"outcome\":\"ok\"}\nhang\n");
     s.hub->reportSignedIn("a1", true);
     CHECK(s.hub->apply(s.action(sync::ActionKind::SetAccount, "a1")));
@@ -1268,6 +1270,50 @@ void outOfCredits(Server& s, const std::string& dir, const std::string& fake) {
     CHECK(s.activity() != sync::Activity::Down);
     CHECK(s.transcript().back() == "F Back at it.");
     writeState(s, "credits_back");
+    // Sibling session sharing the same account `a1`: when both sessions hit `a1`'s limit and one session answers,
+    // the sibling session clears `Out of credits` and lifts its credit hold in the same pass without needing its own
+    // prompt.
+    {
+        sync::Action create;
+        create.kind = sync::ActionKind::Create;
+        create.aiName = "ada";
+        CHECK(s.hub->apply(create));
+        sync::SessionId kSibling = 0;
+        for (const auto& sv : s.hub->state().sessions())
+            if (sv->id != kAda && sv->info.aiName == "ada") kSibling = sv->id;
+        CHECK(kSibling != 0);
+        sync::Action pinSibling;
+        pinSibling.kind = sync::ActionKind::SetAccount;
+        pinSibling.session = kSibling;
+        pinSibling.text = "a1";
+        CHECK(s.hub->apply(pinSibling));
+        const auto creditsOf = [&](sync::SessionId id) {
+            const sync::SessionView* v = s.hub->state().find(id);
+            return v != nullptr ? v->credits : sync::Credits{};
+        };
+        const auto siblingIdle = [&] {
+            const sync::SessionView* v = s.hub->state().find(kSibling);
+            return v != nullptr && v->activity == sync::Activity::Idle;
+        };
+        sync::Action sib1;
+        sib1.kind = sync::ActionKind::Send;
+        sib1.session = kSibling;
+        sib1.text = "sib hello";
+        CHECK(s.hub->apply(sib1));
+        CHECK(s.serveUntil([&] { return siblingIdle() && s.hub->state().find(kSibling)->entries.size() >= 2; }, 10));
+        sync::Action sib2;
+        sib2.kind = sync::ActionKind::Send;
+        sib2.session = kSibling;
+        sib2.text = "sib hits limit";
+        CHECK(s.hub->apply(sib2));
+        CHECK(s.serveUntil([&] { return siblingIdle() && creditsOf(kSibling).out; }, 10));
+        s.send("ada hits limit too");
+        CHECK(s.serveUntil([&] { return creditsOf(kAda).out && idle(s); }, 10));
+        CHECK(creditsOf(kSibling).out && creditsOf(kAda).out);
+        s.send("ada answers now");
+        CHECK(s.serveUntil([&] { return idle(s) && !creditsOf(kAda).out; }, 10));
+        CHECK(!creditsOf(kSibling).out);
+    }
     if (failures != 0) dump(s);
 }
 

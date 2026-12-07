@@ -163,21 +163,34 @@ TypeOK ==
     /\ model \in Models /\ pending \in BOOLEAN /\ modelOut \in Nat
     /\ waits \in BOOLEAN /\ due \in BOOLEAN
 
-\* The session shows the bubble: its own turn's limit (the supervisor's), or the answer about the account it watches.
-ShowsOut == credits = "out" \/ shownOn # "none"
+\* The session shows the bubble while no turn runs: its own turn's limit (the supervisor's), or the answer about the
+\* account it watches. While a turn runs (`open`), the bubble hides and the cursor pulses blue as it tries (the owner,
+\* 2026-12-06: TryingIsBlue; witness WCreditsTrying, "trying", is the earlier rule that kept the bubble up with no
+\* cursor while checking).
+ShowsOutWith(mode) ==
+    IF mode = "trying" THEN credits = "out" \/ shownOn # "none"
+    ELSE ~open /\ (credits = "out" \/ shownOn # "none")
+ShowsOut == ShowsOutWith("fixed")
 
-\* The look of the state cursor (sync::withCredits over cursorFrom, then cursorLook): while out, none at all, the check
-\* included; the bubble is the one status display (Glenn, 2026-11-30: "I don't need to see a red cursor when out of
-\* credits. No cursor is fine." and "red prompt is just a convenient way to signal ai is broken somehow"); otherwise
-\* as GreyCursor.tla draws it (busy pulses, an error is red, idle is grey). This model has no crash: a driver that is
-\* broken while out stays red (Supervisor::shownActivity), which supervisor_unit_credits_cursor checks. `c` is "out"
-\* whichever way the bubble shows.
-LookOf(c, o, e) ==
-    IF c = "out" THEN (IF ~o /\ e THEN "red" ELSE "none")
+\* The look of the state cursor (sync::withCredits over cursorFrom, then cursorLook): while a turn runs (`o`), the
+\* blue strip pulses ("pulse"); at rest while out, none at all, the bubble being the one status display (Glenn,
+\* 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is fine." and "red prompt is just a
+\* convenient way to signal ai is broken somehow"); otherwise as GreyCursor.tla draws it (an error is red, idle is
+\* grey). This model has no crash: a driver that is broken while out stays red (Supervisor::shownActivity), which
+\* supervisor_unit_credits_cursor checks.
+LookOfWith(mode, c, o, e) ==
+    IF mode = "trying"
+    THEN IF c = "out" THEN (IF ~o /\ e THEN "red" ELSE "none")
+         ELSE IF o THEN "pulse"
+         ELSE IF e THEN "red"
+         ELSE "grey"
     ELSE IF o THEN "pulse"
-    ELSE IF e THEN "red"
-    ELSE "grey"
-Look == LookOf(IF ShowsOut THEN "out" ELSE "have", open, errored)
+         ELSE IF e THEN "red"
+         ELSE IF c = "out" THEN "none"
+         ELSE "grey"
+LookOf(c, o, e) == LookOfWith("fixed", c, o, e)
+LookWith(mode) == LookOfWith(mode, IF ShowsOutWith(mode) THEN "out" ELSE "have", open, errored)
+Look == LookWith("fixed")
 
 \* Nothing of the credits: what the credits being back, a restart or a switch leaves.
 Cleared ==
@@ -466,13 +479,20 @@ ResultWith(a, mode) ==
         IF v = "unknown"
         THEN /\ shownOn' = IF mode = "unknownpaints" /\ watch = a THEN a ELSE shownOn
              /\ UNCHANGED <<known, kreset, fresh>>
+             /\ UNCHANGED supVars
         ELSE /\ Learn(a, v, r)
              /\ shownOn' = IF v = "have" THEN (IF shownOn = a THEN "none" ELSE shownOn)
                            ELSE IF mode = "blind" THEN shownOn
                            ELSE IF watch = a \/ mode = "stale" THEN a
                            ELSE shownOn
-    /\ Unwatch
-    /\ UNCHANGED supVars
+             /\ IF v = "have" /\ a = account /\ credits = "out" /\ mode # "blind"
+                THEN /\ credits' = "have" /\ held' = FALSE /\ bubbles' = 0 /\ reset' = "none" /\ given' = "none"
+                     /\ outOn' = "none" /\ blockedOn' = "none"
+                     /\ open' \in IF ~open /\ ~pending /\ ~waits THEN {FALSE, TRUE} ELSE {open}
+                     /\ due' \in IF open' /\ ~open THEN {due, FALSE} ELSE {due}
+                     /\ UNCHANGED <<errored, said, sent, account, waits>>
+                ELSE UNCHANGED supVars
+    /\ watch' = IF (open \/ open') /\ shownOn' = "none" THEN "none" ELSE watch
     /\ UNCHANGED modelVars
 
 \* The server restarts: what it held in memory is gone, the error with it, a stated wait, and all the hub knew, watched,
@@ -567,8 +587,11 @@ AccountNamed == (credits = "out" => outOn = account) /\ (credits = "have" => out
 \* Starting is held only by a limit of the session's own account, while out: never on an account switched to.
 BlockedOnlyByItsAccount == blockedOn \in {"none", account} /\ (blockedOn # "none" => credits = "out")
 
-\* While out, no cursor: the check and the wait after it alike; the bubble alone says it.
+\* At rest while out, no cursor: the bubble alone says it. While a turn runs (`open`), the bubble hides and the blue
+\* working strip pulses (TryingIsBlue).
 NoCursorWhileOut == ShowsOut /\ ~errored => Look = "none"
+TryingIsBlueWith(mode) == open => LookWith(mode) = "pulse" /\ ~ShowsOutWith(mode)
+TryingIsBlue == TryingIsBlueWith("fixed")
 
 \* Red is for a break (Glenn, 2026-11-30: "red prompt is just a convenient way to signal ai is broken somehow"): a
 \* turn that ended in an error besides the limit is red, out of credits or not.
@@ -593,7 +616,7 @@ WatchingTurnShows == open /\ watch # "none" => shownOn = watch
 \* It is drawn only from an "out" answer that stands: Unknown never shows the bubble, and a session on an account
 \* known to have credits is never shown out.
 ShownIsKnownOut == shownOn # "none" => known[shownOn] = "out"
-NeverOutWithCredits == known[account] = "have" => shownOn = "none"
+NeverOutWithCredits == known[account] = "have" => shownOn = "none" /\ credits = "have"
 
 \* No bubble for an account whose reset time has passed, and no "out" answer kept past it: it is used again only
 \* while its reset time is ahead.
@@ -637,9 +660,9 @@ WaitInstance == flying = {} /\ ~pending
 NoWait == ~waits /\ ~due
 
 \* Bounds for TLC: the counters stop where a broken mode has already shown itself.
-\* The hold ends only when its reset time comes, the check is answered, or the account changes: never by a restart
-\* (the credits book).
-HoldOutlivesRestart == [][held /\ ~held' => reset' = "past" \/ open \/ account' # account]_vars
+\* The hold ends only when its reset time comes, a turn runs, a lookup proves the account has credits, or the account
+\* changes: never by a restart (the credits book).
+HoldOutlivesRestart == [][held /\ ~held' => reset' = "past" \/ open \/ account' # account \/ known'[account] = "have"]_vars
 
 Bounded == bubbles <= 3 /\ said <= 3 /\ sent <= 3 /\ modelOut <= 3
 

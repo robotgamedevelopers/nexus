@@ -457,6 +457,7 @@ tlc_test(tlc_out_of_credits_witness_reset_lost WCreditsResetLost witnesses/WCred
 tlc_test(tlc_out_of_credits_witness_reset_unheld WCreditsResetUnheld witnesses/WCreditsResetUnheld.cfg invariant PROPERTY BrokenHeld)
 tlc_test(tlc_out_of_credits_witness_switch WCreditsSwitch witnesses/WCreditsSwitch.cfg invariant PROPERTY BrokenSwitch)
 tlc_test(tlc_out_of_credits_witness_blocked WCreditsBlocked witnesses/WCreditsBlocked.cfg invariant PROPERTY BrokenBlocked)
+tlc_test(tlc_out_of_credits_witness_trying WCreditsTrying witnesses/WCreditsTrying.cfg invariant PROPERTY BrokenTrying)
 # The hold across a restart (the credits book, Studio 2026-12-03): the server before it, which kept the credits in
 # memory only, so a restart ended the hold before its reset time (HoldOutlivesRestart).
 tlc_test(tlc_out_of_credits_witness_forget WCreditsForget witnesses/WCreditsForget.cfg action PROPERTY HoldOutlivesRestart)

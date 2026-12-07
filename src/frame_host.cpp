@@ -1923,7 +1923,7 @@ void FrameHost::wire() {
     view->serverCursor = [this](std::size_t id) { return sync::cursorOf(phase, heardMsAgo, mirror, id); };
     view->outOfCredits = [this](std::size_t id) -> std::optional<CreditsShown> {
         sync::Credits credits = mirror.credits(id);
-        if (!credits.out) return std::nullopt;
+        if (!sync::showsOutOfCredits(cursorShown(id), credits)) return std::nullopt;
         return CreditsShown{credits.resetAt, std::move(credits.account)};
     };
     view->compacting = [this](std::size_t id) { return mirror.compacting(id); };

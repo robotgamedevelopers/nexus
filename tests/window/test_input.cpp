@@ -6420,16 +6420,13 @@ void outOfCreditsBubbleShowsInHideMode() {
         // The bubble stands under the AI's last words.
         CHECK(h.bounds(h.findText(h.window(), first)).top >
               h.bounds(h.findText(h.window(), "Thanks.")).bottom);
-        // No cursor while out (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is
-        // fine."): neither idle (withCredits makes it None) nor while a turn checks; nothing breathes; the bubble stays
-        // one. A broken AI (Down) is still red.
+        // No cursor at rest while out (Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No
+        // cursor is fine."): idle (withCredits makes it None) draws none; a broken AI (Down) is still red.
         const auto none = rowsWith(CursorState::None);
-        CHECK(rowsWith(CursorState::CreditsCheck) == none);
         CHECK(rowsWith(CursorState::Down) == none + 1);
-        state = CursorState::CreditsCheck;
+        state = CursorState::None;
         h.frame();
         CHECK(!h.view.breathing && count(first) == 1);
-        state = CursorState::None;
         // No reset time: the first two lines, none made up.
         credits = CreditsShown{0, account};
         h.frame();
@@ -9289,11 +9286,11 @@ void cursorsGlow() {
     CHECK(red.alpha > 0.3 && red.blur > 0);
     GlowWindow lost(1, 0, {}, CursorState::Lost);
     CHECK(glowOf(lost.h, lost.lamps().empty() ? kPrLayoutNodeNone : lost.lamps().front()).alpha == 0);
-    // Out of credits, checking: no cursor, so no glow and nothing breathing (Glenn, 2026-11-30: "No cursor is fine.").
+    // Out of credits at rest: no cursor, so no glow and nothing breathing (Glenn, 2026-11-30: "No cursor is fine.").
     {
         Harness h;
         h.model.append(0, Entry{EntryKind::AI, "Hello."});
-        h.view.cursor = [](std::size_t) { return CursorState::CreditsCheck; };
+        h.view.cursor = [](std::size_t) { return CursorState::None; };
         h.frame();
         CHECK(h.entries().size() == 1 && !h.view.breathing);
     }

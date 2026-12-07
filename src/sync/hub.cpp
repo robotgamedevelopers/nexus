@@ -1062,8 +1062,9 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
             f.effort = shown->info.effort;
             f.harness = shown->info.harness;
             f.account = creditsAccountText(shown->info.account);
-            f.outOfCredits = shown->credits.out;
-            f.resetAt = shown->credits.resetAt;
+            const Credits sessionCredits = rawCredits(shown->id, shown->info.account);
+            f.outOfCredits = sessionCredits.out;
+            f.resetAt = sessionCredits.resetAt;
             const bool fallbackCredits = accountHasFallbackCredits(shown->info.account, f.harness);
             if (const auto quota = quota_.find(shown->info.account); quota != quota_.end())
                 for (const auto& [window, sample] : quota->second) {
@@ -1097,8 +1098,8 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
             // Signed out as the hold says it (holdReason): refused in this run, or a verified login not there.
             else if (account && signedOutOf(account->name))
                 f.offline = "signed out of " + creditsAccountText(account->name);
-            else if (shown->credits.out)
-                f.offline = "out of credits, back " + resetText(shown->credits.resetAt);
+            else if (sessionCredits.out)
+                f.offline = "out of credits, back " + resetText(sessionCredits.resetAt);
             else if (shownRank == 1) {
                 if (const std::string zero = zeroQuotaWindow(shown->info.account, f.harness, f.model); !zero.empty())
                     f.offline = "0% credits left (" + zero + ")";
@@ -3418,6 +3419,30 @@ void Hub::refreshAll(const std::vector<SessionId>& ids) {
     }
 }
 
+Credits Hub::rawCredits(SessionId id, const std::string& account) const {
+    const auto it = credits_.find(id);
+    Credits out = it == credits_.end() ? Credits{} : it->second;
+    if (!out.out) {
+        if (const auto shown = checks_.shown(id, account, goalClock_()))
+            out = Credits{true, shown->resetAt, creditsAccountText(shown->account)};
+    }
+    return out;
+}
+
+void Hub::clearAccountCredits(const std::string& account, std::vector<SessionId>& changed) {
+    if (account.empty()) return;
+    const std::string text = creditsAccountText(account);
+    for (auto it = credits_.begin(); it != credits_.end();) {
+        const StoredSession* s = store_.find(it->first);
+        if ((s && s->info.account == account) || (!text.empty() && it->second.account == text)) {
+            changed.push_back(it->first);
+            it = credits_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 bool Hub::usageLooked(const std::string& account, const std::optional<UsageReading>& reading,
                       const UsageLookupEnd& end) {
     if (end.how != LookupEnd::None) lookupEnds_[account] = {end, goalClock_()};
@@ -3445,7 +3470,8 @@ bool Hub::usageLooked(const std::string& account, const std::optional<UsageReadi
         else if (any) verdict = CreditVerdict::Available;
         if (verdict == CreditVerdict::Out) resetAt = reading->resetAt;
     }
-    const auto changed = checks_.answered(account, verdict, resetAt, creditsNow(), true);
+    auto changed = checks_.answered(account, verdict, resetAt, creditsNow(), true);
+    if (verdict == CreditVerdict::Available) clearAccountCredits(account, changed);
     refreshAll(changed);
     return !changed.empty();
 }
@@ -3464,7 +3490,8 @@ bool Hub::reportAnswered(SessionId id, const std::string& account) {
         if (auto q = quota_.find(account); q != quota_.end() && q->second.erase({0u, std::string{}}) > 0)
             friendsChanged();
     }
-    const auto changed = checks_.turnAnswered(id, account, creditsNow());
+    auto changed = checks_.turnAnswered(id, account, creditsNow());
+    clearAccountCredits(account, changed);
     refreshAll(changed);
     return !changed.empty();
 }
@@ -5053,14 +5080,10 @@ void Hub::refresh(SessionId id) {
         if (h != health_.end() && h->second.readiness == Readiness::NotReady) view.activity = Activity::Down;
     }
     view.activeAgents = activity == activity_.end() ? 0 : activity->second.second;
-    auto credits = credits_.find(id);
-    view.credits = credits == credits_.end() ? Credits{} : credits->second;
-    if (!view.credits.out) {
-        // No limit of its own turn: what is known of the account a person switched it to, while it is on that account
-        // and the reset time has not come (credit_checks.h; OutOfCredits.tla BubbleOnItsAccount, NoBubblePastReset).
-        if (const auto shown = checks_.shown(id, stored->info.account, goalClock_()))
-            view.credits = Credits{true, shown->resetAt, creditsAccountText(shown->account)};
-    }
+    // While a turn runs (Busy or Working), hide the "Out of credits" bubble so the window shows the blue working strip
+    // as it tries (the owner, 2026-12-06; models/OutOfCredits.tla ShowsOut, TryingIsBlue).
+    const bool atWork = view.activity == Activity::Busy || view.activity == Activity::Working;
+    view.credits = atWork ? Credits{} : rawCredits(id, stored->info.account);
     view.compacting = compacting_.contains(id);
     view.attention = attention_.mark(id);
     // When what friends see of it last changed (friends(), nexus_bus_status who): its state as shown, and its tool.

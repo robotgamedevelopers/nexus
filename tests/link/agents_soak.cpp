@@ -150,7 +150,6 @@ const char* cursorName(CursorState s) {
     case CursorState::Idle: return "grey";
     case CursorState::Down: return "red";
     case CursorState::Lost: return "lost";
-    case CursorState::CreditsCheck: return "red-pulse";
     }
     return "?";
 }
@@ -708,7 +707,7 @@ private:
                     "grey-means-stopped", a.name, "grey with prompts queued: " + state);
             const bool recovering = !a.crashes.empty() && elapsed() - a.crashes.back() < kRecoveryQuietMs;
             const bool redAllowed = a.creditsOut || recovering || recentCrashes(a) >= 3;
-            if (held(a, "red-without-cause", (cursor == CursorState::Down || cursor == CursorState::CreditsCheck) &&
+            if (held(a, "red-without-cause", cursor == CursorState::Down &&
                     !redAllowed, kRedGraceMs))
                 violation("red-" + a.name + "-" + std::to_string(a.since["red-without-cause"]), "red-only-broken",
                     a.name, "red with no broken session and credits in: " + state + ", " +

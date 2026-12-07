@@ -2634,6 +2634,11 @@ void Server::refreshSubscriptionUsage(bool startNew) {
         }
         told(usageLookupLogLine(it->first, outcome, &result));
         if (hub_->usageLooked(it->first, outcome.reading, outcome.end)) usageChanged_ = true;
+        if (hub_->creditChecks().known(it->first).verdict == sync::CreditVerdict::Available && drivers_) {
+            bool cleared = false;
+            drivers_->accountCreditsAvailable(it->first, nowMs(), &cleared);
+            if (cleared) usageChanged_ = true;
+        }
         it = usageLookups_.erase(it);
     }
     for (const std::string& name : hub_->takeUsageAsked()) {

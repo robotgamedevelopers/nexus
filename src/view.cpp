@@ -767,13 +767,6 @@ PrColor cursorFill(const Look& look, CursorState state, int level) {
         case CursorState::Idle: c = {s.cursor_idle_lightness, s.cursor_idle_chroma, s.cursor_idle_hue}; break;
         case CursorState::Down: c = {s.cursor_down_lightness, s.cursor_down_chroma, s.cursor_down_hue}; break;
         case CursorState::Lost: c = {s.cursor_lost_lightness, s.cursor_lost_chroma, s.cursor_lost_hue}; break;
-        case CursorState::CreditsCheck: {
-            // Out of credits, checking: the down red breathes, from a dimmer red up to itself (cursor.cpp kDownDim).
-            const float f = float(std::clamp(level, 0, kBreathLevels - 1)) / (kBreathLevels - 1);
-            c = {std::lerp(s.cursor_down_lightness - 0.20f, s.cursor_down_lightness, f),
-                 std::lerp(std::max(0.f, s.cursor_down_chroma - 0.06f), s.cursor_down_chroma, f), s.cursor_down_hue};
-            break;
-        }
         case CursorState::None: break;
     }
     const double in[3] = {c.l, c.c, c.h};
@@ -6061,7 +6054,7 @@ struct Builder {
         const auto& served = view.serverCursor ? view.serverCursor : view.cursor;
         const CursorState now = served ? served(tab.id) : CursorState::None;
         policy::MessageState state{tab.draft, aiName, tab.model, tab.queue.size(),
-            now == CursorState::Busy || now == CursorState::Working || now == CursorState::CreditsCheck,
+            now == CursorState::Busy || now == CursorState::Working,
             {}, {}, {}, !view.windowApp.signInAccount.name.empty()};
         if (std::string_view(key) == "Command+Enter" &&
                 std::any_of(view.outgoing.begin(), view.outgoing.end(), [&](const auto& bubble) {

@@ -39,11 +39,13 @@ CursorState cursorOf(LinkPhase phase, std::uint64_t heardMsAgo, const Mirror& mi
 CursorState withCredits(CursorState state, const Credits& credits) {
     if (!credits.out) return state;
     switch (state) {
-        case CursorState::Busy:
-        case CursorState::Working: return CursorState::CreditsCheck;
         case CursorState::Idle: return CursorState::None;
         default: return state;
     }
+}
+
+bool showsOutOfCredits(CursorState state, const Credits& credits) {
+    return credits.out && state != CursorState::Busy && state != CursorState::Working;
 }
 
 CursorState cursorFrom(LinkPhase phase, std::uint64_t heardMsAgo, const Activity* activity) {

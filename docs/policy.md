@@ -1231,7 +1231,6 @@ one thing:
 | Solid grey cell, in the prompt fill, steady | Idle | The AI is stopped and waiting for input: no turn open or starting, no prompt waiting, no sub-agent or harness work, no interrupted work held. Nothing else is ever drawn this way. |
 | Blue, pulsing (one cell per active agent) | Busy, Working | The AI is at work: a turn open or about to open, prompts waiting for it, sub-agents running, or its harness's own work. |
 | Solid red cell, steady | Down | Broken, or held for you: the driver crashed, will not start or has no login, the last turn ended in an error or a limit, or work is held behind a model limit for your choice (`modelLimitPending`, also after a server restart). |
-| Red, pulsing (a slow breathe from a dimmer red up to the down red) | CreditsCheck | Out of credits, and a turn runs to check whether they are back (below, "Out of credits"). When it ends still out, the cell is the steady red again. |
 | Hollow outline, the idle cell's size and place, a 1.5 pt stroke in the prompt fill, steady | Lost | nexus does not know right now: the server has not been heard for 6 s (`kQuietMs`), the link is down, or no state holds the session yet. What the window holds is stale, so it is drawn as neither grey nor blue. |
 
 A link quiet for less than 6 s (mosh's heartbeat is every 3 s) keeps the state last heard, so a working AI stays blue
@@ -1266,14 +1265,14 @@ take the work (the session is pinned, or Auto finds no other signed-in subscript
 - **Nothing more.** The bubble is the server's state, sent with the session, never a transcript entry, so it cannot
   stack. Nothing else about credits goes in the transcript: the limit's error is a failure the cursor tells, and the
   rotation's "no other signed-in account" goes to the server log.
-- **No cursor.** Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is fine. Out of
+- **No cursor at rest; blue while trying.** Glenn, 2026-11-30: "I don't need to see a red cursor when out of credits. No cursor is fine. Out of
   credits bubble is the only status display i need to see what's happening." and "red prompt is just a convenient way
-  to signal ai is broken somehow". While out, the state cursor is not drawn, idle or while a prompt or a wake runs a
-  turn (that turn is the check). The server shows a session out of credits as idle or busy, never down for the
+  to signal ai is broken somehow"; the owner, 2026-12-06: as soon as a prompt is sent to try again, the "Out of credits"
+  bubble hides and the blue working strip pulses from the press while the turn runs. At rest while out, the state cursor
+  is not drawn; while a prompt or a wake runs a turn, the bubble hides and the blue working cursor pulses, returning to
+  the bubble if the turn reaches the limit again. The server shows a session out of credits as idle or busy, never down for the
   credits; it is down, and red, only for a break besides them: no driver, the AI's place gone, a crash, starts that
-  keep failing, no login, a model limit waiting on a choice (`Supervisor::shownActivity`). This replaces his earlier
-  words of the same day for this state ("check that we're still otu of credits, if so, pulse the red cursor while you
-  are working, and stop. red.").
+  keep failing, no login, a model limit waiting on a choice (`Supervisor::shownActivity`, `sync::withCredits`, `sync::showsOutOfCredits`).
 - **Held until the reset time.** The owner, 2026-11-30: "I'd like to use use the account ethically, without attempting
   to circumvent any limits or try to put any additional load onto anthropic's services." While out with a reset time
   the harness gave that has not come, only the person's own prompt runs a turn on the account (it is the check). A
@@ -1281,7 +1280,10 @@ take the work (the session is pinned, or Auto finds no other signed-in subscript
   be delivered again, a goal reminder is skipped, and a recovery waits; at the reset time
   they go on. A prompt the person queued is theirs and goes as before. With no reset time, a prompt or a wake is
   the check, as above (`Supervisor::creditsHeld`).
-- **Back.** A turn answered with no error brings the credits back: the bubble goes and the cursor is as ever.
+- **Back across every session on the account.** A turn answered with no error, or a usage lookup reading Available,
+  brings the credits back across every session currently using that account: their bubbles and credit holds clear at
+  once, the credits book drops the account, and the cursor is as ever (`Supervisor::creditsAvailable`,
+  `Drivers::accountCreditsAvailable`, `Hub::clearAccountCredits`).
 - **Another account.** The credits that ran out were the account's. When the session's account changes (`/account
   <email>`, the account picker, or the rotation), the bubble, its reset time and its hold go, the limit's red goes,
   and a hold the limit put on starting lifts, so the prompts the person queued go on the new account. The person's

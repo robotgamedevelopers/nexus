@@ -40,7 +40,8 @@ ByAccount(rec) == [a \in C!Accounts |-> rec[a]]
 \* The look the hub's bubble and the supervisor's activity give is the spec's, and the bubble drawn from an answer
 \* carries that answer's reset time.
 Sound(r) ==
-    /\ r.look = C!LookOf(IF r.credits = "out" \/ r.shownOn # "none" THEN "out" ELSE "have", r.open, r.errored)
+    /\ r.shown = (~r.open /\ (r.credits = "out" \/ r.shownOn # "none"))
+    /\ r.look = C!LookOf(IF r.shown THEN "out" ELSE "have", r.open, r.errored)
     /\ r.shownOn \in C!Accounts => r.shownReset = r.kreset[r.shownOn]
     /\ r.shownOn = "none" => r.shownReset = "none"
 
@@ -84,6 +85,7 @@ OneBubble == C!OneBubble
 BubbleOnlyWhileOut == C!BubbleOnlyWhileOut
 NothingSaidWhileOut == C!NothingSaidWhileOut
 NoCursorWhileOut == C!NoCursorWhileOut
+TryingIsBlue == C!TryingIsBlue
 RedWhenBroken == C!RedWhenBroken
 HeldOnlyWhileOut == C!HeldOnlyWhileOut
 NothingSentWhileHeld == C!NothingSentWhileHeld

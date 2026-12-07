@@ -302,6 +302,9 @@ public:
     // sync::Responder: the login of `account` arrived (the secret dialog stored it): each session on it whose starting
     // is held back goes on (Supervisor::signedIn), without a restart.
     void signedIn(const std::string& account) override;
+    // `account` was proved to have credits (a turn on it answered, or a usage lookup read Available): clears the
+    // credits book and lifts out-of-credits state and holds across every session on `account`.
+    bool accountCreditsAvailable(const std::string& account, Millis now, bool* changed = nullptr);
     std::string retireForSignOut(const std::string& account);
     // Whether a driver runs on `account` (its login is in use, so the server's renewer keeps it renewed), and whether
     // one holds work (busy: a turn, a start, a background agent; a renewal would end the access token it holds;

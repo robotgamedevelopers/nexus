@@ -1175,6 +1175,8 @@ private:
     std::set<SessionId> allOutSaid_;         // sessions whose "every account is out" line the log already has
     bool lookable(const std::string& account) const;
     void refreshAll(const std::vector<SessionId>& ids);
+    Credits rawCredits(SessionId id, const std::string& account) const;
+    void clearAccountCredits(const std::string& account, std::vector<SessionId>& changed);
     // The time for the credits (the hub's clock), with the policy's reuse time taken as it is now.
     std::uint64_t creditsNow();
     std::string resetText(std::uint64_t resetAt) const;
