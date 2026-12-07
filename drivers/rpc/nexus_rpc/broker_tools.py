@@ -764,6 +764,16 @@ d="$base/$2"
 umask 077
 case $1 in
 run)
+  # The remote job inherits its login shell's soft limit (often 256 on macOS and 1024 on Linux).
+  # Keep its hard limit and any higher soft limit. This also applies to a named private process.
+  soft=$(ulimit -Sn)
+  hard=$(ulimit -Hn)
+  target=262144
+  if [ "$hard" != unlimited ] && [ "$hard" -lt "$target" ]; then target=$hard; fi
+  if [ "$(uname -s)" = Darwin ]; then
+    kernel=$(/usr/sbin/sysctl -n kern.maxfilesperproc) && [ "$kernel" -lt "$target" ] && target=$kernel
+  fi
+  if [ "$soft" != unlimited ] && [ "$soft" -lt "$target" ]; then ulimit -Sn "$target"; fi
   mkdir -p "$base" && ( set -C; : > "$d.claim" ) 2>/dev/null && mkdir -p "$d" \
     || { echo "nexus-job-refused $2 could not make $d"; exit 0; }
   find "$base" -mindepth 2 -maxdepth 2 -name collected -mtime +0 2>/dev/null | while IFS= read -r f; do
