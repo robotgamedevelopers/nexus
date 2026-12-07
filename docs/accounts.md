@@ -638,6 +638,12 @@ kept memory under each account's own state, `~/.nexus/server/harness/claude/<acc
 so an AI on a new account, or in a new directory, woke with none; what is there is left as it was, and an AI may move
 it into its memory directory.
 
+### Concurrent turns on one Codex account
+
+Set `max_concurrent_turns` on the account in `accounts.json` to share a budget across its Nexus conversation tabs. It accepts 2 through 1024. An omitted limit leaves the account on its existing per-session settings. A value of 32 counts both each app server's root and the child threads it can run. All drivers for the account use its Nexus server's queue, including when their tools work on remote fleet machines.
+
+Codex sets its child limit when an app server starts. Nexus reserves capacity for that process, dividing the budget among registered root sessions, and gives Codex the admitted child limit. A new root waits in arrival order when fewer than two slots are available. Capacity returns when the app server exits, including after a restart or cancellation. A session can have unused reserved slots while it runs. The native Codex child limit also applies inside that reservation.
+
 ### Memory on Codex, Grok, Antigravity and Muse
 
 The same directory, the same rule: the server gives their driver (`drivers/rpc`) `--memory-dir` too, the driver makes

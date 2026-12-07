@@ -45,6 +45,7 @@ struct Account {
     std::string label{};     // optional picker text; the name remains the account id and credential directory
     bool signInOnUse = false;
     std::string email{};     // configured address shown to linked windows; Claude verifies it during enrollment
+    std::optional<unsigned> maxConcurrentTurns{}; // shared by all native Codex sessions on this account
     bool requiresVerifiedEmail() const { return provider == "claude" && !email.empty(); }
     bool operator==(const Account&) const = default;
 };

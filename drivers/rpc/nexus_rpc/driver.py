@@ -1291,6 +1291,15 @@ class Turn:
                 receipt = None
             if receipt is None:
                 raise Failure("The named account needs a provider sign-in.", "no-credential")
+            capacity_fd = None
+            if self.harness == "codex" and getattr(self, "account_capacity", None) is not None:
+                from .codex_capacity import reserve
+                if not 2 <= self.account_capacity <= 1024:
+                    raise ValueError("invalid Codex account capacity")
+                queue = home.parents[2] / "account-capacity" / self.account
+                capacity_fd, width = await resources.enter_async_context(
+                    reserve(queue, self.account_capacity, self.max_subagents + 1))
+                self.max_subagents = width - 1
             options = {}
             self.tool_link = None
             if self.harness == "codex":
@@ -1454,7 +1463,7 @@ class Turn:
                     *walled(command, env),
                     env=env,
                     cwd=self.cwd,
-                    pass_fds=(dial_fd,) if dial_fd is not None else (),
+                    pass_fds=tuple(fd for fd in (dial_fd, capacity_fd) if fd is not None),
                     stdin=-1,
                     stdout=-1,
                     stderr=stderr,
@@ -2161,6 +2170,7 @@ def main():
     # ais.json's "max_subagents" (src/server/home.h addMaxSubagents): how many sub-agents the AI runs at once, handed
     # to the harness by its own setting (subagent_limit); 1024 from a server that gives none.
     from .subagent_limit import DEFAULT as SUBAGENTS_DEFAULT, parse as parse_subagents
+    parser.add_argument("--account-capacity", type=int, help="Shared native Codex thread budget for the bound account")
     parser.add_argument("--max-subagents", type=parse_subagents, default=SUBAGENTS_DEFAULT)
     # ais.json's "admin": no sandbox at all (docs/accounts.md "admin"); never with a limit or a grant.
     parser.add_argument("--no-sandbox", action="store_true")
@@ -2271,6 +2281,12 @@ def main():
                 check_session(args, provider)
             emit("ready")
             return 0
+        if args.account_capacity is not None:
+            from .codex_capacity import registered_root
+            if args.harness != "codex" or not 2 <= args.account_capacity <= 1024:
+                raise ValueError("account capacity requires Codex and a value from 2 to 1024")
+            with registered_root(args.account_home.parents[2] / "account-capacity" / args.account):
+                return asyncio.run(serve(args))
         return asyncio.run(serve(args))
     except CheckFailure as exc:
         error("other", str(exc), fix=exc.fix, check=exc.check, **exc.fields)

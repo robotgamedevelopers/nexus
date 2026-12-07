@@ -556,7 +556,7 @@ std::vector<std::string> problems(const Registry& r) {
 
 std::string accountsText(const Registry& r) {
     const bool usesOptions = std::any_of(r.accounts.begin(), r.accounts.end(), [](const Account& a) {
-        return !a.label.empty() || !a.email.empty() || a.signInOnUse;
+        return !a.label.empty() || !a.email.empty() || a.signInOnUse || a.maxConcurrentTurns;
     });
     const int version = usesOptions ? kAccountOptionsVersion : kVersion;
     std::string s = "{\n  \"version\": " + std::to_string(version) + ",\n  \"accounts\": [";
@@ -570,6 +570,8 @@ std::string accountsText(const Registry& r) {
         if (!r.accounts[i].email.empty()) {
             s += ",\n      \"email\": " + quoted(r.accounts[i].email);
         }
+        if (r.accounts[i].maxConcurrentTurns)
+            s += ",\n      \"max_concurrent_turns\": " + std::to_string(*r.accounts[i].maxConcurrentTurns);
         if (r.accounts[i].signInOnUse) {
             s += ",\n      \"sign_in_on_use\": true";
         }
@@ -659,7 +661,7 @@ Read readAccounts(std::string_view text, const std::string& path, Registry* regi
         }
         Account a;
         const std::string what = "an account";
-        bool ok = onlyKeys(r, e, {"name", "provider", "billing", "label", "sign_in_on_use", "email"}, what);
+        bool ok = onlyKeys(r, e, {"name", "provider", "billing", "label", "sign_in_on_use", "email", "max_concurrent_turns"}, what);
         ok = stringField(r, e, "name", what, true, false, &a.name) && ok;
         const std::string named = a.name.empty() ? what : "the account \"" + a.name + "\"";
         ok = stringField(r, e, "provider", named, true, false, &a.provider) && ok;
@@ -669,6 +671,18 @@ Read readAccounts(std::string_view text, const std::string& path, Registry* regi
             r.errorAt(prJsonMember(r.doc(), e, pr("email")), named + "'s email must be one line of at most 254 bytes",
                       "shorten it or remove control characters");
             ok = false;
+        }
+        const auto cap = prJsonMember(r.doc(), e, pr("max_concurrent_turns"));
+        if (cap != kPrJsonMissing) {
+            const double n = prJsonNumber(r.doc(), cap, -1);
+            if (a.provider != "codex" || prJsonKind(r.doc(), cap) != PrJsonKind_Number ||
+                n < 2 || n > kMostMaxSubagents || n != std::floor(n)) {
+                r.errorAt(cap, named + " has an invalid max_concurrent_turns",
+                          "use a whole number from 2 to 1024 for a Codex account");
+                ok = false;
+            } else {
+                a.maxConcurrentTurns = static_cast<unsigned>(n);
+            }
         }
         ok = boolField(r, e, "sign_in_on_use", named, false, &a.signInOnUse) && ok;
         if (!isAccountText(a.label)) {
@@ -1040,6 +1054,9 @@ std::vector<std::string> changes(const Registry& before, const Registry& after) 
         if (was->email != a.email) {
             out.push_back("account " + a.name + "'s email changed");
         }
+        if (was->maxConcurrentTurns != a.maxConcurrentTurns)
+            out.push_back("account " + a.name + "'s max_concurrent_turns is now " +
+                          (a.maxConcurrentTurns ? std::to_string(*a.maxConcurrentTurns) : std::string("unset")));
         if (was->signInOnUse != a.signInOnUse) {
             out.push_back("account " + a.name + "'s sign_in_on_use is now " + (a.signInOnUse ? "true" : "false"));
         }
