@@ -598,6 +598,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     open_.erase(id);
     sessionUsage_.erase(id);
     activity_.erase(id);
+    waiting_.erase(id);
     turnOpen_.erase(id);
     driverRestarted_.erase(id);
     activitySince_.erase(id);
@@ -4778,6 +4779,7 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
     // A turn that runs is the check of its account's credits: no later answer paints over it (credit_checks.h).
     if (activity == Activity::Busy || activity == Activity::Working) checks_.turnOpened(id);
     else checks_.turnClosed(id);
+    if (activity == Activity::Idle) agents = 0;
     auto it = activity_.find(id);
     const auto was = it == activity_.end() ? std::pair{Activity::Idle, std::uint32_t(0)} : it->second;
     if (was == std::pair{activity, agents}) {
@@ -4801,10 +4803,24 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
         }
     }
     if (activity == Activity::Idle) {
-        activity_.erase(it);
+        if (it != activity_.end()) activity_.erase(it);
     } else {
         activity_[id] = {activity, agents};
     }
+    refresh(id);
+    return true;
+}
+
+bool Hub::setWaiting(SessionId id, bool waiting) {
+    if (store_.find(id) == nullptr) {
+        return false;
+    }
+    const bool changed = waiting ? waiting_.insert(id).second : waiting_.erase(id) != 0;
+    if (!changed) {
+        return false;
+    }
+    friendsChanged();   // what friends read of an AI may have changed (serveFriendNotes)
+    (void)friends();    // who was online is online until now (lastOnline_), before this changes it
     refresh(id);
     return true;
 }
@@ -5071,19 +5087,23 @@ void Hub::refresh(SessionId id) {
     if (stored->driver.modelLimitPending)
         offerLimitChoice(id, stored->driver, view.info);
     auto activity = activity_.find(id);
-    view.activity = activity == activity_.end() ? Activity::Idle : activity->second.first;
+    const Activity supActivity = activity == activity_.end() ? Activity::Idle : activity->second.first;
+    // While a turn or child agent actually runs in the supervisor (Busy or Working), hide the "Out of credits" bubble
+    // so the window shows the blue working strip as it tries (models/OutOfCredits.tla ShowsOut, TryingIsBlue).
+    // Passive session waits (`waiting_`: one-shot self-wakes, unreleased ledger ownership, file jobs) show Working only
+    // while not out of credits, so hitting a usage limit returns at once to Idle with the "Out of credits" bubble.
+    const bool trying = supActivity == Activity::Busy || supActivity == Activity::Working;
+    view.credits = trying ? Credits{} : rawCredits(id, stored->info.account);
+    view.activity = supActivity;
     // An AI the health check found cannot run shows down (steady red) rather than idle: grey means stopped and waiting
     // for input, and a prompt to it would not run (AGENTS.md: a failure is the log and the red cursor, never a transcript
     // item; models/GreyCursor.tla GreyMeansStopped). Work that runs still shows as it is.
     if (view.activity == Activity::Idle) {
         const auto h = health_.find(stored->info.aiName);
         if (h != health_.end() && h->second.readiness == Readiness::NotReady) view.activity = Activity::Down;
+        else if (!view.credits.out && waiting_.contains(id)) view.activity = Activity::Working;
     }
     view.activeAgents = activity == activity_.end() ? 0 : activity->second.second;
-    // While a turn runs (Busy or Working), hide the "Out of credits" bubble so the window shows the blue working strip
-    // as it tries (the owner, 2026-12-06; models/OutOfCredits.tla ShowsOut, TryingIsBlue).
-    const bool atWork = view.activity == Activity::Busy || view.activity == Activity::Working;
-    view.credits = atWork ? Credits{} : rawCredits(id, stored->info.account);
     view.compacting = compacting_.contains(id);
     view.attention = attention_.mark(id);
     // When what friends see of it last changed (friends(), nexus_bus_status who): its state as shown, and its tool.

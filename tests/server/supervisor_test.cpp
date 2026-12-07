@@ -2934,6 +2934,29 @@ void testOutOfCredits() {
         sib.creditsAvailable("first", kStart + 2);
         CHECK(!sib.credits().out && !sib.creditsHeld() && !sib.held() && !sib.wakeHeld() && sib.state().openTurn == 2);
     }
+    // Stopping a check turn before UsageLimit arrives leaves credits_.out() set with held_ cleared; a subsequent idle
+    // wake kept in heldWake_ behind outHeld() must not mark shownActivity() Busy while out of credits at rest.
+    {
+        std::uint64_t wall = 1796090000ull * 1000;
+        Config stopCfg = c;
+        stopCfg.wallMs = [&wall] { return wall; };
+        Output so;
+        Supervisor stopped(stopCfg, {}, kStart, &so);
+        stopped.prompt("go", kStart);
+        stopped.message(Hello{1, "h"}, kStart);
+        stopped.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        stopped.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        stopped.rotationExhausted();
+        CHECK(stopped.credits().out && stopped.shownActivity() == sync::Activity::Idle);
+        stopped.prompt("retry then cancel", kStart + 1);
+        CHECK(stopped.shownActivity() == sync::Activity::Busy);
+        stopped.stop(kStart + 2);
+        stopped.message(Done{2, Outcome::Stopped, std::nullopt, std::nullopt}, kStart + 3);
+        CHECK(stopped.credits().out && stopped.shownActivity() == sync::Activity::Idle);
+        stopped.message(Wake{"agents finished"}, kStart + 4);
+        CHECK(stopped.wakeHeld() && stopped.credits().out);
+        CHECK(stopped.shownActivity() == sync::Activity::Idle);
+    }
     // Out again, then the server restarts: in memory only, it is gone.
     s.prompt("sixth", kStart);
     s.message(Error{"usage limit reached", "wait", 6, ErrorCode::UsageLimit, 1796090400}, kStart);

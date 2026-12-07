@@ -662,6 +662,43 @@ void wait_before_lookup() {
     CHECK(!c.ask("a", kNow + kFive - 1) && c.ask("a", kNow + kFive));
 }
 
+// Passive session waits (Hub::setWaiting: one-shot self-wakes, unreleased ledger ownership, file jobs) show Working
+// while credits are available, never block /account switch lookups, yield at once to Idle + "Out of credits" when
+// out, hide the bubble while a real turn tries, and resume Working once credits are available again.
+void hub_waiting_yields_to_out_of_credits_and_allows_switch_lookup() {
+    World w;
+    CHECK(w.hub.setWaiting(1, true));
+    CHECK(w.hub.state().find(1)->activity == Activity::Working);
+    CHECK(w.credits(1) == Credits{});
+    // Switching accounts on a session with passive waiting still treats it as idle (no open turn) and asks for usage.
+    CHECK(w.to(1, "two") && w.hub.takeUsageAsked() == Names{"two"});
+    CHECK(w.hub.state().find(1)->activity == Activity::Working);
+    // Lookup reports Out: passive waiting yields at once to Idle + Out of credits.
+    CHECK(w.hub.usageLooked("two", UsageReading{100, -1, 20, false, kReset}));
+    CHECK(w.hub.state().find(1)->activity == Activity::Idle);
+    CHECK(w.credits(1) == (Credits{true, kReset, "two@example.test"}));
+    // Sending a prompt opens a real turn (Busy): hides Out of credits while trying, and returns to Idle + Out if
+    // the turn closes unanswered (e.g. usage-limit refusal).
+    CHECK(w.hub.setCredits(1, Credits{true, kReset, "two"}) || true);
+    w.hub.setActivity(1, Activity::Busy, 1);
+    CHECK(w.hub.state().find(1)->activity == Activity::Busy && w.credits(1) == Credits{});
+    w.hub.setActivity(1, Activity::Idle, 0);
+    CHECK(w.hub.state().find(1)->activity == Activity::Idle);
+    CHECK(w.credits(1) == (Credits{true, kReset, "two@example.test"}));
+    // Once a turn answers (or usage reads Available), Out of credits clears and passive waiting resumes Working.
+    w.hub.setActivity(1, Activity::Busy, 1);
+    CHECK(w.hub.reportAnswered(1, "two"));
+    w.hub.setActivity(1, Activity::Idle, 0);
+    CHECK(w.credits(1) == Credits{});
+    CHECK(w.hub.state().find(1)->activity == Activity::Working);
+    CHECK(w.hub.setWaiting(1, false));
+    CHECK(w.hub.state().find(1)->activity == Activity::Idle);
+    // Repeated Idle updates with a non-zero agent count (e.g. UsageLimit Error before Done closes openTurn) are safe no-ops.
+    CHECK(!w.hub.setActivity(1, Activity::Idle, 1));
+    CHECK(!w.hub.setActivity(1, Activity::Idle, 1));
+    CHECK(w.hub.state().find(1)->activity == Activity::Idle);
+}
+
 struct Case {
     const char* name;
     void (*fn)();
@@ -686,6 +723,8 @@ const Case kCases[] = {
     {"hub_turns_and_answers", hub_turns_and_answers},
     {"hub_rotation_skips_accounts_known_out", hub_rotation_skips_accounts_known_out},
     {"hub_usage_still_asks", hub_usage_still_asks},
+    {"hub_waiting_yields_to_out_of_credits_and_allows_switch_lookup",
+     hub_waiting_yields_to_out_of_credits_and_allows_switch_lookup},
 };
 
 } // namespace

@@ -1066,7 +1066,10 @@ bool Drivers::startSession(sync::SessionId id, Millis now) {
     const sync::StoredSession* stored = store_.find(id);
     sync::DriverState state = stored->driver;
     const ResolvedDriver r = resolve(id);
+    const bool outInBook = options_.wall && stored != nullptr && !stored->info.account.empty() &&
+        creditsBook_.until(stored->info.account, options_.wall() / 1000) != 0;
     if (state.openTurn == 0 && !state.working && state.waiting.empty() && state.continuationPrompt.empty() &&
+        (!outInBook || !r.problem.empty() || !listed(id)) &&
         (stored->queue.empty() || !r.problem.empty() || !listed(id))) {
         // Nothing to run, or only queued prompts and no driver to give them (they stay queued, as they are): the
         // session shows idle, or down when its AI has no driver configured or is not in ais.json.
@@ -1661,7 +1664,8 @@ bool Drivers::showResolved(sync::SessionId id, const ResolvedDriver& driver) {
         const bool listedNow = listed(id);
         if (!driver.problem.empty() || !listedNow || stored == nullptr || stored->queue.empty()) {
             const sync::Activity base = driver.problem.empty() && listedNow ? sync::Activity::Idle : sync::Activity::Down;
-            hub_->setActivity(id, sessionActivity(id, base));
+            hub_->setWaiting(id, waitingInSession(id));
+            hub_->setActivity(id, base);
             hub_->setTurnOpen(id, false);
             return true;
         }
@@ -1760,6 +1764,8 @@ std::vector<SwapSession> Drivers::swapSessions() const {
 }
 
 bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, std::string from) {
+    if (!options_.creditsBook.empty() && options_.wall)
+        creditsBook_ = loadCreditsBook(options_.creditsBook, options_.wall() / 1000);
     std::map<sync::SessionId, Slot> slots;
     // One entry that cannot be adopted is dropped, loudly, and every other adopted. A refusal of the whole record ends
     // every driver (the image swapped to execs back, and one that cannot take it either ends as at a crash: the studio,
@@ -1804,6 +1810,8 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             p->brokenTold = s.process->brokenTold;
         }
         Slot slot(Supervisor::adopt(config(s.id, resolve(s.id)), s.sup));
+        if (slot.sup.credits().out && slot.sup.credits().resetAt != 0 && !slot.sup.credits().account.empty())
+            slot.booked = slot.sup.credits().account;
         slot.proc = std::move(p);
         slots.emplace(s.id, std::move(slot));
     }
@@ -1823,7 +1831,8 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             unresolved_.insert(id);
         }
         const sync::Activity base = r.problem.empty() && listed(id) ? sync::Activity::Idle : sync::Activity::Down;
-        hub_->setActivity(id, sessionActivity(id, base));
+        hub_->setWaiting(id, waitingInSession(id));
+        hub_->setActivity(id, base);
         hub_->setTurnOpen(id, false);
     }
     for (const auto& [id, t] : slots_) {
@@ -2069,16 +2078,11 @@ bool Drivers::waitingInSession(sync::SessionId id) {
     return std::any_of(fileJobs_.begin(), fileJobs_.end(), [id](const FileJob& j) { return j.id == id; });
 }
 
-sync::Activity Drivers::sessionActivity(sync::SessionId id, sync::Activity base) {
-    return base == sync::Activity::Idle && waitingInSession(id) ? sync::Activity::Working : base;
-}
-
 bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     const bool open = hub_->setOpen(id, t.sup.gathered(), t.sup.continuing(), t.sup.peerTurn());
-    // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
-    // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
-    const sync::Activity shown = sessionActivity(id, t.sup.shownActivity());
-    const bool activity = hub_->setActivity(id, shown, t.sup.activeAgents());
+    const bool credits = hub_->setCredits(id, t.sup.credits());
+    if (credits) keepBook(t);
+    const bool waiting = hub_->setWaiting(id, waitingInSession(id));
     hub_->setTurnOpen(id, t.sup.turnOpen());
     hub_->setSessionUsage(id, t.sup.sessionUsage());
     // What friends see of it (nexus_bus_status who): its children's labels, and each recovery that ran.
@@ -2089,11 +2093,12 @@ bool Drivers::showOpen(sync::SessionId id, const Slot& t) {
     hub_->setDriverEnd(id, t.sup.downWhy(), ended.exit.empty() ? std::string() : ended.exit + ": " + ended.why);
     for (; t.recoveries < t.sup.recoveries(); ++t.recoveries) hub_->noteRestart(id);
     t.recoveries = t.sup.recoveries();
-    const bool credits = hub_->setCredits(id, t.sup.credits());
-    if (credits) keepBook(t);
+    // A failure is no transcript item, so the cursor says it: red after a crash or a turn that ended in an error, once
+    // the recoveries the window allows are spent (Supervisor::activity, kMaxRecoveries; shownActivity).
+    const bool activity = hub_->setActivity(id, t.sup.shownActivity(), t.sup.activeAgents());
     // The "Compacting…" bubble while the harness compacts (Supervisor::compacting; models/Compaction.tla).
     const bool compacting = hub_->setCompacting(id, t.sup.compacting());
-    return open || activity || credits || compacting;
+    return open || waiting || activity || credits || compacting;
 }
 
 // A session's credits into the book (server/credits_book.h): out with a reset time puts its account in, until then;

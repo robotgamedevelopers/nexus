@@ -496,7 +496,6 @@ private:
     bool hiddenFailure(sync::SessionId id, const Effect& e) const;
     sync::EntryRef plainEntry(sync::SessionId id, const Effect& e) const;
     bool waitingInSession(sync::SessionId id);
-    sync::Activity sessionActivity(sync::SessionId id, sync::Activity base);
     bool showOpen(sync::SessionId id, const Slot& t);
     void keepBook(const Slot& t);   // the session's credits into the credits book, written when it changed
     bool showResolved(sync::SessionId id, const ResolvedDriver& driver);
