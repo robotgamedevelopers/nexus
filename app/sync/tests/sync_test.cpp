@@ -485,14 +485,19 @@ void test_session_cursor_pending_waits() {
         s.model_limit_pending = true;
         CHECK(look_of(s) == CursorLook::Red);
 
+        // v1.0.43 TryingIsBlue: while active/working even with credits_out = true, cursor pulses blue & hides bubble!
         s.model_limit_pending = false;
         s.credits_out = true;
-        CHECK(sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger) == CursorState::CreditsCheck);
-        CHECK(look_of(s) == CursorLook::None);
+        const CursorState trying_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
+        CHECK(trying_cs == CursorState::Working);
+        CHECK(look_of(s) == CursorLook::Pulse);
+        CHECK(!sync_ns::shows_out_of_credits(trying_cs, s.credits_out));
 
         s.goal.clear();
-        CHECK(sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger) == CursorState::None);
+        const CursorState idle_out_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
+        CHECK(idle_out_cs == CursorState::None);
         CHECK(look_of(s) == CursorLook::None);
+        CHECK(sync_ns::shows_out_of_credits(idle_out_cs, s.credits_out));
 
         s.credits_out = false;
         s.goal = "pending goal";
@@ -703,6 +708,46 @@ void test_r243_seal_before_command_and_r245_knight_rider_cap() {
     CHECK(store->close().is_ok());
 }
 
+void test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "v143", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::SessionCursorEngine cur(*store);
+    CHECK(cur.open(false).is_ok());
+    CHECK(cur.register_session("emma", 10, true).is_ok());
+    CHECK(cur.register_session("rowan", 20, true).is_ok());
+
+    sync_ns::SessionActivityInputs s10;
+    s10.session_id = 10;
+    s10.ai = "emma";
+    s10.account = "shared-acct";
+    s10.credits_out = true;
+    s10.open_turn = true; // trying while credits_out!
+    CHECK(cur.set_session_state(s10).is_ok());
+    // Frame 1 TryingIsBlue: cursor is Busy (Pulse), shows_out_of_credits is false, friend_raw_credits_out stays true!
+    const auto cs10 = cur.cursor_for(10, sync_ns::LinkPhase::Connected, 0);
+    CHECK(cs10 == sync_ns::CursorState::Busy);
+    CHECK(sync_ns::cursor_look(cs10) == sync_ns::CursorLook::Pulse);
+    CHECK(!sync_ns::shows_out_of_credits(cs10, true));
+    CHECK(cur.friend_raw_credits_out("emma"));
+
+    sync_ns::SessionActivityInputs s20;
+    s20.session_id = 20;
+    s20.ai = "rowan";
+    s20.account = "shared-acct";
+    s20.credits_out = true;
+    CHECK(cur.set_session_state(s20).is_ok());
+    CHECK(cur.cursor_for(20, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+
+    // NeverOutWithCredits: clearing account clears BOTH sibling sessions 10 and 20!
+    CHECK(cur.clear_account_credits_out("shared-acct").is_ok());
+    CHECK(!cur.friend_raw_credits_out("emma"));
+    CHECK(!cur.friend_raw_credits_out("rowan"));
+    CHECK(cur.cursor_for(20, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Idle);
+    CHECK(store->close().is_ok());
+}
+
 void test_evicted_command_ack_spillover_and_refusal() {
     auto bytes_of = [](std::string_view s) {
         return store_ns::Bytes(reinterpret_cast<const std::uint8_t*>(s.data()),
@@ -850,6 +895,7 @@ int main(int argc, char** argv) {
         test_session_cursor_pending_waits();
         test_r243_seal_before_command_and_r245_knight_rider_cap();
         test_evicted_command_ack_spillover_and_refusal();
+        test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();
