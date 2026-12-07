@@ -1,0 +1,211 @@
+// Atomic 2-Phase v1.0.38/v1.0.39 -> v2 Live State Migration, Dry-Run Verifier,
+// macOS launchd / Linux systemd Cutover, L3/L7 Probation Gate, and Instant Rollback.
+#pragma once
+
+#include "v1_parsers.h"
+#include "v1_types.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace nexus::app::migration {
+
+enum class HandoverPhase : std::uint8_t {
+    V1Running = 0,
+    DryRunOk = 1,
+    Quiesced = 2,
+    Snapshotted = 3,
+    Importing = 4,
+    CutoverProbation = 5,
+    V2Committed = 6,
+    RolledBackToV1 = 7,
+    L9Rescue = 8,
+};
+
+enum class ActiveEngine : std::uint8_t {
+    V1 = 0,
+    Quiesced = 1,
+    V2Probation = 2,
+    V2 = 3,
+    Rescue = 4,
+};
+
+enum class ServiceOwner : std::uint8_t {
+    V1 = 0,
+    V2Staged = 1,
+    V2 = 2,
+    Rescue = 3,
+};
+
+enum class CutoverMarker : std::uint8_t {
+    Absent = 0,
+    Staged = 1,
+    Probation = 2,
+    Committed = 3,
+    RolledBack = 4,
+};
+
+enum class CrashPoint : std::uint8_t {
+    None = 0,
+    AfterQuiesce = 1,
+    AfterSnapshot = 2,
+    MidImport = 3,
+    BeforeHealthProbe = 4,
+};
+
+enum class TraceBug : std::uint8_t {
+    None = 0,
+    IncompleteImport = 1,
+    PromoteUnhealthy = 2,
+    SplitBrain = 3,
+};
+
+const char* phase_tla_name(HandoverPhase p) noexcept;
+const char* engine_tla_name(ActiveEngine e) noexcept;
+const char* service_owner_tla_name(ServiceOwner s) noexcept;
+const char* marker_tla_name(CutoverMarker m) noexcept;
+
+struct HandoverCounts {
+    std::size_t accounts = 0;
+    std::size_t ais = 0;
+    std::size_t sessions_total = 0;
+    std::size_t sessions_archived = 0;
+    std::size_t transcript_entries = 0;
+    std::size_t queued_prompts = 0;
+    std::size_t active_ownerships = 0;
+    std::size_t released_ownerships = 0;
+    std::size_t presences = 0;
+    std::size_t bus_receipts = 0;
+    std::size_t client_counters = 0;
+    std::size_t wakes_and_timers = 0;
+    std::size_t board_notes = 0;
+    std::size_t board_attachments = 0;
+    std::size_t vault_secrets = 0;
+    std::size_t memory_files = 0;
+    std::size_t cairn_files = 0;
+    std::size_t sprint_streams = 0;
+    std::size_t sprint_cards = 0;
+    std::size_t client_kept_drafts = 0;
+    std::size_t client_composers = 0;
+    std::size_t client_ui_keys = 0;
+    std::size_t a2_records_committed = 0;
+};
+
+struct HandoverReport {
+    Status status;
+    HandoverPhase phase = HandoverPhase::V1Running;
+    ActiveEngine active_engine = ActiveEngine::V1;
+    ServiceOwner service_owner = ServiceOwner::V1;
+    CutoverMarker marker = CutoverMarker::Absent;
+    bool dry_run = false;
+    bool v1_byte_identical = true;
+    bool v2_fenced = true;
+    std::string v1_baseline_sha256;
+    std::string rescue_banner;
+    HandoverCounts counts;
+    std::vector<std::string> service_actions;
+};
+
+struct HandoverOptions {
+    V1LoadPaths v1;
+    std::string v2_root_dir;
+    std::string v2_boot_executable = "/usr/local/bin/nexus-core";
+    std::string v2_window_executable = "/Applications/Nexus.app/Contents/MacOS/Nexus";
+    std::string v1_build_id = "1039000000000001";
+    std::string v2_build_id = "2000000000000002";
+    std::uint64_t l3_slot_bytes = 65536;
+    std::uint64_t l3_ballast_bytes = 65536;
+    CrashPoint crash_at = CrashPoint::None;
+    bool v1_bootable_on_rollback = true;
+    TraceBug trace_bug = TraceBug::None;
+};
+
+class HandoverObserver {
+public:
+    virtual ~HandoverObserver() = default;
+    virtual void on_step(std::string_view op, std::string_view domain = {}) = 0;
+};
+
+using HealthProbeFn = std::function<bool(const std::string& v2_root_dir, std::string& failure_reason)>;
+
+class HandoverEngine {
+public:
+    explicit HandoverEngine(HandoverObserver* observer = nullptr);
+
+    // Non-destructive dry-run verifier in MemFs: zero files created or modified on disk.
+    [[nodiscard]] HandoverReport dry_run(const HandoverOptions& opts);
+
+    // Atomic 2-phase v1 -> v2 cutover + L7 health gate + automatic fail-safe rollback.
+    [[nodiscard]] HandoverReport execute_cutover(const HandoverOptions& opts,
+                                                 const HealthProbeFn& health_probe);
+
+    // Recovers a host that crashed mid-cutover (before v2 committed), rolling back cleanly to v1 or L9 Rescue.
+    [[nodiscard]] HandoverReport recover_interrupted(const HandoverOptions& opts);
+
+    // Explicit manual rollback from v2 probation/cutover back to byte-identical v1.0.38/v1.0.39.
+    [[nodiscard]] Status rollback_to_v1(const HandoverOptions& opts, std::string_view reason);
+
+    // Live write gates proving zero split-brain writes across v1 and v2.
+    [[nodiscard]] Status accept_v1_live_write();
+    [[nodiscard]] Status accept_v2_live_write(const std::string& v2_root_dir);
+
+    // Cold-disk readback verifier proving 100% zero-data-loss parity across A2, A3, A9, L3, and services.
+    [[nodiscard]] static Status verify_v2_parity(const V1World& expected,
+                                                 const HandoverOptions& opts);
+
+    HandoverPhase phase() const noexcept { return phase_; }
+    ActiveEngine active_engine() const noexcept { return active_engine_; }
+    ServiceOwner service_owner() const noexcept { return service_owner_; }
+    CutoverMarker cutover_marker() const noexcept { return cutover_marker_; }
+    int v1_disk_hash() const noexcept { return v1_disk_hash_; }
+    int v1_baseline_hash() const noexcept { return v1_baseline_hash_; }
+    bool v1_quiesced() const noexcept { return v1_quiesced_; }
+    bool v1_bootable() const noexcept { return v1_bootable_; }
+    bool a2_committed() const noexcept { return a2_committed_; }
+    const std::string& l3_last_good() const noexcept { return l3_last_good_; }
+    const std::string& l3_probation() const noexcept { return l3_probation_; }
+    bool v2_shunned() const noexcept { return v2_shunned_; }
+    bool v2_fenced() const noexcept { return v2_fenced_; }
+    std::uint64_t v1_epoch_writes() const noexcept { return v1_epoch_writes_; }
+    std::uint64_t v2_live_writes() const noexcept { return v2_live_writes_; }
+    std::uint64_t attempts() const noexcept { return attempts_; }
+    const std::set<std::string>& imported_domains() const noexcept { return imported_; }
+
+private:
+    void emit(std::string_view op, std::string_view domain = {});
+    [[nodiscard]] Status perform_rollback_internal(const HandoverOptions& opts,
+                                                   const V1World* world,
+                                                   bool from_health_fail,
+                                                   std::string_view reason,
+                                                   std::vector<std::string>& service_actions,
+                                                   std::string& rescue_banner_out);
+
+    HandoverObserver* observer_ = nullptr;
+    HandoverPhase phase_ = HandoverPhase::V1Running;
+    ActiveEngine active_engine_ = ActiveEngine::V1;
+    ServiceOwner service_owner_ = ServiceOwner::V1;
+    CutoverMarker cutover_marker_ = CutoverMarker::Absent;
+    int v1_disk_hash_ = 1;
+    int v1_baseline_hash_ = 0;
+    bool v1_quiesced_ = false;
+    bool v1_bootable_ = true;
+    std::set<std::string> imported_;
+    bool a2_committed_ = false;
+    std::string l3_last_good_ = "v1";
+    std::string l3_probation_ = "none";
+    bool v2_shunned_ = false;
+    std::string v2_health_ = "none";
+    bool v2_fenced_ = true;
+    std::uint64_t v1_epoch_writes_ = 0;
+    std::uint64_t v2_live_writes_ = 0;
+    std::uint64_t attempts_ = 0;
+    V1ChecksumManifest captured_manifest_;
+};
+
+} // namespace nexus::app::migration

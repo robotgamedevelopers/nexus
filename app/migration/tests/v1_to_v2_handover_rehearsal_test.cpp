@@ -1,0 +1,839 @@
+// End-to-End Rehearsal, Unit, Fail-Closed Security, and Multi-Seed Crash-Injected DST Suite
+// for Nexus v1.0.38/v1.0.39 -> v2 Live State Migration & Instant Rollback
+// (macOS Client ~/.nexus/client + macOS/Linux Server ~/.nexus/server).
+
+#include "../handover.h"
+#include "../v1_json.h"
+#include "../v1_parsers.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <string>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+using namespace nexus::app::migration;
+
+#define CHECK(cond)                                                                             \
+    do {                                                                                        \
+        if (!(cond)) {                                                                          \
+            std::fprintf(stderr, "CHECK FAILED at %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+            std::abort();                                                                       \
+        }                                                                                       \
+    } while (0)
+
+namespace {
+
+void write_file_mode(const std::string& path, std::string_view content, unsigned mode = 0600) {
+    const fs::path p(path);
+    if (p.has_parent_path()) {
+        fs::create_directories(p.parent_path());
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    CHECK(static_cast<bool>(out));
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.close();
+#if !defined(_WIN32)
+    CHECK(::chmod(path.c_str(), static_cast<mode_t>(mode)) == 0);
+#else
+    (void)mode;
+#endif
+}
+
+void write_bytes_mode(const std::string& path, const std::vector<std::uint8_t>& bytes, unsigned mode = 0600) {
+    write_file_mode(path,
+                    std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+                    mode);
+}
+
+void set_dir_0700(const std::string& path) {
+    fs::create_directories(path);
+#if !defined(_WIN32)
+    CHECK(::chmod(path.c_str(), 0700) == 0);
+#endif
+}
+
+struct SyntheticFixture {
+    HandoverOptions opts;
+    std::string orig_server_unit;
+    std::string orig_client_plist;
+};
+
+SyntheticFixture build_realistic_v1039_tree(const std::string& root, HostKind host) {
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
+    SyntheticFixture fx;
+    const std::string home = root + "/home";
+    const std::string srv = home + "/.nexus/server";
+    const std::string cli = home + "/.nexus/client";
+    const std::string ai_root = home + "/nexus";
+
+    set_dir_0700(home + "/.nexus");
+    set_dir_0700(srv);
+    set_dir_0700(srv + "/nexus-config");
+    set_dir_0700(srv + "/store");
+    set_dir_0700(srv + "/supervise");
+    set_dir_0700(srv + "/notes/files/nb-a1b2c3d4e5f60718-3");
+    set_dir_0700(srv + "/sprint");
+    set_dir_0700(cli);
+
+    // 1. accounts.json (v3) & ais.json (v2) & credentials.json (0600)
+    write_file_mode(srv + "/nexus-config/accounts.json", R"({
+  "version": 3,
+  "accounts": [
+    { "name": "glenn-claude", "provider": "claude", "billing": "subscription", "label": "Glenn Max", "email": "glenn@mas-bandwidth.com" },
+    { "name": "emma-agy", "provider": "antigravity", "billing": "subscription", "sign_in_on_use": true },
+    { "name": "johnny-codex", "provider": "codex", "billing": "subscription" },
+    { "name": "stella-api", "provider": "claude", "billing": "api" }
+  ]
+}
+)", 0600);
+
+    const std::string ais_json =
+        "{\n"
+        "  \"version\": 2,\n"
+        "  \"home_root\": \"" + ai_root + "\",\n"
+        "  \"memory\": true,\n"
+        "  \"max_subagents\": 32,\n"
+        "  \"limit_keeps_out\": [\"/Volumes/archive\"],\n"
+        "  \"ais\": [\n"
+        "    {\n"
+        "      \"name\": \"rowan\",\n"
+        "      \"admin\": true,\n"
+        "      \"limit\": false,\n"
+        "      \"accounts\": [\"glenn-claude\"],\n"
+        "      \"default\": \"glenn-claude\",\n"
+        "      \"cairns\": \"" + ai_root + "/rowan/cairns\",\n"
+        "      \"instances\": [{ \"name\": \"studio\", \"machine\": \"studio\", \"dir\": \"" + ai_root + "/rowan\" }]\n"
+        "    },\n"
+        "    {\n"
+        "      \"name\": \"emma\",\n"
+        "      \"limit\": true,\n"
+        "      \"accounts\": [\"emma-agy\", \"glenn-claude\"],\n"
+        "      \"default\": \"emma-agy\",\n"
+        "      \"max_subagents\": 3,\n"
+        "      \"old_homes\": [\"" + home + "/emma-old-1\", \"" + home + "/emma-old-2\"],\n"
+        "      \"cairns\": \"" + ai_root + "/emma/cairns\",\n"
+        "      \"instances\": [{ \"name\": \"studio\", \"machine\": \"studio\", \"dir\": \"" + ai_root + "/emma\" }]\n"
+        "    },\n"
+        "    {\n"
+        "      \"name\": \"johnny\",\n"
+        "      \"limit\": true,\n"
+        "      \"accounts\": [\"johnny-codex\"],\n"
+        "      \"default\": \"johnny-codex\"\n"
+        "    },\n"
+        "    {\n"
+        "      \"name\": \"stella\",\n"
+        "      \"limit\": true,\n"
+        "      \"accounts\": [\"stella-api\"],\n"
+        "      \"default\": \"stella-api\"\n"
+        "    }\n"
+        "  ]\n"
+        "}\n";
+    write_file_mode(srv + "/nexus-config/ais.json", ais_json, 0600);
+
+    write_file_mode(srv + "/nexus-config/credentials.json", R"({
+  "github": { "default": "GH_ADMIN_TOKEN", "emma": "GH_EMMA_TOKEN" },
+  "ssh": { "vision": "ID_EMMA_MAS", "mini-m5": "ID_EMMA_MAS" }
+}
+)", 0600);
+
+    // 2. Server config, drivers (with legacy 'friend' word coverage), credits book, house
+    write_file_mode(srv + "/config",
+                    "machine studio\n"
+                    "claude /usr/local/bin/claude\n"
+                    "bus-names bare\n"
+                    "asked-every 7\n"
+                    "dashboard https://sprint.mas-bandwidth.com Sprint\n"
+                    "dashboard https://fleet.mas-bandwidth.com Fleet\n", 0600);
+
+    write_file_mode(srv + "/drivers",
+                    "driver claude /usr/local/bin/nexus-claude-driver --wall\n"
+                    "driver antigravity /usr/local/bin/nexus-rpc-driver --harness antigravity\n"
+                    "ai rowan claude " + ai_root + "/rowan\n"
+                    "friend emma antigravity " + ai_root + "/emma\n", 0600);
+
+    write_file_mode(srv + "/credits",
+                    "johnny-codex\t1796700000\n"
+                    "expired-acct\t1000\n", 0600);
+
+    write_file_mode(srv + "/house",
+                    "kind=rough-edge\tai=emma\tid=re-1\ttitle=antigravity steer lag\n"
+                    "kind=asked\tai=rowan\tid=ask-1\tcycle=3\n"
+                    "kind=torn_line_without_newline", 0600);
+
+    // 3. Legacy 0600 account secrets (accounts/<acct>/<what>)
+    set_dir_0700(srv + "/accounts");
+    set_dir_0700(srv + "/accounts/glenn-claude");
+    set_dir_0700(srv + "/accounts/emma-agy");
+    set_dir_0700(srv + "/accounts/stella-api");
+    write_file_mode(srv + "/accounts/glenn-claude/oauth_token", "sk-ant-oat01-rehearsal-claude-secret-998877\n", 0600);
+    write_file_mode(srv + "/accounts/emma-agy/refresh_token", "ya29.rehearsal-antigravity-secret-112233\n", 0600);
+    write_file_mode(srv + "/accounts/stella-api/api_key", "sk-ant-api03-rehearsal-stella-445566\n", 0600);
+
+    // 4. AI Homes, Memory (MEMORY.md + notes), Cairns (sessions/nexus-<id>.md + log.jsonl), .old-homes-done
+    for (const char* ai : {"rowan", "emma", "johnny", "stella"}) {
+        set_dir_0700(ai_root + "/" + ai + "/cairns/sessions");
+        set_dir_0700(ai_root + "/" + ai + "/cairns/entries");
+        write_file_mode(ai_root + "/" + ai + "/cairns/sessions/nexus-1.md",
+                        std::string("# Session cairn for ") + ai + "\nSettled facts preserved.\n", 0600);
+        write_file_mode(ai_root + "/" + ai + "/cairns/log.jsonl",
+                        std::string("{\"ai\":\"") + ai + "\",\"seq\":1}\n", 0600);
+
+        set_dir_0700(srv + "/ais/" + ai + "/memory");
+        write_file_mode(srv + "/ais/" + ai + "/memory/MEMORY.md",
+                        std::string("# ") + ai + " Memory Index\n- handover-note.md: cutover rehearsal\n", 0600);
+        write_file_mode(srv + "/ais/" + ai + "/memory/handover-note.md",
+                        "Every memory note survives v1 -> v2 cutover and rollback.\n", 0600);
+    }
+    write_file_mode(ai_root + "/emma/.old-homes-done", home + "/emma-old-1\n", 0600);
+
+    // 5. Session Store (NXSN v1 snapshot + incremental log records + torn trailing byte)
+    V1StoreState st;
+    st.next_session = 4;
+
+    // Session 1: Emma active session with all tags 0xA1..0xAE & entry kinds 0..5
+    V1Session s1;
+    s1.id = 1;
+    s1.info.ai_name = "emma";
+    s1.info.harness = "antigravity";
+    s1.info.account = "emma-agy";
+    s1.info.model = "gemini-4-carbon";
+    s1.info.effort = "high";
+    s1.info.instance = "studio";
+    s1.info.auto_account = true;
+    s1.info.goal = "Certify v1 -> v2 live handover";
+    s1.info.goal_next_ms = 1796603600000ull;
+    s1.info.name = "v2-handover";
+    s1.info.harness_name = "8cf23815-b2ba";
+    s1.info.prompt_name = "Build v1 -> v2 migration";
+    s1.transcript.push_back({0, "Please build v1 -> v2 live handover.", true, 0, 0, {}, false, false, false, false});
+    s1.transcript.push_back({1, "On it — modeling in TLA+ first.", true, 0, 0, {}, false, true, false, false});
+    s1.transcript.push_back({2, "Compacted context cleanly", true, 0, 10, {}, true, false, false, true});
+    s1.transcript.push_back({3, "nexus_ssh vision: TLC 0 errors", true, 0, 0, {}, false, false, true, false});
+    s1.transcript.push_back({5, "Nexus message from rowan: Go parallel!", true, 0, 0, "raw-bus-envelope", false, false, true, false});
+    s1.queue = {"Verify mini-m5 AppleClang", "Open PR against v2"};
+    s1.driver.next_turn = 6;
+    s1.driver.open_turn = 5;
+    s1.driver.session = "agy-conv-1";
+    s1.driver.waiting = {"queued-steer-1"};
+    s1.driver.summary = true;
+    s1.driver.session_dir = ai_root + "/emma";
+    s1.driver.session_account = "emma-agy";
+    s1.driver.continuation_prompt = "Continue after quota switch";
+    s1.driver.exhausted_accounts = {"old-acct"};
+    s1.driver.model_limit_pending = true;
+    s1.driver.working = true;
+    s1.driver.waiting_goals = {0};
+    s1.driver.goal_turn = true;
+    s1.driver.queued_goals = {1};
+    s1.driver.turn_mail = {"nx-mail-101"};
+    s1.driver.driver_live = true;
+    s1.driver.ended_work = {"vision: ninja build exited 0"};
+    s1.driver.ended_work_id = 42;
+    s1.driver.ended_work_turn = 4;
+    s1.driver.ended_work_repeat = 1;
+    s1.driver.ended_work_later = {"mini-m5: ctest passed"};
+    st.sessions[1] = s1;
+
+    // Session 2: Rowan parked/archived session (0xA5 closed + 0xAC archived_ms)
+    V1Session s2;
+    s2.id = 2;
+    s2.info.ai_name = "rowan";
+    s2.info.harness = "claude";
+    s2.info.account = "glenn-claude";
+    s2.info.model = "claude-opus";
+    s2.info.effort = "high";
+    s2.info.closed = true;
+    s2.info.archived = true;
+    s2.info.archived_ms = 1796590000000ull;
+    s2.info.name = "parked-architecture-review";
+    s2.transcript.push_back({0, "Park this review session for v2.", true, 0, 0, {}, false, false, false, false});
+    s2.transcript.push_back({1, "Parked cleanly with full transcript intact.", true, 0, 0, {}, false, false, false, false});
+    st.sessions[2] = s2;
+
+    // Session 3: Clean session (0xAB)
+    V1Session s3;
+    s3.id = 3;
+    s3.info.ai_name = "johnny";
+    s3.info.harness = "codex";
+    s3.info.account = "johnny-codex";
+    s3.info.model = "gpt-5";
+    s3.info.effort = "high";
+    s3.info.clean = true;
+    st.sessions[3] = s3;
+
+    // Applied map: active & released own-* ledger, duty presence, bus receipts, window counters
+    st.raw_applied[encode_v1_own_key("emma", {"emma", "own-1", "vision ASan+TSan sweep", "kill 9182", 1796599000000ull, 1796600800000ull, 1, true})] = 1;
+    st.raw_applied[encode_v1_own_key("emma", {"emma", "own-2", "old finished build", "", 1796590000000ull, 1796591000000ull, 1, false})] = 2;
+    st.raw_applied[encode_v1_duty_key("emma", 1, {"emma", 1, 0, 1796590000000ull, 0, "earlier"})] = 1;
+    st.raw_applied[encode_v1_duty_key("emma", 2, {"emma", 2, 1, 1796595000000ull, 0, "available for coordinator"})] = 1;
+    st.raw_applied[encode_v1_duty_key("johnny", 1, {"johnny", 1, 2, 1796596000000ull, 1796700000000ull, "offline for credits"})] = 1;
+    st.raw_applied["nexus:bus:in:emma:1796599000-0"] = 1;
+    st.raw_applied["nexus:delivered:1:nx-77"] = 1;
+    st.raw_applied["nexus:mail-returned:nx-88:1:rowan"] = 1;
+    st.raw_applied["macos-window-studio"] = 19;
+
+    const auto snap_file = encode_v1_snapshot_file(10, encode_v1_snapshot_payload(st));
+    write_bytes_mode(srv + "/store/snapshot", snap_file, 0600);
+
+    // Log record 11 (makes new session 4 + increments window counter) + 5-byte torn crash tail!
+    V1Change make_s4;
+    make_s4.kind = V1Change::Kind::SetInfo;
+    make_s4.info.ai_name = "stella";
+    make_s4.info.harness = "claude";
+    make_s4.info.account = "stella-api";
+    make_s4.info.model = "claude-sonnet";
+    make_s4.info.effort = "medium";
+    V1Change app_s4;
+    app_s4.kind = V1Change::Kind::Append;
+    app_s4.entry = {0, "Cold audit review request", true, 0, 0, {}, false, false, false, false};
+
+    auto log_bytes = encode_v1_log_record(11, encode_v1_record_payload(4, {make_s4, app_s4}, "macos-window-studio", 20));
+    // Append torn crash tail (simulating power loss mid-write of seq 12)
+    log_bytes.insert(log_bytes.end(), {0x20, 0x00, 0x00, 0x00, 0xDE});
+    write_bytes_mode(srv + "/store/log", log_bytes, 0600);
+
+    // 6. Notes v2 (one-shot wake, repeating timer, shared & directed board notes + attached file)
+    const std::string attachment_body = "# Handover Spec Attachment\nVerified SHA-256 across v1 -> v2.\n";
+    write_file_mode(srv + "/notes/files/nb-a1b2c3d4e5f60718-3/handover-spec.md", attachment_body, 0600);
+
+    V1NotesState notes;
+    notes.next_id = 5;
+    notes.epoch = "a1b2c3d4e5f60718";
+    notes.wakes.push_back({
+        "nw-a1b2c3d4e5f60718-1", "emma", "emma",
+        1796599000000ull, 1796605000000ull,
+        "Check PR CI", "Verify Linux and macOS checks green", "ci-check", 1, 0, 0
+    });
+    notes.wakes.push_back({
+        "nw-a1b2c3d4e5f60718-2", "rowan", "rowan",
+        1796599000000ull, 1796602600000ull,
+        "Sprint pulse", "Check active stream queue", "sprint-pulse", 0, 600000ull, 1796599600000ull
+    });
+    notes.board.push_back({
+        "nb-a1b2c3d4e5f60718-3", "rowan", "emma",
+        1796599500000ull, "Attached the v2 cutover checklist.",
+        "", 0,
+        {{"handover-spec.md", static_cast<std::uint64_t>(attachment_body.size()),
+          sha256_hex_str(attachment_body), {}}}
+    });
+    notes.board.push_back({
+        "nb-a1b2c3d4e5f60718-4", "emma", "",
+        1796599600000ull, "Claimed and finished TLA+ model.",
+        "emma", 1796599900000ull, {}
+    });
+    write_file_mode(srv + "/notes/notes", encode_v1_notes(notes), 0600);
+
+    // 7. Sprint store (S7 streams, cards with 40-hex SHAs, consumers, rows, judges)
+    write_file_mode(srv + "/sprint/state.json", R"({
+  "meta": { "coordinator": "emma", "held": true },
+  "streams": [
+    { "id": "v2-cutover", "repo": "robotgamedevelopers/nexus", "base_branch": "v2", "status": "active" }
+  ],
+  "cards": [
+    {
+      "id": "card-handover-tla",
+      "stream_id": "v2-cutover",
+      "state": "landed",
+      "assigned_ai": "emma",
+      "base_sha": "4c76c609ddb335520242f03306f0fbd9bcf654c7",
+      "head_sha": "b428baaed191d0701aba0e2a050f306c51b49acb"
+    },
+    {
+      "id": "card-handover-rehearsal",
+      "stream_id": "v2-cutover",
+      "state": "working",
+      "assigned_ai": "emma",
+      "base_sha": "b428baaed191d0701aba0e2a050f306c51b49acb"
+    }
+  ],
+  "consumers": [{ "id": "emma@1", "state": "taken" }],
+  "rows": [{ "id": "v2-store-v1035-migration", "state": "doing" }],
+  "judges": [{ "id": "judge-1", "verdict": "PASS" }]
+}
+)", 0600);
+
+    // 8. macOS Client (~/.nexus/client: config, kept-drafts.txt + lock, composers.txt + lock, ui-layer.json, prefs)
+    write_file_mode(cli + "/config",
+                    "server studio.local\n"
+                    "nova-config /Users/glenn/.local/bin/nova-config\n", 0600);
+    write_file_mode(cli + "/kept-drafts.lock", "", 0600);
+    write_file_mode(cli + "/kept-drafts.txt", encode_v1_kept_drafts({
+        {"studio.local", "retired-ai", "Unsent draft kept for an AI without an active tab\nLine 2"}
+    }), 0600);
+    write_file_mode(cli + "/composers.lock", "", 0600);
+    write_file_mode(cli + "/composers.txt", encode_v1_composers({
+        {"studio.local", "emma", "Held message waiting while Emma finishes build", "In-progress composer draft for Emma"},
+        {"studio.local", "@primary", "", "Primary room draft"}
+    }), 0600);
+    write_file_mode(cli + "/ui-layer.json", R"({
+  "transcript_style": { "scanner_motion": "linear" },
+  "ui_style": { "scanner_share_percent": 66.666667 }
+}
+)", 0600);
+    write_file_mode(cli + "/ui-layer-history.jsonl",
+                    "{\"who\":\"glenn\",\"ai\":\"emma\",\"key\":\"transcript_style.scanner_motion\",\"to\":\"linear\"}\n",
+                    0600);
+    write_file_mode(cli + "/tab-order.txt", "nexus tab order 1\nrowan\nemma\njohnny\nstella\n", 0600);
+    write_file_mode(cli + "/tab-layout.json", R"({
+  "selected": "ai:emma",
+  "tabs": [
+    { "key": "ai:rowan", "group": "main" },
+    { "key": "ai:emma", "group": "main" },
+    { "key": "term:1", "group": "shells", "detail": "/tmp/emma-v2-handover" }
+  ]
+}
+)", 0600);
+    write_file_mode(cli + "/selected-tab.txt", "nexus selected tab 2\nai emma\n", 0600);
+    write_file_mode(cli + "/text-scale.txt", "nexus text scale 1\n1.15\n", 0600);
+    write_file_mode(cli + "/hide-mode.txt", "nexus hide mode 1\nhide\n", 0600);
+    write_file_mode(cli + "/terminals.txt", "nexus terminals 1\nterminal\nterminal /tmp/emma-v2-handover\n", 0600);
+    write_file_mode(cli + "/restart.txt", "nexus restart 1\noverlay visible\n", 0600);
+
+    // 9. Service Units (macOS launchd server + overlay login item; Linux systemd user unit)
+    const std::string svc_dir = root + "/services";
+    set_dir_0700(svc_dir);
+    if (host == HostKind::MacOs) {
+        fx.orig_server_unit =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>\n"
+            "  <key>Label</key><string>com.robotgamedevelopers.nexus-server</string>\n"
+            "  <key>ProgramArguments</key><array>\n"
+            "    <string>" + srv + "/current/bin/nexus-server</string>\n"
+            "    <string>supervise</string><string>--dir</string><string>" + srv + "</string>\n"
+            "  </array>\n"
+            "</dict></plist>\n";
+        fx.orig_client_plist =
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\"><dict>\n"
+            "  <key>Label</key><string>com.robotgamedevelopers.nexus-client</string>\n"
+            "  <key>LimitLoadToSessionType</key><string>Aqua</string>\n"
+            "  <key>ProcessType</key><string>Interactive</string>\n"
+            "  <key>Nice</key><integer>-20</integer>\n"
+            "  <key>RunAtLoad</key><true/>\n"
+            "  <key>ProgramArguments</key><array>\n"
+            "    <string>/bin/sh</string><string>-c</string>\n"
+            "    <string>exec \"$HOME/Applications/Nexus.app/Contents/MacOS/Nexus\"</string>\n"
+            "  </array>\n"
+            "</dict></plist>\n";
+        fx.opts.v1.server_service_unit_path = svc_dir + "/com.robotgamedevelopers.nexus-server.plist";
+        fx.opts.v1.macos_client_plist_path = svc_dir + "/com.robotgamedevelopers.nexus-client.plist";
+        write_file_mode(fx.opts.v1.server_service_unit_path, fx.orig_server_unit, 0600);
+        write_file_mode(fx.opts.v1.macos_client_plist_path, fx.orig_client_plist, 0600);
+    } else {
+        fx.orig_server_unit =
+            "[Unit]\nDescription=Nexus v1.0.39 Server Supervisor\n\n"
+            "[Service]\nExecStart=" + srv + "/current/bin/nexus-server supervise --dir " + srv + "\n"
+            "Restart=always\n";
+        fx.opts.v1.server_service_unit_path = svc_dir + "/nexus-server.service";
+        write_file_mode(fx.opts.v1.server_service_unit_path, fx.orig_server_unit, 0600);
+    }
+
+    fx.opts.v1.host = host;
+    fx.opts.v1.home_dir = home;
+    fx.opts.v1.v1_server_dir = srv;
+    fx.opts.v1.v1_client_dir = cli;
+    fx.opts.v1.now_ms = 1'796'600'000'000ull;
+    fx.opts.v2_root_dir = root + "/v2-root";
+    return fx;
+}
+
+void run_unit_tests() {
+    // 1. Round-trip v1 store tags 0xA1..0xAE + log replay + torn tail
+    const std::string base = (fs::current_path() / "unit_fixture").string();
+    auto fx = build_realistic_v1039_tree(base, HostKind::MacOs);
+
+    V1World world;
+    Status st = load_v1_world(fx.opts.v1, world);
+    if (!st.ok()) {
+        std::fprintf(stderr, "load_v1_world error: %s\n", st.message.c_str());
+    }
+    CHECK(st.ok());
+    CHECK(world.registry.accounts.size() == 4);
+    CHECK(world.registry.ais.size() == 4);
+    CHECK(world.registry.credentials_present);
+    CHECK(world.credits.size() == 1 && world.credits[0].account == "johnny-codex");
+    CHECK(world.house_records.size() == 2); // torn 3rd line dropped cleanly
+    CHECK(world.store.sessions.size() == 4);
+    CHECK(world.store.cut_tail_bytes == 5);
+    CHECK(world.store.replayed_records == 1);
+    CHECK(world.store.sessions.at(1).driver.ended_work.size() == 1);
+    CHECK(world.store.sessions.at(1).driver.session_account == std::optional<std::string>("emma-agy"));
+    CHECK(world.store.sessions.at(2).info.archived && world.store.sessions.at(2).info.archived_ms == 1796590000000ull);
+    CHECK(world.store.sessions.at(3).info.clean);
+    CHECK(world.store.ownerships.size() == 2);
+    CHECK(world.store.latest_presence.at("emma").duty == 1);
+    CHECK(world.store.latest_presence.at("johnny").duty == 2);
+    CHECK(world.store.client_counters.at("macos-window-studio") == 20);
+    CHECK(world.notes.wakes.size() == 2 && world.notes.wakes[1].every_ms == 600000ull);
+    CHECK(world.notes.board.size() == 2 && world.notes.board[0].files.size() == 1);
+    CHECK(world.secrets.size() == 3);
+    CHECK(world.ai_artifacts.size() == 4);
+    CHECK(world.ai_artifacts[1].active_old_homes.size() == 1); // emma-old-1 filtered by .old-homes-done!
+    CHECK(world.sprint.streams.size() == 1 && world.sprint.cards.size() == 2);
+    CHECK(world.client.kept_drafts.size() == 1 && world.client.composers.size() == 2);
+    CHECK(world.client.ui_layer_present && world.client.ui_layer_key_count == 2);
+
+    // 2. Fail-closed gates on corrupt / malicious v1 inputs
+    {
+        // Truncated NXSN snapshot
+        const std::vector<std::uint8_t> bad_snap = {'N', 'X', 'S', 'N', 1, 0, 0};
+        V1StoreState tmp;
+        CHECK(parse_v1_store_bytes(bad_snap, true, {}, false, tmp).code == StatusCode::Corrupt);
+    }
+    {
+        // Bad CRC-32C in snapshot
+        auto snap = encode_v1_snapshot_file(1, encode_v1_snapshot_payload(world.store));
+        snap.back() ^= 0xFFu;
+        V1StoreState tmp;
+        CHECK(parse_v1_store_bytes(snap, true, {}, false, tmp).code == StatusCode::Corrupt);
+    }
+    {
+        // Mid-log corruption before uncovered whole record
+        V1StoreState empty_st;
+        empty_st.next_session = 1;
+        auto r1 = encode_v1_log_record(1, encode_v1_record_payload(0, {}, "c1", 1));
+        auto r2 = encode_v1_log_record(2, encode_v1_record_payload(0, {}, "c1", 2));
+        r1[6] ^= 0x55u; // corrupt r1 CRC while r2 after it is whole!
+        r1.insert(r1.end(), r2.begin(), r2.end());
+        V1StoreState tmp;
+        CHECK(parse_v1_store_bytes({}, false, r1, true, tmp).code == StatusCode::Corrupt);
+    }
+    {
+        // Duplicate key in credentials.json -> refused
+        std::string canon;
+        CHECK(!parse_v1_credentials_json(R"({"github":"A","github":"B"})", canon).ok());
+    }
+    {
+        // Locked key in ui-layer.json -> refused
+        V1ClientHomeState cli;
+        CHECK(parse_v1_ui_layer(R"({"wall.bypass":true})", "", cli).code == StatusCode::Refused);
+        CHECK(parse_v1_ui_layer(R"({"client_lock":false})", "", cli).code == StatusCode::Refused);
+    }
+    {
+        // API-billed account with admin=true -> refused
+        V1Registry reg;
+        CHECK(parse_v1_accounts_json(R"({"version":2,"accounts":[{"name":"api1","provider":"claude","billing":"api"}]})", reg).ok());
+        CHECK(parse_v1_ais_json(R"({"version":2,"ais":[{"name":"bad","admin":true,"limit":false,"accounts":["api1"]}]})", reg).ok());
+        CHECK(validate_v1_registry(reg, "/Users/test").code == StatusCode::Refused);
+    }
+    {
+        // Non-40-hex SHA in sprint card -> corrupt
+        V1SprintState sp;
+        CHECK(parse_v1_sprint_bundle_json(
+                  R"({"cards":[{"id":"c1","stream_id":"s1","state":"landed","head_sha":"1234"}]})", sp).code ==
+              StatusCode::Corrupt);
+    }
+#if !defined(_WIN32)
+    {
+        // Exclusive flock held on v1 store or kept-drafts.lock -> Busy!
+        const int fd = ::open((fx.opts.v1.v1_client_dir + "/kept-drafts.lock").c_str(), O_RDWR);
+        CHECK(fd >= 0);
+        CHECK(::flock(fd, LOCK_EX | LOCK_NB) == 0);
+        V1World busy_world;
+        CHECK(load_v1_world(fx.opts.v1, busy_world).code == StatusCode::Busy);
+        (void)::flock(fd, LOCK_UN);
+        ::close(fd);
+    }
+    {
+        // Symlink inside accounts/ -> Refused!
+        const std::string sym = fx.opts.v1.v1_server_dir + "/accounts/glenn-claude/evil_link";
+        CHECK(::symlink("/etc/passwd", sym.c_str()) == 0);
+        V1World sym_world;
+        CHECK(load_v1_world(fx.opts.v1, sym_world).code == StatusCode::Refused);
+        fs::remove(sym);
+    }
+#endif
+    std::printf("app_migration_unit: all v1.0.38/v1.0.39 codec & fail-closed security gates passed\n");
+}
+
+void run_functional_rehearsal_for_host(HostKind host) {
+    const char* host_label = (host == HostKind::MacOs) ? "macos" : "linux";
+    const std::string root = (fs::current_path() / (std::string("rehearsal_") + host_label)).string();
+    auto fx = build_realistic_v1039_tree(root, host);
+
+    V1World baseline_world;
+    CHECK(load_v1_world(fx.opts.v1, baseline_world).ok());
+
+    HandoverEngine engine;
+
+    // Step 1: Non-destructive Dry-Run Verifier
+    const HandoverReport dry = engine.dry_run(fx.opts);
+    CHECK(dry.status.ok());
+    CHECK(dry.dry_run);
+    CHECK(dry.v1_byte_identical);
+    CHECK(!fs::exists(fx.opts.v2_root_dir));
+    CHECK(dry.counts.accounts == 4 && dry.counts.ais == 4 && dry.counts.sessions_total == 4);
+    CHECK(dry.counts.vault_secrets == 3 && dry.counts.client_composers == 2);
+
+    // Step 2: Failed L7 Health Probe -> Instant Automatic Rollback to byte-identical 1.0.39!
+    const HandoverReport failed_cut = engine.execute_cutover(
+        fx.opts, [](const std::string&, std::string& why) {
+            why = "simulated v2 startup health-check failure";
+            return false;
+        });
+    if (failed_cut.status.code != StatusCode::HealthFailed) {
+        std::fprintf(stderr, "failed_cut status=%s msg=%s\n", status_code_name(failed_cut.status.code), failed_cut.status.message.c_str());
+    }
+    CHECK(failed_cut.status.code == StatusCode::HealthFailed);
+    CHECK(failed_cut.phase == HandoverPhase::RolledBackToV1);
+    CHECK(failed_cut.active_engine == ActiveEngine::V1);
+    CHECK(failed_cut.service_owner == ServiceOwner::V1);
+    CHECK(failed_cut.v2_fenced);
+    CHECK(failed_cut.v1_byte_identical);
+    CHECK(engine.v2_shunned());
+
+    // Split-brain write fence check: v2 refuses writes, v1 accepts writes!
+    CHECK(!engine.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+    CHECK(engine.accept_v1_live_write().ok());
+
+    // Service unit files restored byte-for-byte to 1.0.39!
+    {
+        std::ifstream su(fx.opts.v1.server_service_unit_path, std::ios::binary);
+        const std::string cur_srv((std::istreambuf_iterator<char>(su)), std::istreambuf_iterator<char>());
+        CHECK(cur_srv == fx.orig_server_unit);
+        if (host == HostKind::MacOs) {
+            std::ifstream cu(fx.opts.v1.macos_client_plist_path, std::ios::binary);
+            const std::string cur_cli((std::istreambuf_iterator<char>(cu)), std::istreambuf_iterator<char>());
+            CHECK(cur_cli == fx.orig_client_plist);
+        }
+    }
+
+    // Step 3: Unbootable v1 + Failed v2 Health Probe -> Automatic L9 Rescue!
+    fx.opts.v1_bootable_on_rollback = false;
+    const HandoverReport rescue_rep = engine.execute_cutover(
+        fx.opts, [](const std::string&, std::string& why) {
+            why = "v2 failed and v1 fallback missing";
+            return false;
+        });
+    CHECK(rescue_rep.phase == HandoverPhase::L9Rescue);
+    CHECK(rescue_rep.active_engine == ActiveEngine::Rescue);
+    CHECK(rescue_rep.service_owner == ServiceOwner::Rescue);
+    CHECK(!rescue_rep.rescue_banner.empty());
+    CHECK(!engine.accept_v1_live_write().ok());
+    CHECK(!engine.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+
+    // Step 4: Restore v1 bootability, execute clean v1 -> v2 Cutover + Cold-Disk Parity Verification!
+    fx.opts = build_realistic_v1039_tree(root + "_commit", host).opts;
+    V1World expected_commit_world;
+    CHECK(load_v1_world(fx.opts.v1, expected_commit_world).ok());
+
+    HandoverEngine clean_engine;
+    const HandoverReport committed = clean_engine.execute_cutover(
+        fx.opts, [&](const std::string& v2_dir, std::string& why) {
+            if (!fs::exists(v2_dir + "/store/snapshot")) {
+                why = "missing SNA2 snapshot";
+                return false;
+            }
+            return true;
+        });
+    CHECK(committed.status.ok());
+    CHECK(committed.phase == HandoverPhase::V2Committed);
+    CHECK(committed.active_engine == ActiveEngine::V2);
+    CHECK(committed.service_owner == ServiceOwner::V2);
+    CHECK(!committed.v2_fenced);
+    CHECK(committed.v1_byte_identical);
+
+    // Zero split-brain writes after cutover: v1 refuses writes, v2 accepts writes!
+    CHECK(!clean_engine.accept_v1_live_write().ok());
+    CHECK(clean_engine.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+
+    // Verify 100% cold-disk parity across A2 Store, A3 PQ Vault, A9 Durable Bus, and L3 CoreRecord!
+    const Status parity = HandoverEngine::verify_v2_parity(expected_commit_world, fx.opts);
+    if (!parity.ok()) {
+        std::fprintf(stderr, "verify_v2_parity failed (%s): %s\n", host_label, parity.message.c_str());
+    }
+    CHECK(parity.ok());
+
+    // Verify staged v2 service unit contents
+    {
+        std::ifstream su(fx.opts.v1.server_service_unit_path, std::ios::binary);
+        const std::string cur_srv((std::istreambuf_iterator<char>(su)), std::istreambuf_iterator<char>());
+        if (host == HostKind::MacOs) {
+            CHECK(cur_srv.find("com.robotgamedevelopers.nexus-core") != std::string::npos);
+            std::ifstream cu(fx.opts.v1.macos_client_plist_path, std::ios::binary);
+            const std::string cur_cli((std::istreambuf_iterator<char>(cu)), std::istreambuf_iterator<char>());
+            CHECK(cur_cli.find("com.robotgamedevelopers.nexus-client") != std::string::npos);
+            CHECK(cur_cli.find(fx.opts.v2_window_executable) != std::string::npos);
+        } else {
+            CHECK(cur_srv.find("ExecStart=") != std::string::npos);
+            CHECK(cur_srv.find("boot") != std::string::npos);
+        }
+    }
+
+    // Step 5: Instant manual rollback back to 1.0.39 restores v1 service units byte-for-byte!
+    CHECK(clean_engine.rollback_to_v1(fx.opts, "operator requested instant rollback rehearsal").ok());
+    CHECK(clean_engine.phase() == HandoverPhase::RolledBackToV1);
+    CHECK(clean_engine.v2_fenced());
+    CHECK(!clean_engine.accept_v2_live_write(fx.opts.v2_root_dir).ok());
+    CHECK(clean_engine.accept_v1_live_write().ok());
+    CHECK(verify_v1_manifest(fx.opts.v1, &expected_commit_world.registry,
+                             expected_commit_world.baseline_manifest).ok());
+
+    std::printf("v1_to_v2_handover_rehearsal_test (%s): dry-run, fail-rollback, L9 rescue, cutover parity & instant rollback PASSED\n",
+                host_label);
+}
+
+void assert_tla_invariants(const HandoverEngine& eng) {
+    // V1ByteIdenticalPreserved
+    CHECK(eng.v1_disk_hash() == 1);
+    if (eng.v1_baseline_hash() != 0) {
+        CHECK(eng.v1_disk_hash() == eng.v1_baseline_hash());
+    }
+    // ZeroDataLossOnCommit & HealthGateEnforced
+    if (eng.phase() == HandoverPhase::V2Committed || eng.active_engine() == ActiveEngine::V2 ||
+        eng.l3_last_good() == "v2" || eng.cutover_marker() == CutoverMarker::Committed) {
+        CHECK(eng.imported_domains().size() == 6u);
+        CHECK(eng.a2_committed());
+        CHECK(eng.l3_probation() == "none");
+    }
+    // NoSplitBrainWrites
+    CHECK(!(eng.v1_epoch_writes() > 0 && eng.v2_live_writes() > 0));
+    if (eng.active_engine() != ActiveEngine::V2) CHECK(eng.v2_live_writes() == 0);
+    if (eng.v2_fenced()) CHECK(eng.v2_live_writes() == 0);
+    if (eng.phase() == HandoverPhase::RolledBackToV1 || eng.phase() == HandoverPhase::L9Rescue) {
+        CHECK(eng.v2_fenced());
+    }
+    // ServiceUnitConsistent
+    if (eng.phase() == HandoverPhase::V1Running || eng.phase() == HandoverPhase::RolledBackToV1) {
+        CHECK(eng.service_owner() == ServiceOwner::V1);
+    } else if (eng.phase() == HandoverPhase::V2Committed) {
+        CHECK(eng.service_owner() == ServiceOwner::V2);
+    } else if (eng.phase() == HandoverPhase::L9Rescue) {
+        CHECK(eng.service_owner() == ServiceOwner::Rescue);
+    }
+}
+
+void run_dst_torture(std::size_t seeds) {
+    const std::string work = (fs::current_path() / "dst_work").string();
+    std::size_t committed_count = 0;
+    std::size_t rolled_back_count = 0;
+    std::size_t rescue_count = 0;
+
+    for (std::size_t seed = 1; seed <= seeds; ++seed) {
+        std::mt19937_64 rng(seed * 0x9E3779B97F4A7C15ULL);
+        const HostKind host = (rng() % 2 == 0) ? HostKind::MacOs : HostKind::Linux;
+        auto fx = build_realistic_v1039_tree(work, host);
+
+        const unsigned scenario = static_cast<unsigned>(rng() % 8);
+        if (scenario == 0) fx.opts.crash_at = CrashPoint::AfterQuiesce;
+        else if (scenario == 1) fx.opts.crash_at = CrashPoint::AfterSnapshot;
+        else if (scenario == 2) fx.opts.crash_at = CrashPoint::MidImport;
+        else if (scenario == 3) fx.opts.crash_at = CrashPoint::BeforeHealthProbe;
+        else if (scenario == 4) {
+            // Corrupt v1 snapshot mid-byte -> must fail closed before cutover with v1 intact
+            std::fstream sf(fx.opts.v1.v1_server_dir + "/store/snapshot",
+                            std::ios::in | std::ios::out | std::ios::binary);
+            sf.seekp(12);
+            const char bad = static_cast<char>(0xFF);
+            sf.write(&bad, 1);
+        } else if (scenario == 5) {
+            fx.opts.v1_bootable_on_rollback = false;
+        }
+
+        const bool probe_ok = (scenario >= 6);
+        V1World pre_world;
+        const bool v1_valid_before = load_v1_world(fx.opts.v1, pre_world).ok();
+        if (scenario != 4) CHECK(v1_valid_before);
+
+        HandoverEngine eng;
+        if (rng() % 3 == 0) {
+            const auto dr = eng.dry_run(fx.opts);
+            if (v1_valid_before) CHECK(dr.status.ok() && dr.v1_byte_identical);
+            assert_tla_invariants(eng);
+        }
+
+        const HandoverReport rep = eng.execute_cutover(
+            fx.opts, [&](const std::string&, std::string& why) {
+                if (!probe_ok) why = "dst probe failure";
+                return probe_ok;
+            });
+        assert_tla_invariants(eng);
+
+        // Probe adversarial split-brain writes on both sides
+        const Status w_v1 = eng.accept_v1_live_write();
+        const Status w_v2 = eng.accept_v2_live_write(fx.opts.v2_root_dir);
+        CHECK(!(w_v1.ok() && w_v2.ok()));
+        assert_tla_invariants(eng);
+
+        if (rep.phase == HandoverPhase::V2Committed) {
+            CHECK(v1_valid_before && probe_ok && fx.opts.crash_at == CrashPoint::None);
+            CHECK(HandoverEngine::verify_v2_parity(pre_world, fx.opts).ok());
+            ++committed_count;
+
+            // Exercise boot-time interrupted recovery idempotence on committed v2
+            const auto rec_rep = eng.recover_interrupted(fx.opts);
+            CHECK(rec_rep.phase == HandoverPhase::V2Committed && !rec_rep.v2_fenced);
+        } else if (rep.phase == HandoverPhase::RolledBackToV1) {
+            ++rolled_back_count;
+            if (v1_valid_before) {
+                CHECK(verify_v1_manifest(fx.opts.v1, &pre_world.registry, pre_world.baseline_manifest).ok());
+                // Retry clean handover after rollback on half of valid rolled-back seeds!
+                if (rng() % 2 == 0) {
+                    fx.opts.crash_at = CrashPoint::None;
+                    fx.opts.v1_bootable_on_rollback = true;
+                    const auto retry = eng.execute_cutover(
+                        fx.opts, [](const std::string&, std::string&) { return true; });
+                    CHECK(retry.status.ok() && retry.phase == HandoverPhase::V2Committed);
+                    assert_tla_invariants(eng);
+                    CHECK(HandoverEngine::verify_v2_parity(pre_world, fx.opts).ok());
+                }
+            }
+        } else if (rep.phase == HandoverPhase::L9Rescue) {
+            CHECK(!fx.opts.v1_bootable_on_rollback);
+            ++rescue_count;
+        } else {
+            std::abort();
+        }
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+    std::printf("app_migration_dst: %zu seeds passed (committed=%zu, rolled_back=%zu, l9_rescue=%zu), 0 invariant violations\n",
+                seeds, committed_count, rolled_back_count, rescue_count);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    bool do_unit = false;
+    bool do_func = false;
+    bool do_dst = false;
+    std::size_t dst_seeds = 200;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg == "--unit") do_unit = true;
+        else if (arg == "--functional") do_func = true;
+        else if (arg == "--dst") do_dst = true;
+        else if (arg == "--seeds" && i + 1 < argc) {
+            dst_seeds = static_cast<std::size_t>(std::strtoull(argv[++i], nullptr, 10));
+        }
+    }
+    if (!do_unit && !do_func && !do_dst) {
+        do_unit = do_func = do_dst = true;
+    }
+
+    if (do_unit) run_unit_tests();
+    if (do_func) {
+        run_functional_rehearsal_for_host(HostKind::MacOs);
+        run_functional_rehearsal_for_host(HostKind::Linux);
+    }
+    if (do_dst) run_dst_torture(dst_seeds);
+    return 0;
+}

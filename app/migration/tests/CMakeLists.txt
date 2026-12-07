@@ -1,0 +1,73 @@
+if(MSVC)
+    set(test_defs _CRT_SECURE_NO_WARNINGS)
+endif()
+
+add_executable(v1_to_v2_handover_rehearsal_test v1_to_v2_handover_rehearsal_test.cpp)
+target_compile_definitions(v1_to_v2_handover_rehearsal_test PRIVATE ${test_defs})
+target_link_libraries(v1_to_v2_handover_rehearsal_test PRIVATE nexus_app_migration)
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(v1_to_v2_handover_rehearsal_test PRIVATE Threads::Threads)
+target_compile_options(v1_to_v2_handover_rehearsal_test PRIVATE ${app_migration_warnings})
+
+set(run_dir ${CMAKE_CURRENT_BINARY_DIR}/run)
+file(MAKE_DIRECTORY ${run_dir})
+
+add_test(NAME app_migration_unit
+         COMMAND v1_to_v2_handover_rehearsal_test --unit
+         WORKING_DIRECTORY ${run_dir})
+set_tests_properties(app_migration_unit PROPERTIES LABELS unit TIMEOUT 60)
+
+add_test(NAME v1_to_v2_handover_rehearsal_test
+         COMMAND v1_to_v2_handover_rehearsal_test --functional
+         WORKING_DIRECTORY ${run_dir})
+set_tests_properties(v1_to_v2_handover_rehearsal_test PROPERTIES LABELS functional TIMEOUT 60)
+
+add_test(NAME app_migration_dst
+         COMMAND v1_to_v2_handover_rehearsal_test --dst --seeds 16
+         WORKING_DIRECTORY ${run_dir})
+set_tests_properties(app_migration_dst PROPERTIES LABELS functional TIMEOUT 90)
+
+add_executable(app_migration_walk migration_walk.cpp)
+target_compile_definitions(app_migration_walk PRIVATE ${test_defs})
+target_link_libraries(app_migration_walk PRIVATE nexus_app_migration)
+target_compile_options(app_migration_walk PRIVATE ${app_migration_warnings})
+
+add_executable(app_migration_fuzz_corpus_test fuzz_corpus_test.cpp)
+target_link_libraries(app_migration_fuzz_corpus_test PRIVATE nexus_app_migration)
+target_compile_definitions(app_migration_fuzz_corpus_test PRIVATE ${test_defs})
+target_compile_options(app_migration_fuzz_corpus_test PRIVATE ${app_migration_warnings})
+add_test(NAME app_migration_fuzz_corpus_test COMMAND app_migration_fuzz_corpus_test)
+set_tests_properties(app_migration_fuzz_corpus_test PROPERTIES LABELS check TIMEOUT 30)
+
+add_library(app_migration_nodiscard_planted_obj OBJECT EXCLUDE_FROM_ALL planted_nodiscard.cpp)
+target_include_directories(app_migration_nodiscard_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(app_migration_nodiscard_planted_obj PRIVATE ${app_migration_warnings})
+target_compile_features(app_migration_nodiscard_planted_obj PRIVATE cxx_std_17)
+
+add_library(app_migration_switch_enum_planted_obj OBJECT EXCLUDE_FROM_ALL planted_switch_enum.cpp)
+target_include_directories(app_migration_switch_enum_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(app_migration_switch_enum_planted_obj PRIVATE ${app_migration_warnings})
+target_compile_features(app_migration_switch_enum_planted_obj PRIVATE cxx_std_17)
+
+set(mig_expect_script ${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake)
+set(mig_planted_config_arg)
+if(CMAKE_CONFIGURATION_TYPES)
+    set(mig_planted_config_arg --config $<CONFIG>)
+endif()
+set(mig_expect_switch_msg "switch-enum")
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(mig_expect_switch_msg "C4061")
+endif()
+string(REPLACE ";" "|" mig_nd_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR};--target;app_migration_nodiscard_planted_obj;${mig_planted_config_arg}")
+string(REPLACE ";" "|" mig_sw_cmd "${CMAKE_COMMAND};--build;${CMAKE_BINARY_DIR};--target;app_migration_switch_enum_planted_obj;${mig_planted_config_arg}")
+
+add_test(NAME app_migration_nodiscard_planted
+         COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${mig_nd_cmd}" -DEXPECT=nodiscard -P ${mig_expect_script})
+set_tests_properties(app_migration_nodiscard_planted PROPERTIES LABELS check TIMEOUT 30)
+
+add_test(NAME app_migration_switch_enum_planted
+         COMMAND ${CMAKE_COMMAND} "-DCOMMAND=${mig_sw_cmd}" -DEXPECT=${mig_expect_switch_msg} -P ${mig_expect_script})
+set_tests_properties(app_migration_switch_enum_planted PROPERTIES LABELS check TIMEOUT 30)
+
+set_tests_properties(app_migration_nodiscard_planted app_migration_switch_enum_planted PROPERTIES RESOURCE_LOCK app_migration_planted_build)
