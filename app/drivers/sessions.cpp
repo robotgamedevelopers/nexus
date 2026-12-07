@@ -27,6 +27,7 @@ Bytes serialize_session(const SessionSnapshot& s) {
     o["limited"] = s.config.limited;
     o["include_project_tools"] = s.config.include_project_tools;
     o["native_bus_sender"] = s.config.native_bus_sender;
+    o["max_subagents"] = JsonValue(static_cast<std::uint64_t>(clamp_max_subagents(s.config.max_subagents)));
     o["next_turn"] = JsonValue(s.next_turn);
     o["open_turn"] = JsonValue(s.open_turn);
     o["vendor_session_id"] = s.vendor_session_id;
@@ -97,6 +98,8 @@ Status deserialize_session(ByteSpan raw, SessionSnapshot& out) {
     out.config.limited = doc.get_bool("limited").value_or(true);
     out.config.include_project_tools = doc.get_bool("include_project_tools").value_or(true);
     out.config.native_bus_sender = doc.get_bool("native_bus_sender").value_or(false);
+    out.config.max_subagents = clamp_max_subagents(
+        static_cast<unsigned>(doc.get_u64("max_subagents").value_or(kDefaultMaxSubagents)));
     out.next_turn = doc.get_u64("next_turn").value_or(1);
     out.open_turn = doc.get_u64("open_turn").value_or(0);
     out.vendor_session_id = doc.get_str("vendor_session_id").value_or("");
@@ -154,11 +157,11 @@ DriverSessionManager::DriverSessionManager(store::Store& store, ProcessHost& hos
 
 Status DriverSessionManager::open(store::Store& store, ProcessHost& host, std::string server_guid,
                                   std::string server_home, std::unique_ptr<DriverSessionManager>& out,
-                                  DriverFaultToggles faults) {
+                                  DriverFaultToggles faults, std::uint64_t now_ms) {
     if (server_guid.empty()) return Status::refused("server_guid must not be empty");
     std::unique_ptr<DriverSessionManager> mgr(
         new DriverSessionManager(store, host, std::move(server_guid), std::move(server_home), faults));
-    Status rs = mgr->recover_from_store(nullptr);
+    Status rs = mgr->recover_from_store(nullptr, now_ms);
     if (!rs.is_ok()) return rs;
     out = std::move(mgr);
     return Status::ok();
@@ -168,11 +171,11 @@ Status DriverSessionManager::open_for_swap(store::Store& store, ProcessHost& hos
                                            std::string server_home,
                                            const std::map<std::string, HandoverProcessState>& live_handovers,
                                            std::unique_ptr<DriverSessionManager>& out,
-                                           DriverFaultToggles faults) {
+                                           DriverFaultToggles faults, std::uint64_t now_ms) {
     if (server_guid.empty()) return Status::refused("server_guid must not be empty");
     std::unique_ptr<DriverSessionManager> mgr(
         new DriverSessionManager(store, host, std::move(server_guid), std::move(server_home), faults));
-    Status rs = mgr->recover_from_store(&live_handovers);
+    Status rs = mgr->recover_from_store(&live_handovers, now_ms);
     if (!rs.is_ok()) return rs;
     out = std::move(mgr);
     return Status::ok();
@@ -185,8 +188,36 @@ Status DriverSessionManager::persist_session(const SessionSnapshot& snap) {
     });
 }
 
+void DriverSessionManager::configure_adapter_context(Runtime& rt) {
+    if (!rt.adapter) return;
+    rt.adapter->set_image_scope(
+        CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
+    rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
+    rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
+    AgentParentContext ctx;
+    ctx.model = rt.snap.config.model;
+    ctx.effort = rt.snap.config.effort;
+    if (rt.snap.config.harness == Harness::Antigravity && !rt.snap.config.account_home.empty()) {
+        ctx.brain_dir = rt.snap.config.account_home + "/.gemini/antigravity-cli/brain";
+    }
+    rt.adapter->set_agent_parent_context(std::move(ctx));
+}
+
+bool DriverSessionManager::apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms) {
+    if (s.config.account.empty() || s.credits.out() ||
+        account_has_fallback_credits(s.config.harness, s.config.account_has_fallback)) {
+        return false;
+    }
+    if (s.open_turn != 0 || s.child_count != 0) return false;
+    const std::uint64_t book_reset = CreditsBook::until(store_, s.config.account, now_ms / 1000ULL);
+    if (book_reset == 0) return false;
+    s.credits.limit_reported(book_reset, s.config.account);
+    s.credits.exhausted();
+    return true;
+}
+
 Status DriverSessionManager::recover_from_store(
-    const std::map<std::string, HandoverProcessState>* live_handovers) {
+    const std::map<std::string, HandoverProcessState>* live_handovers, std::uint64_t now_ms) {
     (void)updater_.load_from_store(store_);
     for (const auto& r : store_.list(std::string(kSessionKind))) {
         SessionSnapshot s;
@@ -228,6 +259,9 @@ Status DriverSessionManager::recover_from_store(
             s.return_carried = false;
             mutated = true;
         }
+        if (apply_credits_book_if_idle(s, now_ms)) {
+            mutated = true;
+        }
         if (mutated) {
             Status ps = persist_session(s);
             if (!ps.is_ok()) return ps;
@@ -239,8 +273,7 @@ Status DriverSessionManager::recover_from_store(
         rt.snap = std::move(s);
         rt.proc = std::move(adopted_proc);
         rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
-        rt.adapter->set_image_scope(
-            CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
+        configure_adapter_context(rt);
         sessions_.emplace(rt.snap.config.session_id, std::move(rt));
     }
     return Status::ok();
@@ -257,7 +290,8 @@ Status DriverSessionManager::detach_session_for_handover(const std::string& sess
     return persist_session(rt.snap);
 }
 
-Status DriverSessionManager::reattach_held_driver(const std::string& session_id, const HandoverProcessState& state) {
+Status DriverSessionManager::reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
+                                                    std::uint64_t now_ms) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
@@ -268,6 +302,7 @@ Status DriverSessionManager::reattach_held_driver(const std::string& session_id,
     rt.snap.driver_alive = true;
     rt.snap.durable_live = true;
     rt.snap.driver_down = false;
+    (void)apply_credits_book_if_idle(rt.snap, now_ms);
     return persist_session(rt.snap);
 }
 
@@ -287,9 +322,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         rt.snap.global_id = server_guid_ + "." + cfg.session_id;
         rt.snap.config = cfg;
         rt.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
-        rt.adapter->set_image_scope(CodexImageScope{cfg.project_dir, cfg.account_home, cfg.keep_out});
-        rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
-        rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
+        configure_adapter_context(rt);
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
         if (!cfg.binary.empty()) {
@@ -305,9 +338,7 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         it->second.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
     }
     it->second.snap.config = cfg;
-    it->second.adapter->set_image_scope(CodexImageScope{cfg.project_dir, cfg.account_home, cfg.keep_out});
-    it->second.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
-    it->second.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
+    configure_adapter_context(it->second);
     if (!cfg.binary.empty()) {
         updater_.use(std::string(harness_name(cfg.harness)), cfg.binary);
     }
@@ -392,6 +423,7 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     lopts.model = rt.snap.config.model;
     lopts.effort = rt.snap.config.effort;
     lopts.include_project_tools = rt.snap.config.include_project_tools;
+    lopts.max_subagents = rt.snap.config.max_subagents;
     lopts.wall.admin = rt.snap.config.admin;
     lopts.wall.limited = rt.snap.config.limited;
     lopts.wall.cwd = rt.snap.config.project_dir;
@@ -622,6 +654,8 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
             (void)rt.proc->write_line(stop_line);
             rt.snap.child_count = 0;
             rt.snap.child_labels.clear();
+            rt.snap.child_models.clear();
+            rt.snap.child_efforts.clear();
         }
     }
 
@@ -800,6 +834,8 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         const std::uint32_t prev_count = rt.snap.child_count;
         rt.snap.child_count = ca->count;
         rt.snap.child_labels = ca->labels;
+        rt.snap.child_models = ca->models;
+        rt.snap.child_efforts = ca->efforts;
         if (rt.snap.open_turn != 0 && ca->count > 0 && !rt.snap.turn_errored) {
             mark_turn_answered(rt, now_ms);
         }
@@ -1021,11 +1057,10 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.mcp_wait_tool.clear();
     rt.snap.child_count = 0;
     rt.snap.child_labels.clear();
+    rt.snap.child_models.clear();
+    rt.snap.child_efforts.clear();
     rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
-    rt.adapter->set_image_scope(
-        CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
-    rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
-    rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
+    configure_adapter_context(rt);
 }
 
 Status DriverSessionManager::handle_driver_crash(const std::string& session_id, std::string reason) {
@@ -1171,6 +1206,7 @@ Status DriverSessionManager::submit_user_command(const std::string& session_id, 
     } else if (command_text == "/model" || command_text.rfind("/model ", 0) == 0) {
         if (command_text.size() > 7) {
             rt.snap.config.model = command_text.substr(7);
+            if (rt.adapter) rt.adapter->set_parent_model_effort(rt.snap.config.model, rt.snap.config.effort);
             notice = "Model set to `" + rt.snap.config.model + "`";
         } else {
             notice = "**Models**\n- `" +
@@ -1210,6 +1246,44 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         }
         return Status::ok();
     });
+}
+
+Status DriverSessionManager::apply_catalog(const std::string& session_id, const HarnessCatalog& cat) {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
+    if (it->second.adapter) it->second.adapter->apply_catalog_for_agents(cat);
+    return Status::ok();
+}
+
+SessionActivity DriverSessionManager::session_activity(const std::string& session_id, std::uint64_t now_ms) const {
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return SessionActivity::Down;
+    const SessionSnapshot& s = it->second.snap;
+    if (s.child_count > 0) return SessionActivity::Working;
+    if (s.open_turn != 0) return SessionActivity::Busy;
+    const bool fallback = account_has_fallback_credits(s.config.harness, s.config.account_has_fallback);
+    const bool credits_out = s.credits.out() && !fallback;
+    // v1.0.44 (453d6804): passive wakes held behind Out of credits MUST NOT report Busy!
+    if (!credits_out && !s.driver_down && !s.sign_in_held && !s.turn_errored) {
+        if ((s.wake_pending || !s.queue.empty()) &&
+            s.credits.can_auto_send(now_ms, s.config.harness, s.config.account_has_fallback)) {
+            return SessionActivity::Busy;
+        }
+    }
+    if (s.driver_down || s.sign_in_held || s.turn_errored || credits_out) return SessionActivity::Down;
+    return SessionActivity::Idle;
+}
+
+SessionActivity DriverSessionManager::shown_activity(const std::string& session_id, std::uint64_t now_ms) const {
+    const SessionActivity a = session_activity(session_id, now_ms);
+    auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return a;
+    const SessionSnapshot& s = it->second.snap;
+    if (!s.credits.out() || account_has_fallback_credits(s.config.harness, s.config.account_has_fallback)) {
+        return a;
+    }
+    const bool broken = s.sign_in_held || s.turn_errored || s.return_owed > 0;
+    return (a == SessionActivity::Down && !broken) ? SessionActivity::Idle : a;
 }
 
 bool DriverSessionManager::all_turns_quiet(Harness harness) const {

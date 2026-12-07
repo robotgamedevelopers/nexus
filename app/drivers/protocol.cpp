@@ -124,11 +124,13 @@ Usage usage_from_obj(const JsonValue& v) {
 
 } // namespace
 
-std::string sanitize_child_label(std::string_view raw) {
+namespace {
+
+std::string sanitize_bounded_line(std::string_view raw, std::size_t max_bytes) {
     std::string out;
-    out.reserve(std::min(raw.size(), kMaxChildLabel));
+    out.reserve(std::min(raw.size(), max_bytes));
     for (unsigned char c : raw) {
-        if (out.size() >= kMaxChildLabel) break;
+        if (out.size() >= max_bytes) break;
         if (c == '\r' || c == '\n' || c < 0x20u || c == 0x7Fu) {
             out.push_back(' ');
         } else {
@@ -136,6 +138,23 @@ std::string sanitize_child_label(std::string_view raw) {
         }
     }
     return out;
+}
+
+bool has_line_breaker(std::string_view s) {
+    for (unsigned char c : s) {
+        if (c == '\r' || c == '\n' || c < 0x20u || c == 0x7Fu) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+std::string sanitize_child_label(std::string_view raw) {
+    return sanitize_bounded_line(raw, kMaxChildLabel);
+}
+
+std::string sanitize_child_model(std::string_view raw) {
+    return sanitize_bounded_line(raw, kMaxChildModel);
 }
 
 std::string encode_server_message(const ServerMessage& msg) {
@@ -231,6 +250,8 @@ std::string encode_driver_message(const DriverMessage& msg) {
         o["kind"] = "child-agents";
         o["count"] = JsonValue(static_cast<std::uint64_t>(ca->count));
         if (!ca->labels.empty()) o["labels"] = JsonValue(to_str_array(ca->labels));
+        if (!ca->models.empty()) o["models"] = JsonValue(to_str_array(ca->models));
+        if (!ca->efforts.empty()) o["efforts"] = JsonValue(to_str_array(ca->efforts));
         if (ca->wake_required) o["wakeRequired"] = true;
     } else if (const auto* dn = std::get_if<Done>(&msg)) {
         o["kind"] = "done";
@@ -437,6 +458,14 @@ Status decode_driver_message(std::string_view line, DriverMessage& out) {
         for (const auto& lbl : parse_str_array(doc.get("labels"))) {
             if (ca.labels.size() >= kMaxChildLabels || ca.labels.size() >= ca.count) break;
             ca.labels.push_back(sanitize_child_label(lbl));
+        }
+        for (const auto& m : parse_str_array(doc.get("models"))) {
+            if (ca.models.size() >= kMaxChildLabels || ca.models.size() >= ca.count) break;
+            ca.models.push_back((has_line_breaker(m) || m.size() > kMaxChildModel) ? std::string() : m);
+        }
+        for (const auto& e : parse_str_array(doc.get("efforts"))) {
+            if (ca.efforts.size() >= kMaxChildLabels || ca.efforts.size() >= ca.count) break;
+            ca.efforts.push_back((has_line_breaker(e) || e.size() > kMaxChildModel) ? std::string() : e);
         }
         ca.wake_required = doc.get_bool("wakeRequired").value_or(false);
         out = std::move(ca);

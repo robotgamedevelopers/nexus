@@ -25,7 +25,8 @@ inline constexpr std::size_t kMaxLineBytes = 1u << 20;
 inline constexpr std::uint64_t kMaxInteger = (std::uint64_t{1} << 53) - 1;
 inline constexpr std::uint64_t kMaxTurn = kMaxInteger;
 inline constexpr std::size_t kMaxChildLabel = 480;
-inline constexpr std::size_t kMaxChildLabels = 64;
+inline constexpr std::size_t kMaxChildLabels = 1024;
+inline constexpr std::size_t kMaxChildModel = 128;
 
 struct Unknown {
     std::string kind;
@@ -140,6 +141,8 @@ struct ChildAgents {
     std::uint32_t count = 0;
     std::vector<std::string> labels;
     bool wake_required = false;
+    std::vector<std::string> models;
+    std::vector<std::string> efforts;
 };
 
 enum class Outcome { Ok, Stopped, Error };
@@ -301,5 +304,6 @@ private:
 };
 
 std::string sanitize_child_label(std::string_view raw);
+std::string sanitize_child_model(std::string_view raw);
 
 } // namespace nexus::app::drivers::proto

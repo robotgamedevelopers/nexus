@@ -48,7 +48,8 @@ struct SessionConfig {
     bool admin = false;
     bool limited = true;
     bool include_project_tools = true;
-    bool native_bus_sender = true;
+    bool native_bus_sender = false;
+    unsigned max_subagents = kDefaultMaxSubagents;
     std::vector<std::string> read_dirs;
     std::vector<std::string> keep_out;
     std::vector<std::string> deny_write;
@@ -67,6 +68,8 @@ struct SessionSnapshot {
     bool wake_pending = false;
     std::uint32_t child_count = 0; // active background subagents (does NOT make turn_open == true)
     std::vector<std::string> child_labels;
+    std::vector<std::string> child_models;
+    std::vector<std::string> child_efforts;
     std::deque<std::string> queue;
     std::uint32_t return_owed = 0; // unconfirmed cut-turn RETURNED / ended-work notices
     bool return_carried = false;   // RETURNED notice sent in current unconfirmed turn
@@ -109,6 +112,8 @@ struct SessionSnapshot {
     std::vector<std::string> features; // negotiated Hello features (steer, follow-up, settled, limit, check)
 };
 
+enum class SessionActivity { Working, Busy, Idle, Down };
+
 // Engine Layer A8: Durable Multi-Harness Session Coordinator backed by Engine Layer A2 `app/store`.
 class DriverSessionManager {
 public:
@@ -116,16 +121,17 @@ public:
 
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
                        std::unique_ptr<DriverSessionManager>& out,
-                       DriverFaultToggles faults = {});
+                       DriverFaultToggles faults = {}, std::uint64_t now_ms = 0);
 
     // Spot #2: Intentional Engine swap handover — reattaches held live driver processes without killing or marking down.
     static Status open_for_swap(store::Store& store, ProcessHost& host, std::string server_guid,
                                 std::string server_home,
                                 const std::map<std::string, HandoverProcessState>& live_handovers,
                                 std::unique_ptr<DriverSessionManager>& out,
-                                DriverFaultToggles faults = {});
+                                DriverFaultToggles faults = {}, std::uint64_t now_ms = 0);
     Status detach_session_for_handover(const std::string& session_id, HandoverProcessState& out);
-    Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state);
+    Status reattach_held_driver(const std::string& session_id, const HandoverProcessState& state,
+                                std::uint64_t now_ms = 0);
     std::int64_t driver_pid(const std::string& session_id) const;
 
     Status create_or_update_session(const SessionConfig& cfg);
@@ -196,6 +202,10 @@ public:
     Status feed_raw_chunk(const std::string& session_id, proto::LineReader& reader, std::string_view chunk,
                           std::uint64_t now_ms);
 
+    Status apply_catalog(const std::string& session_id, const HarnessCatalog& cat);
+    SessionActivity session_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
+    SessionActivity shown_activity(const std::string& session_id, std::uint64_t now_ms = 0) const;
+
     // Quiet check across all sessions sharing `harness` (for safe-moment CLI updates).
     bool all_turns_quiet(Harness harness) const;
 
@@ -216,7 +226,10 @@ private:
                          DriverFaultToggles faults);
 
     Status persist_session(const SessionSnapshot& snap);
-    Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr);
+    Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr,
+                              std::uint64_t now_ms = 0);
+    void configure_adapter_context(Runtime& rt);
+    bool apply_credits_book_if_idle(SessionSnapshot& s, std::uint64_t now_ms);
     void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);

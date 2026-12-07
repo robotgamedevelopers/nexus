@@ -14,6 +14,12 @@ namespace nexus::app::drivers {
 inline constexpr std::string_view kGrokAuditedVersion = "grok 1.0.88 (2fe3608f7398)";
 inline constexpr std::string_view kMeasuredClaudeVersion = "2.1.322";
 inline constexpr std::uint64_t kCodexToolTimeoutSeconds = 2147483647ULL; // ~68y, never below per-tool timeout
+inline constexpr unsigned kDefaultMaxSubagents = 1024;
+inline constexpr unsigned kMostMaxSubagents = 1024;
+inline constexpr unsigned kMuseMostCapacity = 64; // Muse 1.4.25 hard validation ceiling (63 subagents + 1 root slot)
+
+unsigned clamp_max_subagents(unsigned n);
+unsigned muse_execution_capacity(unsigned max_subagents);
 
 struct WallOptions {
     bool admin = false;    // --no-sandbox for admin seat (main session)
@@ -96,7 +102,8 @@ bool grok_version_audited(std::string_view version_output);
 
 // Renders Codex config `-c` arguments (`project_doc_max_bytes=0`, `APPROVED_TOOLS`, `TOOL_TIMEOUT_SECONDS`, etc.).
 std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
-                                                std::string_view effort, bool with_project_tools);
+                                                std::string_view effort, bool with_project_tools,
+                                                unsigned max_subagents = kDefaultMaxSubagents);
 
 // v1.0.41: Checks isolated Antigravity config/settings for useAiCredits / useG1Credits (default true).
 bool antigravity_use_g1_credits_enabled(std::string_view account_home);
@@ -124,6 +131,7 @@ struct HarnessLaunchOptions {
     bool login = false;
     bool check = false;
     bool include_project_tools = true;
+    unsigned max_subagents = kDefaultMaxSubagents;
     std::optional<int> claude_token_fd;
     WallOptions wall;
     std::map<std::string, std::string> base_env;

@@ -795,6 +795,143 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
     return out;
 }
 
+
+bool is_valid_subagent_cid(std::string_view cid) {
+    if (cid.empty() || cid.size() > 128) return false;
+    const unsigned char first = static_cast<unsigned char>(cid.front());
+    if (!std::isalnum(first)) return false;
+    for (unsigned char c : cid) {
+        if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+
+std::pair<std::string, std::string> split_antigravity_model_id(
+    std::string_view value, const std::vector<std::string>& offered) {
+    const std::string raw = trim_ascii_copy(value);
+    if (raw.empty()) return {"", ""};
+    if (std::find(offered.begin(), offered.end(), raw) != offered.end()) {
+        return {raw, ""};
+    }
+    static constexpr std::string_view kSuffixes[] = {
+        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"
+    };
+    static constexpr std::string_view kTiered = "-tiered";
+    for (std::string_view suf : kSuffixes) {
+        if (raw.size() > suf.size() + 1 &&
+            raw[raw.size() - suf.size() - 1] == '-' &&
+            raw.compare(raw.size() - suf.size(), suf.size(), suf) == 0) {
+            std::string stem = raw.substr(0, raw.size() - suf.size() - 1);
+            if (stem.size() > kTiered.size() &&
+                stem.compare(stem.size() - kTiered.size(), kTiered.size(), kTiered) == 0) {
+                stem.resize(stem.size() - kTiered.size());
+            }
+            return {std::move(stem), std::string(suf)};
+        }
+    }
+    if (raw.size() > kTiered.size() &&
+        raw.compare(raw.size() - kTiered.size(), kTiered.size(), kTiered) == 0) {
+        return {raw.substr(0, raw.size() - kTiered.size()), ""};
+    }
+    return {raw, ""};
+}
+
+std::optional<std::pair<std::string, std::string>> read_antigravity_transcript_run(
+    const std::string& brain_dir, const std::string& cid, const std::vector<std::string>& offered) {
+    if (brain_dir.empty() || !is_valid_subagent_cid(cid)) return std::nullopt;
+    static constexpr std::size_t kMaxTranscriptScan = 32768;
+    std::string raw;
+#if !defined(_WIN32)
+    int fd = ::open(brain_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) return std::nullopt;
+    const auto check_dir = [](int dfd) -> bool {
+        struct stat st{};
+        return ::fstat(dfd, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == ::getuid();
+    };
+    if (!check_dir(fd)) {
+        ::close(fd);
+        return std::nullopt;
+    }
+    for (const char* seg : {cid.c_str(), ".system_generated", "logs"}) {
+        const int nxt = ::openat(fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        ::close(fd);
+        fd = nxt;
+        if (fd < 0 || !check_dir(fd)) {
+            if (fd >= 0) ::close(fd);
+            return std::nullopt;
+        }
+    }
+    const int file_fd = ::openat(fd, "transcript.jsonl", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    ::close(fd);
+    if (file_fd < 0) return std::nullopt;
+    struct stat fst{};
+    if (::fstat(file_fd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_uid != ::getuid() || fst.st_size <= 0) {
+        ::close(file_fd);
+        return std::nullopt;
+    }
+    const std::size_t to_read =
+        static_cast<std::size_t>(std::min<off_t>(fst.st_size, static_cast<off_t>(kMaxTranscriptScan)));
+    raw.resize(to_read);
+    std::size_t off = 0;
+    while (off < to_read) {
+        const ssize_t nr = ::read(file_fd, raw.data() + off, to_read - off);
+        if (nr <= 0) break;
+        off += static_cast<std::size_t>(nr);
+    }
+    ::close(file_fd);
+    raw.resize(off);
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path bpath(brain_dir);
+    for (const fs::path& p : {bpath, bpath / cid, bpath / cid / ".system_generated",
+                              bpath / cid / ".system_generated" / "logs"}) {
+        const fs::file_status st = fs::symlink_status(p, ec);
+        if (ec || !fs::is_directory(st) || fs::is_symlink(st)) return std::nullopt;
+    }
+    const fs::path tp = bpath / cid / ".system_generated" / "logs" / "transcript.jsonl";
+    const fs::file_status tst = fs::symlink_status(tp, ec);
+    if (ec || !fs::is_regular_file(tst) || fs::is_symlink(tst)) return std::nullopt;
+    {
+        std::ifstream in(tp, std::ios::binary);
+        if (!in) return std::nullopt;
+        raw.resize(kMaxTranscriptScan);
+        in.read(raw.data(), static_cast<std::streamsize>(kMaxTranscriptScan));
+        raw.resize(static_cast<std::size_t>(std::max<std::streamsize>(0, in.gcount())));
+    }
+#endif
+    if (raw.empty()) return std::nullopt;
+    std::size_t start = 0;
+    while (start < raw.size()) {
+        std::size_t nl = raw.find('\n', start);
+        if (nl == std::string::npos) nl = raw.size();
+        std::string_view line(raw.data() + start, nl - start);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        start = nl + 1;
+        if (line.find("\"model\"") == std::string_view::npos) continue;
+        JsonValue obj;
+        if (!parse_json(line, obj).is_ok() || !obj.is_object()) continue;
+        if (auto m = obj.get_str("model")) {
+            const std::string trimmed = trim_ascii_copy(*m);
+            if (!trimmed.empty()) {
+                auto parsed = split_antigravity_model_id(trimmed, offered);
+                if (!parsed.first.empty()) return parsed;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::pair<std::string_view, std::string_view>> muse_role_defaults(std::string_view role) {
+    if (role == "general-purpose" || role == "spark") {
+        return std::pair<std::string_view, std::string_view>{"muse-spark-1.3", "medium"};
+    }
+    if (role == "wonder") {
+        return std::pair<std::string_view, std::string_view>{"muse-wonder-1.0", "high"};
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 bool ModelCatalogStore::needs_refresh(const std::optional<HarnessCatalog>& current, std::uint64_t now_ms,
@@ -916,6 +1053,9 @@ Status parse_muse_catalog(const JsonValue& model_list_result, std::uint64_t now_
         CatalogModelEntry e;
         e.id = *id;
         e.is_default = row.get_bool("isDefault").value_or(false);
+        if (auto de = row.get_str("defaultReasoningEffort"); de && is_valid_catalog_id(*de)) {
+            e.default_effort = *de;
+        }
         if (const JsonValue* va = row.get("variants"); va && va->as_array()) {
             for (const auto& v : *va->as_array()) {
                 if (const auto* s = v.as_string(); s && is_valid_catalog_id(*s)) e.efforts.push_back(*s);
@@ -931,6 +1071,7 @@ Status parse_acp_catalog(Harness h, const JsonValue& session_new_result, std::ui
     std::vector<std::string> model_ids;
     std::vector<std::string> effort_ids;
     std::string current_model;
+    std::string current_effort;
     if (const JsonValue* cfgs = session_new_result.get("configOptions")) {
         if (const JsonValue* mc = find_acp_config(*cfgs, "model", "model", "model")) {
             if (const JsonValue* opts = mc->get("options")) collect_acp_option_values(*opts, model_ids);
@@ -938,6 +1079,9 @@ Status parse_acp_catalog(Harness h, const JsonValue& session_new_result, std::ui
         }
         if (const JsonValue* ec = find_acp_config(*cfgs, "thought_level", "reasoning_effort", "effort")) {
             if (const JsonValue* opts = ec->get("options")) collect_acp_option_values(*opts, effort_ids);
+            if (auto ce = ec->get_str("currentValue"); ce && is_valid_catalog_id(*ce)) {
+                current_effort = *ce;
+            }
         }
     }
     if (model_ids.empty()) {
@@ -954,7 +1098,10 @@ Status parse_acp_catalog(Harness h, const JsonValue& session_new_result, std::ui
         CatalogModelEntry e;
         e.id = mid;
         e.is_default = (!current_model.empty() && mid == current_model);
-        if (mid == current_model || current_model.empty()) e.efforts = effort_ids;
+        if (mid == current_model || current_model.empty()) {
+            e.efforts = effort_ids;
+            if (!current_effort.empty()) e.default_effort = current_effort;
+        }
         out.models.push_back(std::move(e));
     }
     return out.models.empty() ? Status::refused("ACP catalog had zero models") : Status::ok();
@@ -1162,16 +1309,286 @@ std::optional<std::string> format_grok_permission_refusal(const JsonValue& param
 
 HarnessAdapter::HarnessAdapter(Harness harness) : harness_(harness) {}
 
-void HarnessAdapter::record_child_start(const std::string& id, std::string_view label) {
+void HarnessAdapter::set_agent_parent_context(AgentParentContext ctx) {
+    parent_model_ = std::move(ctx.model);
+    parent_effort_ = std::move(ctx.effort);
+    if (!ctx.offered_models.empty()) offered_models_ = std::move(ctx.offered_models);
+    if (!ctx.model_efforts.empty()) model_efforts_ = std::move(ctx.model_efforts);
+    if (!ctx.default_efforts.empty()) default_efforts_ = std::move(ctx.default_efforts);
+    if (!ctx.brain_dir.empty()) brain_dir_ = std::move(ctx.brain_dir);
+}
+
+void HarnessAdapter::set_parent_model_effort(std::string model, std::string effort) {
+    parent_model_ = std::move(model);
+    parent_effort_ = std::move(effort);
+    if (!parent_model_.empty()) session_model_.clear();
+    if (!parent_effort_.empty()) session_effort_.clear();
+}
+
+void HarnessAdapter::apply_catalog_for_agents(const HarnessCatalog& cat) {
+    if (cat.harness == Harness::Antigravity) {
+        if (!cat.models.empty()) offered_models_.clear();
+        for (const auto& m : cat.models) {
+            offered_models_.push_back(m.id);
+            if (!m.efforts.empty() || model_efforts_.find(m.id) == model_efforts_.end()) {
+                model_efforts_[m.id] = m.efforts;
+            }
+            if (!m.default_effort.empty()) {
+                default_efforts_[m.id] = m.default_effort;
+            }
+        }
+    } else if (cat.harness == Harness::Muse) {
+        for (const auto& m : cat.models) {
+            if (!m.default_effort.empty()) {
+                default_efforts_[m.id] = m.default_effort;
+            }
+        }
+    }
+}
+
+std::string HarnessAdapter::default_effort_for_model(std::string_view model) const {
+    if (model.empty()) return "";
+    if (harness_ == Harness::Muse) return muse_default_effort(model);
+    const std::string mkey(model);
+    auto lit = model_efforts_.find(mkey);
+    const bool has_levels = (lit != model_efforts_.end());
+    if (has_levels && lit->second.empty()) return "";
+    auto dit = default_efforts_.find(mkey);
+    if (dit != default_efforts_.end() && !dit->second.empty()) {
+        if (!has_levels || std::find(lit->second.begin(), lit->second.end(), dit->second) != lit->second.end()) {
+            return dit->second;
+        }
+    }
+    if (has_levels && !lit->second.empty()) {
+        if (std::find(lit->second.begin(), lit->second.end(), "high") != lit->second.end()) return "high";
+        return lit->second.front();
+    }
+    if ((model.rfind("gemini-4-", 0) == 0 || model.rfind("claude-", 0) == 0) &&
+        model.find("orchestrator") == std::string_view::npos) {
+        return "high";
+    }
+    return "";
+}
+
+std::string HarnessAdapter::muse_default_effort(std::string_view model) const {
+    if (model.empty()) return "";
+    auto dit = default_efforts_.find(std::string(model));
+    if (dit != default_efforts_.end() && !dit->second.empty()) return dit->second;
+    if (model.rfind("muse-", 0) == 0) return "high";
+    return "";
+}
+
+std::string HarnessAdapter::effective_parent_model() const {
+    if (!parent_model_.empty()) {
+        if (!session_model_.empty() &&
+            session_model_.size() > parent_model_.size() + 1 &&
+            session_model_.compare(0, parent_model_.size(), parent_model_) == 0 &&
+            session_model_[parent_model_.size()] == '-') {
+            return session_model_;
+        }
+        return parent_model_;
+    }
+    return session_model_;
+}
+
+std::string HarnessAdapter::effective_parent_effort() const {
+    if (!parent_effort_.empty()) return parent_effort_;
+    if (!session_effort_.empty()) return session_effort_;
+    return default_effort_for_model(effective_parent_model());
+}
+
+std::string HarnessAdapter::agy_tier_model(std::string_view spec) const {
+    if (offered_models_.empty() ||
+        std::find(offered_models_.begin(), offered_models_.end(), "gemini-4-hydrogen") != offered_models_.end()) {
+        return "gemini-4-hydrogen";
+    }
+    for (const auto& c : offered_models_) {
+        if (c.find("hydrogen") != std::string::npos) return c;
+    }
+    if (spec == "flash_lite") {
+        for (const auto& c : offered_models_) {
+            if (c.find("flash-lite") != std::string::npos || c.find("flash_lite") != std::string::npos) return c;
+        }
+    }
+    if (spec == "flash_lite" || spec == "flash") {
+        for (const auto& c : offered_models_) {
+            if (c.find("flash") != std::string::npos) return c;
+        }
+    }
+    if (spec == "pro") return offered_models_.front();
+    return "gemini-4-hydrogen";
+}
+
+std::string HarnessAdapter::agy_tier_effort(std::string_view model, std::string_view spec) const {
+    auto lit = model_efforts_.find(std::string(model));
+    const bool has_levels = (lit != model_efforts_.end());
+    if (has_levels && lit->second.empty()) return "";
+    const auto has_level = [&](std::string_view lv) {
+        return has_levels && std::find(lit->second.begin(), lit->second.end(), lv) != lit->second.end();
+    };
+    std::string preferred = "high";
+    if (spec == "flash_lite") {
+        preferred = "low";
+    } else if (spec == "pro" && model.find("hydrogen") != std::string_view::npos &&
+               (!has_levels || has_level("xhigh"))) {
+        preferred = "xhigh";
+    }
+    if (has_levels) {
+        if (has_level(preferred)) return preferred;
+        auto dit = default_efforts_.find(std::string(model));
+        if (dit != default_efforts_.end() && has_level(dit->second)) return dit->second;
+        if (has_level("high")) return "high";
+        return lit->second.back();
+    }
+    return preferred;
+}
+
+std::pair<std::string, std::string> HarnessAdapter::resolve_agy_spawn(
+    std::string_view req_model, std::string_view type_name) const {
+    std::string spec = trim_ascii_copy(req_model);
+    const std::string tname = lower_ascii_copy(trim_ascii_copy(type_name));
+    if (spec.empty()) {
+        spec = (tname == "browser") ? "flash" : "inherit";
+    }
+    if (spec == "inherit") {
+        return {effective_parent_model(), effective_parent_effort()};
+    }
+    if (spec == "flash_lite" || spec == "flash" || spec == "pro") {
+        std::string m = agy_tier_model(spec);
+        std::string e = agy_tier_effort(m, spec);
+        return {std::move(m), std::move(e)};
+    }
+    auto [base, suffix_eff] = split_antigravity_model_id(spec, offered_models_);
+    if (!suffix_eff.empty()) return {std::move(base), std::move(suffix_eff)};
+    auto lit = model_efforts_.find(base);
+    const bool has_levels = (lit != model_efforts_.end());
+    if (has_levels && lit->second.empty()) return {std::move(base), ""};
+    const std::string par_model = effective_parent_model();
+    const std::string par_eff = !parent_effort_.empty() ? parent_effort_ : session_effort_;
+    if (base == par_model && !par_eff.empty()) return {std::move(base), par_eff};
+    auto dit = default_efforts_.find(base);
+    if (dit != default_efforts_.end() && !dit->second.empty()) return {std::move(base), dit->second};
+    if (!par_eff.empty() &&
+        (!has_levels || std::find(lit->second.begin(), lit->second.end(), par_eff) != lit->second.end())) {
+        return {std::move(base), par_eff};
+    }
+    std::string def = default_effort_for_model(base);
+    return {std::move(base), std::move(def)};
+}
+
+bool HarnessAdapter::refresh_agy_transcript_run(const std::string& cid) {
+    if (brain_dir_.empty() || agy_verified_.count(cid) > 0) return false;
+    auto parsed = read_antigravity_transcript_run(brain_dir_, cid, offered_models_);
+    if (!parsed.has_value()) return false;
+    const std::string& t_model = parsed->first;
+    const std::string& t_effort = parsed->second;
+    std::string prev_effort;
+    if (auto mit = agy_models_.find(cid); mit != agy_models_.end()) {
+        prev_effort = mit->second.second;
+    }
+    std::string eff;
+    if (!t_effort.empty()) {
+        eff = t_effort;
+    } else {
+        auto lit = model_efforts_.find(t_model);
+        if (lit != model_efforts_.end() && lit->second.empty()) {
+            eff = "";
+        } else if (!prev_effort.empty()) {
+            eff = prev_effort;
+        } else {
+            eff = default_effort_for_model(t_model);
+        }
+    }
+    const std::pair<std::string, std::string> next_run{t_model, eff};
+    const bool updated = (agy_models_[cid] != next_run);
+    agy_models_[cid] = next_run;
+    agy_verified_.insert(cid);
+    if (active_children_.find(cid) != active_children_.end()) {
+        child_runs_[cid] = {proto::sanitize_child_model(next_run.first), proto::sanitize_child_model(next_run.second)};
+    }
+    return updated;
+}
+
+void HarnessAdapter::apply_acp_config_options(const JsonValue& configs_arr) {
+    HarnessCatalog cat;
+    JsonValue::Object fake;
+    fake["configOptions"] = configs_arr;
+    if (parse_acp_catalog(harness_, JsonValue(std::move(fake)), 0, cat).is_ok()) {
+        apply_catalog_for_agents(cat);
+    }
+    if (const JsonValue* mc = find_acp_config(configs_arr, "model", "model", "model")) {
+        if (auto cv = mc->get_str("currentValue"); cv && !cv->empty()) {
+            session_model_ = *cv;
+        }
+    }
+    if (const JsonValue* ec = find_acp_config(configs_arr, "thought_level", "reasoning_effort", "effort")) {
+        if (auto cv = ec->get_str("currentValue"); cv && !cv->empty()) {
+            session_effort_ = *cv;
+        }
+    }
+}
+
+std::pair<std::string, std::string> HarnessAdapter::resolve_muse_run(
+    const JsonValue& item, const std::pair<std::string, std::string>& prev) const {
+    std::string rep_model;
+    if (auto m = item.get_str("modelId"); m && !m->empty()) rep_model = *m;
+    else if (auto m2 = item.get_str("model"); m2 && !m2->empty()) rep_model = *m2;
+
+    std::string rep_effort;
+    if (auto e = item.get_str("reasoningEffort"); e && !e->empty()) rep_effort = *e;
+    else if (auto e2 = item.get_str("effort"); e2 && !e2->empty()) rep_effort = *e2;
+
+    std::string role;
+    if (auto r = item.get_str("role"); r && !r->empty()) role = *r;
+    if (role.empty() && item.get_str("kind").value_or("") == "subagent") {
+        if (auto ap = item.get_str("agentPath"); ap && !ap->empty()) {
+            std::vector<std::string_view> parts;
+            std::string_view sv(*ap);
+            std::size_t pos = 0;
+            while (pos < sv.size()) {
+                const std::size_t slash = sv.find('/', pos);
+                const std::size_t end = (slash == std::string_view::npos) ? sv.size() : slash;
+                if (end > pos) parts.push_back(sv.substr(pos, end - pos));
+                if (slash == std::string_view::npos) break;
+                pos = slash + 1;
+            }
+            if (parts.size() >= 2 && muse_role_defaults(parts[parts.size() - 2]).has_value()) {
+                role = std::string(parts[parts.size() - 2]);
+            }
+        }
+    }
+
+    std::string role_model, role_effort;
+    if (auto rd = muse_role_defaults(role)) {
+        role_model = std::string(rd->first);
+        role_effort = std::string(rd->second);
+    } else {
+        role_model = effective_parent_model();
+        role_effort = effective_parent_effort();
+    }
+
+    const std::string model = !rep_model.empty() ? rep_model : (!prev.first.empty() ? prev.first : role_model);
+    const std::string effort = !rep_effort.empty()
+                                   ? rep_effort
+                                   : (!prev.second.empty()
+                                          ? prev.second
+                                          : ((rep_model.empty() || rep_model == role_model) ? role_effort : ""));
+    return {model, effort};
+}
+
+void HarnessAdapter::record_child_start(const std::string& id, std::string_view label,
+                                        std::string_view model, std::string_view effort) {
     const std::string clean = safe_label_trunc(label);
     if (active_children_.find(id) == active_children_.end()) {
         child_order_.push_back(id);
     }
     active_children_[id] = clean;
+    child_runs_[id] = {proto::sanitize_child_model(model), proto::sanitize_child_model(effort)};
 }
 
 bool HarnessAdapter::record_child_end(const std::string& id) {
     if (active_children_.erase(id) == 0) return false;
+    child_runs_.erase(id);
     child_order_.erase(std::remove(child_order_.begin(), child_order_.end(), id), child_order_.end());
     return true;
 }
@@ -1181,8 +1598,9 @@ void HarnessAdapter::clear_antigravity_turn_children(std::vector<proto::DriverMe
     for (const auto& inv_id : agy_spawned_ids_) {
         if (record_child_end(inv_id)) changed = true;
     }
+    // AntigravityAgents::park semantics: keep agy_roles_, agy_models_, agy_verified_, and parent/catalog
+    // metadata so send_message / manage_subagents on later turns retain Role, model, and effort!
     agy_invoked_.clear();
-    agy_roles_.clear();
     agy_spawned_ids_.clear();
     agy_managing_.clear();
     agy_messaged_.clear();
@@ -1192,6 +1610,10 @@ void HarnessAdapter::clear_antigravity_turn_children(std::vector<proto::DriverMe
     if (changed && events_out != nullptr) {
         events_out->push_back(make_child_agents_msg());
     }
+}
+
+void HarnessAdapter::park_antigravity_turn(std::vector<proto::DriverMessage>* events_out) {
+    clear_antigravity_turn_children(events_out);
 }
 
 void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_view prompt,
@@ -1289,6 +1711,18 @@ std::vector<std::string> HarnessAdapter::active_child_labels() const {
     return out;
 }
 
+std::vector<std::pair<std::string, std::string>> HarnessAdapter::active_child_runs() const {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& cid : child_order_) {
+        if (out.size() >= proto::kMaxChildLabels) break;
+        if (active_children_.find(cid) == active_children_.end()) continue;
+        auto rit = child_runs_.find(cid);
+        if (rit != child_runs_.end()) out.push_back(rit->second);
+        else out.emplace_back("", "");
+    }
+    return out;
+}
+
 bool HarnessAdapter::seal_text_block(std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out) {
     if (!in_text_block_) return false;
     in_text_block_ = false;
@@ -1306,6 +1740,21 @@ proto::ChildAgents HarnessAdapter::make_child_agents_msg(bool wake_required) con
     msg.count = static_cast<std::uint32_t>(active_children_.size());
     msg.labels = active_child_labels();
     msg.wake_required = wake_required;
+    const auto runs = active_child_runs();
+    bool any_m = false;
+    bool any_e = false;
+    for (const auto& [m, e] : runs) {
+        if (!m.empty()) any_m = true;
+        if (!e.empty()) any_e = true;
+    }
+    if (any_m) {
+        msg.models.reserve(runs.size());
+        for (const auto& [m, _] : runs) msg.models.push_back(m);
+    }
+    if (any_e) {
+        msg.efforts.reserve(runs.size());
+        for (const auto& [_, e] : runs) msg.efforts.push_back(e);
+    }
     return msg;
 }
 
@@ -1789,6 +2238,32 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                 goal_.thread_id = *tid;
                 events_out.push_back(proto::Session{*tid});
             }
+        } else if (harness_ == Harness::Muse) {
+            if (const JsonValue* ses = result->get("session"); ses && ses->is_object()) {
+                if (auto msid = ses->get_str("id"); msid && !msid->empty()) {
+                    vendor_sid_ = *msid;
+                    events_out.push_back(proto::Session{*msid});
+                }
+                if (auto smid = ses->get_str("modelId"); smid && !smid->empty()) {
+                    session_model_ = *smid;
+                    if (session_effort_.empty()) session_effort_ = muse_default_effort(*smid);
+                }
+            }
+        }
+        if (harness_ == Harness::Antigravity) {
+            if (const JsonValue* cfgs = result->get("configOptions"); cfgs && cfgs->as_array()) {
+                apply_acp_config_options(*cfgs);
+            } else if (result->get("models")) {
+                HarnessCatalog cat;
+                if (parse_acp_catalog(Harness::Antigravity, *result, now_ms, cat).is_ok()) {
+                    apply_catalog_for_agents(cat);
+                }
+            }
+        } else if (harness_ == Harness::Muse && result->get("models")) {
+            HarnessCatalog cat;
+            if (parse_muse_catalog(*result, now_ms, cat).is_ok()) {
+                apply_catalog_for_agents(cat);
+            }
         }
         const JsonValue* meta_agy = nullptr;
         if (const JsonValue* meta = result->get("_meta")) meta_agy = meta->get("antigravity");
@@ -1925,25 +2400,34 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                             }
                         }
                     }
+                    if (!sub_conv.empty() && agy_spawned_ids_.count(sub_conv) > 0 &&
+                        refresh_agy_transcript_run(sub_conv)) {
+                        events_out.push_back(make_child_agents_msg());
+                    }
                 } else {
                     const auto name = upd->get_str("name").value_or("");
                     const JsonValue* raw = upd->get("rawInput");
                     const JsonValue* args = upd->get("args");
                     if (name == "invoke_subagent") {
                         handled_agy_subagent = true;
-                        std::string role;
-                        if (raw && raw->is_object()) {
-                            role = raw->get_str("Role").value_or(raw->get_str("role").value_or(""));
-                        }
-                        if (role.empty() && args && args->is_object()) {
-                            role = args->get_str("Role").value_or(args->get_str("role").value_or(""));
-                        }
-                        auto existing = agy_invoked_.find(tid);
-                        if (existing == agy_invoked_.end()) {
-                            agy_invoked_[tid] = role;
-                        } else if (!role.empty()) {
-                            existing->second = role;
-                        }
+                        auto pick_str = [&](const char* k1, const char* k2) -> std::string {
+                            if (raw && raw->is_object()) {
+                                if (auto s = raw->get_str(k1); s && !s->empty()) return *s;
+                                if (auto s = raw->get_str(k2); s && !s->empty()) return *s;
+                            }
+                            if (args && args->is_object()) {
+                                if (auto s = args->get_str(k1); s && !s->empty()) return *s;
+                                if (auto s = args->get_str(k2); s && !s->empty()) return *s;
+                            }
+                            return {};
+                        };
+                        const std::string role = pick_str("Role", "role");
+                        const std::string req_model = pick_str("Model", "model");
+                        const std::string type_name = pick_str("TypeName", "typeName");
+                        AgyInvokeMeta& meta = agy_invoked_[tid];
+                        if (!role.empty()) meta.role = role;
+                        if (!req_model.empty()) meta.model = req_model;
+                        if (!type_name.empty()) meta.type_name = type_name;
                     } else if (name == "manage_subagents") {
                         handled_agy_subagent = true;
                         AgyManageOp& op = agy_managing_[tid];
@@ -1966,16 +2450,23 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                     if (auto inv_it = agy_invoked_.find(tid); inv_it != agy_invoked_.end()) {
                         handled_agy_subagent = true;
                         if (st == "completed") {
-                            std::string role = std::move(inv_it->second);
+                            AgyInvokeMeta imeta = std::move(inv_it->second);
                             agy_invoked_.erase(inv_it);
                             const std::string parsed_cid = extract_conv_id_from_update(*upd);
                             const std::string cid = !parsed_cid.empty() ? parsed_cid : tid;
-                            if (role.empty()) {
-                                if (auto rit = agy_roles_.find(cid); rit != agy_roles_.end()) role = rit->second;
+                            if (imeta.role.empty()) {
+                                if (auto rit = agy_roles_.find(cid); rit != agy_roles_.end()) imeta.role = rit->second;
                             }
-                            agy_roles_[cid] = role;
+                            agy_roles_[cid] = imeta.role;
                             agy_spawned_ids_.insert(cid);
-                            record_child_start(cid, role);
+                            if (!imeta.model.empty() || !imeta.type_name.empty() ||
+                                agy_models_.find(cid) == agy_models_.end()) {
+                                agy_models_[cid] = resolve_agy_spawn(imeta.model, imeta.type_name);
+                                agy_verified_.erase(cid);
+                            }
+                            (void)refresh_agy_transcript_run(cid);
+                            const auto& run_pair = agy_models_[cid];
+                            record_child_start(cid, imeta.role, run_pair.first, run_pair.second);
                             if (!parsed_cid.empty()) {
                                 conv_to_invoke_[parsed_cid] = cid;
                                 invoke_to_conv_[cid] = parsed_cid;
@@ -1998,6 +2489,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                         if (record_child_end(sid)) changed = true;
                                     }
                                     agy_roles_.clear();
+                                    agy_models_.clear();
+                                    agy_verified_.clear();
                                     agy_spawned_ids_.clear();
                                     conv_to_invoke_.clear();
                                     invoke_to_conv_.clear();
@@ -2009,6 +2502,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                         if (cid.empty() || killed_conv_ids_.count(cid) > 0) continue;
                                         killed_conv_ids_.insert(cid);
                                         agy_roles_.erase(cid);
+                                        agy_models_.erase(cid);
+                                        agy_verified_.erase(cid);
                                         if (agy_spawned_ids_.erase(cid) > 0) {
                                             conv_to_invoke_.erase(cid);
                                             invoke_to_conv_.erase(cid);
@@ -2019,6 +2514,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                             invoke_to_conv_.erase(inv_id);
                                             agy_spawned_ids_.erase(inv_id);
                                             agy_roles_.erase(inv_id);
+                                            agy_models_.erase(inv_id);
+                                            agy_verified_.erase(inv_id);
                                             if (record_child_end(inv_id)) changed = true;
                                         } else {
                                             std::string target_inv;
@@ -2032,6 +2529,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                             if (!target_inv.empty()) {
                                                 agy_spawned_ids_.erase(target_inv);
                                                 agy_roles_.erase(target_inv);
+                                                agy_models_.erase(target_inv);
+                                                agy_verified_.erase(target_inv);
                                                 if (record_child_end(target_inv)) changed = true;
                                             }
                                         }
@@ -2062,18 +2561,59 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                                             } else if (agy_roles_.find(cid) == agy_roles_.end()) {
                                                 agy_roles_[cid] = "";
                                             }
+                                            std::string rep_model;
+                                            if (auto rm = row.get_str("model"); rm && !rm->empty()) rep_model = *rm;
+                                            else if (auto rmi = row.get_str("modelId"); rmi && !rmi->empty()) rep_model = *rmi;
+                                            std::string rep_effort;
+                                            if (auto re = row.get_str("effort"); re && !re->empty()) rep_effort = *re;
+                                            else if (auto ret = row.get_str("thinkingLevel"); ret && !ret->empty()) rep_effort = *ret;
+                                            else if (auto rer = row.get_str("reasoningEffort"); rer && !rer->empty()) rep_effort = *rer;
+                                            if (!trim_ascii_copy(rep_model).empty() || !trim_ascii_copy(rep_effort).empty()) {
+                                                auto [base, suffix_eff] = split_antigravity_model_id(rep_model, offered_models_);
+                                                auto prev_it = agy_models_.find(cid);
+                                                const std::string prev_m = (prev_it != agy_models_.end())
+                                                                               ? prev_it->second.first
+                                                                               : effective_parent_model();
+                                                const std::string prev_e = (prev_it != agy_models_.end())
+                                                                               ? prev_it->second.second
+                                                                               : effective_parent_effort();
+                                                const std::string new_m = !base.empty() ? base : prev_m;
+                                                const std::string trimmed_e = trim_ascii_copy(rep_effort);
+                                                const std::string new_e =
+                                                    !trimmed_e.empty()
+                                                        ? trimmed_e
+                                                        : (!suffix_eff.empty()
+                                                               ? suffix_eff
+                                                               : (new_m == prev_m ? prev_e : default_effort_for_model(new_m)));
+                                                agy_models_[cid] = {new_m, new_e};
+                                                agy_verified_.insert(cid);
+                                            } else if (agy_models_.find(cid) == agy_models_.end()) {
+                                                if (!refresh_agy_transcript_run(cid)) {
+                                                    agy_models_[cid] = {effective_parent_model(), effective_parent_effort()};
+                                                }
+                                            }
                                             auto state_opt = row.get_str("state");
                                             if (!state_opt) state_opt = row.get_str("status");
                                             if (state_opt && is_inactive_subagent_state(*state_opt)) {
                                                 continue;
                                             }
+                                            (void)refresh_agy_transcript_run(cid);
                                             agy_spawned_ids_.insert(cid);
                                             conv_to_invoke_[cid] = cid;
                                             invoke_to_conv_[cid] = cid;
-                                            record_child_start(cid, agy_roles_[cid]);
+                                            const auto& run_pair = agy_models_[cid];
+                                            record_child_start(cid, agy_roles_[cid], run_pair.first, run_pair.second);
                                         }
                                         for (auto it = agy_roles_.begin(); it != agy_roles_.end();) {
                                             if (live_ids.count(it->first) == 0) it = agy_roles_.erase(it);
+                                            else ++it;
+                                        }
+                                        for (auto it = agy_models_.begin(); it != agy_models_.end();) {
+                                            if (live_ids.count(it->first) == 0) it = agy_models_.erase(it);
+                                            else ++it;
+                                        }
+                                        for (auto it = agy_verified_.begin(); it != agy_verified_.end();) {
+                                            if (live_ids.count(*it) == 0) it = agy_verified_.erase(it);
                                             else ++it;
                                         }
                                         events_out.push_back(make_child_agents_msg());
@@ -2089,10 +2629,16 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
                             if (st == "completed" && !recipient.empty()) {
                                 killed_conv_ids_.erase(recipient);
                                 const std::string role = agy_roles_[recipient];
+                                if (agy_models_.find(recipient) == agy_models_.end()) {
+                                    if (!refresh_agy_transcript_run(recipient)) {
+                                        agy_models_[recipient] = {effective_parent_model(), effective_parent_effort()};
+                                    }
+                                }
                                 agy_spawned_ids_.insert(recipient);
                                 conv_to_invoke_[recipient] = recipient;
                                 invoke_to_conv_[recipient] = recipient;
-                                record_child_start(recipient, role);
+                                const auto& run_pair = agy_models_[recipient];
+                                record_child_start(recipient, role, run_pair.first, run_pair.second);
                                 events_out.push_back(make_child_agents_msg());
                             }
                         }
@@ -2126,6 +2672,14 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
             }
         }
 
+        if (harness_ == Harness::Antigravity && !brain_dir_.empty() &&
+            (kind == "usage_update" || kind == "agent_thought_chunk" || kind == "agent_message_chunk")) {
+            bool any_refreshed = false;
+            for (const auto& scid : agy_spawned_ids_) {
+                if (refresh_agy_transcript_run(scid)) any_refreshed = true;
+            }
+            if (any_refreshed) events_out.push_back(make_child_agents_msg());
+        }
         if (kind == "agent_message_chunk") {
             if (const JsonValue* c = upd->get("content")) {
                 if (auto txt = c->get_str("text"); txt && !txt->empty()) {
@@ -2222,7 +2776,8 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         const auto ev_type = params->get_str("type").value_or("");
         const auto sub_sid = params->get_str("subagentSessionId").value_or("");
         if (ev_type == "subagent_started" && !sub_sid.empty()) {
-            record_child_start(sub_sid, params->get_str("description").value_or(""));
+            record_child_start(sub_sid, params->get_str("description").value_or(""),
+                               params->get_str("model").value_or(""), "");
             events_out.push_back(make_child_agents_msg());
             events_out.push_back(proto::Busy{true});
         } else if (ev_type == "subagent_finished" && !sub_sid.empty()) {
@@ -2238,6 +2793,43 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (auto delta = params->get_str("delta"); delta && !delta->empty()) {
             in_text_block_ = true;
             events_out.push_back(proto::Text{active_turn, *delta});
+        }
+    } else if ((method == "item/started" || method == "item/updated" || method == "item/completed") && params &&
+               harness_ == Harness::Muse) {
+        if (const JsonValue* item = params->get("item"); item && item->is_object()) {
+            const auto ikind = item->get_str("kind").value_or("");
+            if (ikind == "subagent" || ikind == "reminderChild") {
+                if (const auto key_opt = item->get_str("itemId"); key_opt && !key_opt->empty()) {
+                    const std::string& key = *key_opt;
+                    bool live = (method != "item/completed") &&
+                                (item->get_str("status").value_or("inProgress") == "inProgress");
+                    if (live && ikind == "subagent" && item->get("controlStatus") != nullptr) {
+                        const auto cs = item->get_str("controlStatus").value_or("");
+                        live = (cs == "accepted" || cs == "starting" || cs == "running" || cs == "closing");
+                    }
+                    if (live) {
+                        std::string prev_lbl;
+                        if (auto lit = active_children_.find(key); lit != active_children_.end()) prev_lbl = lit->second;
+                        std::pair<std::string, std::string> prev_run{"", ""};
+                        if (auto rit = child_runs_.find(key); rit != child_runs_.end()) prev_run = rit->second;
+                        const std::string lbl = item->get_str("agentPath").value_or(prev_lbl);
+                        const auto run = resolve_muse_run(*item, prev_run);
+                        auto lit = active_children_.find(key);
+                        auto rit = child_runs_.find(key);
+                        const std::pair<std::string, std::string> clean_run{
+                            proto::sanitize_child_model(run.first),
+                            proto::sanitize_child_model(run.second)};
+                        const bool changed = (lit == active_children_.end()) ||
+                                             (lit->second != safe_label_trunc(lbl)) ||
+                                             (rit == child_runs_.end()) ||
+                                             (rit->second != clean_run);
+                        record_child_start(key, lbl, run.first, run.second);
+                        if (changed) events_out.push_back(make_child_agents_msg());
+                    } else if (record_child_end(key)) {
+                        events_out.push_back(make_child_agents_msg(active_children_.empty() && active_turn == 0));
+                    }
+                }
+            }
         }
     } else if (method == "item/completed" && params && harness_ == Harness::Codex) {
         if (const JsonValue* item = params->get("item"); item && item->is_object()) {
