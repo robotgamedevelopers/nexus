@@ -22,6 +22,9 @@ void fuzz_one(const std::uint8_t* data, std::size_t size) {
     sync_ns::SessionCursorRecord crec;
     (void)sync_ns::decode_session_cursor_record(sp, crec);
 
+    sync_ns::SessionAgentsRecord arec;
+    (void)sync_ns::decode_session_agents_record(sp, arec);
+
     std::uint64_t sid = 0, tid = 0;
     std::vector<sync_ns::SyncedTranscriptEntry> entries;
     (void)sync_ns::decode_synced_transcript(sp, sid, tid, entries);

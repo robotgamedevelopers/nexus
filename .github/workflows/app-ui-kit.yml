@@ -177,7 +177,7 @@ jobs:
       - name: Run app/ui_kit tests and bench
         run: |
           $ErrorActionPreference = 'Stop'
-          & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -C Release -j 4 --output-on-failure
+          & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -C Release -j 1 --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
   app-ui-kit-everywhere:

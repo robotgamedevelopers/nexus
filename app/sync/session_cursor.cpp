@@ -7,12 +7,14 @@ namespace nexus::app::sync {
 namespace {
 
 inline constexpr std::uint32_t kCursorHandoverMagic = 0x43535953u;  // "SYSC"
+inline constexpr std::uint32_t kCursorHandoverExtV2 = 0x56324558u;  // "V2EX"
 
 std::string primary_key(const std::string& ai) { return "meta/primary/" + ai; }
 std::string session_key(std::uint64_t sid) { return "sess/" + std::to_string(sid); }
 std::string wake_key(const std::string& id) { return "wake/" + id; }
 std::string own_key(const std::string& id) { return "own/" + id; }
 std::string ssh_key(const std::string& id) { return "ssh/" + id; }
+std::string credits_key(const std::string& account) { return "credits/" + account; }
 
 store::Bytes encode_session_inputs(const SessionActivityInputs& in) {
     store::Writer w;
@@ -210,6 +212,14 @@ std::uint64_t wake_session(std::uint64_t primary_session,
     return primary_session;
 }
 
+bool has_active_trying(const SessionActivityInputs& in) noexcept {
+    if (in.held) return false;
+    if (in.open_turn || in.harness_busy || in.child_agents > 0) return true;
+    if (in.broken_config || in.crashed || in.turn_errored || in.model_limit_pending) return false;
+    return in.driver_starting || (in.recovery_owed && !in.credits_out) ||
+           in.queued_prompts || in.queued_continuations || in.queued_wakeable_bus;
+}
+
 bool has_pending_wait(const SessionActivityInputs& in, const PendingWaitLedger& ledger) noexcept {
     if (in.open_turn || in.driver_starting || (in.recovery_owed && !in.credits_out) ||
         in.harness_busy || in.child_agents > 0) {
@@ -228,7 +238,9 @@ Activity compute_activity(const SessionActivityInputs& in, const PendingWaitLedg
         in.queued_prompts || in.queued_continuations || in.queued_wakeable_bus) {
         return Activity::Busy;
     }
-    if (has_external_wait(in, ledger)) return Activity::Working;
+    // v1.0.44 (453d6804): passive session waits (self-wakes, wake retries, nexus_own, ssh jobs, /goal) show Working
+    // only while credits are available, yielding to Idle + Out of credits bubble when out of credits.
+    if (!in.credits_out && has_external_wait(in, ledger)) return Activity::Working;
     return Activity::Idle;
 }
 
@@ -317,6 +329,48 @@ bool decode_session_cursor_record(store::ByteSpan data, SessionCursorRecord& out
     return r.ok() && r.done();
 }
 
+store::Bytes encode_session_agents_record(const SessionAgentsRecord& rec) {
+    store::Writer w;
+    w.u8(1u);
+    w.u64(rec.session_id);
+    w.str(rec.harness);
+    w.str(rec.parent_model);
+    w.str(rec.parent_effort);
+    w.u32(std::min(rec.total_agents, kMaxActiveAgents));
+    w.u32(std::min(rec.child_count, kMaxChildAgents));
+    const std::size_t n = std::min(rec.children.size(), kMaxChildLabels);
+    w.u32(static_cast<std::uint32_t>(n));
+    for (std::size_t i = 0; i < n; ++i) {
+        w.str(rec.children[i].label);
+        w.str(rec.children[i].model);
+        w.str(rec.children[i].effort);
+    }
+    return w.take();
+}
+
+bool decode_session_agents_record(store::ByteSpan data, SessionAgentsRecord& out) {
+    store::Reader r(data);
+    if (r.u8() != 1u) return false;
+    out.session_id = r.u64();
+    out.harness = r.str();
+    out.parent_model = r.str();
+    out.parent_effort = r.str();
+    out.total_agents = std::min(r.u32(), kMaxActiveAgents);
+    out.child_count = std::min(r.u32(), kMaxChildAgents);
+    const std::uint32_t n = r.u32();
+    if (!r.ok() || n > kMaxChildLabels || n > r.remaining() / 12u) return false;
+    out.children.clear();
+    out.children.reserve(n);
+    for (std::uint32_t i = 0; i < n && r.ok(); ++i) {
+        ChildAgentRun ch;
+        ch.label = r.str();
+        ch.model = r.str();
+        ch.effort = r.str();
+        out.children.push_back(std::move(ch));
+    }
+    return r.ok() && r.done();
+}
+
 store::Bytes encode_session_meter_record(const SessionMeter& meter) {
     store::Writer w;
     w.u8(1);
@@ -378,11 +432,11 @@ std::optional<SessionCursorRecord> read_replicated_session_cursor(const WindowSy
     return out;
 }
 
-std::optional<SessionMeter> read_replicated_session_meter(const WindowSync& win, std::uint64_t session_id) {
-    auto rec = win.get(kKindSessionMeter, std::to_string(session_id));
+std::optional<SessionAgentsRecord> read_replicated_session_agents(const WindowSync& win, std::uint64_t session_id) {
+    auto rec = win.get(kKindSessionAgents, std::to_string(session_id));
     if (!rec.has_value()) return std::nullopt;
-    SessionMeter out;
-    if (!decode_session_meter_record(rec->value, out)) return std::nullopt;
+    SessionAgentsRecord out;
+    if (!decode_session_agents_record(rec->value, out)) return std::nullopt;
     return out;
 }
 
@@ -421,6 +475,14 @@ bool decode_cursor_fast_cb(store::ByteSpan data, void* raw_ctx) {
 }
 
 }  // namespace
+
+std::optional<SessionMeter> read_replicated_session_meter(const WindowSync& win, std::uint64_t session_id) {
+    auto rec = win.get(kKindSessionMeter, std::to_string(session_id));
+    if (!rec.has_value()) return std::nullopt;
+    SessionMeter out;
+    if (!decode_session_meter_record(rec->value, out)) return std::nullopt;
+    return out;
+}
 
 CursorState replicated_cursor_of(const WindowSync& win,
                                  std::uint64_t session_id,
@@ -509,11 +571,18 @@ Status SessionCursorEngine::flush_all_cursors_unlocked() {
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
 
+void SessionCursorEngine::apply_credits_book_unlocked(SessionActivityInputs& sess) const {
+    if (!sess.account.empty() && ledger_.credits_book.find(sess.account) != ledger_.credits_book.end()) {
+        sess.credits_out = true;
+    }
+}
+
 Status SessionCursorEngine::open(bool reset_ephemeral) {
     std::lock_guard<std::mutex> g(mu_);
     ledger_ = PendingWaitLedger{};
     sessions_.clear();
     meters_.clear();
+    agents_.clear();
 
     const auto recs = store_.list(kKindSessionWaits);
     for (const auto& r : recs) {
@@ -547,6 +616,13 @@ Status SessionCursorEngine::open(bool reset_ephemeral) {
             SshJobRecord j;
             if (!decode_ssh(r.value, j)) return Status::make(Code::Failed, "corrupt ssh job record");
             upsert_ssh_unlocked(j);
+        } else if (r.key.rfind("credits/", 0) == 0) {
+            store::Reader rd(r.value);
+            const std::uint64_t reset_at = rd.u64();
+            if (!rd.ok() || !rd.done()) return Status::make(Code::Failed, "corrupt credits book record");
+            const std::string acct = r.key.substr(8);
+            if (acct.empty()) return Status::make(Code::Failed, "empty account in credits book");
+            ledger_.credits_book[acct] = reset_at;
         }
     }
     const auto meter_recs = store_.list(kKindSessionMeter);
@@ -555,15 +631,38 @@ Status SessionCursorEngine::open(bool reset_ephemeral) {
         if (!decode_session_meter_record(r.value, m)) return Status::make(Code::Failed, "corrupt session_meter record");
         meters_[m.session_id] = std::move(m);
     }
+    const auto agent_recs = store_.list(kKindSessionAgents);
+    for (const auto& ar : agent_recs) {
+        SessionAgentsRecord rec;
+        if (!decode_session_agents_record(ar.value, rec)) {
+            return Status::make(Code::Failed, "corrupt session_agents record");
+        }
+        if (reset_ephemeral) {
+            rec.total_agents = 0;
+            rec.child_count = 0;
+            rec.children.clear();
+        }
+        agents_[rec.session_id] = std::move(rec);
+    }
+    for (auto& [sid, sess] : sessions_) {
+        (void)sid;
+        apply_credits_book_unlocked(sess);
+    }
     ledger_.eager_notes_loaded = true;
 
-    if (reset_ephemeral && !sessions_.empty()) {
+    if ((reset_ephemeral || !ledger_.credits_book.empty()) && !sessions_.empty()) {
         auto st = store_.transact([&](store::Transaction& tx) {
             for (const auto& [sid, sess] : sessions_) {
                 auto ps = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sess));
                 if (!ps.is_ok()) return ps;
                 auto cs = flush_session_unlocked(tx, sess);
                 if (!cs.is_ok()) return cs;
+            }
+            if (reset_ephemeral) {
+                for (const auto& [sid, rec] : agents_) {
+                    auto as = tx.put(kKindSessionAgents, std::to_string(sid), encode_session_agents_record(rec));
+                    if (!as.is_ok()) return as;
+                }
             }
             return store::Status::ok();
         });
@@ -605,6 +704,7 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
     if (it == sessions_.end()) return Status::make(Code::NotFound, "unknown session");
     const std::string ai = it->second.ai;
     sessions_.erase(it);
+    agents_.erase(session_id);
     ledger_.open_sessions.erase(session_id);
 
     auto st = store_.transact([&](store::Transaction& tx) {
@@ -612,6 +712,8 @@ Status SessionCursorEngine::close_session(std::uint64_t session_id) {
         if (!ds.is_ok()) return ds;
         auto dc = tx.erase(kKindSessionCursor, std::to_string(session_id));
         if (!dc.is_ok()) return dc;
+        auto da = tx.erase(kKindSessionAgents, std::to_string(session_id));
+        if (!da.is_ok()) return da;
         return flush_ai_cursors_unlocked(tx, ai);
     });
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
@@ -626,12 +728,78 @@ Status SessionCursorEngine::set_session_state(const SessionActivityInputs& in) {
     }
     SessionActivityInputs clamped = in;
     clamped.child_agents = std::min(in.child_agents, kMaxChildAgents);
+    apply_credits_book_unlocked(clamped);
     sessions_[clamped.session_id] = clamped;
 
     auto st = store_.transact([&](store::Transaction& tx) {
         auto ss = tx.put(kKindSessionWaits, session_key(clamped.session_id), encode_session_inputs(clamped));
         if (!ss.is_ok()) return ss;
         return flush_session_unlocked(tx, clamped);
+    });
+    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+Status SessionCursorEngine::set_account_credits_out(const std::string& account, std::uint64_t reset_at) {
+    if (account.empty()) return Status::make(Code::Refused, "empty account");
+    std::lock_guard<std::mutex> g(mu_);
+    ledger_.credits_book[account] = reset_at;
+    std::vector<std::uint64_t> dirty;
+    for (auto& [sid, sess] : sessions_) {
+        if (sess.account == account && !sess.credits_out) {
+            sess.credits_out = true;
+            dirty.push_back(sid);
+        }
+    }
+    auto st = store_.transact([&](store::Transaction& tx) {
+        store::Writer cw;
+        cw.u64(reset_at);
+        auto cs = tx.put(kKindSessionWaits, credits_key(account), cw.take());
+        if (!cs.is_ok()) return cs;
+        for (std::uint64_t sid : dirty) {
+            const SessionActivityInputs& sess = sessions_.at(sid);
+            auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sess));
+            if (!ss.is_ok()) return ss;
+            auto fs = flush_session_unlocked(tx, sess);
+            if (!fs.is_ok()) return fs;
+        }
+        return store::Status::ok();
+    });
+    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+std::optional<std::uint64_t> SessionCursorEngine::account_credits_until(const std::string& account) const {
+    if (account.empty()) return std::nullopt;
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = ledger_.credits_book.find(account);
+    if (it == ledger_.credits_book.end()) return std::nullopt;
+    return it->second;
+}
+
+Status SessionCursorEngine::clear_account_credits_out(const std::string& account) {
+    if (account.empty()) return Status::ok();
+    std::lock_guard<std::mutex> g(mu_);
+    const bool in_book = ledger_.credits_book.erase(account) != 0;
+    std::vector<std::uint64_t> dirty;
+    for (auto& [sid, sess] : sessions_) {
+        if (sess.account == account && sess.credits_out) {
+            sess.credits_out = false;
+            dirty.push_back(sid);
+        }
+    }
+    if (!in_book && dirty.empty()) return Status::ok();
+    auto st = store_.transact([&](store::Transaction& tx) {
+        if (in_book) {
+            auto ds = tx.erase(kKindSessionWaits, credits_key(account));
+            if (!ds.is_ok()) return ds;
+        }
+        for (std::uint64_t sid : dirty) {
+            const SessionActivityInputs& sess = sessions_.at(sid);
+            auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sess));
+            if (!ss.is_ok()) return ss;
+            auto fs = flush_session_unlocked(tx, sess);
+            if (!fs.is_ok()) return fs;
+        }
+        return store::Status::ok();
     });
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
@@ -646,34 +814,33 @@ Status SessionCursorEngine::set_session_meter(const SessionMeter& meter) {
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
 
-Status SessionCursorEngine::clear_account_credits_out(const std::string& account) {
-    if (account.empty()) return Status::ok();
-    std::lock_guard<std::mutex> g(mu_);
-    std::vector<std::uint64_t> dirty;
-    for (auto& [sid, sess] : sessions_) {
-        if (sess.account == account && sess.credits_out) {
-            sess.credits_out = false;
-            dirty.push_back(sid);
-        }
-    }
-    if (dirty.empty()) return Status::ok();
-    auto st = store_.transact([&](store::Transaction& tx) {
-        for (std::uint64_t sid : dirty) {
-            const SessionActivityInputs& sess = sessions_.at(sid);
-            auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sess));
-            if (!ss.is_ok()) return ss;
-            auto fs = flush_session_unlocked(tx, sess);
-            if (!fs.is_ok()) return fs;
-        }
-        return store::Status::ok();
-    });
-    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
-}
-
 std::optional<SessionMeter> SessionCursorEngine::meter_for(std::uint64_t session_id) const {
     std::lock_guard<std::mutex> g(mu_);
     auto it = meters_.find(session_id);
     if (it == meters_.end()) return std::nullopt;
+    return it->second;
+}
+
+Status SessionCursorEngine::set_session_agents(const SessionAgentsRecord& rec) {
+    if (rec.session_id == 0) return Status::make(Code::Refused, "invalid session_id");
+    std::lock_guard<std::mutex> g(mu_);
+    SessionAgentsRecord norm = rec;
+    norm.total_agents = std::min(norm.total_agents, kMaxActiveAgents);
+    norm.child_count = std::min(norm.child_count, kMaxChildAgents);
+    if (norm.children.size() > kMaxChildLabels) {
+        norm.children.resize(kMaxChildLabels);
+    }
+    agents_[norm.session_id] = norm;
+    auto st = store_.transact([&](store::Transaction& tx) {
+        return tx.put(kKindSessionAgents, std::to_string(norm.session_id), encode_session_agents_record(norm));
+    });
+    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
+std::optional<SessionAgentsRecord> SessionCursorEngine::agents_for(std::uint64_t session_id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = agents_.find(session_id);
+    if (it == agents_.end()) return std::nullopt;
     return it->second;
 }
 
@@ -862,6 +1029,19 @@ Status SessionCursorEngine::save_handover(store::Bytes& out) const {
         (void)sid;
         w.bytes(encode_session_inputs(s));
     }
+    if (!ledger_.credits_book.empty() || !agents_.empty()) {
+        w.u32(kCursorHandoverExtV2);
+        w.u32(static_cast<std::uint32_t>(ledger_.credits_book.size()));
+        for (const auto& [acct, until] : ledger_.credits_book) {
+            w.str(acct);
+            w.u64(until);
+        }
+        w.u32(static_cast<std::uint32_t>(agents_.size()));
+        for (const auto& [sid, rec] : agents_) {
+            (void)sid;
+            w.bytes(encode_session_agents_record(rec));
+        }
+    }
     w.u32(store::crc32c(w.out()));
     out = w.take();
     return Status::ok();
@@ -908,17 +1088,46 @@ Status SessionCursorEngine::restore_handover(store::ByteSpan data) {
     }
     std::map<std::uint64_t, SessionActivityInputs> next_sessions;
     std::uint32_t sessc = r.u32();
+    if (!r.ok() || sessc > 4096u) return Status::make(Code::Failed, "corrupt cursor handover session count");
     for (std::uint32_t i = 0; i < sessc && r.ok(); ++i) {
         SessionActivityInputs in;
         auto bs = r.span_bytes();
         if (!decode_session_inputs(bs, in)) return Status::make(Code::Failed, "corrupt session in handover");
         next_sessions[in.session_id] = std::move(in);
     }
+    std::map<std::uint64_t, SessionAgentsRecord> next_agents;
+    if (r.ok() && !r.done()) {
+        if (r.u32() != kCursorHandoverExtV2) return Status::make(Code::Failed, "corrupt cursor handover extension");
+        const std::uint32_t cb_cnt = r.u32();
+        if (!r.ok() || cb_cnt > 4096u) return Status::make(Code::Failed, "corrupt credits book count in handover");
+        for (std::uint32_t i = 0; i < cb_cnt && r.ok(); ++i) {
+            std::string acct = r.str();
+            const std::uint64_t until = r.u64();
+            if (acct.empty()) return Status::make(Code::Failed, "empty account in credits book handover");
+            next_ledger.credits_book[std::move(acct)] = until;
+        }
+        const std::uint32_t ag_cnt = r.u32();
+        if (!r.ok() || ag_cnt > 4096u) return Status::make(Code::Failed, "corrupt agents count in handover");
+        for (std::uint32_t i = 0; i < ag_cnt && r.ok(); ++i) {
+            SessionAgentsRecord rec;
+            auto bs = r.span_bytes();
+            if (!decode_session_agents_record(bs, rec)) return Status::make(Code::Failed, "corrupt agents in handover");
+            next_agents[rec.session_id] = std::move(rec);
+        }
+    }
     if (!r.ok() || !r.done()) return Status::make(Code::Failed, "corrupt cursor handover");
+
+    for (auto& [sid, in] : next_sessions) {
+        (void)sid;
+        if (!in.account.empty() && next_ledger.credits_book.find(in.account) != next_ledger.credits_book.end()) {
+            in.credits_out = true;
+        }
+    }
 
     std::lock_guard<std::mutex> g(mu_);
     ledger_ = std::move(next_ledger);
     sessions_ = std::move(next_sessions);
+    agents_ = std::move(next_agents);
     return flush_all_cursors_unlocked();
 }
 
