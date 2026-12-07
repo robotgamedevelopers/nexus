@@ -1,0 +1,101 @@
+# Nexus v1.0.38/v1.0.39 -> v2 Live State Migration & Handover Rehearsal (macOS Client + macOS/Linux Server).
+cmake_minimum_required(VERSION 3.20)
+project(nexus_app_migration LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(CMAKE_CROSSCOMPILING)
+    set(tests_default OFF)
+else()
+    set(tests_default ON)
+endif()
+option(APP_MIGRATION_TESTS "Build and register app/migration unit, functional, and DST rehearsal tests" ${tests_default})
+option(APP_MIGRATION_MODELS "Register app/migration TLA+ model, witness, and trace checks" OFF)
+option(APP_MIGRATION_TLC_UNCAPPED "No ctest TIMEOUT on TLA+ model checks" OFF)
+option(APP_MIGRATION_FUZZ "Build app/migration LibFuzzer target under fuzz/" OFF)
+option(SANITIZED "Allow sanitizer runtime libraries in build_unit_app_migration_inputs" OFF)
+
+if(APP_MIGRATION_FUZZ)
+    add_compile_options(-fsanitize=fuzzer-no-link)
+endif()
+
+if(MSVC)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(app_migration_warnings /W4 /WX /permissive- /utf-8 -Wswitch-enum)
+    else()
+        set(app_migration_warnings /W4 /WX /permissive- /utf-8 /we4061 /we4062)
+    endif()
+else()
+    set(app_migration_warnings -Wall -Wextra -Wpedantic -Werror -Wswitch-enum)
+endif()
+
+# Bring in certified Core (L1/L2/L3/L7) and Engine (A2 Store, A3 Vault, A9 Bus) without registering their tests here.
+set(NEXUS_CORE_TESTS OFF CACHE BOOL "" FORCE)
+set(NEXUS_CORE_MODELS OFF CACHE BOOL "" FORCE)
+set(NEXUS_CORE_FUZZ OFF CACHE BOOL "" FORCE)
+set(APP_STORE_TESTS OFF CACHE BOOL "" FORCE)
+set(APP_STORE_MODELS OFF CACHE BOOL "" FORCE)
+set(APP_STORE_FUZZ OFF CACHE BOOL "" FORCE)
+set(NEXUS_VAULT_TESTS OFF CACHE BOOL "" FORCE)
+set(NEXUS_VAULT_MODELS OFF CACHE BOOL "" FORCE)
+set(NEXUS_VAULT_FUZZ OFF CACHE BOOL "" FORCE)
+set(NEXUS_APP_BUS_TESTS OFF CACHE BOOL "" FORCE)
+set(NEXUS_APP_BUS_MODELS OFF CACHE BOOL "" FORCE)
+set(NEXUS_APP_BUS_FUZZ OFF CACHE BOOL "" FORCE)
+
+add_subdirectory(../../core core_build EXCLUDE_FROM_ALL)
+add_subdirectory(../store store_build EXCLUDE_FROM_ALL)
+add_subdirectory(../vault vault_build EXCLUDE_FROM_ALL)
+add_subdirectory(../bus bus_build EXCLUDE_FROM_ALL)
+
+add_library(nexus_app_migration STATIC
+    v1_types.h
+    v1_json.h
+    v1_json.cpp
+    v1_parsers.h
+    v1_parsers.cpp
+    handover.h
+    handover.cpp
+)
+target_include_directories(nexus_app_migration PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(nexus_app_migration PUBLIC
+    nexus_core_supervisor
+    nexus_core_crypto
+    nexus_core_platform
+    nexus_app_store
+    nexus_app_vault
+    nexus_app_bus
+)
+target_compile_options(nexus_app_migration PRIVATE ${app_migration_warnings})
+
+add_custom_target(build_unit_app_migration_size ALL
+    COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/app_migration_size.cmake
+    COMMENT "build_unit_app_migration_size: app/migration lines against budget.txt")
+
+include(cmake/app_migration_inputs.cmake)
+app_migration_check_link_libraries(nexus_app_migration)
+
+add_executable(app_migration_probe tests/probe.cpp)
+target_link_libraries(app_migration_probe PRIVATE nexus_app_migration)
+target_compile_options(app_migration_probe PRIVATE ${app_migration_warnings})
+if(NOT APP_MIGRATION_FUZZ AND NOT WIN32)
+    app_migration_add_inputs_check(app_migration_probe)
+endif()
+
+if(APP_MIGRATION_TESTS OR APP_MIGRATION_MODELS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+if(APP_MIGRATION_MODELS)
+    add_subdirectory(models)
+endif()
+if(APP_MIGRATION_FUZZ)
+    add_subdirectory(fuzz)
+endif()

@@ -1,0 +1,118 @@
+# Nexus v1.0.38/v1.0.39 -> v2 Live State Migration & Handover Rehearsal (app/migration):
+# fast (< 2m) multi-OS CI across Linux (GCC & Clang) and macOS (AppleClang universal arm64+x86_64).
+# No TLC in PR CI (#966; models & traces run in nightly/bench certification).
+
+name: app-migration
+
+on:
+  push:
+    branches: [v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-migration-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-gcc
+            cxx: g++
+            cc: gcc
+          - name: linux-clang
+            cxx: clang++
+            cc: clang
+    name: app-migration (${{ matrix.name }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            core
+            app/store
+            app/vault
+            app/bus
+            app/migration
+            .github
+      - name: Build app/migration (${{ matrix.name }})
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/app-migration-${{ matrix.name }}"
+          rm -rf "$dir"
+          cmake -S app/migration -B "$dir" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="${{ matrix.cc }}" \
+            -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" \
+            -DAPP_MIGRATION_MODELS=OFF
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          for made in libnexus_app_migration.a app_migration_probe v1_to_v2_handover_rehearsal_test; do
+            if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
+              echo "::error::app-migration (${{ matrix.name }}): missing $made" >&2
+              exit 1
+            fi
+          done
+      - name: app/migration tests
+        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-migration-${{ matrix.name }}" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  apple:
+    name: app-migration (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            core
+            app/store
+            app/vault
+            app/bus
+            app/migration
+            .github
+      - name: Build app/migration (macos)
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/app-migration-macos"
+          rm -rf "$dir"
+          cmake -S app/migration -B "$dir" \
+            -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DAPP_MIGRATION_MODELS=OFF
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          for made in libnexus_app_migration.a app_migration_probe v1_to_v2_handover_rehearsal_test; do
+            if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
+              echo "::error::app-migration (macos): missing $made" >&2
+              exit 1
+            fi
+          done
+      - name: app/migration tests
+        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-migration-macos" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  app-migration-everywhere:
+    needs: [linux, apple]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every target built and passed
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.apple.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then
+              echo "::error::an app-migration-everywhere job did not pass ($RESULTS)"
+              exit 1
+            fi
+          done
+          echo "app-migration-everywhere: every target built and passed ($RESULTS)"
