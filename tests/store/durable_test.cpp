@@ -833,6 +833,7 @@ void test_native_bus() {
         CHECK(hub.busStatus(3, "who").find("ada\t") != std::string::npos);
         CHECK(hub.busStatus(3, "pending") == "Waiting 0");
         CHECK(hub.busStatus(3, "show codex-agents").find("nexus_bus_send") != std::string::npos);
+        CHECK(hub.busStatus(3, "show codex-agents").find("showing any text you write to the person") != std::string::npos);
         CHECK(hub.busStatus(3, "show agents") == hub.busStatus(3, "show codex-agents"));
         CHECK(hub.busStatus(3, "show codex-wake").find("Waiting 0") != std::string::npos);
         // Written into the open turn and held by the driver (Emma, 2026-12-02: Antigravity's sub-agents ran, and

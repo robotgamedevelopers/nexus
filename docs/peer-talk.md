@@ -7,15 +7,20 @@ on the count line this first drew: "i don't need or want to see 3 messages with 
 
 ## What the person sees
 
-In hide mode (Command-H, on by default), peer talk shows nothing at all: no count line, no Show control, no
-placeholder, no gap. The transcript lays out as it would if the peer entries were not there
-(`window_functional_peer_talk`).
+In stock hide mode (Command-H, on by default; `transcript_style.hide_mode.peer_talk` `"show"`), peer talk is drawn by
+`transcript_style.hide_mode.kinds` (stock `["tool", "bus"]`): incoming bus messages and tool calls in the peer turn are
+hidden, while the AI's own white prose messages (completed and growing) stay visible so the person sees the AI receiving
+a message and acting on or discussing it (the owner, 2026-12-06; `window_functional_peer_talk`).
+
+When `transcript_style.hide_mode.peer_talk` is set to `"fold"`, peer talk shows nothing at all in hide mode: no count
+line, no Show control, no placeholder, no gap, except the AI's text that ends a peer turn with a question. The
+transcript lays out as it would if the folded peer entries were not there (`window_functional_peer_talk`).
 
 Nothing is hidden for good. Hide mode off (Command-H) shows every entry as it always did, each bus message whole under
-its "message from <sender>" line; `transcript_style.hide_mode.peer_talk` `"show"` draws peer talk in hide mode as any
-entry of its kind; the store keeps every entry, and a reconnect hides the same (`durable_unit_peer_reconnect`).
+its "message from <sender>" line; the store keeps every entry, and a reconnect keeps the same marks
+(`durable_unit_peer_reconnect`).
 
-Never hidden:
+Never hidden (even under `"fold"`):
 
 - a turn the person started, and everything in it, including another AI's message the person's turn took in;
 - everything after the person writes into a peer turn (a steer, or the queue taken in with an empty Enter): from
@@ -31,10 +36,10 @@ A goal's reminder, a wake and a recovery are not peer talk either.
 The AI gets the same prompts and messages as before; only the person's view changes. Its bus tools say so
 (`nexus_bus_send`'s description and `nexus_bus_status show agents`):
 
-- a turn another AI's message opens is peer talk, which the person does not see;
-- answer that AI with `nexus_bus_send`; text in the turn does not reach the person;
-- the AI may end such a turn with no text at all: nothing is owed to the person;
-- to ask the person something from it, end the turn with the question.
+- in a turn another AI's message opens (peer talk), hide mode hides incoming bus messages and tool calls while showing
+  any text the AI writes to the person;
+- answer that AI with `nexus_bus_send`, and write text when the person should see what the AI is doing or asking;
+- the AI may end a routine peer turn with no text when nothing needs to be reported to the person.
 
 ## How it is decided
 
@@ -44,14 +49,15 @@ the prompt that opens it is a bus message the server admitted (`Supervisor::prom
 message written into the turn clears the mark from there on; another AI's message written into a peer turn is marked
 with it, into the person's turn is not; one given back at the turn's done waits as peer talk again. The bus entry
 carries its prompt's mark (`Hub::receiveBus`, `Responder::busPeer`). The mark is stored with each entry
-(`SessionEntry::peer`, `EntryChange.peer`, `StoreEntry.peer`; docs/formats.md) and sent to the window, which hides it
+(`SessionEntry::peer`, `EntryChange.peer`, `StoreEntry.peer`; docs/formats.md) and sent to the window, which lays it out
 in `itemsOf` (`src/view.cpp`, `src/peer_talk.h`).
 
 The waiting marks and the open turn's mark are in memory only: after a swap or a restart, a bus message still waiting
 opens a turn shown in full, which claims least.
 
-The window's hiding is policy: `transcript_style.hide_mode.peer_talk`, `"fold"` (stock: shown as nothing) or
-`"show"` (docs/policy.md "Hide mode").
+The window's hiding is policy: `transcript_style.hide_mode.peer_talk`, `"show"` (stock: drawn by `hide_mode.kinds`, so
+the AI's prose shows while bus messages and tool lines hide) or `"fold"` (shown as nothing except an ending question)
+(docs/policy.md "Hide mode").
 
 ## The model
 

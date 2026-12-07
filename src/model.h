@@ -40,8 +40,8 @@ struct Entry {
     // An AI entry whose text goes on the AI's text block of the AI entry before it (sync::SessionEntry::continues): the
     // transcript draws the two as one text where nothing it shows stands between them (view.cpp TranscriptItems).
     bool continues = false;
-    // Peer talk, as the server marks it (sync::SessionEntry::peer; docs/peer-talk.md): in hide mode it shows nothing,
-    // but the AI's question that ends its turn.
+    // Peer talk, as the server marks it (sync::SessionEntry::peer; docs/peer-talk.md): in stock hide mode ("show") the
+    // AI's prose stays visible while incoming bus messages and tool lines hide; under "fold" only a closing question shows.
     bool peer = false;
     // A compaction of the AI's context (sync::SessionEntry::compaction): the light blue bubble, "Compacted", in hide mode too.
     bool compaction = false;

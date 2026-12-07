@@ -739,9 +739,11 @@ scroll to the top). `/help` lists them under "Model and account" once bound. `ne
 **Bus messages.** A bus (AI-to-AI) message always shows whole in the conversation (Glenn, 2026-11-29: "I would like AI
 messages sent between them just to show up in full. I don't want to see the expandable summary OK?"), under one short
 line, `ui_text.bus_label` ("message from nexus/stella"), both in `transcript_style.bus_ink` (blue). Nothing folds or
-expands. The AI receives the message exactly as before; only the display is this. In hide mode, a turn another AI
-opened shows nothing at all, no line and no space; with hide mode off, or `transcript_style.hide_mode.peer_talk`
-`"show"`, each bus message in it is whole as above (docs/peer-talk.md; docs/policy.md "Hide mode").
+expands. The AI receives the message exactly as before; only the display is this. In stock hide mode
+(`transcript_style.hide_mode.peer_talk` `"show"`), bus messages and tool calls in a turn another AI opened are hidden by
+`hide_mode.kinds` while the AI's own prose replies stay visible; with `peer_talk` `"fold"`, a peer turn shows nothing at
+all, no line and no space, except an ending question; with hide mode off, each bus message in it is whole as above
+(docs/peer-talk.md; docs/policy.md "Hide mode").
 
 **Copying.** There are no copy buttons (Glenn, 2026-11-29: "I don't like this new "copy" feature with a button to click.
 please remove it."). Select text and press Command+C; Command+C on a selected code block copies its lines without the

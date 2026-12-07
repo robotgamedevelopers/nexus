@@ -323,7 +323,7 @@
     "hide_mode": {
       "kinds": ["tool", "bus"],
       "notice_fragments": [],
-      "peer_talk": "fold"
+      "peer_talk": "show"
     },
     "notice_ink": "#ffffff",
     "panel_fill": "#15171b",

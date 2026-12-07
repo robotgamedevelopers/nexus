@@ -62,6 +62,8 @@ int main() {
     // The compact header (t-compact-header): shipped 52-point strip with 42-point pills (5 points top and bottom).
     CHECK(window.surface.tabs.height == 52.f);
     CHECK(window.surface.tabs.tabHeight == 42.f);
+    // Hide mode shows an AI's prose in peer-opened turns by default (transcript_style.hide_mode.peer_talk = "show").
+    CHECK(!window.transcriptStyle.hideModeFoldsPeerTalk);
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
