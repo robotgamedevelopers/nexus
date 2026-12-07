@@ -372,10 +372,11 @@ def pasted_images(prompt, cwd):
     return images, refused
 
 
-def with_images(turn, takes_images):
+def with_images(turn, takes_images, prompt=None):
     """The prompt's text, with a line for each pasted image not given as one; and the images to give. Each one not
     given is also told to the person, as a notice (an error line with no turn)."""
-    images, refused = pasted_images(turn.prompt, turn.args.cwd)
+    source = turn.prompt if prompt is None else prompt
+    images, refused = pasted_images(source, turn.args.cwd)
     if images and not takes_images:
         refused += [f"{relative}: this harness takes no images from nexus" for relative, _, _ in images]
         images = []
@@ -383,7 +384,7 @@ def with_images(turn, takes_images):
         emit_notice(f"A pasted image was not given to {turn.harness} as an image: {why}.")
     notes = "".join(
         f"\n(nexus: {why}; it was not attached as an image. Open the file to see it.)" for why in refused)
-    return turn.prompt + ("\n" + notes if notes else ""), images
+    return source + ("\n" + notes if notes else ""), images
 
 
 def emit_notice(cause):
@@ -895,21 +896,134 @@ class GrokAgents:
         return [(self.models.get(child, ""), "") for child in self.running]
 
 
-class AntigravityAgents:
-    """The sub-agents an Antigravity turn started (models/RpcChildAgents.tla).
+_INACTIVE_SUBAGENT_STATES = frozenset({
+    "idle", "stopped", "killed", "completed", "done", "failed", "terminated", "exited", "cancelled", "canceled",
+})
 
-    Antigravity reports its invoke_subagent tool on the parent's session like any tool, with session/update
-    tool_call and tool_call_update; a call whose update is completed made a sub-agent, a failed one (a refused type)
-    made none (fixtures/antigravity-1.5.16-subagent-*.json). agy reports no end of a sub-agent on the parent's
-    session, and keeps the prompt open while one runs, so an agent counts until the prompt ends, when the driver parks
-    the host (driver.PARKS: the count goes to zero and the tracker starts afresh) or reaps it and every agent with it
-    (Turn.run then reports zero), or until a completed manage_subagents kill_all."""
+
+def _antigravity_tool_output(update):
+    """Return (raw_output_obj, text_or_None) from an ACP tool_call / tool_call_update."""
+    raw_out = update.get("rawOutput")
+    parts = []
+    if isinstance(raw_out, str):
+        parts.append(raw_out)
+    content = update.get("content")
+    if isinstance(content, str):
+        parts.append(content)
+    elif isinstance(content, dict):
+        inner = content.get("content") if isinstance(content.get("content"), dict) else content
+        if isinstance(inner, dict) and isinstance(inner.get("text"), str):
+            parts.append(inner["text"])
+    elif isinstance(content, list):
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                inner = item.get("content") if isinstance(item.get("content"), dict) else item
+                if isinstance(inner, dict) and isinstance(inner.get("text"), str):
+                    parts.append(inner["text"])
+    if not parts and isinstance(raw_out, (dict, list)):
+        return raw_out, json.dumps(raw_out)
+    if not parts:
+        return raw_out, None
+    text = parts[0] if len(set(parts)) == 1 else "\n".join(parts)
+    return raw_out, text
+
+
+def _parse_invoked_conversation_id(raw_out, text):
+    """Extract the spawned sub-agent's conversationId from invoke_subagent's output, or None."""
+    if isinstance(raw_out, dict):
+        cid = raw_out.get("conversationId")
+        if isinstance(cid, str) and cid.strip():
+            return cid.strip()
+    if isinstance(text, str):
+        brace = text.find("{")
+        if brace >= 0:
+            try:
+                obj, _ = json.JSONDecoder().raw_decode(text[brace:])
+                if isinstance(obj, dict) and isinstance(obj.get("conversationId"), str) and obj["conversationId"].strip():
+                    return obj["conversationId"].strip()
+            except ValueError:
+                pass
+        match = re.search(r'"conversationId"\s*:\s*"([^"]+)"', text)
+        if match and match.group(1).strip():
+            return match.group(1).strip()
+    return None
+
+
+def _parse_managed_subagent_list(raw_out, text):
+    """Parse manage_subagents(Action='list') output into a list of sub-agent dicts, or None if no output is present."""
+    if isinstance(raw_out, list):
+        return [r for r in raw_out if isinstance(r, dict)]
+    if isinstance(raw_out, dict) and isinstance(raw_out.get("subagents"), list):
+        return [r for r in raw_out["subagents"] if isinstance(r, dict)]
+    if not isinstance(text, str) or not text.strip():
+        return None
+    bracket = text.find("[")
+    if bracket >= 0:
+        try:
+            arr, _ = json.JSONDecoder().raw_decode(text[bracket:])
+            if isinstance(arr, list):
+                return [r for r in arr if isinstance(r, dict)]
+        except ValueError:
+            pass
+    if re.search(r"\b0\s+active\b|\bno\s+active\s+(?:direct\s+)?subagents?\b", text, re.I):
+        return []
+    return None
+
+
+class AntigravityAgents:
+    """The sub-agents an Antigravity turn started that are running (models/RpcChildAgents.tla).
+
+    Antigravity reports invoke_subagent, send_message, and manage_subagents on the parent's session with session/update
+    tool_call and tool_call_update:
+    - A completed invoke_subagent binds the returned conversationId (falling back to toolCallId when absent in legacy
+      1.5.16 updates) to rawInput.Role in running and roles; a failed one made none.
+    - A completed manage_subagents(Action="kill", ConversationIds=[...]) removes those conversationIds from running and
+      roles; Action="kill_all" clears all; Action="list" reconciles running and roles against the reported live roster
+      (retaining roles for idle sub-agents while counting only active/running ones).
+    - A completed send_message(Recipient=<id>) to a known idle sub-agent marks it running again."""
 
     def __init__(self, root):
         self.root = root
-        self.running = {}   # tool call: the Role the AI gave the sub-agent (rawInput.Role), never its Prompt
-        self.invoked = {}   # tool call: its Role, for every invoke_subagent call seen and not yet ended
-        self.managing = {}  # tool call: its Action, for every manage_subagents call seen
+        self.running = {}       # conversationId (or toolCallId fallback): Role label of each running sub-agent
+        self.roles = {}         # conversationId (or toolCallId fallback): Role label of each live (running or idle) sub-agent
+        self.call_to_cid = {}   # invoke_subagent toolCallId: bound conversationId
+        self.invoked = {}       # toolCallId: Role for invoke_subagent calls not yet ended
+        self.managing = {}      # toolCallId: (Action, tuple of ConversationIds) for manage_subagents calls
+        self.messaged = {}      # toolCallId: Recipient conversationId for send_message calls
+
+    def _apply_manage(self, action, ids, update):
+        if action == "kill_all":
+            self.running.clear()
+            self.roles.clear()
+        elif action == "kill":
+            for cid in ids:
+                self.running.pop(cid, None)
+                self.roles.pop(cid, None)
+        elif action == "list":
+            rows = _parse_managed_subagent_list(*_antigravity_tool_output(update))
+            if rows is None:
+                return
+            active = {}
+            live_ids = set()
+            for row in rows:
+                cid = row.get("conversationId") or row.get("id")
+                if not isinstance(cid, str) or not cid.strip():
+                    continue
+                cid = cid.strip()
+                live_ids.add(cid)
+                role = row.get("role") if isinstance(row.get("role"), str) else row.get("Role")
+                if isinstance(role, str) and role:
+                    self.roles[cid] = role
+                elif cid not in self.roles:
+                    self.roles[cid] = ""
+                state = row.get("state") or row.get("status")
+                if isinstance(state, str) and state.strip().lower() in _INACTIVE_SUBAGENT_STATES:
+                    continue
+                active[cid] = self.roles.get(cid, "")
+            self.roles = {cid: r for cid, r in self.roles.items() if cid in live_ids}
+            self.running = active
 
     def update(self, method, params):
         """Takes one notification from the harness; returns the number of agents running. A call is known by what its
@@ -921,19 +1035,42 @@ class AntigravityAgents:
         key, name, raw = update.get("toolCallId"), update.get("name"), update.get("rawInput")
         if not isinstance(key, str):
             return len(self.running)
+        inp = raw if isinstance(raw, dict) else update.get("args") if isinstance(update.get("args"), dict) else None
         if name == "invoke_subagent":
-            role = raw.get("Role") if isinstance(raw, dict) else None
+            role = inp.get("Role") if isinstance(inp, dict) else None
             self.invoked[key] = role if isinstance(role, str) else self.invoked.get(key, "")
-        elif name == "manage_subagents" and isinstance(raw, dict):
-            self.managing[key] = raw.get("Action")
+        elif name == "manage_subagents":
+            prev_action, prev_ids = self.managing.get(key, (None, ()))
+            action = inp.get("Action", inp.get("action")) if isinstance(inp, dict) else None
+            raw_ids = inp.get("ConversationIds", inp.get("conversationIds")) if isinstance(inp, dict) else None
+            ids = (tuple(c.strip() for c in raw_ids if isinstance(c, str) and c.strip())
+                   if isinstance(raw_ids, list) else prev_ids)
+            self.managing[key] = (action if isinstance(action, str) else prev_action, ids)
+        elif name == "send_message":
+            recipient = inp.get("Recipient", inp.get("recipient")) if isinstance(inp, dict) else None
+            if isinstance(recipient, str) and recipient.strip():
+                self.messaged[key] = recipient.strip()
         status = update.get("status")
         if key in self.invoked and status == "completed":
-            self.running[key] = self.invoked.pop(key)
+            role = self.invoked.pop(key)
+            parsed_cid = _parse_invoked_conversation_id(*_antigravity_tool_output(update))
+            cid = parsed_cid or self.call_to_cid.get(key) or key
+            self.call_to_cid[key] = cid
+            if not role and cid in self.roles:
+                role = self.roles[cid]
+            self.roles[cid] = role
+            self.running[cid] = role
         elif key in self.invoked and status == "failed":
             del self.invoked[key]
         elif key in self.managing and status in ("completed", "failed"):
-            if self.managing.pop(key) == "kill_all" and status == "completed":
-                self.running.clear()
+            action, ids = self.managing.pop(key)
+            if status == "completed":
+                self._apply_manage(action, ids, update)
+        elif key in self.messaged and status in ("completed", "failed"):
+            recipient = self.messaged.pop(key)
+            if status == "completed":
+                role = self.roles.setdefault(recipient, "")
+                self.running[recipient] = role
         return len(self.running)
 
     def labels(self):
@@ -1097,9 +1234,16 @@ async def codex_goal_turn_id(rpc, turn, *, check):
 async def codex_turn(rpc, turn, tid):
     sid = turn.sid
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
+    def codex_input(said):
+        body, imgs = with_images(turn, True, prompt=said)
+        return [text(body)] + [
+            {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"}
+            for _, kind, data in imgs
+        ]
+
     # Messages the server writes into the turn go to Codex as they come (fixtures/codex-0.167.2-steer-wait.json).
     await turn.steering(rpc, "turn/steer",
-                        lambda said: {"threadId": sid, "expectedTurnId": tid, "input": [text(said)]})
+                        lambda said: {"threadId": sid, "expectedTurnId": tid, "input": codex_input(said)})
     failure_notice = None
     images = CodexTurnImages(turn)
     while True:
@@ -1530,10 +1674,21 @@ def acp_update(turn):
             turn.goal(report["state"], report.get("text", ""))
         u = params.get("update", {})
         if (
+            turn.harness == "antigravity"
+            and method == "session/update"
+            and params.get("sessionId") == sid
+            and isinstance(u, dict)
+            and u.get("sessionUpdate") in ("tool_call", "tool_call_update")
+            and isinstance(u.get("toolCallId"), str)
+        ):
+            turn.note_acp_tool(u["toolCallId"], u.get("name"), u.get("status"))
+        if (
             method == "session/update"
             and params.get("sessionId") == sid
             and u.get("sessionUpdate") == "agent_message_chunk"
         ) and u["content"].get("type") == "text":
+            if turn.harness == "antigravity" and u["content"]["text"]:
+                turn.clear_parent_tools(push=True)
             said(u["content"]["text"])
         if turn.harness == "grok" and params.get("sessionId") == sid:
             if method == "session/update":
@@ -1584,9 +1739,16 @@ async def acp_prompt(rpc, turn):
     if (turn.model, turn.effort) != (turn.session_model, turn.session_effort):
         # A model or effort chosen since the host started.
         await acp_select(rpc, turn, sid, turn.configs, False, model=turn.model != turn.session_model)
-    prompt, images = with_images(turn, bool(caps.get("promptCapabilities", {}).get("image")))
-    parts = [text(prompt)] + [
-        {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode("ascii")} for _, kind, data in images]
+    takes_image = bool(caps.get("promptCapabilities", {}).get("image"))
+
+    def acp_parts(said):
+        body, imgs = with_images(turn, takes_image, prompt=said)
+        return [text(body)] + [
+            {"type": "image", "mimeType": kind, "data": base64.b64encode(data).decode("ascii")}
+            for _, kind, data in imgs
+        ]
+
+    parts = acp_parts(turn.prompt)
     if turn.harness == "grok" and take_instructions(turn):
         parts.insert(
             0,
@@ -1606,7 +1768,7 @@ async def acp_prompt(rpc, turn):
     if turn.harness == "grok":
         into = ("_x.ai/interject", lambda said: {"sessionId": sid, "interjectionId": uuid7(), "text": said})
     else:
-        into = ("session/prompt", lambda said: {"sessionId": sid, "prompt": [text(said)]})
+        into = ("session/prompt", lambda said: {"sessionId": sid, "prompt": acp_parts(said)})
     result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
                             quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
     await turn.steered_end(rpc, update)
@@ -1761,8 +1923,12 @@ async def muse_turn(rpc, turn, tid):
     """Reads the turn tid of the session to its end: its replies, its sub-agents and its quota. Messages the
     server writes into it go to Muse as they come (fixtures/muse-1.4.25-steer-wait.json)."""
     sid, agents = turn.sid, turn.agents
+    def muse_input(said):
+        body, imgs = with_images(turn, True, prompt=said)
+        return [text(body)] + [muse_image(kind, data) for _, kind, data in imgs]
+
     await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
-                                                         "expectedTurnId": tid, "input": [text(said)]})
+                                                         "expectedTurnId": tid, "input": muse_input(said)})
     await muse_owed(rpc, turn, tid)
     while True:
         method, params = await rpc.event()

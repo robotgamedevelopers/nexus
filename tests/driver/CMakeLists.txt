@@ -183,7 +183,8 @@ foreach(witness KeyLost:liveness:StopHonoured ToolSurvives:invariant:StopEndsToo
                 StopDropsQueue:action:StopKeepsQueue HeldToEnd:invariant:NotHeldAtBoundary
                 LosesOnStop:invariant:DeliveredOnce EndsUnanswered:invariant:DeliveredOnce
                 InterruptKills:invariant:KeepsAgents
-                HeldBehindAgents:invariant:NotHeldBehindAgents)
+                HeldBehindAgents:invariant:NotHeldBehindAgents
+                SteerDuringTool:action:NoSteerDuringQueueTool)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 expect)
@@ -205,7 +206,7 @@ tlc_test(tlc_turn_stop_trace_faulty_ends-unanswered_rejected TurnStopTrace TurnS
          PYSCRIPT turn_walk.py DATA TurnStopTraceData SEED 1 STEPS 600 FAULTY ends-unanswered)
 # held-behind-agents walks Antigravity: the driver before 2026-12-02, which held a message once the turn's own
 # prompt was answered though one written into the turn still ran.
-foreach(fault interrupt-kills tool-survives held-behind-agents)
+foreach(fault interrupt-kills tool-survives held-behind-agents steer-during-tool)
     tlc_test(tlc_turn_stop_trace_faulty_${fault}_rejected TurnStopTrace TurnStopTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT turn_walk.py DATA TurnStopTraceData SEED 1 STEPS 600
              FAULTY ${fault})
@@ -261,6 +262,7 @@ tlc_test(tlc_rpc_child_agents_witness_park_stale WRpcParkStale WRpcParkStale.cfg
 # tells the AI was a server restart: the driver's note says there was none and why (backends.reload_note). A reversed
 # witness for the driver before the note.
 tlc_test(tlc_rpc_child_agents_witness_no_note WRpcNoNote WRpcNoNote.cfg invariant PROPERTY NoFalseNotice)
+tlc_test(tlc_rpc_child_agents_witness_stale_kill WRpcStaleKill WRpcStaleKill.cfg invariant PROPERTY NoPhantomEnded)
 # The binding: the rpc driver's own walk (drivers/rpc/child_agents_walk.py: serve, Turn and each harness's backend and
 # tracker over a fake harness, the server's rules for a send, a stop and the driver's exit, and the driver's crash),
 # each seed's trace checked against RpcChildAgents.tla (RpcChildAgentsTrace.tla): seed 1 walks Codex, 2 Grok, 3 Muse
@@ -283,6 +285,9 @@ tlc_test(tlc_rpc_child_agents_trace_faulty_park-reap_rejected RpcChildAgentsTrac
 # spec cannot take (the note owed and not given).
 tlc_test(tlc_rpc_child_agents_trace_faulty_no-note_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg deadlock
          PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600 FAULTY no-note)
+tlc_test(tlc_rpc_child_agents_trace_faulty_ignore-kill_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
+         PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600
+         FAULTY ignore-kill)
 # A Codex AI's background programs (models/CodexPrograms.tla, backends.codex_programs, Turn.program): a command counts
 # only once its exec_command call returned with it running, never one that ends within its call (Glenn, 2026-12-01:
 # "phantom flashes of cells in the knight rider bar for a few frames"). The spec per commit, two threads and two

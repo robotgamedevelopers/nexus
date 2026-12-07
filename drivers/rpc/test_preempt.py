@@ -143,6 +143,78 @@ class PreemptTools(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([m["id"] for m in written], ["nexus-steer-1", "nexus-steer-2", "nexus-steer-3"])
                 self.assertFalse(preempt.pending())
 
+    async def test_parent_tool_holds_queues_steer_and_subagent_mcp_is_isolated(self):
+        args = SimpleNamespace(harness="antigravity", model="", effort="high", cwd="/tmp")
+        turn = driver.Turn(args, "work", 1)
+        preempt = turn.preempt_handle()
+        written = []
+
+        class FakeRpc:
+            steered = None
+            push_steers = None
+            events = []
+
+            async def write(self, msg):
+                written.append(msg)
+
+        rpc = FakeRpc()
+        with mock.patch.object(driver, "emit"):
+            await turn.steering(rpc, "session/prompt", lambda s: {"prompt": s})
+            turn.ahead = False  # running inside steered_end with an active steered prompt
+            turn.flight.add(1)
+            turn.sent.append(1)
+
+            # A child sub-agent MCP call ('<subagent>:<call>') neither holds parent steers nor gets preempted.
+            turn.note_acp_tool("sub-uuid:call-1", "call_mcp_tool", "in_progress")
+            self.assertFalse(turn.parent_tool_active())
+            turn.take_steer(2, "Hi Emma", person=True)
+            turn.preempt_person_steer()
+            self.assertFalse(preempt.pending())
+            await turn.push_steers()
+            self.assertEqual([m["id"] for m in written], ["nexus-steer-2"])
+            turn.steer_answer(1, True)  # S2 becomes the running prompt
+            written.clear()
+
+            # Now the parent starts a 40s GitHub / shell query (bare toolCallId without ':').
+            turn.note_acp_tool("parent-call-1", "call_mcp_tool", "in_progress")
+            self.assertTrue(turn.parent_tool_active())
+            turn.take_steer(3, "No. Please continue with nexus v2 work.", person=True)
+            turn.preempt_person_steer()
+            # Preempt IS armed because a parent tool is active, and S3 is held until the parent tool completes.
+            self.assertTrue(preempt.pending())
+            await turn.push_steers()
+            self.assertEqual(written, [])
+
+            # As soon as the parent tool finishes, S3 flushes automatically without waiting for another user Enter.
+            turn.note_acp_tool("parent-call-1", "call_mcp_tool", "completed")
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            self.assertEqual([m["id"] for m in written], ["nexus-steer-3"])
+            turn.note_acp_tool("sub-uuid:call-1", "call_mcp_tool", "completed")
+
+    async def test_parent_tool_hold_expires_cleanly_if_update_dropped(self):
+        args = SimpleNamespace(harness="antigravity", model="", effort="high", cwd="/tmp")
+        turn = driver.Turn(args, "work", 1)
+        written = []
+
+        class FakeRpc:
+            steered = None
+            push_steers = None
+            events = []
+
+            async def write(self, msg):
+                written.append(msg)
+
+        rpc = FakeRpc()
+        with mock.patch.object(driver, "emit"), mock.patch.object(driver, "PARENT_TOOL_HOLD_MAX_SECONDS", 0.03):
+            await turn.steering(rpc, "session/prompt", lambda s: {"prompt": s})
+            turn.note_acp_tool("dropped-parent-call", "run_command", "in_progress")
+            turn.take_steer(1, "Fallback flush check", person=True)
+            await turn.push_steers()
+            self.assertEqual(written, [])
+            await asyncio.sleep(0.06)
+            self.assertEqual([m["id"] for m in written], ["nexus-steer-1"])
+
 
 if __name__ == "__main__":
     unittest.main()

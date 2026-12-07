@@ -369,27 +369,43 @@ void aChangeThatHoldsShowsOnceWhole() {
 
 } // namespace
 
-// The strip never exceeds scanner_share_percent (50% = 1/2 width; Glenn, 2026-12-06), and whenever agents must be
-// clipped to fit inside that half-row budget, `clipped` is true and badgeWidth room is reserved so the lamps plus
-// the little grey +N pill on the right stay inside the half-width cap.
-void lampsStayWithinHalfWidthAndClipWithBadge() {
+// The strip grows up to scanner_share_percent (66.666667% = 2/3 width, matching AI text; Glenn, 2026-12-06),
+// reserving badgeWidth room whenever clipped so the lamps plus the grey +N pill on the right stay inside that
+// two-thirds budget, and setting `above` whenever the drawn strip exceeds the space beside person_bubble_max_percent
+// (50% on desktop) so right-aligned person bubbles step onto the lines above rather than overlapping the strip.
+void lampsStayWithinTwoThirdsAndClipWithBadge() {
     const float cell = 9, gap = 3;   // the pitch is 12 px
-    const auto wide = nexus::scannerFit(40, 2000, cell, gap, 50);
+    const float twoThirds = 100.0f / 1.5f;
+    const auto wide = nexus::scannerFit(40, 2000, cell, gap, twoThirds);
     CHECK(wide.lamps == 40);
-    CHECK(!wide.clipped);            // 40 lamps = 477 px <= 1000 px (half of 2000)
-    const auto narrow = nexus::scannerFit(40, 300, cell, gap, 50, 30);
-    CHECK(narrow.clipped);
-    CHECK(narrow.lamps == 10);       // budget=150, badgeRoom=33 -> 117 px -> 10 lamps (117 px) + 33 px = 150 px <= 150
-    CHECK(narrow.lamps * cell + (narrow.lamps - 1) * gap + gap + 30 <= 150.01f);
-    const auto exact = nexus::scannerFit(12, 282, cell, gap, 50);
-    CHECK(exact.lamps == 12 && !exact.clipped);   // 141 px == 50% of 282
-    const auto justOver = nexus::scannerFit(12, 280, cell, gap, 50);
-    CHECK(justOver.clipped && justOver.lamps == 11);  // 141 > 140 -> clipped to 11 lamps (129 px <= 140)
-    CHECK(!nexus::scannerFit(12, 280, cell, gap, 100).clipped);
+    CHECK(!wide.clipped && !wide.above);  // 40 lamps = 477 px <= 1000 px (50% of 2000) <= 1333.33 px (2/3 of 2000)
+    // At half width (141 px == 50% of 282), shares the row with 50% person bubbles (`!above`) and is unclipped.
+    const auto atHalf = nexus::scannerFit(12, 282, cell, gap, twoThirds, 0.0f, 50.0f);
+    CHECK(atHalf.lamps == 12 && !atHalf.clipped && !atHalf.above);
+    // Past half width up to 2/3rds (room=280: 50%=140 px, 2/3=186.67 px): 12..15 lamps stay unclipped (`!clipped`),
+    // while `above` is true so 50% right-aligned person bubbles step above the scanner row.
+    const auto pastHalf = nexus::scannerFit(12, 280, cell, gap, twoThirds, 0.0f, 50.0f);
+    CHECK(pastHalf.lamps == 12 && !pastHalf.clipped && pastHalf.above);
+    const auto atTwoThirds = nexus::scannerFit(15, 280, cell, gap, twoThirds, 0.0f, 50.0f);
+    CHECK(atTwoThirds.lamps == 15 && !atTwoThirds.clipped && atTwoThirds.above);  // 177 px <= 186.67 px
+    // Past 2/3rds (16 lamps = 189 px > 186.67 px): clips and reserves badgeWidth + gap inside the 2/3rds budget.
+    const auto overTwoThirds = nexus::scannerFit(40, 300, cell, gap, twoThirds, 30.0f, 50.0f);
+    CHECK(overTwoThirds.clipped && overTwoThirds.above);
+    CHECK(overTwoThirds.lamps == 14);     // budget=200, badgeRoom=33 -> 167 px -> 14 lamps (165 px) + 33 px = 198 px <= 200
+    CHECK(overTwoThirds.lamps * cell + (overTwoThirds.lamps - 1) * gap + gap + 30.0f <= 200.01f);
+    // Custom 50% share and 100% share remain respected.
+    const auto halfExact = nexus::scannerFit(12, 282, cell, gap, 50);
+    CHECK(halfExact.lamps == 12 && !halfExact.clipped && !halfExact.above);
+    const auto halfOver = nexus::scannerFit(12, 280, cell, gap, 50);
+    CHECK(halfOver.clipped && halfOver.lamps == 11);
+    CHECK(!nexus::scannerFit(12, 280, cell, gap, 100, 0.0f, 0.0f).clipped);
+    CHECK(!nexus::scannerFit(12, 280, cell, gap, 100, 0.0f, 0.0f).above);
+    // Mobile full-width person bubbles (personMaxPercent = 100) always step above even a 1-lamp scanner.
+    CHECK(nexus::scannerFit(1, 300, cell, gap, twoThirds, 0.0f, 100.0f).above);
     // Never zero lamps: even with zero width, draws one lamp.
-    CHECK(nexus::scannerFit(5, 0, cell, gap, 50).lamps == 1);
-    CHECK(nexus::scannerFit(5, 0, cell, gap, 50).clipped);
-    CHECK(nexus::scannerFit(0, 300, cell, gap, 50).lamps == 1 && !nexus::scannerFit(0, 300, cell, gap, 50).clipped);
+    CHECK(nexus::scannerFit(5, 0, cell, gap, twoThirds).lamps == 1);
+    CHECK(nexus::scannerFit(5, 0, cell, gap, twoThirds).clipped);
+    CHECK(nexus::scannerFit(0, 300, cell, gap, twoThirds).lamps == 1 && !nexus::scannerFit(0, 300, cell, gap, twoThirds).clipped);
 }
 
 int main() {
@@ -406,7 +422,7 @@ int main() {
     motionIsTheSetting();
     aCountThatComesAndGoesDrawsNothing();
     aChangeThatHoldsShowsOnceWhole();
-    lampsStayWithinHalfWidthAndClipWithBadge();
+    lampsStayWithinTwoThirdsAndClipWithBadge();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
