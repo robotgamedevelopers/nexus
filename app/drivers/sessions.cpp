@@ -403,6 +403,9 @@ Status DriverSessionManager::start_driver(const std::string& session_id, std::ve
     if (rt.snap.config.harness == Harness::Muse && !rt.snap.config.account_home.empty()) {
         Status mws = write_muse_room(rt.snap.config.account_home, rt.snap.config.include_project_tools);
         if (!mws.is_ok()) return mws;
+        if (!rt.snap.vendor_session_id.empty()) {
+            (void)settle_muse_session_subagents(rt.snap.config.account_home, rt.snap.vendor_session_id);
+        }
     }
     HarnessLaunchSpec spec;
     Status ls = build_launch_spec(lopts, spec);
@@ -681,14 +684,40 @@ void DriverSessionManager::update_meter_from_usage(Runtime& rt, const proto::Usa
     if (cost) m.cost_usd = cost;
 }
 
-void DriverSessionManager::mark_turn_answered(Runtime& rt, bool force) {
+std::vector<std::string> DriverSessionManager::clear_account_credits(std::string_view account,
+                                                                     std::uint64_t now_ms) {
+    std::vector<std::string> woke;
+    if (account.empty()) return woke;
+    (void)CreditsBook::record_back(store_, std::string(account));
+    std::vector<std::string> wake_ids;
+    for (auto& [sid, sib] : sessions_) {
+        if (sib.snap.config.account != account) continue;
+        const bool was_held = sib.snap.credits.out() || sib.snap.credits.wait_until() != 0;
+        if (was_held) {
+            sib.snap.credits.answered();
+            if (!sib.snap.sign_in_held) sib.snap.driver_down = false;
+            (void)persist_session(sib.snap);
+            if (sib.snap.wake_pending && sib.snap.open_turn == 0 && !sib.snap.driver_down && !sib.snap.sign_in_held) {
+                wake_ids.push_back(sid);
+            }
+        }
+    }
+    for (const auto& sid : wake_ids) {
+        if (send_automated_wake(sid, "Automated wake: account credits restored.", now_ms).is_ok()) {
+            woke.push_back(sid);
+        }
+    }
+    return woke;
+}
+
+void DriverSessionManager::mark_turn_answered(Runtime& rt, std::uint64_t now_ms, bool force) {
     if (!force && rt.snap.turn_answered && !rt.snap.credits.out() && rt.snap.credits.wait_until() == 0) {
         return;
     }
     rt.snap.turn_answered = true;
     rt.snap.credits.answered();
     if (!rt.snap.config.account.empty()) {
-        (void)CreditsBook::record_back(store_, rt.snap.config.account);
+        (void)clear_account_credits(rt.snap.config.account, now_ms);
     }
 }
 
@@ -723,7 +752,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     }
     if (const auto* tx = std::get_if<proto::Text>(&msg)) {
         if (rt.snap.open_turn != 0 && !tx->delta.empty() && !rt.snap.turn_errored) {
-            mark_turn_answered(rt);
+            mark_turn_answered(rt, now_ms);
         }
         rt.snap.growing_text += tx->delta;
         return Status::ok();
@@ -734,7 +763,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
     }
     if (const auto* tl = std::get_if<proto::Tool>(&msg)) {
         if (rt.snap.open_turn != 0 && !rt.snap.turn_errored) {
-            mark_turn_answered(rt);
+            mark_turn_answered(rt, now_ms);
         }
         if (harness_queues(rt.snap.config.harness) &&
             (rt.adapter->has_active_mcp_call() || tl->name.rfind("mcp_", 0) == 0 ||
@@ -772,7 +801,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.child_count = ca->count;
         rt.snap.child_labels = ca->labels;
         if (rt.snap.open_turn != 0 && ca->count > 0 && !rt.snap.turn_errored) {
-            mark_turn_answered(rt);
+            mark_turn_answered(rt, now_ms);
         }
         if (ca->wake_required && prev_count > 0 && ca->count == 0 && rt.snap.open_turn == 0) {
             rt.snap.wake_pending = true;
@@ -794,10 +823,16 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         }
         if (q->has_fallback_credits) {
             rt.snap.config.account_has_fallback = true;
-            if (rt.snap.credits.out()) {
+        }
+        const bool avail_verdict = (q->used_percent < 100) ||
+                                   account_has_fallback_credits(rt.snap.config.harness,
+                                                                rt.snap.config.account_has_fallback);
+        if (avail_verdict) {
+            if (!rt.snap.config.account.empty()) {
+                (void)clear_account_credits(rt.snap.config.account, now_ms);
+            } else if (rt.snap.credits.out()) {
                 rt.snap.credits.answered();
-                rt.snap.driver_down = false;
-                if (!rt.snap.config.account.empty()) (void)CreditsBook::record_back(store_, rt.snap.config.account);
+                if (!rt.snap.sign_in_held) rt.snap.driver_down = false;
             }
         }
         if (q->used_percent >= 100 && !account_has_fallback_credits(rt.snap.config.harness,
@@ -893,7 +928,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
         if (dn->outcome == proto::Outcome::Ok && !rt.snap.turn_errored) {
-            mark_turn_answered(rt, true);
+            mark_turn_answered(rt, now_ms, true);
             if (rt.snap.return_carried) {
                 // Confirm step of EndedWork.tla: ONLY clear RETURNED on confirmed completion!
                 rt.snap.return_owed = 0;

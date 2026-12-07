@@ -2015,6 +2015,58 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         CHECK(write_muse_room(mtmp.path.string(), false).is_ok());
         CHECK(!fs::exists(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md"));
     }
+
+    // 6. v1.0.43 (7bbd9d29 + b5fd88ea): sibling-session account-wide credit recovery + Muse recoveryPending settle!
+    {
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "v143-sib", st::OpenOptions{}, store).is_ok());
+        MockProcessHost host;
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "g-sib", "/srv", mgr).is_ok());
+
+        for (const char* sid : {"sib1", "sib2"}) {
+            SessionConfig cfg;
+            cfg.session_id = sid;
+            cfg.ai_name = sid;
+            cfg.harness = Harness::Mock;
+            cfg.account = "shared-pro";
+            cfg.binary = "/bin/mock";
+            CHECK(mgr->create_or_update_session(cfg).is_ok());
+        }
+        // Exhaust sib2 on shared-pro with pending wake:
+        std::uint64_t t_sib2 = 0;
+        CHECK(mgr->submit_prompt("sib2", "work", &t_sib2).is_ok());
+        { proto::Error le; le.turn = t_sib2; le.code = proto::ErrorCode::UsageLimit; le.resets_at = 9999; host.enqueue_stdout_all(proto::encode_driver_message(le)); }
+        CHECK(mgr->poll_session("sib2", 0, 1000).is_ok());
+        CHECK(mgr->session("sib2")->credits.out() && mgr->session("sib2")->driver_down &&
+              mgr->session("sib2")->wake_pending);
+
+        // Now sib1 on the SAME account answers cleanly -> clears sib2's OutOfCredits + driver_down + wakes sib2!
+        std::uint64_t t_sib1 = 0;
+        CHECK(mgr->submit_prompt("sib1", "probe", &t_sib1).is_ok());
+        host.enqueue_stdout_all(proto::encode_driver_message(proto::Text{t_sib1, "credits back!"}));
+        CHECK(mgr->poll_session("sib1", 0, 2000).is_ok());
+        CHECK(!mgr->session("sib2")->credits.out());
+        CHECK(!mgr->session("sib2")->driver_down);
+        CHECK(mgr->session("sib2")->open_turn != 0); // held wake delivered immediately!
+
+        // Muse re-f1cfac82: settle crashed recoveryPending subagent before session/resume!
+        TempDir mhome("muse-settle");
+        const std::string msid = "01234567-89ab-4cde-8f01-23456789abcd";
+        const fs::path sdir = mhome.path / ".local" / "share" / "muse" / "sessions" / "2026" / "12" / "07" / msid;
+        fs::create_directories(sdir);
+        {
+            std::ofstream jf(sdir / "session.jsonl", std::ios::binary);
+            jf << R"({"sequence":1,"recorded_at":100,"payload_type":"subagent.control.spawn_accepted","payload":{"record":{"subagent_id":"sub-done"}}})" << "\n";
+            jf << R"({"sequence":2,"recorded_at":101,"payload_type":"subagent.control.result_ready","payload":{"record":{"subagent_id":"sub-done"}}})" << "\n";
+            jf << R"({"sequence":3,"recorded_at":102,"payload_type":"subagent.control.recovery_available","payload":{"record":{"subagent_id":"sub-ghost"}}})" << "\n";
+        }
+        const auto settled = settle_muse_session_subagents(mhome.path.string(), msid);
+        CHECK(settled.size() == 1 && settled[0] == "sub-ghost");
+        // Idempotent on second call (already closed!):
+        CHECK(settle_muse_session_subagents(mhome.path.string(), msid).empty());
+    }
     std::printf("  PASS test_v1_0_38_to_42_ports_and_slice2_inline_fixes\n");
 }
 
