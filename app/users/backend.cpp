@@ -289,7 +289,7 @@ public:
                             if (tag == ACL_EXTENDED_ALLOW || tag == ACL_EXTENDED_DENY) {
                                 int is_Member = 0;
                                 if (::uuid_compare(*qual, user_uuid) == 0 ||
-                                    mbr_check_membership(user_uuid, *qual, &is_Member) == 0 && is_Member != 0) {
+                                    (mbr_check_membership(user_uuid, *qual, &is_Member) == 0 && is_Member != 0)) {
                                     match = 1;
                                 }
                             }
