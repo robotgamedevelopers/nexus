@@ -694,6 +694,52 @@ static void test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle() {
     check_str(anc.result_json == "90.0" || anc.result_json == "90", "scrolled-up Cmd+H anchor must remain 90.0 px, got " + anc.result_json);
 }
 
+
+static void test_v1044_passive_waits_credits_return_1024_and_agents_table() {
+    ViewsHost host;
+    CompileReport rep = host.load_from_directory(g_repo_root, true);
+    check_str(rep.ok, "load_from_directory for v1.0.44 failed: " + rep.error);
+
+    // 1. Passive session waits yield to Out of credits when credits_out=true; TryingIsBlue pulses only on active turn.
+    for (const char* sig : {"pending_self_wake", "wake_retry_pending", "pending_nexus_own", "pending_ssh_job"}) {
+        CallOutcome pip_out = host.call(
+            "game/views/ui_dsl.star",
+            "resolve_cursor_pip",
+            std::string(R"([{"credits_out": true, ")") + sig + R"(": true}])");
+        check_str(pip_out.ok, std::string("resolve_cursor_pip passive out failed for ") + sig + ": " + pip_out.error);
+        check_str(pip_out.result_json == "\"none\"", std::string("passive wait ") + sig + " must yield to none when out");
+
+        CallOutcome bub_out = host.call(
+            "game/views/ui_dsl.star",
+            "shows_out_of_credits",
+            std::string(R"([{"credits_out": true, ")") + sig + R"(": true}])");
+        check_str(bub_out.ok, std::string("shows_out_of_credits passive out failed for ") + sig + ": " + bub_out.error);
+        check_str(bub_out.result_json == "true", std::string("passive wait ") + sig + " must show Out-of-credits bubble");
+    }
+
+    // 2. 1025 fleet layout (1024 default max_subagents + 1 root) clamps cleanly within 2/3 width
+    CallOutcome kr_1025 = host.call(
+        "game/views/ui_dsl.star",
+        "resolve_knight_rider",
+        R"([1025, 1200.0, 17.3, 4.0, 66.6666667, 50.0, 44.0])");
+    check_str(kr_1025.ok, "resolve_knight_rider 1025 failed: " + kr_1025.error);
+    check(kr_1025.result_json.find("\"overflow_pill\":{") != std::string::npos &&
+              kr_1025.result_json.find("\"above\":true") != std::string::npos &&
+              kr_1025.result_json.find("\"requested_lamps\":1025") != std::string::npos,
+          "1025 fleet layout must clip gracefully without wrapping");
+
+    // 3. /agents table formatting via format_agents_table (Muse Spark/Wonder + >1024 Antigravity overflow)
+    CallOutcome muse_tbl = host.call(
+        "game/views/ui_dsl.star",
+        "format_agents_table",
+        R"([3, 2, "", "", [{"model":"muse-spark-1.3","effort":"medium"},{"model":"muse-spark-1.3","effort":"medium"}], {"order":["muse-wonder-1.0","muse-spark-1.3"]}, "muse"])");
+    check_str(muse_tbl.ok, "format_agents_table Muse failed: " + muse_tbl.error);
+    check_str(muse_tbl.result_json.find("muse-spark-1.3 | 2 | 2 |") != std::string::npos &&
+                  muse_tbl.result_json.find("muse-wonder-1.0 | 1 |  | 1 |") != std::string::npos &&
+                  muse_tbl.result_json.find("==**3**==") != std::string::npos,
+              "unexpected Muse /agents table output: " + muse_tbl.result_json);
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -712,6 +758,7 @@ int main(int argc, char** argv) {
     test_r248_prompt_caret_and_selection_suppressed_under_menus_and_modals();
     test_v1042_peer_talk_show_and_aurora_4096_clamp();
     test_v1043_credits_blue_cursor_and_cmd_h_zero_shuffle();
+    test_v1044_passive_waits_credits_return_1024_and_agents_table();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";
