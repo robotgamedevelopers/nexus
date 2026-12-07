@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -155,6 +156,17 @@ public:
         if (rgba_pixels) {
             if (desc.format == PixelFormat::bgra8) copy_rows_rgba(rgba_pixels, desc.stride, b->mapped, row_bytes, desc.width_px, desc.height_px);
             else swizzle_rgba_bgra(rgba_pixels, desc.stride, b->mapped, row_bytes, desc.width_px, desc.height_px);
+        } else if (b->external_handle.valid()) {
+            struct stat st{};
+            const std::size_t ext_bytes = static_cast<std::size_t>(desc.stride) * desc.height_px;
+            if (desc.stride < row_bytes || ::fstat(static_cast<int>(b->external_handle.get()), &st) != 0 || st.st_size < static_cast<off_t>(ext_bytes))
+                return Status{Code::invalid, 0, "linux surface: invalid external shm size"};
+            void* ext = ::mmap(nullptr, ext_bytes, PROT_READ, MAP_SHARED, static_cast<int>(b->external_handle.get()), 0);
+            if (ext == MAP_FAILED) return Status{Code::os, 0, "linux surface: external shm mmap failed"};
+            const auto* px = static_cast<const std::uint8_t*>(ext);
+            if (desc.format == PixelFormat::bgra8) copy_rows_rgba(px, desc.stride, b->mapped, row_bytes, desc.width_px, desc.height_px);
+            else swizzle_rgba_bgra(px, desc.stride, b->mapped, row_bytes, desc.width_px, desc.height_px);
+            ::munmap(ext, ext_bytes);
         }
         return Status{};
     }

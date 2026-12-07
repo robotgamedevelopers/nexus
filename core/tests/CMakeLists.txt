@@ -69,6 +69,32 @@ add_test(NAME core_all_layers_integration_test COMMAND core_all_layers_integrati
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
 set_tests_properties(core_all_layers_integration_test PROPERTIES LABELS functional TIMEOUT 60)
 
+if(NOT IOS)
+    add_executable(nexus_bad_core_v201 bad_core_v201.cpp)
+    target_compile_options(nexus_bad_core_v201 PRIVATE ${core_warnings})
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        nexus_core_sign_program(nexus_bad_core_v201)
+    endif()
+
+    add_executable(packaging_cutover_test packaging_cutover_test.cpp)
+    target_compile_definitions(packaging_cutover_test PRIVATE ${test_definitions}
+        NEXUS_CORE_CLI_BIN="$<TARGET_FILE_DIR:nexus_core>/nexus-core${CMAKE_EXECUTABLE_SUFFIX}"
+        NEXUS_APP_MODULE_BIN="$<TARGET_FILE:nexus_application_module>"
+        NEXUS_BAD_CORE_V201_BIN="$<TARGET_FILE:nexus_bad_core_v201>")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        target_compile_definitions(packaging_cutover_test PRIVATE NEXUS_APP_BUNDLE_DIR="$<TARGET_BUNDLE_DIR:nexus_app>")
+        add_dependencies(packaging_cutover_test nexus_app)
+    endif()
+    add_dependencies(packaging_cutover_test nexus_core nexus_application_module nexus_bad_core_v201)
+    target_link_libraries(packaging_cutover_test PRIVATE nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_held nexus_core_interface nexus_core_supervisor Threads::Threads)
+    target_include_directories(packaging_cutover_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(packaging_cutover_test PRIVATE ${core_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/packaging_cutover_test)
+    add_test(NAME packaging_cutover_test COMMAND packaging_cutover_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/packaging_cutover_test)
+    set_tests_properties(packaging_cutover_test PROPERTIES LABELS functional TIMEOUT 90)
+endif()
+
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_probe_test)
 add_test(NAME core_probe_test COMMAND nexus_core_probe WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_probe_test)
 set_tests_properties(core_probe_test PROPERTIES LABELS functional TIMEOUT 60)

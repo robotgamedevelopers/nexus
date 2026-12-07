@@ -271,29 +271,31 @@ Status send_handle(const Handle& connection, native_handle handle);
 // process's handle table (or intra-process staged table), never trusting a wire integer against the receiver's handles.
 Status recv_handle(const Handle& connection, Handle& out);
 
+class DynamicLibrary {
+public: DynamicLibrary() = default;
+    DynamicLibrary(DynamicLibrary&& o) noexcept : h_(o.h_) { o.h_ = nullptr; }
+    DynamicLibrary& operator=(DynamicLibrary&& o) noexcept { if (this != &o) { close(); h_ = o.h_; o.h_ = nullptr; } return *this; }
+    DynamicLibrary(const DynamicLibrary&) = delete; DynamicLibrary& operator=(const DynamicLibrary&) = delete;
+    ~DynamicLibrary() { close(); }
+    static Status open(const std::string& path, DynamicLibrary& out);
+    Status symbol(const char* name, void*& out) const;
+    void close() noexcept;
+private: void* h_ = nullptr;
+};
+
 class EmergencyFdReserve {
 public: EmergencyFdReserve() = default;
-    EmergencyFdReserve(const EmergencyFdReserve&) = delete;
-    EmergencyFdReserve& operator=(const EmergencyFdReserve&) = delete;
+    EmergencyFdReserve(const EmergencyFdReserve&) = delete; EmergencyFdReserve& operator=(const EmergencyFdReserve&) = delete;
     ~EmergencyFdReserve() { clear(); }
-
-    Status reserve(std::size_t count = 8);
-    Status replenish();
-    void clear();
-    std::size_t available() const { return fds_.size(); }
-    std::size_t target() const { return target_; }
-
+    Status reserve(std::size_t count = 8); Status replenish(); void clear();
+    std::size_t available() const { return fds_.size(); } std::size_t target() const { return target_; }
     class ScopedLoan {
     public: explicit ScopedLoan(EmergencyFdReserve& reserve, std::size_t need = 4);
-        ScopedLoan(const ScopedLoan&) = delete;
-        ScopedLoan& operator=(const ScopedLoan&) = delete;
+        ScopedLoan(const ScopedLoan&) = delete; ScopedLoan& operator=(const ScopedLoan&) = delete;
         ~ScopedLoan();
-
     private: EmergencyFdReserve& reserve_;
     };
-
-private: std::size_t target_ = 0;
-    std::vector<Handle> fds_;
+private: std::size_t target_ = 0; std::vector<Handle> fds_;
 };
 
 }  // namespace nexus::core::platform

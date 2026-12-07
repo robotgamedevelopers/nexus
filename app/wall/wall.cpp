@@ -1,3 +1,4 @@
+#include <algorithm>
 // nexus engine, layer A5: public runner and POSIX spawn orchestration (fork, clean FDs, wall setup, wait).
 #include "internal.h"
 
@@ -33,12 +34,19 @@ HostCapabilities probe_host_wall() { return detail::probe_host_os(); }
 namespace {
 
 #if !defined(_WIN32)
-void close_inherited_fds_except(int keep_fd) {
+void close_inherited_fds_except(int keep_fd, const std::vector<int>& preserve_fds) {
+    for (int pfd : preserve_fds) {
+        if (pfd >= 3) {
+            int fl = ::fcntl(pfd, F_GETFD);
+            if (fl >= 0) (void)::fcntl(pfd, F_SETFD, fl & ~FD_CLOEXEC);
+        }
+    }
     rlim_t limit = 1024;
     struct rlimit rl{};
     if (::getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < 4096) limit = rl.rlim_cur;
     for (int fd = 3; fd < static_cast<int>(limit); ++fd) {
         if (fd == keep_fd) continue;
+        if (std::find(preserve_fds.begin(), preserve_fds.end(), fd) != preserve_fds.end()) continue;
         (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
 }
@@ -173,7 +181,7 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
             if (::write(fail_pipe[1], msg, sizeof(msg) - 1) < 0) {}
             ::_exit(125);
         }
-        close_inherited_fds_except(fail_pipe[1]);
+        close_inherited_fds_except(fail_pipe[1], spec.preserve_fds);
         if (!detail::apply_kernel_wall_in_child(res.plan, fail_pipe[1])) {
             ::_exit(125);
         }

@@ -12,6 +12,7 @@
 #include <ctime>
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -1207,26 +1208,14 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
 // One byte of data carries one descriptor in an SCM_RIGHTS message.
 Status send_handle(const Handle& connection, native_handle handle) {
     if (!connection.valid()) return refuse(Code::closed, 0, "send_handle: closed");
-    if (handle < 0 || handle > INT_MAX || ::fcntl(static_cast<int>(handle), F_GETFD) < 0) {
-        return refuse(Code::invalid, 0, "send_handle: not an open descriptor");
-    }
-    char byte = 'H';
-    iovec io{&byte, 1};
-    union {
-        cmsghdr align;
-        char bytes[CMSG_SPACE(sizeof(int))];
-    } control{};
-    msghdr message{};
-    message.msg_iov = &io;
-    message.msg_iovlen = 1;
-    message.msg_control = control.bytes;
-    message.msg_controllen = sizeof control.bytes;
+    if (handle < 0 || handle > INT_MAX || ::fcntl(static_cast<int>(handle), F_GETFD) < 0) return refuse(Code::invalid, 0, "send_handle: not an open descriptor");
+    char byte = 'H'; iovec io{&byte, 1};
+    union { cmsghdr align; char bytes[CMSG_SPACE(sizeof(int))]; } control{};
+    msghdr message{}; message.msg_iov = &io; message.msg_iovlen = 1;
+    message.msg_control = control.bytes; message.msg_controllen = sizeof control.bytes;
     cmsghdr* header = CMSG_FIRSTHDR(&message);
-    header->cmsg_level = SOL_SOCKET;
-    header->cmsg_type = SCM_RIGHTS;
-    header->cmsg_len = CMSG_LEN(sizeof(int));
-    int fd = static_cast<int>(handle);
-    std::memcpy(CMSG_DATA(header), &fd, sizeof fd);
+    header->cmsg_level = SOL_SOCKET; header->cmsg_type = SCM_RIGHTS; header->cmsg_len = CMSG_LEN(sizeof(int));
+    int fd = static_cast<int>(handle); std::memcpy(CMSG_DATA(header), &fd, sizeof fd);
     ensure_nosigpipe(static_cast<int>(connection.get()));
     for (;;) {
         ssize_t n = ::sendmsg(static_cast<int>(connection.get()), &message, send_flags);
@@ -1239,20 +1228,28 @@ Status send_handle(const Handle& connection, native_handle handle) {
 Status recv_handle(const Handle& connection, Handle& out) {
     out.reset();
     if (!connection.valid()) return refuse(Code::closed, 0, "recv_handle: closed");
-    char byte = 0;
-    std::size_t n = 0;
-    Handle received;
-    std::size_t received_count = 0;
-    bool truncated = false;
+    char byte = 0; std::size_t n = 0, received_count = 0; Handle received; bool truncated = false;
     Status s = recv_with_cmsg("recv_handle", static_cast<int>(connection.get()), &byte, 1, n, &received, received_count, truncated);
     if (!s.ok()) return s;
     if (n == 0 && received_count == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
-    if (truncated || received_count != 1 || byte != 'H') {
-        return refuse(Code::invalid, 0, "recv_handle: the message carried " + std::to_string(received_count) +
-                                            " descriptors, not one (every one closed)");
-    }
-    out = std::move(received);
-    return Status{};
+    if (truncated || received_count != 1 || byte != 'H') return refuse(Code::invalid, 0, "recv_handle: the message carried " + std::to_string(received_count) + " descriptors, not one (every one closed)");
+    out = std::move(received); return Status{};
 }
+
+Status DynamicLibrary::open(const std::string& path, DynamicLibrary& out) {
+    if (bad_file_path(path)) return refuse(Code::invalid, 0, "DynamicLibrary::open: invalid path");
+    void* h = ::dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (h == nullptr) { const char* e = ::dlerror(); return refuse(Code::os, 0, std::string("dlopen ") + path + ": " + (e ? e : "failed")); }
+    out.close(); out.h_ = h; return Status{};
+}
+
+Status DynamicLibrary::symbol(const char* name, void*& out) const {
+    if (h_ == nullptr || name == nullptr || name[0] == '\0') return refuse(Code::invalid, 0, "DynamicLibrary::symbol: invalid");
+    (void)::dlerror(); void* sym = ::dlsym(h_, name); const char* e = ::dlerror();
+    if (sym == nullptr) return refuse(Code::not_found, 0, std::string("dlsym ") + name + ": " + (e ? e : "missing"));
+    out = sym; return Status{};
+}
+
+void DynamicLibrary::close() noexcept { if (h_ != nullptr) { (void)::dlclose(h_); h_ = nullptr; } }
 
 }  // namespace nexus::core::platform

@@ -1359,17 +1359,11 @@ Status send_handle(const Handle& connection, native_handle handle) {
             HANDLE ev = CreateEventW(owner.get(), TRUE, FALSE, ename.c_str());
             if (ev == nullptr) return from_last("send_handle: ack event");
             if (GetLastError() != ERROR_ALREADY_EXISTS) { ack = ev; break; }
-            CloseHandle(ev);
-            Sleep(1);
+            CloseHandle(ev); Sleep(1);
         }
         if (ack == nullptr) return refuse(Code::busy, 0, "send_handle: ack event busy");
     }
-    {
-        StagedPool& pool = staged_pool();
-        std::lock_guard<std::mutex> lk(pool.mu);
-        pool.list.push_back({connection.get(), guard.get(), ack});
-        pool.count.store(pool.list.size(), std::memory_order_release);
-    }
+    { StagedPool& pool = staged_pool(); std::lock_guard<std::mutex> lk(pool.mu); pool.list.push_back({connection.get(), guard.get(), ack}); pool.count.store(pool.list.size(), std::memory_order_release); }
     unsigned char message[9] = {'H'};
     std::uint64_t value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(staged));
     std::memcpy(message + 1, &value, sizeof value);
@@ -1380,8 +1374,7 @@ Status send_handle(const Handle& connection, native_handle handle) {
 }
 
 Status recv_handle(const Handle& connection, Handle& out) {
-    unsigned char tag = 0;
-    std::size_t got = 0;
+    unsigned char tag = 0; std::size_t got = 0;
     if (Status ts = read_some(connection, &tag, 1, got); !ts.ok()) return ts;
     if (got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
     if (tag != 'H') return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
@@ -1390,30 +1383,41 @@ Status recv_handle(const Handle& connection, Handle& out) {
         if (Status s = read_some(connection, message + have, sizeof message - have, got); !s.ok()) return s;
         if (got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
     }
-    std::uint64_t value = 0;
-    std::memcpy(&value, message + 1, sizeof value);
+    std::uint64_t value = 0; std::memcpy(&value, message + 1, sizeof value);
     HANDLE wire = reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(value));
-    if (value == 0 || wire == INVALID_HANDLE_VALUE || static_cast<std::intptr_t>(value) <= 0) {
-        return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
-    }
-    Handle source;
-    ULONG peer = 0;
+    if (value == 0 || wire == INVALID_HANDLE_VALUE || static_cast<std::intptr_t>(value) <= 0) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
+    Handle source; ULONG peer = 0;
     if (Status ps = peer_process(as_handle(connection.get()), "recv_handle", PROCESS_DUP_HANDLE, source, peer); !ps.ok()) return ps;
     if (peer == GetCurrentProcessId()) {
         if (!take_staged(as_native(wire), true)) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
         out = Handle(as_native(wire)); return Status{};
     }
-    HANDLE ack = OpenEventW(EVENT_MODIFY_STATE, FALSE, ack_name(peer, as_native(wire)).c_str());
-    HANDLE fresh = nullptr;
+    HANDLE ack = OpenEventW(EVENT_MODIFY_STATE, FALSE, ack_name(peer, as_native(wire)).c_str()), fresh = nullptr;
     if (!DuplicateHandle(as_handle(source.get()), wire, GetCurrentProcess(), &fresh, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
         if (ack != nullptr) CloseHandle(ack);
-        DWORD err = GetLastError();
-        bool bad = (err == ERROR_INVALID_HANDLE || err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED);
+        DWORD err = GetLastError(); bool bad = (err == ERROR_INVALID_HANDLE || err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED);
         return refuse(bad ? Code::invalid : code_for(err), err, bad ? "recv_handle: the message carried no handle" : "recv_handle: DuplicateHandle");
     }
     if (ack != nullptr) { SetEvent(ack); CloseHandle(ack); }
-    out = Handle(as_native(fresh));
-    return Status{};
+    out = Handle(as_native(fresh)); return Status{};
 }
+
+Status DynamicLibrary::open(const std::string& path, DynamicLibrary& out) {
+    std::wstring w;
+    if (Status s = file_path("DynamicLibrary::open", path, w); !s.ok()) return s;
+    HMODULE m = LoadLibraryW(w.c_str());
+    if (m == nullptr) return from_last("LoadLibrary " + path);
+    out.close(); out.h_ = static_cast<void*>(m); return Status{};
+}
+
+Status DynamicLibrary::symbol(const char* name, void*& out) const {
+    if (h_ == nullptr || name == nullptr || name[0] == '\0') return refuse(Code::invalid, 0, "DynamicLibrary::symbol: invalid");
+    FARPROC p = GetProcAddress(static_cast<HMODULE>(h_), name);
+    if (p == nullptr) return refuse(Code::not_found, GetLastError(), std::string("GetProcAddress ") + name);
+    void* sym = nullptr; static_assert(sizeof sym == sizeof p, "fn ptr size"); std::memcpy(&sym, &p, sizeof sym);
+    out = sym; return Status{};
+}
+
+void DynamicLibrary::close() noexcept { if (h_ != nullptr) { FreeLibrary(static_cast<HMODULE>(h_)); h_ = nullptr; } }
 
 }  // namespace nexus::core::platform

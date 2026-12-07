@@ -173,9 +173,9 @@ private: struct Channel { std::vector<int> target_fds; std::string name; Handle 
 };
 
 // Open Question 4 ("core install refuses from nexus's process tree"): origin check + guarded install wrapper.
-Status check_install_origin(const std::string& marker, std::int64_t caller_pgid,
-                            const HeldSnapshot* snapshot = nullptr, bool core_live = false,
-                            const std::vector<std::int64_t>& ancestors = {}, std::int64_t core_pid = 0);
+Status check_install_origin(const std::string& marker, std::int64_t caller_pgid, const HeldSnapshot* snapshot = nullptr,
+                            bool core_live = false, const std::vector<std::int64_t>& ancestors = {}, std::int64_t core_pid = 0);
+Status check_live_install_origin(const std::string& root, HeldTable* table = nullptr, Observer* held_observer = nullptr);
 Status install(const std::string& root, const std::string& executable, std::string& id,
                HeldTable* table = nullptr, boot::Observer* boot_observer = nullptr, Observer* held_observer = nullptr);
 

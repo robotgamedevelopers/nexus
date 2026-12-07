@@ -429,55 +429,51 @@ std::vector<HeldInfo> Manager::list() const {
 
 Status check_install_origin(const std::string& marker, std::int64_t caller_pgid, const HeldSnapshot* snapshot,
                             bool core_live, const std::vector<std::int64_t>& ancestors, std::int64_t core_pid) {
-    if (!marker.empty()) return refuse(Code::invalid, std::string(held_env_name) + " is set: core install refused inside held child");
+    if (!marker.empty()) return refuse(Code::invalid, marker + " is set: core install refused inside nexus process tree or connection");
     if (core_live && core_pid > 0) {
-        for (std::int64_t ap : ancestors) {
-            if (ap == core_pid) return refuse(Code::invalid, "caller descends from live nexus core process: core install refused");
-        }
+        for (std::int64_t ap : ancestors) if (ap == core_pid) return refuse(Code::invalid, "caller descends from live nexus core process: core install refused");
     }
     if (core_live && snapshot != nullptr) {
         for (const HeldRecord& rec : snapshot->records) {
             if (rec.core_epoch != snapshot->last_core_epoch || rec.state != State::running || rec.pid <= 0) continue;
-            if (caller_pgid > 0 && rec.pid == caller_pgid) {
-                return refuse(Code::invalid, "process group matches live held nexus child: core install refused");
-            }
-            for (std::int64_t ap : ancestors) {
-                if (ap == rec.pid) return refuse(Code::invalid, "caller descends from live held nexus child: core install refused");
-            }
+            if (caller_pgid > 0 && rec.pid == caller_pgid) return refuse(Code::invalid, "process group matches live held nexus child: core install refused");
+            for (std::int64_t ap : ancestors) if (ap == rec.pid) return refuse(Code::invalid, "caller descends from live held nexus child: core install refused");
         }
     }
     return Status{};
 }
 
-Status install(const std::string& root, const std::string& executable, std::string& id, HeldTable* table,
-               boot::Observer* boot_observer, Observer* held_observer) {
-    std::string marker;
-    platform::environment_value(held_env_name, marker);
-    bool boot_held = false, svc_held = false;
-    std::int64_t boot_pid = 0, svc_pid = 0;
+Status check_live_install_origin(const std::string& root, HeldTable* table, Observer* held_observer) {
+    static const char* const kSessionEnvs[] = {
+        held_env_name, "NEXUS_SESSION", "NEXUS_SESSION_ID", "NEXUS_CONNECTION",
+        "NEXUS_WORK_SOCKET", "NEXUS_WORK_ROUTES", "NEXUS_GIT_GRANT", "NEXUS_BUS_AI", "NEXUS_AI", "NEXUS_AGENT", "NEXUS_PARENT", "NEXUS_CHILD"};
+    std::string marker, val;
+    for (const char* name : kSessionEnvs) {
+        if (platform::environment_value(name, val) && !val.empty()) { marker = name; break; }
+    }
+    bool boot_held = false, svc_held = false; std::int64_t boot_pid = 0, svc_pid = 0;
     (void)platform::read_lock_holder_pid(root + "/boot.lock", boot_held, boot_pid);
     (void)platform::read_lock_holder_pid(root + "/service.lock", svc_held, svc_pid);
     const bool core_live = boot_held || svc_held;
-    HeldSnapshot snap;
-    bool has_snap = false;
+    HeldSnapshot snap; bool has_snap = false;
     if (core_live && table != nullptr) {
-        Status ts = table->load(snap);
-        if (!ts.ok()) {
+        if (Status ts = table->load(snap); !ts.ok()) {
             if (held_observer != nullptr) held_observer->seen(Step::install_refused, 0, nullptr);
             return refuse(Code::busy, "install origin check failed closed while core live: " + ts.what);
         }
         has_snap = true;
     }
-    std::vector<std::int64_t> ancestors;
-    (void)platform::ancestor_pids(ancestors);
-    const std::int64_t core_pid = svc_pid > 0 ? svc_pid : boot_pid;
+    std::vector<std::int64_t> ancestors; (void)platform::ancestor_pids(ancestors);
     Status origin = check_install_origin(marker, platform::process_group_id(), has_snap ? &snap : nullptr,
-                                         core_live, ancestors, core_pid);
-    if (!origin.ok()) {
-        if (held_observer != nullptr) held_observer->seen(Step::install_refused, 0, nullptr);
-        return origin;
-    }
+                                         core_live, ancestors, svc_pid > 0 ? svc_pid : boot_pid);
+    if (!origin.ok()) { if (held_observer != nullptr) held_observer->seen(Step::install_refused, 0, nullptr); return origin; }
     if (held_observer != nullptr) held_observer->seen(Step::install_allowed, 0, nullptr);
+    return Status{};
+}
+
+Status install(const std::string& root, const std::string& executable, std::string& id, HeldTable* table,
+               boot::Observer* boot_observer, Observer* held_observer) {
+    if (Status s = check_live_install_origin(root, table, held_observer); !s.ok()) return s;
     return boot::install(root, executable, id, boot_observer);
 }
 
