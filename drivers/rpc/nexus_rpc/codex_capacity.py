@@ -49,8 +49,10 @@ async def reserve(directory, capacity, wanted):
     """Wait in arrival order. A reservation includes the root plus its native per-session child allowance."""
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with gate(directory):
-        fd, name = tempfile.mkstemp(prefix=f"ticket-{time.monotonic_ns():020d}-", dir=directory)
+        created, name = tempfile.mkstemp(prefix=f"ticket-{time.monotonic_ns():020d}-", dir=directory)
+        os.close(created)
         path = Path(name)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
         fcntl.flock(fd, fcntl.LOCK_EX)
     try:
         while True:
@@ -62,7 +64,7 @@ async def reserve(directory, capacity, wanted):
                 roots = max(len(tickets), len(live_tickets(directory, "root")))
                 width = min(free, wanted, max(2, capacity // roots))
                 if first == path and width >= 2:
-                    os.write(fd, str(width).encode("ascii"))
+                    path.write_text(str(width), encoding="ascii")
                     break
             await asyncio.sleep(0.25)
         yield fd, width
