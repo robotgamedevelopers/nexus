@@ -139,15 +139,16 @@ Status install(const std::string& root, const std::string& executable, std::stri
     const std::string call = "install " + executable + " as " + id;
     if (probe_or(mark(root, id, "refused"), s)) return refuse(Code::invalid, call + ": it failed its first start before");
     if (!s.ok()) return s;
-    if (read_link(root, "current") == id) return refuse(Code::exists, call + ": it is current already");
     // Its directory reaches the disk before the build is written into it, and the build before `current` names it.
     const std::string exe_path = executable_of(root, id);
     bool need_write = !probe_or(exe_path, s);
     if (!s.ok()) return s;
     if (!need_write) {
         std::string existing;
-        if (!read_file(exe_path, max_build, existing).ok() || existing != bytes) need_write = true;
+        if (!(s = read_file(exe_path, max_build, existing)).ok()) return s;
+        if (existing != bytes) return refuse(Code::invalid, call + ": placed build bytes mismatch content id");
     }
+    if (read_link(root, "current") == id) return refuse(Code::exists, call + ": it is current already");
     if (need_write) {
         if (!(s = durable_make_directory(root + "/cores")).ok() || !(s = durable_make_directory(build(root, id))).ok()) return s;
         if (!(s = durable_replace(exe_path, bytes.data(), bytes.size(), true)).ok()) return s;
@@ -263,32 +264,40 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
         why = "it could not be started: " + started.what;
         if (report(Step::ended, current)) return stopped(Step::ended);
     }
+    auto reap_child = [&](ExitStatus& st_out) -> Status {
+        lifeline.reset();
+        if (!process.running()) return Status{};
+        Status ks = process.kill_group(), ws = process.wait(st_out);
+        return !ks.ok() ? ks : ws;
+    };
     while (why.empty() && !seen) {
-        bool done = false;
+        bool done = false, current_good_now = false;
         const std::int64_t now_ms = clock.now_ms();
-        const bool timed_out = options.deadline_ms <= 0 || (now_ms >= start_ms &&
-             (static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start_ms)) >=
-                 static_cast<std::uint64_t>(options.deadline_ms));
-        bool current_good_now = false;
-        if (!(s = probe_good(root, current, current_good_now)).ok()) return s;
+        const bool timed_out = options.deadline_ms <= 0 || (now_ms >= start_ms && (static_cast<std::uint64_t>(now_ms) - static_cast<std::uint64_t>(start_ms)) >= static_cast<std::uint64_t>(options.deadline_ms));
+        if (!(s = probe_good(root, current, current_good_now)).ok()) { (void)reap_child(ended); return s; }
         if (current_good_now) {
             seen = true;
             if (report(Step::seen, current)) return stopped(Step::seen);
         } else if (!(s = process.poll(done, ended)).ok()) {
-            return s;
+            (void)reap_child(ended); return s;
         } else if (done) {
             why = "it ended (" + describe(ended) + ") before its first-start-good mark";
             if (report(Step::ended, current)) return stopped(Step::ended);
         } else if (timed_out) {
-            // Killed and reaped before it is judged: a build refused while it still runs could mark itself good.
-            if (!(s = process.kill_group()).ok() || !(s = process.wait(ended)).ok()) return s;
+            if (!(s = reap_child(ended)).ok()) return s;
             why = "no first-start-good mark within " + std::to_string(options.deadline_ms) + " ms";
             if (report(Step::deadline, current)) return stopped(Step::deadline);
         } else clock.sleep_ms(options.poll_ms);
     }
     if (!seen) {
-        Lock jlock;
-        (void)Lock::try_acquire(build(root, current) + "/judge.lock", jlock);
+        (void)reap_child(ended);
+        Lock jlock; Status js;
+        for (int tries = 0; tries < 50; ++tries) {
+            js = Lock::try_acquire(build(root, current) + "/judge.lock", jlock);
+            if (js.code != Code::busy) break;
+            clock.sleep_ms(1);
+        }
+        if (!js.ok()) return js;
         bool current_good_now = false;
         if (!(s = probe_good(root, current, current_good_now)).ok()) return s;
         if (!current_good_now) {
@@ -333,10 +342,9 @@ int verb(const std::vector<std::string>& args) {
             std::uint64_t lsz = 0;
             if (file_size(args[1] + "/boot.log", lsz).ok() && lsz > (std::uint64_t(4) << 20)) {
                 std::string tail;
-                if (read_file(args[1] + "/boot.log", std::size_t(4) << 20, tail).ok()) {
-                    (void)durable_replace(args[1] + "/boot.log.old", tail.data(), tail.size());
-                }
-                (void)truncate_file(args[1] + "/boot.log", 0);
+                if (platform::read_file_tail(args[1] + "/boot.log", std::size_t(4) << 20, tail).ok() &&
+                    durable_replace(args[1] + "/boot.log.old", tail.data(), tail.size()).ok())
+                    (void)truncate_file(args[1] + "/boot.log", 0);
             }
             ExitStatus ended;
             s = launch(args[1], system_clock(), LaunchOptions{}, ended);

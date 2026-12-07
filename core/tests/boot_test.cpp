@@ -232,5 +232,35 @@ int main() {
         CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::invalid);
         CHECK(!fs::exists(root + "/cores/" + did + "/refused"));
     }
+
+    // Slice 1 Aurora hardening (Instrument 12):
+    // 1) boot::install refuses silent byte mismatch if cores/<id>/core was tampered on disk;
+    // 2) boot::launch checks judge.lock acquisition and refuses when judge.lock is held externally;
+    // 3) platform::read_file_tail preserves newest tail bytes.
+    {
+        std::printf("-- slice1 tampered placed build, held judge.lock, and read_file_tail\n");
+        write("build-slice1-tamper", "authentic-core-binary-bytes");
+        std::string tid;
+        CHECK_OK(boot::install(root, "build-slice1-tamper", tid));
+        // Tamper placed binary in-place to differ from source while matching id directory:
+        write(root + "/cores/" + tid + "/" + exe, "CORRUPTED-core-binary-bytes");
+        std::string tid2;
+        CHECK_REFUSED(boot::install(root, "build-slice1-tamper", tid2), Code::invalid);
+        // Restore authentic bytes and test held judge.lock refusal in boot::launch:
+        write(root + "/cores/" + tid + "/" + exe, "authentic-core-binary-bytes");
+        {
+            platform::Lock jlock;
+            CHECK_OK(platform::Lock::try_acquire(root + "/cores/" + tid + "/judge.lock", jlock));
+            platform::ExitStatus ended{};
+            CHECK_REFUSED(boot::launch(root, boot::system_clock(), boot::LaunchOptions{}, ended), Code::busy);
+            CHECK(!fs::exists(root + "/cores/" + tid + "/refused"));
+        }
+
+        const std::string tail_file = root + "/tail-check.log";
+        write(tail_file, "OLD_PREFIX_000000000000000000000000_NEWEST_TAIL_16B!");
+        std::string tail_out;
+        CHECK_OK(platform::read_file_tail(tail_file, 16, tail_out));
+        CHECK(tail_out == "NEWEST_TAIL_16B!");
+    }
     return check::finish("core_boot_test");
 }

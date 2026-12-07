@@ -1,101 +1,87 @@
 // nexus core, layer 7: application supervisor (docs/design/nexus-2.md, "Swapping the application layer" and
-// "Application supervisor"). Plain C++17 over layers 1-6 (platform, boot, record, interface, crypto); held to its
-// rules by core/models/CoreSupervisor.tla and bound by core/tests/supervisor_walk.cpp (CoreSupervisorTrace.tla).
+// "Application supervisor"). Plain C++17 over layers 1-6; held to its rules by core/models/CoreSupervisor.tla.
 #pragma once
 
 #include <cstdint>
 #include <cstdio>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "boot/boot.h"
+#include "held/held.h"
 #include "platform/platform.h"
 #include "record/record.h"
 
 namespace nexus::core::supervisor {
 
-using platform::Code;
-using platform::Status;
-using PairId = std::uint64_t;
+using platform::Code; using platform::Status; using PairId = std::uint64_t;
 
-inline constexpr std::int64_t kProbationMs = 120000;
-inline constexpr std::size_t kMaxGoodRing = 3;
+inline constexpr std::int64_t kProbationMs = 120000; inline constexpr std::size_t kMaxGoodRing = 3;
 
-struct SchemaVersion {
-    std::uint32_t major = 1, minor = 0, min_minor = 0;
-    SchemaVersion() = default;
-    SchemaVersion(std::uint32_t maj, std::uint32_t min) { major = maj; minor = min; min_minor = min; }
-    SchemaVersion(std::uint32_t maj, std::uint32_t min_m, std::uint32_t cur_m) { major = maj; minor = cur_m; min_minor = min_m; }
+struct SchemaVersion { std::uint32_t major = 1, minor = 0, min_minor = 0; SchemaVersion() = default;
+    SchemaVersion(std::uint32_t maj, std::uint32_t min) : min_minor(min) { this->major = maj; this->minor = min; }
+    SchemaVersion(std::uint32_t maj, std::uint32_t min_m, std::uint32_t cur_m) : min_minor(min_m) { this->major = maj; this->minor = cur_m; }
     bool accepts(const SchemaVersion& app) const { return major == app.major && app.min_minor <= app.minor && app.min_minor <= minor; }
     std::string str() const { return std::to_string(major) + "." + std::to_string(minor); }
-    std::string req_str() const { return std::to_string(major) + "." + std::to_string(min_minor); }
-};
+    std::string req_str() const { return std::to_string(major) + "." + std::to_string(min_minor); } };
 
-enum class AppRole { server, window };
-enum class ActiveSlot { none, last_good, candidate };
+enum class AppRole { server, window }; enum class ActiveSlot { none, last_good, candidate };
 
-struct AppPackage {
-    SchemaVersion schema{}; std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0;
-    std::string server_bytes, window_bytes, signature;
-};
+struct AppPackage { SchemaVersion schema{}; std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0; std::string server_bytes, window_bytes, signature; };
 struct ManifestInfo { SchemaVersion schema{}; std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0; std::string signature; };
-struct ShunEntry { std::string id, reason; std::int64_t at_ms = 0; };
-struct SupervisorRecord {
-    std::string last_good, probation, rescue_build, rescue_reason;
-    std::vector<std::string> good_ring, held_ids;
-    std::uint64_t next_frame_seq = 1;
-    std::vector<ShunEntry> shun;
-    std::vector<std::uint8_t> handover;
-};
+struct ShunEntry { std::string id, reason; std::int64_t at_ms = 0; }; struct SupervisorRecord { std::string last_good, probation, rescue_build, rescue_reason;
+    std::vector<std::string> good_ring, held_ids; std::uint64_t next_frame_seq = 1; std::vector<ShunEntry> shun; std::vector<std::uint8_t> handover;
+    std::vector<record::HeldProcess> held_processes; };
 
-// Narrow L3 trait: durable record of last_good, good_ring[0..2], probation, shun, held_ids, and opaque handover bytes.
-class RecordStore {
-public: virtual ~RecordStore() = default;
-    virtual Status load(SupervisorRecord& out) = 0;
-    virtual Status save(const SupervisorRecord& record) = 0;
+class RecordStore { public: virtual ~RecordStore() = default; virtual Status load(SupervisorRecord& out) = 0; virtual Status save(const SupervisorRecord& record) = 0;
     virtual bool build_placed(const std::string& root, const std::string& build_id) const;
     virtual Status read_build_manifest(const std::string& root, const std::string& build_id, SchemaVersion& out) const;
     virtual Status read_build_manifest_info(const std::string& root, const std::string& build_id, ManifestInfo& out) const;
-    virtual Status verify_build_placed(const std::string& root, const std::string& build_id, class PackageVerifier& verifier) const;
-};
+    virtual Status verify_build_placed(const std::string& root, const std::string& build_id, class PackageVerifier& verifier) const; };
 
-// Narrow L5 trait: held child processes owned by core across application swaps and crashes.
-class HeldHost {
-public: virtual ~HeldHost() = default;
-    virtual std::vector<std::string> list_held() const = 0;
-    virtual Status lend_to(PairId pair) = 0;
-    virtual Status activate(PairId pair) = 0;
-    virtual void revoke(PairId pair) = 0;
-};
+class HeldHost { public: virtual ~HeldHost() = default; virtual std::vector<std::string> list_held() const = 0; virtual Status lend_to(PairId pair) = 0;
+    virtual Status activate(PairId pair) = 0; virtual void revoke(PairId pair) = 0; };
+
+// Durable HeldTable adapter backed by layer 3 CoreRecord::held_processes + held.meta.
+class RecordHeldTable final : public held::HeldTable { public: explicit RecordHeldTable(std::string root) : root_(std::move(root)) {}
+    Status load(held::HeldSnapshot& out) override; Status save_meta(held::HeldId next_id, held::Epoch core_epoch) override;
+    Status upsert(const held::HeldRecord& record) override; Status remove(held::HeldId id) override; private: std::string root_; };
+
+// Real held::Manager-backed HeldHost staging candidate pairs at lend_to() and handing off fds atomically at activate().
+class ManagerHeldHost final : public HeldHost { public: explicit ManagerHeldHost(held::Manager& mgr) : mgr_(mgr) {} void bind_pair_channel(PairId pair, platform::Handle conn);
+    std::vector<std::string> list_held() const override; Status lend_to(PairId pair) override; Status activate(PairId pair) override; void revoke(PairId pair) override;
+    PairId active_pair() const noexcept { return active_pair_; } bool is_staged(PairId pair) const { return staged_.count(pair) > 0; } private: held::Manager& mgr_;
+    std::set<PairId> staged_; std::map<PairId, platform::Handle> channels_; PairId active_pair_ = 0; };
 
 struct AppEvent {
-    enum class Kind {
-        hello, self_check_passed, self_check_failed, ready, surface_frame, heartbeat, handover, exited,
-    };
-
+    enum class Kind { hello, self_check_passed, self_check_failed, ready, surface_frame, heartbeat, handover, exited };
     PairId pair = 0; AppRole role = AppRole::server; Kind kind = Kind::heartbeat; SchemaVersion version{};
     std::uint64_t min_readable_state_epoch = 0, current_state_epoch = 0, surface_handle = 0, frame_number = 0;
     std::vector<std::uint8_t> bytes; platform::ExitStatus exit_status{}; std::string detail;
 };
 
-// Narrow L6 trait: paired (app server, app window) lifecycle, framing, presentation, and event polling.
 class AppPeer {
 public: virtual ~AppPeer() = default;
     virtual Status start_pair(PairId pair, const std::string& build_id, const std::string& app_dir, const std::vector<std::uint8_t>& handover) = 0;
-    virtual Status start_pair_limited(PairId pair, const std::string& build_id, const std::string& app_dir, const std::vector<std::uint8_t>& handover, const platform::ResourceLimits&) { return start_pair(pair, build_id, app_dir, handover); }
+    virtual Status start_pair_limited(PairId pair, const std::string& build_id, const std::string& app_dir,
+                                      const std::vector<std::uint8_t>& handover, const platform::ResourceLimits& limits) {
+        (void)limits; return start_pair(pair, build_id, app_dir, handover);
+    }
     virtual Status stop_pair(PairId pair) = 0;
     virtual Status request_handover(PairId pair, std::vector<std::uint8_t>& out) = 0;
     virtual void send_frame_tick(PairId pair, std::uint64_t frame_seq) = 0;
     virtual void switch_presentation(PairId active_pair, std::uint64_t surface_handle, std::uint64_t frame_seq) = 0;
     virtual void set_idle(PairId pair, bool idle) = 0;
     virtual void poll_events(std::vector<AppEvent>& out) = 0;
+    virtual bool pair_alive(PairId) const { return true; }
 };
 
-// Signature/hash verification seam checked at placement and before launching placed builds under apps/<hash>/.
 class PackageVerifier {
 public: virtual ~PackageVerifier() = default;
     virtual Status verify(const std::string& content_hash, const AppPackage& pkg) = 0;
-    virtual Status verify_for_root(const std::string&, const std::string& content_hash, const AppPackage& pkg) { return verify(content_hash, pkg); }
+    virtual Status verify_for_root(const std::string& root, const std::string& content_hash, const AppPackage& pkg) { (void)root; return verify(content_hash, pkg); }
     virtual Status verify_placed(const std::string& root, const std::string& build_id, const AppPackage& disk_pkg) { return verify_for_root(root, build_id, disk_pkg); }
 };
 
@@ -103,20 +89,31 @@ PackageVerifier& default_verifier();
 std::string hash_package(const AppPackage& pkg);
 bool valid_build_id(const std::string& id);
 
-// Concrete durable L3/artifact store implemented over core/record (ping-pong slots + ballast) and core/platform.
 class FileRecordStore : public RecordStore {
 public: explicit FileRecordStore(std::string root, record::SurvivalOptions survival = {}, bool init_slots = false);
-    Status init_survival(); Status release_ballast(bool* released = nullptr);
-    Status load(SupervisorRecord& out) override; Status save(const SupervisorRecord& record) override;
+    Status init_survival();
+    Status release_ballast(bool* released = nullptr);
+    Status load(SupervisorRecord& out) override;
+    Status save(const SupervisorRecord& record) override;
     void set_fd_reserve(platform::EmergencyFdReserve* reserve) { fd_reserve_ = reserve; }
     bool build_placed(const std::string& root, const std::string& build_id) const override;
     Status read_build_manifest(const std::string& root, const std::string& build_id, SchemaVersion& out) const override;
     Status read_build_manifest_info(const std::string& root, const std::string& build_id, ManifestInfo& out) const override;
     Status verify_build_placed(const std::string& root, const std::string& build_id, PackageVerifier& verifier) const override;
-    Status read_manifest_info(const std::string& build_id, ManifestInfo& out) const; Status read_manifest_version(const std::string& build_id, SchemaVersion& out) const;
-    Status load_placed_package(const std::string& build_id, AppPackage& out) const; Status verify_placed_package(const std::string& build_id, PackageVerifier& verifier) const;
-    bool is_placed(const std::string& build_id) const; std::string app_dir(const std::string& build_id) const; const std::string& root() const { return root_; }
-private: std::string root_; record::SurvivalOptions survival_; bool init_slots_ = false; platform::EmergencyFdReserve* fd_reserve_ = nullptr;
+
+    Status read_manifest_info(const std::string& build_id, ManifestInfo& out) const;
+    Status read_manifest_version(const std::string& build_id, SchemaVersion& out) const;
+    Status load_placed_package(const std::string& build_id, AppPackage& out) const;
+    Status verify_placed_package(const std::string& build_id, PackageVerifier& verifier) const;
+    bool is_placed(const std::string& build_id) const;
+    std::string app_dir(const std::string& build_id) const;
+    const std::string& root() const { return root_; }
+
+private: std::string root_;
+    record::SurvivalOptions survival_;
+    bool init_slots_ = false;
+    platform::EmergencyFdReserve* fd_reserve_ = nullptr;
+    std::set<std::string> known_shuns_;
 };
 
 const char* application_library_name();
@@ -124,14 +121,11 @@ Status place_package(const std::string& root, RecordStore& store, PackageVerifie
 Status place_application(const std::string& root, RecordStore& store, PackageVerifier& verifier, const AppPackage& pkg, std::string& out_id);
 Status gc_apps_dir(const std::string& root, const SupervisorRecord& rec, const std::string& keep_extra = {});
 
-enum class Phase {
-    stopped, running, checking, ready_to_switch, probation, rollback_pending, restarting_last_good, rescue,
-};
-
+enum class Phase { stopped, running, checking, ready_to_switch, probation, rollback_pending, restarting_last_good, rescue };
 enum class Step {
     place = 1, start_swap, cand_hello, cand_self_check, cand_ready, cand_surface, cand_crash_check, check_timeout,
-    finish_check, cand_crash_before_switch, frame_switch, probation_advance,
-    promote, cand_crash_probation, cand_hb_stall, probation_hb_timeout, frame_rollback, lg_idle_crash, lg_crash, lg_restart_ready,
+    finish_check, cand_crash_before_switch, frame_switch, probation_advance, promote, cand_crash_probation,
+    cand_hb_stall, probation_hb_timeout, frame_rollback, lg_idle_crash, lg_crash, lg_restart_ready,
     lg_restart_present, lg_restart_fail, power_loss, ring_step_back,
 };
 
@@ -142,14 +136,10 @@ public: virtual ~Observer() = default;
 
 struct Options {
     SchemaVersion core_version{1, 0};
-    std::int64_t check_timeout_ms = 30000;
-    std::int64_t probation_ms = kProbationMs;
-    std::int64_t heartbeat_timeout_ms = 5000;
-    std::int64_t crash_loop_window_ms = 300000;
-    std::int64_t max_frame_wait_ms = 32;
+    std::int64_t check_timeout_ms = 30000, probation_ms = kProbationMs, heartbeat_timeout_ms = 5000;
+    std::int64_t crash_loop_window_ms = 300000, max_frame_wait_ms = 32;
     int crash_loop_limit = 3;
-    bool monitor_running_heartbeats = true;
-    bool headless = false;
+    bool monitor_running_heartbeats = true, headless = false, monitor_idle_heartbeats = false;
     platform::ResourceLimits candidate_limits{};
     std::size_t emergency_fd_reserve = 8;
 };
@@ -165,6 +155,8 @@ struct StatusSnapshot {
     std::size_t shun_count = 0, lg_crashes_in_window = 0;
     std::vector<std::uint8_t> handover;
 };
+
+struct WalkFaultAccess;
 
 class Supervisor {
 public: Supervisor(std::string root, RecordStore& store, HeldHost& held, AppPeer& peer, boot::Clock& clock,
@@ -183,9 +175,10 @@ public: Supervisor(std::string root, RecordStore& store, HeldHost& held, AppPeer
     const SupervisorRecord& record() const { return record_; }
     bool is_shunned(const std::string& build_id, std::string* reason = nullptr) const;
     std::size_t emergency_fds_available() const { return fd_reserve_.available(); }
-    void inject_early_promote_for_test(bool enable) { fault_early_promote_ = enable; }
 
-private: struct CheckState {
+private: friend struct WalkFaultAccess;
+    void inject_early_promote_for_test(bool enable) { fault_early_promote_ = enable; }
+    struct CheckState {
         std::int64_t started_ms = 0;
         bool server_hello = false, window_hello = false, self_check_ok = false, server_ready = false, window_ready = false, has_surface = false;
         std::uint64_t surface_handle = 0, frame_number = 0;
@@ -194,6 +187,7 @@ private: struct CheckState {
     };
 
     std::int64_t monotonic_now_ms();
+    void sync_external_shuns();
     void stop_and_revoke(PairId& pair);
     void clear_cand_state();
     void begin_probation_rollback(const std::string& why, Step step, std::int64_t now);
@@ -223,23 +217,29 @@ private: struct CheckState {
     bool handle_check_event(const AppEvent& ev, CheckState& st, bool is_candidate, std::int64_t now, Step& fail_step, std::string& fail_reason);
 
     std::string root_;
-    RecordStore& store_; HeldHost& held_; AppPeer& peer_; boot::Clock& clock_;
-    Options options_; PackageVerifier& verifier_; Observer* observer_ = nullptr;
-    platform::EmergencyFdReserve fd_reserve_; SupervisorRecord record_{};
+    RecordStore& store_;
+    HeldHost& held_;
+    AppPeer& peer_;
+    boot::Clock& clock_;
+    Options options_;
+    PackageVerifier& verifier_;
+    Observer* observer_ = nullptr;
+
+    platform::EmergencyFdReserve fd_reserve_;
+    SupervisorRecord record_{};
     Phase phase_ = Phase::stopped;
     PairId next_pair_id_ = 1, active_pair_ = 0, lg_pair_ = 0, cand_pair_ = 0;
     std::string cand_id_, pending_fail_id_, pending_fail_reason_;
+    bool lg_idle_ = false, lg_has_new_surface_ = false, cand_has_new_surface_ = false, restart_ready_to_present_ = false;
+    bool swap_from_running_ = false, has_clock_ms_ = false, fault_early_promote_ = false;
     std::uint64_t presented_surface_ = 0, lg_surface_ = 0, lg_pending_surface_ = 0, cand_pending_surface_ = 0;
     std::vector<std::uint8_t> cand_handover_;
     std::int64_t lg_srv_hb_ms_ = 0, lg_win_hb_ms_ = 0, cand_srv_hb_ms_ = 0, cand_win_hb_ms_ = 0;
-    std::int64_t probation_started_ms_ = 0, frame_wait_since_ms_ = 0, last_clock_ms_ = 0;
+    std::int64_t probation_started_ms_ = 0, frame_wait_since_ms_ = 0, last_clock_ms_ = 0, promote_retry_at_ms_ = 0;
     CheckState check_{};
     std::vector<std::int64_t> lg_crash_times_;
-    bool lg_idle_ = false, lg_has_new_surface_ = false, cand_has_new_surface_ = false;
-    bool restart_ready_to_present_ = false, swap_from_running_ = false, has_clock_ms_ = false, fault_early_promote_ = false;
 };
 
-// Plain CLI recovery & boot subcommands (`status`, `logs`, `rollback`, `last-good`, `shun`, plus `boot` verbs).
 int recovery_verb(const std::vector<std::string>& args, std::FILE* out = stdout, std::FILE* err = stderr);
 int cli_main(int argc, char** argv, std::FILE* out = stdout, std::FILE* err = stderr);
 

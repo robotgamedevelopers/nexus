@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable : 4305)
@@ -16,7 +17,7 @@
 namespace nexus::core::link {
 namespace {
 
-constexpr std::size_t kFrameHeaderBytes = kTimingBytes + kFragmentHeaderBytes, kMaxAssemblySlots = 8;
+constexpr std::size_t kFrameHeaderBytes = kTimingBytes + kFragmentHeaderBytes, kMaxAssemblySlots = 8, kMaxMeasureRegionBytes = kMaxInstructionBytes * 4;
 void put_u16_be(std::uint8_t* d, std::uint16_t v) noexcept { d[0] = static_cast<std::uint8_t>(v >> 8); d[1] = static_cast<std::uint8_t>(v); }
 void put_u64_be(std::uint8_t* d, std::uint64_t v) noexcept { for (int i = 7; i >= 0; --i) { d[i] = static_cast<std::uint8_t>(v); v >>= 8; } }
 std::uint16_t get_u16_be(const std::uint8_t* s) noexcept { return static_cast<std::uint16_t>((static_cast<std::uint16_t>(s[0]) << 8) | s[1]); }
@@ -63,8 +64,7 @@ bool copy_bytes(corelink::TableWorker& w, corelink::TableRef& slot, const std::v
 }  // namespace
 
 Status encode_diff(const WireDiff& diff, std::vector<std::uint8_t>& out) {
-    out.clear();
-    LinkScratch& sc = link_scratch();
+    out.clear(); LinkScratch& sc = link_scratch();
     corelink::LinkDiffBuilder b(sc.allocator());
     corelink::LinkDiff* root = b.GetRoot();
     auto fail = [&](Code c, const char* m) { sc.trim(b); return Status{c, 0, m}; };
@@ -90,10 +90,14 @@ Status decode_diff_cached(const std::uint8_t* data, std::size_t size, WireDiff& 
     corelink::TableRefuseReason why = corelink::ok;
     const std::int64_t sz64 = static_cast<std::int64_t>(size);
     const std::int64_t need = corelink::LinkDiffLoadMeasure(data, sz64, nullptr, &why);
-    if (need <= 0) return Status{Code::protocol, 0, "diff wire rejected"};
-    alignas(corelink::kTableAlign) std::array<std::uint8_t, 16384> stack_reg; std::vector<std::uint8_t> heap_reg;
-    if (static_cast<std::size_t>(need) > stack_reg.size()) heap_reg.resize(static_cast<std::size_t>(need));
-    std::uint8_t* rp = static_cast<std::size_t>(need) <= stack_reg.size() ? stack_reg.data() : heap_reg.data();
+    if (need <= 0 || static_cast<std::uint64_t>(need) > kMaxMeasureRegionBytes) return Status{Code::protocol, 0, "diff wire rejected"};
+    alignas(corelink::kTableAlign) std::array<std::uint8_t, 16384> stack_reg;
+    std::unique_ptr<std::uint8_t, void (*)(void*)> heap_reg(nullptr, &std::free);
+    if (static_cast<std::size_t>(need) > stack_reg.size()) {
+        heap_reg.reset(static_cast<std::uint8_t*>(std::calloc(1, static_cast<std::size_t>(need))));
+        if (!heap_reg) return Status{Code::os, 0, "diff region alloc failed"};
+    }
+    std::uint8_t* rp = static_cast<std::size_t>(need) <= stack_reg.size() ? stack_reg.data() : heap_reg.get();
     corelink::TableReport report;
     const corelink::LinkDiff* root = corelink::LinkDiffLoad(rp, need, data, sz64, &report);
     if (!root || report.damaged || report.refused || report.missing_required > 0) return Status{Code::protocol, 0, "diff wire rejected"};
@@ -122,8 +126,7 @@ Status decode_diff(const std::uint8_t* data, std::size_t size, WireDiff& out) {
 }
 
 Status encode_instruction(const WireInstruction& inst, std::vector<std::uint8_t>& out) {
-    out.clear();
-    if (inst.diff.size() > kMaxInstructionBytes || inst.chaff.size() > kMaxInstructionBytes - inst.diff.size()) return Status{Code::protocol, 0, "too large"};
+    out.clear(); if (inst.diff.size() > kMaxInstructionBytes || inst.chaff.size() > kMaxInstructionBytes - inst.diff.size()) return Status{Code::protocol, 0, "too large"};
     LinkScratch& sc = link_scratch();
     corelink::InstructionBuilder b(sc.allocator());
     corelink::Instruction* root = b.GetRoot();
@@ -147,10 +150,14 @@ Status decode_instruction(const std::uint8_t* data, std::size_t size, WireInstru
     corelink::TableRefuseReason why = corelink::ok;
     const std::int64_t sz64 = static_cast<std::int64_t>(size);
     const std::int64_t need = corelink::InstructionLoadMeasure(data, sz64, nullptr, &why);
-    if (need <= 0) return Status{Code::protocol, 0, "instruction wire rejected"};
-    alignas(corelink::kTableAlign) std::array<std::uint8_t, 16384> stack_reg; std::vector<std::uint8_t> heap_reg;
-    if (static_cast<std::size_t>(need) > stack_reg.size()) heap_reg.resize(static_cast<std::size_t>(need));
-    std::uint8_t* rp = static_cast<std::size_t>(need) <= stack_reg.size() ? stack_reg.data() : heap_reg.data();
+    if (need <= 0 || static_cast<std::uint64_t>(need) > kMaxMeasureRegionBytes) return Status{Code::protocol, 0, "instruction wire rejected"};
+    alignas(corelink::kTableAlign) std::array<std::uint8_t, 16384> stack_reg;
+    std::unique_ptr<std::uint8_t, void (*)(void*)> heap_reg(nullptr, &std::free);
+    if (static_cast<std::size_t>(need) > stack_reg.size()) {
+        heap_reg.reset(static_cast<std::uint8_t*>(std::calloc(1, static_cast<std::size_t>(need))));
+        if (!heap_reg) return Status{Code::os, 0, "instruction region alloc failed"};
+    }
+    std::uint8_t* rp = static_cast<std::size_t>(need) <= stack_reg.size() ? stack_reg.data() : heap_reg.get();
     corelink::TableReport report;
     const corelink::Instruction* root = corelink::InstructionLoad(rp, need, data, sz64, &report);
     if (!root || report.damaged || report.refused || report.missing_required > 0) return Status{Code::protocol, 0, "instruction wire rejected"};
@@ -169,8 +176,7 @@ Status slice_fragments_cached(std::uint64_t fragment_id, std::uint16_t timestamp
                               const std::vector<std::uint8_t>& payload, std::size_t max_frag_payload,
                               std::vector<std::vector<std::uint8_t>>& out_frames, std::vector<std::vector<std::uint8_t>>& pool) {
     for (auto& f : out_frames) if (f.capacity() > 0) pool.push_back(std::move(f));
-    out_frames.clear();
-    if (max_frag_payload == 0) return Status{Code::invalid, 0, "zero fragment limit"};
+    out_frames.clear(); if (max_frag_payload == 0) return Status{Code::invalid, 0, "zero fragment limit"};
     std::size_t count = payload.empty() ? 1 : ((payload.size() - 1) / max_frag_payload + 1);
     if (count > kMaxFragmentsPerMessage) return Status{Code::protocol, 0, "exceeds max fragments"};
     out_frames.resize(count);
@@ -195,8 +201,7 @@ Status slice_fragments(std::uint64_t fragment_id, std::uint16_t timestamp_ms, st
 }
 
 Status parse_fragment_frame(const std::uint8_t* frame, std::size_t size, DecodedFragment& out) {
-    out = DecodedFragment{};
-    if (!frame || size < kFrameHeaderBytes) return Status{Code::protocol, 0, "truncated frame"};
+    out = DecodedFragment{}; if (!frame || size < kFrameHeaderBytes) return Status{Code::protocol, 0, "truncated frame"};
     out.timestamp_ms = get_u16_be(frame); out.timestamp_reply_ms = get_u16_be(frame + 2); out.fragment_id = get_u64_be(frame + 4);
     std::uint16_t tag = get_u16_be(frame + 12);
     out.final = (tag & 0x8000u) != 0; out.fragment_num = static_cast<std::uint16_t>(tag & 0x7FFFu);

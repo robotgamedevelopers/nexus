@@ -853,6 +853,71 @@ void pq_sign_kats_and_rng_fail_closed() {
     CHECK(rec_sig == sig1);
 }
 
+void slice1_null_guards_and_ocb_zeroization() {
+    using namespace nexus::core::crypto;
+    // Instrument 8e: pq_sign nullptr + non-zero length guards (never dereference nullptr).
+    CHECK(sha256(nullptr, 0) == sha256(std::string_view{}));
+    CHECK(sha256(nullptr, 17).empty());
+    CHECK(sha256_hex(nullptr, 17).empty());
+    CHECK(sha512(nullptr, 0).size() == kSha512Bytes);
+    CHECK(sha512(nullptr, 17).empty());
+    CHECK(shake128(nullptr, 17, 32).empty());
+    CHECK(shake256(nullptr, 17, 32).empty());
+    CHECK(bytes_to_hex(nullptr, 9).empty());
+
+    std::array<std::uint8_t, 32> seed{};
+    seed[0] = 0x5A;
+    std::array<std::uint8_t, kEd25519PublicKeyBytes> ed_pk{};
+    std::array<std::uint8_t, kEd25519SecretKeyBytes> ed_sk{};
+    ed25519_keypair_from_seed(seed, ed_pk, ed_sk);
+    CHECK(ed25519_sign(nullptr, 5, ed_sk).empty());
+    const auto empty_ed_sig = ed25519_sign(nullptr, 0, ed_sk);
+    CHECK(empty_ed_sig.size() == kEd25519SignatureBytes);
+    CHECK(ed25519_verify(nullptr, 0, empty_ed_sig.data(), empty_ed_sig.size(), ed_pk.data(), ed_pk.size()));
+    CHECK(!ed25519_verify(nullptr, 5, empty_ed_sig.data(), empty_ed_sig.size(), ed_pk.data(), ed_pk.size()));
+    CHECK(!ed25519_verify(nullptr, 0, nullptr, kEd25519SignatureBytes, ed_pk.data(), ed_pk.size()));
+
+    Bytes pq_pk, pq_sk, pq_sig;
+    CHECK_OK(mldsa65_keypair_from_seed(seed, pq_pk, pq_sk));
+    CHECK_REFUSED(mldsa65_sign(nullptr, 5, pq_sk.data(), pq_sk.size(), pq_sig), nexus::core::platform::Code::invalid);
+    const std::uint8_t mbyte = 0x33;
+    CHECK_REFUSED(mldsa65_sign(&mbyte, 1, nullptr, kMlDsa65SecretKeyBytes, pq_sig), nexus::core::platform::Code::invalid);
+    CHECK_OK(mldsa65_sign(nullptr, 0, pq_sk.data(), pq_sk.size(), pq_sig));
+    CHECK(mldsa65_verify(nullptr, 0, pq_sig.data(), pq_sig.size(), pq_pk.data(), pq_pk.size()));
+    CHECK(!mldsa65_verify(nullptr, 5, pq_sig.data(), pq_sig.size(), pq_pk.data(), pq_pk.size()));
+    CHECK(!mldsa65_verify(nullptr, 0, nullptr, pq_sig.size(), pq_pk.data(), pq_pk.size()));
+
+    // Instrument 8f: OcbSession::open_mosh & AesOcb::open_bundled zero outputs/length on tag mismatch.
+    std::array<std::uint8_t, 32> key{};
+    key[0] = 0x99;
+    OcbSession tx_s, rx_s;
+    CHECK(tx_s.init(key.data(), key.size()).ok());
+    CHECK(rx_s.init(key.data(), key.size()).ok());
+    const std::string secret = "top-secret-plaintext-block-12345";
+    std::vector<std::uint8_t> pkt;
+    CHECK(tx_s.seal_mosh(1, reinterpret_cast<const std::uint8_t*>(secret.data()), secret.size(), pkt).ok());
+    pkt.back() ^= 0x01u;
+    std::uint64_t dseq = 777;
+    std::vector<std::uint8_t> out_pt = {0xAA, 0xBB};
+    CHECK(!rx_s.open_mosh(pkt.data(), pkt.size(), dseq, out_pt).ok());
+    CHECK((out_pt == std::vector<std::uint8_t>{0xAA, 0xBB}) && dseq == 777);
+    std::vector<std::uint8_t> empty_pt;
+    CHECK(!rx_s.open_mosh(pkt.data(), pkt.size(), dseq, empty_pt).ok());
+    CHECK(empty_pt.empty());
+
+    AesOcb ocb;
+    CHECK(ocb.init(key.data(), key.size()).ok());
+    std::array<std::uint8_t, kOcbNonceSize> nonce{};
+    std::vector<std::uint8_t> bundled(secret.size() + kOcbTagSize);
+    CHECK(ocb.seal_bundled(nonce.data(), nonce.size(), nullptr, 0,
+                           reinterpret_cast<const std::uint8_t*>(secret.data()), secret.size(), bundled.data()).ok());
+    bundled.back() ^= 0x80u;
+    std::vector<std::uint8_t> b_out(secret.size(), 0x55);
+    std::size_t b_len = 999;
+    CHECK(!ocb.open_bundled(nonce.data(), nonce.size(), nullptr, 0, bundled.data(), bundled.size(), b_out.data(), &b_len).ok());
+    CHECK(b_len == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -865,5 +930,6 @@ int main() {
     refusals_session_guards_and_zeroization();
     concurrent_stateless_seal_open();
     pq_sign_kats_and_rng_fail_closed();
+    slice1_null_guards_and_ocb_zeroization();
     return check::finish("core_crypto_test");
 }

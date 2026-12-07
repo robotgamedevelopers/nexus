@@ -85,8 +85,7 @@ struct TraceEvent {
 };
 
 class TraceObserver {
-public:
-    virtual ~TraceObserver() = default;
+public: virtual ~TraceObserver() = default;
     virtual void on_trace(const TraceEvent& ev) = 0;
 };
 
@@ -101,8 +100,7 @@ struct BackendHost;
 struct SurfaceBacking;
 
 class Presenter {
-public:
-    explicit Presenter(TraceObserver* observer = nullptr);
+public: explicit Presenter(TraceObserver* observer = nullptr);
     ~Presenter();
     Presenter(const Presenter&) = delete;
     Presenter& operator=(const Presenter&) = delete;
@@ -135,8 +133,7 @@ public:
         fault_blank_swap_ = blank_swap; fault_leak_rescue_ = leak_rescue; fault_crash_drop_ = crash_drop;
     }
 
-private:
-    struct RingSlot {
+private: struct RingSlot {
         SlotState state = SlotState::free;
         SurfaceDesc desc{};
         std::uint64_t commit_seq = 0;

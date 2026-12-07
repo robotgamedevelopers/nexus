@@ -15,6 +15,7 @@
 #include "walk.h"
 
 using namespace nexus::core;
+namespace nexus::core::supervisor { struct WalkFaultAccess { static void enable(Supervisor& s, bool on) { s.inject_early_promote_for_test(on); } }; }
 namespace fs = std::filesystem;
 
 namespace {
@@ -475,7 +476,7 @@ int main(int argc, char** argv) {
     auto sup = std::make_unique<supervisor::Supervisor>(root, store, held, peer, clock, opts,
                                                         supervisor::default_verifier(), &recorder);
     recorder.sup = sup.get();
-    if (recorder.faulty_earlygood) sup->inject_early_promote_for_test(true);
+    if (recorder.faulty_earlygood) supervisor::WalkFaultAccess::enable(*sup, true);
 
     if (!sup->start().ok()) return 1;
     for (int i = 0; i < 6 && sup->snapshot().phase != supervisor::Phase::running; ++i) {

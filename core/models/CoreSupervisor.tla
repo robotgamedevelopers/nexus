@@ -14,7 +14,7 @@ CONSTANTS Apps, Mode, CrashLimit, MaxWorldCrashes
 ASSUME Mode \in {
     "supervisor", "earlygood", "noswitchframe", "noshun",
     "badversion", "noheartbeatrollback", "norescue", "noplacesync", "killnoreap",
-    "skipring", "nosigverify", "enospcfail", "clobberunreadable"
+    "skipring", "nosigverify", "enospcfail", "clobberunreadable", "deadwarmrollback"
 }
 
 None == 0
@@ -480,7 +480,7 @@ FrameRollback ==
     /\ LET sh1 == IF Mode = "noshun" THEN shun ELSE shun \cup {cand}
            fl1 == failed \cup {cand} IN
        LET ring1 == IF Mode = "noshun" THEN goodRing ELSE ShunRing(goodRing, cand, lastGood) IN
-       IF lgAlive
+       IF (lgAlive \/ (Mode = "deadwarmrollback" /\ swapFromRunning /\ lastGood # None))
          THEN /\ shun' = sh1 /\ failed' = fl1 /\ goodRing' = ring1
               /\ active' = "lg"
               /\ presentedSurface' = lastGood
@@ -724,6 +724,9 @@ LastGoodPromoted ==
 
 SurfaceBeforePresent ==
     active = "cand" => (cand # None /\ candHasSurface /\ presentedSurface = cand)
+
+ActiveLgAlive ==
+    active = "lg" => (lgAlive /\ lastGood # None)
 
 FailedBuildsShunned ==
     /\ failed \subseteq shun

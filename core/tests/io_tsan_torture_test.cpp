@@ -429,6 +429,9 @@ void torture_integer_overflow_and_bounds(const std::string& self_exe) {
             supervisor::SupervisorRecord r;
             platform::Status load(supervisor::SupervisorRecord& out) override { out = r; return {}; }
             platform::Status save(const supervisor::SupervisorRecord& rec) override { r = rec; return {}; }
+            bool build_placed(const std::string& root, const std::string& b) const override { return supervisor::FileRecordStore(root).is_placed(b); }
+            platform::Status read_build_manifest_info(const std::string& root, const std::string& b, supervisor::ManifestInfo& o) const override { return supervisor::FileRecordStore(root).read_manifest_info(b, o); }
+            platform::Status verify_build_placed(const std::string&, const std::string&, supervisor::PackageVerifier&) const override { return {}; }
         } store;
         struct NoopHeld final : public supervisor::HeldHost {
             platform::Status lend_to(supervisor::PairId) override { return {}; }

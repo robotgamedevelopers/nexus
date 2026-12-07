@@ -27,7 +27,7 @@ EXTENDS Naturals
 
 CONSTANTS Slots, Mode, MaxApps, MaxRestarts, MaxLives
 
-ASSUME Mode \in {"held", "killonswap", "leakhandle", "killreaped", "stalepid", "lenddead", "allowheldinstall"}
+ASSUME Mode \in {"held", "killonswap", "leakhandle", "partiallend", "killreaped", "stalepid", "lenddead", "allowheldinstall"}
 
 VARIABLES
     coreEpoch,        \* current core incarnation (starts at 1, increments on CoreRestart)
@@ -178,7 +178,7 @@ Lend(c) ==
        THEN \* Bug: lends handles for a dead child without polling/delivering its exit status.
             /\ lentWasDead' = [lentWasDead EXCEPT ![c] = TRUE]
             /\ lentEpoch' = [lentEpoch EXCEPT ![c] = appEpoch]
-            /\ lentCopies' = [lentCopies EXCEPT ![c] = IF lentEpoch[c] = appEpoch THEN lentCopies[c] + 1 ELSE 1]
+            /\ lentCopies' = [lentCopies EXCEPT ![c] = IF (lentEpoch[c] = appEpoch \/ lentCopies[c] > 0) /\ lentCopies[c] < 2 THEN lentCopies[c] + 1 ELSE IF lentCopies[c] >= 2 THEN 2 ELSE 1]
             /\ exitDelivered' = [exitDelivered EXCEPT ![c] = FALSE]
             /\ UNCHANGED <<metaVars, procState, exitStatus, killed, reapCount, pidOwner, coreHandles, childEndOpen, recVars, faultVars>>
        ELSE
@@ -201,6 +201,15 @@ LendRefused(c) ==
     /\ Mode # "leakhandle"
     /\ (procState[c] \in {"none", "retired", "stale", "lost"} \/ coreHandles[c] = 0 \/ lentEpoch[c] = appEpoch)
     /\ UNCHANGED vars
+
+PartialLendFail(c) ==
+    /\ appConnected = TRUE
+    /\ coreHandles[c] = 1
+    /\ procState[c] \in {"alive", "dead_unreaped", "exited"}
+    /\ lentEpoch[c] # appEpoch
+    /\ lentCopies' = [lentCopies EXCEPT ![c] = IF lentCopies[c] < 2 THEN lentCopies[c] + 1 ELSE 2]
+    /\ lentEpoch' = [lentEpoch EXCEPT ![c] = IF Mode = "partiallend" THEN lentEpoch[c] ELSE appEpoch]
+    /\ UNCHANGED <<metaVars, procVars, coreHandles, childEndOpen, recVars, faultVars>>
 
 Reclaim(c) ==
     /\ appConnected = TRUE
@@ -303,7 +312,7 @@ Next ==
     \/ AppBegin \/ AppDisconnect \/ CoreRestart \/ CoreInstallOutside
     \/ \E c \in Slots :
         \/ Spawn(c) \/ ChildExit(c) \/ PollAlive(c) \/ PollExited(c)
-        \/ Lend(c) \/ LendRefused(c) \/ Reclaim(c)
+        \/ Lend(c) \/ LendRefused(c) \/ PartialLendFail(c) \/ Reclaim(c)
         \/ Stop(c) \/ StopRefused(c) \/ KillReaped(c) \/ Retire(c)
         \/ PidReused(c) \/ Reconcile(c) \/ CoreInstallFromHeld(c)
 

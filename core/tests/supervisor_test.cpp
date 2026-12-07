@@ -126,6 +126,11 @@ public:
         inbox.clear();
     }
 
+    bool pair_alive(supervisor::PairId pair) const override {
+        auto it = live.find(pair);
+        return it != live.end() && it->second.alive;
+    }
+
     void push(supervisor::PairId pair, supervisor::AppRole role, supervisor::AppEvent::Kind kind,
               supervisor::SchemaVersion ver = {1, 0}, std::uint64_t surf = 0, std::string detail = {}) {
         supervisor::AppEvent ev;
@@ -1016,12 +1021,13 @@ int main() {
             explicit FaultyStore(const std::string& root) : inner(root) {}
             platform::Status load(supervisor::SupervisorRecord& out) override { return inner.load(out); }
             platform::Status save(const supervisor::SupervisorRecord& rec) override {
-                if (fail_next_save) {
-                    fail_next_save = false;
-                    return platform::Status{Code::os, 0, "injected save failure"};
-                }
+                if (fail_next_save) { fail_next_save = false; return platform::Status{Code::os, 0, "injected save failure"}; }
                 return inner.save(rec);
             }
+            bool build_placed(const std::string& r, const std::string& b) const override { return inner.build_placed(r, b); }
+            platform::Status read_build_manifest(const std::string& r, const std::string& b, supervisor::SchemaVersion& o) const override { return inner.read_build_manifest(r, b, o); }
+            platform::Status read_build_manifest_info(const std::string& r, const std::string& b, supervisor::ManifestInfo& o) const override { return inner.read_build_manifest_info(r, b, o); }
+            platform::Status verify_build_placed(const std::string& r, const std::string& b, supervisor::PackageVerifier& v) const override { return inner.verify_build_placed(r, b, v); }
         };
 
         const std::string root = fs::absolute("t_nodiscard_fixes").string();
@@ -1070,6 +1076,209 @@ int main() {
         CHECK_REFUSED(sup.rollback_to(b_base), Code::os);
         CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
         CHECK(!sup.snapshot().rescue_reason.empty());
+    }
+
+    // Slice 1 Aurora hardening regressions (Instruments 3a, 4, 5, 6):
+    {
+        const std::string sroot = fs::absolute("sup_slice1_hardening").string();
+        fs::remove_all(sroot);
+        test_signer().install_trusted_keys(sroot);
+
+        // Base RecordStore trait defaults MUST fail closed (Instrument 5).
+        struct BareRecordStore : supervisor::RecordStore {
+            platform::Status load(supervisor::SupervisorRecord&) override { return platform::Status{}; }
+            platform::Status save(const supervisor::SupervisorRecord&) override { return platform::Status{}; }
+        } bare_store;
+        supervisor::SchemaVersion sv_out;
+        supervisor::ManifestInfo mi_out;
+        CHECK(!bare_store.build_placed(sroot, "any"));
+        CHECK(!bare_store.read_build_manifest(sroot, "any", sv_out).ok());
+        CHECK(!bare_store.read_build_manifest_info(sroot, "any", mi_out).ok());
+        CHECK(!bare_store.verify_build_placed(sroot, "any", supervisor::default_verifier()).ok());
+
+        // Instrument 3a: RecordHeldTable + FileRecordStore::save preserves pid, generation, adopt_token (tag).
+        supervisor::FileRecordStore fstore(sroot);
+        supervisor::RecordHeldTable htable(sroot);
+        CHECK_OK(htable.save_meta(7, 4));
+        held::HeldRecord hrec;
+        hrec.id = 2;
+        hrec.core_epoch = 4;
+        hrec.token = "adopt_tok_99887766554433221100aabbccdd";
+        hrec.pid = 424242;
+        hrec.kind = "pty-driver";
+        hrec.argv = {"/bin/sh", "-i"};
+        hrec.state = held::State::running;
+        CHECK_OK(htable.upsert(hrec));
+
+        FakeClock clk;
+        FakeHeldHost fheld;
+        FakePeer fpeer;
+        supervisor::Options bad_opts;
+        bad_opts.max_frame_wait_ms = 0;
+        {
+            supervisor::Supervisor bad_sup(sroot, fstore, fheld, fpeer, clk, bad_opts);
+            // Instrument 5: max_frame_wait_ms == 0 MUST be rejected in validate_options().
+            CHECK_REFUSED(bad_sup.start(), Code::invalid);
+        }
+
+        {
+            supervisor::SupervisorRecord srec;
+            CHECK_OK(fstore.load(srec));
+            CHECK(srec.held_processes.size() == 1);
+            CHECK(srec.held_processes[0].pid == 424242);
+            CHECK(srec.held_processes[0].generation == 4);
+            CHECK(srec.held_processes[0].tag == "adopt_tok_99887766554433221100aabbccdd");
+
+            std::string b_v1;
+            CHECK_OK(supervisor::place_package(sroot, fstore, supervisor::default_verifier(), make_pkg("s1_v1"), b_v1));
+            srec.last_good = b_v1;
+            CHECK_OK(fstore.save(srec));
+
+            // Re-load layer 3 CoreRecord directly to verify FileRecordStore::save preserved real pid/gen/tag!
+            record::CoreRecord raw_rec;
+            CHECK_OK(record::load(sroot, raw_rec));
+            CHECK(raw_rec.held_processes.size() == 1);
+            CHECK(raw_rec.held_processes[0].pid == 424242);
+            CHECK(raw_rec.held_processes[0].generation == 4);
+            CHECK(raw_rec.held_processes[0].tag == "adopt_tok_99887766554433221100aabbccdd");
+            CHECK(raw_rec.held_processes[0].kind == "pty-driver");
+
+            held::HeldSnapshot hsnap;
+            CHECK_OK(htable.load(hsnap));
+            CHECK(hsnap.next_id == 7 && hsnap.last_core_epoch == 4);
+            CHECK(hsnap.records.size() == 1 && hsnap.records[0].pid == 424242 && hsnap.records[0].token == hrec.token);
+        }
+
+        // Instrument 4: ManagerHeldHost over real held::Manager stages candidate without Code::busy and hands off at activate().
+        held::Manager hmgr;
+        CHECK_OK(hmgr.open(&htable));
+        supervisor::ManagerHeldHost mhost(hmgr);
+        supervisor::Options opts;
+        opts.max_frame_wait_ms = 25;
+        supervisor::Supervisor sup(sroot, fstore, mhost, fpeer, clk, opts);
+        CHECK_OK(sup.start());
+        const supervisor::PairId lg1 = sup.snapshot().last_good_pair;
+        // Instrument 5: start() re-entry revokes/stops previous pairs cleanly instead of leaking them!
+        CHECK_OK(sup.start());
+        const supervisor::PairId lg2 = sup.snapshot().last_good_pair;
+        CHECK(lg2 != lg1 && fpeer.live.count(lg1) == 0);
+        fpeer.pass_check(lg2, 101);
+        CHECK_OK(sup.step());
+        sup.on_frame_tick();
+        CHECK(sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(mhost.active_pair() == lg2 && hmgr.app_connected());
+        const held::Epoch ep_lg = hmgr.app_epoch();
+
+        // Beside-swap: lend_to(cand) stages cand without rotating epoch or revoking lg2!
+        std::string b_v2, b_v3, b_shun;
+        CHECK_OK(sup.place(make_pkg("s1_v2"), b_v2));
+        CHECK_OK(sup.swap(b_v2));
+        const supervisor::PairId cp2 = sup.snapshot().candidate_pair;
+        CHECK(sup.snapshot().phase == supervisor::Phase::checking);
+        CHECK(mhost.is_staged(cp2) && mhost.active_pair() == lg2 && hmgr.app_epoch() == ep_lg);
+        fpeer.pass_check(cp2, 202);
+        CHECK_OK(sup.step());
+        CHECK(sup.snapshot().phase == supervisor::Phase::ready_to_switch);
+        sup.on_frame_tick();
+        CHECK(sup.snapshot().phase == supervisor::Phase::probation);
+        CHECK(mhost.active_pair() == cp2 && hmgr.app_epoch() == ep_lg + 1);
+
+        // Instrument 5: Warm-idle last_good dies silently (!pair_alive(lg2)) before probation rollback ->
+        // MUST NOT resurrect dead lg2 into running; must cold-restart last_good cleanly!
+        fpeer.live[lg2].alive = false;
+        fpeer.push(cp2, supervisor::AppRole::server, supervisor::AppEvent::Kind::exited);
+        CHECK_OK(sup.step());
+        if (sup.snapshot().phase == supervisor::Phase::rollback_pending) sup.on_frame_tick();
+        CHECK(sup.snapshot().phase == supervisor::Phase::restarting_last_good);
+        const supervisor::PairId lg3 = sup.snapshot().last_good_pair;
+        CHECK(lg3 != lg2 && fpeer.live.count(lg3) == 1);
+        fpeer.pass_check(lg3, 303);
+        CHECK_OK(sup.step());
+        sup.on_frame_tick();
+        CHECK(sup.snapshot().phase == supervisor::Phase::running);
+        CHECK(mhost.active_pair() == lg3);
+
+        // Instrument 6: Concurrent CLI `core shun` under record.lock MUST NOT be overwritten by live Supervisor!
+        CHECK_OK(supervisor::place_package(sroot, fstore, supervisor::default_verifier(), make_pkg("s1_shun"), b_shun));
+        CHECK_OK(supervisor::place_package(sroot, fstore, supervisor::default_verifier(), make_pkg("s1_v3"), b_v3));
+        CHECK(supervisor::recovery_verb({"shun", sroot, b_shun, "operator-concurrent-shun"}, stderr, stderr) == 0);
+        CHECK_REFUSED(sup.swap(b_shun), Code::invalid);
+        CHECK(sup.is_shunned(b_shun));
+        CHECK_OK(sup.swap(b_v3));
+        supervisor::SupervisorRecord verify_shun_rec;
+        CHECK_OK(fstore.load(verify_shun_rec));
+        bool found_cli_shun = false;
+        for (const auto& se : verify_shun_rec.shun) if (se.id == b_shun) found_cli_shun = true;
+        CHECK(found_cli_shun);
+
+        // Instrument 5: Handover preserved on failed save + 1000ms promotion ENOSPC retry backoff.
+        struct CountingFaultyStore : public supervisor::RecordStore {
+            supervisor::FileRecordStore inner;
+            bool fail_next_save = false;
+            int save_attempts = 0;
+            explicit CountingFaultyStore(const std::string& r) : inner(r) {}
+            platform::Status load(supervisor::SupervisorRecord& out) override { return inner.load(out); }
+            platform::Status save(const supervisor::SupervisorRecord& rec) override {
+                ++save_attempts;
+                if (fail_next_save) { fail_next_save = false; return platform::Status{Code::os, 28, "ENOSPC"}; }
+                return inner.save(rec);
+            }
+            bool build_placed(const std::string& r, const std::string& b) const override { return inner.build_placed(r, b); }
+            platform::Status read_build_manifest(const std::string& r, const std::string& b, supervisor::SchemaVersion& o) const override { return inner.read_build_manifest(r, b, o); }
+            platform::Status read_build_manifest_info(const std::string& r, const std::string& b, supervisor::ManifestInfo& o) const override { return inner.read_build_manifest_info(r, b, o); }
+            platform::Status verify_build_placed(const std::string& r, const std::string& b, supervisor::PackageVerifier& v) const override { return inner.verify_build_placed(r, b, v); }
+        };
+        {
+            const std::string froot = fs::absolute("sup_slice1_faulty").string();
+            fs::remove_all(froot);
+            test_signer().install_trusted_keys(froot);
+            CountingFaultyStore flt(froot);
+            FakeHeldHost fh2;
+            FakePeer fp2;
+            FakeClock fc2;
+            std::string fb1, fb2;
+            CHECK_OK(supervisor::place_package(froot, flt, supervisor::default_verifier(), make_pkg("flt1"), fb1));
+            supervisor::SupervisorRecord frec;
+            frec.last_good = fb1;
+            frec.handover = {'k', 'e', 'e', 'p'};
+            CHECK_OK(flt.save(frec));
+
+            supervisor::Supervisor fsup(froot, flt, fh2, fp2, fc2);
+            CHECK_OK(fsup.start());
+            fp2.pass_check(fsup.snapshot().last_good_pair, 10);
+            CHECK_OK(fsup.step());
+            fsup.on_frame_tick();
+            CHECK(fsup.record().handover == std::vector<std::uint8_t>({'k', 'e', 'e', 'p'}));
+
+            CHECK_OK(fsup.place(make_pkg("flt2"), fb2));
+            fp2.next_handover = {'n', 'e', 'w'};
+            flt.fail_next_save = true;
+            CHECK_REFUSED(fsup.swap(fb2), Code::os);
+            CHECK(fsup.record().handover == std::vector<std::uint8_t>({'k', 'e', 'e', 'p'}));
+            CHECK_OK(fsup.swap(fb2));
+            const supervisor::PairId fcp = fsup.snapshot().candidate_pair;
+            fp2.pass_check(fcp, 20);
+            CHECK_OK(fsup.step());
+            fsup.on_frame_tick();
+            CHECK(fsup.snapshot().phase == supervisor::Phase::probation);
+
+            fc2.now += supervisor::kProbationMs + 10;
+            fp2.send_heartbeats(fcp);
+            flt.fail_next_save = true;
+            const int saves_before = flt.save_attempts;
+            CHECK_REFUSED(fsup.step(), Code::os);
+            CHECK(fsup.snapshot().phase == supervisor::Phase::probation);
+            CHECK(flt.save_attempts == saves_before + 1);
+            fc2.now += 100;
+            fp2.send_heartbeats(fcp);
+            CHECK_OK(fsup.step());
+            CHECK(flt.save_attempts == saves_before + 1);
+            fc2.now += 1000;
+            fp2.send_heartbeats(fcp);
+            CHECK_OK(fsup.step());
+            CHECK(fsup.snapshot().phase == supervisor::Phase::running);
+            CHECK(fsup.snapshot().last_good == fb2);
+        }
     }
     return check::finish("core_supervisor_test");
 }

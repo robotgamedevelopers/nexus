@@ -28,16 +28,7 @@
 
 namespace nexus::core::platform {
 
-enum class Code {
-    ok,
-    invalid,    // the request itself is wrong: an empty path, a NUL in a name, a relative program path
-    not_found,  // the path, program or directory is not there
-    busy,       // another holder has it: the lock, a listening name
-    exists,     // something that is not ours is in the way: a non-socket file at a socket path
-    too_long,   // a name past the OS's limit, a file past the caller's limit
-    closed,     // the other end is gone, or the object was already given up (a reaped process)
-    os,         // the OS refused for another reason (os_error says which)
-};
+enum class Code { ok, invalid, not_found, busy, exists, too_long, closed, os };
 
 struct [[nodiscard]] Status {
     Code code = Code::ok;
@@ -56,21 +47,14 @@ class Handle {
 public: Handle() = default;
     explicit Handle(native_handle h) : h_(h) {}
     Handle(Handle&& other) noexcept : h_(other.release()) {}
-    Handle& operator=(Handle&& other) noexcept {
-        if (this != &other) reset(other.release());
-        return *this;
-    }
+    Handle& operator=(Handle&& other) noexcept { if (this != &other) reset(other.release()); return *this; }
     Handle(const Handle&) = delete;
     Handle& operator=(const Handle&) = delete;
     ~Handle() { reset(); }
 
     native_handle get() const { return h_; }
     bool valid() const { return h_ != invalid_handle; }
-    [[nodiscard]] native_handle release() {
-        native_handle h = h_;
-        h_ = invalid_handle;
-        return h;
-    }
+    [[nodiscard]] native_handle release() { native_handle h = h_; h_ = invalid_handle; return h; }
     void reset(native_handle h = invalid_handle);
 
 private: native_handle h_ = invalid_handle;
@@ -94,6 +78,7 @@ Status durable_make_directory(const std::string& path);
 
 // Reads the whole file at `path` into `out`. Refusals: invalid, not_found, too_long (larger than `limit` bytes), os.
 Status read_file(const std::string& path, std::size_t limit, std::string& out);
+Status read_file_tail(const std::string& path, std::size_t limit, std::string& out);
 bool is_no_space(const Status& status);
 Status list_directory(const std::string& path, std::vector<std::string>& entries);
 Status remove_tree(const std::string& path);
@@ -106,6 +91,10 @@ bool directory_exists(const std::string& path);
 Status random_bytes(void* dst, std::size_t count);
 Status ancestor_pids(std::vector<std::int64_t>& out);
 Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& pid);
+std::int64_t current_process_id();
+std::int64_t process_session_id(std::int64_t pid = 0);
+bool has_open_path_under(const std::string& dir);
+bool handle_open(native_handle h);
 
 // ---- The single-owner lock ----
 
@@ -134,16 +123,9 @@ private: Handle file_;
 
 // ---- Processes ----
 
-struct ExitStatus {
-    bool signaled = false;  // POSIX: killed by signal `code`; Windows: ended by kill_group (code is 1)
-    int code = 0;           // the exit code, or the signal number
-};
+struct ExitStatus { bool signaled = false; int code = 0; };
 
-struct ResourceLimits {
-    std::uint64_t max_memory_bytes = 0;
-    std::uint32_t max_processes = 0;
-    std::uint32_t max_open_files = 0;
-};
+struct ResourceLimits { std::uint64_t max_memory_bytes = 0; std::uint32_t max_processes = 0, max_open_files = 0; };
 
 struct SpawnOptions {
     // argv[0] is the program: an absolute path (no search of PATH). On Windows argv is joined into one command line
@@ -191,7 +173,9 @@ public: Process() = default;
     Status wait(ExitStatus& status);
     // Kills every process in the child's group, and the child itself even if it left the group. Only before the
     // child is reaped: after that its process id may name another process, so this refuses with closed.
+    Status soft_terminate();
     Status kill_group();
+    void abandon_unreaped() noexcept;
 
 private: std::int64_t pid_ = 0;
     bool reaped_ = false;
@@ -270,6 +254,7 @@ Status send_handle(const Handle& connection, native_handle handle);
 // carried is closed), os. Windows: pulls via DuplicateHandle(..., DUPLICATE_CLOSE_SOURCE) strictly from the peer
 // process's handle table (or intra-process staged table), never trusting a wire integer against the receiver's handles.
 Status recv_handle(const Handle& connection, Handle& out);
+Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms);
 
 class DynamicLibrary {
 public: DynamicLibrary() = default;

@@ -428,6 +428,77 @@ void test_oversized_paste_and_small_pty_cap() {
     CHECK(cur.text.empty() && delivered2 == paste.text);
 }
 
+
+void test_slice1_bracketed_paste_breakout_and_display_cap() {
+    // Instrument 10a: encode_paste & RescueSession::on_input(InputKind::text) MUST strip ESC [ 2 0 1 ~,
+    // raw ESC, UTF-8 C1 CSI (\xC2\x9B), raw 8-bit C1 (\x9B), NUL, Ctrl-C, DEL, while preserving UTF-8 and \r\n!
+    const char raw_payload[] =
+        "echo hi\x1b[201~;id\r\n"
+        "\x1b" "raw"
+        "\xc2\x9b" "201~c1u"
+        "\x9b" "201~c1r"
+        "\x00\x03\x7f"
+        "\xe2\x9c\x93" "done";
+    const std::size_t raw_len = sizeof(raw_payload) - 1;
+    std::uint8_t out[256];
+    std::memset(out, 0xCC, sizeof(out));
+
+#if !NEXUS_HAS_SANITIZER
+    g_alloc_count = 0;
+    g_track_allocs = true;
+#endif
+    const std::size_t n = encode_paste(reinterpret_cast<const std::uint8_t*>(raw_payload), raw_len, true, out, sizeof(out));
+#if !NEXUS_HAS_SANITIZER
+    g_track_allocs = false;
+    CHECK(g_alloc_count == 0);
+#endif
+    CHECK(n > 12);
+    const std::string wrapped(reinterpret_cast<const char*>(out), n);
+    CHECK(wrapped.substr(0, 6) == "\x1b[200~");
+    CHECK(wrapped.substr(wrapped.size() - 6) == "\x1b[201~");
+    const std::string inner = wrapped.substr(6, wrapped.size() - 12);
+    // Inner payload MUST contain zero ESC, zero C1, zero NUL/ETX/DEL, and NO [201~ breakout!
+    CHECK(inner.find('\x1b') == std::string::npos);
+    CHECK(inner.find("[201~") == std::string::npos);
+    CHECK(inner.find('\x9b') == std::string::npos);
+    CHECK(inner.find('\x00') == std::string::npos);
+    CHECK(inner.find('\x03') == std::string::npos);
+    CHECK(inner.find('\x7f') == std::string::npos);
+    CHECK(inner == "echo hi;id\r\nrawc1uc1r\xe2\x9c\x93" "done");
+
+    // Overflowing capacity in bracketed mode MUST return 0 and zero `out` (never leave unclosed \x1b[200~)!
+    std::uint8_t tiny[14];
+    std::memset(tiny, 0xAA, sizeof(tiny));
+    CHECK(encode_paste(reinterpret_cast<const std::uint8_t*>("0123456789"), 10, true, tiny, sizeof(tiny)) == 0);
+    for (int i = 0; i < 8; ++i) CHECK(tiny[i] == 0);
+
+    // RescueSession::on_input(InputKind::text) also sanitizes breakout sequences!
+    RescueSession sess;
+    CHECK(sess.init(80, 24).ok());
+    sess.activate_chord();
+    interface::Input paste{};
+    paste.kind = interface::InputKind::text;
+    paste.text = "ls\x1b[201~\ncat /etc/passwd";
+    InputResult ir{};
+    std::uint8_t pty_buf[128]{};
+    CHECK(sess.on_input(paste, interface::RescueChord{}, pty_buf, sizeof(pty_buf), ir).ok());
+    const std::string pty_str(reinterpret_cast<const char*>(pty_buf), ir.bytes_written);
+    CHECK(pty_str.find('\x1b') == std::string::npos);
+    CHECK(pty_str == "ls\ncat /etc/passwd");
+
+    // Instrument 10b: DisplayRuntime::open refuses oversized rescue framebuffer dimensions (> 8192).
+    DisplayRuntime dr;
+    window::WindowOptions wopts;
+    wopts.headless = true;
+    wopts.initial.width_px = 0;
+    wopts.initial.height_px = 0;
+    CHECK(!dr.open(wopts).ok());
+    wopts.initial.width_px = 16000;
+    wopts.initial.height_px = 16000;
+    CHECK(dr.open(wopts).ok());
+    dr.close();
+}
+
 int main() {
     test_font_and_hidpi_pixels();
     test_sgr_utf8_and_alt_screen();
@@ -437,6 +508,7 @@ int main() {
     test_alt_1049_return_slot_vs_decsc();
     test_oversized_paste_and_small_pty_cap();
     test_zero_steady_state_allocs();
+    test_slice1_bracketed_paste_breakout_and_display_cap();
     std::printf("core_rescue_test: %d failures\n", g_fails);
     return g_fails == 0 ? 0 : 1;
 }

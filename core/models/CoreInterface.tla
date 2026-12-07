@@ -19,7 +19,7 @@ EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS CoreMajor, CoreMinor, MaxFrame, AppMajors, AppMinMinors, MaxWire, Mode
 
-ASSUME Mode \in {"interface", "badmajor", "badminor", "prehello", "duphello", "rescueleak", "badframe"}
+ASSUME Mode \in {"interface", "badmajor", "badminor", "prehello", "duphello", "rescueleak", "badframe", "badhandle"}
 
 VARIABLES
     phase,             \* "awaiting_hello", "accepted", "ready", "refused", "closed"
@@ -146,9 +146,14 @@ RecvFrame ==
                 /\ UNCHANGED <<peerMajor, peerMinMinor, peerSide, helloCount,
                                rescueDelivered, preHelloDelivered, badFrameDelivered>>
           ELSE IF ~handleOk \/ ~sideOk THEN
-             /\ phase' = "refused"
-             /\ UNCHANGED <<peerMajor, peerMinMinor, peerSide, helloCount,
-                            rescueDelivered, preHelloDelivered, badFrameDelivered>>
+             IF ~handleOk /\ sideOk /\ Mode = "badhandle" THEN
+                /\ badFrameDelivered' = TRUE
+                /\ UNCHANGED <<phase, peerMajor, peerMinMinor, peerSide, helloCount,
+                               rescueDelivered, preHelloDelivered>>
+             ELSE
+                /\ phase' = "refused"
+                /\ UNCHANGED <<peerMajor, peerMinMinor, peerSide, helloCount,
+                               rescueDelivered, preHelloDelivered, badFrameDelivered>>
           ELSE
              /\ phase' = IF f.kind = "ready" THEN "ready" ELSE phase
              /\ UNCHANGED <<peerMajor, peerMinMinor, peerSide, helloCount,

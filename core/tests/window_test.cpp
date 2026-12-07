@@ -781,6 +781,43 @@ void test_inset_only_present_failure_retries_without_duplicate_resize() {
     CHECK(!p.pop_input(msg, tgt, tog));
 }
 
+
+void test_slice1_surface_bounds_and_last_frame_preservation() {
+    phase("test_slice1_surface_bounds_and_last_frame_preservation");
+    for (int mode = 0; mode < 2; ++mode) {
+        win::Presenter p;
+        win::WindowOptions opts;
+        opts.headless = (mode == 0);
+        opts.initial = {16, 16, 1.0f, {}, true};
+        CHECK_OK(p.open(opts));
+        CHECK_OK(p.activate_initial(1));
+
+        const auto px_good = solid_rgba(16, 16, 0x33u, 0x88u, 0xCCu, 0xFFu);
+        CHECK_OK(p.submit_surface(1, {1, 16, 16, 1.0f, native_kind_for_os(), 64, win::PixelFormat::rgba8}, px_good.data()));
+        iface::FrameTick tick{};
+        CHECK_OK(p.tick_frame(tick));
+        CHECK(p.snapshot().presented_frame == 1);
+
+        // Oversized dimensions, 32-bit overflow dimensions, under-strided, and stride-overflow uploads MUST fail closed
+        // BEFORE mutating or releasing the last presented frame!
+        CHECK_REFUSED(p.submit_surface(1, {2, 20000, 16, 1.0f, native_kind_for_os(), 80000, win::PixelFormat::rgba8}, px_good.data()),
+                      platform::Code::invalid);
+        CHECK_REFUSED(p.submit_surface(1, {3, 65536, 65536, 1.0f, iface::SurfaceKind::shm, 262144, win::PixelFormat::rgba8}, px_good.data()),
+                      platform::Code::invalid);
+        CHECK_REFUSED(p.submit_surface(1, {4, 16, 16, 1.0f, native_kind_for_os(), 60, win::PixelFormat::rgba8}, px_good.data()),
+                      platform::Code::invalid);
+        CHECK_REFUSED(p.submit_surface(1, {5, 16, 16, 1.0f, iface::SurfaceKind::shm, 0x7FFFFFF0u, win::PixelFormat::rgba8}, px_good.data()),
+                      platform::Code::too_long);
+
+        CHECK_OK(p.tick_frame(tick));
+        CHECK(p.snapshot().presented_frame == 1);
+        std::uint32_t rw = 0, rh = 0;
+        std::vector<std::uint8_t> rb;
+        CHECK_OK(p.readback_presented(rw, rh, rb));
+        CHECK(rw == 16 && rh == 16 && rb == px_good);
+    }
+}
+
 int main() {
     test_geometry_and_refusals();
     test_surface_ring_and_pixel_readback();
@@ -791,5 +828,6 @@ int main() {
     test_safe_area_insets_in_tick_frame();
     test_inset_only_present_failure_retries_without_duplicate_resize();
     test_zero_alloc_10000_frames_240hz();
+    test_slice1_surface_bounds_and_last_frame_preservation();
     return check::finish("window");
 }

@@ -53,7 +53,7 @@ target_compile_options(core_chaos_network_test PRIVATE ${core_warnings})
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_chaos_network_test)
 add_test(NAME core_chaos_network_test COMMAND core_chaos_network_test --quick
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_chaos_network_test)
-set_tests_properties(core_chaos_network_test PROPERTIES LABELS functional TIMEOUT 90)
+set_tests_properties(core_chaos_network_test PROPERTIES LABELS functional TIMEOUT 90 RUN_SERIAL TRUE)
 # The full-duplex, interface, concurrent AEAD, and loopback tests use threads.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
@@ -92,7 +92,7 @@ if(NOT IOS)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/packaging_cutover_test)
     add_test(NAME packaging_cutover_test COMMAND packaging_cutover_test
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/packaging_cutover_test)
-    set_tests_properties(packaging_cutover_test PROPERTIES LABELS functional TIMEOUT 90)
+    set_tests_properties(packaging_cutover_test PROPERTIES LABELS functional TIMEOUT 90 RUN_SERIAL TRUE)
 endif()
 
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_probe_test)

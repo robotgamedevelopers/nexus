@@ -12,35 +12,23 @@ namespace {
 
 constexpr std::uint32_t kDefaultFg = 0xE6EDF3u, kDefaultBg = 0x0D1117u;
 constexpr std::uint32_t kBanFg0 = 0xFFF5F5u, kBanBg0 = 0x6E1B24u, kBanFg1 = 0xFFE3B8u, kBanBg1 = 0x3D151Au;
-constexpr std::uint32_t kAnsi16[16] = {
-    0x1C2128u, 0xF47067u, 0x57AB5Au, 0xC69026u, 0x539BF5u, 0xB083F0u, 0x39C5CFu, 0xACBAC7u,
-    0x636E7Bu, 0xFF938Au, 0x6BC46Du, 0xE3B341u, 0x6CB6FFu, 0xDCBDFEu, 0x56D4DDu, 0xFFFFFFu,
-};
+constexpr std::uint32_t kAnsi16[16] = {0x1C2128u, 0xF47067u, 0x57AB5Au, 0xC69026u, 0x539BF5u, 0xB083F0u, 0x39C5CFu, 0xACBAC7u, 0x636E7Bu, 0xFF938Au, 0x6BC46Du, 0xE3B341u, 0x6CB6FFu, 0xDCBDFEu, 0x56D4DDu, 0xFFFFFFu};
 struct KeySymEntry { std::uint32_t sym; KeyCode code; };
 constexpr KeySymEntry kKeySyms[] = {
-    {10, KeyCode::enter}, {13, KeyCode::enter}, {0xFF0Du, KeyCode::enter}, {9, KeyCode::tab}, {0xFF09u, KeyCode::tab},
-    {8, KeyCode::backspace}, {127, KeyCode::backspace}, {0xFF08u, KeyCode::backspace}, {27, KeyCode::escape}, {0xFF1Bu, KeyCode::escape},
-    {0xFF51u, KeyCode::left}, {0xFF52u, KeyCode::up}, {0xFF53u, KeyCode::right}, {0xFF54u, KeyCode::down},
-    {0xFF50u, KeyCode::home}, {0xFF57u, KeyCode::end}, {0xFF55u, KeyCode::page_up}, {0xFF56u, KeyCode::page_down},
-    {0xFF63u, KeyCode::ins}, {0xFFFFu, KeyCode::del}, {0xFFBEu, KeyCode::f1}, {0xFFBFu, KeyCode::f2},
-    {0xFFC0u, KeyCode::f3}, {0xFFC1u, KeyCode::f4}, {0xFFC2u, KeyCode::f5}, {0xFFC3u, KeyCode::f6},
-    {0xFFC4u, KeyCode::f7}, {0xFFC5u, KeyCode::f8}, {0xFFC6u, KeyCode::f9}, {0xFFC7u, KeyCode::f10}, {0xFFC8u, KeyCode::f11}, {0xFFC9u, KeyCode::f12},
-};
+    {10, KeyCode::enter}, {13, KeyCode::enter}, {0xFF0Du, KeyCode::enter}, {9, KeyCode::tab}, {0xFF09u, KeyCode::tab}, {8, KeyCode::backspace}, {127, KeyCode::backspace}, {0xFF08u, KeyCode::backspace},
+    {27, KeyCode::escape}, {0xFF1Bu, KeyCode::escape}, {0xFF51u, KeyCode::left}, {0xFF52u, KeyCode::up}, {0xFF53u, KeyCode::right}, {0xFF54u, KeyCode::down}, {0xFF50u, KeyCode::home}, {0xFF57u, KeyCode::end},
+    {0xFF55u, KeyCode::page_up}, {0xFF56u, KeyCode::page_down}, {0xFF63u, KeyCode::ins}, {0xFFFFu, KeyCode::del}, {0xFFBEu, KeyCode::f1}, {0xFFBFu, KeyCode::f2}, {0xFFC0u, KeyCode::f3}, {0xFFC1u, KeyCode::f4},
+    {0xFFC2u, KeyCode::f5}, {0xFFC3u, KeyCode::f6}, {0xFFC4u, KeyCode::f7}, {0xFFC5u, KeyCode::f8}, {0xFFC6u, KeyCode::f9}, {0xFFC7u, KeyCode::f10}, {0xFFC8u, KeyCode::f11}, {0xFFC9u, KeyCode::f12}};
 struct KeySeqEntry { KeyCode code; char kind; char letter; const char* num; };
 constexpr KeySeqEntry kKeySeqs[] = {
-    {KeyCode::up, 'L', 'A', nullptr}, {KeyCode::down, 'L', 'B', nullptr}, {KeyCode::right, 'L', 'C', nullptr}, {KeyCode::left, 'L', 'D', nullptr},
-    {KeyCode::home, 'L', 'H', nullptr}, {KeyCode::end, 'L', 'F', nullptr}, {KeyCode::f1, 'L', 'P', nullptr}, {KeyCode::f2, 'L', 'Q', nullptr},
-    {KeyCode::f3, 'L', 'R', nullptr}, {KeyCode::f4, 'L', 'S', nullptr}, {KeyCode::ins, '~', 0, "2"}, {KeyCode::del, '~', 0, "3"},
-    {KeyCode::page_up, '~', 0, "5"}, {KeyCode::page_down, '~', 0, "6"}, {KeyCode::f5, '~', 0, "15"}, {KeyCode::f6, '~', 0, "17"},
-    {KeyCode::f7, '~', 0, "18"}, {KeyCode::f8, '~', 0, "19"}, {KeyCode::f9, '~', 0, "20"}, {KeyCode::f10, '~', 0, "21"},
-    {KeyCode::f11, '~', 0, "23"}, {KeyCode::f12, '~', 0, "24"},
-};
+    {KeyCode::up, 'L', 'A', nullptr}, {KeyCode::down, 'L', 'B', nullptr}, {KeyCode::right, 'L', 'C', nullptr}, {KeyCode::left, 'L', 'D', nullptr}, {KeyCode::home, 'L', 'H', nullptr}, {KeyCode::end, 'L', 'F', nullptr},
+    {KeyCode::f1, 'L', 'P', nullptr}, {KeyCode::f2, 'L', 'Q', nullptr}, {KeyCode::f3, 'L', 'R', nullptr}, {KeyCode::f4, 'L', 'S', nullptr}, {KeyCode::ins, '~', 0, "2"}, {KeyCode::del, '~', 0, "3"},
+    {KeyCode::page_up, '~', 0, "5"}, {KeyCode::page_down, '~', 0, "6"}, {KeyCode::f5, '~', 0, "15"}, {KeyCode::f6, '~', 0, "17"}, {KeyCode::f7, '~', 0, "18"}, {KeyCode::f8, '~', 0, "19"},
+    {KeyCode::f9, '~', 0, "20"}, {KeyCode::f10, '~', 0, "21"}, {KeyCode::f11, '~', 0, "23"}, {KeyCode::f12, '~', 0, "24"}};
 
 void copy_cstr(char* dst, std::size_t cap, const char* src) noexcept {
     if (cap == 0) return;
-    std::size_t n = src ? std::min(std::strlen(src), cap - 1) : 0;
-    if (n > 0) std::memcpy(dst, src, n);
-    dst[n] = '\0';
+    std::size_t n = src ? std::min(std::strlen(src), cap - 1) : 0; if (n > 0) std::memcpy(dst, src, n); dst[n] = '\0';
 }
 
 const char* phase_label(nexus::core::supervisor::Phase p) noexcept {
@@ -211,12 +199,48 @@ std::size_t encode_key(const KeyEvent& ev, std::uint8_t* out, std::size_t out_ca
     return finish();
 }
 
+namespace {
+std::size_t sanitize_paste_slice(const std::uint8_t* src, std::size_t len, std::uint8_t* dst, std::size_t cap, std::size_t& consumed) noexcept {
+    consumed = 0; std::size_t w = 0; int u8_rem = 0;
+    while (consumed < len) {
+        const std::size_t rem = len - consumed;
+        const std::uint8_t b = src[consumed];
+        if (b == 0x1Bu) {
+            if (rem >= 6 && std::memcmp(src + consumed, "\x1b[201~", 6) == 0) { consumed += 6; u8_rem = 0; continue; }
+            ++consumed; u8_rem = 0; continue;
+        }
+        if (u8_rem == 0 && b == 0xC2u && rem >= 2 && src[consumed + 1] >= 0x80u && src[consumed + 1] <= 0x9Fu) {
+            if (src[consumed + 1] == 0x9Bu && rem >= 6 && std::memcmp(src + consumed + 2, "201~", 4) == 0) { consumed += 6; continue; }
+            consumed += 2; continue;
+        }
+        if (u8_rem == 0 && b == 0x9Bu) {
+            if (rem >= 5 && std::memcmp(src + consumed + 1, "201~", 4) == 0) { consumed += 5; continue; }
+            ++consumed; continue;
+        }
+        if (u8_rem > 0) u8_rem = ((b & 0xC0u) == 0x80u) ? (u8_rem - 1) : 0;
+        else if (b >= 0x80u) {
+            if (b >= 0xC2u && b <= 0xDFu) u8_rem = 1; else if (b >= 0xE0u && b <= 0xEFu) u8_rem = 2;
+            else if (b >= 0xF0u && b <= 0xF4u) u8_rem = 3; else if (b < 0xA0u) { ++consumed; continue; }
+        }
+        if ((b < 0x20u && b != '\t' && b != '\n' && b != '\r') || b == 0x7Fu) { ++consumed; u8_rem = 0; continue; }
+        if (w >= cap) break;
+        dst[w++] = b; ++consumed;
+    }
+    return w;
+}
+}  // namespace
+
 std::size_t encode_paste(const std::uint8_t* data, std::size_t len, bool bracketed, std::uint8_t* out, std::size_t out_cap) noexcept {
     if (!out || out_cap == 0 || (!data && len > 0)) return 0;
-    std::size_t pos = 0;
-    if ((bracketed && !append_bytes(out, out_cap, pos, "\x1b[200~", 6)) ||
-        (len > 0 && !append_bytes(out, out_cap, pos, data, len)) ||
-        (bracketed && !append_bytes(out, out_cap, pos, "\x1b[201~", 6))) return 0;
+    const std::size_t wrap = bracketed ? 6u : 0u;
+    if (out_cap < wrap * 2u) return 0;
+    std::size_t pos = 0, consumed = 0;
+    if (bracketed && !append_bytes(out, out_cap, pos, "\x1b[200~", 6)) return 0;
+    if (len > 0) {
+        pos += sanitize_paste_slice(data, len, out + pos, out_cap - pos - wrap, consumed);
+        if (consumed < len) { std::memset(out, 0, pos); return 0; }
+    }
+    if (bracketed && !append_bytes(out, out_cap, pos, "\x1b[201~", 6)) { std::memset(out, 0, pos); return 0; }
     return pos;
 }
 
@@ -289,10 +313,11 @@ Status RescueSession::on_input(const nexus::core::interface::Input& input, const
         std::size_t rem = input.text.size() - text_offset;
         if (rem == 0) { result.consumed = true; return {}; }
         if (!pty_out || pty_cap == 0) return {pty_out ? Code::too_long : Code::invalid, 0, "pty capacity insufficient"};
-        std::size_t chunk = std::min(rem, pty_cap);
-        std::memcpy(pty_out, input.text.data() + text_offset, chunk);
-        result.bytes_written = result.text_consumed = chunk; result.consumed = (chunk == rem);
-        emit("RouteInput"); return {};
+        std::size_t used = 0;
+        result.bytes_written = sanitize_paste_slice(reinterpret_cast<const std::uint8_t*>(input.text.data() + text_offset), rem, pty_out, pty_cap, used);
+        result.text_consumed = used; result.consumed = (used == rem);
+        if (result.bytes_written > 0) emit("RouteInput");
+        return {};
     }
     case K::scroll: result.consumed = true; if (std::int32_t d = static_cast<std::int32_t>(input.dy); d != 0) scroll_view(d); return {};
     case K::key_up: case K::pointer_down: case K::pointer_up: case K::pointer_move: case K::pointer_cancel: case K::resize: case K::focus:
@@ -320,14 +345,17 @@ Status RescueSession::render(const RenderTarget& target) const noexcept { return
 
 platform::Status DisplayRuntime::open(const window::WindowOptions& opts, std::uint32_t restart_budget, std::unique_ptr<window::BackendHost> host) {
     close();
+    constexpr std::uint32_t kMaxRescueDimPx = 8192u;
+    if (opts.rescue_width_px == 0 || opts.rescue_height_px == 0 || opts.rescue_width_px > kMaxRescueDimPx || opts.rescue_height_px > kMaxRescueDimPx)
+        return {Code::invalid, 0, "rescue framebuffer dimensions out of bounds"};
     if (auto s = host ? presenter_.open_with_host(opts, std::move(host)) : presenter_.open(opts); !s.ok()) return s;
     rescue_w_ = opts.rescue_width_px; rescue_h_ = opts.rescue_height_px; restart_budget_ = restart_budget; chord_ = opts.interface_rescue;
     scale_ = static_cast<std::uint8_t>(std::max(1.0f, std::min(4.0f, opts.initial.scale)));
     FrameLayout ly = compute_layout(rescue_w_, rescue_h_, scale_);
-    if (Status rs = session_.init(std::max<std::uint16_t>(1, ly.total_cols), std::max<std::uint16_t>(1, ly.pty_rows)); !rs.ok()) {
-        presenter_.close(); return {rs.code, rs.os_error, rs.what};
-    }
-    rescue_rgba_.assign(static_cast<std::size_t>(rescue_w_) * rescue_h_ * 4u, 0); return {};
+    if (Status rs = session_.init(std::max<std::uint16_t>(1, ly.total_cols), std::max<std::uint16_t>(1, ly.pty_rows)); !rs.ok()) { presenter_.close(); return {rs.code, rs.os_error, rs.what}; }
+    const std::uint64_t need = static_cast<std::uint64_t>(rescue_w_) * rescue_h_ * 4ull;
+    try { rescue_rgba_.assign(static_cast<std::size_t>(need), 0); } catch (...) { presenter_.close(); return {Code::os, 0, "rescue framebuffer alloc failed"}; }
+    return {};
 }
 void DisplayRuntime::close() noexcept { presenter_.close(); rescue_rgba_.clear(); }
 platform::Status DisplayRuntime::step_frame(supervisor::Supervisor& sup, interface::FrameTick& out_tick) {

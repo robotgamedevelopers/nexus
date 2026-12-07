@@ -542,6 +542,178 @@ void test_real_udp_loopback_roam() {
     CHECK(received == "sock1-sock2");
 }
 
+class TransientDropPort final : public link::DatagramTransport {
+public:
+    SimNetwork& net;
+    bool client = false;
+    bool drop_busy = false;
+    bool v4_only = true;
+    TransientDropPort(SimNetwork& n, bool c) : net(n), client(c) {}
+    bool can_send_to(const link::Endpoint& to) const override {
+        if (!to.valid()) return false;
+        if (v4_only && to.host.find(':') != std::string::npos) return false;
+        return true;
+    }
+    link::Status send(const link::Endpoint& to, const std::uint8_t* data, std::size_t size) override {
+        if (!can_send_to(to)) return link::Status{link::Code::invalid, 0, "family mismatch"};
+        if (drop_busy) return link::Status{link::Code::busy, 101, "ENETUNREACH transient"};
+        RelayPacket p{client ? net.client_ep : net.server_ep, to, std::vector<std::uint8_t>(data, data + size)};
+        if (client) {
+            net.to_server.push_back(p);
+            if (net.captured_c2s.size() < 64) net.captured_c2s.push_back(p);
+        } else {
+            net.to_client.push_back(std::move(p));
+        }
+        return link::Status{};
+    }
+    link::Status receive(link::Endpoint& from, std::vector<std::uint8_t>& out, bool& got) override {
+        if (drop_busy) { got = false; return link::Status{link::Code::busy, 101, "ENETUNREACH transient"}; }
+        auto& q = client ? net.to_client : net.to_server;
+        if (q.empty()) { got = false; return link::Status{}; }
+        from = q.front().src;
+        out = std::move(q.front().data);
+        q.pop_front();
+        got = true;
+        return link::Status{};
+    }
+};
+
+void test_slice1_aurora_hardening() {
+    // Instrument 8d: bootstrap resolve_host fails closed if ssh -G omits kexalgorithms or ciphers!
+    {
+        TestClock clk;
+        MockRunner mock;
+        link::BootstrapOptions opts;
+        opts.target = "glenn@127.0.0.1";
+        std::string host_out;
+        mock.responses = {{0, "hostname 127.0.0.1\n"}};
+        CHECK(link::resolve_host(opts, clk, mock, host_out).code == link::Code::protocol);
+        mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256\n"}};
+        CHECK(link::resolve_host(opts, clk, mock, host_out).code == link::Code::protocol);
+        mock.responses = {{0, "hostname 127.0.0.1\nciphers aes256-gcm@openssh.com\n"}};
+        CHECK(link::resolve_host(opts, clk, mock, host_out).code == link::Code::protocol);
+    }
+
+    // Instrument 8c: codec LoadMeasure rejects huge/malicious length headers noexcept without unbounded std::bad_alloc!
+    {
+        std::vector<std::uint8_t> malicious_diff(64, 0xFF);
+        link::WireDiff wdiff;
+        CHECK(link::decode_diff(malicious_diff.data(), malicious_diff.size(), wdiff).code == link::Code::protocol);
+        std::vector<std::uint8_t> malicious_inst(64, 0xFF);
+        malicious_inst[0] = 1; malicious_inst[1] = 0; malicious_inst[2] = 0; malicious_inst[3] = 0;
+        link::WireInstruction winst;
+        CHECK(link::decode_instruction(malicious_inst.data(), malicious_inst.size(), winst).code == link::Code::protocol);
+    }
+
+    // Instrument 7b & 8a: Real UdpSocket can_send_to family check + MSG_TRUNC oversized datagram drop!
+    {
+        link::UdpSocket rx_sock, tx_sock;
+        CHECK_LINK_OK(rx_sock.open_bound("127.0.0.1", 0));
+        CHECK_LINK_OK(tx_sock.open_client(false));
+        const link::Endpoint dst{"127.0.0.1", rx_sock.local_port()};
+        CHECK(rx_sock.can_send_to(dst));
+        CHECK(!rx_sock.can_send_to(link::Endpoint{"::1", rx_sock.local_port()}));
+
+        std::vector<std::uint8_t> huge_pkt(5000, 0xAB);
+        (void)tx_sock.send(dst, huge_pkt.data(), huge_pkt.size());
+        const std::string ok_msg = "small-ok-pkt";
+        CHECK_LINK_OK(tx_sock.send(dst, reinterpret_cast<const std::uint8_t*>(ok_msg.data()), ok_msg.size()));
+
+        bool got = false;
+        link::Endpoint from;
+        std::vector<std::uint8_t> pkt;
+        for (int i = 0; i < 50 && !got; ++i) {
+            CHECK_LINK_OK(rx_sock.receive(from, pkt, got));
+            if (!got) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(got);
+        CHECK(std::string(pkt.begin(), pkt.end()) == ok_msg);
+    }
+
+    // Instrument 7a, 8a, 8b: Transient ENETUNREACH roam survival + family-mismatch roam rejection + one-sided boot_epoch restart!
+    {
+        TestClock clk;
+        SimNetwork net;
+        TransientDropPort c_port(net, true), s_port(net, false);
+        std::vector<std::uint8_t> key(32, 0x42);
+        link::Aes256OcbCipher c1_cip, s_cip;
+        CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c1_cip));
+        CHECK_LINK_OK(link::Aes256OcbCipher::create(key, s_cip));
+        RecordingObserver s_obs;
+
+        link::SessionOptions c_opt;
+        c_opt.role = link::Role::client;
+        c_opt.peer = net.server_ep;
+        c_opt.outage_threshold_ms = 1000;
+        c_opt.boot_epoch = link::Session::mint_boot_epoch();
+
+        link::SessionOptions s_opt = c_opt;
+        s_opt.role = link::Role::server;
+        s_opt.peer = link::Endpoint{};
+        s_opt.boot_epoch = link::Session::mint_boot_epoch();
+        s_opt.observer = &s_obs;
+
+        link::Session client1(c_opt, c1_cip, c_port, clk), server(s_opt, s_cip, s_port, clk);
+        link::ChannelId ch1 = 0;
+        CHECK_LINK_OK(client1.open_channel("main", ch1));
+        CHECK_LINK_OK(client1.write_channel(ch1, "leg1", 4));
+        pump(client1, server, clk, 10);
+        std::string got1;
+        CHECK_LINK_OK(server.read_channel_string(ch1, 1024, got1));
+        CHECK(got1 == "leg1");
+        CHECK(!net.captured_c2s.empty());
+        const RelayPacket old_c1_pkt = net.captured_c2s.front();
+
+        // 7a) Transient network drop (ENETUNREACH / Code::busy) must enter outage without failing Session::tick()!
+        c_port.drop_busy = true;
+        s_port.drop_busy = true;
+        CHECK_LINK_OK(client1.write_channel(ch1, "-roam", 5));
+        for (int i = 0; i < 25; ++i) {
+            CHECK_LINK_OK(client1.tick());
+            CHECK_LINK_OK(server.tick());
+            clk.advance(100);
+        }
+        CHECK(client1.in_outage());
+        c_port.drop_busy = false;
+        s_port.drop_busy = false;
+
+        // 8a) Spoofed/incompatible IPv6 source endpoint on IPv4-only server socket MUST NOT commit server.peer()!
+        net.client_ep = link::Endpoint{"::1", 59999};
+        CHECK_LINK_OK(client1.tick());
+        CHECK_LINK_OK(server.tick());
+        CHECK((server.peer() == link::Endpoint{"10.0.0.10", 41000}));
+
+        // Compatible IPv4 roam heals outage and delivers "-roam"!
+        net.client_ep = link::Endpoint{"10.0.0.77", 42000};
+        pump(client1, server, clk, 10);
+        CHECK(!client1.in_outage());
+        CHECK(server.peer() == net.client_ep);
+        CHECK_LINK_OK(server.read_channel_string(ch1, 1024, got1));
+        CHECK(got1 == "-roam");
+
+        // 8b) One-sided client restart with fresh mint_boot_epoch() MUST NOT wedge replay window or SSP state num!
+        link::Aes256OcbCipher c2_cip;
+        CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c2_cip));
+        link::SessionOptions c2_opt = c_opt;
+        c2_opt.boot_epoch = link::Session::mint_boot_epoch();
+        CHECK(c2_opt.boot_epoch > c_opt.boot_epoch);
+        link::Session client2(c2_opt, c2_cip, c_port, clk);
+        link::ChannelId ch2 = 0;
+        CHECK_LINK_OK(client2.open_channel("restarted", ch2));
+        CHECK_LINK_OK(client2.write_channel(ch2, "fresh-epoch", 11));
+        pump(client2, server, clk, 10);
+        std::string got2;
+        CHECK_LINK_OK(server.read_channel_string(ch2, 1024, got2));
+        CHECK(got2 == "fresh-epoch");
+
+        // Replaying old client1 packet MUST still be rejected as a replay!
+        s_obs.events.clear();
+        net.to_server.push_back(old_c1_pkt);
+        CHECK_LINK_OK(server.tick());
+        CHECK(s_obs.has(link::Step::replay_drop));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -568,6 +740,7 @@ int main(int argc, char** argv) {
     test_codec_and_fragment_assembly();
     test_session_aes256_ocb_roam_outage_and_security();
     test_real_udp_loopback_roam();
+    test_slice1_aurora_hardening();
 
     return check::finish("link");
 }

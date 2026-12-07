@@ -41,15 +41,6 @@ supervisor::AppEvent mk_ev(supervisor::PairId pair, supervisor::AppRole role, su
 
 bool path_exists(const std::string& p) { std::string b; auto s = platform::read_file(p, 0, b); return s.ok() || s.code == platform::Code::too_long; }
 
-class DaemonHeldHost final : public supervisor::HeldHost {
-public: explicit DaemonHeldHost(held::Manager& mgr) : mgr_(mgr) {}
-    std::vector<std::string> list_held() const override { return {}; }
-    platform::Status lend_to(supervisor::PairId) override { return {}; }
-    platform::Status activate(supervisor::PairId) override { held::Epoch ep = 0; return mgr_.begin_app(ep); }
-    void revoke(supervisor::PairId) override {}
-private: held::Manager& mgr_;
-};
-
 class DaemonAppPeer final : public supervisor::AppPeer {
 public: DaemonAppPeer(std::string root, window::Presenter& presenter) : root_(std::move(root)), presenter_(presenter) {}
     ~DaemonAppPeer() override { for (auto& kv : live_) stop_children(kv.second); }
@@ -210,12 +201,16 @@ int run_daemon(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--once") == 0) once = true;
         else { std::fprintf(stderr, "nexus core run: unknown option '%s'\n", argv[i]); return 2; }
     }
+    if (auto s = platform::durable_make_directory(root); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
+    platform::Lock sup_lock;
+    if (auto s = platform::Lock::try_acquire(root + "/supervisor.lock", sup_lock); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
     supervisor::FileRecordStore store(root);
     if (auto s = store.init_survival(); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
-    held::Manager held_mgr; if (auto s = held_mgr.open(); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
+    supervisor::RecordHeldTable held_table(root);
+    held::Manager held_mgr; if (auto s = held_mgr.open(&held_table); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
     rescue::DisplayRuntime runtime; window::WindowOptions wopts{}; wopts.headless = headless; wopts.rescue_width_px = 640; wopts.rescue_height_px = 400;
     if (auto s = runtime.open(wopts, 3); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
-    DaemonHeldHost held_host(held_mgr); DaemonAppPeer peer(root, runtime.presenter());
+    supervisor::ManagerHeldHost held_host(held_mgr); DaemonAppPeer peer(root, runtime.presenter());
     supervisor::Options sopts{}; sopts.headless = headless;
     supervisor::Supervisor sup(root, store, held_host, peer, boot::system_clock(), sopts);
     if (auto s = sup.start(); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
