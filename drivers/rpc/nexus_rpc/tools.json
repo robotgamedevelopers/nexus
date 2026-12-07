@@ -98,6 +98,14 @@
           "type": "string",
           "description": "For run: the shell command on the machine"
         },
+        "vaultJob": {
+          "type": "string",
+          "description": "For a private run: the operator-installed job in your active account. Supply secret and omit command. Only its exit status is recorded."
+        },
+        "secret": {
+          "type": "string",
+          "description": "For a private run: the exact vault variable name authorized for this job on the selected fleet member."
+        },
         "job": {
           "type": "string",
           "description": "For wait: the job id a run returned"
