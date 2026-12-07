@@ -2149,7 +2149,7 @@ def main():
     # the harness's own off too.
     parser.add_argument("--no-memory", action="store_true")
     # ais.json's "max_subagents" (src/server/home.h addMaxSubagents): how many sub-agents the AI runs at once, handed
-    # to the harness by its own setting (subagent_limit); 32 from a server that gives none.
+    # to the harness by its own setting (subagent_limit); 1024 from a server that gives none.
     from .subagent_limit import DEFAULT as SUBAGENTS_DEFAULT, parse as parse_subagents
     parser.add_argument("--max-subagents", type=parse_subagents, default=SUBAGENTS_DEFAULT)
     # ais.json's "admin": no sandbox at all (docs/accounts.md "admin"); never with a limit or a grant.

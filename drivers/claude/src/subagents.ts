@@ -1,12 +1,12 @@
-// How many sub-agents an AI runs at once, handed to Claude (Glenn, 2026-12-05: "I would like you to do this, when you
-// run claude inside nexus. Also, for all other AIs. They should each have 32 max (this should be configurable).").
-// The server gives the driver --max-subagents <n> (ais.json max_subagents, 32 unless it says; docs/accounts.md "How
+// How many sub-agents an AI runs at once, handed to Claude (owner, 2026-12-06: "Please increase all AIs so they can
+// have up to 1024 child agents per-session. OK?").
+// The server gives the driver --max-subagents <n> (ais.json max_subagents, 1024 unless it says; docs/accounts.md "How
 // many sub-agents an AI runs"); Claude takes it as CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS in its environment (read from
 // Claude 2.1.337, whose own default is 20). The cases, the same for every harness, are
 // tests/driver/subagent_limit_cases.json (test/unit/subagent-limit-cases.test.ts). Pure.
 
 /** The sub-agents an AI runs at once when the server gives no --max-subagents (an older server), and the most. */
-export const kDefaultMaxSubagents = 32;
+export const kDefaultMaxSubagents = 1024;
 export const kMostMaxSubagents = 1024;
 
 /** Claude's own setting for it. */

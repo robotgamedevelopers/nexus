@@ -152,7 +152,7 @@ class Health(unittest.TestCase):
         turn.query_bus = query_bus
         text = asyncio.run(turn.health())["content"][0]["text"]
         self.assertIn("Bus: not answering", text)
-        self.assertIn("Sub-agents: 1 running; at most 32 at once.", text)
+        self.assertIn("Sub-agents: 1 running; at most 1024 at once.", text)
 
     def test_health_is_listed_and_approved(self):
         from nexus_rpc import codex_account, project_tools

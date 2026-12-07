@@ -508,16 +508,17 @@ class Protocol(unittest.TestCase):
             self.assertFalse(memory.exists())
 
     def test_the_sub_agent_limit_reaches_each_harness(self):
-        # ais.json's max_subagents (Glenn, 2026-12-05: "They should each have 32 max (this should be configurable)."):
-        # the server's --max-subagents reaches every harness by its own setting, as tests/driver/subagent_limit_cases.json
-        # says, read from what the harness was started with (fake_harness: its command line and its environment); 32
-        # with no flag; nothing for Antigravity, which has no setting. Out of range is refused before any harness runs.
-        cases = json.loads((HERE.parents[1] / "tests/driver/subagent_limit_cases.json").read_text())["cases"]
+        # ais.json's max_subagents: the server's --max-subagents reaches every harness by its own setting, as
+        # tests/driver/subagent_limit_cases.json says, read from what the harness was started with (fake_harness: its
+        # command line and its environment); 1024 with no flag (clamped to 64 total slots on Muse); nothing for
+        # Antigravity, which has no setting. Out of range is refused before any harness runs.
+        corpus = json.loads((HERE.parents[1] / "tests/driver/subagent_limit_cases.json").read_text())
+        default, cases = corpus["default"], corpus["cases"]
         for case in cases:
             if case["harness"] not in HARNESSES:
                 continue
             for args in ((["--max-subagents", str(case["max_subagents"])],) +
-                         (((),) if case["max_subagents"] == 32 else ())):
+                         (((),) if case["max_subagents"] == default else ())):
                 with self.subTest(case=case["name"], args=args), self.driver(case["harness"], *args) as (p, account):
                     self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
                     said = json.loads((account / "subagent-limit.json").read_text())
