@@ -1474,7 +1474,7 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
     // The sender's text between the marks of its envelope, so that nothing in it reads as the person's (bus_envelope.h);
     // its header says when it was sent, which is not when the recipient takes it in (sync/bus_peer.h busSentLine).
     const std::string prompt = busPrompt(BusEnvelope{"Nexus message from " + sender + " (id " + id + ")\n" +
-                                                         busSentLine(goalClock_()),
+                                                         busSentLine(goalClock_()) + "\nReply address: nexus-" + sender + "-" + std::to_string(from),
                                                      sender, replyTo, subject, body, {}, {}});
     if (tabs.empty()) tabs.push_back(target);
     for (const SessionId tab : tabs)
