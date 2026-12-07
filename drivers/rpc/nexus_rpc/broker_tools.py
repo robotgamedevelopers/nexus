@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 if sys.platform == "darwin":
     import fcntl
 
-from . import bus_tool, registry_tool
+from . import bus_tool, registry_tool, tool_helper
 from .git_grant import log
 
 GITHUB = "nexus_github"
@@ -725,7 +725,10 @@ def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
     options = SSH_OPTIONS
     if action in ("run", "wait"):
         verb, job, seconds, command = job_call(arguments)
-        return ["/usr/bin/ssh", *options, "--", host, job_command(verb, job, seconds, command)], None
+        private = "secret" in arguments
+        if private:
+            options = [*options, "-T", "-oStrictHostKeyChecking=yes", "-oLogLevel=ERROR", "-oControlPath=none"]
+        return ["/usr/bin/ssh", *options, "--", host, job_command(verb, job, seconds, command, private=private)], None
     remote = arguments.get("remote")
     if not isinstance(remote, str) or not remote or remote.startswith("-") or "\n" in remote:
         raise ValueError("Give remote, the path on the machine (and path, the file in your work directory or tmp).")
@@ -768,14 +771,22 @@ run)
   done
   printf '%s\n' "$4" > "$d/command"
   : > "$d/out"
-  if command -v setsid >/dev/null 2>&1; then s=setsid
-  elif command -v perl >/dev/null 2>&1; then s="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)||exit(127)"
-  else s=; fi
-  set -m 2>/dev/null
-  $s nohup /bin/sh -c '"$1" -c "$2" > "$3/out" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"' \
-    nexus-job "${SHELL:-/bin/sh}" "$4" "$d" > /dev/null 2>&1 < /dev/null &
-  echo $! > "$d/pid"
-  set +m 2>/dev/null
+  if [ -n "${5-}" ]; then
+    /usr/bin/python3 -I -c "$5" "$d" 2>/dev/null || {
+      echo 125 > "$d/exit"
+      echo "nexus-job-refused $2 private process could not start"
+      exit 0
+    }
+  else
+    if command -v setsid >/dev/null 2>&1; then s=setsid
+    elif command -v perl >/dev/null 2>&1; then s="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)||exit(127)"
+    else s=; fi
+    set -m 2>/dev/null
+    $s nohup /bin/sh -c '"$1" -c "$2" > "$3/out" 2>&1 < /dev/null; echo $? > "$3/exit.tmp"; mv -f "$3/exit.tmp" "$3/exit"' \
+      nexus-job "${SHELL:-/bin/sh}" "$4" "$d" > /dev/null 2>&1 < /dev/null &
+    echo $! > "$d/pid"
+    set +m 2>/dev/null
+  fi
   echo "nexus-job-started $2"
   ;;
 *)
@@ -796,6 +807,35 @@ done
 echo "nexus-job-exit $2 $(cat "$d/exit") $(wc -c < "$d/out")"
 tail -c 131072 "$d/out"
 """
+# Read the complete private frame before detaching. Only the configured executable
+# receives the environment value. Both output streams are closed to job capture.
+PRIVATE_PROCESS = r"""import json, os, resource, subprocess, sys
+from pathlib import Path
+directory = Path(sys.argv[1])
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+frame = sys.stdin.buffer.read(524289)
+if not frame.endswith(b"\n") or len(frame) > 524288:
+    sys.exit(125)
+request = json.loads(frame)
+argv, name, value = request["Argv"], request["Name"], request["Value"]
+pid = os.fork()
+if pid:
+    (directory / "pid").write_text(str(pid))
+    sys.exit(0)
+status = 125
+try:
+    os.setsid()
+    with open(os.devnull, "r+b", buffering=0) as null:
+        for fd in (0, 1, 2):
+            os.dup2(null.fileno(), fd)
+    code = subprocess.run(argv, env={**os.environ, name: value}).returncode
+    status = code if code >= 0 else 128 - code
+finally:
+    (directory / "exit.tmp").write_text(str(status))
+    os.replace(directory / "exit.tmp", directory / "exit")
+    os._exit(0)
+"""
+
 JOB = re.compile(r"[0-9a-f]{16}")
 # The AI's own timeoutSeconds (roadmap t-fh-own-timeout): any length, no ceiling (Glenn, 2026-12-05); tools.json's
 # timeoutArg says the default, for a run or wait, and for the commands whose call stops them (a gh command, a copy). A
@@ -837,11 +877,11 @@ def job_call(arguments):
     return "run", job, seconds, command
 
 
-def job_command(verb, job, seconds, command=None):
+def job_command(verb, job, seconds, command=None, *, private=False):
     """The remote command line for a job's run or wait: JOB_SCRIPT with its arguments, for the login shell ssh starts."""
     # The script counts in sh arithmetic: a wait past FOREVER (about 68 years) is the same as none.
     words = ["sh", "-c", JOB_SCRIPT, "nexus-job", verb, job, str(served.deadline(seconds)),
-             *([command] if verb == "run" else [])]
+             *([command] if verb == "run" else []), *([PRIVATE_PROCESS] if private else [])]
     return " ".join(shlex.quote(w) for w in words)
 
 
@@ -888,10 +928,10 @@ def job_reply(host, job, seconds, code, output, truncated=False):
         f"exit {exit_code}"
 
 
-async def run(argv, cwd, timeout=600):
+async def run(argv, cwd, timeout=600, *, stdin=asyncio.subprocess.DEVNULL):
     """Run argv: (exit code, the first LIMIT bytes of its output, whether more came). On `timeout` the process group is
     ended and the exit code is None."""
-    proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
+    proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdin=stdin,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                                 start_new_session=True,
                                                 env={**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1",
@@ -914,6 +954,35 @@ async def run(argv, cwd, timeout=600):
             pass
         await proc.wait()
     return (None if timed_out else proc.returncode), bytes(output), truncated
+
+
+async def run_private(argv, cwd, timeout, registry, ai, arguments, runner):
+    # The driver receives only the two endpoints. Plaintext goes directly from
+    # the vault helper into SSH stdin. Neither endpoint is a log or an artifact.
+    if not registry or len(registry) < 2 or Path(registry[1]).parent.name != ai:
+        raise ValueError("The active vault does not belong to this AI.")
+    helper, slot = registry[:2]
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        proc = await asyncio.create_subprocess_exec(
+            helper, "fleet-job", slot, ai, arguments["host"], arguments["command"], arguments["secret"],
+            str(writer.fileno()), pass_fds=(writer.fileno(),), env=tool_helper.helper_env(),
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True)
+        writer.close()
+        try:
+            result = await runner(argv, cwd, timeout=timeout, stdin=reader)
+            reader.close()
+            if await asyncio.wait_for(proc.wait(), JOB_SLACK):
+                raise ValueError("Fleet job refused: check the active vault, named job grant, host and secret.")
+            return result
+        finally:
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
 
 
 async def ssh_checked(arguments, home, cwd, registry, tmp=()):
@@ -1022,6 +1091,15 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
         # 2026-12-02: localPath and remotePath for path and remote got a bare refusal).
         log(ai, name, "-", "-", "refused")
         return refused(f"{name} takes {', '.join(SCHEMAS[name]['properties'])}; not {', '.join(unknown)}.")
+    private = name == SSH and ("secret" in arguments or "vaultJob" in arguments)
+    if private:
+        secret, record = arguments.get("secret"), arguments.get("vaultJob")
+        if (arguments.get("action") != "run" or "command" in arguments or not isinstance(secret, str)
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", secret) or not isinstance(record, str)
+                or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}", record)):
+            log(ai, name, "-", "-", "refused")
+            return refused("For a private run give the secret name and installed vaultJob, with no command.")
+        arguments = {**arguments, "command": record}
     raw_command = arguments.get("command")
     if name == SSH and arguments.get("action") == "run":
         arguments = {**arguments, "job": job()}
@@ -1046,7 +1124,9 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
                 return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
             if name == SSH and command in ("run", "wait"):
                 _, job_id, seconds, _ = job_call(arguments)
-                outcome, preempted = await _run_preemptable(runner(argv, cwd, timeout=seconds + JOB_SLACK), preempt)
+                execution = (run_private(argv, cwd, seconds + JOB_SLACK, registry, ai, arguments, runner) if private
+                             else runner(argv, cwd, timeout=seconds + JOB_SLACK))
+                outcome, preempted = await _run_preemptable(execution, preempt)
                 if preempted:
                     msg = f"{INTERRUPTED_TEXT}\n(remote nexus_ssh job {job_id} on {target} continues running in the background)"
                     result = {"content": [{"type": "text", "text": msg}], "isError": False}
@@ -1061,6 +1141,8 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
                 if meta_out is not None and command == "wait":
                     meta_out["job_completed"] = completed
                 result, said = job_reply(target, job_id, seconds, code, output, truncated)
+                if private:
+                    result["content"][0]["text"] += f"\nFleet job {job_id} on {target}."
                 log(ai, name, target, command, said)
                 await _record_ssh_ledger(ledger, ssh_jobs, command, target, job_id, raw_command, result, completed)
                 return result

@@ -1,9 +1,60 @@
 """Exercise the packaged vault using disposable slots and generated keys."""
+import asyncio
+import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "drivers/rpc"))
+from nexus_rpc import broker_tools
+
+def check_fleet(exe, root, job, value):
+    # Exercise the same broker, vault binary and remote script as production.
+    # The transport runs the receiving shell in a disposable fleet home.
+    fleet = root / "fleet-home"
+    fleet.mkdir()
+    digest = hashlib.sha256(value).hexdigest()
+    program = ("import hashlib,os,sys; v=os.environb[b'SHARED']; "
+               "os.write(1,v); os.write(2,v); "
+               "sys.exit(0 if hashlib.sha256(v).hexdigest()==sys.argv[1] else 90)")
+    job.write_text(json.dumps({"host": "bench", "keys": ["SHARED"], "argv": [sys.executable, "-c", program, digest]}))
+    calls = []
+    async def transport(argv, cwd, timeout, **kwargs):
+        calls.append(argv)
+        assert value not in os.fsencode(str(argv))
+        assert argv[0] == "/usr/bin/ssh" and argv[-2] == "bench"
+        with mock.patch.dict(os.environ, {"HOME": str(fleet)}):
+            return await broker_tools.run(["/bin/sh", "-c", argv[-1]], cwd, timeout, **kwargs)
+
+    def invoke(ai="fixture", slot="first", **fields):
+        binding = (str(exe), str(root / "vault" / ai / slot), str(root))
+        args = {"action": "run", "host": "bench", "secret": "SHARED", "vaultJob": "check", **fields}
+        with mock.patch.object(broker_tools, "fleet_machines", return_value=[("bench", "")]), \
+                mock.patch.object(broker_tools, "this_machine", return_value=False):
+            result = asyncio.run(broker_tools.call("nexus_ssh", args, ai=ai, home=str(root), registry=binding,
+                                                   runner=transport))
+        assert value not in os.fsencode(str(result))
+        return result
+
+    result = invoke(timeoutSeconds=10)
+    assert not result["isError"] and result["content"][0]["text"].startswith("Exit 0\n"), result
+    assert invoke(slot="second")["isError"]
+    assert invoke(ai="different")["isError"]
+    assert invoke(secret="UNLISTED")["isError"]
+    assert invoke(account="second")["isError"]
+    assert invoke(command="printenv")["isError"]
+    count = len(calls)
+    assert invoke(host="off-fleet")["isError"] and len(calls) == count
+    for record in (fleet / ".nexus-jobs").rglob("*"):
+        if record.is_file():
+            assert value not in record.read_bytes()
+            if record.name == "out":
+                assert not record.read_bytes()
+
 
 def check(bin_dir):
     exe = bin_dir / "nexus-secrets"
@@ -63,6 +114,8 @@ def check(bin_dir):
         job.touch(mode=0o600)
         job.write_text(json.dumps({"argv":["/bin/sh","-c","test \"$SHARED\" = \"one synthetic fixture\" && echo \"$SHARED\""],"keys":["SHARED"]}))
         assert mcp("exec", name="check") == b"Done."
+        check_fleet(exe, root, job, b"one synthetic fixture")
+        mcp("exec", False, name="check")  # a fleet record cannot execute locally
         acl.write_text("different secrets.exec.check\n")
         mcp("exec", False, name="check")
         popup("../first", "names", ok=False)

@@ -38,44 +38,56 @@ type vaultRequest struct {
 // A model chooses an operator-installed job by name. Only the owner chooses its
 // binary, arguments and environment keys. The child inherits no provider login.
 type vaultJob struct {
+	Host string // empty for a local job
 	Argv []string
 	Keys []string
 }
 
-func runJob(t tool, root, ai, account, name string) error {
+func readJob(root, ai, account, name string) (vaultJob, error) {
+	var job vaultJob
 	if !slotName.MatchString(name) {
-		return errors.New("invalid job name")
+		return vaultJob{}, errors.New("invalid job name")
 	}
 	if !capabilities.Granted(root, ai, "secrets.exec."+name) {
-		return capabilities.Refusal(root, ai, "secrets.exec."+name)
+		return vaultJob{}, capabilities.Refusal(root, ai, "secrets.exec."+name)
 	}
 	dir := root
 	for _, component := range []string{"vault-jobs", ai, account} {
 		dir = filepath.Join(dir, component)
 		info, err := os.Lstat(dir)
 		if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-			return errors.New("invalid job directory")
+			return vaultJob{}, errors.New("invalid job directory")
 		}
 	}
 	file := filepath.Join(dir, name+".json")
 	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return errors.New("job unavailable")
+		return vaultJob{}, errors.New("job unavailable")
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Nlink != 1 || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return errors.New("invalid job file")
+		return vaultJob{}, errors.New("invalid job file")
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, 16*1024+1))
-	var job vaultJob
 	if err != nil || len(raw) > 16*1024 || json.Unmarshal(raw, &job) != nil || len(job.Argv) == 0 || !filepath.IsAbs(job.Argv[0]) || len(job.Keys) == 0 {
-		return errors.New("invalid job")
+		return vaultJob{}, errors.New("invalid job")
 	}
 	for _, key := range job.Keys {
 		if !envName.MatchString(key) {
-			return errors.New("invalid job key")
+			return vaultJob{}, errors.New("invalid job key")
 		}
+	}
+	return job, nil
+}
+
+func runJob(t tool, root, ai, account, name string) error {
+	job, err := readJob(root, ai, account, name)
+	if err != nil {
+		return err
+	}
+	if job.Host != "" {
+		return errors.New("a fleet job runs through nexus_ssh")
 	}
 	lookup := t.lookPath
 	t.lookPath = func(s string) (string, error) {
