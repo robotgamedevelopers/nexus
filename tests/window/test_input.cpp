@@ -8582,7 +8582,9 @@ std::vector<PrColor> scannerAt(float decay, unsigned agents, double phase, bool 
 // ui_style scanner_decay_seconds is what the window draws (scanner_glow.h): with the head at the last lamp, the first,
 // which the head left 0.73 s before, glows with the shipped decay, brighter with a slower one, and is dark with none;
 // the head's lamp is the same whatever the decay. Plant: the render path not reading the setting.
-// Knight Rider strip never exceeds 1/2 row width and draws the grey +N pill to the right when clipped.
+// Knight Rider strip grows up to 2/3rds row width matching AI reply text, draws the grey +N pill inside that same
+// two-thirds cap when clipped, and steps right-aligned person bubbles onto the lines above once the strip passes half
+// width so nothing ever overlaps the lamps.
 // Sealed growing text before a slash-command answer stays above the notice, and later growing text renders below it.
 void midTurnNoticeOrdersBelowDisplayedGrowingText() {
     Harness h;
@@ -8607,7 +8609,7 @@ void midTurnNoticeOrdersBelowDisplayedGrowingText() {
     }
 }
 
-void scannerHalfWidthAndGreyOverflowPill() {
+void scannerTwoThirdsAndGreyOverflowPill() {
     {
         Harness h;
         h.extent = h.view.extent = {1200, 900};
@@ -8615,6 +8617,7 @@ void scannerHalfWidthAndGreyOverflowPill() {
         h.view.cursor = [](std::size_t) { return CursorState::Working; };
         h.view.activeAgents = [](std::size_t) { return 4u; };
         for (int i = 0; i < 3; ++i) h.frame();
+        CHECK(std::abs(h.look.ui.scanner_share_percent - 100.0f / 1.5f) < 0.001f);
         const PrLayoutNode row = h.entries().back();
         int count = 0;
         for (auto n = prLayoutNodeFirstChild(h.tree, row); n != kPrLayoutNodeNone;
@@ -8629,6 +8632,7 @@ void scannerHalfWidthAndGreyOverflowPill() {
         h.view.cursor = [](std::size_t) { return CursorState::Working; };
         h.view.activeAgents = [](std::size_t) { return 40u; };
         for (int i = 0; i < 3; ++i) h.frame();
+        const PrRect aiBox = h.bounds(prLayoutNodeFirstChild(h.tree, h.entries().front()));
         const PrLayoutNode row = h.entries().back();
         std::vector<PrLayoutNode> children;
         for (auto n = prLayoutNodeFirstChild(h.tree, row); n != kPrLayoutNodeNone;
@@ -8641,10 +8645,51 @@ void scannerHalfWidthAndGreyOverflowPill() {
         const PrRect firstBox = h.bounds(children.front());
         const PrRect lastLamp = h.bounds(children[children.size() - 2]);
         const PrRect pillBox = h.bounds(pill);
+        CHECK(near(firstBox.left, aiBox.left));
         CHECK(pillBox.left >= lastLamp.right);
-        const PrRect colBox = h.bounds(h.view.conversation);
-        const float maxAllowed = (colBox.right - colBox.left) * h.look.ui.scanner_share_percent / 100.0f;
-        CHECK((pillBox.right - firstBox.left) <= maxAllowed + 1.5f);
+        // Fits inside the AI reply's 2/3rds right edge, and draws more lamps than a 50% cap on the same window.
+        CHECK(pillBox.right <= aiBox.right + 1.5f);
+        Harness half;
+        half.extent = half.view.extent = {520, 900};
+        half.view.windowApp.surface.ui.scanner_share_percent = 50;
+        half.model.append(0, Entry{EntryKind::AI, "Hello."});
+        half.view.cursor = [](std::size_t) { return CursorState::Working; };
+        half.view.activeAgents = [](std::size_t) { return 40u; };
+        for (int i = 0; i < 3; ++i) half.frame();
+        unsigned halfChildren = 0;
+        for (auto n = prLayoutNodeFirstChild(half.tree, half.entries().back()); n != kPrLayoutNodeNone;
+             n = prLayoutNodeNextSibling(half.tree, n)) ++halfChildren;
+        CHECK(children.size() > halfChildren);
+    }
+    // Person bubbles share the scanner's row while <= 50%, and step cleanly onto the lines above once the strip
+    // grows past 50% (into the 50%..66.67% band), both for sent transcript messages and held/queued bubbles.
+    for (const bool held : {false, true}) {
+        Harness h;
+        h.extent = h.view.extent = {900, 900};
+        h.model.append(0, Entry{EntryKind::Person, "A right-aligned human message long enough to approach half width on desktop."});
+        if (held) {
+            h.model.set_draft(0, "Queued follow-up while wide fleet runs.");
+            h.model.hold_draft(0);
+        }
+        h.view.cursor = [](std::size_t) { return CursorState::Working; };
+        h.view.activeAgents = [](std::size_t) { return 40u; };
+        for (int i = 0; i < 3; ++i) h.frame();
+        const PrLayoutNode strip = prLayoutNodeLastChild(h.tree, h.view.conversation);
+        CHECK(strip != kPrLayoutNodeNone);
+        if (strip == kPrLayoutNodeNone) continue;
+        PrRect bar{1e9f, 1e9f, -1e9f, -1e9f};
+        for (auto n = prLayoutNodeFirstChild(h.tree, strip); n != kPrLayoutNodeNone; n = prLayoutNodeNextSibling(h.tree, n)) {
+            const PrRect b = h.bounds(n);
+            bar = {std::min(bar.left, b.left), std::min(bar.top, b.top), std::max(bar.right, b.right), std::max(bar.bottom, b.bottom)};
+        }
+        const PrLayoutNode sentText = h.findTextStarting(h.window(), "A right-aligned human message");
+        CHECK(sentText != kPrLayoutNodeNone);
+        if (sentText != kPrLayoutNodeNone) CHECK(h.bounds(sentText).bottom <= bar.top + 0.5f);
+        if (held) {
+            const PrLayoutNode heldText = h.findTextStarting(h.window(), "Queued follow-up");
+            CHECK(heldText != kPrLayoutNodeNone);
+            if (heldText != kPrLayoutNodeNone) CHECK(h.bounds(heldText).bottom <= bar.top + 0.5f);
+        }
     }
 }
 
@@ -13978,6 +14023,7 @@ const InputCase kInputCases[] = {
     {"dragsStayInTheirZone", [] { dragsStayInTheirZone(); }},
     {"slashRestartRestartsTheWindowOnly", [] { slashRestartRestartsTheWindowOnly(); }},
     {"helpIsASheet", [] { helpIsASheet(); }},
+    {"scannerTwoThirdsAndGreyOverflowPill", [] { scannerTwoThirdsAndGreyOverflowPill(); }},
 };
 constexpr std::size_t kInputCaseCount = sizeof(kInputCases) / sizeof(kInputCases[0]);
 
@@ -14134,8 +14180,8 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && std::string(argv[1]) == "--scanner") {
         midTurnNoticeOrdersBelowDisplayedGrowingText();
-    scannerHalfWidthAndGreyOverflowPill();
-    scannerDecaySettingIsDrawn();
+        scannerTwoThirdsAndGreyOverflowPill();
+        scannerDecaySettingIsDrawn();
         scannerPipsComeAndGoWhole();
         scannerCountThatComesAndGoesDrawsNothing();
         scannerAwayKeepsTheHold();

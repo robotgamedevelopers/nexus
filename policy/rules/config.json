@@ -463,7 +463,7 @@
     "pending_dash_gap": 2,
     "scanner_dim_gain": 0.09,
     "scanner_spread": 0.55,
-    "scanner_share_percent": 50,
+    "scanner_share_percent": 66.666667,
     "table_corner_radius": 8,
     "table_highlight_radius": 6,
     "table_highlight_padding": 6,

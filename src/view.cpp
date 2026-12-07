@@ -5789,8 +5789,9 @@ struct Builder {
             const float above = caretInset(look.prompt, look.prompt.caretOffsetY, k());
             const float below = caretInset(look.prompt, -look.prompt.caretOffsetY, k());
             const float panelPadding = view.conversation == column ? look.ui.bubble_padding_y * k() : 0;
-            // Restrict the Knight Rider strip to at most scanner_share_percent (1/2) of the row width; whenever lamps
-            // must be clipped, reserve room for the little grey +N popup to the right inside that same width cap.
+            // Restrict the Knight Rider strip to at most scanner_share_percent (2/3, matching AI reply text) of the row
+            // width; whenever lamps must be clipped, reserve room for the little grey +N popup to the right inside that
+            // same width cap.
             const float cellWidth = look.prompt.segmentSize(1).x;
             const float room = view.extent.x * look.prompt.width / 100 - panelInset -
                 (view.conversation == column ? look.ui.bubble_padding_x * k() : 0);
@@ -5811,19 +5812,21 @@ struct Builder {
             };
             const float cellPx = cellWidth * k();
             const float gapPx = look.transcriptStyle.scannerGap * k();
-            ScannerFit fit = scannerFit(scanner.count, room, cellPx, gapPx, look.ui.scanner_share_percent);
-            if (fit.clipped && scanner.count > fit.lamps) {
+            ScannerFit fit = scannerFit(scanner.count, room, cellPx, gapPx, look.ui.scanner_share_percent, 0.0f,
+                look.ui.person_bubble_max_percent);
+            if (busy && fit.clipped && scanner.count > fit.lamps) {
                 for (int pass = 0; pass < 2; ++pass) {
                     const unsigned over = scanner.count > fit.lamps ? scanner.count - fit.lamps : 0;
                     const ScannerFit next = scannerFit(scanner.count, room, cellPx, gapPx,
-                        look.ui.scanner_share_percent, measureBadge(over));
-                    if (next.lamps == fit.lamps) break;
+                        look.ui.scanner_share_percent, measureBadge(over), look.ui.person_bubble_max_percent);
+                    const bool same = next.lamps == fit.lamps && next.above == fit.above;
                     fit = next;
+                    if (same) break;
                 }
             }
             const unsigned lamps = fit.lamps;
-            // Pending and sent bubbles share the scanner's row. Its absolute box leaves the
-            // transcript height alone, and the bubble's stacking order keeps text in front.
+            // Pending and sent bubbles share the scanner's row while the strip fits beside person_bubble_max_percent;
+            // past that (fit.above), the person's bubbles go first on the lines above so nothing overlaps the strip.
             const bool pending = sending || !tab.queue.empty() || !tab.held.empty();
             // The strip's row is reserved (Glenn, 2026-12-05: "Nothing should go under or over it, for AI text, bubbles
             // or notifications"): it leaves the flow to share its line only with the person's bubbles on the right, so
@@ -5832,7 +5835,7 @@ struct Builder {
             // side, and the strip takes its own line under it, as it does under an AI reply.
             const bool lastIsPerson = !tab.transcript.empty() && tab.transcript.back().kind == EntryKind::Person &&
                 !afterTranscript;
-            const bool ownLine = pending && afterTranscript;
+            const bool ownLine = (pending && afterTranscript) || (fit.above && (pending || lastIsPerson));
             if (ownLine) {
                 personBubbles();
                 bubblesDrawn = true;

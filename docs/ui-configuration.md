@@ -212,7 +212,7 @@ are numeric. Cursor hue is degrees; lightness/chroma are OKLCH components. `ui_s
 with positive body size/line pitches and safe percentage/zoom limits. Scroll values are positive and at most 10000;
 `coast_decay_per_ms` must be below 1. `scanner_decay_seconds` is the working scanner's afterglow: every lamp its head
 lights keeps that light and lets it die away, to 1/e in that many seconds (0 leaves no trail, at most 3;
-`src/scanner_glow.h`). The strip draws one lamp per agent at work up to `scanner_share_percent` (1 to 100, 50) of the row width, sharing its line with the person's bubbles on the right; whenever more agents are at work than fit inside that share, it clips the lamps to stay within `scanner_share_percent` and draws the clipped `+N` count in a grey pill to the right (`scannerFit`). Each lit lamp is an incandescent lamp: its middle burns toward white, `scanner_core` (0 to 1) at the head, and
+`src/scanner_glow.h`). The strip draws one lamp per agent at work up to `scanner_share_percent` (1 to 100, `66.666667`, two thirds matching `transcript_style.reply_width`) of the row width; whenever more agents are at work than fit inside that share, it clips the lamps to stay within `scanner_share_percent` and draws the clipped `+N` count in a grey pill to the right (`scannerFit`). While the strip fits in the space beside `person_bubble_max_percent` (half the row on desktop) it shares its line with the person's bubbles on the right, and past that the person's bubbles stand on the lines above it. Each lit lamp is an incandescent lamp: its middle burns toward white, `scanner_core` (0 to 1) at the head, and
 its brightness and its white fall faster than its light (the square and the cube), so a lamp the head leaves cools as a
 bulb does into its dark housing (an unlit lamp, at `scanner_dim_gain`). Each lamp glows in its own colour, a halo and a
 soft bloom about `scanner_glow_radius` points out at `scanner_glow_strength` (0 to 1) of the square of its light: the
@@ -303,7 +303,7 @@ canonical, and `docs/policy.md` documents the existing style groups.
 | `pending_dash_gap` | `2` |
 | `scanner_dim_gain` | `0.09` |
 | `scanner_spread` | `0.55` |
-| `scanner_share_percent` | `50` |
+| `scanner_share_percent` | `66.666667` |
 | `table_corner_radius` | `8` (a Markdown table's outer corners) |
 | `table_highlight_radius` / `table_highlight_padding` | `6` / `6` (a highlighted table cell's chip, `==...==`: its corners and its padding at each end; its fill is the busy cursor's bright end, `cursor_busy_bright_*`) |
 | `scanner_decay_seconds` | `0.35` |
