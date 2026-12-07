@@ -1586,3 +1586,8 @@ customization may change anything here (R209, R018).
 - Date: 2026-12-06. Source: live Glenn repro (`v1.0.38`, `drivers/rpc/nexus_rpc/driver.py`, `backends.py`, `models/TurnStop.tla`, `app/drivers/`).
 - Words: "Yes please do this now."
 - Rule: On Antigravity (`QUEUES`), sending a concurrent `session/prompt` while an earlier `session/prompt` (either the turn's initial prompt `P0` or an earlier steer `S1`) is actively generating its foreground model/tool turn cancels the in-flight prompt, runs the later steer out of order, and strands or drops the earlier message. The driver tracks foreground model/tool generation vs idle background-subagent wait and serializes steer `session/prompt` calls strictly FIFO one at a time—never sending the next `session/prompt` until the currently open prompt has either returned `{}` or finished its foreground step and parked waiting on background sub-agents.
+
+### R251 — Antigravity sub-agent conversationId tracking across kill, list, and send_message
+
+- Date: 2026-12-06. Source: live (`v1.0.39` `c78cd691`, `drivers/rpc/nexus_rpc/backends.py`, `models/RpcChildAgents.tla`, `app/drivers/adapters.cpp`, `app/drivers/models/AppDrivers.tla`).
+- Rule: `AntigravityAgents` binds each completed `invoke_subagent` call's returned `conversationId` (falling back to `toolCallId` when absent) to `rawInput.Role` (never `Prompt`), removes killed `conversationIds` on `manage_subagents(Action="kill", ConversationIds=[...])` (in addition to clearing all on `Action="kill_all"`), reconciles live active vs idle sub-agents on `manage_subagents(Action="list")`, and re-activates idle workers on completed `send_message(Recipient=...)` so killed 1-card sub-agents never accumulate on the Knight Rider strip.

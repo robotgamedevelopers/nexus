@@ -1298,8 +1298,9 @@ nexus paths cite v1.0.35 (`git show v1.0.35:<path>`, ac4191e3).
 - 2.9, 3.13, 5.2, 6.2, 6.4, 6.10, 10.15 (R245/R246 Knight Rider `<= 2/3` (`66.666667%`) width matching AI text + grey `+N` `CaptionBubble` overflow pill + `> 50%` person-bubble non-overlap): `policy/rules/config.json`, `src/view.cpp`, `docs/ui-spec/06-knight-rider-bar.md`, `game/views/ui_dsl.star`, `game/sprint/dashboard.star`
 - 0.2.4, 4.3.9, 6.3 (R247 immediate `"Out of credits"` clearance & blue Knight Rider recovery on live `Text`/`Tool`/`ChildAgents` turn progress): `src/server/supervisor.cpp`, `models/OutOfCredits.tla`, `tests/server/credits_walk.cpp`, `drivers/rpc/nexus_rpc/backends.py`
 
-## R248–R250 revisions (v1.0.38 & v2 adoption)
+## R248–R251 revisions (v1.0.38–v1.0.39 & v2 adoption)
 
 - 5.3, 5.4, 5.7, 7.3, 7.16 (R248 prompt caret & selection suppressed under menus/popups): `src/view.cpp`, `tests/window/test_popups.cpp`, `app/window/`, `game/views/`
-- 4.3.1 (R249 silent empty-output Antigravity turns & whitespace-only reply filtering): `drivers/rpc/nexus_rpc/backends.py`, `driver.py`, `src/server/supervisor.cpp`, `app/drivers/`, `app/broker/`
+- 4.3.1 (R249 silent empty-output Antigravity turns & whitespace-only reply filtering): `drivers/rpc/nexus_rpc/backends.py`, `driver.py`, `src/server/supervisor.cpp`, `app/drivers/`, `app/window/`
 - 5.8 (R250 FIFO Antigravity `session/prompt` steer serialization): `drivers/rpc/nexus_rpc/driver.py`, `backends.py`, `models/TurnStop.tla`, `app/drivers/`
+- 6.4 (R251 Antigravity sub-agent `conversationId`, `Action="kill"`, `Action="list"`, and `send_message` tracking): `drivers/rpc/nexus_rpc/backends.py`, `models/RpcChildAgents.tla`, `app/drivers/adapters.{h,cpp}`, `app/drivers/models/AppDrivers.tla`
