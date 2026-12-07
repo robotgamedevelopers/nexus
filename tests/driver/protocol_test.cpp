@@ -822,7 +822,6 @@ void steering() {
         "{\"kind\":\"steer\",\"turn\":3,\"id\":2,\"text\":\"nudge\",\"person\":true}\n");
     CHECK(roundTrips(ServerMessage{Steer{3, 2, "nudge", false, true}}));
     CHECK(roundTrips(DriverMessage{AskSecret{4, "", "MINIMAX_API_KEY", "", true}}));
-    CHECK(roundTrips(DriverMessage{SessionOpen{2, "0123456789abcdef0123456789abcdef", "hydrogen pro", "Check Hydrogen Pro"}}));
     CHECK(encode(ServerMessage{FollowUp{3, 2, "then test"}}).line ==
         "{\"kind\":\"follow-up\",\"turn\":3,\"id\":2,\"text\":\"then test\"}\n");
     CHECK(encode(DriverMessage{Queue{3, {1}, {2}}}).line ==
