@@ -1824,7 +1824,29 @@ bool Drivers::adopt(const std::vector<SwapSession>& sessions, std::string* why, 
             showOpen(id, it->second);
             continue;
         }
+        const sync::StoredSession* stored = store_.find(id);
         const ResolvedDriver r = resolve(id);
+        const bool isDropped = std::any_of(dropped.begin(), dropped.end(),
+                                           [id](const Dropped& d) { return d.id == id; });
+        const bool outInBook = !isDropped && options_.wall && stored != nullptr && !stored->info.account.empty() &&
+            creditsBook_.until(stored->info.account, options_.wall() / 1000) != 0;
+        if (outInBook && r.problem.empty() && listed(id) && stored->driver.openTurn == 0) {
+            unresolved_.erase(id);
+            Output out;
+            const Millis adoptNow = options_.clock();
+            auto [ins, ok] = slots_.emplace(
+                id, Slot(Supervisor(config(id, r), stored->driver, adoptNow, &out, stored->queue)));
+            (void)ok;
+            if (ins->second.sup.credits().out && ins->second.sup.credits().resetAt != 0 &&
+                !ins->second.sup.credits().account.empty()) {
+                ins->second.booked = ins->second.sup.credits().account;
+            }
+            if (!run(id, std::move(out), adoptNow, false)) {
+                *why = "the store failed while session " + std::to_string(id) + "'s credits state was adopted";
+                return false;
+            }
+            continue;
+        }
         if (r.problem.empty()) {
             unresolved_.erase(id);
         } else {

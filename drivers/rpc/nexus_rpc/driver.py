@@ -1537,7 +1537,10 @@ class Turn:
             if park:
                 rpc.events.clear()
                 if getattr(self, "agents", None) is not None:
-                    self.agents = type(self.agents)(self.sid)
+                    if hasattr(self.agents, "park"):
+                        self.agents.park()
+                    else:
+                        self.agents = type(self.agents)(self.sid)
             elif not keep:
                 self.host = None
                 self.resources = None

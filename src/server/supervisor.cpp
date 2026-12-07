@@ -289,6 +289,19 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     if (s.creditsShown.out && s.creditsShown.account.empty()) s.creditsShown.account = sup.config_.account;
     if (s.creditsReported != 0 && s.creditsAccount.empty()) s.creditsAccount = sup.config_.account;
     sup.credits_.restore(s.creditsShown, s.creditsReported, std::move(s.creditsAccount));
+    // An idle session whose snapshot carried no Out of credits (for example when another session on the same account
+    // wrote the credits book, or only the hub's usage check held it before the swap) takes the book's entry now.
+    if (!sup.credits_.out() && (sup.phase_ == Phase::None || sup.phase_ == Phase::Idle) &&
+        sup.state_.openTurn == 0 && sup.childAgents_ == 0 && !sup.harnessBusy_ &&
+        sup.config_.outAtStart.out && !sup.config_.outAtStart.account.empty() &&
+        sup.config_.outAtStart.account == sup.config_.account) {
+        sup.credits_.limitReported(sup.config_.outAtStart.resetAt, sup.config_.outAtStart.account);
+        sup.credits_.exhausted();
+        if (sup.outHeld() && !sup.held_) {
+            sup.held_ = true;
+            sup.creditsHold_ = true;
+        }
+    }
     // Not in the snapshot: out of credits, the error the turn ended in was the limit's (shownActivity).
     sup.limitErrored_ = sup.turnErrored_ && sup.credits_.out();
     sup.turnErrorRecovers_ = s.turnErrorRecovers;

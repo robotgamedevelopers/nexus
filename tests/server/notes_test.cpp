@@ -2339,7 +2339,34 @@ void outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger() {
         swapRecord = b.drivers->swapSessions();
     }
     {
-        // 4. Hot-swap adoption preserves Out of credits despite the persisted self-wake and nexus_own entry.
+        // 4a. Hot-swap adoption when an idle slot's snapshot carried no Out of credits (for example when another
+        // session or an out-of-turn usage check recorded it) still restores Out of credits from the credits book.
+        std::vector<SwapSession> unseededSwap = swapRecord;
+        for (SwapSession& s : unseededSwap) {
+            if (s.process) {
+                s.process.reset();
+                s.sup.phase = Phase::None;
+            }
+            s.sup.creditsShown = {};
+            s.sup.creditsReported = 0;
+            s.sup.creditsAccount.clear();
+            s.sup.held = false;
+            s.sup.creditsHold = false;
+        }
+        Host unseededHost;
+        Box unseeded(unseededHost, shared, root, num, wall, &unseededSwap);
+        checkOutOfCreditsBubble(unseeded.viewOf(unseeded.alpha));
+    }
+    {
+        // 4b. Hot-swap adoption when the session had no slot in the swap record at all (for example an idle session
+        // started on an older build before credits-book slot seeding) still restores Out of credits from the book.
+        std::vector<SwapSession> emptySwap;
+        Host unslottedHost;
+        Box unslotted(unslottedHost, shared, root, num, wall, &emptySwap);
+        checkOutOfCreditsBubble(unslotted.viewOf(unslotted.alpha));
+    }
+    {
+        // 4c. Hot-swap adoption preserves Out of credits despite the persisted self-wake and nexus_own entry.
         Box swapped(swapHost, shared, root, num, wall, &swapRecord);
         checkOutOfCreditsBubble(swapped.viewOf(swapped.alpha));
 
@@ -2354,6 +2381,14 @@ void outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger() {
         CHECK(swapped.hub->apply(clear, &why, "window"));
         swapped.serve();
         checkOutOfCreditsBubble(swapped.viewOf(swapped.alpha));
+    }
+    {
+        // 4d. Hot-swap adoption after `/clear` (state.working == false) with no slot in the swap record also restores
+        // Out of credits from the credits book.
+        std::vector<SwapSession> emptyAfterClear;
+        Host clearSwapHost;
+        Box clearSwapped(clearSwapHost, shared, root, num, wall, &emptyAfterClear);
+        checkOutOfCreditsBubble(clearSwapped.viewOf(clearSwapped.alpha));
     }
     {
         // 5. Cold restart after `/clear`: credits book restores Out of credits rather than pulsing blue from waiting.

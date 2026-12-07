@@ -1357,6 +1357,14 @@ class AntigravityAgents:
         """Each running sub-agent's (model, effort), in the order of labels()."""
         return [self.models.get(cid, ("", "")) for cid in self.running]
 
+    def park(self):
+        """End of a turn on a parked host: no sub-agent runs now, while live idle sub-agents keep their Role, model and
+        effort for send_message / manage_subagents on later turns of the same host."""
+        self.running.clear()
+        self.invoked.clear()
+        self.managing.clear()
+        self.messaged.clear()
+
 
 async def codex(rpc, turn):
     # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
@@ -2431,7 +2439,7 @@ async def muse_prompt(rpc, turn):
     if turn.effort:
         opts["reasoningEffort"] = turn.effort
     if hasattr(turn.agents, "set_parent"):
-        eff_model = turn.session_model or turn.model or ""
+        eff_model = turn.session_model or turn.model or getattr(turn.agents, "parent_model", "") or ""
         turn.agents.set_parent(eff_model, turn.effort or _muse_default_effort(getattr(turn, "account", ""), eff_model))
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
     tid = result["turnId"]

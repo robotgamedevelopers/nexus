@@ -2250,6 +2250,51 @@ class ChildModels(unittest.TestCase):
                 "efforts": ["high", "low", "high"],
             })
 
+            # Parking the host between turns clears running count while keeping parent catalog, brain_dir and idle
+            # workers' Role, model and effort for send_message on the next turn.
+            agy.park()
+            self.assertEqual(len(agy.running), 0)
+            out = self.emitted(agy, [
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "s2", "name": "send_message",
+                    "rawInput": {"Recipient": "cid-flash", "Message": "next turn"}, "status": "in_progress"}})),
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "s2", "status": "completed"}})),
+            ] + invoke("c7", "cid-inherit-2", "SecondTurn"))
+            self.assertEqual(out[-1], {
+                "kind": "child-agents",
+                "count": 2,
+                "labels": ["Solver", "SecondTurn"],
+                "models": ["gemini-4-hydrogen", "gemini-4-neon"],
+                "efforts": ["high", "low"],
+            })
+
+    def test_muse_prompt_keeps_default_session_model_when_turn_model_unset(self):
+        import argparse
+
+        class FakeRpc:
+            def __init__(self):
+                self.interrupt = None
+                self.calls = []
+
+            async def call(self, method, params=None, *args, **kwargs):
+                self.calls.append((method, params))
+                if method == "turn/start":
+                    return {"turnId": "t1"}
+                return {}
+
+            async def event(self):
+                return ("turn/completed", {"sessionId": "m-sid", "turnId": "t1", "terminal": "completed"})
+
+        args = argparse.Namespace(harness="muse", account="", cwd="/tmp", model=None, effort=None,
+                                  resume=None, instructions="", host_ended=None)
+        turn = driver.Turn(args, "hello", 1)
+        turn.sid = "m-sid"
+        turn.slots = backends.SpawnSlots(64)
+        turn.agents = backends.MuseAgents(model="muse-wonder-1.0", effort="high")
+        asyncio.run(backends.muse_prompt(FakeRpc(), turn))
+        self.assertEqual((turn.agents.parent_model, turn.agents.parent_effort), ("muse-wonder-1.0", "high"))
+
     def test_child_models_and_efforts_up_to_1024(self):
         muse = backends.MuseAgents(model="muse-wonder-1.0", effort="high")
         steps = [
