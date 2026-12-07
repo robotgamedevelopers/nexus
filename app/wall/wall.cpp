@@ -2,8 +2,10 @@
 #include "internal.h"
 
 #if !defined(_WIN32)
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -11,6 +13,7 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -33,13 +36,79 @@ HostCapabilities probe_host_wall() { return detail::probe_host_os(); }
 namespace {
 
 #if !defined(_WIN32)
-void close_inherited_fds_except(int keep_fd) {
-    rlim_t limit = 1024;
+bool is_kept_fd(int fd, const int* sorted_keep, std::size_t keep_count) noexcept {
+    for (std::size_t i = 0; i < keep_count; ++i) {
+        if (sorted_keep[i] == fd) return true;
+        if (sorted_keep[i] > fd) break;
+    }
+    return false;
+}
+
+void close_inherited_fds_except(const int* sorted_keep, std::size_t keep_count) noexcept {
+#if defined(__linux__) && defined(SYS_close_range)
+    {
+        unsigned int cur = 3u;
+        bool ok = true;
+        for (std::size_t i = 0; i < keep_count; ++i) {
+            const int kfd = sorted_keep[i];
+            if (kfd < 3) continue;
+            const auto uk = static_cast<unsigned int>(kfd);
+            if (cur < uk) {
+                if (::syscall(SYS_close_range, cur, uk - 1u, 0u) != 0) {
+                    ok = false;
+                    break;
+                }
+            }
+            cur = uk + 1u;
+        }
+        if (ok && cur <= ~0u) {
+            if (::syscall(SYS_close_range, cur, ~0u, 0u) == 0) {
+                return;
+            }
+        }
+    }
+#endif
+    // Fallback 1: enumerate /proc/self/fd (Linux) or /dev/fd (macOS/POSIX) so arbitrarily high FDs are closed.
+    const char* const fd_dirs[] = {"/proc/self/fd", "/dev/fd"};
+    for (const char* dpath : fd_dirs) {
+        DIR* dp = ::opendir(dpath);
+        if (dp == nullptr) continue;
+        const int dfd = ::dirfd(dp);
+        std::vector<int> to_close;
+        while (struct dirent* de = ::readdir(dp)) {
+            if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+            long v = 0;
+            bool digits = true;
+            for (const char* p = de->d_name; *p != '\0'; ++p) {
+                if (*p < '0' || *p > '9' || v > (INT_MAX / 10)) {
+                    digits = false;
+                    break;
+                }
+                v = v * 10 + (*p - '0');
+            }
+            if (!digits) continue;
+            const int fd = static_cast<int>(v);
+            if (fd < 3 || fd == dfd || is_kept_fd(fd, sorted_keep, keep_count)) continue;
+            to_close.push_back(fd);
+        }
+        ::closedir(dp);
+        for (int fd : to_close) {
+            (void)::close(fd);
+        }
+        return;
+    }
+
+    // Fallback 2: full RLIMIT_NOFILE sweep (never truncating at 1024).
+    long max_fd = ::sysconf(_SC_OPEN_MAX);
     struct rlimit rl{};
-    if (::getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < 4096) limit = rl.rlim_cur;
-    for (int fd = 3; fd < static_cast<int>(limit); ++fd) {
-        if (fd == keep_fd) continue;
-        (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (::getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
+        max_fd = static_cast<long>(rl.rlim_cur);
+    }
+    if (max_fd < 4096) max_fd = 4096;
+    if (max_fd > 1048576) max_fd = 1048576;
+    for (int fd = 3; fd < static_cast<int>(max_fd); ++fd) {
+        if (is_kept_fd(fd, sorted_keep, keep_count)) continue;
+        (void)::close(fd);
     }
 }
 
@@ -135,6 +204,11 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
         set_cloexec(err_pipe[0]);
     }
 
+    std::vector<int> keep_fds = res.plan.dial_fds;
+    keep_fds.push_back(fail_pipe[1]);
+    std::sort(keep_fds.begin(), keep_fds.end());
+    keep_fds.erase(std::unique(keep_fds.begin(), keep_fds.end()), keep_fds.end());
+
     if (observer != nullptr) observer->on_step(WallStep::spawn, &res.plan);
 
     const pid_t pid = ::fork();
@@ -173,7 +247,12 @@ RunResult run_walled(const WallPolicySpec& spec, const SecretDetector& detector,
             if (::write(fail_pipe[1], msg, sizeof(msg) - 1) < 0) {}
             ::_exit(125);
         }
-        close_inherited_fds_except(fail_pipe[1]);
+        for (int dfd : res.plan.dial_fds) {
+            const int fl = ::fcntl(dfd, F_GETFD);
+            if (fl >= 0) (void)::fcntl(dfd, F_SETFD, fl & ~FD_CLOEXEC);
+        }
+        set_cloexec(fail_pipe[1]);
+        close_inherited_fds_except(keep_fds.data(), keep_fds.size());
         if (!detail::apply_kernel_wall_in_child(res.plan, fail_pipe[1])) {
             ::_exit(125);
         }

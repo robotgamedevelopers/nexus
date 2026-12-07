@@ -87,6 +87,10 @@ public:
     virtual FsStat lstat_path(const std::string& path) const = 0;
     virtual Status ensure_dir_0700(const std::string& path, std::uint32_t uid, std::uint32_t gid,
                                    bool allow_chown_from_owner, std::uint32_t owner_uid) = 0;
+    virtual Status secure_tree_0700(const std::string& path, std::uint32_t uid, std::uint32_t gid,
+                                    bool allow_chown_from_owner, std::uint32_t owner_uid) {
+        return ensure_dir_0700(path, uid, gid, allow_chown_from_owner, owner_uid);
+    }
     virtual bool path_reachable_by(const std::string& dir, const std::string& user,
                                    const std::vector<std::string>& groups) const = 0;
 };

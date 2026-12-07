@@ -104,6 +104,23 @@ int probe_child_main(int argc, char** argv) {
         std::printf("READ_ERRNO=%d\n", errno);
         return 10;
     }
+    if (mode == "check-fds" && argc == 5) {
+        const int closed_fd = std::atoi(argv[3]);
+        const int kept_fd = std::atoi(argv[4]);
+        errno = 0;
+        const int cfl = ::fcntl(closed_fd, F_GETFD);
+        if (cfl != -1 || errno != EBADF) {
+            std::printf("LEAKED_FD=%d\n", closed_fd);
+            return 20;
+        }
+        const int kfl = ::fcntl(kept_fd, F_GETFD);
+        if (kfl < 0) {
+            std::printf("MISSING_DIAL_FD=%d\n", kept_fd);
+            return 21;
+        }
+        std::printf("FDS_OK\n");
+        return 0;
+    }
     if (mode == "try-write" && argc == 4) {
         int fd = ::open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd >= 0) {
@@ -710,6 +727,100 @@ int main(int argc, char** argv) {
                                   "/Users/glenn/NexusWorkspaces/emma", "/Users/glenn").ok);
         CHECK(!check_exec_argv({"/bin/cat", smuggled}, "/Users/glenn/NexusWorkspaces/emma",
                                "/Users/glenn/NexusWorkspaces/emma", "/Users/glenn").ok);
+    }
+    // F1 + F2 + F3 Slice 2 audit regression suite:
+    // - <ai_home>/docs symlink -> ~/Documents rejected by wallFloor & build_plan
+    // - /Users/glenn/.SSH and Unicode/APFS case-folded variants rejected
+    // - grant-inside-deny rejected on Linux Landlock AND macOS
+    // - inherited FDs > 1024 closed across full RLIMIT_NOFILE range while --dial-fd stays open
+    {
+        const std::string f_base = base + "/slice2_f1_f3";
+        const std::string login_h = f_base + "/Users/glenn";
+        const std::string ai_h = f_base + "/workspaces/emma";
+        const std::string docs_real = login_h + "/Documents";
+        const std::string denied_root = f_base + "/secret_vault";
+        const std::string grant_sub = denied_root + "/inner";
+        fs::create_directories(docs_real);
+        fs::create_directories(login_h + "/.ssh");
+        fs::create_directories(ai_h);
+        fs::create_directories(grant_sub);
+#if !defined(_WIN32)
+        const std::string sym_docs = ai_h + "/docs";
+        ::symlink(docs_real.c_str(), sym_docs.c_str());
+
+        std::vector<std::string> dropped;
+        const auto kept_sym = wall_floor({sym_docs, login_h + "/.SSH", login_h + "/DOCUMENTS"},
+                                         ai_h, login_h, {}, &dropped);
+        CHECK(kept_sym.empty());
+        CHECK(dropped.size() == 3);
+
+        // macOS APFS case-folded deny check (/Users/glenn/.SSH vs ~/.ssh) + symlink canonicalization:
+        HostCapabilities mac_host;
+        mac_host.os = TargetOS::macos;
+        mac_host.sandbox_exec_available = true;
+        WallPolicySpec mspec;
+        mspec.role = SeatRole::ai;
+        mspec.seat_name = "emma";
+        mspec.login_home = login_h;
+        mspec.ai_home = ai_h;
+        mspec.extra_read_dirs = {sym_docs};
+        mspec.argv = {"/bin/echo", "hi"};
+        const WallPlan mplan = build_plan(mspec, mac_host);
+        CHECK(!mplan.ok());
+
+        // Linux grant-inside-deny (grant_sub inside denied_root) MUST refuse!
+        HostCapabilities lin_host;
+        lin_host.os = TargetOS::linux_os;
+        lin_host.landlock_available = true;
+        lin_host.landlock_abi = 3;
+        lin_host.seccomp_available = true;
+        WallPolicySpec lspec;
+        lspec.role = SeatRole::ai;
+        lspec.seat_name = "emma";
+        lspec.login_home = login_h;
+        lspec.ai_home = ai_h;
+        lspec.deny_dirs = {denied_root};
+        lspec.extra_read_dirs = {grant_sub};
+        lspec.argv = {"/bin/echo", "hi"};
+        const WallPlan lplan = build_plan(lspec, lin_host);
+        CHECK(!lplan.ok());
+        CHECK(contains_code(lplan.refusals, "grant_inside_deny"));
+
+        // F3: High FD > 1024 closed while explicit dial_fd > 1024 is preserved!
+        const std::string self_bin = self_executable_path();
+        if (!self_bin.empty()) {
+            int p_leak[2]{-1, -1};
+            int p_dial[2]{-1, -1};
+            CHECK(::pipe(p_leak) == 0);
+            CHECK(::pipe(p_dial) == 0);
+            int high_leak = 1088;
+            int high_dial = 1089;
+            if (::dup2(p_leak[0], high_leak) < 0) {
+                high_leak = p_leak[0];
+                high_dial = p_dial[0];
+            } else {
+                CHECK(::dup2(p_dial[0], high_dial) == high_dial);
+                ::close(p_leak[0]);
+                ::close(p_dial[0]);
+            }
+            WallPolicySpec fspec;
+            fspec.role = SeatRole::admin;
+            fspec.admin_unwalled = true;
+            fspec.seat_name = "admin";
+            fspec.cwd = ai_h;
+            fspec.dial_fds = {high_dial};
+            fspec.argv = {self_bin, "--probe", "check-fds",
+                          std::to_string(high_leak), std::to_string(high_dial)};
+            const RunResult rr = run_walled(fspec, default_secret_detector(), true);
+            ::close(high_leak);
+            ::close(high_dial);
+            ::close(p_leak[1]);
+            ::close(p_dial[1]);
+            CHECK(rr.plan.ok());
+            CHECK(rr.launched && rr.exit_code == 0);
+            CHECK(rr.stdout_text.find("FDS_OK") != std::string::npos);
+        }
+#endif
     }
     return wall_check::finish("app_wall_test");
 }

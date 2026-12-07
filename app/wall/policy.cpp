@@ -34,12 +34,168 @@ std::string trim_trailing_slashes(std::string p) {
 
 bool is_abs(const std::string& p) { return !p.empty() && p[0] == '/'; }
 
+void append_utf8_cp(std::string& out, std::uint32_t cp) {
+    if (cp <= 0x7Fu) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+std::uint32_t fold_unicode_cp(std::uint32_t cp) {
+    if (cp >= 'A' && cp <= 'Z') return cp + 32u;
+    if ((cp >= 0x00C0u && cp <= 0x00D6u) || (cp >= 0x00D8u && cp <= 0x00DEu)) return cp + 0x20u;
+    if (cp == 0x0178u) return 0x00FFu;
+    if (cp >= 0x0100u && cp <= 0x012Eu && (cp & 1u) == 0u) return cp + 1u;
+    if (cp >= 0x0132u && cp <= 0x0136u && (cp & 1u) == 0u) return cp + 1u;
+    if (cp >= 0x0139u && cp <= 0x0147u && (cp & 1u) == 1u) return cp + 1u;
+    if (cp >= 0x014Au && cp <= 0x0176u && (cp & 1u) == 0u) return cp + 1u;
+    if ((cp >= 0x0391u && cp <= 0x03A1u) || (cp >= 0x03A3u && cp <= 0x03ABu)) return cp + 0x20u;
+    if (cp == 0x0401u) return 0x0451u;
+    if (cp >= 0x0410u && cp <= 0x042Fu) return cp + 0x20u;
+    if (cp >= 0xFF21u && cp <= 0xFF3Au) return cp + 0x20u;
+    return cp;
+}
+
+// Unicode + ASCII case-folding with NFD combining-acute/grave/umlaut/tilde/cedilla precomposition
+// so APFS case-insensitive + NFD/NFC equivalent spellings compare identically.
+std::string fold_apfs_unicode_case(std::string_view s) {
+    std::vector<std::uint32_t> cps;
+    cps.reserve(s.size());
+    for (std::size_t i = 0; i < s.size();) {
+        const auto b0 = static_cast<unsigned char>(s[i]);
+        if (b0 < 0x80u) {
+            cps.push_back(fold_unicode_cp(b0));
+            ++i;
+            continue;
+        }
+        std::uint32_t cp = 0;
+        std::size_t len = 0;
+        if ((b0 & 0xE0u) == 0xC0u && i + 1 < s.size()) {
+            cp = ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu);
+            len = 2;
+        } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < s.size()) {
+            cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(s[i + 2]) & 0x3Fu);
+            len = 3;
+        } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < s.size()) {
+            cp = ((b0 & 0x07u) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) |
+                 ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(s[i + 3]) & 0x3Fu);
+            len = 4;
+        } else {
+            cps.push_back(b0);
+            ++i;
+            continue;
+        }
+        cp = fold_unicode_cp(cp);
+        // Fold common NFD base + combining mark into NFC lowercase so e + U+0301 == U+00E9, etc.
+        if (!cps.empty()) {
+            const std::uint32_t prev = cps.back();
+            std::uint32_t combined = 0;
+            if (cp == 0x0300u) {
+                if (prev == 'a') combined = 0x00E0u;
+                else if (prev == 'e') combined = 0x00E8u;
+                else if (prev == 'i') combined = 0x00ECu;
+                else if (prev == 'o') combined = 0x00F2u;
+                else if (prev == 'u') combined = 0x00F9u;
+            } else if (cp == 0x0301u) {
+                if (prev == 'a') combined = 0x00E1u;
+                else if (prev == 'e') combined = 0x00E9u;
+                else if (prev == 'i') combined = 0x00EDu;
+                else if (prev == 'o') combined = 0x00F3u;
+                else if (prev == 'u') combined = 0x00FAu;
+                else if (prev == 'y') combined = 0x00FDu;
+            } else if (cp == 0x0302u) {
+                if (prev == 'a') combined = 0x00E2u;
+                else if (prev == 'e') combined = 0x00EAu;
+                else if (prev == 'i') combined = 0x00EEu;
+                else if (prev == 'o') combined = 0x00F4u;
+                else if (prev == 'u') combined = 0x00FBu;
+            } else if (cp == 0x0303u) {
+                if (prev == 'a') combined = 0x00E3u;
+                else if (prev == 'n') combined = 0x00F1u;
+                else if (prev == 'o') combined = 0x00F5u;
+            } else if (cp == 0x0308u) {
+                if (prev == 'a') combined = 0x00E4u;
+                else if (prev == 'e') combined = 0x00EBu;
+                else if (prev == 'i') combined = 0x00EFu;
+                else if (prev == 'o') combined = 0x00F6u;
+                else if (prev == 'u') combined = 0x00FCu;
+                else if (prev == 'y') combined = 0x00FFu;
+            } else if (cp == 0x0327u && prev == 'c') {
+                combined = 0x00E7u;
+            }
+            if (combined != 0) {
+                cps.back() = combined;
+                i += len;
+                continue;
+            }
+        }
+        cps.push_back(cp);
+        i += len;
+    }
+    std::string out;
+    out.reserve(s.size());
+    for (std::uint32_t cp : cps) append_utf8_cp(out, cp);
+    return out;
+}
+
 bool under_path(const std::string& p, const std::string& root) {
     if (p.empty() || root.empty() || p[0] != '/' || root[0] != '/') return false;
     const std::string cp = trim_trailing_slashes(p);
     const std::string cr = trim_trailing_slashes(root);
     if (cr == "/") return true;
     return cp == cr || (cp.size() > cr.size() && cp.compare(0, cr.size(), cr) == 0 && cp[cr.size()] == '/');
+}
+
+bool has_non_ascii_byte(std::string_view s) noexcept {
+    for (char ch : s) {
+        if (static_cast<unsigned char>(ch) >= 0x80u) return true;
+    }
+    return false;
+}
+
+char ascii_fold(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
+}
+
+bool eq_casefolded(std::string_view a, std::string_view b) {
+    if (!has_non_ascii_byte(a) && !has_non_ascii_byte(b)) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (ascii_fold(a[i]) != ascii_fold(b[i])) return false;
+        }
+        return true;
+    }
+    return fold_apfs_unicode_case(a) == fold_apfs_unicode_case(b);
+}
+
+bool under_path_casefolded(const std::string& p, const std::string& root) {
+    if (p.empty() || root.empty() || p[0] != '/' || root[0] != '/') return false;
+    if (!has_non_ascii_byte(p) && !has_non_ascii_byte(root)) {
+        std::size_t plen = p.size();
+        while (plen > 1 && p[plen - 1] == '/') --plen;
+        std::size_t rlen = root.size();
+        while (rlen > 1 && root[rlen - 1] == '/') --rlen;
+        if (rlen == 1 && root[0] == '/') return true;
+        if (plen < rlen) return false;
+        for (std::size_t i = 0; i < rlen; ++i) {
+            if (ascii_fold(p[i]) != ascii_fold(root[i])) return false;
+        }
+        return plen == rlen || p[rlen] == '/';
+    }
+    return under_path(fold_apfs_unicode_case(p), fold_apfs_unicode_case(root));
 }
 
 bool under_any(const std::string& p, const std::vector<std::string>& roots) {
@@ -116,14 +272,30 @@ std::string bad_path_chars(TargetOS os, const std::string& p) {
 }
 
 std::string real_if_exists(const std::string& p) {
+    const std::string clean = trim_trailing_slashes(lexically_clean_posix(p));
 #if !defined(_WIN32)
+    if (clean.empty() || clean[0] != '/') return clean;
     char buf[PATH_MAX];
-    if (::realpath(p.c_str(), buf) != nullptr) return trim_trailing_slashes(std::string(buf));
-    std::error_code ec;
-    fs::path wc = fs::weakly_canonical(fs::path(p), ec);
-    if (!ec) return trim_trailing_slashes(wc.generic_string());
+    if (::realpath(clean.c_str(), buf) != nullptr) return trim_trailing_slashes(std::string(buf));
+    // Walk up slash boundaries to resolve any existing symlink ancestor without std::filesystem::weakly_canonical churn.
+    std::size_t cut = clean.size();
+    while (cut > 1) {
+        const std::size_t slash = clean.rfind('/', cut - 1);
+        if (slash == std::string::npos || slash == 0) break;
+        const std::string prefix = clean.substr(0, slash);
+        struct stat st{};
+        if (::lstat(prefix.c_str(), &st) == 0) {
+            if (::realpath(prefix.c_str(), buf) != nullptr) {
+                std::string resolved = trim_trailing_slashes(std::string(buf));
+                if (resolved == "/") return clean.substr(slash);
+                return resolved + clean.substr(slash);
+            }
+            break;
+        }
+        cut = slash;
+    }
 #endif
-    return trim_trailing_slashes(lexically_clean_posix(p));
+    return clean;
 }
 
 bool exists_dir(const std::string& p) {
@@ -929,41 +1101,72 @@ std::vector<std::string> wall_floor(const std::vector<std::string>& paths, const
         protected_paths.push_back(h + "/Photos");
     }
 
-    for (const std::string& raw : paths) {
-        const std::string p = trim_trailing_slashes(raw);
+    std::vector<std::string> resolved_protected;
+    for (const std::string& pr : protected_paths) {
+        if (pr.empty()) continue;
+        const std::string cpr = fold_firmlink(trim_trailing_slashes(lexically_clean_posix(pr)));
+        push_unique(resolved_protected, cpr);
+        if (plain_dir_token(cpr)) {
+            push_unique(resolved_protected, fold_firmlink(real_if_exists(cpr)));
+        }
+    }
+    const std::string c_ai = ai_ok ? fold_firmlink(trim_trailing_slashes(lexically_clean_posix(ai_home))) : std::string{};
+    const std::string r_ai = ai_ok ? fold_firmlink(real_if_exists(ai_home)) : std::string{};
+    const std::string f_c_login = c_login.empty() ? std::string{} : fold_firmlink(c_login);
+    const std::string f_r_login = r_login.empty() ? std::string{} : fold_firmlink(r_login);
+
+    auto violates_floor_single = [&](const std::string& cand_raw) -> bool {
+        const std::string cand = fold_firmlink(trim_trailing_slashes(cand_raw));
         static const char* const kTopRoots[] = {
             "/", "/Users", "/Volumes", "/Library", "/System", "/System/Volumes",
-            "/System/Volumes/Data", "/home", "/private", "/private/var", "/tmp",
+            "/System/Volumes/Data", "/home", "/private", "/private/var", "/private/tmp", "/tmp",
         };
-        bool is_top_root = false;
         for (const char* tr : kTopRoots) {
-            if (p == tr) {
-                is_top_root = true;
-                break;
+            if (cand == tr || eq_casefolded(cand, tr)) {
+                return true;
             }
         }
-        bool bad = !ai_ok || !plain_dir_token(p) || p.find(':') != std::string::npos || is_top_root;
-        if (!bad && !c_login.empty()) {
-            // Never login_home itself or an ancestor above login_home (/ or /Users or /home).
-            if (under_path(c_login, p) || (!r_login.empty() && under_path(r_login, p))) bad = true;
-            // Never /.nexus unless explicit builds/harness subdirs.
-            const std::string nexus_dir = c_login + "/.nexus";
-            if (!bad && under_path(p, nexus_dir)) {
+        for (const std::string& lh : {f_c_login, f_r_login}) {
+            if (lh.empty()) continue;
+            if (under_path_casefolded(lh, cand)) return true;
+            const std::string nexus_dir = lh + "/.nexus";
+            if (under_path_casefolded(cand, nexus_dir)) {
                 const std::string builds = nexus_dir + "/server/builds";
                 const std::string harness = nexus_dir + "/server/harness";
-                const bool allowed_nx = (under_path(p, builds) && p != builds) || under_path(p, harness);
-                if (!allowed_nx) bad = true;
+                const bool allowed_nx =
+                    (under_path_casefolded(cand, builds) &&
+                     !eq_casefolded(cand, builds)) ||
+                    under_path_casefolded(cand, harness);
+                if (!allowed_nx) return true;
             }
         }
-        // Never grant an ancestor above ai_home.
-        if (!bad && under_path(ai_home, p) && trim_trailing_slashes(ai_home) != p) bad = true;
-        // Never grant protected folders or an ancestor containing one.
+        for (const std::string& ah : {c_ai, r_ai}) {
+            if (ah.empty()) continue;
+            if (under_path_casefolded(ah, cand) && !eq_casefolded(ah, cand)) {
+                return true;
+            }
+        }
+        for (const std::string& pr : resolved_protected) {
+            if (pr.empty()) continue;
+            if (under_path_casefolded(cand, pr) || under_path_casefolded(pr, cand)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (const std::string& raw : paths) {
+        const std::string p = trim_trailing_slashes(raw);
+        bool bad = !ai_ok || !plain_dir_token(p) || p.find(':') != std::string::npos;
         if (!bad) {
-            for (const std::string& pr : protected_paths) {
-                if (pr.empty()) continue;
-                if (under_path(p, pr) || under_path(pr, p)) {
+            const std::string c_p = trim_trailing_slashes(lexically_clean_posix(p));
+            if (violates_floor_single(p) || violates_floor_single(c_p)) {
+                bad = true;
+            } else {
+                const std::string r_p = real_if_exists(p);
+                if (!plain_dir_token(r_p) || r_p.find(':') != std::string::npos ||
+                    (r_p != c_p && violates_floor_single(r_p))) {
                     bad = true;
-                    break;
                 }
             }
         }
@@ -1229,9 +1432,25 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
         if (!real.empty()) push_unique(plan.deny_sockets, real);
     }
 
+    for (int dfd : spec.dial_fds) {
+        if (dfd < 3) {
+            plan.refusals.push_back({"bad_dial_fd", "dial_fd must be >= 3: " + std::to_string(dfd)});
+        } else if (std::find(plan.dial_fds.begin(), plan.dial_fds.end(), dfd) == plan.dial_fds.end()) {
+            plan.dial_fds.push_back(dfd);
+        }
+    }
+
+    auto match_os_under = [&](const std::string& p, const std::string& r) -> bool {
+        if (host.os == TargetOS::macos) {
+            return under_path_casefolded(fold_firmlink(p), fold_firmlink(r));
+        }
+        return under_path(p, r);
+    };
+
     // 5. Resolve & wallFloor check AI home, TMPDIR, and extra grants (unless unwalled admin).
     auto add_dir_checked = [&](const std::string& kind, const std::string& raw, std::vector<std::string>& dst,
-                               bool must_exist, const std::vector<std::string>* outer_check) {
+                               bool must_exist, const std::vector<std::string>* outer_check,
+                               bool enforce_floor = false) {
         if (raw.empty()) return;
         if (!is_abs(raw)) {
             plan.refusals.push_back({"bad_" + kind, kind + " must be absolute: " + raw});
@@ -1250,11 +1469,31 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
                 return;
             }
         }
+        if (!plan.unwalled) {
+            // Re-run deny check AFTER real_if_exists symlink canonicalization AND APFS case/firmlink folding!
+            for (const std::string& d : plan.deny_dirs) {
+                if (match_os_under(clean, d) || match_os_under(real, d)) {
+                    plan.refusals.push_back({"grant_inside_deny",
+                                             kind + " grant " + real + " resolves inside denied path " + d});
+                    return;
+                }
+            }
+            if (enforce_floor) {
+                std::vector<std::string> post_dropped;
+                const std::string ai_ref = spec.ai_home.empty() ? "/" : real_if_exists(spec.ai_home);
+                (void)wall_floor({real}, ai_ref, spec.login_home, spec.sibling_homes, &post_dropped);
+                if (!post_dropped.empty()) {
+                    plan.refusals.push_back({"wall_floor_" + kind,
+                                             "canonicalized " + kind + " directory rejected by wallFloor: " + real});
+                    return;
+                }
+            }
+        }
         if (outer_check != nullptr && !outer_check->empty()) {
             bool contained = false;
             for (const std::string& og : *outer_check) {
                 const std::string rog = real_if_exists(og);
-                if (under_path(real, rog) || under_path(clean, trim_trailing_slashes(og))) {
+                if (under_path(real, rog) || (clean == real && under_path(clean, trim_trailing_slashes(og)))) {
                     contained = true;
                     break;
                 }
@@ -1294,7 +1533,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             }
             for (const std::string& w : kept) {
                 add_dir_checked("write", w, plan.write_dirs, true,
-                                spec.role == SeatRole::child ? &spec.outer_write_dirs : nullptr);
+                                spec.role == SeatRole::child ? &spec.outer_write_dirs : nullptr, true);
             }
         }
         if (!spec.extra_read_dirs.empty()) {
@@ -1306,7 +1545,7 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
             }
             for (const std::string& r : kept) {
                 add_dir_checked("read", r, plan.read_dirs, true,
-                                spec.role == SeatRole::child ? &spec.outer_read_dirs : nullptr);
+                                spec.role == SeatRole::child ? &spec.outer_read_dirs : nullptr, true);
             }
         }
         if (!spec.ssh_stand_in_dir.empty()) {
@@ -1388,11 +1627,16 @@ WallPlan build_plan(const WallPolicySpec& spec, const HostCapabilities& host, co
     plan.env = std::move(built_env);
     plan.argv = spec.argv;
 
-    // 8. Check deny vs grant overlaps cleanly for Linux (Landlock only grants).
-    if (!plan.unwalled && host.os == TargetOS::linux_os) {
+    // 8. Check deny vs grant overlaps cleanly (grant-inside-deny everywhere; deny-inside-grant on Linux Landlock).
+    if (!plan.unwalled) {
         for (const std::string& d : plan.deny_dirs) {
             for (const std::string& r : plan.read_dirs) {
-                if (under_path(d, r)) {
+                if (match_os_under(r, d)) {
+                    plan.refusals.push_back(
+                        {"grant_inside_deny", "granted path " + r + " lies inside denied dir " + d});
+                    break;
+                }
+                if (host.os == TargetOS::linux_os && under_path(d, r)) {
                     plan.refusals.push_back(
                         {"deny_inside", "deny path " + d + " lies inside granted dir " + r +
                                             "; grant sibling directories instead on Linux"});

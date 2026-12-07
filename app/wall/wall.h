@@ -131,6 +131,7 @@ struct WallPolicySpec {
     std::vector<std::string> pass_env;
     std::vector<std::string> caller_env;  // ambient/caller env from which pass_env draws
     std::vector<std::string> explicit_env;
+    std::vector<int> dial_fds;  // explicit --dial-fd whitelist (>= 3) preserved across execve
     std::vector<std::string> argv;
 };
 
@@ -179,6 +180,7 @@ struct [[nodiscard]] WallPlan {
     std::vector<std::uint16_t> net_ports;
     std::string resolved_cwd;
     std::string resolved_command;
+    std::vector<int> dial_fds;
     std::vector<std::string> argv;
     std::vector<std::string> env;
     std::string wall_line;
