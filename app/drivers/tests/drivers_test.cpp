@@ -1952,8 +1952,11 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         rc.include_project_tools = false;
         CHECK(write_antigravity_room(rc).is_ok());
         CHECK(antigravity_use_g1_credits_enabled(tmp.path.string()));
-        std::ifstream cf(tmp.path / ".gemini" / "config" / "config.json");
-        std::string ctxt((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+        std::string ctxt;
+        {
+            std::ifstream cf(tmp.path / ".gemini" / "config" / "config.json");
+            ctxt.assign(std::istreambuf_iterator<char>(cf), std::istreambuf_iterator<char>());
+        }
         CHECK(ctxt.find(R"("useAiCredits":true)") != std::string::npos);
 
         // Dust credit balance below minimumCreditAmountForUsage MUST NOT report has_fallback_credits!
@@ -2006,8 +2009,11 @@ void test_v1_0_38_to_42_ports_and_slice2_inline_fixes() {
         // Muse room staging (.agents/agents/{general-purpose,spark,wonder}.md -> muse-spark-1.3 @ medium)
         TempDir mtmp("muse-room");
         CHECK(write_muse_room(mtmp.path.string(), true).is_ok());
-        std::ifstream gpf(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md");
-        std::string gptxt((std::istreambuf_iterator<char>(gpf)), std::istreambuf_iterator<char>());
+        std::string gptxt;
+        {
+            std::ifstream gpf(mtmp.path / "room" / ".agents" / "agents" / "general-purpose.md");
+            gptxt.assign(std::istreambuf_iterator<char>(gpf), std::istreambuf_iterator<char>());
+        }
         CHECK(gptxt.find("model: muse-spark-1.3") != std::string::npos);
         CHECK(gptxt.find("effort: medium") != std::string::npos);
         CHECK(muse_subagent_instructions().find("muse-spark-1.3, medium effort") != std::string::npos);

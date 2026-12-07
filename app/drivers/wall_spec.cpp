@@ -956,7 +956,6 @@ Status write_muse_room(std::string_view account_home, bool include_project_tools
 
 std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id) {
     std::vector<std::string> closed_ids;
-#if !defined(_WIN32)
     auto is_uuid_lower = [](std::string_view s) -> bool {
         if (s.size() != 36) return false;
         for (std::size_t i = 0; i < s.size(); ++i) {
@@ -977,164 +976,55 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
         return true;
     };
     if (account_home.empty() || !is_uuid_lower(session_id)) return closed_ids;
-
-    auto open_owned_sub = [](int parent_fd, const char* name) -> int {
-        const int fd = (parent_fd < 0)
-                           ? ::open(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-                           : ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-        if (fd < 0) return -1;
-        struct stat st{};
-        if (::fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid()) {
-            ::close(fd);
-            return -1;
-        }
-        return fd;
-    };
-
-    int cur_fd = open_owned_sub(-1, std::string(account_home).c_str());
-    if (cur_fd < 0) return closed_ids;
-    for (const char* p : {".local", "share", "muse", "sessions"}) {
-        const int nxt = open_owned_sub(cur_fd, p);
-        ::close(cur_fd);
-        cur_fd = nxt;
-        if (cur_fd < 0) return closed_ids;
-    }
-
-    auto list_matching = [&](int dfd, std::size_t digits) -> std::vector<std::string> {
-        std::vector<std::string> out;
-        const int dup_fd = ::dup(dfd);
-        if (dup_fd < 0) return out;
-        DIR* dp = ::fdopendir(dup_fd);
-        if (!dp) { ::close(dup_fd); return out; }
-        while (struct dirent* de = ::readdir(dp)) {
-            const std::string nm(de->d_name);
-            if (is_ndigits(nm, digits)) out.push_back(nm);
-        }
-        ::closedir(dp);
-        std::sort(out.begin(), out.end());
-        return out;
-    };
-
-    int session_fd = -1;
     const std::string sid_str(session_id);
-    for (const auto& yr : list_matching(cur_fd, 4)) {
-        const int yfd = open_owned_sub(cur_fd, yr.c_str());
-        if (yfd < 0) continue;
-        for (const auto& mo : list_matching(yfd, 2)) {
-            const int mfd = open_owned_sub(yfd, mo.c_str());
-            if (mfd < 0) continue;
-            for (const auto& dy : list_matching(mfd, 2)) {
-                const int dfd = open_owned_sub(mfd, dy.c_str());
-                if (dfd < 0) continue;
-                session_fd = open_owned_sub(dfd, sid_str.c_str());
-                ::close(dfd);
-                if (session_fd >= 0) break;
+
+    auto build_settle_append = [&](const std::string& content) -> std::string {
+        std::map<std::string, std::string> state;
+        std::vector<std::string> order;
+        std::uint64_t last_seq = 0;
+        std::uint64_t last_ts = 0;
+        bool parse_err = false;
+        std::size_t pos = 0;
+        while (pos < content.size()) {
+            const std::size_t nl = content.find('\n', pos);
+            const std::string_view raw_line = (nl == std::string::npos)
+                                                  ? std::string_view(content).substr(pos)
+                                                  : std::string_view(content).substr(pos, nl - pos);
+            pos = (nl == std::string::npos) ? content.size() : (nl + 1);
+            const std::string trimmed = trim_copy(raw_line);
+            if (trimmed.empty()) continue;
+            JsonValue obj;
+            if (!parse_json(trimmed, obj).is_ok() || !obj.is_object()) {
+                parse_err = true;
+                break;
             }
-            ::close(mfd);
-            if (session_fd >= 0) break;
+            if (auto sq = obj.get_u64("sequence"); sq && *sq > last_seq) last_seq = *sq;
+            if (auto ts = obj.get_u64("recorded_at"); ts && *ts > last_ts) last_ts = *ts;
+            const std::string pt = obj.get_str("payload_type").value_or("");
+            const JsonValue* payload = obj.get("payload");
+            const JsonValue* rec = (payload && payload->is_object()) ? payload->get("record") : nullptr;
+            if (!rec || !rec->is_object()) continue;
+            const std::string child = rec->get_str("subagent_id").value_or("");
+            if (child.empty()) continue;
+            if (state.find(child) == state.end()) order.push_back(child);
+            if (pt == "subagent.control.spawn_accepted" || pt == "subagent.control.attempt_admitted") {
+                state[child] = "accepted";
+            } else if (pt == "subagent.control.status_updated") {
+                const std::string cs = rec->get_str("control_status").value_or("");
+                if (!cs.empty()) state[child] = cs;
+            } else if (pt == "subagent.control.recovery_available") {
+                state[child] = "recoveryPending";
+            } else if (pt == "subagent.control.result_ready") {
+                state[child] = "resultReady";
+            }
         }
-        ::close(yfd);
-        if (session_fd >= 0) break;
-    }
-    ::close(cur_fd);
-    if (session_fd < 0) return closed_ids;
-
-    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
-    if (lock_fd < 0) {
-        ::close(session_fd);
-        return closed_ids;
-    }
-    struct stat lkst{};
-    if (::fstat(lock_fd, &lkst) != 0 || !S_ISREG(lkst.st_mode) || lkst.st_uid != ::getuid() ||
-        ::flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
-        ::close(lock_fd);
-        ::close(session_fd);
-        return closed_ids;
-    }
-
-    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW);
-    if (log_fd < 0) {
-        (void)::flock(lock_fd, LOCK_UN);
-        ::close(lock_fd);
-        ::close(session_fd);
-        return closed_ids;
-    }
-    struct stat lgst{};
-    char tail_ch = '\0';
-    if (::fstat(log_fd, &lgst) != 0 || !S_ISREG(lgst.st_mode) || lgst.st_uid != ::getuid() ||
-        lgst.st_size <= 0 || lgst.st_size > (32 * 1024 * 1024) ||
-        ::pread(log_fd, &tail_ch, 1, lgst.st_size - 1) != 1 || tail_ch != '\n') {
-        ::close(log_fd);
-        (void)::flock(lock_fd, LOCK_UN);
-        ::close(lock_fd);
-        ::close(session_fd);
-        return closed_ids;
-    }
-
-    std::string content(static_cast<std::size_t>(lgst.st_size), '\0');
-    std::size_t rd_off = 0;
-    while (rd_off < content.size()) {
-        const ssize_t nr = ::pread(log_fd, content.data() + rd_off, content.size() - rd_off,
-                                   static_cast<off_t>(rd_off));
-        if (nr <= 0) break;
-        rd_off += static_cast<std::size_t>(nr);
-    }
-    if (rd_off != content.size()) {
-        ::close(log_fd);
-        (void)::flock(lock_fd, LOCK_UN);
-        ::close(lock_fd);
-        ::close(session_fd);
-        return closed_ids;
-    }
-
-    std::map<std::string, std::string> state;
-    std::vector<std::string> order;
-    std::uint64_t last_seq = 0;
-    std::uint64_t last_ts = 0;
-    bool parse_err = false;
-    std::size_t pos = 0;
-    while (pos < content.size()) {
-        const std::size_t nl = content.find('\n', pos);
-        const std::string_view raw_line = (nl == std::string::npos)
-                                              ? std::string_view(content).substr(pos)
-                                              : std::string_view(content).substr(pos, nl - pos);
-        pos = (nl == std::string::npos) ? content.size() : (nl + 1);
-        const std::string trimmed = trim_copy(raw_line);
-        if (trimmed.empty()) continue;
-        JsonValue obj;
-        if (!parse_json(trimmed, obj).is_ok() || !obj.is_object()) {
-            parse_err = true;
-            break;
+        if (!parse_err) {
+            for (const auto& cid : order) {
+                const std::string& st = state[cid];
+                if (st != "resultReady" && st != "closed") closed_ids.push_back(cid);
+            }
         }
-        if (auto sq = obj.get_u64("sequence"); sq && *sq > last_seq) last_seq = *sq;
-        if (auto ts = obj.get_u64("recorded_at"); ts && *ts > last_ts) last_ts = *ts;
-        const std::string pt = obj.get_str("payload_type").value_or("");
-        const JsonValue* payload = obj.get("payload");
-        const JsonValue* rec = (payload && payload->is_object()) ? payload->get("record") : nullptr;
-        if (!rec || !rec->is_object()) continue;
-        const std::string child = rec->get_str("subagent_id").value_or("");
-        if (child.empty()) continue;
-        if (state.find(child) == state.end()) order.push_back(child);
-        if (pt == "subagent.control.spawn_accepted" || pt == "subagent.control.attempt_admitted") {
-            state[child] = "accepted";
-        } else if (pt == "subagent.control.status_updated") {
-            const std::string cs = rec->get_str("control_status").value_or("");
-            if (!cs.empty()) state[child] = cs;
-        } else if (pt == "subagent.control.recovery_available") {
-            state[child] = "recoveryPending";
-        } else if (pt == "subagent.control.result_ready") {
-            state[child] = "resultReady";
-        }
-    }
-
-    if (!parse_err) {
-        for (const auto& cid : order) {
-            const std::string& st = state[cid];
-            if (st != "resultReady" && st != "closed") closed_ids.push_back(cid);
-        }
-    }
-
-    if (!closed_ids.empty()) {
+        if (closed_ids.empty()) return {};
         const auto now_sys_us = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count());
@@ -1173,23 +1063,171 @@ std::vector<std::string> settle_muse_session_subagents(std::string_view account_
             append_buf += JsonValue(std::move(ev_o)).dump();
             append_buf.push_back('\n');
         }
-        (void)::lseek(log_fd, 0, SEEK_END);
-        std::size_t wr_off = 0;
-        while (wr_off < append_buf.size()) {
-            const ssize_t nw = ::write(log_fd, append_buf.data() + wr_off, append_buf.size() - wr_off);
-            if (nw <= 0) break;
-            wr_off += static_cast<std::size_t>(nw);
+        return append_buf;
+    };
+
+#if !defined(_WIN32)
+    auto open_owned_sub = [](int parent_fd, const char* name) -> int {
+        const int fd = (parent_fd < 0)
+                           ? ::open(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                           : ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (fd < 0) return -1;
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid()) {
+            ::close(fd);
+            return -1;
         }
-        (void)::fsync(log_fd);
-        (void)::fsync(session_fd);
+        return fd;
+    };
+
+    int cur_fd = open_owned_sub(-1, std::string(account_home).c_str());
+    if (cur_fd < 0) return closed_ids;
+    for (const char* p : {".local", "share", "muse", "sessions"}) {
+        const int nxt = open_owned_sub(cur_fd, p);
+        ::close(cur_fd);
+        cur_fd = nxt;
+        if (cur_fd < 0) return closed_ids;
     }
 
+    auto list_matching = [&](int dfd, std::size_t digits) -> std::vector<std::string> {
+        std::vector<std::string> out;
+        const int dup_fd = ::dup(dfd);
+        if (dup_fd < 0) return out;
+        DIR* dp = ::fdopendir(dup_fd);
+        if (!dp) { ::close(dup_fd); return out; }
+        while (struct dirent* de = ::readdir(dp)) {
+            const std::string nm(de->d_name);
+            if (is_ndigits(nm, digits)) out.push_back(nm);
+        }
+        ::closedir(dp);
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+
+    int session_fd = -1;
+    for (const auto& yr : list_matching(cur_fd, 4)) {
+        const int yfd = open_owned_sub(cur_fd, yr.c_str());
+        if (yfd < 0) continue;
+        for (const auto& mo : list_matching(yfd, 2)) {
+            const int mfd = open_owned_sub(yfd, mo.c_str());
+            if (mfd < 0) continue;
+            for (const auto& dy : list_matching(mfd, 2)) {
+                const int dfd = open_owned_sub(mfd, dy.c_str());
+                if (dfd < 0) continue;
+                session_fd = open_owned_sub(dfd, sid_str.c_str());
+                ::close(dfd);
+                if (session_fd >= 0) break;
+            }
+            ::close(mfd);
+            if (session_fd >= 0) break;
+        }
+        ::close(yfd);
+        if (session_fd >= 0) break;
+    }
+    ::close(cur_fd);
+    if (session_fd < 0) return closed_ids;
+
+    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    if (lock_fd < 0) { ::close(session_fd); return closed_ids; }
+    struct stat lkst{};
+    if (::fstat(lock_fd, &lkst) != 0 || !S_ISREG(lkst.st_mode) || lkst.st_uid != ::getuid() ||
+        ::flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+        ::close(lock_fd); ::close(session_fd); return closed_ids;
+    }
+
+    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW);
+    if (log_fd < 0) {
+        (void)::flock(lock_fd, LOCK_UN); ::close(lock_fd); ::close(session_fd); return closed_ids;
+    }
+    struct stat lgst{};
+    char tail_ch = '\0';
+    if (::fstat(log_fd, &lgst) != 0 || !S_ISREG(lgst.st_mode) || lgst.st_uid != ::getuid() ||
+        lgst.st_size <= 0 || lgst.st_size > (32 * 1024 * 1024) ||
+        ::pread(log_fd, &tail_ch, 1, lgst.st_size - 1) != 1 || tail_ch != '\n') {
+        ::close(log_fd); (void)::flock(lock_fd, LOCK_UN); ::close(lock_fd); ::close(session_fd);
+        return closed_ids;
+    }
+
+    std::string content(static_cast<std::size_t>(lgst.st_size), '\0');
+    std::size_t rd_off = 0;
+    while (rd_off < content.size()) {
+        const ssize_t nr = ::pread(log_fd, content.data() + rd_off, content.size() - rd_off,
+                                   static_cast<off_t>(rd_off));
+        if (nr <= 0) break;
+        rd_off += static_cast<std::size_t>(nr);
+    }
+    if (rd_off == content.size()) {
+        const std::string append_buf = build_settle_append(content);
+        if (!append_buf.empty()) {
+            (void)::lseek(log_fd, 0, SEEK_END);
+            std::size_t wr_off = 0;
+            while (wr_off < append_buf.size()) {
+                const ssize_t nw = ::write(log_fd, append_buf.data() + wr_off, append_buf.size() - wr_off);
+                if (nw <= 0) break;
+                wr_off += static_cast<std::size_t>(nw);
+            }
+            (void)::fsync(log_fd);
+            (void)::fsync(session_fd);
+        }
+    }
     ::close(log_fd);
     (void)::flock(lock_fd, LOCK_UN);
     ::close(lock_fd);
     ::close(session_fd);
 #else
-    (void)account_home; (void)session_id;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path cur = fs::path(std::string(account_home));
+    if (fs::is_symlink(cur, ec) || ec || !fs::is_directory(cur, ec) || ec) return closed_ids;
+    for (const char* p : {".local", "share", "muse", "sessions"}) {
+        cur /= p;
+        if (fs::is_symlink(cur, ec) || ec || !fs::is_directory(cur, ec) || ec) return closed_ids;
+    }
+    auto list_win_digits = [&](const fs::path& dir, std::size_t digits) -> std::vector<std::string> {
+        std::vector<std::string> out;
+        for (const auto& e : fs::directory_iterator(dir, ec)) {
+            if (ec) break;
+            if (fs::is_symlink(e.path(), ec) || ec || !fs::is_directory(e.path(), ec) || ec) continue;
+            const std::string nm = e.path().filename().string();
+            if (is_ndigits(nm, digits)) out.push_back(nm);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    fs::path session_dir;
+    for (const auto& yr : list_win_digits(cur, 4)) {
+        for (const auto& mo : list_win_digits(cur / yr, 2)) {
+            for (const auto& dy : list_win_digits(cur / yr / mo, 2)) {
+                const fs::path cand = cur / yr / mo / dy / sid_str;
+                if (!fs::is_symlink(cand, ec) && !ec && fs::is_directory(cand, ec) && !ec) {
+                    session_dir = cand;
+                    break;
+                }
+            }
+            if (!session_dir.empty()) break;
+        }
+        if (!session_dir.empty()) break;
+    }
+    if (session_dir.empty()) return closed_ids;
+    const fs::path log_p = session_dir / "session.jsonl";
+    if (fs::is_symlink(log_p, ec) || ec || !fs::is_regular_file(log_p, ec) || ec) return closed_ids;
+    const std::uintmax_t fsz = fs::file_size(log_p, ec);
+    if (ec || fsz == 0 || fsz > 32u * 1024u * 1024u) return closed_ids;
+    std::string content;
+    {
+        std::ifstream in(log_p, std::ios::binary);
+        if (!in.is_open()) return closed_ids;
+        content.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    if (content.empty() || content.back() != '\n') return closed_ids;
+    const std::string append_buf = build_settle_append(content);
+    if (!append_buf.empty()) {
+        std::ofstream out(log_p, std::ios::binary | std::ios::app);
+        if (out.is_open()) {
+            out.write(append_buf.data(), static_cast<std::streamsize>(append_buf.size()));
+            out.flush();
+        }
+    }
 #endif
     return closed_ids;
 }
