@@ -83,10 +83,29 @@ struct FakeServerChoice final : ServerChoice {
     void cancel() override { on = false; }
 };
 
-struct Window {
+struct SharedFonts {
     PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
     PrFontSet* fonts = prFontSetCreate(nullptr);
     PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
+    SharedFonts() {
+        prFontSetSetSystem(fonts, system);
+        prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
+    }
+    ~SharedFonts() {
+        prTextShaperDestroy(shaper);
+        prFontSetDestroy(fonts);
+        prFontSystemDestroy(system);
+    }
+};
+
+SharedFonts& sharedFonts() {
+    static SharedFonts shared;
+    return shared;
+}
+
+struct Window {
+    PrFontSet* fonts = sharedFonts().fonts;
+    PrTextShaper* shaper = sharedFonts().shaper;
     PrLayoutTree* tree = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
@@ -103,9 +122,7 @@ struct Window {
     std::string current = "a1";
     std::string catalog;
 
-    explicit Window(PrVec2 size) : extent(size) {
-        prFontSetSetSystem(fonts, system);
-        prFontSetSetDefaultFamily(fonts, prFontFamilyGeneric(PrFontGeneric_SystemUi));
+    explicit Window(PrVec2 size, bool scrolledTranscript = true) : extent(size) {
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 2};
         tree = prLayoutTreeCreate(&desc);
         ui = createUi(tree);
@@ -120,21 +137,21 @@ struct Window {
         host.connect(&link, "server.test");
         view.secrets = &secrets;
         view.serverChoice = &server;
-        publish();
-        for (int i = 0; i < 3; ++i) frame();
+        publish(scrolledTranscript ? 200 : 2);
+        for (int i = 0; i < 2; ++i) frame();
         for (std::size_t i = 0; i < model.tab_count(); ++i)
             if (model.tab(i).kind == TabKind::AI) model.select_tab(i);
-        for (int i = 0; i < 3; ++i) frame();
-        // Away from the transcript's end: a popup's place never follows the scroll.
-        for (int i = 0; i < 20; ++i) {
+        for (int i = 0; i < 2; ++i) frame();
+        if (scrolledTranscript) {
+            // Away from the transcript's end: a popup's place never follows the scroll.
             PrAppEvent s{};
             s.kind = PrAppEventKind_Scroll;
             s.time = time;
             s.scroll.position = PrVec2{extent.x / 2, extent.y / 2};
-            s.scroll.delta = PrVec2{0, 200};
+            s.scroll.delta = PrVec2{0, 4000};
             s.scroll.unit = PrAppScrollUnit_Pixel;
             if (!host.event(s)) prUiPushEvent(ui, kPrUiViewportMain, &s);
-            frame();
+            frames(2);
         }
     }
 
@@ -142,16 +159,13 @@ struct Window {
         prKitDestroy(kit);
         destroyUi(ui);
         prLayoutTreeDestroy(tree);
-        prTextShaperDestroy(shaper);
-        prFontSetDestroy(fonts);
-        prFontSystemDestroy(system);
     }
 
     // rowan's session on `current`, with a transcript far longer than the window; a dashboard.
-    void publish() {
+    void publish(int entryCount = 200) {
         auto r = std::make_shared<sync::SessionView>();
         r->id = kRowan;
-        for (int i = 0; i < 200; ++i) {
+        for (int i = 0; i < entryCount; ++i) {
             auto e = std::make_shared<sync::SessionEntry>();
             e->kind = EntryKind::AI;
             e->text = "Line " + std::to_string(i) + " of a long reply that wraps across the column more than once, so "
@@ -289,7 +303,9 @@ void disconnected() {
         Window w(size);
         w.link.state.phase = sync::LinkPhase::Connecting;
         w.link.changed = true;
-        w.frames(int(1.2 / kFrame));
+        w.frame();
+        w.time += 1.2;
+        w.frames(2);
         CHECK(w.centred("disconnected"));
         for (std::size_t i = 0; i < w.model.tab_count(); ++i)
             if (w.model.tab(i).kind == TabKind::Dashboard) w.model.select_tab(i);
@@ -332,42 +348,40 @@ void signIn() {
 // on the desktop (PrKitModalPlacement_Top).
 void dialogs() {
     for (const auto size : kSizes) {
-        {
-            Window w(size);
-            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
-            w.frames(4);
-            CHECK(w.centred("account_dialog"));
-        }
-        {
-            Window w(size);
-            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select));
-            w.frames(4);
-            CHECK(w.centred("account_modal"));
-        }
-        {
-            Window w(size);
-            w.secrets.on = true;
-            w.frames(4);
-            CHECK(w.centred("secret"));
-        }
-        {
-            Window w(size);
-            w.server.on = true;
-            w.frames(4);
-            CHECK(w.centred("server"));
-        }
-        {
-            Window w(size);
-            CHECK(openModalCard(w.view, "archive_session", kRowan));   // Command-W's modal (view.cpp modalCard)
-            w.frames(4);
-            CHECK(w.centred("modal"));
-        }
-        {
-            Window w(size);
-            CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));   // /logout's, the same modal
-            w.frames(4);
-            CHECK(w.centred("modal"));
-        }
+        Window w(size);
+        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account));
+        w.frames(3);
+        CHECK(w.centred("account_dialog"));
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+
+        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select));
+        w.frames(3);
+        CHECK(w.centred("account_modal"));
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+
+        w.secrets.on = true;
+        w.frames(3);
+        CHECK(w.centred("secret"));
+        w.secrets.on = false;
+        w.frames(2);
+
+        w.server.on = true;
+        w.frames(3);
+        CHECK(w.centred("server"));
+        w.server.on = false;
+        w.frames(2);
+
+        CHECK(openModalCard(w.view, "archive_session", kRowan));   // Command-W's modal (view.cpp modalCard)
+        w.frames(3);
+        CHECK(w.centred("modal"));
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+
+        CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout));   // /logout's, the same modal
+        w.frames(3);
+        CHECK(w.centred("modal"));
     }
 }
 
@@ -682,16 +696,33 @@ void showDashboard(Window& w) {
 // the connecting word, and a shell that cannot run; at three window sizes and two text scales. Plant: put any back in
 // the tab's column (Part::BoardBox, Part::Column) instead of wholeWindowLine.
 void lines() {
-    for (const auto size : kSizes) for (const int steps : kScaleSteps) {
-        { Window w(size); FailedBoard board; w.view.board = &board; w.view.askedTextSteps = steps;
-          showDashboard(w); w.frames(4); CHECK(w.centred("dashboard_failed")); }
-        { Window w(size); w.view.askedTextSteps = steps; showDashboard(w); w.frames(4);
-          CHECK(w.centred("dashboard_failed")); }
-        { Window w(size); w.view.askedTextSteps = steps; showDashboard(w);
-          w.link.state.phase = sync::LinkPhase::Connecting; w.link.changed = true; w.frames(4);
-          CHECK(w.centred("connecting")); }
-        { Window w(size); BrokenShell shell; w.view.terminals = &shell; w.view.askedTextSteps = steps;
-          w.model.add_terminal(); w.frames(4); CHECK(w.centred("terminal_problem")); }
+    for (const auto size : kSizes) {
+        Window w(size, false);
+        FailedBoard board;
+        BrokenShell shell;
+        for (const int steps : kScaleSteps) {
+            w.view.askedTextSteps = steps;
+            w.link.state.phase = sync::LinkPhase::Connected;
+            w.link.changed = true;
+            w.view.board = &board;
+            showDashboard(w);
+            w.frames(3);
+            CHECK(w.centred("dashboard_failed"));
+
+            w.view.board = nullptr;
+            w.frames(3);
+            CHECK(w.centred("dashboard_failed"));
+
+            w.link.state.phase = sync::LinkPhase::Connecting;
+            w.link.changed = true;
+            w.frames(3);
+            CHECK(w.centred("connecting"));
+
+            w.view.terminals = &shell;
+            w.model.add_terminal();
+            w.frames(3);
+            CHECK(w.centred("terminal_problem"));
+        }
     }
 }
 
@@ -808,16 +839,25 @@ Outlined outlined(Window& w, const std::string& kind) {
     return out;
 }
 
-// Each page, its window made by `open`, at a frame time `at`.
+// Each page's window made once by `open`, then stepped across frame times `at`.
+struct OutlinePage {
+    std::string kind;
+    std::unique_ptr<Window> window;
+};
+
 template <class Open>
-Outlined pageAt(const std::string& kind, double at, Open open, bool reducedMotion = false) {
-    Window w(kSizes[0]);
-    w.preferences.reducedMotion = reducedMotion;
-    open(w);
-    w.frames(4);
-    w.time = at - kFrame;
-    w.frame();
-    return outlined(w, kind);
+OutlinePage makeOutlinePage(const std::string& kind, Open open) {
+    auto w = std::make_unique<Window>(kSizes[0]);
+    open(*w);
+    w->frames(3);
+    return {kind, std::move(w)};
+}
+
+Outlined sampleAt(OutlinePage& page, double at, bool reducedMotion = false) {
+    page.window->preferences.reducedMotion = reducedMotion;
+    page.window->time = at - kFrame;
+    page.window->frame();
+    return outlined(*page.window, page.kind);
 }
 
 void goldenOutlines() {
@@ -825,11 +865,6 @@ void goldenOutlines() {
     const auto& style = look.transcriptStyle;
     const PipPulse pulse{&style.scannerCurve, style.scannerSeconds * std::max(1.0f, style.modalPulseSlowdown),
         style.scannerPulseFloor, style.scannerMotion};
-    const auto help = [](Window& w) { CHECK(openHelp(w.view)); };
-    const auto select = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); };
-    const auto account = [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); };
-    const auto signedOut = [](Window& w) { w.current = "a3"; w.publish(); };
-    const auto ask = [](Window& w) { askOverSelector(w); w.secrets.on = true; };
     const auto choice = [](const char* kind) {
         return [kind](Window& w) {
             w.catalog = R"({"default":"model-a","models":{"model-a":["low","high"],"model-b":["high"]}})";
@@ -839,29 +874,30 @@ void goldenOutlines() {
             w.view.choiceTab = w.model.tab(w.model.active()).id;
         };
     };
+    OutlinePage pages[] = {
+        makeOutlinePage("help", [](Window& w) { CHECK(openHelp(w.view)); }),
+        makeOutlinePage("account_modal", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); }),
+        makeOutlinePage("account_dialog", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); }),
+        makeOutlinePage("account_selector", [](Window& w) { w.current = "a3"; w.publish(); }),
+        makeOutlinePage("account_selector", choice("model")),
+        makeOutlinePage("account_selector", choice("effort")),
+        makeOutlinePage("secret", [](Window& w) { askOverSelector(w); w.secrets.on = true; }),
+    };
     for (const double at : {1000.0, 1000.375, 1000.75, 1001.5}) {
         const auto expected = int(std::lround(pulse.opposite(at) * 255));
-        const Outlined pages[] = {
-            pageAt("help", at, help),
-            pageAt("account_modal", at, select),
-            pageAt("account_dialog", at, account),
-            pageAt("account_selector", at, signedOut),
-            pageAt("account_selector", at, choice("model")),
-            pageAt("account_selector", at, choice("effort")),
-            pageAt("secret", at, ask),
-        };
-        for (const auto& page : pages) {
+        Outlined sampled[7];
+        for (int i = 0; i < 7; ++i) sampled[i] = sampleAt(pages[i], at);
+        for (const auto& page : sampled) {
             CHECK(page.drawn);
             // The same lamp: the help sheet's colour and light, the slowed pulse at the frame's time.
             CHECK(page.level == expected);
-            CHECK(page.ink.r == pages[0].ink.r && page.ink.g == pages[0].ink.g && page.ink.b == pages[0].ink.b);
+            CHECK(page.ink.r == sampled[0].ink.r && page.ink.g == sampled[0].ink.g && page.ink.b == sampled[0].ink.b);
         }
     }
     // No idle animation (reduced motion: view.cpp idleAnimation): every page holds the lamp lit, at any time.
     for (const double at : {1000.0, 1000.375}) {
-        for (const auto& page : {pageAt("help", at, help, true), pageAt("account_modal", at, select, true),
-                                 pageAt("account_selector", at, signedOut, true), pageAt("account_dialog", at, account, true),
-                                 pageAt("secret", at, ask, true)}) {
+        for (const int idx : {0, 1, 2, 3, 6}) {
+            const Outlined page = sampleAt(pages[idx], at, true);
             CHECK(page.drawn);
             CHECK(page.level == 255);
         }
@@ -957,31 +993,46 @@ void shippedModalsAreTheQuestion() {
 }
 
 void roundedEverywhere() {
-    const auto check = [](const std::string& kind, auto open) {
-        Window w(kSizes[0]);
-        open(w);
-        w.frames(4);
+    Window w(kSizes[0]);
+    const auto checkOn = [&](const std::string& kind, auto open, auto close) {
+        open();
+        w.frames(3);
         CHECK(roundedCard(w, kind));
+        close();
+        w.frames(2);
     };
-    check("modal", [](Window& w) { CHECK(openModalCard(w.view, "archive_session", kRowan)); });
-    check("modal", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout)); });
-    check("account_dialog", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); });
-    check("account_modal", [](Window& w) { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); });
-    check("server", [](Window& w) { w.server.on = true; });
-    check("secret", [](Window& w) { w.secrets.on = true; });
-    check("secret", [](Window& w) {
+    const auto esc = [&] { w.key(PrAppKey_Escape, PrAppKeyCode_Escape); };
+    checkOn("modal", [&] { CHECK(openModalCard(w.view, "archive_session", kRowan)); }, esc);
+    checkOn("modal", [&] { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Logout)); }, esc);
+    checkOn("account_dialog", [&] { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Account)); }, esc);
+    checkOn("account_modal", [&] { CHECK(openAccountDialog(w.view, AccountMenuView::Dialog::Select)); }, esc);
+    checkOn("server", [&] { w.server.on = true; }, [&] { w.server.on = false; });
+    checkOn("secret", [&] { w.secrets.on = true; }, [&] { w.secrets.on = false; });
+    checkOn("secret", [&] {
         w.secrets.ask.page = VaultPage::Names;
         w.secrets.ask.names = {"one", "two"};
         w.secrets.on = true;
+    }, [&] {
+        w.secrets.on = false;
+        w.secrets.ask.page = VaultPage::None;
+        w.secrets.ask.names.clear();
     });
-    check("help", [](Window& w) { CHECK(openHelp(w.view)); });
-    check("lock", [](Window& w) { w.view.lockScreen = View::LockScreen{"Locked", "Press Enter to unlock."}; });
-    check("disconnected", [](Window& w) {
+    checkOn("help", [&] { CHECK(openHelp(w.view)); }, esc);
+    checkOn("lock", [&] { w.view.lockScreen = View::LockScreen{"Locked", "Press Enter to unlock."}; },
+            [&] { w.view.lockScreen.reset(); });
+    checkOn("disconnected", [&] {
         w.link.state.phase = sync::LinkPhase::Connecting;
         w.link.changed = true;
-        w.frames(int(1.2 / kFrame));
+        w.frame();
+        w.time += 1.2;
+    }, [&] {
+        w.link.state.phase = sync::LinkPhase::Connected;
+        w.link.changed = true;
     });
-    check(std::string("account_selector"), [](Window& w) { w.current = "a3"; w.publish(); });
+    w.current = "a3";
+    w.publish();
+    w.frames(3);
+    CHECK(roundedCard(w, "account_selector"));
 }
 
 int promptCaretNodeCount(const Window& w) {
@@ -1138,162 +1189,152 @@ void clickAt(Window& w, PrVec2 p, int clicks = 1) {
 // While a menu or modal popup is open on a tab, zero selection highlight and zero cursor/caret are drawn in the
 // prompt window; dismissing the menu/popup restores focus, caret and prior selection without losing draft state.
 void menuAndPopupSuppressPromptCaretAndSelection() {
+    Window w(kSizes[0], false);
+    publishTwoSessions(w);
+    const auto active = w.model.active();
+    CHECK(w.model.tab(active).kind == TabKind::AI);
+
     // 1. Tab session menu with active plain-text selection: dismissed via Escape and via click outside.
-    {
-        Window w(kSizes[0]);
-        publishTwoSessions(w);
-        const auto active = w.model.active();
-        CHECK(w.model.tab(active).kind == TabKind::AI);
-        w.typeText("hello world");
-        w.frames(2);
-        prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{6, 11});
-        w.frames(2);
-        CHECK(prUiFocus(w.ui) == w.view.prompt);
-        CHECK(promptSelectionHighlightCount(w) > 0);
-        CHECK(promptPaintedOverlayQuadCount(w) > 0);
+    w.typeText("hello world");
+    w.frame();
+    prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{6, 11});
+    w.frames(2);
+    CHECK(prUiFocus(w.ui) == w.view.prompt);
+    CHECK(promptSelectionHighlightCount(w) > 0);
+    CHECK(promptPaintedOverlayQuadCount(w) > 0);
 
-        const PrRect tabRect = w.bounds(w.view.tabNodes[active]);
-        const PrVec2 tabCenter{(tabRect.left + tabRect.right) * 0.5f, (tabRect.top + tabRect.bottom) * 0.5f};
-        clickAt(w, tabCenter);
-        w.frame();
-        CHECK(w.view.sessionMenu.gesture.open() && w.view.sessionMenu.node != kPrLayoutNodeNone);
-        CHECK(promptCaretNodeCount(w) == 0);
-        CHECK(prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
-        CHECK(promptSelectionHighlightCount(w) == 0);
-        CHECK(promptPaintedOverlayQuadCount(w) == 0);
+    const PrRect tabRect = w.bounds(w.view.tabNodes[active]);
+    const PrVec2 tabCenter{(tabRect.left + tabRect.right) * 0.5f, (tabRect.top + tabRect.bottom) * 0.5f};
+    clickAt(w, tabCenter);
+    w.frame();
+    CHECK(w.view.sessionMenu.gesture.open() && w.view.sessionMenu.node != kPrLayoutNodeNone);
+    CHECK(promptCaretNodeCount(w) == 0);
+    CHECK(prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0);
+    CHECK(promptPaintedOverlayQuadCount(w) == 0);
 
-        // Escape dismisses session menu and restores focus + prior selection immediately.
-        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-        w.frame();
-        CHECK(!w.view.sessionMenu.gesture.open() && w.view.sessionMenu.node == kPrLayoutNodeNone);
-        CHECK(prUiFocus(w.ui) == w.view.prompt);
-        CHECK(w.model.tab(active).draft == "hello world");
-        const auto selAfterEsc = prUiTextEditSelection(w.ui, w.view.prompt);
-        CHECK(selAfterEsc.anchor == 6 && selAfterEsc.caret == 11);
-        CHECK(promptSelectionHighlightCount(w) > 0);
-        CHECK(promptPaintedOverlayQuadCount(w) > 0);
+    // Escape dismisses session menu and restores focus + prior selection immediately.
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frame();
+    CHECK(!w.view.sessionMenu.gesture.open() && w.view.sessionMenu.node == kPrLayoutNodeNone);
+    CHECK(prUiFocus(w.ui) == w.view.prompt);
+    CHECK(w.model.tab(active).draft == "hello world");
+    const auto selAfterEsc = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(selAfterEsc.anchor == 6 && selAfterEsc.caret == 11);
+    CHECK(promptSelectionHighlightCount(w) > 0);
+    CHECK(promptPaintedOverlayQuadCount(w) > 0);
 
-        // Re-open and dismiss by clicking outside the menu.
-        clickAt(w, tabCenter);
-        w.frame();
-        CHECK(w.view.sessionMenu.gesture.open());
-        CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
-        CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
+    // Re-open and dismiss by clicking outside the menu.
+    clickAt(w, tabCenter);
+    w.frame();
+    CHECK(w.view.sessionMenu.gesture.open());
+    CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
 
-        clickAt(w, PrVec2{w.extent.x * 0.5f, w.extent.y * 0.5f});
-        w.frame();
-        CHECK(!w.view.sessionMenu.gesture.open());
-        CHECK(prUiFocus(w.ui) == w.view.prompt);
-        CHECK(w.model.tab(active).draft == "hello world");
-        const auto selAfterClick = prUiTextEditSelection(w.ui, w.view.prompt);
-        CHECK(selAfterClick.anchor == 6 && selAfterClick.caret == 11);
-        CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
-    }
+    clickAt(w, PrVec2{w.extent.x * 0.5f, w.extent.y * 0.5f});
+    w.frame();
+    CHECK(!w.view.sessionMenu.gesture.open());
+    CHECK(prUiFocus(w.ui) == w.view.prompt);
+    CHECK(w.model.tab(active).draft == "hello world");
+    const auto selAfterClick = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(selAfterClick.anchor == 6 && selAfterClick.caret == 11);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
 
     // 2. Tab session menu with collapsed caret, and with Markdown styled buffer + active selection.
-    {
-        Window w(kSizes[0]);
-        publishTwoSessions(w);
-        w.typeText("hello *world* again");
-        w.frames(2);
-        prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{5, 5});
-        w.frames(2);
-        CHECK(promptCaretNodeCount(w) == 1 && promptPaintedOverlayQuadCount(w) > 0);
+    prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{0, 11});
+    w.typeText("hello *world* again");
+    w.frame();
+    prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{5, 5});
+    w.frames(2);
+    CHECK(promptCaretNodeCount(w) == 1 && promptPaintedOverlayQuadCount(w) > 0);
 
-        CHECK(commandSessionMenu(w.view, w.tree, 1));
-        w.frame();
-        CHECK(w.view.sessionMenu.gesture.open());
-        CHECK(promptCaretNodeCount(w) == 0);
-        CHECK(prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
-        CHECK(promptSelectionHighlightCount(w) == 0);
-        CHECK(promptPaintedOverlayQuadCount(w) == 0);
+    CHECK(commandSessionMenu(w.view, w.tree, 1));
+    w.frame();
+    CHECK(w.view.sessionMenu.gesture.open());
+    CHECK(promptCaretNodeCount(w) == 0);
+    CHECK(prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0);
+    CHECK(promptPaintedOverlayQuadCount(w) == 0);
 
-        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-        w.frame();
-        CHECK(!w.view.sessionMenu.gesture.open());
-        const auto caretBack = prUiTextEditSelection(w.ui, w.view.prompt);
-        CHECK(caretBack.anchor == 5 && caretBack.caret == 5);
-        CHECK(promptCaretNodeCount(w) == 1 && promptPaintedOverlayQuadCount(w) > 0);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frame();
+    CHECK(!w.view.sessionMenu.gesture.open());
+    const auto caretBack = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(caretBack.anchor == 5 && caretBack.caret == 5);
+    CHECK(promptCaretNodeCount(w) == 1 && promptPaintedOverlayQuadCount(w) > 0);
 
-        // Select "*world*" (6..13) in Markdown prompt -> open session menu -> zero selection highlight -> Escape restores.
-        prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{6, 13});
-        w.frames(2);
-        CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
+    // Select "*world*" (6..13) in Markdown prompt -> open session menu -> zero selection highlight -> Escape restores.
+    prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{6, 13});
+    w.frames(2);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
 
-        CHECK(commandSessionMenu(w.view, w.tree, 1));
-        w.frame();
-        CHECK(w.view.sessionMenu.gesture.open());
-        CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
-        CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
+    CHECK(commandSessionMenu(w.view, w.tree, 1));
+    w.frame();
+    CHECK(w.view.sessionMenu.gesture.open());
+    CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
 
-        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-        w.frame();
-        const auto mdSel = prUiTextEditSelection(w.ui, w.view.prompt);
-        CHECK(mdSel.anchor == 6 && mdSel.caret == 13);
-        CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
-    }
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frame();
+    const auto mdSel = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(mdSel.anchor == 6 && mdSel.caret == 13);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
 
-    // 3. Touch tab account menu, compact phone menu (menuShown), and modal popups preserve selection and hide caret/selection.
-    {
-        Window w(kSizes[0]);
-        publishTwoSessions(w);
-        w.typeText("prompt draft");
-        w.frames(2);
-        prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{0, 6});
-        w.frames(2);
-        CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
+    // 3. Modal card, touch tab account menu, and compact phone menu preserve selection and hide caret/selection.
+    prUiTextEditSetSelection(w.ui, w.view.prompt, PrUiTextSelection{0, 6});
+    w.frames(2);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
 
-        // Modal card (archive_session) over tab: hides selection & caret, Escape restores focus and {0, 6} selection.
-        CHECK(openModalCard(w.view, "archive_session", kRowan));
-        w.frames(2);
-        CHECK(w.popup("modal") != kPrLayoutNodeNone);
-        CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
-        CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
+    // Modal card (archive_session) over tab: hides selection & caret, Escape restores focus and {0, 6} selection.
+    CHECK(openModalCard(w.view, "archive_session", kRowan));
+    w.frames(2);
+    CHECK(w.popup("modal") != kPrLayoutNodeNone);
+    CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
 
-        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-        w.frames(2);
-        CHECK(w.popup("modal") == kPrLayoutNodeNone);
-        CHECK(prUiFocus(w.ui) == w.view.prompt);
-        const auto afterModal = prUiTextEditSelection(w.ui, w.view.prompt);
-        CHECK(afterModal.anchor == 0 && afterModal.caret == 6);
-        CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.frames(2);
+    CHECK(w.popup("modal") == kPrLayoutNodeNone);
+    CHECK(prUiFocus(w.ui) == w.view.prompt);
+    const auto afterModal = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(afterModal.anchor == 0 && afterModal.caret == 6);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
 
-        // Touch tab account menu (double-tap hold on active AI tab).
-        w.view.touchScreen = true;
-        w.frame();
-        const PrRect anchorRect = w.bounds(w.view.menuAnchor);
-        const PrVec2 tabCenter{(anchorRect.left + anchorRect.right) * 0.5f, (anchorRect.top + anchorRect.bottom) * 0.5f};
-        PrAppEvent down2{};
-        down2.kind = PrAppEventKind_PointerDown;
-        down2.pointer.position = tabCenter;
-        down2.pointer.button = 0;
-        down2.pointer.clicks = 2;
-        w.push(down2);
-        w.frame();
-        CHECK(w.view.accounts.gesture.open() && w.view.accounts.node != kPrLayoutNodeNone);
-        CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
-        CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
+    // Touch tab account menu (double-tap hold on active AI tab).
+    w.view.touchScreen = true;
+    w.frame();
+    const PrRect anchorRect = w.bounds(w.view.menuAnchor);
+    const PrVec2 anchorCenter{(anchorRect.left + anchorRect.right) * 0.5f, (anchorRect.top + anchorRect.bottom) * 0.5f};
+    PrAppEvent down2{};
+    down2.kind = PrAppEventKind_PointerDown;
+    down2.pointer.position = anchorCenter;
+    down2.pointer.button = 0;
+    down2.pointer.clicks = 2;
+    w.push(down2);
+    w.frame();
+    CHECK(w.view.accounts.gesture.open() && w.view.accounts.node != kPrLayoutNodeNone);
+    CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
 
-        PrAppEvent up2 = down2;
-        up2.kind = PrAppEventKind_PointerUp;
-        w.push(up2);
-        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
-        w.view.touchScreen = false;
-        w.frames(2);
-        CHECK(!w.view.accounts.gesture.open());
-        const auto afterTouchMenu = prUiTextEditSelection(w.ui, w.view.prompt);
-        CHECK(afterTouchMenu.anchor == 0 && afterTouchMenu.caret == 6);
-        CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
+    PrAppEvent up2 = down2;
+    up2.kind = PrAppEventKind_PointerUp;
+    w.push(up2);
+    w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+    w.view.touchScreen = false;
+    w.frames(2);
+    CHECK(!w.view.accounts.gesture.open());
+    const auto afterTouchMenu = prUiTextEditSelection(w.ui, w.view.prompt);
+    CHECK(afterTouchMenu.anchor == 0 && afterTouchMenu.caret == 6);
+    CHECK(promptSelectionHighlightCount(w) > 0 && promptPaintedOverlayQuadCount(w) > 0);
 
-        // Compact phone menu (menuShown): zero prompt caret or selection while menuShown is active.
-        w.view.idiom = "phone";
-        w.view.phoneMenu = true;
-        w.view.menuShown = false;
-        w.frames(2);
-        CHECK(w.view.menuShown);
-        CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
-        CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
-    }
+    // Compact phone menu (menuShown): zero prompt caret or selection while menuShown is active.
+    w.view.idiom = "phone";
+    w.view.phoneMenu = true;
+    w.view.menuShown = false;
+    w.frames(2);
+    CHECK(w.view.menuShown);
+    CHECK(promptCaretNodeCount(w) == 0 && prLayoutTreeCarets(w.tree, nullptr, 0) == 0);
+    CHECK(promptSelectionHighlightCount(w) == 0 && promptPaintedOverlayQuadCount(w) == 0);
 }
 
 } // namespace
