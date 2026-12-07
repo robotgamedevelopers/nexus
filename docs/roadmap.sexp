@@ -245,6 +245,7 @@
   (:id "post-v2-fleet" :type :roadmap :title "Post-v2 fleet resources and Sprint v3"
    :rows (
      ("rf-design" "Design one fleet resource model for CI, workers, AI sessions and GPU jobs")
+     ("rf-hardware" "Find fleet resources matching all requested tags and capacity requirements")
      ("rf-build" "Build and enforce fleet admission before porting Sprint")
      ("rf-port" "Port Sprint from the v3 design branches onto the working resource model")
      ("rf-cards" "Generate candidate cards mechanically and lint them before tier qualification")
@@ -255,6 +256,7 @@
    :columns (("done" "done"))
    :cells (
      ("rf-design" "done" "t-rf-design")
+     ("rf-hardware" "done" "t-rf-hardware")
      ("rf-build" "done" "t-rf-build")
      ("rf-port" "done" "t-rf-port")
      ("rf-cards" "done" "t-rf-cards")
@@ -264,6 +266,8 @@
      ("rf-evaluate" "done" "t-rf-evaluate")))
   (:id "t-rf-design" :type :task :title "Design one fleet resource model for CI, workers, AI sessions and GPU jobs" :state :todo
    :note "Inventory CPU, memory, GPU memory, worker and CI capacity per host. Specify ownership, reservations, priorities, deadlines, queueing and what happens when a host or job disappears. Account for the MacBook as a shared machine with an owner and a return time.")
+  (:id "t-rf-hardware" :type :task :title "Match jobs to machine capabilities" :state :todo
+   :note "Expose one inventory query to people, CI, workers and AIs. Return resources satisfying every requested tag and capacity constraint, with host identity and current availability. Support extensible named capabilities and numeric capacity comparisons. Each machine advertises GPU presence, GPU type, processor type (for example m5, m5-max or m3-ultra), and installed memory in bytes. A job may require any GPU or a specific type, a processor type, and a minimum amount of memory. First match those requirements, then check live reservations and available memory before admission. On unified-memory hosts, charge GPU and CPU allocations against their shared physical pool. Test that an incompatible idle host is skipped and a compatible busy host queues the job until capacity frees.")
   (:id "t-rf-build" :type :task :title "Build and enforce fleet admission before porting Sprint" :state :todo
    :note "Have each work type acquire and release real capacity through Nexus. When CI, a worker and an AI request the same last slot, admit only what fits, show who holds it and why the rest wait, and recover capacity after cancellation or restart. Test mixed workloads across the fleet and drain a reserved host on time.")
   (:id "t-rf-port" :type :task :title "Port Sprint from the v3 design branches onto the working resource model" :state :todo
