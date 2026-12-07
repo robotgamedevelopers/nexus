@@ -8,20 +8,25 @@ VARIABLES cursor, stepValid
 
 vars == <<cursor, stepValid>>
 
-ExpectedLook(pending, broken, liveWork, credits, linkLost) ==
+ExpectedLook(pending, trying, broken, liveWork, credits, linkLost) ==
     IF linkLost THEN "outline"
     ELSE IF broken /\ ~liveWork THEN "red"
-    ELSE IF pending THEN "pulse"
+    ELSE IF trying THEN "pulse"
     ELSE IF credits THEN "none"
+    ELSE IF pending THEN "pulse"
     ELSE "grey"
 
 ValidRecord(r) ==
     /\ r.eagerLoaded
     /\ r.act \in {"idle", "busy", "working", "down"}
-    /\ r.winLook = ExpectedLook(r.pending, r.broken, r.liveWork, r.credits, r.linkLost)
+    /\ r.winLook = ExpectedLook(r.pending, r.trying, r.broken, r.liveWork, r.credits, r.linkLost)
     /\ (r.winLook = "grey") => (~r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost)
     /\ (r.pending /\ ~r.broken /\ ~r.credits /\ ~r.linkLost) =>
            (r.winLook = "pulse" /\ r.srvLook = "pulse" /\ r.act \in {"busy", "working"})
+    /\ (r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
+           (r.winLook = "pulse" /\ r.srvLook = "pulse" /\ r.act \in {"busy", "working"})
+    /\ (~r.trying /\ ~r.broken /\ r.credits /\ ~r.linkLost) =>
+           (r.winLook = "none" /\ r.srvLook = "none" /\ r.act = "idle")
     /\ (~r.linkLost) => (r.winLook = r.srvLook)
 
 Init ==

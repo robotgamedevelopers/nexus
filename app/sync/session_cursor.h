@@ -24,6 +24,7 @@ class WindowSync;
 inline constexpr const char* kKindSessionWaits = "session_waits";
 inline constexpr const char* kKindSessionCursor = "session_cursor";
 inline constexpr const char* kKindSessionMeter = "session_meter";
+inline constexpr const char* kKindSessionAgents = "session_agents";
 inline constexpr const char* kKindSessionTranscript = "session_transcript";
 inline constexpr std::uint64_t kQuietMs = 6000;
 
@@ -86,6 +87,10 @@ struct SshJobRecord {
     bool collected = false;
 };
 
+inline constexpr std::uint32_t kDefaultMaxSubagents = 1024u;
+inline constexpr std::uint32_t kMostMaxSubagents = 1024u;
+inline constexpr std::uint32_t kMuseMostCapacity = 64u;
+inline constexpr std::size_t kMaxChildLabels = 1024u;
 inline constexpr std::uint32_t kMaxChildAgents = 4096u;
 inline constexpr std::uint32_t kMaxActiveAgents = kMaxChildAgents + 1u;
 
@@ -126,6 +131,8 @@ struct PendingWaitLedger {
     std::vector<SshJobRecord> ssh_jobs;
     std::map<std::string, std::uint64_t> primary_sessions;
     std::set<std::uint64_t> open_sessions;
+    // Account -> reset_at (unix seconds) persisted in CreditsBook across cold restarts and swap handovers (v1.0.44).
+    std::map<std::string, std::uint64_t> credits_book;
     bool eager_notes_loaded = false;
 };
 
@@ -166,11 +173,38 @@ struct SessionMeter {
     }
 };
 
+struct ChildAgentRun {
+    std::string label;
+    std::string model;
+    std::string effort;
+    bool operator==(const ChildAgentRun& o) const noexcept { return label == o.label && model == o.model && effort == o.effort; }
+};
+
+// Replicated per-session /agents breakdown (v1.0.44 78d29433: child_count keeps true total > kMaxChildLabels so
+// overflow children stay `—` instead of synthesizing extra parent rows).
+struct SessionAgentsRecord {
+    std::uint64_t session_id = 0;
+    std::string harness;
+    std::string parent_model;
+    std::string parent_effort;
+    std::uint32_t total_agents = 0;
+    std::uint32_t child_count = 0;
+    std::vector<ChildAgentRun> children;
+    bool operator==(const SessionAgentsRecord& o) const noexcept {
+        return session_id == o.session_id && harness == o.harness && parent_model == o.parent_model &&
+               parent_effort == o.parent_effort && total_agents == o.total_agents && child_count == o.child_count &&
+               children == o.children;
+    }
+};
+
 // Resolves target_session for an AI: an open non-zero target session resolves to itself;
 // 0 or an absent/closed session falls back to primary_session.
 std::uint64_t wake_session(std::uint64_t primary_session,
                            std::uint64_t target_session,
                            const std::set<std::uint64_t>& open_sessions) noexcept;
+
+// True iff any active trying condition (open_turn, harness_busy, child_agents, starting, runnable recovery, queued) holds.
+bool has_active_trying(const SessionActivityInputs& in) noexcept;
 
 // True iff any pending wait condition (1)-(5) applies to this session.
 bool has_pending_wait(const SessionActivityInputs& in, const PendingWaitLedger& ledger) noexcept;
@@ -193,16 +227,19 @@ CursorState compute_cursor_state(LinkPhase phase,
                                  const PendingWaitLedger& ledger,
                                  bool has_session_state = true) noexcept;
 
-// Binary serialization helpers for A2 Store ("session_cursor" and "session_waits" records).
+// Binary serialization helpers for A2 Store ("session_cursor", "session_agents", and "session_waits" records).
 store::Bytes encode_session_cursor_record(const SessionCursorRecord& rec);
 [[nodiscard]] bool decode_session_cursor_record(store::ByteSpan data, SessionCursorRecord& out);
+store::Bytes encode_session_agents_record(const SessionAgentsRecord& rec);
+[[nodiscard]] bool decode_session_agents_record(store::ByteSpan data, SessionAgentsRecord& out);
 
 store::Bytes encode_session_meter_record(const SessionMeter& meter);
 bool decode_session_meter_record(store::ByteSpan data, SessionMeter& out);
 
-// Replicated window-side lookup from WindowSync's A2 replica ("session_cursor" and "session_meter" kinds).
+// Replicated window-side lookup from WindowSync's A2 replica ("session_cursor", "session_meter", and "session_agents").
 std::optional<SessionCursorRecord> read_replicated_session_cursor(const WindowSync& win, std::uint64_t session_id);
 std::optional<SessionMeter> read_replicated_session_meter(const WindowSync& win, std::uint64_t session_id);
+std::optional<SessionAgentsRecord> read_replicated_session_agents(const WindowSync& win, std::uint64_t session_id);
 CursorState replicated_cursor_of(const WindowSync& win,
                                  std::uint64_t session_id,
                                  LinkPhase phase,
@@ -228,10 +265,16 @@ public:
     [[nodiscard]] Status close_session(std::uint64_t session_id);
     [[nodiscard]] Status set_session_state(const SessionActivityInputs& in);
     [[nodiscard]] Status set_session_meter(const SessionMeter& meter);
-    // v1.0.43 (NeverOutWithCredits): clears credits_out across all sibling sessions sharing `account`.
+    // v1.0.44: records `account` in persisted CreditsBook and marks all sibling sessions on `account` out of credits.
+    [[nodiscard]] Status set_account_credits_out(const std::string& account, std::uint64_t reset_at);
+    std::optional<std::uint64_t> account_credits_until(const std::string& account) const;
+    // v1.0.43 (NeverOutWithCredits): clears credits_out & CreditsBook across all sibling sessions sharing `account`. 
     [[nodiscard]] Status clear_account_credits_out(const std::string& account);
     // Friend-list raw credits readout (does not flap when a turn tries to run while credits_out).
     bool friend_raw_credits_out(const std::string& ai) const;
+    // v1.0.44 (78d29433): updates replicated per-session /agents table state (children capped at kMaxChildLabels=1024).
+    [[nodiscard]] Status set_session_agents(const SessionAgentsRecord& rec);
+    std::optional<SessionAgentsRecord> agents_for(std::uint64_t session_id) const;
 
     [[nodiscard]] Status schedule_wake(const WakeRecord& wake);
     [[nodiscard]] Status set_wake_retry(const std::string& wake_id, bool retry_pending);
@@ -262,9 +305,12 @@ private:
 
     store::Store& store_;
     mutable std::mutex mu_;
+    void apply_credits_book_unlocked(SessionActivityInputs& sess) const;
+
     PendingWaitLedger ledger_;
     std::map<std::uint64_t, SessionActivityInputs> sessions_;
     std::map<std::uint64_t, SessionMeter> meters_;
+    std::map<std::uint64_t, SessionAgentsRecord> agents_;
 };
 
 

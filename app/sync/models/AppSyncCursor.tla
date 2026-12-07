@@ -13,7 +13,7 @@ EXTENDS Integers
 
 CONSTANTS
     MaxRestarts,
-    Bug  \* "none" | "lazy_notes" | "drop_self_wake" | "drop_wake_retry" | "drop_own" | "drop_ssh" | "drop_goal"
+    Bug  \* "none" | "lazy_notes" | "drop_self_wake" | "drop_wake_retry" | "drop_own" | "drop_ssh" | "drop_goal" | "passive_out_blue"
 
 VARIABLES
     openTurn,
@@ -45,6 +45,10 @@ vars == <<openTurn, starting, recoveryOwed, harnessBusy, childAgents, qPrompt, q
 SelfWakeTargetsPrimary == selfWake = "primary" \/ (selfWake = "secondary" /\ ~secOpen)
 OwnTargetsPrimary == ownHeld = "primary" \/ (ownHeld = "secondary" /\ ~secOpen)
 
+ActiveTrying ==
+    \/ openTurn \/ harnessBusy \/ childAgents > 0
+    \/ (~broken /\ (starting \/ (recoveryOwed /\ ~creditsOut) \/ qPrompt \/ qCont \/ qBus))
+
 PendingWaitActive ==
     \/ openTurn \/ starting \/ (recoveryOwed /\ ~creditsOut) \/ harnessBusy \/ childAgents > 0
     \/ qPrompt \/ qCont \/ qBus
@@ -56,11 +60,12 @@ ComputeSrvAct(ot, st, ro, hb, ca, qp, qc, qb, swp, wr, ownp, ss, ga, nl, br, co)
     ELSE IF ca > 0 THEN "working"
     ELSE IF br THEN "down"
     ELSE IF st \/ (ro /\ ~co) \/ qp \/ qc \/ qb THEN "busy"
-    ELSE IF (nl /\ swp /\ Bug # "drop_self_wake")
-         \/ (nl /\ wr /\ Bug # "drop_wake_retry")
-         \/ (nl /\ ownp /\ Bug # "drop_own")
-         \/ (ss # "none" /\ Bug # "drop_ssh")
-         \/ (ga /\ Bug # "drop_goal") THEN "working"
+    ELSE IF (~co \/ Bug = "passive_out_blue") /\
+            (  (nl /\ swp /\ Bug # "drop_self_wake")
+            \/ (nl /\ wr /\ Bug # "drop_wake_retry")
+            \/ (nl /\ ownp /\ Bug # "drop_own")
+            \/ (ss # "none" /\ Bug # "drop_ssh")
+            \/ (ga /\ Bug # "drop_goal")) THEN "working"
     ELSE "idle"
 
 ComputeWinLook(act, cr, lk) ==
@@ -159,6 +164,10 @@ LostAlwaysOutline ==
 
 TryingIsBlue ==
     (srvAct \in {"busy", "working"} /\ link = "live") => (winLook = "pulse")
+
+PassiveWaitYieldsToOutOfCredits ==
+    (creditsOut /\ ~ActiveTrying /\ ~broken /\ link = "live") =>
+        (srvAct = "idle" /\ winLook = "none")
 
 CreditsHidesNonBroken ==
     (creditsOut /\ link = "live" /\ srvAct = "idle") => (winLook = "none")

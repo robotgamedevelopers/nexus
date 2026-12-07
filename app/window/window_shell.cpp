@@ -10,7 +10,7 @@ namespace nexus::app::window {
 
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
-inline constexpr std::uint16_t kHandoverVersion = 3u;
+inline constexpr std::uint16_t kHandoverVersion = 4u;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -192,6 +192,14 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         }
     }
 
+    w.u32(static_cast<std::uint32_t>(st.session_credits.size()));
+    for (const auto& kv : st.session_credits) {
+        w.u64(kv.first);
+        w.u8(kv.second.out ? 1u : 0u);
+        w.u64(kv.second.reset_at);
+        w.str(kv.second.account);
+    }
+
     const std::uint32_t crc = store::crc32c(store::ByteSpan(w.out()));
     w.u32(crc);
     return w.take();
@@ -207,7 +215,7 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
     store::Reader r(data.subspan(0, payload_len));
     if (r.u32() != kHandoverMagic) return Status::refused("window handover bad magic");
     const std::uint16_t version = r.u16();
-    if (version != 1u && version != 2u && version != kHandoverVersion) {
+    if (version != 1u && version != 2u && version != 3u && version != kHandoverVersion) {
         return Status::refused("window handover unsupported version");
     }
 
@@ -388,6 +396,19 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
                 tr.entries.push_back(std::move(e));
             }
             st.session_transcripts[sid] = std::move(tr);
+        }
+        if (version >= 4u) {
+            const std::uint32_t cr_cnt = r.u32();
+            if (!r.ok() || cr_cnt > 4096u) return Status::refused("window handover invalid credits count");
+            for (std::uint32_t i = 0; i < cr_cnt && r.ok(); ++i) {
+                const std::uint64_t sid = r.u64();
+                OutOfCreditsStatus cr;
+                cr.out = r.u8() != 0;
+                cr.reset_at = r.u64();
+                cr.account = r.str();
+                if (!r.ok()) return Status::refused("window handover corrupt credits status");
+                st.session_credits[sid] = std::move(cr);
+            }
         }
     }
 
@@ -680,6 +701,11 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             if (auto m = sync::read_replicated_session_meter(win, t.session_id)) {
                 meters_[t.session_id] = std::move(*m);
             }
+            if (auto ag = sync::read_replicated_session_agents(win, t.session_id)) {
+                session_agents_[t.session_id] = std::move(*ag);
+            } else {
+                session_agents_.erase(t.session_id);
+            }
         }
     }
     images_.sync_with_window(win, ++frame_counter_);
@@ -848,6 +874,7 @@ store::Bytes WindowShell::save_handover() const {
     for (const auto& kv : transcripts_) {
         st.session_transcripts[kv.first] = kv.second.export_handover();
     }
+    st.session_credits = session_credits_;
     return encode_window_handover(st);
 }
 
@@ -874,6 +901,7 @@ Status WindowShell::restore_handover(store::ByteSpan data) {
         tx.restore_handover(kv.second);
         transcripts_.emplace(kv.first, std::move(tx));
     }
+    session_credits_ = std::move(st.session_credits);
     if (st.lock_enabled && st.locked) {
         lock_.relock(LockReason::Launch);
     }
@@ -911,6 +939,23 @@ const SessionTranscript* WindowShell::find_transcript_for_session(std::uint64_t 
 const sync::SessionMeter* WindowShell::meter_for_session(std::uint64_t session_id) const noexcept {
     auto it = meters_.find(session_id);
     return it == meters_.end() ? nullptr : &it->second;
+}
+
+const sync::SessionAgentsRecord* WindowShell::agents_for_session(std::uint64_t session_id) const noexcept {
+    auto it = session_agents_.find(session_id);
+    return it == session_agents_.end() ? nullptr : &it->second;
+}
+
+std::string WindowShell::format_agents_for_session(std::uint64_t session_id,
+                                                   const std::map<std::string, std::string>& default_efforts,
+                                                   const std::vector<std::string>& catalog_order) const {
+    const sync::SessionAgentsRecord* rec = agents_for_session(session_id);
+    if (rec == nullptr) {
+        sync::SessionAgentsRecord empty;
+        empty.session_id = session_id;
+        return format_agents_table(empty, default_efforts, catalog_order);
+    }
+    return format_agents_table(*rec, default_efforts, catalog_order);
 }
 
 std::string WindowShell::format_usage_for_session(std::uint64_t session_id) const {

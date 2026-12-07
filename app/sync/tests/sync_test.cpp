@@ -485,13 +485,21 @@ void test_session_cursor_pending_waits() {
         s.model_limit_pending = true;
         CHECK(look_of(s) == CursorLook::Red);
 
-        // v1.0.43 TryingIsBlue: while active/working even with credits_out = true, cursor pulses blue & hides bubble!
+        // v1.0.44 (453d6804): passive /goal wait yields to Idle + Out of credits bubble when credits_out = true;
+        // opening an active turn (open_turn) pulses blue immediately (`TryingIsBlue`) and hides the bubble.
         s.model_limit_pending = false;
         s.credits_out = true;
+        const CursorState passive_out_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
+        CHECK(passive_out_cs == CursorState::None);
+        CHECK(look_of(s) == CursorLook::None);
+        CHECK(sync_ns::shows_out_of_credits(passive_out_cs, s.credits_out));
+
+        s.open_turn = true;
         const CursorState trying_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
-        CHECK(trying_cs == CursorState::Working);
+        CHECK(trying_cs == CursorState::Busy);
         CHECK(look_of(s) == CursorLook::Pulse);
         CHECK(!sync_ns::shows_out_of_credits(trying_cs, s.credits_out));
+        s.open_turn = false;
 
         s.goal.clear();
         const CursorState idle_out_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
@@ -790,6 +798,146 @@ void test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear() {
     CHECK(store->close().is_ok());
 }
 
+
+void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
+    CHECK(sync_ns::kDefaultMaxSubagents == 1024u);
+    CHECK(sync_ns::kMostMaxSubagents == 1024u);
+    CHECK(sync_ns::kMuseMostCapacity == 64u);
+    CHECK(sync_ns::kMaxChildLabels == 1024u);
+
+    auto dir = std::filesystem::current_path() / "a10_sync_v1044";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    auto fs = store_ns::make_os_fs();
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(*fs, dir.string(), store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair ch;
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
+    CHECK(srv->start().is_ok());
+    auto win = std::make_unique<sync_ns::WindowSync>(ch.window_side());
+
+    auto pump = [&]() {
+        for (int i = 0; i < 6; ++i) {
+            CHECK(win->tick().is_ok());
+            CHECK(srv->tick().is_ok());
+            CHECK(win->tick().is_ok());
+        }
+    };
+
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->register_session("alpha", 1, true).is_ok());
+
+    // 1. Passive session waits (self-wake, wake_retry, nexus_own, ssh_job, /goal) pulse blue when credits are healthy.
+    sync_ns::SessionActivityInputs s1;
+    s1.session_id = 1;
+    s1.ai = "alpha";
+    s1.account = "acct-1";
+    s1.goal = "run soak";
+    CHECK(engine->set_session_state(s1).is_ok());
+    CHECK(engine->schedule_wake({"wk-1", "alpha", "alpha", 0, 0, true, false}).is_ok());
+    CHECK(engine->declare_ownership({"own-1", "alpha", 0, "bench", false}).is_ok());
+    CHECK(engine->start_ssh_job({"ssh-1", 1, false, false}).is_ok());
+    pump();
+
+    std::uint32_t active_n = 99;
+    CHECK(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0, &active_n) ==
+          sync_ns::CursorState::Working);
+    CHECK(active_n == 1u);
+
+    // 2. Out of credits via CreditsBook: ALL passive waits yield immediately to Idle + None + Out of credits bubble,
+    // with active_agents == 0 and raw friend credits true.
+    constexpr std::uint64_t kReset = 1796090400ull;
+    CHECK(engine->set_account_credits_out("acct-1", kReset).is_ok());
+    CHECK(engine->account_credits_until("acct-1") == kReset);
+    pump();
+    const auto rec_out = sync_ns::read_replicated_session_cursor(*win, 1);
+    CHECK(rec_out.has_value() && rec_out->activity == sync_ns::Activity::Idle && rec_out->active_agents == 0u &&
+          rec_out->credits_out);
+    const auto cs_out = sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0, &active_n);
+    CHECK(cs_out == sync_ns::CursorState::None && active_n == 0u);
+    CHECK(sync_ns::shows_out_of_credits(cs_out, true));
+    CHECK(engine->friend_raw_credits_out("alpha"));
+
+    // 3. Trying a prompt (open_turn = true) pulses blue immediately (`TryingIsBlue`), then returns to Out of credits
+    // on turn finish despite passive waits remaining!
+    s1.open_turn = true;
+    CHECK(engine->set_session_state(s1).is_ok());
+    pump();
+    const auto cs_try = sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0);
+    CHECK(cs_try == sync_ns::CursorState::Busy);
+    CHECK(!sync_ns::shows_out_of_credits(cs_try, true));
+
+    s1.open_turn = false;
+    s1.credits_out = false;  // Even if /clear-like state update clears flag locally, CreditsBook preserves Out of credits!
+    CHECK(engine->set_session_state(s1).is_ok());
+    pump();
+    CHECK(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(sync_ns::shows_out_of_credits(sync_ns::CursorState::None, true));
+
+    // 4. Child agent model/effort replication up to kMaxChildLabels=1024 and overflow past 1024 (`child_count = 1050`).
+    sync_ns::SessionAgentsRecord agents;
+    agents.session_id = 1;
+    agents.harness = "antigravity";
+    agents.parent_model = "gemini-4-neon";
+    agents.parent_effort = "high";
+    agents.total_agents = 1051u;
+    agents.child_count = 1050u;
+    agents.children.reserve(1050u);
+    for (int i = 0; i < 1050; ++i) {
+        agents.children.push_back({"worker-" + std::to_string(i), "gemini-4-hydrogen", "high"});
+    }
+    CHECK(engine->set_session_agents(agents).is_ok());
+    pump();
+    const auto rep_agents = sync_ns::read_replicated_session_agents(*win, 1);
+    CHECK(rep_agents.has_value());
+    CHECK(rep_agents->total_agents == 1051u);
+    CHECK(rep_agents->child_count == 1050u);
+    CHECK(rep_agents->children.size() == sync_ns::kMaxChildLabels);
+    CHECK(rep_agents->children[0].model == "gemini-4-hydrogen" && rep_agents->children[0].effort == "high");
+
+    // 5. Swap handover preserves CreditsBook + SessionAgentsRecord even if snapshot session lacked credits_out!
+    store_ns::Bytes eng_ho, srv_ho, win_ho;
+    CHECK(engine->save_handover(eng_ho).is_ok());
+    CHECK(srv->save_handover(srv_ho).is_ok());
+    CHECK(win->save_handover(win_ho).is_ok());
+    srv->stop();
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->restore_handover(eng_ho).is_ok());
+    CHECK(engine->account_credits_until("acct-1") == kReset);
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(engine->agents_for(1).has_value() && engine->agents_for(1)->child_count == 1050u);
+    srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
+    CHECK(srv->restore_handover(srv_ho).is_ok() && srv->start().is_ok());
+    win = std::make_unique<sync_ns::WindowSync>(ch.window_side());
+    CHECK(win->restore_handover(win_ho).is_ok());
+    pump();
+
+    // 6. Cold restart after /clear (open(true)) restores CreditsBook and keeps passive waits at Out of credits.
+    srv->stop();
+    engine.reset();
+    srv.reset();
+    CHECK(store->close().is_ok());
+    store.reset();
+
+    CHECK(store_ns::Store::open(*fs, dir.string(), store_ns::OpenOptions{}, store).is_ok());
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(true).is_ok());
+    CHECK(engine->account_credits_until("acct-1") == kReset);
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(engine->agents_for(1).has_value() && engine->agents_for(1)->child_count == 0u);
+
+    // 7. Clearing CreditsBook via clear_account_credits_out resumes Working (Pulse) for remaining passive waits!
+    CHECK(engine->clear_account_credits_out("acct-1").is_ok());
+    CHECK(!engine->account_credits_until("acct-1").has_value());
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Working);
+
+    CHECK(store->close().is_ok());
+    std::filesystem::remove_all(dir);
+}
+
 void test_evicted_command_ack_spillover_and_refusal() {
     auto bytes_of = [](std::string_view s) {
         return store_ns::Bytes(reinterpret_cast<const std::uint8_t*>(s.data()),
@@ -939,6 +1087,7 @@ int main(int argc, char** argv) {
         test_r243_seal_before_command_and_r245_knight_rider_cap();
         test_evicted_command_ack_spillover_and_refusal();
         test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear();
+        test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();

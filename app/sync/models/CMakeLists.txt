@@ -49,6 +49,7 @@ app_sync_tlc(app_sync_cursor_tlc_retrygrey AppSyncCursor witnesses/WAppSyncCurso
 app_sync_tlc(app_sync_cursor_tlc_owngrey AppSyncCursor witnesses/WAppSyncCursorOwnGrey.cfg invariant PROPERTY WaitingNeverGrey)
 app_sync_tlc(app_sync_cursor_tlc_sshgrey AppSyncCursor witnesses/WAppSyncCursorSshGrey.cfg invariant PROPERTY WaitingNeverGrey)
 app_sync_tlc(app_sync_cursor_tlc_goalgrey AppSyncCursor witnesses/WAppSyncCursorGoalGrey.cfg invariant PROPERTY WaitingNeverGrey)
+app_sync_tlc(app_sync_cursor_tlc_passiveout AppSyncCursor witnesses/WAppSyncCursorPassiveOutStaysBlue.cfg invariant PROPERTY PassiveWaitYieldsToOutOfCredits)
 
 foreach(seed 1 2 3)
     app_sync_tlc(app_sync_tlc_trace_${seed} AppSyncTrace AppSyncTrace.cfg pass
