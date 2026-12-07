@@ -1,10 +1,6 @@
 # Game Layers S3 (declarative window views, theme/keymap layer, custom tabs) and S9 UI (sprint dashboard) in
 # Starlark over a standalone C++17 + starlark-rust 0.14.3 host: per pull request and push, on the fleet's own
 # self-hosted Linux, macOS, and Windows runners, each job in 2 minutes. Zero TLC runs here (#966).
-#
-# game-views-everywhere builds and tests Linux (GCC & Clang), macOS (ARM64), and Windows (MSVC & clang-cl), proving
-# inline self-tests, broken-edit last_good rollback, locked-setting enforcement, concurrent reload safety, and < 100 ms
-# live reload+surface-build performance.
 
 name: game-views
 
@@ -40,55 +36,31 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          sparse-checkout: |
-            game/views
-            game/sprint
-            .github
-      - name: Configure and build game/views
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: game-views-${{ matrix.target }}
+          rust: "true"
+      - name: Configure, build, and test game/views
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
           BUILD_CC: ${{ matrix.cc }}
           BUILD_CXX: ${{ matrix.cxx }}
         run: |
           set -euo pipefail
-          caches="$HOME/.cache/nexus-ci"
-          cores=$(sh .github/job-cores.sh)
-          build="$RUNNER_TEMP/game-views-$TARGET"
-          cargo_target="$caches/$RUNNER_NAME/views-starlark-$TARGET"
-          rm -rf "$build"
-          mkdir -p "$build" "$caches" "$cargo_target"
-          toolchain=1.98.1
-          export RUSTUP_HOME="$caches/rustup" CARGO_HOME="$caches/cargo" RUSTUP_TOOLCHAIN="$toolchain"
-          export NEXUS_CARGO_TARGET_DIR="$cargo_target"
-          export CARGO_BUILD_JOBS="$cores"
-          if command -v rustup >/dev/null 2>&1; then
-            lock="$caches/rustup.lockfile"
-            waited=0
-            until ( set -o noclobber; echo "$$" > "$lock" ) 2>/dev/null; do
-              if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -f "$lock"; continue; fi
-              sleep 1; waited=$((waited + 1))
-            done
-            trap 'rm -f "$lock"' EXIT
-            if ! rustup which --toolchain "$toolchain" cargo >/dev/null 2>&1 || ! rustup run "$toolchain" cargo --version >/dev/null 2>&1; then
-              rustup toolchain uninstall "$toolchain" >/dev/null 2>&1 || true
-              rustup toolchain install "$toolchain" --profile minimal --no-self-update
-            fi
-            rm -f "$lock"; trap - EXIT
-            cargo_bin=$(dirname "$(rustup which --toolchain "$toolchain" cargo)")
-            export PATH="$cargo_bin:$PATH"
-          fi
-          cmake -S game/views -B "$build" -G Ninja \
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S game/views -B "$NEXUS_BUILD" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$BUILD_CC" \
             -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DNEXUS_VIEWS_TESTS=ON \
             -DNEXUS_VIEWS_MODELS=OFF \
             -DNEXUS_VIEWS_CARGO_OFFLINE=ON
-          cmake --build "$build" -j "$cores"
-          echo "GAME_VIEWS_BUILD=$build" >> "$GITHUB_ENV"
-      - name: Game views unit tests & reload bench
-        run: bash .github/ctest.sh --test-dir "$GAME_VIEWS_BUILD" -j "$(sh .github/job-cores.sh)" --output-on-failure
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
 
   macos:
     name: game-views (macos)
@@ -98,49 +70,26 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          sparse-checkout: |
-            game/views
-            game/sprint
-            .github
-      - name: Configure and build game/views
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: game-views-macos
+          rust: "true"
+      - name: Configure, build, and test game/views
         shell: bash
         run: |
           set -euo pipefail
-          caches="$HOME/Library/Caches/nexus-ci"
-          cores=$(sh .github/job-cores.sh)
-          build="$RUNNER_TEMP/game-views-macos"
-          cargo_target="$HOME/.cache/nexus-ci/$RUNNER_NAME/views-starlark"
-          rm -rf "$build"
-          mkdir -p "$build" "$caches" "$cargo_target"
-          toolchain=1.98.1
-          export RUSTUP_HOME="$caches/rustup" CARGO_HOME="$caches/cargo" RUSTUP_TOOLCHAIN="$toolchain"
-          export NEXUS_CARGO_TARGET_DIR="$cargo_target"
-          export CARGO_BUILD_JOBS="$cores"
-          if command -v rustup >/dev/null 2>&1; then
-            lock="$caches/rustup.lockfile"
-            waited=0
-            until ( set -o noclobber; echo "$$" > "$lock" ) 2>/dev/null; do
-              if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -f "$lock"; continue; fi
-              sleep 1; waited=$((waited + 1))
-            done
-            trap 'rm -f "$lock"' EXIT
-            if ! rustup which --toolchain "$toolchain" cargo >/dev/null 2>&1 || ! rustup run "$toolchain" cargo --version >/dev/null 2>&1; then
-              rustup toolchain uninstall "$toolchain" >/dev/null 2>&1 || true
-              rustup toolchain install "$toolchain" --profile minimal --no-self-update
-            fi
-            rm -f "$lock"; trap - EXIT
-            cargo_bin=$(dirname "$(rustup which --toolchain "$toolchain" cargo)")
-            export PATH="$cargo_bin:$PATH"
-          fi
-          cmake -S game/views -B "$build" -G Ninja \
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S game/views -B "$NEXUS_BUILD" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DNEXUS_VIEWS_TESTS=ON \
             -DNEXUS_VIEWS_MODELS=OFF \
             -DNEXUS_VIEWS_CARGO_OFFLINE=ON
-          cmake --build "$build" -j "$cores"
-          echo "GAME_VIEWS_BUILD=$build" >> "$GITHUB_ENV"
-      - name: Game views unit tests & reload bench
-        run: bash .github/ctest.sh --test-dir "$GAME_VIEWS_BUILD" -j "$(sh .github/job-cores.sh)" --output-on-failure
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:

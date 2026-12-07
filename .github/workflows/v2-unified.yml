@@ -59,7 +59,7 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target \
-            nexus_core nexus-engine application \
+            nexus_core nexus-engine application nexus_application_bridge application_bridge_test packaging_cutover_test \
             build_unit_core_size build_unit_app_size build_unit_vault_size build_unit_app_migration_size \
             build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
             core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
@@ -92,7 +92,7 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target \
-            nexus_core nexus-engine application Nexus \
+            nexus_core nexus_app nexus-engine application nexus_unified_client_app nexus_application_bridge application_bridge_test packaging_cutover_test \
             build_unit_core_size build_unit_app_size build_unit_vault_size build_unit_app_migration_size \
             build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
             core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \

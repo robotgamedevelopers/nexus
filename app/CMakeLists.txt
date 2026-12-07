@@ -198,8 +198,8 @@ if(NEXUS_UNIFIED_ENGINE)
         nexus_core_sign_program(application)
         nexus_core_sign_program(nexus-engine)
 
-        add_executable(Nexus MACOSX_BUNDLE engine/macos_client_main.mm)
-        target_link_libraries(Nexus PRIVATE
+        add_executable(nexus_unified_client_app MACOSX_BUNDLE engine/macos_client_main.mm)
+        target_link_libraries(nexus_unified_client_app PRIVATE
             nexus_app_engine
             "-framework AppKit"
             "-framework Cocoa"
@@ -207,23 +207,24 @@ if(NEXUS_UNIFIED_ENGINE)
             "-framework QuartzCore"
             "-framework CoreGraphics"
             "-framework Foundation")
-        target_compile_options(Nexus PRIVATE ${app_warnings})
-        set_target_properties(Nexus PROPERTIES
+        target_compile_options(nexus_unified_client_app PRIVATE ${app_warnings})
+        set_target_properties(nexus_unified_client_app PROPERTIES
+            OUTPUT_NAME "Nexus"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/engine/Info.plist.in"
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
             BUNDLE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-        add_dependencies(Nexus application)
+        add_dependencies(nexus_unified_client_app application)
         add_custom_command(TARGET Nexus POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE:application>"
-                "$<TARGET_BUNDLE_CONTENT_DIR:Nexus>/MacOS/application.dylib"
+                "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/application.dylib"
             COMMENT "Staging application.dylib into Nexus.app/Contents/MacOS")
-        nexus_core_sign_program(Nexus)
+        nexus_core_sign_program(nexus_unified_client_app)
 
         if(NEXUS_APP_TESTS)
             add_test(NAME macos_nexus_app_client_e2e
-                COMMAND $<TARGET_FILE:Nexus> --verify-client
-                    --dylib "$<TARGET_BUNDLE_CONTENT_DIR:Nexus>/MacOS/application.dylib"
+                COMMAND $<TARGET_FILE:nexus_unified_client_app> --verify-client
+                    --dylib "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/application.dylib"
                     --repo-root "${CMAKE_CURRENT_SOURCE_DIR}/..")
             set_tests_properties(macos_nexus_app_client_e2e PROPERTIES LABELS "e2e;functional" TIMEOUT 120)
         endif()

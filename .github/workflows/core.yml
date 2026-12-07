@@ -85,6 +85,7 @@ jobs:
   windows:
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         compiler: [msvc, clang-cl]
     name: core (windows-${{ matrix.compiler }})
@@ -106,8 +107,14 @@ jobs:
           COMPILER: ${{ matrix.compiler }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $dir = "$env:RUNNER_TEMP\core-$env:COMPILER"
-          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $root = if (Test-Path 'D:\') { 'D:\nexus-ci' } else { "$env:RUNNER_TEMP\nexus-ci" }
+          $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
+          $dir = "$root\$runner\core-$env:COMPILER"
+          $srcSlash = "$PWD\core".Replace('\', '/')
+          if ((Test-Path "$dir\CMakeCache.txt") -and -not (Select-String -Path "$dir\CMakeCache.txt" -SimpleMatch $srcSlash -Quiet)) {
+            Remove-Item -Recurse -Force $dir
+          }
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S core -B $dir -A x64 @toolset
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
