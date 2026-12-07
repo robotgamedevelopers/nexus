@@ -313,8 +313,16 @@ Status ServerSync::handle_command(store::ByteSpan body) {
         if (it != client.recent_acks.end()) {
             res = *it;
         } else {
-            res.accepted = true;
-            res.code = 0;
+            auto sp = std::find_if(client.spillover_acks.begin(), client.spillover_acks.end(),
+                                   [&](const CommandResult& a) { return a.cmd_seq == cmd.cmd_seq; });
+            if (sp != client.spillover_acks.end()) {
+                res = *sp;
+            } else {
+                res.accepted = false;
+                res.code = static_cast<std::uint32_t>(Code::AckEvicted);
+                const std::string why = "ack_evicted";
+                res.payload.assign(why.begin(), why.end());
+            }
         }
     } else if (cmd.cmd_seq > client.last_cmd_seq + 1) {
         res.accepted = false;
@@ -330,7 +338,14 @@ Status ServerSync::handle_command(store::ByteSpan body) {
         client.last_cmd_seq = cmd.cmd_seq;
         client.recent_acks.push_back(res);
         while (client.recent_acks.size() > opts_.max_cmd_history_per_client) {
+            CommandResult evicted = std::move(client.recent_acks.front());
             client.recent_acks.pop_front();
+            if (opts_.max_spillover_acks_per_client > 0) {
+                client.spillover_acks.push_back(std::move(evicted));
+                while (client.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
+                    client.spillover_acks.pop_front();
+                }
+            }
         }
         ++executed_cmds_;
         observe(SyncStep::ExecCmd, store_.seq(), cmd.cmd_seq, 1);
@@ -458,7 +473,13 @@ Status ServerSync::save_handover(store::Bytes& out) const {
         w.str(id);
         w.u64(cs.stream_seq);
         w.u64(cs.last_cmd_seq);
-        w.u32(static_cast<std::uint32_t>(cs.recent_acks.size()));
+        w.u32(static_cast<std::uint32_t>(cs.spillover_acks.size() + cs.recent_acks.size()));
+        for (const auto& ack : cs.spillover_acks) {
+            w.u64(ack.cmd_seq);
+            w.u8(ack.accepted ? 1 : 0);
+            w.u32(ack.code);
+            w.bytes(ack.payload);
+        }
         for (const auto& ack : cs.recent_acks) {
             w.u64(ack.cmd_seq);
             w.u8(ack.accepted ? 1 : 0);
@@ -507,6 +528,16 @@ Status ServerSync::restore_handover(store::ByteSpan data) {
             res.code = r.u32();
             res.payload = r.bytes();
             cs.recent_acks.push_back(std::move(res));
+            while (cs.recent_acks.size() > opts_.max_cmd_history_per_client) {
+                CommandResult ev = std::move(cs.recent_acks.front());
+                cs.recent_acks.pop_front();
+                if (opts_.max_spillover_acks_per_client > 0) {
+                    cs.spillover_acks.push_back(std::move(ev));
+                    while (cs.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
+                        cs.spillover_acks.pop_front();
+                    }
+                }
+            }
         }
         restored_clients.emplace(cs.client_id, std::move(cs));
     }
