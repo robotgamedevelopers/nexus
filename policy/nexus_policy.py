@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import select
 import signal
 import stat
@@ -31,6 +32,22 @@ PROJECT_AGENTS_END = "<<< nexus: end of the project's AGENTS.md >>>"
 MAX_PROJECT_AGENTS = 128 * 1024
 MAX_STARTUP_CONTEXT = 256 * 1024
 STARTUP_MARGIN = 8 * 1024
+
+
+def raise_open_file_limit():
+    """Set the descriptor budget inherited by the driver and its tools, within the existing host limits."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = 256 * 1024
+    if soft == resource.RLIM_INFINITY or soft >= target:
+        return
+    if hard != resource.RLIM_INFINITY:
+        target = min(target, hard)
+    if sys.platform == "darwin":
+        # An unlimited hard rlimit on macOS still obeys kern.maxfilesperproc.
+        ceiling = subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.maxfilesperproc"], text=True)
+        target = min(target, int(ceiling))
+    if soft < target:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
 
 
 def exec_with_context(program, arguments, flag, instructions):
@@ -365,6 +382,10 @@ def cli():
         print(OLD_NAME_NOTICE + "the drivers file says `nexus_policy friend-driver`; it is `ai-driver` now", file=sys.stderr)
         args.command = "ai-driver"
     if args.command in ("driver", "ai-driver", "primary-driver"):
+        try:
+            raise_open_file_limit()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"nexus driver policy: could not raise the open-file limit: {exc}", file=sys.stderr)
         os.environ.pop("SSH_AUTH_SOCK", None)
         os.environ.pop("SSH_AGENT_PID", None)
     # A server's health check (docs/driver-protocol.md, "Checking that a driver can start"): the launcher does what a

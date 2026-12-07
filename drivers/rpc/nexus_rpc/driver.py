@@ -1505,7 +1505,7 @@ class Turn:
             if code == "usage-limit":
                 at = exc.resets_at or self.resets_at or await self.ask_reset(rpc)
             resets = {"resets_at": at} if at else {}
-            error(code, cause, account=self.account, turn=self.number, **resets)
+            error(code, cause, account=self.account, turn=self.number, fix=exc.fix if code == exc.code else None, **resets)
             fatal = code == "no-credential"
         except (TimeoutError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             self.end()

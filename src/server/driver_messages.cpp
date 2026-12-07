@@ -24,6 +24,7 @@ const std::vector<Rule>& rules() {
     {"launcher_setup", {}, {"nexus driver policy:"}},
     // A login that could not be checked because the provider could not be reached (the drivers' reach.py and
     // reach.ts): before sign_in_needed, and never told as one.
+    {"provider_access_denied", {"harness"}, {"application network permission was revoked"}},
     {"provider_unreachable", {"unreachable"}, {}},
     {"provider_unreachable", {}, {"can't reach "}},
     {"sign_in_needed", {"no-credential"}, {}},

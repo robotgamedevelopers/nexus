@@ -1580,6 +1580,28 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(reply[-1]["outcome"], "ok")
                 self.assertEqual([e["delta"] for e in reply if e["kind"] == "text"], [message])
 
+    def test_codex_network_permission_failure_keeps_the_account(self):
+        with self.driver("codex") as (p, home):
+            message = "Fatal error: application network permission was revoked"
+            failure = {"codexErrorInfo": "other", "message": message}
+            for number, thread in enumerate(("provider-session", "provider-session", "another-thread"), 1):
+                completed = {"id": "t", "status": "failed"}
+                events = []
+                if number == 1:
+                    completed["error"] = failure
+                else:
+                    events.append({"method": "error", "params": {"threadId": thread, "turnId": "t",
+                                                                 "willRetry": False, "error": failure}})
+                events.append({"method": "turn/completed", "params": {"threadId": "provider-session",
+                                                                      "turn": completed}})
+                (home / "prompt-errors.json").write_text(json.dumps(
+                    {"events": events, "response": {"result": {"turn": {"id": "t"}}}}))
+                reply = self.reply(p, number)
+                self.assertEqual(reply[-1]["outcome"], "error")
+                self.assertEqual(reply[-2]["code"], "harness")
+                self.assertEqual("network permission" in reply[-2]["cause"], number <= 2)
+                self.assertEqual("provider's access" in reply[-2]["fix"], number <= 2)
+
     def test_provider_terminal_quota_and_unrelated_errors(self):
         for provider in ("codex", "muse", "grok"):
             with self.subTest(provider=provider), self.driver(provider) as (p, home):

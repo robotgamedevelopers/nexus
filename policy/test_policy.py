@@ -36,6 +36,25 @@ class PersonalPolicy(unittest.TestCase):
     def write(self, source):
         (self.profile / "policy.star").write_text(source)
 
+    def test_primary_harness_inherits_open_file_budget(self):
+        import resource
+        # Set the launcher to the small limit seen on Studio, leaving this test runner alone.
+        launcher = ("import os,resource,sys;"
+                    "s,h=resource.getrlimit(resource.RLIMIT_NOFILE);"
+                    "resource.setrlimit(resource.RLIMIT_NOFILE,(min(256,s) if s>=0 else 256,h));"
+                    "os.execv(sys.executable,sys.argv[1:])")
+        probe = "import json,resource;print(json.dumps(resource.getrlimit(resource.RLIMIT_NOFILE)))"
+        command = [sys.executable, "-c", launcher, *self.command, "primary-driver", "codex",
+                   sys.executable, "-c", probe]
+        soft, hard = json.loads(subprocess.check_output(command, text=True))
+        inherited_hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+        expected = 256 * 1024
+        if inherited_hard != resource.RLIM_INFINITY:
+            expected = min(expected, inherited_hard)
+        if sys.platform == "darwin":
+            expected = min(expected, int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "kern.maxfilesperproc"])))
+        self.assertEqual((soft, hard), (expected, inherited_hard))
+
     def test_primary_driver_starts_without_identity(self):
         home = self.profile.parent / "empty-home"
         home.mkdir()
