@@ -248,6 +248,7 @@
      ("rf-hardware" "Find fleet resources matching all requested tags and capacity requirements")
      ("rf-build" "Build and enforce fleet admission before porting Sprint")
      ("rf-standalone" "Use fleet discovery and reservations directly with no active sprint")
+     ("rf-dashboard" "Show AI activity and fleet capacity as the primary dashboard when no sprint is active")
      ("rf-port" "Port Sprint from the v3 design branches onto the working resource model")
      ("rf-cards" "Generate candidate cards mechanically and lint them before tier qualification")
      ("rf-measure" "Record per-card model fit, verified outcome, wall time, price and machine occupancy")
@@ -260,6 +261,7 @@
      ("rf-hardware" "done" "t-rf-hardware")
      ("rf-build" "done" "t-rf-build")
      ("rf-standalone" "done" "t-rf-standalone")
+     ("rf-dashboard" "done" "t-rf-dashboard")
      ("rf-port" "done" "t-rf-port")
      ("rf-cards" "done" "t-rf-cards")
      ("rf-measure" "done" "t-rf-measure")
@@ -274,6 +276,8 @@
    :note "Have each work type acquire and release real capacity through Nexus. When CI, a worker and an AI request the same last slot, admit only what fits, show who holds it and why the rest wait, and recover capacity after cancellation or restart. Test mixed workloads across the fleet and drain a reserved host on time.")
   (:id "t-rf-standalone" :type :task :title "Exercise the fleet API outside Sprint" :state :todo
    :note "With Sprint stopped and no sprint membership, an authorized person or AI queries for a matching GPU and enough free memory, reserves it for an ordinary job, inspects its status, and releases it. Verify that CI and workers observe the reservation and that the capacity becomes available again after release. Run this acceptance test before integrating Sprint.")
+  (:id "t-rf-dashboard" :type :task :title "Make the dashboard useful between sprints" :state :todo
+   :note "Open the dashboard with no active sprint. Show which AIs are working, idle or waiting, what each is working on, and which hosts, GPUs and memory are available or reserved. A user can see who holds a busy resource and what is queued for it. Verify that starting and finishing an ordinary fleet job updates the dashboard while Sprint is stopped.")
   (:id "t-rf-port" :type :task :title "Port Sprint from the v3 design branches onto the working resource model" :state :todo
    :note "Sprint submits requirements and consumes grants from the Nexus fleet API. Fleet management remains the single owner of discovery, reservations, queueing, admission, release and recovery. Run dispatch, inference, checking and CI through that same admission path. Demonstrate an end-to-end card, including queueing for its checker, under competing fleet load.")
   (:id "t-rf-cards" :type :task :title "Generate candidate cards mechanically and lint them before tier qualification" :state :todo
