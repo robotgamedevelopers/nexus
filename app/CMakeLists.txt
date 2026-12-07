@@ -214,7 +214,7 @@ if(NEXUS_UNIFIED_ENGINE)
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
             BUNDLE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
         add_dependencies(nexus_unified_client_app application)
-        add_custom_command(TARGET Nexus POST_BUILD
+        add_custom_command(TARGET nexus_unified_client_app POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "$<TARGET_FILE:application>"
                 "$<TARGET_BUNDLE_CONTENT_DIR:nexus_unified_client_app>/MacOS/application.dylib"
