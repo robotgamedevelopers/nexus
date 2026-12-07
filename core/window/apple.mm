@@ -43,13 +43,17 @@ IOSurfaceRef import_mach_iosurface(const AppleIoCap& c) noexcept { mach_port_t s
     if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &rep) != KERN_SUCCESS) { mach_port_deallocate(mach_task_self(), srv); return nullptr; }
     AppleMachReq rq{}; rq.hdr.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE);
     rq.hdr.msgh_size = sizeof(rq); rq.hdr.msgh_remote_port = srv; rq.hdr.msgh_local_port = rep; rq.hdr.msgh_id = 0x4E58494Fu; rq.slot = c.slot; rq.token = c.token;
-    AppleMachRep rp{}; const kern_return_t kr = mach_msg(&rq.hdr, MACH_SEND_MSG, sizeof(rq), 0, MACH_PORT_NULL, 0, MACH_PORT_NULL) == KERN_SUCCESS
-        ? mach_msg(&rp.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(rp), rep, 1000, MACH_PORT_NULL) : KERN_FAILURE; IOSurfaceRef surf = nullptr;
+    AppleMachRep rp{};
+    const kern_return_t kr = mach_msg(&rq.hdr, MACH_SEND_MSG, sizeof(rq), 0, MACH_PORT_NULL, 0, MACH_PORT_NULL) == KERN_SUCCESS
+        ? mach_msg(&rp.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(rp), rep, 1000, MACH_PORT_NULL) : KERN_FAILURE;
+    IOSurfaceRef surf = nullptr;
     if (kr == KERN_SUCCESS && (rp.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX) && rp.body.msgh_descriptor_count == 1 && rp.port.name != MACH_PORT_NULL) {
         surf = IOSurfaceLookupFromMachPort(rp.port.name); mach_port_deallocate(mach_task_self(), rp.port.name); }
     mach_port_mod_refs(mach_task_self(), rep, MACH_PORT_RIGHT_RECEIVE, -1); mach_port_deallocate(mach_task_self(), srv); return surf; }
-std::uint32_t map_ns_modifiers() noexcept { CFDictionaryRef d = CGSessionCopyCurrentDictionary(); if (!d) return false;
-    CFRelease(d); return true; } std::uint32_t map_ns_modifiers(NSEventModifierFlags flags) noexcept { std::uint32_t m = 0;
+std::uint32_t map_ns_modifiers() noexcept { CFDictionaryRef d = CGSessionCopyCurrentDictionary();
+    if (!d) return false;
+    CFRelease(d);
+    return true; } std::uint32_t map_ns_modifiers(NSEventModifierFlags flags) noexcept { std::uint32_t m = 0;
     if (flags & NSEventModifierFlagShift) m |= interface::mod::shift;
     if (flags & NSEventModifierFlagControl) m |= interface::mod::control;
     if (flags & NSEventModifierFlagOption) m |= interface::mod::alt;
@@ -66,21 +70,23 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 #endif
     } bool has_native_display() const noexcept override { return native_display_; }
 
-    Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) override { in_out_geom = opts.initial; has_presented_ = false; @autoreleasepool {
-            layer_ = [CALayer layer]; layer_.frame = CGRectMake(0.0, 0.0, static_cast<CGFloat>(opts.initial.width_px) / opts.initial.scale,
+    Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) override { in_out_geom = opts.initial; has_presented_ = false;
+        @autoreleasepool { layer_ = [CALayer layer]; layer_.frame = CGRectMake(0.0, 0.0, static_cast<CGFloat>(opts.initial.width_px) / opts.initial.scale,
                                       static_cast<CGFloat>(opts.initial.height_px) / opts.initial.scale); layer_.contentsScale = static_cast<CGFloat>(opts.initial.scale);
 #if !TARGET_OS_IPHONE
-            if (!opts.headless && gui_session_available()) {
-                NSApplication* app = [NSApplication sharedApplication];
+            if (!opts.headless && gui_session_available()) { NSApplication* app = [NSApplication sharedApplication];
                 (void)[app setActivationPolicy:opts.overlay ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
                 const CGFloat w = static_cast<CGFloat>(opts.initial.width_px) / opts.initial.scale;
-                const CGFloat h = static_cast<CGFloat>(opts.initial.height_px) / opts.initial.scale; const NSWindowStyleMask mask = opts.overlay ? NSWindowStyleMaskBorderless
+                const CGFloat h = static_cast<CGFloat>(opts.initial.height_px) / opts.initial.scale;
+                const NSWindowStyleMask mask = opts.overlay ? NSWindowStyleMaskBorderless
                     : (NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable);
                 window_ = [[NSWindow alloc] initWithContentRect:NSMakeRect(120.0, 120.0, w, h) styleMask:mask backing:NSBackingStoreBuffered defer:NO];
                 window_.releasedWhenClosed = NO; window_.title = opts.title.empty() ? @"nexus" : [NSString stringWithUTF8String:opts.title.c_str()]; if (opts.overlay) {
                     window_.level = NSStatusWindowLevel;
                     window_.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary; }
-                NSView* view = window_.contentView; view.wantsLayer = YES; view.layer = layer_; [window_ makeKeyAndOrderFront:nil];
+                NSView* view = window_.contentView;
+                view.wantsLayer = YES; view.layer = layer_;
+                [window_ makeKeyAndOrderFront:nil];
                 in_out_geom.scale = static_cast<float>(window_.backingScaleFactor > 0.0 ? window_.backingScaleFactor : 1.0); if (@available(macOS 12.0, *)) {
                     const NSEdgeInsets ins = view.safeAreaInsets;
                     in_out_geom.safe_area = {static_cast<float>(ins.top), static_cast<float>(ins.left), static_cast<float>(ins.bottom), static_cast<float>(ins.right)}; }
@@ -96,10 +102,13 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
             for (auto& sl : imported_) { if (sl.second) { CFRelease(sl.second); sl.second = nullptr; } sl.first = 0; } } }
 
     Status upload_surface(std::unique_ptr<SurfaceBacking>& backing, const SurfaceDesc& desc, const std::uint8_t* rgba_pixels, platform::Handle native_handle) override {
-        std::uint32_t row_bytes = 0; std::size_t need = 0; if (Status vs = validate_surface_upload(desc, rgba_pixels != nullptr, row_bytes, need); !vs.ok()) return vs;
-        auto* b = static_cast<AppleBacking*>(backing.get()); if (!b) { auto c = std::make_unique<AppleBacking>(); b = c.get(); backing = std::move(c); }
+        std::uint32_t row_bytes = 0; std::size_t need = 0;
+        if (Status vs = validate_surface_upload(desc, rgba_pixels != nullptr, row_bytes, need); !vs.ok()) return vs;
+        auto* b = static_cast<AppleBacking*>(backing.get());
+        if (!b) { auto c = std::make_unique<AppleBacking>(); b = c.get(); backing = std::move(c); }
         const bool use_io = desc.kind == interface::SurfaceKind::iosurface;
-        const bool recreate = b->width_px != desc.width_px || b->height_px != desc.height_px || b->kind != desc.kind; @autoreleasepool { if (use_io) {
+        const bool recreate = b->width_px != desc.width_px || b->height_px != desc.height_px || b->kind != desc.kind;
+        @autoreleasepool { if (use_io) {
 #if !TARGET_OS_IPHONE
                 const int ext_fd = native_handle.valid() ? static_cast<int>(native_handle.get()) : (b->handle.valid() ? static_cast<int>(b->handle.get()) : -1);
                 if (!rgba_pixels && ext_fd >= 0) { AppleIoCap cap{};
@@ -107,39 +116,30 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
                         return Status{Code::invalid, 0, "apple surface: invalid NXIO handle"};
                     if (b->imported_token != cap.token || !b->io_surface || recreate) { IOSurfaceRef found = nullptr;
                         for (const auto& sl : imported_) if (sl.first == cap.token) { found = sl.second; break; }
-                        if (!found) {
-                            if (!(found = import_mach_iosurface(cap))) return Status{Code::os, 0, "IOSurfaceLookupFromMachPort failed"};
-                            auto& dst_sl = imported_[import_cursor_++ % imported_.size()]; if (dst_sl.second) CFRelease(dst_sl.second);
+                        if (!found) { if (!(found = import_mach_iosurface(cap))) return Status{Code::os, 0, "IOSurfaceLookupFromMachPort failed"};
+                            auto& dst_sl = imported_[import_cursor_++ % imported_.size()];
+                            if (dst_sl.second) CFRelease(dst_sl.second);
                             dst_sl = {cap.token, found}; } if (IOSurfaceGetWidth(found) != desc.width_px || IOSurfaceGetHeight(found) != desc.height_px)
                             return Status{Code::invalid, 0, "apple surface: IOSurface dimension mismatch"};
                         b->release_resources(); CFRetain(found); b->io_surface = found; b->imported_token = cap.token;
                         b->width_px = desc.width_px; b->height_px = desc.height_px;
                         b->stride = static_cast<std::uint32_t>(IOSurfaceGetBytesPerRow(found)); b->kind = desc.kind; } b->handle = std::move(native_handle); return Status{}; }
 #endif
-                IOSurfaceRef target = (!recreate && b->io_surface && b->imported_token == 0) ? b->io_surface : nullptr; const bool fresh = (target == nullptr);
-                if (fresh) {
+                IOSurfaceRef target = (!recreate && b->io_surface && b->imported_token == 0) ? b->io_surface : nullptr; const bool fresh = (target == nullptr); if (fresh) {
                     NSDictionary* props = @{(__bridge NSString*)kIOSurfaceWidth : @(desc.width_px), (__bridge NSString*)kIOSurfaceHeight : @(desc.height_px),
                         (__bridge NSString*)kIOSurfaceBytesPerElement : @4, (__bridge NSString*)kIOSurfaceBytesPerRow : @(row_bytes), (__bridge NSString*)kIOSurfacePixelFormat : @(kPixelBgra32)};
                     target = IOSurfaceCreate((__bridge CFDictionaryRef)props);
-                    if (!target) return Status{Code::os, 0, "IOSurfaceCreate failed"};
-                }
+                    if (!target) return Status{Code::os, 0, "IOSurfaceCreate failed"}; }
                 const auto dst_stride = static_cast<std::uint32_t>(IOSurfaceGetBytesPerRow(target));
-                if (rgba_pixels) {
-                    const std::size_t min_alloc = static_cast<std::size_t>(desc.height_px - 1u) * dst_stride + row_bytes;
+                if (rgba_pixels) { const std::size_t min_alloc = static_cast<std::size_t>(desc.height_px - 1u) * dst_stride + row_bytes;
                     if (dst_stride < row_bytes || IOSurfaceGetAllocSize(target) < min_alloc || IOSurfaceLock(target, 0, nullptr) != KERN_SUCCESS) {
                         if (fresh) CFRelease(target);
-                        return Status{Code::os, 0, "IOSurfaceLock or bounds check failed"};
-                    }
-                    auto* dst = static_cast<std::uint8_t*>(IOSurfaceGetBaseAddress(target));
-                    if (dst) {
-                        if (desc.format == PixelFormat::bgra8) copy_rows_rgba(rgba_pixels, desc.stride, dst, dst_stride, desc.width_px, desc.height_px);
-                        else swizzle_rgba_bgra(rgba_pixels, desc.stride, dst, dst_stride, desc.width_px, desc.height_px);
-                    }
-                    IOSurfaceUnlock(target, 0, nullptr);
-                }
+                        return Status{Code::os, 0, "IOSurfaceLock or bounds check failed"}; } auto* dst = static_cast<std::uint8_t*>(IOSurfaceGetBaseAddress(target));
+                    if (dst) { if (desc.format == PixelFormat::bgra8) copy_rows_rgba(rgba_pixels, desc.stride, dst, dst_stride, desc.width_px, desc.height_px);
+                        else swizzle_rgba_bgra(rgba_pixels, desc.stride, dst, dst_stride, desc.width_px, desc.height_px); }
+                    IOSurfaceUnlock(target, 0, nullptr); }
                 if (fresh) { b->release_resources(); b->io_surface = target; b->width_px = desc.width_px; b->height_px = desc.height_px; b->stride = dst_stride; b->kind = desc.kind; }
-            } else {
-                if (recreate || !b->cg_ctx) {
+            } else { if (recreate || !b->cg_ctx) {
                     std::vector<std::uint8_t> next_rgba;
                     try { next_rgba.resize(need); } catch (...) { return Status{Code::os, 0, "apple shm alloc failed"}; }
                     CGColorSpaceRef next_cs = CGColorSpaceCreateDeviceRGB();

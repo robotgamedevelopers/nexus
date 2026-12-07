@@ -64,17 +64,17 @@ char** process_environment() {
 }
 
 Code code_for(int err) { if (err == EAGAIN || err == EWOULDBLOCK) return Code::busy;
-    switch (err) { case ENOENT: case ENOTDIR: return Code::not_found; case ENAMETOOLONG: return Code::too_long; case EEXIST: return Code::exists;
-        case EISDIR: case ELOOP: return Code::invalid; case EPIPE: case ECONNRESET: return Code::closed; default: return Code::os; }
-}
+    switch (err) { case ENOENT: case ENOTDIR: return Code::not_found;
+        case ENAMETOOLONG: return Code::too_long;
+        case EEXIST: return Code::exists;
+        case EISDIR: case ELOOP: return Code::invalid;
+        case EPIPE: case ECONNRESET: return Code::closed;
+        default: return Code::os; } }
 
 [[maybe_unused]] inline std::string pick_err_msg(int rc, const char* buf, int err) { return rc == 0 ? std::string(buf) : ("errno " + std::to_string(err)); }
 [[maybe_unused]] inline std::string pick_err_msg(const char* msg, const char*, int) { return msg != nullptr ? std::string(msg) : std::string(); }
-Status refuse(Code code, int err, const std::string& what) {
-    char buf[128] = {};
-    std::string msg = err != 0 ? pick_err_msg(::strerror_r(err, buf, sizeof buf), buf, err) : std::string();
-    return Status{code, err, err != 0 ? what + ": " + msg : what};
-}
+Status refuse(Code code, int err, const std::string& what) { char buf[128] = {};
+    std::string msg = err != 0 ? pick_err_msg(::strerror_r(err, buf, sizeof buf), buf, err) : std::string(); return Status{code, err, err != 0 ? what + ": " + msg : what}; }
 int open_eintr(const char* path, int flags, mode_t mode = 0) {
     int fd; while ((fd = ::open(path, flags, mode)) < 0 && errno == EINTR) {} return fd;
 }

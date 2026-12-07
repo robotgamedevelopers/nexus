@@ -40,12 +40,12 @@ Status update_record_locked(const std::string& root, const std::function<Status(
 
 Status ensure_parent_dirs(const std::string& path) { for (std::size_t i = 1; i < path.size(); ++i) { if (path[i] != '/' && path[i] != '\\') continue;
         if (i == 2 && path[1] == ':') continue;
-        const std::string sub = path.substr(0, i); if (!platform::directory_exists(sub)) { if (Status s = platform::durable_make_directory(sub); !s.ok()) return s; } }
+        const std::string sub = path.substr(0, i);
+        if (!platform::directory_exists(sub)) { if (Status s = platform::durable_make_directory(sub); !s.ok()) return s; } }
     return Status{}; }
 
 bool parse_u64_cli(const std::string& s, std::uint64_t& out) { if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return false; errno = 0; char* end = nullptr; unsigned long long v = std::strtoull(s.c_str(), &end, 10); if (errno == ERANGE || end == nullptr || *end != '\0') return false; out = static_cast<std::uint64_t>(v); return true; }
-int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
-    if (args.size() != 2) { std::fprintf(err, "usage: core status ROOT\n"); return 2; }
+int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) { if (args.size() != 2) { std::fprintf(err, "usage: core status ROOT\n"); return 2; }
     const std::string& root = args[1];
     if (!platform::directory_exists(root)) { std::fprintf(err, "nexus core status: root '%s' not found\n", root.c_str()); return 1; }
     record::CoreRecord rec; record::LoadInfo linfo;
@@ -59,9 +59,11 @@ int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
                  static_cast<unsigned long long>(st.ballast_size), app_phase, rec.last_good.id.empty() ? "(none)" : rec.last_good.id.c_str());
     std::fprintf(out, "app.good_ring="); if (rec.good_ring.empty()) std::fprintf(out, "(empty)");
     for (std::size_t i = 0; i < rec.good_ring.size(); ++i) std::fprintf(out, "%s%s", i == 0 ? "" : ",", rec.good_ring[i].id.c_str());
-    std::fprintf(out, "\napp.probation=%s\n", rec.probation.active ? rec.probation.candidate.id.c_str() : "(none)"); if (!rec.rescue_reason.empty())
+    std::fprintf(out, "\napp.probation=%s\n", rec.probation.active ? rec.probation.candidate.id.c_str() : "(none)");
+    if (!rec.rescue_reason.empty())
         std::fprintf(out, "app.rescue_build=%s\napp.rescue_reason=%s\n", rec.rescue_build.empty() ? "(none)" : rec.rescue_build.c_str(), rec.rescue_reason.c_str());
-    std::fprintf(out, "app.shun_count=%zu\n", rec.shun.size()); for (const auto& s : rec.shun) std::fprintf(out, "  shun %s: %s\n", s.id.c_str(), s.reason.c_str());
+    std::fprintf(out, "app.shun_count=%zu\n", rec.shun.size());
+    for (const auto& s : rec.shun) std::fprintf(out, "  shun %s: %s\n", s.id.c_str(), s.reason.c_str());
     std::fprintf(out, "app.held=%zu handover_bytes=%zu next_frame_seq=%llu\n", rec.held_processes.size(), rec.handover.size(), static_cast<unsigned long long>(rec.next_frame_seq));
     return 0; }
 
@@ -72,13 +74,16 @@ int cmd_logs(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
     std::size_t want_lines = 100;
     if (args.size() == 3) { char* end = nullptr; long n = std::strtol(args[2].c_str(), &end, 10);
         if (end == args[2].c_str() || *end != '\0' || n <= 0 || n > 10000) { std::fprintf(err, "nexus core logs: invalid line count '%s'\n", args[2].c_str()); return 2; }
-        want_lines = static_cast<std::size_t>(n); }
-    std::string log_text; Status ls = platform::read_file_tail(root + "/boot.log", std::size_t(4) << 20, log_text); if (ls.ok() && !log_text.empty()) {
-        std::vector<std::string> lines; for (std::size_t pos = 0; pos < log_text.size();) { std::size_t nl = log_text.find('\n', pos);
-            lines.push_back(nl == std::string::npos ? log_text.substr(pos) : log_text.substr(pos, nl - pos)); if (nl == std::string::npos) break;
+        want_lines = static_cast<std::size_t>(n); } std::string log_text;
+    Status ls = platform::read_file_tail(root + "/boot.log", std::size_t(4) << 20, log_text);
+    if (ls.ok() && !log_text.empty()) { std::vector<std::string> lines;
+        for (std::size_t pos = 0; pos < log_text.size();) { std::size_t nl = log_text.find('\n', pos);
+            lines.push_back(nl == std::string::npos ? log_text.substr(pos) : log_text.substr(pos, nl - pos));
+            if (nl == std::string::npos) break;
             pos = nl + 1; } for (std::size_t i = lines.size() > want_lines ? lines.size() - want_lines : 0; i < lines.size(); ++i) std::fprintf(out, "%s\n", lines[i].c_str());
     } else std::fprintf(out, "(no boot.log yet)\n");
-    record::CoreRecord rec; if (record::load_snapshot(root, rec, nullptr, true).ok()) {
+    record::CoreRecord rec;
+    if (record::load_snapshot(root, rec, nullptr, true).ok()) {
         if (!rec.rescue_reason.empty()) std::fprintf(out, "rescue_reason: %s (%s)\n", rec.rescue_reason.c_str(), rec.rescue_build.empty() ? "-" : rec.rescue_build.c_str());
         for (const auto& s : rec.shun) std::fprintf(out, "shun: %s (%s)\n", s.id.c_str(), s.reason.c_str()); }
     std::vector<std::string> cores;
@@ -89,13 +94,17 @@ int cmd_logs(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
 int cmd_rollback(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     if (args.size() < 2 || args.size() > 3) { std::fprintf(err, "usage: core rollback ROOT [BUILD_ID]\n"); return 2; }
     const std::string& root = args[1];
-    FileRecordStore fs_store(root); const std::string req_target = args.size() == 3 ? args[2] : std::string(); ManifestInfo mf{}; if (!req_target.empty()) {
-        if (!valid_build_id(req_target) || !fs_store.is_placed(req_target)) {
-            std::fprintf(err, "nexus core rollback: build '%s' not placed under %s/apps/\n", req_target.c_str(), root.c_str()); return 1; }
-        Status vs = fs_store.read_manifest_info(req_target, mf); if (!vs.ok() || !(vs = fs_store.verify_placed_package(req_target, default_verifier())).ok())
-            return cli_err(err, "nexus core rollback: verification failed", vs); }
-    std::string chosen; Status s = update_record_locked(root, [&](record::CoreRecord& rec) -> Status { chosen = req_target; Status st; if (chosen.empty()) {
-            if (rec.probation.active && !rec.last_good.id.empty()) { st = record::rollback_probation(rec, "cli rollback", 0);
+    FileRecordStore fs_store(root);
+    const std::string req_target = args.size() == 3 ? args[2] : std::string();
+    ManifestInfo mf{};
+    if (!req_target.empty()) { if (!valid_build_id(req_target) || !fs_store.is_placed(req_target)) {
+            std::fprintf(err, "nexus core rollback: build '%s' not placed under %s/apps/\n", req_target.c_str(), root.c_str());
+            return 1; } Status vs = fs_store.read_manifest_info(req_target, mf);
+        if (!vs.ok() || !(vs = fs_store.verify_placed_package(req_target, default_verifier())).ok()) return cli_err(err, "nexus core rollback: verification failed", vs); }
+    std::string chosen;
+    Status s = update_record_locked(root, [&](record::CoreRecord& rec) -> Status { chosen = req_target;
+        Status st;
+        if (chosen.empty()) { if (rec.probation.active && !rec.last_good.id.empty()) { st = record::rollback_probation(rec, "cli rollback", 0);
                 if (st.ok()) chosen = rec.last_good.id;
             } else if (rec.good_ring.size() >= 2 && rec.good_ring[0].id == rec.last_good.id) { chosen = rec.good_ring[1].id;
                 if (!fs_store.is_placed(chosen)) { chosen.clear(); return {Code::not_found, 0, "target build missing on disk"}; }
@@ -103,13 +112,17 @@ int cmd_rollback(const std::vector<std::string>& args, std::FILE* out, std::FILE
             } else if (!rec.good_ring.empty()) chosen = rec.good_ring[0].id;
             else chosen = rec.last_good.id;
         } else { if (rec.probation.active) (void)record::rollback_probation(rec, "cli rollback superseded", 0);
-            (void)record::unshun_build(rec, chosen); st = record::set_last_good(rec, {chosen, root + "/apps/" + chosen, mf.schema.major, mf.schema.minor, 0, 0}); }
+            (void)record::unshun_build(rec, chosen);
+            st = record::set_last_good(rec, {chosen, root + "/apps/" + chosen, mf.schema.major, mf.schema.minor, 0, 0}); }
         if (!st.ok() || chosen.empty()) return !st.ok() ? st : Status{Code::not_found, 0, "empty good_ring"};
-        rec.rescue_build.clear(); rec.rescue_reason.clear(); return Status{}; });
+        rec.rescue_build.clear(); rec.rescue_reason.clear();
+        return Status{};
+    });
     if (s.ok() && !chosen.empty()) { std::fprintf(out, "rolled back to %s\n", chosen.c_str()); return 0; }
-    if (req_target.empty()) {
-        const std::string fb = read_link_id(root, "fallback"); if (fb != "(none)" && boot_build_state(root, fb) == "good" && read_link_id(root, "current") != fb) {
-            Status bs = platform::durable_replace(root + "/current", (fb + "\n").data(), fb.size() + 1); if (!bs.ok() && platform::is_no_space(bs)) { bool rel = false;
+    if (req_target.empty()) { const std::string fb = read_link_id(root, "fallback");
+        if (fb != "(none)" && boot_build_state(root, fb) == "good" && read_link_id(root, "current") != fb) {
+            Status bs = platform::durable_replace(root + "/current", (fb + "\n").data(), fb.size() + 1);
+            if (!bs.ok() && platform::is_no_space(bs)) { bool rel = false;
                 if (record::release_ballast(root, &rel).ok() && rel) bs = platform::durable_replace(root + "/current", (fb + "\n").data(), fb.size() + 1); }
             if (bs.ok()) { std::fprintf(out, "rolled back boot current to fallback %s\n", fb.c_str()); return 0; } } }
     return cli_err(err, "nexus core rollback: no usable rollback target", s); }
@@ -119,46 +132,34 @@ int cmd_last_good(const std::vector<std::string>& args, std::FILE* out, std::FIL
     const std::string& root = args[1];
     FileRecordStore fs_store(root);
     std::string chosen;
-    Status s = update_record_locked(root, [&](record::CoreRecord& rec) -> Status {
-        chosen.clear();
+    Status s = update_record_locked(root, [&](record::CoreRecord& rec) -> Status { chosen.clear();
         auto usable = [&](const std::string& id) {
-            return !id.empty() && !record::is_shunned(rec, id) && fs_store.is_placed(id) && fs_store.verify_placed_package(id, default_verifier()).ok();
-        };
+            return !id.empty() && !record::is_shunned(rec, id) && fs_store.is_placed(id) && fs_store.verify_placed_package(id, default_verifier()).ok(); };
         if (usable(rec.last_good.id)) chosen = rec.last_good.id;
         else for (const auto& g : rec.good_ring) if (usable(g.id)) { chosen = g.id; break; }
         if (chosen.empty()) return {Code::not_found, 0, "no verified usable build in good_ring"};
         if (rec.probation.active) (void)record::rollback_probation(rec, "cli last-good recovery", 0);
         rec.rescue_build.clear(); rec.rescue_reason.clear();
-        if (rec.last_good.id != chosen) {
-            ManifestInfo mf{}; (void)fs_store.read_manifest_info(chosen, mf);
-            return record::set_last_good(rec, {chosen, root + "/apps/" + chosen, mf.schema.major, mf.schema.minor, 0, 0});
-        }
-        return Status{};
+        if (rec.last_good.id != chosen) { ManifestInfo mf{}; (void)fs_store.read_manifest_info(chosen, mf);
+            return record::set_last_good(rec, {chosen, root + "/apps/" + chosen, mf.schema.major, mf.schema.minor, 0, 0}); } return Status{};
     });
     if (!s.ok()) return cli_err(err, "nexus core last-good", s);
     std::fprintf(out, "last_good=%s\n", chosen.c_str());
-    return 0;
-}
+    return 0; }
 
 int cmd_shun(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     if (args.size() < 2) { std::fprintf(err, "usage: core shun ROOT [list | clear BUILD_ID | BUILD_ID [REASON]]\n"); return 2; }
     const std::string& root = args[1];
-    if (args.size() == 2 || (args.size() == 3 && args[2] == "list")) {
-        record::CoreRecord rec;
+    if (args.size() == 2 || (args.size() == 3 && args[2] == "list")) { record::CoreRecord rec;
         Status s = record::load(root, rec, nullptr, true);
         if (!s.ok()) return cli_err(err, "nexus core shun: load failed", s);
         if (rec.shun.empty()) { std::fprintf(out, "(none)\n"); return 0; }
         for (const auto& e : rec.shun) std::fprintf(out, "%s %s\n", e.id.c_str(), e.reason.c_str());
-        return 0;
-    }
-    if (args[2] == "clear") {
-        if (args.size() != 4) { std::fprintf(err, "usage: core shun ROOT clear BUILD_ID\n"); return 2; }
+        return 0; } if (args[2] == "clear") { if (args.size() != 4) { std::fprintf(err, "usage: core shun ROOT clear BUILD_ID\n"); return 2; }
         Status s = update_record_locked(root, [&](record::CoreRecord& rec) { return record::unshun_build(rec, args[3]); });
         if (!s.ok()) return cli_err(err, "nexus core shun clear", s);
         std::fprintf(out, "unshunned %s\n", args[3].c_str());
-        return 0;
-    }
-    const std::string& id = args[2];
+        return 0; } const std::string& id = args[2];
     if (!valid_build_id(id)) { std::fprintf(err, "nexus core shun: invalid build id '%s'\n", id.c_str()); return 2; }
     std::string reason = args.size() >= 4 ? args[3] : "cli shun";
     for (std::size_t i = 4; i < args.size(); ++i) reason += " " + args[i];
@@ -169,8 +170,7 @@ int cmd_shun(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
     });
     if (!s.ok()) return cli_err(err, "nexus core shun", s);
     std::fprintf(out, "shunned %s\n", id.c_str());
-    return 0;
-}
+    return 0; }
 
 Status sign_with_seeds(const std::string& root, const std::string& spec, AppPackage& pkg) {
     const std::size_t c1 = spec.find(':'), c2 = c1 == std::string::npos ? std::string::npos : spec.find(':', c1 + 1);

@@ -21,19 +21,19 @@ Status refuse(Code code, const std::string& what) { return {code, 0, what}; }
 bool exists(const std::string& path) { std::string b; Status s = read_file(path, 0, b); return s.ok() || s.code == Code::too_long; }
 
 std::vector<std::string> split_spaces(const std::string& line) { std::vector<std::string> parts; for (std::size_t pos = 0; pos < line.size();) {
-        std::size_t sp = line.find(' ', pos); if (sp == std::string::npos) { parts.push_back(line.substr(pos)); break; }
-        parts.push_back(line.substr(pos, sp - pos)); pos = sp + 1; }
-    return parts; }
+        std::size_t sp = line.find(' ', pos);
+        if (sp == std::string::npos) { parts.push_back(line.substr(pos)); break; }
+        parts.push_back(line.substr(pos, sp - pos)); pos = sp + 1; } return parts; }
 
 bool parse_u64(const std::string& s, std::uint64_t& out) { if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return false;
-    errno = 0; char* end = nullptr; unsigned long long v = std::strtoull(s.c_str(), &end, 10); if (errno == ERANGE || end == nullptr || *end != '\0') return false;
+    errno = 0; char* end = nullptr; unsigned long long v = std::strtoull(s.c_str(), &end, 10);
+    if (errno == ERANGE || end == nullptr || *end != '\0') return false;
     out = static_cast<std::uint64_t>(v); return true; }
 bool parse_u32(const std::string& s, std::uint32_t& out) { std::uint64_t v = 0; if (!parse_u64(s, v) || v > 0xffffffffull) return false; out = static_cast<std::uint32_t>(v); return true; }
 
 void push_be32(std::vector<std::uint8_t>& buf, std::uint32_t v) { const std::uint8_t b[4] = {static_cast<std::uint8_t>(v >> 24), static_cast<std::uint8_t>(v >> 16), static_cast<std::uint8_t>(v >> 8), static_cast<std::uint8_t>(v)}; buf.insert(buf.end(), b, b + 4); }
 void push_be64(std::vector<std::uint8_t>& buf, std::uint64_t v) { std::uint8_t b[8]; for (int i = 0; i < 8; ++i) b[i] = static_cast<std::uint8_t>(v >> ((7 - i) * 8)); buf.insert(buf.end(), b, b + 8); }
-void push_len_bytes(std::vector<std::uint8_t>& buf, const std::string& s) {
-    push_be32(buf, static_cast<std::uint32_t>(s.size()));
+void push_len_bytes(std::vector<std::uint8_t>& buf, const std::string& s) { push_be32(buf, static_cast<std::uint32_t>(s.size()));
     buf.insert(buf.end(), reinterpret_cast<const std::uint8_t*>(s.data()), reinterpret_cast<const std::uint8_t*>(s.data()) + s.size()); }
 
 crypto::Bytes package_signing_payload(const std::string& content_hash, const AppPackage& pkg) {
@@ -49,61 +49,77 @@ class HybridPackageVerifier : public PackageVerifier { public: Status verify(con
         if (pkg.signature.empty() || pkg.signature == "-") return refuse(Code::invalid, "verify package " + content_hash + ": unsigned package refused");
         return Status{}; } Status verify_for_root(const std::string& root, const std::string& content_hash, const AppPackage& pkg) override {
         Status s = verify(content_hash, pkg); if (!s.ok()) return s;
-        std::vector<crypto::TrustedKey> keys; if (!(s = crypto::load_trusted_keys(root, keys)).ok()) return s;
+        std::vector<crypto::TrustedKey> keys;
+        if (!(s = crypto::load_trusted_keys(root, keys)).ok()) return s;
         return crypto::verify_app_signature(keys, package_signing_payload(content_hash, pkg), pkg.signature); } };
 
 record::BuildInfo make_build_info(const std::string& root, const std::string& id) { if (id.empty()) return {};
     return {id, root + "/apps/" + id, interface::kInterfaceMajor, interface::kInterfaceMinor, 0, 0}; }
 
 record::CoreRecord to_core_record(const std::string& root, const SupervisorRecord& s, const record::CoreRecord* existing = nullptr) { record::CoreRecord r;
-    r.last_good = make_build_info(root, s.last_good); for (const std::string& id : s.good_ring)
-        if (!id.empty() && r.good_ring.size() < record::max_good_ring) r.good_ring.push_back(make_build_info(root, id));
+    r.last_good = make_build_info(root, s.last_good);
+    for (const std::string& id : s.good_ring) if (!id.empty() && r.good_ring.size() < record::max_good_ring) r.good_ring.push_back(make_build_info(root, id));
     if (!r.last_good.id.empty() && r.good_ring.empty()) r.good_ring.push_back(r.last_good);
     if (!s.probation.empty()) { r.probation.active = true; r.probation.candidate = make_build_info(root, s.probation); r.probation.previous_last_good = s.last_good; }
     for (const ShunEntry& sh : s.shun) r.shun.push_back({sh.id, sh.reason, sh.at_ms, 1});
     auto find_hp = [&](const std::string& hid) -> const record::HeldProcess* { if (existing) for (const auto& hp : existing->held_processes) if (hp.id == hid) return &hp;
         for (const auto& hp : s.held_processes) if (hp.id == hid) return &hp;
-        return nullptr; }; for (const std::string& hid : s.held_ids) { if (hid.empty()) continue;
+        return nullptr;
+    };
+    for (const std::string& hid : s.held_ids) { if (hid.empty()) continue;
         if (const auto* hp = find_hp(hid)) r.held_processes.push_back(*hp);
         else r.held_processes.push_back({hid, "held", "", 0, 0, 0, {}}); }
-    if (existing) {
-        for (const auto& hp : existing->held_processes) { if (hp.generation == 0 && hp.pid == 0 && hp.tag.empty()) continue;
-            bool present = false; for (const auto& cur : r.held_processes) if (cur.id == hp.id) { present = true; break; }
+    if (existing) { for (const auto& hp : existing->held_processes) { if (hp.generation == 0 && hp.pid == 0 && hp.tag.empty()) continue;
+            bool present = false;
+            for (const auto& cur : r.held_processes) if (cur.id == hp.id) { present = true; break; }
             if (!present) r.held_processes.push_back(hp); } }
     if (!s.handover.empty()) { r.has_handover = true; r.handover = s.handover; }
     r.rescue_build = s.rescue_build; r.rescue_reason = s.rescue_reason;
-    r.next_frame_seq = s.next_frame_seq == 0 ? 1 : s.next_frame_seq; return r; }
+    r.next_frame_seq = s.next_frame_seq == 0 ? 1 : s.next_frame_seq;
+    return r; }
 
-SupervisorRecord from_core_record(const record::CoreRecord& r) { SupervisorRecord s; s.last_good = r.last_good.id;
-    for (const auto& g : r.good_ring) if (!g.id.empty() && s.good_ring.size() < kMaxGoodRing) s.good_ring.push_back(g.id);
+SupervisorRecord from_core_record(const record::CoreRecord& r) { SupervisorRecord s;
+    s.last_good = r.last_good.id; for (const auto& g : r.good_ring) if (!g.id.empty() && s.good_ring.size() < kMaxGoodRing) s.good_ring.push_back(g.id);
     if (!s.last_good.empty() && s.good_ring.empty()) s.good_ring.push_back(s.last_good);
     if (r.probation.active) s.probation = r.probation.candidate.id;
     for (const auto& sh : r.shun) s.shun.push_back({sh.id, sh.reason, sh.at_ms});
     for (const auto& hp : r.held_processes) if (!hp.id.empty()) s.held_ids.push_back(hp.id);
-    s.held_processes = r.held_processes; if (r.has_handover) s.handover = r.handover;
-    s.rescue_build = r.rescue_build; s.rescue_reason = r.rescue_reason; s.next_frame_seq = r.next_frame_seq == 0 ? 1 : r.next_frame_seq; return s; }
+    s.held_processes = r.held_processes;
+    if (r.has_handover) s.handover = r.handover;
+    s.rescue_build = r.rescue_build; s.rescue_reason = r.rescue_reason;
+    s.next_frame_seq = r.next_frame_seq == 0 ? 1 : r.next_frame_seq;
+    return s; }
 
-std::uint64_t pack_held_state(const held::HeldRecord& r) { std::uint64_t v = static_cast<std::uint64_t>(r.state) & 0xffu; if (r.has_exit_status) {
-        v |= (1ull << 8) | (r.exit_status.signaled ? (1ull << 9) : 0ull); v |= (static_cast<std::uint64_t>(static_cast<std::uint32_t>(r.exit_status.code)) << 16); } return v;
-} void unpack_held_state(std::uint64_t v, held::HeldRecord& r) { const auto st = static_cast<int>(v & 0xffu);
-    r.state = (st >= 1 && st <= 4) ? static_cast<held::State>(st) : (r.pid > 0 ? held::State::running : held::State::lost); r.has_exit_status = (v & (1ull << 8)) != 0;
+std::uint64_t pack_held_state(const held::HeldRecord& r) { std::uint64_t v = static_cast<std::uint64_t>(r.state) & 0xffu;
+    if (r.has_exit_status) { v |= (1ull << 8) | (r.exit_status.signaled ? (1ull << 9) : 0ull);
+        v |= (static_cast<std::uint64_t>(static_cast<std::uint32_t>(r.exit_status.code)) << 16); } return v; } void unpack_held_state(std::uint64_t v, held::HeldRecord& r) {
+    const auto st = static_cast<int>(v & 0xffu);
+    r.state = (st >= 1 && st <= 4) ? static_cast<held::State>(st) : (r.pid > 0 ? held::State::running : held::State::lost);
+    r.has_exit_status = (v & (1ull << 8)) != 0;
     if (r.has_exit_status) { r.exit_status.signaled = (v & (1ull << 9)) != 0; r.exit_status.code = static_cast<int>(static_cast<std::uint32_t>((v >> 16) & 0xffffffffull)); } }
 
 }  // namespace
 
-Status RecordHeldTable::load(held::HeldSnapshot& out) { out = held::HeldSnapshot{}; record::CoreRecord rec;
+Status RecordHeldTable::load(held::HeldSnapshot& out) { out = held::HeldSnapshot{};
+    record::CoreRecord rec;
     if (Status s = record::load(root_, rec, nullptr, true); !s.ok()) return s;
-    std::string meta; if (read_file(root_ + "/held.meta", 256, meta).ok()) { while (!meta.empty() && (meta.back() == '\n' || meta.back() == '\r')) meta.pop_back();
-        const auto parts = split_spaces(meta); if (parts.size() == 2) { (void)parse_u64(parts[0], out.next_id); (void)parse_u64(parts[1], out.last_core_epoch); } }
-    for (const auto& hp : rec.held_processes) {
-        held::HeldId hid = 0; if (!parse_u64(hp.id, hid) || hid == 0) continue;
-        held::HeldRecord r; r.id = hid; r.core_epoch = hp.generation; r.token = hp.tag; r.pid = static_cast<std::int64_t>(hp.pid); r.kind = hp.kind;
-        unpack_held_state(hp.start_token, r); out.records.push_back(std::move(r)); if (hid >= out.next_id) out.next_id = hid + 1;
+    std::string meta;
+    if (read_file(root_ + "/held.meta", 256, meta).ok()) { while (!meta.empty() && (meta.back() == '\n' || meta.back() == '\r')) meta.pop_back();
+        const auto parts = split_spaces(meta);
+        if (parts.size() == 2) { (void)parse_u64(parts[0], out.next_id); (void)parse_u64(parts[1], out.last_core_epoch); } }
+    for (const auto& hp : rec.held_processes) { held::HeldId hid = 0;
+        if (!parse_u64(hp.id, hid) || hid == 0) continue;
+        held::HeldRecord r;
+        r.id = hid; r.core_epoch = hp.generation; r.token = hp.tag; r.pid = static_cast<std::int64_t>(hp.pid); r.kind = hp.kind;
+        unpack_held_state(hp.start_token, r);
+        out.records.push_back(std::move(r));
+        if (hid >= out.next_id) out.next_id = hid + 1;
         if (hp.generation > out.last_core_epoch) out.last_core_epoch = hp.generation; }
     return Status{}; }
 
 Status RecordHeldTable::save_meta(held::HeldId next_id, held::Epoch core_epoch) { if (Status s = durable_make_directory(root_); !s.ok()) return s;
-    const std::string line = std::to_string(next_id) + " " + std::to_string(core_epoch) + "\n"; return durable_replace(root_ + "/held.meta", line.data(), line.size()); }
+    const std::string line = std::to_string(next_id) + " " + std::to_string(core_epoch) + "\n";
+    return durable_replace(root_ + "/held.meta", line.data(), line.size()); }
 
 Status RecordHeldTable::upsert(const held::HeldRecord& r) { record::HeldProcess hp{std::to_string(r.id), r.kind.empty() ? "held" : r.kind, r.token,
                            r.pid > 0 ? static_cast<std::uint64_t>(r.pid) : 0ull, pack_held_state(r), r.core_epoch, {}};
@@ -120,21 +136,23 @@ std::vector<std::string> ManagerHeldHost::list_held() const { std::vector<std::s
 
 Status ManagerHeldHost::lend_to(PairId pair) { if (pair == 0) return refuse(Code::invalid, "ManagerHeldHost::lend_to: invalid pair 0");
     if (Status s = mgr_.poll_all(); !s.ok()) return s;
-    staged_.insert(pair); return Status{}; }
-
-Status ManagerHeldHost::activate(PairId pair) { if (staged_.count(pair) == 0) return refuse(Code::invalid, "ManagerHeldHost::activate: pair was not staged");
-    held::Epoch ep = 0; if (Status s = mgr_.begin_app(ep); !s.ok()) return s;
-    active_pair_ = pair; auto it = channels_.find(pair); if (it != channels_.end() && it->second.valid()) { for (const auto& info : mgr_.list()) {
-            if (info.record.core_epoch != mgr_.core_epoch()) continue;
-            if (info.record.state != held::State::running && info.record.state != held::State::exited) continue;
-            held::LendResult lr; if (Status ls = mgr_.lend(info.record.id, it->second, lr); !ls.ok()) return ls; } }
+    staged_.insert(pair);
     return Status{}; }
 
-void ManagerHeldHost::revoke(PairId pair) { staged_.erase(pair); channels_.erase(pair); if (active_pair_ == pair) {
-        active_pair_ = 0;
-        if (mgr_.app_connected()) (void)mgr_.disconnect_app();
-    }
-}
+Status ManagerHeldHost::activate(PairId pair) { if (staged_.count(pair) == 0) return refuse(Code::invalid, "ManagerHeldHost::activate: pair was not staged");
+    held::Epoch ep = 0;
+    if (Status s = mgr_.begin_app(ep); !s.ok()) return s;
+    active_pair_ = pair;
+    auto it = channels_.find(pair);
+    if (it != channels_.end() && it->second.valid()) { for (const auto& info : mgr_.list()) { if (info.record.core_epoch != mgr_.core_epoch()) continue;
+            if (info.record.state != held::State::running && info.record.state != held::State::exited) continue;
+            held::LendResult lr;
+            if (Status ls = mgr_.lend(info.record.id, it->second, lr); !ls.ok()) return ls; } }
+    return Status{}; }
+
+void ManagerHeldHost::revoke(PairId pair) { staged_.erase(pair); channels_.erase(pair);
+    if (active_pair_ == pair) { active_pair_ = 0;
+        if (mgr_.app_connected()) (void)mgr_.disconnect_app(); } }
 
 const char* application_library_name() {
 #if defined(__APPLE__)
@@ -144,22 +162,15 @@ const char* application_library_name() {
 #else
     return "application.so";
 #endif
-}
-PackageVerifier& default_verifier() { static HybridPackageVerifier v; return v; }
+} PackageVerifier& default_verifier() { static HybridPackageVerifier v; return v; }
 bool valid_build_id(const std::string& id) { return id.size() >= 16 && id.size() <= 64 && id.find_first_not_of("0123456789abcdef") == std::string::npos; }
 
-std::string hash_package(const AppPackage& pkg) {
-    std::vector<std::uint8_t> buf;
-    buf.reserve(32 + pkg.server_bytes.size() + pkg.window_bytes.size());
-    push_be32(buf, pkg.schema.major); push_be32(buf, pkg.schema.minor);
-    push_be64(buf, pkg.min_readable_state_epoch); push_be64(buf, pkg.current_state_epoch);
-    push_len_bytes(buf, pkg.server_bytes); push_len_bytes(buf, pkg.window_bytes);
-    const crypto::Bytes d = crypto::sha256(buf.data(), buf.size());
-    return crypto::bytes_to_hex(d.data(), d.size());
-}
+std::string hash_package(const AppPackage& pkg) { std::vector<std::uint8_t> buf; buf.reserve(32 + pkg.server_bytes.size() + pkg.window_bytes.size());
+    push_be32(buf, pkg.schema.major); push_be32(buf, pkg.schema.minor); push_be64(buf, pkg.min_readable_state_epoch); push_be64(buf, pkg.current_state_epoch);
+    push_len_bytes(buf, pkg.server_bytes); push_len_bytes(buf, pkg.window_bytes); const crypto::Bytes d = crypto::sha256(buf.data(), buf.size());
+    return crypto::bytes_to_hex(d.data(), d.size()); }
 
-FileRecordStore::FileRecordStore(std::string root, record::SurvivalOptions survival, bool init_slots)
-    : root_(std::move(root)), survival_(survival), init_slots_(init_slots) {}
+FileRecordStore::FileRecordStore(std::string root, record::SurvivalOptions survival, bool init_slots) : root_(std::move(root)), survival_(survival), init_slots_(init_slots) {}
 
 Status FileRecordStore::init_survival() { return record::init_survival_storage(root_, survival_); }
 Status FileRecordStore::release_ballast(bool* released) { return record::release_ballast(root_, released); }
@@ -167,45 +178,34 @@ std::string FileRecordStore::app_dir(const std::string& build_id) const { return
 
 bool RecordStore::build_placed(const std::string&, const std::string&) const { return false; }
 Status RecordStore::read_build_manifest(const std::string&, const std::string&, SchemaVersion&) const {
-    return refuse(Code::invalid, "RecordStore::read_build_manifest: unimplemented");
-}
+    return refuse(Code::invalid, "RecordStore::read_build_manifest: unimplemented"); }
 Status RecordStore::read_build_manifest_info(const std::string&, const std::string&, ManifestInfo&) const {
-    return refuse(Code::invalid, "RecordStore::read_build_manifest_info: unimplemented");
-}
+    return refuse(Code::invalid, "RecordStore::read_build_manifest_info: unimplemented"); }
 Status RecordStore::verify_build_placed(const std::string&, const std::string&, PackageVerifier&) const {
-    return refuse(Code::invalid, "RecordStore::verify_build_placed: unimplemented");
-}
+    return refuse(Code::invalid, "RecordStore::verify_build_placed: unimplemented"); }
 
 bool FileRecordStore::build_placed(const std::string& root, const std::string& build_id) const {
-    return (root == root_) ? is_placed(build_id) : FileRecordStore(root).is_placed(build_id);
-}
+    return (root == root_) ? is_placed(build_id) : FileRecordStore(root).is_placed(build_id); }
 Status FileRecordStore::read_build_manifest(const std::string& root, const std::string& build_id, SchemaVersion& out) const {
-    return (root == root_) ? read_manifest_version(build_id, out) : FileRecordStore(root).read_manifest_version(build_id, out);
-}
+    return (root == root_) ? read_manifest_version(build_id, out) : FileRecordStore(root).read_manifest_version(build_id, out); }
 Status FileRecordStore::read_build_manifest_info(const std::string& root, const std::string& build_id, ManifestInfo& out) const {
-    return (root == root_) ? read_manifest_info(build_id, out) : FileRecordStore(root).read_manifest_info(build_id, out);
-}
+    return (root == root_) ? read_manifest_info(build_id, out) : FileRecordStore(root).read_manifest_info(build_id, out); }
 Status FileRecordStore::verify_build_placed(const std::string& root, const std::string& build_id, PackageVerifier& verifier) const {
-    return (root == root_) ? verify_placed_package(build_id, verifier) : FileRecordStore(root).verify_placed_package(build_id, verifier);
-}
+    return (root == root_) ? verify_placed_package(build_id, verifier) : FileRecordStore(root).verify_placed_package(build_id, verifier); }
 
-bool FileRecordStore::is_placed(const std::string& build_id) const {
-    const std::string dir = app_dir(build_id); std::string placed_bytes; SchemaVersion ignored;
+bool FileRecordStore::is_placed(const std::string& build_id) const { const std::string dir = app_dir(build_id); std::string placed_bytes; SchemaVersion ignored;
     return valid_build_id(build_id) && read_file(dir + "/placed", 128, placed_bytes).ok() && placed_bytes == build_id + "\n" &&
            (exists(dir + "/manifest.bin") ? exists(dir + "/" + application_library_name()) : (exists(dir + "/server") && exists(dir + "/window"))) &&
-           read_manifest_version(build_id, ignored).ok();
-}
+           read_manifest_version(build_id, ignored).ok(); }
 
-Status FileRecordStore::read_manifest_info(const std::string& build_id, ManifestInfo& out) const {
-    out = ManifestInfo{};
+Status FileRecordStore::read_manifest_info(const std::string& build_id, ManifestInfo& out) const { out = ManifestInfo{};
     if (!valid_build_id(build_id)) return refuse(Code::invalid, "manifest " + build_id + ": invalid build id");
     const std::string dir = app_dir(build_id), mpath = exists(dir + "/manifest.bin") ? (dir + "/manifest.bin") : (dir + "/manifest"); std::string text;
     if (Status s = read_file(mpath, kMaxManifestBytes, text); !s.ok()) return s;
     if (text.empty() || text.back() != '\n') return refuse(Code::invalid, "manifest " + build_id + ": truncated or missing newline");
     std::size_t start = 0;
     bool saw_header = false, saw_hash = false, saw_schema = false, saw_sig = false;
-    while (start <= text.size()) {
-        std::size_t nl = text.find('\n', start);
+    while (start <= text.size()) { std::size_t nl = text.find('\n', start);
         std::string line = nl == std::string::npos ? text.substr(start) : text.substr(start, nl - start);
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (!line.empty()) {
