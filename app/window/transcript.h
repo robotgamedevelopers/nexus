@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -283,6 +284,51 @@ struct TranscriptHandoverState {
     std::vector<TranscriptEntry> entries;
 };
 
+// R258 (v1.0.43 bf4c8464): Cross-mode transcript item spacing & height cache so toggling Cmd+H never shuffles
+// adjacent AI blocks when nothing visible changes between hide mode on and off.
+struct TranscriptSpacingStyle {
+    float line_pitch = 39.76f;
+    float entry_gap = 44.8f;
+};
+
+struct TranscriptLayoutItem {
+    std::uint64_t entry_id = 0;
+    TranscriptEntryKind kind = TranscriptEntryKind::Ai;
+    std::uint32_t entry_count = 1;
+    std::uint32_t piece_count = 1;
+    bool continues_reply = false;
+    bool growing = false;
+    float gap_above = 0.0f;
+    float height = 0.0f;
+    float top = 0.0f;
+    float bottom = 0.0f;
+    std::string text;
+};
+
+struct TranscriptModeLayout {
+    float width = 0.0f;
+    bool hide_mode = true;
+    float total_height = 0.0f;
+    std::vector<TranscriptLayoutItem> items;
+};
+
+struct TranscriptLayoutCache {
+    TranscriptModeLayout items;         // hide_mode == false
+    TranscriptModeLayout hidden_items;  // hide_mode == true
+
+    void clear() noexcept {
+        items = TranscriptModeLayout{};
+        hidden_items = TranscriptModeLayout{};
+    }
+};
+
+// R257 (v1.0.43 7bbd9d29): Window-side Out-of-credits bubble metadata (suppression uses sync::shows_out_of_credits).
+struct OutOfCreditsStatus {
+    bool out = false;
+    std::uint64_t reset_at = 0;
+    std::string account;
+};
+
 // R244: Antigravity /usage formatter (never emits "Antigravity does not report usage").
 std::string format_antigravity_usage(const sync::SessionMeter& meter);
 
@@ -317,6 +363,19 @@ public:
                                                  bool growing_peer = false,
                                                  bool* out_growing_visible = nullptr) const;
     std::vector<TranscriptBlock> rendered_blocks() const;
+
+    TranscriptModeLayout layout_visible_items(const HideModeConfig& cfg,
+                                              float column_width,
+                                              const TranscriptSpacingStyle& spacing = {},
+                                              bool busy = false,
+                                              bool growing_peer = false,
+                                              const std::function<float(const TranscriptEntry&, float)>& measure_fn = {},
+                                              const TranscriptModeLayout* known_other_mode = nullptr) const;
+    static float anchor_scroll_for_hide_toggle(const TranscriptModeLayout& prev_layout,
+                                               const TranscriptModeLayout& next_layout,
+                                               float scroll_y,
+                                               float viewport_h,
+                                               bool pinned_to_bottom) noexcept;
 
     TranscriptHandoverState export_handover() const;
     void restore_handover(const TranscriptHandoverState& st);
@@ -390,6 +449,7 @@ public:
                            sync::LinkPhase phase,
                            std::uint64_t heard_ms_ago) noexcept;
     void on_optimistic_prompt_send() noexcept;
+    void clear_optimistic_send() noexcept { optimistic_working_ = false; }
     // Returns true iff a nudge poke should be forwarded to the server (only when prompts wait).
     bool on_nudge(bool has_queued_prompts) noexcept;
     void tick(double dt_sec, const AnimationPolicy& anim);

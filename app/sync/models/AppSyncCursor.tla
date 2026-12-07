@@ -66,8 +66,8 @@ ComputeSrvAct(ot, st, ro, hb, ca, qp, qc, qb, swp, wr, ownp, ss, ga, nl, br, co)
 ComputeWinLook(act, cr, lk) ==
     IF lk = "lost" THEN "outline"
     ELSE IF act = "down" THEN "red"
-    ELSE IF cr THEN "none"
     ELSE IF act \in {"busy", "working"} THEN "pulse"
+    ELSE IF cr THEN "none"
     ELSE "grey"
 
 SyncViews ==
@@ -157,6 +157,9 @@ BrokenRedWhenNotRunning ==
 LostAlwaysOutline ==
     (link = "lost") => (winLook = "outline")
 
+TryingIsBlue ==
+    (srvAct \in {"busy", "working"} /\ link = "live") => (winLook = "pulse")
+
 CreditsHidesNonBroken ==
-    (creditsOut /\ link = "live" /\ (~broken \/ openTurn \/ harnessBusy \/ childAgents > 0)) => (winLook = "none")
+    (creditsOut /\ link = "live" /\ srvAct = "idle") => (winLook = "none")
 =============================================================================

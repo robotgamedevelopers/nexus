@@ -1025,6 +1025,104 @@ std::vector<TranscriptEntry> SessionTranscript::visible_entries(const HideModeCo
     return out;
 }
 
+TranscriptModeLayout SessionTranscript::layout_visible_items(
+    const HideModeConfig& cfg,
+    float column_width,
+    const TranscriptSpacingStyle& spacing,
+    bool busy,
+    bool growing_peer,
+    const std::function<float(const TranscriptEntry&, float)>& measure_fn,
+    const TranscriptModeLayout* known_other_mode) const {
+    TranscriptModeLayout layout;
+    layout.width = column_width;
+    layout.hide_mode = cfg.enabled;
+
+    bool growing_visible = false;
+    const std::vector<TranscriptEntry> vis = visible_entries(cfg, busy, growing_peer, &growing_visible);
+    layout.items.reserve(vis.size());
+    for (std::size_t i = 0; i < vis.size(); ++i) {
+        const TranscriptEntry& e = vis[i];
+        TranscriptLayoutItem item;
+        item.entry_id = e.entry_id;
+        item.kind = e.kind;
+        item.entry_count = 1;
+        item.piece_count = 1;
+        // R258 (bf4c8464): adjacent visible AI entries (and a visible growing AI tail after a visible AI entry)
+        // continue as one reply (`line_pitch` gap) in BOTH hide mode on and off!
+        item.continues_reply = (e.kind == TranscriptEntryKind::Ai && i > 0 &&
+                                vis[i - 1].kind == TranscriptEntryKind::Ai);
+        item.growing = !e.closed && e.kind == TranscriptEntryKind::Ai;
+        item.gap_above = (i == 0) ? 0.0f : (item.continues_reply ? spacing.line_pitch : spacing.entry_gap);
+        if (measure_fn) {
+            item.height = std::max(0.0f, measure_fn(e, column_width));
+        }
+        item.text = e.text;
+        layout.items.push_back(std::move(item));
+    }
+
+    // Backfill unmeasured single-entry non-tool item heights from heights measured in the other mode,
+    // adjusting for `continues_reply` gap differences when widths match within 1 px.
+    if (known_other_mode != nullptr &&
+        (layout.width < 1.0f || known_other_mode->width < 1.0f ||
+         std::abs(layout.width - known_other_mode->width) < 1.0f)) {
+        const float shorter = std::max(0.0f, spacing.entry_gap - spacing.line_pitch);
+        const auto& known = known_other_mode->items;
+        for (std::size_t m = 0; m < layout.items.size(); ++m) {
+            TranscriptLayoutItem& item = layout.items[m];
+            if (item.height > 0.0f || item.entry_count != 1 || item.piece_count != 1 ||
+                item.kind == TranscriptEntryKind::Tool) {
+                continue;
+            }
+            const auto at = std::lower_bound(
+                known.begin(), known.end(), item.entry_id,
+                [](const TranscriptLayoutItem& lhs, std::uint64_t id) { return lhs.entry_id < id; });
+            if (at != known.end() && at->entry_id == item.entry_id &&
+                at->entry_count == 1 && at->piece_count == 1 && at->height > 0.0f) {
+                const auto j = static_cast<std::size_t>(at - known.begin());
+                const bool known_short = (j + 1 < known.size() && known[j + 1].continues_reply);
+                const bool item_short = (m + 1 < layout.items.size() && layout.items[m + 1].continues_reply);
+                item.height = std::max(at->height + (known_short ? shorter : 0.0f) - (item_short ? shorter : 0.0f), 0.0f);
+            }
+        }
+    }
+
+    float y = 0.0f;
+    for (std::size_t i = 0; i < layout.items.size(); ++i) {
+        if (i > 0) y += layout.items[i].gap_above;
+        layout.items[i].top = y;
+        y += layout.items[i].height;
+        layout.items[i].bottom = y;
+    }
+    layout.total_height = y;
+    return layout;
+}
+
+float SessionTranscript::anchor_scroll_for_hide_toggle(const TranscriptModeLayout& prev_layout,
+                                                       const TranscriptModeLayout& next_layout,
+                                                       float scroll_y,
+                                                       float viewport_h,
+                                                       bool pinned_to_bottom) noexcept {
+    const float next_max = std::max(0.0f, next_layout.total_height - std::max(0.0f, viewport_h));
+    if (pinned_to_bottom || next_layout.items.empty()) {
+        return next_max;
+    }
+    const TranscriptLayoutItem* anchor = nullptr;
+    for (const auto& item : prev_layout.items) {
+        if (item.bottom > scroll_y) {
+            anchor = &item;
+            break;
+        }
+    }
+    if (anchor == nullptr) return next_max;
+    const float into = scroll_y - anchor->top;
+    for (const auto& next_item : next_layout.items) {
+        if (next_item.entry_id >= anchor->entry_id) {
+            return std::clamp(next_item.top + into, 0.0f, next_max);
+        }
+    }
+    return next_max;
+}
+
 TranscriptHandoverState SessionTranscript::export_handover() const {
     TranscriptHandoverState st;
     st.next_id = next_id_;
@@ -1196,7 +1294,9 @@ void KnightRiderBar::apply_sync_cursor(sync::CursorState state,
     if (!suppressed_reset && raw_state_ == sync::CursorState::None && !optimistic_working_) {
         phase_sec_ = 0.0;
     }
-    state_.cursor_state = optimistic_working_ && state == sync::CursorState::Idle ? sync::CursorState::Busy : raw_state_;
+    const bool keep_optimistic =
+        optimistic_working_ && (state == sync::CursorState::Idle || state == sync::CursorState::None);
+    state_.cursor_state = keep_optimistic ? sync::CursorState::Busy : raw_state_;
     state_.look = sync::cursor_look(state_.cursor_state);
     recompute_layout();
 }

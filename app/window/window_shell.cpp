@@ -10,7 +10,7 @@ namespace nexus::app::window {
 
 namespace {
 inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
-inline constexpr std::uint16_t kHandoverVersion = 2u;
+inline constexpr std::uint16_t kHandoverVersion = 3u;
 
 std::uint32_t float_to_bits(float v) noexcept {
     std::uint32_t bits = 0;
@@ -161,6 +161,9 @@ store::Bytes encode_window_handover(const WindowHandoverState& st) {
         w.u64(term.selection.end_col);
         write_term_rows(w, term.scrollback);
         write_term_rows(w, term.grid);
+        w.u8(static_cast<std::uint8_t>(term.parse_state));
+        w.str(term.csi_buf);
+        w.str(term.osc_buf);
     }
 
     w.u32(static_cast<std::uint32_t>(st.session_transcripts.size()));
@@ -204,7 +207,9 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
     store::Reader r(data.subspan(0, payload_len));
     if (r.u32() != kHandoverMagic) return Status::refused("window handover bad magic");
     const std::uint16_t version = r.u16();
-    if (version != 1u && version != kHandoverVersion) return Status::refused("window handover unsupported version");
+    if (version != 1u && version != 2u && version != kHandoverVersion) {
+        return Status::refused("window handover unsupported version");
+    }
 
     WindowHandoverState st;
     st.lock_enabled = r.u8() != 0;
@@ -334,6 +339,18 @@ Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
             if (!read_term_rows(r, term.rows, term.cols, term.grid)) {
                 return Status::refused("window handover invalid terminal grid");
             }
+            if (version >= 3u) {
+                const std::uint8_t ps = r.u8();
+                if (!r.ok() || ps > static_cast<std::uint8_t>(TerminalParseState::Osc)) {
+                    return Status::refused("window handover invalid terminal parser state");
+                }
+                term.parse_state = static_cast<TerminalParseState>(ps);
+                term.csi_buf = r.str();
+                term.osc_buf = r.str();
+                if (!r.ok() || term.csi_buf.size() > 65536u || term.osc_buf.size() > 65536u) {
+                    return Status::refused("window handover invalid terminal parser buffer");
+                }
+            }
             st.terminals.push_back(std::move(term));
         }
 
@@ -441,6 +458,7 @@ void WindowShell::on_ai_turn_finished(std::uint64_t session_id) {
     if (session_id == 0) return;
     auto it = cursors_.find(session_id);
     if (it != cursors_.end()) {
+        it->second.clear_optimistic_send();
         it->second.apply_sync_cursor(sync::CursorState::None, 0, true);
     }
     for (const TabState& t : tabs_.tabs()) {
@@ -654,6 +672,11 @@ void WindowShell::sync_from_engine(sync::WindowSync& win,
             (void)tabs_.set_tab_activity(t.tab_id,
                                          bar.state().look == sync::CursorLook::Pulse ? bar.state().requested_agents : 0u,
                                          t.unread_count);
+            if (auto cur = sync::read_replicated_session_cursor(win, t.session_id)) {
+                OutOfCreditsStatus& st = session_credits_[t.session_id];
+                st.out = cur->credits_out;
+                if (!cur->credits_out) st.reset_at = 0;
+            }
             if (auto m = sync::read_replicated_session_meter(win, t.session_id)) {
                 meters_[t.session_id] = std::move(*m);
             }
@@ -906,6 +929,50 @@ void WindowShell::append_session_command_notice(std::uint64_t session_id,
                                                 std::string_view harness) {
     transcript_for_session(session_id).append_command_notice(
         std::move(notice_text), true, harness, meter_for_session(session_id));
+}
+
+void WindowShell::invalidate_transcript_layouts() noexcept {
+    for (auto& kv : layout_caches_) {
+        kv.second.clear();
+    }
+}
+
+void WindowShell::set_hide_mode_config(HideModeConfig cfg) {
+    hide_mode_ = std::move(cfg);
+    invalidate_transcript_layouts();
+}
+
+void WindowShell::set_session_credits_out(std::uint64_t session_id, OutOfCreditsStatus status) {
+    session_credits_[session_id] = std::move(status);
+}
+
+std::optional<OutOfCreditsStatus> WindowShell::raw_credits_for_session(std::uint64_t session_id) const {
+    const auto it = session_credits_.find(session_id);
+    if (it == session_credits_.end() || !it->second.out) return std::nullopt;
+    return it->second;
+}
+
+std::optional<OutOfCreditsStatus> WindowShell::out_of_credits_for_session(std::uint64_t session_id) const {
+    const auto it = session_credits_.find(session_id);
+    if (it == session_credits_.end() || !it->second.out) return std::nullopt;
+    const auto cit = cursors_.find(session_id);
+    const sync::CursorState shown = (cit != cursors_.end()) ? cit->second.state().cursor_state : sync::CursorState::None;
+    if (!sync::shows_out_of_credits(shown, true)) return std::nullopt;
+    return it->second;
+}
+
+void WindowShell::clear_account_credits(std::string_view account) {
+    if (account.empty()) return;
+    for (auto& kv : session_credits_) {
+        if (kv.second.account == account && kv.second.out) {
+            kv.second.out = false;
+            kv.second.reset_at = 0;
+            auto cit = cursors_.find(kv.first);
+            if (cit != cursors_.end() && cit->second.state().cursor_state == sync::CursorState::None) {
+                cit->second.apply_sync_cursor(sync::CursorState::Idle, 0, true);
+            }
+        }
+    }
 }
 
 }  // namespace nexus::app::window
