@@ -97,7 +97,9 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
         if (!link_drop && !pump()) return false;
         const bool broken = s1.held || s1.broken_config || s1.crashed || s1.turn_errored || s1.model_limit_pending;
         const bool live_work = s1.open_turn || s1.harness_busy || s1.child_agents > 0;
-        const bool pending = live_work || s1.driver_starting || (s1.recovery_owed && !s1.credits_out) ||
+        const bool trying = live_work || (!broken && (s1.driver_starting || (s1.recovery_owed && !s1.credits_out) ||
+                             s1.queued_prompts || s1.queued_continuations || s1.queued_wakeable_bus));
+        const bool pending = trying || s1.driver_starting || (s1.recovery_owed && !s1.credits_out) ||
                              s1.queued_prompts || s1.queued_continuations || s1.queued_wakeable_bus ||
                              (self_wake_target == 1 || (self_wake_target == 2 && !sec_open)) || wake_retry ||
                              (own_target == 1 || (own_target == 2 && !sec_open)) || ssh_stage != 0 ||
@@ -112,7 +114,8 @@ int run_cursor_walk(std::uint32_t seed, int steps, const std::string& out_path, 
         sync_ns::CursorLook win_look = sync_ns::cursor_look(win_cs);
         auto bstr = [](bool b) { return b ? "TRUE" : "FALSE"; };
         records.push_back(
-            "[op |-> \"" + op + "\", pending |-> " + bstr(pending) + ", broken |-> " + bstr(broken) +
+            "[op |-> \"" + op + "\", pending |-> " + bstr(pending) + ", trying |-> " + bstr(trying) +
+            ", broken |-> " + bstr(broken) +
             ", liveWork |-> " + bstr(live_work) + ", credits |-> " + bstr(s1.credits_out) +
             ", linkLost |-> " + bstr(link_drop) + ", eagerLoaded |-> " + bstr(engine->eager_notes_loaded()) +
             ", act |-> \"" + sync_ns::activity_name(act) + "\", srvLook |-> \"" +
