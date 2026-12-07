@@ -1,0 +1,130 @@
+# Game Layers S5 (fleet records, nova-config) and S6 (fleet orchestration, nova-fleet) in Starlark: per pull request
+# and push, on the fleet's own self-hosted Linux and macOS runners, each job in 2 minutes. Zero TLC runs here
+# (models and trace checks run nightly).
+#
+# game-fleet-everywhere builds the standalone Starlark harness over starlark 0.14.3 and runs all inline .star test
+# suites plus the < 100 ms reload+self-test bench via ctest on Linux X64 and macOS ARM64.
+
+name: game-fleet
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: game-fleet-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    name: game-fleet (linux)
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            game/fleet
+            .github
+      - name: Configure and build game/fleet
+        shell: bash
+        run: |
+          set -euo pipefail
+          caches="$HOME/.cache/nexus-ci"
+          cores=$(sh .github/job-cores.sh)
+          build="$RUNNER_TEMP/game-fleet-linux"
+          rm -rf "$build"
+          mkdir -p "$build" "$caches" "$HOME/.cache/nexus-ci/$RUNNER_NAME/starlark"
+          toolchain=1.98.1
+          export RUSTUP_HOME="$caches/rustup" CARGO_HOME="$caches/cargo" RUSTUP_TOOLCHAIN="$toolchain"
+          export NEXUS_CARGO_TARGET_DIR="$HOME/.cache/nexus-ci/$RUNNER_NAME/starlark"
+          export CARGO_BUILD_JOBS="$cores"
+          if command -v rustup >/dev/null 2>&1; then
+            lock="$caches/rustup.lockfile"
+            waited=0
+            until ( set -o noclobber; echo "$$" > "$lock" ) 2>/dev/null; do
+              if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -f "$lock"; continue; fi
+              sleep 1; waited=$((waited + 1))
+            done
+            trap 'rm -f "$lock"' EXIT
+            if ! rustup which --toolchain "$toolchain" cargo >/dev/null 2>&1 || ! rustup run "$toolchain" cargo --version >/dev/null 2>&1; then
+              rustup toolchain uninstall "$toolchain" >/dev/null 2>&1 || true
+              rustup toolchain install "$toolchain" --profile minimal --no-self-update
+            fi
+            rm -f "$lock"; trap - EXIT
+            cargo_bin=$(dirname "$(rustup which --toolchain "$toolchain" cargo)")
+            export PATH="$cargo_bin:$PATH"
+          fi
+          cmake -S game/fleet -B "$build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$build" -j "$cores"
+          echo "GAME_FLEET_BUILD=$build" >> "$GITHUB_ENV"
+      - name: Game fleet Starlark tests & reload bench
+        run: bash .github/ctest.sh --test-dir "$GAME_FLEET_BUILD" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  macos:
+    name: game-fleet (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            game/fleet
+            .github
+      - name: Configure and build game/fleet
+        shell: bash
+        run: |
+          set -euo pipefail
+          caches="$HOME/Library/Caches/nexus-ci"
+          cores=$(sh .github/job-cores.sh)
+          build="$RUNNER_TEMP/game-fleet-macos"
+          rm -rf "$build"
+          mkdir -p "$build" "$caches" "$HOME/.cache/nexus-ci/$RUNNER_NAME/starlark"
+          toolchain=1.98.1
+          export RUSTUP_HOME="$caches/rustup" CARGO_HOME="$caches/cargo" RUSTUP_TOOLCHAIN="$toolchain"
+          export NEXUS_CARGO_TARGET_DIR="$HOME/.cache/nexus-ci/$RUNNER_NAME/starlark"
+          export CARGO_BUILD_JOBS="$cores"
+          if command -v rustup >/dev/null 2>&1; then
+            lock="$caches/rustup.lockfile"
+            waited=0
+            until ( set -o noclobber; echo "$$" > "$lock" ) 2>/dev/null; do
+              if [ -n "$(find "$lock" -maxdepth 0 -mmin +10 2>/dev/null)" ]; then rm -f "$lock"; continue; fi
+              sleep 1; waited=$((waited + 1))
+            done
+            trap 'rm -f "$lock"' EXIT
+            if ! rustup which --toolchain "$toolchain" cargo >/dev/null 2>&1 || ! rustup run "$toolchain" cargo --version >/dev/null 2>&1; then
+              rustup toolchain uninstall "$toolchain" >/dev/null 2>&1 || true
+              rustup toolchain install "$toolchain" --profile minimal --no-self-update
+            fi
+            rm -f "$lock"; trap - EXIT
+            cargo_bin=$(dirname "$(rustup which --toolchain "$toolchain" cargo)")
+            export PATH="$cargo_bin:$PATH"
+          fi
+          cmake -S game/fleet -B "$build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$build" -j "$cores"
+          echo "GAME_FLEET_BUILD=$build" >> "$GITHUB_ENV"
+      - name: Game fleet Starlark tests & reload bench
+        run: bash .github/ctest.sh --test-dir "$GAME_FLEET_BUILD" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  game-fleet-everywhere:
+    needs: [linux, macos]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every target built and passed
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then echo "::error::a game-fleet-everywhere build did not pass ($RESULTS)"; exit 1; fi
+          done
+          echo "game-fleet-everywhere: every target passed ($RESULTS)"
