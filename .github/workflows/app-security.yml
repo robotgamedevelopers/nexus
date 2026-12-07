@@ -1,0 +1,94 @@
+# Engine layers A5 (app/wall/) and A4 (app/users/): per pull request and push on fleet nexus-pr runners,
+# each job in 2 minutes, warnings as errors, zero TLC per #966.
+name: app-security
+
+on:
+  push:
+    branches: [v2, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-security-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    name: app-security (linux-${{ matrix.compiler }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/wall
+            app/users
+            .github
+      - name: Build app/wall and app/users (linux-${{ matrix.compiler }})
+        run: |
+          set -euo pipefail
+          cxx=$( [ "${{ matrix.compiler }}" = clang ] && echo clang++ || echo g++ )
+          jobs=$(sh .github/job-cores.sh)
+          rm -rf "$RUNNER_TEMP/wall-${{ matrix.compiler }}" "$RUNNER_TEMP/users-${{ matrix.compiler }}"
+          cmake -S app/wall -B "$RUNNER_TEMP/wall-${{ matrix.compiler }}" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_WALL_TESTS=ON -DNEXUS_WALL_MODELS=OFF
+          cmake --build "$RUNNER_TEMP/wall-${{ matrix.compiler }}" --parallel "$jobs"
+          cmake -S app/users -B "$RUNNER_TEMP/users-${{ matrix.compiler }}" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_USERS_TESTS=ON -DNEXUS_USERS_MODELS=OFF
+          cmake --build "$RUNNER_TEMP/users-${{ matrix.compiler }}" --parallel "$jobs"
+      - name: Run app_wall_test and app_users_test
+        run: |
+          set -euo pipefail
+          jobs=$(sh .github/job-cores.sh)
+          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/wall-${{ matrix.compiler }}" -j "$jobs" --output-on-failure
+          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/users-${{ matrix.compiler }}" -j "$jobs" --output-on-failure
+
+  macos:
+    name: app-security (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/wall
+            app/users
+            .github
+      - name: Build app/wall and app/users (macos universal)
+        run: |
+          set -euo pipefail
+          jobs=$(sh .github/job-cores.sh)
+          rm -rf "$RUNNER_TEMP/wall-macos" "$RUNNER_TEMP/users-macos"
+          cmake -S app/wall -B "$RUNNER_TEMP/wall-macos"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_WALL_TESTS=ON -DNEXUS_WALL_MODELS=OFF
+          cmake --build "$RUNNER_TEMP/wall-macos" --parallel "$jobs"
+          cmake -S app/users -B "$RUNNER_TEMP/users-macos"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_USERS_TESTS=ON -DNEXUS_USERS_MODELS=OFF
+          cmake --build "$RUNNER_TEMP/users-macos" --parallel "$jobs"
+      - name: Run app_wall_test and app_users_test
+        run: |
+          set -euo pipefail
+          jobs=$(sh .github/job-cores.sh)
+          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/wall-macos" -j "$jobs" --output-on-failure
+          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/users-macos" -j "$jobs" --output-on-failure
+
+  app-security-everywhere:
+    needs: [linux, macos]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every target built and tested
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then echo "::error::an app-security-everywhere job did not pass ($RESULTS)"; exit 1; fi
+          done
+          echo "app-security-everywhere: every target passed ($RESULTS)"
