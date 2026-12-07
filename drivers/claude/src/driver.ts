@@ -1132,8 +1132,8 @@ export class Driver {
     private writtenModels = '';                 // the models the last child-agents named, joined (writeChildren)
 
     private writeChildren(): void {
-        // At most 64 labels (the server lets go of more); the count stays the real number.
-        const ids = [...this.children.keys()].slice(0, 64);
+        // At most 1024 labels (the server lets go of more); the count stays the real number.
+        const ids = [...this.children.keys()].slice(0, 1024);
         const labels = ids.map((id) => cut(this.labels.get(id) ?? '', 120));
         const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
         this.writtenModels = models.join('\n');

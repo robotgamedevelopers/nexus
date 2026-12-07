@@ -1117,11 +1117,11 @@ a row per model (its short name, "Opus 5.5"), most agents first and then by name
 level some agent runs at, low to high, each cell that model's agents at that level and blank for none; and a Total row,
 bold, its count highlighted (a table cell written `==...==` is drawn as a chip in the working blue,
 `ui_style.cursor_busy_bright_*`, its ink `ui_colors.table_highlight_ink`). What a harness does not report shows `—`: the
-AI's own turn is the session's model and effort; each sub-agent is as its driver reported it at its start (the
+AI's own turn is the session's effective model and effort; each sub-agent is as its driver reported it at its start (the
 `child-agents` line's `models` and `efforts`, docs/driver-protocol.md), which per harness is: Claude, the model its Agent
-call named (none named: `—`), no effort; Codex, model and effort (`subAgentActivity`'s `model` and `reasoningEffort`);
-Grok, the model (`subagent_spawned`), no effort; Muse and Antigravity, neither; a background program, neither. Nothing
-is looked up for it: only what the drivers already see (`server/conversation.star` `_agents_table`).
+call named (then its own first message's; none named: `—`), no effort; Codex, model and effort (`subAgentActivity`'s `model` and `reasoningEffort`);
+Grok, the model (`subagent_spawned`), no effort; Muse, model and effort from the item, its role definition (`general-purpose`/`spark`/`wonder`), or the parent session; Antigravity, model and effort resolved from `invoke_subagent` (`Model`/`TypeName`) and confirmed from the child's `transcript.jsonl`; a background program, neither. Nothing
+is looked up over the network for it: only what the drivers and local catalogs already see (`server/conversation.star` `_agents_table`).
 
 Every server answer is a notice marked `answer` (`Hub::applyMessage`, `Hub::set`: `/info`, `/usage`, the `/model` and
 `/effort` lists, a setting changed, `/goal`'s status, "Context compacted", a native service's reply, and the reason a

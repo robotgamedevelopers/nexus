@@ -421,6 +421,7 @@ class Rpc:
 
 # Every control character (C0, DEL, C1) and line or paragraph separator: none is ever in a label.
 _LABEL_BREAKERS = re.compile("[\u0000-\u001f\u007f-\u009f\u2028\u2029]+")
+MAX_CHILD_LABELS = 1024
 
 
 def child_label(text):
@@ -1190,15 +1191,16 @@ class Turn:
         total = self.agent_count + len(self.programs)
         tracker = getattr(self, "agents", None)
         said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
-        labels = [child_label(label) for label in said[:min(self.agent_count, 64)]]
-        labels += [""] * (min(total, 64) - len(labels))
+        labels = [child_label(label) for label in said[:min(self.agent_count, MAX_CHILD_LABELS)]]
+        labels += [""] * (min(total, MAX_CHILD_LABELS) - len(labels))
         if not any(labels):
             labels = []
         # Each agent's model and effort as its harness reported them at its start (/agents; tracker.runs()); "" where
         # it reported none, and for a program. Sent only when one says something, as the labels are.
         said = list(tracker.runs()) if self.agent_count and hasattr(tracker, "runs") else []
-        runs = [(child_label(model or ""), child_label(effort or "")) for model, effort in said[:min(self.agent_count, 64)]]
-        runs += [("", "")] * (min(total, 64) - len(runs))
+        runs = [(child_label(model or ""), child_label(effort or ""))
+                for model, effort in said[:min(self.agent_count, MAX_CHILD_LABELS)]]
+        runs += [("", "")] * (min(total, MAX_CHILD_LABELS) - len(runs))
         models = [model for model, _ in runs] if any(model for model, _ in runs) else []
         efforts = [effort for _, effort in runs] if any(effort for _, effort in runs) else []
         if (total, labels, models, efforts) != (self.children, getattr(self, "labels", []),

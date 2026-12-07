@@ -253,10 +253,22 @@ void encode_refusals() {
                    "\"]}") == (ChildAgents{1, {""}}));
     CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":1,\"labels\":[\"a\",\"b\"]}") == (ChildAgents{1, {"a"}}));
     {
-        std::string many = "{\"kind\":\"child-agents\",\"count\":100,\"labels\":[";
-        for (int i = 0; i < 100; ++i) many += std::string(i ? "," : "") + "\"w\"";
+        std::string hundred = "{\"kind\":\"child-agents\",\"count\":100,\"labels\":[";
+        for (int i = 0; i < 100; ++i) hundred += std::string(i ? "," : "") + "\"w\"";
+        const ChildAgents m100 = labelsOf(hundred + "]}");
+        CHECK(m100.count == 100 && m100.labels.size() == 100);
+
+        std::string many = "{\"kind\":\"child-agents\",\"count\":1100,\"labels\":[";
+        for (int i = 0; i < 1100; ++i) many += std::string(i ? "," : "") + "\"w\"";
         const ChildAgents m = labelsOf(many + "]}");
-        CHECK(m.count == 100 && m.labels.size() == kMaxChildLabels);
+        CHECK(m.count == 1100 && m.labels.size() == kMaxChildLabels && kMaxChildLabels == 1024);
+
+        ChildAgents full{1024, std::vector<std::string>(1024, std::string(120, 'w')),
+            std::vector<std::string>(1024, "gemini-4-hydrogen"), std::vector<std::string>(1024, "high")};
+        const Encoded enc = encode(DriverMessage(full));
+        CHECK(enc.error.empty() && enc.line.size() <= kMaxLineBytes);
+        const Decoded<DriverMessage> dec = decodeDriverMessage(enc.line);
+        CHECK(dec.message && *dec.message == DriverMessage(full));
     }
     // Each child's model and effort (/agents), read the same lenient way, and written back as read.
     CHECK(labelsOf("{\"kind\":\"child-agents\",\"count\":2,\"models\":[\"gpt-5.5\",\"\"],\"efforts\":[\"high\"]}") ==

@@ -157,6 +157,8 @@ async def listed_catalog(rpc, provider):
     while True:
         page = await rpc.call("model/list", params)
         if provider == "muse":
+            for row in page["models"]:
+                efforts[row["modelId"]] = row.get("defaultReasoningEffort")
             rows = [(r["modelId"], r.get("variants"), r.get("isDefault")) for r in page["models"]]
             break
         for row in page["data"]:
@@ -193,7 +195,7 @@ def acp_option(configs, kind):
     return next((c for c in configs if c.get("category") == category or c.get("id") in names), None)
 
 
-def acp_models(session, efforts=None):
+def acp_models(session, efforts=None, default_efforts=None):
     """Save an ACP session's models. efforts maps a model to the levels it was seen to offer; without it only
     the session's current model has the effort levels the session lists, since ACP lists them for that model alone."""
     configs = session.get("configOptions", [])
@@ -204,8 +206,13 @@ def acp_models(session, efforts=None):
     current = model.get("currentValue") or legacy.get("currentModelId")
     if efforts is None:
         efforts = {current: list(acp_values(effort.get("options", [])))}
-    return model_catalog([(value, efforts.get(value, []), value == current) for value in offered])
+    if default_efforts is None and isinstance(current, str):
+        cur_effort = effort.get("currentValue")
+        if isinstance(cur_effort, str) and cur_effort:
+            default_efforts = {current: cur_effort}
+    return model_catalog([(value, efforts.get(value, []), value == current) for value in offered],
+                         default_efforts=default_efforts)
 
 
-def acp_catalog(provider, session, efforts=None, *, directory=None):
-    return publish(provider, acp_models(session, efforts), directory)
+def acp_catalog(provider, session, efforts=None, *, default_efforts=None, directory=None):
+    return publish(provider, acp_models(session, efforts, default_efforts), directory)

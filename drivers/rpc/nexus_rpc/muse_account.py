@@ -43,6 +43,7 @@ SUBAGENT_AGENTS = (
     ("wonder", "muse-wonder-1.0", "high",
      "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at high effort."),
 )
+SUBAGENT_ROLES = {name: (model, effort) for name, model, effort, _ in SUBAGENT_AGENTS}
 
 
 def subagent_instructions():

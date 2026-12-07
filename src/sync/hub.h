@@ -1122,6 +1122,7 @@ private:
     std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
     std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;
     std::map<SessionId, std::vector<std::string>> children_; // each session's child agents' labels ("": none)
+    std::map<SessionId, std::uint32_t> childCounts_;         // each session's reported child agent count
     // Each session's child agents' model and effort, in children_'s order ("": not reported; /agents).
     std::map<SessionId, std::vector<std::pair<std::string, std::string>>> childRuns_;
     std::map<SessionId, std::pair<std::string, std::string>> driverEnds_;  // setDriverEnd: why down, how it last ended

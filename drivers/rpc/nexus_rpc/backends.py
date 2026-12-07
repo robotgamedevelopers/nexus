@@ -13,7 +13,7 @@ import uuid
 import logging
 
 from . import secret_tool
-from .catalog import (account_lock, account_path, acp_models, acp_option, acp_values, generation,
+from .catalog import (account_lock, account_path, acp_models, acp_option, acp_values, catalog_root, generation,
                       listed_catalog, read_cache, session_catalog, write_json)
 from .codex_goal import CodexGoal, goal_request
 from .codex_images import CodexTurnImages
@@ -717,8 +717,40 @@ class MuseAgents:
     METHODS = {"item/started", "item/updated", "item/completed"}
     RUNNING = {"accepted", "starting", "running", "closing"}
 
-    def __init__(self):
+    def __init__(self, *, model="", effort="", role_models=None):
         self.running = {}   # item id: its agentPath as Muse gave it ("main/hostname/1"), never its objective (a prompt)
+        self.models = {}    # item id: (model, effort) from the item, its role definition, or the parent session
+        self.parent_model = model if isinstance(model, str) else ""
+        self.parent_effort = effort if isinstance(effort, str) else ""
+        from .muse_account import SUBAGENT_ROLES
+        self.role_models = dict(SUBAGENT_ROLES if role_models is None else role_models)
+
+    def set_parent(self, model="", effort=""):
+        if isinstance(model, str):
+            self.parent_model = model
+        if isinstance(effort, str):
+            self.parent_effort = effort
+
+    def _resolve_run(self, item, prev=("", "")):
+        rep_model = item.get("modelId") if isinstance(item.get("modelId"), str) and item.get("modelId") else (
+            item.get("model") if isinstance(item.get("model"), str) and item.get("model") else "")
+        rep_effort = (
+            item.get("reasoningEffort")
+            if isinstance(item.get("reasoningEffort"), str) and item.get("reasoningEffort")
+            else (item.get("effort") if isinstance(item.get("effort"), str) and item.get("effort") else "")
+        )
+        role = item.get("role") if isinstance(item.get("role"), str) and item.get("role") else ""
+        if not role and item.get("kind") == "subagent" and isinstance(item.get("agentPath"), str):
+            parts = [p for p in item["agentPath"].split("/") if p]
+            if len(parts) >= 2 and parts[-2] in self.role_models:
+                role = parts[-2]
+        if role in self.role_models:
+            role_model, role_effort = self.role_models[role]
+        else:
+            role_model, role_effort = self.parent_model, self.parent_effort
+        model = rep_model or prev[0] or role_model
+        effort = rep_effort or prev[1] or (role_effort if not rep_model or rep_model == role_model else "")
+        return (model, effort)
 
     def update(self, method, params):
         """Takes one notification on the turn's session; returns the number of agents running."""
@@ -732,13 +764,19 @@ class MuseAgents:
                 if live:
                     path = item.get("agentPath")
                     self.running[key] = path if isinstance(path, str) else self.running.get(key, "")
+                    self.models[key] = self._resolve_run(item, self.models.get(key, ("", "")))
                 else:
                     self.running.pop(key, None)
+                    self.models.pop(key, None)
         return len(self.running)
 
     def labels(self):
         """What each running agent works on, as Muse named it: its agentPath; "" where it gave none."""
         return list(self.running.values())
+
+    def runs(self):
+        """Each running agent's (model, effort), in the order of labels()."""
+        return [self.models.get(key, ("", "")) for key in self.running]
 
 # Muse's control statuses that end a child: its result is ready, or it is closed. Every other status, a status this
 # driver does not know among them (the enum is open), is a child that holds one of the root's execution slots
@@ -975,35 +1013,229 @@ def _parse_managed_subagent_list(raw_out, text):
     return None
 
 
+_KNOWN_EFFORT_SUFFIXES = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+_SUBAGENT_CID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+_MAX_CHILD_TRANSCRIPT_SCAN = 32768
+
+
+def _split_antigravity_model_id(value, offered=()):
+    """Split an Antigravity runtime or config model string (e.g. 'gemini-4-hydrogen-tiered-high' or
+    'gemini-4-carbon-high') into (catalog_model_id, effort)."""
+    if not isinstance(value, str):
+        return "", ""
+    raw = value.strip()
+    if not raw:
+        return "", ""
+    offered_set = set(offered) if offered else set()
+    if raw in offered_set:
+        return raw, ""
+    for suffix in _KNOWN_EFFORT_SUFFIXES:
+        tail = "-" + suffix
+        if raw.endswith(tail) and len(raw) > len(tail):
+            stem = raw[:-len(tail)]
+            if stem.endswith("-tiered") and len(stem) > len("-tiered"):
+                stem = stem[:-len("-tiered")]
+            return stem, suffix
+    if raw.endswith("-tiered") and len(raw) > len("-tiered"):
+        return raw[:-len("-tiered")], ""
+    return raw, ""
+
+
+def _read_antigravity_transcript_run(brain_dir, cid, offered=()):
+    """Read (model, effort) from `<brain_dir>/<cid>/.system_generated/logs/transcript.jsonl` via O_NOFOLLOW, or None."""
+    if brain_dir is None or not isinstance(cid, str) or not _SUBAGENT_CID_RE.match(cid):
+        return None
+    from .account_runtime import DIRECTORY
+    uid = os.getuid()
+    fd = None
+    try:
+        fd = os.open(brain_dir, DIRECTORY)
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+            return None
+        for part in (cid, ".system_generated", "logs"):
+            nxt = os.open(part, DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid:
+                return None
+        file_fd = os.open("transcript.jsonl", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            finfo = os.fstat(file_fd)
+            if not stat.S_ISREG(finfo.st_mode) or finfo.st_uid != uid or finfo.st_size <= 0:
+                return None
+            raw = os.read(file_fd, _MAX_CHILD_TRANSCRIPT_SCAN)
+        finally:
+            os.close(file_fd)
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    text = raw.decode("utf-8", errors="replace")
+    for line in text.splitlines():
+        if '"model"' not in line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("model"), str) and obj["model"].strip():
+            parsed = _split_antigravity_model_id(obj["model"], offered)
+            if parsed[0]:
+                return parsed
+    return None
+
+
 class AntigravityAgents:
     """The sub-agents an Antigravity turn started that are running (models/RpcChildAgents.tla).
 
     Antigravity reports invoke_subagent, send_message, and manage_subagents on the parent's session with session/update
     tool_call and tool_call_update:
     - A completed invoke_subagent binds the returned conversationId (falling back to toolCallId when absent in legacy
-      1.5.16 updates) to rawInput.Role in running and roles; a failed one made none.
-    - A completed manage_subagents(Action="kill", ConversationIds=[...]) removes those conversationIds from running and
-      roles; Action="kill_all" clears all; Action="list" reconciles running and roles against the reported live roster
-      (retaining roles for idle sub-agents while counting only active/running ones).
-    - A completed send_message(Recipient=<id>) to a known idle sub-agent marks it running again."""
+      1.5.16 updates) to rawInput.Role in running and roles, and resolves its (model, effort) from rawInput.Model /
+      TypeName against the session's model, effort and catalog (confirming from the child's transcript.jsonl once its
+      first model step writes one); a failed one made none.
+    - A completed manage_subagents(Action="kill", ConversationIds=[...]) removes those conversationIds from running,
+      roles, and models; Action="kill_all" clears all; Action="list" reconciles running against the reported live roster
+      (retaining roles and models for idle sub-agents while counting only active/running ones).
+    - A completed send_message(Recipient=<id>) to a known idle sub-agent marks it running again with its bound Role,
+      model, and effort."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, model="", effort="", offered=(), efforts=None, default_efforts=None, brain_dir=None):
         self.root = root
         self.running = {}       # conversationId (or toolCallId fallback): Role label of each running sub-agent
         self.roles = {}         # conversationId (or toolCallId fallback): Role label of each live (running or idle) sub-agent
+        self.models = {}        # conversationId (or toolCallId fallback): (model, effort) of each live sub-agent
+        self.verified = set()   # conversationIds whose (model, effort) was confirmed from transcript/list metadata
         self.call_to_cid = {}   # invoke_subagent toolCallId: bound conversationId
-        self.invoked = {}       # toolCallId: Role for invoke_subagent calls not yet ended
+        self.invoked = {}       # toolCallId: (Role, Model, TypeName) for invoke_subagent calls not yet ended
         self.managing = {}      # toolCallId: (Action, tuple of ConversationIds) for manage_subagents calls
         self.messaged = {}      # toolCallId: Recipient conversationId for send_message calls
+        self.parent_model = model if isinstance(model, str) else ""
+        self.parent_effort = effort if isinstance(effort, str) else ""
+        self.offered = list(offered) if offered else []
+        self.efforts = {k: list(v) for k, v in efforts.items()} if isinstance(efforts, dict) else {}
+        self.default_efforts = dict(default_efforts) if isinstance(default_efforts, dict) else {}
+        self.brain_dir = Path(brain_dir) if brain_dir is not None else None
+
+    def set_parent(self, model="", effort="", *, offered=None, efforts=None, default_efforts=None):
+        if isinstance(model, str):
+            self.parent_model = model
+        if isinstance(effort, str):
+            self.parent_effort = effort
+        if offered is not None:
+            self.offered = list(offered)
+        if isinstance(efforts, dict):
+            self.efforts = {k: list(v) for k, v in efforts.items()}
+        if isinstance(default_efforts, dict):
+            self.default_efforts = dict(default_efforts)
+
+    def _default_effort_for(self, model):
+        if not model:
+            return ""
+        levels = self.efforts.get(model)
+        if levels == []:
+            return ""
+        default = self.default_efforts.get(model, "")
+        if default and (not levels or default in levels):
+            return default
+        if levels:
+            return "high" if "high" in levels else levels[0]
+        if model.startswith(("gemini-4-", "claude-")) and "orchestrator" not in model:
+            return "high"
+        return ""
+
+    def _effective_parent_effort(self):
+        return self.parent_effort or self._default_effort_for(self.parent_model)
+
+    def _tier_model(self, spec):
+        if not self.offered or "gemini-4-hydrogen" in self.offered:
+            return "gemini-4-hydrogen"
+        for candidate in self.offered:
+            if "hydrogen" in candidate:
+                return candidate
+        if spec == "flash_lite":
+            for candidate in self.offered:
+                if "flash-lite" in candidate or "flash_lite" in candidate:
+                    return candidate
+        if spec in ("flash_lite", "flash"):
+            for candidate in self.offered:
+                if "flash" in candidate:
+                    return candidate
+        if spec == "pro":
+            return self.offered[0]
+        return "gemini-4-hydrogen"
+
+    def _tier_effort(self, model, spec):
+        levels = self.efforts.get(model)
+        if levels == []:
+            return ""
+        preferred = ("low" if spec == "flash_lite"
+                     else "xhigh" if spec == "pro" and "hydrogen" in model and (not levels or "xhigh" in levels)
+                     else "high")
+        if levels:
+            if preferred in levels:
+                return preferred
+            default = self.default_efforts.get(model, "")
+            if default in levels:
+                return default
+            return "high" if "high" in levels else levels[-1]
+        return preferred
+
+    def _resolve_spawn(self, req_model, type_name):
+        spec = req_model.strip() if isinstance(req_model, str) else ""
+        tname = type_name.strip() if isinstance(type_name, str) else ""
+        if not spec:
+            spec = "flash" if tname.lower() == "browser" else "inherit"
+        if spec == "inherit":
+            return (self.parent_model, self._effective_parent_effort())
+        if spec in ("flash_lite", "flash", "pro"):
+            model = self._tier_model(spec)
+            return (model, self._tier_effort(model, spec))
+        base, suffix_effort = _split_antigravity_model_id(spec, self.offered)
+        if suffix_effort:
+            return (base, suffix_effort)
+        levels = self.efforts.get(base)
+        if levels == []:
+            return (base, "")
+        if base == self.parent_model and self.parent_effort:
+            return (base, self.parent_effort)
+        if self.default_efforts.get(base):
+            return (base, self.default_efforts[base])
+        if self.parent_effort and (not levels or self.parent_effort in levels):
+            return (base, self.parent_effort)
+        return (base, self._default_effort_for(base))
+
+    def _refresh_transcript_run(self, cid):
+        if cid in self.verified or self.brain_dir is None:
+            return False
+        parsed = _read_antigravity_transcript_run(self.brain_dir, cid, self.offered)
+        if parsed is None:
+            return False
+        t_model, t_effort = parsed
+        prev_model, prev_effort = self.models.get(cid, ("", ""))
+        effort = t_effort or ("" if self.efforts.get(t_model) == [] else (prev_effort or self._default_effort_for(t_model)))
+        self.models[cid] = (t_model, effort)
+        self.verified.add(cid)
+        return True
 
     def _apply_manage(self, action, ids, update):
         if action == "kill_all":
             self.running.clear()
             self.roles.clear()
+            self.models.clear()
+            self.verified.clear()
         elif action == "kill":
             for cid in ids:
                 self.running.pop(cid, None)
                 self.roles.pop(cid, None)
+                self.models.pop(cid, None)
+                self.verified.discard(cid)
         elif action == "list":
             rows = _parse_managed_subagent_list(*_antigravity_tool_output(update))
             if rows is None:
@@ -1021,11 +1253,29 @@ class AntigravityAgents:
                     self.roles[cid] = role
                 elif cid not in self.roles:
                     self.roles[cid] = ""
+                rep_model = row.get("model") if isinstance(row.get("model"), str) else row.get("modelId")
+                rep_effort = (row.get("effort") if isinstance(row.get("effort"), str)
+                              else row.get("thinkingLevel") if isinstance(row.get("thinkingLevel"), str)
+                              else row.get("reasoningEffort"))
+                if (isinstance(rep_model, str) and rep_model.strip()) or (isinstance(rep_effort, str) and rep_effort.strip()):
+                    base, suffix_eff = _split_antigravity_model_id(rep_model or "", self.offered)
+                    prev_m, prev_e = self.models.get(cid, (self.parent_model, self._effective_parent_effort()))
+                    new_m = base or prev_m
+                    new_e = (rep_effort.strip() if isinstance(rep_effort, str) and rep_effort.strip()
+                             else suffix_eff or (prev_e if new_m == prev_m else self._default_effort_for(new_m)))
+                    self.models[cid] = (new_m, new_e)
+                    self.verified.add(cid)
+                elif cid not in self.models:
+                    if not self._refresh_transcript_run(cid):
+                        self.models[cid] = (self.parent_model, self._effective_parent_effort())
                 state = row.get("state") or row.get("status")
                 if isinstance(state, str) and state.strip().lower() in _INACTIVE_SUBAGENT_STATES:
                     continue
+                self._refresh_transcript_run(cid)
                 active[cid] = self.roles.get(cid, "")
             self.roles = {cid: r for cid, r in self.roles.items() if cid in live_ids}
+            self.models = {cid: m for cid, m in self.models.items() if cid in live_ids}
+            self.verified.intersection_update(live_ids)
             self.running = active
 
     def update(self, method, params):
@@ -1033,15 +1283,32 @@ class AntigravityAgents:
         first report said: an update may carry only its toolCallId and status (ACP's tool_call_update sends what
         changed), so the name and input of its tool_call stand for it."""
         update = params.get("update") if method == "session/update" and params.get("sessionId") == self.root else None
-        if not isinstance(update, dict) or update.get("sessionUpdate") not in ("tool_call", "tool_call_update"):
+        if not isinstance(update, dict):
+            return len(self.running)
+        su = update.get("sessionUpdate")
+        if su not in ("tool_call", "tool_call_update"):
+            if self.brain_dir is not None and su in ("usage_update", "agent_thought_chunk", "agent_message_chunk"):
+                for cid in list(self.running):
+                    self._refresh_transcript_run(cid)
             return len(self.running)
         key, name, raw = update.get("toolCallId"), update.get("name"), update.get("rawInput")
         if not isinstance(key, str):
             return len(self.running)
+        if ":" in key and self.brain_dir is not None:
+            sub_cid = key.split(":", 1)[0]
+            if sub_cid in self.running:
+                self._refresh_transcript_run(sub_cid)
         inp = raw if isinstance(raw, dict) else update.get("args") if isinstance(update.get("args"), dict) else None
         if name == "invoke_subagent":
-            role = inp.get("Role") if isinstance(inp, dict) else None
-            self.invoked[key] = role if isinstance(role, str) else self.invoked.get(key, "")
+            prev_role, prev_model, prev_type = self.invoked.get(key, ("", "", ""))
+            role = inp.get("Role", inp.get("role")) if isinstance(inp, dict) else None
+            req_model = inp.get("Model", inp.get("model")) if isinstance(inp, dict) else None
+            type_name = inp.get("TypeName", inp.get("typeName")) if isinstance(inp, dict) else None
+            self.invoked[key] = (
+                role if isinstance(role, str) and role else prev_role,
+                req_model if isinstance(req_model, str) and req_model else prev_model,
+                type_name if isinstance(type_name, str) and type_name else prev_type,
+            )
         elif name == "manage_subagents":
             prev_action, prev_ids = self.managing.get(key, (None, ()))
             action = inp.get("Action", inp.get("action")) if isinstance(inp, dict) else None
@@ -1055,7 +1322,7 @@ class AntigravityAgents:
                 self.messaged[key] = recipient.strip()
         status = update.get("status")
         if key in self.invoked and status == "completed":
-            role = self.invoked.pop(key)
+            role, req_model, type_name = self.invoked.pop(key)
             parsed_cid = _parse_invoked_conversation_id(*_antigravity_tool_output(update))
             cid = parsed_cid or self.call_to_cid.get(key) or key
             self.call_to_cid[key] = cid
@@ -1063,6 +1330,10 @@ class AntigravityAgents:
                 role = self.roles[cid]
             self.roles[cid] = role
             self.running[cid] = role
+            if req_model or type_name or cid not in self.models:
+                self.models[cid] = self._resolve_spawn(req_model, type_name)
+                self.verified.discard(cid)
+            self._refresh_transcript_run(cid)
         elif key in self.invoked and status == "failed":
             del self.invoked[key]
         elif key in self.managing and status in ("completed", "failed"):
@@ -1074,11 +1345,17 @@ class AntigravityAgents:
             if status == "completed":
                 role = self.roles.setdefault(recipient, "")
                 self.running[recipient] = role
+                if recipient not in self.models and not self._refresh_transcript_run(recipient):
+                    self.models[recipient] = (self.parent_model, self._effective_parent_effort())
         return len(self.running)
 
     def labels(self):
         """What each sub-agent works on: the Role invoke_subagent gave it; "" where none."""
         return list(self.running.values())
+
+    def runs(self):
+        """Each running sub-agent's (model, effort), in the order of labels()."""
+        return [self.models.get(cid, ("", "")) for cid in self.running]
 
 
 async def codex(rpc, turn):
@@ -1354,7 +1631,10 @@ async def acp_efforts(rpc, sid, configs):
     original = (model or {}).get("currentValue")
     if not isinstance((model or {}).get("id"), str) or not isinstance(original, str):
         return None, configs
-    efforts = {original: list(acp_values((acp_option(configs, "effort") or {}).get("options", [])))}
+    orig_eff = acp_option(configs, "effort") or {}
+    efforts = {original: list(acp_values(orig_eff.get("options", [])))}
+    defaults = ({original: orig_eff["currentValue"]}
+                if isinstance(orig_eff.get("currentValue"), str) and orig_eff["currentValue"] else {})
     last = configs
     for value in list(acp_values(model.get("options", [])))[:32]:
         if value in efforts or not isinstance(value, str):
@@ -1363,12 +1643,17 @@ async def acp_efforts(rpc, sid, configs):
         last = reply.get("configOptions") if isinstance(reply, dict) else None
         if not isinstance(last, list):
             raise ValueError("The ACP session did not report its options after a model change.")
-        efforts[value] = list(acp_values((acp_option(last, "effort") or {}).get("options", [])))
+        eff_opt = acp_option(last, "effort") or {}
+        efforts[value] = list(acp_values(eff_opt.get("options", [])))
+        if isinstance(eff_opt.get("currentValue"), str) and eff_opt["currentValue"]:
+            defaults[value] = eff_opt["currentValue"]
     if last is not configs:
         reply = await rpc.call("session/set_config_option", {"sessionId": sid, "configId": model["id"], "value": original})
         last = reply.get("configOptions") if isinstance(reply, dict) else None
         if not isinstance(last, list):
             raise ValueError("The ACP session did not report its options after a model change.")
+    if rpc is not None:
+        rpc._acp_default_efforts = defaults
     return efforts, last
 
 
@@ -1391,6 +1676,10 @@ async def account_efforts(rpc, sid, configs, home, *, force=False, captured=None
                     and isinstance(levels, dict) and levels.get(current) == current_levels
                     and all(isinstance(group, list) and all(isinstance(v, str) for v in group)
                             for group in levels.values())):
+                defaults = data.get("defaults")
+                if rpc is not None and isinstance(defaults, dict):
+                    rpc._acp_default_efforts = {k: v for k, v in defaults.items()
+                                                if isinstance(k, str) and isinstance(v, str) and v}
                 return levels
         except (OSError, ValueError, TypeError, KeyError):
             pass
@@ -1404,8 +1693,12 @@ async def account_efforts(rpc, sid, configs, home, *, force=False, captured=None
         if cached is not None:
             return cached, configs
         levels, restored = await acp_efforts(rpc, sid, configs)
+        defaults = getattr(rpc, "_acp_default_efforts", None) if rpc is not None else None
         if levels is not None and captured is not None and captured == generation(directory):
-            write_json(path, json.dumps({"checked": time.time(), "generation": captured, "offered": offered, "levels": levels}))
+            payload = {"checked": time.time(), "generation": captured, "offered": offered, "levels": levels}
+            if isinstance(defaults, dict) and defaults:
+                payload["defaults"] = defaults
+            write_json(path, json.dumps(payload))
         return levels, restored
 
 
@@ -1507,12 +1800,18 @@ async def acp(rpc, turn):
     serve_project_methods(rpc, turn, sid)
     configs = result.get("configOptions", [])
     known = True
+    efforts = None
+    default_efforts = None
     if turn.harness == "antigravity":
         try:
             efforts, configs = await account_efforts(rpc, sid, configs, turn.account_home, captured=captured)
+            default_efforts = getattr(rpc, "_acp_default_efforts", None)
             # The first model listed is the catalog's default, as for the other harnesses.
-            first = await session_catalog(turn.harness, turn.account, None, observed=acp_models(result, efforts) or {},
-                                          captured=captured, observed_at=observed_at)
+            first = await session_catalog(
+                turn.harness, turn.account, None,
+                observed=acp_models(result, efforts, default_efforts) or {},
+                captured=captured, observed_at=observed_at,
+            )
             turn.model = turn.model or first
         except (Failure, OSError, ValueError, KeyError, TypeError):
             # The catalog stays as last written. The session may be left on any model it was selecting, so the
@@ -1522,7 +1821,21 @@ async def acp(rpc, turn):
             known = False
     await acp_select(rpc, turn, sid, configs, known)
     turn.sid, turn.caps = sid, caps
-    turn.agents = GrokAgents(sid) if turn.harness == "grok" else AntigravityAgents(sid)
+    if turn.harness == "grok":
+        turn.agents = GrokAgents(sid)
+    else:
+        offered_models = list(acp_values((acp_option(turn.configs, "model") or {}).get("options", [])))
+        home = getattr(turn, "account_home", None)
+        brain_dir = (Path(home) / ".gemini/antigravity-cli/brain") if home else None
+        turn.agents = AntigravityAgents(
+            sid,
+            model=getattr(turn, "effective_model", turn.model or ""),
+            effort=getattr(turn, "effective_effort", turn.effort or ""),
+            offered=offered_models,
+            efforts=efforts,
+            default_efforts=default_efforts,
+            brain_dir=brain_dir,
+        )
     note = reload_note(turn, loaded=not opened)
     if note:
         turn.prompt = note + "\n\n" + turn.prompt
@@ -1553,6 +1866,7 @@ def reload_note(turn, loaded):
 async def acp_select(rpc, turn, sid, configs, known, model=True):
     """Selects the turn's model on the ACP session (unless `model` is false: it runs it already), then its effort.
     `known`: the configs say which model the session runs. The session then runs what the turn names."""
+    effective_model = turn.model or ""
     if model and turn.model:
         choice = acp_option(configs, "model")
         if choice:
@@ -1564,7 +1878,9 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
                 and isinstance(current, str)
                 and current.startswith(turn.model + "-")
             )
-            if current != turn.model and not uses_family_default:
+            if uses_family_default:
+                effective_model = current
+            elif current != turn.model:
                 reply = await rpc.call(
                     "session/set_config_option",
                     {"sessionId": sid, "configId": choice["id"], "value": turn.model},
@@ -1574,6 +1890,10 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
                     configs = reply["configOptions"]
         else:
             await rpc.call("session/set_model", {"sessionId": sid, "modelId": turn.model})
+    elif not effective_model:
+        cur_m = (acp_option(configs, "model") or {}).get("currentValue")
+        if isinstance(cur_m, str):
+            effective_model = cur_m
     if turn.effort:
         config = acp_option(configs, "effort")
         name = "Antigravity" if turn.harness == "antigravity" else "This ACP session"
@@ -1584,10 +1904,20 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
         if levels and turn.effort not in levels:
             raise Failure(f"{name} offers {', '.join(levels)} effort for {turn.model or 'this model'}, not {turn.effort}.",
                           "other")
-        await rpc.call(
+        reply = await rpc.call(
             "session/set_config_option", {"sessionId": sid, "configId": config["id"], "value": turn.effort}
         )
+        if isinstance(reply, dict) and isinstance(reply.get("configOptions"), list):
+            configs = reply["configOptions"]
     turn.configs, turn.session_model, turn.session_effort = configs, turn.model, turn.effort
+    eff_opt = acp_option(configs, "effort")
+    cur_eff = eff_opt.get("currentValue") if isinstance(eff_opt, dict) else None
+    effective_effort = turn.effort or (cur_eff if isinstance(cur_eff, str) else "")
+    turn.effective_model, turn.effective_effort = effective_model, effective_effort
+    agents = getattr(turn, "agents", None)
+    if hasattr(agents, "set_parent"):
+        offered_models = list(acp_values((acp_option(configs, "model") or {}).get("options", [])))
+        agents.set_parent(effective_model, effective_effort, offered=offered_models or None)
     if turn.harness == "grok":
         turn.current_meter().apply_model_window(turn.model or getattr(turn, "current_model_id", None))
 
@@ -1956,6 +2286,23 @@ def muse_usage(turn, params):
         turn.cost(cost.get("usd"))
 
 
+def _muse_default_effort(account, model):
+    if not isinstance(model, str) or not model:
+        return ""
+    paths = []
+    if isinstance(account, str) and account:
+        try:
+            paths.append(account_path("muse", account))
+        except ValueError:
+            pass
+    paths.append(catalog_root() / "muse.json")
+    for path in paths:
+        cached = read_cache(path).get("default_efforts", {}).get(model)
+        if isinstance(cached, str) and cached:
+            return cached
+    return "high" if model.startswith("muse-") else ""
+
+
 async def muse(rpc, turn):
     # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
     await rpc.call("initialize", {
@@ -2007,7 +2354,9 @@ async def muse(rpc, turn):
     turn.slots.restart()
     await muse_sweep(rpc, sid, turn.slots, host_ended(turn))
     turn.sid = sid
-    turn.agents = MuseAgents()
+    session_model = turn.model or (result["session"].get("modelId") if isinstance(result.get("session"), dict)
+                                   and isinstance(result["session"].get("modelId"), str) else "")
+    turn.agents = MuseAgents(model=session_model, effort=turn.effort or _muse_default_effort(turn.account, session_model))
     await muse_prompt(rpc, turn)
 
 
@@ -2081,6 +2430,9 @@ async def muse_prompt(rpc, turn):
         turn.session_model = turn.model
     if turn.effort:
         opts["reasoningEffort"] = turn.effort
+    if hasattr(turn.agents, "set_parent"):
+        eff_model = turn.session_model or turn.model or ""
+        turn.agents.set_parent(eff_model, turn.effort or _muse_default_effort(getattr(turn, "account", ""), eff_model))
     result = await rpc.call("turn/start", opts, quota_provider=turn.harness)
     tid = result["turnId"]
     rpc.interrupt = {
