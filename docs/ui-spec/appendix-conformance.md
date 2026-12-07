@@ -400,11 +400,11 @@ Every window action with its key in v1.0.35 (`ac4191e3`). "Command" is Alt on Li
 - Manual (R243, R244, R245, R246): running `/model` or `/usage` while `growing` text is on screen seals/commits the visible text first so the command renders below it; Antigravity `/usage` shows real Cloud Code / G1 quota (where available) + live `SessionMeter` context & token counts; `/agents` answers one bubble matching the total active count while the Knight Rider bar caps at `2/3` (`66.666667%`, matching AI text) width + `+N` grey `CaptionBubble` pill; `nexus_session_open(name, brief)` opens a visible background secondary session with a short lowercase name without stealing focus and never auto-closes on finish (R242, `app/window/tests/window_tests.cpp`).
 
 ### 4.6
-- `hideModeTranscript`, `hideModeKeepsOnlyProseKinds`, `hideModeClassificationIsPolicy`, `commandHTogglesHideMode`, `hideModeKeepsTheTopEntryInPlace`, `hideModeChangesWithoutFlicker`, `heldHideKeyNeverFlickers`, `peerTalkHiddenShowsNothing`, `peerShownDecides`.
+- `hideModeTranscript`, `hideModeKeepsOnlyProseKinds`, `hideModeClassificationIsPolicy`, `commandHTogglesHideMode`, `hideModeKeepsTheTopEntryInPlace`, `hideModeChangesWithoutFlicker`, `heldHideKeyNeverFlickers`, `peerTalkStockShowsProseAndHidesBusAndTools` (stock `peer_talk: "show"`, R254), `peerTalkHiddenShowsNothing` (explicit `"peer_talk": "fold"`), `peerShownDecides`.
 
 ### 4.7
 - `findInTranscript`, `finds`, `findKeepsUnits`, `findMakesUnitsOverFrames` (reading_test.cpp), `findInALongTranscript` (test_frames.cpp).
-- Manual: in hide mode search for a word only in folded peer talk: no match; search a tool line's shown label: it lights.
+- Manual: in stock hide mode (`peer_talk: "show"`) AI prose in peer turns shows and matches find while bus/tool lines stay hidden; under explicit `"fold"`, search for a word only in folded peer talk: no match; search a tool line's shown label: it lights.
 
 ### 4.8
 - `aRefusalShowsItsLineCentred` (test_disconnected.cpp), `connectingUsesWhiteCursorPulse`, `aFailedLinkShowsOnTheDashboard`, `noAIsShowsTheNotice`.
@@ -842,3 +842,9 @@ Test names are v1.0.35's (`tests/window/*`, `tests/model/*`, `tests/policy/*`, `
 
 ### R248–R251 (v1.0.38–v1.0.39 & v2)
 - `tests/window/test_popups.cpp` (`menuAndPopupSuppressPromptCaretAndSelection`); `tests/server/supervisor_test.cpp` (`whitespace-reply`); `drivers/rpc/test_driver.py` (`test_antigravity_silent_turn_completion_on_wake_peer_or_post_tool`, `test_antigravity_back_to_back_steers_serialize_fifo_without_preempting_inflight_prompt`); `models/TurnStop.tla` (`AtMostOneInFlight`, `PromptsSerialized`); `models/RpcChildAgents.tla` (`NoPhantomEnded`); `app/drivers/models/AppDrivers.tla` (`KilledSubagentsCleared`, `SteersSerializedFifo`); `app/drivers/tests/drivers_test.cpp`; `app/window/tests/window_tests.cpp`; `game/views/tests/views_test.cpp`.
+
+### R252–R256 (v1.0.39–v1.0.42 & Aurora `kMaxChildAgents` clamp)
+- `drivers/rpc/test_preempt.py` (`test_antigravity_parent_tool_holds_steer_until_tool_completes`, `test_antigravity_subagent_mcp_does_not_preempt_parent`); `drivers/rpc/test_driver.py` (`steered_images`, Grok/ACP `end_step` `text-end` boundaries); `drivers/rpc/turn_walk.py` & `models/TurnStop.tla` (`NoSteerDuringQueueTool`, `WTurnSteerDuringTool`).
+- `drivers/rpc/test_antigravity_account.py`, `drivers/rpc/test_antigravity_usage.py`, `tests/sync/credit_checks_test.cpp` (`hub_unknown_is_ready` Antigravity `beyond=true` clearing `Out` bubbles).
+- `tests/window/test_input.cpp` (`peerTalkStockShowsProseAndHidesBusAndTools`, `peerTalkHiddenShowsNothing`); `tests/window/stock_window_test.cpp`; `app/window/tests/window_tests.cpp` (`PeerShown`, `Cmd+H` stock peer prose, `kMaxChildAgents = 4096` clamp, `2/3` Knight Rider width & `above` person bubbles); `game/views/tests/views_test.cpp` (`R246` `2/3` cap, `4096` clamp, `v1.0.42` `peer_talk: "show"`).
+- `drivers/rpc/test_muse_account.py`, `drivers/rpc/test_harness_tools.py` (`muse-spark-1.3` `medium` / `muse-wonder-1.0` `high` `.agents/agents/*.md` staging & removal).

@@ -658,7 +658,7 @@ customization may change anything here (R209, R018).
 - Date: 2026-12-02. Source: AGENTS.md@main:140.
 - Words: "i'm totally OK with this."; "i don't need or want to see 3 messages with stella"
 - Rule: In hide mode peer talk shows nothing, not even a count line.
-- Note: The first fragment is 2026-12-01, the second 2026-12-02.
+- Note: The first fragment is 2026-12-01, the second 2026-12-02. Refined 2026-12-06 by **R254** (v1.0.42): stock `transcript_style.hide_mode.peer_talk` changed from `"fold"` to `"show"` so AI prose in peer turns stays visible while bus messages and tool calls remain hidden.
 
 ### R100 — Dashboard load errors
 
@@ -1591,3 +1591,28 @@ customization may change anything here (R209, R018).
 
 - Date: 2026-12-06. Source: live (`v1.0.39` `c78cd691`, `drivers/rpc/nexus_rpc/backends.py`, `models/RpcChildAgents.tla`, `app/drivers/adapters.cpp`, `app/drivers/models/AppDrivers.tla`).
 - Rule: `AntigravityAgents` binds each completed `invoke_subagent` call's returned `conversationId` (falling back to `toolCallId` when absent) to `rawInput.Role` (never `Prompt`), removes killed `conversationIds` on `manage_subagents(Action="kill", ConversationIds=[...])` (in addition to clearing all on `Action="kill_all"`), reconciles live active vs idle sub-agents on `manage_subagents(Action="list")`, and re-activates idle workers on completed `send_message(Recipient=...)` so killed 1-card sub-agents never accumulate on the Knight Rider strip.
+
+### R252 — Hold Antigravity steers during parent tool calls, isolate subagent MCP preempt, and attach steered images
+
+- Date: 2026-12-06. Source: `v1.0.39` (`24b480cb`, `drivers/rpc/nexus_rpc/driver.py`, `backends.py`, `models/TurnStop.tla`, `models/witnesses/WTurnSteerDuringTool.cfg`).
+- Rule: On `QUEUES` harnesses (Antigravity ACP), steers queued while an active parent tool call (`toolCallId` without `':'`, guarded by `PARENT_TOOL_HOLD_MAX_SECONDS = 120.0` s) is running are held in the driver and flushed once parent tools finish or assistant text streams, preventing off-by-one invisible queuing behind a tool loop (`NoSteerDuringQueueTool`). Sub-agent MCP calls (`<subagentId>:<callId>`) are tracked separately (`subagent_mcp_tools`) so live person steers do not preempt a sub-agent MCP wait when no parent tool is active (`_only_subagent_mcp_active`). Pasted images inside steered messages resolve and attach via `with_images(..., prompt=said)` on Codex `turn/steer`, Antigravity ACP `session/prompt`, and Muse `turn/steer` identically to initial prompts.
+
+### R253 — Enable Antigravity AI overage credits in ACP mode and clear Out verdicts
+
+- Date: 2026-12-06. Source: `v1.0.41` (`63e052dd`, `drivers/rpc/nexus_rpc/antigravity_account.py`, `src/sync/hub.cpp`, `tests/sync/credit_checks_test.cpp`).
+- Rule: Before launching `agy acp`, seed `userSettings.useAiCredits = true` in `<home>/.gemini/config/config.json` (preserving plugins and user settings, healing malformed files, tightening `.gemini/config` to `0700`) so the `agy 1.5.25` ACP language server attaches `GOOGLE_ONE_AI` to CodeAssist requests. `use_g1_credits_enabled()` honors both `config/config.json` (`userSettings.useAiCredits`) and `antigravity-cli/settings.json` (`useG1Credits`); `_has_available_credits()` enforces `minimumCreditAmountForUsage` / `minimumUsableCreditAmount` against dust balances; and `Hub::usageLooked` returns `CreditVerdict::Available` for `antigravity` alongside `codex` when `beyond == true` even with 5h buckets at 100%, clearing stale `"Out of credits"` bubbles.
+
+### R254 — Show AI prose in peer turns by default in Command-H hide mode
+
+- Date: 2026-12-06. Source: `v1.0.42` (`8e89e925`, `policy/rules/config.json`, `src/window_app.h`, `src/peer_talk.h`, `src/sync/hub.cpp`, `src/sync/sessions.h`, `drivers/rpc/nexus_rpc/tools.json`, `docs/peer-talk.md`, `app/window/transcript.{h,cpp}`, `game/views/`).
+- Rule: Stock `transcript_style.hide_mode.peer_talk` is `"show"` (was `"fold"` in v1.0.35), so Command-H hide mode keeps white AI prose (completed and growing) visible in turns opened by another AI's bus message while still hiding incoming bus messages and tool calls (`hide_mode.kinds = ["tool", "bus"]`). Setting `peer_talk` explicitly to `"fold"` preserves full folding except an ending question. Refines **R099**.
+
+### R255 — Emit `text-end` at Grok and Antigravity ACP step boundaries
+
+- Date: 2026-12-06. Source: `v1.0.42` (`7d701c36`, `drivers/rpc/nexus_rpc/backends.py`, `driver.py`, `drivers/rpc/test_driver.py`).
+- Rule: Close open assistant text blocks cleanly via `end_step()` (`release` + `turn.end()`) on Grok `response_completed` / `turn_completed` / `tool_call_delta_chunk` and Antigravity parent ACP `tool_call` / `tool_call_update` / `agent_thought_chunk` / `plan` / `user_message_chunk` / `steered_end` boundaries so consecutive model steps never concatenate across a period without whitespace, while keeping Antigravity sub-agent tool calls (`<subagentId>:<callId>`) from splitting mid-sentence parent streaming and re-arming `quota_notice` prefix buffering on each new Antigravity step.
+
+### R256 — Pin Muse `subagent_spawn` default to `muse-spark-1.3` at `medium` effort
+
+- Date: 2026-12-06. Source: `v1.0.42` (`d52bf581`, `drivers/rpc/nexus_rpc/muse_account.py`, `drivers/rpc/test_muse_account.py`, `drivers/rpc/test_harness_tools.py`).
+- Rule: When project tools are served, stage `.agents/agents/{general-purpose,spark,wonder}.md` in Muse's private `--trust-workspace` room (`O_NOFOLLOW` owner-only `0o700` dirs and atomic `0o600` writes; removed when chat-only without served tools) so `general-purpose` and `spark` `subagent_spawn` calls default to `muse-spark-1.3` at `medium` effort and `wonder` runs `muse-wonder-1.0` at `high` effort without altering the parent session's model or effort.

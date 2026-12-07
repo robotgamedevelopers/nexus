@@ -588,11 +588,17 @@ command that make no sense give one short line, and the draft stays.
 4. While the AI works, the next empty Enter is the nudge: the server takes every sent and unread message, oldest first,
    joined by `take_queue.join`, into the running turn as one message (R049, R050). To a driver whose hello names
    `steer` (every harness today) it writes them into the turn, which the AI reads at its next tool boundary, and stops
-   nothing, not even its child agents; to any other it gives them as the next turn's prompt. On Antigravity, where a
+   nothing, not even its child agents; to any other it gives them as the next turn's prompt. On Antigravity (`QUEUES`), where a
    steer into a sub-agent turn is a `session/prompt` of its own and sending a concurrent `session/prompt` while one is
    actively generating cancels the in-flight prompt, back-to-back steers are serialized strictly FIFO one at a time
    once the open prompt finishes its foreground model/tool step and parks waiting on background sub-agents, so earlier
-   steers are never aborted, reordered, or stranded (R250).
+   steers are never aborted, reordered, or stranded (R250). Moreover, Antigravity steers are held in the driver while any
+   parent ACP tool call (`toolCallId` without `':'`, bounded by `PARENT_TOOL_HOLD_MAX_SECONDS = 120` s) is active and
+   flushed at tool completion or assistant text streaming so `session/prompt` never queues invisibly behind a long
+   parent tool loop (`NoSteerDuringQueueTool`); sub-agent MCP calls (`<subagentId>:<callId>`) are tracked separately so
+   live person steers do not preempt a sub-agent MCP wait when no parent tool is active, and steered prompts on Codex,
+   Antigravity ACP, and Muse attach pasted images via `with_images(..., prompt=said)` identically to initial prompts
+   (R252).
 5. With nothing sent and unread, the empty Enter is the cosmetic nudge, every press (R051).
 6. At a turn's end without a nudge, the server gives the oldest sent and unread message as the next turn. Its arrival
    plays a sound only if no press already did.

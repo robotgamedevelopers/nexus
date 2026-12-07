@@ -46,8 +46,10 @@ conversation; it logs (R095). The only lines it shows are the kept ones: what th
 switch the person asked for that did not happen, a login that will end, and the account-switch, compaction and
 out-of-credits bubbles. Commands that take effect print nothing (`/model`, `/effort`, `/name <text>`, `/name clear`;
 R155, R143, R144); a command that asks answers in one bubble (bare `/name`, `/usage`, `/agents`; R144, R093, R244, R245, R246). No line
-says only that something was a command or was not sent (R096). A broken AI is a red cursor, not text (R033). Peer talk
-shows nothing in hide mode (R099). No tab carries an attention dot (R012). The window's own one-line answer under the
+says only that something was a command or was not sent (R096). A broken AI is a red cursor, not text (R033). In stock hide mode
+(`transcript_style.hide_mode.peer_talk` `"show"`), incoming bus messages and tool calls hide while the AI's own prose
+in peer turns stays visible; explicit `"fold"` hides all peer talk except an ending question (R254, refining R099).
+No tab carries an attention dot (R012). The window's own one-line answer under the
 transcript is not a transcript entry, and the person's next key clears it.
 
 Example: hide mode (see 4.6).
