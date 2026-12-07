@@ -1,4 +1,5 @@
 # nexus 2 application layer line budget (docs/design/nexus-2-layers.md): non-blank lines that are not wholly
 # comment in C/C++/ObjC++ under app/; tests, models, cmake, vendored and generated code excluded.
-1500
+5000
 runtime 1500
+broker 3500

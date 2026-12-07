@@ -36,7 +36,7 @@ rm -rf "$dir"
 start=$(date +%s)
 cmake -S app -B "$dir" "${args[@]}"
 cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
-for made in libnexus_app_runtime.a "libnexus_application.$ext" nexus_app_host; do
+for made in libnexus_app_runtime.a libnexus_app_broker.a "libnexus_application.$ext" nexus_app_host nexus_broker_host; do
   if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
     echo "::error::app-build.sh $target: the build made no $made" >&2
     exit 1
