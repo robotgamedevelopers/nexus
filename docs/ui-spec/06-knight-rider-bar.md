@@ -240,7 +240,7 @@ what fits inside that `2/3` cap (`count > lamps`), lamps are clipped so the lamp
 the clipped `+N` count (`+<count - lamps>`) renders in a little grey `CaptionBubble` pill (`Meta` role in status/muted
 tone) immediately to the right of the lamps (R245, R246, updating R093; `/agents` continues to report the per-model and
 per-effort table in one bubble, R223, 4.5.4, part 10). The gap between lamps is `transcript_style.scanner_gap`,
-4.2 points (0.15 of the body size).
+4.2 points (0.15 of the body size). On Antigravity (`AntigravityAgents`), running lamp count binds each completed `invoke_subagent` to its returned `conversationId` and `Role` label (never `Prompt`), decrements individual killed workers on `manage_subagents(Action="kill", ConversationIds=[...])`, reconciles active vs idle workers on `manage_subagents(Action="list")`, re-activates messaged workers on `send_message(Recipient=...)`, and clears all on `manage_subagents(Action="kill_all")` or turn end so short-lived workers never accumulate (R251).
 
 ### The head: curve and motion
 
