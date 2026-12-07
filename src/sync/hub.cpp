@@ -16,6 +16,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <sstream>
 
 #include "pr/json.h"
 #include "sync/client.h"
@@ -802,6 +803,33 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                            const std::vector<std::pair<std::string, std::optional<std::uint64_t>>>& held) {
     const auto* source = store_.find(from);
     if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName)) return {};
+    if (action.starts_with("show sessions ")) {
+        // The tool supplies the AI name (or * for every AI), then the last ID returned.
+        std::istringstream query(action.substr(14));
+        std::string ai, cursor, extra;
+        SessionId after = 0;
+        if (!(query >> ai >> cursor) || query >> extra) return "Invalid session directory query.";
+        const auto parsed = std::from_chars(cursor.data(), cursor.data() + cursor.size(), after);
+        if (parsed.ec != std::errc{} || parsed.ptr != cursor.data() + cursor.size()) return "Invalid session ID.";
+        if (ai != "*" && !accounts_->aiNamed(ai)) return "No such Nexus AI.";
+        std::map<SessionId, SessionRef> matches;
+        for (const auto& session : state_.sessions()) {
+            const auto& owner = session->info.aiName;
+            if (session->id > after && accounts_->aiNamed(owner) && (ai == "*" || ai == owner))
+                matches.emplace(session->id, session);
+        }
+        std::string out = "ID\tAI\tTab name\tAddress";
+        unsigned count = 0;
+        for (const auto& [id, session] : matches) {
+            if (++count > 32) return out + "\nMore sessions: repeat with after=" + std::to_string(after);
+            const auto& owner = session->info.aiName;
+            auto title = sessionLabel(*session, SessionWords{"new session", ""});
+            for (char& c : title) if (c == '\n' || c == '\t' || c == '\r') c = ' ';
+            out += "\n" + std::to_string(id) + "\t" + owner + "\t" + title + "\tnexus-" + owner + "-" + std::to_string(id);
+            after = id;
+        }
+        return out;
+    }
     if (action == "show agents" || action == "show codex-agents") {
         // With several sessions of the AI open, peer messages go to one of them, its first (deliverBus): another one
         // is told where they go, and that its own wakes come back to it.
@@ -1357,7 +1385,7 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
                          BusRelayAsk* relay) {
     // Inside Nexus, nexus/<name> is the Nexus AI <name>, the same as its bare name (owner, 2026-11-30).
     const bool prefixed = named.starts_with(kNativeBusPrefix);
-    const std::string to = prefixed ? named.substr(kNativeBusPrefix.size()) : named;
+    std::string to = prefixed ? named.substr(kNativeBusPrefix.size()) : named;
     const auto* source = store_.find(from);
     if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName) ||
             nonce.size() != 32 || nonce.find_first_not_of("0123456789abcdef") != nonce.npos ||
@@ -1366,13 +1394,31 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
         why = "Use a configured AI, a single-line subject with no control characters, and UTF-8 message text.";
         return {};
     }
+    // An addressed tab must exist and belong to the named AI. A stale address never opens a new tab.
+    std::vector<SessionId> tabs;
+    if (!prefixed && to.starts_with("nexus-") && !accounts_->aiNamed(to)) {
+        const auto dash = to.rfind('-');
+        const auto suffix = to.substr(dash + 1);
+        SessionId id = 0;
+        const auto parsed = std::from_chars(suffix.data(), suffix.data() + suffix.size(), id);
+        const bool numeric = parsed.ec == std::errc{} && parsed.ptr == suffix.data() + suffix.size();
+        if (dash > 6 && (numeric || suffix == "*")) {
+            to = to.substr(6, dash - 6);
+            for (const auto& session : state_.sessions())
+                if (session->info.aiName == to && (suffix == "*" || session->id == id)) tabs.push_back(session->id);
+            if (tabs.empty() || !accounts_->aiNamed(to)) {
+                why = "No open tab matches that address. List open tabs with nexus_bus_status show sessions.";
+                return {};
+            }
+        }
+    }
     if (!busPeerName(to) || to.front() == '-') {
         // A real name never holds '/' (owner, 2026-11-30): only nexus/<name>, an AI of this Nexus.
         why = "Name the recipient as an AI is named: letters, digits, '.', '_' and '-'. A name never holds '/', but for "
               "nexus/<name>, an AI of this nexus.";
         return {};
     }
-    if (source->info.aiName == to) {
+    if (source->info.aiName == to && tabs.empty() && replyTo.empty()) {
         why = "Choose another AI as the recipient, or give at, in or every to set a timed message for yourself (a "
               "wake, or a timer).";
         return {};
@@ -1419,14 +1465,21 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
             return {};
         }
     }
+    if (!tabs.empty() && target && (tabs.size() != 1 || tabs.front() != target)) {
+        why = "The tab address and the original sender of this reply differ.";
+        return {};
+    }
     const auto id = "nx-" + std::to_string(from) + "-" + nonce;
     const auto sender = source->info.aiName;
     // The sender's text between the marks of its envelope, so that nothing in it reads as the person's (bus_envelope.h);
     // its header says when it was sent, which is not when the recipient takes it in (sync/bus_peer.h busSentLine).
     const std::string prompt = busPrompt(BusEnvelope{"Nexus message from " + sender + " (id " + id + ")\n" +
-                                                         busSentLine(goalClock_()),
+                                                         busSentLine(goalClock_()) + (tabs.empty() ? std::string() : "\nReply address: nexus-" + sender + "-" + std::to_string(from)),
                                                      sender, replyTo, subject, body, {}, {}});
-    return deliverBus(to, id, sender, subject + "\n\n" + body, prompt, &why, target, true) ? id : std::string{};
+    if (tabs.empty()) tabs.push_back(target);
+    for (const SessionId tab : tabs)
+        if (!deliverBus(to, id, sender, subject + "\n\n" + body, prompt, &why, tab, true)) return {};
+    return id;
 }
 
 bool Hub::deliverBus(const std::string& recipient, const std::string& key, const std::string& sender,

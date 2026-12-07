@@ -871,6 +871,23 @@ void test_native_bus() {
     CHECK(!hub.sendBus(3, replyNonce, "ada", "Re", "Finished.", receipt, why).empty());
     CHECK(ds.find(2) && ds.find(2)->busPrompts.size() == 1);
     CHECK(ds.find(1) && ds.find(1)->busPrompts.empty());
+    CHECK(hub.busStatus(2, "show sessions bo 0").find("nexus-bo-4") != std::string::npos);
+    CHECK(hub.busStatus(2, "show sessions * 3").find("nexus-ada-2") == std::string::npos);
+    const auto direct = hub.sendBus(2, std::string(32, 'c'), "nexus-bo-4", "Owner?", "Please identify this tab.", {}, why);
+    CHECK(!direct.empty());
+    CHECK(ds.find(4)->busPrompts.size() == 1);
+    CHECK(hub.sendBus(2, std::string(32, 'd'), "nexus-ada-4", "Wrong owner", "No fallback.", {}, why).empty());
+    CHECK(hub.sendBus(2, std::string(32, 'e'), "nexus-bo-999", "Gone", "No fallback.", {}, why).empty());
+    CHECK(!hub.sendBus(4, std::string(32, 'f'), "nexus-ada-2", "Re", "This tab.", direct, why).empty());
+    CHECK(!hub.sendBus(2, std::string(32, '1'), "nexus-ada-1", "Sibling", "Please look.", {}, why).empty());
+    const auto before3 = ds.find(3)->busPrompts.size();
+    const auto before4 = ds.find(4)->busPrompts.size();
+    const auto broadcast = hub.sendBus(2, std::string(32, '2'), "nexus-bo-*", "All tabs", "Who owns this?", {}, why);
+    CHECK(!broadcast.empty());
+    CHECK(hub.sendBus(2, std::string(32, '2'), "nexus-bo-*", "All tabs", "Who owns this?", {}, why) == broadcast);
+    CHECK(ds.find(3)->busPrompts.size() == before3 + 1);
+    CHECK(ds.find(4)->busPrompts.size() == before4 + 1);
+
 }
 
 // What a Nexus AI sees of its friends (nexus_bus_status who; Glenn, 2026-12-02: "Visibility is good and will help

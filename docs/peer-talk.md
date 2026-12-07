@@ -68,3 +68,9 @@ Reversed witnesses: `keeps` (the person's message leaves the mark on), `busmarks
 person's turn is marked), `foldall` (the hiding swallows the shown entry after peer talk). It is
 bound to the code by `tests/server/peer_talk_walk.cpp`, whose traces of the real supervisor TLC checks against the
 model (`models/PeerTalkTrace.tla`); a walk with the `keeps` bug planted is rejected.
+
+## Addressing a conversation tab
+
+Use `nexus_bus_status` with `action: "show sessions"` to list open tabs across Nexus. Each row gives the owning AI, the session ID, the current display name and its bus address. Pass `name` to list one AI's tabs. When a page gives an `after` value, pass it as a string to read the next page.
+
+Send to `nexus-<ai>-<session-id>` with `nexus_bus_send`. The ID survives a rename. Send to `nexus-<ai>-*` to reach that AI's open tabs. A reply with the received message ID goes back to the sending tab. An ordinary AI name still goes to its continuing conversation.
