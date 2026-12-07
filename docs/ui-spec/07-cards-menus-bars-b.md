@@ -48,6 +48,10 @@ of row 0 and bottom of the last row at `account_menu.radius` (inner edges and mi
 
 ## 7.16 Session menu
 
+While the session menu (or the touch account menu 7.15, or the compact phone menu 7.18) is open on the active tab, zero
+caret and zero selection highlight are drawn in the prompt window; dismissing the menu on the same tab restores prompt
+focus, caret, and prior selection (R248).
+
 The selected AI's live sessions under its tab, newest at the top in order of creation, so the person sees which session
 the tab shows and switches (R129, R139). The tab shows the AI's name alone (R142; 03). Secondary sessions opened by an
 AI via `nexus_session_open(name, brief)` appear visibly with their normalized short lowercase name (e.g. `"hydrogen pro"`),

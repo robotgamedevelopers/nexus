@@ -156,10 +156,14 @@ inserted by double-click or paste expands one frame later).
 one line at the transcript's end says how much (`ui_text.cut_prompt`). Holding text whose joined held bubble would
 pass the limit is refused with `ui_text.combined_message_limit`.
 
-**Focus.** On a desktop or tablet the prompt takes the focus every frame unless a picker, modal, help sheet, secret or
-account/server dialog, Disconnected card (`disconnectedHolds`), the find bar, a desktop transcript selection
-(`view.promptDismissed`), or a touch tap that ended editing holds it (fixed). So typing anywhere in an AI tab types into the prompt, and
-Tab from it has no lasting effect (11.3). While the Disconnected card stands (07), the prompt has no focus and no caret.
+**Focus.** On a desktop or tablet the prompt takes the focus every frame unless a picker, modal, tab session menu,
+touch account menu, compact phone menu, help sheet, secret or account/server dialog, Disconnected card
+(`disconnectedHolds`), the find bar, a desktop transcript selection (`view.promptDismissed`), or a touch tap that ended
+editing holds it (fixed; R248). While any tab menu, compact phone menu, picker, dialog, or modal popup is open on the
+active tab, the prompt is inactive: zero caret and zero selection highlight are drawn in the prompt window, and
+dismissing the menu or popup on the same tab restores focus, caret, and prior selection without losing the draft (R248).
+So typing anywhere in an AI tab types into the prompt, and Tab from it has no lasting effect (11.3). While the
+Disconnected card stands (07), the prompt has no focus and no caret.
 
 | key | value |
 |---|---|
@@ -215,7 +219,8 @@ the size and shape of the state cell and stands on the same left edge (R078).
 feed last) it stands `caret_gap` after the last character. Inside the text it is thin:
 `max(insertion_caret_min_width, insertion_caret_width × k)`, rounded to whole device pixels, centred on the insertion
 point (fixed rule). At the end of a hidden closing marker it takes its line's top and bottom from the last visible text.
-It shows only while the prompt has the focus, nothing is selected, and no picker or secret card takes the input.
+It shows only while the prompt has the focus, nothing is selected, and the prompt is active—no tab menu, compact phone
+menu, picker, dialog, or modal popup is open on the tab (R248).
 
 **Light.** The caret pulses in every state of the AI, idle included, half a cycle out of phase with the one-pip pulse
 (`PipPulse::opposite`, fixed phase, R077). While the AI works, the caret runs on the pip's clock, so when the pip is
@@ -259,7 +264,9 @@ of its range around its middle, at `selection_opacity`. Build this: the selectio
 past the 64th span, have rounded corners like every shape nexus draws (R020), `message_card.selected_radius` × k.
 `prompt_style.selection` is the transcript's selection colour, not the prompt's. Command-Shift-Left and
 Command-Shift-Right select to the start or end of the whole draft, across lines. Shift with the arrows and the word
-keys extend a selection as 11.1 says. A selection holds a quote whole or not at all.
+keys extend a selection as 11.1 says. A selection holds a quote whole or not at all. While any tab menu, compact phone menu, picker, dialog, or modal popup
+is open on the tab, the prompt's selection highlight is suppressed (`PrColor{}` and leaf highlights cleared) and comes
+back intact when the menu or popup closes on that tab (R248).
 
 | key | value |
 |---|---|
@@ -565,8 +572,8 @@ command that make no sense give one short line, and the draft stays.
 - **A held key.** Enter, Command-Enter, Command-Shift-Enter, Command-N and every binding act once per press. The tab
   keys repeat (R166). Up and Down repeat in the session menu and in prompt history (R133, R079).
 - **The session menu open.** Build this: while the session menu is open, its keys are Up, Down, Enter and Escape; the
-  bindings in `session_menu_passes` close it and act; every other key does nothing, and nothing reaches the prompt
-  (R134, R136).
+  bindings in `session_menu_passes` close it and act; every other key does nothing, nothing reaches the prompt, and
+  neither the prompt caret nor any prompt selection highlight is drawn until the menu closes (R134, R136, R248).
 - **The Disconnected card.** Nothing is sent and the draft stays; Command-Escape still sends its stop (R119, R158).
 - **Closing a session.** Build this: Command-W archives a clean session (no draft, held bubble, or sent and unread)
   at once, and asks first otherwise (R148, R149).
@@ -581,7 +588,11 @@ command that make no sense give one short line, and the draft stays.
 4. While the AI works, the next empty Enter is the nudge: the server takes every sent and unread message, oldest first,
    joined by `take_queue.join`, into the running turn as one message (R049, R050). To a driver whose hello names
    `steer` (every harness today) it writes them into the turn, which the AI reads at its next tool boundary, and stops
-   nothing, not even its child agents; to any other it gives them as the next turn's prompt.
+   nothing, not even its child agents; to any other it gives them as the next turn's prompt. On Antigravity, where a
+   steer into a sub-agent turn is a `session/prompt` of its own and sending a concurrent `session/prompt` while one is
+   actively generating cancels the in-flight prompt, back-to-back steers are serialized strictly FIFO one at a time
+   once the open prompt finishes its foreground model/tool step and parks waiting on background sub-agents, so earlier
+   steers are never aborted, reordered, or stranded (R250).
 5. With nothing sent and unread, the empty Enter is the cosmetic nudge, every press (R051).
 6. At a turn's end without a nudge, the server gives the oldest sent and unread message as the next turn. Its arrival
    plays a sound only if no press already did.

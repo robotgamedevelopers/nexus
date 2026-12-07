@@ -1570,3 +1570,19 @@ customization may change anything here (R209, R018).
 - Date: 2026-12-06. Source: live repro on `Emma` tab (`src/server/supervisor.cpp`, `models/OutOfCredits.tla`, `tests/server/credits_walk.cpp`, `drivers/rpc/nexus_rpc/backends.py`).
 - Words: "It still says you are out of credits. Is this a bug?"
 - Rule: `"Out of credits"` (`shown.out`) clears and the pulsing blue Knight Rider bar returns immediately on real non-errored turn progress (`Text`, `Tool`, or `ChildAgents`), not solely on `Done(Ok)`, so turns held open by background subagents clear the red status bubble and restore the working cursor as soon as credits work again (refining R102, R103, and R156).
+
+### R248 — Suppress prompt caret and selection highlight while any tab menu or modal popup is open
+
+- Date: 2026-12-06. Source: live (`v1.0.38`, `src/view.cpp`, `tests/window/test_popups.cpp`, `app/window/`, `game/views/`).
+- Rule: Whenever any tab session menu, touch account menu, compact phone menu, picker, dialog, or modal popup is open on the active tab, the prompt is inactive: zero caret and zero selection highlight are drawn in the prompt window, and no prompt edit/history/submit keys fire. Dismissing the menu or popup on the same tab restores keyboard focus, caret, and prior selection cleanly without losing the draft.
+
+### R249 — Silent empty-output ACP turns on wake/peer/post-tool and dropping standalone whitespace-only AI replies
+
+- Date: 2026-12-06. Source: live (`v1.0.38`, `drivers/rpc/nexus_rpc/backends.py`, `driver.py`, `src/server/supervisor.cpp`, `app/drivers/`, `app/broker/`).
+- Rule: On Antigravity, an ACP `"model output must contain either output text or tool calls"` refusal is translated to a clean `"ok"` completion (preserving reported usage) when the turn opened for a wake or peer bus message (with no human steer) or has already executed a tool call, remaining a `harness` error only on a direct human prompt that produced neither tool calls nor text. When sealing a standalone, non-continued AI reply block (`!cut && !continuing`) whose gathered bytes are solely ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`), drop that empty block without emitting a transcript reply while preserving whitespace verbatim on cut or continuing streaming chunks.
+
+### R250 — Antigravity back-to-back steer FIFO serialization without mid-flight prompt preemption
+
+- Date: 2026-12-06. Source: live Glenn repro (`v1.0.38`, `drivers/rpc/nexus_rpc/driver.py`, `backends.py`, `models/TurnStop.tla`, `app/drivers/`).
+- Words: "Yes please do this now."
+- Rule: On Antigravity (`QUEUES`), sending a concurrent `session/prompt` while an earlier `session/prompt` (either the turn's initial prompt `P0` or an earlier steer `S1`) is actively generating its foreground model/tool turn cancels the in-flight prompt, runs the later steer out of order, and strands or drops the earlier message. The driver tracks foreground model/tool generation vs idle background-subagent wait and serializes steer `session/prompt` calls strictly FIFO one at a time—never sending the next `session/prompt` until the currently open prompt has either returned `{}` or finished its foreground step and parked waiting on background sub-agents.

@@ -839,3 +839,6 @@ Test names are v1.0.35's (`tests/window/*`, `tests/model/*`, `tests/policy/*`, `
   test_input `escapeWindowedHidesNothing`; hotkey_portal_test; test_launch_paths.
 - Manual: launch shows nothing and takes no focus; hold the hotkey elsewhere first and launch: stderr names the key and
   the overlay shows.
+
+### R248–R250 (v1.0.38)
+- `tests/window/test_popups.cpp` (`menuAndPopupSuppressPromptCaretAndSelection`); `tests/server/supervisor_test.cpp` (`whitespace-reply`); `drivers/rpc/test_driver.py` (`test_antigravity_silent_turn_completion_on_wake_peer_or_post_tool`, `test_antigravity_back_to_back_steers_serialize_fifo_without_preempting_inflight_prompt`); `models/TurnStop.tla` (`AtMostOneInFlight`, `PromptsSerialized`).

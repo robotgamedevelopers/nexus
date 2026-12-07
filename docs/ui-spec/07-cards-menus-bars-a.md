@@ -72,7 +72,9 @@ Escape backs out one context at a time, the overlay last (R160); the one order i
 | Disconnected card | plain Escape, `select_tab`, `open_terminal`, `close_terminal`, `close_tab`, `stop` | the strip only |
 | lock card | `ui_keys.confirm`, `ui_keys.dismiss` | the card |
 
-A modal never moves native keyboard focus out of the overlay's window (R174).
+A modal never moves native keyboard focus out of the overlay's window (R174). While any modal card, picker, or dialog
+is open on the active tab, zero caret and zero selection highlight are drawn in the prompt window, and dismissing it on
+the same tab restores keyboard focus, caret, and prior selection to the prompt (R248).
 
 ## 7.4 Shared values
 

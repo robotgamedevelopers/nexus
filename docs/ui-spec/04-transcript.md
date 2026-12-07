@@ -117,7 +117,11 @@ rulings on its width and edge (R073) treat it as unboxed text, and R040's dark r
   that visible `growing` text MUST be sealed/committed into the transcript first so the command's notice/output always
   renders **below** text already shown (R243). Glyph birth: 08.
 - **Joined.** An AI entry marked `continues`, after an AI item with nothing shown between, draws in that item as one
-  text; arriving text joins the same way. In hide mode, AI text after AI text with only hidden entries between stands
+  text; arriving text joins the same way. Standalone, non-continued AI reply blocks whose gathered bytes are solely
+  ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`) are dropped without emitting an empty transcript bubble, whereas
+  cut or continuing streaming chunks keep their whitespace verbatim so split replies never lose spaces; on Antigravity,
+  an ACP empty-model-step refusal on a wake, peer, or post-tool turn completes cleanly with `"ok"` and zero error notice
+  (R249). In hide mode, AI text after AI text with only hidden entries between stands
   as a continuation: top margin −(`entry_gap` − `line_pitch`), reading as one reply with a paragraph's gap.
 - **Edges.** An empty reply is an empty block with the entry gap around it (Not determined: whether the server ever
   stores one). A word longer than a line breaks inside itself. Nothing scrolls sideways; there is no minimum width.
