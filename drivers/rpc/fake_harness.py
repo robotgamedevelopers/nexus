@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -64,6 +65,9 @@ pending = []
 held = None         # a steered turn's end, until its steers came (turn/steer)
 steers_left, refuse = 0, False
 acp_held = None     # the id of an ACP prompt held open until its steers came
+agy_lock = threading.Lock()
+agy_generating_id = None
+agy_cancelled = set()
 session_open = False
 began = False      # this process began the conversation, and no prompt has gone to it yet
 bad = (home / "signed-out").exists()
@@ -84,8 +88,46 @@ def check_context(instructions):
     assert "https://github.com/mas-bandwidth/nova and its docs/SEED-CORE.md" in instructions
 
 
+def write_out(obj):
+    with agy_lock:
+        print(json.dumps(obj), flush=True)
+
+
 def event(method, **params):
-    print(json.dumps({"method": method, "params": params}), flush=True)
+    write_out({"method": method, "params": params})
+
+
+def agy_async_step(req_id, label, delay_s, finish_when_done):
+    global agy_generating_id, acp_held
+    step_s = max(delay_s / 3.0, 0.01)
+    event("session/update", sessionId=session,
+          update={"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": f"think:{label}"}})
+    time.sleep(step_s)
+    with agy_lock:
+        if req_id in agy_cancelled:
+            return
+    tc_id = f"parent-tc-{req_id}"
+    event("session/update", sessionId=session,
+          update={"sessionUpdate": "tool_call", "toolCallId": tc_id, "name": "nexus_bus_send", "status": "in_progress"})
+    time.sleep(step_s)
+    with agy_lock:
+        if req_id in agy_cancelled:
+            return
+    event("session/update", sessionId=session,
+          update={"sessionUpdate": "tool_call_update", "toolCallId": tc_id, "name": "nexus_bus_send", "status": "completed"})
+    time.sleep(step_s)
+    with agy_lock:
+        if req_id in agy_cancelled:
+            return
+        print(json.dumps({"method": "session/update", "params": {
+            "sessionId": session,
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"ack:{label}\n"}},
+        }}), flush=True)
+        if agy_generating_id == req_id:
+            agy_generating_id = None
+        if finish_when_done and acp_held == req_id:
+            print(json.dumps({"id": acp_held, "result": {"stopReason": "end_turn"}}), flush=True)
+            acp_held = None
 
 
 # Antigravity's ACP lists the effort levels of the session's current model only.
@@ -359,19 +401,38 @@ for line in sys.stdin:
             if imgs:
                 with open(home / "steered-images.jsonl", "a") as f:
                     f.write(json.dumps(imgs) + "\n")
+        if m == "session/prompt" and mode == "antigravity" and (home / "agy-inflight-ms").exists():
+            delay_s = int((home / "agy-inflight-ms").read_text()) / 1000.0
+            with agy_lock:
+                if agy_generating_id is not None:
+                    agy_cancelled.add(agy_generating_id)
+                    with open(home / "preempted.jsonl", "a") as pf:
+                        pf.write(json.dumps(agy_generating_id) + "\n")
+                    print(json.dumps({"id": agy_generating_id,
+                                      "error": {"code": -32603, "message": "prompt cancelled mid-flight"}}), flush=True)
+                else:
+                    print(json.dumps({"id": acp_held, "result": {"stopReason": "end_turn"}}), flush=True)
+                with open(home / "steered.jsonl", "a") as f:
+                    f.write(json.dumps(said) + "\n")
+                acp_held = msg["id"]
+                agy_generating_id = msg["id"]
+                steers_left -= 1
+                done_after = steers_left <= 0
+            threading.Thread(target=agy_async_step, args=(msg["id"], said[0], delay_s, done_after), daemon=True).start()
+            continue
         with open(home / "steered.jsonl", "a") as f:
             f.write(json.dumps(said) + "\n")
         if m == "_x.ai/interject":
             assert mode == "grok" and isinstance(p["interjectionId"], str)
-            print(json.dumps({"id": msg["id"], "result": {"result": {"status": "queued"}}}), flush=True)
+            write_out({"id": msg["id"], "result": {"result": {"status": "queued"}}})
         else:
-            print(json.dumps({"id": acp_held, "result": {"stopReason": "end_turn"}}), flush=True)
+            write_out({"id": acp_held, "result": {"stopReason": "end_turn"}})
             acp_held = msg["id"]
         steers_left -= 1
         if steers_left == 0:
             event("session/update", sessionId=session,
                   update={"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Steered ✅"}})
-            print(json.dumps({"id": acp_held, "result": {"stopReason": "end_turn"}}), flush=True)
+            write_out({"id": acp_held, "result": {"stopReason": "end_turn"}})
             acp_held = None
         continue
     elif m == "turn/steer" and mode in {"codex", "muse"}:
@@ -451,8 +512,15 @@ for line in sys.stdin:
                 scripted = home / "acp-events.json"
                 for e in json.loads(scripted.read_text()) if scripted.exists() else []:
                     event(e["method"], **e["params"])
-                acp_held = msg["id"]
                 steers_left = int((home / "steers").read_text()) if (home / "steers").exists() else 1
+                if mode == "antigravity" and (home / "agy-inflight-ms").exists():
+                    delay_s = int((home / "agy-inflight-ms").read_text()) / 1000.0
+                    with agy_lock:
+                        acp_held = msg["id"]
+                        agy_generating_id = msg["id"]
+                    threading.Thread(target=agy_async_step, args=(msg["id"], "P0", delay_s, False), daemon=True).start()
+                    continue
+                acp_held = msg["id"]
                 continue
             # A test's notifications for the prompt (a Grok turn's sub-agents, say), sent before its result.
             scripted = home / "acp-events.json"

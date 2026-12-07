@@ -1618,6 +1618,65 @@ def grok_goal(method, params):
 # advertises an invalid parameter schema: ... is not valid regex: ... unsupported Perl syntax: `(?!`" (agy 1.5.16 on
 # 2026-11-30, Emma's turns, after a lookahead in nexus_sprint's schema). No turn can run until the cause is fixed.
 EXECUTOR_ERROR = "agent executor error:"
+SILENT_TURN_ERROR = "model output must contain either output text or tool calls"
+
+
+def _strip_nexus_lead(prompt):
+    """Strips leading (nexus: ...) or [nexus: ...] system notes to inspect the turn's opening envelope."""
+    s = (prompt or "").lstrip()
+    while True:
+        if s.startswith("(nexus:") and ")\n\n" in s:
+            s = s.split(")\n\n", 1)[1].lstrip()
+        elif s.startswith("[nexus:") and "]\n\n" in s:
+            s = s.split("]\n\n", 1)[1].lstrip()
+        else:
+            break
+    return s
+
+
+def is_wake_or_peer_turn(turn):
+    """Whether `turn` opened for a wake (driver wake, Note/Timer nw-* wake) or peer bus message, with no human steer."""
+    if getattr(turn, "had_person_steer", False):
+        return False
+    if getattr(turn, "wake", False) or getattr(turn, "peer", False):
+        return True
+    body = _strip_nexus_lead(getattr(turn, "prompt", ""))
+    line = body.split("\n", 1)[0]
+    if (line.startswith("Nexus message from ") or line.startswith("Message from ")) and " (id " in line and line.endswith(")"):
+        return line.startswith("Nexus ") or " on the message bus (id " in line
+    if re.match(r"^\d+ messages from other AIs waited for you\.", line):
+        return True
+    if (line.startswith("Note from ") or line.startswith("Timer from ")) and "; id nw-" in line and line.endswith(")"):
+        return True
+    if line.startswith("Sub-agents finished") or re.match(r"^\d+ sub-agents? finished\b", line):
+        return True
+    return False
+
+
+def antigravity_silent_completion(turn, exc):
+    """Antigravity's empty-model-step ACP error as a clean end_turn result when allowed (wake/peer or post-tool), else None."""
+    if getattr(turn, "harness", None) != "antigravity":
+        return None
+    err = getattr(exc, "rpc_error", None)
+    candidates = [str(exc)]
+    if isinstance(err, dict):
+        candidates.append(str(err.get("message", "")))
+        if err.get("data") is not None:
+            candidates.append(str(err.get("data")))
+    if not any(SILENT_TURN_ERROR in c.lower() for c in candidates):
+        return None
+    if not (bool(getattr(turn, "tools_used", False)) or is_wake_or_peer_turn(turn)):
+        return None
+    result = {"stopReason": "end_turn"}
+    if isinstance(err, dict):
+        usage = err.get("usage")
+        if not isinstance(usage, dict) and isinstance(err.get("data"), dict):
+            usage = err["data"].get("usage")
+        if isinstance(usage, dict):
+            result["usage"] = usage
+    return result
+
+
 REFUSED_TOOL = re.compile(r'building toolbox: tool "?([^"\s]+)"? advertises an invalid parameter schema')
 SERVED_PREFIX = "mcp_nexus_project_"
 
@@ -1673,22 +1732,24 @@ def acp_update(turn):
         if report:
             turn.goal(report["state"], report.get("text", ""))
         u = params.get("update", {})
-        if (
-            turn.harness == "antigravity"
-            and method == "session/update"
-            and params.get("sessionId") == sid
-            and isinstance(u, dict)
-            and u.get("sessionUpdate") in ("tool_call", "tool_call_update")
-            and isinstance(u.get("toolCallId"), str)
-        ):
-            turn.note_acp_tool(u["toolCallId"], u.get("name"), u.get("status"))
+        if method == "session/update" and params.get("sessionId") == sid and isinstance(u, dict):
+            su = u.get("sessionUpdate")
+            if su in ("tool_call", "tool_call_update"):
+                turn.tools_used = True
+                if turn.harness == "antigravity" and isinstance(u.get("toolCallId"), str):
+                    turn.note_acp_tool(u["toolCallId"], u.get("name"), u.get("status"))
+            elif su in ("agent_thought_chunk", "plan") and turn.harness == "antigravity":
+                if hasattr(turn, "note_acp_step_activity"):
+                    turn.note_acp_step_activity()
         if (
             method == "session/update"
             and params.get("sessionId") == sid
             and u.get("sessionUpdate") == "agent_message_chunk"
         ) and u["content"].get("type") == "text":
             if turn.harness == "antigravity" and u["content"]["text"]:
-                turn.clear_parent_tools(push=True)
+                turn.clear_parent_tools(push=False)
+                if hasattr(turn, "note_acp_step_activity"):
+                    turn.note_acp_step_activity()
             said(u["content"]["text"])
         if turn.harness == "grok" and params.get("sessionId") == sid:
             if method == "session/update":
@@ -1734,7 +1795,7 @@ async def acp_prompt(rpc, turn):
                 and u.get("sessionUpdate") == "turn_completed" and u.get("prompt_id") == own):
             acp_usage(turn, u.get("usage"), replace_live=True)
             break
-    if turn.wake:
+    if turn.wake and own:
         return
     if (turn.model, turn.effort) != (turn.session_model, turn.session_effort):
         # A model or effort chosen since the host started.
@@ -1769,8 +1830,17 @@ async def acp_prompt(rpc, turn):
         into = ("_x.ai/interject", lambda said: {"sessionId": sid, "interjectionId": uuid7(), "text": said})
     else:
         into = ("session/prompt", lambda said: {"sessionId": sid, "prompt": acp_parts(said)})
-    result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
-                            quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
+    if turn.harness == "antigravity":
+        turn._acp_live = True
+        if hasattr(turn, "note_acp_step_activity"):
+            turn.note_acp_step_activity()
+    try:
+        result = await rpc.call("session/prompt", {"sessionId": sid, "prompt": parts}, update, timeout=None,
+                                quota_provider=turn.harness, written=lambda: turn.steering(rpc, *into))
+    except Failure as exc:
+        result = antigravity_silent_completion(turn, exc)
+        if result is None:
+            raise
     await turn.steered_end(rpc, update)
     update.release()
     metadata = result.get("_meta")

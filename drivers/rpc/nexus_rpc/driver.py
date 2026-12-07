@@ -96,6 +96,9 @@ STEERS = {"antigravity", "codex", "grok", "muse"}
 # (fixtures/antigravity-1.5.16-subagent-prompt-during.json). Its turn runs on while any prompt is unanswered
 # (Turn.steered_end, Turn.running).
 QUEUES = {"antigravity"}
+# How long after Antigravity's foreground model/tool activity before an unanswered session/prompt is treated as parked
+# on background sub-agents (0 in deterministic virtual-clock walks).
+ANTIGRAVITY_IDLE_SETTLE = float(os.environ.get("NEXUS_AGY_IDLE_SETTLE", "0.25"))
 # Upper bound for holding a QUEUES steer behind an open parent tool_call if the harness drops its tool_call_update.
 PARENT_TOOL_HOLD_MAX_SECONDS = 120.0
 _TERMINAL_TOOL_STATUSES = frozenset({"completed", "failed", "cancelled", "canceled"})
@@ -327,7 +330,15 @@ class Rpc:
                         self.steered(ident, True)  # a refused goal was answered; never replay it as a new prompt
                         await push()
                     else:
-                        self.steered(ident, "error" not in msg)
+                        err_obj = msg.get("error")
+                        silent_ok = (
+                            isinstance(err_obj, dict)
+                            and "model output must contain either output text or tool calls"
+                            in str(err_obj.get("message", "")).lower()
+                            and getattr(self, "silent_steer_ok", None) is not None
+                            and self.silent_steer_ok(ident)
+                        )
+                        self.steered(ident, "error" not in msg or silent_ok)
                         if getattr(self, "push_steers", None) is not None:
                             await self.push_steers()
                 if answered and answered():
@@ -403,6 +414,7 @@ class Rpc:
                     failure.detail = json.dumps(err.get("data"))[:2000] if err.get("data") is not None else ""
                     failure.method = method
                     failure.rpc_code = err.get("code")
+                    failure.rpc_error = err if isinstance(err, dict) else None
                     raise failure
                 return msg["result"]
 
@@ -461,6 +473,9 @@ class Turn:
         self.parent_tools = {}       # ACP parent toolCallId (no ':'): loop.time() started
         self.subagent_mcp_tools = set()  # ACP sub-agent call_mcp_tool toolCallIds ('<subagent>:<call>') in flight
         self._parent_tool_guard = None   # bounded timer releasing stale parent_tools if tool_call_update never came
+        self._acp_live = False           # True while a live acp_prompt turn runs
+        self._step_settle_until = 0.0    # loop.time() until foreground Antigravity generation settles
+        self._step_settle_timer = None
         self.settled = False
         self.target = None      # (rpc, params of a turn/steer for a text) while a turn the harness steers runs
         self.flight = set()     # ids of the steers written to the harness, not yet answered
@@ -477,6 +492,9 @@ class Turn:
         self.goal_steers = set()
         self.codex_goal = None        # CodexGoal while a Codex host is attached
         self.wake = False       # this turn opened for the driver's own wake
+        self.peer = False       # this turn opened for peer/bus mail
+        self.tools_used = False
+        self.had_person_steer = False
         self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
         self.paths = {}         # each Codex sub-agent's path, by its thread (backends.codex_gather)
@@ -511,10 +529,13 @@ class Turn:
                 args.meter = meter
         return meter
 
-    def renew(self, prompt, number, wake):
+    def renew(self, prompt, number, wake, peer=False):
         """The next nexus turn on the host this one kept, at the model and effort the server last set: the harness's
         prompt selects either one that changed (backends.PROMPTS)."""
         self.prompt, self.number, self.wake = prompt, number, wake
+        self.peer = peer
+        self.tools_used = False
+        self.had_person_steer = False
         self.goal_prompt = False
         self.goal_steers.clear()
         self.model = self.args.model or self.model
@@ -529,6 +550,8 @@ class Turn:
             ev.set()
         if hasattr(self, "preempt_events"): self.preempt_events.clear()
         self.clear_parent_tools(push=False)
+        self.clear_step_settle()
+        self._acp_live = False
         if hasattr(self, "subagent_mcp_tools"): self.subagent_mcp_tools.clear()
         self.target = None
         self.flight, self.refused = set(), set()
@@ -585,6 +608,8 @@ class Turn:
     async def release(self, stopped=False, why=ENDED_STOPPED):
         """Ends the kept host and everything it runs, its sub-agents among them (models/TurnStop.tla StopEndsTools);
         `why` is what ended it (host_ended)."""
+        self.clear_parent_tools(push=False)
+        self.clear_step_settle()
         if self.host is None:
             return
         proc, rpc = self.host
@@ -620,7 +645,13 @@ class Turn:
         if person:
             if not hasattr(self, "person_steers"): self.person_steers = set()
             self.person_steers.add(ident)
+            self.had_person_steer = True
         self.queue_report()
+
+    def silent_steer_ok(self, ident):
+        return self.harness == "antigravity" and (
+            bool(getattr(self, "tools_used", False)) or ident not in getattr(self, "person_steers", ())
+        )
 
     def _loop_time(self):
         try:
@@ -689,6 +720,48 @@ class Turn:
         if push and was_active:
             self._schedule_push_steers()
 
+    def clear_step_settle(self):
+        timer = getattr(self, "_step_settle_timer", None)
+        if timer is not None:
+            timer.cancel()
+            self._step_settle_timer = None
+        self._step_settle_until = 0.0
+
+    def note_acp_step_activity(self):
+        if (self.harness not in QUEUES or not getattr(self, "_acp_live", False) or self.settled
+                or getattr(self, "_ignore_parent_tools", False) or ANTIGRAVITY_IDLE_SETTLE <= 0):
+            return
+        timer = getattr(self, "_step_settle_timer", None)
+        if timer is not None:
+            timer.cancel()
+            self._step_settle_timer = None
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._step_settle_until = loop.time() + ANTIGRAVITY_IDLE_SETTLE
+        self._step_settle_timer = loop.call_later(ANTIGRAVITY_IDLE_SETTLE, self._expire_step_settle)
+
+    def _expire_step_settle(self):
+        self._step_settle_timer = None
+        if not self.parent_step_active():
+            self._schedule_push_steers()
+        else:
+            rem = max(0.0, getattr(self, "_step_settle_until", 0.0) - self._loop_time())
+            if rem > 0:
+                try:
+                    self._step_settle_timer = asyncio.get_running_loop().call_later(rem, self._expire_step_settle)
+                except RuntimeError:
+                    pass
+
+    def parent_step_active(self):
+        if self.parent_tool_active():
+            return True
+        if (self.harness not in QUEUES or not getattr(self, "_acp_live", False)
+                or getattr(self, "_ignore_parent_tools", False) or ANTIGRAVITY_IDLE_SETTLE <= 0):
+            return False
+        return self._loop_time() < getattr(self, "_step_settle_until", 0.0)
+
     def note_acp_tool(self, key, name, status):
         """Tracks ACP parent vs sub-agent tool calls on Antigravity: sub-agent toolCallIds carry '<subagentId>:<callId>',
         while parent toolCallIds carry no ':'. Holding QUEUES steers while a parent tool call runs stops session/prompt
@@ -713,7 +786,10 @@ class Turn:
             tools.pop(key, None)
             self._arm_parent_tool_guard()
             if was_active and not tools:
-                self._schedule_push_steers()
+                if getattr(self, "_acp_live", False) and ANTIGRAVITY_IDLE_SETTLE > 0:
+                    self.note_acp_step_activity()
+                else:
+                    self._schedule_push_steers()
         else:
             tools.setdefault(key, self._loop_time())
             self._arm_parent_tool_guard()
@@ -742,6 +818,7 @@ class Turn:
         drivers/rpc/turn_walk.py (TurnStopTrace.tla)."""
         self.target = (rpc, method, params)
         rpc.steered = self.steer_answer
+        rpc.silent_steer_ok = self.silent_steer_ok
         rpc.push_steers = self.push_steers
         await self.push_steers()
 
@@ -754,7 +831,7 @@ class Turn:
         rpc, method, params = self.target
         if self.codex_goal is not None and self.codex_goal.steer is not None:
             return
-        if self.harness in QUEUES and (self.parent_tool_active() or any(i in self.flight for i, _ in self.steers)):
+        if self.harness in QUEUES and (self.parent_step_active() or any(i in self.flight for i, _ in self.steers)):
             return
         for ident, text in self.steers:
             if ident not in self.flight and ident not in self.refused:
@@ -780,6 +857,7 @@ class Turn:
         self.flight.discard(ident)
         if was_running:
             self.clear_parent_tools(push=False)
+            self.clear_step_settle()
         if ok:
             self.taken(ident)
         else:
@@ -787,7 +865,10 @@ class Turn:
                 self.person_steers.discard(ident)
             if any(i == ident for i, _ in self.steers):
                 self.refused.add(ident)
+        had_waiting_flight = bool(self.flight)
         self.running()
+        if ok and had_waiting_flight:
+            self.note_acp_step_activity()
 
     def taken(self, ident):
         """The harness took the message in: it leaves the queue (TurnStop.tla Accept)."""
@@ -823,21 +904,38 @@ class Turn:
         models/TurnStop.tla Queues: Steer (PromptOpen), Complete, Answer; NotHeldBehindAgents."""
         self.ahead = False
         self.clear_parent_tools(push=False)
+        self.clear_step_settle()
         if self.harness in QUEUES:
+            was_flight = bool(self.flight)
             self.running()
+            if was_flight:
+                self.note_acp_step_activity()
             await self.push_steers()
         else:
             self.target = None
             rpc.push_steers = None
-        while self.flight:
-            msg = await rpc.read(answered=lambda: not self.flight)
-            if "method" not in msg:
-                continue
-            if handle:
-                handle(msg["method"], msg.get("params") or {})
-            else:
-                rpc.events.append((msg["method"], msg.get("params") or {}))
+        while True:
+            while self.flight:
+                msg = await rpc.read(answered=lambda: not self.flight)
+                if "method" not in msg:
+                    continue
+                if handle:
+                    handle(msg["method"], msg.get("params") or {})
+                else:
+                    rpc.events.append((msg["method"], msg.get("params") or {}))
+            if (self.harness in QUEUES and self.children > 0
+                    and any(i not in self.flight and i not in self.refused for i, _ in self.steers)):
+                self.clear_parent_tools(push=False)
+                self.clear_step_settle()
+                await self.push_steers()
+                if self.flight:
+                    self.running()
+                    self.note_acp_step_activity()
+                    continue
+            break
         self.clear_parent_tools(push=False)
+        self.clear_step_settle()
+        self._acp_live = False
         if hasattr(self, "subagent_mcp_tools"):
             self.subagent_mcp_tools.clear()
         self.target = None
@@ -867,6 +965,7 @@ class Turn:
         return await self.mail_request("bus-query", query, result, wait)
 
     async def health(self):
+        self.tools_used = True
         """nexus_health: one short answer an AI reads before long work: are its tools up, does the bus answer,
         how many of its sub-agent slots are in use, and the session status meter (project_tools.HEALTH)."""
         from .health import health_text
@@ -958,6 +1057,7 @@ class Turn:
         return await self.mail_request("session-open", fields, result, wait=35)
 
     async def mail_request(self, kind, args, result, wait=30):
+        self.tools_used = True
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
         if len(json.dumps({"kind": kind, **msg}, ensure_ascii=False).encode()) >= LIMIT:
@@ -1278,6 +1378,7 @@ class Turn:
                     vault_set=asker.set_vault if asker else None,
                     session_open=self.session_open_request if session_open else None,
                     preempt=self.preempt_handle(),
+                    on_tool_call=lambda: setattr(self, "tools_used", True),
                     write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", []),
                     mcp=mcp_spec(None, dial_wall) if dial_wall else None))
                 self.room = room
@@ -1403,6 +1504,8 @@ class Turn:
             )
         finally:
             self.clear_parent_tools(push=False)
+            self.clear_step_settle()
+            self._acp_live = False
             if hasattr(self, "subagent_mcp_tools"):
                 self.subagent_mcp_tools.clear()
             self.current_meter().finalize_live_tokens()
@@ -1638,9 +1741,11 @@ async def serve(args, reader=None):
                     await asyncio.gather(watch, return_exceptions=True)
                     watch = None
                 if turn and turn.host:
-                    turn.renew(msg["prompt"], n, msg.get("wake") is True)
+                    turn.renew(msg["prompt"], n, msg.get("wake") is True, peer=msg.get("peer") is True)
                 else:
                     turn = Turn(args, msg["prompt"], n)
+                    turn.wake = msg.get("wake") is True
+                    turn.peer = msg.get("peer") is True
                 turn.goal_prompt = goal_command
                 active = asyncio.create_task(turn.run())
             elif kind == "stop":
