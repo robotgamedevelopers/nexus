@@ -511,13 +511,18 @@ def view(ctx):
     CHECK(h.find_by_key("esc", "reply.box") != nullptr);
     CHECK(h.find_by_key("esc", "reply.box")->value == "say \"hi\"\\ok!");
 
+    // Mutate to a distinct non-default value before export and verify import restores that mutated value immediately.
+    h.set_filter("esc", "filter \"quoted\"", "exported\ncustom \"quote\"");
+    CHECK(h.find_by_key("esc", "filter \"quoted\"")->value == "exported\ncustom \"quote\"");
+
     const std::vector<uint8_t> blob = h.export_handover("esc");
     UiTestHarness swapped(NEXUS_UI_KIT_PRELUDE_DIR);
     CHECK(swapped.reload_modules({ModuleSource{"esc.star", star}}));
     CHECK(swapped.mount_panel("esc", "esc.star", "view"));
+    CHECK(swapped.find_by_key("esc", "filter \"quoted\"")->value == "line1\nline2");
     std::string h_err;
     CHECK(swapped.import_handover("esc", blob, h_err));
-    CHECK(swapped.find_by_key("esc", "filter \"quoted\"")->value == "line1\nline2");
+    CHECK(swapped.find_by_key("esc", "filter \"quoted\"")->value == "exported\ncustom \"quote\"");
     CHECK(swapped.find_by_key("esc", "reply.box")->value == "say \"hi\"\\ok!");
 
     // Mutate filter after restore, then hot-reload: escaped-key lookup preserves user edit.
