@@ -19,7 +19,7 @@ const whoName = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 const notesActions = ['scheduled','cancel','board','board all','board post','board read','board save','board take'] as const;
 // tools.json's nexus_bus_status text maxLength.
 const statusTextLimit = 65536;
-interface StatusArgs extends BusQueryArgs { taking?: string | undefined; on?: string | undefined; off?: string | undefined }
+interface StatusArgs extends BusQueryArgs { after?: string | undefined; taking?: string | undefined; on?: string | undefined; off?: string | undefined }
 // What a notes verb takes beyond itself (docs/notes.md): an id, and for a post its text, recipient and files.
 function notesArgs(a: StatusArgs): string {
     const given = (k: keyof StatusArgs) => a[k] !== undefined;
@@ -36,6 +36,13 @@ function notesArgs(a: StatusArgs): string {
 function statusLine(a: StatusArgs): {line: string; problem: string} {
     const {action, id, name, text, taking, on, off} = a;
     const refuse = (problem: string) => ({line: '', problem});
+    if (action === 'show sessions') {
+        if (Object.keys(a).some(k => !['action','name','after'].includes(k)) ||
+            (name !== undefined && !whoName.test(name)) || !/^[0-9]{1,20}$/u.test(a.after ?? '0'))
+            return refuse('List tabs with an optional AI name and last session ID.');
+        return {line: `show sessions ${name ?? '*'} ${a.after ?? '0'}`, problem: ''};
+    }
+    if (a.after !== undefined) return refuse('Only show sessions takes after.');
     if (a.to !== undefined || a.attach !== undefined) return refuse('Only board post takes to and attach.');
     if ((on !== undefined || off !== undefined) && (action !== 'notify' || (on !== undefined && off !== undefined)))
         return refuse('Give the notify action one of on or off, or neither to see your settings.');

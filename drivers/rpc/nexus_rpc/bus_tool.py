@@ -14,7 +14,7 @@ SCHEMA = served.tool("nexus_bus_send.peer")["inputSchema"]
 BUS_ID = "[0-9]+-[0-9]+"   # a nova-bus message id, as the hook delivers it ("1796003830024-0")
 # A native send's recipient: an AI of this Nexus by its name or as nexus/<name>, or an AI outside Nexus in the
 # sending AI's bus roster (names through 128 bytes); the server decides which, and refuses any other.
-NATIVE_TO = "^(?:nexus/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+NATIVE_TO = r"^(?:(?:nexus/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}|nexus-[A-Za-z0-9][A-Za-z0-9._-]{0,63}-\*)$"
 # A timed message (docs/notes.md): at, a UTC time, or in, a duration; the server holds it and delivers it then. A timer
 # (docs/notes.md, "Timers"): every, a duration in the grammar of in, with a key; the server checks its range (5m to 30d).
 AT = r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z"
@@ -74,7 +74,7 @@ def native_args(args):
     return rest
 STATUS = "nexus_bus_status"
 NOTES_ACTIONS = ["scheduled", "cancel", "board", "board all", "board post", "board read", "board save", "board take"]
-ACTIONS = ["who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status",
+ACTIONS = ["show sessions", "who", "pending", "show agents", "show codex-agents", "show codex-wake", "delivery", "status",
            "notify", "start"] + NOTES_ACTIONS
 KINDS = r"[a-z-]+(?:,[a-z-]+)*"
 NATIVE_ID = r"nx-[1-9][0-9]*-[a-f0-9]{32}"
@@ -106,6 +106,16 @@ def refusal(args):
 def status_line(args):
     """The query line of an action other than the notes verbs, or None for an invalid one: delivery takes the id of a
     sent message, who may take the name of one AI, start takes it, status its text or taking, and notify on or off."""
+    if args["action"] == "show sessions":
+        name, after = args.get("name"), args.get("after", "0")
+        if set(args) - {"action", "name", "after"} or (name is not None and not
+                (isinstance(name, str) and re.fullmatch(NAME, name))):
+            return None
+        if not isinstance(after, str) or not re.fullmatch(r"[0-9]{1,20}", after):
+            return None
+        return f"show sessions {name or '*'} {after}"
+    if "after" in args:
+        return None
     if args["action"] == "delivery":
         if set(args) != {"action", "id"} or not isinstance(args["id"], str) or not re.fullmatch(NATIVE_ID, args["id"]):
             return None
