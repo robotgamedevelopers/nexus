@@ -612,7 +612,7 @@ int main() {
         CHECK(::lstat((troot + "/sub").c_str(), &sub_st) == 0 && (sub_st.st_mode & 077) == 0);
 
         // Plant a symlink inside troot/sub -> /etc and prove secure_tree_0700 refuses with symlink_refused!
-        ::symlink("/etc", (troot + "/sub/escape").c_str());
+        CHECK(::symlink("/etc", (troot + "/sub/escape").c_str()) == 0);
         const Status sym_st = real_fs->secure_tree_0700(troot, cur_u, cur_g, true, cur_u);
         CHECK(!sym_st.ok && sym_st.code == "symlink_refused");
 

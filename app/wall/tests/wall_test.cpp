@@ -746,7 +746,7 @@ int main(int argc, char** argv) {
         fs::create_directories(grant_sub);
 #if !defined(_WIN32)
         const std::string sym_docs = ai_h + "/docs";
-        ::symlink(docs_real.c_str(), sym_docs.c_str());
+        CHECK(::symlink(docs_real.c_str(), sym_docs.c_str()) == 0);
 
         std::vector<std::string> dropped;
         const auto kept_sym = wall_floor({sym_docs, login_h + "/.SSH", login_h + "/DOCUMENTS"},
