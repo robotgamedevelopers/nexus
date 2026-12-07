@@ -2,9 +2,9 @@
 ; The layers of nexus, bottom up. Each is secured before the next starts.
 (:schema 1
  :root "goal"
- :page (:roadmaps ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
+ :page (:roadmaps ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
  :nodes
- ((:id "goal" :type :work-set :children ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
+ ((:id "goal" :type :work-set :children ("layers" "takeover" "linux" "window-features" "configuration" "tab-kinds" "tailscale" "lessons-from-pi" "lessons-from-freehand" "client-lock" "ios-parity" "meta-harness" "provider-load" "fleet-nexus" "post-v2-fleet" "minimal-nexus" "friends-asked" "swap-lows" "parked" "watch-voice"))
   ; What the AIs living in nexus asked for, 2026-12-01, when the owner had them asked: "Is nexus a good harness for an AI
   ; to work inside of?", "Is nexus comfortable for you?", "Do you love nexus? If not, what is needed before you can truly
   ; love it". Each row names who asked. They love the table and do not yet trust the house: trust first.
@@ -242,6 +242,42 @@
   ; Glenn, live, 2026-11-30: "Please add all these to roadmap". The fleet worker security layers (plan:
   ; fleet-worker-security-plan.md; the security repo's fleet-workers area names the same layers L0-L5 and points here),
   ; one executable, ssh and GitHub through MCP, every AI set up the same, and the harness parity gaps.
+  (:id "post-v2-fleet" :type :roadmap :title "Post-v2 fleet resources and Sprint v3"
+   :rows (
+     ("rf-design" "Design one fleet resource model for CI, workers, AI sessions and GPU jobs")
+     ("rf-build" "Build and enforce fleet admission before porting Sprint")
+     ("rf-port" "Port Sprint from the v3 design branches onto the working resource model")
+     ("rf-cards" "Generate candidate cards mechanically and lint them before tier qualification")
+     ("rf-measure" "Record per-card model fit, verified outcome, wall time, price and machine occupancy")
+     ("rf-route" "Choose the first model and escalation order from evidence and current fleet capacity")
+     ("rf-time" "Ask about urgency and MacBook availability before choosing local inference")
+     ("rf-evaluate" "Validate routing policies on unseen problems and replay a week of demand"))
+   :columns (("done" "done"))
+   :cells (
+     ("rf-design" "done" "t-rf-design")
+     ("rf-build" "done" "t-rf-build")
+     ("rf-port" "done" "t-rf-port")
+     ("rf-cards" "done" "t-rf-cards")
+     ("rf-measure" "done" "t-rf-measure")
+     ("rf-route" "done" "t-rf-route")
+     ("rf-time" "done" "t-rf-time")
+     ("rf-evaluate" "done" "t-rf-evaluate")))
+  (:id "t-rf-design" :type :task :title "Design one fleet resource model for CI, workers, AI sessions and GPU jobs" :state :todo
+   :note "Inventory CPU, memory, GPU memory, worker and CI capacity per host. Specify ownership, reservations, priorities, deadlines, queueing and what happens when a host or job disappears. Account for the MacBook as a shared machine with an owner and a return time.")
+  (:id "t-rf-build" :type :task :title "Build and enforce fleet admission before porting Sprint" :state :todo
+   :note "Have each work type acquire and release real capacity through Nexus. When CI, a worker and an AI request the same last slot, admit only what fits, show who holds it and why the rest wait, and recover capacity after cancellation or restart. Test mixed workloads across the fleet and drain a reserved host on time.")
+  (:id "t-rf-port" :type :task :title "Port Sprint from the v3 design branches onto the working resource model" :state :todo
+   :note "Run dispatch, inference, checking and CI through the same admission path. Demonstrate an end-to-end card, including queueing for its checker, under competing fleet load.")
+  (:id "t-rf-cards" :type :task :title "Generate candidate cards mechanically and lint them before tier qualification" :state :todo
+   :note "Pin the brief, starter, owned files, toolchain and public and held-out cases to one revision. Check that contracts specify limits, ties and edge cases. Run independent reference, starter and plausible wrong solutions on the actual worker. Include a wrong solution that passes examples and fails a held-out case for an understood reason. Review ambiguous briefs. Deduplicate problems and language ports, then apply the benchmark README tier rules to measured outcomes.")
+  (:id "t-rf-measure" :type :task :title "Record per-card model fit, verified outcome, wall time, price and machine occupancy" :state :todo
+   :note "Keep tier and model fit separate. Bind each first attempt to the exact card revision, model and settings. Distinguish model misses, timeouts, infrastructure holds and missing evidence. Record queue, solve and check time, API price at run time and occupied GPU or MacBook hours per verified solution.")
+  (:id "t-rf-route" :type :task :title "Choose the first model and escalation order from evidence and current fleet capacity" :state :todo
+   :note "Use problem type, language and implementation or repair work visible before dispatch. Estimate the cost and time to a verified solution, including conditional fallback success after an earlier miss. Test Inky to DeepSeek to Hydrogen against skipping a step or starting with Hydrogen. Repair infrastructure and grade a saved answer before paying for another solve.")
+  (:id "t-rf-time" :type :task :title "Ask about urgency and MacBook availability before choosing local inference" :state :todo
+   :note "Use hosted models for time-sensitive work. Schedule local Inky batches overnight in an available window with enough time to drain. If the MacBook is needed for other work, defer or use a hosted route. Include displaced work when comparing local hours with API spend.")
+  (:id "t-rf-evaluate" :type :task :title "Validate routing policies on unseen problems and replay a week of demand" :state :todo
+   :note "Keep ports of the same problem together when splitting evaluation data. Freeze a diverse panel before observing model outcomes. Compare candidate policies with Hydrogen-first on deadlines met, verified throughput, total spend and MacBook-hours occupied.")
   (:id "fleet-nexus" :type :roadmap :title "Fleet workers, one executable, one way in: every AI set up the same by construction"
    :rows (
      ("fn-l0" "L0, fleet plays: bench ssh tailnet-only and restricted (from= the tailnet range, restrict); rented machines wiped and their keys revoked at teardown")

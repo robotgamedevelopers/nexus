@@ -88,6 +88,13 @@ Every AI set up the same by construction: fleet benches, one nexus executable, s
 <!-- nova-work:fleet-nexus:start -->
 <!-- nova-work:fleet-nexus:end -->
 
+## Post-v2 fleet resources and Sprint v3
+
+First design the fleet resource model, then build it and prove that it controls contention on real hosts. Port Sprint from the v3 branches after that foundation works. The benchmark supplies evidence about model fit. Nexus owns the live allocation decision.
+
+<!-- nova-work:post-v2-fleet:start -->
+<!-- nova-work:post-v2-fleet:end -->
+
 ## Nexus.app as small as possible
 
 Glenn, 2026-11-30: "Ideally we make Nexus.app as small as possible, with everything in starlark and data", "Nexus.app by default runs a client", "And with args, runs the server", "ONE BINARY", "(MacOS you get it... but same idea everywhere)", "The data driven win." One executable per platform (Nexus.app on macOS, nexus on Linux, nexus.exe on Windows) runs the client by default and the server or a tool when given arguments. The binary holds only primitives: window, render and input; processes and sandbox enforcement; files, sockets, TLS and the ssh/mosh link; store and journal; secrets and crypto; timers and logging; wire validation; and the Starlark engine with hot reload. Every behaviour, table, text, threshold and per-AI choice lives in Starlark or data. Vendor harnesses (claude, codex, agy, grok, muse) stay outside and are driven over their protocols.
