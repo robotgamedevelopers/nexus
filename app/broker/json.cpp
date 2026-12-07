@@ -41,20 +41,13 @@ public:
             return false;
         }
         skip_ws();
-        if (pos_ != s_.size()) {
-            why = "trailing characters after JSON at byte " + std::to_string(pos_);
-            return false;
-        }
+        if (pos_ != s_.size()) { why = "trailing characters after JSON at byte " + std::to_string(pos_); return false; }
         return true;
     }
 
 private:
     void skip_ws() {
-        while (pos_ < s_.size()) {
-            const char c = s_[pos_];
-            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') ++pos_;
-            else break;
-        }
+        while (pos_ < s_.size() && (s_[pos_] == ' ' || s_[pos_] == '\t' || s_[pos_] == '\r' || s_[pos_] == '\n')) ++pos_;
     }
 
     bool fail(std::string msg) {
@@ -86,13 +79,9 @@ private:
             const unsigned char uc = static_cast<unsigned char>(s_[pos_++]);
             if (uc == '"') return true;
             if (uc < 0x20u) return fail("unescaped control character in string");
-            if (uc != '\\') {
-                out.push_back(static_cast<char>(uc));
-                continue;
-            }
+            if (uc != '\\') { out.push_back(static_cast<char>(uc)); continue; }
             if (pos_ >= s_.size()) return fail("unterminated string escape");
-            const char esc = s_[pos_++];
-            switch (esc) {
+            switch (s_[pos_++]) {
                 case '"': out.push_back('"'); break;
                 case '\\': out.push_back('\\'); break;
                 case '/': out.push_back('/'); break;
@@ -105,9 +94,7 @@ private:
                     std::uint32_t cp = 0;
                     if (!parse_hex4(cp)) return false;
                     if (cp >= 0xD800u && cp <= 0xDBFFu) {
-                        if (pos_ + 2 > s_.size() || s_[pos_] != '\\' || s_[pos_ + 1] != 'u') {
-                            return fail("unpaired high surrogate");
-                        }
+                        if (pos_ + 2 > s_.size() || s_[pos_] != '\\' || s_[pos_ + 1] != 'u') return fail("unpaired high surrogate");
                         pos_ += 2;
                         std::uint32_t lo = 0;
                         if (!parse_hex4(lo) || lo < 0xDC00u || lo > 0xDFFFu) return fail("invalid low surrogate");
@@ -128,13 +115,9 @@ private:
         const std::size_t start = pos_;
         if (s_[pos_] == '-') ++pos_;
         if (pos_ >= s_.size()) return fail("truncated number");
-        if (s_[pos_] == '0') {
-            ++pos_;
-        } else if (s_[pos_] >= '1' && s_[pos_] <= '9') {
-            while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') ++pos_;
-        } else {
-            return fail("invalid number");
-        }
+        if (s_[pos_] == '0') ++pos_;
+        else if (s_[pos_] >= '1' && s_[pos_] <= '9') { while (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') ++pos_; }
+        else return fail("invalid number");
         bool is_float = false;
         if (pos_ < s_.size() && s_[pos_] == '.') {
             is_float = true;
@@ -154,17 +137,12 @@ private:
             char* end = nullptr;
             errno = 0;
             const long long iv = std::strtoll(token.c_str(), &end, 10);
-            if (errno == 0 && end == token.c_str() + token.size()) {
-                out = JsonValue::make_int(static_cast<std::int64_t>(iv));
-                return true;
-            }
+            if (errno == 0 && end == token.c_str() + token.size()) { out = JsonValue::make_int(static_cast<std::int64_t>(iv)); return true; }
         }
         char* end = nullptr;
         errno = 0;
         const double dv = std::strtod(token.c_str(), &end);
-        if (errno != 0 || end != token.c_str() + token.size() || !std::isfinite(dv)) {
-            return fail("number out of range");
-        }
+        if (errno != 0 || end != token.c_str() + token.size() || !std::isfinite(dv)) return fail("number out of range");
         out = JsonValue::make_double(dv);
         return true;
     }
@@ -190,9 +168,7 @@ private:
                 skip_ws();
                 std::string k;
                 if (!parse_string_raw(k)) return false;
-                if (reject_dups_ && !seen.insert(k).second) {
-                    return fail("duplicate object key \"" + k + "\"");
-                }
+                if (reject_dups_ && !seen.insert(k).second) return fail("duplicate object key \"" + k + "\"");
                 skip_ws();
                 if (pos_ >= s_.size() || s_[pos_] != ':') return fail("expected ':'");
                 ++pos_;
@@ -265,19 +241,11 @@ void serialize_value(std::string& dst, const JsonValue& v) {
         case JsonKind::null_v: dst += "null"; break;
         case JsonKind::bool_v: dst += (v.bool_val ? "true" : "false"); break;
         case JsonKind::int_v: dst += std::to_string(v.int_val); break;
-        case JsonKind::double_v: {
-            char buf[64];
-            std::snprintf(buf, sizeof buf, "%.17g", v.double_val);
-            dst += buf;
-            break;
-        }
+        case JsonKind::double_v: { char buf[64]; std::snprintf(buf, sizeof buf, "%.17g", v.double_val); dst += buf; break; }
         case JsonKind::string_v: append_escaped(dst, v.string_val); break;
         case JsonKind::array_v:
             dst.push_back('[');
-            for (std::size_t i = 0; i < v.array_val.size(); ++i) {
-                if (i > 0) dst.push_back(',');
-                serialize_value(dst, v.array_val[i]);
-            }
+            for (std::size_t i = 0; i < v.array_val.size(); ++i) { if (i > 0) dst.push_back(','); serialize_value(dst, v.array_val[i]); }
             dst.push_back(']');
             break;
         case JsonKind::object_v:
@@ -305,26 +273,19 @@ JsonValue JsonValue::make_object() { JsonValue x; x.kind = JsonKind::object_v; r
 
 const JsonValue* JsonValue::find(std::string_view key) const {
     if (kind != JsonKind::object_v) return nullptr;
-    for (auto it = object_val.rbegin(); it != object_val.rend(); ++it) {
-        if (it->first == key) return &it->second;
-    }
+    for (auto it = object_val.rbegin(); it != object_val.rend(); ++it) if (it->first == key) return &it->second;
     return nullptr;
 }
 
 JsonValue* JsonValue::mutable_find(std::string_view key) {
     if (kind != JsonKind::object_v) return nullptr;
-    for (auto it = object_val.rbegin(); it != object_val.rend(); ++it) {
-        if (it->first == key) return &it->second;
-    }
+    for (auto it = object_val.rbegin(); it != object_val.rend(); ++it) if (it->first == key) return &it->second;
     return nullptr;
 }
 
 void JsonValue::set(std::string key, JsonValue value) {
     if (kind != JsonKind::object_v) *this = make_object();
-    if (JsonValue* existing = mutable_find(key)) {
-        *existing = std::move(value);
-        return;
-    }
+    if (JsonValue* existing = mutable_find(key)) { *existing = std::move(value); return; }
     object_val.emplace_back(std::move(key), std::move(value));
 }
 
@@ -350,21 +311,14 @@ bool JsonValue::get_bool(std::string_view key, bool& out) const {
 }
 
 double JsonValue::as_double() const {
-    if (kind == JsonKind::int_v) return static_cast<double>(int_val);
-    if (kind == JsonKind::double_v) return double_val;
-    return 0.0;
+    return kind == JsonKind::int_v ? static_cast<double>(int_val) : (kind == JsonKind::double_v ? double_val : 0.0);
 }
 
-bool parse_json(std::string_view text, JsonValue& out, std::string& why, bool reject_duplicate_keys,
-                std::size_t max_bytes) {
+bool parse_json(std::string_view text, JsonValue& out, std::string& why, bool reject_duplicate_keys, std::size_t max_bytes) {
     out = JsonValue::make_null();
     why.clear();
-    if (text.size() > max_bytes) {
-        why = "JSON exceeds limit of " + std::to_string(max_bytes) + " bytes";
-        return false;
-    }
-    Parser p(text, reject_duplicate_keys);
-    return p.parse(out, why);
+    if (text.size() > max_bytes) { why = "JSON exceeds limit of " + std::to_string(max_bytes) + " bytes"; return false; }
+    return Parser(text, reject_duplicate_keys).parse(out, why);
 }
 
 std::string dump_json(const JsonValue& value) {

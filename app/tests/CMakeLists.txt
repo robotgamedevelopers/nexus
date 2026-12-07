@@ -145,3 +145,8 @@ add_test(NAME app_inputs_broker_command_allowed
     COMMAND ${CMAKE_COMMAND} "-DCHECK_COMMAND=nexus_broker_host --ai emma" -P ${inputs_script})
 set_tests_properties(app_inputs_allowed app_inputs_allowed_san_linux app_inputs_allowed_san_macos
     app_inputs_command_allowed app_inputs_broker_command_allowed PROPERTIES LABELS check)
+
+app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"
+    $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --admin)
+app_check_test(app_broker_host_refuse_unauth_stdio "AUTH REFUSED"
+    $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --stdio)

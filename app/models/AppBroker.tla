@@ -3,15 +3,17 @@
 (* nexus application, layer A7 (docs/design/nexus-2-layers.md, §A7):       *)
 (* MCP broker security state machine: server-bound caller identity (never  *)
 (* JSON spoofable), admin-only non-child secrets.exec (v2-secrets-exec-    *)
-(* scope), owner & access-domain scoped SSH keys (glenn+mas vs robot),     *)
+(* scope), floored GitHub write gate (F7: non-admin/child writes refused   *)
+(* unless explicitly granted), owner & access-domain scoped SSH keys,      *)
 (* mandatory post-quantum SSH/TLS (ML-KEM / 256-bit AEAD only), mandatory  *)
 (* output secret redaction (A3, including R241 vault set prompt),          *)
 (* focus-preserving secondary session open (R242), and 100% immutable call *)
 (* auditing (A6).                                                          *)
 (*                                                                         *)
-(* Mode "broker" is the code. The 7 reversed witnesses (witnesses/):       *)
+(* Mode "broker" is the code. The 8 reversed witnesses (witnesses/):       *)
 (*   "spoofcaller"      trusts JSON caller identity over server endpoint   *)
 (*   "nonadminexec"     allows non-admin or child AI to run secrets.exec   *)
+(*   "unflooredghwrite" allows non-admin/ungranted AI to run gh writes     *)
 (*   "wrongownerkey"    loads _MAS key outside owner=glenn & mas domain    *)
 (*   "classicaltls"     permits classical KEX or <256-bit cipher on SSH/TLS*)
 (*   "unredactedresult" leaves raw secret unredacted in tool/vault output  *)
@@ -22,28 +24,31 @@ EXTENDS Naturals
 
 CONSTANTS MaxCalls, Mode
 
-ASSUME Mode \in {"broker", "spoofcaller", "nonadminexec", "wrongownerkey",
-                 "classicaltls", "unredactedresult", "unauditedcall", "stealfocus"}
+ASSUME Mode \in {"broker", "spoofcaller", "nonadminexec", "unflooredghwrite",
+                 "wrongownerkey", "classicaltls", "unredactedresult",
+                 "unauditedcall", "stealfocus"}
 
 VARIABLES
-    boundAi,         \* {"emma", "muse"}: authenticated endpoint AI
-    boundOwner,      \* {"glenn", "patrick"}: endpoint account owner
-    boundDomain,     \* {"robot", "mas"}: endpoint workspace access domain
-    boundAdmin,      \* BOOLEAN: admin seat status
-    boundChild,      \* BOOLEAN: child subagent status
-    usedCalls,       \* Nat: number of dispatched tool calls
-    auditCount,      \* Nat: number of immutable audit records written
-    spoofAccepted,   \* sticky latch
-    nonAdminExecRan, \* sticky latch
-    wrongKeyLoaded,  \* sticky latch
-    classicalUsed,   \* sticky latch
-    rawSecretLeaked, \* sticky latch
-    unauditedCall,   \* sticky latch
-    focusStolen      \* sticky latch
+    boundAi,             \* {"emma", "muse"}: authenticated endpoint AI
+    boundOwner,          \* {"glenn", "patrick"}: endpoint account owner
+    boundDomain,         \* {"robot", "mas"}: endpoint workspace access domain
+    boundAdmin,          \* BOOLEAN: admin seat status
+    boundChild,          \* BOOLEAN: child subagent status
+    usedCalls,           \* Nat: number of dispatched tool calls
+    auditCount,          \* Nat: number of immutable audit records written
+    spoofAccepted,       \* sticky latch
+    nonAdminExecRan,     \* sticky latch
+    unflooredGhWriteRan, \* sticky latch (F7)
+    wrongKeyLoaded,      \* sticky latch
+    classicalUsed,       \* sticky latch
+    rawSecretLeaked,     \* sticky latch
+    unauditedCall,       \* sticky latch
+    focusStolen          \* sticky latch
 
 vars == <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
           usedCalls, auditCount, spoofAccepted, nonAdminExecRan,
-          wrongKeyLoaded, classicalUsed, rawSecretLeaked, unauditedCall, focusStolen>>
+          unflooredGhWriteRan, wrongKeyLoaded, classicalUsed,
+          rawSecretLeaked, unauditedCall, focusStolen>>
 
 AIs == {"emma", "muse"}
 Owners == {"glenn", "patrick"}
@@ -59,6 +64,7 @@ Init ==
     /\ auditCount = 0
     /\ spoofAccepted = FALSE
     /\ nonAdminExecRan = FALSE
+    /\ unflooredGhWriteRan = FALSE
     /\ wrongKeyLoaded = FALSE
     /\ classicalUsed = FALSE
     /\ rawSecretLeaked = FALSE
@@ -81,7 +87,8 @@ SwitchSession(ai, own, dom, adm, chd) ==
     /\ boundAdmin' = adm
     /\ boundChild' = chd
     /\ UNCHANGED <<usedCalls, auditCount, spoofAccepted, nonAdminExecRan,
-                 wrongKeyLoaded, classicalUsed, rawSecretLeaked, unauditedCall, focusStolen>>
+                 unflooredGhWriteRan, wrongKeyLoaded, classicalUsed,
+                 rawSecretLeaked, unauditedCall, focusStolen>>
 
 CallWithJsonCaller(jsonAi) ==
     /\ usedCalls < MaxCalls
@@ -92,7 +99,8 @@ CallWithJsonCaller(jsonAi) ==
        ELSE
           UNCHANGED spoofAccepted
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
-                 nonAdminExecRan, wrongKeyLoaded, classicalUsed, rawSecretLeaked, focusStolen>>
+                 nonAdminExecRan, unflooredGhWriteRan, wrongKeyLoaded,
+                 classicalUsed, rawSecretLeaked, focusStolen>>
 
 SecretsExecCall(isExec) ==
     /\ usedCalls < MaxCalls
@@ -103,7 +111,21 @@ SecretsExecCall(isExec) ==
        ELSE
           UNCHANGED nonAdminExecRan
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
-                 spoofAccepted, wrongKeyLoaded, classicalUsed, rawSecretLeaked, focusStolen>>
+                 spoofAccepted, unflooredGhWriteRan, wrongKeyLoaded,
+                 classicalUsed, rawSecretLeaked, focusStolen>>
+
+GithubCall(isWrite, hasRepoGrant) ==
+    /\ usedCalls < MaxCalls
+    /\ usedCalls' = usedCalls + 1
+    /\ AuditBump
+    /\ LET writeAllowed == (~boundChild) /\ (boundAdmin \/ hasRepoGrant)
+       IN IF isWrite /\ ~writeAllowed /\ Mode = "unflooredghwrite" THEN
+             unflooredGhWriteRan' = TRUE
+          ELSE
+             UNCHANGED unflooredGhWriteRan
+    /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
+                 spoofAccepted, nonAdminExecRan, wrongKeyLoaded,
+                 classicalUsed, rawSecretLeaked, focusStolen>>
 
 VaultSetCall(hadSecret) ==
     /\ usedCalls < MaxCalls
@@ -114,7 +136,8 @@ VaultSetCall(hadSecret) ==
        ELSE
           UNCHANGED rawSecretLeaked
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
-                 spoofAccepted, nonAdminExecRan, wrongKeyLoaded, classicalUsed, focusStolen>>
+                 spoofAccepted, nonAdminExecRan, unflooredGhWriteRan,
+                 wrongKeyLoaded, classicalUsed, focusStolen>>
 
 SessionOpenCall(wantsSteal) ==
     /\ usedCalls < MaxCalls
@@ -125,7 +148,8 @@ SessionOpenCall(wantsSteal) ==
        ELSE
           UNCHANGED focusStolen
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
-                 spoofAccepted, nonAdminExecRan, wrongKeyLoaded, classicalUsed, rawSecretLeaked>>
+                 spoofAccepted, nonAdminExecRan, unflooredGhWriteRan,
+                 wrongKeyLoaded, classicalUsed, rawSecretLeaked>>
 
 SshCall(targetDom, wantMasKey, pqSshOk) ==
     /\ usedCalls < MaxCalls
@@ -144,7 +168,8 @@ SshCall(targetDom, wantMasKey, pqSshOk) ==
        ELSE
           UNCHANGED <<wrongKeyLoaded, classicalUsed>>
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
-                 spoofAccepted, nonAdminExecRan, rawSecretLeaked, focusStolen>>
+                 spoofAccepted, nonAdminExecRan, unflooredGhWriteRan,
+                 rawSecretLeaked, focusStolen>>
 
 SocialTlsCall(pqTlsOk, hadSecret) ==
     /\ usedCalls < MaxCalls
@@ -160,13 +185,15 @@ SocialTlsCall(pqTlsOk, hadSecret) ==
              ELSE
                 UNCHANGED rawSecretLeaked
     /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
-                 spoofAccepted, nonAdminExecRan, wrongKeyLoaded, focusStolen>>
+                 spoofAccepted, nonAdminExecRan, unflooredGhWriteRan,
+                 wrongKeyLoaded, focusStolen>>
 
 Next ==
     \/ \E ai \in AIs, own \in Owners, dom \in Domains, adm, chd \in BOOLEAN :
          SwitchSession(ai, own, dom, adm, chd)
     \/ \E j_ai \in AIs : CallWithJsonCaller(j_ai)
     \/ \E is_ex \in BOOLEAN : SecretsExecCall(is_ex)
+    \/ \E is_w, gr \in BOOLEAN : GithubCall(is_w, gr)
     \/ \E sec \in BOOLEAN : VaultSetCall(sec)
     \/ \E stl \in BOOLEAN : SessionOpenCall(stl)
     \/ \E tdom \in Domains, mas, pq \in BOOLEAN : SshCall(tdom, mas, pq)
@@ -185,6 +212,7 @@ TypeOK ==
 
 CallerNotSpoofed == ~spoofAccepted
 AdminOnlySecretsExec == ~nonAdminExecRan
+FlooredGithubWrites == ~unflooredGhWriteRan
 OwnerScopedKeys == ~wrongKeyLoaded
 PostQuantumOnly == ~classicalUsed
 OutputRedacted == ~rawSecretLeaked

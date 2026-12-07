@@ -13,13 +13,9 @@ std::uint64_t steady_ms() {
 }
 
 ToolSpec make_tool(std::string name, std::string desc, const char* schema_json) {
-    ToolSpec spec;
-    spec.name = std::move(name);
-    spec.description = std::move(desc);
+    ToolSpec spec{std::move(name), std::move(desc), {}};
     std::string why;
-    if (!parse_json(schema_json, spec.input_schema, why)) {
-        spec.input_schema = JsonValue::make_object();
-    }
+    if (!parse_json(schema_json, spec.input_schema, why)) spec.input_schema = JsonValue::make_object();
     return spec;
 }
 
@@ -54,17 +50,15 @@ bool has_caller_spoof_key(const JsonValue& params) {
     if (!params.is_object()) return false;
     static const std::set<std::string_view> kSpoof = {
         "caller", "ai", "ai_name", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
-        "workspace_org", "is_child", "identity",
+        "workspace_org", "is_child", "identity", "as", "from",
     };
-    for (const auto& kv : params.object_val) {
-        if (kSpoof.count(kv.first)) return true;
-    }
+    for (const auto& kv : params.object_val) if (kSpoof.count(kv.first)) return true;
     return false;
 }
 
 }  // namespace
 
-std::vector<ToolSpec> build_broker_tool_registry() {
+std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge) {
     std::vector<ToolSpec> tools;
     tools.push_back(make_tool("nexus_health", "Check before long work, in one short answer: tools status, bus delivery, sub-agent slots, and session meter.", R"({"type":"object","properties":{},"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_version", "Show the running nexus core, interface, and application build versions.", R"({"type":"object","properties":{},"additionalProperties":false})"));
@@ -76,25 +70,54 @@ std::vector<ToolSpec> build_broker_tool_registry() {
     tools.push_back(make_tool("nexus_mail", "List, read, send, or reply using this AI's own server-held Mox mailbox over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["list","read","send","reply"]},"folder":{"type":"string"},"uid":{"type":"string"},"to":{"type":"array","items":{"type":"string"}},"subject":{"type":"string"},"body":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_discord", "Use this AI's own server-held Discord bot over PQ-TLS.", R"({"type":"object","properties":{"action":{"type":"string","enum":["guilds","channels","read","send","reply","react"]},"guild_id":{"type":"string"},"channel_id":{"type":"string"},"message_id":{"type":"string"},"text":{"type":"string"},"emoji":{"type":"string"},"limit":{"type":"integer"}},"required":["action"],"additionalProperties":false})"));
     tools.push_back(make_tool("nexus_session_open", "Open a visible named secondary session for this AI without stealing user focus, and start its turn on brief.", R"({"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"brief":{"type":"string","minLength":1}},"required":["name","brief"],"additionalProperties":false})"));
+    if (include_nova_bridge) {
+        static constexpr const char* kBridgeSchema = R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeoutSeconds":{"type":"integer"}},"additionalProperties":false})";
+        tools.push_back(make_tool("nexus_tools", "Inspect Day-1 bridged nova-tools and nova-sprint verbs.", R"({"type":"object","properties":{"action":{"type":"string"},"tool":{"type":"string"},"name":{"type":"string"},"full":{"type":"boolean"}},"additionalProperties":false})"));
+        tools.push_back(make_tool("nexus_bus_send", "Send a nova-bus message with server-pinned --as identity.", R"({"type":"object","properties":{"to":{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]},"subject":{"type":"string"},"body":{"type":"string"},"re":{"type":"string"}},"required":["to","subject","body"],"additionalProperties":false})"));
+        tools.push_back(make_tool("nexus_bus_status", "Inspect nova-bus presence, pending queue, or agent status.", R"({"type":"object","properties":{"action":{"type":"string","enum":["who","pending","show"]},"id":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"additionalProperties":false})"));
+        tools.push_back(make_tool("nexus_cairn", "Run nova-cairn session cairn and memory index operations.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_config", "Watch nexus friend configuration changes via nova-config.", R"({"type":"object","properties":{"action":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"waitSeconds":{"type":"integer"}},"additionalProperties":false})"));
+        tools.push_back(make_tool("nexus_registry", "Query or update fleet registry via nova-config.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_sprint", "Run nova-sprint v2 coordinator and worker verbs with server-pinned --as identity.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_fleet", "Run nova-fleet inventory, health, and play operations.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_reserve", "Manage fleet machine reservations via nova-reserve.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_sandbox", "Check, probe, or run nova-sandbox confinement.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_roadmap", "Check or render ROADMAP.md tables via nova-roadmap.", kBridgeSchema));
+        tools.push_back(make_tool("nexus_go_cache_clean", "Clean or dry-run Go build caches via nova-go-cache-clean.", kBridgeSchema));
+    }
     return tools;
 }
 
 McpServer::McpServer(BrokerConfig config)
     : config_(std::move(config)),
       default_policy_(config_.directory),
-      tools_(build_broker_tool_registry()) {
-    if (config_.starlark_hook != nullptr) {
-        default_policy_.set_hook(config_.starlark_hook);
-    }
-    for (const auto& kv : config_.directory.raw_secrets_for_tests) {
-        default_redactor_.register_secret(kv.second);
-        if (config_.redactor_override != nullptr) config_.redactor_override->register_secret(kv.second);
-    }
+      tools_(build_broker_tool_registry(config_.directory.enable_host_nova_bridge)) {
+    if (config_.starlark_hook != nullptr) default_policy_.set_hook(config_.starlark_hook);
+    auto reg = [&](const std::string& s) {
+        if (s.empty()) return;
+        default_redactor_.register_secret(s);
+        if (config_.redactor_override != nullptr) config_.redactor_override->register_secret(s);
+    };
+    for (const auto& kv : config_.directory.raw_secrets_for_tests) reg(kv.second);
+    reg(config_.broker_hmac_key);
+    reg(config_.presented_auth_token);
 }
 
 const SecretRedactor& McpServer::redactor() const {
-    if (config_.redactor_override != nullptr) return *config_.redactor_override;
-    return default_redactor_;
+    return config_.redactor_override != nullptr ? *config_.redactor_override : static_cast<const SecretRedactor&>(default_redactor_);
+}
+
+bool McpServer::claim_request_id(const std::string& session_id, const std::string& id_key) {
+    constexpr std::size_t kMaxSeenPerSession = 4096u;
+    std::lock_guard<std::mutex> lock(id_mu_);
+    SessionIdWindow& win = seen_ids_by_session_[session_id];
+    if (!win.seen.insert(id_key).second) return false;
+    win.order.push_back(id_key);
+    if (win.order.size() > kMaxSeenPerSession) {
+        win.seen.erase(win.order.front());
+        win.order.pop_front();
+    }
+    return true;
 }
 
 std::string McpServer::make_error_response(const JsonValue* id, int code, const std::string& message) const {
@@ -124,7 +147,6 @@ void McpServer::emit_audit(const CallerContext& caller, const std::string& tool,
     rec.outcome = outcome;
     rec.reason = outcome == "ok" ? "" : redactor().redact(res.text);
     rec.duration_ms = duration_ms;
-
     AuditSink* sink = config_.audit_sink != nullptr ? config_.audit_sink : &default_audit_;
     sink->record(rec);
 }
@@ -181,6 +203,11 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         audit_raw("mcp", "dispatch", "mcp.auth", "refused", "invalid server-minted caller context");
         return make_error_response(nullptr, -32001, "REFUSED: missing or invalid server-authenticated caller");
     }
+    if (!config_.broker_hmac_key.empty() &&
+        !verify_broker_session_token(config_.broker_hmac_key, caller, config_.presented_auth_token)) {
+        audit_raw("mcp", "dispatch", "mcp.auth.hmac", "refused", "invalid or missing server-minted session token");
+        return make_error_response(nullptr, -32001, "REFUSED: invalid or missing server-minted session token");
+    }
 
     JsonValue req;
     std::string parse_err;
@@ -200,6 +227,17 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
     if (method == "notifications/initialized") {
         audit_raw("mcp", method, "mcp.notify", "ok", "");
         return {};
+    }
+
+    // F8: Enforce valid string/integer request `id` and reject duplicate/replayed IDs per session.
+    if (id == nullptr || (!id->is_int() && (!id->is_string() || id->string_val.empty() || id->string_val.size() > 256))) {
+        audit_raw("mcp", method, "mcp.id", "error", "missing or invalid JSON-RPC request id");
+        return make_error_response(nullptr, -32600, "JSON-RPC request id must be an integer or non-empty string");
+    }
+    const std::string id_key = id->is_int() ? ("i:" + std::to_string(id->int_val)) : ("s:" + id->string_val);
+    if (!claim_request_id(caller.session_id, id_key)) {
+        audit_raw("mcp", method, "mcp.replay", "refused", "duplicate or replayed JSON-RPC request id " + id_key);
+        return make_error_response(id, -32600, "REFUSED: duplicate or replayed JSON-RPC request id");
     }
 
     if (method == "initialize") {
@@ -226,7 +264,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
 
         JsonValue resp = JsonValue::make_object();
         resp.set("jsonrpc", JsonValue::make_string("2.0"));
-        resp.set("id", id != nullptr ? *id : JsonValue::make_null());
+        resp.set("id", *id);
         resp.set("result", std::move(res));
         audit_raw("mcp", "initialize", "mcp.initialize", "ok", "");
         return dump_json(resp);
@@ -246,7 +284,7 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
 
         JsonValue resp = JsonValue::make_object();
         resp.set("jsonrpc", JsonValue::make_string("2.0"));
-        resp.set("id", id != nullptr ? *id : JsonValue::make_null());
+        resp.set("id", *id);
         resp.set("result", std::move(res));
         audit_raw("mcp", "tools/list", "mcp.tools.list", "ok", "");
         return dump_json(resp);
@@ -275,7 +313,6 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         return make_error_response(id, -32602, "params.name must be a non-empty string");
     }
 
-    // Eliminate rough edge re-fc59146b structurally: tolerate stringified JSON arguments as well as JSON object.
     JsonValue tool_args = JsonValue::make_object();
     if (const JsonValue* raw_args = params->find("arguments")) {
         if (raw_args->is_null()) {
@@ -333,6 +370,8 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         result = handle_discord(caller, tool_args, policy, config_.directory, tls, red);
     } else if (tool_name == "nexus_session_open") {
         result = handle_session_open(caller, tool_args, policy, config_.session_host);
+    } else if (config_.directory.enable_host_nova_bridge && is_nova_bridge_tool_name(tool_name)) {
+        result = handle_nova_bridge(caller, tool_name, tool_args, policy, config_.directory, runner, config_.inherited_env);
     } else {
         audit_raw(tool_name, "call", "mcp.tool.unknown", "error", "unknown tool " + tool_name);
         return make_error_response(id, -32602, "unknown tool: " + tool_name);
@@ -411,9 +450,21 @@ core::platform::Status McpServer::accept_and_serve_dial(const core::platform::Ha
     if (!dial_fd.valid()) {
         return core::platform::Status{core::platform::Code::invalid, 0, "mcp dial: invalid dial_fd"};
     }
+    if (!config_.broker_hmac_key.empty() &&
+        !verify_broker_session_token(config_.broker_hmac_key, caller, config_.presented_auth_token)) {
+        return core::platform::Status{core::platform::Code::invalid, 0,
+                                      "mcp dial: missing or invalid server-minted broker session token"};
+    }
+    std::string peer_why;
+    if (config_.enforce_peer_uid && !verify_socket_peer_same_uid(dial_fd.get(), peer_why)) {
+        return core::platform::Status{core::platform::Code::invalid, 0, peer_why};
+    }
     core::platform::Handle accepted;
     const core::platform::Status ds = core::platform::recv_handle(dial_fd, accepted);
     if (!ds.ok()) return ds;
+    if (config_.enforce_peer_uid && !verify_socket_peer_same_uid(accepted.get(), peer_why)) {
+        return core::platform::Status{core::platform::Code::invalid, 0, peer_why};
+    }
     return serve_stream(accepted, caller);
 }
 

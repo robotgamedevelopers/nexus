@@ -10,11 +10,32 @@ namespace {
 
 using nexus::app::broker::BrokerConfig;
 using nexus::app::broker::CallerContext;
+using nexus::app::broker::HostProcessRunner;
 using nexus::app::broker::McpServer;
+
+std::string take_and_scrub_env(const char* name) {
+    const char* raw = std::getenv(name);
+    std::string out = raw != nullptr ? std::string(raw) : std::string();
+#if defined(_WIN32)
+    _putenv_s(name, "");
+#else
+    ::unsetenv(name);
+#endif
+    return out;
+}
+
+void collect_safe_host_env(std::vector<std::string>& dst) {
+    for (const char* k : {"PATH", "HOME", "LANG", "TMPDIR", "NOVA_BUS_REDIS", "NOVA_BUS_USER",
+                          "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB"}) {
+        if (const char* v = std::getenv(k); v != nullptr && *v != '\0') {
+            dst.push_back(std::string(k) + "=" + v);
+        }
+    }
+}
 
 int usage() {
     std::cerr << "usage: nexus_broker_host --ai NAME --owner OWNER --session ID [--org ORG] [--account ACCT] [--admin] [--child] "
-                 "[--dial-fd N | --stdio]\n";
+                 "[--nova-bin-dir DIR] [--dial-fd N | --stdio]\n";
     return 2;
 }
 
@@ -24,6 +45,7 @@ int main(int argc, char** argv) {
     CallerContext caller;
     bool use_stdio = false;
     bool has_dial = false;
+    std::string nova_bin_dir;
     nexus::core::platform::native_handle dial_raw = nexus::core::platform::invalid_handle;
 
     for (int i = 1; i < argc; ++i) {
@@ -33,23 +55,16 @@ int main(int argc, char** argv) {
             dst = argv[++i];
             return true;
         };
-        if (arg == "--ai") {
-            if (!need(caller.ai_name)) return usage();
-        } else if (arg == "--owner") {
-            if (!need(caller.owner)) return usage();
-        } else if (arg == "--org") {
-            if (!need(caller.workspace_org)) return usage();
-        } else if (arg == "--account") {
-            if (!need(caller.account)) return usage();
-        } else if (arg == "--session") {
-            if (!need(caller.session_id)) return usage();
-        } else if (arg == "--admin") {
-            caller.is_admin = true;
-        } else if (arg == "--child") {
-            caller.is_child = true;
-        } else if (arg == "--stdio") {
-            use_stdio = true;
-        } else if (arg == "--dial-fd") {
+        if (arg == "--ai") { if (!need(caller.ai_name)) return usage(); }
+        else if (arg == "--owner") { if (!need(caller.owner)) return usage(); }
+        else if (arg == "--org") { if (!need(caller.workspace_org)) return usage(); }
+        else if (arg == "--account") { if (!need(caller.account)) return usage(); }
+        else if (arg == "--session") { if (!need(caller.session_id)) return usage(); }
+        else if (arg == "--nova-bin-dir") { if (!need(nova_bin_dir)) return usage(); }
+        else if (arg == "--admin") caller.is_admin = true;
+        else if (arg == "--child") caller.is_child = true;
+        else if (arg == "--stdio") use_stdio = true;
+        else if (arg == "--dial-fd") {
             std::string raw;
             if (!need(raw)) return usage();
             char* end = nullptr;
@@ -66,7 +81,25 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    // F8: Immediately extract and scrub server HMAC key + session capability token from process environment.
+    std::string hmac_key = take_and_scrub_env("NEXUS_BROKER_HMAC_KEY");
+    std::string auth_token = take_and_scrub_env("NEXUS_BROKER_AUTH_TOKEN");
+
+    // Require cryptographic server-minted session authentication for all active transport modes or --admin privilege.
+    if (use_stdio || has_dial || caller.is_admin) {
+        if (!nexus::app::broker::verify_broker_session_token(hmac_key, caller, auth_token)) {
+            std::cerr << "nexus_broker_host: AUTH REFUSED: valid server-minted NEXUS_BROKER_AUTH_TOKEN required\n";
+            return 1;
+        }
+    }
+
+    HostProcessRunner host_runner;
     BrokerConfig cfg;
+    cfg.directory.nova_bin_dir = std::move(nova_bin_dir);
+    cfg.process_runner = &host_runner;
+    cfg.broker_hmac_key = std::move(hmac_key);
+    cfg.presented_auth_token = std::move(auth_token);
+    collect_safe_host_env(cfg.inherited_env);
     McpServer server(std::move(cfg));
 
     if (has_dial) {

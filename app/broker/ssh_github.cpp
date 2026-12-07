@@ -1,14 +1,24 @@
-// nexus application, layer A7: nexus_own, post-quantum nexus_ssh, SEC-02 nexus_github, and scoped nexus_secrets.
+// nexus application, layer A7: nexus_own, PQ nexus_ssh, SEC-02 nexus_github, scoped nexus_secrets, and HostNovaBridge.
 #include "app/broker/ssh_github.h"
+#include "core/platform/platform.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <chrono>
+#include <cstdlib>
 #include <set>
+#include <thread>
 
 namespace nexus::app::broker {
 namespace {
 
 bool has_nul(std::string_view s) { return s.find('\0') != std::string_view::npos; }
+
+bool has_ctrl_or_nul(std::string_view s) {
+    for (const unsigned char c : s) if (c < 0x20u || c == 0x7Fu) return true;
+    return false;
+}
 
 void wipe_secret(std::string& s) {
     if (!s.empty()) {
@@ -19,17 +29,16 @@ void wipe_secret(std::string& s) {
 }
 
 bool valid_secret_name(std::string_view s) {
-    if (s.empty() || s.size() > 128) return false;
-    if (!std::isalnum(static_cast<unsigned char>(s.front()))) return false;
+    if (s.empty() || s.size() > 128 || !std::isalnum(static_cast<unsigned char>(s.front()))) return false;
     for (const unsigned char c : s) {
         if (!std::isalnum(c) && c != '.' && c != '_' && c != ':' && c != '-') return false;
     }
-    return s.find("..") == std::string_view::npos;
+    return s.find("..") == std::string_view::npos && s.rfind("NEXUS_BROKER_", 0) != 0;
 }
 
 bool decode_next_utf8(std::string_view s, std::size_t& i, std::uint32_t& out_cp) {
     const unsigned char b = static_cast<unsigned char>(s[i]);
-    std::size_t len = (b < 0x80u) ? 1 : ((b & 0xE0u) == 0xC0u) ? 2 : ((b & 0xF0u) == 0xE0u) ? 3 : ((b & 0xF8u) == 0xF0u) ? 4 : 0;
+    const std::size_t len = (b < 0x80u) ? 1 : ((b & 0xE0u) == 0xC0u) ? 2 : ((b & 0xF0u) == 0xE0u) ? 3 : ((b & 0xF8u) == 0xF0u) ? 4 : 0;
     if (len == 0 || i + len > s.size()) return false;
     std::uint32_t cp = (len == 1) ? b : (b & (0x7Fu >> len));
     for (std::size_t j = 1; j < len; ++j) {
@@ -39,7 +48,9 @@ bool decode_next_utf8(std::string_view s, std::size_t& i, std::uint32_t& out_cp)
     }
     if ((len == 2 && cp < 0x80u) || (len == 3 && cp < 0x800u) || (len == 4 && cp < 0x10000u) ||
         (cp >= 0xD800u && cp <= 0xDFFFu) || cp > 0x10FFFFu) return false;
-    i += len; out_cp = cp; return true;
+    i += len;
+    out_cp = cp;
+    return true;
 }
 
 bool is_bidi_or_ctrl(std::uint32_t cp) {
@@ -49,65 +60,33 @@ bool is_bidi_or_ctrl(std::uint32_t cp) {
 }
 
 bool valid_session_name(std::string_view name, std::string& why) {
-    if (name.empty() || name.size() > 64) {
-        why = "refused: session name must be 1..64 bytes";
-        return false;
-    }
-    if (name.front() == ' ' || name.back() == ' ') {
-        why = "refused: session name cannot have leading or trailing space";
-        return false;
-    }
-    std::size_t i = 0;
-    while (i < name.size()) {
+    if (name.empty() || name.size() > 64) { why = "refused: session name must be 1..64 bytes"; return false; }
+    if (name.front() == ' ' || name.back() == ' ') { why = "refused: session name cannot have leading or trailing space"; return false; }
+    for (std::size_t i = 0; i < name.size();) {
         std::uint32_t cp = 0;
-        if (!decode_next_utf8(name, i, cp)) {
-            why = "refused: session name must be valid UTF-8";
-            return false;
-        }
-        if (is_bidi_or_ctrl(cp)) {
-            why = "refused: session name cannot contain control or BiDi characters";
-            return false;
-        }
-        if (cp >= 'A' && cp <= 'Z') {
-            why = "refused: session name must be lowercase";
-            return false;
-        }
+        if (!decode_next_utf8(name, i, cp)) { why = "refused: session name must be valid UTF-8"; return false; }
+        if (is_bidi_or_ctrl(cp)) { why = "refused: session name cannot contain control or BiDi characters"; return false; }
+        if (cp >= 'A' && cp <= 'Z') { why = "refused: session name must be lowercase"; return false; }
     }
     return true;
 }
 
 bool valid_session_brief(std::string_view brief, std::string& why) {
-    if (brief.empty() || brief.size() > 256u * 1024u) {
-        why = "refused: brief must be non-empty and <= 256 KiB";
-        return false;
-    }
+    if (brief.empty() || brief.size() > 256u * 1024u) { why = "refused: brief must be non-empty and <= 256 KiB"; return false; }
     bool has_non_ws = false;
-    std::size_t i = 0;
-    while (i < brief.size()) {
+    for (std::size_t i = 0; i < brief.size();) {
         std::uint32_t cp = 0;
-        if (!decode_next_utf8(brief, i, cp)) {
-            why = "refused: brief must be valid UTF-8";
-            return false;
-        }
-        if (cp == 0u) {
-            why = "refused: brief cannot contain NUL bytes";
-            return false;
-        }
+        if (!decode_next_utf8(brief, i, cp)) { why = "refused: brief must be valid UTF-8"; return false; }
+        if (cp == 0u) { why = "refused: brief cannot contain NUL bytes"; return false; }
         if (cp > ' ') has_non_ws = true;
     }
-    if (!has_non_ws) {
-        why = "refused: brief must not be whitespace-only";
-        return false;
-    }
+    if (!has_non_ws) { why = "refused: brief must not be whitespace-only"; return false; }
     return true;
 }
 
 bool valid_ssh_name(std::string_view s) {
-    if (s.empty() || s.size() > 128) return false;
-    if (!std::isalnum(static_cast<unsigned char>(s.front()))) return false;
-    for (const unsigned char c : s) {
-        if (!std::isalnum(c) && c != '.' && c != '_' && c != '-') return false;
-    }
+    if (s.empty() || s.size() > 128 || !std::isalnum(static_cast<unsigned char>(s.front()))) return false;
+    for (const unsigned char c : s) if (!std::isalnum(c) && c != '.' && c != '_' && c != '-') return false;
     return true;
 }
 
@@ -115,9 +94,8 @@ bool has_path_part(std::string_view path, std::string_view part) {
     std::size_t pos = 0;
     while (pos <= path.size()) {
         const std::size_t slash = path.find('/', pos);
-        const std::string_view token =
-            path.substr(pos, slash == std::string_view::npos ? std::string_view::npos : slash - pos);
-        if (token == part) return true;
+        const std::string_view tok = path.substr(pos, slash == std::string_view::npos ? std::string_view::npos : slash - pos);
+        if (tok == part) return true;
         if (slash == std::string_view::npos) break;
         pos = slash + 1;
     }
@@ -127,16 +105,11 @@ bool has_path_part(std::string_view path, std::string_view part) {
 bool valid_until(std::string_view s) {
     if (s.empty()) return true;
     if (s.front() == '+') {
-        if (s.size() < 3 || s.size() > 8) return false;
-        if (s.back() != 'm' && s.back() != 'h') return false;
-        if (s[1] < '1' || s[1] > '9') return false;
-        for (std::size_t i = 1; i + 1 < s.size(); ++i) {
-            if (s[i] < '0' || s[i] > '9') return false;
-        }
+        if (s.size() < 3 || s.size() > 8 || (s.back() != 'm' && s.back() != 'h') || s[1] < '1' || s[1] > '9') return false;
+        for (std::size_t i = 1; i + 1 < s.size(); ++i) if (s[i] < '0' || s[i] > '9') return false;
         return true;
     }
-    if (s.size() == 20 && s[4] == '-' && s[7] == '-' && s[10] == 'T' && s[13] == ':' && s[16] == ':' &&
-        s[19] == 'Z') {
+    if (s.size() == 20 && s[4] == '-' && s[7] == '-' && s[10] == 'T' && s[13] == ':' && s[16] == ':' && s[19] == 'Z') {
         for (std::size_t i = 0; i < s.size(); ++i) {
             if (i == 4 || i == 7 || i == 10 || i == 13 || i == 16 || i == 19) continue;
             if (s[i] < '0' || s[i] > '9') return false;
@@ -148,20 +121,14 @@ bool valid_until(std::string_view s) {
 
 bool check_unknown_keys(const JsonValue& obj, const std::set<std::string_view>& allowed,
                         const std::set<std::string_view>& spoof_keys, std::string& why) {
-    if (!obj.is_object()) {
-        why = "arguments must be a JSON object";
-        return false;
-    }
+    if (!obj.is_object()) { why = "arguments must be a JSON object"; return false; }
     for (const auto& kv : obj.object_val) {
         if (spoof_keys.count(kv.first)) {
             why = "REFUSED: forbidden identity/credential selector key '" + kv.first +
                   "'; caller identity is bound by server session";
             return false;
         }
-        if (!allowed.count(kv.first)) {
-            why = "unknown argument key '" + kv.first + "'";
-            return false;
-        }
+        if (!allowed.count(kv.first)) { why = "unknown argument key '" + kv.first + "'"; return false; }
     }
     return true;
 }
@@ -182,16 +149,11 @@ std::string ssh_job_key(const std::string& ai, const std::string& host, const st
 std::string extract_job_id(std::string_view out_text) {
     const std::size_t at = out_text.find("JOB_ID:");
     if (at == std::string_view::npos) return {};
-    std::size_t i = at + 7;
     std::string id;
-    while (i < out_text.size()) {
+    for (std::size_t i = at + 7; i < out_text.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(out_text[i]);
-        if (std::isalnum(c) || c == '-' || c == '_') {
-            id.push_back(static_cast<char>(c));
-            ++i;
-        } else {
-            break;
-        }
+        if (std::isalnum(c) || c == '-' || c == '_') id.push_back(static_cast<char>(c));
+        else break;
     }
     return id;
 }
@@ -204,86 +166,175 @@ BrokerInfraResult make_ok(std::string action, std::string target, std::string ca
 
 BrokerInfraResult make_refusal(std::string action, std::string target, std::string cap, AccessDomain dom,
                                std::vector<std::string> keys, std::string reason) {
-    BrokerInfraResult r;
-    r.ok = false;
-    r.refused = true;
-    r.action = std::move(action);
-    r.target = std::move(target);
-    r.capability = std::move(cap);
-    r.domain = dom;
-    r.key_names = std::move(keys);
-    r.text = std::move(reason);
-    return r;
+    return BrokerInfraResult{false, true, std::move(reason), std::move(cap), std::move(target), std::move(action), dom,
+                             std::move(keys)};
+}
+
+std::string find_env_val(const std::vector<std::string>& env, std::string_view key) {
+    for (const std::string& e : env) {
+        const auto eq = e.find('=');
+        if (eq != std::string::npos && std::string_view(e.data(), eq) == key) {
+            const std::string val = e.substr(eq + 1);
+            if (!has_ctrl_or_nul(val)) return val;
+        }
+    }
+    return {};
+}
+
+// F9: Strictly scrubbed minimal base environment (ONLY safe PATH, HOME, LANG).
+std::vector<std::string> minimal_safe_env(const std::vector<std::string>& inherited) {
+    std::string path = find_env_val(inherited, "PATH");
+    std::string home = find_env_val(inherited, "HOME");
+    std::string lang = find_env_val(inherited, "LANG");
+    if (path.empty()) path = "/usr/local/bin:/usr/bin:/bin";
+    if (home.empty()) home = "/tmp";
+    if (lang.empty()) lang = "C.UTF-8";
+    return {"PATH=" + path, "HOME=" + home, "LANG=" + lang};
 }
 
 std::vector<std::string> clean_ssh_env(const std::vector<std::string>& inherited, const std::string& agent_sock,
                                        const std::vector<std::string>& key_names) {
-    std::vector<std::string> env;
-    bool has_path = false;
-    for (const std::string& e : inherited) {
-        if (e.find('=') == std::string::npos) continue;
-        if (e.rfind("SSH_", 0) == 0 || e.rfind("NEXUS_SSH_", 0) == 0) continue;
-        if (e.rfind("PATH=", 0) == 0) has_path = true;
-        env.push_back(e);
-    }
-    if (!has_path) env.emplace_back("PATH=/usr/bin:/bin");
+    std::vector<std::string> env = minimal_safe_env(inherited);
     env.push_back("SSH_AUTH_SOCK=" + agent_sock);
     env.push_back("NEXUS_SSH_VAULT_KEYS=" + join_strings(key_names, ","));
     return env;
 }
 
 std::vector<std::string> clean_gh_env(const std::vector<std::string>& inherited, const BrokerDirectory& dir) {
-    std::vector<std::string> env;
-    for (const std::string& e : inherited) {
-        const auto eq = e.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string_view name(e.data(), eq);
-        if (name.rfind("GH_", 0) == 0 || name.rfind("GITHUB_", 0) == 0 || name == "XDG_DATA_HOME" ||
-            name == "XDG_STATE_HOME" || name == "NO_COLOR" || name == "BROWSER" || name == "EDITOR") {
-            continue;
-        }
-        env.push_back(e);
-    }
+    std::vector<std::string> env = minimal_safe_env(inherited);
     const std::string cfg = dir.github_config_dir.empty() ? "/tmp/nexus-gh-empty" : dir.github_config_dir;
     env.push_back("GH_CONFIG_DIR=" + cfg);
     env.push_back("XDG_DATA_HOME=" + cfg);
     env.push_back("XDG_STATE_HOME=" + cfg);
-    env.push_back("GH_PROMPT_DISABLED=1");
-    env.push_back("GH_BROWSER=false");
-    env.push_back("BROWSER=/usr/bin/false");
-    env.push_back("GH_EDITOR=false");
-    env.push_back("NO_COLOR=1");
+    env.emplace_back("GH_PROMPT_DISABLED=1");
+    env.emplace_back("GH_BROWSER=false");
+    env.emplace_back("BROWSER=/usr/bin/false");
+    env.emplace_back("GH_EDITOR=false");
+    env.emplace_back("NO_COLOR=1");
     if (!dir.github_secret_name.empty()) env.push_back("NEXUS_GITHUB_TOKEN_KEY=" + dir.github_secret_name);
     return env;
 }
 
-std::string env_key_name(std::string_view entry) {
-    const auto eq = entry.find('=');
-    return eq == std::string_view::npos ? std::string() : std::string(entry.substr(0, eq));
+std::vector<std::string> clean_nova_bridge_env(const std::vector<std::string>& inherited, const CallerContext& caller) {
+    std::vector<std::string> env = minimal_safe_env(inherited);
+    env.push_back("NOVA_AI=" + caller.ai_name);
+    env.push_back("NOVA_OWNER=" + caller.owner);
+    for (const char* k : {"NOVA_BUS_REDIS", "NOVA_BUS_USER", "NOVA_SPRINT_ADDR", "NOVA_CONFIG_DB", "TMPDIR"}) {
+        const std::string v = find_env_val(inherited, k);
+        if (!v.empty()) env.push_back(std::string(k) + "=" + v);
+    }
+    return env;
+}
+
+std::string resolve_nova_bin_dir(const BrokerDirectory& dir, const std::vector<std::string>& inherited) {
+    if (!dir.nova_bin_dir.empty()) return dir.nova_bin_dir;
+    std::string home = find_env_val(inherited, "HOME");
+    if (home.empty()) {
+        if (const char* h = std::getenv("HOME")) home = h;
+    }
+    if (!home.empty() && !has_ctrl_or_nul(home)) return home + "/.local/bin";
+    return "/usr/local/bin";
+}
+
+void split_ws_words(std::string_view s, std::vector<std::string>& out) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
+        if (i >= s.size()) break;
+        std::size_t j = i;
+        while (j < s.size() && s[j] != ' ' && s[j] != '\t') ++j;
+        out.emplace_back(s.substr(i, j - i));
+        i = j;
+    }
+}
+
+bool is_spoof_cli_flag(std::string_view arg) {
+    std::string low(arg);
+    for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return low == "--as" || low == "-as" || low.rfind("--as=", 0) == 0 || low.rfind("-as=", 0) == 0 ||
+           low == "--from" || low.rfind("--from=", 0) == 0 || low == "--caller" || low.rfind("--caller=", 0) == 0 ||
+           low == "--ai" || low.rfind("--ai=", 0) == 0;
 }
 
 }  // namespace
+
+CommandOutput HostProcessRunner::run(const CommandSpec& spec, int timeout_seconds, std::string_view stdin_data) {
+    CommandOutput out;
+    if (spec.program.empty()) {
+        out.spawn_error = "empty program path";
+        return out;
+    }
+    core::platform::Handle in_a, in_b, out_a, out_b, err_a, err_b;
+    if (const auto s = core::platform::local_pair(in_a, in_b); !s.ok()) { out.spawn_error = s.what; return out; }
+    if (const auto s = core::platform::local_pair(out_a, out_b); !s.ok()) { out.spawn_error = s.what; return out; }
+    if (const auto s = core::platform::local_pair(err_a, err_b); !s.ok()) { out.spawn_error = s.what; return out; }
+
+    core::platform::SpawnOptions opts;
+    opts.argv = spec.argv;
+    if (opts.argv.empty()) opts.argv.push_back(spec.program);
+    else opts.argv[0] = spec.program;
+    opts.inherit_environment = false;
+    opts.environment = spec.env;
+    opts.directory = spec.cwd;
+    opts.handles = {{0, in_b.get()}, {1, out_b.get()}, {2, err_b.get()}};
+
+    core::platform::Process proc;
+    const core::platform::Status sp = core::platform::Process::spawn(opts, proc);
+    in_b.reset();
+    out_b.reset();
+    err_b.reset();
+    if (!sp.ok()) {
+        out.spawn_error = sp.what;
+        return out;
+    }
+
+    if (!stdin_data.empty()) (void)core::platform::write_all(in_a, stdin_data.data(), stdin_data.size());
+    in_a.reset();
+
+    constexpr std::size_t kMaxCapture = 4u * 1024u * 1024u;
+    auto drain = [](const core::platform::Handle& h, std::string& dst) {
+        char buf[4096];
+        while (true) {
+            std::size_t got = 0;
+            const auto rs = core::platform::read_some(h, buf, sizeof buf, got);
+            if (!rs.ok() || got == 0) break;
+            if (dst.size() < kMaxCapture) {
+                dst.append(buf, std::min<std::size_t>(got, kMaxCapture - dst.size()));
+            }
+        }
+    };
+    std::thread t_out([&]() { drain(out_a, out.stdout_text); });
+    std::thread t_err([&]() { drain(err_a, out.stderr_text); });
+
+    const int eff_s = timeout_seconds <= 0 ? 120 : timeout_seconds;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(eff_s);
+    core::platform::ExitStatus es{};
+    bool ended = false;
+    while (true) {
+        const auto ps = proc.poll(ended, es);
+        if (!ps.ok() || ended) break;
+        if (std::chrono::steady_clock::now() >= deadline) {
+            out.timed_out = true;
+            (void)proc.kill_group();
+            (void)proc.wait(es);
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    t_out.join();
+    t_err.join();
+    out.exit_code = out.timed_out ? -1 : (es.signaled ? (128 + es.code) : es.code);
+    return out;
+}
 
 bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& what, const std::string& until,
                               const std::string& how_to_stop, std::string& out_id, std::string& why) {
     out_id.clear();
     why.clear();
-    if (ai_name.empty()) {
-        why = "empty caller ai";
-        return false;
-    }
-    if (what.empty() || what.size() > 200) {
-        why = "what must be 1 to 200 bytes";
-        return false;
-    }
-    if (!valid_until(until)) {
-        why = "until must match +<N>m/+<N>h or UTC YYYY-MM-DDTHH:MM:SSZ";
-        return false;
-    }
-    if (how_to_stop.size() > 400) {
-        why = "how_to_stop must be at most 400 bytes";
-        return false;
-    }
+    if (ai_name.empty()) { why = "empty caller ai"; return false; }
+    if (what.empty() || what.size() > 200) { why = "what must be 1 to 200 bytes"; return false; }
+    if (!valid_until(until)) { why = "until must match +<N>m/+<N>h or UTC YYYY-MM-DDTHH:MM:SSZ"; return false; }
+    if (how_to_stop.size() > 400) { why = "how_to_stop must be at most 400 bytes"; return false; }
     std::lock_guard<std::mutex> lock(mu_);
     out_id = "own-" + std::to_string(++next_id_);
     items_.push_back(OwnedWorkItem{out_id, ai_name, what, until, how_to_stop});
@@ -292,17 +343,11 @@ bool OwnedWorkLedger::declare(const std::string& ai_name, const std::string& wha
 
 bool OwnedWorkLedger::release(const std::string& ai_name, const std::string& id, std::string& why) {
     why.clear();
-    if (id.rfind("own-", 0) != 0) {
-        why = "id must match own-<n>";
-        return false;
-    }
+    if (id.rfind("own-", 0) != 0) { why = "id must match own-<n>"; return false; }
     std::lock_guard<std::mutex> lock(mu_);
     for (auto it = items_.begin(); it != items_.end(); ++it) {
         if (it->id == id) {
-            if (it->ai_name != ai_name) {
-                why = "REFUSED: work item " + id + " is owned by another AI";
-                return false;
-            }
+            if (it->ai_name != ai_name) { why = "REFUSED: work item " + id + " is owned by another AI"; return false; }
             items_.erase(it);
             return true;
         }
@@ -314,9 +359,7 @@ bool OwnedWorkLedger::release(const std::string& ai_name, const std::string& id,
 std::vector<OwnedWorkItem> OwnedWorkLedger::list(const std::string& ai_name) const {
     std::lock_guard<std::mutex> lock(mu_);
     std::vector<OwnedWorkItem> out;
-    for (const auto& item : items_) {
-        if (item.ai_name == ai_name) out.push_back(item);
-    }
+    for (const auto& item : items_) if (item.ai_name == ai_name) out.push_back(item);
     return out;
 }
 
@@ -340,19 +383,14 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
     static const std::set<std::string_view> allowed = {"action", "id", "what", "until", "how_to_stop"};
     static const std::set<std::string_view> spoof = {"ai", "owner", "as"};
     std::string why;
-    if (!check_unknown_keys(args, allowed, spoof, why)) {
-        return make_refusal("", "", "own", caller.access_domain(), {}, why);
-    }
+    if (!check_unknown_keys(args, allowed, spoof, why)) return make_refusal("", "", "own", caller.access_domain(), {}, why);
     std::string action;
-    if (!args.get_string("action", action)) {
-        return make_refusal("", "", "own", caller.access_domain(), {}, "nexus_own: action is required");
-    }
+    if (!args.get_string("action", action)) return make_refusal("", "", "own", caller.access_domain(), {}, "nexus_own: action is required");
     if (action == "declare") {
-        std::string what, until, how;
+        std::string what, until, how, id;
         args.get_string("what", what);
         args.get_string("until", until);
         args.get_string("how_to_stop", how);
-        std::string id;
         if (!ledger.declare(caller.ai_name, what, until, how, id, why)) {
             return make_refusal(action, "", "own.declare", caller.access_domain(), {}, "REFUSED: " + why);
         }
@@ -361,30 +399,19 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
     if (action == "release") {
         std::string id;
         args.get_string("id", id);
-        if (!ledger.release(caller.ai_name, id, why)) {
-            return make_refusal(action, id, "own.release", caller.access_domain(), {}, why);
-        }
+        if (!ledger.release(caller.ai_name, id, why)) return make_refusal(action, id, "own.release", caller.access_domain(), {}, why);
         return make_ok(action, id, "own.release", caller.access_domain(), {}, "Released " + id);
     }
     if (action == "list") {
         const auto items = ledger.list(caller.ai_name);
-        BrokerInfraResult ok;
-        ok.ok = true;
-        ok.action = action;
-        ok.capability = "own.list";
-        ok.domain = caller.access_domain();
-        if (items.empty()) {
-            ok.text = "In flight for " + caller.ai_name + ": (none)";
-        } else {
-            ok.text = "In flight for " + caller.ai_name + ":\n";
-            for (const auto& it : items) {
-                ok.text += "- " + it.id + ": " + it.what;
-                if (!it.until.empty()) ok.text += " (until " + it.until + ")";
-                if (!it.how_to_stop.empty()) ok.text += " [stop: " + it.how_to_stop + "]";
-                ok.text += "\n";
-            }
+        std::string txt = "In flight for " + caller.ai_name + (items.empty() ? ": (none)" : ":\n");
+        for (const auto& it : items) {
+            txt += "- " + it.id + ": " + it.what;
+            if (!it.until.empty()) txt += " (until " + it.until + ")";
+            if (!it.how_to_stop.empty()) txt += " [stop: " + it.how_to_stop + "]";
+            txt += "\n";
         }
-        return ok;
+        return make_ok(action, "", "own.list", caller.access_domain(), {}, std::move(txt));
     }
     return make_refusal(action, "", "own", caller.access_domain(), {}, "nexus_own: unknown action '" + action + "'");
 }
@@ -392,14 +419,11 @@ BrokerInfraResult handle_own(const CallerContext& caller, const JsonValue& args,
 BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
                              const BrokerDirectory& dir, ProcessRunner& runner, OwnedWorkLedger& ledger,
                              const std::vector<std::string>& inherited_env) {
-    static const std::set<std::string_view> allowed = {"action", "host", "command", "job", "timeoutSeconds", "path",
-                                                       "remote"};
+    static const std::set<std::string_view> allowed = {"action", "host", "command", "job", "timeoutSeconds", "path", "remote"};
     static const std::set<std::string_view> spoof = {"ai", "user", "login", "key", "identity", "identity_file",
-                                                       "ssh_auth_sock", "as", "from"};
+                                                     "ssh_auth_sock", "as", "from"};
     std::string why;
-    if (!check_unknown_keys(args, allowed, spoof, why)) {
-        return make_refusal("", "", "ssh", caller.access_domain(), {}, why);
-    }
+    if (!check_unknown_keys(args, allowed, spoof, why)) return make_refusal("", "", "ssh", caller.access_domain(), {}, why);
     std::string action, host, command, job, path, remote;
     if (!args.get_string("action", action) || !args.get_string("host", host)) {
         return make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: action and host are required");
@@ -418,16 +442,13 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     if (has_nul(host) || has_nul(command) || has_nul(job) || has_nul(path) || has_nul(remote)) {
         return make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: NUL byte rejected");
     }
-    if (!valid_ssh_name(host)) {
-        return make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: invalid fleet host name");
-    }
+    if (!valid_ssh_name(host)) return make_refusal(action, host, "ssh", caller.access_domain(), {}, "nexus_ssh: invalid fleet host name");
     if (action == "run") {
         if (command.empty()) return make_refusal(action, host, "ssh.run", caller.access_domain(), {}, "nexus_ssh: command required");
     } else if (action == "wait") {
         if (job.empty()) return make_refusal(action, host, "ssh.wait", caller.access_domain(), {}, "nexus_ssh: job required");
     } else if (action == "copy_to" || action == "copy_from") {
-        if (path.empty() || remote.empty() || remote.front() == '-' || has_path_part(path, ".git") ||
-            has_path_part(path, "..")) {
+        if (path.empty() || remote.empty() || remote.front() == '-' || has_path_part(path, ".git") || has_path_part(path, "..")) {
             return make_refusal(action, host, "ssh." + action, caller.access_domain(), {}, "nexus_ssh: valid local path and remote path required (outside .git)");
         }
     } else {
@@ -436,14 +457,10 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
 
     PolicyQuery pq{caller, "nexus_ssh", action, host, action == "copy_to" || action == "run", args};
     const PolicyDecision dec = policy.evaluate(pq);
-    if (!dec.allowed) {
-        return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, dec.reason);
-    }
+    if (!dec.allowed) return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, dec.reason);
 
     const auto it = dir.ssh_hosts.find(host);
-    if (it == dir.ssh_hosts.end()) {
-        return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "SSH REFUSED: host '" + host + "' not registered");
-    }
+    if (it == dir.ssh_hosts.end()) return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, "SSH REFUSED: host '" + host + "' not registered");
     const SshHostEntry& entry = it->second;
     const std::string login = entry.user_override.empty() ? caller.ai_name : entry.user_override;
     const std::string known_hosts = dir.known_hosts_path.empty() ? "/tmp/nexus-known-hosts" : dir.known_hosts_path;
@@ -455,24 +472,12 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     spec.argv.push_back(spec.program);
     if (is_scp) spec.argv.emplace_back("-q");
     const std::vector<std::pair<const char*, std::string>> opts = {
-        {"IdentitiesOnly=", "yes"},
-        {"IdentityAgent=", agent_sock},
-        {"BatchMode=", "yes"},
-        {"StrictHostKeyChecking=", "yes"},
-        {"UserKnownHostsFile=", known_hosts},
-        {"GlobalKnownHostsFile=", "/dev/null"},
-        {"UpdateHostKeys=", "no"},
-        {"ClearAllForwardings=", "yes"},
-        {"ForwardAgent=", "no"},
-        {"ForwardX11=", "no"},
-        {"PermitLocalCommand=", "no"},
-        {"ControlMaster=", "no"},
-        {"ControlPath=", "none"},
-        {"KexAlgorithms=", kPqSshKex},
-        {"Ciphers=", kPqSshCiphers},
-        {"HostKeyAlgorithms=", kPqSshHostKeys},
-        {"PubkeyAcceptedAlgorithms=", kPqSshHostKeys},
-        {"User=", login},
+        {"IdentitiesOnly=", "yes"}, {"IdentityAgent=", agent_sock}, {"BatchMode=", "yes"},
+        {"StrictHostKeyChecking=", "yes"}, {"UserKnownHostsFile=", known_hosts}, {"GlobalKnownHostsFile=", "/dev/null"},
+        {"UpdateHostKeys=", "no"}, {"ClearAllForwardings=", "yes"}, {"ForwardAgent=", "no"},
+        {"ForwardX11=", "no"}, {"PermitLocalCommand=", "no"}, {"ControlMaster=", "no"},
+        {"ControlPath=", "none"}, {"KexAlgorithms=", kPqSshKex}, {"Ciphers=", kPqSshCiphers},
+        {"HostKeyAlgorithms=", kPqSshHostKeys}, {"PubkeyAcceptedAlgorithms=", kPqSshHostKeys}, {"User=", login},
     };
     spec.argv.emplace_back("-F");
     spec.argv.emplace_back("/dev/null");
@@ -486,29 +491,17 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
     }
     spec.argv.emplace_back("--");
     const std::string dest = entry.address.empty() ? entry.host : entry.address;
-    if (action == "run") {
-        spec.argv.push_back(dest);
-        spec.argv.push_back(command);
-    } else if (action == "wait") {
-        spec.argv.push_back(dest);
-        spec.argv.push_back("nexus-ssh-wait --job " + job);
-    } else if (action == "copy_to") {
-        spec.argv.push_back(path);
-        spec.argv.push_back(dest + ":" + remote);
-    } else {
-        spec.argv.push_back(dest + ":" + remote);
-        spec.argv.push_back(path);
-    }
+    if (action == "run") { spec.argv.push_back(dest); spec.argv.push_back(command); }
+    else if (action == "wait") { spec.argv.push_back(dest); spec.argv.push_back("nexus-ssh-wait --job " + job); }
+    else if (action == "copy_to") { spec.argv.push_back(path); spec.argv.push_back(dest + ":" + remote); }
+    else { spec.argv.push_back(dest + ":" + remote); spec.argv.push_back(path); }
 
-    if (!verify_pq_ssh_argv(spec.argv, why)) {
-        return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, why);
-    }
+    if (!verify_pq_ssh_argv(spec.argv, why)) return make_refusal(action, host, dec.capability, dec.domain, dec.key_names, why);
     spec.env = clean_ssh_env(inherited_env, agent_sock, dec.key_names);
 
     const CommandOutput out = runner.run(spec, static_cast<int>(timeout_s), {});
     if (!out.spawn_error.empty()) {
-        return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, dec.capability, host, action,
-                                 dec.domain, dec.key_names};
+        return BrokerInfraResult{false, false, "SSH ERROR: " + out.spawn_error, dec.capability, host, action, dec.domain, dec.key_names};
     }
 
     std::string body = out.stdout_text;
@@ -530,26 +523,18 @@ BrokerInfraResult handle_ssh(const CallerContext& caller, const JsonValue& args,
             }
         }
     } else if (action == "wait" && !out.timed_out && out.exit_code == 0) {
-        std::string linked_own;
-        if (ledger.take_ssh_job_own_id(caller.ai_name, host, job, linked_own)) {
-            std::string rel_err;
-            if (ledger.release(caller.ai_name, linked_own, rel_err)) {
-                if (!body.empty() && body.back() != '\n') body.push_back('\n');
-                body += "[nexus_own released: " + linked_own + "]";
-            }
+        std::string linked_own, rel_err;
+        if (ledger.take_ssh_job_own_id(caller.ai_name, host, job, linked_own) &&
+            ledger.release(caller.ai_name, linked_own, rel_err)) {
+            if (!body.empty() && body.back() != '\n') body.push_back('\n');
+            body += "[nexus_own released: " + linked_own + "]";
         }
     }
 
-    BrokerInfraResult res;
-    res.ok = !out.timed_out && out.exit_code == 0;
-    res.action = action;
-    res.target = host;
-    res.capability = dec.capability;
-    res.domain = dec.domain;
-    res.key_names = dec.key_names;
-    res.text = body + (body.empty() || body.back() == '\n' ? "" : "\n") +
-               "Exit " + std::to_string(out.exit_code) + (out.timed_out ? " (timed out)" : "");
-    return res;
+    std::string text = body + (body.empty() || body.back() == '\n' ? "" : "\n") +
+                       "Exit " + std::to_string(out.exit_code) + (out.timed_out ? " (timed out)" : "");
+    return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false, std::move(text), dec.capability, host, action,
+                             dec.domain, dec.key_names};
 }
 
 BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
@@ -558,9 +543,7 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
     static const std::set<std::string_view> allowed = {"args", "timeoutSeconds"};
     static const std::set<std::string_view> spoof = {"ai", "token", "gh_token", "github_token", "as", "credential"};
     std::string why;
-    if (!check_unknown_keys(args, allowed, spoof, why)) {
-        return make_refusal("", "", "github", caller.access_domain(), {}, why);
-    }
+    if (!check_unknown_keys(args, allowed, spoof, why)) return make_refusal("", "", "github", caller.access_domain(), {}, why);
     const JsonValue* arr = args.find("args");
     if (arr == nullptr || !arr->is_array() || arr->array_val.empty()) {
         return make_refusal("", "", "github", caller.access_domain(), {}, "nexus_github: non-empty args array required");
@@ -588,13 +571,11 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
 
     PolicyQuery pq{caller, "nexus_github", gh_args[0], repo, writes, args};
     const PolicyDecision dec = policy.evaluate(pq);
-    if (!dec.allowed) {
-        return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, dec.reason);
-    }
+    if (!dec.allowed) return make_refusal(gh_args[0], repo, dec.capability, dec.domain, dec.key_names, dec.reason);
 
     CommandSpec spec;
     spec.program = "/usr/bin/gh";
-    spec.argv.push_back("gh");
+    spec.argv.emplace_back("gh");
     spec.argv.insert(spec.argv.end(), gh_args.begin(), gh_args.end());
     spec.env = clean_gh_env(inherited_env, dir);
 
@@ -608,15 +589,9 @@ BrokerInfraResult handle_github(const CallerContext& caller, const JsonValue& ar
         if (!text.empty() && text.back() != '\n') text.push_back('\n');
         text += out.stderr_text;
     }
-    BrokerInfraResult res;
-    res.ok = !out.timed_out && out.exit_code == 0;
-    res.action = gh_args[0];
-    res.target = repo;
-    res.capability = dec.capability;
-    res.domain = dec.domain;
-    res.key_names = dec.key_names;
-    res.text = text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text;
-    return res;
+    return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false,
+                             text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
+                             dec.capability, repo, gh_args[0], dec.domain, dec.key_names};
 }
 
 BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& args, const PolicyEvaluator& policy,
@@ -625,15 +600,11 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
                                  VaultSecretStore* vault_store, SecretRedactor* redactor) {
     static const std::set<std::string_view> allowed = {"action", "name", "seat", "publicKey", "names", "only",
                                                        "command", "cwd", "timeoutSeconds"};
-    static const std::set<std::string_view> spoof = {"ai", "account", "owner", "session_id", "is_admin", "admin"};
+    static const std::set<std::string_view> spoof = {"ai", "account", "owner", "session_id", "is_admin", "admin", "as"};
     std::string why;
-    if (!check_unknown_keys(args, allowed, spoof, why)) {
-        return make_refusal("", "", "secrets", caller.access_domain(), {}, why);
-    }
+    if (!check_unknown_keys(args, allowed, spoof, why)) return make_refusal("", "", "secrets", caller.access_domain(), {}, why);
     std::string action;
-    if (!args.get_string("action", action)) {
-        return make_refusal("", "", "secrets", caller.access_domain(), {}, "nexus_secrets: action required");
-    }
+    if (!args.get_string("action", action)) return make_refusal("", "", "secrets", caller.access_domain(), {}, "nexus_secrets: action required");
     if (action != "names" && action != "init" && action != "seat add" && action != "seat list" &&
         action != "seat remove" && action != "set" && action != "grant" && action != "exec") {
         return make_refusal(action, "", "secrets." + action, caller.access_domain(), {}, "nexus_secrets: unsupported action '" + action + "'");
@@ -641,11 +612,9 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
 
     std::string target;
     args.get_string("name", target);
-    PolicyQuery pq{caller, "nexus_secrets", action, target, action == "exec", args};
+    PolicyQuery pq{caller, "nexus_secrets", action, target, action != "names" && action != "seat list", args};
     const PolicyDecision dec = policy.evaluate(pq);
-    if (!dec.allowed) {
-        return make_refusal(action, target, dec.capability, dec.domain, dec.key_names, dec.reason);
-    }
+    if (!dec.allowed) return make_refusal(action, target, dec.capability, dec.domain, dec.key_names, dec.reason);
 
     if (action == "names") {
         return make_ok(action, "", dec.capability, dec.domain, {},
@@ -665,16 +634,15 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
             argv.push_back(item.string_val);
         }
         std::vector<std::string> only;
-        if (const JsonValue* ov = args.find("only")) {
-            if (!ov->is_array()) {
-                return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: only must be array of secret names");
+        const JsonValue* ov = args.find("only");
+        if (ov == nullptr || !ov->is_array() || ov->array_val.empty()) {
+            return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: non-empty only array of secret names required");
+        }
+        for (const auto& s : ov->array_val) {
+            if (!s.is_string() || !valid_secret_name(s.string_val)) {
+                return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: invalid secret name in only");
             }
-            for (const auto& s : ov->array_val) {
-                if (!s.is_string() || s.string_val.empty()) {
-                    return make_refusal(action, target, dec.capability, dec.domain, {}, "nexus_secrets exec: invalid secret name in only");
-                }
-                only.push_back(s.string_val);
-            }
+            only.push_back(s.string_val);
         }
         int timeout_s = 120;
         if (const JsonValue* tv = args.find("timeoutSeconds")) {
@@ -683,17 +651,33 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
             }
             timeout_s = static_cast<int>(tv->int_val);
         }
+
+        std::string raw_cwd, resolved_cwd;
+        args.get_string("cwd", raw_cwd);
+        if (!validate_secrets_exec_target(argv[0], raw_cwd, dir.allowed_workspace_roots, resolved_cwd, why)) {
+            return make_refusal(action, target, dec.capability, dec.domain, {}, why);
+        }
+
         CommandSpec spec;
         spec.program = argv[0];
         spec.argv = std::move(argv);
-        args.get_string("cwd", spec.cwd);
-        for (const std::string& e : inherited_env) {
-            const std::string k = env_key_name(e);
-            if (!k.empty()) spec.env.push_back(e);
+        spec.cwd = std::move(resolved_cwd);
+        // F9: Scrub inherited broker environment down to safe minimal PATH/HOME/LANG + ONLY secrets named in `only`.
+        spec.env = minimal_safe_env(inherited_env);
+        spec.env.push_back("NEXUS_SECRETS_ONLY=" + join_strings(only, ","));
+        for (const std::string& sec_name : only) {
+            const auto it = dir.raw_secrets_for_tests.find(sec_name);
+            if (it != dir.raw_secrets_for_tests.end() && !has_nul(it->second)) {
+                if (redactor != nullptr) redactor->register_secret(it->second);
+                spec.env.push_back(sec_name + "=" + it->second);
+            }
         }
-        if (!only.empty()) spec.env.push_back("NEXUS_SECRETS_ONLY=" + join_strings(only, ","));
 
         const CommandOutput out = runner.run(spec, timeout_s, {});
+        if (!out.spawn_error.empty()) {
+            return BrokerInfraResult{false, false, "SECRETS EXEC ERROR: " + out.spawn_error, dec.capability, target,
+                                     action, dec.domain, only};
+        }
         std::string body = out.stdout_text;
         if (!out.stderr_text.empty()) {
             if (!body.empty() && body.back() != '\n') body.push_back('\n');
@@ -714,11 +698,8 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
         }
         const std::string& acct = caller.bound_account();
         const std::string vault_path = "vault/" + caller.ai_name + "/" + acct;
-        VaultPromptRequest req{caller.ai_name, acct, caller.session_id, target, vault_path};
-        VaultPromptAnswer ans = vault_prompt->prompt_secret(req);
-        if (!ans.secret_value.empty() && redactor != nullptr) {
-            redactor->register_secret(ans.secret_value);
-        }
+        VaultPromptAnswer ans = vault_prompt->prompt_secret({caller.ai_name, acct, caller.session_id, target, vault_path});
+        if (!ans.secret_value.empty() && redactor != nullptr) redactor->register_secret(ans.secret_value);
         switch (ans.outcome) {
             case VaultPromptOutcome::Cancelled:
                 wipe_secret(ans.secret_value);
@@ -750,38 +731,68 @@ BrokerInfraResult handle_secrets(const CallerContext& caller, const JsonValue& a
         return make_refusal(action, target, dec.capability, dec.domain, {}, "refused: unexpected prompt outcome");
     }
 
-    return make_ok(action, target, dec.capability, dec.domain, {}, "nexus_secrets " + action + ": ok");
+    // F12 + Spot #5: Bridge management actions (`init`, `seat add`, `seat list`, `seat remove`, `grant`) to nova-secrets
+    // only when HostNovaBridge is configured with a binary directory; otherwise fail CLOSED.
+    if (!dir.enable_host_nova_bridge || dir.nova_bin_dir.empty()) {
+        return make_refusal(action, target, dec.capability, dec.domain, {},
+                            "refused: vault management host unavailable for '" + action + "'");
+    }
+    CommandSpec spec;
+    spec.program = dir.nova_bin_dir + "/nova-secrets";
+    spec.argv.push_back(spec.program);
+    split_ws_words(action, spec.argv);
+    std::string seat, pubkey;
+    args.get_string("seat", seat);
+    args.get_string("publicKey", pubkey);
+    if (!seat.empty()) {
+        if (has_ctrl_or_nul(seat) || is_spoof_cli_flag(seat)) {
+            return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid seat");
+        }
+        spec.argv.push_back(seat);
+    }
+    if (!pubkey.empty()) {
+        if (has_ctrl_or_nul(pubkey)) return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid publicKey");
+        spec.argv.push_back(pubkey);
+    }
+    if (const JsonValue* nv = args.find("names"); nv && nv->is_array()) {
+        for (const auto& n : nv->array_val) {
+            if (!n.is_string() || !valid_secret_name(n.string_val)) {
+                return make_refusal(action, seat, dec.capability, dec.domain, {}, "nexus_secrets: invalid secret name in names");
+            }
+            spec.argv.push_back(n.string_val);
+        }
+    }
+    spec.env = clean_nova_bridge_env(inherited_env, caller);
+    const CommandOutput out = runner.run(spec, 60, {});
+    if (!out.spawn_error.empty()) {
+        return BrokerInfraResult{false, false, "SECRETS BRIDGE ERROR: " + out.spawn_error, dec.capability, target, action, dec.domain, {}};
+    }
+    std::string txt = out.stdout_text + (out.stderr_text.empty() ? "" : ("\n" + out.stderr_text));
+    return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false,
+                             txt.empty() ? ("Exit " + std::to_string(out.exit_code)) : txt,
+                             dec.capability, target, action, dec.domain, {}};
 }
 
 BrokerInfraResult handle_session_open(const CallerContext& caller, const JsonValue& args,
                                       const PolicyEvaluator& policy, SessionManagerHost* session_host) {
     static const std::set<std::string_view> allowed = {"name", "brief"};
     static const std::set<std::string_view> spoof = {
-        "ai", "account", "owner", "session_id", "is_admin", "admin", "is_child", "focus_steal",
-        "auto_close_on_turn_end",
+        "ai", "account", "owner", "session_id", "is_admin", "admin", "is_child", "focus_steal", "auto_close_on_turn_end",
     };
     std::string why;
-    if (!check_unknown_keys(args, allowed, spoof, why)) {
-        return make_refusal("open", "", "session.open", caller.access_domain(), {}, why);
-    }
-    std::string name;
+    if (!check_unknown_keys(args, allowed, spoof, why)) return make_refusal("open", "", "session.open", caller.access_domain(), {}, why);
+    std::string name, brief;
     if (!args.get_string("name", name) || !valid_session_name(name, why)) {
-        return make_refusal("open", name, "session.open", caller.access_domain(), {},
-                            why.empty() ? "refused: name string is required" : why);
+        return make_refusal("open", name, "session.open", caller.access_domain(), {}, why.empty() ? "refused: name string is required" : why);
     }
-    std::string brief;
     if (!args.get_string("brief", brief) || !valid_session_brief(brief, why)) {
-        return make_refusal("open", name, "session.open", caller.access_domain(), {},
-                            why.empty() ? "refused: brief string is required" : why);
+        return make_refusal("open", name, "session.open", caller.access_domain(), {}, why.empty() ? "refused: brief string is required" : why);
     }
     PolicyQuery pq{caller, "nexus_session_open", "open", name, true, args};
     const PolicyDecision dec = policy.evaluate(pq);
-    if (!dec.allowed) {
-        return make_refusal("open", name, dec.capability, dec.domain, dec.key_names, dec.reason);
-    }
-    if (session_host == nullptr) {
-        return make_refusal("open", name, dec.capability, dec.domain, {}, "refused: session manager host unavailable");
-    }
+    if (!dec.allowed) return make_refusal("open", name, dec.capability, dec.domain, dec.key_names, dec.reason);
+    if (session_host == nullptr) return make_refusal("open", name, dec.capability, dec.domain, {}, "refused: session manager host unavailable");
+
     SessionOpenRequest req;
     req.ai = caller.ai_name;
     req.account = caller.bound_account();
@@ -791,12 +802,248 @@ BrokerInfraResult handle_session_open(const CallerContext& caller, const JsonVal
     req.focus_steal = false;
     req.auto_close_on_turn_end = false;
     const SessionOpenResult res = session_host->open_secondary_session(req);
-    if (!res.ok || res.session_id.empty() || has_nul(res.session_id)) {
-        return make_refusal("open", name, dec.capability, dec.domain, {},
-                            "refused: " + (res.error.empty() ? "failed to open secondary session" : res.error));
+    if (!res.ok) {
+        return BrokerInfraResult{false, res.refused, "refused: " + (res.error.empty() ? "session open failed" : res.error),
+                                 dec.capability, name, "open", dec.domain, {}};
     }
-    return BrokerInfraResult{true, false, "opened session " + res.session_id + " (" + name + ")", dec.capability,
-                             res.session_id, "open", dec.domain, {}};
+    return make_ok("open", res.session_id, dec.capability, dec.domain, {},
+                   "Opened secondary session '" + name + "' (" + res.session_id + ") for " + caller.ai_name);
+}
+
+BrokerInfraResult handle_nova_bridge(const CallerContext& caller, std::string_view tool_name, const JsonValue& args,
+                                     const PolicyEvaluator& policy, const BrokerDirectory& dir, ProcessRunner& runner,
+                                     const std::vector<std::string>& inherited_env) {
+    static const std::set<std::string_view> allowed = {
+        "action", "args", "to", "subject", "body", "re", "id", "tool", "name", "full",
+        "query", "text", "waitSeconds", "timeoutSeconds",
+    };
+    static const std::set<std::string_view> spoof = {
+        "as", "from", "ai", "ai_name", "caller", "caller_ai", "account", "owner", "is_admin", "admin", "session_id",
+    };
+    std::string why;
+    if (!check_unknown_keys(args, allowed, spoof, why)) {
+        return make_refusal("", "", "bridge." + std::string(tool_name), caller.access_domain(), {}, why);
+    }
+
+    std::string action;
+    args.get_string("action", action);
+    if (tool_name == "nexus_bus_send") action = "send";
+    else if (tool_name == "nexus_bus_status" && action.empty()) action = "who";
+
+    std::vector<std::string> extra_args;
+    if (const JsonValue* av = args.find("args")) {
+        if (!av->is_array()) {
+            return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                std::string(tool_name) + ": args must be an array of strings");
+        }
+        for (const auto& item : av->array_val) {
+            if (!item.is_string() || has_nul(item.string_val)) {
+                return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                    std::string(tool_name) + ": every arg must be a valid string without NUL");
+            }
+            if (is_spoof_cli_flag(item.string_val)) {
+                return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                    "SEC REFUSED: caller identity flags (--as/--from/--ai) are server-pinned");
+            }
+            extra_args.push_back(item.string_val);
+        }
+    }
+    if (!action.empty() && (has_ctrl_or_nul(action) || is_spoof_cli_flag(action))) {
+        return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
+                            "SEC REFUSED: invalid or spoofed action");
+    }
+
+    int timeout_s = 120;
+    if (const JsonValue* tv = args.find("timeoutSeconds")) {
+        if (!tv->is_int() || tv->int_val < 1 || tv->int_val > 3600) {
+            return make_refusal(action, "", "bridge." + std::string(tool_name), caller.access_domain(), {},
+                                "timeoutSeconds must be 1..3600");
+        }
+        timeout_s = static_cast<int>(tv->int_val);
+    }
+
+    std::string bin_name;
+    std::vector<std::string> cli_argv;
+    bool writes = false;
+
+    if (tool_name == "nexus_tools") {
+        PolicyQuery pq{caller, "nexus_tools", action.empty() ? "help" : action, "nova-tools", false, args};
+        const PolicyDecision dec = policy.evaluate(pq);
+        if (!dec.allowed) return make_refusal(action, "nova-tools", dec.capability, dec.domain, {}, dec.reason);
+        return make_ok(action.empty() ? "help" : action, "nova-tools", dec.capability, dec.domain, {},
+                       "HostNovaBridge active: nova-bus, nova-cairn, nova-config, nova-fleet, nova-go-cache-clean, "
+                       "nova-reserve, nova-roadmap, nova-sandbox, nova-secrets, nova-sprint (server-pinned --as " +
+                       caller.ai_name + ")");
+    } else if (tool_name == "nexus_bus_send") {
+        bin_name = "nova-bus";
+        writes = true;
+        std::vector<std::string> recipients;
+        if (const JsonValue* tv = args.find("to")) {
+            if (tv->is_string() && !tv->string_val.empty()) recipients.push_back(tv->string_val);
+            else if (tv->is_array()) {
+                for (const auto& r : tv->array_val) if (r.is_string() && !r.string_val.empty()) recipients.push_back(r.string_val);
+            }
+        }
+        std::string subject, body, re_id;
+        args.get_string("subject", subject);
+        args.get_string("body", body);
+        args.get_string("re", re_id);
+        if (recipients.empty() || subject.empty() || body.empty() || has_ctrl_or_nul(subject) || has_nul(body)) {
+            return make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
+                                "nexus_bus_send requires valid to, subject, and body");
+        }
+        cli_argv = {"send", "--as", caller.ai_name};
+        for (const auto& r : recipients) {
+            if (has_ctrl_or_nul(r) || is_spoof_cli_flag(r)) {
+                return make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
+                                    "nexus_bus_send: invalid recipient");
+            }
+            cli_argv.emplace_back("--to");
+            cli_argv.push_back(r);
+        }
+        if (!re_id.empty()) {
+            if (has_ctrl_or_nul(re_id) || is_spoof_cli_flag(re_id)) {
+                return make_refusal("send", "nova-bus", "bridge.nexus_bus_send", caller.access_domain(), {},
+                                    "nexus_bus_send: invalid re id");
+            }
+            cli_argv.emplace_back("--re");
+            cli_argv.push_back(re_id);
+        }
+        cli_argv.push_back(subject);
+        cli_argv.push_back(body);
+    } else if (tool_name == "nexus_bus_status") {
+        bin_name = "nova-bus";
+        if (action == "hook") {
+            return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {},
+                                "SEC REFUSED: nova-bus hook is managed by nexus server, never an AI call");
+        }
+        split_ws_words(action, cli_argv);
+        if (cli_argv.empty() || (cli_argv[0] != "who" && cli_argv[0] != "pending" && cli_argv[0] != "show")) {
+            return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {},
+                                "nexus_bus_status: action must be who, pending, or show");
+        }
+        if (cli_argv[0] == "pending") {
+            cli_argv.emplace_back("--as");
+            cli_argv.push_back(caller.ai_name);
+        }
+        std::string msg_id;
+        if (args.get_string("id", msg_id) && !msg_id.empty()) {
+            if (has_ctrl_or_nul(msg_id) || is_spoof_cli_flag(msg_id)) {
+                return make_refusal(action, bin_name, "bridge.nexus_bus_status", caller.access_domain(), {}, "invalid id");
+            }
+            cli_argv.push_back(msg_id);
+        }
+        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+    } else if (tool_name == "nexus_sprint") {
+        bin_name = "nova-sprint";
+        if (action.empty() && !extra_args.empty()) {
+            action = extra_args.front();
+            extra_args.erase(extra_args.begin());
+        }
+        if (action.empty()) action = "help";
+        split_ws_words(action, cli_argv);
+        if (!cli_argv.empty() && (cli_argv[0] == "run" || cli_argv[0] == "worker" || cli_argv[0] == "dash")) {
+            return make_refusal(action, bin_name, "bridge.nexus_sprint", caller.access_domain(), {},
+                                "SEC REFUSED: nova-sprint " + cli_argv[0] + " is a server service, never an AI call");
+        }
+        writes = (action != "help" && action != "version" && action != "show" && action != "queue" && action != "read");
+        if (action != "help" && action != "version") {
+            cli_argv.emplace_back("--as");
+            cli_argv.push_back(caller.ai_name);
+        }
+        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+    } else if (tool_name == "nexus_cairn") {
+        bin_name = "nova-cairn";
+        if (action.empty() && !extra_args.empty()) {
+            action = extra_args.front();
+            extra_args.erase(extra_args.begin());
+        }
+        if (action == "check" || action == "search" || action == "stats" || action == "verify") {
+            cli_argv = {"memory", action};
+        } else if (action == "document-search") {
+            cli_argv = {"memory", "search"};
+        } else {
+            split_ws_words(action.empty() ? "index" : action, cli_argv);
+        }
+        writes = (action == "open" || action == "append");
+        cli_argv.emplace_back("--as");
+        cli_argv.push_back(caller.ai_name);
+        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+    } else if (tool_name == "nexus_registry" || tool_name == "nexus_config") {
+        bin_name = "nova-config";
+        if (!action.empty()) split_ws_words(action, cli_argv);
+        else if (tool_name == "nexus_config") cli_argv = {"friend", "watch"};
+        cli_argv.emplace_back("--as");
+        cli_argv.push_back(caller.ai_name);
+        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        for (const auto& tok : cli_argv) {
+            if (tok == "add" || tok == "set" || tok == "remove") writes = true;
+        }
+    } else if (tool_name == "nexus_fleet") {
+        bin_name = "nova-fleet";
+        split_ws_words(action.empty() ? "help" : action, cli_argv);
+        cli_argv.emplace_back("--as");
+        cli_argv.push_back(caller.ai_name);
+        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        writes = (action != "help" && action != "plays" && action != "show" && action != "check" && action != "health");
+    } else if (tool_name == "nexus_reserve") {
+        bin_name = "nova-reserve";
+        split_ws_words(action.empty() ? "status" : action, cli_argv);
+        cli_argv.emplace_back("--as");
+        cli_argv.push_back(caller.ai_name);
+        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        writes = (action == "set" || action == "run");
+    } else if (tool_name == "nexus_sandbox") {
+        bin_name = "nova-sandbox";
+        split_ws_words(action.empty() ? "check" : action, cli_argv);
+        cli_argv.emplace_back("--as");
+        cli_argv.push_back(caller.ai_name);
+        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        writes = (action == "run");
+    } else if (tool_name == "nexus_roadmap") {
+        bin_name = "nova-roadmap";
+        split_ws_words(action.empty() ? "check" : action, cli_argv);
+        cli_argv.emplace_back("--as");
+        cli_argv.push_back(caller.ai_name);
+        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        writes = (action == "render");
+    } else if (tool_name == "nexus_go_cache_clean") {
+        bin_name = "nova-go-cache-clean";
+        if (action == "dry-run") cli_argv.emplace_back("--dry-run");
+        else if (!action.empty() && action != "clean") split_ws_words(action, cli_argv);
+        cli_argv.emplace_back("--as");
+        cli_argv.push_back(caller.ai_name);
+        cli_argv.insert(cli_argv.end(), extra_args.begin(), extra_args.end());
+        writes = (action != "dry-run");
+    } else {
+        return make_refusal(action, "", "bridge.unknown", caller.access_domain(), {},
+                            "POLICY REFUSED: unknown bridged tool '" + std::string(tool_name) + "'");
+    }
+
+    PolicyQuery pq{caller, std::string(tool_name), action, bin_name, writes, args};
+    const PolicyDecision dec = policy.evaluate(pq);
+    if (!dec.allowed) return make_refusal(action, bin_name, dec.capability, dec.domain, dec.key_names, dec.reason);
+
+    const std::string bin_dir = resolve_nova_bin_dir(dir, inherited_env);
+    CommandSpec spec;
+    spec.program = bin_dir + "/" + bin_name;
+    spec.argv.push_back(spec.program);
+    spec.argv.insert(spec.argv.end(), cli_argv.begin(), cli_argv.end());
+    spec.env = clean_nova_bridge_env(inherited_env, caller);
+
+    const CommandOutput out = runner.run(spec, timeout_s, {});
+    if (!out.spawn_error.empty()) {
+        return BrokerInfraResult{false, false, "NOVA BRIDGE ERROR (" + bin_name + "): " + out.spawn_error,
+                                 dec.capability, bin_name, action, dec.domain, dec.key_names};
+    }
+    std::string text = out.stdout_text;
+    if (!out.stderr_text.empty()) {
+        if (!text.empty() && text.back() != '\n') text.push_back('\n');
+        text += out.stderr_text;
+    }
+    return BrokerInfraResult{!out.timed_out && out.exit_code == 0, false,
+                             text.empty() ? ("Exit " + std::to_string(out.exit_code)) : text,
+                             dec.capability, bin_name, action, dec.domain, dec.key_names};
 }
 
 }  // namespace nexus::app::broker
