@@ -145,13 +145,14 @@ struct FakeLink final : LinkPort {
     std::vector<sync::Action> sent;
 
     std::string vaultAction, vaultName;
-    sync::SecretValue vaultReply;
+    sync::SecretValue vaultReply, vaultSubmitted;
     bool vaultReady = false;
     bool startVault(sync::SessionId, const std::string& ai, const std::string& slot, const std::string& action,
-                    const std::string& name, sync::SecretValue) override {
+                    const std::string& name, sync::SecretValue value) override {
         if (ai != "fixture" || slot != "slot") return false;
         vaultAction = action;
         vaultName = name;
+        vaultSubmitted = std::move(value);
         vaultReply = sync::SecretValue(action == "names" ? "EXAMPLE" : "synthetic-popup-value");
         vaultReady = true;
         return true;
@@ -1230,6 +1231,18 @@ void storedVault(Window& w) {
     w.frames(2);
     CHECK(w.view.secretShown == 0 && w.host.secrets.typed().empty());
     CHECK(w.link.sent.size() == sent);
+    bound = true;
+    for (const auto name : {"MINIMAX_API_KEY", "API_KEY", "PASSPHRASE"}) {
+        CHECK(w.host.secrets.openVault("set", name));
+        w.frames(3);
+        w.paste("  disposable-value  ");
+        w.frame();
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frames(3);
+        CHECK(w.link.vaultName == name && w.link.vaultAction == "set");
+        CHECK(w.link.vaultSubmitted.bytes() ==
+              (std::string_view(name) == "PASSPHRASE" ? "  disposable-value  " : "disposable-value"));
+    }
     w.host.secrets.activeVault = {};
 }
 
