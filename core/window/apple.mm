@@ -56,8 +56,7 @@ std::uint32_t map_ns_modifiers(NSEventModifierFlags flags) noexcept {
 #endif
 
 class AppleHost final : public BackendHost {
-public:
-    BackendKind kind() const noexcept override {
+public: BackendKind kind() const noexcept override {
 #if TARGET_OS_IPHONE
         return BackendKind::apple_uikit;
 #else
@@ -114,67 +113,75 @@ public:
 
     Status upload_surface(std::unique_ptr<SurfaceBacking>& backing, const SurfaceDesc& desc,
                           const std::uint8_t* rgba_pixels, platform::Handle native_handle) override {
+        std::uint32_t row_bytes = 0; std::size_t need = 0;
+        if (Status vs = validate_surface_upload(desc, rgba_pixels != nullptr, row_bytes, need); !vs.ok()) return vs;
         auto* b = static_cast<AppleBacking*>(backing.get());
         if (!b) { auto c = std::make_unique<AppleBacking>(); b = c.get(); backing = std::move(c); }
         const bool use_io = desc.kind == interface::SurfaceKind::iosurface;
         const bool recreate = b->width_px != desc.width_px || b->height_px != desc.height_px || b->kind != desc.kind;
-        b->handle = std::move(native_handle);
         @autoreleasepool {
             if (use_io) {
-                if (recreate || !b->io_surface) {
-                    b->release_resources();
-                    NSDictionary* props = @{
-                        (__bridge NSString*)kIOSurfaceWidth : @(desc.width_px), (__bridge NSString*)kIOSurfaceHeight : @(desc.height_px),
-                        (__bridge NSString*)kIOSurfaceBytesPerElement : @4, (__bridge NSString*)kIOSurfaceBytesPerRow : @(desc.width_px * 4u),
-                        (__bridge NSString*)kIOSurfacePixelFormat : @(kPixelBgra32),
-                    };
-                    b->io_surface = IOSurfaceCreate((__bridge CFDictionaryRef)props);
-                    if (!b->io_surface) return Status{Code::os, 0, "IOSurfaceCreate failed"};
-                    b->width_px = desc.width_px; b->height_px = desc.height_px;
-                    b->stride = static_cast<std::uint32_t>(IOSurfaceGetBytesPerRow(b->io_surface)); b->kind = desc.kind;
+                IOSurfaceRef target = (!recreate && b->io_surface) ? b->io_surface : nullptr;
+                const bool fresh = (target == nullptr);
+                if (fresh) {
+                    NSDictionary* props = @{(__bridge NSString*)kIOSurfaceWidth : @(desc.width_px), (__bridge NSString*)kIOSurfaceHeight : @(desc.height_px),
+                        (__bridge NSString*)kIOSurfaceBytesPerElement : @4, (__bridge NSString*)kIOSurfaceBytesPerRow : @(row_bytes), (__bridge NSString*)kIOSurfacePixelFormat : @(kPixelBgra32)};
+                    target = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+                    if (!target) return Status{Code::os, 0, "IOSurfaceCreate failed"};
                 }
+                const auto dst_stride = static_cast<std::uint32_t>(IOSurfaceGetBytesPerRow(target));
                 if (rgba_pixels) {
-                    if (IOSurfaceLock(b->io_surface, 0, nullptr) != KERN_SUCCESS) return Status{Code::os, 0, "IOSurfaceLock write failed"};
-                    auto* dst = static_cast<std::uint8_t*>(IOSurfaceGetBaseAddress(b->io_surface));
-                    if (dst) {
-                        if (desc.format == PixelFormat::bgra8) copy_rows_rgba(rgba_pixels, desc.stride, dst, b->stride, desc.width_px, desc.height_px);
-                        else swizzle_rgba_bgra(rgba_pixels, desc.stride, dst, b->stride, desc.width_px, desc.height_px);
+                    const std::size_t min_alloc = static_cast<std::size_t>(desc.height_px - 1u) * dst_stride + row_bytes;
+                    if (dst_stride < row_bytes || IOSurfaceGetAllocSize(target) < min_alloc || IOSurfaceLock(target, 0, nullptr) != KERN_SUCCESS) {
+                        if (fresh) CFRelease(target);
+                        return Status{Code::os, 0, "IOSurfaceLock or bounds check failed"};
                     }
-                    IOSurfaceUnlock(b->io_surface, 0, nullptr);
+                    auto* dst = static_cast<std::uint8_t*>(IOSurfaceGetBaseAddress(target));
+                    if (dst) {
+                        if (desc.format == PixelFormat::bgra8) copy_rows_rgba(rgba_pixels, desc.stride, dst, dst_stride, desc.width_px, desc.height_px);
+                        else swizzle_rgba_bgra(rgba_pixels, desc.stride, dst, dst_stride, desc.width_px, desc.height_px);
+                    }
+                    IOSurfaceUnlock(target, 0, nullptr);
                 }
+                if (fresh) { b->release_resources(); b->io_surface = target; b->width_px = desc.width_px; b->height_px = desc.height_px; b->stride = dst_stride; b->kind = desc.kind; }
             } else {
-                const std::uint32_t row_bytes = desc.width_px * 4u;
-                const std::size_t need = static_cast<std::size_t>(row_bytes) * desc.height_px;
                 if (recreate || !b->cg_ctx) {
-                    b->release_resources();
-                    if (b->shm_rgba.size() != need) b->shm_rgba.resize(need);
-                    b->cs = CGColorSpaceCreateDeviceRGB();
+                    std::vector<std::uint8_t> next_rgba;
+                    try { next_rgba.resize(need); } catch (...) { return Status{Code::os, 0, "apple shm alloc failed"}; }
+                    CGColorSpaceRef next_cs = CGColorSpaceCreateDeviceRGB();
                     const CGBitmapInfo bi = static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedLast) | static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Big);
-                    b->cg_ctx = CGBitmapContextCreate(b->shm_rgba.data(), desc.width_px, desc.height_px, 8, row_bytes, b->cs, bi);
-                    if (!b->cg_ctx) return Status{Code::os, 0, "CGBitmapContextCreate failed"};
+                    CGContextRef next_ctx = next_cs ? CGBitmapContextCreate(next_rgba.data(), desc.width_px, desc.height_px, 8, row_bytes, next_cs, bi) : nullptr;
+                    if (!next_ctx) { if (next_cs) CGColorSpaceRelease(next_cs); return Status{Code::os, 0, "CGBitmapContextCreate failed"}; }
+                    if (rgba_pixels) {
+                        if (desc.format == PixelFormat::bgra8) swizzle_rgba_bgra(rgba_pixels, desc.stride, next_rgba.data(), row_bytes, desc.width_px, desc.height_px);
+                        else copy_rows_rgba(rgba_pixels, desc.stride, next_rgba.data(), row_bytes, desc.width_px, desc.height_px);
+                    }
+                    b->release_resources(); b->shm_rgba = std::move(next_rgba); b->cs = next_cs; b->cg_ctx = next_ctx;
                     b->width_px = desc.width_px; b->height_px = desc.height_px; b->stride = row_bytes; b->kind = desc.kind;
-                }
-                if (rgba_pixels) {
+                } else if (rgba_pixels) {
                     if (desc.format == PixelFormat::bgra8) swizzle_rgba_bgra(rgba_pixels, desc.stride, b->shm_rgba.data(), row_bytes, desc.width_px, desc.height_px);
                     else copy_rows_rgba(rgba_pixels, desc.stride, b->shm_rgba.data(), row_bytes, desc.width_px, desc.height_px);
                 }
             }
         }
+        b->handle = std::move(native_handle);
         return Status{};
     }
 
     Status present_surface(const SurfaceBacking* backing, const SurfaceDesc& desc, const WindowGeometry& geom, bool stretch) override {
         const auto* b = static_cast<const AppleBacking*>(backing);
-        if (!b || desc.width_px == 0 || desc.height_px == 0) return Status{Code::invalid, 0, "apple present: invalid backing"};
-        has_presented_ = true;
+        if (!b || (!b->io_surface && !b->cg_ctx) || desc.width_px == 0 || desc.height_px == 0) return Status{Code::invalid, 0, "apple present: invalid backing"};
         @autoreleasepool {
+            CGImageRef img = (!b->io_surface && b->cg_ctx) ? CGBitmapContextCreateImage(b->cg_ctx) : nullptr;
+            if (!b->io_surface && !img) return Status{Code::os, 0, "apple present: image creation failed"};
             [CATransaction begin]; [CATransaction setDisableActions:YES];
             layer_.contentsScale = static_cast<CGFloat>(geom.scale);
             layer_.contentsGravity = stretch ? kCAGravityResize : kCAGravityTopLeft;
-            if (b->io_surface) layer_.contents = (__bridge id)b->io_surface;
-            else if (b->cg_ctx) { CGImageRef img = CGBitmapContextCreateImage(b->cg_ctx); layer_.contents = (__bridge id)img; if (img) CGImageRelease(img); }
+            layer_.contents = b->io_surface ? (__bridge id)b->io_surface : (__bridge id)img;
+            if (img) CGImageRelease(img);
             [CATransaction commit];
         }
+        has_presented_ = true;
         return Status{};
     }
 
@@ -249,8 +256,7 @@ public:
         return Status{Code::not_found, 0, "apple readback: uninitialized"};
     }
 
-private:
-    bool native_display_ = false, has_presented_ = false;
+private: bool native_display_ = false, has_presented_ = false;
     CALayer* layer_ = nil;
 #if !TARGET_OS_IPHONE
     NSWindow* window_ = nil;

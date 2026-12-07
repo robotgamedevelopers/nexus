@@ -10,19 +10,15 @@ namespace {
 constexpr const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 int b64_val(unsigned char c) noexcept {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    return c == '/' ? 63 : -1;
+    if (c >= 'A' && c <= 'Z') return c - 'A'; else if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    return (c >= '0' && c <= '9') ? (c - '0' + 52) : (c == '+' ? 62 : (c == '/' ? 63 : -1));
 }
 
 class ProcessCommandRunner final : public CommandRunner {
 public: Status run(const std::vector<std::string>& argv, std::int64_t timeout_ms, Clock& clock,
                int& exit_code, std::string& output) override {
         exit_code = -1;
-        output.clear();
-        if (argv.empty()) return Status{Code::invalid, 0, "command runner: empty argv"};
+        output.clear(); if (argv.empty()) return Status{Code::invalid, 0, "command runner: empty argv"};
         std::string resolved;
         if (Status rs = resolve_executable(argv[0], resolved); !rs.ok()) return rs;
 
@@ -37,9 +33,7 @@ public: Status run(const std::vector<std::string>& argv, std::int64_t timeout_ms
         spawn_opts.handles = {{0, in_b.get()}, {1, out_b.get()}, {2, out_b.get()}};
         platform::Process child;
         ps = platform::Process::spawn(spawn_opts, child);
-        in_a.reset();
-        in_b.reset();
-        out_b.reset();
+        in_a.reset(); in_b.reset(); out_b.reset();
         if (!ps.ok()) {
             Code c = ps.code == platform::Code::not_found ? Code::not_found
                      : (ps.code == platform::Code::invalid ? Code::invalid : Code::os);
@@ -58,10 +52,7 @@ std::string trim_copy(const std::string& s) {
 
 }  // namespace
 
-CommandRunner& process_command_runner() {
-    static ProcessCommandRunner runner;
-    return runner;
-}
+CommandRunner& process_command_runner() { static ProcessCommandRunner runner; return runner; }
 
 bool ssh_host_usable(const std::string& target) {
     if (target.empty() || target.size() > 253 || target[0] == '-') return false;
@@ -90,22 +81,17 @@ std::string encode_key(const std::vector<std::uint8_t>& key) {
         bool h1 = (i + 1) < key.size(), h2 = (i + 2) < key.size();
         std::uint32_t v = (std::uint32_t{key[i]} << 16) | (std::uint32_t{h1 ? key[i + 1] : 0u} << 8) |
                           std::uint32_t{h2 ? key[i + 2] : 0u};
-        out.push_back(kB64[(v >> 18) & 0x3F]);
-        out.push_back(kB64[(v >> 12) & 0x3F]);
-        if (h1) out.push_back(kB64[(v >> 6) & 0x3F]);
-        if (h2) out.push_back(kB64[v & 0x3F]);
+        out.push_back(kB64[(v >> 18) & 0x3F]); out.push_back(kB64[(v >> 12) & 0x3F]);
+        if (h1) { out.push_back(kB64[(v >> 6) & 0x3F]); } if (h2) { out.push_back(kB64[v & 0x3F]); }
     }
     return out;
 }
 
 Status decode_key(const std::string& text, std::vector<std::uint8_t>& out) {
-    out.clear();
-    if (text.empty() || text.size() > 64) return Status{Code::protocol, 0, "decode_key: bad length"};
+    out.clear(); if (text.empty() || text.size() > 64) return Status{Code::protocol, 0, "decode_key: bad length"};
     std::string raw = text;
     while (!raw.empty() && raw.back() == '=') raw.pop_back();
-    if (raw.empty() || (raw.size() % 4) == 1 || (raw.size() != text.size() && ((text.size() - raw.size()) > 2 || (text.size() % 4) != 0))) {
-        return Status{Code::protocol, 0, "decode_key: bad base64 framing"};
-    }
+    if (raw.empty() || (raw.size() % 4) == 1 || (raw.size() != text.size() && ((text.size() - raw.size()) > 2 || (text.size() % 4) != 0))) return Status{Code::protocol, 0, "decode_key: bad base64 framing"};
     std::vector<std::uint8_t> dec;
     dec.reserve((raw.size() * 3) / 4);
     for (std::size_t i = 0; i < raw.size(); i += 4) {
@@ -113,9 +99,7 @@ Status decode_key(const std::string& text, std::vector<std::uint8_t>& out) {
         int b = (i + 1 < raw.size()) ? b64_val(static_cast<unsigned char>(raw[i + 1])) : -1;
         int c = (i + 2 < raw.size()) ? b64_val(static_cast<unsigned char>(raw[i + 2])) : -2;
         int d = (i + 3 < raw.size()) ? b64_val(static_cast<unsigned char>(raw[i + 3])) : -2;
-        if (a < 0 || b < 0 || c == -1 || d == -1 || (c == -2 && d >= 0)) {
-            return Status{Code::protocol, 0, "decode_key: invalid character"};
-        }
+        if (a < 0 || b < 0 || c == -1 || d == -1 || (c == -2 && d >= 0)) return Status{Code::protocol, 0, "decode_key: invalid character"};
         std::uint32_t v = (static_cast<std::uint32_t>(a) << 18) | (static_cast<std::uint32_t>(b) << 12) |
                           (static_cast<std::uint32_t>(c >= 0 ? c : 0) << 6) | static_cast<std::uint32_t>(d >= 0 ? d : 0);
         dec.push_back(static_cast<std::uint8_t>((v >> 16) & 0xFF));
@@ -161,8 +145,7 @@ Status parse_connect(const std::string& output, ConnectInfo& out) {
             secure_zero(key.data(), key.size());
             return Status{Code::protocol, 0, "duplicate NEXUS CONNECT line"};
         }
-        out.port = static_cast<std::uint16_t>(pv);
-        out.key = std::move(key);
+        out.port = static_cast<std::uint16_t>(pv); out.key = std::move(key);
         found = true;
     }
     return found ? Status{} : Status{Code::protocol, 0, "missing NEXUS CONNECT line"};
@@ -192,40 +175,35 @@ std::vector<std::string> bootstrap_argv(const BootstrapOptions& opts) {
 }
 
 Status resolve_host(const BootstrapOptions& opts, Clock& clock, CommandRunner& runner, std::string& out_host) {
-    out_host.clear();
-    if (!ssh_host_usable(opts.target) || opts.ssh_program.empty() || opts.ssh_port < 0 || opts.ssh_port > 65535) {
-        return Status{Code::invalid, 0, "resolve_host: invalid options"};
-    }
-    int code = -1;
-    std::string out;
+    out_host.clear(); if (!ssh_host_usable(opts.target) || opts.ssh_program.empty() || opts.ssh_port < 0 || opts.ssh_port > 65535) return Status{Code::invalid, 0, "resolve_host: invalid options"};
+    int code = -1; std::string out;
     if (Status rs = runner.run(resolve_host_argv(opts), opts.timeout_ms, clock, code, out); !rs.ok()) return rs;
     if (code != 0) return Status{Code::os, code, "ssh -G exited " + std::to_string(code)};
     std::istringstream iss(out);
-    std::string line, host;
+    std::string line, host; bool saw_kex = false, saw_ciphers = false;
     while (std::getline(iss, line)) {
         line = trim_copy(line);
         if (line.compare(0, 9, "hostname ") == 0) {
             std::string val = trim_copy(line.substr(9));
             if (!val.empty()) host = val;
         } else if (line.compare(0, 14, "kexalgorithms ") == 0) {
-            if (line.find("mlkem768") == std::string::npos && line.find("sntrup761") == std::string::npos) {
+            saw_kex = true;
+            if (line.find("mlkem768") == std::string::npos && line.find("sntrup761") == std::string::npos)
                 return Status{Code::protocol, 0, "ssh -G kexalgorithms lacks post-quantum hybrid KEX"};
-            }
         } else if (line.compare(0, 8, "ciphers ") == 0) {
-            if (line.find("128") != std::string::npos || line.find("3des") != std::string::npos ||
-                line.find("arcfour") != std::string::npos) {
-                return Status{Code::protocol, 0, "ssh -G ciphers allows non-256-bit weak cipher"};
-            }
+            saw_ciphers = true;
+            if (line.find("128") != std::string::npos || line.find("3des") != std::string::npos || line.find("arcfour") != std::string::npos ||
+                (line.find("aes256") == std::string::npos && line.find("chacha20-poly1305") == std::string::npos))
+                return Status{Code::protocol, 0, "ssh -G ciphers lacks verified 256-bit cipher"};
         }
     }
-    if (host.empty()) return Status{Code::protocol, 0, "ssh -G returned no hostname"};
+    if (host.empty() || !saw_kex || !saw_ciphers) return Status{Code::protocol, 0, "ssh -G omitted hostname, kexalgorithms, or ciphers"};
     out_host = std::move(host);
     return Status{};
 }
 
 Status bootstrap(const BootstrapOptions& opts, Clock& clock, CommandRunner& runner, BootstrapResult& out) {
-    out = BootstrapResult{};
-    if (!ssh_host_usable(opts.target) || opts.ssh_program.empty() || opts.remote_command.empty() ||
+    out = BootstrapResult{}; if (!ssh_host_usable(opts.target) || opts.ssh_program.empty() || opts.remote_command.empty() ||
         (!opts.bind_address.empty() && !udp_address_usable(opts.bind_address))) {
         return Status{Code::invalid, 0, "bootstrap: invalid options"};
     }
@@ -238,14 +216,12 @@ Status bootstrap(const BootstrapOptions& opts, Clock& clock, CommandRunner& runn
     }
     std::string ip;
     if (Status ips = resolve_host_address(target_host, ip); !ips.ok()) return ips;
-    int code = -1;
-    std::string raw;
+    int code = -1; std::string raw;
     if (Status rs = runner.run(bootstrap_argv(opts), opts.timeout_ms, clock, code, raw); !rs.ok()) return rs;
     if (code != 0) return Status{Code::os, code, "ssh bootstrap exited " + std::to_string(code)};
     ConnectInfo ci;
     if (Status cs = parse_connect(raw, ci); !cs.ok()) return cs;
-    out.host = std::move(ip);
-    out.connect = std::move(ci);
+    out.host = std::move(ip); out.connect = std::move(ci);
     return Status{};
 }
 

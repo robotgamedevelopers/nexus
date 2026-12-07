@@ -278,7 +278,7 @@ Status AesOcb::crypt(bool encrypt, const std::uint8_t* nonce, std::size_t nonce_
                                          dst + full_blocks * kAesBlockSize)).ok()) return s;
     if (encrypt) return compute_tag(checksum, offset, ad_hash, out_tag);
     if (!(s = compute_tag(checksum, offset, ad_hash, expected_tag)).ok()) return s;
-    if (!constant_time_equal(expected_tag, in_tag, kOcbTagSize)) return {Code::auth_failed, "ocb open: authentication tag mismatch"};
+    if (!constant_time_equal(expected_tag, in_tag, kOcbTagSize)) { secure_zero(dst, len); return {Code::auth_failed, "ocb open: authentication tag mismatch"}; }
     if (len > 0) std::memcpy(out, dst, len);
     return {Code::ok, {}};
 }
@@ -311,6 +311,7 @@ Status AesOcb::seal_bundled(const std::uint8_t* nonce, std::size_t nonce_len, co
 Status AesOcb::open_bundled(const std::uint8_t* nonce, std::size_t nonce_len, const std::uint8_t* ad,
                             std::size_t ad_len, const std::uint8_t* ct_and_tag, std::size_t total_len,
                             std::uint8_t* pt, std::size_t* out_pt_len) const {
+    if (out_pt_len != nullptr) *out_pt_len = 0;
     if (ct_and_tag == nullptr) return {Code::invalid, "ocb open_bundled: null input buffer"};
     if (total_len < kOcbTagSize) return {Code::invalid, "ocb open_bundled: ciphertext shorter than 16-byte tag"};
     const std::size_t body_len = total_len - kOcbTagSize;
@@ -334,9 +335,7 @@ OcbSession& OcbSession::operator=(OcbSession&& other) noexcept {
         last_tx_nonce_ = other.last_tx_nonce_;
         has_tx_nonce_ = other.has_tx_nonce_;
         blocks_encrypted_ = other.blocks_encrypted_;
-        secure_zero(other.last_tx_nonce_.data(), other.last_tx_nonce_.size());
-        other.has_tx_nonce_ = false;
-        other.blocks_encrypted_ = 0;
+        secure_zero(other.last_tx_nonce_.data(), other.last_tx_nonce_.size()); other.has_tx_nonce_ = false; other.blocks_encrypted_ = 0;
     }
     return *this;
 }
@@ -433,7 +432,7 @@ Status OcbSession::open_mosh(const std::uint8_t* packet, std::size_t packet_len,
     ScrubGuard g_stack(stack_buf.data(), (!in_place && body_len <= stack_buf.size()) ? body_len : 0);
     ScrubGuard g_heap(heap_buf.data(), heap_buf.size());
     const Status s = open(nonce, nullptr, 0, packet + kMoshWireNonceSize, body_len, packet + kMoshWireNonceSize + body_len, dst);
-    if (!s.ok()) { if (in_place) out_pt.resize(prev_size); return s; }
+    if (!s.ok()) { if (in_place) { if (body_len > prev_size) secure_zero(out_pt.data() + prev_size, body_len - prev_size); out_pt.resize(prev_size); } return s; }
     out_direction_seq = internal::load_be64(packet);
     if (!in_place) out_pt.assign(dst, dst + body_len);
     return {Code::ok, {}};

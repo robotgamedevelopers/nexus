@@ -156,37 +156,34 @@ bool valid_key_id(std::string_view id) noexcept {
 }  // namespace
 
 Bytes sha256(const std::uint8_t* data, std::size_t len) {
-    Sha256State st;
-    if (data != nullptr && len > 0) st.update(data, len);
-    return st.finish();
+    if (data == nullptr && len > 0) return {};
+    Sha256State st; if (len > 0) st.update(data, len); return st.finish();
 }
 Bytes sha256(std::string_view s) { return sha256(reinterpret_cast<const std::uint8_t*>(s.data()), s.size()); }
-std::string sha256_hex(const std::uint8_t* data, std::size_t len) { const Bytes d = sha256(data, len); return bytes_to_hex(d.data(), d.size()); }
-
+std::string sha256_hex(const std::uint8_t* data, std::size_t len) {
+    if (data == nullptr && len > 0) return {};
+    const Bytes d = sha256(data, len); return bytes_to_hex(d.data(), d.size());
+}
 Bytes sha512(const std::uint8_t* data, std::size_t len) {
-    static constexpr std::uint8_t kEmpty = 0;
-    Bytes out(kSha512Bytes);
-    ::crypto_sha512(out.data(), (data != nullptr && len > 0) ? data : &kEmpty, len);
-    return out;
+    if (data == nullptr && len > 0) return {};
+    static constexpr std::uint8_t kEmpty = 0; Bytes out(kSha512Bytes);
+    ::crypto_sha512(out.data(), len > 0 ? data : &kEmpty, len); return out;
 }
-
 Bytes shake128(const std::uint8_t* data, std::size_t len, std::size_t out_len) {
-    static constexpr std::uint8_t kEmpty = 0;
-    Bytes out(out_len);
-    if (out_len > 0) ::shake128(out.data(), out_len, (data != nullptr && len > 0) ? data : &kEmpty, len);
+    if (data == nullptr && len > 0) return {};
+    static constexpr std::uint8_t kEmpty = 0; Bytes out(out_len);
+    if (out_len > 0) ::shake128(out.data(), out_len, len > 0 ? data : &kEmpty, len);
     return out;
 }
-
 Bytes shake256(const std::uint8_t* data, std::size_t len, std::size_t out_len) {
-    static constexpr std::uint8_t kEmpty = 0;
-    Bytes out(out_len);
-    if (out_len > 0) ::shake256(out.data(), out_len, (data != nullptr && len > 0) ? data : &kEmpty, len);
+    if (data == nullptr && len > 0) return {};
+    static constexpr std::uint8_t kEmpty = 0; Bytes out(out_len);
+    if (out_len > 0) ::shake256(out.data(), out_len, len > 0 ? data : &kEmpty, len);
     return out;
 }
-
 std::string bytes_to_hex(const std::uint8_t* data, std::size_t len) {
-    static constexpr char kHex[] = "0123456789abcdef";
-    std::string out; out.reserve(len * 2);
+    if (data == nullptr && len > 0) return {};
+    static constexpr char kHex[] = "0123456789abcdef"; std::string out; out.reserve(len * 2);
     for (std::size_t i = 0; i < len; ++i) { out.push_back(kHex[data[i] >> 4]); out.push_back(kHex[data[i] & 0x0Fu]); }
     return out;
 }
@@ -217,18 +214,15 @@ void ed25519_keypair_from_seed(const std::array<std::uint8_t, kEd25519SeedBytes>
 }
 
 Bytes ed25519_sign(const std::uint8_t* msg, std::size_t msg_len, const std::array<std::uint8_t, kEd25519SecretKeyBytes>& sk) {
-    static constexpr std::uint8_t kEmpty = 0;
-    Bytes sig(kEd25519SignatureBytes);
-    ::crypto_ed25519_sign(sig.data(), sk.data(), (msg != nullptr && msg_len > 0) ? msg : &kEmpty, msg_len);
-    return sig;
+    if (msg == nullptr && msg_len > 0) return {};
+    static constexpr std::uint8_t kEmpty = 0; Bytes sig(kEd25519SignatureBytes);
+    ::crypto_ed25519_sign(sig.data(), sk.data(), msg_len > 0 ? msg : &kEmpty, msg_len); return sig;
 }
-
 bool ed25519_verify(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sig, std::size_t sig_len,
                     const std::uint8_t* pk, std::size_t pk_len) {
+    if ((msg == nullptr && msg_len > 0) || sig == nullptr || pk == nullptr || sig_len != kEd25519SignatureBytes || pk_len != kEd25519PublicKeyBytes) return false;
     static constexpr std::uint8_t kEmpty = 0;
-    if (sig == nullptr || pk == nullptr || sig_len != kEd25519SignatureBytes || pk_len != kEd25519PublicKeyBytes) return false;
-    if (!ed_point_canonical_ok(pk) || !ed_point_canonical_ok(sig)) return false;
-    return ::crypto_ed25519_check(sig, pk, (msg != nullptr && msg_len > 0) ? msg : &kEmpty, msg_len) == 0;
+    return ed_point_canonical_ok(pk) && ed_point_canonical_ok(sig) && ::crypto_ed25519_check(sig, pk, msg_len > 0 ? msg : &kEmpty, msg_len) == 0;
 }
 
 namespace internal {
@@ -262,25 +256,19 @@ platform::Status mldsa65_keypair_from_seed(const std::array<std::uint8_t, kMlDsa
 }
 
 platform::Status mldsa65_sign(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sk, std::size_t sk_len, Bytes& sig_out) {
-    if (sk == nullptr || sk_len != kMlDsa65SecretKeyBytes) { sig_out.clear(); return {Code::invalid, 0, "invalid ML-DSA-65 secret key length"}; }
-    static constexpr std::uint8_t kEmpty = 0;
-    sig_out.assign(kMlDsa65SignatureBytes, 0);
-    std::size_t siglen = 0;
-    internal::ScopedPqRngMode rng(internal::PqRngMode::DeterministicSign32, nullptr);  // Deterministic signing: rnd = 0^32 (FIPS 204 Section 5.2).
-    if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, (msg != nullptr && msg_len > 0) ? msg : &kEmpty, msg_len, sk) != 0 ||
-        siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
-        ::crypto_wipe(sig_out.data(), sig_out.size()); sig_out.clear();
-        return {Code::invalid, 0, "mldsa65_sign failed"};
+    if ((msg == nullptr && msg_len > 0) || sk == nullptr || sk_len != kMlDsa65SecretKeyBytes) { sig_out.clear(); return {Code::invalid, 0, "invalid ML-DSA-65 sign input"}; }
+    static constexpr std::uint8_t kEmpty = 0; sig_out.assign(kMlDsa65SignatureBytes, 0); std::size_t siglen = 0;
+    internal::ScopedPqRngMode rng(internal::PqRngMode::DeterministicSign32, nullptr);
+    if (::PQCLEAN_MLDSA65_CLEAN_crypto_sign_signature(sig_out.data(), &siglen, msg_len > 0 ? msg : &kEmpty, msg_len, sk) != 0 || siglen != kMlDsa65SignatureBytes || !rng.ok(1)) {
+        ::crypto_wipe(sig_out.data(), sig_out.size()); sig_out.clear(); return {Code::invalid, 0, "mldsa65_sign failed"};
     }
     return Status{};
 }
-
 bool mldsa65_verify(const std::uint8_t* msg, std::size_t msg_len, const std::uint8_t* sig, std::size_t sig_len,
                     const std::uint8_t* pk, std::size_t pk_len) {
-    static constexpr std::uint8_t kEmpty = 0;
-    if (pk == nullptr || sig == nullptr || pk_len != kMlDsa65PublicKeyBytes || sig_len != kMlDsa65SignatureBytes) return false;
-    internal::ScopedPqRngMode rng(internal::PqRngMode::Disabled, nullptr);
-    return ::PQCLEAN_MLDSA65_CLEAN_crypto_sign_verify(sig, sig_len, (msg != nullptr && msg_len > 0) ? msg : &kEmpty, msg_len, pk) == 0 && rng.ok(0);
+    if ((msg == nullptr && msg_len > 0) || pk == nullptr || sig == nullptr || pk_len != kMlDsa65PublicKeyBytes || sig_len != kMlDsa65SignatureBytes) return false;
+    static constexpr std::uint8_t kEmpty = 0; internal::ScopedPqRngMode rng(internal::PqRngMode::Disabled, nullptr);
+    return ::PQCLEAN_MLDSA65_CLEAN_crypto_sign_verify(sig, sig_len, msg_len > 0 ? msg : &kEmpty, msg_len, pk) == 0 && rng.ok(0);
 }
 
 platform::Status parse_trusted_keys(const std::string& text, const std::string& source, std::vector<TrustedKey>& out) {

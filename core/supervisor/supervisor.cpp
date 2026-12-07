@@ -11,7 +11,6 @@ bool elapsed_at_least(std::int64_t now, std::int64_t since, std::int64_t thresho
     if (threshold <= 0) return true;
     return now >= since && (static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(since)) >= static_cast<std::uint64_t>(threshold);
 }
-
 Status refuse(Code code, const std::string& what) { return {code, 0, what}; }
 std::string format_exit(const platform::ExitStatus& st) { return (st.signaled ? "signal " : "exit code ") + std::to_string(st.code); }
 const char* role_name(AppRole role) { return role == AppRole::server ? "server" : "window"; }
@@ -26,7 +25,7 @@ Supervisor::Supervisor(std::string root, RecordStore& store, HeldHost& held, App
     : root_(std::move(root)), store_(store), held_(held), peer_(peer), clock_(clock), options_(options),
       verifier_(verifier), observer_(observer) {}
 void Supervisor::stop_and_revoke(PairId& pair) { if (pair != 0) { (void)peer_.stop_pair(pair); held_.revoke(pair); pair = 0; } }
-void Supervisor::clear_cand_state() { cand_id_.clear(); cand_handover_.clear(); cand_pending_surface_ = 0; cand_has_new_surface_ = false; }
+void Supervisor::clear_cand_state() { cand_id_.clear(); cand_handover_.clear(); cand_pending_surface_ = 0; cand_has_new_surface_ = false; promote_retry_at_ms_ = 0; }
 
 std::int64_t Supervisor::monotonic_now_ms() {
     const std::int64_t raw = clock_.now_ms();
@@ -35,25 +34,25 @@ std::int64_t Supervisor::monotonic_now_ms() {
 }
 
 std::string Supervisor::app_dir(const std::string& build_id) const { return root_ + "/apps/" + build_id; }
-
 bool Supervisor::placed_on_disk(const std::string& build_id) const { return store_.build_placed(root_, build_id); }
-
-Status Supervisor::read_manifest(const std::string& build_id, ManifestInfo& out) const {
-    return store_.read_build_manifest_info(root_, build_id, out);
-}
-
-Status Supervisor::verify_placed(const std::string& build_id) const {
-    return store_.verify_build_placed(root_, build_id, verifier_);
-}
+Status Supervisor::read_manifest(const std::string& build_id, ManifestInfo& out) const { return store_.read_build_manifest_info(root_, build_id, out); }
+Status Supervisor::verify_placed(const std::string& build_id) const { return store_.verify_build_placed(root_, build_id, verifier_); }
 
 bool Supervisor::is_shunned(const std::string& build_id, std::string* reason) const {
-    for (const ShunEntry& e : record_.shun) {
-        if (e.id == build_id) {
-            if (reason != nullptr) *reason = e.reason;
-            return true;
-        }
-    }
+    for (const ShunEntry& e : record_.shun) if (e.id == build_id) { if (reason) *reason = e.reason; return true; }
     return false;
+}
+
+void Supervisor::sync_external_shuns() {
+    SupervisorRecord disk;
+    if (!store_.load(disk).ok()) return;
+    for (const ShunEntry& dsh : disk.shun) {
+        if (dsh.id.empty() || dsh.id == record_.last_good) continue;
+        bool has = false;
+        for (const ShunEntry& cur : record_.shun) if (cur.id == dsh.id) { has = true; break; }
+        if (!has) { erase_str(record_.good_ring, dsh.id); record_.shun.push_back(dsh); }
+    }
+    if (!disk.held_processes.empty()) record_.held_processes = std::move(disk.held_processes);
 }
 
 void Supervisor::add_shun(const std::string& build_id, const std::string& reason, std::int64_t now) {
@@ -77,25 +76,18 @@ Status Supervisor::save_record_durable() {
         bool rel = false;
         if (record::release_ballast(root_, &rel).ok() && rel) s = store_.save(record_);
     }
+    if (s.ok()) sync_external_shuns();
     return s;
 }
 
-void Supervisor::emit(Step s, const std::string& id, bool flag, const std::string& detail) {
-    if (observer_ != nullptr) observer_->on_step(s, id, flag, detail);
-}
+void Supervisor::emit(Step s, const std::string& id, bool flag, const std::string& detail) { if (observer_) observer_->on_step(s, id, flag, detail); }
 
 void Supervisor::record_lg_crash(std::int64_t now) {
     std::vector<std::int64_t> kept;
-    for (std::int64_t ts : lg_crash_times_) {
-        if (!elapsed_at_least(now, ts, options_.crash_loop_window_ms)) kept.push_back(ts);
-    }
-    kept.push_back(now);
-    lg_crash_times_ = std::move(kept);
+    for (std::int64_t ts : lg_crash_times_) if (!elapsed_at_least(now, ts, options_.crash_loop_window_ms)) kept.push_back(ts);
+    kept.push_back(now); lg_crash_times_ = std::move(kept);
 }
-
-bool Supervisor::crash_loop_reached(std::int64_t) {
-    return static_cast<int>(lg_crash_times_.size()) >= options_.crash_loop_limit;
-}
+bool Supervisor::crash_loop_reached(std::int64_t) { return static_cast<int>(lg_crash_times_.size()) >= options_.crash_loop_limit; }
 
 void Supervisor::transition_rescue(const std::string& build_id, const std::string& reason, bool persist_record) {
     stop_and_revoke(cand_pair_); stop_and_revoke(lg_pair_);
@@ -122,8 +114,7 @@ void Supervisor::advance_good_ring_or_rescue(const std::string& failing_id, cons
             interface::check_state_epoch_compat(failing_mf.min_readable_state_epoch, failing_mf.current_state_epoch,
                                                 fb_mf.min_readable_state_epoch, fb_mf.current_state_epoch).ok());
         if (ok) {
-            record_.last_good = fb;
-            lg_crash_times_.clear();
+            record_.last_good = fb; lg_crash_times_.clear();
             Status ss = save_record_durable();
             if (!ss.ok()) { transition_rescue(fb, "failed to persist ring step-back: " + ss.what); return; }
             begin_restart_last_good("step back good_ring to " + fb, now);
@@ -138,12 +129,10 @@ void Supervisor::advance_good_ring_or_rescue(const std::string& failing_id, cons
 
 Status Supervisor::validate_options() const {
     if (options_.core_version.major == 0) return refuse(Code::invalid, "supervisor: core_version major must be >= 1");
-    if (options_.check_timeout_ms <= 0 || options_.probation_ms <= 0 || options_.heartbeat_timeout_ms <= 0) {
+    if (options_.check_timeout_ms <= 0 || options_.probation_ms <= 0 || options_.heartbeat_timeout_ms <= 0)
         return refuse(Code::invalid, "supervisor: timeouts must be positive");
-    }
-    if (options_.crash_loop_window_ms < 0 || options_.crash_loop_limit <= 0 || options_.max_frame_wait_ms < 0) {
+    if (options_.crash_loop_window_ms < 0 || options_.crash_loop_limit <= 0 || options_.max_frame_wait_ms <= 0)
         return refuse(Code::invalid, "supervisor: crash loop / frame wait limits out of range");
-    }
     return Status{};
 }
 
@@ -156,6 +145,8 @@ Status Supervisor::place(const AppPackage& pkg, std::string& out_id) {
 
 Status Supervisor::start() {
     if (Status vs = validate_options(); !vs.ok()) return vs;
+    stop_and_revoke(cand_pair_); stop_and_revoke(lg_pair_);
+    active_pair_ = 0; lg_idle_ = false; clear_cand_state();
     if (options_.emergency_fd_reserve > 0) (void)fd_reserve_.reserve(options_.emergency_fd_reserve);
     SupervisorRecord loaded;
     Status s = store_.load(loaded);
@@ -166,7 +157,6 @@ Status Supervisor::start() {
     }
     record_ = std::move(loaded);
     if (!record_.last_good.empty() && record_.good_ring.empty()) record_.good_ring.push_back(record_.last_good);
-    lg_pair_ = cand_pair_ = active_pair_ = 0; lg_idle_ = false; clear_cand_state();
     presented_surface_ = lg_surface_ = lg_pending_surface_ = 0; lg_has_new_surface_ = restart_ready_to_present_ = false;
     pending_fail_id_.clear(); pending_fail_reason_.clear(); lg_crash_times_.clear();
 
@@ -178,21 +168,14 @@ Status Supervisor::start() {
         record_.probation.clear();
         (void)save_record_durable();
     }
-
-    if (record_.last_good.empty()) {
-        transition_rescue("", "no last_good application build recorded");
-        return Status{};
-    }
-    std::string why;
+    if (record_.last_good.empty()) { transition_rescue("", "no last_good application build recorded"); return Status{}; }
     if (Status vs = validate_candidate("last_good", record_.last_good); !vs.ok()) {
-        why = vs.what;
-        const std::string first_bad = record_.last_good;
+        const std::string why = vs.what, first_bad = record_.last_good;
         if (!record_.good_ring.empty() && record_.good_ring.front() == first_bad) record_.good_ring.erase(record_.good_ring.begin());
         while (!record_.good_ring.empty()) {
             const std::string fb = record_.good_ring.front();
             if (validate_candidate("last_good", fb).ok()) {
-                record_.last_good = fb;
-                (void)save_record_durable();
+                record_.last_good = fb; (void)save_record_durable();
                 begin_restart_last_good("fallback in good_ring at startup", now);
                 emit(Step::ring_step_back, fb, true, why);
                 return Status{};
@@ -202,7 +185,6 @@ Status Supervisor::start() {
         transition_rescue(first_bad, why);
         return Status{};
     }
-
     begin_restart_last_good("initial startup of last_good", now);
     return Status{};
 }
@@ -210,17 +192,14 @@ Status Supervisor::start() {
 void Supervisor::begin_restart_last_good(const std::string& reason, std::int64_t now) {
     (void)reason;
     const PairId pid = next_pair_id_++;
-    Status s = peer_.start_pair_limited(pid, record_.last_good, app_dir(record_.last_good), record_.handover,
-                                        options_.candidate_limits);
+    Status s = peer_.start_pair_limited(pid, record_.last_good, app_dir(record_.last_good), record_.handover, options_.candidate_limits);
     if (!s.ok()) {
         record_lg_crash(now);
-        if (crash_loop_reached(now)) {
-            advance_good_ring_or_rescue(record_.last_good, "last_good failed to start: " + s.what, now);
-        } else transition_rescue(record_.last_good, "last_good failed to start: " + s.what);
+        if (crash_loop_reached(now)) advance_good_ring_or_rescue(record_.last_good, "last_good failed to start: " + s.what, now);
+        else transition_rescue(record_.last_good, "last_good failed to start: " + s.what);
         return;
     }
-    s = held_.lend_to(pid);
-    if (!s.ok()) {
+    if (!(s = held_.lend_to(pid)).ok()) {
         PairId p = pid; stop_and_revoke(p);
         transition_rescue(record_.last_good, "failed to lend held processes to last_good: " + s.what);
         return;
@@ -237,9 +216,8 @@ Status Supervisor::validate_candidate(const char* op, const std::string& id, Man
     if (!placed_on_disk(id)) return refuse(Code::not_found, prefix + ": build is missing under apps/");
     ManifestInfo mf{};
     if (Status s = read_manifest(id, mf); !s.ok()) return s;
-    if (!options_.core_version.accepts(mf.schema)) {
+    if (!options_.core_version.accepts(mf.schema))
         return refuse(Code::invalid, prefix + ": incompatible Core.schema version: core " + options_.core_version.str() + ", app needs " + mf.schema.req_str());
-    }
     if (Status s = verify_placed(id); !s.ok()) return refuse(s.code, prefix + ": signature verification failed: " + s.what);
     if (out_mf != nullptr) *out_mf = mf;
     return Status{};
@@ -249,10 +227,10 @@ Status Supervisor::swap(const std::string& build_id) {
     if (Status vs = validate_options(); !vs.ok()) return vs;
     if (!valid_build_id(build_id)) return refuse(Code::invalid, "swap " + build_id + ": invalid build id");
     if (phase_ != Phase::running && phase_ != Phase::rescue) return refuse(Code::busy, "swap " + build_id + ": supervisor is not idle");
-    if (build_id == record_.last_good) {
+    sync_external_shuns();
+    if (build_id == record_.last_good)
         return refuse(Code::exists, phase_ == Phase::rescue ? "swap " + build_id + ": is already last_good (use rollback_to to restart from rescue)"
                                                            : "swap " + build_id + ": already running as last_good");
-    }
     ManifestInfo mf{};
     Status s = validate_candidate("swap", build_id, &mf); if (!s.ok()) return s;
     if (!record_.last_good.empty()) {
@@ -262,8 +240,9 @@ Status Supervisor::swap(const std::string& build_id) {
             if (!s.ok()) return s;
         }
     }
-
     const std::int64_t now = monotonic_now_ms();
+    const auto prev_ho = record_.handover;
+    const auto prev_held = record_.held_ids;
     if (lg_pair_ != 0) {
         std::vector<std::uint8_t> ho;
         if (peer_.request_handover(lg_pair_, ho).ok() && !ho.empty()) record_.handover = std::move(ho);
@@ -271,21 +250,20 @@ Status Supervisor::swap(const std::string& build_id) {
     record_.held_ids = held_.list_held();
     record_.probation = build_id;
     s = save_record_durable();
-    if (!s.ok()) { record_.probation.clear(); return s; }
+    if (!s.ok()) { record_.probation.clear(); record_.handover = prev_ho; record_.held_ids = prev_held; return s; }
 
     const PairId cid = next_pair_id_++;
     s = peer_.start_pair_limited(cid, build_id, app_dir(build_id), record_.handover, options_.candidate_limits);
     if (!s.ok()) {
         add_shun(build_id, "failed to start: " + s.what, now);
-        record_.probation.clear();
-        (void)save_record_durable();
+        record_.probation.clear(); (void)save_record_durable();
         return s;
     }
-    s = held_.lend_to(cid);
-    if (!s.ok()) {
+    if (!(s = held_.lend_to(cid)).ok()) {
         PairId p = cid; stop_and_revoke(p);
         add_shun(build_id, "failed to lend held processes: " + s.what, now);
-        record_.probation.clear(); (void)save_record_durable(); return s;
+        record_.probation.clear(); (void)save_record_durable();
+        return s;
     }
     clear_cand_state(); cand_pair_ = cid; cand_id_ = build_id;
     check_ = CheckState{}; check_.started_ms = cand_srv_hb_ms_ = cand_win_hb_ms_ = now;
@@ -296,11 +274,8 @@ Status Supervisor::swap(const std::string& build_id) {
 }
 
 Status Supervisor::rollback_to(const std::string& build_id) {
-    std::string target = build_id;
-    if (target.empty()) {
-        if (record_.good_ring.size() >= 2) target = record_.good_ring[1];
-        else target = record_.last_good;
-    }
+    sync_external_shuns();
+    std::string target = build_id.empty() ? (record_.good_ring.size() >= 2 ? record_.good_ring[1] : record_.last_good) : build_id;
     if (!valid_build_id(target)) return refuse(Code::invalid, "rollback_to " + target + ": invalid build id");
     bool in_ring = (target == record_.last_good);
     for (const auto& g : record_.good_ring) if (g == target) in_ring = true;
@@ -312,18 +287,16 @@ Status Supervisor::rollback_to(const std::string& build_id) {
         if (Status s = save_record_durable(); !s.ok()) { record_ = prev_record; return s; }
         lg_crash_times_.clear();
         begin_restart_last_good("operator rollback to " + target, monotonic_now_ms());
-        if (phase_ == Phase::rescue) {
-            return refuse(Code::os, record_.rescue_reason.empty() ? "rollback_to failed into rescue" : record_.rescue_reason);
-        }
+        if (phase_ == Phase::rescue) return refuse(Code::os, record_.rescue_reason.empty() ? "rollback_to failed into rescue" : record_.rescue_reason);
         return Status{};
     }
     return swap(target);
 }
 
 Status Supervisor::unshun(const std::string& build_id) {
-    for (auto it = record_.shun.begin(); it != record_.shun.end(); ++it) {
+    sync_external_shuns();
+    for (auto it = record_.shun.begin(); it != record_.shun.end(); ++it)
         if (it->id == build_id) { record_.shun.erase(it); return save_record_durable(); }
-    }
     return refuse(Code::not_found, "unshun " + build_id + ": not on shun list");
 }
 
@@ -338,10 +311,13 @@ void Supervisor::fail_checking_candidate(const std::string& reason, Step obs_ste
     add_shun(failed_id, reason, now);
     record_.probation.clear();
     clear_cand_state();
+    if (lg_pair_ != 0 && !peer_.pair_alive(lg_pair_)) {
+        stop_and_revoke(lg_pair_); lg_idle_ = false;
+        emit(Step::lg_idle_crash, record_.last_good);
+    }
     if (lg_pair_ != 0) {
-        if (Status s = save_record_durable(); !s.ok()) {
-            transition_rescue(failed_id, "failed to persist candidate rollback: " + s.what);
-        } else phase_ = Phase::running;
+        if (Status s = save_record_durable(); !s.ok()) transition_rescue(failed_id, "failed to persist candidate rollback: " + s.what);
+        else phase_ = Phase::running;
     } else transition_rescue(failed_id, reason);
     emit(obs_step, failed_id, false, reason);
 }
@@ -352,22 +328,22 @@ void Supervisor::fail_restart_last_good(const std::string& reason, std::int64_t 
     active_pair_ = 0; restart_ready_to_present_ = false;
     record_lg_crash(now);
     const bool to_rescue = crash_loop_reached(now);
-    if (to_rescue) {
-        advance_good_ring_or_rescue(failed_lg, reason, now);
-    } else begin_restart_last_good("retry restart of last_good", now);
+    if (to_rescue) advance_good_ring_or_rescue(failed_lg, reason, now);
+    else begin_restart_last_good("retry restart of last_good", now);
     emit(Step::lg_restart_fail, failed_lg, !to_rescue, reason);
 }
 
 bool Supervisor::handle_check_event(const AppEvent& ev, CheckState& st, bool is_candidate, std::int64_t now,
                                     Step& fail_step, std::string& fail_reason) {
     switch (ev.kind) {
-        case AppEvent::Kind::exited: fail_step = Step::cand_crash_check;
+        case AppEvent::Kind::exited:
+            fail_step = Step::cand_crash_check;
             fail_reason = std::string(role_name(ev.role)) + " exited during check (" + format_exit(ev.exit_status) + ")";
             return false;
-        case AppEvent::Kind::hello: if (!options_.core_version.accepts(ev.version)) {
+        case AppEvent::Kind::hello:
+            if (!options_.core_version.accepts(ev.version)) {
                 fail_step = Step::cand_hello;
-                fail_reason = std::string("incompatible Core.schema version from ") + role_name(ev.role) + ": core " +
-                              options_.core_version.str() + ", app needs " + ev.version.req_str();
+                fail_reason = std::string("incompatible Core.schema version from ") + role_name(ev.role) + ": core " + options_.core_version.str() + ", app needs " + ev.version.req_str();
                 return false;
             }
             if (ev.min_readable_state_epoch > ev.current_state_epoch) {
@@ -375,37 +351,39 @@ bool Supervisor::handle_check_event(const AppEvent& ev, CheckState& st, bool is_
                 fail_reason = std::string("inverted state_epoch in hello from ") + role_name(ev.role);
                 return false;
             }
+            if (is_candidate && !record_.last_good.empty() && (ev.min_readable_state_epoch > 0 || ev.current_state_epoch > 0)) {
+                ManifestInfo lg_mf{};
+                if (read_manifest(record_.last_good, lg_mf).ok()) {
+                    if (Status es = interface::check_state_epoch_compat(ev.min_readable_state_epoch, ev.current_state_epoch, lg_mf.min_readable_state_epoch, lg_mf.current_state_epoch); !es.ok()) {
+                        fail_step = Step::cand_hello; fail_reason = es.what; return false;
+                    }
+                }
+            }
             if (ev.role == AppRole::server) st.server_hello = true;
             if (ev.role == AppRole::window) st.window_hello = true;
-            if (st.server_hello && st.window_hello && !st.emitted_hello) {
-                st.emitted_hello = true;
-                if (is_candidate) emit(Step::cand_hello, cand_id_, true);
-            }
+            if (st.server_hello && st.window_hello && !st.emitted_hello) { st.emitted_hello = true; if (is_candidate) emit(Step::cand_hello, cand_id_, true); }
             return true;
-        case AppEvent::Kind::self_check_passed: st.self_check_ok = true;
-            if (is_candidate && !st.emitted_self_check) {
-                st.emitted_self_check = true;
-                emit(Step::cand_self_check, cand_id_, true);
-            }
+        case AppEvent::Kind::self_check_passed:
+            st.self_check_ok = true;
+            if (is_candidate && !st.emitted_self_check) { st.emitted_self_check = true; emit(Step::cand_self_check, cand_id_, true); }
             return true;
-        case AppEvent::Kind::self_check_failed: fail_step = Step::cand_self_check;
+        case AppEvent::Kind::self_check_failed:
+            fail_step = Step::cand_self_check;
             fail_reason = "self-check failed: " + (ev.detail.empty() ? "unspecified" : ev.detail);
             return false;
-        case AppEvent::Kind::ready: if (ev.role == AppRole::server) st.server_ready = true;
+        case AppEvent::Kind::ready:
+            if (ev.role == AppRole::server) st.server_ready = true;
             if (ev.role == AppRole::window) st.window_ready = true;
-            if (st.server_ready && st.window_ready && !st.emitted_ready) {
-                st.emitted_ready = true;
-                if (is_candidate) emit(Step::cand_ready, cand_id_, true);
-            }
+            if (st.server_ready && st.window_ready && !st.emitted_ready) { st.emitted_ready = true; if (is_candidate) emit(Step::cand_ready, cand_id_, true); }
             return true;
-        case AppEvent::Kind::surface_frame: if (ev.surface_handle != 0) {
-                st.surface_handle = ev.surface_handle;
-                st.frame_number = ev.frame_number;
-                st.has_surface = true;
+        case AppEvent::Kind::surface_frame:
+            if (ev.surface_handle != 0) {
+                st.surface_handle = ev.surface_handle; st.frame_number = ev.frame_number; st.has_surface = true;
                 if (is_candidate && !st.emitted_surface) { st.emitted_surface = true; emit(Step::cand_surface, cand_id_, true); }
             }
             return true;
-        case AppEvent::Kind::heartbeat: case AppEvent::Kind::handover: return update_peer_event(is_candidate, ev, now, false);
+        case AppEvent::Kind::heartbeat: case AppEvent::Kind::handover:
+            return update_peer_event(is_candidate, ev, now, false);
     }
     return true;
 }
@@ -422,7 +400,12 @@ bool Supervisor::update_peer_event(bool is_cand, const AppEvent& ev, std::int64_
         return true;
     }
     if (ev.kind == AppEvent::Kind::handover && !ev.bytes.empty()) {
-        (is_cand ? cand_handover_ : record_.handover) = ev.bytes;
+        if (is_cand) cand_handover_ = ev.bytes;
+        else {
+            const auto prev = record_.handover;
+            record_.handover = ev.bytes;
+            if (!save_record_durable().ok()) record_.handover = prev;
+        }
         return true;
     }
     return false;
@@ -430,14 +413,14 @@ bool Supervisor::update_peer_event(bool is_cand, const AppEvent& ev, std::int64_
 
 Status Supervisor::step() {
     const std::int64_t now = monotonic_now_ms();
+    sync_external_shuns();
     std::vector<AppEvent> events;
     peer_.poll_events(events);
 
-    if (phase_ == Phase::checking || phase_ == Phase::ready_to_switch || phase_ == Phase::probation ||
-        phase_ == Phase::rollback_pending) {
+    if (phase_ == Phase::checking || phase_ == Phase::ready_to_switch || phase_ == Phase::probation || phase_ == Phase::rollback_pending) {
         for (const AppEvent& ev : events) {
             if (lg_pair_ == 0 || ev.pair != lg_pair_) continue;
-            if (ev.kind == AppEvent::Kind::exited) {
+            if (ev.kind == AppEvent::Kind::exited || ev.kind == AppEvent::Kind::self_check_failed) {
                 stop_and_revoke(lg_pair_); lg_idle_ = false;
                 if (active_pair_ != cand_pair_) active_pair_ = 0;
                 emit(Step::lg_idle_crash, record_.last_good);
@@ -445,10 +428,20 @@ Status Supervisor::step() {
                 update_peer_event(false, ev, now, phase_ != Phase::probation);
             }
         }
+        if (lg_pair_ != 0) {
+            const bool check_hb = options_.monitor_idle_heartbeats;
+            const bool hb_dead = check_hb && (elapsed_at_least(now, lg_srv_hb_ms_, options_.heartbeat_timeout_ms) ||
+                                              elapsed_at_least(now, lg_win_hb_ms_, options_.heartbeat_timeout_ms));
+            if (!peer_.pair_alive(lg_pair_) || hb_dead) {
+                stop_and_revoke(lg_pair_); lg_idle_ = false;
+                if (active_pair_ != cand_pair_) active_pair_ = 0;
+                emit(Step::lg_idle_crash, record_.last_good);
+            }
+        }
     }
 
     auto frame_fallback_due = [&]() {
-        return options_.headless || (options_.max_frame_wait_ms > 0 && (now - frame_wait_since_ms_) >= options_.max_frame_wait_ms);
+        return options_.headless || elapsed_at_least(now, frame_wait_since_ms_, std::max<std::int64_t>(1, options_.max_frame_wait_ms));
     };
 
     switch (phase_) {
@@ -457,18 +450,11 @@ Status Supervisor::step() {
         case Phase::checking: {
             for (const AppEvent& ev : events) {
                 if (ev.pair != cand_pair_) continue;
-                Step fail_step = Step::cand_crash_check;
-                std::string why;
-                if (!handle_check_event(ev, check_, true, now, fail_step, why)) {
-                    fail_checking_candidate(why, fail_step, now);
-                    return Status{};
-                }
+                Step fail_step = Step::cand_crash_check; std::string why;
+                if (!handle_check_event(ev, check_, true, now, fail_step, why)) { fail_checking_candidate(why, fail_step, now); return Status{}; }
             }
             if (check_.ready()) {
-                phase_ = Phase::ready_to_switch;
-                frame_wait_since_ms_ = now;
-                cand_srv_hb_ms_ = now;
-                cand_win_hb_ms_ = now;
+                phase_ = Phase::ready_to_switch; frame_wait_since_ms_ = cand_srv_hb_ms_ = cand_win_hb_ms_ = now;
                 emit(Step::finish_check, cand_id_);
                 if (options_.headless) perform_frame_switch(now);
                 return Status{};
@@ -479,8 +465,7 @@ Status Supervisor::step() {
                 if (!check_.self_check_ok) missing += " self_check";
                 if (!check_.server_ready || !check_.window_ready) missing += " ready";
                 if (!check_.has_surface) missing += " surface";
-                fail_checking_candidate("candidate timed out during startup check (missing:" + missing + ")",
-                                        Step::check_timeout, now);
+                fail_checking_candidate("candidate timed out during startup check (missing:" + missing + ")", Step::check_timeout, now);
             }
             return Status{};
         }
@@ -489,18 +474,14 @@ Status Supervisor::step() {
             for (const AppEvent& ev : events) {
                 if (ev.pair != cand_pair_) continue;
                 if (ev.kind == AppEvent::Kind::exited) {
-                    fail_checking_candidate("candidate exited before frame-boundary switch (" +
-                                                format_exit(ev.exit_status) + ")", Step::cand_crash_before_switch, now);
+                    fail_checking_candidate("candidate exited before frame-boundary switch (" + format_exit(ev.exit_status) + ")", Step::cand_crash_before_switch, now);
                     return Status{};
                 }
-                if (ev.kind == AppEvent::Kind::self_check_failed) {
-                    fail_checking_candidate("self-check failed before switch: " + ev.detail, Step::cand_self_check, now);
-                    return Status{};
-                }
+                if (ev.kind == AppEvent::Kind::self_check_failed) { fail_checking_candidate("self-check failed before switch: " + ev.detail, Step::cand_self_check, now); return Status{}; }
                 if (ev.kind == AppEvent::Kind::surface_frame && ev.surface_handle != 0) check_.surface_handle = ev.surface_handle;
                 else update_peer_event(true, ev, now, false);
             }
-            if ((now - cand_srv_hb_ms_) >= options_.heartbeat_timeout_ms || (now - cand_win_hb_ms_) >= options_.heartbeat_timeout_ms) {
+            if (elapsed_at_least(now, cand_srv_hb_ms_, options_.heartbeat_timeout_ms) || elapsed_at_least(now, cand_win_hb_ms_, options_.heartbeat_timeout_ms)) {
                 fail_checking_candidate("candidate heartbeat stalled waiting for frame switch", Step::cand_crash_before_switch, now);
                 return Status{};
             }
@@ -530,11 +511,9 @@ Status Supervisor::step() {
                 begin_probation_rollback(why, Step::probation_hb_timeout, now);
                 return Status{};
             }
-
-            if ((now - probation_started_ms_) >= options_.probation_ms) {
+            if (elapsed_at_least(now, probation_started_ms_, options_.probation_ms) && now >= promote_retry_at_ms_) {
                 emit(Step::probation_advance, cand_id_);
-                SupervisorRecord saved = record_;
-                SupervisorRecord promoted = record_;
+                SupervisorRecord saved = record_, promoted = record_;
                 promoted.last_good = cand_id_;
                 erase_str(promoted.good_ring, cand_id_);
                 promoted.good_ring.insert(promoted.good_ring.begin(), cand_id_);
@@ -544,7 +523,11 @@ Status Supervisor::step() {
                 if (!cand_handover_.empty()) promoted.handover = cand_handover_;
                 record_ = promoted;
                 Status s = save_record_durable();
-                if (!s.ok()) { record_ = std::move(saved); return s; }
+                if (!s.ok()) {
+                    record_ = std::move(saved);
+                    promote_retry_at_ms_ = now + std::min<std::int64_t>(options_.probation_ms, 1000);
+                    return s;
+                }
                 stop_and_revoke(lg_pair_);
                 lg_pair_ = cand_pair_; cand_pair_ = 0;
                 lg_surface_ = cand_pending_surface_ != 0 ? cand_pending_surface_ : check_.surface_handle;
@@ -557,38 +540,31 @@ Status Supervisor::step() {
             return Status{};
         }
 
-        case Phase::rollback_pending: if (frame_fallback_due()) perform_frame_rollback(now);
+        case Phase::rollback_pending:
+            if (frame_fallback_due()) perform_frame_rollback(now);
             return Status{};
 
         case Phase::running: {
-            bool lg_died = false;
-            std::string death_why;
+            bool lg_died = false; std::string death_why;
             for (const AppEvent& ev : events) {
                 if (ev.pair != lg_pair_) continue;
                 if (ev.kind == AppEvent::Kind::exited) {
-                    lg_died = true;
-                    death_why = std::string(role_name(ev.role)) + " exited (" + format_exit(ev.exit_status) + ")";
+                    lg_died = true; death_why = std::string(role_name(ev.role)) + " exited (" + format_exit(ev.exit_status) + ")";
                     break;
                 }
                 update_peer_event(false, ev, now, true);
             }
             if (!lg_died && options_.monitor_running_heartbeats && lg_pair_ != 0) {
-                if (elapsed_at_least(now, lg_srv_hb_ms_, options_.heartbeat_timeout_ms)) {
-                    lg_died = true;
-                    death_why = "last_good server heartbeat stalled";
-                } else if (elapsed_at_least(now, lg_win_hb_ms_, options_.heartbeat_timeout_ms)) {
-                    lg_died = true;
-                    death_why = "last_good window heartbeat stalled";
-                }
+                if (elapsed_at_least(now, lg_srv_hb_ms_, options_.heartbeat_timeout_ms)) { lg_died = true; death_why = "last_good server heartbeat stalled"; }
+                else if (elapsed_at_least(now, lg_win_hb_ms_, options_.heartbeat_timeout_ms)) { lg_died = true; death_why = "last_good window heartbeat stalled"; }
             }
             if (lg_died && lg_pair_ != 0) {
                 const std::string failed_lg = record_.last_good;
                 stop_and_revoke(lg_pair_); active_pair_ = 0;
                 record_lg_crash(now);
                 const bool to_rescue = crash_loop_reached(now);
-                if (to_rescue) {
-                    advance_good_ring_or_rescue(failed_lg, death_why, now);
-                } else begin_restart_last_good(death_why, now);
+                if (to_rescue) advance_good_ring_or_rescue(failed_lg, death_why, now);
+                else begin_restart_last_good(death_why, now);
                 emit(Step::lg_crash, failed_lg, !to_rescue, death_why);
             }
             return Status{};
@@ -598,37 +574,24 @@ Status Supervisor::step() {
             if (restart_ready_to_present_) {
                 for (const AppEvent& ev : events) {
                     if (ev.pair != lg_pair_) continue;
-                    if (ev.kind == AppEvent::Kind::exited) {
-                        fail_restart_last_good("last_good exited before frame switch (" + format_exit(ev.exit_status) + ")", now);
-                        return Status{};
-                    }
-                    if (ev.kind == AppEvent::Kind::heartbeat) {
-                        if (ev.role == AppRole::server) lg_srv_hb_ms_ = now;
-                        else lg_win_hb_ms_ = now;
-                    }
+                    if (ev.kind == AppEvent::Kind::exited) { fail_restart_last_good("last_good exited before frame switch (" + format_exit(ev.exit_status) + ")", now); return Status{}; }
+                    if (ev.kind == AppEvent::Kind::heartbeat) (ev.role == AppRole::server ? lg_srv_hb_ms_ : lg_win_hb_ms_) = now;
                 }
                 if (frame_fallback_due()) perform_restart_present(now);
                 return Status{};
             }
             for (const AppEvent& ev : events) {
                 if (ev.pair != lg_pair_) continue;
-                Step fail_step = Step::lg_restart_fail;
-                std::string why;
-                if (!handle_check_event(ev, check_, false, now, fail_step, why)) {
-                    fail_restart_last_good(why, now);
-                    return Status{};
-                }
+                Step fail_step = Step::lg_restart_fail; std::string why;
+                if (!handle_check_event(ev, check_, false, now, fail_step, why)) { fail_restart_last_good(why, now); return Status{}; }
             }
             if (check_.ready()) {
-                restart_ready_to_present_ = true;
-                frame_wait_since_ms_ = now;
+                restart_ready_to_present_ = true; frame_wait_since_ms_ = now;
                 emit(Step::lg_restart_ready, record_.last_good);
                 if (options_.headless) perform_restart_present(now);
                 return Status{};
             }
-            if (elapsed_at_least(now, check_.started_ms, options_.check_timeout_ms)) {
-                fail_restart_last_good("last_good timed out during startup check", now);
-            }
+            if (elapsed_at_least(now, check_.started_ms, options_.check_timeout_ms)) fail_restart_last_good("last_good timed out during startup check", now);
             return Status{};
         }
     }
@@ -642,19 +605,12 @@ void Supervisor::perform_frame_switch(std::int64_t now) {
     }
     cand_pending_surface_ = check_.surface_handle;
     peer_.switch_presentation(cand_pair_, cand_pending_surface_, ++record_.next_frame_seq);
-    presented_surface_ = cand_pending_surface_;
-    cand_has_new_surface_ = false;
+    presented_surface_ = cand_pending_surface_; cand_has_new_surface_ = false;
     if (lg_pair_ != 0) { peer_.set_idle(lg_pair_, true); lg_idle_ = true; }
     active_pair_ = cand_pair_;
-    cand_srv_hb_ms_ = now;
-    cand_win_hb_ms_ = now;
-    probation_started_ms_ = now;
+    cand_srv_hb_ms_ = cand_win_hb_ms_ = probation_started_ms_ = now; promote_retry_at_ms_ = 0;
     phase_ = Phase::probation;
-    if (fault_early_promote_) {
-        push_good_ring(cand_id_);
-        record_.probation.clear();
-        (void)save_record_durable();
-    }
+    if (fault_early_promote_) { push_good_ring(cand_id_); record_.probation.clear(); (void)save_record_durable(); }
     emit(Step::frame_switch, cand_id_);
     peer_.send_frame_tick(cand_pair_, record_.next_frame_seq);
 }
@@ -682,37 +638,24 @@ void Supervisor::perform_frame_rollback(std::int64_t now) {
     const std::string failed_id = pending_fail_id_, failed_why = pending_fail_reason_;
     if (!failed_id.empty()) add_shun(failed_id, failed_why, now);
     record_.probation.clear(); clear_cand_state(); pending_fail_id_.clear(); pending_fail_reason_.clear();
-
+    if (lg_pair_ != 0 && !peer_.pair_alive(lg_pair_)) {
+        stop_and_revoke(lg_pair_); lg_idle_ = false;
+        emit(Step::lg_idle_crash, record_.last_good);
+    }
     if (lg_pair_ != 0) {
         Status rs = save_record_durable();
-        if (rs.ok()) {
-            peer_.set_idle(lg_pair_, false);
-            lg_idle_ = false;
-            rs = held_.activate(lg_pair_);
-        }
-        if (!rs.ok()) {
-            active_pair_ = 0;
-            transition_rescue(failed_id, "warm rollback failed: " + rs.what);
-            emit(Step::frame_rollback, record_.last_good);
-            return;
-        }
+        if (rs.ok()) { peer_.set_idle(lg_pair_, false); lg_idle_ = false; rs = held_.activate(lg_pair_); }
+        if (!rs.ok()) { active_pair_ = 0; transition_rescue(failed_id, "warm rollback failed: " + rs.what); emit(Step::frame_rollback, record_.last_good); return; }
         activate_lg(lg_surface_, now);
         emit(Step::frame_rollback, record_.last_good);
         peer_.send_frame_tick(lg_pair_, record_.next_frame_seq);
     } else if (!swap_from_running_ || record_.last_good.empty()) {
-        active_pair_ = 0;
-        transition_rescue(failed_id, failed_why);
-        emit(Step::frame_rollback, record_.last_good);
+        active_pair_ = 0; transition_rescue(failed_id, failed_why); emit(Step::frame_rollback, record_.last_good);
     } else {
         const std::string failed_lg = record_.last_good;
-        active_pair_ = 0;
-        record_lg_crash(now);
-        if (crash_loop_reached(now)) {
-            advance_good_ring_or_rescue(failed_lg, "last_good died while idle and crash-looped", now);
-        } else {
-            (void)save_record_durable();
-            begin_restart_last_good("last_good died while idle during probation", now);
-        }
+        active_pair_ = 0; record_lg_crash(now);
+        if (crash_loop_reached(now)) advance_good_ring_or_rescue(failed_lg, "last_good died while idle and crash-looped", now);
+        else { (void)save_record_durable(); begin_restart_last_good("last_good died while idle during probation", now); }
         emit(Step::frame_rollback, record_.last_good);
     }
 }
@@ -735,7 +678,6 @@ void Supervisor::on_frame_tick() {
     const std::int64_t now = monotonic_now_ms();
     switch (phase_) {
         case Phase::stopped: case Phase::rescue: return;
-
         case Phase::ready_to_switch: perform_frame_switch(now); return;
         case Phase::rollback_pending: perform_frame_rollback(now); return;
         case Phase::restarting_last_good: perform_restart_present(now); if (lg_pair_ != 0) peer_.send_frame_tick(lg_pair_, record_.next_frame_seq); return;

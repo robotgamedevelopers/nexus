@@ -184,36 +184,45 @@ Status load_unlocked(const std::string& root, CoreRecord& out, LoadInfo* info, b
         }
         return {};
     }
-    if (sa.kind == SlotKind::corrupt || sb.kind == SlotKind::corrupt) return sa.kind == SlotKind::corrupt ? sa.err : sb.err;
-    std::string bytes;
-    Status s = platform::read_file(root + "/record", max_record_bytes, bytes);
+    const bool one_corrupt_one_zero = (sa.kind == SlotKind::corrupt && sb.kind == SlotKind::empty) || (sb.kind == SlotKind::corrupt && sa.kind == SlotKind::empty);
+    const Status slot_err = sa.kind == SlotKind::corrupt ? sa.err : sb.err;
+    if ((sa.kind == SlotKind::corrupt || sb.kind == SlotKind::corrupt) && !one_corrupt_one_zero) return slot_err;
+    std::string bytes; Status s = platform::read_file(root + "/record", max_record_bytes, bytes);
     if (s.ok()) {
         s = decode(bytes, out, info);
-        if (s.ok() && info) info->found = true;
-        return s;
+        if (s.ok()) { if (info) info->found = true; return {}; }
+        return one_corrupt_one_zero ? slot_err : s;
     }
+    if (one_corrupt_one_zero) return slot_err;
     if (allow_missing && s.code == Code::not_found) { out = {}; if (info) *info = {}; return {}; }
     return s;
 }
 
+Status release_ballast_unlocked(const std::string& root, bool* released) {
+    if (released) *released = false;
+    const std::string path = root + "/ballast"; std::uint64_t sz = 0;
+    Status s = platform::file_size(path, sz);
+    if (s.code == Code::not_found || (s.ok() && sz == 0)) return {};
+    if (!s.ok()) return s;
+    s = platform::truncate_file(path, 0);
+    if (s.ok() && released) *released = true;
+    return s;
+}
 template <typename Fn> Status with_ballast_retry(const std::string& root, Fn&& fn) {
     Status s = fn();
-    if (platform::is_no_space(s)) { bool rel = false; if (release_ballast(root, &rel).ok() && rel) s = fn(); }
+    if (platform::is_no_space(s)) { bool rel = false; if (release_ballast_unlocked(root, &rel).ok() && rel) s = fn(); }
     return s;
 }
 
 Status write_slot_with_ballast(const std::string& root, const std::string& slot_path, const std::string& other_path, const std::string& frame) {
-    std::uint64_t cap = 0;
+    std::uint64_t cap = 0, other_cap = 0;
     Status cs = platform::file_size(slot_path, cap);
-    if (cs.code == Code::not_found && !other_path.empty()) {
-        std::uint64_t other_cap = 0;
-        if (!platform::file_size(other_path, other_cap).ok()) return cs;
-        cap = std::max<std::uint64_t>(other_cap, min_slot_bytes);
+    const bool have_other = !other_path.empty() && platform::file_size(other_path, other_cap).ok();
+    if ((cs.code == Code::not_found && have_other) || (cs.ok() && have_other && cap < other_cap) || (cs.ok() && cap < min_slot_bytes && have_other)) {
+        cap = std::min<std::uint64_t>(std::max<std::uint64_t>(other_cap, min_slot_bytes), max_record_bytes);
         if (Status s = with_ballast_retry(root, [&]() { return platform::preallocate_file(slot_path, cap); }); !s.ok()) return s;
     } else if (!cs.ok()) return cs;
-    if (frame.size() > cap) {
-        return refuse(Code::too_long, "record: encoded frame (" + std::to_string(frame.size()) + " bytes) exceeds pre-allocated slot (" + std::to_string(cap) + " bytes)");
-    }
+    if (frame.size() > cap) return refuse(Code::too_long, "record: encoded frame (" + std::to_string(frame.size()) + " bytes) exceeds pre-allocated slot (" + std::to_string(cap) + " bytes)");
     return with_ballast_retry(root, [&]() { return platform::overwrite_file_inplace(slot_path, frame.data(), frame.size()); });
 }
 
@@ -249,7 +258,7 @@ Status persist(const std::string& root, const std::function<Status(CoreRecord&)>
     std::string bytes;
     if (!(s = encode(rec, bytes)).ok()) return s;
     if (opts.stop_after_step == 0 && any_slot) {
-        const bool write_b = (active_slot == 1) || (active_slot == 0 && sb_kind == SlotKind::missing);
+        const bool write_b = (active_slot == 1) || (active_slot == 0 && (sb_kind == SlotKind::missing || (sa_kind == SlotKind::empty && sb_kind == SlotKind::corrupt)));
         const std::string target = root + (write_b ? "/record.slot.b" : "/record.slot.a");
         const std::string other  = root + (write_b ? "/record.slot.a" : "/record.slot.b");
         return write_slot_with_ballast(root, target, other, build_slot_frame(max_gen + 1, bytes));
@@ -459,18 +468,14 @@ Status init_survival_storage(const std::string& root, const SurvivalOptions& opt
     Status s = platform::durable_make_directory(root); if (!s.ok()) return s;
     Lock lock;
     if (!(s = Lock::try_acquire(root + "/record.lock", lock)).ok()) return s;
-    if (opts.ballast_bytes > 0) {
-        if (!(s = platform::preallocate_file(root + "/ballast", opts.ballast_bytes)).ok()) return s;
-    }
     if (!(s = platform::preallocate_file(root + "/record.slot.a", opts.slot_bytes)).ok()) return s;
     if (!(s = platform::preallocate_file(root + "/record.slot.b", opts.slot_bytes)).ok()) return s;
+    if (opts.ballast_bytes > 0 && !(s = platform::preallocate_file(root + "/ballast", opts.ballast_bytes)).ok()) return s;
     SlotData sa = read_slot(root + "/record.slot.a"), sb = read_slot(root + "/record.slot.b");
-    if (sa.kind == SlotKind::empty && sb.kind == SlotKind::empty) {
-        std::string legacy;
-        if (platform::read_file(root + "/record", max_record_bytes, legacy).ok()) {
-            CoreRecord parsed;
-            if (decode(legacy, parsed).ok()) return write_slot_with_ballast(root, root + "/record.slot.a", {}, build_slot_frame(1, legacy));
-        }
+    if ((sa.kind == SlotKind::empty && sb.kind == SlotKind::empty) || (sa.kind == SlotKind::corrupt && sb.kind == SlotKind::empty) || (sa.kind == SlotKind::empty && sb.kind == SlotKind::corrupt)) {
+        std::string legacy; CoreRecord parsed;
+        if (platform::read_file(root + "/record", max_record_bytes, legacy).ok() && decode(legacy, parsed).ok())
+            return write_slot_with_ballast(root, root + "/record.slot.a", root + "/record.slot.b", build_slot_frame(1, legacy));
     }
     return {};
 }
@@ -478,15 +483,10 @@ Status init_survival_storage(const std::string& root, const SurvivalOptions& opt
 Status release_ballast(const std::string& root, bool* released) {
     if (released) *released = false;
     if (bad_str({root}, true)) return refuse(Code::invalid, "release_ballast: invalid root");
-    const std::string path = root + "/ballast";
-    std::uint64_t sz = 0;
-    Status s = platform::file_size(path, sz);
-    if (s.code == Code::not_found) return {};
-    if (!s.ok()) return s;
-    if (sz == 0) return {};
-    s = platform::truncate_file(path, 0);
-    if (s.ok() && released) *released = true;
-    return s;
+    if (!platform::directory_exists(root)) return {};
+    Lock lock; Status ls = Lock::try_acquire(root + "/record.lock", lock);
+    if (!ls.ok() && !platform::is_no_space(ls)) return ls;
+    return release_ballast_unlocked(root, released);
 }
 
 Status inspect_storage(const std::string& root, StorageStatus& out) {
@@ -534,7 +534,8 @@ Status load_all_recoverable(const std::string& root, std::vector<CoreRecord>& ou
     if (sb.kind == SlotKind::io_err) return sb.err;
     if (sa.kind == SlotKind::valid) out.push_back(std::move(sa.rec));
     if (sb.kind == SlotKind::valid) out.push_back(std::move(sb.rec));
-    if (out.empty() && sa.kind != SlotKind::corrupt && sb.kind != SlotKind::corrupt) {
+    const bool one_c_one_z = (sa.kind == SlotKind::corrupt && sb.kind == SlotKind::empty) || (sb.kind == SlotKind::corrupt && sa.kind == SlotKind::empty);
+    if (out.empty() && ((sa.kind != SlotKind::corrupt && sb.kind != SlotKind::corrupt) || one_c_one_z)) {
         std::string bytes;
         Status ls = platform::read_file(root + "/record", max_record_bytes, bytes);
         if (ls.ok()) {

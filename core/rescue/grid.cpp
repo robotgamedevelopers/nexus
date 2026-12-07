@@ -43,8 +43,7 @@ void Grid::reset() noexcept {
     scrollback_head_ = scrollback_len_ = scroll_top_ = cursor_col_ = cursor_row_ = 0;
     scroll_bottom_ = rows_ > 0 ? static_cast<std::uint16_t>(rows_ - 1) : 0;
     viewport_offset_ = 0; cursor_visible_ = autowrap_ = true;
-    pending_wrap_ = alt_active_ = origin_mode_ = false;
-    cur_attrs_ = 0; cur_fg_ = default_fg(); cur_bg_ = default_bg();
+    pending_wrap_ = alt_active_ = origin_mode_ = false; cur_attrs_ = 0; cur_fg_ = default_fg(); cur_bg_ = default_bg();
     decsc_[0] = {}; decsc_[1] = {}; main_return_ = {};
     std::fill(main_cells_.begin(), main_cells_.end(), Cell{});
     std::fill(alt_cells_.begin(), alt_cells_.end(), Cell{});

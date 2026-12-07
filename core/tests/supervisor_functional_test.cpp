@@ -325,6 +325,8 @@ bool wait_until(supervisor::Supervisor& sup, supervisor::Phase target, int max_i
 }  // namespace
 
 int main(int argc, char** argv) {
+    const int ch_helper = children::run(argc, argv);
+    if (ch_helper >= 0) return ch_helper;
     const int child = app_child_main(argc, argv);
     if (child >= 0) return child;
 
@@ -420,5 +422,79 @@ int main(int argc, char** argv) {
     CHECK(held.active == v2_pair);
 
     CHECK_OK(peer.stop_pair(v2_pair));
+
+    // 5) Real OS held child + ManagerHeldHost beside-swap descriptor handoff at activation & warm rollback!
+    {
+        const std::string hroot = fs::absolute("sup_func_held_root").string();
+        fs::remove_all(hroot);
+        test_signer().install_trusted_keys(hroot);
+        supervisor::FileRecordStore hstore(hroot);
+        supervisor::RecordHeldTable htable(hroot);
+        held::Manager hmgr;
+        CHECK_OK(hmgr.open(&htable));
+        supervisor::ManagerHeldHost mhost(hmgr);
+        ProcessAppPeer hpeer;
+        hpeer.self_exe = exe;
+        hpeer.ipc_root = hroot + "_ipc";
+        fs::remove_all(hpeer.ipc_root);
+        FuncClock hclock;
+        supervisor::Options hopts;
+        supervisor::Supervisor hsup(hroot, hstore, mhost, hpeer, hclock, hopts);
+
+        std::string hb1, hb_crash;
+        CHECK_OK(supervisor::place_package(hroot, hstore, supervisor::default_verifier(), pkg_with("h_base"), hb1));
+        supervisor::SupervisorRecord hinit;
+        hinit.last_good = hb1;
+        CHECK_OK(hstore.save(hinit));
+        hpeer.plans[hb1] = "good";
+
+        CHECK_OK(hsup.start());
+        const supervisor::PairId lg_p = hsup.snapshot().last_good_pair;
+        platform::Handle lg_srv_ch, lg_cli_ch;
+        CHECK_OK(platform::local_pair(lg_srv_ch, lg_cli_ch));
+        mhost.bind_pair_channel(lg_p, std::move(lg_srv_ch));
+        CHECK(wait_until(hsup, supervisor::Phase::running));
+
+        // Spawn a real held process with a live local_pair channel while lg_p is active.
+        platform::Handle pty_a, pty_b;
+        CHECK_OK(platform::local_pair(pty_a, pty_b));
+        held::SpawnRequest sreq;
+        sreq.kind = "pty";
+        sreq.argv = {exe, "child", "sleep"};
+        sreq.channels.push_back({{1}, "pty0", std::move(pty_a), std::move(pty_b)});
+        held::HeldInfo hinfo;
+        CHECK_OK(hmgr.spawn(sreq, hinfo));
+
+        // Start beside-swap to hb_crash: bind candidate channel BEFORE activation.
+        CHECK_OK(hsup.place(pkg_with("h_crash"), hb_crash));
+        hpeer.plans[hb_crash] = "crash_probation";
+        CHECK_OK(hsup.swap(hb_crash));
+        const supervisor::PairId cand_p = hsup.snapshot().candidate_pair;
+        platform::Handle cand_srv_ch, cand_cli_ch;
+        CHECK_OK(platform::local_pair(cand_srv_ch, cand_cli_ch));
+        mhost.bind_pair_channel(cand_p, std::move(cand_srv_ch));
+        // During checking, candidate MUST NOT have received the held PTY fd yet!
+        platform::Handle maybe_fd;
+        CHECK_REFUSED(platform::recv_handle_timeout(cand_cli_ch, maybe_fd, 0), Code::busy);
+
+        // Wait for candidate activation (probation) -> cand_cli_ch receives the held PTY fd!
+        CHECK(wait_until(hsup, supervisor::Phase::probation));
+        platform::Handle cand_lent_fd;
+        CHECK_OK(platform::recv_handle_timeout(cand_cli_ch, cand_lent_fd, 1000));
+        CHECK(cand_lent_fd.valid());
+        cand_lent_fd.reset();
+
+        // Candidate crashes in probation -> warm rollback to lg_p -> lg_cli_ch receives the held PTY fd!
+        CHECK(wait_until(hsup, supervisor::Phase::running));
+        platform::Handle lg_lent_fd;
+        CHECK_OK(platform::recv_handle_timeout(lg_cli_ch, lg_lent_fd, 1000));
+        CHECK(lg_lent_fd.valid());
+        lg_lent_fd.reset();
+
+        platform::ExitStatus hest{};
+        CHECK_OK(hmgr.stop(hinfo.record.id, hest));
+        CHECK_OK(hmgr.retire(hinfo.record.id));
+        CHECK_OK(hpeer.stop_pair(lg_p));
+    }
     return check::finish("core_supervisor_functional_test");
 }

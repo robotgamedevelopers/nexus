@@ -128,6 +128,8 @@ struct Limits {
     std::size_t max_frame_bytes = kMaxFrameBytes;
     int io_timeout_ms = 5000;
     RescueChord rescue;
+    bool enforce_target_state_epoch = false;
+    std::uint64_t target_min_state_epoch = 0, target_current_state_epoch = 0;
 };
 
 const char* kind_name(MessageKind kind);
@@ -166,6 +168,8 @@ public: explicit Session(Role role, Limits limits = Limits{});
 private: Status check_limits() const;
     Status validate_send(const Message& message) const;
     Status validate_recv(const Message& message);
+    Status validate_rx_header(std::uint32_t& out_len);
+    Status poll_recv_with_timeout(const platform::Handle& connection, Message& out, bool& ready, int handle_timeout_ms);
     std::vector<std::uint8_t> rx_buf_;
 
     Role role_;

@@ -24,12 +24,7 @@ inline constexpr std::size_t kDefaultMaxFragmentPayload = 1100, kMaxInstructionB
 
 enum class Code { ok, invalid, not_found, busy, timeout, closed, protocol, auth_failed, replay, nonce_exhausted, os };
 
-struct [[nodiscard]] Status {
-    Code code = Code::ok;
-    int os_error = 0;
-    std::string what;
-    bool ok() const noexcept { return code == Code::ok; }
-};
+struct [[nodiscard]] Status { Code code = Code::ok; int os_error = 0; std::string what; bool ok() const noexcept { return code == Code::ok; } };
 
 const char* code_name(Code code) noexcept;
 void secure_zero(void* data, std::size_t size) noexcept;
@@ -70,6 +65,7 @@ class DatagramTransport {
 public: virtual ~DatagramTransport() = default;
     virtual Status send(const Endpoint& to, const std::uint8_t* data, std::size_t size) = 0;
     virtual Status receive(Endpoint& from, std::vector<std::uint8_t>& out_packet, bool& got) = 0;
+    virtual bool can_send_to(const Endpoint& to) const { return to.valid(); }
 };
 
 class UdpSocket final : public DatagramTransport {
@@ -87,6 +83,7 @@ public: UdpSocket() = default;
     std::uint16_t local_port() const noexcept { return port_; }
     Status send(const Endpoint& to, const std::uint8_t* data, std::size_t size) override;
     Status receive(Endpoint& from, std::vector<std::uint8_t>& out_packet, bool& got) override;
+    bool can_send_to(const Endpoint& to) const override;
 private: std::intptr_t fd_ = -1;
     bool ipv6_ = false;
     std::uint16_t port_ = 0;
@@ -195,14 +192,7 @@ using ChannelId = std::uint32_t;
 enum class Step { tx, rx, roam, replay_drop, auth_drop, open, deliver, close, outage_enter, outage_resume };
 const char* step_name(Step step) noexcept;
 
-struct Event {
-    Step step = Step::tx;
-    std::uint64_t seq = 0;
-    ChannelId channel = 0;
-    std::uint64_t num = 0;
-    Endpoint endpoint;
-    std::size_t bytes = 0;
-};
+struct Event { Step step = Step::tx; std::uint64_t seq = 0; ChannelId channel = 0; std::uint64_t num = 0; Endpoint endpoint; std::size_t bytes = 0; };
 
 class Observer {
 public: virtual ~Observer() = default;
@@ -215,6 +205,7 @@ struct SessionOptions {
     std::size_t max_fragment_payload = kDefaultMaxFragmentPayload, max_diff_bytes = 4096;
     std::size_t tx_queue_limit = 262144, rx_window_bytes = 65536;
     std::int64_t initial_rto_ms = 200, max_rto_ms = 3000, pacing_ms = 5, heartbeat_ms = 2500, outage_threshold_ms = 8000;
+    std::uint64_t boot_epoch = 0;
     Observer* observer = nullptr;
 };
 
@@ -227,6 +218,7 @@ struct ChannelStatus {
 
 class Session {
 public: Session(SessionOptions options, PacketCipher& cipher, DatagramTransport& transport, Clock& clock);
+    static std::uint64_t mint_boot_epoch();
 
     Status open_channel(const std::string& name, ChannelId& out_id);
     Status write_channel(ChannelId id, const void* data, std::size_t size);
@@ -270,7 +262,7 @@ private: struct Channel {
 
     bool accept_replay(std::uint64_t seq) noexcept;
     Status process_packet(const Endpoint& from, const std::vector<std::uint8_t>& raw);
-    Status apply_instruction(const WireInstruction& inst);
+    Status apply_instruction(const WireInstruction& inst, bool strictly_newer_seq);
     Status apply_diff(const WireDiff& diff);
     bool has_pending_tx() const noexcept;
     Status transmit(std::int64_t now, bool heartbeat_only);
@@ -290,7 +282,7 @@ private: struct Channel {
     std::size_t tx_rr_cursor_ = 0;
     bool has_clock_ms_ = false;
     std::int64_t last_clock_ms_ = 0, srtt_ms_ = 0, rto_ms_ = 200, last_tx_ms_ = -1, last_rx_ms_ = -1, next_tx_ms_ = 0, ack_progress_ms_ = 0, rto_deadline_ms_ = 0;
-    std::uint64_t roams_ = 0, replay_drops_ = 0, auth_drops_ = 0;
+    std::uint64_t roams_ = 0, replay_drops_ = 0, auth_drops_ = 0, local_boot_epoch_ = 0, peer_boot_epoch_ = 0;
     FragmentAssembly assembly_;
     std::map<ChannelId, Channel> channels_;
     std::vector<ChannelId> tx_ids_;

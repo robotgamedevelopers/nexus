@@ -122,6 +122,7 @@ core_tlc(core_tlc_connection_trace_faulty CoreConnectionTrace CoreConnectionTrac
 core_tlc(core_tlc_held CoreHeld CoreHeld.cfg pass NODEADLOCK)
 core_tlc(core_tlc_held_killonswap CoreHeld witnesses/WHeldKillOnSwap.cfg invariant PROPERTY HeldSurviveSwap NODEADLOCK)
 core_tlc(core_tlc_held_leakhandle CoreHeld witnesses/WHeldLeakHandle.cfg invariant PROPERTY NoLeakedHandles NODEADLOCK)
+core_tlc(core_tlc_held_partiallend CoreHeld witnesses/WHeldPartialLend.cfg invariant PROPERTY NoLeakedHandles NODEADLOCK)
 core_tlc(core_tlc_held_killreaped CoreHeld witnesses/WHeldKillReaped.cfg invariant PROPERTY NoStrangerKilled NODEADLOCK)
 core_tlc(core_tlc_held_stalepid CoreHeld witnesses/WHeldStalePid.cfg invariant PROPERTY NoStaleAdopt NODEADLOCK)
 core_tlc(core_tlc_held_lenddead CoreHeld witnesses/WHeldLendDead.cfg invariant PROPERTY DeadLentHasStatus NODEADLOCK)
@@ -141,6 +142,7 @@ core_tlc(core_tlc_interface_prehello CoreInterface witnesses/WInterfacePreHello.
 core_tlc(core_tlc_interface_duphello CoreInterface witnesses/WInterfaceDupHello.cfg invariant PROPERTY HandshakeFirst)
 core_tlc(core_tlc_interface_rescueleak CoreInterface witnesses/WInterfaceRescueLeak.cfg invariant PROPERTY RescueNeverDelivered)
 core_tlc(core_tlc_interface_badframe CoreInterface witnesses/WInterfaceBadFrame.cfg invariant PROPERTY FramesBounded)
+core_tlc(core_tlc_interface_badhandle CoreInterface witnesses/WInterfaceBadHandle.cfg invariant PROPERTY FramesBounded)
 foreach(seed 1 2 3)
     core_tlc(core_tlc_interface_trace_${seed} CoreInterfaceTrace CoreInterfaceTrace.cfg pass
              WALK core_interface_walk DATA CoreInterfaceTraceData SEED ${seed} STEPS 300)
@@ -162,6 +164,7 @@ core_tlc(core_tlc_supervisor_skipring CoreSupervisor witnesses/WSupervisorSkipri
 core_tlc(core_tlc_supervisor_nosigverify CoreSupervisor witnesses/WSupervisorNosigverify.cfg invariant PROPERTY PlacedAlwaysSigned)
 core_tlc(core_tlc_supervisor_enospcfail CoreSupervisor witnesses/WSupervisorEnospcfail.cfg invariant PROPERTY EmergencyRollbackSucceeds)
 core_tlc(core_tlc_supervisor_clobberunreadable CoreSupervisor witnesses/WSupervisorClobberUnreadable.cfg invariant PROPERTY NoClobberUnreadable)
+core_tlc(core_tlc_supervisor_deadwarmrollback CoreSupervisor witnesses/WSupervisorDeadWarmRollback.cfg invariant PROPERTY ActiveLgAlive)
 foreach(seed 1 2 3)
     core_tlc(core_tlc_supervisor_trace_${seed} CoreSupervisorTrace CoreSupervisorTrace.cfg pass
              WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED ${seed} STEPS 250)

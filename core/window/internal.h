@@ -56,4 +56,20 @@ inline void copy_rows_rgba(const std::uint8_t* src, std::uint32_t src_stride,
     }
 }
 
+inline Status validate_surface_upload(const SurfaceDesc& desc, bool has_pixels, std::uint32_t& out_row_bytes, std::size_t& out_need) noexcept {
+    if (desc.width_px == 0 || desc.height_px == 0 || desc.width_px > kMaxSurfaceDimension || desc.height_px > kMaxSurfaceDimension)
+        return Status{Code::invalid, 0, "surface upload: dimensions out of bounds"};
+    const std::uint64_t rb = static_cast<std::uint64_t>(desc.width_px) * 4ull;
+    const std::uint64_t need = rb * static_cast<std::uint64_t>(desc.height_px);
+    if (rb > 0x7fffffffull || need > 0x7fffffffull) return Status{Code::too_long, 0, "surface upload: byte size overflow"};
+    if (has_pixels) {
+        if (desc.stride < rb) return Status{Code::invalid, 0, "surface upload: stride smaller than row bytes"};
+        if (static_cast<std::uint64_t>(desc.height_px - 1u) * static_cast<std::uint64_t>(desc.stride) + rb > 0x7fffffffull)
+            return Status{Code::too_long, 0, "surface upload: strided buffer overflow"};
+    }
+    out_row_bytes = static_cast<std::uint32_t>(rb);
+    out_need = static_cast<std::size_t>(need);
+    return Status{};
+}
+
 }  // namespace nexus::core::window

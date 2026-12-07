@@ -26,11 +26,7 @@ namespace attr {
 inline constexpr std::uint8_t bold = 1u << 0, dim = 1u << 1, underline = 1u << 2, blink = 1u << 3, inverse = 1u << 4;
 } // namespace attr
 
-struct Color {
-    enum class Kind : std::uint8_t { default_fg = 0, default_bg, indexed, rgb };
-    Kind kind = Kind::default_fg;
-    std::uint8_t index = 0, r = 0, g = 0, b = 0;
-};
+struct Color { enum class Kind : std::uint8_t { default_fg = 0, default_bg, indexed, rgb }; Kind kind = Kind::default_fg; std::uint8_t index = 0, r = 0, g = 0, b = 0; };
 
 inline constexpr bool operator==(const Color& a, const Color& b) noexcept {
     return a.kind == b.kind && a.index == b.index && a.r == b.r && a.g == b.g && a.b == b.b;
@@ -58,16 +54,10 @@ enum class KeyCode : std::uint16_t {
 struct KeyEvent { KeyCode code = KeyCode::unknown; std::uint32_t modifiers = 0, cp = 0; bool repeated = false; };
 enum class VtState : std::uint8_t { ground = 0, escape, escape_intermediate, csi_entry, csi_param, csi_intermediate, csi_ignore, osc_string, osc_escape, dcs_ignore };
 
-struct Utf8Decoder {
-    std::uint32_t cp = 0, min_cp = 0;
-    std::uint8_t need = 0;
-    void reset() noexcept { cp = 0; min_cp = 0; need = 0; }
-    bool feed(std::uint8_t byte, std::uint32_t& out_cp) noexcept;
-};
+struct Utf8Decoder { std::uint32_t cp = 0, min_cp = 0; std::uint8_t need = 0; void reset() noexcept { cp = 0; min_cp = 0; need = 0; } bool feed(std::uint8_t byte, std::uint32_t& out_cp) noexcept; };
 
 class Grid {
-public:
-    Status init(std::uint16_t cols, std::uint16_t rows, std::uint16_t scrollback_cap = kDefaultScrollback);
+public: Status init(std::uint16_t cols, std::uint16_t rows, std::uint16_t scrollback_cap = kDefaultScrollback);
     Status resize(std::uint16_t new_cols, std::uint16_t new_rows);
     void reset() noexcept;
     void put_cp(std::uint32_t cp) noexcept; void newline() noexcept; void reverse_index() noexcept;
@@ -96,8 +86,7 @@ public:
     void set_cur_attrs(std::uint8_t a) noexcept { cur_attrs_ = a; } void set_cursor_visible(bool v) noexcept { cursor_visible_ = v; }
     void set_autowrap(bool v) noexcept { autowrap_ = v; } void set_origin_mode(bool v) noexcept { origin_mode_ = v; }
 
-private:
-    struct CursorSlot { std::uint16_t col = 0, row = 0; std::uint8_t attrs = 0; Color fg = default_fg(), bg = default_bg(); };
+private: struct CursorSlot { std::uint16_t col = 0, row = 0; std::uint8_t attrs = 0; Color fg = default_fg(), bg = default_bg(); };
     Cell* active_buf() noexcept { return alt_active_ ? alt_cells_.data() : main_cells_.data(); }
     const Cell* active_buf() const noexcept { return alt_active_ ? alt_cells_.data() : main_cells_.data(); }
     void clear_range(Cell* dst, std::size_t count) noexcept;
@@ -115,8 +104,7 @@ private:
 };
 
 class VtParser {
-public:
-    void reset() noexcept;
+public: void reset() noexcept;
     void feed(Grid& grid, const std::uint8_t* data, std::size_t len) noexcept;
     VtState state() const noexcept { return state_; }
     std::size_t osc_len() const noexcept { return osc_len_; }
@@ -124,8 +112,7 @@ public:
     std::uint64_t osc_truncated_count() const noexcept { return osc_truncated_count_; }
     std::uint64_t bytes_fed() const noexcept { return bytes_fed_; }
 
-private:
-    void clear_csi() noexcept; void dispatch_esc(Grid& grid, std::uint8_t ch) noexcept; void dispatch_csi(Grid& grid, std::uint8_t ch) noexcept;
+private: void clear_csi() noexcept; void dispatch_esc(Grid& grid, std::uint8_t ch) noexcept; void dispatch_csi(Grid& grid, std::uint8_t ch) noexcept;
     void dispatch_sgr(Grid& grid) noexcept; void dispatch_private_mode(Grid& grid, bool enable) noexcept;
     std::uint32_t param_or(std::size_t idx, std::uint32_t fallback) const noexcept;
     VtState state_ = VtState::ground; Utf8Decoder utf8_{}; std::uint32_t params_[kMaxCsiParams]{}; bool has_param_[kMaxCsiParams]{};
@@ -161,8 +148,7 @@ using Observer = void (*)(const TraceStep&, void* user);
 struct InputResult { bool toggled = false, consumed = false; std::size_t bytes_written = 0, text_consumed = 0; };
 
 class RescueSession {
-public:
-    Status init(std::uint16_t cols, std::uint16_t rows, std::uint16_t scrollback_cap = kDefaultScrollback, Observer obs = nullptr, void* user = nullptr);
+public: Status init(std::uint16_t cols, std::uint16_t rows, std::uint16_t scrollback_cap = kDefaultScrollback, Observer obs = nullptr, void* user = nullptr);
     void sync_supervisor(const nexus::core::supervisor::StatusSnapshot& snap, std::uint32_t restart_budget = 0) noexcept;
     void activate_chord() noexcept;
     void mark_good_build_ready(bool ready) noexcept;

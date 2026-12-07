@@ -232,6 +232,11 @@ public:
         out = it->second;
         return Status{};
     }
+    Status read_build_manifest_info(const std::string& root, const std::string& build_id, supervisor::ManifestInfo& out) const override {
+        out = {}; out.min_readable_state_epoch = 1; out.current_state_epoch = 1;
+        return read_build_manifest(root, build_id, out.schema);
+    }
+    Status verify_build_placed(const std::string&, const std::string&, supervisor::PackageVerifier&) const override { return Status{}; }
 
     Status save(const supervisor::SupervisorRecord& rec) override {
         if (bit_rot_active) {

@@ -786,11 +786,13 @@ void test_cli_recovery_and_audit_fixes(const std::string& self_exe) {
         so.argv = {self_exe, "check-limits"};
 #if !defined(_WIN32)
         so.limits.max_open_files = 128;
-        so.limits.max_processes = 512;
+        so.limits.max_processes = 65536;
 #if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__) && !defined(__has_feature)
+        so.limits.max_processes = 512;
         so.limits.max_memory_bytes = std::uint64_t(512) << 20;
 #elif defined(__has_feature)
 #if !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
+        so.limits.max_processes = 512;
         so.limits.max_memory_bytes = std::uint64_t(512) << 20;
 #endif
 #endif

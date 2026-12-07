@@ -76,8 +76,7 @@ std::uint32_t current_win32_mods() noexcept {
 LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
 class Win32Host final : public BackendHost {
-public:
-    ~Win32Host() override { close(); }
+public: ~Win32Host() override { close(); }
     BackendKind kind() const noexcept override { return dcomp_dev_ ? BackendKind::win32_dxgi : BackendKind::win32_gdi; }
     bool has_native_display() const noexcept override { return hwnd_ != nullptr; }
     void queue_from_wndproc(const WindowEvent& ev) noexcept { if (staged_count_ < staged_.size()) staged_[staged_count_++] = ev; }
@@ -131,20 +130,19 @@ public:
 
     Status upload_surface(std::unique_ptr<SurfaceBacking>& backing, const SurfaceDesc& desc,
                           const std::uint8_t* rgba_pixels, platform::Handle native_handle) override {
+        std::uint32_t row_bytes = 0; std::size_t need = 0;
+        if (Status vs = validate_surface_upload(desc, rgba_pixels != nullptr, row_bytes, need); !vs.ok()) return vs;
         auto* b = static_cast<Win32Backing*>(backing.get());
         if (!b) { auto c = std::make_unique<Win32Backing>(); b = c.get(); backing = std::move(c); }
-        const std::uint32_t row_bytes = desc.width_px * 4u;
         if (b->width_px != desc.width_px || b->height_px != desc.height_px || b->kind != desc.kind || !b->dib) {
-            b->release_resources();
             BITMAPINFO bmi{}; bmi.bmiHeader.biSize = static_cast<DWORD>(sizeof(BITMAPINFOHEADER));
             bmi.bmiHeader.biWidth = static_cast<LONG>(desc.width_px); bmi.bmiHeader.biHeight = -static_cast<LONG>(desc.height_px);
             bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
-            void* bits = nullptr;
-            b->mem_dc = CreateCompatibleDC(nullptr);
-            b->dib = CreateDIBSection(b->mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-            if (!b->dib || !bits) { b->release_resources(); return Status{Code::os, 0, "CreateDIBSection failed"}; }
-            SelectObject(b->mem_dc, b->dib);
-            b->dib_bits = static_cast<std::uint8_t*>(bits);
+            void* bits = nullptr; HDC next_dc = CreateCompatibleDC(nullptr);
+            HBITMAP next_dib = next_dc ? CreateDIBSection(next_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+            if (!next_dib || !bits) { if (next_dib) DeleteObject(next_dib); if (next_dc) DeleteDC(next_dc); return Status{Code::os, 0, "CreateDIBSection failed"}; }
+            SelectObject(next_dc, next_dib);
+            b->release_resources(); b->mem_dc = next_dc; b->dib = next_dib; b->dib_bits = static_cast<std::uint8_t*>(bits);
             b->width_px = desc.width_px; b->height_px = desc.height_px; b->stride = row_bytes; b->kind = desc.kind;
         }
         if (dcomp_dev_ && desc.kind == interface::SurfaceKind::dxgi && native_handle.valid() && !b->dcomp_surface) {
@@ -205,8 +203,7 @@ public:
         return Status{};
     }
 
-private:
-    HWND hwnd_ = nullptr;
+private: HWND hwnd_ = nullptr;
     HMODULE dxgi_dll_ = nullptr; HMODULE dcomp_dll_ = nullptr;
     IDCompositionDevice* dcomp_dev_ = nullptr; IDCompositionTarget* dcomp_target_ = nullptr; IDCompositionVisual* dcomp_visual_ = nullptr;
     bool has_presented_ = false;

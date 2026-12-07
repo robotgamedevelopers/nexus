@@ -622,6 +622,56 @@ void good_ring_and_ping_pong_slots(const std::string& root) {
     CHECK(linfo.slot_generation == 1 && linfo.active_slot == 1 && loaded.last_good.id == "g2");
 }
 
+void slice1_corrupt_zero_legacy_and_locked_ballast(const std::string& base) {
+    const std::string dir = base + "-slice1";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+
+    // 1) Write valid legacy <root>/record first, then create 1-corrupt + 1-all-zero slot files:
+    //    load() and init_survival_storage() MUST recover from valid legacy <root>/record!
+    record::CoreRecord leg;
+    leg.next_frame_seq = 9;
+    leg.last_good.id = "legacy-good-build";
+    CHECK_OK(record::save(dir, leg));
+    CHECK(fs::exists(dir + "/record"));
+
+    write_raw(dir + "/record.slot.a", std::string(8192, 'X'));   // SlotKind::corrupt
+    write_raw(dir + "/record.slot.b", std::string(8192, '\0'));  // SlotKind::empty (preallocated zeros)
+
+    record::CoreRecord out;
+    CHECK_OK(record::load(dir, out));
+    CHECK(out.last_good.id == "legacy-good-build" && out.next_frame_seq == 9);
+
+    // 2) Without a valid legacy <root>/record, 1-corrupt + 1-zero MUST still fail closed!
+    fs::remove(dir + "/record");
+    CHECK_REFUSED(record::load(dir, out), Code::invalid);
+
+    // Restore legacy <root>/record and verify init_survival_storage seeds slots from it cleanly!
+    fs::remove(dir + "/record.slot.a");
+    fs::remove(dir + "/record.slot.b");
+    CHECK_OK(record::save(dir, leg));
+    write_raw(dir + "/record.slot.a", std::string(8192, 'X'));
+    write_raw(dir + "/record.slot.b", std::string(8192, '\0'));
+    record::SurvivalOptions sopts;
+    sopts.slot_bytes = 8192;
+    sopts.ballast_bytes = 16384;
+    CHECK_OK(record::init_survival_storage(dir, sopts));
+    CHECK_OK(record::load(dir, out));
+    CHECK(out.last_good.id == "legacy-good-build");
+
+    // 3) release_ballast MUST acquire record.lock (refuses Code::busy when record.lock is held externally)!
+    {
+        platform::Lock ext_lock;
+        CHECK_OK(platform::Lock::try_acquire(dir + "/record.lock", ext_lock));
+        bool rel = false;
+        CHECK_REFUSED(record::release_ballast(dir, &rel), Code::busy);
+        CHECK(!rel && fs::exists(dir + "/ballast"));
+    }
+    bool rel2 = false;
+    CHECK_OK(record::release_ballast(dir, &rel2));
+    CHECK(rel2 && fs::file_size(dir + "/ballast") == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -640,5 +690,6 @@ int main() {
     transitions_and_refusals(root);
     config_reader(root);
     good_ring_and_ping_pong_slots(root);
+    slice1_corrupt_zero_legacy_and_locked_ballast(root);
     return check::finish("core_record_test");
 }

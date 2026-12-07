@@ -99,8 +99,7 @@ void on_global(void* data, wl_proxy* reg, std::uint32_t name, const char* iface,
 void on_global_remove(void*, wl_proxy*, std::uint32_t) {}
 
 class LinuxHost final : public BackendHost {
-public:
-    BackendKind kind() const noexcept override { return wl_display_ ? BackendKind::linux_wayland : BackendKind::linux_shm; }
+public: BackendKind kind() const noexcept override { return wl_display_ ? BackendKind::linux_wayland : BackendKind::linux_shm; }
     bool has_native_display() const noexcept override { return wl_display_ != nullptr && wl_surface_ != nullptr; }
 
     Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) override {
@@ -138,44 +137,48 @@ public:
 
     Status upload_surface(std::unique_ptr<SurfaceBacking>& backing, const SurfaceDesc& desc,
                           const std::uint8_t* rgba_pixels, platform::Handle native_handle) override {
+        std::uint32_t row_bytes = 0; std::size_t need = 0;
+        if (Status vs = validate_surface_upload(desc, rgba_pixels != nullptr, row_bytes, need); !vs.ok()) return vs;
         auto* b = static_cast<LinuxBacking*>(backing.get());
         if (!b) { auto c = std::make_unique<LinuxBacking>(); b = c.get(); backing = std::move(c); }
-        const std::uint32_t row_bytes = desc.width_px * 4u;
-        const std::size_t need = static_cast<std::size_t>(row_bytes) * desc.height_px;
-        if (b->width_px != desc.width_px || b->height_px != desc.height_px || b->kind != desc.kind || !b->mapped) {
-            b->release_map();
+        if (b->width_px != desc.width_px || b->height_px != desc.height_px || b->kind != desc.kind || !b->mapped || b->mapped_bytes < need) {
             const int fd = make_shm_fd(need);
             if (fd < 0) return Status{Code::os, 0, "linux surface: shm creation failed"};
             void* m = ::mmap(nullptr, need, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
             if (m == MAP_FAILED) { ::close(fd); return Status{Code::os, 0, "linux surface: mmap failed"}; }
-            b->fd = fd; b->mapped = static_cast<std::uint8_t*>(m); b->mapped_bytes = need;
+            auto* dst = static_cast<std::uint8_t*>(m);
+            if (rgba_pixels) {
+                if (desc.format == PixelFormat::bgra8) copy_rows_rgba(rgba_pixels, desc.stride, dst, row_bytes, desc.width_px, desc.height_px);
+                else swizzle_rgba_bgra(rgba_pixels, desc.stride, dst, row_bytes, desc.width_px, desc.height_px);
+            }
+            b->release_map();
+            b->fd = fd; b->mapped = dst; b->mapped_bytes = need;
             b->width_px = desc.width_px; b->height_px = desc.height_px; b->stride = row_bytes; b->kind = desc.kind;
-        }
-        b->external_handle = std::move(native_handle);
-        if (rgba_pixels) {
+        } else if (rgba_pixels) {
             if (desc.format == PixelFormat::bgra8) copy_rows_rgba(rgba_pixels, desc.stride, b->mapped, row_bytes, desc.width_px, desc.height_px);
             else swizzle_rgba_bgra(rgba_pixels, desc.stride, b->mapped, row_bytes, desc.width_px, desc.height_px);
         }
+        b->external_handle = std::move(native_handle);
         return Status{};
     }
 
     Status present_surface(const SurfaceBacking* backing, const SurfaceDesc& desc, const WindowGeometry&, bool) override {
         const auto* b = static_cast<const LinuxBacking*>(backing);
-        if (!b || !b->mapped || desc.width_px == 0 || desc.height_px == 0) return Status{Code::invalid, 0, "linux present: empty backing"};
+        if (!b || !b->mapped || desc.width_px == 0 || desc.height_px == 0 || b->width_px != desc.width_px || b->height_px != desc.height_px)
+            return Status{Code::invalid, 0, "linux present: empty or mismatched backing"};
         if (wl_display_ && wl_surface_ && reg_state_.shm && b->fd >= 0) {
-            if (wl_buffer_) { api_.proxy_destroy(wl_buffer_); wl_buffer_ = nullptr; }
             wl_proxy* pool = api_.proxy_marshal_flags(reg_state_.shm, 0u, api_.shm_pool_iface, 1u, 0u, nullptr, b->fd, static_cast<std::int32_t>(b->mapped_bytes));
-            if (pool) {
-                wl_buffer_ = api_.proxy_marshal_flags(pool, 0u, api_.buffer_iface, 1u, 0u, nullptr, 0,
-                    static_cast<std::int32_t>(b->width_px), static_cast<std::int32_t>(b->height_px), static_cast<std::int32_t>(b->stride), 0u);
-                api_.proxy_destroy(pool);
-                if (wl_buffer_) {
-                    (void)api_.proxy_marshal_flags(wl_surface_, 1u, nullptr, 4u, 0u, wl_buffer_, 0, 0);
-                    (void)api_.proxy_marshal_flags(wl_surface_, 2u, nullptr, 4u, 0u, 0, 0, static_cast<std::int32_t>(b->width_px), static_cast<std::int32_t>(b->height_px));
-                    (void)api_.proxy_marshal_flags(wl_surface_, 6u, nullptr, 4u, 0u);
-                    (void)api_.display_flush(wl_display_);
-                }
-            }
+            if (!pool) return Status{Code::os, 0, "linux present: wl_shm_pool creation failed"};
+            wl_proxy* next_buf = api_.proxy_marshal_flags(pool, 0u, api_.buffer_iface, 1u, 0u, nullptr, 0,
+                static_cast<std::int32_t>(b->width_px), static_cast<std::int32_t>(b->height_px), static_cast<std::int32_t>(b->stride), 0u);
+            api_.proxy_destroy(pool);
+            if (!next_buf) return Status{Code::os, 0, "linux present: wl_buffer creation failed"};
+            (void)api_.proxy_marshal_flags(wl_surface_, 1u, nullptr, 4u, 0u, next_buf, 0, 0);
+            (void)api_.proxy_marshal_flags(wl_surface_, 2u, nullptr, 4u, 0u, 0, 0, static_cast<std::int32_t>(b->width_px), static_cast<std::int32_t>(b->height_px));
+            (void)api_.proxy_marshal_flags(wl_surface_, 6u, nullptr, 4u, 0u);
+            (void)api_.display_flush(wl_display_);
+            if (wl_buffer_) api_.proxy_destroy(wl_buffer_);
+            wl_buffer_ = next_buf;
         }
         has_presented_ = true;
         return Status{};
@@ -196,8 +199,7 @@ public:
         return Status{};
     }
 
-private:
-    WaylandApi api_{}; RegistryState reg_state_{};
+private: WaylandApi api_{}; RegistryState reg_state_{};
     wl_display* wl_display_ = nullptr;
     wl_proxy *wl_registry_ = nullptr, *wl_surface_ = nullptr, *wl_buffer_ = nullptr;
     void* xkb_ctx_ = nullptr; bool has_presented_ = false;

@@ -158,8 +158,7 @@ bool udp_address_usable(const std::string& addr) {
 }
 
 Status resolve_host_address(const std::string& host, std::string& out_ip) {
-    out_ip.clear();
-    if (host.empty() || host.find('\0') != std::string::npos) return Status{Code::invalid, 0, "empty host"};
+    out_ip.clear(); if (host.empty() || host.find('\0') != std::string::npos) return Status{Code::invalid, 0, "empty host"};
     if (udp_address_usable(host)) { out_ip = host; return Status{}; }
     Status se; if (!init_sockets(se)) return se;
     addrinfo hints = {}, *res = nullptr; hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_DGRAM;
@@ -216,55 +215,77 @@ Status UdpSocket::open_bound(const std::string& bind_host, std::uint16_t port) {
     return Status{};
 }
 
+bool UdpSocket::can_send_to(const Endpoint& to) const {
+    sockaddr_storage ss = {}; sock_len_t len = 0; bool v6 = false;
+    return valid() && to.valid() && fill_sockaddr(to.host, to.port, ss, len, v6) && v6 == ipv6_;
+}
+
 Status UdpSocket::send(const Endpoint& to, const std::uint8_t* data, std::size_t size) {
     if (!valid()) return Status{Code::closed, 0, "socket closed"};
     if (!data && size > 0) return Status{Code::invalid, 0, "null data"};
     sockaddr_storage ss = {}; sock_len_t len = 0; bool v6 = false;
     if (!to.valid() || !fill_sockaddr(to.host, to.port, ss, len, v6) || v6 != ipv6_) return Status{Code::invalid, 0, "bad endpoint"};
+    for (int tries = 0; tries < 16; ++tries) {
 #if defined(_WIN32)
-    int n = ::sendto(as_sock(fd_), reinterpret_cast<const char*>(data), static_cast<int>(size), 0, reinterpret_cast<const sockaddr*>(&ss), len);
-    if (n == SOCKET_ERROR) return (::WSAGetLastError() == WSAEWOULDBLOCK) ? Status{Code::busy, WSAEWOULDBLOCK, "busy"} : sock_error("sendto");
+        int n = ::sendto(as_sock(fd_), reinterpret_cast<const char*>(data), static_cast<int>(size), 0, reinterpret_cast<const sockaddr*>(&ss), len);
+        if (n != SOCKET_ERROR) return Status{};
+        int e = ::WSAGetLastError();
+        if (e == WSAEINTR) continue;
+        if (e == WSAEWOULDBLOCK || e == WSAENOBUFS || e == WSAENETDOWN || e == WSAENETUNREACH || e == WSAENETRESET ||
+            e == WSAEHOSTDOWN || e == WSAEHOSTUNREACH || e == WSAEADDRNOTAVAIL || e == WSAECONNRESET || e == WSAECONNREFUSED)
+            return Status{Code::busy, e, "transient"};
+        return sock_error("sendto");
 #else
-    ssize_t n = ::sendto(as_sock(fd_), data, size, 0, reinterpret_cast<const sockaddr*>(&ss), len);
-    if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK) ? Status{Code::busy, errno, "busy"} : sock_error("sendto");
+        ssize_t n = ::sendto(as_sock(fd_), data, size, 0, reinterpret_cast<const sockaddr*>(&ss), len);
+        if (n >= 0) return Status{};
+        int e = errno;
+        if (e == EINTR) continue;
+        if (e == EAGAIN || e == EWOULDBLOCK || e == ENOBUFS || e == ENETDOWN || e == ENETUNREACH || e == ENETRESET ||
+            e == EHOSTDOWN || e == EHOSTUNREACH || e == EADDRNOTAVAIL || e == ECONNREFUSED)
+            return Status{Code::busy, e, "transient"};
+        return sock_error("sendto");
 #endif
-    return Status{};
+    }
+    return Status{Code::busy, 0, "sendto interrupted"};
 }
 
 Status UdpSocket::receive(Endpoint& from, std::vector<std::uint8_t>& out_packet, bool& got) {
-    got = false;
-    out_packet.clear();
+    got = false; out_packet.clear();
     if (!valid()) return Status{Code::closed, 0, "socket closed"};
     std::uint8_t buf[4096];
-    for (int drops = 0; drops < 64;) {
+    for (int steps = 0; steps < 64; ++steps) {
         sockaddr_storage ss = {};
-        sock_len_t len = static_cast<sock_len_t>(sizeof(ss));
 #if defined(_WIN32)
+        sock_len_t len = static_cast<sock_len_t>(sizeof(ss));
         int n = ::recvfrom(as_sock(fd_), reinterpret_cast<char*>(buf), static_cast<int>(sizeof(buf)), 0, reinterpret_cast<sockaddr*>(&ss), &len);
         if (n == SOCKET_ERROR) {
             int e = ::WSAGetLastError();
-            if (e == WSAEWOULDBLOCK) return Status{}; if (e == WSAEINTR) continue;
-            if (e == WSAECONNRESET || e == WSAENETRESET || e == WSAEMSGSIZE) { ++drops; continue; }
+            if (e == WSAEWOULDBLOCK) return Status{};
+            if (e == WSAEINTR || e == WSAECONNRESET || e == WSAECONNREFUSED || e == WSAENETRESET || e == WSAENETDOWN ||
+                e == WSAENETUNREACH || e == WSAEHOSTDOWN || e == WSAEHOSTUNREACH || e == WSAEADDRNOTAVAIL || e == WSAEMSGSIZE || e == WSAENOBUFS) continue;
             return sock_error("recvfrom");
         }
 #else
-        ssize_t n = ::recvfrom(as_sock(fd_), buf, sizeof(buf), 0, reinterpret_cast<sockaddr*>(&ss), &len);
+        iovec iov{buf, sizeof(buf)}; msghdr msg{};
+        msg.msg_name = &ss; msg.msg_namelen = sizeof(ss); msg.msg_iov = &iov; msg.msg_iovlen = 1;
+        ssize_t n = ::recvmsg(as_sock(fd_), &msg, 0);
         if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) return Status{};
-            if (errno == EINTR) continue;
-            if (errno == ECONNREFUSED || errno == ENETRESET || errno == EHOSTUNREACH || errno == ENETUNREACH || errno == EMSGSIZE) { ++drops; continue; }
-            return sock_error("recvfrom");
+            int e = errno;
+            if (e == EAGAIN || e == EWOULDBLOCK) return Status{};
+            if (e == EINTR || e == ECONNREFUSED || e == ENETRESET || e == ENETDOWN || e == ENETUNREACH ||
+                e == EHOSTDOWN || e == EHOSTUNREACH || e == EADDRNOTAVAIL || e == EMSGSIZE || e == ENOBUFS) continue;
+            return sock_error("recvmsg");
         }
+        if ((msg.msg_flags & MSG_TRUNC) != 0 || static_cast<std::size_t>(n) > sizeof(buf)) continue;
 #endif
-        if (!format_sockaddr(ss, from)) { ++drops; continue; }
+        if (!format_sockaddr(ss, from)) continue;
         out_packet.assign(buf, buf + static_cast<std::size_t>(n)); got = true; return Status{};
     }
     return Status{};
 }
 
 Status resolve_executable(const std::string& program, std::string& out_path) {
-    out_path.clear();
-    if (program.empty() || program.find('\0') != std::string::npos) return Status{Code::invalid, 0, "empty program"};
+    out_path.clear(); if (program.empty() || program.find('\0') != std::string::npos) return Status{Code::invalid, 0, "empty program"};
 #if defined(_WIN32)
     if (program.find('\\') != std::string::npos || program.find('/') != std::string::npos || program.find(':') != std::string::npos) {
         DWORD a = ::GetFileAttributesA(program.c_str());
@@ -301,8 +322,7 @@ Status resolve_executable(const std::string& program, std::string& out_path) {
 
 Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& child, Clock& clock,
                           std::int64_t timeout_ms, std::size_t max_bytes, std::string& out_output, int& out_exit_code) {
-    out_output.clear();
-    out_exit_code = -1;
+    out_output.clear(); out_exit_code = -1;
     std::int64_t start = clock.now_ms();
     char buf[4096];
     bool child_ended = false;

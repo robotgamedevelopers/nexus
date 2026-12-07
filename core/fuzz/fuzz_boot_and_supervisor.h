@@ -80,6 +80,9 @@ public:
         rec_ = record;
         return {};
     }
+    bool build_placed(const std::string& root, const std::string& b) const override { return nexus::core::supervisor::FileRecordStore(root).is_placed(b); }
+    nexus::core::platform::Status read_build_manifest_info(const std::string& root, const std::string& b, nexus::core::supervisor::ManifestInfo& o) const override { return nexus::core::supervisor::FileRecordStore(root).read_manifest_info(b, o); }
+    nexus::core::platform::Status verify_build_placed(const std::string& root, const std::string& b, nexus::core::supervisor::PackageVerifier& v) const override { return nexus::core::supervisor::FileRecordStore(root).verify_placed_package(b, v); }
 
 private:
     nexus::core::supervisor::SupervisorRecord rec_;

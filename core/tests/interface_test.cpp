@@ -691,6 +691,125 @@ void func_all_families_and_handles() {
     CHECK_OK(s_hs); CHECK_OK(s_ho); CHECK_OK(s_pr); CHECK_OK(s_pn); CHECK_OK(s_wr); CHECK(s_ok);
 }
 
+void unit_slice1_aurora_hardening() {
+    // Rescue chord mask matching: superset modifier (e.g. + super) matches; missing required modifier does not.
+    RescueChord rc{};
+    Input superset{};
+    superset.kind = InputKind::key_down;
+    superset.modifiers = rc.modifiers | mod::super;
+    superset.key_code = rc.key_code;
+    CHECK(is_rescue_chord(superset, rc));
+
+    Input missing_mod = superset;
+    missing_mod.modifiers = mod::control | mod::alt;
+    CHECK(!is_rescue_chord(missing_mod, rc));
+
+    // Moved-from Session is closed and unusable.
+    Session s1(Role::core);
+    Session s2(std::move(s1));
+    CHECK(s1.phase() == Phase::closed && !s1.has_peer());
+    Session s3(Role::application);
+    s3 = std::move(s2);
+    CHECK(s2.phase() == Phase::closed && !s2.has_peer());
+}
+
+void func_slice1_aurora_hardening() {
+    // 9a) Oversized payload_len > max_frame_bytes rejected immediately once 8-byte header arrives (BEFORE body bytes!).
+    {
+        platform::Handle c, a;
+        CHECK_OK(platform::local_pair(c, a));
+        Limits lim;
+        lim.max_frame_bytes = 2048;
+        lim.io_timeout_ms = 200;
+        Session core(Role::core, lim);
+        std::uint8_t hdr[8] = {'N', 'I', 0, 0};
+        write_u32(hdr + 4, 8192);  // > 2048, send ZERO body bytes and keep `a` open!
+        CHECK_OK(platform::write_all(a, hdr, 8));
+        Message got;
+        CHECK_REFUSED(core.recv(c, got), platform::Code::too_long);
+        CHECK(core.phase() == Phase::refused);
+    }
+
+    // 9b) Peer hanging between Surface frame body (kFlagHandle=1) and SCM_RIGHTS send_handle:
+    // poll_recv returns ready=false in 0ms; recv times out at io_timeout_ms instead of hanging forever!
+    {
+        platform::Handle c, a;
+        CHECK_OK(platform::local_pair(c, a));
+        Limits lim;
+        lim.io_timeout_ms = 45;
+        Session core(Role::core, lim), app(Role::application, lim);
+        Hello h{Side::window, 1, 0, 0, schema_build(), 0, 0};
+        platform::Status ts;
+        std::thread t([&] { ts = app.client_handshake(a, h); });
+        Hello acc;
+        CHECK_OK(core.accept_hello(c, acc));
+        t.join();
+        CHECK_OK(ts);
+
+        Message surf;
+        surf.kind = MessageKind::surface;
+        surf.surface = {1, 16, 16, 1.0f, SurfaceKind::shm, 64, 0};
+        std::vector<std::uint8_t> body;
+        CHECK_OK(encode_message(surf, kMaxFrameBytes, body));
+        std::uint8_t hdr[8] = {'N', 'I', 1, 0};  // kFlagHandle = 1, but NO send_handle!
+        write_u32(hdr + 4, static_cast<std::uint32_t>(body.size()));
+        CHECK_OK(platform::write_all(a, hdr, 8));
+        CHECK_OK(platform::write_all(a, body.data(), body.size()));
+
+        Message got;
+        bool ready = true;
+        CHECK_OK(core.poll_recv(c, got, ready));
+        CHECK(!ready);
+        CHECK_REFUSED(core.recv(c, got), platform::Code::busy);
+        CHECK(core.phase() == Phase::refused);
+    }
+
+    // 9c) Pre-handshake Hello with stray SCM_RIGHTS handle drains & closes the stray fd on refusal!
+    {
+        platform::Handle c, a, stray_r, stray_w;
+        CHECK_OK(platform::local_pair(c, a));
+        CHECK_OK(platform::local_pair(stray_r, stray_w));
+        Session core(Role::core);
+        Message m;
+        m.kind = MessageKind::hello;
+        m.hello = {Side::server, 1, 0, 0, schema_build(), 0, 0};
+        std::vector<std::uint8_t> body;
+        CHECK_OK(encode_message(m, kMaxFrameBytes, body));
+        std::uint8_t hdr[8] = {'N', 'I', 1, 0};  // unexpected handle on Hello!
+        write_u32(hdr + 4, static_cast<std::uint32_t>(body.size()));
+        CHECK_OK(platform::write_all(a, hdr, 8));
+        CHECK_OK(platform::write_all(a, body.data(), body.size()));
+        CHECK_OK(platform::send_handle(a, stray_r.get()));
+        stray_r.reset();  // only the in-flight SCM_RIGHTS copy remains!
+
+        Message got;
+        CHECK_REFUSED(core.recv(c, got), platform::Code::invalid);
+        CHECK(core.phase() == Phase::refused);
+        // Verify stray_r was drained and closed (writing to stray_w fails with closed/broken pipe)!
+        const char probe = 'x';
+        CHECK(!platform::write_all(stray_w, &probe, 1).ok());
+    }
+
+    // 9d) Limits::enforce_target_state_epoch enforces check_state_epoch_compat on handshake!
+    {
+        platform::Handle c, a;
+        CHECK_OK(platform::local_pair(c, a));
+        Limits lim;
+        lim.enforce_target_state_epoch = true;
+        lim.target_min_state_epoch = 1;
+        lim.target_current_state_epoch = 3;
+        Session core(Role::core, lim), app(Role::application);
+        Hello incompatible{Side::server, 1, 0, 0, schema_build(), /*min=*/5, /*cur=*/6};
+        HelloReply rep;
+        platform::Status ts;
+        std::thread t([&] { ts = app.client_handshake(a, incompatible, &rep); });
+        Hello acc;
+        CHECK_REFUSED(core.accept_hello(c, acc), platform::Code::invalid);
+        t.join();
+        CHECK(!ts.ok() && !rep.accepted);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -705,6 +824,7 @@ int main(int argc, char** argv) {
         unit_manifest();
         unit_codec_roundtrip();
         unit_codec_refusals_and_rescue();
+        unit_slice1_aurora_hardening();
     }
     if (run_func) {
         func_handshake_and_version_refusals();
@@ -712,6 +832,7 @@ int main(int argc, char** argv) {
         func_corrupt_oversize_and_truncated_frames();
         func_accept_hello_phase_guard_and_send_transport_failure();
         func_all_families_and_handles();
+        func_slice1_aurora_hardening();
     }
     return check::finish("interface_test");
 }

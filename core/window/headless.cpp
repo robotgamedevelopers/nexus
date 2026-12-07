@@ -22,11 +22,11 @@ public:
                           const std::uint8_t* rgba_pixels, platform::Handle native_handle) override {
         auto* b = static_cast<HeadlessBacking*>(backing.get());
         if (!b) { auto c = std::make_unique<HeadlessBacking>(); b = c.get(); backing = std::move(c); }
-        const std::uint32_t row_bytes = desc.width_px * 4u;
-        const std::size_t need = static_cast<std::size_t>(row_bytes) * desc.height_px;
+        std::uint32_t row_bytes = 0; std::size_t need = 0;
+        if (Status vs = validate_surface_upload(desc, rgba_pixels != nullptr, row_bytes, need); !vs.ok()) return vs;
+        if (b->pixels.size() != need) { try { b->pixels.resize(need); } catch (...) { return Status{Code::os, 0, "headless alloc failed"}; } }
         b->width_px = desc.width_px; b->height_px = desc.height_px; b->stride = row_bytes;
         b->kind = desc.kind; b->handle = std::move(native_handle);
-        if (b->pixels.size() != need) b->pixels.resize(need);
         if (rgba_pixels) {
             if (desc.format == PixelFormat::bgra8) swizzle_rgba_bgra(rgba_pixels, desc.stride, b->pixels.data(), row_bytes, desc.width_px, desc.height_px);
             else copy_rows_rgba(rgba_pixels, desc.stride, b->pixels.data(), row_bytes, desc.width_px, desc.height_px);

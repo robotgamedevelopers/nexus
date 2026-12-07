@@ -10,10 +10,8 @@ namespace {
 std::uint16_t clamp_u16(std::uint32_t v) noexcept { return v > 65535u ? static_cast<std::uint16_t>(65535u) : static_cast<std::uint16_t>(v); }
 bool execute_c0(Grid& grid, std::uint8_t ch) noexcept {
     switch (ch) {
-    case 0x08: grid.backspace(); return true;
-    case 0x09: grid.tab(); return true;
-    case 0x0A: case 0x0B: case 0x0C: grid.newline(); return true;
-    case 0x0D: grid.carriage_return(); return true;
+    case 0x08: grid.backspace(); return true; case 0x09: grid.tab(); return true;
+    case 0x0A: case 0x0B: case 0x0C: grid.newline(); return true; case 0x0D: grid.carriage_return(); return true;
     default: return ch < 0x20u;
     }
 }
@@ -46,13 +44,9 @@ std::uint32_t VtParser::param_or(std::size_t idx, std::uint32_t fallback) const 
 void VtParser::dispatch_esc(Grid& grid, std::uint8_t ch) noexcept {
     if (intermediate_count_ == 0) {
         switch (ch) {
-        case '[': clear_csi(); state_ = VtState::csi_entry; return;
-        case ']': osc_len_ = 0; osc_overflow_ = false; state_ = VtState::osc_string; return;
-        case 'P': state_ = VtState::dcs_ignore; return;
-        case '7': grid.save_cursor(); break; case '8': grid.restore_cursor(); break;
-        case 'D': grid.newline(); break; case 'E': grid.carriage_return(); grid.newline(); break;
-        case 'M': grid.reverse_index(); break; case 'c': grid.reset(); break;
-        default: break;
+        case '[': clear_csi(); state_ = VtState::csi_entry; return; case ']': osc_len_ = 0; osc_overflow_ = false; state_ = VtState::osc_string; return;
+        case 'P': state_ = VtState::dcs_ignore; return; case '7': grid.save_cursor(); break; case '8': grid.restore_cursor(); break;
+        case 'D': grid.newline(); break; case 'E': grid.carriage_return(); grid.newline(); break; case 'M': grid.reverse_index(); break; case 'c': grid.reset(); break; default: break;
         }
     }
     state_ = VtState::ground;
@@ -62,11 +56,8 @@ void VtParser::dispatch_private_mode(Grid& grid, bool enable) noexcept {
     for (std::uint8_t i = 0; i < param_count_; ++i) {
         if (!has_param_[i]) continue;
         switch (params_[i]) {
-        case 6: grid.set_origin_mode(enable); grid.move_cursor(0, 0); break;
-        case 7: grid.set_autowrap(enable); break;
-        case 25: grid.set_cursor_visible(enable); break;
-        case 47: case 1047: case 1049: enable ? grid.enter_alt_screen() : grid.leave_alt_screen(); break;
-        default: break;
+        case 6: grid.set_origin_mode(enable); grid.move_cursor(0, 0); break; case 7: grid.set_autowrap(enable); break; case 25: grid.set_cursor_visible(enable); break;
+        case 47: case 1047: case 1049: enable ? grid.enter_alt_screen() : grid.leave_alt_screen(); break; default: break;
         }
     }
 }
@@ -78,10 +69,8 @@ void VtParser::dispatch_sgr(Grid& grid) noexcept {
     for (std::size_t i = 0; i < param_count_; ++i) {
         std::uint32_t p = has_param_[i] ? params_[i] : 0;
         if (p == 0) { grid.set_cur_attrs(0); grid.set_cur_fg(default_fg()); grid.set_cur_bg(default_bg()); }
-        else if (p >= 30 && p <= 37) grid.set_cur_fg(indexed_color(static_cast<std::uint8_t>(p - 30)));
-        else if (p == 39) grid.set_cur_fg(default_fg());
-        else if (p >= 40 && p <= 47) grid.set_cur_bg(indexed_color(static_cast<std::uint8_t>(p - 40)));
-        else if (p == 49) grid.set_cur_bg(default_bg());
+        else if (p >= 30 && p <= 37) grid.set_cur_fg(indexed_color(static_cast<std::uint8_t>(p - 30))); else if (p == 39) grid.set_cur_fg(default_fg());
+        else if (p >= 40 && p <= 47) grid.set_cur_bg(indexed_color(static_cast<std::uint8_t>(p - 40))); else if (p == 49) grid.set_cur_bg(default_bg());
         else if (p >= 90 && p <= 97) grid.set_cur_fg(indexed_color(static_cast<std::uint8_t>(p - 82)));
         else if (p >= 100 && p <= 107) grid.set_cur_bg(indexed_color(static_cast<std::uint8_t>(p - 92)));
         else if ((p == 38 || p == 48) && i + 2 < param_count_ && has_param_[i + 1]) {

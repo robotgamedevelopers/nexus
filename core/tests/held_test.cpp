@@ -3,6 +3,7 @@
 // output, once-only reap and stop-after-reap refusal, zero leaked handles, stale-PID rejection on simulated core
 // restart, and Open Question 4 core install origin checks inside/outside held children. Event/pipe driven, zero sleeps.
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -17,12 +18,28 @@
 
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #else
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #endif
+
+namespace nexus::core::held {
+struct HeldTestAccess {
+    static void set_csprng_fail(Manager& m, bool v) { m.csprng_fail_test_ = v; }
+    static void set_unreapable(Manager& m, HeldId id) { m.unreapable_id_test_ = id; }
+    static void set_fail_lend_at(Manager& m, int idx) { m.fail_lend_at_test_ = idx; }
+    static Handle swap_channel_handle(Manager& m, HeldId id, std::size_t idx, Handle replacement) {
+        Manager::Entry* e = m.find(id);
+        if (!e || idx >= e->channels.size()) return {};
+        Handle prev = std::move(e->channels[idx].handle);
+        e->channels[idx].handle = std::move(replacement);
+        return prev;
+    }
+};
+}  // namespace nexus::core::held
 
 using namespace nexus::core;
 using platform::Code;
@@ -600,6 +617,171 @@ void open_q4_install_guard_inside_held_process() {
 #endif
 }
 
+class FaultyHeldTable : public MemoryTable {
+public:
+    bool fail_upsert = false;
+    bool fail_remove = false;
+    Status upsert(const held::HeldRecord& record) override {
+        if (fail_upsert) return Status{Code::os, 28, "ENOSPC"};
+        return MemoryTable::upsert(record);
+    }
+    Status remove(held::HeldId id) override {
+        if (fail_remove) return Status{Code::os, 28, "ENOSPC"};
+        return MemoryTable::remove(id);
+    }
+};
+
+void slice1_aurora_hardening_regressions() {
+    phase("slice1_aurora_hardening_regressions");
+    FaultyHeldTable table;
+    held::Manager mgr;
+    CHECK_OK(mgr.open(&table));
+    held::Epoch ep = 0;
+    CHECK_OK(mgr.begin_app(ep));
+
+    // Instrument 3: CSPRNG fail-closed + failed spawn preserves caller ChannelSpec handles open & valid.
+    Handle p0_r, p0_w;
+    CHECK_OK(platform::local_pair(p0_r, p0_w));
+    held::SpawnRequest bad_req;
+    bad_req.argv = {self, "child", "sleep"};
+    bad_req.channels.push_back({{1}, "out", std::move(p0_r), std::move(p0_w)});
+    held::HeldTestAccess::set_csprng_fail(mgr, true);
+    held::HeldInfo bad_info;
+    CHECK_REFUSED(mgr.spawn(bad_req, bad_info), Code::os);
+    held::HeldTestAccess::set_csprng_fail(mgr, false);
+    CHECK(bad_req.channels[0].held_handle.valid() && bad_req.channels[0].child_handle.valid());
+    CHECK(platform::handle_open(bad_req.channels[0].held_handle.get()));
+    CHECK(platform::handle_open(bad_req.channels[0].child_handle.get()));
+
+    // Also verify OS spawn failure (missing binary) preserves caller handles untouched and functional.
+    bad_req.argv = {"/nonexistent/nexus_missing_held_binary"};
+    CHECK(!mgr.spawn(bad_req, bad_info).ok());
+    CHECK(platform::handle_open(bad_req.channels[0].held_handle.get()));
+    CHECK(platform::handle_open(bad_req.channels[0].child_handle.get()));
+    const char ping = 'Z';
+    CHECK_OK(platform::write_all(bad_req.channels[0].child_handle, &ping, 1));
+    char pong = 0;
+    std::size_t got = 0;
+    CHECK_OK(platform::read_some(bad_req.channels[0].held_handle, &pong, 1, got));
+    CHECK(got == 1 && pong == 'Z');
+    bad_req.channels.clear();
+
+    // Instrument 1: 2-channel atomic preflight + mid-loop partial-send epoch taint (no fd#0 double-send on retry).
+    Handle c0_r, c0_w, c1_r, c1_w;
+    CHECK_OK(platform::local_pair(c0_r, c0_w));
+    CHECK_OK(platform::local_pair(c1_r, c1_w));
+    held::SpawnRequest two_req;
+    two_req.argv = {self, "child", "sleep"};
+    two_req.channels.push_back({{1}, "ch0", std::move(c0_r), std::move(c0_w)});
+    two_req.channels.push_back({{2}, "ch1", std::move(c1_r), std::move(c1_w)});
+    held::HeldInfo two_info;
+    CHECK_OK(mgr.spawn(two_req, two_info));
+
+    Handle s_conn, c_conn;
+    CHECK_OK(platform::local_pair(s_conn, c_conn));
+
+    // 1a) Closed channel #1 preflight fails BEFORE sending channel #0 (zero handles sent, lent_epoch stays 0).
+    Handle saved_ch1 = held::HeldTestAccess::swap_channel_handle(mgr, two_info.record.id, 1, Handle{});
+    held::LendResult lr;
+    CHECK_REFUSED(mgr.lend(two_info.record.id, s_conn, lr), Code::closed);
+    CHECK(lr.handles_sent == 0);
+    Handle none;
+    CHECK_REFUSED(platform::recv_handle_timeout(c_conn, none, 0), Code::busy);
+    (void)held::HeldTestAccess::swap_channel_handle(mgr, two_info.record.id, 1, std::move(saved_ch1));
+
+    // 1b) Mid-loop send failure after channel #0 was sent taints lent_epoch so blind retry refuses Code::busy!
+    held::HeldTestAccess::set_fail_lend_at(mgr, 1);
+    CHECK_REFUSED(mgr.lend(two_info.record.id, s_conn, lr), Code::os);
+    held::HeldTestAccess::set_fail_lend_at(mgr, -1);
+    CHECK(lr.handles_sent == 1);
+    Handle got_fd0;
+    CHECK_OK(platform::recv_handle(c_conn, got_fd0));
+    got_fd0.reset();
+    // Blind retry in the same app_epoch MUST refuse Code::busy without double-sending channel #0!
+    held::LendResult lr_retry;
+    CHECK_REFUSED(mgr.lend(two_info.record.id, s_conn, lr_retry), Code::busy);
+    CHECK(lr_retry.handles_sent == 0);
+    CHECK_REFUSED(platform::recv_handle_timeout(c_conn, none, 0), Code::busy);
+    // Explicit reclaim clears partial epoch taint and allows full 2-handle lend.
+    CHECK_OK(mgr.reclaim(two_info.record.id));
+    CHECK_OK(mgr.lend(two_info.record.id, s_conn, lr));
+    CHECK(lr.handles_sent == 2);
+    Handle r0, r1;
+    CHECK_OK(platform::recv_handle(c_conn, r0));
+    CHECK_OK(platform::recv_handle(c_conn, r1));
+    r0.reset();
+    r1.reset();
+    s_conn.reset();
+    c_conn.reset();
+
+    // Instrument 3b: Durable HeldTable failure on stop/retire does not lose in-memory entry prematurely.
+    table.fail_upsert = true;
+    ExitStatus st{};
+    CHECK_REFUSED(mgr.stop(two_info.record.id, st), Code::os);
+    table.fail_upsert = false;
+    CHECK_OK(mgr.stop(two_info.record.id, st));
+    table.fail_remove = true;
+    CHECK_REFUSED(mgr.retire(two_info.record.id), Code::os);
+    held::HeldInfo still_there;
+    CHECK_OK(mgr.get(two_info.record.id, still_there));
+    CHECK(still_there.record.state == held::State::exited);
+    table.fail_remove = false;
+    CHECK_OK(mgr.retire(two_info.record.id));
+
+    // Instrument 2: Unreapable/D-state child hits bounded WNOHANG deadline, marks State::lost, and never hangs ~Manager.
+    {
+        held::Manager dmgr;
+        CHECK_OK(dmgr.open(&table));
+        dmgr.set_stop_timeouts_ms(10, 15);
+        held::Epoch dep = 0;
+        CHECK_OK(dmgr.begin_app(dep));
+        held::SpawnRequest dreq;
+        dreq.argv = {self, "child", "sleep"};
+        held::HeldInfo dinfo;
+        CHECK_OK(dmgr.spawn(dreq, dinfo));
+        const std::int64_t raw_pid = dinfo.record.pid;
+        held::HeldTestAccess::set_unreapable(dmgr, dinfo.record.id);
+        const auto t0 = std::chrono::steady_clock::now();
+        ExitStatus dst{};
+        CHECK_REFUSED(dmgr.stop(dinfo.record.id, dst), Code::busy);
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        CHECK(elapsed_ms < 1500);
+        held::HeldInfo after_lost;
+        CHECK_OK(dmgr.get(dinfo.record.id, after_lost));
+        CHECK(after_lost.record.state == held::State::lost);
+        CHECK_OK(dmgr.retire(dinfo.record.id));
+#if !defined(_WIN32)
+        int wstatus = 0;
+        (void)::waitpid(static_cast<pid_t>(raw_pid), &wstatus, 0);
+#else
+        (void)raw_pid;
+#endif
+    }
+
+    // Instrument 3c: check_install_origin fails closed on unverified ancestry, open core fd, controlling session, env/lock.
+    CHECK(!held::check_install_origin("", 100, nullptr, true, {}, 200, /*ancestry_verified=*/false).ok());
+    CHECK(!held::check_install_origin("", 100, nullptr, false, {}, 0, /*ancestry_verified=*/true, 0, /*has_core_fd=*/true).ok());
+    const std::string iroot = fs::absolute("work/slice1-inst-root").string();
+    const std::string iexe = fs::absolute("work/slice1-core-exe").string();
+    fs::create_directories(iroot);
+    { std::ofstream(iexe, std::ios::binary) << "core-bin-slice1"; }
+    {
+        platform::Lock sup_lock;
+        CHECK_OK(platform::Lock::try_acquire(iroot + "/supervisor.lock", sup_lock));
+        std::string out_id;
+        CHECK(!held::install(iroot, iexe, out_id, &table).ok());
+    }
+#if !defined(_WIN32)
+    ::setenv("NEXUS_CORE_TEST_ORIGIN", "1", 1);
+    {
+        std::string out_id;
+        CHECK(!held::install(iroot, iexe, out_id, &table).ok());
+    }
+    ::unsetenv("NEXUS_CORE_TEST_ORIGIN");
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -623,6 +805,7 @@ int main(int argc, char** argv) {
     stop_twice_refused_and_retire_guards();
     restart_reconcile_rejects_stale_pid_and_checks_token();
     open_q4_install_guard_inside_held_process();
+    slice1_aurora_hardening_regressions();
 #if !defined(_WIN32)
     CHECK(open_descriptors() == before);
 #endif

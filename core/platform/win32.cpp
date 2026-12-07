@@ -55,8 +55,7 @@ Status refuse(Code code, DWORD err, const std::string& what) {
 }
 
 Status from_last(const std::string& what) {
-    DWORD err = GetLastError();
-    return refuse(code_for(err), err, what);
+    DWORD err = GetLastError(); return refuse(code_for(err), err, what);
 }
 
 bool has_nul(const std::string& s) { return s.find('\0') != std::string::npos; }
@@ -353,8 +352,7 @@ Status durable_replace_until(const std::string& path, const void* data, std::siz
 
 Status durable_make_directory(const std::string& path) {
     const std::string call = "durable_make_directory " + path;
-    std::wstring wpath;
-    if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a directory path");
+    std::wstring wpath; if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a directory path");
     while (wpath.size() > 1 && !internal::is_win_root(wpath) && (wpath.back() == L'/' || wpath.back() == L'\\')) wpath.pop_back();
     if (internal::is_win_root(wpath)) {
         return is_directory(wpath) ? Status{} : refuse(Code::not_found, 0, call + ": no such root directory");
@@ -379,8 +377,7 @@ Status durable_make_directory(const std::string& path) {
 
 Status read_file(const std::string& path, std::size_t limit, std::string& out) {
     const std::string call = "read_file " + path;
-    std::wstring wpath;
-    if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a file path");
+    std::wstring wpath; if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a file path");
     if (is_directory(wpath) || is_reparse(wpath)) return refuse(Code::invalid, 0, call + ": unsafe path");
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
@@ -392,11 +389,31 @@ Status read_file(const std::string& path, std::size_t limit, std::string& out) {
         DWORD got = 0;
         if (!ReadFile(as_handle(file.get()), buffer, sizeof buffer, &got, nullptr)) return from_last(call + ": read");
         if (got == 0) break;
-        if (bytes.size() + got > limit) return refuse(Code::too_long, 0, call + ": larger than " + std::to_string(limit) + " bytes");
+        if (got > limit - bytes.size()) return refuse(Code::too_long, 0, call + ": larger than " + std::to_string(limit) + " bytes");
         bytes.append(buffer, got);
     }
-    out = std::move(bytes);
-    return Status{};
+    out = std::move(bytes); return Status{};
+}
+
+Status read_file_tail(const std::string& path, std::size_t limit, std::string& out) {
+    out.clear(); const std::string call = "read_file_tail " + path; std::wstring wpath;
+    if (Status s = file_path(call, path, wpath); !s.ok()) return s;
+    if (is_directory(wpath) || is_reparse(wpath)) return refuse(Code::invalid, 0, call + ": not a regular file");
+    Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)));
+    if (!file.valid()) return from_last(call);
+    if (!is_regular_non_reparse(as_handle(file.get()))) return refuse(Code::invalid, 0, call + ": not a regular file");
+    LARGE_INTEGER sz{}; if (!GetFileSizeEx(as_handle(file.get()), &sz)) return from_last(call + ": size");
+    if (limit == 0 || sz.QuadPart <= 0) return Status{};
+    LARGE_INTEGER pos{}; pos.QuadPart = static_cast<std::uint64_t>(sz.QuadPart) > limit ? sz.QuadPart - static_cast<LONGLONG>(limit) : 0;
+    if (pos.QuadPart > 0 && !SetFilePointerEx(as_handle(file.get()), pos, nullptr, FILE_BEGIN)) return from_last(call + ": seek");
+    std::string bytes; char buffer[65536];
+    while (bytes.size() < limit) {
+        DWORD got = 0, want = static_cast<DWORD>(std::min<std::size_t>(sizeof buffer, limit - bytes.size()));
+        if (!ReadFile(as_handle(file.get()), buffer, want, &got, nullptr)) return from_last(call + ": read");
+        if (got == 0) break;
+        bytes.append(buffer, got);
+    }
+    out = std::move(bytes); return Status{};
 }
 
 bool is_no_space(const Status& status) {
@@ -406,8 +423,7 @@ bool is_no_space(const Status& status) {
 Status list_directory(const std::string& path, std::vector<std::string>& entries) {
     entries.clear();
     const std::string call = "list_directory " + path;
-    std::wstring wpath;
-    if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a directory path");
+    std::wstring wpath; if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": not a directory path");
     while (wpath.size() > 1 && !internal::is_win_root(wpath) && (wpath.back() == L'/' || wpath.back() == L'\\')) wpath.pop_back();
     if (!is_directory(wpath)) {
         DWORD attrs = GetFileAttributesW(wpath.c_str());
@@ -453,8 +469,7 @@ Status remove_tree_wide(const std::wstring& wpath, const std::string& call) {
 
 Status remove_tree(const std::string& path) {
     const std::string call = "remove_tree " + path;
-    std::wstring wpath;
-    if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": invalid path");
+    std::wstring wpath; if (path.empty() || has_nul(path) || !widen(path, wpath)) return refuse(Code::invalid, 0, call + ": invalid path");
     while (wpath.size() > 1 && !internal::is_win_root(wpath) && (wpath.back() == L'/' || wpath.back() == L'\\')) wpath.pop_back();
     if (internal::is_win_root(wpath)) return refuse(Code::invalid, 0, call + ": root path");
     return remove_tree_wide(wpath, call);
@@ -463,16 +478,11 @@ Status remove_tree(const std::string& path) {
 Status file_size(const std::string& path, std::uint64_t& size_out) {
     size_out = 0;
     const std::string call = "file_size " + path;
-    std::wstring wpath;
-    if (Status s = file_path(call, path, wpath); !s.ok()) return s;
+    std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
     if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
     WIN32_FILE_ATTRIBUTE_DATA data{};
     if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &data)) return from_last(call);
-    ULARGE_INTEGER sz{};
-    sz.LowPart = data.nFileSizeLow;
-    sz.HighPart = data.nFileSizeHigh;
-    size_out = sz.QuadPart;
-    return Status{};
+    ULARGE_INTEGER sz{}; sz.LowPart = data.nFileSizeLow; sz.HighPart = data.nFileSizeHigh; size_out = sz.QuadPart; return Status{};
 }
 
 Status preallocate_file(const std::string& path, std::uint64_t bytes) {
@@ -515,8 +525,7 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
 
 Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size) {
     const std::string call = "overwrite_file_inplace " + path;
-    std::wstring wpath;
-    if (Status s = file_path(call, path, wpath); !s.ok()) return s;
+    std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
     if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
@@ -544,8 +553,7 @@ Status overwrite_file_inplace(const std::string& path, const void* data, std::si
 
 Status truncate_file(const std::string& path, std::uint64_t size) {
     const std::string call = "truncate_file " + path;
-    std::wstring wpath;
-    if (Status s = file_path(call, path, wpath); !s.ok()) return s;
+    std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
     if (is_directory(wpath)) return refuse(Code::invalid, 0, call + ": a directory");
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
@@ -561,15 +569,13 @@ Status truncate_file(const std::string& path, std::uint64_t size) {
 
 Status remove_file(const std::string& path) {
     const std::string call = "remove_file " + path;
-    std::wstring wpath;
-    if (Status s = file_path(call, path, wpath); !s.ok()) return s;
+    std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
     if (!DeleteFileW(wpath.c_str())) { DWORD err = GetLastError(); return not_found_err(err) ? Status{} : refuse(code_for(err), err, call); }
     return internal::flush_parent(call, wpath);
 }
 
 bool directory_exists(const std::string& path) {
-    std::wstring wpath;
-    if (path.empty() || has_nul(path) || !widen(path, wpath)) return false;
+    std::wstring wpath; if (path.empty() || has_nul(path) || !widen(path, wpath)) return false;
     return is_directory(wpath);
 }
 
@@ -589,6 +595,10 @@ Status random_bytes(void* dst, std::size_t count) {
     return Status{};
 }
 
+std::int64_t current_process_id() { return static_cast<std::int64_t>(GetCurrentProcessId()); }
+std::int64_t process_session_id(std::int64_t) { return 0; }
+bool has_open_path_under(const std::string&) { return false; }
+bool handle_open(native_handle h) { DWORD info = 0; return h != invalid_handle && h != 0 && GetHandleInformation(as_handle(h), &info) != 0; }
 Status ancestor_pids(std::vector<std::int64_t>& out) {
     out.clear();
     Handle snap(as_native(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)));
@@ -628,8 +638,7 @@ std::string read_lock_pid_str(HANDLE h) {
 Status read_lock_holder_pid(const std::string& path, bool& held, std::int64_t& pid) {
     held = false; pid = 0;
     const std::string call = "read_lock_holder " + path;
-    std::wstring wpath;
-    if (Status s = file_path(call, path, wpath); !s.ok()) return s;
+    std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
     Handle file(as_native(CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)));
     if (!file.valid()) { DWORD err = GetLastError(); return not_found_err(err) ? Status{} : refuse(code_for(err), err, call); }
     OVERLAPPED range = lock_range();
@@ -657,8 +666,7 @@ Status open_spare_handle(Handle& out) {
 
 Status Lock::try_acquire(const std::string& path, Lock& out) {
     const std::string call = "lock " + path;
-    std::wstring wpath;
-    if (Status s = file_path(call, path, wpath); !s.ok()) return s;
+    std::wstring wpath; if (Status s = file_path(call, path, wpath); !s.ok()) return s;
     if (is_directory(wpath) || is_reparse(wpath)) return refuse(Code::invalid, 0, call + ": unsafe lock path");
     // No FILE_SHARE_DELETE: while anyone has it open the file cannot be deleted or renamed away, so a second process
     // can never lock a new file at the same path (the "unlink" witness).
@@ -743,8 +751,7 @@ bool absolute(const std::string& p) {
 // inheritable copies listed in PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
 
 Status Process::spawn(const SpawnOptions& options, Process& out) {
-    const std::string call = "spawn " + (options.argv.empty() ? std::string("(nothing)") : options.argv[0]);
-    if (options.argv.empty()) return refuse(Code::invalid, 0, call + ": no program");
+    const std::string call = "spawn " + (options.argv.empty() ? std::string("(nothing)") : options.argv[0]); if (options.argv.empty()) return refuse(Code::invalid, 0, call + ": no program");
     if (!absolute(options.argv[0])) return refuse(Code::invalid, 0, call + ": the program is not an absolute path");
     std::wstring program, line, directory, wide;
     for (const auto& a : options.argv) {
@@ -856,31 +863,15 @@ Process::Process(Process&& other) noexcept
 }
 
 Process& Process::operator=(Process&& other) noexcept {
-    if (this != &other) {
-        drop();
-        pid_ = other.pid_;
-        reaped_ = other.reaped_;
-        process_ = std::move(other.process_);
-        job_ = std::move(other.job_);
-        killed_ = other.killed_;
-        other.pid_ = 0;
-    }
+    if (this != &other) { drop(); pid_ = other.pid_; reaped_ = other.reaped_; process_ = std::move(other.process_); job_ = std::move(other.job_); killed_ = other.killed_; other.pid_ = 0; }
     return *this;
 }
-
 Process::~Process() { drop(); }
-
+void Process::abandon_unreaped() noexcept { job_.reset(); process_.reset(); pid_ = 0; reaped_ = false; killed_ = false; }
+Status Process::soft_terminate() { return running() ? Status{} : refuse(Code::closed, 0, "soft_terminate: not ours"); }
 void Process::drop() {
-    if (running()) {
-        (void)kill_group();  // best-effort cleanup in destructor/drop
-        ExitStatus ignored;
-        (void)wait(ignored);
-    }
-    job_.reset();  // kills whatever is left in the group
-    process_.reset();
-    pid_ = 0;
-    reaped_ = false;
-    killed_ = false;
+    if (running()) { (void)kill_group(); (void)WaitForSingleObject(as_handle(process_.get()), 250); }
+    abandon_unreaped();
 }
 
 namespace {
@@ -900,9 +891,7 @@ Status Process::poll(bool& ended, ExitStatus& status) {
     if (r == WAIT_TIMEOUT) return Status{};
     if (r != WAIT_OBJECT_0) return from_last("poll process " + std::to_string(pid_));
     if (Status s = ended_status(*this, as_handle(process_.get()), killed_, status); !s.ok()) return s;
-    reaped_ = true;
-    ended = true;
-    return Status{};
+    reaped_ = ended = true; return Status{};
 }
 
 Status Process::wait(ExitStatus& status) {
@@ -911,8 +900,7 @@ Status Process::wait(ExitStatus& status) {
         return from_last("wait process " + std::to_string(pid_));
     }
     if (Status s = ended_status(*this, as_handle(process_.get()), killed_, status); !s.ok()) return s;
-    reaped_ = true;
-    return Status{};
+    reaped_ = true; return Status{};
 }
 
 Status Process::kill_group() {
@@ -1052,8 +1040,7 @@ bool overlapped(HANDLE h, Start start, DWORD& done) { bool ignored = false; retu
 bool connect_instance(HANDLE h) {
     DWORD ignored = 0;
     if (overlapped(h, [&](OVERLAPPED* o) { return ConnectNamedPipe(h, o) != FALSE; }, ignored)) return true;
-    DWORD err = GetLastError();
-    return err == ERROR_PIPE_CONNECTED || err == ERROR_NO_DATA;
+    DWORD err = GetLastError(); return err == ERROR_PIPE_CONNECTED || err == ERROR_NO_DATA;
 }
 
 Status open_client(const std::string& call, const std::wstring& full, bool overlapped_end, Handle& out) {
@@ -1149,13 +1136,11 @@ Status connect_local(const std::string& name, Handle& out) {
     if (!process.valid() || !token_user(as_handle(process.get()), theirs)) {
         // Not proof of another user: an elevated server of the same user also keeps its token from a client that is
         // not elevated. Refused all the same (os), and said as it is.
-        DWORD err = GetLastError();
-        return refuse(Code::os, err, call + ": cannot read the server's user (another user, or a server running elevated)");
+        DWORD err = GetLastError(); return refuse(Code::os, err, call + ": cannot read the server's user (another user, or a server running elevated)");
     }
     if (!token_user(GetCurrentProcess(), ours)) return from_last(call + ": our user");
     if (!EqualSid(user_sid(theirs), user_sid(ours))) return refuse(Code::exists, 0, call + ": the server runs as another user");
-    out = std::move(client);
-    return Status{};
+    out = std::move(client); return Status{};
 }
 
 // A pipe of a name no one else has (FILE_FLAG_FIRST_PIPE_INSTANCE refuses a name already taken: then the next one),
@@ -1282,8 +1267,7 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
     DWORD avail = 0;
     auto peek_or = [&]() -> Status {
         if (PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) return Status{};
-        DWORD err = GetLastError();
-        return pipe_gone(err) ? Status{Code::closed, 0, ""} : refuse(code_for(err), err, "read");
+        DWORD err = GetLastError(); return pipe_gone(err) ? Status{Code::closed, 0, ""} : refuse(code_for(err), err, "read");
     };
     if (Status ps = peek_or(); ps.code == Code::closed) return Status{}; else if (!ps.ok()) return ps;
     if (avail == 0 && !internal::is_overlapped(h)) {
@@ -1379,15 +1363,16 @@ Status send_handle(const Handle& connection, native_handle handle) {
     return Status{};
 }
 
-Status recv_handle(const Handle& connection, Handle& out) {
-    unsigned char tag = 0;
-    std::size_t got = 0;
-    if (Status ts = read_some(connection, &tag, 1, got); !ts.ok()) return ts;
+Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms) {
+    out.reset(); unsigned char tag = 0; std::size_t got = 0;
+    const auto start = std::chrono::steady_clock::now();
+    if (Status ts = read_some_timeout(connection, &tag, 1, timeout_ms, got); !ts.ok()) return ts;
     if (got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
     if (tag != 'H') return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
     unsigned char message[9] = {tag};
     for (std::size_t have = 1; have < sizeof message; have += got) {
-        if (Status s = read_some(connection, message + have, sizeof message - have, got); !s.ok()) return s;
+        int rem = timeout_ms < 0 ? -1 : static_cast<int>(std::max<std::int64_t>(1, timeout_ms - std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()));
+        if (Status s = read_some_timeout(connection, message + have, sizeof message - have, rem, got); !s.ok()) return s;
         if (got == 0) return refuse(Code::closed, 0, "recv_handle: the other end closed");
     }
     std::uint64_t value = 0;
@@ -1412,8 +1397,8 @@ Status recv_handle(const Handle& connection, Handle& out) {
         return refuse(bad ? Code::invalid : code_for(err), err, bad ? "recv_handle: the message carried no handle" : "recv_handle: DuplicateHandle");
     }
     if (ack != nullptr) { SetEvent(ack); CloseHandle(ack); }
-    out = Handle(as_native(fresh));
-    return Status{};
+    out = Handle(as_native(fresh)); return Status{};
 }
+Status recv_handle(const Handle& connection, Handle& out) { return recv_handle_timeout(connection, out, -1); }
 
 }  // namespace nexus::core::platform
