@@ -1886,7 +1886,7 @@ void test_v1044_passive_waits_out_of_credits_and_agents_table() {
         {"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"});
     CHECK(agy_tbl ==
           "| Model | Agents | high | \xE2\x80\x94 |\n"
-          "|:--|:--|:-:|:-:|:-:|\n"
+          "|:--|:-:|:-:|:-:|\n"
           "| gemini-4-hydrogen | 1024 | 1024 |  |\n"
           "| \xE2\x80\x94 | 26 |  | 26 |\n"
           "| gemini-4-neon | 1 | 1 |  |\n"
@@ -1907,7 +1907,7 @@ void test_v1044_passive_waits_out_of_credits_and_agents_table() {
         501, {}, {"muse-wonder-1.0", "muse-spark-1.3"});
     CHECK(muse_tbl ==
           "| Model | Agents | medium | high |\n"
-          "|:--|:--|:-:|:-:|:-:|\n"
+          "|:--|:-:|:-:|:-:|\n"
           "| muse-spark-1.3 | 100 | 100 |  |\n"
           "| muse-wonder-1.0 | 1 |  | 1 |\n"
           "| **Total** | ==**101**== | **100** | **1** |");

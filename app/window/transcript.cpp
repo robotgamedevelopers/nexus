@@ -904,7 +904,7 @@ std::string format_agents_table(const sync::SessionAgentsRecord& rec,
     for (const std::string& col : columns) {
         out += " | " + col;
     }
-    out += " |\n|:--|:--|:-:";
+    out += " |\n|:--|:-:";
     for (std::size_t i = 0; i < columns.size(); ++i) {
         out += "|:-:";
     }
