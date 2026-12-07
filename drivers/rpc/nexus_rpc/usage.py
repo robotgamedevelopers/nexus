@@ -8,7 +8,9 @@ from pathlib import Path
 import sys
 
 from .account_runtime import enrolled, home_for, process_env, walled
-from .antigravity_account import QuotaUnauthorized, chat_command, fetch_cloud_code_quota, read_oauth_token
+from .antigravity_account import (
+    QuotaUnauthorized, chat_command, fetch_cloud_code_quota, read_oauth_token, use_g1_credits_enabled,
+)
 from .backends import Failure, subscription
 from .codex_account import matches_personal, personal_email
 from .driver import Rpc
@@ -85,8 +87,9 @@ async def antigravity_windows(binary: Path | None, account: str):
         token, expired = read_oauth_token(home)
     if not token:
         raise ValueError("Antigravity login token unavailable.")
+    use_g1 = use_g1_credits_enabled(home)
     try:
-        return await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=5.0)
+        return await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=5.0, use_g1_credits=use_g1)
     except QuotaUnauthorized:
         if binary is None:
             raise
@@ -94,7 +97,7 @@ async def antigravity_windows(binary: Path | None, account: str):
         token, _ = read_oauth_token(home)
         if not token:
             raise
-        return await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=5.0)
+        return await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=5.0, use_g1_credits=use_g1)
 
 
 def format_antigravity_usage(info: dict) -> list[str]:

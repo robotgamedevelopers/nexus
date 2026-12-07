@@ -97,8 +97,14 @@ void append(Output& into, Output from) {
         into.usageLimit = true;
         into.account = from.account;
         if (from.limitResetAt != 0) into.limitResetAt = from.limitResetAt;
+        if (into.answeredOn == from.account) into.answeredOn.reset();
+    } else if (from.answeredOn) {
+        if (into.account.empty() || into.account == *from.answeredOn) {
+            into.usageLimit = false;
+            into.limitResetAt = 0;
+        }
+        into.answeredOn = from.answeredOn;
     }
-    if (from.answeredOn) into.answeredOn = from.answeredOn;
     for (auto& g : from.goals) into.goals.push_back(std::move(g));
     if (from.harnessName) into.harnessName = std::move(from.harnessName);
     into.staleRetired = into.staleRetired || from.staleRetired;

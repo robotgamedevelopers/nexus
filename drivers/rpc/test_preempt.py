@@ -5,6 +5,7 @@ import tempfile
 from types import SimpleNamespace
 import time
 import unittest
+from unittest import mock
 
 from nexus_rpc import broker_tools, driver, project_tools
 
@@ -79,6 +80,68 @@ class PreemptTools(unittest.IsolatedAsyncioTestCase):
             txt = res["content"][0]["text"]
             self.assertIn(broker_tools.INTERRUPTED_TEXT, txt)
             self.assertIn("0123456789abcdef", txt)
+
+    async def test_refused_person_steer_clears_preempt_and_queues_steers_serialize(self):
+        args = SimpleNamespace(harness="antigravity", model="", effort="high", cwd="/tmp")
+        turn = driver.Turn(args, "work", 1)
+        preempt = turn.preempt_handle()
+        written = []
+        inbox = asyncio.Queue()
+
+        class FakeRpc:
+            steered = None
+            push_steers = None
+            events = []
+
+            async def write(self, msg):
+                written.append(msg)
+
+            async def read(self, answered=None):
+                msg = await inbox.get()
+                ident = int(msg["id"][len(driver.STEER):])
+                self.steered(ident, "error" not in msg)
+                if self.push_steers is not None:
+                    await self.push_steers()
+                if answered and answered():
+                    return {}
+                return msg
+
+        rpc = FakeRpc()
+        with mock.patch.object(driver, "emit"):
+            if True:
+                turn.take_steer(1, "Hi Emma", person=True)
+                turn.take_steer(2, "It still says you are out of credits", person=True)
+                turn.take_steer(3, "Follow-up", person=False)
+                await turn.steering(rpc, "session/prompt", lambda s: {"prompt": s})
+                # Only S1 is written while the turn's initial prompt is still ahead.
+                self.assertEqual([m["id"] for m in written], ["nexus-steer-1"])
+                self.assertTrue(preempt.pending())
+
+                # If S1 is refused while S2/S3 are gone (or alone), refused person steer never poisons preempt:
+                turn_refused = driver.Turn(args, "work", 2)
+                preempt_refused = turn_refused.preempt_handle()
+                turn_refused.take_steer(10, "Hi Emma", person=True)
+                turn_refused.flight.add(10)
+                self.assertTrue(preempt_refused.pending())
+                turn_refused.steer_answer(10, False)
+                self.assertIn(10, turn_refused.refused)
+                self.assertFalse(preempt_refused.pending())
+                with tempfile.TemporaryDirectory(prefix="nx-preempt-") as work, \
+                        tempfile.TemporaryDirectory(prefix="nx-s-") as scratch:
+                    res = await project_tools.shell(
+                        None, Path(work), Path(scratch), "echo clean",
+                        setup={"path": "/bin:/usr/bin", "reads": [], "env": {}}, preempt=preempt_refused,
+                    )
+                    self.assertFalse(res["isError"])
+                    self.assertIn("clean", res["content"][0]["text"])
+
+                # Now complete the initial prompt -> S1 becomes running and S2 is pushed next (S3 still waits).
+                await inbox.put({"id": "nexus-steer-1", "result": {"stopReason": "end_turn"}})
+                await inbox.put({"id": "nexus-steer-2", "result": {"stopReason": "end_turn"}})
+                await inbox.put({"id": "nexus-steer-3", "result": {"stopReason": "end_turn"}})
+                await turn.steered_end(rpc)
+                self.assertEqual([m["id"] for m in written], ["nexus-steer-1", "nexus-steer-2", "nexus-steer-3"])
+                self.assertFalse(preempt.pending())
 
 
 if __name__ == "__main__":

@@ -405,6 +405,7 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
     if (s.creditsHold) w.flag("credits-hold", true);
     if (s.limitWake) w.flag("limit-wake", true);
     if (s.limitInterrupted) w.flag("limit-interrupted", true);
+    if (s.turnAnswered) w.flag("turn-answered", true);
     if (s.lastWokeResetAt != 0) w.num("last-woke-reset-at", s.lastWokeResetAt);
     if (s.lastNow != 0) w.num("last-now", s.lastNow);
 }
@@ -493,6 +494,7 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.flagIfThere("credits-hold", &s->creditsHold) &&
            r.flagIfThere("limit-wake", &s->limitWake) &&
            r.flagIfThere("limit-interrupted", &s->limitInterrupted) &&
+           r.flagIfThere("turn-answered", &s->turnAnswered) &&
            (!r.next("last-woke-reset-at") || r.num("last-woke-reset-at", &s->lastWokeResetAt)) &&
            (!r.next("last-now") || r.num("last-now", &s->lastNow));
 }

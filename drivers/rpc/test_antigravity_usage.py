@@ -3,19 +3,23 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from nexus_rpc import antigravity_account, driver, usage  # noqa: E402
+from nexus_rpc import antigravity_account, backends, driver, usage  # noqa: E402
 
 
 class AntigravityQuotaTests(unittest.TestCase):
     def test_read_oauth_token_and_expiry(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
+            home.chmod(0o700)
             vdir = home / ".gemini" / "antigravity-cli"
             vdir.mkdir(parents=True)
+            (home / ".gemini").chmod(0o700)
+            vdir.chmod(0o700)
             tok = vdir / "antigravity-oauth-token"
             tok.write_text(json.dumps({"token": {"access_token": "tok-123", "expiry": "2099-01-01T00:00:00Z"}}))
             tok.chmod(0o600)
@@ -52,13 +56,83 @@ class AntigravityQuotaTests(unittest.TestCase):
 
         info = antigravity_account.fetch_cloud_code_quota("tok", post=fake_post)
         self.assertEqual(calls[1][1], {"project": "projects/my-proj"})
-        self.assertTrue(info["beyond"])
+        # Paid tier without availableCredits must NOT report beyond=True.
+        self.assertFalse(info["beyond"])
         self.assertGreater(info["reset_at"], 0)
         models = {b["model"]: b["used_percent"] for b in info["buckets"]}
         self.assertEqual(models, {"claude-opus-5-5": 100, "gemini-4-carbon": 40})
         lines = usage.format_antigravity_usage(info)
-        self.assertTrue(lines[0].startswith("-1 -1 -1 1 "))
+        self.assertTrue(lines[0].startswith("-1 -1 -1 0 "))
         self.assertEqual(lines[1:], ["bucket 300 100 claude-opus-5-5", "bucket 300 40 gemini-4-carbon"])
+
+    def test_beyond_requires_enabled_positive_g1_credits_and_reset_query_populates_turn(self):
+        def fake_post_with_credits(path, body):
+            if path.endswith("loadCodeAssist"):
+                return {
+                    "cloudaicompanionProject": "projects/my-proj",
+                    "currentTier": {"id": "g1-pro-tier", "name": "Google One AI Pro"},
+                    "paidTier": {
+                        "id": "g1-pro-tier",
+                        "availableCredits": [{"creditType": "GOOGLE_ONE_AI", "creditAmount": "500"}],
+                    },
+                }
+            return {
+                "buckets": [
+                    {"modelId": "gemini-4-carbon", "remainingFraction": 0.0,
+                     "resetTime": "2026-12-06T23:30:00Z", "tokenType": "REQUESTS"},
+                ]
+            }
+
+        with_g1 = antigravity_account.fetch_cloud_code_quota("tok", post=fake_post_with_credits, use_g1_credits=True)
+        self.assertTrue(with_g1["beyond"])
+        without_g1 = antigravity_account.fetch_cloud_code_quota("tok", post=fake_post_with_credits, use_g1_credits=False)
+        self.assertFalse(without_g1["beyond"])
+
+        def fake_post_zero_credits(path, body):
+            if path.endswith("loadCodeAssist"):
+                return {
+                    "cloudaicompanionProject": "projects/my-proj",
+                    "currentTier": {"id": "g1-pro-tier", "name": "Google One AI Pro"},
+                    "paidTier": {
+                        "id": "g1-pro-tier",
+                        "availableCredits": [{"creditType": "GOOGLE_ONE_AI", "creditAmount": "0"}],
+                    },
+                }
+            return {"buckets": []}
+
+        zero_g1 = antigravity_account.fetch_cloud_code_quota("tok", post=fake_post_zero_credits, use_g1_credits=True)
+        self.assertFalse(zero_g1["beyond"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            home.chmod(0o700)
+            vdir = home / ".gemini" / "antigravity-cli"
+            vdir.mkdir(parents=True)
+            (home / ".gemini").chmod(0o700)
+            vdir.chmod(0o700)
+            tok = vdir / "antigravity-oauth-token"
+            tok.write_text(json.dumps({"token": {"access_token": "tok-123", "expiry": "2099-01-01T00:00:00Z"}}))
+            tok.chmod(0o600)
+            settings = vdir / "settings.json"
+            settings.write_text(json.dumps({"useG1Credits": False}))
+            settings.chmod(0o600)
+            self.assertFalse(antigravity_account.use_g1_credits_enabled(home))
+            settings.write_text(json.dumps({"useG1Credits": True}))
+            self.assertTrue(antigravity_account.use_g1_credits_enabled(home))
+
+            args = SimpleNamespace(
+                harness="antigravity", model="gemini-4-carbon", effort=None, cwd=tmp, reset_asked=False,
+            )
+            turn = driver.Turn(args, "prompt", 1)
+            turn.account_home = home
+            with patch.object(driver, "emit"), patch.object(
+                antigravity_account, "_cloudcode_post",
+                side_effect=lambda path, token, payload, timeout=4.0: fake_post_with_credits(path, payload),
+            ):
+                import asyncio
+                at = asyncio.run(turn.ask_reset(object()))
+                self.assertEqual(at, with_g1["reset_at"])
+                self.assertGreater(at, 0)
 
     def test_emit_meter_only_emits_when_populated_and_changed(self):
         class Args:

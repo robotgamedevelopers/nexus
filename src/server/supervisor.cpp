@@ -237,7 +237,7 @@ Supervisor::Snapshot Supervisor::snapshot() const {
         driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
         owed_, owedWork_, recoverAt_, continuing_, signInHeld_, signInAccount_,
-        creditsHold_, limitWake_, limitInterrupted_, lastWokeResetAt_, lastNow_};
+        creditsHold_, limitWake_, limitInterrupted_, turnAnswered_, lastWokeResetAt_, lastNow_};
 }
 
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
@@ -303,6 +303,7 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.creditsHold_ = s.creditsHold;
     sup.limitWake_ = s.limitWake;
     sup.limitInterrupted_ = s.limitInterrupted;
+    sup.turnAnswered_ = s.turnAnswered;
     sup.lastWokeResetAt_ = s.lastWokeResetAt;
     sup.lastNow_ = s.lastNow;
     return sup;
@@ -549,6 +550,7 @@ Output Supervisor::resetContext(bool compact, Millis now) {
         heldWake_.reset();
         limitWake_ = false;
         limitInterrupted_ = false;
+        turnAnswered_ = false;
         lastWokeResetAt_ = 0;
     }
     const auto next = state_.nextTurn;
@@ -689,6 +691,19 @@ sync::Activity Supervisor::shownActivity() const {
     const bool broken = config_.command.empty() || !config_.here || !config_.present || crashed_ || down_ ||
         noCredential_ || state_.modelLimitPending || (turnErrored_ && !limitErrored_);
     return a == sync::Activity::Down && !broken ? sync::Activity::Idle : a;
+}
+
+void Supervisor::markTurnAnswered(bool force) {
+    if (!force && turnAnswered_ && !credits_.out() && credits_.waitUntil() == 0) {
+        return;
+    }
+    turnAnswered_ = true;
+    credits_.answered();
+    creditsHold_ = false;
+    limitWake_ = false;
+    limitInterrupted_ = false;
+    lastWokeResetAt_ = 0;
+    out_.answeredOn = driverAccount_;
 }
 
 void Supervisor::liftCreditsHold() {
@@ -1169,6 +1184,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         } else if (*e->turn == open && open != 0) {
             effect(Effect::What::Error, std::move(text), open);
             turnErrored_ = true;
+            turnAnswered_ = false;
             limitErrored_ = accountLimit;
             // A usage or model limit is no broken session: the account's own paths (rotation, the person's choice)
             // go on from it. A missing login is: owed, it recovers once the account signs in. Nor is a rate limit or
@@ -1190,6 +1206,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             state_.modelLimitPending = modelLimit && !replacementSelected;
             cutWritten();
             state_.openTurn = 0;
+            turnAnswered_ = false;
             openPrompt_.clear();
             out_.durable = true;
             retiring_ = true;
@@ -1236,6 +1253,9 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         childLabels_ = agents->labels;
         childModels_ = agents->models;
         childEfforts_ = agents->efforts;
+        if (open != 0 && agents->count > 0 && !turnErrored_) {
+            markTurnAnswered();
+        }
     } else if (const auto* busy = std::get_if<Busy>(&message)) {
         harnessBusy_ = busy->busy;
     } else if (const auto* goal = std::get_if<GoalReport>(&message)) {
@@ -1290,6 +1310,9 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         end(brokeProtocol("wrote " + kindOf(message) + " for turn " + std::to_string(turnOf(message)) + (open == 0
             ? std::string(" with no turn open") : " while turn " + std::to_string(open) + " is open")), now);
     } else if (const Text* t = std::get_if<Text>(&message)) {
+        if (!t->delta.empty() && !turnErrored_) {
+            markTurnAnswered();
+        }
         gathered_ += t->delta;
         // Gathered text past the entry limit goes into the session in whole entries now, so that a driver that never
         // ends its block holds no more than one entry here.
@@ -1303,6 +1326,9 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
     } else if (std::holds_alternative<TextEnd>(message)) {
         flush();
     } else if (const Tool* tool = std::get_if<Tool>(&message)) {
+        if (!turnErrored_) {
+            markTurnAnswered();
+        }
         flush();
         std::string line = tool->name + ": " + tool->summary;
         line.resize(cutAt(line, config_.maxEntryBytes));
@@ -1325,12 +1351,7 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         }
         // A turn answered with no error: the credits are back, and the bubble goes (OutOfCredits.tla Answered).
         if (done->outcome == Outcome::Ok && !turnErrored_) {
-            credits_.answered();
-            creditsHold_ = false;
-            limitWake_ = false;
-            limitInterrupted_ = false;
-            lastWokeResetAt_ = 0;
-            out_.answeredOn = driverAccount_;
+            markTurnAnswered(true);
         }
         close(now);
     }
@@ -1818,6 +1839,7 @@ void Supervisor::cutOpen() {
     effect(Effect::What::Cut, "The reply was cut short. Whether " + config_.name + " got the prompt is unknown; send "
         "it again if you still want an answer.", state_.openTurn);
     state_.openTurn = 0;
+    turnAnswered_ = false;
     openPrompt_.clear();
     clearContinuation();
     out_.durable = true;
@@ -1864,6 +1886,7 @@ void Supervisor::close(Millis now) {
     giveBack();
     compactionCleared("its turn ended");
     state_.openTurn = 0;
+    turnAnswered_ = false;
     openPrompt_.clear();
     sawSessionUsageTokens_ = false;
     clearContinuation();
@@ -2104,6 +2127,7 @@ void Supervisor::writeNext() {
     limitInterrupted_ = false;
     state_.nextTurn = turn + 1;
     state_.openTurn = turn;
+    turnAnswered_ = false;
     turnErrored_ = false;
     turnErrorRecovers_ = false;
     owed_ = false;          // a turn opens: what was owed is settled, and a failure of this one is owed anew

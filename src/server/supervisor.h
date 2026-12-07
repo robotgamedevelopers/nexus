@@ -635,6 +635,7 @@ public:
         bool creditsHold = false;
         bool limitWake = false;
         bool limitInterrupted = false;
+        bool turnAnswered = false;
         std::uint64_t lastWokeResetAt = 0;
         Millis lastNow = 0;
         bool operator==(const Snapshot&) const = default;
@@ -755,6 +756,7 @@ private:
     void cutWritten();
     void clearSteering();
     void clearContinuation();
+    void markTurnAnswered(bool force = false);
     void liftCreditsHold();
     bool tryLimitWake() const;
     void markWorking();
@@ -817,6 +819,7 @@ private:
     bool creditsHold_ = false;          // held_ was set because the account hit its limit with a future resetAt
     bool limitWake_ = false;            // interrupted work should resume automatically via kInterruptedPrompt at resetAt
     bool limitInterrupted_ = false;     // the active turn hit ErrorCode::UsageLimit before rotationExhausted ran
+    bool turnAnswered_ = false;         // the open turn has already reported real progress (Text/Tool/ChildAgents)
     std::uint64_t lastWokeResetAt_ = 0; // last resetAt (Unix sec) we already auto-woke for, to prevent retry loops
     Millis lastNow_ = 0;                // most recent monotonic timestamp seen, for computing creditDeadline()
     sync::Duty lastDuty_ = sync::Duty::On;   // the presence presenceSeen last saw

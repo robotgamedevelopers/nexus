@@ -325,6 +325,8 @@ class Rpc:
                         await push()
                     else:
                         self.steered(ident, "error" not in msg)
+                        if getattr(self, "push_steers", None) is not None:
+                            await self.push_steers()
                 if answered and answered():
                     return {}
                 continue
@@ -620,7 +622,7 @@ class Turn:
         if self.harness not in QUEUES:
             return False
         person = getattr(self, "person_steers", ())
-        return any(i in person for i, _ in self.steers)
+        return any(i in person and i not in self.refused for i, _ in self.steers)
 
     def preempt_handle(self):
         return _PreemptHandle(self)
@@ -631,15 +633,19 @@ class Turn:
         drivers/rpc/turn_walk.py (TurnStopTrace.tla)."""
         self.target = (rpc, method, params)
         rpc.steered = self.steer_answer
+        rpc.push_steers = self.push_steers
         await self.push_steers()
 
     async def push_steers(self):
         """Writes each message not yet written to the harness, into the running turn; the harness's answer says whether
-        it took it in (steer_answer)."""
+        it took it in (steer_answer). On QUEUES (Antigravity), at most one un-taken steer is written at a time so
+        concurrent session/prompt steers cannot collide and abort an earlier steer out of order."""
         if self.target is None or self.settled:
             return
         rpc, method, params = self.target
         if self.codex_goal is not None and self.codex_goal.steer is not None:
+            return
+        if self.harness in QUEUES and any(i in self.flight for i, _ in self.steers):
             return
         for ident, text in self.steers:
             if ident not in self.flight and ident not in self.refused:
@@ -652,6 +658,8 @@ class Turn:
                     await rpc.write({"id": f"{STEER}{ident}", "method": goal_method, "params": body})
                     return  # ordered mutations: wait for its acknowledgement before sending another
                 await rpc.write({"id": f"{STEER}{ident}", "method": method, "params": params(text)})
+                if self.harness in QUEUES:
+                    return  # serialize un-taken session/prompt steers until the prompt ahead answers
 
     def steer_answer(self, ident, ok):
         """The harness took the message in (it leaves the queue: TurnStop.tla Accept) or refused it, as for a turn that
@@ -662,8 +670,11 @@ class Turn:
         self.flight.discard(ident)
         if ok:
             self.taken(ident)
-        elif any(i == ident for i, _ in self.steers):
-            self.refused.add(ident)
+        else:
+            if hasattr(self, "person_steers"):
+                self.person_steers.discard(ident)
+            if any(i == ident for i, _ in self.steers):
+                self.refused.add(ident)
         self.running()
 
     def taken(self, ident):
@@ -701,8 +712,10 @@ class Turn:
         self.ahead = False
         if self.harness in QUEUES:
             self.running()
+            await self.push_steers()
         else:
             self.target = None
+            rpc.push_steers = None
         while self.flight:
             msg = await rpc.read(answered=lambda: not self.flight)
             if "method" not in msg:
@@ -712,6 +725,7 @@ class Turn:
             else:
                 rpc.events.append((msg["method"], msg.get("params") or {}))
         self.target = None
+        rpc.push_steers = None
 
     async def send_mail(self, args):
         def result(message, failed=False):

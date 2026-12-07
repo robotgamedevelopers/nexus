@@ -162,11 +162,35 @@ QUOTA_NOTICES = {
     "antigravity": (r"individual quota reached\. please upgrade your subscription to increase your limits\."
                     r"(?:\s+resets in\s+(?:\d{1,5}\s*[dhms]\s*){1,4}\.?)?"),
 }
+_ANTIGRAVITY_NOTICE_HEAD = "individual quota reached. please upgrade your subscription to increase your limits."
+_ANTIGRAVITY_NOTICE_TAIL = re.compile(
+    r"^(?:\s+(?:r(?:e(?:s(?:e(?:t(?:s(?:\s+(?:i(?:n(?:\s+(?:\d{1,5}\s*[dhms]?\s*){0,4}\.?)?)?)?)?)?)?)?)?)?)?)?\s*$",
+    re.I,
+)
 
 
 def _unmarked(said):
     """The words without the warning sign and spaces a harness puts before a notice ("⚠ Individual quota ...")."""
     return said.strip().lstrip("\u26a0\ufe0f").strip()
+
+
+def _may_be_antigravity_notice(said):
+    """True while buffered ACP reply chunks may still form Antigravity's whole quota notice (QUOTA_NOTICES)."""
+    stripped = said.lstrip()
+    if not stripped:
+        return len(said) <= 16
+    unmarked = stripped.lstrip("\u26a0\ufe0f").lstrip()
+    if not unmarked:
+        return len(said) <= 16
+    if len(said) - len(unmarked) > 16:
+        return False
+    low = unmarked.lower()
+    if len(low) <= len(_ANTIGRAVITY_NOTICE_HEAD):
+        return _ANTIGRAVITY_NOTICE_HEAD.startswith(low)
+    if not low.startswith(_ANTIGRAVITY_NOTICE_HEAD):
+        return False
+    tail = unmarked[len(_ANTIGRAVITY_NOTICE_HEAD):]
+    return len(tail) <= 64 and bool(_ANTIGRAVITY_NOTICE_TAIL.fullmatch(tail))
 
 
 def quota_notice(harness, said, at):
@@ -427,16 +451,34 @@ async def antigravity_quota(turn):
     home = getattr(turn, "account_home", None)
     if not home:
         return
-    from .antigravity_account import QuotaUnauthorized, fetch_cloud_code_quota, read_oauth_token
+    from .antigravity_account import (
+        QuotaUnauthorized, fetch_cloud_code_quota, read_oauth_token, use_g1_credits_enabled,
+    )
     token, expired = read_oauth_token(home)
     if not token or expired:
         return
+    use_g1 = use_g1_credits_enabled(home)
     try:
-        info = await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=3.0)
+        info = await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=3.0, use_g1_credits=use_g1)
     except (OSError, ValueError, KeyError, TypeError, QuotaUnauthorized, TimeoutError):
         return
-    for row in info.get("buckets", ()):
+    buckets = info.get("buckets", ())
+    for row in buckets:
         turn.quota(row["minutes"], row["used_percent"], row.get("model", ""))
+    active_model = getattr(turn, "model", None) or ""
+    matched_reset = next(
+        (row["reset_at"] for row in buckets
+         if active_model and row.get("model") == active_model
+         and row.get("used_percent", 0) >= 100 and row.get("reset_at", 0) > 0),
+        0,
+    )
+    resets = matched_reset or int(info.get("reset_at") or 0)
+    if resets > 0 and (turn.resets_at is None or resets > turn.resets_at):
+        turn.resets_at = resets
+
+
+async def antigravity_reset_query(rpc, turn):
+    await antigravity_quota(turn)
 
 
 def grok_quota(turn, billing):
@@ -1464,7 +1506,7 @@ def acp_update(turn):
         if text.startswith(EXECUTOR_ERROR):
             if REFUSED_TOOL.search(text):
                 raise executor_failure(text)
-        elif not EXECUTOR_ERROR.startswith(text):
+        elif not EXECUTOR_ERROR.startswith(text) and not _may_be_antigravity_notice(text):
             release()
 
     def release():
@@ -1633,7 +1675,12 @@ async def grok_reset_query(rpc, turn):
     grok_quota(turn, await rpc.call("_x.ai/billing", {}))
 
 
-RESET_QUERIES = {"muse": muse_reset_query, "codex": codex_reset_query, "grok": grok_reset_query}
+RESET_QUERIES = {
+    "muse": muse_reset_query,
+    "codex": codex_reset_query,
+    "grok": grok_reset_query,
+    "antigravity": antigravity_reset_query,
+}
 
 
 def muse_usage(turn, params):

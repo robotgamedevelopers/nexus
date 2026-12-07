@@ -180,6 +180,9 @@ int main(int argc, char** argv) {
         return 2;
     }
     Rng rng{seed};
+    // Separate stream for mid-turn progress (Text/Tool/ChildAgents) so existing seeds and --faulty walks keep their
+    // exact event sequences while exercising ProgressWith and mid-turn re-exhaustion.
+    Rng progressRng{seed ^ 0x517CC1B727220A95ull};
     Millis now = 1000;
     Output o;
     std::string account = "first";
@@ -416,11 +419,13 @@ int main(int argc, char** argv) {
     int keptAcross = 0;         // restarts that carried the credits over by the book (Config::outAtStart)
     int limits = 0, outLimits = 0, answers = 0, restarts = 0, heldTries = 0, resets = 0, kept = 0, switches = 0,
         switchesOut = 0, blocked = 0, throttles = 0, waitTries = 0, keptTicks = 0, wakesDelivered = 0, wakesKept = 0,
-        busDelivered = 0;
+        busDelivered = 0, midTurnCleared = 0, midTurnRelimited = 0;
+    const bool anyFaultEarly = stack || said || stays || sentFault || lost || switchFault || red || staleFault ||
+        blind || resetFault || modelOutFault || modelKeptFault || waitSentFault || forgetFault;
     for (long k = 0; k < steps; ++k) {
         ++now;
         const std::uint64_t open = sup->state().openTurn;
-        const bool wasOut = sup->credits().out;
+        bool wasOut = sup->credits().out;
         switch (rng.below(21)) {
             case 0: case 1:
                 // A prompt to an AI at rest opens a turn: its driver starts and says hello at once.
@@ -431,6 +436,21 @@ int main(int argc, char** argv) {
                 break;
             case 2:
                 if (open != 0) {
+                    if ((!anyFaultEarly || stays) &&
+                        (progressRng.below(2) == 0 || (wasOut && midTurnCleared == 0))) {
+                        const std::size_t how = progressRng.below(3);
+                        if (how == 0) take(sup->message(Text{open, "ok"}, now), wasOut);
+                        else if (how == 1) take(sup->message(Tool{open, "Bash", "ls"}, now), wasOut);
+                        else take(sup->message(ChildAgents{1, {"worker"}}, now), wasOut);
+                        if (wasOut && !sup->credits().out) ++midTurnCleared;
+                        if (!stays) bubbles = sup->credits().out ? 1 : 0;
+                        if (!sup->credits().out) givenAt = 0;
+                        pass();
+                        trace.push_back(record());
+                        if (stays && (bubbles > 0) != sup->credits().out) break;
+                        wasOut = sup->credits().out;
+                        if (how == 2) take(sup->message(ChildAgents{0}, now), wasOut);
+                    }
                     take(sup->message(Done{open, Outcome::Ok, std::nullopt, std::nullopt}, now), wasOut);
                     ++answers;
                     // --faulty-stays: the window before it kept the bubble once the credits were back.
@@ -445,6 +465,17 @@ int main(int argc, char** argv) {
                 break;
             case 4: case 5:
                 if (open != 0) {
+                    if (!anyFaultEarly && progressRng.below(4) == 0) {
+                        if (progressRng.below(2) == 0) take(sup->message(Text{open, "step 1"}, now), wasOut);
+                        else take(sup->message(Tool{open, "Bash", "ls"}, now), wasOut);
+                        if (wasOut && !sup->credits().out) ++midTurnCleared;
+                        bubbles = sup->credits().out ? 1 : 0;
+                        if (!sup->credits().out) givenAt = 0;
+                        pass();
+                        trace.push_back(record());
+                        wasOut = sup->credits().out;
+                        ++midTurnRelimited;
+                    }
                     // The account's usage limit, sometimes with when it resets; no account can take the work, so the
                     // drivers' rotation finds none and says so (Drivers: rotationExhausted).
                     // The reset time, when given, is ahead of the clock or (rarely) already passed.
@@ -831,6 +862,11 @@ int main(int argc, char** argv) {
             resultsOut == 0 || resultsHave == 0 || resultsNone == 0 || lateResults == 0 || painted == 0 || usages == 0 ||
             knownResets == 0 || aged == 0 || keptPastReuse == 0)) {
         std::fprintf(stderr, "credits_walk: the walk reached too little of the check at a switch\n");
+        return 1;
+    }
+    if (!anyFault && steps >= 500 && (midTurnCleared == 0 || midTurnRelimited == 0)) {
+        std::fprintf(stderr, "credits_walk: the walk reached too little mid-turn progress (cleared %d, relimited %d)\n",
+            midTurnCleared, midTurnRelimited);
         return 1;
     }
     // A walk that never runs out, checks while out, comes back, restarts, holds a turn of the server's or sees a reset

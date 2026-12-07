@@ -3102,6 +3102,52 @@ void testCreditsResetAutoWake() {
         o = s.prompt("from the bus", kStart + 400'003, false);
         CHECK(sends(o, 3, "from the bus"));
     }
+
+    // 5. Mid-turn progress (Text, Tool, or ChildAgents) immediately clears `credits().out` while the turn remains open
+    //    (e.g. Antigravity holding `session/prompt` open while sub-agents run), emits `answeredOn` once on first
+    //    progress rather than on every streamed token delta, and cleanly re-exhausts + re-arms `limitWake_` if a
+    //    subsequent model call in the same open turn hits `UsageLimit` again.
+    {
+        for (int variant = 0; variant < 3; ++variant) {
+            wall = 1796090000ull * 1000;
+            Supervisor s(c, {}, kStart, &o);
+            s.prompt("work", kStart);
+            s.message(Hello{1, "h"}, kStart);
+            s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart + 10);
+            s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 11);
+            s.rotationExhausted();
+            CHECK(s.credits().out && s.creditsHold() && s.limitWake());
+
+            wall = 1796090400ull * 1000;
+            o = s.tick(kStart + 400'000);
+            CHECK(sends(o, 2, kInterruptedPrompt) && s.state().openTurn == 2 && s.credits().out);
+
+            if (variant == 0) {
+                o = s.message(Text{2, "Hello! Quota just reset."}, kStart + 400'001);
+            } else if (variant == 1) {
+                o = s.message(Tool{2, "Bash", "echo ok"}, kStart + 400'001);
+            } else {
+                o = s.message(ChildAgents{2, {"Worker 1", "Worker 2"}}, kStart + 400'001);
+            }
+            CHECK(!s.credits().out && s.credits() == sync::Credits{});
+            CHECK(s.state().openTurn == 2 &&
+                  (s.shownActivity() == sync::Activity::Busy || s.shownActivity() == sync::Activity::Working));
+            CHECK(o.answeredOn && *o.answeredOn == "first");
+
+            // Subsequent streaming deltas in the same open turn do not re-emit `answeredOn`.
+            o = s.message(Text{2, " Still working with sub-agents..."}, kStart + 400'002);
+            CHECK(!o.answeredOn && !s.credits().out);
+
+            // If a later step in that same open turn hits UsageLimit again (even at the same or later resetAt, since
+            // real progress reset `lastWokeResetAt_`), out-of-credits and `limitWake_` re-arm cleanly without stale time.
+            o = s.message(Error{"usage limit reached", "wait", 2, ErrorCode::UsageLimit, 1796090800}, kStart + 400'003);
+            CHECK(o.usageLimit && o.limitResetAt == 1796090800);
+            s.message(Done{2, Outcome::Error, std::nullopt, std::nullopt}, kStart + 400'004);
+            s.rotationExhausted();
+            CHECK(s.credits() == (sync::Credits{true, 1796090800, "first"}));
+            CHECK(s.creditsHold() && s.limitWake());
+        }
+    }
 }
 
 // Held (the owner, 2026-11-30; Supervisor::creditsHeld, models/OutOfCredits.tla NothingSentWhileHeld): out of credits
