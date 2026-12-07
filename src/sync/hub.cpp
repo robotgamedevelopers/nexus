@@ -2638,28 +2638,6 @@ bool Hub::serveGoals() {
 }
 
 // A new session, with the next id, in one step with the client's counter.
-namespace {
-bool normalizeOpenedSessionName(std::string_view raw, std::string* out, std::string* why) {
-    while (!raw.empty() && raw.front() == ' ') raw.remove_prefix(1);
-    while (!raw.empty() && raw.back() == ' ') raw.remove_suffix(1);
-    if (raw.empty() || raw.size() > 64) {
-        if (why) *why = "Session name must be 1 to 64 UTF-8 bytes after trimming.";
-        return false;
-    }
-    if (!isSecretWhy(raw)) {
-        if (why) *why = "Session name must be valid single-line UTF-8 with no control, bidirectional or zero-width characters.";
-        return false;
-    }
-    std::string normalized;
-    normalized.reserve(raw.size());
-    for (unsigned char c : raw) {
-        normalized.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
-    }
-    *out = std::move(normalized);
-    return true;
-}
-} // namespace
-
 bool Hub::prepareSessionInfo(const std::string& aiName, const SessionInfo* source, bool requireDefault,
                              SessionInfo& info, std::string* why) {
     info = responder_ != nullptr ? responder_->defaults(aiName)
@@ -2709,54 +2687,7 @@ bool Hub::prepareSessionInfo(const std::string& aiName, const SessionInfo* sourc
     return true;
 }
 
-bool Hub::openNamedSession(SessionId originId, const std::string& rawName, const std::string& rawBrief,
-                           std::string* receipt, std::string* refused) {
-    const auto fail = [&](std::string msg) {
-        if (refused) *refused = std::move(msg);
-        return false;
-    };
-    if (originId == 0 || store_.closed(originId)) return fail("Origin session is closed or unknown.");
-    const StoredSession* origin = store_.find(originId);
-    if (!origin) return fail("Origin session not found.");
-    const std::string aiName = origin->info.aiName;
-    if (aiName.empty() || aiName == kPrimaryChat)
-        return fail("Only a named AI session can open another named session.");
-    std::string cleanName;
-    std::string nameWhy;
-    if (!normalizeOpenedSessionName(rawName, &cleanName, &nameWhy)) return fail(nameWhy);
-    std::string_view briefView(rawBrief);
-    while (!briefView.empty() && (briefView.front() == ' ' || briefView.front() == '\t' || briefView.front() == '\r' || briefView.front() == '\n')) briefView.remove_prefix(1);
-    while (!briefView.empty() && (briefView.back() == ' ' || briefView.back() == '\t' || briefView.back() == '\r' || briefView.back() == '\n')) briefView.remove_suffix(1);
-    if (briefView.empty() || !codec::tableText(briefView) || briefView.find('\0') != std::string_view::npos)
-        return fail("Brief must be non-empty UTF-8 text without NUL bytes.");
-    const std::string prompt = "[Opened from session " + std::to_string(originId) + " as \"" + cleanName + "\"]\n" +
-                               std::string(briefView);
-    if (prompt.size() > limits_.text)
-        return fail("Brief exceeds the maximum session prompt length.");
-    if (store_.size() >= limits_.sessions)
-        return fail("nexus keeps at most " + std::to_string(limits_.sessions) + " sessions open; close one first.");
-    const SessionInfo sourceInfo = origin->info;
-    SessionInfo info;
-    std::string infoWhy;
-    if (!prepareSessionInfo(aiName, &sourceInfo, false, info, &infoWhy)) return fail(infoWhy);
-    info.name = cleanName;
-    SessionId createdId = 0;
-    std::string makeWhy;
-    if (!make(Action{0, ActionKind::Create, originId, aiName, {}, {}}, info, &makeWhy, std::string(), &createdId)) {
-        return fail(makeWhy.empty() ? "Could not open session." : makeWhy);
-    }
-    const StoredSession* created = store_.find(createdId);
-    if (!created) return fail("Created session disappeared before its brief was sent.");
-    std::string sendWhy;
-    if (!applyMessage(Action{0, ActionKind::Send, createdId, {}, prompt, {}}, *created, &sendWhy, std::string())) {
-        return fail(sendWhy.empty() ? "Opened session could not start its opening brief." : sendWhy);
-    }
-    if (receipt) *receipt = "opened session " + std::to_string(createdId) + " (\"" + cleanName + "\")";
-    return true;
-}
-
-bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client,
-               SessionId* createdId) {
+bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client) {
     if (store_.size() >= limits_.sessions) {
         return counted(action, "no session made for " + action.aiName + ": the server holds " +
             std::to_string(limits_.sessions) + " sessions, its limit", why, client);
@@ -2771,7 +2702,6 @@ bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, 
         }
         return false;
     }
-    if (createdId != nullptr) *createdId = id;
     refresh(id);
     if (responder_ != nullptr) {
         responder_->made(id);

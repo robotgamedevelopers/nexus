@@ -427,18 +427,8 @@ struct SessionName {
     bool operator==(const SessionName&) const = default;
 };
 
-// Open a new named secondary session for the calling AI and deliver `brief` as its first prompt immediately.
-// Written only after a `server` line naming "session-open", answered by one bus-result with the same nonce.
-struct SessionOpen {
-    std::uint64_t turn = 0;
-    std::string nonce;
-    std::string name;
-    std::string brief;
-    bool operator==(const SessionOpen&) const = default;
-};
-
 using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, ChildAgents, Quota, SessionUsage, Done, Error, AskSecret,
-    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, BskyCall, MailCall, Wake, Busy, GoalReport, Compaction, SessionName, SessionOpen, Unknown>;
+    Queue, Settled, BusSend, BusQuery, House, LedgerQuery, BskyCall, MailCall, Wake, Busy, GoalReport, Compaction, SessionName, Unknown>;
 
 // ---- Encoding and decoding ----
 

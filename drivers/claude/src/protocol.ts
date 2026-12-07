@@ -157,8 +157,7 @@ export type DriverMessage =
     // nexus_bsky (roadmap t-v1-bsky-min), answered by a bus-result with the same nonce.
     | ({ kind: 'bsky'; turn: number; nonce: string } & BskyFields)
     // nexus_mail (roadmap t-v1-mail-min), answered by a bus-result with the same nonce.
-    | ({ kind: 'mail'; turn: number; nonce: string } & MailFields)
-    | { kind: 'session-open'; turn: number; nonce: string; name: string; brief: string };
+    | ({ kind: 'mail'; turn: number; nonce: string } & MailFields);
 
 // ---- Reading ----
 

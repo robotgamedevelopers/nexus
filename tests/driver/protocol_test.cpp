@@ -600,6 +600,8 @@ void forward() {
     CHECK(d.message && *d.message == DriverMessage(Text{4, "a"}));
     const Decoded<DriverMessage> u = decodeDriverMessage("{\"kind\":\"thinking\",\"turn\":4,\"text\":7}");
     CHECK(u.message && *u.message == DriverMessage(Unknown{"thinking"}));
+    const auto retired = decodeDriverMessage(R"({"kind":"session-open","turn":1,"nonce":"old","name":"tab","brief":"hello"})");
+    CHECK(retired.message && *retired.message == DriverMessage(Unknown{"session-open"}));
     const Decoded<ServerMessage> s = decodeServerMessage("{\"kind\":\"pause\",\"for\":\"ever\"}");
     CHECK(s.message && *s.message == ServerMessage(Unknown{"pause"}));
     const Decoded<ServerMessage> stop = decodeServerMessage("{\"kind\":\"stop\",\"turn\":2,\"why\":\"later\"}");

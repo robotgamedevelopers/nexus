@@ -1,5 +1,7 @@
 # The driver protocol, version 1
 
+People create tab sessions from the window with Command-N. The server treats the retired driver message `session-open` as an unknown kind and skips it.
+
 nexus-server reaches each AI through a driver: a small program that sits between the server and one AI harness
 (Claude, Codex and others). The server starts one driver process per session (a conversation with an AI, which
 the server identifies by an id of its own) and talks to it over the driver's standard input and output. This page

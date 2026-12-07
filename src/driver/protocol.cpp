@@ -401,9 +401,6 @@ struct DriverEncoder {
             w.boolean("ok", m.ok);
     }
     void operator()(const SessionName& m) { w.str("kind", "name").str("text", m.text); }
-    void operator()(const SessionOpen& m) {
-        w.str("kind", "session-open").turn(m.turn).str("nonce", m.nonce).str("name", m.name).str("brief", m.brief);
-    }
     void operator()(const Unknown&) { refuseUnknown(w); }
 
     void count(std::string_view key, const std::optional<std::uint64_t>& v) {
@@ -988,9 +985,6 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
     }
     if (kind == "name")
         return result<DriverMessage>(SessionName{f.str("text", true)}, f);
-    if (kind == "session-open")
-        return result<DriverMessage>(SessionOpen{f.turn(), f.str("nonce", true, true), f.str("name", true, true),
-                                                 f.str("brief", true, true)}, f);
     if (kind == "compaction") {
         // A phase this version does not know is a later driver's: skipped as an unknown kind is (rule 8), not refused.
         const std::string phase = f.str("phase", true, true);

@@ -1322,36 +1322,5 @@
       ],
       "additionalProperties": false
     }
-  },
-  "nexus_session_open": {
-    "description": "Open a new named secondary session for this AI inheriting your current account, model, effort and workspace defaults, and deliver its task brief immediately without changing the person's active session focus.",
-    "timeoutSeconds": {
-      "*": 35
-    },
-    "inputSchema": {
-      "type": "object",
-      "required": [
-        "name",
-        "brief"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "type": "string",
-          "maxLength": 64,
-          "description": "Short lowercase session name (at most 64 UTF-8 bytes)"
-        },
-        "brief": {
-          "type": "string",
-          "maxLength": 32000,
-          "description": "Agreed task brief delivered as the new session's first prompt"
-        },
-        "toolSummary": {
-          "type": "string",
-          "maxLength": 200,
-          "description": "Optional short tool summary"
-        }
-      }
-    }
   }
 }
