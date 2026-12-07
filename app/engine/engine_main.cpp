@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
 
     if (argc < 2) {
         std::fprintf(stderr,
-                     "usage: nexus-engine <server|window|ssp-server|ssp-client|self-check> [options]\n");
+                     "usage: nexus-engine <server|window|ssp-server|ssp-client|cutover|self-check> [options]\n");
         return 2;
     }
 
@@ -57,6 +57,16 @@ int main(int argc, char** argv) {
     std::intptr_t conn_fd = nexus::core::platform::invalid_handle;
     bool expect_handover = false;
     bool send_shutdown = false;
+    bool cutover_dry_run = false;
+    bool cutover_rollback = false;
+    std::string home_dir;
+    std::string v1_server_dir;
+    std::string v1_client_dir;
+    std::string v2_root_dir;
+    std::string server_unit_path;
+    std::string macos_plist_path;
+    std::string service_ctl_bin;
+    std::string launchd_domain;
     std::uint32_t expected_held = 0;
     std::uint64_t hb_timeout_ms = 0;
 
@@ -79,6 +89,16 @@ int main(int argc, char** argv) {
         else if (arg == "--expected-held") expected_held = static_cast<std::uint32_t>(std::strtoul(next_val().c_str(), nullptr, 10));
         else if (arg == "--heartbeat-timeout-ms") hb_timeout_ms = std::strtoull(next_val().c_str(), nullptr, 10);
         else if (arg == "--shutdown") send_shutdown = true;
+        else if (arg == "--dry-run") cutover_dry_run = true;
+        else if (arg == "--rollback") cutover_rollback = true;
+        else if (arg == "--home-dir") home_dir = next_val();
+        else if (arg == "--v1-server-dir") v1_server_dir = next_val();
+        else if (arg == "--v1-client-dir") v1_client_dir = next_val();
+        else if (arg == "--v2-root-dir") v2_root_dir = next_val();
+        else if (arg == "--server-unit") server_unit_path = next_val();
+        else if (arg == "--macos-plist") macos_plist_path = next_val();
+        else if (arg == "--service-ctl") service_ctl_bin = next_val();
+        else if (arg == "--launchd-domain") launchd_domain = next_val();
     }
 
     if (mode == "self-check" || mode == "--self-check") {
@@ -178,6 +198,55 @@ int main(int argc, char** argv) {
                 rep.sync_replicated && rep.iosurface_or_shm_presented)
                    ? 0
                    : 1;
+    }
+
+    if (mode == "cutover") {
+        if (home_dir.empty() || v1_server_dir.empty() || v2_root_dir.empty()) {
+            std::fprintf(stderr,
+                         "nexus-engine cutover: --home-dir, --v1-server-dir, and --v2-root-dir required\n");
+            return 2;
+        }
+        UnifiedCutoverConfig ucfg;
+        ucfg.repo_root = cfg.repo_root;
+        ucfg.dry_run = cutover_dry_run;
+#if defined(__APPLE__)
+        ucfg.handover.v1.host = nexus::app::migration::HostKind::MacOs;
+#else
+        ucfg.handover.v1.host = nexus::app::migration::HostKind::Linux;
+#endif
+        ucfg.handover.v1.home_dir = home_dir;
+        ucfg.handover.v1.v1_server_dir = v1_server_dir;
+        ucfg.handover.v1.v1_client_dir = v1_client_dir.empty() ? (home_dir + "/.nexus/client") : v1_client_dir;
+        ucfg.handover.v1.server_service_unit_path = server_unit_path;
+        ucfg.handover.v1.macos_client_plist_path = macos_plist_path;
+        ucfg.handover.v2_root_dir = v2_root_dir;
+        if (!service_ctl_bin.empty()) {
+            ucfg.subprocess_service_cfg.launchctl_executable = service_ctl_bin;
+            ucfg.subprocess_service_cfg.systemctl_executable = service_ctl_bin;
+        }
+        if (!launchd_domain.empty()) {
+            ucfg.subprocess_service_cfg.launchd_domain = launchd_domain;
+        }
+        if (cutover_rollback) {
+            if (const auto st = run_unified_rollback(ucfg, "manual-cli-rollback"); !st.ok()) {
+                std::fprintf(stderr, "nexus-engine cutover --rollback failed: %s\n", st.what.c_str());
+                return 1;
+            }
+            std::printf("nexus-engine cutover rollback ok\n");
+            return 0;
+        }
+        nexus::app::migration::HandoverReport rep;
+        if (const auto st = run_unified_cutover(ucfg, rep); !st.ok()) {
+            std::fprintf(stderr, "nexus-engine cutover failed: %s\n", st.what.c_str());
+            return 1;
+        }
+        std::printf("nexus-engine cutover ok: dry_run=%d phase=%s owner=%s v1_identical=%d records=%zu\n",
+                    rep.dry_run ? 1 : 0,
+                    nexus::app::migration::phase_tla_name(rep.phase),
+                    nexus::app::migration::service_owner_tla_name(rep.service_owner),
+                    rep.v1_byte_identical ? 1 : 0,
+                    rep.counts.a2_records_committed);
+        return 0;
     }
 
     std::fprintf(stderr, "nexus-engine: unknown mode '%s'\n", mode.c_str());

@@ -180,9 +180,15 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
     set(NEXUS_VAULT_MODELS OFF CACHE BOOL "" FORCE)
     set(NEXUS_APP_BUS_TESTS OFF CACHE BOOL "" FORCE)
     set(NEXUS_APP_BUS_MODELS OFF CACHE BOOL "" FORCE)
-    add_subdirectory(${PROJECT_SOURCE_DIR}/store app_store_bench_deps EXCLUDE_FROM_ALL)
-    add_subdirectory(${PROJECT_SOURCE_DIR}/vault app_vault_bench_deps EXCLUDE_FROM_ALL)
-    add_subdirectory(${PROJECT_SOURCE_DIR}/bus app_bus_bench_deps EXCLUDE_FROM_ALL)
+    if(NOT TARGET nexus_app_store)
+        add_subdirectory(${PROJECT_SOURCE_DIR}/store app_store_bench_deps EXCLUDE_FROM_ALL)
+    endif()
+    if(NOT TARGET nexus_app_vault)
+        add_subdirectory(${PROJECT_SOURCE_DIR}/vault app_vault_bench_deps EXCLUDE_FROM_ALL)
+    endif()
+    if(NOT TARGET nexus_app_bus)
+        add_subdirectory(${PROJECT_SOURCE_DIR}/bus app_bus_bench_deps EXCLUDE_FROM_ALL)
+    endif()
 
     add_executable(engine_foundation_bench engine_foundation_bench.cpp)
     target_link_libraries(engine_foundation_bench PRIVATE
@@ -198,4 +204,3 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
     add_test(NAME engine_foundation_bench_quick COMMAND engine_foundation_bench --quick)
     set_tests_properties(engine_foundation_bench_quick PROPERTIES LABELS unit TIMEOUT 60)
 endif()
-

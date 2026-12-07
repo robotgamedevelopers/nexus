@@ -559,7 +559,97 @@ void run_whole_stack_3tier_e2e(
         E2E_CHECK(denied_out.find(R"("ok":false)") != std::string::npos);
         bridge_eng.close();
     }
-    std::printf("[PASS] Phase 6: Day-1 nova-tools & nova-sprint host CLI bridge verified (lossless 1.0.x rollback preserved)\n");
+    // Phase 6b: Unified v1 -> v2 cutover supervision guard (#1120):
+    //   1. Non-dry-run cutover REFUSES DryRunServiceController (unit files & launchd/systemd never diverge)
+    //   2. Non-dry-run cutover defaults to PosixSubprocessServiceController (tested against hermetic mock binary)
+    {
+        namespace mig = nexus::app::migration;
+        const std::string cut_dir = base_dir + "/cutover-guard";
+        const std::string home_d = cut_dir + "/home";
+        const std::string srv_d = home_d + "/.nexus/server";
+        const std::string cli_d = home_d + "/.nexus/client";
+        const std::string svc_d = cut_dir + "/svc";
+        auto mk0700 = [](const std::string& d) {
+            fs::create_directories(d);
+            fs::permissions(d, fs::perms::owner_all, fs::perm_options::replace);
+        };
+        auto wr0600 = [](const std::string& f, const std::string& body, bool exec_ok = false) {
+            fs::create_directories(fs::path(f).parent_path());
+            { std::ofstream o(f, std::ios::binary | std::ios::trunc); o << body; }
+            fs::permissions(f, exec_ok ? fs::perms::owner_all : (fs::perms::owner_read | fs::perms::owner_write),
+                            fs::perm_options::replace);
+        };
+        mk0700(home_d + "/.nexus");
+        mk0700(srv_d + "/nexus-config");
+        mk0700(srv_d + "/store");
+        mk0700(srv_d + "/supervise");
+        mk0700(srv_d + "/notes");
+        mk0700(srv_d + "/sprint");
+        mk0700(cli_d);
+        mk0700(svc_d);
+        wr0600(srv_d + "/nexus-config/accounts.json", R"({"version":3,"accounts":[{"name":"emma-agy","provider":"antigravity","billing":"subscription"}]})");
+        wr0600(srv_d + "/nexus-config/ais.json", R"({"version":2,"ais":[{"name":"emma","limit":true,"accounts":["emma-agy"],"default":"emma-agy"}]})");
+        wr0600(srv_d + "/config", "machine studio\n");
+        wr0600(srv_d + "/drivers", "driver antigravity /usr/local/bin/nexus-rpc-driver\n");
+        mig::V1StoreState vst; vst.next_session = 1;
+        const auto snap_bytes = mig::encode_v1_snapshot_file(1, mig::encode_v1_snapshot_payload(vst));
+        wr0600(srv_d + "/store/snapshot", std::string(reinterpret_cast<const char*>(snap_bytes.data()), snap_bytes.size()));
+        mig::V1NotesState vnotes; vnotes.next_id = 1; vnotes.epoch = "a1b2c3d4e5f60718";
+        wr0600(srv_d + "/notes/notes", mig::encode_v1_notes(vnotes));
+        wr0600(cli_d + "/config", "server studio.local\n");
+
+        ae::UnifiedCutoverConfig ucfg;
+        ucfg.repo_root = repo_root;
+#if defined(__APPLE__)
+        ucfg.handover.v1.host = mig::HostKind::MacOs;
+        const std::string orig_srv_u = "<plist version=\"1.0\"><dict><key>Label</key><string>com.robotgamedevelopers.nexus-server</string></dict></plist>\n";
+        const std::string orig_cli_u = "<plist version=\"1.0\"><dict><key>Label</key><string>com.robotgamedevelopers.nexus-client</string></dict></plist>\n";
+        ucfg.handover.v1.server_service_unit_path = svc_d + "/com.robotgamedevelopers.nexus-server.plist";
+        ucfg.handover.v1.macos_client_plist_path = svc_d + "/com.robotgamedevelopers.nexus-client.plist";
+        wr0600(ucfg.handover.v1.server_service_unit_path, orig_srv_u);
+        wr0600(ucfg.handover.v1.macos_client_plist_path, orig_cli_u);
+#else
+        ucfg.handover.v1.host = mig::HostKind::Linux;
+        const std::string orig_srv_u = "[Unit]\nDescription=Nexus v1\n[Service]\nExecStart=/usr/bin/true\n";
+        ucfg.handover.v1.server_service_unit_path = svc_d + "/nexus-server.service";
+        wr0600(ucfg.handover.v1.server_service_unit_path, orig_srv_u);
+#endif
+        ucfg.handover.v1.home_dir = home_d;
+        ucfg.handover.v1.v1_server_dir = srv_d;
+        ucfg.handover.v1.v1_client_dir = cli_d;
+        ucfg.handover.v2_root_dir = cut_dir + "/v2-root";
+
+        // 1. Dry-run succeeds with zero on-disk changes:
+        ucfg.dry_run = true;
+        mig::HandoverReport dry_rep;
+        E2E_CHECK(ae::run_unified_cutover(ucfg, dry_rep).ok());
+        E2E_CHECK(dry_rep.dry_run && !fs::exists(ucfg.handover.v2_root_dir));
+
+        // 2. Live mode MUST refuse DryRunServiceController before touching unit files:
+        mig::DryRunServiceController forbidden_dry_ctrl;
+        ucfg.dry_run = false;
+        ucfg.handover.service_controller = &forbidden_dry_ctrl;
+        mig::HandoverReport refused_rep;
+        E2E_CHECK(!ae::run_unified_cutover(ucfg, refused_rep).ok());
+        E2E_CHECK(!fs::exists(ucfg.handover.v2_root_dir));
+
+        // 3. Live mode with default (nullptr) controller automatically wires PosixSubprocessServiceController:
+        const std::string svc_log = cut_dir + "/svc.log";
+        const std::string mock_ctl = cut_dir + "/mock-svc-ctl";
+        wr0600(mock_ctl, "#!/bin/sh\necho \"$*\" >> \"" + svc_log + "\"\nexit 0\n", true);
+        ucfg.handover.service_controller = nullptr;
+        ucfg.subprocess_service_cfg.launchctl_executable = mock_ctl;
+        ucfg.subprocess_service_cfg.systemctl_executable = mock_ctl;
+        ucfg.subprocess_service_cfg.launchd_domain = "gui/501";
+        mig::HandoverReport live_rep;
+        E2E_CHECK(ae::run_unified_cutover(ucfg, live_rep).ok());
+        E2E_CHECK(live_rep.phase == mig::HandoverPhase::V2Committed);
+        E2E_CHECK(live_rep.service_owner == mig::ServiceOwner::V2);
+        E2E_CHECK(live_rep.v1_byte_identical);
+        E2E_CHECK(fs::exists(svc_log));
+        E2E_CHECK(ae::run_unified_rollback(ucfg, "rehearsal-complete").ok());
+    }
+    std::printf("[PASS] Phase 6: Day-1 nova-tools & nova-sprint host CLI bridge + PosixSubprocessServiceController cutover guard verified\n");
 
     fs::remove_all(base_dir);
 }

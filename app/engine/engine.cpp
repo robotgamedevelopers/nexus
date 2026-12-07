@@ -1868,4 +1868,86 @@ Status run_ssp_client_e2e(
     return Status{};
 }
 
+
+core::platform::Status run_unified_cutover(
+    const UnifiedCutoverConfig& cfg,
+    migration::HandoverReport& out_report) {
+    using core::platform::Code;
+    using core::platform::Status;
+    migration::HandoverEngine mig;
+    if (cfg.dry_run) {
+        out_report = mig.dry_run(cfg.handover);
+        if (!out_report.status.ok()) {
+            return Status{Code::invalid, 0, out_report.status.message};
+        }
+        return Status{};
+    }
+    if (cfg.handover.service_controller != nullptr &&
+        dynamic_cast<migration::DryRunServiceController*>(cfg.handover.service_controller) != nullptr) {
+        out_report = migration::HandoverReport{};
+        out_report.status = migration::Status::Refused(
+            "live cutover refuses DryRunServiceController when dry_run is false: "
+            "launchd/systemd and unit files on disk must never diverge");
+        return Status{Code::invalid, 0, out_report.status.message};
+    }
+    migration::PosixSubprocessServiceController live_ctrl(cfg.subprocess_service_cfg);
+    migration::HandoverOptions live_opts = cfg.handover;
+    if (live_opts.service_controller == nullptr) {
+        live_opts.service_controller = &live_ctrl;
+    }
+    out_report = mig.execute_cutover(
+        live_opts,
+        [&](const std::string& v2_root_dir, std::string& failure_reason) -> bool {
+            EngineConfig pcfg;
+            pcfg.state_dir = v2_root_dir + "/cutover_probe_engine";
+            pcfg.repo_root = cfg.repo_root;
+            pcfg.day1_bridge_nova_clis = true;
+            UnifiedServerEngine peng(pcfg);
+            if (const auto st = peng.open(false); !st.ok()) {
+                failure_reason = st.what;
+                return false;
+            }
+            const bool modules_ok = peng.loaded_starlark_modules() >= 35 &&
+                                    peng.passed_starlark_tests() >= 45;
+            peng.close();
+            std::error_code ec_rm;
+            std::filesystem::remove_all(pcfg.state_dir, ec_rm);
+            if (!modules_ok) {
+                failure_reason = "unified Starlark S1-S9 self-test gate did not reach 35/45";
+                return false;
+            }
+            return true;
+        });
+    if (!out_report.status.ok()) {
+        return Status{Code::invalid, 0, out_report.status.message};
+    }
+    return Status{};
+}
+
+core::platform::Status run_unified_rollback(
+    const UnifiedCutoverConfig& cfg,
+    std::string_view reason) {
+    using core::platform::Code;
+    using core::platform::Status;
+    if (cfg.dry_run) {
+        return Status{Code::invalid, 0, "rollback requires live mode (omit --dry-run)"};
+    }
+    if (cfg.handover.service_controller != nullptr &&
+        dynamic_cast<migration::DryRunServiceController*>(cfg.handover.service_controller) != nullptr) {
+        return Status{Code::invalid, 0,
+                      "live rollback refuses DryRunServiceController: launchd/systemd and unit files must never diverge"};
+    }
+    migration::PosixSubprocessServiceController live_ctrl(cfg.subprocess_service_cfg);
+    migration::HandoverOptions live_opts = cfg.handover;
+    if (live_opts.service_controller == nullptr) {
+        live_opts.service_controller = &live_ctrl;
+    }
+    migration::HandoverEngine mig;
+    const auto st = mig.rollback_to_v1(live_opts, reason);
+    if (!st.ok()) {
+        return Status{Code::invalid, 0, st.message};
+    }
+    return Status{};
+}
+
 }  // namespace nexus::app::engine

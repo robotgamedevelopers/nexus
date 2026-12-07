@@ -10,6 +10,7 @@
 #include "app/drivers/sessions.h"
 #include "app/edges/edges.h"
 #include "app/jobs/jobs.h"
+#include "app/migration/handover.h"
 #include "app/runtime/abi.h"
 #include "app/runtime/runtime.h"
 #include "app/starlark/starlark.h"
@@ -252,5 +253,25 @@ struct SspClientReport {
     const std::vector<std::uint8_t>& key,
     bool send_shutdown,
     SspClientReport& out_report);
+
+
+struct UnifiedCutoverConfig {
+    migration::HandoverOptions handover;
+    std::string repo_root;
+    bool dry_run = true;
+    migration::PosixSubprocessServiceController::Config subprocess_service_cfg{};
+};
+
+// Executes a unified v1 -> v2 dry-run (dry_run == true) or live cutover (dry_run == false).
+// Enforces #1120 supervision wiring: any non-`--dry-run` real cutover invocation REFUSES
+// DryRunServiceController (so launchd/systemd and on-disk unit files can never diverge) and
+// wires PosixSubprocessServiceController whenever handover.service_controller == nullptr.
+[[nodiscard]] core::platform::Status run_unified_cutover(
+    const UnifiedCutoverConfig& cfg,
+    migration::HandoverReport& out_report);
+
+[[nodiscard]] core::platform::Status run_unified_rollback(
+    const UnifiedCutoverConfig& cfg,
+    std::string_view reason);
 
 }  // namespace nexus::app::engine
