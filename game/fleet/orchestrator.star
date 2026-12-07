@@ -1,0 +1,209 @@
+"""Game Layer S6: Fleet Orchestration (retiring Go nova-fleet wrapper)."""
+
+load("records.star", "api_list", "api_show", "api_write", "err", "ok_res")
+load("inventory.star", "query_inventory", "targets")
+load("rented.star", "report_rented")
+load("guards.star", "DEFAULT_RULES", "check_commits", "verify_approved_targets")
+
+READ_VERBS = ["plays", "show", "check", "plan", "rented", "targets", "help"]
+WRITE_VERBS = ["apply", "up", "cancel", "teardown", "commit-guard"]
+PLAYBOOK_PROFILES = [
+    "up", "join", "services", "tailscale", "sdk-toolchain", "github-runners",
+    "windows-runners", "postgres", "redis", "push-guard", "secrets-refresh",
+    "health", "audit", "ci-rules",
+]
+
+def _is_job_id(s):
+    if not s or len(s) > 64 or not s[0].isalnum():
+        return False
+    for ch in s.elems():
+        if not (ch.isalnum() or ch in ["_", "-"]):
+            return False
+    return True
+
+def api_read_verb(verb, args = None):
+    if args == None:
+        args = {}
+    if verb == "help":
+        return ok_res({"read_verbs": READ_VERBS, "write_verbs": WRITE_VERBS, "plays": PLAYBOOK_PROFILES})
+    if verb == "plays":
+        return ok_res({"plays": PLAYBOOK_PROFILES})
+    machines = api_list("machine")["items"]
+    services = api_list("service")["items"]
+    rented = api_list("rented")["items"]
+    if verb == "show":
+        if args.get("host", ""):
+            return query_inventory(machines, services, host = args["host"])
+        return query_inventory(machines, services, mode = "summary")
+    if verb == "targets":
+        return targets(machines, services)
+    if verb == "check" or verb == "plan":
+        inv_res = targets(machines, services)
+        if not inv_res["ok"]:
+            return inv_res
+        guard_res = {"ok": True, "passed": True, "checked": 0, "refused": []}
+        if args.get("project", ""):
+            guard_res = check_commits(args["project"], args.get("rev", "HEAD"), args.get("rules", DEFAULT_RULES))
+        return ok_res({"plan": True, "targets": inv_res["targets"], "commit_guard": guard_res})
+    if verb == "rented":
+        return report_rented(rented, host_clock_now(), args.get("volumes", []))
+    return err("unknown_verb", "unknown fleet read verb '" + verb + "'", "use one of " + ",".join(READ_VERBS))
+
+def _require_play_auth(actor, profile):
+    fault = host_fault_mode()
+    if fault == "nonadminplay":
+        return ok_res()
+    if host_has_grant(actor, "fleet.run"):
+        return ok_res()
+    if host_has_grant(actor, "fleet." + profile + "." + profile):
+        return ok_res()
+    return err("forbidden", actor + " lacks capability 'fleet.run'", "grant fleet.run or admin")
+
+def api_apply(req):
+    actor = req.get("actor", "")
+    profile = req.get("profile", "")
+    run_id = req.get("run_id", "")
+    dry_run = bool(req.get("dry_run", False))
+    approved = req.get("approved_targets", None)
+    project = req.get("project", "")
+    rev = req.get("rev", "HEAD")
+    rules = req.get("rules", DEFAULT_RULES)
+
+    if not _is_job_id(actor) or not _is_job_id(run_id) or profile not in PLAYBOOK_PROFILES:
+        return err("bad_apply", "supply valid actor, run_id, and play profile", "choose play from " + ",".join(PLAYBOOK_PROFILES))
+
+    auth = _require_play_auth(actor, profile)
+    if not auth["ok"]:
+        return auth
+
+    fault = host_fault_mode()
+    if project and fault != "unapprovedapply":
+        chk = check_commits(project, rev, rules)
+        if not chk["ok"]:
+            return chk
+        if not chk["passed"]:
+            return err("commit_guard_failed", "commit guard refused commits: " + ",".join(chk["refused"]), "remove AI markers before fleet apply")
+
+    machines = api_list("machine")["items"]
+    services = api_list("service")["items"]
+    tgt = targets(machines, services)
+    if not tgt["ok"]:
+        return tgt
+
+    if fault != "unapprovedapply":
+        app_res = verify_approved_targets(approved, tgt["targets"])
+        if not app_res["ok"]:
+            return app_res
+
+    existing = host_edges_plays_status(run_id)
+    if existing != None and fault != "duplicaterunid":
+        return ok_res({"run": existing, "reused": True, "dry_run": dry_run})
+
+    if dry_run:
+        return ok_res({"dry_run": True, "reused": False, "profile": profile, "targets": tgt["targets"]})
+
+    run = host_edges_plays_start(run_id, profile, actor)
+    return ok_res({"run": run, "reused": False, "dry_run": False})
+
+def api_status(run_id):
+    r = host_edges_plays_status(run_id)
+    if r == None:
+        return err("unknown_run", "unknown fleet run '" + run_id + "'", "start run with apply first")
+    return ok_res({"run": r})
+
+def api_cancel(req):
+    actor = req.get("actor", "")
+    run_id = req.get("run_id", "")
+    auth = _require_play_auth(actor, "cancel")
+    if not auth["ok"]:
+        return auth
+    r = host_edges_plays_status(run_id)
+    if r == None:
+        return err("unknown_run", "unknown fleet run '" + run_id + "'", "check run_id")
+    if r["state"] in ["finished", "cancelled", "failed"]:
+        return ok_res({"run": r})
+    upd = host_edges_plays_finish(run_id, "cancelled", -1)
+    return ok_res({"run": upd})
+
+def api_finish(req):
+    run_id = req.get("run_id", "")
+    code = int(req.get("exit_code", 0))
+    state = "finished" if code == 0 else "failed"
+    upd = host_edges_plays_finish(run_id, state, code)
+    return ok_res({"run": upd})
+
+def api_teardown(req):
+    actor = req.get("actor", "")
+    name = req.get("name", "")
+    reason = req.get("reason", "teardown rented machine")
+    dry_run = bool(req.get("dry_run", False))
+    auth = _require_play_auth(actor, "teardown")
+    if not auth["ok"]:
+        return auth
+    cur_res = api_show("rented", name)
+    if not cur_res["ok"]:
+        return cur_res
+    if dry_run:
+        return ok_res({"dry_run": True, "name": name, "would_clear": ["provider_id", "spot_request"]})
+    # Clear billing handles cleanly and remove rented record atomically in A2!
+    if not host_has_grant(actor, "registry.rented.set") and not host_has_grant(actor, "admin"):
+        return err("forbidden", actor + " lacks registry.rented.set for teardown", "grant registry.rented.set or admin")
+    clr = api_write({"actor": actor, "kind": "rented", "op": "set", "name": name, "reason": reason,
+                     "fields": {"provider_id": "", "spot_request": ""}})
+    if not clr["ok"]:
+        return clr
+    rm = api_write({"actor": actor, "kind": "rented", "op": "remove", "name": name, "reason": reason})
+    return rm
+
+def walk_current_targets():
+    machines = api_list("machine")["items"]
+    services = api_list("service")["items"]
+    res = targets(machines, services)
+    return res["targets"] if res["ok"] else {}
+
+def _assert(cond, msg):
+    if not cond:
+        fail(msg)
+
+def test_orchestrator():
+    host_store_reset()
+    host_grants_set("admin", ["admin"])
+    host_grants_set("worker", [])
+
+    # Read verbs open to every AI
+    _assert(api_read_verb("plays")["ok"] and "up" in api_read_verb("plays")["plays"], "plays list readable")
+    _assert(api_write({"actor": "admin", "kind": "machine", "op": "add", "name": "b1", "reason": "seed", "fields": {"user": "glenn", "address": "10.0.0.1"}})["ok"], "seed b1")
+
+    tgt = api_read_verb("targets")["targets"]
+    # Non-admin refused on apply & cancel
+    no_auth = api_apply({"actor": "worker", "profile": "up", "run_id": "run-1", "approved_targets": tgt})
+    _assert(not no_auth["ok"] and no_auth["code"] == "forbidden", "worker apply refused")
+
+    # Dry run validates without starting run
+    dry = api_apply({"actor": "admin", "profile": "up", "run_id": "run-dry", "approved_targets": tgt, "dry_run": True})
+    _assert(dry["ok"] and dry["dry_run"] and not api_status("run-dry")["ok"], "dry_run leaves no run state")
+
+    # Stale approved digest refused
+    stale = api_apply({"actor": "admin", "profile": "up", "run_id": "run-stale", "approved_targets": {"b1": "0" * 64}})
+    _assert(not stale["ok"] and stale["code"] == "inventory_changed", "stale target digest refused")
+
+    # Commit-guard refusal before apply
+    host_edges_seed_commits("nexus", [{"sha": "dead123", "author_mail": "glenn@mas-bandwidth.com", "committer_mail": "glenn@mas-bandwidth.com", "body": "Co-Authored-By: AI"}])
+    guarded = api_apply({"actor": "admin", "profile": "up", "run_id": "run-g", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
+    _assert(not guarded["ok"] and guarded["code"] == "commit_guard_failed", "commit-guard blocks fleet apply")
+
+    # Clean apply + idempotent retry with same runId
+    host_edges_seed_commits("nexus", [])
+    r1 = api_apply({"actor": "admin", "profile": "up", "run_id": "run-1", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
+    _assert(r1["ok"] and not r1["reused"] and r1["run"]["state"] == "active", "clean apply starts run")
+    r1_dup = api_apply({"actor": "admin", "profile": "up", "run_id": "run-1", "approved_targets": tgt, "project": "nexus", "rev": "HEAD"})
+    _assert(r1_dup["ok"] and r1_dup["reused"], "duplicate runId safely returns existing run")
+    _assert(api_cancel({"actor": "admin", "run_id": "run-1"})["run"]["state"] == "cancelled", "cancel marks cancelled")
+
+    # Rented teardown workflow clears handles and removes record cleanly
+    _assert(api_write({"actor": "admin", "kind": "rented", "op": "add", "name": "box-tmp", "reason": "rent",
+                       "fields": {"provider": "latitude", "provider_id": "lat-99", "price": "1.20", "price_from": "provider",
+                                  "purpose": "test", "rented_by": "emma", "rented_at": "2026-12-06T00:00:00Z"}})["ok"], "add rented box")
+    _assert(api_teardown({"actor": "admin", "name": "box-tmp"})["ok"], "teardown succeeds")
+    _assert(not api_show("rented", "box-tmp")["ok"], "teardown removed rented row")
+    return True
