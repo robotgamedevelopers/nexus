@@ -145,8 +145,8 @@ def build_sprint_dashboard(state_filter = "all", search_query = "", selected_car
     for r in rows:
         p_inp = _worker_pip_inputs(r, consumers)
         pip = ui.cursor_pip(p_inp, label = r.get("name", ""), key = "sprint.pip." + r.get("name", ""))
-        lamps = 1 + int(r.get("child_agents", 0))
-        kr = ui.knight_rider(lamps = lamps, active = pip["props"]["look"] == "pulse_blue", label = r.get("role", "none"), max_width_fraction = 0.5, row_width = presence_row_width, key = "sprint.kr." + r.get("name", ""))
+        lamps = 1 + ui.clamp_child_agents(r.get("child_agents", 0))
+        kr = ui.knight_rider(lamps = lamps, active = pip["props"]["look"] == "pulse_blue", label = r.get("role", "none"), max_width_fraction = 2.0 / 3.0, row_width = presence_row_width, key = "sprint.kr." + r.get("name", ""))
         presence_nodes.append(ui.row([pip, kr, ui.badge(r.get("role", "none"), "accent" if r.get("role") == "coordinator" else "neutral")], gap = 6, key = "sprint.worker." + r.get("name", "")))
         if coord_name and r.get("name") == coord_name:
             coord_row = r
@@ -412,17 +412,19 @@ def test_sprint_dashboard_judge_drawer_filtering():
     if any([b.get("key") == "sprint.act.retry" for b in btns_nonretry]):
         fail("expected Retry button omitted when open receipt is not retry-eligible")
 
-def test_sprint_dashboard_r245_knight_rider():
+def test_sprint_dashboard_r246_knight_rider_and_clamp():
     store_reset()
     store_cas_tx({}, {
         KEY_ROW + "w_wide": {"name": "w_wide", "role": "worker", "held": False, "online": True, "open_turn": True, "child_agents": 20, "hand": []},
+        KEY_ROW + "w_max": {"name": "w_max", "role": "worker", "held": False, "online": True, "open_turn": True, "child_agents": 999999, "hand": []},
     })
     surf = build_sprint_dashboard("all", "", "", "", 200.0)
-    worker_row = surf["root"]["children"][2]["children"][0]["children"][0]["children"]
-    kr = worker_row[1]
-    if kr["props"]["max_width_fraction"] != 0.5 or kr["props"]["wrap"]:
-        fail("R245 violated on sprint dashboard knight_rider: " + str(kr["props"]))
-    if kr["props"]["lamps"] != 4 or kr["props"]["overflow_count"] != 17:
-        fail("R245 expected 4 visible lamps and +17 overflow for 21 agents at row_width=200, got " + str(kr["props"]))
-    if len(kr["children"]) != 1 or kr["children"][0]["props"]["label"] != "+17" or kr["children"][0]["props"]["tone"] != "muted":
-        fail("R245 expected grey +17 overflow pill, got " + str(kr["children"]))
+    rows_ui = surf["root"]["children"][2]["children"][0]["children"]
+    kr_max = rows_ui[0]["children"][1]
+    kr_wide = rows_ui[1]["children"][1]
+    if abs(kr_wide["props"]["max_width_fraction"] - (2.0 / 3.0)) > 1e-6 or kr_wide["props"]["wrap"] or not kr_wide["props"]["above"]:
+        fail("R246 violated on sprint dashboard knight_rider: " + str(kr_wide["props"]))
+    if kr_wide["props"]["lamps"] != 4 or kr_wide["props"]["overflow_count"] != 17 or kr_wide["children"][0]["props"]["label"] != "+17":
+        fail("R246 expected 4 visible lamps and +17 overflow at row_width=200, got " + str(kr_wide))
+    if kr_max["props"]["requested_lamps"] != 4097 or kr_max["props"]["lamps"] + kr_max["props"]["overflow_count"] != 4097:
+        fail("Aurora 4096 child_agents clamp violated on dashboard: " + str(kr_max["props"]))

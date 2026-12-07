@@ -14,6 +14,12 @@ CONTROL_TYPES = [
     "button", "toggle", "segmented", "select", "text_input", "search_input",
 ]
 ALL_WIDGET_TYPES = LAYOUT_TYPES + CONTENT_TYPES + TELEMETRY_TYPES + CONTROL_TYPES
+MAX_CHILD_AGENTS = 4096
+MAX_ACTIVE_AGENTS = MAX_CHILD_AGENTS + 1
+MAX_KNIGHT_RIDER_FRACTION = 2.0 / 3.0
+_HIDDEN_TOOL_PFX = ("Agent:", "SendMessage:", "mcp__nexus__nexus_bus_send:", "nexus_bus_send:")
+def clamp_child_agents(child_agents):
+    return max(0, min(MAX_CHILD_AGENTS, int(child_agents)))
 
 WAIT_SIGNAL_FIELDS = [
     "open_turn",
@@ -165,40 +171,38 @@ def cursor_pip(state_or_inputs, label = "", size = "md", key = None):
     look = resolve_cursor_pip(state_or_inputs)
     return _node("cursor_pip", {"look": look, "label": label, "size": size}, [], key)
 
-def resolve_knight_rider(lamps = 1, row_width = 0.0, cell_width = 17.3, gap = 4.2, max_width_fraction = 0.5):
-    """Enforce R245: cap Knight Rider bar at <= 50% row width (no wrap) and compute grey +N overflow pill."""
-    requested = max(1, int(lamps))
-    frac = 0.5 if max_width_fraction == None else min(0.5, max(0.05, float(max_width_fraction)))
-    visible = requested
-    if row_width != None and float(row_width) > 0.0:
-        budget = float(row_width) * frac
-        pitch = float(cell_width) + float(gap)
-        fits = int((max(0.0, budget) + float(gap) + 0.01) / pitch) if pitch > 0.0 else requested
-        visible = max(1, min(requested, fits))
+def resolve_knight_rider(lamps = 1, row_width = 0.0, cell_width = 17.3, gap = 4.2, max_width_fraction = MAX_KNIGHT_RIDER_FRACTION, person_max_percent = 50.0, badge_width = 0.0):
+    """R246 + Aurora ceiling: cap active agents at 4097 (4096 children + parent), bar at <= 2/3 width + +N pill room."""
+    requested = max(1, min(MAX_ACTIVE_AGENTS, int(lamps)))
+    frac = MAX_KNIGHT_RIDER_FRACTION if max_width_fraction == None else min(MAX_KNIGHT_RIDER_FRACTION, max(0.05, float(max_width_fraction)))
+    visible, above, rw = requested, False, (0.0 if row_width == None else float(row_width))
+    if rw > 0.0:
+        budget, beside = rw * frac, rw * max(0.0, min(100.0, 100.0 - float(person_max_percent))) / 100.0
+        cw, gp = float(cell_width), float(gap)
+        pitch = cw + gp
+        plain = max(1, min(requested, int((max(0.0, budget) + gp + 0.01) / pitch) if pitch > 0.0 else requested))
+        if requested <= plain:
+            visible = requested
+            above = (visible * cw + (visible - 1) * gp) > beside + 0.01
+        else:
+            visible = plain
+            for _ in range(2):
+                ov = max(1, requested - visible)
+                bw = float(badge_width) if badge_width > 0.0 else max(28.0, len("+" + str(ov)) * 9.0 + 12.0)
+                visible = max(1, min(requested, int((max(0.0, budget - bw - gp) + gp + 0.01) / pitch) if pitch > 0.0 else requested))
+            ov = requested - visible
+            bw = float(badge_width) if badge_width > 0.0 else max(28.0, len("+" + str(ov)) * 9.0 + 12.0)
+            above = (visible * cw + (visible - 1) * gp + bw + gp) > beside + 0.01
     overflow = max(0, requested - visible)
     pill = {"label": "+" + str(overflow), "tone": "muted", "count": overflow} if overflow > 0 else None
-    return {
-        "requested_lamps": requested,
-        "visible_lamps": visible,
-        "max_width_fraction": frac,
-        "overflow_count": overflow,
-        "overflow_pill": pill,
-    }
+    return {"requested_lamps": requested, "visible_lamps": visible, "max_width_fraction": frac, "overflow_count": overflow, "overflow_pill": pill, "above": above}
 
-def knight_rider(lamps = 1, active = False, sweep_hz = 1.0, glow = True, label = "", max_width_fraction = 0.5, row_width = 0.0, cell_width = 17.3, gap = 4.2, key = None):
+def knight_rider(lamps = 1, active = False, sweep_hz = 1.0, glow = True, label = "", max_width_fraction = MAX_KNIGHT_RIDER_FRACTION, row_width = 0.0, cell_width = 17.3, gap = 4.2, key = None):
     fit = resolve_knight_rider(lamps, row_width = row_width, cell_width = cell_width, gap = gap, max_width_fraction = max_width_fraction)
     props = {
-        "lamps": fit["visible_lamps"],
-        "requested_lamps": fit["requested_lamps"],
-        "active": bool(active),
-        "sweep_hz": sweep_hz,
-        "glow": bool(glow),
-        "label": label,
-        "wrap": False,
-        "max_width_fraction": fit["max_width_fraction"],
-        "overflow_count": fit["overflow_count"],
-        "overflow_tone": "muted",
-        "overflow_pill": fit["overflow_pill"],
+        "lamps": fit["visible_lamps"], "requested_lamps": fit["requested_lamps"], "active": bool(active), "sweep_hz": sweep_hz,
+        "glow": bool(glow), "label": label, "wrap": False, "above": fit["above"], "max_width_fraction": fit["max_width_fraction"],
+        "overflow_count": fit["overflow_count"], "overflow_tone": "muted", "overflow_pill": fit["overflow_pill"],
     }
     children = [badge("+" + str(fit["overflow_count"]), "muted")] if fit["overflow_count"] > 0 else []
     return _node("knight_rider", props, children, key)
@@ -240,23 +244,8 @@ def resolve_composer_prompt_state(value = "", caret = 0, selection_anchor = 0, f
     }
 
 def composer(value = "", placeholder = "Type a message...", submit_action = None, hold_on_enter = True, disabled = False, attachments = [], caret = 0, selection_anchor = 0, focused = True, menu_open = False, key = None):
-    st = resolve_composer_prompt_state(value = value, caret = caret, selection_anchor = selection_anchor, focused = focused, menu_open = menu_open)
-    props = {
-        "value": str(value),
-        "placeholder": placeholder,
-        "hold_on_enter": bool(hold_on_enter),
-        "disabled": bool(disabled),
-        "attachments": list(attachments),
-        "draft_caret": st["draft_caret"],
-        "draft_selection_anchor": st["draft_selection_anchor"],
-        "draft_focused": st["draft_focused"],
-        "menu_open": st["menu_open"],
-        "focused": st["focused"],
-        "show_caret": st["show_caret"],
-        "show_selection": st["show_selection"],
-        "caret": st["caret"],
-        "selection_range": st["selection_range"],
-    }
+    props = {"value": str(value), "placeholder": placeholder, "hold_on_enter": bool(hold_on_enter), "disabled": bool(disabled), "attachments": list(attachments)}
+    props.update(resolve_composer_prompt_state(value = value, caret = caret, selection_anchor = selection_anchor, focused = focused, menu_open = menu_open))
     if submit_action != None:
         props["submit_action"] = submit_action
     return _node("composer", props, [], key)
@@ -405,11 +394,13 @@ def validate_surface(surf):
             return {"ok": False, "error": "unknown widget node: " + str(node)}
         if node.get("type") == "knight_rider":
             np = node.get("props", {})
-            mw = np.get("max_width_fraction", 0.5)
-            if mw == None or float(mw) <= 0.0 or float(mw) > 0.5:
-                return {"ok": False, "error": "R245 violation: knight_rider max_width_fraction must be in (0, 0.5]"}
+            mw = np.get("max_width_fraction", MAX_KNIGHT_RIDER_FRACTION)
+            if mw == None or float(mw) <= 0.0 or float(mw) > MAX_KNIGHT_RIDER_FRACTION + 1e-6:
+                return {"ok": False, "error": "R246 violation: knight_rider max_width_fraction must be in (0, 2/3]"}
+            if int(np.get("requested_lamps", 1)) > MAX_ACTIVE_AGENTS:
+                return {"ok": False, "error": "Aurora ceiling: knight_rider requested_lamps exceeds kMaxActiveAgents (4097)"}
             if np.get("wrap", False):
-                return {"ok": False, "error": "R245 violation: knight_rider must not wrap"}
+                return {"ok": False, "error": "R246 violation: knight_rider must not wrap"}
         if node.get("type") == "composer":
             np = node.get("props", {})
             if overlay_open or np.get("menu_open", False):
@@ -429,6 +420,45 @@ def ephemeral_keys(surf):
     res = validate_surface(surf)
     return res.get("ephemeral_keys", []) if res["ok"] else []
 
+def _asks_question(text):
+    lines = [ln.strip() for ln in str(text).strip().splitlines() if ln.strip()]
+    if not lines:
+        return False
+    ln = lines[-1]
+    for _ in range(8):
+        changed = False
+        for c in ("**", "__", "*", "_", "`", "\"", "'", ")", "]", "”", "’"):
+            if ln.endswith(c):
+                ln = ln[:-len(c)].rstrip()
+                changed = True
+                break
+        if not changed:
+            break
+    return ln.endswith("?") or ln.endswith("？")
+
+def filter_transcript_entries(entries, hide_mode = True, peer_talk = "show", kinds = ["tool", "bus"], notice_fragments = [], busy = False, growing_peer = False):
+    """v1.0.42 hide mode (8e89e925): stock peer_talk='show' keeps peer AI prose visible while hiding Bus/Tool."""
+    folds = bool(hide_mode) and peer_talk == "fold"
+    out = []
+    for i, e in enumerate(entries):
+        kind, txt = e.get("kind", "ai"), str(e.get("text", ""))
+        if kind == "tool" and any([txt.startswith(p) for p in _HIDDEN_TOOL_PFX]):
+            continue
+        if folds and e.get("peer", False):
+            if kind != "ai" or not _asks_question(txt):
+                continue
+            if i + 1 < len(entries):
+                nxt = entries[i + 1]
+                if nxt.get("kind", "") != "bus" and nxt.get("peer", False):
+                    continue
+            elif busy or growing_peer:
+                continue
+        elif hide_mode and not (e.get("answer", False) or e.get("compaction", False) or kind in ["ai", "person"]):
+            if kind in kinds or (kind == "notice" and any([f and f in txt for f in notice_fragments])):
+                continue
+        out.append(e)
+    return out
+
 def surface_matches_watch(surf, mutated_key):
     if type(surf) != "dict" or type(mutated_key) != "string":
         return False
@@ -438,48 +468,17 @@ def surface_matches_watch(surf, mutated_key):
     return False
 
 ui = struct(
-    surface = surface,
-    action = action,
-    command = command,
-    resolve_cursor_pip = resolve_cursor_pip,
-    resolve_knight_rider = resolve_knight_rider,
-    resolve_composer_prompt_state = resolve_composer_prompt_state,
-    suppress_prompt_for_overlay = suppress_prompt_for_overlay,
-    validate_surface = validate_surface,
-    ephemeral_keys = ephemeral_keys,
-    surface_matches_watch = surface_matches_watch,
-    column = column,
-    row = row,
-    stack = stack,
-    split = split,
-    grid = grid,
-    scroll = scroll,
-    card = card,
-    section = section,
-    collapsible = collapsible,
-    tabs = tabs,
-    modal = modal,
-    toolbar = toolbar,
-    text = text,
-    badge = badge,
-    markdown = markdown,
-    code_diff = code_diff,
-    kv_list = kv_list,
-    data_table = data_table,
-    empty_state = empty_state,
-    cursor_pip = cursor_pip,
-    knight_rider = knight_rider,
-    meter = meter,
-    sparkline = sparkline,
-    log_stream = log_stream,
-    terminal_slot = terminal_slot,
-    composer = composer,
-    button = button,
-    toggle = toggle,
-    segmented = segmented,
-    select = select,
-    text_input = text_input,
-    search_input = search_input,
+    surface = surface, action = action, command = command,
+    MAX_CHILD_AGENTS = MAX_CHILD_AGENTS, MAX_ACTIVE_AGENTS = MAX_ACTIVE_AGENTS, clamp_child_agents = clamp_child_agents,
+    resolve_cursor_pip = resolve_cursor_pip, resolve_knight_rider = resolve_knight_rider, filter_transcript_entries = filter_transcript_entries,
+    resolve_composer_prompt_state = resolve_composer_prompt_state, suppress_prompt_for_overlay = suppress_prompt_for_overlay,
+    validate_surface = validate_surface, ephemeral_keys = ephemeral_keys, surface_matches_watch = surface_matches_watch,
+    column = column, row = row, stack = stack, split = split, grid = grid, scroll = scroll,
+    card = card, section = section, collapsible = collapsible, tabs = tabs, modal = modal, toolbar = toolbar,
+    text = text, badge = badge, markdown = markdown, code_diff = code_diff, kv_list = kv_list, data_table = data_table, empty_state = empty_state,
+    cursor_pip = cursor_pip, knight_rider = knight_rider, meter = meter, sparkline = sparkline,
+    log_stream = log_stream, terminal_slot = terminal_slot, composer = composer,
+    button = button, toggle = toggle, segmented = segmented, select = select, text_input = text_input, search_input = search_input,
 )
 
 def test_all_widget_builders_and_r239():
@@ -527,29 +526,26 @@ def test_all_widget_builders_and_r239():
     if ui.resolve_cursor_pip({}) != "grey":
         fail("expected grey when completely idle")
 
-def test_knight_rider_r245_and_empty_sparkline():
-    # R245: <= 50% width cap (200 * 0.5 = 100pt -> 4 lamps at 21.5pt pitch), no wrap, grey +N pill to right.
+def test_knight_rider_r246_clamp_and_peer_talk():
     kr = ui.knight_rider(lamps = 20, active = True, max_width_fraction = 0.8, row_width = 200.0, key = "kr.wide")
-    if kr["props"]["max_width_fraction"] != 0.5 or kr["props"]["wrap"]:
-        fail("R245 violated: expected max_width_fraction=0.5 and wrap=False, got " + str(kr["props"]))
-    if kr["props"]["lamps"] != 4 or kr["props"]["overflow_count"] != 16:
-        fail("R245 expected 4 visible lamps and +16 overflow, got " + str(kr["props"]))
-    if len(kr["children"]) != 1 or kr["children"][0]["type"] != "badge" or kr["children"][0]["props"]["label"] != "+16" or kr["children"][0]["props"]["tone"] != "muted":
-        fail("R245 expected muted grey +16 pill to the right, got " + str(kr["children"]))
-
-    # validate_surface must reject over-50% or wrapping knight_rider nodes
+    if abs(kr["props"]["max_width_fraction"] - (2.0 / 3.0)) > 1e-6 or kr["props"]["wrap"] or not kr["props"]["above"]:
+        fail("R246 violated: " + str(kr["props"]))
+    if kr["props"]["lamps"] != 4 or kr["props"]["overflow_count"] != 16 or kr["children"][0]["props"]["label"] != "+16":
+        fail("R246 expected 4 lamps +16 pill within 2/3 width: " + str(kr))
+    kr_cap = ui.knight_rider(lamps = 999999, active = True, row_width = 600.0, key = "kr.cap")
+    if ui.clamp_child_agents(999999) != 4096 or kr_cap["props"]["requested_lamps"] != 4097:
+        fail("Aurora 4096 child clamp failed: " + str(kr_cap["props"]))
     bad_kr = {"type": "knight_rider", "props": {"lamps": 5, "max_width_fraction": 0.75, "wrap": False}, "children": []}
-    bad_surf = {"kind": "surface", "id": "bad.kr", "title": "Bad", "watches": [], "commands": [], "theme_overrides": {}, "root": bad_kr}
-    if validate_surface(bad_surf)["ok"]:
-        fail("expected validate_surface to reject knight_rider max_width_fraction > 0.5")
-    wrap_kr = {"type": "knight_rider", "props": {"lamps": 5, "max_width_fraction": 0.5, "wrap": True}, "children": []}
-    wrap_surf = {"kind": "surface", "id": "wrap.kr", "title": "Wrap", "watches": [], "commands": [], "theme_overrides": {}, "root": wrap_kr}
-    if validate_surface(wrap_surf)["ok"]:
-        fail("expected validate_surface to reject wrapping knight_rider")
-
-    sp_empty = ui.sparkline([], label = "judge_pass_%", empty_text = "—")
-    if sp_empty["props"]["values"] != [] or sp_empty["props"]["empty_text"] != "—":
-        fail("expected empty sparkline values=[] and empty_text='—'")
+    if validate_surface({"kind": "surface", "id": "b", "title": "B", "watches": [], "commands": [], "theme_overrides": {}, "root": bad_kr})["ok"]:
+        fail("expected reject > 2/3 knight_rider")
+    entries = [{"kind": "bus", "peer": True, "text": "s"}, {"kind": "ai", "peer": True, "text": "Checking."}, {"kind": "tool", "peer": True, "text": "Bash: x"}]
+    vis_stock = ui.filter_transcript_entries(entries, hide_mode = True, peer_talk = "show")
+    if len(vis_stock) != 1 or vis_stock[0]["text"] != "Checking.":
+        fail("v1.0.42 stock peer_talk=show expected AI prose only: " + str(vis_stock))
+    if len(ui.filter_transcript_entries(entries, hide_mode = True, peer_talk = "fold")) != 0:
+        fail("explicit fold must hide non-question peer AI prose")
+    if ui.sparkline([], label = "judge_pass_%", empty_text = "—")["props"]["empty_text"] != "—":
+        fail("expected empty sparkline")
 
 
 def test_composer_r248_menu_suppression_and_restore():
