@@ -397,6 +397,15 @@ An error's `code` is one of these; an absent code, or one this version does not 
 Every message that belongs to a turn carries that turn's number, so the server can drop messages from a turn it no
 longer waits for (after a restart of either side).
 
+A turn may end cleanly with `done` (`outcome: "ok"`) without writing any `text` block (for example, on a wake or peer
+bus turn where the AI has nothing to say, or after tool calls complete the work silently). On Antigravity, an ACP
+`"model output must contain either output text or tool calls"` prompt error is translated to a clean `"ok"` completion
+(preserving reported usage) when the turn is a wake or peer turn or has already run a tool call, and remains a
+`harness` error only on a direct human prompt that produced neither tool calls nor text. When the supervisor seals a
+standalone, non-continued text block (`!cut && !continuing_`) whose gathered characters are solely ASCII whitespace
+(`' '`, `'\t'`, `'\n'`, `'\r'`), it drops that empty block without emitting a transcript reply; cut or continuing
+streaming pieces keep their whitespace verbatim so split replies never lose spaces.
+
 ## Steering a turn
 
 A person may write into a turn while it runs, as in pi's RPC mode (pi.dev, MIT), whose steer, follow-up, queue
@@ -411,7 +420,11 @@ the person's message waits as the next prompt.
 - **Turn numbers.** A steer or follow-up carries the number of the open turn it goes into, and consumes no turn
   number: what the harness does with it is part of that turn, and every message it writes carries that turn's number.
 - **When it goes in.** A steer goes in at the next tool-call boundary (the tool calls the model asked for are done,
-  before its next call), or at the end of a model run: every steer pending goes in together. A follow-up goes in only
+  before its next call), or at the end of a model run: every steer pending goes in together. On Antigravity, where a
+  steer into a sub-agent turn is a `session/prompt` of its own and sending a concurrent `session/prompt` while one is
+  actively generating cancels the in-flight prompt, the driver serializes steers strictly FIFO one at a time, sending
+  the next `session/prompt` only after the currently open prompt finishes its foreground model/tool step and parks
+  waiting on background sub-agents (or after the turn completes). A follow-up goes in only
   at the end of a model run with no tool calls and no steer pending, one per model run, oldest first. Each goes to the
   harness at most once.
 - **The queue.** The driver writes `queue` after every change of its queue, with both lists whole: when it takes a

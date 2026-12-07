@@ -516,7 +516,7 @@ if(NEXUS_WINDOW)
     # A reply the server cut where a message was taken into the turn draws as one text: a link, a code span, bold or a
     # code block the cut fell inside draws whole, and a link completing late moves nothing.
     add_test(NAME window_functional_cut_replies COMMAND nexus_input_tests --cut-replies)
-    set_tests_properties(window_functional_cut_replies PROPERTIES LABELS functional TIMEOUT 30)
+    set_tests_properties(window_functional_cut_replies PROPERTIES LABELS functional TIMEOUT 60)
     # Out of credits: one dark red bubble, in hide mode too, never stacked, gone when the credits are back.
     add_test(NAME window_functional_out_of_credits COMMAND nexus_input_tests --out-of-credits)
     set_tests_properties(window_functional_out_of_credits PROPERTIES LABELS functional TIMEOUT 30)

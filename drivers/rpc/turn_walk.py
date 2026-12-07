@@ -320,6 +320,7 @@ class Walk:
         async def to_thread(f, *a, **k):
             return f(*a, **k)
 
+        driver.ANTIGRAVITY_IDLE_SETTLE = 0
         if walk.faulty == "held-behind-agents":
             driver.QUEUES = set()   # the driver before 2026-12-02: nothing written into the turn once its prompt ends
         driver.Turn.__init__, driver.Turn.run, driver.Turn.steered_end = init, run, steered_end

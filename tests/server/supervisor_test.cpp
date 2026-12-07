@@ -4630,6 +4630,64 @@ const Group kGroups[] = {
         (void)s.resetContext(false, kStart + 70);
         CHECK(s.sessionUsage().empty());
     }},
+    {"whitespace_reply", [] {
+        // Standalone whitespace-only completed block (!cut && !continuing_) emits no Reply effect.
+        Supervisor s = working("ping");
+        (void)s.message(driver::Text{1, " \t\n\r "}, kStart + 10);
+        const Output endOnly = s.message(driver::TextEnd{1}, kStart + 11);
+        CHECK(std::none_of(endOnly.effects.begin(), endOnly.effects.end(),
+            [](const Effect& e) { return e.what == Effect::What::Reply; }));
+        (void)s.message(driver::Text{1, "   "}, kStart + 12);
+        const Output doneOnly = s.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 13);
+        CHECK(std::none_of(doneOnly.effects.begin(), doneOnly.effects.end(),
+            [](const Effect& e) { return e.what == Effect::What::Reply; }));
+
+        // Cut / continuing chunks preserve inter-word whitespace verbatim ("hello" -> flushOpen(cut=true) -> " " -> "world").
+        (void)s.prompt("say hello world", kStart + 20);
+        (void)s.message(driver::Text{2, "hello"}, kStart + 21);
+        const Output cut1 = s.flushOpen(kStart + 22);
+        CHECK(cut1.effects.size() == 1 && cut1.effects[0].what == Effect::What::Reply &&
+              cut1.effects[0].text == "hello" && !cut1.effects[0].continues);
+        // Continuing whitespace-only piece followed by TextEnd is kept because continuing_ is true.
+        (void)s.message(driver::Text{2, " "}, kStart + 23);
+        const Output contSpace = s.message(driver::TextEnd{2}, kStart + 24);
+        CHECK(contSpace.effects.size() == 1 && contSpace.effects[0].what == Effect::What::Reply &&
+              contSpace.effects[0].text == " " && contSpace.effects[0].continues);
+        // Cut on a leading space (" ") also preserves it and marks the next piece continuing.
+        (void)s.message(driver::Text{2, " "}, kStart + 25);
+        const Output cutSpace = s.flushOpen(kStart + 26);
+        CHECK(cutSpace.effects.size() == 1 && cutSpace.effects[0].what == Effect::What::Reply &&
+              cutSpace.effects[0].text == " " && !cutSpace.effects[0].continues);
+        (void)s.message(driver::Text{2, "world"}, kStart + 27);
+        const Output tail = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 28);
+        const auto replyIt = std::find_if(tail.effects.begin(), tail.effects.end(),
+            [](const Effect& e) { return e.what == Effect::What::Reply; });
+        CHECK(replyIt != tail.effects.end() && replyIt->text == "world" && replyIt->continues);
+
+        // Whitespace-only Text on an out-of-credits check turn does not clear OutOfCredits if UsageLimit follows,
+        // whereas Done(Outcome::Ok) on a silent turn does clear OutOfCredits cleanly.
+        (void)s.prompt("limit turn", kStart + 30);
+        driver::Error lim{"Usage limit reached", "Wait", 3, ErrorCode::UsageLimit};
+        lim.resetsAt = 2000;
+        (void)s.message(lim, kStart + 31);
+        (void)s.message(Done{3, Outcome::Error, std::nullopt, std::nullopt}, kStart + 32);
+        (void)s.rotationExhausted();
+        CHECK(s.credits().out);
+        (void)s.prompt("check with stray space then limit", kStart + 40);
+        (void)s.message(driver::Text{4, " \n "}, kStart + 41);
+        CHECK(s.credits().out);
+        driver::Error lim2{"Still out", "Wait", 4, ErrorCode::UsageLimit};
+        lim2.resetsAt = 2000;
+        (void)s.message(lim2, kStart + 42);
+        (void)s.message(Done{4, Outcome::Error, std::nullopt, std::nullopt}, kStart + 43);
+        (void)s.rotationExhausted();
+        CHECK(s.credits().out);
+        (void)s.prompt("silent ok turn clears credits", kStart + 50);
+        (void)s.message(driver::Text{5, "   "}, kStart + 51);
+        CHECK(s.credits().out);
+        (void)s.message(Done{5, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 52);
+        CHECK(!s.credits().out);
+    }},
 };
 
 } // namespace

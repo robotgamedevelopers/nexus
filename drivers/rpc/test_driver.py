@@ -1192,6 +1192,78 @@ class Protocol(unittest.TestCase):
         """The last prompt's text as the harness took it (the fake keeps it in images.json)."""
         return json.loads((home / "images.json").read_text())["text"]
 
+    def _send_and_collect(self, p, turn, prompt, **extra):
+        self.send(p, "send", turn=turn, prompt=prompt, **extra)
+        events = []
+        while not events or events[-1]["kind"] != "done":
+            events.append(self.read(p))
+        return events
+
+    def test_antigravity_silent_turn_completion_on_wake_peer_or_post_tool(self):
+        err_msg = "Model output must contain either output text or tool calls."
+        err_usage = {"inputTokens": 500, "outputTokens": 0, "cachedReadTokens": 100}
+        with self.driver("antigravity") as (p, home):
+            (home / "any-prompt").touch()
+            (home / "prompt-errors.json").write_text(json.dumps({
+                "response": {"error": {"code": -32603, "message": err_msg, "data": {"usage": err_usage}}},
+            }))
+            # 1. Peer bus turn with silent completion -> done ok, usage preserved, no error, host stays parked.
+            ev1 = self._send_and_collect(
+                p, 1, "Nexus message from rowan (id nx-42)\nSent: 2026-12-06T21:00:00Z\n\nack")
+            self.assertFalse(any(e["kind"] == "error" for e in ev1), ev1)
+            self.assertEqual(ev1[-1]["outcome"], "ok", ev1)
+            self.assertEqual(ev1[-1].get("usage"),
+                             {"input_tokens": 400, "output_tokens": 0, "cache_read_tokens": 100}, ev1)
+
+            # 2. Scheduled Note/Timer wake envelope and explicit wake=True -> done ok, no error.
+            ev2 = self._send_and_collect(
+                p, 2, "Note from emma, set for 2026-12-06T21:00:00Z (posted 2026-12-06T20:55:00Z; id nw-1-1)\n\ncheck")
+            self.assertFalse(any(e["kind"] == "error" for e in ev2), ev2)
+            self.assertEqual(ev2[-1]["outcome"], "ok", ev2)
+
+            ev3 = self._send_and_collect(p, 3, "Sub-agents finished.", wake=True)
+            self.assertFalse(any(e["kind"] == "error" for e in ev3), ev3)
+            self.assertEqual(ev3[-1]["outcome"], "ok", ev3)
+
+            # 3. Direct human prompt that executed a tool call -> done ok, no error, host still parked (1 session/new).
+            (home / "prompt-errors.json").write_text(json.dumps({
+                "events": [{
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "provider-session",
+                        "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-1", "name": "nexus_bus_send",
+                                   "status": "completed"},
+                    },
+                }],
+                "response": {"error": {"code": -32603, "message": err_msg, "data": {"usage": err_usage}}},
+            }))
+            ev4 = self._send_and_collect(p, 4, "Send the status update on the bus.")
+            self.assertFalse(any(e["kind"] == "error" for e in ev4), ev4)
+            self.assertEqual(ev4[-1]["outcome"], "ok", ev4)
+            methods_so_far = [m for m in (home / "methods.log").read_text().splitlines()
+                              if m in {"session/new", "session/load"}]
+            self.assertEqual(methods_so_far, ["session/new"], methods_so_far)
+
+            # 4. Direct human prompt with ZERO tool calls and ZERO text output -> still raises harness error!
+            (home / "prompt-errors.json").write_text(json.dumps({
+                "response": {"error": {"code": -32603, "message": err_msg}},
+            }))
+            ev5 = self._send_and_collect(p, 5, "What is 2 + 2?")
+            errors = [e for e in ev5 if e["kind"] == "error"]
+            self.assertEqual(len(errors), 1, ev5)
+            self.assertEqual(errors[0]["code"], "harness", errors)
+            self.assertEqual(ev5[-1]["outcome"], "error", ev5)
+
+        # Grok is unaffected: same error on a peer prompt still fails.
+        with self.driver("grok") as (p_grok, home_grok):
+            (home_grok / "any-prompt").touch()
+            (home_grok / "prompt-errors.json").write_text(json.dumps({
+                "response": {"error": {"code": -32603, "message": err_msg}},
+            }))
+            ev_g = self._send_and_collect(
+                p_grok, 1, "Nexus message from rowan (id nx-42)\nSent: 2026-12-06T21:00:00Z\n\nack")
+            self.assertEqual(ev_g[-1]["outcome"], "error", ev_g)
+
     def test_a_new_antigravity_host_says_the_restart_notice_is_not_one(self):
         # agy tells the AI its subagents and background tasks were stopped by a server restart whenever it loads the
         # conversation into a new process. Parked between turns that end well, its host still ends at a failed or
@@ -1771,6 +1843,40 @@ class Protocol(unittest.TestCase):
                                            {"kind": "done", "turn": 1, "outcome": "ok"}])
             methods = (account / "methods.log").read_text().split()
             self.assertNotIn("session/cancel", methods)
+
+    def test_antigravity_back_to_back_steers_serialize_fifo_without_preempting_inflight_prompt(self):
+        recorded = json.loads((HERE / "fixtures" / "antigravity-1.5.16-subagent-prompt-during.json").read_text())
+        spawn = [{"method": method, "params": params} for method, params in recorded["messages"]
+                 if (params.get("update") or {}).get("name") == "invoke_subagent"]
+        spawn = json.loads(json.dumps(spawn).replace(recorded["session"], "provider-session"))
+        s1 = "Please give Stella your hydrogen WIP"
+        s2 = "So she can update the RESULTS.md"
+        s3 = "And let me know once sent"
+        with self.driver("antigravity") as (p, account):
+            (account / "acp-events.json").write_text(json.dumps(spawn))
+            (account / "steers").write_text("3")
+            (account / "agy-inflight-ms").write_text("90")
+            self.send(p, "send", turn=1, prompt="steer-wait")
+            self.send(p, "steer", turn=1, id=1, text=s1, person=True)
+            seen = []
+            while [e["steer"] for e in seen if e["kind"] == "queue"] != [[1], []]:
+                seen.append(self.read_or_fail(p, f"S1 was not taken in once P0 parked: {seen}"))
+            self.send(p, "steer", turn=1, id=2, text=s2, person=True)
+            self.send(p, "steer", turn=1, id=3, text=s3, person=True)
+            events = []
+            while not events or events[-1]["kind"] != "done":
+                events.append(self.read_or_fail(p, f"turn did not finish cleanly: {seen + events}"))
+            all_events = seen + events
+            self.assertFalse((account / "preempted.jsonl").exists(),
+                             f"an in-flight prompt was preempted mid-generation: {(account / 'preempted.jsonl').read_text() if (account / 'preempted.jsonl').exists() else ''}")
+            steered = [json.loads(line) for line in (account / "steered.jsonl").read_text().splitlines()]
+            self.assertEqual(steered, [[s1], [s2], [s3]])
+            text_out = "".join(e["delta"] for e in all_events if e["kind"] == "text")
+            self.assertEqual(text_out, f"ack:P0\nack:{s1}\nack:{s2}\nack:{s3}\n")
+            queues = [e["steer"] for e in events if e["kind"] == "queue"]
+            self.assertEqual(queues, [[2], [2, 3], [3], []], queues)
+            self.assertEqual(events[-2:], [{"kind": "settled", "turn": 1, "aborted": False},
+                                           {"kind": "done", "turn": 1, "outcome": "ok"}])
 
     def test_native_steer_refused_stays_queued(self):
         # The harness refuses a steer for a turn that ended first (fixtures/codex-0.167.2-steer-late.json: "no active
