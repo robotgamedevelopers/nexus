@@ -11,8 +11,8 @@ vars == <<cursor, stepValid>>
 ExpectedLook(pending, broken, liveWork, credits, linkLost) ==
     IF linkLost THEN "outline"
     ELSE IF broken /\ ~liveWork THEN "red"
-    ELSE IF credits THEN "none"
     ELSE IF pending THEN "pulse"
+    ELSE IF credits THEN "none"
     ELSE "grey"
 
 ValidRecord(r) ==

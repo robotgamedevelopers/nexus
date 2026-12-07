@@ -957,7 +957,7 @@ std::optional<OutOfCreditsStatus> WindowShell::out_of_credits_for_session(std::u
     if (it == session_credits_.end() || !it->second.out) return std::nullopt;
     const auto cit = cursors_.find(session_id);
     const sync::CursorState shown = (cit != cursors_.end()) ? cit->second.state().cursor_state : sync::CursorState::None;
-    if (!shows_out_of_credits(shown, true)) return std::nullopt;
+    if (!sync::shows_out_of_credits(shown, true)) return std::nullopt;
     return it->second;
 }
 

@@ -1025,10 +1025,6 @@ std::vector<TranscriptEntry> SessionTranscript::visible_entries(const HideModeCo
     return out;
 }
 
-bool shows_out_of_credits(sync::CursorState state, bool credits_out) noexcept {
-    return credits_out && state != sync::CursorState::Busy && state != sync::CursorState::Working;
-}
-
 TranscriptModeLayout SessionTranscript::layout_visible_items(
     const HideModeConfig& cfg,
     float column_width,
@@ -1290,19 +1286,16 @@ void KnightRiderBar::recompute_layout() {
 void KnightRiderBar::apply_sync_cursor(sync::CursorState state,
                                        std::uint32_t active_agents,
                                        bool suppressed_reset) noexcept {
-    // R257 (v1.0.43 7bbd9d29): CreditsCheck is retired; trying while out of credits pulses blue (Busy).
-    const sync::CursorState effective =
-        (state == sync::CursorState::CreditsCheck) ? sync::CursorState::Busy : state;
-    raw_state_ = effective;
+    raw_state_ = state;
     agents_ = std::min(active_agents, kMaxActiveAgents);
-    if (effective != sync::CursorState::Idle && effective != sync::CursorState::None) {
+    if (state != sync::CursorState::Idle && state != sync::CursorState::None) {
         optimistic_working_ = false;
     }
     if (!suppressed_reset && raw_state_ == sync::CursorState::None && !optimistic_working_) {
         phase_sec_ = 0.0;
     }
     const bool keep_optimistic =
-        optimistic_working_ && (effective == sync::CursorState::Idle || effective == sync::CursorState::None);
+        optimistic_working_ && (state == sync::CursorState::Idle || state == sync::CursorState::None);
     state_.cursor_state = keep_optimistic ? sync::CursorState::Busy : raw_state_;
     state_.look = sync::cursor_look(state_.cursor_state);
     recompute_layout();

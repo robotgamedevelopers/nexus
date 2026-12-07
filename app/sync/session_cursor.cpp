@@ -16,7 +16,7 @@ std::string ssh_key(const std::string& id) { return "ssh/" + id; }
 
 store::Bytes encode_session_inputs(const SessionActivityInputs& in) {
     store::Writer w;
-    w.u8(1);
+    w.u8(in.account.empty() ? 1u : 2u);
     w.u64(in.session_id);
     w.str(in.ai);
     std::uint16_t flags = 0;
@@ -36,12 +36,14 @@ store::Bytes encode_session_inputs(const SessionActivityInputs& in) {
     w.u16(flags);
     w.u32(std::min(in.child_agents, kMaxChildAgents));
     w.str(in.goal);
+    if (!in.account.empty()) w.str(in.account);
     return w.take();
 }
 
 bool decode_session_inputs(store::ByteSpan data, SessionActivityInputs& out) {
     store::Reader r(data);
-    if (r.u8() != 1) return false;
+    const std::uint8_t ver = r.u8();
+    if (ver != 1u && ver != 2u) return false;
     out.session_id = r.u64();
     out.ai = r.str();
     std::uint16_t flags = r.u16();
@@ -60,6 +62,7 @@ bool decode_session_inputs(store::ByteSpan data, SessionActivityInputs& out) {
     out.credits_out = (flags & (1u << 12)) != 0;
     out.child_agents = std::min(r.u32(), kMaxChildAgents);
     out.goal = r.str();
+    out.account = (ver >= 2u) ? r.str() : std::string{};
     return r.ok() && r.done();
 }
 
@@ -185,7 +188,6 @@ const char* cursor_state_name(CursorState s) noexcept {
         case CursorState::Idle: return "idle";
         case CursorState::Down: return "down";
         case CursorState::Lost: return "lost";
-        case CursorState::CreditsCheck: return "credits_check";
     }
     return "none";
 }
@@ -254,16 +256,19 @@ CursorState cursor_from(LinkPhase phase, std::uint64_t heard_ms_ago, const Activ
 CursorState with_credits(CursorState state, bool credits_out) noexcept {
     if (!credits_out) return state;
     switch (state) {
-        case CursorState::Busy:
-        case CursorState::Working: return CursorState::CreditsCheck;
         case CursorState::Idle: return CursorState::None;
         case CursorState::None:
+        case CursorState::Busy:
+        case CursorState::Working:
         case CursorState::Down:
         case CursorState::Lost:
-        case CursorState::CreditsCheck:
             return state;
     }
     return state;
+}
+
+bool shows_out_of_credits(CursorState state, bool credits_out) noexcept {
+    return credits_out && state != CursorState::Busy && state != CursorState::Working;
 }
 
 CursorLook cursor_look(CursorState state) noexcept {
@@ -273,8 +278,7 @@ CursorLook cursor_look(CursorState state) noexcept {
         case CursorState::Idle: return CursorLook::Grey;
         case CursorState::Down: return CursorLook::Red;
         case CursorState::Lost: return CursorLook::Outline;
-        case CursorState::None:
-        case CursorState::CreditsCheck: return CursorLook::None;
+        case CursorState::None: return CursorLook::None;
     }
     return CursorLook::None;
 }
@@ -642,11 +646,48 @@ Status SessionCursorEngine::set_session_meter(const SessionMeter& meter) {
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
 
+Status SessionCursorEngine::clear_account_credits_out(const std::string& account) {
+    if (account.empty()) return Status::ok();
+    std::lock_guard<std::mutex> g(mu_);
+    std::vector<std::uint64_t> dirty;
+    for (auto& [sid, sess] : sessions_) {
+        if (sess.account == account && sess.credits_out) {
+            sess.credits_out = false;
+            dirty.push_back(sid);
+        }
+    }
+    if (dirty.empty()) return Status::ok();
+    auto st = store_.transact([&](store::Transaction& tx) {
+        for (std::uint64_t sid : dirty) {
+            const SessionActivityInputs& sess = sessions_.at(sid);
+            auto ss = tx.put(kKindSessionWaits, session_key(sid), encode_session_inputs(sess));
+            if (!ss.is_ok()) return ss;
+            auto fs = flush_session_unlocked(tx, sess);
+            if (!fs.is_ok()) return fs;
+        }
+        return store::Status::ok();
+    });
+    return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
+}
+
 std::optional<SessionMeter> SessionCursorEngine::meter_for(std::uint64_t session_id) const {
     std::lock_guard<std::mutex> g(mu_);
     auto it = meters_.find(session_id);
     if (it == meters_.end()) return std::nullopt;
     return it->second;
+}
+
+bool SessionCursorEngine::friend_raw_credits_out(const std::string& ai) const {
+    std::lock_guard<std::mutex> g(mu_);
+    const std::uint64_t psid = primary_for(ai, 0, ledger_);
+    if (psid != 0) {
+        auto it = sessions_.find(psid);
+        if (it != sessions_.end()) return it->second.credits_out;
+    }
+    for (const auto& [_, sess] : sessions_) {
+        if (sess.ai == ai) return sess.credits_out;
+    }
+    return false;
 }
 
 Status SessionCursorEngine::schedule_wake(const WakeRecord& wake) {

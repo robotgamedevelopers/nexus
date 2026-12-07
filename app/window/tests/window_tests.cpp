@@ -1602,8 +1602,8 @@ void test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery() {
     CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
     CHECK(!shell.out_of_credits_for_session(101).has_value());
 
-    // While server runs (Busy, Working, or legacy A10 CreditsCheck), cursor pulses blue and bubble stays hidden.
-    for (sync_ns::CursorState st : {sync_ns::CursorState::CreditsCheck, sync_ns::CursorState::Busy, sync_ns::CursorState::Working}) {
+    // While server runs (Busy or Working; CreditsCheck retired in v1.0.43), cursor pulses blue and bubble stays hidden.
+    for (sync_ns::CursorState st : {sync_ns::CursorState::Busy, sync_ns::CursorState::Working}) {
         shell.cursor_for_session(101).apply_sync_cursor(st, 1);
         CHECK(shell.cursor_for_session(101).state().look == sync_ns::CursorLook::Pulse);
         CHECK(!shell.out_of_credits_for_session(101).has_value());

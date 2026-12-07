@@ -322,14 +322,12 @@ struct TranscriptLayoutCache {
     }
 };
 
-// R257 (v1.0.43 7bbd9d29): Out-of-credits bubble status & suppression while a turn tries to run.
+// R257 (v1.0.43 7bbd9d29): Window-side Out-of-credits bubble metadata (suppression uses sync::shows_out_of_credits).
 struct OutOfCreditsStatus {
     bool out = false;
     std::uint64_t reset_at = 0;
     std::string account;
 };
-
-bool shows_out_of_credits(sync::CursorState state, bool credits_out) noexcept;
 
 // R244: Antigravity /usage formatter (never emits "Antigravity does not report usage").
 std::string format_antigravity_usage(const sync::SessionMeter& meter);

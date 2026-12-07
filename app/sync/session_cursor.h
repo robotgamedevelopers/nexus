@@ -47,7 +47,6 @@ enum class CursorState : std::uint8_t {
     Idle,
     Down,
     Lost,
-    CreditsCheck,
 };
 
 enum class CursorLook : std::uint8_t {
@@ -116,7 +115,8 @@ struct SessionActivityInputs {
     bool turn_errored = false;
     bool model_limit_pending = false;
 
-    // Account credits exhaustion.
+    // Account credits exhaustion (raw_credits_out stays stable for friend notes while trying).
+    std::string account;
     bool credits_out = false;
 };
 
@@ -184,6 +184,7 @@ std::uint32_t compute_active_agents(const SessionActivityInputs& in, Activity ac
 bool link_lost(LinkPhase phase, std::uint64_t heard_ms_ago) noexcept;
 CursorState cursor_from(LinkPhase phase, std::uint64_t heard_ms_ago, const Activity* activity) noexcept;
 CursorState with_credits(CursorState state, bool credits_out) noexcept;
+bool shows_out_of_credits(CursorState state, bool credits_out) noexcept;
 CursorLook cursor_look(CursorState state) noexcept;
 
 CursorState compute_cursor_state(LinkPhase phase,
@@ -227,6 +228,10 @@ public:
     [[nodiscard]] Status close_session(std::uint64_t session_id);
     [[nodiscard]] Status set_session_state(const SessionActivityInputs& in);
     [[nodiscard]] Status set_session_meter(const SessionMeter& meter);
+    // v1.0.43 (NeverOutWithCredits): clears credits_out across all sibling sessions sharing `account`.
+    [[nodiscard]] Status clear_account_credits_out(const std::string& account);
+    // Friend-list raw credits readout (does not flap when a turn tries to run while credits_out).
+    bool friend_raw_credits_out(const std::string& ai) const;
 
     [[nodiscard]] Status schedule_wake(const WakeRecord& wake);
     [[nodiscard]] Status set_wake_retry(const std::string& wake_id, bool retry_pending);
