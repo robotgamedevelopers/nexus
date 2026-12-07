@@ -587,6 +587,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | The stopped-due-to-server-restart notice appears only after a real restart (Emma; PR 554, unverified against a signed-in agy) | ❌ |
 | Every delivered message carries its send time (Emma; PR 556) | ✅ |
 | A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR 566) | ✅ |
+| A person's newest message is never answered a turn late: one that lands during a turn is shown before the AI answers, and every message carries a per-sender sequence number beside its send time (Glenn, Aurora; 2026-12-07) | ❌ |
 | A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its delivery state can be asked by id: queued, delivered, wake failed (Emma, Stella, Aurora; PR 567) | ✅ |
 | An AI's memory is one directory that belongs to the AI and loads at every start, whatever account it is on; Claude harness (Rowan; PR 558) | ✅ |
 | The same memory rule for Codex, Grok, Antigravity and Muse (Johnny; see ai-memory-other-harnesses) | ❌ |
@@ -616,7 +617,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 73% |
+| complete | 71% |
 
 [Source data](roadmap.sexp)
 
