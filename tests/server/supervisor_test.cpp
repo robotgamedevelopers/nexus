@@ -3997,6 +3997,34 @@ void testComingBack() {
 
 void testSteerPlace() {
     {
+        Supervisor s = steered();
+        const Output background = s.message(Text{1, "previous", true}, kStart + 2);
+        CHECK(background.effects.size() == 1 && background.effects[0].deliveryStatus);
+        CHECK(s.message(TextEnd{1}, kStart + 3).effects.front().text == "previous");
+        CHECK(s.message(Text{1, "current"}, kStart + 4).effects.empty());
+    }
+    {
+        Supervisor s = steered({"steer", "settled"});
+        s.queued("low", kStart + 2);
+        s.queued("high", kStart + 3);
+        s.message(Settled{1, false}, kStart + 4);
+        const Output o = s.message(doneOf(1), kStart + 5);
+        CHECK(sends(o, 2, "low\n\nhigh") && o.taken == 2 && s.queue().empty());
+    }
+    for (bool accepted : {false, true}) {
+        Supervisor s = steered({"steer", "settled"});
+        s.steer("high", kStart + 2);
+        s.message(driver::Queue{1, {1}, {}}, kStart + 3);
+        if (accepted) s.message(driver::Queue{1, {}, {}}, kStart + 4);
+        const Output first = s.message(Text{1, "Reply"}, kStart + 5);
+        CHECK(first.effects.size() == (accepted ? 0u : 1u));
+        if (!first.effects.empty()) CHECK(first.effects.front().deliveryStatus && shownInTranscript(first.effects.front()));
+        CHECK(s.message(Text{1, "."}, kStart + 6).effects.empty());
+        s.message(Settled{1, false}, kStart + 7);
+        const Output finished = s.message(doneOf(1), kStart + 8);
+        CHECK(sends(finished, 2, "high") == !accepted);
+    }
+    {
         // The AI's text streams, the person steers, the text streams on: the reply so far goes into the session first,
         // then the person's entry, then the rest, which gathers afresh.
         Supervisor s = steered({"steer", "settled"});

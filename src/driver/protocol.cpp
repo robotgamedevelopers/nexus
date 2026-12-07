@@ -270,7 +270,10 @@ struct DriverEncoder {
             w.str("plan", m.plan);
     }
     void operator()(const Session& m) { w.str("kind", "session").str("id", m.id); }
-    void operator()(const Text& m) { w.str("kind", "text").turn(m.turn).str("delta", m.delta); }
+    void operator()(const Text& m) {
+        w.str("kind", "text").turn(m.turn).str("delta", m.delta);
+        if (m.beforePrompt) w.boolean("beforePrompt", true);
+    }
     void operator()(const TextEnd& m) { w.str("kind", "text-end").turn(m.turn); }
     void operator()(const Quota& m) {
         w.str("kind", "quota").num("minutes", m.minutes).num("used_percent", m.usedPercent);
@@ -811,6 +814,7 @@ Decoded<DriverMessage> decodeDriverMessage(std::string_view line) {
         Text m;
         m.turn = f.turn();
         m.delta = f.str("delta", true);
+        m.beforePrompt = f.boolean("beforePrompt", false);
         return result<DriverMessage>(std::move(m), f);
     }
     if (kind == "text-end")

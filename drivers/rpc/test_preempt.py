@@ -7,10 +7,61 @@ import time
 import unittest
 from unittest import mock
 
-from nexus_rpc import broker_tools, driver, project_tools
+from nexus_rpc import backends, broker_tools, driver, project_tools
 
 
 class PreemptTools(unittest.IsolatedAsyncioTestCase):
+    async def test_correction_waits_for_older_message_on_every_rpc_harness(self):
+        for harness in ("muse", "codex", "grok", "antigravity"):
+            for accepted in (False, True):
+                with self.subTest(harness=harness, accepted=accepted), mock.patch.object(driver, "emit"):
+                    turn = driver.Turn(SimpleNamespace(harness=harness, cwd="/tmp"), "first", 1)
+                    rpc = SimpleNamespace(write=mock.AsyncMock())
+                    turn.take_steer(1, "medium", person=True)
+                    turn.take_steer(2, "correction: high", person=True)
+                    await turn.steering(rpc, "input", lambda text: {"text": text})
+                    await turn.push_steers()
+                    self.assertEqual(rpc.write.await_count, 1)
+                    turn.steer_answer(1, accepted)
+                    await turn.push_steers()
+                    expected = ["medium", "correction: high"] if accepted else ["medium"]
+                    self.assertEqual([args.args[0]["params"]["text"] for args in rpc.write.await_args_list], expected)
+                    if not accepted:
+                        self.assertEqual([i for i, _ in turn.steers], [1, 2])
+                        self.assertFalse(turn.preempt_handle().pending())
+
+    async def test_muse_correction_targets_the_persons_turn_after_an_adopted_turn(self):
+        turn = driver.Turn(SimpleNamespace(harness="muse", cwd="/tmp", model="", effort=""), "medium", 1)
+        turn.sid, turn.adopt = "session", "background"
+        turn.agents = backends.MuseAgents()
+        calls = []
+
+        class Rpc:
+            saw_background = False
+
+            async def event(self):
+                if not self.saw_background:
+                    self.saw_background = True
+                    return "item/completed", {"sessionId": turn.sid, "item": {
+                        "turnId": "background", "kind": "agentMessage", "text": "Background result"}}
+                tid = "person" if any(kind == "turn/start" for kind, _ in calls) else "background"
+                return "turn/completed", {"sessionId": turn.sid, "turnId": tid, "terminal": "completed"}
+
+            async def call(self, method, params, **kwargs):
+                calls.append((method, params["input"][0]["text"]))
+                return {"turnId": "person"}
+
+            async def write(self, request):
+                params = request["params"]
+                calls.append((params["expectedTurnId"], params["input"][0]["text"]))
+                turn.steer_answer(1, True)
+
+        with mock.patch.object(driver, "emit") as emitted:
+            turn.take_steer(1, "correction: high", person=True)
+            await asyncio.wait_for(backends.muse_prompt(Rpc(), turn), 2)
+        emitted.assert_any_call("text", turn=1, delta="Background result", beforePrompt=True)
+        self.assertEqual(calls, [("turn/start", "medium"), ("person", "correction: high")])
+
     async def test_person_steer_preempts_project_shell_and_peer_steer_does_not(self):
         args = SimpleNamespace(harness="antigravity", model="", effort="high", cwd="/tmp")
         turn = driver.Turn(args, "peer turn", 1)
