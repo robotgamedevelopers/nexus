@@ -1,0 +1,601 @@
+#include "starlark.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace nexus::starlark;
+
+void check_impl(bool cond, const char* expr, int line) {
+    if (!cond) {
+        std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", line, expr);
+        std::abort();
+    }
+}
+
+#define CHECK(expr) check_impl((expr), #expr, __LINE__)
+
+std::vector<ModuleSource> load_s1_prelude_modules() {
+    std::filesystem::path pdir(NEXUS_S1_PRELUDE_DIR);
+    CHECK(std::filesystem::exists(pdir) && std::filesystem::is_directory(pdir));
+    std::vector<std::filesystem::path> files;
+    for (const auto& e : std::filesystem::directory_iterator(pdir)) {
+        if (e.is_regular_file() && e.path().extension() == ".star") {
+            files.push_back(e.path());
+        }
+    }
+    std::sort(files.begin(), files.end());
+    std::vector<ModuleSource> out;
+    for (const auto& p : files) {
+        std::ifstream ifs(p, std::ios::binary);
+        CHECK(ifs.is_open());
+        std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        out.push_back(ModuleSource{p.filename().string(), std::move(content)});
+    }
+    CHECK(out.size() == 5);
+    return out;
+}
+
+std::vector<ModuleSource> with_user_module(std::string name, std::string src) {
+    auto mods = load_s1_prelude_modules();
+    mods.push_back(ModuleSource{std::move(name), std::move(src)});
+    return mods;
+}
+
+void test_s1_prelude_load_and_self_tests() {
+    CapabilityHost cap_host;
+    StarlarkHost host(cap_host);
+
+    auto res = host.load_from_directory(NEXUS_S1_PRELUDE_DIR);
+    CHECK(res.ok);
+    CHECK(res.generation == 1);
+    CHECK(res.module_count == 5);
+    CHECK(res.test_count >= 5);
+    CHECK(host.has_live());
+    CHECK(host.live_generation() == 1);
+
+    // Production host state must remain completely untouched by inline self-tests.
+    CHECK(cap_host.audit_count() == 0);
+    CHECK(cap_host.trace_records().empty());
+    CHECK(cap_host.jobs().empty());
+
+    auto clamp_res = host.call("prelude.star", "clamp", "[150, 0, 100]");
+    CHECK(clamp_res.ok);
+    CHECK(clamp_res.result_json == "100");
+
+    auto ok_res = host.call("prelude.star", "is_ok", "[{\"ok\": true, \"value\": 7}]");
+    CHECK(ok_res.ok);
+    CHECK(ok_res.result_json == "true");
+
+    // Repeated unchanged directory reload should be a fast no-op at generation 1.
+    bool changed = true;
+    auto noop = host.reload_if_changed(NEXUS_S1_PRELUDE_DIR, {}, &changed);
+    CHECK(noop.ok);
+    CHECK(!changed);
+    CHECK(noop.generation == 1);
+
+    std::printf("[PASS] test_s1_prelude_load_and_self_tests (tests=%zu, %llu us)\n",
+                res.test_count, static_cast<unsigned long long>(res.compile_duration_us));
+}
+
+void test_reload_failure_rollback_exact_location() {
+    CapabilityHost cap_host;
+    StarlarkHost host(cap_host);
+
+    const std::string v1_src = R"(
+load("schema.star", "define_schema", "field_spec")
+load("testing.star", "assert_eq")
+
+SCHEMAS = {
+    "policy.rule": define_schema("policy.rule", {
+        "name": field_spec("str", required = True),
+        "limit": field_spec("int", required = True),
+    }, version = 1),
+}
+
+PINS = {
+    "policy.mode": {"type": "str", "value": "strict", "immutable": True},
+}
+
+def eval_limit(x):
+    return x * 2
+
+def test_v1_rule():
+    assert_eq(eval_limit(10), 20)
+)";
+
+    auto r1 = host.load_modules(with_user_module("policy.star", v1_src));
+    CHECK(r1.ok);
+    CHECK(r1.generation == 1);
+
+    auto c1 = host.call("policy.star", "eval_limit", "[10]");
+    CHECK(c1.ok);
+    CHECK(c1.result_json == "20");
+
+    // A) Syntax error on line 3 must refuse reload with file:line:col and keep v1 live.
+    const std::string syntax_err_src =
+        "load(\"testing.star\", \"assert_eq\")\n"
+        "def eval_limit(x):\n"
+        "    return (x + )\n";
+    auto r_syn = host.load_modules(with_user_module("policy.star", syntax_err_src));
+    CHECK(!r_syn.ok);
+    CHECK(r_syn.error.find("policy.star:3:") != std::string::npos);
+    CHECK(host.live_generation() == 1);
+    CHECK(host.call("policy.star", "eval_limit", "[10]").result_json == "20");
+
+    // B) Cyclic load must fail cleanly and preserve v1.
+    auto mods_cycle = with_user_module("a.star", "load(\"b.star\", \"B_VAL\")\nA_VAL = 1\n");
+    mods_cycle.push_back(ModuleSource{"b.star", "load(\"a.star\", \"A_VAL\")\nB_VAL = 2\n"});
+    auto r_cycle = host.load_modules(mods_cycle);
+    CHECK(!r_cycle.ok);
+    CHECK(r_cycle.error.find("cyclic load detected") != std::string::npos);
+    CHECK(host.live_generation() == 1);
+
+    // C) Effectful capability at module top-level load is strictly forbidden.
+    const std::string side_effect_toplevel = R"(
+store.txn([{"op": "set", "key": "bad", "value": 1}])
+def eval_limit(x):
+    return x
+)";
+    auto r_eff = host.load_modules(with_user_module("policy.star", side_effect_toplevel));
+    CHECK(!r_eff.ok);
+    CHECK(r_eff.error.find("forbidden during module top-level load") != std::string::npos);
+    CHECK(host.live_generation() == 1);
+
+    // D) Failing test_* function must block activation with exact file:line:col and keep v1 live.
+    const std::string failing_test_src = R"(
+load("schema.star", "define_schema", "field_spec")
+load("testing.star", "assert_eq")
+
+SCHEMAS = {
+    "policy.rule": define_schema("policy.rule", {
+        "name": field_spec("str", required = True),
+        "limit": field_spec("int", required = True),
+    }, version = 1),
+}
+
+PINS = {
+    "policy.mode": {"type": "str", "value": "strict", "immutable": True},
+}
+
+def eval_limit(x):
+    return x * 99
+
+def test_broken():
+    assert_eq(eval_limit(2), 5)
+)";
+    auto r_badtest = host.load_modules(with_user_module("policy.star", failing_test_src));
+    CHECK(!r_badtest.ok);
+    CHECK(r_badtest.error.find("policy.star:20:") != std::string::npos);
+    CHECK(host.live_generation() == 1);
+    auto still_v1 = host.call("policy.star", "eval_limit", "[10]");
+    CHECK(still_v1.ok);
+    CHECK(still_v1.result_json == "20");
+
+    // E) Non-additive schema change (removing field `limit`) must be refused.
+    const std::string breaking_schema_src = R"(
+load("schema.star", "define_schema", "field_spec")
+
+SCHEMAS = {
+    "policy.rule": define_schema("policy.rule", {
+        "name": field_spec("str", required = True),
+    }, version = 2),
+}
+
+PINS = {
+    "policy.mode": {"type": "str", "value": "strict", "immutable": True},
+}
+
+def eval_limit(x):
+    return x * 3
+)";
+    auto r_schema = host.load_modules(with_user_module("policy.star", breaking_schema_src));
+    CHECK(!r_schema.ok);
+    CHECK(r_schema.error.find("removed field 'limit'") != std::string::npos);
+    CHECK(host.live_generation() == 1);
+
+    // E2) Modifying immutable pin must be refused.
+    const std::string bad_pin_src = R"(
+load("schema.star", "define_schema", "field_spec")
+
+SCHEMAS = {
+    "policy.rule": define_schema("policy.rule", {
+        "name": field_spec("str", required = True),
+        "limit": field_spec("int", required = True),
+    }, version = 1),
+}
+
+PINS = {
+    "policy.mode": {"type": "str", "value": "permissive", "immutable": True},
+}
+
+def eval_limit(x):
+    return x * 3
+)";
+    auto r_pin = host.load_modules(with_user_module("policy.star", bad_pin_src));
+    CHECK(!r_pin.ok);
+    CHECK(r_pin.error.find("immutable pin 'policy.mode'") != std::string::npos);
+    CHECK(host.live_generation() == 1);
+
+    // F) Additive schema update + valid tests succeeds and bumps generation to 2.
+    const std::string v2_src = R"(
+load("schema.star", "define_schema", "field_spec")
+load("testing.star", "assert_eq")
+
+SCHEMAS = {
+    "policy.rule": define_schema("policy.rule", {
+        "name": field_spec("str", required = True),
+        "limit": field_spec("int", required = True),
+        "reason": field_spec("str", required = False, default = "ok"),
+    }, version = 2),
+}
+
+PINS = {
+    "policy.mode": {"type": "str", "value": "strict", "immutable": True},
+}
+
+def eval_limit(x):
+    return x * 3
+
+def test_v2_rule():
+    assert_eq(eval_limit(10), 30)
+)";
+    auto r2 = host.load_modules(with_user_module("policy.star", v2_src));
+    CHECK(r2.ok);
+    CHECK(r2.generation == 2);
+    auto c2 = host.call("policy.star", "eval_limit", "[10]");
+    CHECK(c2.ok);
+    CHECK(c2.result_json == "30");
+
+    std::printf("[PASS] test_reload_failure_rollback_exact_location\n");
+}
+
+void test_step_deadline_heap_recursion_bounds() {
+    CapabilityHost cap_host;
+    StarlarkHost host(cap_host);
+
+    const std::string src = R"(
+def loop_stmt(n):
+    acc = 0
+    for i in range(n):
+        acc += i
+    return acc
+
+def loop_compr(n):
+    return len([i * 2 for i in range(n)])
+
+def recurse(n):
+    if n <= 0:
+        return 0
+    return 1 + recurse(n - 1)
+
+def blow_heap():
+    return ["A" * 16384 for _ in range(256)]
+)";
+    auto load = host.load_modules(with_user_module("bounds.star", src));
+    CHECK(load.ok);
+
+    // 1. Exact deterministic statement step budget.
+    EvalLimits step_cap{};
+    step_cap.max_steps = 15;
+    step_cap.max_duration_ms = 1000;
+    auto r_step = host.call("bounds.star", "loop_stmt", "[100000]", step_cap);
+    CHECK(!r_step.ok);
+    CHECK(r_step.error.find("step budget exceeded") != std::string::npos);
+    CHECK(r_step.stats.steps == 16);
+
+    // 2. Single-statement giant comprehension caught quickly via ticks/deadline.
+    EvalLimits compr_cap{};
+    compr_cap.max_steps = 20;
+    compr_cap.max_ticks = 2000;
+    compr_cap.max_duration_ms = 50;
+    auto r_compr = host.call("bounds.star", "loop_compr", "[5000000]", compr_cap);
+    CHECK(!r_compr.ok);
+
+    // 3. Callstack depth limit.
+    EvalLimits depth_cap{};
+    depth_cap.max_steps = 100000;
+    depth_cap.max_duration_ms = 1000;
+    depth_cap.max_callstack_depth = 12;
+    auto r_rec = host.call("bounds.star", "recurse", "[100]", depth_cap);
+    CHECK(!r_rec.ok);
+    CHECK(r_rec.error.find("stack") != std::string::npos ||
+          r_rec.error.find("Stack") != std::string::npos);
+
+    // 4. Heap memory cap.
+    EvalLimits heap_cap{};
+    heap_cap.max_steps = 100000;
+    heap_cap.max_duration_ms = 1000;
+    heap_cap.max_heap_bytes = 64 * 1024;
+    auto r_heap = host.call("bounds.star", "blow_heap", "[]", heap_cap);
+    CHECK(!r_heap.ok);
+    CHECK(r_heap.error.find("Heap") != std::string::npos ||
+          r_heap.error.find("heap") != std::string::npos);
+
+    std::printf("[PASS] test_step_deadline_heap_recursion_bounds\n");
+}
+
+void test_capability_isolation_and_secret_ref_safety() {
+    CapabilityHost cap_host;
+    const std::string raw_secret = "SECRET_BYTES_DO_NOT_EXPOSE_987654";
+    cap_host.register_secret("wire_psk", "wire", raw_secret);
+    cap_host.set_pin_value("max_peers", "32");
+
+    StarlarkHost host(cap_host);
+
+    const std::string src = R"(
+load("testing.star", "assert_eq", "assert_fails", "assert_true")
+
+def use_secret_and_dispatch():
+    ref = vault.secret_ref("wire_psk")
+    s = str(ref)
+    r = repr(ref)
+    jres = job.request("wire_rekey", {"target": "peer-a", "token": ref, "peers": config.pin("max_peers")})
+    txn_ok = store.txn([
+        {"op": "set", "key": "peer/a/state", "value": "armed"},
+        {"op": "cas", "key": "peer/a/state", "expected": "armed", "value": "ready"},
+    ])
+    val = store.get("peer/a/state")
+    return {"str": s, "repr": r, "handle": ref.handle, "scope": ref.scope, "job": jres, "txn": txn_ok, "val": val}
+
+def leak_attempt_return():
+    return vault.secret_ref("wire_psk")
+
+def leak_attempt_json():
+    ref = vault.secret_ref("wire_psk")
+    return json.encode(ref)
+
+def forged_secret_handle():
+    return job.request("wire_rekey", {"token": {"$secret_ref": "sec_forged_123"}})
+
+def denied_store_prefix():
+    return store.get("__internal/root_key")
+
+def bad_cas_rollback():
+    store.txn([{"op": "set", "key": "txn/a", "value": 1}])
+    return store.txn([
+        {"op": "set", "key": "txn/a", "value": 2},
+        {"op": "cas", "key": "txn/b", "expected": 999, "value": 3},
+    ])
+
+def test_secret_isolation_in_sandbox():
+    ref = vault.secret_ref("wire_psk")
+    assert_eq(ref.scope, "wire")
+    assert_fails(lambda: json.encode(ref), "serialize")
+    assert_fails(lambda: store.get("__internal/k"), "denied")
+)";
+    auto r = host.load_modules(with_user_module("cap.star", src));
+    CHECK(r.ok);
+
+    // Ambient IO/filesystem/eval symbols must not exist.
+    const std::string ambient_src = "def f():\n    return open('/etc/passwd')\n";
+    auto r_amb = host.load_modules(with_user_module("amb.star", ambient_src));
+    CHECK(!r_amb.ok);
+    CHECK(r_amb.error.find("open") != std::string::npos);
+
+    auto res = host.call("cap.star", "use_secret_and_dispatch", "[]");
+    CHECK(res.ok);
+    CHECK(res.result_json.find(raw_secret) == std::string::npos);
+    CHECK(res.result_json.find("SecretRef(sec_") != std::string::npos);
+    CHECK(res.result_json.find("\"val\":\"ready\"") != std::string::npos);
+
+    auto jobs = cap_host.jobs();
+    CHECK(jobs.size() == 1);
+    CHECK(jobs[0].kind == "wire_rekey");
+    CHECK(jobs[0].payload_json.find(raw_secret) == std::string::npos);
+    CHECK(jobs[0].payload_json.find("\"$secret_ref\":\"sec_") != std::string::npos);
+
+    // Extract opaque handle and verify C++-only resolution recovers raw_secret.
+    size_t pos = jobs[0].payload_json.find("sec_");
+    CHECK(pos != std::string::npos);
+    size_t end = jobs[0].payload_json.find('"', pos);
+    std::string handle = jobs[0].payload_json.substr(pos, end - pos);
+    auto resolved = cap_host.resolve_secret_for_host_only(handle);
+    CHECK(resolved.has_value());
+    CHECK(*resolved == raw_secret);
+
+    // Direct return of SecretRef or json.encode(SecretRef) must be blocked.
+    auto r_ret = host.call("cap.star", "leak_attempt_return", "[]");
+    CHECK(!r_ret.ok);
+    CHECK(r_ret.error.find("opaque") != std::string::npos);
+
+    auto r_json = host.call("cap.star", "leak_attempt_json", "[]");
+    CHECK(!r_json.ok);
+
+    // Forged SecretRef handle & denied key prefix must be refused and audited.
+    auto r_forged = host.call("cap.star", "forged_secret_handle", "[]");
+    CHECK(!r_forged.ok);
+    CHECK(r_forged.error.find("unknown SecretRef handle") != std::string::npos);
+
+    auto r_denied = host.call("cap.star", "denied_store_prefix", "[]");
+    CHECK(!r_denied.ok);
+    CHECK(r_denied.error.find("denied") != std::string::npos);
+
+    // Failed CAS must leave prior store state rolled back cleanly.
+    auto r_cas = host.call("cap.star", "bad_cas_rollback", "[]");
+    CHECK(!r_cas.ok);
+    auto txn_a = cap_host.get_store_value("txn/a");
+    CHECK(txn_a.has_value() && *txn_a == "1");
+    CHECK(!cap_host.get_store_value("txn/b").has_value());
+
+    // Audit log recorded allowed and refused calls.
+    auto audits = cap_host.audit_log();
+    bool saw_denied = false;
+    bool saw_allowed = false;
+    for (const auto& a : audits) {
+        if (!a.allowed) saw_denied = true;
+        if (a.allowed) saw_allowed = true;
+    }
+    CHECK(saw_allowed && saw_denied);
+
+    std::printf("[PASS] test_capability_isolation_and_secret_ref_safety (audits=%zu)\n", audits.size());
+}
+
+void test_trace_emission_ndjson_and_tla() {
+    CapabilityHost cap_host;
+    std::vector<TraceRecord> streamed;
+    cap_host.set_trace_sink([&](const TraceRecord& r) { streamed.push_back(r); });
+
+    StarlarkHost host(cap_host);
+    const std::string src = R"(
+load("trace.star", "emit_transition")
+
+def emit_demo():
+    trace.emit("begin_reload", {"b": 2})
+    emit_transition("activate", {"generation": 2, "has_live": True})
+    return True
+)";
+    CHECK(host.load_modules(with_user_module("tr.star", src)).ok);
+    auto r = host.call("tr.star", "emit_demo", "[]");
+    CHECK(r.ok);
+    CHECK(streamed.size() == 2);
+
+    std::string ndjson = cap_host.trace_ndjson();
+    CHECK(ndjson.find("\"action\":\"begin_reload\"") != std::string::npos);
+    CHECK(ndjson.find("\"action\":\"activate\"") != std::string::npos);
+    CHECK(streamed[0].to_tla_record().find("op |-> \"begin_reload\"") != std::string::npos);
+
+    std::printf("[PASS] test_trace_emission_ndjson_and_tla\n");
+}
+
+void test_concurrent_readers_during_live_reload() {
+    CapabilityHost cap_host;
+    StarlarkHost host(cap_host);
+
+    const std::string v1 = R"(
+load("testing.star", "assert_eq")
+def eval_route(x):
+    return {"ver": 1, "out": x + 1}
+def test_v1():
+    assert_eq(eval_route(4)["out"], 5)
+)";
+    const std::string v2 = R"(
+load("testing.star", "assert_eq")
+def eval_route(x):
+    return {"ver": 2, "out": x + 2}
+def test_v2():
+    assert_eq(eval_route(4)["out"], 6)
+)";
+    const std::string broken = R"(
+load("testing.star", "assert_eq")
+def eval_route(x):
+    return {"ver": 999, "out": -1}
+def test_fail():
+    assert_eq(1, 2)
+)";
+
+    CHECK(host.load_modules(with_user_module("route.star", v1)).ok);
+
+    std::atomic<bool> stop{false};
+    std::atomic<bool> saw_bad{false};
+    std::atomic<uint64_t> reads{0};
+
+    std::vector<std::thread> readers;
+    for (int t = 0; t < 6; ++t) {
+        readers.emplace_back([&]() {
+            while (!stop.load(std::memory_order_relaxed)) {
+                auto r = host.call("route.star", "eval_route", "[10]");
+                if (!r.ok) {
+                    saw_bad.store(true);
+                    return;
+                }
+                const bool is_v1 = (r.result_json == "{\"out\":11,\"ver\":1}") ||
+                                   (r.result_json == "{\"ver\":1,\"out\":11}");
+                const bool is_v2 = (r.result_json == "{\"out\":12,\"ver\":2}") ||
+                                   (r.result_json == "{\"ver\":2,\"out\":12}");
+                if (!is_v1 && !is_v2) {
+                    saw_bad.store(true);
+                    return;
+                }
+                reads.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    }
+
+    for (int i = 0; i < 16; ++i) {
+        CHECK(host.load_modules(with_user_module("route.star", (i % 2 == 0) ? v2 : v1)).ok);
+        CHECK(!host.load_modules(with_user_module("route.star", broken)).ok);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+
+    stop.store(true);
+    for (auto& th : readers) {
+        th.join();
+    }
+
+    CHECK(!saw_bad.load());
+    CHECK(reads.load() > 100);
+    std::printf("[PASS] test_concurrent_readers_during_live_reload (reads=%llu)\n",
+                static_cast<unsigned long long>(reads.load()));
+}
+
+void test_reload_benchmark_under_100ms() {
+    CapabilityHost cap_host;
+    StarlarkHost host(cap_host);
+
+    auto base = load_s1_prelude_modules();
+    auto make_bundle = [&](int ver) {
+        std::vector<ModuleSource> mods = base;
+        for (int i = 0; i < 5; ++i) {
+            std::string src =
+                "load(\"testing.star\", \"assert_eq\")\n"
+                "load(\"schema.star\", \"define_schema\", \"field_spec\", \"validate_record\")\n"
+                "RULE_" + std::to_string(i) + " = define_schema(\"m" + std::to_string(i) +
+                ".card\", {\"id\": field_spec(\"str\"), \"prio\": field_spec(\"int\", False, " +
+                std::to_string(ver) + ")}, version = 1)\n"
+                "def score_" + std::to_string(i) + "(n):\n"
+                "    return n * " + std::to_string(i + ver) + "\n"
+                "def test_mod_" + std::to_string(i) + "():\n"
+                "    res = validate_record(RULE_" + std::to_string(i) + ", {\"id\": \"c1\"})\n"
+                "    assert_eq(res[\"ok\"], True)\n"
+                "    assert_eq(score_" + std::to_string(i) + "(3), " +
+                std::to_string(3 * (i + ver)) + ")\n";
+            mods.push_back(ModuleSource{"mod_" + std::to_string(i) + ".star", std::move(src)});
+        }
+        return mods;
+    };
+
+    // Warmup
+    CHECK(host.load_modules(make_bundle(1)).ok);
+
+    double total_ms = 0.0;
+    double max_ms = 0.0;
+    double min_ms = 1e9;
+    constexpr int kIters = 10;
+    for (int i = 0; i < kIters; ++i) {
+        auto r = host.load_modules(make_bundle(i + 2));
+        CHECK(r.ok);
+        double ms = static_cast<double>(r.compile_duration_us) / 1000.0;
+        total_ms += ms;
+        if (ms > max_ms) max_ms = ms;
+        if (ms < min_ms) min_ms = ms;
+    }
+    double avg_ms = total_ms / static_cast<double>(kIters);
+    CHECK(max_ms < 100.0);
+
+    std::printf(
+        "[PASS] test_reload_benchmark_under_100ms (10 modules + S1 tests: min=%.2f ms, avg=%.2f ms, max=%.2f ms)\n",
+        min_ms, avg_ms, max_ms);
+}
+
+} // namespace
+
+int main() {
+    test_s1_prelude_load_and_self_tests();
+    test_reload_failure_rollback_exact_location();
+    test_step_deadline_heap_recursion_bounds();
+    test_capability_isolation_and_secret_ref_safety();
+    test_trace_emission_ndjson_and_tla();
+    test_concurrent_readers_during_live_reload();
+    test_reload_benchmark_under_100ms();
+    std::printf("ALL A13+S1 STARLARK TESTS PASSED\n");
+    return 0;
+}
