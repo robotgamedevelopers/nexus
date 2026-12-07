@@ -139,7 +139,7 @@ AgentEnds ==
 FlushAfterTool ==
     /\ Queues /\ harness = "up" /\ Fault # "heldtoend"
     /\ (driver = "working" \/ (PromptOpen /\ Fault # "heldbehindagents"))
-    /\ flight = 0 /\ inbox > 0
+    /\ flight = 0 /\ refused = 0 /\ inbox > 0
 
 \* A tool command ends by itself, whether or not its harness still runs. Never assumed (no fairness). A message still
 \* waiting in the driver while the turn works has passed a boundary it should have gone in at.
@@ -148,7 +148,7 @@ ToolEnds ==
     /\ tool' = "none"
     /\ flight' = flight + (IF FlushAfterTool THEN 1 ELSE 0)
     /\ inbox' = inbox - (IF FlushAfterTool THEN 1 ELSE 0)
-    /\ missed' = (missed \/ (driver = "working" /\ inbox' > 0 /\ ~(Queues /\ flight' > 0)))
+    /\ missed' = (missed \/ (driver = "working" /\ inbox' > 0 /\ flight' = 0 /\ refused = 0))
     /\ UNCHANGED <<turn, asked, driver, harness, queue, cut, agents, lost>>
     /\ UNCHANGED <<refused, running, written, delivered, requeued, discarded>>
 
@@ -157,7 +157,7 @@ ToolEnds ==
 \* at a time once no parent tool runs), or, while the turn is being stopped, keeps it for the turn's end. With
 \* "heldtoend" the driver holds it; with "heldbehindagents", once the turn's own prompt is answered, it holds it though
 \* a prompt of the turn still runs; with "steerduringtool", Queues writes while a parent tool runs.
-CanPushQueue == ~(Queues /\ (flight > 0 \/ (tool = "running" /\ Fault # "steerduringtool")))
+CanPushQueue == flight = 0 /\ refused = 0 /\ ~(Queues /\ tool = "running" /\ Fault # "steerduringtool")
 
 Steer ==
     /\ turn = "running" /\ written < MaxQueue
@@ -172,12 +172,16 @@ Steer ==
 
 \* The harness takes a message into its running turn (Codex and Muse: the turn/steer result; Grok: interject queued;
 \* Queues takes one in only by Complete or Answer).
+PushAfterAccept == driver = "working" /\ turn = "running" /\ inbox > 0
+
 Accept ==
     /\ ~Queues
     /\ flight > 0 /\ harness = "up" /\ driver \in {"working", "ending"}
-    /\ flight' = flight - 1 /\ delivered' = delivered + 1
+    /\ flight' = IF PushAfterAccept THEN 1 ELSE 0
+    /\ inbox' = IF PushAfterAccept THEN inbox - 1 ELSE inbox
+    /\ delivered' = delivered + 1
     /\ UNCHANGED <<turn, asked, driver, harness, tool, queue, cut, agents, lost>>
-    /\ UNCHANGED <<inbox, refused, running, written, requeued, discarded, missed>>
+    /\ UNCHANGED <<refused, running, written, requeued, discarded, missed>>
 
 \* Queues: the prompt ahead is answered, the harness runs the oldest message written after it, if one is: taken in,
 \* and the next message waiting in the driver, if any, is written into flight now.
@@ -196,16 +200,11 @@ Answer ==
     /\ UNCHANGED <<refused, written, requeued, discarded, missed>>
 
 \* The harness refuses one (Codex "no active turn to steer", Muse already_terminal): it stays the driver's, untaken.
-PushAfterRefuse ==
-    /\ Queues /\ Fault # "heldtoend" /\ (tool = "none" \/ Fault = "steerduringtool")
-    /\ (driver = "working" \/ (driver = "ending" /\ Fault # "heldbehindagents" /\ (running > 0 \/ flight > 1)))
-    /\ inbox > 0
-
 Refuse ==
     /\ flight > 0 /\ harness = "up"
     /\ refused' = refused + 1
-    /\ flight' = (flight - 1) + (IF PushAfterRefuse THEN 1 ELSE 0)
-    /\ inbox' = IF PushAfterRefuse THEN inbox - 1 ELSE inbox
+    /\ flight' = flight - 1
+    /\ UNCHANGED inbox
     /\ UNCHANGED <<turn, asked, driver, harness, tool, queue, cut, agents, lost>>
     /\ UNCHANGED <<running, written, delivered, requeued, discarded, missed>>
 
@@ -340,7 +339,7 @@ DeliveredOnce == written = delivered + requeued + discarded + inbox + flight + r
 \* Queues: no message waits in the driver with nothing in flight while the harness's turn still runs a prompt written
 \* into it with no parent tool command running, which agy keeps open for as long as its sub-agents run: one went in,
 \* and the next follows behind it.
-NotHeldBehindAgents == ~(PromptOpen /\ tool = "none" /\ flight = 0 /\ inbox > 0)
+NotHeldBehindAgents == ~(PromptOpen /\ tool = "none" /\ flight = 0 /\ refused = 0 /\ inbox > 0)
 
 \* Queues: no message is written as a new session/prompt while a parent tool command runs; it waits in the driver and
 \* goes in at the tool's end.

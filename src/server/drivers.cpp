@@ -2006,6 +2006,12 @@ std::vector<sync::SessionChange> Drivers::changes(const Output& out, const Super
         if (hiddenFailure(id, e)) {
             continue;
         }
+        if (e.deliveryStatus) {
+            auto receipt = std::make_shared<sync::SessionEntry>(sync::SessionEntry{EntryKind::Notice, e.text});
+            receipt->answer = true;
+            changes.push_back(sync::SessionChange{std::move(receipt), {}});
+            continue;
+        }
         if (e.what == Effect::What::Compacted) {
             // The harness compacted the AI's context: the one entry of that compaction, drawn as the light blue bubble.
             auto compacted = std::make_shared<sync::SessionEntry>(sync::SessionEntry{EntryKind::Notice, e.text, true});

@@ -408,6 +408,8 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
     if (s.turnAnswered) w.flag("turn-answered", true);
     if (s.lastWokeResetAt != 0) w.num("last-woke-reset-at", s.lastWokeResetAt);
     if (s.lastNow != 0) w.num("last-now", s.lastNow);
+    if (s.deliveryStatusShown) w.flag("delivery-status-shown", true);
+    if (s.personWaitsForNextTurn) w.flag("person-waits", true);
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -496,7 +498,9 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.flagIfThere("limit-interrupted", &s->limitInterrupted) &&
            r.flagIfThere("turn-answered", &s->turnAnswered) &&
            (!r.next("last-woke-reset-at") || r.num("last-woke-reset-at", &s->lastWokeResetAt)) &&
-           (!r.next("last-now") || r.num("last-now", &s->lastNow));
+           (!r.next("last-now") || r.num("last-now", &s->lastNow)) &&
+           r.flagIfThere("delivery-status-shown", &s->deliveryStatusShown) &&
+           r.flagIfThere("person-waits", &s->personWaitsForNextTurn);
 }
 
 void putProcess(Writer& w, const SwapProcess& p) {

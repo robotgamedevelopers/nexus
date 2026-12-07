@@ -2375,7 +2375,7 @@ async def muse(rpc, turn):
     await muse_prompt(rpc, turn)
 
 
-async def muse_turn(rpc, turn, tid):
+async def muse_turn(rpc, turn, tid, *, steer=True):
     """Reads the turn tid of the session to its end: its replies, its sub-agents and its quota. Messages the
     server writes into it go to Muse as they come (fixtures/muse-1.4.25-steer-wait.json)."""
     sid, agents = turn.sid, turn.agents
@@ -2383,8 +2383,9 @@ async def muse_turn(rpc, turn, tid):
         body, imgs = with_images(turn, True, prompt=said)
         return [text(body)] + [muse_image(kind, data) for _, kind, data in imgs]
 
-    await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
-                                                         "expectedTurnId": tid, "input": muse_input(said)})
+    if steer:
+        await turn.steering(rpc, "turn/steer", lambda said: {"commandId": uuid7(), "sessionId": sid,
+                                                             "expectedTurnId": tid, "input": muse_input(said)})
     await muse_owed(rpc, turn, tid)
     while True:
         method, params = await rpc.event()
@@ -2426,7 +2427,7 @@ async def muse_prompt(rpc, turn):
     if own:
         rpc.interrupt = {"id": -1, "method": "turn/interrupt",
                          "params": {"commandId": uuid7(), "sessionId": sid, "turnId": own}}
-        await muse_turn(rpc, turn, own)
+        await muse_turn(rpc, turn, own, steer=turn.wake)
     if turn.wake:
         return
     prompt, images = with_images(turn, True)

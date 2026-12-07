@@ -598,6 +598,11 @@ sent a `wake` send. The Claude driver keeps its query between turns, and Claude 
 5. Within a turn the driver writes, in any number and order: text blocks (one or more `text`, then `text-end`) and
    `tool`. A text block is ended by its `text-end` before a `tool`, another block or `done`. The turn ends with exactly
    one `done`, the last message of its turn: nothing with that turn's number follows it.
+   When reply text arrives while delivery of a person's newer message is still unconfirmed, Nexus displays one
+   delivery notice before that text. The provider's original words remain intact. On a successful natural turn
+   boundary, a steering harness gets the queued person messages together in send order, within the usual size and
+   native goal boundaries. A refused RPC steer and the messages behind it wait in order for the next turn.
+   Muse attaches steers to the person's prompt after draining any unrelated background turn.
 6. An `error` with a `turn` is written only while that turn is open, except the one that refuses a line (rule 4). An
    `error` without a turn may come at any time after `hello`. A turn that ends with `done` outcome `error` has at least
    one `error` with that turn before its `done`, giving the cause (a `session-not-found` notice does not count).

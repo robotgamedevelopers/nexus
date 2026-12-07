@@ -808,7 +808,12 @@ class Turn:
         if self.harness not in QUEUES or self._only_subagent_mcp_active():
             return False
         person = getattr(self, "person_steers", ())
-        return any(i in person and i not in self.refused for i, _ in self.steers)
+        for ident, _ in self.steers:
+            if ident in self.refused:
+                break
+            if ident in person:
+                return True
+        return False
 
     def preempt_handle(self):
         return _PreemptHandle(self)
@@ -824,29 +829,26 @@ class Turn:
         await self.push_steers()
 
     async def push_steers(self):
-        """Writes each message not yet written to the harness, into the running turn; the harness's answer says whether
-        it took it in (steer_answer). On QUEUES (Antigravity), at most one un-taken steer is written at a time so
-        concurrent session/prompt steers cannot collide and abort an earlier steer out of order."""
-        if self.target is None or self.settled:
+        """Offer the oldest unresolved message. A refused message and its successors stay in order for replay."""
+        if self.target is None or self.settled or not self.steers:
             return
-        rpc, method, params = self.target
+        if self.harness in QUEUES and self.parent_step_active():
+            return
+        ident, text = self.steers[0]
+        if ident in self.flight or ident in self.refused:
+            return
         if self.codex_goal is not None and self.codex_goal.steer is not None:
             return
-        if self.harness in QUEUES and (self.parent_step_active() or any(i in self.flight for i, _ in self.steers)):
-            return
-        for ident, text in self.steers:
-            if ident not in self.flight and ident not in self.refused:
-                self.flight.add(ident)
-                self.sent.append(ident)
-                request = goal_request(text, self.sid) if ident in self.goal_steers else None
-                if request is not None:
-                    goal_method, body = request
-                    self.codex_goal.steer = (ident, goal_method, self.codex_goal.revision, self.push_steers)
-                    await rpc.write({"id": f"{STEER}{ident}", "method": goal_method, "params": body})
-                    return  # ordered mutations: wait for its acknowledgement before sending another
-                await rpc.write({"id": f"{STEER}{ident}", "method": method, "params": params(text)})
-                if self.harness in QUEUES:
-                    return  # serialize un-taken session/prompt steers until the prompt ahead answers
+        rpc, method, params = self.target
+        self.flight.add(ident)
+        self.sent.append(ident)
+        request = goal_request(text, self.sid) if ident in self.goal_steers else None
+        if request is not None:
+            goal_method, body = request
+            self.codex_goal.steer = (ident, goal_method, self.codex_goal.revision, self.push_steers)
+            await rpc.write({"id": f"{STEER}{ident}", "method": goal_method, "params": body})
+        else:
+            await rpc.write({"id": f"{STEER}{ident}", "method": method, "params": params(text)})
 
     def steer_answer(self, ident, ok):
         """The harness took the message in (it leaves the queue: TurnStop.tla Accept) or refused it, as for a turn that
