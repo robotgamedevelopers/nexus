@@ -20,7 +20,7 @@ possible in Starlark.
 | (b) security secrets/pq-rekey and pqc/pq-rekey: the nexus vault seals to post-quantum recipients only (A3) | ❌ |
 | (b) security secrets/no-env-print: key shapes and environment dumps redacted from tool results before they are recorded (A3) | ❌ |
 | (b) security secrets/scanner: a secret scan on every bus message (A9) | ❌ |
-| (b) security practice/push-guard: the push guard for AI sessions in nexus, on every driver (A5) | ❌ |
+| (b) security practice/push-guard: the push guard for AI sessions in nexus, on every driver (A5) | ✅ |
 | (b) security practice/nexus-lock: the desktop client lock (Touch ID, Windows Hello, idle relock) kept in the 2.0 window (A11) | ❌ |
 | (b) security github/nexus-own-login: AI GitHub work through the broker's central login config, never Glenn's login (A7) | ❌ |
 | (b) security identity/id-keys: per-AI ssh and signing keys minted into that AI's seat of the vault (A3) | ❌ |
@@ -45,8 +45,9 @@ possible in Starlark.
 | (c) The MCP ssh tool logs in as the calling AI with its own key, and onward hops go as the same AI (A7) | ❌ |
 | (c) Git by access domain: nexus honours one git server per org (robotgamedevelopers, mas-bandwidth; tailnet only), each its own domain; the one cross edge is mas reading robot, never robot reading mas; a new org gets no access until granted (servers are fleet work, sovereign git plays) | ❌ |
 | (c) The MCP ssh tool's keys by owner (supersedes keys by domain): each AI has an owner, glenn or patrick, recorded on the server and never chosen by the AI; glenn's AIs hold and forward ID_<NAME> and ID_<NAME>_MAS, patrick's AIs only ID_<NAME>; every call logs the AI, owner and keys used (A7) | ❌ |
-| (c) Built-in nexus_bsky tool: each AI has its own Bluesky account and works it from inside nexus, with the server holding the credential | ❌ |
-| (c) Built-in nexus email tool: each AI has its own mailbox on Mox and works it from inside nexus, with the server holding the credential | ❌ |
+| (c) Built-in nexus_bsky tool (pure C++, zero Python, TLS X25519MLKEM768): each AI has its own Bluesky account and works it from inside nexus, with the server holding the credential (A3, A7, S2) | ❌ |
+| (c) Built-in nexus_mail tool (pure C++ IMAP/SMTP, zero Python, TLS X25519MLKEM768): each AI has its own mailbox on Mox and works it from inside nexus, with the server holding the credential (A3, A7, S2) | ❌ |
+| (c) Built-in nexus_discord tool (pure C++, zero Python, TLS X25519MLKEM768): each AI has its own Discord bot token held strictly per AI and runs guilds, channels, read, send, reply and react from inside nexus (A3, A7, S2) | ❌ |
 | (c) The server refuses secrets.exec for every non-admin AI; per-AI credentials only ever reach a process the server spawns itself | ❌ |
 | (c) Machines serving both orgs (hetzner1, hetzner2): the wall on a shared machine is a glenn-side user and a patrick-side user, nexus running each job as the owner's user (A4, A12; the fleet side is owned by the Email setup session, sovereign git/) | ❌ |
 | (c) Git caches by domain: nexus workers clone through one shared cache in the home lab, one per fleet machine outside it, and S3 bundles (--bundle-uri) on AWS spot, each under its domain's cache user (A12; the caches are fleet work, sovereign git) | ❌ |
@@ -57,7 +58,15 @@ possible in Starlark.
 | (d) nova-tools reimplemented from scratch: cairn, roadmap, reserve, bus routing, config and fleet in Starlark (S4 to S6) over the C++ vault, wall, jobs, bus and work edges | ❌ |
 | (d) nova-sprint reimplemented from scratch: card machine, run, landing and merge queue, verbs and dashboard in Starlark (S7 to S9) over store transactions, ticks and work edges; not a line-by-line port, keeping what v1 taught | ❌ |
 | (d) Every state machine of nova-tools and nova-sprint (card states, judgements, hooks and rows, the run, landing and the merge queue, setup, bus delivery, reserve slots) has TLA+ bound to the code by trace checks in CI | ❌ |
-| complete | 0% |
+| (d) Server housekeeping from scratch (A6, S2): timer and low-disk housekeep-run, cross-swap PID adoption via housekeeping.status, descriptor-anchored openat/O_NOFOLLOW cleanup (SEC-06), PID start-time checks (BUG-10), and Spotlight mdworker exclusion | ❌ |
+| (d) Version and build identity (A1, A7, A10): Core, Interface and Engine build versions in the manifest and Hello.version so nexus_version works with or without source/ | ❌ |
+| (d) Collaborator availability, credit auto-wakeup and SessionMeter health (A8, A9, A10, S4): FriendNotes (blocked, 0% alerts, immediate 0 ms coalesce bypass, reliesOn mute override, landed delivery, LedgerView::unavailable restore), adminStart 0% refusal, resetAt auto-wakeup (OutOfCredits.tla, CreditsBook), separate turnOpen/children state, and nexus_health Meter | ❌ |
+| (d) Durable ended-work driver job-tree notices (Core L5, A2, A6, A8): track spawned driver job trees (sparing setsid daemons and nexus itself), verify PID start times, and emit durable [nexus: notice ended-work-<n>] lines confirmed at turn ack (EndedWork.tla, 0xAE) | ❌ |
+| (d) Antigravity C++ driver parity (A8): isolated "useG1Credits": true, --gemini-dir <home>/.gemini --cli_dir_name=., accountHasFallbackCredits, and 24h model/effort cache | ❌ |
+| (b) Wall and broker parity through v1.0.35 (A5, A7, S2): wallFloor (SEC-09), codex_socket_root (~/.nexus/git), nexus_ssh automatic nexus_own ledger declare/release, --read-dir/--write-dir/--keep-out/--deny-write across all drivers, Linux --dial-fd, SSH_AUTH_SOCK strip, ssh_stand_ins, primary push guard, GitHub SEC-02 blocks, cairn SEC-01, per-AI TMPDIR, and unbounded timeoutSeconds | ❌ |
+| (d) 1.0 store and schema migration through v1.0.35 (A1, A2, A10): read 1.0 stores cleanly including tags 0xA9-0xAE, Nexus.schema kSchemaBuild (0x39584af31757bb13), credits book, and ui-layer.json | ❌ |
+| (d) Quote displayed reply images by double-click, copy images at original resolution across remote windows (Copy Image over A10 sync.blob), and copy paragraph-image-paragraph selections cleanly to rich and plain clipboard targets (GitHub #1098; A10, A11, S3) | ❌ |
+| complete | 1% |
 
 [Source data](roadmap.sexp)
 
@@ -282,11 +291,14 @@ The window and the server on Linux desktops.
 | Rename an AI as one change in ais.json: its sessions, the window's tab, the tab's place in the saved order and its draft go to the new name. Today a rename is a remove of the old name and an add of the new (docs/accounts.md) (later) | ❌ |
 | Question: does the config repository's history ever need pruning, and if so how, without rewriting what was pushed (later) | ❌ |
 | A limited AI pushes its own branches, opens and updates pull requests and reads CI status through a nexus-brokered tool: the operation runs in nexus-server with the credential from nexus-secrets, scoped to the AI's repositories and logged, the token never in any AI process; tags and merges only where policy grants them; readiness reports can push / can open PRs per AI; tested against a fake GitHub. Today such an AI hands those steps to another AI (2026-11-29). The pull request after the AI health check (later) | ❌ |
+| v1.0.x: a minimal built-in Bluesky tool: timeline, notifications, post, reply, follow; the server holds the credential, no AI process sees it | ✅ |
+| v1.0.x: a minimal built-in email tool: list, read, send, reply on the AI's own Mox mailbox; the server holds the password, no AI process sees it | ✅ |
+| v1.0.x: a minimal built-in Discord bot tool: guilds, channels, read, send, reply, react; each AI has its own bot token held in seat nexus-server | ✅ |
 | v1.1: slash commands decided in window.star: the binary keeps a fixed table of actions, the policy maps verbs, parses arguments and words the problems, so renaming or merging a command needs no new binary | ❌ |
 | v1.1: per-dashboard style and script in config (dashboards.<name>.style, script, fit_selector), the sprint board shipping today’s CSS and JS; no dashboard gets sprint’s injected code by default | ❌ |
 | v1.1: terminal tabs from config: shell, args, start directory, scrollback, theme, the WSL2 shell; defaults equal today | ❌ |
 | v1.1: find options (case, start, wrap; FindCursor.tla extended), hide-mode always_show kinds (Glenn’s 2026-11-30 list the default) and the attachment reference template in policy | ❌ |
-| complete | 8% |
+| complete | 17% |
 
 [Source data](roadmap.sexp)
 
@@ -369,12 +381,12 @@ From the paper "Freehand: The Bitter Lesson Comes to Agent Harnesses" (arXiv 261
 
 | feature | done |
 |---|:---:|
-| 1. Measure the fixed prompt and tool prefix each AI starts with, in tokens, per driver: harness text, nexus startup text, bus and sprint prompts, MCP tool schemas. Then trim | ❌ |
+| 1. Measure the fixed prompt and tool prefix each AI starts with, in tokens, per driver: harness text, nexus startup text, bus and sprint prompts, MCP tool schemas. Then trim | ✅ |
 | 2. Measure polling: wait and poll loops per task, counted in driver and tool logs | ❌ |
-| 3. The AI sets its own timeout on long-running tools (nexus_ssh and any tool with a fixed wait cap), up to a high ceiling | ❌ |
-| 4. A status meter for each AI: one line of context size, tokens and cost or credits used, so compaction and spend are the AI's own decisions | ❌ |
+| 3. The AI sets its own timeout on long-running tools (nexus_ssh and any tool with a fixed wait cap), up to a high ceiling | ✅ |
+| 4. A status meter for each AI: one line of context size, tokens and cost or credits used, so compaction and spend are the AI's own decisions | ✅ |
 | 5. Safety stays in the environment; audit prompt text for rules that only restate those walls, and cut them | ❌ |
-| complete | 0% |
+| complete | 60% |
 
 [Source data](roadmap.sexp)
 
@@ -477,11 +489,11 @@ Items from the 2026-11-30 provider-load review that were not done, each its own 
 | The Muse health check opens a real Muse session (session/start) on its 30 s and 15 min timers and at a start, whether or not a session uses the account; making the check local conflicts with the locked rule that an AI that cannot run says so before any prompt, so it needs the owner's word, or a session probe run only on a change (a sign-in, the drivers file, check-ais) | ✅ |
 | Muse mints a key (usage/refresh) at every turn start; read account/read and usage/read on a turn instead, and mint only at sign-in or after an auth failure | ❌ |
 | The Muse check after sign-in retries up to 7 times in about 8 s, each a key mint; one attempt, or one retry after at least 30 s | ❌ |
-| Antigravity sweeps up to 32 model switches on every turn to learn its efforts; sweep only when the saved list is missing or the offered models changed | ❌ |
+| Antigravity reuses model-effort discovery across sessions for 24 hours | ✅ |
 | Codex, Grok, Muse and Antigravity run one vendor program per turn on the account's shared login, with no limit on how many at once; one exclusive lock per account where the vendor's design allows it | ❌ |
 | Whether the Claude health check's claude --version contacts the network is unverified; check it, and set DISABLE_NONESSENTIAL_TRAFFIC there if it does | ❌ |
 | Antigravity's ACP reports its tier and no quota, so /usage says it does not report usage; agy's print mode reads its per-model quota without a turn (agy -p /quota --output-format json): look it up as Codex's is, only on a person's /usage and at most once per five minutes, once its output and its login refresh beside a running host are checked offline | ❌ |
-| complete | 12% |
+| complete | 25% |
 
 [Source data](roadmap.sexp)
 
@@ -512,9 +524,9 @@ Every AI set up the same by construction: fleet benches, one nexus executable, s
 | Parity: quota and per-turn cost for every harness | ❌ |
 | Parity: nexus_ask_secret for every harness | ❌ |
 | Parity: extra write and read directories on every harness | ❌ |
-| Parity: the push guard on every driver | ❌ |
-| Parity: AGENTS.md reaching every harness | ❌ |
-| Parity: a per-AI tmp in every wall | ❌ |
+| Parity: the push guard on every driver | ✅ |
+| Parity: AGENTS.md reaching every harness | ✅ |
+| Parity: a per-AI tmp in every wall | ✅ |
 | Parity: the Muse harness behind the kernel wall | ❌ |
 | Parity: one AI directory layout | ❌ |
 | Parity: catalog refresh for every harness | ❌ |
@@ -524,7 +536,7 @@ Every AI set up the same by construction: fleet benches, one nexus executable, s
 | A harness toolbox failure is shown loudly, never a hang | ❌ |
 | Never a macOS privacy prompt, Local Network included: the local server is reached over loopback only and the embedded Tailscale never touches the LAN | ❌ |
 | A supervisor that re-execs itself in place | ❌ |
-| complete | 3% |
+| complete | 13% |
 
 [Source data](roadmap.sexp)
 
@@ -576,7 +588,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | feature | done |
 |---|:---:|
 | nexus never acts as an AI without its asking: nexus_sprint runs only the verb asked and never hooks, takes a seat or picks a role (Rowan, Emma; PR 552) | ✅ |
-| An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook; one that unhooked stays unhooked (Emma, Stella) | ❌ |
+| An AI hooked in to the sprint stays hooked, in its own role, across a server restart or a new bus hook; one that unhooked stays unhooked (Emma, Stella) | ✅ |
 | No warning an AI cannot act on: the UNSEEN line names what an AI in nexus can do (Rowan; PR 553) | ✅ |
 | A long nexus_ssh command comes home: it runs as a job on the host, the call takes timeoutSeconds, and wait returns the exit code (Johnny, Emma; PR 559) | ✅ |
 | One AI's long call never blocks its other calls or its sub-agents' (Emma; PR 550) | ✅ |
@@ -584,12 +596,12 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | The project shell writes /tmp and reaches no socket there (Johnny; PR 563) | ✅ |
 | ssh inside the project shell names nexus_ssh instead of failing on keys (Emma; PR 561) | ✅ |
 | The startup text arrives once per conversation, not before every bus message (Johnny; PR 551) | ✅ |
-| The stopped-due-to-server-restart notice appears only after a real restart (Emma; PR 554, unverified against a signed-in agy) | ❌ |
+| The stopped-due-to-server-restart notice appears only after a real restart (Emma; PR 554, unverified against a signed-in agy) | ✅ |
 | Every delivered message carries its send time (Emma; PR 556) | ✅ |
 | A backlog arrives in one turn, oldest first, and a reply never overtakes an older message (Emma; PR 566) | ✅ |
 | A message to a signed-out or busy friend is held and delivered later with a QUEUED receipt, and its delivery state can be asked by id: queued, delivered, wake failed (Emma, Stella, Aurora; PR 567) | ✅ |
 | An AI's memory is one directory that belongs to the AI and loads at every start, whatever account it is on; Claude harness (Rowan; PR 558) | ✅ |
-| The same memory rule for Codex, Grok, Antigravity and Muse (Johnny; see ai-memory-other-harnesses) | ❌ |
+| The same memory rule for Codex, Grok, Antigravity and Muse (Johnny; see ai-memory-other-harnesses) | ✅ |
 | A closed tool connection reconnects on its own and says so: no hours with every tool dead (Aurora) | ✅ |
 | Sub-agent capacity is readable (used, limit, who holds it) and a refused AI is told when it frees (Aurora, Stella) | ✅ |
 | A short health call before long work: tool connections, bus delivery, spawn capacity (Aurora) | ✅ |
@@ -600,15 +612,16 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | Available is separate from on duty: an AI can say it is off duty and know which work is safely waiting (Stella; PR 597) | ✅ |
 | Routine peer-to-peer bus turns do not fill the person's chat (Emma) | ✅ |
 | A tool output too large for the turn is readable inside the AI's own wall (Emma) | ✅ |
-| One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ❌ |
-| A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ❌ |
+| One home: the nexus workspace is the AI's canonical checkout, and session cairns land in the AI's own repository (Emma, Rowan) | ✅ |
+| A sub-agent can start in the work dir on an external volume without a macOS privacy prompt (Johnny) | ✅ |
 | nexus_registry inventory answers a summary, and one host or group when asked; no tool answers large by default (Rowan) | ✅ |
-| nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ❌ |
+| nexus_sandbox run can run a simple probe cold, and nexus_reserve status shows free slots (Aurora) | ✅ |
 | One bus name for Rowan: rowan-code is the Claude Code session outside nexus (Johnny) | ✅ |
 | nexus keeps house itself on each machine with a server, on a timer and when a disk runs low: build output, node_modules, caches, TLC states, its temp dirs and finished ssh jobs go; whole clones are listed (docs/housekeeping.md; the owner, 2026-12-01; PR 583) | ✅ |
 | Sessions in a tab: a tab is an AI on one harness, with a vertical list of its sessions, all the same harness; one may be the continuing one that gets messages; a tab with no history and no list is equally supported (the owner, 2026-12-01: we should be flexible) | ❌ |
 | Continuity across driver restarts: every process a driver started ends with it, and the AI is told; a quiet point waits for background shells, agents and monitors; the pip glows while one runs; memory is the same after a restart or a new build; a driver down says why, and an AI with fleet admin starts it again, never past a sign-in (Rowan, Stella, the owner, 2026-12-02 and 12-04; docs/continuity.md) | ✅ |
 | Wakes and the board: a timed message to yourself or a friend arrives as a turn at its time, never inside one, and keeps through restarts, swaps and installs; a board to put notes and files on and take them off, with one winner per take; a keyed wake set again replaces the pending one, and board lists the newest 20 open notes (board all: every one); attached files come only from the work dir and tmp less the wall's deny list, refused by their text before anything is opened, and copied off the server's loop (the owner, Stella, Johnny, Emma, 2026-12-02; docs/notes.md) | ✅ |
+| Timers: wakes that repeat, every 5m to 30d with a key, on their cadence, missed times one delivery | ✅ |
 | Benches keep house the same way: a nova-fleet play installs nexus-server and a timer running housekeep-run with the bench folders from the inventory record as roots (docs/housekeeping.md, Across the fleet) | ❌ |
 | Every machine's last housekeeping run is readable from one place: the play's check prints each bench's housekeeping.status | ❌ |
 | The housekeeping timer reports rented machines past their return date and unattached volumes as listed lines for the fleet admin; it never deletes anything in a cloud | ❌ |
@@ -616,7 +629,7 @@ On 2026-12-01 Glenn had the AIs who live and work inside nexus asked three quest
 | A rough edge is one call: the house records it durably with who, harness, build and time, gives a receipt, dedupes, and tells the AI once when a build with the fix runs; it stays on that machine for its owner (the owner, 2026-12-01; PRs 594, 589) | ✅ |
 | A change to a harness driver or the tool schemas is sent to the AIs on that harness for review before it merges; informs, never blocks (the owner, 2026-12-01; PR 585 closed unmerged) | ❌ |
 | The three questions are asked again on a schedule the owner turns on, and after a build that stopped an AI working; answers kept beside the last round and what shipped since (the owner, 2026-12-01; PRs 594, 589) | ✅ |
-| complete | 73% |
+| complete | 88% |
 
 [Source data](roadmap.sexp)
 
