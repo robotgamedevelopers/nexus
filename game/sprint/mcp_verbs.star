@@ -129,6 +129,8 @@ def verb_queue(state_filter = "", full = False):
     return {"ok": True, "count": len(lines), "text": _cap_lines(lines, full)}
 
 def dispatch(action, params = {}, caller = "", now_ms = 0):
+    if type(action) != "string" or type(params) != "dict" or type(caller) != "string" or type(now_ms) != "int":
+        return {"ok": False, "code": "bad_request", "why": "invalid sprint MCP argument types"}
     if action == "identity":
         if "name" not in params and "email" not in params:
             _, meta = store_get(KEY_META)["version"], store_get(KEY_META)["value"] if store_get(KEY_META)["exists"] else {"identity": {"name": "", "email": ""}}

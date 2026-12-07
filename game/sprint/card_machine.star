@@ -733,23 +733,34 @@ def land_card(card_id, actor = "", is_manual = False, expected_head_sha = "", re
         if not chk["ok"]:
             return chk
 
-    c_rec = store_get(KEY_CARD + card_id)
-    if not c_rec["exists"]:
-        return _fail("unknown_card", "unknown card " + card_id)
-    card = c_rec["value"]
-    if card["state"] not in ["ready_to_land", "landing"]:
-        return _fail("not_ready_to_land", "card " + card_id + " state is " + card["state"])
-    if expected_head_sha and card["head_sha"] != expected_head_sha:
-        return _fail("head_mismatch", "expected head differs from card finished head")
-    if not card["read_ok"] and card["reviews_required"] > 0:
-        return _fail("unreviewed", "cannot land card without required read-ok")
-    if not card["gate_ok"] or not card["paths_ok"] or not is_full_sha(card["head_sha"]):
-        return _fail("gates_or_paths_not_ok", "cannot land without green DONE-WHEN and PATHS check at Head SHA")
+    def _claim_landing():
+        c_rec = store_get(KEY_CARD + card_id)
+        if not c_rec["exists"]:
+            return _fail("unknown_card", "unknown card " + card_id)
+        c0 = dict(c_rec["value"])
+        if c0["state"] != "ready_to_land":
+            return _fail("not_ready_to_land", "card " + card_id + " state is " + c0["state"])
+        if expected_head_sha and c0["head_sha"] != expected_head_sha:
+            return _fail("head_mismatch", "expected head differs from card finished head")
+        if not c0["read_ok"] and c0["reviews_required"] > 0:
+            return _fail("unreviewed", "cannot land card without required read-ok")
+        if not c0["gate_ok"] or not c0["paths_ok"] or not is_full_sha(c0["head_sha"]):
+            return _fail("gates_or_paths_not_ok", "cannot land without green DONE-WHEN and PATHS check at Head SHA")
+        touched = edges_diff_paths(c0["stream"], c0["base_sha"], c0["head_sha"])
+        if not all_paths_in_scope(touched, c0["paths"])["ok"]:
+            return _fail("paths_violation", "PATHS check failed at land")
+        c0["state"] = "landing"
+        return {
+            "ok": True,
+            "expected": {KEY_CARD + card_id: c_rec["version"]},
+            "writes": {KEY_CARD + card_id: c0},
+            "result": c0,
+        }
 
-    # Re-verify PATHS scope before merging cleanly
-    touched = edges_diff_paths(card["stream"], card["base_sha"], card["head_sha"])
-    if not all_paths_in_scope(touched, card["paths"])["ok"]:
-        return _fail("paths_violation", "PATHS check failed at land")
+    claim = _tx_cas(_claim_landing)
+    if not claim["ok"]:
+        return claim
+    card = claim["value"]
 
     mres = edges_fetch_and_merge(card["stream"], card["base_sha"], card["head_sha"])
 
@@ -759,6 +770,8 @@ def land_card(card_id, actor = "", is_manual = False, expected_head_sha = "", re
         if not rec["exists"] or not st_rec["exists"]:
             return _fail("missing_state", "missing card or stream")
         c = dict(rec["value"])
+        if c["state"] != "landing":
+            return _fail("not_landing", "card " + card_id + " no longer in landing state (" + c["state"] + ")")
         st = dict(st_rec["value"])
         expected = {KEY_CARD + card_id: rec["version"], KEY_STREAM + card["stream"]: st_rec["version"]}
         writes = {}
