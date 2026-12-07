@@ -167,8 +167,20 @@ Status EndedWorkTracker::note_session_ended(const std::string& session_id, const
 }
 
 Status EndedWorkTracker::restore_after_restart() {
+    return adopt_across_swap({});
+}
+
+Status EndedWorkTracker::adopt_across_swap(const std::set<std::string>& adopted_live_sessions) {
     const std::int64_t now = clock_.now_seconds();
     for (EndedSessionState& st : sessions_) {
+        if (adopted_live_sessions.count(st.session_id) > 0) {
+            if (!st.live) {
+                st.live = true;
+                Status s = persist(st);
+                if (!s.ok()) return s;
+            }
+            continue;
+        }
         bool changed = false;
         if (st.live) {
             st.live = false;
@@ -513,6 +525,7 @@ Status JobManager::adopt_swap() {
     std::vector<JobRecord> loaded;
     Status s = store_->load(next_id_, loaded);
     if (!s.ok()) return s;
+    std::set<std::string> live_sessions;
     for (JobRecord& rec : loaded) {
         Entry e{rec, LogRing(65536), {}};
         if (e.record.state == JobState::running) {
@@ -538,11 +551,18 @@ Status JobManager::adopt_swap() {
                     (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "exited");
                     record_end_line(e, EndedOutcome::finished_on_own);
                 } else {
+                    if (!e.record.session_id.empty()) {
+                        live_sessions.insert(e.record.session_id);
+                    }
                     (void)audit_.record(AuditKind::job_adopt, e.record.principal, "job-" + std::to_string(e.record.id), "ok");
                 }
             }
         }
         entries_.push_back(std::move(e));
+    }
+    if (ended_work_ != nullptr) {
+        Status es = ended_work_->adopt_across_swap(live_sessions);
+        if (!es.ok()) return es;
     }
     return Status{};
 }

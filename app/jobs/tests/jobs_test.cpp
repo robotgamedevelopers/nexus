@@ -151,8 +151,10 @@ void walled_job_runner_and_swap_adoption() {
     nexus::core::held::Epoch ep1 = 0;
     CHECK_OK(held.begin_app(ep1));
 
+    std::int64_t orig_j1_pid = 0;
     {
         JobManager mgr(held, clock, audit, &job_store, &caps, &wall, &ended);
+        CHECK_OK(ended.start_session("sess-unadopted-crash"));
 
         // Unwalled non-admin job MUST refuse before spawning and emit capability_refused audit.
         JobSpec bad;
@@ -183,7 +185,8 @@ void walled_job_runner_and_swap_adoption() {
         s1.log_file_path = "work/job1.log";
         JobRecord j1;
         CHECK_OK(mgr.submit(s1, j1));
-        CHECK(wall.calls == 2 && j1.state == JobState::running && j1.held_id > 0);
+        CHECK(wall.calls == 2 && j1.state == JobState::running && j1.held_id > 0 && j1.pid > 0);
+        orig_j1_pid = j1.pid;
 
         auto handles1 = mgr.lent_handles(j1.id);
         CHECK(handles1.size() == 3);
@@ -226,12 +229,21 @@ void walled_job_runner_and_swap_adoption() {
     CHECK(ep2 == 2);
 
     {
-        JobManager mgr2(held, clock, audit, &job_store, &caps, &wall, &ended);
+        EndedWorkTracker ended2(clock, audit, &ended_store);
+        CHECK_OK(ended2.load());
+        JobManager mgr2(held, clock, audit, &job_store, &caps, &wall, &ended2);
         CHECK_OK(mgr2.adopt_swap());
         const auto all = mgr2.list();
         CHECK(all.size() == 2);
-        // j1 survived swap intact; j2 was NOT auto-restarted!
-        CHECK(all[0].state == JobState::running && all[1].state == JobState::exited);
+        // j1 survived swap intact with exact same OS child PID; j2 was NOT auto-restarted!
+        CHECK(all[0].state == JobState::running && all[0].pid == orig_j1_pid && all[1].state == JobState::exited);
+        EndedSessionState adopted_st;
+        CHECK(ended2.inspect("sess-echo", adopted_st));
+        CHECK(adopted_st.live && adopted_st.pending_lines.empty());
+        EndedSessionState crashed_st;
+        CHECK(ended2.inspect("sess-unadopted-crash", crashed_st));
+        CHECK(!crashed_st.live && crashed_st.pending_lines.size() == 1 &&
+              crashed_st.pending_lines[0].outcome == EndedOutcome::driver_unknown);
 
         auto handles2 = mgr2.lent_handles(all[0].id);
         CHECK(handles2.size() == 3);
