@@ -147,7 +147,7 @@ def turn_quota(provider, error):
 # Each harness's own words for its account's exhausted usage at the start of a failure's message (never of reply
 # text: turn_quota). Antigravity's account quota reads "Individual quota reached. ..." (agy 1.5.x).
 QUOTA_PHRASES = {
-    "antigravity": r"individual quota reached|out of (?:ai )?credits",
+    "antigravity": r"individual quota reached|out of (?:ai )?credits|your ai credits balance is too low to continue",
     "grok": r"usage limit reached|usage balance exhausted|out of credits",
     "codex": r"usage limit reached|you(?:'ve| have) (?:hit|reached) your usage limit",
     "muse": r"out of credits",
@@ -158,11 +158,14 @@ QUOTA_PHRASES = {
 # Resets in 1h29m53s." (agy 1.5.x, in Glenn's transcript 2026-12-02, once per prompt written into the turn). Codex,
 # Grok and Muse fail the turn with a typed limit (turn_quota). Reply text is the model's to write, so a phrase alone
 # ("Out of credits.") is never a limit: only this notice, whole, with nothing before or after it.
+_ANTIGRAVITY_NOTICES = (
+    "individual quota reached. please upgrade your subscription to increase your limits.",
+    "your ai credits balance is too low to continue.",
+)
 QUOTA_NOTICES = {
-    "antigravity": (r"individual quota reached\. please upgrade your subscription to increase your limits\."
-                    r"(?:\s+resets in\s+(?:\d{1,5}\s*[dhms]\s*){1,4}\.?)?"),
+    "antigravity": (r"(?:" + "|".join(re.escape(text) for text in _ANTIGRAVITY_NOTICES) +
+                    r")(?:\s+resets in\s+(?:\d{1,5}\s*[dhms]\s*){1,4}\.?)?"),
 }
-_ANTIGRAVITY_NOTICE_HEAD = "individual quota reached. please upgrade your subscription to increase your limits."
 _ANTIGRAVITY_NOTICE_TAIL = re.compile(
     r"^(?:\s+(?:r(?:e(?:s(?:e(?:t(?:s(?:\s+(?:i(?:n(?:\s+(?:\d{1,5}\s*[dhms]?\s*){0,4}\.?)?)?)?)?)?)?)?)?)?)?)?\s*$",
     re.I,
@@ -185,12 +188,13 @@ def _may_be_antigravity_notice(said):
     if len(said) - len(unmarked) > 16:
         return False
     low = unmarked.lower()
-    if len(low) <= len(_ANTIGRAVITY_NOTICE_HEAD):
-        return _ANTIGRAVITY_NOTICE_HEAD.startswith(low)
-    if not low.startswith(_ANTIGRAVITY_NOTICE_HEAD):
-        return False
-    tail = unmarked[len(_ANTIGRAVITY_NOTICE_HEAD):]
-    return len(tail) <= 64 and bool(_ANTIGRAVITY_NOTICE_TAIL.fullmatch(tail))
+    for head in _ANTIGRAVITY_NOTICES:
+        if head.startswith(low):
+            return True
+        if low.startswith(head):
+            tail = low[len(head):]
+            return len(tail) <= 64 and bool(_ANTIGRAVITY_NOTICE_TAIL.fullmatch(tail))
+    return False
 
 
 def quota_notice(harness, said, at):
@@ -2042,6 +2046,9 @@ def acp_update(turn):
     held = []
 
     def said(chunk):
+        nonlocal held
+        if turn.harness == "antigravity" and held is None and chunk.lstrip().startswith("⚠"):
+            held = []
         if turn.harness != "antigravity" or held is None:
             turn.delta(chunk)
             return

@@ -106,6 +106,21 @@ class QuotaCases(unittest.TestCase):
             self.assertEqual([e for e in events if e["kind"] == "text"], [], events)
             self.assertEqual(events[-1]["outcome"], "error", events)
 
+        # The balance notice can arrive after real work in the same ACP step.
+        for chunks in (["⚠ Your AI credits balance is too low to continue."],
+                       ["Work finished.", "⚠ ", "Your AI credits balance ", "is too low to continue."]):
+            split_limit["events"] = [
+                {"method": "session/update", "params": {"sessionId": SESSION, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}}}}
+                for chunk in chunks
+            ]
+            with self.driver("antigravity") as (p, home):
+                (home / "prompt-errors.json").write_text(json.dumps(split_limit))
+                events = self.reply(p, 1)
+                self.assertEqual([e["code"] for e in events if e["kind"] == "error"], ["usage-limit"])
+                self.assertEqual("".join(e["delta"] for e in events if e["kind"] == "text"),
+                                 "Work finished." if len(chunks) > 1 else "")
+
         normal_warning = {
             "events": [
                 {"method": "session/update", "params": {"sessionId": SESSION, "update": {
