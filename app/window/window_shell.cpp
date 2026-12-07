@@ -1,0 +1,589 @@
+#include "window_shell.h"
+
+#include <cmath>
+
+#include <algorithm>
+#include <utility>
+
+namespace nexus::app::window {
+
+namespace {
+inline constexpr std::uint32_t kHandoverMagic = 0x3148574Eu;  // "NWH1"
+}  // namespace
+
+store::Bytes encode_window_handover(const WindowHandoverState& st) {
+    store::Writer w;
+    w.u32(kHandoverMagic);
+    w.u16(1);
+    w.u8(st.lock_enabled ? 1 : 0);
+    w.u8(st.locked ? 1 : 0);
+    w.u64(st.active_tab_id);
+    w.u8(st.phone_in_tab ? 1 : 0);
+    w.u8(static_cast<std::uint8_t>(st.voice_phase));
+    w.str(st.find_query);
+
+    auto write_tab = [&](const TabState& t) {
+        w.u64(t.tab_id);
+        w.u64(t.session_id);
+        w.u8(static_cast<std::uint8_t>(t.group));
+        w.str(t.title);
+        w.u32(t.working_agents);
+        w.u32(t.unread_count);
+        w.u8(t.closable ? 1 : 0);
+        w.u32(static_cast<std::uint32_t>(std::max(0, static_cast<int>(std::lround(t.scroll_y * 100.0f)))));
+        w.str(t.draft_text);
+        w.u64(t.selection_start);
+        w.u64(t.selection_end);
+        w.u8(t.ai_opened_secondary ? 1 : 0);
+        w.u8(t.auto_close_on_turn_end ? 1 : 0);
+        w.str(t.brief);
+    };
+
+    w.u32(static_cast<std::uint32_t>(st.tabs.size()));
+    for (const TabState& t : st.tabs) write_tab(t);
+
+    w.u32(static_cast<std::uint32_t>(st.closed_tabs.size()));
+    for (const TabState& t : st.closed_tabs) write_tab(t);
+
+    w.u32(static_cast<std::uint32_t>(st.session_drafts.size()));
+    for (const auto& kv : st.session_drafts) {
+        w.u64(kv.first);
+        w.str(kv.second.text);
+        w.u64(kv.second.caret);
+        w.u32(static_cast<std::uint32_t>(kv.second.quoted_images.size()));
+        for (const QuotedImageRef& img : kv.second.quoted_images) {
+            w.str(img.path);
+            w.str(img.blob_id);
+            w.str(img.alt);
+            w.u8(static_cast<std::uint8_t>(img.header.format));
+            w.u32(img.header.width_px);
+            w.u32(img.header.height_px);
+            w.bytes(store::ByteSpan(img.original_bytes));
+        }
+    }
+
+    w.u32(static_cast<std::uint32_t>(st.session_selections.size()));
+    for (const auto& kv : st.session_selections) {
+        w.u64(kv.first);
+        w.u8(kv.second.active ? 1 : 0);
+        w.u64(kv.second.start_block);
+        w.u64(kv.second.start_char);
+        w.u64(kv.second.end_block);
+        w.u64(kv.second.end_char);
+    }
+
+    const std::uint32_t crc = store::crc32c(store::ByteSpan(w.out()));
+    w.u32(crc);
+    return w.take();
+}
+
+Status decode_window_handover(store::ByteSpan data, WindowHandoverState& out) {
+    if (data.size() < 8) return Status::refused("window handover too short");
+    const std::size_t payload_len = data.size() - 4;
+    const std::uint32_t expected_crc = store::get_u32(data.data() + payload_len);
+    const std::uint32_t actual_crc = store::crc32c(data.subspan(0, payload_len));
+    if (expected_crc != actual_crc) return Status::failed("window handover CRC32C mismatch");
+
+    store::Reader r(data.subspan(0, payload_len));
+    if (r.u32() != kHandoverMagic) return Status::refused("window handover bad magic");
+    if (r.u16() != 1) return Status::refused("window handover unsupported version");
+
+    WindowHandoverState st;
+    st.lock_enabled = r.u8() != 0;
+    st.locked = r.u8() != 0;
+    st.active_tab_id = r.u64();
+    st.phone_in_tab = r.u8() != 0;
+    const std::uint8_t vp = r.u8();
+    st.voice_phase = vp <= static_cast<std::uint8_t>(VoiceBarPhase::Trouble)
+                         ? static_cast<VoiceBarPhase>(vp)
+                         : VoiceBarPhase::Hidden;
+    st.find_query = r.str();
+
+    auto read_tab = [&](TabState& t) -> bool {
+        t.tab_id = r.u64();
+        t.session_id = r.u64();
+        const std::uint8_t g = r.u8();
+        if (g > static_cast<std::uint8_t>(TabGroup::Terminal)) return false;
+        t.group = static_cast<TabGroup>(g);
+        t.title = r.str();
+        t.working_agents = r.u32();
+        t.unread_count = r.u32();
+        t.closable = r.u8() != 0;
+        t.scroll_y = static_cast<float>(r.u32()) / 100.0f;
+        t.draft_text = r.str();
+        t.selection_start = static_cast<std::size_t>(r.u64());
+        t.selection_end = static_cast<std::size_t>(r.u64());
+        t.ai_opened_secondary = r.u8() != 0;
+        t.auto_close_on_turn_end = r.u8() != 0;
+        t.brief = r.str();
+        return r.ok();
+    };
+
+    const std::uint32_t tab_cnt = r.u32();
+    if (!r.ok() || tab_cnt > 1024) return Status::refused("window handover invalid tab count");
+    st.tabs.reserve(tab_cnt);
+    for (std::uint32_t i = 0; i < tab_cnt; ++i) {
+        TabState t;
+        if (!read_tab(t)) return Status::refused("window handover corrupt tab entry");
+        st.tabs.push_back(std::move(t));
+    }
+
+    const std::uint32_t closed_cnt = r.u32();
+    if (!r.ok() || closed_cnt > 1024) return Status::refused("window handover invalid closed count");
+    st.closed_tabs.reserve(closed_cnt);
+    for (std::uint32_t i = 0; i < closed_cnt; ++i) {
+        TabState t;
+        if (!read_tab(t)) return Status::refused("window handover corrupt closed entry");
+        st.closed_tabs.push_back(std::move(t));
+    }
+
+    const std::uint32_t draft_cnt = r.u32();
+    if (!r.ok() || draft_cnt > 4096) return Status::refused("window handover invalid draft count");
+    for (std::uint32_t i = 0; i < draft_cnt; ++i) {
+        const std::uint64_t sid = r.u64();
+        DraftState d;
+        d.text = r.str();
+        d.caret = static_cast<std::size_t>(r.u64());
+        const std::uint32_t qcnt = r.u32();
+        if (!r.ok() || qcnt > 128) return Status::refused("window handover invalid quote count");
+        for (std::uint32_t q = 0; q < qcnt; ++q) {
+            QuotedImageRef img;
+            img.path = r.str();
+            img.blob_id = r.str();
+            img.alt = r.str();
+            const std::uint8_t fmt = r.u8();
+            img.header.format = fmt <= static_cast<std::uint8_t>(ImageFormat::Webp)
+                                    ? static_cast<ImageFormat>(fmt)
+                                    : ImageFormat::Unknown;
+            img.header.width_px = r.u32();
+            img.header.height_px = r.u32();
+            img.original_bytes = r.bytes();
+            d.quoted_images.push_back(std::move(img));
+        }
+        st.session_drafts[sid] = std::move(d);
+    }
+
+    const std::uint32_t sel_cnt = r.u32();
+    if (!r.ok() || sel_cnt > 4096) return Status::refused("window handover invalid selection count");
+    for (std::uint32_t i = 0; i < sel_cnt; ++i) {
+        const std::uint64_t sid = r.u64();
+        TranscriptSelection sel;
+        sel.active = r.u8() != 0;
+        sel.start_block = static_cast<std::size_t>(r.u64());
+        sel.start_char = static_cast<std::size_t>(r.u64());
+        sel.end_block = static_cast<std::size_t>(r.u64());
+        sel.end_char = static_cast<std::size_t>(r.u64());
+        st.session_selections[sid] = sel;
+    }
+
+    if (!r.ok() || !r.done()) return Status::refused("window handover trailing or truncated bytes");
+    out = std::move(st);
+    return Status::ok();
+}
+
+WindowShell::WindowShell(ChromeConfig chrome,
+                         PlatformAuthKind auth_kind,
+                         double lock_idle_sec,
+                         bool lock_enabled)
+    : chrome_(std::move(chrome)),
+      lock_(lock_idle_sec, lock_enabled),
+      auth_(make_platform_authenticator(auth_kind)) {}
+
+void WindowShell::set_authenticator(std::unique_ptr<LockAuthenticator> auth) {
+    if (auth) auth_ = std::move(auth);
+}
+
+void WindowShell::set_viewport(FormFactor ff, float width_pt, float height_pt, SafeInsets safe, bool phone_in_tab) {
+    form_factor_ = ff;
+    viewport_w_ = width_pt;
+    viewport_h_ = height_pt;
+    safe_ = safe;
+    phone_in_tab_ = phone_in_tab;
+    const ResponsiveMetrics metrics = responsive_metrics();
+    for (auto& kv : cursors_) {
+        kv.second.set_row_width(metrics.panel_width, metrics.zoom_k);
+    }
+}
+
+void WindowShell::set_voice_bar_phase(VoiceBarPhase phase) noexcept { voice_phase_ = phase; }
+
+Status WindowShell::apply_chrome_config(const ChromeConfig& cfg) {
+    Status s = tabs_.validate_config(cfg);
+    if (!s.is_ok()) return s;
+    chrome_ = cfg;
+    return Status::ok();
+}
+
+Status WindowShell::open_tab(TabState tab) {
+    const std::uint64_t tid = tab.tab_id;
+    const std::uint64_t sid = tab.session_id;
+    const TabGroup grp = tab.group;
+    Status s = tabs_.add_tab(std::move(tab));
+    if (!s.is_ok()) return s;
+    if (grp == TabGroup::Terminal) {
+        (void)terminal_for_tab(tid, sid);
+    } else if (grp == TabGroup::Ai && sid != 0) {
+        (void)cursor_for_session(sid);
+    }
+    return Status::ok();
+}
+
+Status WindowShell::open_ai_named_session(std::uint64_t tab_id,
+                                          std::uint64_t session_id,
+                                          std::string name,
+                                          std::string brief) {
+    Status s = tabs_.open_ai_named_session(tab_id, session_id, std::move(name), std::move(brief));
+    if (!s.is_ok()) return s;
+    (void)cursor_for_session(session_id);
+    return Status::ok();
+}
+
+void WindowShell::on_ai_turn_finished(std::uint64_t session_id) {
+    if (session_id == 0) return;
+    auto it = cursors_.find(session_id);
+    if (it != cursors_.end()) {
+        it->second.apply_sync_cursor(sync::CursorState::None, 0, true);
+    }
+    for (const TabState& t : tabs_.tabs()) {
+        if (t.session_id == session_id) {
+            (void)tabs_.set_tab_activity(t.tab_id, 0u, t.unread_count);
+        }
+    }
+}
+
+void WindowShell::set_secret_save_handler(SecretDialogController::SaveSecretFn fn) {
+    secret_save_fn_ = std::move(fn);
+}
+
+void WindowShell::refresh_secret_overlay() {
+    if (!secrets_.is_open()) {
+        secret_modal_id_ = kInvalidNode;
+        secret_pill_id_ = kInvalidNode;
+        overlay_tree_.clear();
+        return;
+    }
+    overlay_tree_ = live_tree_;
+    if (overlay_tree_.root() == kInvalidNode) {
+        WidgetNode root_node;
+        root_node.kind = WidgetKind::Column;
+        (void)overlay_tree_.add_node(std::move(root_node));
+    }
+    secrets_.append_to_tree(overlay_tree_, overlay_tree_.root(), &secret_modal_id_, &secret_pill_id_);
+    renderer_.set_active_modal_id(secret_modal_id_);
+    if (secret_pill_id_ != kInvalidNode) {
+        renderer_.set_focused_widget_id(secret_pill_id_);
+    }
+}
+
+void WindowShell::restore_composer_focus() {
+    secret_modal_id_ = kInvalidNode;
+    secret_pill_id_ = kInvalidNode;
+    overlay_tree_.clear();
+    renderer_.set_active_modal_id(kInvalidNode);
+    if (renderer_.prompt_widget_id() != kInvalidNode) {
+        renderer_.set_focused_widget_id(renderer_.prompt_widget_id());
+        return;
+    }
+    for (const WidgetNode& n : live_tree_.nodes()) {
+        if (n.kind == WidgetKind::Composer && n.visible && n.enabled) {
+            renderer_.set_focused_widget_id(n.id);
+            return;
+        }
+    }
+    if (pre_secret_focus_id_ != kInvalidNode) {
+        renderer_.set_focused_widget_id(pre_secret_focus_id_);
+    }
+}
+
+Status WindowShell::open_secret_prompt(std::uint64_t tab_id,
+                                       std::string ai_name,
+                                       std::string account,
+                                       std::string key_name) {
+    if (tabs_.find_tab(tab_id) == nullptr) {
+        return Status::not_found("unknown tab_id for secret prompt");
+    }
+    if (!secrets_.is_open()) {
+        pre_secret_focus_id_ = renderer_.focused_widget_id();
+    }
+    Status s = secrets_.open_user_prompt(tab_id, std::move(ai_name), std::move(account), std::move(key_name));
+    if (!s.is_ok()) return s;
+    refresh_secret_overlay();
+    return Status::ok();
+}
+
+Status WindowShell::open_ai_vault_prompt(std::uint64_t tab_id,
+                                         std::string ai_name,
+                                         std::string account,
+                                         std::string key_name,
+                                         std::string request_id) {
+    const TabState* tab = tabs_.find_tab(tab_id);
+    if (tab == nullptr) return Status::not_found("unknown tab_id for AI vault prompt");
+    if (tab->group != TabGroup::Ai) return Status::refused("AI vault prompt requires an AI tab");
+    if (!secrets_.is_open()) {
+        pre_secret_focus_id_ = renderer_.focused_widget_id();
+    }
+    Status s = secrets_.open_ai_vault_prompt(
+        tab_id, std::move(ai_name), std::move(account), std::move(key_name), std::move(request_id));
+    if (!s.is_ok()) return s;
+    refresh_secret_overlay();
+    return Status::ok();
+}
+
+Status WindowShell::paste_into_secret_dialog(std::string_view text) {
+    Status s = secrets_.paste(text);
+    if (!s.is_ok()) return s;
+    refresh_secret_overlay();
+    return Status::ok();
+}
+
+SecretPromptOutcome WindowShell::submit_secret_dialog(const SecretDialogController::SaveSecretFn& save_fn) {
+    const auto& fn = save_fn ? save_fn : secret_save_fn_;
+    const SecretPromptOutcome out = secrets_.press_enter(fn);
+    if (out == SecretPromptOutcome::Stored) {
+        restore_composer_focus();
+    } else if (secrets_.is_open()) {
+        refresh_secret_overlay();
+    }
+    return out;
+}
+
+SecretResultNotice WindowShell::cancel_secret_dialog(bool refused) {
+    SecretResultNotice notice = secrets_.cancel(refused);
+    restore_composer_focus();
+    return notice;
+}
+
+Status WindowShell::select_tab(std::uint64_t tab_id, double now_sec) {
+    Status s = tabs_.select_tab(tab_id);
+    if (!s.is_ok()) return s;
+    (void)audio_.play(CueSlot::Tab, lock_.draws_content(), now_sec);
+    return Status::ok();
+}
+
+Status WindowShell::close_tab(std::uint64_t tab_id, double now_sec) {
+    Status s = tabs_.close_tab(tab_id);
+    if (!s.is_ok()) return s;
+    (void)audio_.play(CueSlot::Close, lock_.draws_content(), now_sec);
+    return Status::ok();
+}
+
+Status WindowShell::undo_close_tab(double now_sec, std::uint64_t* out_id) {
+    Status s = tabs_.undo_close_tab(out_id);
+    if (!s.is_ok()) return s;
+    (void)audio_.play(CueSlot::Open, lock_.draws_content(), now_sec);
+    return Status::ok();
+}
+
+void WindowShell::sync_from_engine(sync::WindowSync& win,
+                                   sync::LinkPhase link_phase,
+                                   std::uint64_t heard_ms_ago,
+                                   double dt_sec,
+                                   const AnimationPolicy& anim) {
+    const ResponsiveMetrics metrics = responsive_metrics();
+    for (const TabState& t : tabs_.tabs()) {
+        if (t.group == TabGroup::Ai && t.session_id != 0) {
+            KnightRiderBar& bar = cursor_for_session(t.session_id);
+            bar.set_row_width(metrics.panel_width, metrics.zoom_k);
+            bar.apply_window_sync(win, t.session_id, link_phase, heard_ms_ago);
+            bar.tick(dt_sec, anim);
+            (void)tabs_.set_tab_activity(t.tab_id,
+                                         bar.state().look == sync::CursorLook::Pulse ? bar.state().requested_agents : 0u,
+                                         t.unread_count);
+            if (auto m = sync::read_replicated_session_meter(win, t.session_id)) {
+                meters_[t.session_id] = std::move(*m);
+            }
+        }
+    }
+    images_.sync_with_window(win, ++frame_counter_);
+}
+
+std::uint64_t WindowShell::request_unlock(double now_sec) {
+    const std::uint64_t att = lock_.prompt();
+    if (att == 0 || !auth_) return 0;
+    auth_->request(att, [this, now_sec](std::uint64_t resp_att, LockAnswer ans, std::string detail) {
+        lock_.answer(resp_att, ans, now_sec, std::move(detail));
+    });
+    return att;
+}
+
+void WindowShell::relock(LockReason why) {
+    if (auth_) auth_->cancel();
+    lock_.relock(why);
+}
+
+void WindowShell::tick_lock(double now_sec) { lock_.tick(now_sec); }
+
+bool WindowShell::record_user_input(double now_sec) { return lock_.input(now_sec); }
+
+Status WindowShell::game_attempt_lock_override(const std::string& action) {
+    return lock_.reject_game_lock_action("game_starlark", action);
+}
+
+void WindowShell::set_panel_tree(std::uint32_t, WidgetTree tree) {
+    live_tree_ = std::move(tree);
+    if (secrets_.is_open()) {
+        refresh_secret_overlay();
+    }
+}
+
+void WindowShell::set_panel_starlark_error(std::uint32_t panel_id,
+                                           std::string panel_name,
+                                           std::string summary,
+                                           std::string detail) {
+    for (DiagnosticBannerState& d : diagnostics_) {
+        if (d.panel_widget_id == panel_id) {
+            d.active = true;
+            d.panel_name = std::move(panel_name);
+            d.summary = std::move(summary);
+            d.error_detail = std::move(detail);
+            d.last_good_kept = true;
+            return;
+        }
+    }
+    diagnostics_.push_back(DiagnosticBannerState{
+        true, panel_id, std::move(panel_name), std::move(summary), std::move(detail), true});
+}
+
+void WindowShell::clear_panel_starlark_error(std::uint32_t panel_id) {
+    for (DiagnosticBannerState& d : diagnostics_) {
+        if (d.panel_widget_id == panel_id) d.active = false;
+    }
+}
+
+ResponsiveMetrics WindowShell::responsive_metrics() const noexcept {
+    return compute_responsive_metrics(chrome_, form_factor_, viewport_w_, viewport_h_, safe_, phone_in_tab_,
+                                      voice_phase_ != VoiceBarPhase::Hidden);
+}
+
+RenderedFrame WindowShell::render_active_frame(std::uint64_t anim_step) {
+    const ResponsiveMetrics m = responsive_metrics();
+    const WidgetTree& active_tree = secrets_.is_open() ? overlay_tree_ : live_tree_;
+    return renderer_.render_frame(active_tree, diagnostics_.data(), diagnostics_.size(), lock_, m, anim_step);
+}
+
+UiAction WindowShell::click(float px, float py, double now_sec) {
+    if (!lock_.draws_content()) {
+        (void)request_unlock(now_sec);
+        return UiAction{UiActionKind::PromptUnlock, kInvalidNode, "prompt_unlock", 0};
+    }
+    (void)lock_.input(now_sec);
+    UiAction act = renderer_.handle_pointer_click(px, py, lock_);
+    if (act.kind == UiActionKind::SendDiagnosticToAi && act.diag_index < diagnostics_.size()) {
+        const DiagnosticBannerState& d = diagnostics_[act.diag_index];
+        ai_diagnostics_.push_back("Panel '" + d.panel_name + "' Starlark error: " + d.summary + "\n" + d.error_detail);
+        (void)audio_.play(CueSlot::Send, lock_.draws_content(), now_sec);
+    }
+    return act;
+}
+
+UiAction WindowShell::key_press(const KeyEvent& ev, double now_sec) {
+    if (!lock_.draws_content()) {
+        if (ev.key == KeyCode::Enter || ev.key == KeyCode::Space) {
+            (void)request_unlock(now_sec);
+        }
+        return UiAction{UiActionKind::BlockedWhileLocked, kInvalidNode, {}, 0};
+    }
+    (void)lock_.input(now_sec);
+    if (secrets_.is_open()) {
+        if (ev.key == KeyCode::Enter) {
+            const SecretPromptOutcome res = submit_secret_dialog();
+            return UiAction{res == SecretPromptOutcome::Stored ? UiActionKind::ActivateWidget : UiActionKind::None,
+                            renderer_.focused_widget_id(),
+                            res == SecretPromptOutcome::Stored ? std::string_view("ask_pill_stored")
+                                                               : std::string_view("ask_pill_retry"),
+                            0};
+        }
+        if (ev.key == KeyCode::Escape) {
+            (void)cancel_secret_dialog(false);
+            return UiAction{UiActionKind::DismissModal, kInvalidNode, "ask_card_cancelled", 0};
+        }
+        if (ev.key == KeyCode::Backspace) {
+            secrets_.backspace();
+            refresh_secret_overlay();
+            return UiAction{UiActionKind::None, secret_pill_id_, "ask_pill_backspace", 0};
+        }
+    }
+    const ResponsiveMetrics m = responsive_metrics();
+    const WidgetTree& active_tree = secrets_.is_open() ? overlay_tree_ : live_tree_;
+    UiAction act = renderer_.route_key(ev, active_tree, lock_, m);
+    if (act.kind == UiActionKind::ShortcutUndoCloseTab) {
+        (void)undo_close_tab(now_sec);
+    } else if (act.kind == UiActionKind::ShortcutCloseTab && tabs_.active_tab_id() != 0) {
+        (void)close_tab(tabs_.active_tab_id(), now_sec);
+    }
+    return act;
+}
+
+store::Bytes WindowShell::save_handover() const {
+    WindowHandoverState st;
+    st.lock_enabled = lock_.enabled();
+    st.locked = !lock_.draws_content();
+    st.active_tab_id = tabs_.active_tab_id();
+    st.tabs = tabs_.tabs();
+    st.closed_tabs = tabs_.undo_tabs();
+    st.session_drafts = drafts_;
+    st.session_selections = selections_;
+    st.find_query = find_query_;
+    st.phone_in_tab = phone_in_tab_;
+    st.voice_phase = voice_phase_;
+    return encode_window_handover(st);
+}
+
+Status WindowShell::restore_handover(store::ByteSpan data) {
+    WindowHandoverState st;
+    Status s = decode_window_handover(data, st);
+    if (!s.is_ok()) return s;
+    tabs_.replace_all(std::move(st.tabs), st.active_tab_id, std::move(st.closed_tabs));
+    drafts_ = std::move(st.session_drafts);
+    selections_ = std::move(st.session_selections);
+    find_query_ = std::move(st.find_query);
+    phone_in_tab_ = st.phone_in_tab;
+    voice_phase_ = st.voice_phase;
+    if (st.lock_enabled && st.locked) {
+        lock_.relock(LockReason::Launch);
+    }
+    return Status::ok();
+}
+
+KnightRiderBar& WindowShell::cursor_for_session(std::uint64_t session_id) { return cursors_[session_id]; }
+
+TerminalTabView& WindowShell::terminal_for_tab(std::uint64_t tab_id, std::uint64_t held_id) {
+    auto it = terminals_.find(tab_id);
+    if (it == terminals_.end()) {
+        auto [ins, ok] = terminals_.emplace(tab_id, TerminalTabView(held_id));
+        (void)ok;
+        return ins->second;
+    }
+    return it->second;
+}
+
+DraftState& WindowShell::draft_for_session(std::uint64_t session_id) { return drafts_[session_id]; }
+
+TranscriptSelection& WindowShell::selection_for_session(std::uint64_t session_id) { return selections_[session_id]; }
+
+SessionTranscript& WindowShell::transcript_for_session(std::uint64_t session_id) { return transcripts_[session_id]; }
+
+const sync::SessionMeter* WindowShell::meter_for_session(std::uint64_t session_id) const noexcept {
+    auto it = meters_.find(session_id);
+    return it == meters_.end() ? nullptr : &it->second;
+}
+
+std::string WindowShell::format_usage_for_session(std::uint64_t session_id) const {
+    const sync::SessionMeter* m = meter_for_session(session_id);
+    if (m != nullptr) {
+        return format_antigravity_usage(*m);
+    }
+    sync::SessionMeter empty;
+    empty.session_id = session_id;
+    empty.harness = "antigravity";
+    return format_antigravity_usage(empty);
+}
+
+void WindowShell::append_session_command_notice(std::uint64_t session_id,
+                                                std::string notice_text,
+                                                std::string_view harness) {
+    transcript_for_session(session_id).append_command_notice(
+        std::move(notice_text), true, harness, meter_for_session(session_id));
+}
+
+}  // namespace nexus::app::window

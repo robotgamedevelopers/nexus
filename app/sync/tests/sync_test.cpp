@@ -628,6 +628,48 @@ void test_functional_session_cursor_restart_handover_and_sync() {
     std::filesystem::remove_all(dir);
 }
 
+void test_session_meter_replication() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "meter-db", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::SessionCursorEngine engine(*store);
+    CHECK(engine.open().is_ok());
+    CHECK(engine.register_session("emma", 77, true).is_ok());
+
+    sync_ns::SessionMeter meter;
+    meter.session_id = 77;
+    meter.harness = "antigravity";
+    meter.account = "glenn@example.com";
+    meter.model = "gemini-4-carbon";
+    meter.context_used = 42000;
+    meter.context_size = 1000000;
+    meter.input_tokens = 150000;
+    meter.output_tokens = 18500;
+    meter.cached_read_tokens = 92000;
+    meter.cached_write_tokens = 4000;
+    meter.quota_windows.push_back(sync_ns::QuotaWindow{"Cloud Code", 84, 3600});
+    meter.quota_windows.push_back(sync_ns::QuotaWindow{"G1", 62, 1800});
+    CHECK(engine.set_session_meter(meter).is_ok());
+
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.send_hello().is_ok());
+    pump(srv, win);
+
+    auto rep = sync_ns::read_replicated_session_meter(win, 77);
+    CHECK(rep.has_value());
+    CHECK(rep->harness == "antigravity");
+    CHECK(rep->context_used == 42000 && rep->context_size == 1000000);
+    CHECK(rep->input_tokens == 150000 && rep->output_tokens == 18500);
+    CHECK(rep->total_cached_tokens() == 96000);
+    CHECK(rep->quota_windows.size() == 2 && rep->quota_windows[0].label == "Cloud Code");
+    CHECK(rep->quota_windows[1].remaining_percent == 62);
+    srv.stop();
+}
+
 }  // namespace
 
 void test_r243_seal_before_command_and_r245_knight_rider_cap() {
@@ -697,6 +739,7 @@ int main(int argc, char** argv) {
         test_blobs_and_version_mismatch_refusals();
         test_session_cursor_pending_waits();
         test_r243_seal_before_command_and_r245_knight_rider_cap();
+        test_session_meter_replication();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();
