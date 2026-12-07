@@ -1238,6 +1238,38 @@ void testCollaboratorAvailability() {
         CHECK(contains(queuedHumanSend->prompt, "queued follow-up prompt"));
         CHECK(contains(queuedHumanSend->prompt, "Emma offline for credits; zero children running"));
     }
+
+    // 8. Mid-turn progress while sub-agents keep the turn open clears OutOfCredits immediately in both Supervisor and
+    //    Hub, and a single pipe chunk with Text followed by Error(UsageLimit) preserves causal order (`Out` wins).
+    const std::string emmaAccount = img.store->find(emma)->info.account;
+    CHECK(img.drivers->supervisor(emma)->credits().out && img.hub->state().find(emma)->credits.out);
+    sendHuman(emma, "wake with subagents");
+    const std::uint64_t emmaTurn6 = img.drivers->supervisor(emma)->state().openTurn;
+    CHECK(emmaTurn6 != 0);
+    host.find(emmaPid)->out += encode(Text{emmaTurn6, "Quota just reset!"}).line +
+                               encode(ChildAgents{2, {"w1", "w2"}}).line;
+    serveAll();
+    CHECK(img.drivers->supervisor(emma)->state().openTurn == emmaTurn6);
+    CHECK(!img.drivers->supervisor(emma)->credits().out);
+    CHECK(!img.hub->state().find(emma)->credits.out);
+    CHECK(img.hub->creditChecks().known(emmaAccount).verdict == sync::CreditVerdict::Available);
+
+    // Finish emmaTurn6 cleanly, then send emmaTurn7 where FIRST Text (setting `answeredOn`) + UsageLimit + Done(Error)
+    // arrive together in one single `serveAll()` pipe read — proving `Drivers::append` preserves causal order (`Out` wins).
+    host.find(emmaPid)->out += encode(ChildAgents{0}).line +
+                               encode(Done{emmaTurn6, Outcome::Ok, std::nullopt, std::nullopt}).line;
+    serveAll();
+    sendHuman(emma, "same-chunk text then limit");
+    const std::uint64_t emmaTurn7 = img.drivers->supervisor(emma)->state().openTurn;
+    CHECK(emmaTurn7 != 0);
+    host.find(emmaPid)->out += encode(Text{emmaTurn7, "First step ok..."}).line +
+                               encode(Error{"Out of credits", "Wait", emmaTurn7, ErrorCode::UsageLimit,
+                                            nowMs / 1000 + 7200}).line +
+                               encode(Done{emmaTurn7, Outcome::Error, std::nullopt, std::nullopt}).line;
+    serveAll();
+    CHECK(img.drivers->supervisor(emma)->credits().out);
+    CHECK(img.hub->state().find(emma)->credits.out);
+    CHECK(img.hub->creditChecks().known(emmaAccount).verdict == sync::CreditVerdict::Out);
 }
 
 int main(int argc, char** argv) {

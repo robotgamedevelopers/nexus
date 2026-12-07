@@ -289,6 +289,19 @@ TimeWith(mode) ==
         /\ UNCHANGED <<credits, open, errored, bubbles, said, sent, account, outOn, blockedOn, flying, due>>
         /\ UNCHANGED modelVars
 
+\* Real turn progress (text, tool use, or sub-agents spawned) proves the account has credits while the turn still runs:
+\* the credits are back, the bubble goes, and a stated wait is over. "stays": the window before it kept the bubble.
+ProgressWith(mode) ==
+    /\ open /\ open' = TRUE /\ ~errored /\ errored' = FALSE
+    /\ IF mode = "stays"
+       THEN /\ credits' = "have" /\ held' = FALSE /\ reset' = "none" /\ given' = "none" /\ outOn' = "none"
+            /\ blockedOn' = "none" /\ waits' = FALSE /\ UNCHANGED bubbles
+       ELSE Cleared
+    /\ Learn(account, "have", "none")
+    /\ watch' = "none" /\ shownOn' = "none"
+    /\ UNCHANGED <<said, sent, account, flying, due>>
+    /\ UNCHANGED modelVars
+
 \* The turn is answered with no error: the credits are back, and the bubble goes, and a stated wait is over. "stays":
 \* the window before it kept the bubble. The account has credits, whatever was known, and the watch is over.
 AnsweredWith(mode) ==
@@ -490,7 +503,7 @@ LiftCreditHold ==
     /\ UNCHANGED modelVars
 
 NextWith(mode) ==
-    Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ AnsweredWith(mode) \/
+    Prompt \/ ServerTurnWith(mode) \/ Arrive \/ (mode # "stuck" /\ Queue) \/ TimeWith(mode) \/ ProgressWith(mode) \/ AnsweredWith(mode) \/
     Error \/ Throttle \/ Stop \/ LimitWith(mode) \/ LiftCreditHold \/ SwitchWith(mode) \/ Usage \/ (\E a \in Accounts : ResultWith(a, mode)) \/ RestartWith(mode) \/
     ModelLimitWith(mode) \/ AutoSwitch \/ SwitchModelWith(mode) \/ StopHeld
 
