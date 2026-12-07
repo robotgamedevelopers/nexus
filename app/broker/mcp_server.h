@@ -1,6 +1,10 @@
 // nexus application, layer A7: native C++17 MCP JSON-RPC 2.0 server, registry, caller binding, redaction, and audit.
 #pragma once
 
+#include <deque>
+#include <map>
+#include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,6 +38,9 @@ struct BrokerConfig {
     SessionManagerHost* session_host = nullptr;
     ClockMsFn clock_ms;
     std::vector<std::string> inherited_env;
+    std::string broker_hmac_key;
+    std::string presented_auth_token;
+    bool enforce_peer_uid = true;
 };
 
 class McpServer {
@@ -56,6 +63,12 @@ public:
     core::platform::Status accept_and_serve_dial(const core::platform::Handle& dial_fd, const CallerContext& caller);
 
 private:
+    struct SessionIdWindow {
+        std::deque<std::string> order;
+        std::set<std::string> seen;
+    };
+
+    bool claim_request_id(const std::string& session_id, const std::string& id_key);
     std::string make_error_response(const JsonValue* id, int code, const std::string& message) const;
     std::string make_tool_response(const JsonValue* id, const std::string& tool_name, const BrokerInfraResult& res,
                                    const CallerContext& caller, std::uint64_t start_ms);
@@ -68,8 +81,10 @@ private:
     MemoryAuditSink default_audit_;
     OwnedWorkLedger ledger_;
     std::vector<ToolSpec> tools_;
+    std::mutex id_mu_;
+    std::map<std::string, SessionIdWindow> seen_ids_by_session_;
 };
 
-std::vector<ToolSpec> build_broker_tool_registry();
+std::vector<ToolSpec> build_broker_tool_registry(bool include_nova_bridge = true);
 
 }  // namespace nexus::app::broker

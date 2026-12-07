@@ -204,3 +204,8 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/store/CMakeLists.txt" AND
     add_test(NAME engine_foundation_bench_quick COMMAND engine_foundation_bench --quick)
     set_tests_properties(engine_foundation_bench_quick PROPERTIES LABELS unit TIMEOUT 60)
 endif()
+
+app_check_test(app_broker_host_refuse_unauth_admin "AUTH REFUSED"
+    $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --admin)
+app_check_test(app_broker_host_refuse_unauth_stdio "AUTH REFUSED"
+    $<TARGET_FILE:nexus_broker_host> --ai emma --owner glenn --session check-unauth --stdio)

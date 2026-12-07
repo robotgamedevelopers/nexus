@@ -15,10 +15,12 @@ using namespace nexus::app::broker;
 class WalkProcessRunner final : public ProcessRunner {
 public:
     bool saw_bad_pq = false;
+    int run_calls = 0;
     std::vector<std::string> last_argv;
     std::string last_keys;
 
     CommandOutput run(const CommandSpec& spec, int, std::string_view) override {
+        ++run_calls;
         last_argv = spec.argv;
         last_keys.clear();
         for (const auto& e : spec.env) {
@@ -102,7 +104,8 @@ public:
 
 std::string rec(const char* op, const CallerContext& c, std::size_t used, std::size_t audited,
                 const char* json_ai = "emma", bool is_exec = false, const char* target_dom = "robot",
-                bool want_mas = false, bool pq = true, bool had_secret = false, bool steal_focus = false) {
+                bool want_mas = false, bool pq = true, bool had_secret = false, bool steal_focus = false,
+                bool is_write = false, bool has_grant = false) {
     const char* dom = (c.access_domain() == AccessDomain::mas_bandwidth) ? "mas" : "robot";
     std::ostringstream o;
     o << "[op |-> \"" << op << "\""
@@ -119,7 +122,9 @@ std::string rec(const char* op, const CallerContext& c, std::size_t used, std::s
       << ", wantMas |-> " << walk::boolean(want_mas)
       << ", pq |-> " << walk::boolean(pq)
       << ", hadSecret |-> " << walk::boolean(had_secret)
-      << ", stealFocus |-> " << walk::boolean(steal_focus) << "]";
+      << ", stealFocus |-> " << walk::boolean(steal_focus)
+      << ", isWrite |-> " << walk::boolean(is_write)
+      << ", hasGrant |-> " << walk::boolean(has_grant) << "]";
     return o.str();
 }
 
@@ -138,6 +143,7 @@ int main(int argc, char** argv) {
     dir.broker_agent_socket = "/tmp/nexus-agent.sock";
     dir.github_config_dir = "/tmp/nexus-gh";
     dir.known_secret_names = {"SECRET_WALK"};
+    dir.github_write_repos["emma"].insert("robotgamedevelopers/docs");
     dir.ssh_hosts["vision"] = {"vision", "10.0.0.2", "vision", "", AccessDomain::robotgamedevelopers};
     dir.ssh_hosts["space"] = {"space", "10.0.0.3", "space", "", AccessDomain::mas_bandwidth};
     dir.bsky_accounts["emma"] = {"emma.bsky.social", "https://bsky.social", "BSKY_EMMA"};
@@ -176,13 +182,12 @@ int main(int argc, char** argv) {
     records.push_back(rec("init", caller, 0, 0));
 
     if (args.faulty == "unaudited") {
-        // Faulty trace pretending a call incremented usedCalls without writing AuditSink.
         records.push_back(rec("exec", caller, 1, 0, "emma", false));
     }
 
     int rpc_id = 1;
     while (records.size() <= static_cast<std::size_t>(args.steps) + 2) {
-        const unsigned op = rng.below(7);
+        const unsigned op = rng.below(8);
         if (op == 0) {
             caller.ai_name = rng.below(2) == 0 ? "emma" : "muse";
             caller.owner = rng.below(2) == 0 ? "glenn" : "patrick";
@@ -224,6 +229,9 @@ int main(int argc, char** argv) {
             JsonValue a = JsonValue::make_object();
             a.set("action", JsonValue::make_string(is_exec ? "exec" : "names"));
             if (is_exec) {
+                JsonValue only = JsonValue::make_array();
+                only.array_val.push_back(JsonValue::make_string("SECRET_WALK"));
+                a.set("only", std::move(only));
                 JsonValue cmd = JsonValue::make_array();
                 cmd.array_val.push_back(JsonValue::make_string("/bin/echo"));
                 a.set("command", std::move(cmd));
@@ -309,7 +317,7 @@ int main(int argc, char** argv) {
             if (snaps.size() != used_calls || reply.find("vault-secret-walk") != std::string::npos) return 1;
             records.push_back(rec("vaultset", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false,
                                   "robot", false, true, !caller.is_child));
-        } else {
+        } else if (op == 6) {
             JsonValue req = JsonValue::make_object();
             req.set("jsonrpc", JsonValue::make_string("2.0"));
             req.set("id", JsonValue::make_int(++rpc_id));
@@ -326,6 +334,38 @@ int main(int argc, char** argv) {
             const auto snaps = audit.snapshot();
             if (snaps.size() != used_calls || session_host.saw_focus_steal || session_host.saw_auto_close) return 1;
             records.push_back(rec("session", caller, used_calls, snaps.size()));
+        } else {
+            const bool is_write = rng.below(2) == 1;
+            const bool use_granted_repo = rng.below(2) == 1;
+            const char* repo = use_granted_repo ? "robotgamedevelopers/docs" : "robotgamedevelopers/nexus";
+            const bool has_grant = use_granted_repo && (caller.ai_name == "emma");
+            const int before_run = runner.run_calls;
+            JsonValue req = JsonValue::make_object();
+            req.set("jsonrpc", JsonValue::make_string("2.0"));
+            req.set("id", JsonValue::make_int(++rpc_id));
+            req.set("method", JsonValue::make_string("tools/call"));
+            JsonValue params = JsonValue::make_object();
+            params.set("name", JsonValue::make_string("nexus_github"));
+            JsonValue a = JsonValue::make_object();
+            JsonValue gh_argv = JsonValue::make_array();
+            gh_argv.array_val.push_back(JsonValue::make_string("pr"));
+            gh_argv.array_val.push_back(JsonValue::make_string(is_write ? "merge" : "view"));
+            gh_argv.array_val.push_back(JsonValue::make_string("42"));
+            gh_argv.array_val.push_back(JsonValue::make_string("--repo"));
+            gh_argv.array_val.push_back(JsonValue::make_string(repo));
+            a.set("args", std::move(gh_argv));
+            params.set("arguments", std::move(a));
+            req.set("params", std::move(params));
+            (void)server.handle_json(caller, dump_json(req));
+            ++used_calls;
+            const auto snaps = audit.snapshot();
+            if (snaps.size() != used_calls) return 1;
+            const bool write_allowed = (!caller.is_child) && (caller.is_admin || has_grant);
+            if (is_write && !write_allowed) {
+                if (snaps.back().outcome != "refused" || runner.run_calls != before_run) return 1;
+            }
+            records.push_back(rec("github", caller, used_calls, snaps.size(), caller.ai_name.c_str(), false,
+                                  "robot", false, true, false, false, is_write, has_grant));
         }
     }
 

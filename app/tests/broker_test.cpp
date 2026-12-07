@@ -7,9 +7,15 @@
 #include "tests/check.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <vector>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -181,7 +187,8 @@ void test_json_and_mcp_stringified_args_re_fc59146b() {
     JsonValue list_doc;
     CHECK(parse_json(list_r, list_doc, why));
     const JsonValue* tools = list_doc.find("result")->find("tools");
-    CHECK(tools && tools->is_array() && tools->array_val.size() == 10);
+    CHECK(tools && tools->is_array() && tools->array_val.size() == 22);
+    CHECK(build_broker_tool_registry(false).size() == 10);
 
     // Stringified JSON Arguments rough edge (re-fc59146b) works cleanly!
     const std::string stringified_call =
@@ -680,7 +687,7 @@ void test_adversarial_jsonrpc_framing_and_redaction_torture() {
         R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_version","arguments":"{not json}"}})",
         std::string(R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_version","arguments":{"bad":"a)") +
             std::string("\0", 1) + R"(b"}}})",
-        R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","command":["/bin/echo","ULTRA_RAW_SECRET_999","ghp_abcdef0123456789","Bearer secret_bearer_tok"]}}})",
+        R"({"jsonrpc":"2.0","id":91,"method":"tools/call","params":{"name":"nexus_secrets","arguments":{"action":"exec","only":["ULTRA"],"command":["/bin/echo","ULTRA_RAW_SECRET_999","ghp_abcdef0123456789","Bearer secret_bearer_tok"]}}})",
         R"({"jsonrpc":"2.0","id":2,"method":"\uD800broken","echo":"ULTRA_RAW_SECRET_999"})",
     };
     for (const auto& frame : hostile_frames) {
@@ -710,6 +717,431 @@ void test_adversarial_jsonrpc_framing_and_redaction_torture() {
     CHECK(!st.ok() && st.code == nexus::core::platform::Code::too_long);
 }
 
+
+void test_f7_github_write_gate_and_unknown_tool_fail_closed() {
+    MemoryAuditSink audit;
+    RecordingProcessRunner runner;
+    runner.next_output.exit_code = 0;
+    runner.next_output.stdout_text = "ok\n";
+
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.directory.github_write_repos["emma"].insert("robotgamedevelopers/docs");
+    cfg.audit_sink = &audit;
+    cfg.process_runner = &runner;
+    McpServer srv(std::move(cfg));
+
+    CallerContext non_admin{"emma", "glenn", "robotgamedevelopers", false, "sess-f7-na", false, {}, {}, ""};
+    bool is_err = false;
+    int id = 1;
+
+    // Read command succeeds for non-admin.
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","view","1091","--repo","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 1);
+
+    // Every mutating gh subcommand / HTTP method / GraphQL mutation FAILS CLOSED for ungranted non-admin!
+    const std::vector<std::string> blocked_writes = {
+        R"({"args":["pr","merge","1091","--repo","robotgamedevelopers/nexus"]})",
+        R"({"args":["pr","create","--title","t","--body","b","--repo","robotgamedevelopers/nexus"]})",
+        R"({"args":["issue","close","12","--repo","robotgamedevelopers/nexus"]})",
+        R"({"args":["api","repos/robotgamedevelopers/nexus/pulls/1/merge","-X","PUT"]})",
+        R"({"args":["api","repos/robotgamedevelopers/nexus/issues","-XPOST"]})",
+        R"({"args":["api","repos/robotgamedevelopers/nexus/issues","-f","title=hi"]})",
+        R"({"args":["api","graphql","-f","query=mutation { closeIssue(input:{issueId:\"1\"}) { clientMutationId } }"]})",
+        R"({"args":["pr","create","--title","no-repo"]})",
+    };
+    for (const auto& w : blocked_writes) {
+        const std::string txt = extract_text(call_tool_json(srv, non_admin, id++, "nexus_github", w), is_err);
+        CHECK(is_err && txt.find("SEC-02 REFUSED") != std::string::npos);
+    }
+    CHECK(runner.specs.size() == 1);
+
+    // Explicit repo write rule allows robotgamedevelopers/docs for non-child emma, but NEVER for child subagent!
+    (void)extract_text(call_tool_json(srv, non_admin, id++, "nexus_github",
+                                      R"({"args":["pr","create","--title","ok","--body","b","--repo","robotgamedevelopers/docs"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 2);
+
+    CallerContext admin_child{"emma", "glenn", "robotgamedevelopers", true, "sess-f7-ch", true, {}, {}, ""};
+    (void)extract_text(call_tool_json(srv, admin_child, 1, "nexus_github",
+                                      R"({"args":["pr","merge","1091","--repo","robotgamedevelopers/docs"]})"),
+                       is_err);
+    CHECK(is_err && runner.specs.size() == 2);
+
+    // Non-child admin succeeds on mutating command.
+    CallerContext admin{"emma", "glenn", "robotgamedevelopers", true, "sess-f7-adm", false, {}, {}, ""};
+    (void)extract_text(call_tool_json(srv, admin, 1, "nexus_github",
+                                      R"({"args":["pr","merge","1091","--repo","robotgamedevelopers/nexus"]})"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 3);
+
+    // F12: PolicyEvaluator fails CLOSED on unknown tool names and unconfigured vault management actions.
+    DefaultPolicyEvaluator pol(sample_directory());
+    const PolicyDecision unk = pol.evaluate(PolicyQuery{admin, "nexus_evil_custom_tool", "run", "", true, JsonValue::make_object()});
+    CHECK(!unk.allowed && unk.reason.find("POLICY REFUSED") != std::string::npos);
+
+    (void)extract_text(call_tool_json(srv, admin, 2, "nexus_secrets", R"({"action":"init"})"), is_err);
+    CHECK(is_err);
+}
+
+void test_f8_authenticated_hmac_session_peer_uid_and_id_replay() {
+    const std::string key = "0123456789abcdef0123456789abcdef-server-hmac-secret";
+    CallerContext non_admin{"emma", "glenn", "mas-bandwidth", false, "sess-f8", false, {}, {}, "glenn"};
+    CallerContext escalated = non_admin;
+    escalated.is_admin = true;
+
+    CHECK(mint_broker_session_token("short", non_admin).empty());
+    const std::string valid_tok = mint_broker_session_token(key, non_admin);
+    CHECK(valid_tok.size() == 64);
+    CHECK(verify_broker_session_token(key, non_admin, valid_tok));
+    // Presenting non-admin token with --admin CallerContext MUST fail!
+    CHECK(!verify_broker_session_token(key, escalated, valid_tok));
+
+    BrokerConfig bad_cfg;
+    bad_cfg.directory = sample_directory();
+    bad_cfg.broker_hmac_key = key;
+    bad_cfg.presented_auth_token = valid_tok;
+    McpServer escalated_srv(std::move(bad_cfg));
+    const std::string esc_reply = escalated_srv.handle_json(
+        escalated, R"({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nexus_version","arguments":{}}})");
+    CHECK(esc_reply.find("-32001") != std::string::npos);
+
+    // Valid token succeeds, and JSON-RPC id replay/dup or missing id is rejected!
+    BrokerConfig ok_cfg;
+    ok_cfg.directory = sample_directory();
+    ok_cfg.broker_hmac_key = key;
+    ok_cfg.presented_auth_token = valid_tok;
+    McpServer ok_srv(std::move(ok_cfg));
+
+    const std::string r1 = ok_srv.handle_json(
+        non_admin, R"({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"nexus_version","arguments":{}}})");
+    CHECK(r1.find("result") != std::string::npos);
+
+    const std::string replay = ok_srv.handle_json(
+        non_admin, R"({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"nexus_version","arguments":{}}})");
+    CHECK(replay.find("-32600") != std::string::npos && replay.find("duplicate or replayed") != std::string::npos);
+
+    const std::string null_id = ok_srv.handle_json(
+        non_admin, R"({"jsonrpc":"2.0","id":null,"method":"tools/list"})");
+    CHECK(null_id.find("-32600") != std::string::npos);
+
+#if !defined(_WIN32)
+    // Non-socket fd passed to accept_and_serve_dial is rejected by peer-UID socket verification!
+    char tmpl[] = "/tmp/nexus-f8-nosock-XXXXXX";
+    const int reg_fd = ::mkstemp(tmpl);
+    CHECK(reg_fd >= 0);
+    ::unlink(tmpl);
+    std::string why;
+    CHECK(!verify_socket_peer_same_uid(reg_fd, why));
+    Handle bad_dial(reg_fd);
+    const Status ds = ok_srv.accept_and_serve_dial(bad_dial, non_admin);
+    CHECK(!ds.ok() && ds.what.find("DIAL AUTH REFUSED") != std::string::npos);
+#endif
+}
+
+void test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block() {
+    RecordingProcessRunner runner;
+    runner.next_output.exit_code = 0;
+    runner.next_output.stdout_text = "ok\n";
+
+#if !defined(_WIN32)
+    const std::string base = "/tmp/nexus-f9-ws-" + std::to_string(::getpid());
+    const std::string allowed_sub = base + "/work";
+    const std::string outside_dir = "/tmp/nexus-f9-outside-" + std::to_string(::getpid());
+    const std::string link_escape = base + "/escape_etc";
+    const std::string link_sudo = base + "/sneaky_helper";
+    CHECK_OK(nexus::core::platform::durable_make_directory(base));
+    CHECK_OK(nexus::core::platform::durable_make_directory(allowed_sub));
+    CHECK_OK(nexus::core::platform::durable_make_directory(outside_dir));
+    ::unlink(link_escape.c_str());
+    ::unlink(link_sudo.c_str());
+    CHECK(::symlink("/etc", link_escape.c_str()) == 0);
+    CHECK(::symlink("/usr/bin/sudo", link_sudo.c_str()) == 0);
+#endif
+
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.directory.raw_secrets_for_tests["UNREQUESTED_SECRET"] = "never-inject-this-999";
+#if !defined(_WIN32)
+    cfg.directory.allowed_workspace_roots = {base};
+#endif
+    cfg.process_runner = &runner;
+    cfg.inherited_env = {
+        "PATH=/usr/bin:/bin",
+        "HOME=/tmp",
+        "GH_TOKEN=LEAKED_HOST_GH_TOKEN",
+        "SSH_AUTH_SOCK=/Users/glenn/.ssh/agent.sock",
+        "LD_PRELOAD=/tmp/evil.so",
+        "DYLD_INSERT_LIBRARIES=/tmp/evil.dylib",
+        "AWS_SECRET_ACCESS_KEY=LEAKED_AWS_KEY",
+    };
+    McpServer srv(std::move(cfg));
+    CallerContext admin{"emma", "glenn", "mas-bandwidth", true, "sess-f9", false, {}, {}, ""};
+    bool is_err = false;
+    int id = 1;
+
+    // 1. Missing or empty `only` is refused.
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
+                                      R"({"action":"exec","command":["/bin/echo","x"]})"),
+                       is_err);
+    CHECK(is_err);
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
+                                      R"({"action":"exec","only":[],"command":["/bin/echo","x"]})"),
+                       is_err);
+    CHECK(is_err);
+
+    // 2. Privilege-escalation & broker binaries (including symlinks to sudo) are refused!
+    std::vector<std::string> bad_progs = {"sudo", "/usr/bin/sudo", "/bin/su", "pkexec", "chown", "chmod",
+                                          "launchctl", "nexus_broker_host", "nova-secrets"};
+#if !defined(_WIN32)
+    bad_progs.push_back(link_sudo);
+#endif
+    for (const auto& prog : bad_progs) {
+        (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
+                                          "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"command\":[\"" + prog + "\",\"id\"]}"),
+                           is_err);
+        CHECK(is_err);
+    }
+    CHECK(runner.specs.empty());
+
+#if !defined(_WIN32)
+    // 3. Forbidden / outside / symlink cwds are refused!
+    for (const std::string& bad_cwd : {std::string("/"), std::string("/etc"), outside_dir, link_escape}) {
+        (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
+                                          "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"cwd\":\"" + bad_cwd +
+                                              "\",\"command\":[\"/bin/echo\",\"ok\"]}"),
+                           is_err);
+        CHECK(is_err);
+    }
+    CHECK(runner.specs.empty());
+
+    // 4. Allowed workspace subdirectory succeeds AND scrubs all inherited host env secrets!
+    (void)extract_text(call_tool_json(srv, admin, id++, "nexus_secrets",
+                                      "{\"action\":\"exec\",\"only\":[\"API_KEY_DEMO\"],\"cwd\":\"" + allowed_sub +
+                                          "\",\"command\":[\"/bin/echo\",\"ok\"]}"),
+                       is_err);
+    CHECK(!is_err && runner.specs.size() == 1);
+    bool saw_only_secret = false;
+    for (const std::string& e : runner.specs[0].env) {
+        CHECK(e.find("LEAKED_HOST_GH_TOKEN") == std::string::npos);
+        CHECK(e.find("SSH_AUTH_SOCK") == std::string::npos);
+        CHECK(e.find("LD_PRELOAD") == std::string::npos);
+        CHECK(e.find("DYLD_INSERT_LIBRARIES") == std::string::npos);
+        CHECK(e.find("LEAKED_AWS_KEY") == std::string::npos);
+        CHECK(e.find("UNREQUESTED_SECRET") == std::string::npos);
+        if (e == "API_KEY_DEMO=top-secret-demo-val") saw_only_secret = true;
+    }
+    CHECK(saw_only_secret);
+    CHECK(!runner.specs[0].cwd.empty());
+
+    ::unlink(link_escape.c_str());
+    ::unlink(link_sudo.c_str());
+    ::rmdir(allowed_sub.c_str());
+    ::rmdir(outside_dir.c_str());
+    ::rmdir(base.c_str());
+#endif
+}
+
+class ToctouDowngradeTlsTransport final : public PqTlsTransport {
+public:
+    bool payload_transmitted_on_wire = false;
+    std::vector<std::vector<std::string>> mail_cmds;
+
+    bool check_pq_tls(const std::string&, std::uint16_t, PqTlsSessionInfo& out_tls, std::string&) override {
+        // Preflight claims PQ-TLS is supported...
+        out_tls = {"TLSv1.3", "X25519MLKEM768", "TLS_AES_256_GCM_SHA384", true};
+        return true;
+    }
+
+    HttpResponse http_request(const HttpRequest& req) override {
+        HttpResponse r;
+        // ...but the live connection downgrades to classical X25519!
+        r.tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
+        if (req.on_handshake_verify && !req.on_handshake_verify(r.tls, r.error)) {
+            return r;  // Aborted after TLS handshake BEFORE sending req.headers / req.body!
+        }
+        payload_transmitted_on_wire = true;
+        r.status_code = 200;
+        return r;
+    }
+
+    bool mail_session(const std::string&, const std::string&, std::uint16_t, const std::vector<std::string>& cmds,
+                      PqTlsSessionInfo& out_tls, std::vector<std::string>&, std::string&) override {
+        out_tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
+        mail_cmds.push_back(cmds);
+        payload_transmitted_on_wire = true;
+        return true;
+    }
+
+    bool mail_session_verified(const std::string&, const std::string&, std::uint16_t,
+                               const std::vector<std::string>& cmds, const PqVerifyFn& on_handshake_verify,
+                               PqTlsSessionInfo& out_tls, std::vector<std::string>&, std::string& out_err) override {
+        out_tls = {"TLSv1.3", "X25519", "TLS_AES_256_GCM_SHA384", true};
+        if (on_handshake_verify && !on_handshake_verify(out_tls, out_err)) {
+            return false;  // Aborted BEFORE transmitting IMAP LOGIN / SMTP AUTH PLAIN!
+        }
+        mail_cmds.push_back(cmds);
+        payload_transmitted_on_wire = true;
+        return true;
+    }
+};
+
+void test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing() {
+    ToctouDowngradeTlsTransport toctou;
+    BrokerConfig tcfg;
+    tcfg.directory = sample_directory();
+    tcfg.tls_transport = &toctou;
+    McpServer tsrv(std::move(tcfg));
+
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "sess-f10", false, {}, {}, ""};
+    bool is_err = false;
+    (void)extract_text(call_tool_json(tsrv, emma, 1, "nexus_bsky", R"({"action":"timeline"})"), is_err);
+    CHECK(is_err && !toctou.payload_transmitted_on_wire);
+    (void)extract_text(call_tool_json(tsrv, emma, 2, "nexus_discord", R"({"action":"guilds"})"), is_err);
+    CHECK(is_err && !toctou.payload_transmitted_on_wire);
+    (void)extract_text(call_tool_json(tsrv, emma, 3, "nexus_mail", R"({"action":"list"})"), is_err);
+    CHECK(is_err && !toctou.payload_transmitted_on_wire);
+
+    // IMAP folder quoting & SMTP dot-stuffing / header injection checks against valid PQ transport.
+    MockPqTlsTransport tls;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.directory.raw_secrets_for_tests["MOX_EMMA"] = "pw\"with\\special";
+    cfg.tls_transport = &tls;
+    McpServer srv(std::move(cfg));
+
+    int id = 10;
+    for (const std::string& bad_folder :
+         {std::string(R"(INBOX" A999 DELETE "Sent)"), std::string(R"(INBOX\evil)"), std::string("../etc"), std::string("INBOX*")}) {
+        JsonValue args = JsonValue::make_object();
+        args.set("action", JsonValue::make_string("list"));
+        args.set("folder", JsonValue::make_string(bad_folder));
+        (void)extract_text(call_tool_json(srv, emma, id++, "nexus_mail", dump_json(args)), is_err);
+        CHECK(is_err);
+    }
+    CHECK(tls.mail_cmds.empty());
+
+    // Valid IMAP list properly escapes `"` and `\` in password.
+    (void)extract_text(call_tool_json(srv, emma, id++, "nexus_mail", R"({"action":"list","folder":"Archive/2026"})"), is_err);
+    CHECK(!is_err && tls.mail_cmds.size() == 1);
+    CHECK(tls.mail_cmds[0][0].find(R"("pw\"with\\special")") != std::string::npos);
+
+    // SMTP header CR/LF injection rejected.
+    (void)extract_text(
+        call_tool_json(srv, emma, id++, "nexus_mail",
+                       R"({"action":"send","to":["glenn@mas-bandwidth.com"],"subject":"Hi\r\nBcc: evil@x.com","body":"x"})"),
+        is_err);
+    CHECK(is_err && tls.mail_cmds.size() == 1);
+
+    // SMTP DATA body starting a line with '.' is RFC 5321 dot-stuffed (".." instead of premature "\r\n.\r\n").
+    (void)extract_text(
+        call_tool_json(srv, emma, id++, "nexus_mail",
+                       R"({"action":"send","to":["glenn@mas-bandwidth.com"],"subject":"DotTest","body":"Line1\n.\nMAIL FROM:<evil@x.com>\n.leading"})"),
+        is_err);
+    CHECK(!is_err && tls.mail_cmds.size() == 2);
+    const std::string& mime = tls.mail_cmds.back()[5];
+    CHECK(mime.find("\r\n..\r\nMAIL FROM:<evil@x.com>\r\n..leading") != std::string::npos);
+}
+
+void test_spot5_host_nova_bridge_real_mock_executables() {
+#if !defined(_WIN32)
+    const std::string bin_dir = "/tmp/nexus-spot5-bin-" + std::to_string(::getpid());
+    CHECK_OK(nexus::core::platform::durable_make_directory(bin_dir));
+
+    const std::vector<std::string> binaries = {
+        "nova-sprint", "nova-bus", "nova-cairn", "nova-config", "nova-fleet",
+        "nova-reserve", "nova-secrets", "nova-sandbox", "nova-roadmap", "nova-go-cache-clean",
+    };
+    const std::string script =
+        "#!/bin/sh\n"
+        "printf 'BIN=%s AI=%s LEAK=%s ARGS=%s\\n' \"$(basename \"$0\")\" \"$NOVA_AI\" \"$LEAKED_HOST_SECRET\" \"$*\"\n";
+    for (const auto& b : binaries) {
+        CHECK_OK(nexus::core::platform::durable_replace(bin_dir + "/" + b, script.data(), script.size(), /*executable=*/true));
+    }
+
+    HostProcessRunner real_runner;
+    MemoryAuditSink audit;
+    BrokerConfig cfg;
+    cfg.directory = sample_directory();
+    cfg.directory.nova_bin_dir = bin_dir;
+    cfg.directory.enable_host_nova_bridge = true;
+    cfg.process_runner = &real_runner;
+    cfg.audit_sink = &audit;
+    cfg.inherited_env = {"PATH=/usr/bin:/bin", "HOME=/tmp", "LEAKED_HOST_SECRET=MUST_NEVER_PASS"};
+    McpServer srv(std::move(cfg));
+
+    CallerContext emma{"emma", "glenn", "mas-bandwidth", false, "sess-spot5", false, {}, {}, ""};
+    bool is_err = false;
+    int id = 1;
+
+    // 1. nexus_sprint -> real mock nova-sprint with server-pinned `--as emma` before positional card arg, zero env leak!
+    const std::string sp_out = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"take","args":["c1@2"]})"), is_err);
+    CHECK(!is_err);
+    CHECK(sp_out.find("BIN=nova-sprint AI=emma LEAK= ARGS=take --as emma c1@2") != std::string::npos);
+
+    // Spoofing `--as` or calling daemon `worker` on nexus_sprint MUST fail closed!
+    (void)extract_text(
+        call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"take","args":["--as","rowan","c1@2"]})"), is_err);
+    CHECK(is_err);
+    (void)extract_text(
+        call_tool_json(srv, emma, id++, "nexus_sprint", R"({"action":"worker"})"), is_err);
+    CHECK(is_err);
+
+    // 2. nexus_bus_send & nexus_bus_status -> real mock nova-bus with server-pinned `--as emma`!
+    const std::string bus_send = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_bus_send",
+                       R"({"to":"rowan","subject":"spot5","body":"bridge green"})"),
+        is_err);
+    CHECK(!is_err && bus_send.find("BIN=nova-bus AI=emma LEAK= ARGS=send --as emma --to rowan spot5 bridge green") != std::string::npos);
+
+    const std::string bus_pend = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_bus_status", R"({"action":"pending"})"), is_err);
+    CHECK(!is_err && bus_pend.find("BIN=nova-bus AI=emma LEAK= ARGS=pending --as emma") != std::string::npos);
+
+    // 3. Remaining nova-tools families: cairn, config/registry, fleet, reserve, sandbox, roadmap, go-cache-clean, secrets!
+    const std::string cairn_out = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_cairn", R"({"action":"search","args":["slice2"]})"), is_err);
+    CHECK(!is_err && cairn_out.find("BIN=nova-cairn AI=emma LEAK= ARGS=memory search --as emma slice2") != std::string::npos);
+
+    const std::string reg_out = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_registry", R"({"action":"machine list"})"), is_err);
+    CHECK(!is_err && reg_out.find("BIN=nova-config AI=emma LEAK= ARGS=machine list --as emma") != std::string::npos);
+
+    const std::string fleet_out = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_fleet", R"({"action":"health"})"), is_err);
+    CHECK(!is_err && fleet_out.find("BIN=nova-fleet AI=emma LEAK= ARGS=health --as emma") != std::string::npos);
+
+    const std::string res_out = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_reserve", R"({"action":"set","args":["space","+1h"]})"), is_err);
+    CHECK(!is_err && res_out.find("BIN=nova-reserve AI=emma LEAK= ARGS=set --as emma space +1h") != std::string::npos);
+
+    const std::string sb_out = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_sandbox", R"({"action":"probe"})"), is_err);
+    CHECK(!is_err && sb_out.find("BIN=nova-sandbox AI=emma LEAK= ARGS=probe --as emma") != std::string::npos);
+
+    const std::string rm_out = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_roadmap", R"({"action":"check"})"), is_err);
+    CHECK(!is_err && rm_out.find("BIN=nova-roadmap AI=emma LEAK= ARGS=check --as emma") != std::string::npos);
+
+    const std::string gc_out = extract_text(
+        call_tool_json(srv, emma, id++, "nexus_go_cache_clean", R"({"action":"dry-run"})"), is_err);
+    CHECK(!is_err && gc_out.find("BIN=nova-go-cache-clean AI=emma LEAK= ARGS=--dry-run --as emma") != std::string::npos);
+
+    CallerContext admin_emma = emma;
+    admin_emma.is_admin = true;
+    admin_emma.session_id = "sess-spot5-adm";
+    const std::string sec_out = extract_text(
+        call_tool_json(srv, admin_emma, 1, "nexus_secrets", R"({"action":"seat list"})"), is_err);
+    CHECK(!is_err && sec_out.find("BIN=nova-secrets AI=emma LEAK= ARGS=seat list") != std::string::npos);
+
+    for (const auto& b : binaries) ::unlink((bin_dir + "/" + b).c_str());
+    ::rmdir(bin_dir.c_str());
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -721,5 +1153,10 @@ int main() {
     test_r241_nexus_secrets_live_vault_prompt();
     test_r242_nexus_session_open();
     test_adversarial_jsonrpc_framing_and_redaction_torture();
+    test_f7_github_write_gate_and_unknown_tool_fail_closed();
+    test_f8_authenticated_hmac_session_peer_uid_and_id_replay();
+    test_f9_secrets_exec_env_scrub_cwd_floor_and_privesc_block();
+    test_f10_f11_live_pq_tls_toctou_imap_quoting_and_smtp_dot_stuffing();
+    test_spot5_host_nova_bridge_real_mock_executables();
     return check::finish("app_broker_test");
 }

@@ -53,6 +53,7 @@ app_tlc(app_tlc_runtime_trace_faulty AppRuntimeTrace AppRuntimeTrace.cfg invaria
 app_tlc(app_tlc_broker AppBroker AppBroker.cfg pass)
 app_tlc(app_tlc_broker_spoofcaller AppBroker witnesses/WAppBrokerSpoofCaller.cfg invariant PROPERTY CallerNotSpoofed)
 app_tlc(app_tlc_broker_nonadminexec AppBroker witnesses/WAppBrokerNonAdminExec.cfg invariant PROPERTY AdminOnlySecretsExec)
+app_tlc(app_tlc_broker_unflooredghwrite AppBroker witnesses/WAppBrokerUnflooredGithubWrite.cfg invariant PROPERTY FlooredGithubWrites)
 app_tlc(app_tlc_broker_wrongownerkey AppBroker witnesses/WAppBrokerWrongOwnerKey.cfg invariant PROPERTY OwnerScopedKeys)
 app_tlc(app_tlc_broker_classicaltls AppBroker witnesses/WAppBrokerClassicalTls.cfg invariant PROPERTY PostQuantumOnly)
 app_tlc(app_tlc_broker_unredacted AppBroker witnesses/WAppBrokerUnredactedResult.cfg invariant PROPERTY OutputRedacted)
