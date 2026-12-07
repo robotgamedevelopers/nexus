@@ -250,3 +250,112 @@ class NativeMuseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(rosters[0]["toolset"]["active_tools"])
         self.assertEqual(rosters[-1]["toolset"], {"source": "settings", "mode": "named", "active_tools": []})
         self.assertEqual(rosters[-1]["reminder_roster"]["agents"], [])
+
+    async def test_project_room_pins_subagent_spawn_to_spark_while_parent_stays_wonder(self):
+        seen = []
+
+        def model_row(mid, effort, *, default=False):
+            return {"id": mid, "object": "model", "created": 1, "owned_by": "meta", "metadata": {"muse-code": {
+                "name": mid, "description": mid, "family": "muse", "release_date": "2026-01-01", "is_hidden": False,
+                "roles": ["default"] if default else [], "modalities": {"input": ["text"], "output": ["text"]},
+                "limit": {"context": 200000, "output": 32000}, "cost": {"input": 1.0, "output": 1.0, "cached": 0.1},
+                "options": {"reasoningEffort": effort, "forceReasoning": False, "include": [],
+                            "temperature": None, "top_p": None},
+                "variants": [{"selector": tier, "description": tier, "options": {"reasoningEffort": tier}}
+                             for tier in ("low", "medium", "high")],
+            }}}
+
+        class ScriptedMeta(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                body = json.dumps({"object": "list", "data": [
+                    model_row("muse-wonder-1.0", "high", default=True),
+                    model_row("muse-spark-1.3", "medium"),
+                ]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                idx = len(seen)
+                seen.append((req.get("model"), (req.get("reasoning") or {}).get("effort")))
+                rid = f"r_{idx}"
+                if idx == 0:
+                    args = json.dumps({"command_id": "c1", "role": "probe", "objective": "report model"})
+                    item = {"id": "fc1", "type": "function_call", "status": "completed",
+                            "call_id": "call1", "name": "subagent_spawn", "arguments": args}
+                    events = [
+                        {"type": "response.created", "response": {"id": rid, "object": "response",
+                                                                  "status": "in_progress", "model": req.get("model"), "output": []}},
+                        {"type": "response.output_item.added", "output_index": 0,
+                         "item": {**item, "status": "in_progress", "arguments": ""}},
+                        {"type": "response.function_call_arguments.done", "output_index": 0,
+                         "item_id": "fc1", "arguments": args},
+                        {"type": "response.output_item.done", "output_index": 0, "item": item},
+                        {"type": "response.completed", "response": {"id": rid, "object": "response",
+                                                                    "status": "completed", "model": req.get("model"),
+                                                                    "output": [item],
+                                                                    "usage": {"input_tokens": 5, "output_tokens": 5, "total_tokens": 10}}},
+                    ]
+                else:
+                    msg = {"id": f"m{idx}", "type": "message", "role": "assistant", "status": "completed",
+                           "content": [{"type": "output_text", "text": "ok", "annotations": []}]}
+                    events = [
+                        {"type": "response.created", "response": {"id": rid, "object": "response",
+                                                                  "status": "in_progress", "model": req.get("model"), "output": []}},
+                        {"type": "response.output_item.added", "output_index": 0, "item": msg},
+                        {"type": "response.output_item.done", "output_index": 0, "item": msg},
+                        {"type": "response.completed", "response": {"id": rid, "object": "response",
+                                                                    "status": "completed", "model": req.get("model"),
+                                                                    "output": [msg],
+                                                                    "usage": {"input_tokens": 5, "output_tokens": 5, "total_tokens": 10}}},
+                    ]
+                wire = "".join(f"event: {ev['type']}\ndata: {json.dumps({**ev, 'sequence_number': i})}\n\n"
+                               for i, ev in enumerate(events)).encode() + b"data: [DONE]\n\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(wire)))
+                self.end_headers()
+                self.wfile.write(wire)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ScriptedMeta)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.server_address[1]
+
+        cmd = [*chat_command(BINARY, self.home, self.home / "room", project_socket=self.home / "mcp"),
+               "-c", f'endpoint_transport.base_url="http://127.0.0.1:{port}/v1"']
+        env = {**{k: v for k, v in self.env.items() if "PROXY" not in k.upper()},
+               "META_API_KEY": "fixture-key", "NO_PROXY": "127.0.0.1,localhost"}
+        proc = await asyncio.create_subprocess_exec(*cmd, env=env, cwd=self.home / "room",
+                                                    stdin=-1, stdout=-1, stderr=subprocess.DEVNULL)
+        try:
+            rpc = Rpc(proc)
+            await rpc.call("initialize", {"clientInfo": {"name": "nexus", "version": "1"},
+                                          "capabilities": {"experimentalApi": True, "requestedCapabilities": ["sessionMcp"]}})
+            await rpc.notify("initialized", {})
+            started = await rpc.call("session/start", {"commandId": uuid7(), "workspaceRoot": str(self.home / "room"),
+                                                       "approvalMode": "promptUnmatched", "modelId": "muse-wonder-1.0"})
+            sid = started["session"]["sessionId"]
+            await rpc.call("view/subscribe", {"sessionId": sid, "after": started["viewCursor"]})
+            await rpc.call("turn/start", {"sessionId": sid, "commandId": uuid7(), "displayText": "spawn",
+                                          "input": [{"type": "text", "text": "spawn"}], "reasoningEffort": "high"})
+            completed = 0
+            while completed < 2:
+                method, params = await asyncio.wait_for(rpc.event(), 10)
+                if method == "turn/completed" and params.get("sessionId") == sid:
+                    completed += 1
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+            await proc.communicate()
+
+        self.assertIn(("muse-wonder-1.0", "high"), seen)
+        self.assertIn(("muse-spark-1.3", "medium"), seen)
+        self.assertEqual(seen[0], ("muse-wonder-1.0", "high"))

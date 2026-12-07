@@ -284,16 +284,72 @@ class LaunchSettings(unittest.TestCase):
             default = json.loads((Path(__file__).parent / "fixtures/muse-1.4.25-default-tools.json").read_text())
             left = [t for t in default["tools"] if t not in settings["run.context_slimming.excluded_tool_names"]]
             self.assertEqual(left, [*muse_account.SUBAGENT_TOOLS, "write_todos"])
+            agents_dir = home / "room" / ".agents" / "agents"
+            self.assertEqual((home / "room" / ".agents").lstat().st_mode & 0o777, 0o700)
+            self.assertEqual(agents_dir.lstat().st_mode & 0o777, 0o700)
+            expected = {
+                "general-purpose": ("muse-spark-1.3", "medium"),
+                "spark": ("muse-spark-1.3", "medium"),
+                "wonder": ("muse-wonder-1.0", "high"),
+            }
+            self.assertEqual({p.stem for p in agents_dir.iterdir()}, set(expected))
+            for name, (model, effort) in expected.items():
+                path = agents_dir / f"{name}.md"
+                info = path.lstat()
+                self.assertEqual(info.st_mode & 0o777, 0o600)
+                text = path.read_text(encoding="utf-8")
+                front, body = text.split("---\n")[1], text.split("---\n", 2)[2]
+                self.assertIn(f"name: {name}\n", front)
+                self.assertIn(f"model: {model}\n", front)
+                self.assertIn(f"effort: {effort}\n", front)
+                self.assertNotIn("\ntools:", front)
+                self.assertIn(muse_account.CHILD_TOOLS_NOTE, body)
 
     def test_muse_without_the_served_tools_has_no_tools(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             os.chmod(home, 0o700)
+            muse_account.chat_command("/bin/muse", home, home / "room", project_socket=home / "mcp")
+            agents_dir = home / "room" / ".agents" / "agents"
+            self.assertEqual(len(list(agents_dir.glob("*.md"))), 3)
             command = muse_account.chat_command("/bin/muse", home, home / "room")
             self.assertEqual(command[command.index("--preset") + 1], "empty")
             settings = self.settings(command)
             self.assertEqual(settings["run.toolset"], [])
             self.assertNotIn("run.subagent_delegation_mode", settings)
+            self.assertEqual(list(agents_dir.glob("*.md")), [])
+
+    def test_muse_room_agent_directories_refuse_symlinks_and_open_modes(self):
+        from nexus_rpc.backends import Failure
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "symlink-dot-agents"
+            (home / "room").mkdir(parents=True, mode=0o700)
+            elsewhere = Path(tmp) / "elsewhere"
+            elsewhere.mkdir(mode=0o700)
+            (home / "room" / ".agents").symlink_to(elsewhere)
+            for sock in (home / "mcp", None):
+                with self.assertRaises(Failure):
+                    muse_account.chat_command("/bin/muse", home, home / "room", project_socket=sock)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "symlink-agents-leaf"
+            (home / "room" / ".agents").mkdir(parents=True, mode=0o700)
+            elsewhere = Path(tmp) / "elsewhere"
+            elsewhere.mkdir(mode=0o700)
+            (home / "room" / ".agents" / "agents").symlink_to(elsewhere)
+            for sock in (home / "mcp", None):
+                with self.assertRaises(Failure):
+                    muse_account.chat_command("/bin/muse", home, home / "room", project_socket=sock)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "open-mode"
+            agents = home / "room" / ".agents" / "agents"
+            agents.mkdir(parents=True, mode=0o700)
+            agents.chmod(0o755)
+            for sock in (home / "mcp", None):
+                with self.assertRaises(Failure):
+                    muse_account.chat_command("/bin/muse", home, home / "room", project_socket=sock)
 
     def test_a_muse_sub_agents_served_tool_call_is_allowed_on_the_parents_session(self):
         # Muse 1.4.25 asks for a sub-agent's MCP call on the root session, the child named in subagentOrigin
