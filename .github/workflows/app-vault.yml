@@ -1,0 +1,131 @@
+# Engine Layer A3: Post-Quantum C++ Vault (app/vault/) built standalone on Linux, macOS, and Windows in parallel,
+# with warnings as errors, link/shared-library allow-list enforcement (build_unit_vault_inputs), and source line budget
+# check (build_unit_vault_size). TLA+ models run nightly, never on PRs (#966).
+
+name: app-vault
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-vault-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-gcc
+            compiler: g++
+          - target: linux-clang
+            compiler: clang++
+    name: app-vault (${{ matrix.target }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/vault
+            .github
+      - name: Build app/vault (${{ matrix.target }})
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/app-vault-${{ matrix.target }}"
+          rm -rf "$dir"
+          cmake -S app/vault -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER="${{ matrix.compiler }}" -DNEXUS_VAULT_MODELS=OFF
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          test -f "$dir/libnexus_app_vault.a"
+          test -x "$dir/nexus_vault_probe"
+      - name: Test app/vault (${{ matrix.target }})
+        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-vault-${{ matrix.target }}" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  apple:
+    name: app-vault (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/vault
+            .github
+      - name: Build app/vault (macos universal arm64;x86_64)
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/app-vault-macos"
+          rm -rf "$dir"
+          cmake -S app/vault -B "$dir" -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DNEXUS_VAULT_MODELS=OFF
+          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          test -f "$dir/libnexus_app_vault.a"
+          test -x "$dir/nexus_vault_probe"
+      - name: Test app/vault (macos)
+        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-vault-macos" -j "$(sh .github/job-cores.sh)" --output-on-failure
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [msvc, clang-cl]
+    name: app-vault (windows-${{ matrix.compiler }})
+    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/vault
+            .github
+      - name: Build app/vault (windows-${{ matrix.compiler }})
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:RUNNER_TEMP\app-vault-$env:COMPILER"
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
+          cmake -S app/vault -B $dir -A x64 @toolset -DNEXUS_VAULT_MODELS=OFF
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
+          cmake --build $dir --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          foreach ($made in @('nexus_app_vault.lib', 'nexus_vault_probe.exe')) {
+            if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
+          }
+          "APP_VAULT_BUILD=$dir" >> $env:GITHUB_ENV
+      - name: Test app/vault (windows-${{ matrix.compiler }})
+        run: |
+          & ./.github/ctest.ps1 --test-dir "$env:APP_VAULT_BUILD" -C Release -j 4 --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
+
+  app-vault-everywhere:
+    needs: [linux, apple, windows]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every target built and passed
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.apple.result }} ${{ needs.windows.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then echo "::error::an app-vault build did not pass ($RESULTS)"; exit 1; fi
+          done
+          echo "app-vault-everywhere: every target passed ($RESULTS)"

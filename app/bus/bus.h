@@ -1,0 +1,140 @@
+// Engine Layer A9: Native Durable Bus facade binding StoreBackend (A2), WakeSink (A8),
+// SecretScanner (A3), and Clock into atomic CAS transactions.
+#pragma once
+
+#include "addressing.h"
+#include "presence.h"
+#include "scheduler.h"
+#include "traits.h"
+#include "types.h"
+
+#include <functional>
+#include <map>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace nexus::app::bus {
+
+struct BusOptions {
+    SecretPolicy secret_policy = SecretPolicy::Refuse;
+    bool auto_dispatch = false;
+    bool auto_commit_sink = false;
+};
+
+struct [[nodiscard]] DispatchReport {
+    Status status;
+    std::size_t attempted_messages = 0;
+    std::size_t delivered_messages = 0;
+    std::size_t wake_failed_messages = 0;
+    std::string failure_detail;
+};
+
+struct DispatchScratch {
+    StoredState raw;
+    BusState st;
+    bool cached_valid = false;
+    std::uint64_t cached_version = 0;
+    std::string cached_bytes;
+    std::string combined;
+    WakeDeliveryRequest req;
+};
+
+class BusEngine {
+public:
+    using ReliesOnFn = std::function<bool(const std::string&, const std::string&)>;
+    using OutsideRelayFn = std::function<Status(const std::string& endpoint, const SendRequest& req)>;
+
+    BusEngine(StoreBackend& store, Clock& clock, SecretScanner& scanner, WakeSink& sink, BusOptions opts = {});
+
+    // Server lifecycle & registry (#1016 §0-§2)
+    Status init_home(std::string server_guid, std::string epoch = "0000000000000001");
+    Status set_read_only(bool ro);
+    Status retire_home();
+    Status register_predecessor(std::string old_guid, std::uint64_t next_session_id);
+    Status add_ai(std::string name, std::string default_instance = "local",
+                  std::vector<std::string> outside_endpoints = {});
+    Status add_outside_endpoint(std::string ai_name, std::string endpoint_name);
+    Status remove_ai(std::string name);
+    Status open_session(std::string ai_name, std::uint64_t& session_id_out, std::string slug = {},
+                        std::string instance = "local", bool authoritative_acceptance = false);
+    Status set_session_slug(std::uint64_t session_id, std::string slug);
+    Status mark_session_replied(std::uint64_t session_id);
+    Status archive_session(std::uint64_t session_id);
+    Status load_session(std::uint64_t session_id);
+
+    // Messaging & bridge (#1016 §3, bridge spec, secret scan)
+    SendReceipt send(const SendRequest& req);
+    SendReceipt receive_bridge(const BridgeReceiveRequest& req);
+    std::string delivery_status(std::string_view caller_ai, std::string_view message_id) const;
+    std::string who() const;
+
+    // Duty, availability & FriendNotes (v1.0.35 parity)
+    Status set_duty(std::string_view ai_name, Duty duty, std::string_view until_text = {},
+                    std::string_view note = {}, std::uint64_t caller_session = 0,
+                    std::string* return_summary_out = nullptr);
+    Presence presence(std::string_view ai_name) const;
+    void set_availability(std::string ai_name, RuntimeAvailability avail);
+    void on_driver_state(std::uint64_t session_id, DriverSessionState st);
+    void set_relies_on_fn(ReliesOnFn fn);
+    void set_outside_relay_fn(OutsideRelayFn fn);
+    void update_friends(const std::vector<FriendStatus>& friends,
+                        const std::vector<Undelivered>& landed = {});
+    std::vector<std::string> take_ready_friend_notes(std::string_view ai_name);
+    std::vector<std::string> friends_to_wake(const std::function<bool(const std::string&)>& working) const;
+
+    // Dispatch & A8 vendor turn reconciliation (#1016 §3.5)
+    DispatchReport dispatch_session(std::uint64_t session_id);
+    DispatchReport dispatch_session(std::uint64_t session_id, DispatchScratch& scratch);
+    std::size_t dispatch_all();
+    Status confirm_vendor_turn(std::uint64_t session_id, std::uint64_t attempt_id, std::string vendor_turn_id);
+    Status on_driver_exit(std::uint64_t session_id);
+    Status reconcile_pending(std::uint64_t session_id);
+    Status simulate_restart_recovery();
+
+    // Scheduled wakes & repeating timers (at/in/every/key/cancel)
+    ScheduleReceipt schedule(const ScheduleRequest& req);
+    Status cancel_wake(std::string_view actor_ai, std::string_view wake_id, std::string* summary_out = nullptr);
+    std::string scheduled(std::string_view ai_name, std::uint64_t caller_session = 0) const;
+    std::size_t tick();
+
+    // Shared / Directed / Private Board
+    BoardPostReceipt board_post(const BoardPostRequest& req);
+    std::string board(std::string_view ai_name, bool all = false) const;
+    Status board_read(std::string_view ai_name, std::string_view note_id,
+                      BoardNote& note_out, std::string& formatted_out) const;
+    BoardTakeReceipt board_take(std::string_view ai_name, std::string_view note_id);
+
+    BusState snapshot() const;
+    std::vector<BusMessage> messages_for_session(std::uint64_t session_id) const;
+
+    // Test-only fault injection (for TLA+ trace walk rejection witnesses).
+    void set_fault_for_test(BusFault fault);
+
+private:
+    Status mutate(const std::function<Status(BusState&)>& fn);
+    Status mutate_writable(const std::function<Status(BusState&)>& fn);
+    BusState load_unlocked() const;
+    void refresh_held_locked(BusState& st, std::uint64_t now_ms) const;
+    void release_held_if_ready_locked(BusState& st, std::uint64_t now_ms) const;
+    Status reconcile_state_locked(BusState& st, std::uint64_t session_id, bool driver_exited, std::uint64_t now_ms);
+    void notify_sent_and_bridge_withdraw(BusState& st, std::string_view reserved_lower);
+
+    StoreBackend& store_;
+    Clock& clock_;
+    SecretScanner& scanner_;
+    WakeSink& sink_;
+    BusOptions opts_;
+
+    mutable std::mutex mu_;
+    std::map<std::string, RuntimeAvailability> avail_;
+    std::map<std::uint64_t, DriverSessionState> drivers_;
+    std::set<std::uint64_t> woke_from_off_;
+    FriendNotes friend_notes_;
+    ReliesOnFn relies_on_fn_;
+    OutsideRelayFn outside_relay_fn_;
+    BusFault fault_ = BusFault::None;
+};
+
+} // namespace nexus::app::bus
