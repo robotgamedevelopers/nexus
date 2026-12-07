@@ -90,7 +90,7 @@ Every AI set up the same by construction: fleet benches, one nexus executable, s
 
 ## Post-v2 fleet resources and Sprint v3
 
-First design the fleet resource model, then build it and prove that it controls contention on real hosts. Port Sprint from the v3 branches after that foundation works. The benchmark supplies evidence about model fit. Nexus owns the live allocation decision.
+Nexus fleet management owns the resource inventory, tags, discovery queries, reservations, queues and admission controls for every workload. Build and test these with CI, workers and AI sessions before porting Sprint from the v3 branches. Sprint requests resources through the same fleet API as every other client. The benchmark supplies evidence about model fit. Nexus owns the live allocation decision.
 
 <!-- nova-work:post-v2-fleet:start -->
 <!-- nova-work:post-v2-fleet:end -->
