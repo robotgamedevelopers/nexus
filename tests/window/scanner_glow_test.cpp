@@ -402,6 +402,13 @@ void lampsStayWithinTwoThirdsAndClipWithBadge() {
     CHECK(!nexus::scannerFit(12, 280, cell, gap, 100, 0.0f, 0.0f).above);
     // Mobile full-width person bubbles (personMaxPercent = 100) always step above even a 1-lamp scanner.
     CHECK(nexus::scannerFit(1, 300, cell, gap, twoThirds, 0.0f, 100.0f).above);
+    // Large fleet counts (100 and 1025 = 1024 sub-agents + 1 root turn) clamp gracefully without overflow.
+    const auto hundred = nexus::scannerFit(100, 1200, cell, gap, twoThirds, 36.0f, 50.0f);
+    CHECK(hundred.clipped && hundred.above && hundred.lamps == 63);
+    CHECK(hundred.lamps * cell + (hundred.lamps - 1) * gap + gap + 36.0f <= 800.01f);
+    const auto maxFleet = nexus::scannerFit(1025, 1200, cell, gap, twoThirds, 44.0f, 50.0f);
+    CHECK(maxFleet.clipped && maxFleet.above && maxFleet.lamps == 63);
+    CHECK(maxFleet.lamps * cell + (maxFleet.lamps - 1) * gap + gap + 44.0f <= 800.01f);
     // Never zero lamps: even with zero width, draws one lamp.
     CHECK(nexus::scannerFit(5, 0, cell, gap, twoThirds).lamps == 1);
     CHECK(nexus::scannerFit(5, 0, cell, gap, twoThirds).clipped);

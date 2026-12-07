@@ -1030,6 +1030,53 @@ void conversation_commands() {
         "| Model | Agents |\n|:--|:-:|\n| grok-3 | 1 |\n| grok-4 | 1 |\n| **Total** | ==**2**== |");
     CHECK(hub.setActivity(1, Activity::Idle, 0));
     hub.setChildren(1, 0, {});
+    // Default session model/effort on session 2 (never set with /model or /effort) resolves against the catalog, and
+    // child counts above 64 (and above 1024) never turn overflow children into parent rows.
+    {
+        class MuseCatalogResponder : public RecordingResponder {
+            std::string catalog(const SessionInfo& info) const override {
+                if (info.harness == "muse")
+                    return R"({"order":["muse-wonder-1.0","muse-spark-1.3"],"models":{"muse-wonder-1.0":["minimal","low","medium","high","xhigh","max"],"muse-spark-1.3":["minimal","low","medium","high","xhigh","max"]}})";
+                return R"({"order":["gemini-4-neon","gemini-4-carbon","gemini-4-hydrogen"],"models":{"gemini-4-neon":["low","medium","high","xhigh"],"gemini-4-carbon":["low","medium","high"],"gemini-4-hydrogen":["low","medium","high","xhigh"]},"default_efforts":{"gemini-4-neon":"high","gemini-4-carbon":"high","gemini-4-hydrogen":"high"}})";
+            }
+        } museResp;
+        MemoryStore mStore;
+        SessionInfo museInfo;
+        museInfo.aiName = "ada";
+        museInfo.harness = "muse";
+        CHECK(mStore.commit(1, {infoChange(museInfo)}, "", 0, nullptr));
+        SessionInfo agyInfo;
+        agyInfo.aiName = "bea";
+        agyInfo.harness = "antigravity";
+        agyInfo.model = "gemini";
+        CHECK(mStore.commit(2, {infoChange(agyInfo)}, "", 0, nullptr));
+        Hub mHub(mStore, Limits{}, &museResp);
+
+        // Muse session with empty model/effort + 100 Spark children (> 64).
+        CHECK(mHub.setActivity(1, Activity::Working, 101));
+        mHub.setChildren(1, 100, {}, std::vector<std::string>(100, "muse-spark-1.3"),
+            std::vector<std::string>(100, "medium"));
+        CHECK(mHub.apply(act(ActionKind::Send, 1, "/agents")));
+        CHECK(mStore.find(1)->transcript.back()->text ==
+            "| Model | Agents | medium | high |\n"
+            "|:--|:-:|:-:|:-:|\n"
+            "| muse-spark-1.3 | 100 | 100 |  |\n"
+            "| muse-wonder-1.0 | 1 |  | 1 |\n"
+            "| **Total** | ==**101**== | **100** | **1** |");
+
+        // Antigravity session with family prefix "gemini" + 1050 Hydrogen children (> 1024): 1 parent, 1024 named, 26 overflow.
+        CHECK(mHub.setActivity(2, Activity::Working, 1051));
+        mHub.setChildren(2, 1050, {}, std::vector<std::string>(1024, "gemini-4-hydrogen"),
+            std::vector<std::string>(1024, "high"));
+        CHECK(mHub.apply(act(ActionKind::Send, 2, "/agents")));
+        CHECK(mStore.find(2)->transcript.back()->text ==
+            "| Model | Agents | high | \u2014 |\n"
+            "|:--|:-:|:-:|:-:|\n"
+            "| gemini-4-hydrogen | 1024 | 1024 |  |\n"
+            "| \u2014 | 26 |  | 26 |\n"
+            "| gemini-4-neon | 1 | 1 |  |\n"
+            "| **Total** | ==**1051**== | **1025** | **26** |");
+    }
     // A harness's command that buys usage or turns extra usage on is answered here, never handed to the AI (Glenn,
     // 2026-12-03: "Just don't allow *buying it* from inside nexus OK").
     for (const char* buy : {"/extra-usage", "/upgrade max", "/Buy", "  /top-up 20"}) {

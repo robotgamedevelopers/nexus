@@ -206,7 +206,7 @@ struct SessionUsage {
 // `efforts`, optional the same way and in the same order, are each child's model and effort as its harness reported
 // them at its start ("" where it reported none: /agents shows "—"), at most kMaxChildModel bytes each.
 inline constexpr std::size_t kMaxChildLabel = 480;
-inline constexpr std::size_t kMaxChildLabels = 64;
+inline constexpr std::size_t kMaxChildLabels = 1024;
 inline constexpr std::size_t kMaxChildModel = 128;
 struct ChildAgents {
     std::uint32_t count;

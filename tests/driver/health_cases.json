@@ -10,8 +10,8 @@
     "error": false,
     "text": "Waiting 0"
    },
-   "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet.",
+   "capacity": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet.",
    "agents": []
   },
   {
@@ -23,8 +23,8 @@
     "error": false,
     "text": "Waiting 1\nNexus message from emma  card 12"
    },
-   "capacity": "Sub-agents: 1 running; at most 32 at once.\nHeld by:\n- Audit the sprint store",
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\nSub-agents: 1 running; at most 32 at once.\nHeld by:\n- Audit the sprint store\nMeter: no usage reported yet.",
+   "capacity": "Sub-agents: 1 running; at most 1024 at once.\nHeld by:\n- Audit the sprint store",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 1 message waiting for this turn.\nSub-agents: 1 running; at most 1024 at once.\nHeld by:\n- Audit the sprint store\nMeter: no usage reported yet.",
    "agents": [
     "Audit the sprint store"
    ]
@@ -38,8 +38,8 @@
     "error": true,
     "text": "nexus did not confirm delivery in time."
    },
-   "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them).\nBus: not answering: nexus did not confirm delivery in time.\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet.",
+   "capacity": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: not answering: nexus did not confirm delivery in time.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet.",
    "agents": []
   },
   {
@@ -49,8 +49,8 @@
    "bus": {
     "kind": "native"
    },
-   "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them).\nBus: nexus_bus_send is yours; delivery is not checked here (this nexus server answers no bus query: update it).\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet.",
+   "capacity": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: nexus_bus_send is yours; delivery is not checked here (this nexus server answers no bus query: update it).\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet.",
    "agents": []
   },
   {
@@ -60,8 +60,8 @@
    "bus": {
     "kind": "sender"
    },
-   "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them).\nBus: you send over the message bus (nexus_bus_send); delivery is not checked here.\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet.",
+   "capacity": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: you send over the message bus (nexus_bus_send); delivery is not checked here.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet.",
    "agents": []
   },
   {
@@ -71,8 +71,8 @@
    "bus": {
     "kind": "none"
    },
-   "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet.",
+   "capacity": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them).\nBus: none for this AI.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet.",
    "agents": []
   },
   {
@@ -84,7 +84,7 @@
     "error": false,
     "text": "Waiting 0"
    },
-   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "capacity": "Sub-agents: none running; at most 1024 at once.",
    "meter": {
     "context_used": 182400,
     "context_window": 1000000,
@@ -111,7 +111,7 @@
      }
     ]
    },
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 32 at once.\nMeter: context 182.4k/1M (18%); tokens 15.4k in (124.2k cached), 2.3k out; cost $0.42; quota 5h 78% left, 7d 61% left, 7d Fable 82% left.",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: context 182.4k/1M (18%); tokens 15.4k in (124.2k cached), 2.3k out; cost $0.42; quota 5h 78% left, 7d 61% left, 7d Fable 82% left.",
    "agents": []
   },
   {
@@ -123,8 +123,8 @@
     "error": false,
     "text": "Waiting 3 (2 in driver, oldest 18m)"
    },
-   "capacity": "Sub-agents: 2 running; at most 32 at once.\nHeld by:\n- /root/a\n- /root/b",
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 3 messages waiting for this turn (2 in driver, oldest 18m).\nSub-agents: 2 running; at most 32 at once.\nHeld by:\n- /root/a\n- /root/b\nMeter: no usage reported yet."
+   "capacity": "Sub-agents: 2 running; at most 1024 at once.\nHeld by:\n- /root/a\n- /root/b",
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 3 messages waiting for this turn (2 in driver, oldest 18m).\nSub-agents: 2 running; at most 1024 at once.\nHeld by:\n- /root/a\n- /root/b\nMeter: no usage reported yet."
   },
   {
    "name": "codex, status meter with context, uncached tokens, and quotas",
@@ -135,7 +135,7 @@
     "error": false,
     "text": "Waiting 0"
    },
-   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "capacity": "Sub-agents: none running; at most 1024 at once.",
    "meter": {
     "context_used": 999,
     "context_window": 258400,
@@ -156,7 +156,7 @@
      }
     ]
    },
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 32 at once.\nMeter: context 999/258.4k (0%); tokens 1k in, 5 out; quota 5h 87% left, 7d 95% left."
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: context 999/258.4k (0%); tokens 1k in, 5 out; quota 5h 87% left, 7d 95% left."
   },
   {
    "name": "muse, its tools dropped twice",
@@ -225,8 +225,8 @@
     "error": true,
     "text": "nexus did not confirm delivery before the timeout."
    },
-   "capacity": "Sub-agents: none running; at most 32 at once.",
-   "answer": "Tools: up (this call came over them). They dropped and came back 1 time on this host; the last cause: the socket closed.\nBus: not answering: nexus did not confirm delivery before the timeout.\nSub-agents: none running; at most 32 at once.\nMeter: no usage reported yet."
+   "capacity": "Sub-agents: none running; at most 1024 at once.",
+   "answer": "Tools: up (this call came over them). They dropped and came back 1 time on this host; the last cause: the socket closed.\nBus: not answering: nexus did not confirm delivery before the timeout.\nSub-agents: none running; at most 1024 at once.\nMeter: no usage reported yet."
   },
   {
    "name": "grok, status meter with sub-cent cost and monthly zero quota",
@@ -237,7 +237,7 @@
     "error": false,
     "text": "Waiting 0"
    },
-   "capacity": "Sub-agents: none running; at most 32 at once.",
+   "capacity": "Sub-agents: none running; at most 1024 at once.",
    "meter": {
     "context_used": 250000,
     "context_window": 256000,
@@ -255,7 +255,7 @@
      }
     ]
    },
-   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 32 at once.\nMeter: context 250k/256k (98%); tokens 50k in, 1.2k out; cost $0.0002; quota 30d 0% left."
+   "answer": "Tools: up (this call came over them).\nBus: delivering; 0 messages waiting for this turn.\nSub-agents: none running; at most 1024 at once.\nMeter: context 250k/256k (98%); tokens 50k in, 1.2k out; cost $0.0002; quota 30d 0% left."
   },
   {
    "name": "antigravity, no bus",

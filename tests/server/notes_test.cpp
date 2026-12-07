@@ -2130,6 +2130,304 @@ void waitingCursorSurvivesOwnDeclareReleaseRestartAndClose() {
     fs::remove_all(root);
 }
 
+void outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger() {
+    const fs::path root = fs::current_path() / "waiting-credits-return";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    std::uint64_t wall = kT0;
+    const std::uint64_t resetSec = (kT0 + 6 * 60 * kMin) / 1000;
+
+    struct Box {
+        Host& host;
+        DurableStore store;
+        std::unique_ptr<Drivers> drivers;
+        std::unique_ptr<sync::Hub> hub;
+        sync::SessionId alpha = 0;
+        sync::SessionId beta = 0;
+
+        Box(Host& hostRef, store::MemFs& fs, const fs::path& dir, std::uint64_t& counter, std::uint64_t& wallRef,
+            const std::vector<SwapSession>* swap = nullptr)
+            : host(hostRef) {
+            fs::create_directories(dir / "home");
+            fs::create_directories(dir / "work-alpha");
+            fs::create_directories(dir / "work-beta");
+            std::string why;
+            CHECK(store.open(fs, "/store", &why));
+            Drivers::Options o;
+            o.table = "/drivers";
+            o.home = (dir / "home").string();
+            o.timing = Timing{kFar, kFar, kFar, 1000};
+            o.clock = [] { return kNow; };
+            o.wall = [&wallRef] { return wallRef; };
+            o.machine = "box";
+            o.host = &host;
+            o.notesDir = (dir / "notes").string();
+            o.creditsBook = (dir / "credits").string();
+            o.quiet = true;
+            const std::string table = "driver claude /fake/driver\nai alpha claude " + (dir / "work-alpha").string() +
+                                      "\nai beta claude " + (dir / "work-beta").string() + "\n";
+            o.readTable = [table](std::string* text, std::string*) {
+                *text = table;
+                return true;
+            };
+            drivers = std::make_unique<Drivers>(store, std::move(o));
+            hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get());
+            hub->goalsWith([&wallRef] { return wallRef; });
+            hub->probeSignInWith([](const accounts::Account&) { return true; });
+            drivers->attach(*hub);
+            accounts::Registry reg;
+            accounts::Account a1{"acct-1", "claude", accounts::Billing::Subscription};
+            a1.label = "user@example.test";
+            accounts::Account a2{"acct-2", "claude", accounts::Billing::Subscription};
+            a2.label = "peer@example.test";
+            reg.accounts = {a1, a2};
+            reg.ais = {
+                accounts::AI{"alpha", {"acct-1"}, "acct-1"},
+                accounts::AI{"beta", {"acct-2"}, "acct-2"},
+            };
+            hub->useAccounts(reg, nullptr);
+            hub->reportSignedIn("acct-1", true);
+            hub->reportSignedIn("acct-2", true);
+            if (swap != nullptr) {
+                CHECK(drivers->adopt(*swap, &why, "prev-build"));
+            } else {
+                CHECK(drivers->start(kNow));
+            }
+            for (const char* ai : {"alpha", "beta"}) {
+                if (hub->noteSession(ai) == 0) {
+                    sync::Action ensure;
+                    ensure.num = counter++;
+                    ensure.kind = sync::ActionKind::Ensure;
+                    ensure.aiName = ai;
+                    CHECK(hub->apply(ensure, &why, "window"));
+                    serve();
+                }
+            }
+            alpha = hub->noteSession("alpha");
+            beta = hub->noteSession("beta");
+            CHECK(alpha != 0 && beta != 0);
+            if (const auto* s = store.find(alpha); s != nullptr && (s->info.account != "acct-1" || s->info.autoAccount)) {
+                sync::Action pin;
+                pin.num = counter++;
+                pin.kind = sync::ActionKind::SetAccount;
+                pin.session = alpha;
+                pin.text = "acct-1";
+                CHECK(hub->apply(pin, &why, "window"));
+                serve();
+            }
+        }
+        void serve() {
+            bool changed = false;
+            CHECK(drivers->serve(kNow, &changed));
+        }
+        Host::Proc* proc(sync::SessionId id) {
+            const pid_t pid = drivers->pid(id);
+            return pid > 0 && host.procs.contains(pid) ? &host.procs[pid] : nullptr;
+        }
+        void says(sync::SessionId id, const driver::DriverMessage& m) {
+            if (Host::Proc* p = proc(id)) p->fromDriver += driver::encode(m).line;
+            serve();
+        }
+        std::uint64_t turnOf(sync::SessionId id) {
+            const Supervisor* sup = drivers->supervisor(id);
+            return sup == nullptr ? 0 : sup->state().openTurn;
+        }
+        void sendPrompt(sync::SessionId id, std::uint64_t& counter, const std::string& text) {
+            std::string why;
+            sync::Action a;
+            a.num = counter++;
+            a.kind = sync::ActionKind::Send;
+            a.session = id;
+            a.text = text;
+            CHECK(hub->apply(a, &why, "window"));
+            serve();
+            const Supervisor* sup = drivers->supervisor(id);
+            if (sup != nullptr && sup->phase() == Phase::Starting) {
+                says(id, driver::Hello{1, "claude", {"limit", "native-bus", "steer", "settled"}});
+                says(id, driver::Credential{driver::Billing::Subscription, "max"});
+            }
+        }
+        const sync::SessionView* viewOf(sync::SessionId id) const { return hub->state().find(id); }
+    };
+
+    const auto checkTryingBlue = [](const sync::SessionView* v) {
+        CHECK(v != nullptr);
+        if (!v) return;
+        const CursorState cursor = sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &v->activity), v->credits);
+        CHECK((v->activity == sync::Activity::Busy || v->activity == sync::Activity::Working));
+        CHECK(!v->credits.out);
+        CHECK(cursorLook(cursor) == CursorLook::Pulse);
+        CHECK(!sync::showsOutOfCredits(cursor, v->credits));
+    };
+    const auto checkOutOfCreditsBubble = [&](const sync::SessionView* v) {
+        CHECK(v != nullptr);
+        if (!v) return;
+        const CursorState cursor = sync::withCredits(sync::cursorFrom(sync::LinkPhase::Connected, 0, &v->activity), v->credits);
+        CHECK(v->activity == sync::Activity::Idle);
+        CHECK((v->credits == sync::Credits{true, resetSec, "user@example.test"}));
+        CHECK(cursor == CursorState::None && cursorLook(cursor) == CursorLook::None);
+        CHECK(sync::showsOutOfCredits(cursor, v->credits));
+    };
+
+    Host swapHost;
+    std::vector<SwapSession> swapRecord;
+    std::string ownId;
+    {
+        Box b(swapHost, shared, root, num, wall);
+        // 1. Schedule a one-shot self-wake and declare nexus_own: while credits are available, idle session pulses blue.
+        b.sendPrompt(b.alpha, num, "prepare work");
+        const std::uint64_t t1 = b.turnOf(b.alpha);
+        CHECK(t1 != 0);
+        driver::BusSend timed{};
+        timed.turn = t1;
+        timed.nonce = "00000000000000000000000000000101";
+        timed.to = "alpha";
+        timed.subject = "Check back";
+        timed.body = "self-wake body";
+        timed.in = "30m";
+        b.says(b.alpha, timed);
+        driver::LedgerQuery decl{};
+        decl.turn = t1;
+        decl.nonce = "00000000000000000000000000000102";
+        decl.action = "declare";
+        decl.what = "background bench";
+        decl.until = "+2h";
+        decl.howToStop = "stop bench";
+        b.says(b.alpha, decl);
+        b.says(b.alpha, driver::Settled{t1, false});
+        b.says(b.alpha, driver::Done{t1, driver::Outcome::Ok, std::nullopt, std::nullopt});
+        CHECK(b.viewOf(b.alpha)->activity == sync::Activity::Working);
+        ownId = "own-1";
+
+        // 2. User sends a prompt that hits usage-limit: blue while trying, then immediately back to Out of credits.
+        b.sendPrompt(b.alpha, num, "Hi!");
+        const std::uint64_t t2 = b.turnOf(b.alpha);
+        CHECK(t2 != 0);
+        checkTryingBlue(b.viewOf(b.alpha));
+        b.says(b.alpha, driver::Error{
+            "Claude reported a rate limit (rate_limit: You've hit your weekly limit \xc2\xb7 resets 7pm (America/New_York))",
+            "check the reported limit and reset time", t2, driver::ErrorCode::UsageLimit, resetSec});
+        b.says(b.alpha, driver::Settled{t2, false});
+        b.says(b.alpha, driver::Done{t2, driver::Outcome::Error, std::nullopt, std::nullopt});
+        checkOutOfCreditsBubble(b.viewOf(b.alpha));
+
+        // 3. User tries talking again ("Hello") while out of credits: pulses blue while trying, then immediately returns
+        // to the Out of credits red bubble with CursorState::None once the usage-limit failure arrives.
+        b.sendPrompt(b.alpha, num, "Hello");
+        const std::uint64_t t3 = b.turnOf(b.alpha);
+        CHECK(t3 != 0);
+        checkTryingBlue(b.viewOf(b.alpha));
+        b.says(b.alpha, driver::Error{
+            "Claude reported a rate limit (rate_limit: You've hit your weekly limit \xc2\xb7 resets 7pm (America/New_York))",
+            "check the reported limit and reset time", t3, driver::ErrorCode::UsageLimit, resetSec});
+        b.says(b.alpha, driver::Settled{t3, false});
+        b.says(b.alpha, driver::Done{t3, driver::Outcome::Error, std::nullopt, std::nullopt});
+        checkOutOfCreditsBubble(b.viewOf(b.alpha));
+
+        // Peer `who` sees alpha idle & out of credits, not actively working.
+        b.sendPrompt(b.beta, num, "check status");
+        const std::uint64_t tb = b.turnOf(b.beta);
+        b.says(b.beta, driver::BusQuery{tb, "00000000000000000000000000000103", "who"});
+        Host::Proc* bp = b.proc(b.beta);
+        CHECK(bp != nullptr && has(bp->toDriver, "out of credits"));
+        CHECK(bp != nullptr && !has(bp->toDriver, "alpha\\tworking"));
+        b.says(b.beta, driver::Settled{tb, false});
+        b.says(b.beta, driver::Done{tb, driver::Outcome::Ok, std::nullopt, std::nullopt});
+
+        swapRecord = b.drivers->swapSessions();
+    }
+    {
+        // 4a. Hot-swap adoption when an idle slot's snapshot carried no Out of credits (for example when another
+        // session or an out-of-turn usage check recorded it) still restores Out of credits from the credits book.
+        std::vector<SwapSession> unseededSwap = swapRecord;
+        for (SwapSession& s : unseededSwap) {
+            if (s.process) {
+                s.process.reset();
+                s.sup.phase = Phase::None;
+            }
+            s.sup.creditsShown = {};
+            s.sup.creditsReported = 0;
+            s.sup.creditsAccount.clear();
+            s.sup.held = false;
+            s.sup.creditsHold = false;
+        }
+        Host unseededHost;
+        Box unseeded(unseededHost, shared, root, num, wall, &unseededSwap);
+        checkOutOfCreditsBubble(unseeded.viewOf(unseeded.alpha));
+    }
+    {
+        // 4b. Hot-swap adoption when the session had no slot in the swap record at all (for example an idle session
+        // started on an older build before credits-book slot seeding) still restores Out of credits from the book.
+        std::vector<SwapSession> emptySwap;
+        Host unslottedHost;
+        Box unslotted(unslottedHost, shared, root, num, wall, &emptySwap);
+        checkOutOfCreditsBubble(unslotted.viewOf(unslotted.alpha));
+    }
+    {
+        // 4c. Hot-swap adoption preserves Out of credits despite the persisted self-wake and nexus_own entry.
+        Box swapped(swapHost, shared, root, num, wall, &swapRecord);
+        checkOutOfCreditsBubble(swapped.viewOf(swapped.alpha));
+
+        // `/clear` clears the conversation while keeping Out of credits, and a cold restart after `/clear` still
+        // restores Out of credits from the credits book despite state.working == false and waiting notes/ledger.
+        std::string why;
+        sync::Action clear;
+        clear.num = num++;
+        clear.kind = sync::ActionKind::Send;
+        clear.session = swapped.alpha;
+        clear.text = "/clear";
+        CHECK(swapped.hub->apply(clear, &why, "window"));
+        swapped.serve();
+        checkOutOfCreditsBubble(swapped.viewOf(swapped.alpha));
+    }
+    {
+        // 4d. Hot-swap adoption after `/clear` (state.working == false) with no slot in the swap record also restores
+        // Out of credits from the credits book.
+        std::vector<SwapSession> emptyAfterClear;
+        Host clearSwapHost;
+        Box clearSwapped(clearSwapHost, shared, root, num, wall, &emptyAfterClear);
+        checkOutOfCreditsBubble(clearSwapped.viewOf(clearSwapped.alpha));
+    }
+    {
+        // 5. Cold restart after `/clear`: credits book restores Out of credits rather than pulsing blue from waiting.
+        Host coldHost;
+        Box restarted(coldHost, shared, root, num, wall);
+        checkOutOfCreditsBubble(restarted.viewOf(restarted.alpha));
+
+        // 6. Once a turn answers without error, Out of credits clears and the unreleased ledger/self-wake resumes Working.
+        restarted.sendPrompt(restarted.alpha, num, "credits back?");
+        const std::uint64_t t4 = restarted.turnOf(restarted.alpha);
+        CHECK(t4 != 0);
+        checkTryingBlue(restarted.viewOf(restarted.alpha));
+        restarted.says(restarted.alpha, driver::Text{t4, "All clear."});
+        restarted.says(restarted.alpha, driver::TextEnd{t4});
+        restarted.says(restarted.alpha, driver::Settled{t4, false});
+        restarted.says(restarted.alpha, driver::Done{t4, driver::Outcome::Ok, std::nullopt, std::nullopt});
+        const sync::SessionView* v = restarted.viewOf(restarted.alpha);
+        CHECK(v != nullptr && !v->credits.out && v->activity == sync::Activity::Working);
+
+        restarted.sendPrompt(restarted.alpha, num, "release own");
+        const std::uint64_t t5 = restarted.turnOf(restarted.alpha);
+        driver::LedgerQuery rel{};
+        rel.turn = t5;
+        rel.nonce = "00000000000000000000000000000104";
+        rel.action = "release";
+        rel.id = ownId;
+        restarted.says(restarted.alpha, rel);
+        driver::BusQuery cancel{};
+        cancel.turn = t5;
+        cancel.nonce = "00000000000000000000000000000105";
+        cancel.action = "cancel";
+        cancel.id = "nw-";
+        restarted.says(restarted.alpha, cancel);
+        restarted.says(restarted.alpha, driver::Settled{t5, false});
+        restarted.says(restarted.alpha, driver::Done{t5, driver::Outcome::Ok, std::nullopt, std::nullopt});
+    }
+    fs::remove_all(root);
+}
+
 int main() {
     times();
     wakes();
@@ -2167,6 +2465,7 @@ int main() {
     adminStartsAFriend();
     adminStartZeroQuota();
     waitingCursorSurvivesOwnDeclareReleaseRestartAndClose();
+    outOfCreditsReturnsFromBlueDespiteWaitingWakesAndLedger();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
         std::fprintf(stderr, "notes_test: %d check(s) failed\n", failures);

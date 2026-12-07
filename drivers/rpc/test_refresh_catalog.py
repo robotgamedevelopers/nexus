@@ -123,6 +123,9 @@ class RefreshCatalog(unittest.TestCase):
                 catalog = json.loads((root / ".nexus/server/catalogs" / f"{provider}.json").read_text())
                 self.assertEqual(catalog["models"], models)
                 self.assertEqual(catalog["order"], list(models))
+                if provider == "antigravity":
+                    self.assertEqual(catalog.get("default_efforts"),
+                                     {"gemini-4-neon": "low", "gemini-4-carbon": "low"})
                 # A catalog read only: the session is opened and nothing is prompted.
                 methods = (account / "methods.log").read_text().split()
                 self.assertIn("session/new", methods)

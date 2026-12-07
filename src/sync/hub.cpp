@@ -8,6 +8,7 @@
 #include "policy/session.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <chrono>
@@ -16,6 +17,7 @@
 #include <functional>
 #include <memory>
 
+#include "pr/json.h"
 #include "sync/client.h"
 #include "sync/codec.h"
 
@@ -598,11 +600,13 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     open_.erase(id);
     sessionUsage_.erase(id);
     activity_.erase(id);
+    waiting_.erase(id);
     turnOpen_.erase(id);
     driverRestarted_.erase(id);
     activitySince_.erase(id);
     toolSince_.erase(id);
     children_.erase(id);
+    childCounts_.erase(id);
     childRuns_.erase(id);
     driverEnds_.erase(id);
     restarts_.erase(id);
@@ -2095,19 +2099,126 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             else for (const std::string* name : {&session.info.name, &session.info.harnessName, &session.info.promptName})
                 if (state.sessionName.empty()) state.sessionName = *name;
         }
-        // /agents: the agents the bar draws (activity_'s count), the AI's own turn first with the session's model and
-        // effort, then each child as its driver reported it (setChildren).
+        // /agents: the agents the bar draws (activity_'s count), the AI's own turn first with the session's effective
+        // model and effort, then each child as its driver reported it (setChildren).
         if (text->find("/agents") != std::string::npos) {
             const auto act = activity_.find(action.session);
             const std::uint32_t total = act == activity_.end() ? 0 : act->second.second;
-            const auto runs = childRuns_.find(action.session);
-            const auto kids = children_.find(action.session);
-            const std::size_t children = kids == children_.end() ? 0 : kids->second.size();
-            for (std::uint32_t i = 0; total > children && i < total - children; ++i)
-                state.agents.push_back({session.info.model, session.info.effort});
-            for (std::size_t i = 0; i < children && state.agents.size() < total; ++i)
-                state.agents.push_back(runs != childRuns_.end() && i < runs->second.size() ? runs->second[i] :
-                    std::pair<std::string, std::string>{});
+            if (total > 0) {
+                const auto jsonView = [](PrStringView s) {
+                    return s.data == nullptr ? std::string_view{} : std::string_view(s.data, s.size);
+                };
+                const auto cleanChoice = [](std::string_view v) {
+                    return (v == "default" || v == "selected") ? std::string{} : std::string(v);
+                };
+                std::string parentModel = cleanChoice(session.info.model);
+                std::string parentEffort = cleanChoice(session.info.effort);
+                std::string aiModel, aiEffort;
+                if (responder_ && (parentModel.empty() || parentEffort.empty())) {
+                    const std::string infoJson = responder_->aiInfo(session.info.aiName);
+                    if (!infoJson.empty()) {
+                        std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+                        if (prJsonParse(doc.get(), {infoJson.data(), infoJson.size()}, nullptr) &&
+                                prJsonKind(doc.get(), 0) == PrJsonKind_Object) {
+                            const auto m = prJsonMember(doc.get(), 0, {"model", 5});
+                            if (m != kPrJsonMissing && prJsonKind(doc.get(), m) == PrJsonKind_String)
+                                aiModel = cleanChoice(jsonView(prJsonString(doc.get(), m)));
+                            const auto e = prJsonMember(doc.get(), 0, {"effort", 6});
+                            if (e != kPrJsonMissing && prJsonKind(doc.get(), e) == PrJsonKind_String)
+                                aiEffort = cleanChoice(jsonView(prJsonString(doc.get(), e)));
+                        }
+                    }
+                }
+                if (!state.catalog.empty()) {
+                    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+                    if (prJsonParse(doc.get(), {state.catalog.data(), state.catalog.size()}, nullptr) &&
+                            prJsonKind(doc.get(), 0) == PrJsonKind_Object) {
+                        const auto modelsObj = prJsonMember(doc.get(), 0, {"models", 6});
+                        const bool hasModels = modelsObj != kPrJsonMissing &&
+                            prJsonKind(doc.get(), modelsObj) == PrJsonKind_Object;
+                        std::vector<std::string> order;
+                        const auto orderArr = prJsonMember(doc.get(), 0, {"order", 5});
+                        if (orderArr != kPrJsonMissing && prJsonKind(doc.get(), orderArr) == PrJsonKind_Array) {
+                            const std::uint32_t count = prJsonCount(doc.get(), orderArr);
+                            for (std::uint32_t i = 0; i < count; ++i) {
+                                const auto item = prJsonElement(doc.get(), orderArr, i);
+                                if (prJsonKind(doc.get(), item) != PrJsonKind_String) continue;
+                                const std::string_view m = jsonView(prJsonString(doc.get(), item));
+                                if (m.empty() || m == "default") continue;
+                                if (!hasModels || prJsonMember(doc.get(), modelsObj, {m.data(), m.size()}) != kPrJsonMissing)
+                                    order.emplace_back(m);
+                            }
+                        } else if (hasModels) {
+                            for (auto k = prJsonFirst(doc.get(), modelsObj); k != kPrJsonMissing;
+                                    k = prJsonAfter(doc.get(), modelsObj, k)) {
+                                const std::string_view m = jsonView(prJsonString(doc.get(), k));
+                                if (!m.empty() && m != "default") order.emplace_back(m);
+                            }
+                        }
+                        if (parentModel.empty()) {
+                            if (!order.empty()) parentModel = order.front();
+                            else if (!aiModel.empty()) parentModel = aiModel;
+                        }
+                        if (!parentModel.empty() && !order.empty() && hasModels &&
+                                prJsonMember(doc.get(), modelsObj, {parentModel.data(), parentModel.size()}) == kPrJsonMissing &&
+                                std::all_of(parentModel.begin(), parentModel.end(),
+                                    [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)) != 0; })) {
+                            const std::string prefix = parentModel + "-";
+                            for (const auto& candidate : order) {
+                                if (candidate.starts_with(prefix)) {
+                                    parentModel = candidate;
+                                    break;
+                                }
+                            }
+                        }
+                        if (parentEffort.empty()) {
+                            if (!aiEffort.empty()) {
+                                parentEffort = aiEffort;
+                            } else if (!parentModel.empty()) {
+                                const auto defs = prJsonMember(doc.get(), 0, {"default_efforts", 15});
+                                if (defs != kPrJsonMissing && prJsonKind(doc.get(), defs) == PrJsonKind_Object) {
+                                    const auto v = prJsonMember(doc.get(), defs, {parentModel.data(), parentModel.size()});
+                                    if (v != kPrJsonMissing && prJsonKind(doc.get(), v) == PrJsonKind_String)
+                                        parentEffort = cleanChoice(jsonView(prJsonString(doc.get(), v)));
+                                }
+                                if (parentEffort.empty() && hasModels &&
+                                        (session.info.harness == "muse" || session.info.harness == "antigravity")) {
+                                    const auto lvls = prJsonMember(doc.get(), modelsObj,
+                                        {parentModel.data(), parentModel.size()});
+                                    if (lvls != kPrJsonMissing && prJsonKind(doc.get(), lvls) == PrJsonKind_Array) {
+                                        const std::uint32_t n = prJsonCount(doc.get(), lvls);
+                                        for (std::uint32_t i = 0; i < n; ++i) {
+                                            const auto el = prJsonElement(doc.get(), lvls, i);
+                                            if (prJsonKind(doc.get(), el) == PrJsonKind_String &&
+                                                    jsonView(prJsonString(doc.get(), el)) == "high") {
+                                                parentEffort = "high";
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (parentModel.empty()) parentModel = aiModel;
+                    if (parentEffort.empty()) parentEffort = aiEffort;
+                }
+                if (parentEffort.empty() && session.info.harness == "muse" && parentModel.starts_with("muse-"))
+                    parentEffort = "high";
+                const auto runs = childRuns_.find(action.session);
+                const auto cnt = childCounts_.find(action.session);
+                const auto kids = children_.find(action.session);
+                const std::uint32_t childCount = cnt != childCounts_.end() ? cnt->second
+                    : (kids == children_.end() ? 0u : static_cast<std::uint32_t>(kids->second.size()));
+                const std::uint32_t parents = total > childCount ? total - childCount : 0u;
+                const std::size_t limit = std::min<std::size_t>(total, 4096u);
+                for (std::uint32_t i = 0; i < parents && state.agents.size() < limit; ++i)
+                    state.agents.emplace_back(parentModel, parentEffort);
+                for (std::size_t i = 0; i < childCount && state.agents.size() < limit; ++i)
+                    state.agents.push_back(runs != childRuns_.end() && i < runs->second.size() ? runs->second[i] :
+                        std::pair<std::string, std::string>{});
+            }
         }
         const auto intent = kind == ActionKind::Queue ? "queue" : "send";
         const auto path = bundlePath_();
@@ -4778,6 +4889,7 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
     // A turn that runs is the check of its account's credits: no later answer paints over it (credit_checks.h).
     if (activity == Activity::Busy || activity == Activity::Working) checks_.turnOpened(id);
     else checks_.turnClosed(id);
+    if (activity == Activity::Idle) agents = 0;
     auto it = activity_.find(id);
     const auto was = it == activity_.end() ? std::pair{Activity::Idle, std::uint32_t(0)} : it->second;
     if (was == std::pair{activity, agents}) {
@@ -4801,10 +4913,24 @@ bool Hub::setActivity(SessionId id, Activity activity, std::uint32_t agents) {
         }
     }
     if (activity == Activity::Idle) {
-        activity_.erase(it);
+        if (it != activity_.end()) activity_.erase(it);
     } else {
         activity_[id] = {activity, agents};
     }
+    refresh(id);
+    return true;
+}
+
+bool Hub::setWaiting(SessionId id, bool waiting) {
+    if (store_.find(id) == nullptr) {
+        return false;
+    }
+    const bool changed = waiting ? waiting_.insert(id).second : waiting_.erase(id) != 0;
+    if (!changed) {
+        return false;
+    }
+    friendsChanged();   // what friends read of an AI may have changed (serveFriendNotes)
+    (void)friends();    // who was online is online until now (lastOnline_), before this changes it
     refresh(id);
     return true;
 }
@@ -4815,9 +4941,11 @@ void Hub::setChildren(SessionId id, std::uint32_t count, const std::vector<std::
     if (store_.find(id) == nullptr) return;
     if (count == 0) {
         children_.erase(id);
+        childCounts_.erase(id);
         childRuns_.erase(id);
         return;
     }
+    childCounts_[id] = count;
     auto& children = children_[id];
     children.assign(std::min<std::uint32_t>(count, 1024), std::string{});
     for (std::size_t i = 0; i < labels.size() && i < children.size(); ++i) children[i] = labels[i];
@@ -5071,19 +5199,23 @@ void Hub::refresh(SessionId id) {
     if (stored->driver.modelLimitPending)
         offerLimitChoice(id, stored->driver, view.info);
     auto activity = activity_.find(id);
-    view.activity = activity == activity_.end() ? Activity::Idle : activity->second.first;
+    const Activity supActivity = activity == activity_.end() ? Activity::Idle : activity->second.first;
+    // While a turn or child agent actually runs in the supervisor (Busy or Working), hide the "Out of credits" bubble
+    // so the window shows the blue working strip as it tries (models/OutOfCredits.tla ShowsOut, TryingIsBlue).
+    // Passive session waits (`waiting_`: one-shot self-wakes, unreleased ledger ownership, file jobs) show Working only
+    // while not out of credits, so hitting a usage limit returns at once to Idle with the "Out of credits" bubble.
+    const bool trying = supActivity == Activity::Busy || supActivity == Activity::Working;
+    view.credits = trying ? Credits{} : rawCredits(id, stored->info.account);
+    view.activity = supActivity;
     // An AI the health check found cannot run shows down (steady red) rather than idle: grey means stopped and waiting
     // for input, and a prompt to it would not run (AGENTS.md: a failure is the log and the red cursor, never a transcript
     // item; models/GreyCursor.tla GreyMeansStopped). Work that runs still shows as it is.
     if (view.activity == Activity::Idle) {
         const auto h = health_.find(stored->info.aiName);
         if (h != health_.end() && h->second.readiness == Readiness::NotReady) view.activity = Activity::Down;
+        else if (!view.credits.out && waiting_.contains(id)) view.activity = Activity::Working;
     }
     view.activeAgents = activity == activity_.end() ? 0 : activity->second.second;
-    // While a turn runs (Busy or Working), hide the "Out of credits" bubble so the window shows the blue working strip
-    // as it tries (the owner, 2026-12-06; models/OutOfCredits.tla ShowsOut, TryingIsBlue).
-    const bool atWork = view.activity == Activity::Busy || view.activity == Activity::Working;
-    view.credits = atWork ? Credits{} : rawCredits(id, stored->info.account);
     view.compacting = compacting_.contains(id);
     view.attention = attention_.mark(id);
     // When what friends see of it last changed (friends(), nexus_bus_status who): its state as shown, and its tool.

@@ -40,7 +40,7 @@ async def account_catalog(provider, binary, home, *, directory=None):
                 if provider == "antigravity":
                     from .backends import account_efforts
                     efforts, _ = await account_efforts(rpc, result["sessionId"], result.get("configOptions", []), home, force=True, captured=captured, directory=directory)
-                models = acp_models(result, efforts)
+                models = acp_models(result, efforts, getattr(rpc, "_acp_default_efforts", None))
                 if models:
                     return await session_catalog(provider, home.name, None, directory=directory,
                                                  captured=captured, observed=models, observed_at=observed_at, force=True)

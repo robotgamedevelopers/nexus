@@ -646,6 +646,9 @@ public:
     // What the AI of session `id` is doing now (sync/sessions.h Activity), as its Responder works it out: in memory
     // only, Idle until set. A session the store does not hold has none (false). Returns true when the state changed.
     bool setActivity(SessionId id, Activity activity, std::uint32_t agents = 0);
+    // Whether session `id` has an active one-shot self-wake, unreleased ledger ownership, or file job waiting while no
+    // turn runs: shown as Working while credits are available, and yields to Idle + the "Out of credits" bubble when out.
+    bool setWaiting(SessionId id, bool waiting);
 
     // Whether the AI of session `id` is out of credits now (sync/sessions.h Credits, server/credits.h), as its
     // supervisor works it out: in memory only, not out until set. A session the store does not hold has none (false).
@@ -1109,6 +1112,7 @@ private:
     std::map<std::string, std::set<std::string>> busSenders_;
     std::map<SessionId, EntryRef> open_;     // each session's open entry, if it has one
     std::map<SessionId, std::pair<Activity, std::uint32_t>> activity_; // each session's activity, if not Idle
+    std::set<SessionId> waiting_;            // sessions waiting on a one-shot self-wake, ledger own, or file job
     std::map<SessionId, bool> turnOpen_;     // explicit open-turn state from supervisor (separates Busy/Working w/ children)
     std::set<SessionId> driverRestarted_;    // sessions whose driver restarted, awaiting returnSummary availability restore
     // When each session's shown state (0 idle, 1 working, 2 down) last changed, and its newest tool entry came (refresh,
@@ -1118,6 +1122,7 @@ private:
     std::uint64_t startedMs_ = 0;                              // when this hub first took its AIs (useAccounts)
     std::map<SessionId, std::pair<EntryRef, std::uint64_t>> toolSince_;
     std::map<SessionId, std::vector<std::string>> children_; // each session's child agents' labels ("": none)
+    std::map<SessionId, std::uint32_t> childCounts_;         // each session's reported child agent count
     // Each session's child agents' model and effort, in children_'s order ("": not reported; /agents).
     std::map<SessionId, std::vector<std::pair<std::string, std::string>>> childRuns_;
     std::map<SessionId, std::pair<std::string, std::string>> driverEnds_;  // setDriverEnd: why down, how it last ended

@@ -131,7 +131,7 @@ void test('each agent carries the model it runs, for /agents: its Agent call\'s,
         [{kind: 'child-agents', count: 2, labels: ['probe', 'plain'], models: ['claude-sonnet-5-5', '']}]);
 });
 
-void test('a shell is labelled only by a description its call named, and at most 64 labels go', async () => {
+void test('a shell is labelled only by a description its call named, and at most 1024 labels go', async () => {
     // Claude Code labels a shell whose Bash call named no description with its command: friends never read that.
     const { host } = await started();
     const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
@@ -139,14 +139,14 @@ void test('a shell is labelled only by a description its call named, and at most
         tool_use_id: 'toolu_none', description: 'cat ~/.ssh/config | grep Host' } as const);
     await settle();
     assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), [{kind: 'child-agents', count: 1}]);
-    // Seventy agents: the count is seventy, the labels the first sixty-four.
+    // 1050 agents: the count stays 1050, and the labels and models carry the first 1024.
     const { host: many } = await started();
-    for (let i = 0; i < 70; i++)
+    for (let i = 0; i < 1050; i++)
         many.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: `a${i}`, description: `w${i}` } as const);
     await settle();
     const last = many.take().filter((m) => m.kind === 'child-agents').at(-1);
-    assert.equal(last?.kind === 'child-agents' ? last.count : -1, 70);
-    assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 64);
+    assert.equal(last?.kind === 'child-agents' ? last.count : -1, 1050);
+    assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 1024);
 });
 
 void test('child agents: an ambient task, a late notification of an older run, and a new harness', async () => {

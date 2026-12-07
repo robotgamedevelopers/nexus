@@ -44,8 +44,10 @@ class SubagentLimitCases(unittest.TestCase):
                 continue
             with self.subTest(case["name"]):
                 if case["harness"] == "muse":
+                    want = min(case["max_subagents"] + 1, subagent_limit.MUSE_MOST_CAPACITY)
+                    self.assertEqual(case["args"], ["-c", f"agents.execution_capacity={want}"])
                     slots = SpawnSlots(subagent_limit.muse_capacity(case["max_subagents"]))
-                    self.assertIn(f"1 of {case['max_subagents'] + 1} in use", slots.readout())
+                    self.assertIn(f"1 of {want} in use", slots.readout())
                     continue
                 limit = case["max_subagents"] if case["knob"] else None
                 said = running_readout(case["harness"], [], 0, limit)

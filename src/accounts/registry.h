@@ -60,9 +60,8 @@ struct Instance {
     bool operator==(const Instance&) const = default;
 };
 
-// The sub-agents an AI runs at once when ais.json does not say (Glenn, 2026-12-05: "They should each have 32 max (this
-// should be configurable)."), and the most ais.json may say.
-inline constexpr unsigned kDefaultMaxSubagents = 32;
+// The sub-agents an AI runs at once when ais.json does not say, and the most ais.json may say.
+inline constexpr unsigned kDefaultMaxSubagents = 1024;
 inline constexpr unsigned kMostMaxSubagents = 1024;
 
 struct AI {
@@ -122,8 +121,8 @@ struct Registry {
     // directory (docs/one-home.md, "No memory"). True unless the file says false: a new install's AIs each get an
     // empty memory directory of their own, which they may use or not.
     bool memoryDefault = true;
-    // ais.json's top-level "max_subagents": the sub-agents an AI runs at once when it does not say (Glenn, 2026-12-05:
-    // "They should each have 32 max (this should be configurable)."). Absent: kDefaultMaxSubagents.
+    // ais.json's top-level "max_subagents": the sub-agents an AI runs at once when it does not say. Absent:
+    // kDefaultMaxSubagents.
     std::optional<unsigned> maxSubagentsDefault{};
     bool operator==(const Registry&) const = default;
 

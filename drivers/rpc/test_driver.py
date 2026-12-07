@@ -508,16 +508,17 @@ class Protocol(unittest.TestCase):
             self.assertFalse(memory.exists())
 
     def test_the_sub_agent_limit_reaches_each_harness(self):
-        # ais.json's max_subagents (Glenn, 2026-12-05: "They should each have 32 max (this should be configurable)."):
-        # the server's --max-subagents reaches every harness by its own setting, as tests/driver/subagent_limit_cases.json
-        # says, read from what the harness was started with (fake_harness: its command line and its environment); 32
-        # with no flag; nothing for Antigravity, which has no setting. Out of range is refused before any harness runs.
-        cases = json.loads((HERE.parents[1] / "tests/driver/subagent_limit_cases.json").read_text())["cases"]
+        # ais.json's max_subagents: the server's --max-subagents reaches every harness by its own setting, as
+        # tests/driver/subagent_limit_cases.json says, read from what the harness was started with (fake_harness: its
+        # command line and its environment); 1024 with no flag (clamped to 64 total slots on Muse); nothing for
+        # Antigravity, which has no setting. Out of range is refused before any harness runs.
+        corpus = json.loads((HERE.parents[1] / "tests/driver/subagent_limit_cases.json").read_text())
+        default, cases = corpus["default"], corpus["cases"]
         for case in cases:
             if case["harness"] not in HARNESSES:
                 continue
             for args in ((["--max-subagents", str(case["max_subagents"])],) +
-                         (((),) if case["max_subagents"] == 32 else ())):
+                         (((),) if case["max_subagents"] == default else ())):
                 with self.subTest(case=case["name"], args=args), self.driver(case["harness"], *args) as (p, account):
                     self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
                     said = json.loads((account / "subagent-limit.json").read_text())
@@ -1827,8 +1828,9 @@ class Protocol(unittest.TestCase):
             while [e["steer"] for e in seen if e["kind"] == "queue"] != [[1], []]:
                 seen.append(self.read_or_fail(
                     p, f"the first message was not taken in while the sub-agent ran: {seen}"))
-            # The count, with the sub-agent's Role as its label (who).
-            self.assertIn({"kind": "child-agents", "count": 1, "labels": ["Hostname Runner"]}, seen)
+            # The count, with the sub-agent's Role, model and effort.
+            self.assertIn({"kind": "child-agents", "count": 1, "labels": ["Hostname Runner"],
+                           "models": ["gemini-4-neon"], "efforts": ["low"]}, seen)
             # The sub-agent runs, and agy runs the first message: the second goes to agy too, at once.
             self.send(p, "steer", turn=1, id=2, text="Nexus message from stella: and this")
             events = []
@@ -2050,16 +2052,17 @@ class ChildLabels(unittest.TestCase):
         out = self.emitted([self.spawn("a", "a\x00b\x07c\x7fd\x85e\x9ff\u2028g")])
         self.assertEqual(out[0]["labels"], ["a b c d e f g"])
 
-    def test_at_most_64_labels_go_and_the_count_stays(self):
-        out = self.emitted([self.spawn("c%02d" % i, "w%d" % i) for i in range(70)])
-        self.assertEqual(out[-1]["count"], 70)
-        self.assertEqual(len(out[-1]["labels"]), 64)
+    def test_at_most_1024_labels_go_and_the_count_stays(self):
+        out = self.emitted([self.spawn("c%04d" % i, "w%d" % i) for i in range(1050)])
+        self.assertEqual(out[-1]["count"], 1050)
+        self.assertEqual(len(out[-1]["labels"]), 1024)
+        self.assertEqual(out[-1]["labels"][0], "w0")
+        self.assertEqual(out[-1]["labels"][1023], "w1023")
 
 
 class ChildModels(unittest.TestCase):
-    """/agents: Turn.child_agents carries each child's model and effort beside its label, as each harness reports them
-    at the child's start (docs/driver-protocol.md, child-agents models and efforts). Codex gives both; Grok the model;
-    Muse and Antigravity neither, so they send none; a background program has none."""
+    """/agents: Turn.child_agents carries each child's model and effort beside its label, as each harness reports or
+    resolves them at the child's start (docs/driver-protocol.md, child-agents models and efforts)."""
 
     def emitted(self, agents, steps):
         turn = driver.Turn.__new__(driver.Turn)
@@ -2111,7 +2114,7 @@ class ChildModels(unittest.TestCase):
                     seen.append(agents.runs())
         self.assertEqual(seen, [[("grok-fake", "")]])
 
-    def test_muse_and_antigravity_report_neither(self):
+    def test_muse_and_antigravity_send_none_when_no_model_or_role_is_known(self):
         muse = backends.MuseAgents()
         out = self.emitted(muse, [lambda turn: turn.child_agents(turn.agents.update("item/started", {"item": {
             "kind": "subagent", "itemId": "i1", "agentPath": "main/x/1", "status": "inProgress"}}))])
@@ -2123,6 +2126,188 @@ class ChildModels(unittest.TestCase):
                 "name": "invoke_subagent", "rawInput": {"Role": "Runner"}, "status": status}}))
         out = self.emitted(agy, [call("pending"), call("completed")])
         self.assertEqual(out, [{"kind": "child-agents", "count": 1, "labels": ["Runner"]}])
+
+    def test_muse_reports_item_role_and_parent_models_and_efforts(self):
+        muse = backends.MuseAgents(model="muse-wonder-1.0", effort="high")
+
+        def ev(method, **item):
+            return lambda turn: turn.child_agents(turn.agents.update(method, {"item": item}))
+
+        out = self.emitted(muse, [
+            # Known role ("general-purpose") from item.role -> muse-spark-1.3 / medium.
+            ev("item/started", kind="subagent", itemId="s1", agentPath="main/general-purpose/1",
+               role="general-purpose", status="inProgress", controlStatus="running"),
+            # Known role ("spark") inferred from agentPath when role is omitted.
+            ev("item/started", kind="subagent", itemId="s2", agentPath="main/spark/2",
+               status="inProgress", controlStatus="accepted"),
+            # Explicit modelId + reasoningEffort reported on the item overrides role defaults.
+            ev("item/started", kind="subagent", itemId="s3", agentPath="main/general-purpose/3",
+               role="general-purpose", modelId="muse-ember-1.0", reasoningEffort="low",
+               status="inProgress", controlStatus="running"),
+            # Custom/unknown role inherits parent session's model and effort.
+            ev("item/started", kind="reminderChild", itemId="r1", agentPath="main/custom/4",
+               status="inProgress"),
+            # Ending s2 removes its model and effort in lockstep with labels.
+            ev("item/updated", kind="subagent", itemId="s2", agentPath="main/spark/2",
+               status="inProgress", controlStatus="resultReady"),
+        ])
+        self.assertEqual(out[-1], {
+            "kind": "child-agents",
+            "count": 3,
+            "labels": ["main/general-purpose/1", "main/general-purpose/3", "main/custom/4"],
+            "models": ["muse-spark-1.3", "muse-ember-1.0", "muse-wonder-1.0"],
+            "efforts": ["medium", "low", "high"],
+        })
+
+    def test_antigravity_resolves_tiers_transcripts_and_preserves_across_resume_and_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = Path(tmp) / "brain"
+            offered = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-pro-orchestrator"]
+            efforts = {
+                "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+                "gemini-4-carbon": ["low", "medium", "high"],
+                "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+                "gemini-pro-orchestrator": [],
+            }
+            defaults = {"gemini-4-neon": "high", "gemini-4-carbon": "high", "gemini-4-hydrogen": "high"}
+            agy = backends.AntigravityAgents(
+                "root", model="gemini-4-carbon", effort="high",
+                offered=offered, efforts=efforts, default_efforts=defaults, brain_dir=brain,
+            )
+
+            def invoke(call_id, cid, role, *, model=None, type_name="nexus-worker"):
+                raw = {"Role": role, "TypeName": type_name}
+                if model is not None:
+                    raw["Model"] = model
+                out_txt = json.dumps({"conversationId": cid})
+                return [
+                    lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                        "sessionUpdate": "tool_call", "toolCallId": call_id, "name": "invoke_subagent",
+                        "rawInput": raw, "status": "in_progress"}})),
+                    lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                        "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "completed",
+                        "rawOutput": out_txt}})),
+                ]
+
+            steps = (
+                invoke("c1", "cid-inherit", "Coordinator")
+                + invoke("c2", "cid-flash", "Solver", model="flash")
+                + invoke("c3", "cid-lite", "Fast", model="flash_lite")
+                + invoke("c4", "cid-pro", "Reviewer", model="pro")
+                + invoke("c5", "cid-browser", "Web", type_name="browser")
+                + invoke("c6", "cid-orch", "Planner", model="gemini-pro-orchestrator")
+            )
+            out = self.emitted(agy, steps)
+            self.assertEqual(out[-1], {
+                "kind": "child-agents",
+                "count": 6,
+                "labels": ["Coordinator", "Solver", "Fast", "Reviewer", "Web", "Planner"],
+                "models": [
+                    "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-hydrogen",
+                    "gemini-4-hydrogen", "gemini-4-hydrogen", "gemini-pro-orchestrator",
+                ],
+                "efforts": ["high", "high", "low", "xhigh", "high", ""],
+            })
+
+            # Write a live transcript for cid-lite showing tiered medium effort; next update refines it.
+            log_dir = brain / "cid-lite" / ".system_generated" / "logs"
+            log_dir.mkdir(parents=True)
+            (log_dir / "transcript.jsonl").write_text(
+                json.dumps({"stepIndex": 1, "type": "model", "model": "gemini-4-hydrogen-tiered-medium"}) + "\n"
+            )
+            out = self.emitted(agy, [
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "usage_update", "used": 100, "size": 1000}})),
+            ])
+            self.assertEqual(agy.runs()[2], ("gemini-4-hydrogen", "medium"))
+
+            # manage_subagents(list) marks cid-flash idle and adopts pre-existing cid-adopted while keeping cid-flash's
+            # bound (gemini-4-hydrogen, high) when resumed later via send_message, even if parent switches model/effort.
+            agy.set_parent("gemini-4-neon", "low")
+            list_rows = [
+                {"conversationId": "cid-inherit", "role": "Coordinator", "state": "running"},
+                {"conversationId": "cid-flash", "role": "Solver", "state": "idle"},
+                {"conversationId": "cid-adopted", "role": "Adopted", "state": "running"},
+            ]
+            out = self.emitted(agy, [
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "m1", "name": "manage_subagents",
+                    "rawInput": {"Action": "list"}, "status": "in_progress"}})),
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "m1", "status": "completed",
+                    "rawOutput": json.dumps(list_rows)}})),
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "s1", "name": "send_message",
+                    "rawInput": {"Recipient": "cid-flash", "Message": "resume"}, "status": "in_progress"}})),
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "s1", "status": "completed"}})),
+            ])
+            self.assertEqual(out[-1], {
+                "kind": "child-agents",
+                "count": 3,
+                "labels": ["Coordinator", "Adopted", "Solver"],
+                "models": ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"],
+                "efforts": ["high", "low", "high"],
+            })
+
+            # Parking the host between turns clears running count while keeping parent catalog, brain_dir and idle
+            # workers' Role, model and effort for send_message on the next turn.
+            agy.park()
+            self.assertEqual(len(agy.running), 0)
+            out = self.emitted(agy, [
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call", "toolCallId": "s2", "name": "send_message",
+                    "rawInput": {"Recipient": "cid-flash", "Message": "next turn"}, "status": "in_progress"}})),
+                lambda turn: turn.child_agents(turn.agents.update("session/update", {"sessionId": "root", "update": {
+                    "sessionUpdate": "tool_call_update", "toolCallId": "s2", "status": "completed"}})),
+            ] + invoke("c7", "cid-inherit-2", "SecondTurn"))
+            self.assertEqual(out[-1], {
+                "kind": "child-agents",
+                "count": 2,
+                "labels": ["Solver", "SecondTurn"],
+                "models": ["gemini-4-hydrogen", "gemini-4-neon"],
+                "efforts": ["high", "low"],
+            })
+
+    def test_muse_prompt_keeps_default_session_model_when_turn_model_unset(self):
+        import argparse
+
+        class FakeRpc:
+            def __init__(self):
+                self.interrupt = None
+                self.calls = []
+
+            async def call(self, method, params=None, *args, **kwargs):
+                self.calls.append((method, params))
+                if method == "turn/start":
+                    return {"turnId": "t1"}
+                return {}
+
+            async def event(self):
+                return ("turn/completed", {"sessionId": "m-sid", "turnId": "t1", "terminal": "completed"})
+
+        args = argparse.Namespace(harness="muse", account="", cwd="/tmp", model=None, effort=None,
+                                  resume=None, instructions="", host_ended=None)
+        turn = driver.Turn(args, "hello", 1)
+        turn.sid = "m-sid"
+        turn.slots = backends.SpawnSlots(64)
+        turn.agents = backends.MuseAgents(model="muse-wonder-1.0", effort="high")
+        asyncio.run(backends.muse_prompt(FakeRpc(), turn))
+        self.assertEqual((turn.agents.parent_model, turn.agents.parent_effort), ("muse-wonder-1.0", "high"))
+
+    def test_child_models_and_efforts_up_to_1024(self):
+        muse = backends.MuseAgents(model="muse-wonder-1.0", effort="high")
+        steps = [
+            (lambda i: lambda turn: turn.child_agents(turn.agents.update("item/started", {"item": {
+                "kind": "subagent", "itemId": f"s{i}", "agentPath": f"main/general-purpose/{i}",
+                "role": "general-purpose", "status": "inProgress", "controlStatus": "running"}})))(i)
+            for i in range(1050)
+        ]
+        out = self.emitted(muse, steps)
+        self.assertEqual(out[-1]["count"], 1050)
+        self.assertEqual(len(out[-1]["labels"]), 1024)
+        self.assertEqual(out[-1]["models"], ["muse-spark-1.3"] * 1024)
+        self.assertEqual(out[-1]["efforts"], ["medium"] * 1024)
 
 
 class NotesTools(unittest.TestCase):

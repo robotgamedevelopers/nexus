@@ -319,9 +319,9 @@ void noMemory() {
     CHECK((c == std::vector<std::string>{"/node", "/main.js", "--no-memory"}));
 }
 
-// How many sub-agents an AI runs at once (docs/accounts.md, "How many sub-agents an AI runs"; Glenn, 2026-12-05: "They
-// should each have 32 max (this should be configurable)."): every real harness's driver is given --max-subagents, 32
-// unless ais.json says, the AI's own value over the file's; a value the command gives already is replaced, once.
+// How many sub-agents an AI runs at once (docs/accounts.md, "How many sub-agents an AI runs"): every real harness's
+// driver is given --max-subagents, 1024 unless ais.json says, the AI's own value over the file's; a value the command
+// gives already is replaced, once.
 void maxSubagents() {
     accounts::Registry r;
     accounts::AI claude{"Claude", {"work"}, "work"};
@@ -331,11 +331,11 @@ void maxSubagents() {
         addMaxSubagents(&c, harness, reg, name);
         return std::vector<std::string>(c.begin() + 4, c.end());
     };
-    CHECK(accounts::kDefaultMaxSubagents == 32);
+    CHECK(accounts::kDefaultMaxSubagents == 1024);
     for (const char* harness : {"claude", "codex", "grok", "antigravity", "muse"}) {
         CHECK(takesMaxSubagents(harness));
-        CHECK((told("Claude", harness, &r) == std::vector<std::string>{"--max-subagents", "32"}));
-        CHECK((told("Claude", harness, nullptr) == std::vector<std::string>{"--max-subagents", "32"}));
+        CHECK((told("Claude", harness, &r) == std::vector<std::string>{"--max-subagents", "1024"}));
+        CHECK((told("Claude", harness, nullptr) == std::vector<std::string>{"--max-subagents", "1024"}));
     }
     CHECK(told("Claude", "other", &r).empty() && !takesMaxSubagents("other") && !takesMaxSubagents(""));
     r.maxSubagentsDefault = 12;

@@ -421,6 +421,7 @@ class Rpc:
 
 # Every control character (C0, DEL, C1) and line or paragraph separator: none is ever in a label.
 _LABEL_BREAKERS = re.compile("[\u0000-\u001f\u007f-\u009f\u2028\u2029]+")
+MAX_CHILD_LABELS = 1024
 
 
 def child_label(text):
@@ -1190,15 +1191,16 @@ class Turn:
         total = self.agent_count + len(self.programs)
         tracker = getattr(self, "agents", None)
         said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
-        labels = [child_label(label) for label in said[:min(self.agent_count, 64)]]
-        labels += [""] * (min(total, 64) - len(labels))
+        labels = [child_label(label) for label in said[:min(self.agent_count, MAX_CHILD_LABELS)]]
+        labels += [""] * (min(total, MAX_CHILD_LABELS) - len(labels))
         if not any(labels):
             labels = []
         # Each agent's model and effort as its harness reported them at its start (/agents; tracker.runs()); "" where
         # it reported none, and for a program. Sent only when one says something, as the labels are.
         said = list(tracker.runs()) if self.agent_count and hasattr(tracker, "runs") else []
-        runs = [(child_label(model or ""), child_label(effort or "")) for model, effort in said[:min(self.agent_count, 64)]]
-        runs += [("", "")] * (min(total, 64) - len(runs))
+        runs = [(child_label(model or ""), child_label(effort or ""))
+                for model, effort in said[:min(self.agent_count, MAX_CHILD_LABELS)]]
+        runs += [("", "")] * (min(total, MAX_CHILD_LABELS) - len(runs))
         models = [model for model, _ in runs] if any(model for model, _ in runs) else []
         efforts = [effort for _, effort in runs] if any(effort for _, effort in runs) else []
         if (total, labels, models, efforts) != (self.children, getattr(self, "labels", []),
@@ -1535,7 +1537,10 @@ class Turn:
             if park:
                 rpc.events.clear()
                 if getattr(self, "agents", None) is not None:
-                    self.agents = type(self.agents)(self.sid)
+                    if hasattr(self.agents, "park"):
+                        self.agents.park()
+                    else:
+                        self.agents = type(self.agents)(self.sid)
             elif not keep:
                 self.host = None
                 self.resources = None
@@ -2149,7 +2154,7 @@ def main():
     # the harness's own off too.
     parser.add_argument("--no-memory", action="store_true")
     # ais.json's "max_subagents" (src/server/home.h addMaxSubagents): how many sub-agents the AI runs at once, handed
-    # to the harness by its own setting (subagent_limit); 32 from a server that gives none.
+    # to the harness by its own setting (subagent_limit); 1024 from a server that gives none.
     from .subagent_limit import DEFAULT as SUBAGENTS_DEFAULT, parse as parse_subagents
     parser.add_argument("--max-subagents", type=parse_subagents, default=SUBAGENTS_DEFAULT)
     # ais.json's "admin": no sandbox at all (docs/accounts.md "admin"); never with a limit or a grant.
