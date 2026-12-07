@@ -118,10 +118,13 @@ struct WidgetNode {
     bool checked = false;       // Toggle / Collapsible expanded
     bool split_vertical = false;
     bool modal_open = false;
+    bool menu_popup_open = false; // Select / tab session menu / account menu / phone menu / picker open
 
     std::string label;
     std::string text;
     std::string action_id;
+    std::size_t caret_offset = 0;
+    std::size_t selection_anchor = 0;
 
     // Virtualized Scroll / Data / Meter / Sparkline / Cursor fields:
     float scroll_y = 0.0f;
@@ -222,6 +225,8 @@ enum class DrawCmdKind : std::uint8_t {
     SparklineSegment,
     DiagnosticOverlay,
     LockScreenOverlay,
+    PromptCaret,
+    PromptSelection,
     ClipPush,
     ClipPop,
 };
@@ -359,6 +364,9 @@ public:
     void set_prompt_widget_id(std::uint32_t id) noexcept { prompt_widget_id_ = id; }
     void set_active_modal_id(std::uint32_t id) noexcept { active_modal_id_ = id; }
     std::uint32_t active_modal_id() const noexcept { return active_modal_id_; }
+    void set_active_menu_open(bool open) noexcept { active_menu_open_ = open; }
+    bool active_menu_open() const noexcept { return active_menu_open_; }
+    bool has_open_menu_or_popup(const WidgetTree& tree) const noexcept;
 
     const FrameArena& arena() const noexcept { return arena_; }
 
@@ -402,6 +410,9 @@ private:
     std::uint32_t focused_widget_id_ = kInvalidNode;
     std::uint32_t prompt_widget_id_ = kInvalidNode;
     std::uint32_t active_modal_id_ = kInvalidNode;
+    std::uint32_t pre_popup_focus_id_ = kInvalidNode;
+    bool active_menu_open_ = false;
+    bool popup_active_in_frame_ = false;
 };
 
 }  // namespace nexus::app::window

@@ -763,8 +763,21 @@ std::string format_antigravity_usage(const sync::SessionMeter& meter) {
     return out;
 }
 
-void SessionTranscript::commit_shown_streaming_chunk() {
-    if (streaming_text_.empty()) return;
+void SessionTranscript::commit_shown_streaming_chunk(bool cut) {
+    if (streaming_text_.empty()) {
+        if (!cut) next_chunk_continues_ = false;
+        return;
+    }
+    const auto is_ascii_space = [](char c) noexcept {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    };
+    if (!cut && !next_chunk_continues_ &&
+        std::all_of(streaming_text_.begin(), streaming_text_.end(), is_ascii_space)) {
+        streaming_text_.clear();
+        streaming_entry_id_ = 0;
+        next_chunk_continues_ = false;
+        return;
+    }
     TranscriptEntry e;
     e.entry_id = streaming_entry_id_ != 0 ? streaming_entry_id_ : next_id_++;
     e.kind = TranscriptEntryKind::Ai;
@@ -776,14 +789,14 @@ void SessionTranscript::commit_shown_streaming_chunk() {
     entries_.push_back(std::move(e));
     streaming_text_.clear();
     streaming_entry_id_ = 0;
-    next_chunk_continues_ = (open_turn_id_ != 0);
+    next_chunk_continues_ = cut && (open_turn_id_ != 0);
 }
 
 void SessionTranscript::begin_ai_turn(std::uint64_t turn_id) {
     if (turn_id == 0) turn_id = next_id_++;
     if (open_turn_id_ == turn_id) return;
     if (open_turn_id_ != 0) {
-        commit_shown_streaming_chunk();
+        commit_shown_streaming_chunk(false);
     }
     open_turn_id_ = turn_id;
     next_chunk_continues_ = false;
@@ -799,7 +812,7 @@ void SessionTranscript::append_streaming_ai(std::uint64_t turn_id, std::string_v
 }
 
 void SessionTranscript::append_person_message(std::string text) {
-    commit_shown_streaming_chunk();
+    commit_shown_streaming_chunk(open_turn_id_ != 0);
     TranscriptEntry e;
     e.entry_id = next_id_++;
     e.kind = TranscriptEntryKind::Person;
@@ -814,7 +827,7 @@ void SessionTranscript::append_command_notice(std::string text,
                                               std::string_view harness,
                                               const sync::SessionMeter* meter) {
     // R243: Any visible streaming AI chunk MUST be committed above BEFORE appending command output!
-    commit_shown_streaming_chunk();
+    commit_shown_streaming_chunk(open_turn_id_ != 0);
 
     // R244: Never emit "Antigravity does not report usage".
     if (harness == "antigravity" && text.find("Antigravity does not report usage") != std::string::npos) {
@@ -834,7 +847,7 @@ void SessionTranscript::append_command_notice(std::string text,
 
 void SessionTranscript::finish_ai_turn(std::uint64_t turn_id) {
     if (open_turn_id_ != 0 && (turn_id == 0 || open_turn_id_ == turn_id)) {
-        commit_shown_streaming_chunk();
+        commit_shown_streaming_chunk(false);
         open_turn_id_ = 0;
         next_chunk_continues_ = false;
     }

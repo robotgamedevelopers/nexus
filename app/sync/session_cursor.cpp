@@ -373,6 +373,14 @@ std::optional<SessionCursorRecord> read_replicated_session_cursor(const WindowSy
     return out;
 }
 
+std::optional<SessionMeter> read_replicated_session_meter(const WindowSync& win, std::uint64_t session_id) {
+    auto rec = win.get(kKindSessionMeter, std::to_string(session_id));
+    if (!rec.has_value()) return std::nullopt;
+    SessionMeter out;
+    if (!decode_session_meter_record(rec->value, out)) return std::nullopt;
+    return out;
+}
+
 namespace {
 
 std::string_view format_u64_stack(std::uint64_t v, char (&buf)[24]) noexcept {
@@ -409,13 +417,6 @@ bool decode_cursor_fast_cb(store::ByteSpan data, void* raw_ctx) {
 
 }  // namespace
 
-std::optional<SessionMeter> read_replicated_session_meter(const WindowSync& win, std::uint64_t session_id) {
-    auto rec = win.get(kKindSessionMeter, std::to_string(session_id));
-    if (!rec.has_value()) return std::nullopt;
-    SessionMeter out;
-    if (!decode_session_meter_record(rec->value, out)) return std::nullopt;
-    return out;
-}
 CursorState replicated_cursor_of(const WindowSync& win,
                                  std::uint64_t session_id,
                                  LinkPhase phase,

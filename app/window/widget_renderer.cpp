@@ -124,6 +124,17 @@ void WidgetRenderer::push_focus(std::uint32_t wid) noexcept {
     focus_ids_[focus_count_++] = wid;
 }
 
+bool WidgetRenderer::has_open_menu_or_popup(const WidgetTree& tree) const noexcept {
+    if (active_modal_id_ != kInvalidNode || active_menu_open_) return true;
+    const auto& nodes = tree.nodes();
+    for (const WidgetNode& n : nodes) {
+        if (!n.visible) continue;
+        if (n.kind == WidgetKind::Modal && n.modal_open) return true;
+        if (n.menu_popup_open) return true;
+    }
+    return false;
+}
+
 void WidgetRenderer::solve_node(const WidgetTree& tree, std::uint32_t idx, Rect bounds, const ResponsiveMetrics& metrics) {
     const auto& nodes = tree.nodes();
     if (idx >= nodes.size() || !nodes[idx].visible) return;
@@ -147,7 +158,9 @@ void WidgetRenderer::solve_node(const WidgetTree& tree, std::uint32_t idx, Rect 
     boxes_[idx].rect = bounds;
     boxes_[idx].visible = true;
 
-    if (node.focusable && (active_modal_id_ == kInvalidNode || active_modal_id_ == idx || node.parent == active_modal_id_)) {
+    const bool allow_focus = (!popup_active_in_frame_ || node.kind != WidgetKind::Composer) &&
+                             (active_modal_id_ == kInvalidNode || active_modal_id_ == idx || node.parent == active_modal_id_);
+    if (node.focusable && allow_focus) {
         push_focus(idx);
     }
 
@@ -308,7 +321,6 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
     case WidgetKind::EmptyState:
     case WidgetKind::LogStream:
     case WidgetKind::TerminalSlot:
-    case WidgetKind::Composer:
         push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, node.style.radius, node.style.border_width,
                          node.style.fill_rgba, focused ? node.style.accent_rgba : node.style.border_rgba,
                          idx, 0, 0.0f, 0.0f, 0.0f, {}, node.style.text_align});
@@ -317,6 +329,45 @@ void WidgetRenderer::paint_node(const WidgetTree& tree,
                              node.text.empty() ? std::string_view(node.label) : std::string_view(node.text), node.style.text_align});
         }
         break;
+    case WidgetKind::Composer: {
+        // R248: Suppress prompt focus ring, caret, and selection highlight whenever any menu/popup/modal is open!
+        const bool prompt_active = focused && !popup_active_in_frame_;
+        push_cmd(DrawCmd{DrawCmdKind::RoundedRect, r, node.style.radius, node.style.border_width,
+                         node.style.fill_rgba, prompt_active ? node.style.accent_rgba : node.style.border_rgba,
+                         idx, 0, 0.0f, 0.0f, 0.0f, {}, node.style.text_align});
+        if (prompt_active) {
+            const std::size_t tlen = node.text.size();
+            const std::size_t anchor_pos = std::min(node.selection_anchor, tlen);
+            const std::size_t caret_pos = std::min(node.caret_offset, tlen);
+            const float char_advance = 7.5f * metrics.zoom_k;
+            const float text_x0 = r.x + node.style.padding;
+            const float line_y = r.y + node.style.padding;
+            const float line_h = std::max(16.0f * metrics.zoom_k, r.h - 2.0f * node.style.padding);
+            if (anchor_pos != caret_pos) {
+                const std::size_t sel_from = std::min(anchor_pos, caret_pos);
+                const std::size_t sel_to = std::max(anchor_pos, caret_pos);
+                const float sel_x = std::min(r.x + r.w, text_x0 + static_cast<float>(sel_from) * char_advance);
+                const float sel_w = std::max(2.0f, std::min(r.x + r.w - sel_x,
+                                                            static_cast<float>(sel_to - sel_from) * char_advance));
+                push_cmd(DrawCmd{DrawCmdKind::PromptSelection, Rect{sel_x, line_y, sel_w, line_h},
+                                 3.0f, 0.0f, 0x5CB4EF55u, 0, idx,
+                                 static_cast<std::uint32_t>(sel_from),
+                                 static_cast<float>(sel_to - sel_from), 0.0f, 0.0f,
+                                 std::string_view(node.text).substr(sel_from, sel_to - sel_from),
+                                 TextAlign::Start});
+            }
+            const float caret_x = std::min(std::max(text_x0, r.x + r.w - 2.0f),
+                                           text_x0 + static_cast<float>(caret_pos) * char_advance);
+            push_cmd(DrawCmd{DrawCmdKind::PromptCaret, Rect{caret_x, line_y, 2.0f * metrics.zoom_k, line_h},
+                             1.0f, 0.0f, node.style.text_rgba, 0, idx,
+                             static_cast<std::uint32_t>(caret_pos), 0.0f, 0.0f, 0.0f, {}, TextAlign::Start});
+        }
+        if (!node.text.empty() || !node.label.empty()) {
+            push_cmd(DrawCmd{DrawCmdKind::TextRun, r, 0.0f, 0.0f, node.style.text_rgba, 0, idx, 0, 0.0f, 0.0f, 0.0f,
+                             node.text.empty() ? std::string_view(node.label) : std::string_view(node.text), node.style.text_align});
+        }
+        break;
+    }
     case WidgetKind::Badge:
         push_cmd(DrawCmd{DrawCmdKind::BadgePill, r, node.style.radius, 0.0f, node.style.accent_rgba,
                          node.style.text_rgba, idx, 0, 0.0f, 0.0f, 0.0f, node.label, node.style.text_align});
@@ -500,6 +551,8 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
         return out;
     }
 
+    popup_active_in_frame_ = has_open_menu_or_popup(tree);
+
     if (n > 0 && boxes_ != nullptr) {
         const Rect content_bounds{
             metrics.content_left,
@@ -508,12 +561,25 @@ RenderedFrame WidgetRenderer::render_frame(const WidgetTree& tree,
             std::max(1.0f, metrics.content_bottom - metrics.content_top),
         };
         solve_node(tree, 0, content_bounds, metrics);
-        paint_node(tree, 0, diagnostics, diagnostic_count, metrics, anim_step);
-    }
 
-    if (metrics.focus_prompt_each_frame && prompt_widget_id_ < n && boxes_ != nullptr && boxes_[prompt_widget_id_].visible &&
-        active_modal_id_ == kInvalidNode) {
-        focused_widget_id_ = prompt_widget_id_;
+        if (popup_active_in_frame_) {
+            if (focused_widget_id_ < n && tree.nodes()[focused_widget_id_].kind == WidgetKind::Composer) {
+                pre_popup_focus_id_ = focused_widget_id_;
+                focused_widget_id_ = kInvalidNode;
+            }
+        } else {
+            if (pre_popup_focus_id_ < n && boxes_[pre_popup_focus_id_].visible &&
+                (focused_widget_id_ == kInvalidNode || focused_widget_id_ >= n || !boxes_[focused_widget_id_].visible)) {
+                focused_widget_id_ = pre_popup_focus_id_;
+                pre_popup_focus_id_ = kInvalidNode;
+            } else if (metrics.focus_prompt_each_frame && prompt_widget_id_ < n && boxes_[prompt_widget_id_].visible &&
+                       (focused_widget_id_ == kInvalidNode || focused_widget_id_ == prompt_widget_id_)) {
+                focused_widget_id_ = prompt_widget_id_;
+                pre_popup_focus_id_ = kInvalidNode;
+            }
+        }
+
+        paint_node(tree, 0, diagnostics, diagnostic_count, metrics, anim_step);
     }
 
     out.locked = false;
@@ -586,8 +652,16 @@ UiAction WidgetRenderer::route_key(const KeyEvent& ev,
     if (cmd && ev.key == KeyCode::CharW) return UiAction{UiActionKind::ShortcutCloseTab, kInvalidNode, "close_tab", 0};
     if (cmd && ev.key == KeyCode::CharF) return UiAction{UiActionKind::ShortcutFind, kInvalidNode, "find", 0};
 
-    if (ev.key == KeyCode::Escape && active_modal_id_ != kInvalidNode) {
+    const bool popup_active = has_open_menu_or_popup(tree);
+    if (ev.key == KeyCode::Escape && popup_active) {
         active_modal_id_ = kInvalidNode;
+        active_menu_open_ = false;
+        if (pre_popup_focus_id_ < tree.nodes().size()) {
+            focused_widget_id_ = pre_popup_focus_id_;
+            pre_popup_focus_id_ = kInvalidNode;
+        } else if (prompt_widget_id_ < tree.nodes().size()) {
+            focused_widget_id_ = prompt_widget_id_;
+        }
         return UiAction{UiActionKind::DismissModal, kInvalidNode, "dismiss_modal", 0};
     }
 
@@ -614,6 +688,9 @@ UiAction WidgetRenderer::route_key(const KeyEvent& ev,
 
     if ((ev.key == KeyCode::Enter || ev.key == KeyCode::Space) && focused_widget_id_ < tree.nodes().size()) {
         const WidgetNode& n = tree.nodes()[focused_widget_id_];
+        if (popup_active && n.kind == WidgetKind::Composer) {
+            return UiAction{};
+        }
         if (n.interactive || n.kind == WidgetKind::Button || n.kind == WidgetKind::Toggle) {
             return UiAction{UiActionKind::ActivateWidget, focused_widget_id_, n.action_id, 0};
         }

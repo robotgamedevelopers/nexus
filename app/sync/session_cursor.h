@@ -23,8 +23,8 @@ class WindowSync;
 
 inline constexpr const char* kKindSessionWaits = "session_waits";
 inline constexpr const char* kKindSessionCursor = "session_cursor";
-inline constexpr const char* kKindSessionTranscript = "session_transcript";
 inline constexpr const char* kKindSessionMeter = "session_meter";
+inline constexpr const char* kKindSessionTranscript = "session_transcript";
 inline constexpr std::uint64_t kQuietMs = 6000;
 
 enum class LinkPhase : std::uint8_t {

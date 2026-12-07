@@ -738,8 +738,8 @@ int main(int argc, char** argv) {
         test_handover_zero_resync_and_idempotent_commands();
         test_blobs_and_version_mismatch_refusals();
         test_session_cursor_pending_waits();
-        test_r243_seal_before_command_and_r245_knight_rider_cap();
         test_session_meter_replication();
+        test_r243_seal_before_command_and_r245_knight_rider_cap();
     }
     if (do_func) {
         test_functional_posix_or_win32_store_sync();
