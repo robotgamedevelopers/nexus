@@ -65,7 +65,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     if (!validate_pq_tls_handshake(req.channel_tls, cfg_.channel_tls_policy, tls_why)) {
         out.verdict = Verdict::refused;
         out.reason = tls_why;
-        audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:pq-tls:" + req.deal_id,
+        (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:pq-tls:" + req.deal_id,
                       "refused", tls_why);
         return Status{Code::invalid, 0, tls_why};
     }
@@ -83,7 +83,7 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     if (cfg_.worker_wall.admin_unwalled || cfg_.worker_wall.profile_id.empty()) {
         out.verdict = Verdict::refused;
         out.reason = "bench: worker requires non-admin WallSpec.profile_id";
-        audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:wall:" + req.deal_id,
+        (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:wall:" + req.deal_id,
                       "refused", out.reason);
         return Status{Code::invalid, 0, out.reason};
     }
@@ -196,14 +196,14 @@ Status BenchWorker::run_deal(const WorkDealRequest& req, WorkDealResult& out) {
     } else if (!out.violated_paths.empty()) {
         out.verdict = Verdict::fail;
         out.reason = "bench: PATHS escape detected (" + out.violated_paths[0] + ")";
-        audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:paths:" + req.deal_id,
+        (void)audit_.record(AuditKind::capability_refused, req.caller.principal, "bench:paths:" + req.deal_id,
                       "refused", out.violated_paths[0]);
     } else {
         out.verdict = Verdict::pass;
         out.reason = "ok";
     }
 
-    audit_.record(AuditKind::job_exit, req.caller.principal, "edge:bench:" + req.deal_id,
+    (void)audit_.record(AuditKind::job_exit, req.caller.principal, "edge:bench:" + req.deal_id,
                   verdict_name(out.verdict), "head=" + out.head_sha);
     return Status{};
 }

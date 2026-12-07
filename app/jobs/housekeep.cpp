@@ -793,19 +793,19 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
         }
         if (!remove_enabled(c.kind, settings)) {
             results.push_back({c.path, c.kind, "listed", reason, f.bytes});
-            audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "listed", hk_kind_name(c.kind));
+            (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "listed", hk_kind_name(c.kind));
             continue;
         }
         if (settings.dry_run) {
             results.push_back({c.path, c.kind, "would remove", reason, f.bytes});
-            audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "would remove", hk_kind_name(c.kind));
+            (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "would remove", hk_kind_name(c.kind));
             continue;
         }
         if (c.kind == HkKind::Leftover) {
             std::string why;
             const bool ok = fs_.erase(c.path, why);
             results.push_back({c.path, c.kind, ok ? "removed" : "failed", ok ? reason : why, f.bytes});
-            audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, ok ? "removed" : "failed", why);
+            (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, ok ? "removed" : "failed", why);
             continue;
         }
         const std::string aside = parent_of(c.path) + "/" + kAsidePrefix + std::to_string(now) + "-" +
@@ -813,12 +813,12 @@ Status Housekeeper::run(const HkSettings& settings, const std::string& reason, s
         std::string why;
         if (!fs_.set_aside(c.path, aside, why)) {
             results.push_back({c.path, c.kind, "failed", why, f.bytes});
-            audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "failed", why);
+            (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, "failed", why);
             continue;
         }
         const bool ok = fs_.erase(aside, why);
         results.push_back({c.path, c.kind, ok ? "removed" : "failed", ok ? reason : why, f.bytes});
-        audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, ok ? "removed" : "failed", hk_kind_name(c.kind));
+        (void)audit_.record(AuditKind::housekeep_step, "housekeeper", c.path, ok ? "removed" : "failed", hk_kind_name(c.kind));
     }
     return Status{};
 }

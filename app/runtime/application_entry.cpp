@@ -30,7 +30,7 @@ struct BorrowedHandle {
     explicit BorrowedHandle(nexus::core::platform::native_handle raw) : handle(raw) {}
     BorrowedHandle(const BorrowedHandle&) = delete;
     BorrowedHandle& operator=(const BorrowedHandle&) = delete;
-    ~BorrowedHandle() { handle.release(); }
+    ~BorrowedHandle() { (void)handle.release(); }
     Handle handle;
 };
 

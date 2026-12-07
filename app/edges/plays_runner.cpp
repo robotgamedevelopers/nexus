@@ -165,20 +165,20 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     }
     std::string ssh_why;
     if (!validate_pq_ssh_policy(cfg_.ssh_policy, ssh_why)) {
-        audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:pq-ssh:" + spec.run_id,
+        (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:pq-ssh:" + spec.run_id,
                       "refused", ssh_why);
         return Status{Code::invalid, 0, ssh_why};
     }
     for (const FleetHostRecord& h : spec.hosts) {
         if (h.domain == AccessDomain::mas && spec.caller.owner != AiOwner::glenn) {
-            audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:host:" + h.name,
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:host:" + h.name,
                           "refused", "non-glenn owner denied mas host");
             return Status{Code::invalid, 0, "plays: robot/patrick caller denied mas host '" + h.name + "'"};
         }
     }
     for (const auto& kv : spec.extra_vars) {
         if (Redactor::contains_secret_shape(kv.second)) {
-            audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:extra_vars:" + kv.first,
                           "refused", "raw secret forbidden");
             return Status{Code::invalid, 0, "plays: raw secret values forbidden in extra_vars"};
         }
@@ -187,13 +187,13 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     const std::string fp = fingerprint_spec(spec);
     if (const PlayRunResult* prev = find_run(spec.run_id)) {
         if (prev->spec_fingerprint != fp) {
-            audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:runId:" + spec.run_id,
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:runId:" + spec.run_id,
                           "refused", "conflicting spec");
             return Status{Code::exists, 0, "plays: run_id '" + spec.run_id + "' already exists with different spec"};
         }
         out = *prev;
         out.idempotent_replay = true;
-        audit_.record(AuditKind::job_spawn, spec.caller.principal, "edge:plays:" + spec.run_id, "replayed");
+        (void)audit_.record(AuditKind::job_spawn, spec.caller.principal, "edge:plays:" + spec.run_id, "replayed");
         return Status{};
     }
 
@@ -203,7 +203,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
         Status ds = git_.dirty_files(spec.caller, spec.playbook_repo_dir, dirty);
         if (!ds.ok()) return ds;
         if (!dirty.empty()) {
-            audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:git-clean:" + spec.run_id,
+            (void)audit_.record(AuditKind::capability_refused, spec.caller.principal, "plays:git-clean:" + spec.run_id,
                           "refused", dirty[0]);
             return Status{Code::invalid, 0, "plays: playbook tree has uncommitted changes (" + dirty[0] + ")"};
         }
@@ -278,7 +278,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
         out.state = "failed";
         out.reason = rs.what;
         runs_.push_back(out);
-        store_->upsert(out);
+        (void)store_->upsert(out);
         return rs;
     }
 
@@ -299,7 +299,7 @@ Status PlaysRunner::run(const PlaySpec& spec, PlayRunResult& out) {
     runs_.push_back(out);
     Status ss = store_->upsert(out);
     if (!ss.ok()) return ss;
-    audit_.record(AuditKind::job_exit, spec.caller.principal, "edge:plays:" + spec.run_id, out.state,
+    (void)audit_.record(AuditKind::job_exit, spec.caller.principal, "edge:plays:" + spec.run_id, out.state,
                   "head=" + head40);
     return Status{};
 }

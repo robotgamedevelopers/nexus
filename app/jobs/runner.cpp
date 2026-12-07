@@ -373,11 +373,11 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     }
     if (spec.wall.admin_unwalled) {
         if (caps_ == nullptr || spec.principal.empty() || !caps_->granted(spec.principal, "jobs.unwalled")) {
-            audit_.record(AuditKind::capability_refused, spec.principal, "jobs.unwalled", "refused", spec.name);
+            (void)audit_.record(AuditKind::capability_refused, spec.principal, "jobs.unwalled", "refused", spec.name);
             return Status{Code::invalid, 0, "job submit: unwalled job requires jobs.unwalled capability"};
         }
     } else if (spec.wall.profile_id.empty()) {
-        audit_.record(AuditKind::capability_refused, spec.principal, "wall.required", "refused", spec.name);
+        (void)audit_.record(AuditKind::capability_refused, spec.principal, "wall.required", "refused", spec.name);
         return Status{Code::invalid, 0, "job submit: non-admin job requires a non-empty WallSpec.profile_id"};
     }
 
@@ -393,7 +393,7 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     if (wall_ != nullptr && !spec.wall.admin_unwalled) {
         Status ws = wall_->wrap(spec.wall, req);
         if (!ws.ok()) {
-            audit_.record(AuditKind::capability_refused, spec.principal, "wall.wrap", "refused", ws.what);
+            (void)audit_.record(AuditKind::capability_refused, spec.principal, "wall.wrap", "refused", ws.what);
             return ws;
         }
     }
@@ -406,8 +406,8 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     Status ss = store_->save_next_id(next_id_);
     if (!ss.ok()) {
         ExitStatus ignored;
-        held_.stop(hinfo.record.id, ignored);
-        held_.retire(hinfo.record.id);
+        (void)held_.stop(hinfo.record.id, ignored);
+        (void)held_.retire(hinfo.record.id);
         return ss;
     }
 
@@ -427,14 +427,14 @@ Status JobManager::submit(const JobSpec& spec, JobRecord& out) {
     Status ls = lend_into(entry);
     if (!ls.ok()) {
         ExitStatus ignored;
-        held_.stop(hinfo.record.id, ignored);
-        held_.retire(hinfo.record.id);
+        (void)held_.stop(hinfo.record.id, ignored);
+        (void)held_.retire(hinfo.record.id);
         return ls;
     }
     if (!(ss = store_->upsert(entry.record)).ok()) {
         ExitStatus ignored;
-        held_.stop(hinfo.record.id, ignored);
-        held_.retire(hinfo.record.id);
+        (void)held_.stop(hinfo.record.id, ignored);
+        (void)held_.retire(hinfo.record.id);
         return ss;
     }
     if (ended_work_ != nullptr && !spec.session_id.empty()) {
@@ -461,12 +461,12 @@ Status JobManager::poll(std::uint64_t job_id, JobRecord& out) {
             e->record.ended_unix = clock_.now_seconds();
             drain_handles(*e);
             e->lent_handles.clear();
-            held_.retire(e->record.held_id);
+            (void)held_.retire(e->record.held_id);
             Status ps = store_->upsert(e->record);
             if (!ps.ok()) return ps;
-            audit_.record(AuditKind::job_exit, e->record.principal, "job-" + std::to_string(job_id), "exited",
+            (void)audit_.record(AuditKind::job_exit, e->record.principal, "job-" + std::to_string(job_id), "exited",
                           "code=" + std::to_string(e->record.exit_status.code));
-            record_end_line(*e, EndedOutcome::finished_on_own);
+            (void)record_end_line(*e, EndedOutcome::finished_on_own);
         }
     }
     out = e->record;
@@ -499,12 +499,12 @@ Status JobManager::cancel(std::uint64_t job_id, JobRecord& out) {
     e->record.ended_unix = clock_.now_seconds();
     drain_handles(*e);
     e->lent_handles.clear();
-    held_.retire(e->record.held_id);
+    (void)held_.retire(e->record.held_id);
     Status ps = store_->upsert(e->record);
     if (!ps.ok()) return ps;
     out = e->record;
-    audit_.record(AuditKind::job_cancel, e->record.principal, "job-" + std::to_string(job_id), "cancelled");
-    record_end_line(*e, EndedOutcome::ended);
+    (void)audit_.record(AuditKind::job_cancel, e->record.principal, "job-" + std::to_string(job_id), "cancelled");
+    (void)record_end_line(*e, EndedOutcome::ended);
     return Status{};
 }
 
@@ -524,21 +524,21 @@ Status JobManager::adopt_swap() {
                 e.record.ended_unix = clock_.now_seconds();
                 Status ps = store_->upsert(e.record);
                 if (!ps.ok()) return ps;
-                audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "lost");
-                record_end_line(e, EndedOutcome::driver_unknown);
+                (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "lost");
+                (void)record_end_line(e, EndedOutcome::driver_unknown);
             } else {
                 Status ls = lend_into(e);
                 if (!ls.ok()) return ls;
                 if (e.record.state == JobState::exited) {
                     drain_handles(e);
                     e.lent_handles.clear();
-                    held_.retire(e.record.held_id);
+                    (void)held_.retire(e.record.held_id);
                     Status ps = store_->upsert(e.record);
                     if (!ps.ok()) return ps;
-                    audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "exited");
-                    record_end_line(e, EndedOutcome::finished_on_own);
+                    (void)audit_.record(AuditKind::job_exit, e.record.principal, "job-" + std::to_string(e.record.id), "exited");
+                    (void)record_end_line(e, EndedOutcome::finished_on_own);
                 } else {
-                    audit_.record(AuditKind::job_adopt, e.record.principal, "job-" + std::to_string(e.record.id), "ok");
+                    (void)audit_.record(AuditKind::job_adopt, e.record.principal, "job-" + std::to_string(e.record.id), "ok");
                 }
             }
         }

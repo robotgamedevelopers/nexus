@@ -132,8 +132,10 @@ core::interface::Manifest AppManifest::to_core_manifest() const {
     m.min_minor = core_min_minor;
     m.minor = core_minor;
     m.schema_build = schema_build;
-    m.record_versions = record_versions_read;
-    m.record_write = record_write;
+    m.min_readable_state_epoch = record_versions_read.empty()
+                                     ? record_write
+                                     : *std::min_element(record_versions_read.begin(), record_versions_read.end());
+    m.current_state_epoch = record_write;
     return m;
 }
 
@@ -144,7 +146,10 @@ core::interface::Hello AppManifest::to_hello(core::interface::Side side) const {
     h.min_minor = core_min_minor;
     h.minor = core_minor;
     h.schema_build = schema_build;
-    h.record_versions = record_versions_read;
+    h.min_readable_state_epoch = record_versions_read.empty()
+                                     ? record_write
+                                     : *std::min_element(record_versions_read.begin(), record_versions_read.end());
+    h.current_state_epoch = record_write;
     return h;
 }
 

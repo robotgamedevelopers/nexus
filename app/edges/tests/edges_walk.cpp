@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
 
     std::string self_exe = argv[0];
     if (!is_absolute_executable_path(self_exe)) {
-        nexus::core::platform::self_path(self_exe);
+        (void)nexus::core::platform::self_path(self_exe);
     }
     const std::string git_bin = find_pinned({"/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"});
     const std::string ssh_bin = find_pinned({"/usr/bin/ssh", "/opt/homebrew/bin/ssh", "/usr/local/bin/ssh"});
@@ -202,7 +202,7 @@ int main(int argc, char** argv) {
 
     JobManager jobs(held, clock, audit, nullptr, &caps, &wall);
     ReservePool reserve(clock, audit, &res_store, &caps);
-    reserve.load();
+    (void)reserve.load();
 
     GitPolicy gpol;
     gpol.pinned_git_path = git_bin;
@@ -426,7 +426,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    held.shutdown();
+    (void)held.shutdown();
     fs::remove_all(walk_dir);
     return walk::write(args.out, "AppEdgesTraceData", records, "") ? 0 : 1;
 }
