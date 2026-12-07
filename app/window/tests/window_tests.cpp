@@ -1,0 +1,1388 @@
+#include "window.h"
+
+#include "fs.h"
+#include "session_cursor.h"
+#include "store.h"
+#include "sync.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace store_ns = nexus::app::store;
+namespace sync_ns = nexus::app::sync;
+using namespace nexus::app::window;
+
+namespace {
+
+std::atomic<int> g_checks{0};
+
+void fail_at(const char* expr, int line) {
+    std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", line, expr);
+    std::abort();
+}
+
+#define CHECK(expr)                                        \
+    do {                                                   \
+        g_checks.fetch_add(1, std::memory_order_relaxed);  \
+        if (!(expr)) fail_at(#expr, __LINE__);             \
+    } while (false)
+
+void pump(sync_ns::ServerSync& srv, sync_ns::WindowSync& win, int rounds = 8) {
+    for (int i = 0; i < rounds; ++i) {
+        CHECK(win.tick().is_ok());
+        CHECK(srv.tick().is_ok());
+        CHECK(win.tick().is_ok());
+    }
+}
+
+std::vector<std::uint8_t> make_valid_png(std::uint32_t w, std::uint32_t h, std::size_t extra_bytes = 64) {
+    std::vector<std::uint8_t> b(24 + extra_bytes, 0xAB);
+    const std::uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    for (int i = 0; i < 8; ++i) b[static_cast<std::size_t>(i)] = sig[i];
+    b[12] = 'I'; b[13] = 'H'; b[14] = 'D'; b[15] = 'R';
+    b[16] = static_cast<std::uint8_t>((w >> 24) & 0xFF);
+    b[17] = static_cast<std::uint8_t>((w >> 16) & 0xFF);
+    b[18] = static_cast<std::uint8_t>((w >> 8) & 0xFF);
+    b[19] = static_cast<std::uint8_t>(w & 0xFF);
+    b[20] = static_cast<std::uint8_t>((h >> 24) & 0xFF);
+    b[21] = static_cast<std::uint8_t>((h >> 16) & 0xFF);
+    b[22] = static_cast<std::uint8_t>((h >> 8) & 0xFF);
+    b[23] = static_cast<std::uint8_t>(h & 0xFF);
+    return b;
+}
+
+void test_chrome_tabs_groups_drag_pips_undo_and_responsive() {
+    ChromeConfig cfg;
+    CHECK(cfg.tab_style.height == 52.0f);
+    CHECK(cfg.tab_style.tab_height == 42.0f);
+
+    TabStrip strip;
+    CHECK(strip.validate_config(cfg).is_ok());
+
+    // Add tabs out of order: verify canonical group order (Dashboard -> Ai -> Terminal).
+    auto mk_tab = [](std::uint64_t id, std::uint64_t sid, TabGroup g, std::string title, bool closable = true) {
+        TabState t;
+        t.tab_id = id;
+        t.session_id = sid;
+        t.group = g;
+        t.title = std::move(title);
+        t.closable = closable;
+        return t;
+    };
+    CHECK(strip.add_tab(mk_tab(30, 300, TabGroup::Terminal, "zsh")).is_ok());
+    CHECK(strip.add_tab(mk_tab(20, 200, TabGroup::Ai, "Emma")).is_ok());
+    CHECK(strip.add_tab(mk_tab(10, 100, TabGroup::Dashboard, "Sprint", false)).is_ok());
+    CHECK(strip.add_tab(mk_tab(21, 201, TabGroup::Ai, "Rowan")).is_ok());
+    CHECK(strip.tabs().size() == 4);
+    CHECK(strip.tabs()[0].tab_id == 10 && strip.tabs()[0].group == TabGroup::Dashboard);
+    CHECK(strip.tabs()[1].tab_id == 20 && strip.tabs()[1].group == TabGroup::Ai);
+    CHECK(strip.tabs()[2].tab_id == 21 && strip.tabs()[2].group == TabGroup::Ai);
+    CHECK(strip.tabs()[3].tab_id == 30 && strip.tabs()[3].group == TabGroup::Terminal);
+
+    // Non-closable dashboard tab cannot be closed; AI/Terminal tabs support close + undo-close stack.
+    CHECK(strip.close_tab(10).code() == store_ns::Status::Code::Refused);
+    CHECK(strip.set_tab_activity(21, 3, 2).is_ok());
+    CHECK(strip.set_tab_draft(21, "keep draft!", 142.5f, 2, 7).is_ok());
+
+    const StripLayout desktop_lay = strip.compute_layout(cfg, 1280.0f, SafeInsets{}, FormFactor::Desktop);
+    CHECK(desktop_lay.visible);
+    CHECK(std::abs(desktop_lay.strip_height - 52.0f) < 0.01f);
+    CHECK(std::abs(desktop_lay.pill_height - 42.0f) < 0.01f);
+    CHECK(std::abs(desktop_lay.header_height - 55.0f) < 0.01f);
+    CHECK(desktop_lay.show_clock);
+    CHECK(!desktop_lay.show_plus);
+    CHECK(desktop_lay.tabs[2].working && desktop_lay.tabs[2].unread);
+    CHECK(desktop_lay.tabs[2].working_agents == 3 && desktop_lay.tabs[2].unread_count == 2);
+
+    // Drag/reorder within Ai group: drag Rowan (tab 21) left past Emma's midpoint -> swaps to idx 1!
+    const float r_x = desktop_lay.tabs[2].x + 20.0f;
+    strip.begin_drag(21, r_x, cfg, 1280.0f, SafeInsets{});
+    CHECK(strip.drag_state().active && !strip.drag_state().armed);
+    strip.update_drag(desktop_lay.tabs[1].x + 2.0f, cfg, 1280.0f, SafeInsets{});
+    CHECK(strip.drag_state().armed);
+    const StripLayout dragging_lay = strip.compute_layout(cfg, 1280.0f, SafeInsets{}, FormFactor::Desktop);
+    CHECK(dragging_lay.show_drop_marker);
+    CHECK(strip.commit_drag().is_ok());
+    CHECK(strip.tabs()[1].tab_id == 21);
+    CHECK(strip.tabs()[2].tab_id == 20);
+    CHECK(strip.active_tab_id() == 21);
+
+    // Drag cancel (Escape) leaves order untouched.
+    strip.begin_drag(20, desktop_lay.tabs[2].x + 10.0f, cfg, 1280.0f, SafeInsets{});
+    strip.update_drag(desktop_lay.tabs[1].x, cfg, 1280.0f, SafeInsets{});
+    strip.cancel_drag();
+    CHECK(!strip.drag_state().active);
+    CHECK(strip.tabs()[1].tab_id == 21);
+
+    // Close & Undo-Close Tab stack preserves draft & scroll!
+    CHECK(strip.close_tab(21).is_ok());
+    CHECK(strip.tabs().size() == 3);
+    std::uint64_t restored = 0;
+    CHECK(strip.undo_close_tab(&restored).is_ok());
+    CHECK(restored == 21);
+    CHECK(strip.tabs().size() == 4);
+    CHECK(strip.tabs()[1].tab_id == 21);
+    CHECK(strip.tabs()[1].draft_text == "keep draft!");
+    CHECK(std::abs(strip.tabs()[1].scroll_y - 142.5f) < 0.01f);
+
+    // Responsive Tablet (iPadOS: no clock per R014, "+" shown, >= 44pt targets) & Phone (PTT voice bar, back bar, >= 44pt).
+    cfg.is_ipados = true;
+    const ResponsiveMetrics tab_m =
+        compute_responsive_metrics(cfg, FormFactor::Tablet, 820.0f, 1180.0f, SafeInsets{24, 0, 20, 0}, false, false);
+    CHECK(!tab_m.show_clock);
+    CHECK(tab_m.show_tab_strip);
+    CHECK(tab_m.min_target_pt >= 44.0f);
+    CHECK(tab_m.reply_width_percent == 100.0f);
+    const StripLayout ipad_lay = strip.compute_layout(cfg, 820.0f, SafeInsets{24, 0, 20, 0}, FormFactor::Tablet);
+    CHECK(!ipad_lay.show_clock);
+    CHECK(ipad_lay.show_plus);
+    CHECK(ipad_lay.pill_height >= 44.0f);
+
+    const ResponsiveMetrics phone_m =
+        compute_responsive_metrics(cfg, FormFactor::Phone, 390.0f, 844.0f, SafeInsets{59, 0, 34, 0}, true, true);
+    CHECK(!phone_m.show_tab_strip);
+    CHECK(phone_m.show_phone_back_bar);
+    CHECK(phone_m.show_voice_bar);
+    CHECK(phone_m.min_target_pt >= 44.0f);
+    CHECK(phone_m.phone_back_bar_h >= 44.0f);
+    CHECK(phone_m.voice_bar_h >= 44.0f);
+    CHECK(!phone_m.focus_prompt_each_frame);
+}
+
+void test_pending_dash_perimeter_snapping_all_64_steps() {
+    for (int w : {140, 240, 380, 520}) {
+        for (int h : {48, 84, 160}) {
+            const float stroke = 2.0f;
+            const float rad = 12.0f;
+            const float dash_u = 3.0f;
+            const float gap_u = 2.0f;
+            const PendingDashPattern p0 = compute_pending_dash_pattern(
+                static_cast<float>(w), static_cast<float>(h), stroke, rad, dash_u, gap_u, 0);
+            CHECK(p0.draw && p0.dashed);
+            CHECK(p0.count >= 1.0f);
+            // Centerline perimeter equals integer N * period cleanly (zero partial stub dash / pinch gap!).
+            CHECK(std::abs(p0.count * p0.period - p0.perimeter) < 1e-2f);
+            CHECK(std::abs((p0.dash + p0.gap) - p0.period) < 1e-3f);
+            for (unsigned step = 0; step < 64; ++step) {
+                const PendingDashPattern ps = compute_pending_dash_pattern(
+                    static_cast<float>(w), static_cast<float>(h), stroke, rad, dash_u, gap_u, step);
+                CHECK(ps.count == p0.count);
+                CHECK(std::abs(ps.dash_offset - (-ps.period * static_cast<float>(step) / 64.0f)) < 1e-4f);
+            }
+        }
+    }
+}
+
+void test_issue_1098_image_quote_rich_copy_and_math() {
+    const std::string md =
+        "# Findings\n"
+        "Cost check $5 vs $10 and bound $x \\le 12\\text{k} \\to \\infty$.\n"
+        "![Architecture Diagram](/tmp/arch_diagram.png)\n"
+        "After the picture paragraph.\n";
+    auto blocks = parse_transcript_markdown(77, md, false, false);
+    CHECK(blocks.size() == 4);
+    CHECK(blocks[0].kind == TranscriptBlockKind::Heading && blocks[0].rendered_text == "Findings");
+    CHECK(blocks[1].rendered_text.find("≤") != std::string::npos);
+    CHECK(blocks[1].rendered_text.find("→ ∞") != std::string::npos);
+    CHECK(blocks[1].rendered_text.find("$5") != std::string::npos);  // currency left intact!
+    CHECK(blocks[2].kind == TranscriptBlockKind::ImagePoster);
+
+    // Deliver original high-res PNG bytes over A10 WindowSync blob channel!
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "img", store_ns::OpenOptions{}, store).is_ok());
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+
+    const auto orig_png = make_valid_png(1920, 1080, 128);
+    CHECK(srv.put_blob("/tmp/arch_diagram.png", store_ns::ByteSpan(orig_png)).is_ok());
+    CHECK(win.send_hello().is_ok());
+    pump(srv, win);
+
+    ReplyImageCache cache;
+    (void)cache.want(blocks[2].image_key, blocks[2].image_path, blocks[2].image_blob_id, blocks[2].image_alt, 1);
+    cache.sync_with_window(win, 1);
+    pump(srv, win);
+    cache.sync_with_window(win, 2);
+    const ReplyImageSlot* slot = cache.find(blocks[2].image_key);
+    CHECK(slot != nullptr && slot->state == ReplyImageState::Shown);
+    CHECK(slot->header.format == ImageFormat::Png);
+    CHECK(slot->header.width_px == 1920 && slot->header.height_px == 1080);
+    CHECK(slot->original_bytes == orig_png);
+
+    blocks[2].image_header = slot->header;
+    blocks[2].image_original_bytes = slot->original_bytes;
+
+    // 1. Double-click to quote image (#1098): preserves existing draft text & caret AND never touches clipboard!
+    DraftState draft;
+    draft.text = "Please inspect this: ";
+    draft.caret = draft.text.size();
+    ClipboardBundle clipboard_before;
+    clipboard_before.has_content = true;
+    clipboard_before.plain_text = "prior clipboard content";
+    CHECK(quote_image_into_draft(draft, blocks[2]).is_ok());
+    CHECK(draft.text == "Please inspect this: ");
+    CHECK(draft.caret == draft.text.size());
+    CHECK(draft.quoted_images.size() == 1);
+    CHECK(draft.quoted_images[0].original_bytes == orig_png);
+    CHECK(clipboard_before.plain_text == "prior clipboard content");
+
+    // 2. Right-click Copy Image (#1098): full original resolution payload across HTML/RTF/raw image!
+    const ClipboardBundle img_cb = copy_image_at_original_resolution(blocks[2]);
+    CHECK(img_cb.has_content);
+    CHECK(img_cb.images.size() == 1);
+    CHECK(img_cb.images[0].width_px == 1920 && img_cb.images[0].height_px == 1080);
+    CHECK(img_cb.images[0].original_bytes == orig_png);
+    CHECK(img_cb.html.find("data:image/png;base64,") != std::string::npos);
+    CHECK(img_cb.rtf.find("\\pngblip") != std::string::npos);
+
+    // 3. Select paragraph above -> image -> paragraph below & copy once (#1098):
+    TranscriptSelection sel{true, 1, 0, 3, blocks[3].rendered_text.size()};
+    const ClipboardBundle mixed = copy_mixed_selection(sel, blocks);
+    CHECK(mixed.has_content);
+    CHECK(mixed.images.size() == 1 && mixed.images[0].original_bytes == orig_png);
+    CHECK(mixed.plain_text.find("Cost check") != std::string::npos);
+    CHECK(mixed.plain_text.find("Architecture Diagram (/tmp/arch_diagram.png)") != std::string::npos);
+    CHECK(mixed.plain_text.find("After the picture paragraph.") != std::string::npos);
+    const auto p_top = mixed.html.find("Cost check");
+    const auto p_img = mixed.html.find("<img ");
+    const auto p_bot = mixed.html.find("After the picture paragraph.");
+    CHECK(p_top < p_img && p_img < p_bot);
+
+    // Stella finding #3: RTF copy with accented UTF-8 (é, ü, π) and astral emoji (🚀) around an image emits pure ASCII RTF with \uc1\uN? + UTF-16 surrogates!
+    const auto u_blocks = parse_transcript_markdown(
+        2,
+        "Caf\xC3\xA9 \xC3\xBC \xCF\x80\n\n![Arch](/tmp/arch_diagram.png)\n\nLaunch \xF0\x9F\x9A\x80 ok",
+        false, false);
+    CHECK(u_blocks.size() == 3);
+    auto u_img = u_blocks[1];
+    u_img.image_original_bytes = orig_png;
+    u_img.image_header = ImageHeader{ImageFormat::Png, 1920, 1080};
+    std::vector<TranscriptBlock> u_sel_blocks = {u_blocks[0], u_img, u_blocks[2]};
+    const ClipboardBundle u_cb = copy_mixed_selection(TranscriptSelection{true, 0, 0, 2, u_blocks[2].rendered_text.size()}, u_sel_blocks);
+    CHECK(u_cb.has_content);
+    CHECK(u_cb.rtf.find("\\uc1") != std::string::npos);
+    CHECK(u_cb.rtf.find("\\u233?") != std::string::npos);     // é (U+00E9)
+    CHECK(u_cb.rtf.find("\\u252?") != std::string::npos);     // ü (U+00FC)
+    CHECK(u_cb.rtf.find("\\u960?") != std::string::npos);     // π (U+03C0)
+    CHECK(u_cb.rtf.find("\\u-10179?\\u-8576?") != std::string::npos);  // 🚀 (U+1F680 UTF-16 surrogates 0xD83D, 0xDE80)
+    for (char raw_ch : u_cb.rtf) {
+        CHECK(static_cast<unsigned char>(raw_ch) < 0x80u);
+    }
+
+    // Partial endpoint selection around an image in both directions (anchor < focus and anchor > focus):
+    // Markdown paste must emit text_piece for partially selected endpoints and never leak unselected text.
+    auto p_blocks = parse_transcript_markdown(
+        3,
+        "Unselected lead-in. Selected suffix\n\n![Arch](/tmp/arch_diagram.png)\n\nSelected prefix and unselected tail.",
+        false, false);
+    CHECK(p_blocks.size() == 3);
+    p_blocks[1].image_original_bytes = orig_png;
+    p_blocks[1].image_header = ImageHeader{ImageFormat::Png, 1920, 1080};
+    const std::size_t suffix_off = p_blocks[0].rendered_text.find("Selected suffix");
+    CHECK(suffix_off != std::string::npos && suffix_off > 0);
+    const std::size_t prefix_len = std::string("Selected prefix").size();
+    CHECK(prefix_len < p_blocks[2].rendered_text.size());
+
+    const ClipboardBundle p_fwd = copy_mixed_selection(
+        TranscriptSelection{true, 0, suffix_off, 2, prefix_len}, p_blocks);
+    const ClipboardBundle p_rev = copy_mixed_selection(
+        TranscriptSelection{true, 2, prefix_len, 0, suffix_off}, p_blocks);
+    for (const ClipboardBundle* bundle : {&p_fwd, &p_rev}) {
+        CHECK(bundle->has_content);
+        CHECK(bundle->images.size() == 1 && bundle->images[0].original_bytes == orig_png);
+        CHECK(bundle->plain_text == "Selected suffix\n\nArch (/tmp/arch_diagram.png)\nSelected prefix");
+        CHECK(bundle->markdown == "Selected suffix\n\n![Arch](/tmp/arch_diagram.png)\n\nSelected prefix");
+        CHECK(bundle->plain_text.find("Unselected") == std::string::npos);
+        CHECK(bundle->plain_text.find("unselected") == std::string::npos);
+        CHECK(bundle->markdown.find("Unselected") == std::string::npos);
+        CHECK(bundle->markdown.find("unselected") == std::string::npos);
+        CHECK(bundle->html.find("Unselected") == std::string::npos);
+        CHECK(bundle->html.find("unselected") == std::string::npos);
+        CHECK(bundle->rtf.find("Unselected") == std::string::npos);
+        CHECK(bundle->rtf.find("unselected") == std::string::npos);
+        const auto h_suf = bundle->html.find("<p>Selected suffix</p>");
+        const auto h_img = bundle->html.find("<img src=\"data:image/png;base64,");
+        const auto h_pre = bundle->html.find("<p>Selected prefix</p>");
+        CHECK(h_suf != std::string::npos && h_img != std::string::npos && h_pre != std::string::npos);
+        CHECK(h_suf < h_img && h_img < h_pre);
+        const auto r_suf = bundle->rtf.find("Selected suffix\\par ");
+        const auto r_img = bundle->rtf.find("{\\pict\\pngblip");
+        const auto r_pre = bundle->rtf.find("Selected prefix\\par ");
+        CHECK(r_suf != std::string::npos && r_img != std::string::npos && r_pre != std::string::npos);
+        CHECK(r_suf < r_img && r_img < r_pre);
+    }
+    CHECK(p_fwd.plain_text == p_rev.plain_text);
+    CHECK(p_fwd.markdown == p_rev.markdown);
+    CHECK(p_fwd.html == p_rev.html);
+    CHECK(p_fwd.rtf == p_rev.rtf);
+
+    // Fully selected interior text block still preserves raw_markdown while partial endpoints emit text_piece:
+    auto m_blocks = parse_transcript_markdown(
+        4,
+        "Drop lead. Keep tail\n"
+        "## Interior $x \\le 5$\n"
+        "![Arch](/tmp/arch_diagram.png)\n"
+        "Keep head and drop tail.",
+        false, false);
+    CHECK(m_blocks.size() == 4);
+    m_blocks[2].image_original_bytes = orig_png;
+    m_blocks[2].image_header = ImageHeader{ImageFormat::Png, 1920, 1080};
+    const std::size_t m_suf = m_blocks[0].rendered_text.find("Keep tail");
+    const std::size_t m_pre = std::string("Keep head").size();
+    CHECK(m_suf != std::string::npos && m_suf > 0);
+    const ClipboardBundle m_fwd = copy_mixed_selection(
+        TranscriptSelection{true, 0, m_suf, 3, m_pre}, m_blocks);
+    const ClipboardBundle m_rev = copy_mixed_selection(
+        TranscriptSelection{true, 3, m_pre, 0, m_suf}, m_blocks);
+    CHECK(m_fwd.markdown == "Keep tail\n\n## Interior $x \\le 5$\n\n![Arch](/tmp/arch_diagram.png)\n\nKeep head");
+    CHECK(m_rev.markdown == m_fwd.markdown);
+    CHECK(m_fwd.plain_text == m_rev.plain_text);
+    CHECK(m_fwd.html == m_rev.html);
+    CHECK(m_fwd.rtf == m_rev.rtf);
+    CHECK(m_fwd.markdown.find("Drop lead") == std::string::npos);
+    CHECK(m_fwd.markdown.find("drop tail") == std::string::npos);
+
+    // Single-block full vs partial selection in both directions:
+    const ClipboardBundle s_full_fwd = copy_mixed_selection(
+        TranscriptSelection{true, 1, 0, 1, m_blocks[1].rendered_text.size()}, m_blocks);
+    const ClipboardBundle s_full_rev = copy_mixed_selection(
+        TranscriptSelection{true, 1, m_blocks[1].rendered_text.size(), 1, 0}, m_blocks);
+    CHECK(s_full_fwd.markdown == "## Interior $x \\le 5$");
+    CHECK(s_full_rev.markdown == s_full_fwd.markdown);
+    const ClipboardBundle s_part_rev = copy_mixed_selection(
+        TranscriptSelection{true, 0, m_blocks[0].rendered_text.size(), 0, m_suf}, m_blocks);
+    CHECK(s_part_rev.markdown == "Keep tail");
+    CHECK(s_part_rev.plain_text == "Keep tail");
+}
+
+void test_r239_knight_rider_cursor_and_a10_sync() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "cur", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::SessionCursorEngine engine(*store);
+    CHECK(engine.open().is_ok());
+    CHECK(engine.register_session("emma", 42, true).is_ok());
+
+    sync_ns::SessionActivityInputs in;
+    in.session_id = 42;
+    in.ai = "emma";
+    in.goal = "/goal polish a11";
+    CHECK(engine.set_session_state(in).is_ok());
+
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.send_hello().is_ok());
+    pump(srv, win);
+
+    WindowShell shell;
+    CHECK(shell.open_tab([&]{ TabState t; t.tab_id = 1; t.session_id = 42; t.group = TabGroup::Ai; t.title = "Emma"; return t; }()).is_ok());
+    AnimationPolicy anim;
+    shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 100, 0.016, anim);
+    KnightRiderBar& bar = shell.cursor_for_session(42);
+    CHECK(bar.state().look == sync_ns::CursorLook::Pulse);  // active /goal -> pulsing blue!
+
+    // Suppressed animation holds blue lit and NEVER converts Pulse to Grey!
+    AnimationPolicy suppressed;
+    suppressed.reduce_motion = true;
+    bar.tick(0.050, suppressed);
+    CHECK(bar.state().look == sync_ns::CursorLook::Pulse);
+    CHECK(!bar.state().animating);
+    CHECK(bar.state().lit_level == 1.0f);
+
+    // Active child agents -> multi-lamp bounce sweep!
+    in.goal.clear();
+    in.open_turn = true;
+    in.child_agents = 3;
+    CHECK(engine.set_session_state(in).is_ok());
+    pump(srv, win);
+    shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 50, 0.050, anim);
+    CHECK(bar.state().look == sync_ns::CursorLook::Pulse);
+    CHECK(bar.state().lamp_count == 4);
+    CHECK(shell.tab_strip().find_tab(1)->working_agents == 4);
+
+    // Clear all pending waits -> Grey ONLY when stopped and waiting on nothing!
+    in.open_turn = false;
+    in.child_agents = 0;
+    CHECK(engine.set_session_state(in).is_ok());
+    pump(srv, win);
+    shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 50, 0.050, anim);
+    CHECK(bar.state().look == sync_ns::CursorLook::Grey);
+    CHECK(!bar.on_nudge(false));
+    CHECK(bar.state().nudge_flash == 1.0f);
+    CHECK(bar.on_nudge(true));
+}
+
+void test_terminal_kinetic_scroll_and_audio_cues() {
+    TerminalTabView term(99, 40, 6);
+    term.feed_output("\x1b]2;build-shell\x07line0\nline1\n\x1b[32mgreen line\x1b[0m\nline3\nline4\nline5\nline6\nline7\n");
+    CHECK(term.title() == "build-shell");
+    CHECK(term.total_lines() >= 8);
+    const auto matches = term.find_matches("green");
+    CHECK(matches.size() == 1);
+    term.set_selection(matches[0].line, 0, matches[0].line, 10);
+    CHECK(term.copy_selection() == "green line");
+
+    term.scroll().fling(1200.0f);
+    for (int i = 0; i < 60; ++i) term.scroll().tick(0.016, false);
+    CHECK(term.scroll().offset() <= term.scroll().max_offset());
+
+    UiAudioEngine audio;
+    std::vector<CueSlot> heard;
+    audio.set_sink([&](CueSlot slot, const SynthesizedCue& pcm) {
+        heard.push_back(slot);
+        CHECK(!pcm.samples.empty());
+        CHECK(pcm.peak_abs > 0.0f && pcm.peak_abs <= 0.25f);
+    });
+    // Locked window NEVER plays audio!
+    CHECK(!audio.play(CueSlot::Send, false, 1.0));
+    CHECK(heard.empty());
+    CHECK(audio.suppressed_count() == 1);
+    // Unlocked window plays synthesized cues!
+    CHECK(audio.play(CueSlot::Send, true, 1.1));
+    CHECK(heard.size() == 1);
+    // Zero-gain silent slot emits nothing!
+    CHECK(synthesize_cue(CueSpec{440, 440, 50, 0.0f, 1, false, 0}).samples.empty());
+}
+
+void test_client_lock_platforms_blanking_and_starlark_refusal() {
+    CHECK(map_apple_la_error(kAppleLAErrorUserCancel) == LockAnswer::Cancelled);
+    CHECK(map_apple_la_error(kAppleLAErrorPasscodeNotSet) == LockAnswer::Unavailable);
+    CHECK(map_apple_la_error(kAppleLAErrorAuthenticationFailed) == LockAnswer::Failed);
+    CHECK(map_windows_consent_result(kWinConsentVerified) == LockAnswer::Granted);
+    CHECK(map_windows_consent_result(kWinConsentCanceled) == LockAnswer::Cancelled);
+    CHECK(map_windows_consent_result(kWinConsentDeviceNotPresent) == LockAnswer::Unavailable);
+    CHECK(map_linux_pam_polkit(kPamPolkitSuccess) == LockAnswer::Granted);
+    CHECK(map_linux_pam_polkit(kPamPolkitCancelled) == LockAnswer::Cancelled);
+    CHECK(map_linux_pam_polkit(kPamPolkitUnavailable) == LockAnswer::Unavailable);
+
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::LinuxPamPolkit, 10.0, true);
+    bool grant_next = false;
+    shell.set_authenticator(make_platform_authenticator(
+        PlatformAuthKind::AppleLocalAuthentication,
+        [&](std::uint64_t attempt, LockAuthenticator::Callback cb) {
+            cb(attempt, grant_next ? LockAnswer::Granted : LockAnswer::Failed, grant_next ? "" : "bad touch");
+        }));
+
+    WidgetTree tree;
+    WidgetNode n;
+    n.kind = WidgetKind::Text;
+    n.text = "Sensitive conversation data";
+    tree.add_node(std::move(n));
+    shell.set_panel_tree(0, std::move(tree));
+
+    // Starts locked: surface & transcript immediately blanked!
+    const RenderedFrame f_locked = shell.render_active_frame(0);
+    CHECK(f_locked.locked && f_locked.content_blanked);
+    CHECK(f_locked.cmd_count == 1 && f_locked.cmds[0].kind == DrawCmdKind::LockScreenOverlay);
+    CHECK(!shell.record_user_input(1.0));
+
+    // Game/Starlark layer attempt to disable or spoof lock is strictly refused & audited!
+    const Status spoof = shell.game_attempt_lock_override("disable_lock");
+    CHECK(spoof.code() == store_ns::Status::Code::Refused);
+    CHECK(!shell.client_lock().draws_content());
+    CHECK(!shell.client_lock().audit_log().empty());
+
+    // Stale attempt answer ignored; fresh granted answer unlocks; idle timer relocks after 10s!
+    (void)shell.request_unlock(2.0);
+    CHECK(!shell.client_lock().draws_content());
+    CHECK(!shell.client_lock().answer(999, LockAnswer::Granted, 2.5));
+    CHECK(!shell.client_lock().draws_content());
+
+    grant_next = true;
+    (void)shell.request_unlock(3.0);
+    CHECK(shell.client_lock().draws_content());
+    const RenderedFrame f_unlocked = shell.render_active_frame(0);
+    CHECK(!f_unlocked.locked && !f_unlocked.content_blanked && f_unlocked.cmd_count >= 2);
+
+    shell.tick_lock(13.0);  // 3.0 + 10.0s idle -> auto relocks!
+    CHECK(!shell.client_lock().draws_content());
+    CHECK(shell.client_lock().reason() == LockReason::Idle);
+    CHECK(shell.render_active_frame(0).content_blanked);
+}
+
+void test_all_32_widgets_virtual_scroll_modal_and_diagnostic_banner() {
+    WidgetTree tree;
+    WidgetNode root;
+    root.kind = WidgetKind::Column;
+    const std::uint32_t root_id = tree.add_node(std::move(root));
+
+    // Exercise ALL 32 WidgetKind enum values in one tree:
+    const WidgetKind all_kinds[] = {
+        WidgetKind::Column,      WidgetKind::Row,        WidgetKind::Stack,       WidgetKind::Split,
+        WidgetKind::Grid,        WidgetKind::Scroll,     WidgetKind::Card,        WidgetKind::Section,
+        WidgetKind::Collapsible, WidgetKind::Tabs,       WidgetKind::Modal,       WidgetKind::Toolbar,
+        WidgetKind::Text,        WidgetKind::Badge,      WidgetKind::Markdown,    WidgetKind::CodeDiff,
+        WidgetKind::KvList,      WidgetKind::DataTable,  WidgetKind::EmptyState,  WidgetKind::CursorPip,
+        WidgetKind::KnightRider, WidgetKind::Meter,      WidgetKind::Sparkline,   WidgetKind::LogStream,
+        WidgetKind::TerminalSlot,WidgetKind::Composer,   WidgetKind::Button,      WidgetKind::Toggle,
+        WidgetKind::Segmented,   WidgetKind::Select,     WidgetKind::TextInput,   WidgetKind::SearchInput,
+    };
+    std::uint32_t scroll_id = kInvalidNode;
+    std::uint32_t modal_id = kInvalidNode;
+    std::uint32_t btn_id = kInvalidNode;
+    std::uint32_t panel_id = kInvalidNode;
+    for (WidgetKind k : all_kinds) {
+        WidgetNode wn;
+        wn.kind = k;
+        wn.label = widget_kind_name(k);
+        wn.text = wn.label;
+        wn.action_id = std::string("act_") + wn.label;
+        wn.checked = true;
+        wn.focusable = (k == WidgetKind::Button || k == WidgetKind::Toggle || k == WidgetKind::Composer);
+        wn.interactive = wn.focusable;
+        wn.meter_value = 0.7f;
+        wn.series = {0.2f, 0.8f, 0.5f};
+        if (k == WidgetKind::Scroll) {
+            wn.row_height = 20.0f;
+            wn.total_rows = 50000;  // 50k virtualized rows!
+            wn.scroll_y = 1000.0f;
+            wn.style.fixed_h = 200.0f;
+        } else if (k == WidgetKind::Modal) {
+            wn.modal_open = true;
+        }
+        const std::uint32_t nid = tree.add_node(std::move(wn), root_id);
+        if (k == WidgetKind::Scroll) scroll_id = nid;
+        if (k == WidgetKind::Modal) modal_id = nid;
+        if (k == WidgetKind::Button) btn_id = nid;
+        if (k == WidgetKind::Card) panel_id = nid;
+    }
+
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::LinuxPamPolkit, 600.0, false);
+    shell.set_panel_tree(panel_id, std::move(tree));
+    shell.set_panel_starlark_error(panel_id, "sprint_panel", "Eval error — last-good view kept", "runtime.star:42 division by zero");
+    shell.renderer().set_active_modal_id(modal_id);
+
+    const RenderedFrame rf = shell.render_active_frame(1);
+    CHECK(!rf.locked && !rf.arena_overflow);
+    // Virtualized 50,000-row scroll emitted ONLY visible window (~12 rows), never 50,000 commands!
+    CHECK(rf.boxes[scroll_id].first_virtual_row == 50);
+    CHECK(rf.boxes[scroll_id].last_virtual_row < 70);
+    CHECK(rf.cmd_count < 200);
+
+    // Click DiagnosticBanner "Send error to AI" hit box:
+    const HitEntry* diag_hit = nullptr;
+    for (std::size_t i = 0; i < rf.hit_count; ++i) {
+        if (rf.hits[i].role == HitRole::DiagnosticSendToAi) {
+            diag_hit = &rf.hits[i];
+            break;
+        }
+    }
+    CHECK(diag_hit != nullptr);
+    const UiAction act = shell.click(diag_hit->rect.x + 4.0f, diag_hit->rect.y + 4.0f, 1.0);
+    CHECK(act.kind == UiActionKind::SendDiagnosticToAi);
+    CHECK(shell.forwarded_ai_diagnostics().size() == 1);
+    CHECK(shell.forwarded_ai_diagnostics()[0].find("sprint_panel") != std::string::npos);
+
+    // Escape dismisses modal cleanly:
+    const UiAction esc = shell.key_press(KeyEvent{KeyCode::Escape, false, false, false, false, true}, 2.0);
+    CHECK(esc.kind == UiActionKind::DismissModal);
+    CHECK(shell.renderer().active_modal_id() == kInvalidNode);
+    (void)btn_id;
+}
+
+void test_window_handover_roundtrip_and_crc_corruption() {
+    WindowShell a(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(a.open_tab([&]{ TabState t; t.tab_id = 1; t.session_id = 10; t.group = TabGroup::Dashboard; t.title = "Sprint"; return t; }()).is_ok());
+    CHECK(a.open_tab([&]{ TabState t; t.tab_id = 2; t.session_id = 20; t.group = TabGroup::Ai; t.title = "Emma"; return t; }()).is_ok());
+    CHECK(a.open_tab([&]{ TabState t; t.tab_id = 3; t.session_id = 21; t.group = TabGroup::Ai; t.title = "TempTab"; return t; }()).is_ok());
+    CHECK(a.select_tab(2, 1.0).is_ok());
+    CHECK(a.tab_strip().set_tab_draft(2, "saved handover draft", 312.5f, 3, 9).is_ok());
+    CHECK(a.close_tab(3, 2.0).is_ok());  // push to undo-close stack!
+
+    DraftState& d = a.draft_for_session(20);
+    d.text = "unsent prompt with image";
+    d.caret = 6;
+    d.quoted_images.push_back(QuotedImageRef{"/tmp/x.png", "blob-1", "img", {1, 2, 3}, ImageHeader{ImageFormat::Png, 64, 64}});
+    a.selection_for_session(20) = TranscriptSelection{true, 1, 2, 4, 8};
+
+    const auto blob = a.save_handover();
+
+    // Corrupt byte must fail CRC32C without touching target state!
+    auto corrupt = blob;
+    corrupt[blob.size() / 2] ^= 0x10;
+    WindowShell b(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(!b.restore_handover(store_ns::ByteSpan(corrupt)).is_ok());
+    CHECK(b.tab_strip().tabs().empty());
+
+    // Valid handover preserves tabs, active tab, draft, quoted images, selection, scroll, and undo stack!
+    CHECK(b.restore_handover(store_ns::ByteSpan(blob)).is_ok());
+    CHECK(b.tab_strip().tabs().size() == 2);
+    CHECK(b.tab_strip().active_tab_id() == 2);
+    CHECK(std::abs(b.tab_strip().find_tab(2)->scroll_y - 312.5f) < 0.02f);
+    CHECK(b.draft_for_session(20).text == "unsent prompt with image");
+    CHECK(b.draft_for_session(20).quoted_images.size() == 1);
+    CHECK(b.selection_for_session(20).active && b.selection_for_session(20).end_block == 4);
+    std::uint64_t undone = 0;
+    CHECK(b.undo_close_tab(3.0, &undone).is_ok());
+    CHECK(undone == 3);
+}
+
+void test_r240_r241_secrets_dialog() {
+    // Test on Phone form factor too so focus restoration CANNOT rely on focus_prompt_each_frame alone!
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Phone, 390.0f, 844.0f, {}, true);
+    CHECK(shell.open_tab([&] {
+        TabState t;
+        t.tab_id = 1;
+        t.session_id = 10;
+        t.group = TabGroup::Ai;
+        t.title = "Emma";
+        return t;
+    }()).is_ok());
+
+    WidgetTree ui;
+    WidgetNode root;
+    root.kind = WidgetKind::Column;
+    const std::uint32_t root_id = ui.add_node(std::move(root));
+
+    WidgetNode other_btn;
+    other_btn.kind = WidgetKind::Button;
+    other_btn.label = "Send";
+    other_btn.focusable = true;
+    other_btn.interactive = true;
+    other_btn.style.fixed_h = 36.0f;
+    (void)ui.add_node(std::move(other_btn), root_id);
+
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.action_id = "chat_composer";
+    composer.label = "Ask Emma...";
+    composer.focusable = true;
+    composer.interactive = true;
+    composer.style.fixed_h = 56.0f;
+    const std::uint32_t composer_id = ui.add_node(std::move(composer), root_id);
+
+    shell.set_panel_tree(0, std::move(ui));
+    shell.renderer().set_prompt_widget_id(composer_id);
+    shell.renderer().set_focused_widget_id(composer_id);
+    CHECK(shell.render_active_frame().focused_widget_id == composer_id);
+
+    // R240: Open secret dialog, paste value -> stays open with centered masked text;
+    // fail on first Enter -> stays open with error; succeed on retry Enter -> closes immediately
+    // with zero confirmation dialog and restores keyboard focus directly to Composer!
+    CHECK(shell.open_secret_prompt(1, "emma", "default", "OPENAI_API_KEY").is_ok());
+    CHECK(shell.secret_dialog().is_open());
+    CHECK(!shell.secret_dialog().card().show_confirmation_message);
+    CHECK(shell.secret_dialog().card().pill.text_align == TextAlign::Center);
+
+    const std::string raw_secret_a = "sk-top-secret-r240-9876";
+    CHECK(shell.paste_into_secret_dialog(raw_secret_a + "\n").is_ok());
+    // Paste MUST populate masked field and MUST NOT auto-close before Enter!
+    CHECK(shell.secret_dialog().is_open());
+
+    const RenderedFrame rf_pasted = shell.render_active_frame(1);
+    bool found_centered_pill_mask = false;
+    for (std::size_t i = 0; i < rf_pasted.cmd_count; ++i) {
+        const DrawCmd& cmd = rf_pasted.cmds[i];
+        CHECK(cmd.text.find("sk-top-secret") == std::string_view::npos);
+        if (cmd.kind == DrawCmdKind::TextRun && cmd.text == std::string(raw_secret_a.size(), '*')) {
+            CHECK(cmd.text_align == TextAlign::Center);
+            found_centered_pill_mask = true;
+        }
+    }
+    CHECK(found_centered_pill_mask);
+
+    int save_calls = 0;
+    bool fail_next_save = true;
+    std::string saved_scope;
+    std::string saved_key;
+    std::string saved_val;
+    shell.set_secret_save_handler([&](const std::string& scope, const std::string& key, const std::string& val) {
+        ++save_calls;
+        saved_scope = scope;
+        saved_key = key;
+        saved_val = val;
+        if (fail_next_save) {
+            return nexus::app::store::Status::failed("vault write refused: retry " + val);
+        }
+        return nexus::app::store::Status::ok();
+    });
+
+    KeyEvent enter_ev;
+    enter_ev.key = KeyCode::Enter;
+    const UiAction fail_act = shell.key_press(enter_ev, 2.0);
+    CHECK(fail_act.action_id == "ask_pill_retry");
+    CHECK(save_calls == 1);
+    CHECK(saved_scope == "vault/emma/default");
+    CHECK(saved_key == "OPENAI_API_KEY");
+    CHECK(saved_val == raw_secret_a);
+    // Must stay open on failure AND emit fixed safe structured message (zero backend error echo!).
+    CHECK(shell.secret_dialog().is_open());
+    CHECK(!shell.secret_dialog().card().show_confirmation_message);
+    CHECK(shell.secret_dialog().card().error_message == "Could not save secret. Press Enter to retry.");
+    CHECK(shell.secret_dialog().card().error_message.find("vault write refused") == std::string::npos);
+    CHECK(shell.secret_dialog().card().error_message.find(raw_secret_a) == std::string::npos);
+
+    const RenderedFrame rf_err = shell.render_active_frame(2);
+    bool saw_err_banner = false;
+    for (std::size_t i = 0; i < rf_err.cmd_count; ++i) {
+        CHECK(rf_err.cmds[i].text.find("sk-top-secret") == std::string_view::npos);
+        CHECK(rf_err.cmds[i].text.find("vault write refused") == std::string::npos);
+        if (rf_err.cmds[i].kind == DrawCmdKind::TextRun &&
+            rf_err.cmds[i].text == "Could not save secret. Press Enter to retry.") {
+            saw_err_banner = true;
+        }
+    }
+    CHECK(saw_err_banner);
+
+    // Retry Enter succeeds -> closes immediately with NO confirmation popup + focuses Composer directly!
+    fail_next_save = false;
+    const UiAction ok_act = shell.key_press(enter_ev, 3.0);
+    CHECK(ok_act.action_id == "ask_pill_stored");
+    CHECK(save_calls == 2);
+    CHECK(!shell.secret_dialog().is_open());
+    CHECK(!shell.secret_dialog().card().show_confirmation_message);
+    CHECK(shell.secret_dialog().card().pill.secret_bytes.empty());
+    CHECK(shell.renderer().active_modal_id() == kInvalidNode);
+    CHECK(shell.renderer().focused_widget_id() == composer_id);
+
+    const RenderedFrame rf_after = shell.render_active_frame(3);
+    CHECK(rf_after.focused_widget_id == composer_id);
+    for (std::size_t i = 0; i < rf_after.cmd_count; ++i) {
+        CHECK(rf_after.cmds[i].text.find("Stored") == std::string_view::npos);
+        CHECK(rf_after.cmds[i].text.find("sk-top-secret") == std::string_view::npos);
+    }
+
+    // R241: AI-initiated vault entry prefilled with MINIMAX_API_KEY bound to vault/<ai>/<account>
+    CHECK(!shell.open_ai_vault_prompt(1, "emma", "glenn", "../BAD", "req-bad").is_ok());
+    CHECK(!shell.open_ai_vault_prompt(1, "emma", "glenn", "MINIMAX_API_KEY", "").is_ok());
+    CHECK(!shell.open_ai_vault_prompt(999, "emma", "glenn", "MINIMAX_API_KEY", "req-no-tab").is_ok());
+
+    CHECK(shell.open_ai_vault_prompt(1, "emma", "glenn", "MINIMAX_API_KEY", "req-r241-1").is_ok());
+    CHECK(shell.secret_dialog().is_open());
+    CHECK(shell.secret_dialog().card().ai_initiated);
+    CHECK(shell.secret_dialog().card().tab_id == 1);
+    CHECK(shell.secret_dialog().card().vault_scope == "vault/emma/glenn");
+    CHECK(shell.secret_dialog().card().pill.key_name == "MINIMAX_API_KEY");
+    CHECK(shell.secret_dialog().card().pill.text_align == TextAlign::Center);
+
+    const std::string raw_secret_b = "mm-live-secret-54321";
+    CHECK(shell.paste_into_secret_dialog(raw_secret_b).is_ok());
+    CHECK(shell.secret_dialog().is_open());
+    const SecretPromptOutcome st_ok = shell.submit_secret_dialog();
+    CHECK(st_ok == SecretPromptOutcome::Stored);
+    CHECK(!shell.secret_dialog().is_open());
+    CHECK(!shell.secret_dialog().card().show_confirmation_message);
+    CHECK(shell.renderer().focused_widget_id() == composer_id);
+    CHECK(shell.secret_dialog().last_notice().has_value());
+    CHECK(shell.secret_dialog().last_notice()->outcome_token() == "stored");
+    CHECK(shell.secret_dialog().last_notice()->vault_scope == "vault/emma/glenn");
+    CHECK(shell.secret_dialog().last_notice()->key_name == "MINIMAX_API_KEY");
+    CHECK(shell.secret_dialog().last_notice()->request_id == "req-r241-1");
+    CHECK(shell.secret_dialog().last_notice()->audit_summary().find(raw_secret_b) == std::string::npos);
+
+    // Cancel path returns only cancelled with zero secret bytes anywhere
+    CHECK(shell.open_ai_vault_prompt(1, "emma", "glenn", "ANTHROPIC_API_KEY", "req-r241-2").is_ok());
+    CHECK(shell.paste_into_secret_dialog("ant-cancel-999").is_ok());
+    KeyEvent esc_ev;
+    esc_ev.key = KeyCode::Escape;
+    const UiAction cancel_act = shell.key_press(esc_ev, 4.0);
+    CHECK(cancel_act.kind == UiActionKind::DismissModal);
+    CHECK(!shell.secret_dialog().is_open());
+    CHECK(shell.secret_dialog().card().pill.secret_bytes.empty());
+    CHECK(shell.renderer().focused_widget_id() == composer_id);
+    CHECK(shell.secret_dialog().last_notice()->outcome_token() == "cancelled");
+    CHECK(shell.secret_dialog().last_notice()->audit_summary().find("ant-cancel-999") == std::string::npos);
+    // Stella finding #2: 1-character secret on failure NEVER leaks raw backend error text!
+    fail_next_save = true;
+    CHECK(shell.open_ai_vault_prompt(1, "emma", "glenn", "SHORT_KEY", "req-short-1").is_ok());
+    CHECK(shell.paste_into_secret_dialog("x").is_ok());
+    CHECK(shell.submit_secret_dialog() == SecretPromptOutcome::Pending);
+    CHECK(shell.secret_dialog().is_open());
+    CHECK(shell.secret_dialog().card().error_message == "Could not save secret. Press Enter to retry.");
+    CHECK(shell.secret_dialog().card().error_message.find("vault write refused") == std::string::npos);
+    fail_next_save = false;
+    CHECK(shell.submit_secret_dialog() == SecretPromptOutcome::Stored);
+
+    // Stella finding #1: Overlapping second secret prompt is cleanly refused as "busy", leaving caller #1 intact,
+    // and BOTH overlapping callers receive exactly one terminal outcome!
+    const std::size_t before_overlap_notices = shell.secret_dialog().notices().size();
+    CHECK(shell.open_ai_vault_prompt(1, "emma", "glenn", "KEY_ONE", "req-overlap-1").is_ok());
+    CHECK(shell.paste_into_secret_dialog("overlap-secret-first").is_ok());
+    const nexus::app::store::Status busy_st =
+        shell.open_ai_vault_prompt(1, "emma", "glenn", "KEY_TWO", "req-overlap-2");
+    CHECK(!busy_st.is_ok());
+    CHECK(busy_st.code() == nexus::app::store::Status::Code::Refused);
+    CHECK(shell.secret_dialog().is_open());
+    CHECK(shell.secret_dialog().card().request_id == "req-overlap-1");
+    CHECK(shell.secret_dialog().card().pill.secret_bytes == "overlap-secret-first");
+    CHECK(shell.submit_secret_dialog() == SecretPromptOutcome::Stored);
+    CHECK(!shell.secret_dialog().is_open());
+
+    const auto& all_notices = shell.secret_dialog().notices();
+    CHECK(all_notices.size() == before_overlap_notices + 2);
+    CHECK(all_notices[before_overlap_notices].request_id == "req-overlap-2");
+    CHECK(all_notices[before_overlap_notices].outcome_token() == "refused");
+    CHECK(all_notices[before_overlap_notices].error == "busy");
+    CHECK(all_notices[before_overlap_notices + 1].request_id == "req-overlap-1");
+    CHECK(all_notices[before_overlap_notices + 1].outcome_token() == "stored");
+
+    for (const auto& d : shell.forwarded_ai_diagnostics()) {
+        CHECK(d.find(raw_secret_a) == std::string::npos);
+        CHECK(d.find(raw_secret_b) == std::string::npos);
+        CHECK(d.find("ant-cancel-999") == std::string::npos);
+        CHECK(d.find("overlap-secret-first") == std::string::npos);
+    }
+}
+
+void test_r242_ai_opened_named_session() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Phone, 390.0f, 844.0f, {}, true);
+
+    CHECK(shell.open_tab([&] {
+        TabState t;
+        t.tab_id = 1;
+        t.session_id = 10;
+        t.group = TabGroup::Dashboard;
+        t.title = "Sprint";
+        return t;
+    }()).is_ok());
+    CHECK(shell.open_tab([&] {
+        TabState t;
+        t.tab_id = 2;
+        t.session_id = 20;
+        t.group = TabGroup::Ai;
+        t.title = "Emma";
+        return t;
+    }()).is_ok());
+    CHECK(shell.select_tab(2, 1.0).is_ok());
+
+    WidgetTree ui;
+    WidgetNode root;
+    root.kind = WidgetKind::Column;
+    const std::uint32_t root_id = ui.add_node(std::move(root));
+    WidgetNode composer;
+    composer.kind = WidgetKind::Composer;
+    composer.label = "Active prompt";
+    composer.focusable = true;
+    composer.interactive = true;
+    const std::uint32_t composer_id = ui.add_node(std::move(composer), root_id);
+    shell.set_panel_tree(0, std::move(ui));
+    shell.renderer().set_prompt_widget_id(composer_id);
+    shell.renderer().set_focused_widget_id(composer_id);
+    CHECK(shell.render_active_frame().focused_widget_id == composer_id);
+
+    // Invalid names rejected cleanly
+    CHECK(!shell.open_ai_named_session(40, 200, "", "empty name").is_ok());
+    CHECK(!shell.open_ai_named_session(40, 200, "   ", "blank name").is_ok());
+    CHECK(!shell.open_ai_named_session(40, 200, std::string(65, 'a'), "too long").is_ok());
+
+    // Valid AI-opened named session creates short lowercase tab without stealing focus or switching session
+    CHECK(shell.open_ai_named_session(40, 200, "  Hydrogen Pro ", "Investigate kernel race").is_ok());
+    CHECK(shell.tab_strip().active_tab_id() == 2);
+    CHECK(shell.renderer().focused_widget_id() == composer_id);
+    CHECK(shell.responsive_metrics().show_phone_back_bar);
+
+    const TabState* hydro = shell.tab_strip().find_tab(40);
+    CHECK(hydro != nullptr);
+    CHECK(hydro->group == TabGroup::Ai);
+    CHECK(hydro->title == "hydrogen pro");
+    CHECK(hydro->session_id == 200);
+    CHECK(hydro->ai_opened_secondary);
+    CHECK(!hydro->auto_close_on_turn_end);
+    CHECK(hydro->brief == "Investigate kernel race");
+
+    // Start work on secondary session, then finish its turn -> MUST NOT auto-close!
+    shell.cursor_for_session(200).apply_sync_cursor(sync_ns::CursorState::Working, 2, false);
+    AnimationPolicy anim;
+    shell.cursor_for_session(200).tick(0.05, anim);
+    CHECK(shell.cursor_for_session(200).state().look == sync_ns::CursorLook::Pulse);
+    CHECK(shell.tab_strip().set_tab_activity(40, 2, 1).is_ok());
+
+    shell.on_ai_turn_finished(200);
+    CHECK(shell.cursor_for_session(200).state().look != sync_ns::CursorLook::Pulse);
+    const TabState* after_turn = shell.tab_strip().find_tab(40);
+    CHECK(after_turn != nullptr);
+    CHECK(after_turn->working_agents == 0);
+    CHECK(after_turn->title == "hydrogen pro");
+    CHECK(shell.tab_strip().active_tab_id() == 2);
+    CHECK(shell.renderer().focused_widget_id() == composer_id);
+
+    // Must survive L7 Engine handover roundtrip intact
+    const auto blob = shell.save_handover();
+    WindowShell restored(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(restored.restore_handover(store_ns::ByteSpan(blob)).is_ok());
+    CHECK(restored.tab_strip().active_tab_id() == 2);
+    const TabState* r_hydro = restored.tab_strip().find_tab(40);
+    CHECK(r_hydro != nullptr);
+    CHECK(r_hydro->title == "hydrogen pro");
+    CHECK(r_hydro->ai_opened_secondary);
+    CHECK(!r_hydro->auto_close_on_turn_end);
+    CHECK(r_hydro->brief == "Investigate kernel race");
+}
+
+void test_r243_streaming_command_ordering() {
+    SessionTranscript tx;
+    tx.append_person_message("Check telemetry and wait for sub-agents.");
+
+    // AI opens turn 100 and streams a visible wall of text while still holding sub-agents open.
+    tx.begin_ai_turn(100);
+    tx.append_streaming_ai(100, "First wall of streaming text shown on screen.");
+    tx.append_streaming_ai(100, "\n\nSecond paragraph already displayed.");
+    CHECK(tx.has_open_turn());
+    CHECK(!tx.streaming_text().empty());
+
+    // User runs /model then /usage while turn 100 is STILL open!
+    tx.append_command_notice("**Model** switched to Gemini 4 Carbon", true, "antigravity");
+    sync_ns::SessionMeter meter;
+    meter.session_id = 42;
+    meter.harness = "antigravity";
+    meter.context_used = 128000;
+    meter.context_size = 1000000;
+    meter.input_tokens = 90000;
+    meter.output_tokens = 14000;
+    meter.cached_read_tokens = 60000;
+    tx.append_command_notice(format_antigravity_usage(meter), true, "antigravity", &meter);
+
+    // Command outputs MUST be strictly BELOW already-shown streaming text!
+    const auto mid_entries = tx.rendered_entries();
+    CHECK(mid_entries.size() == 4);
+    CHECK(mid_entries[0].kind == TranscriptEntryKind::Person);
+    CHECK(mid_entries[1].kind == TranscriptEntryKind::Ai && mid_entries[1].closed);
+    CHECK(mid_entries[1].text.find("First wall of streaming text") != std::string::npos);
+    CHECK(mid_entries[1].text.find("Second paragraph already displayed") != std::string::npos);
+    CHECK(mid_entries[2].kind == TranscriptEntryKind::Notice &&
+          mid_entries[2].text.find("**Model** switched") != std::string::npos);
+    CHECK(mid_entries[3].kind == TranscriptEntryKind::Notice &&
+          mid_entries[3].text.find("**Usage**") != std::string::npos);
+    CHECK(tx.streaming_text().empty());
+    CHECK(tx.has_open_turn());
+
+    // Subsequent text in the still-open turn appears strictly BELOW the command outputs!
+    tx.append_streaming_ai(100, "Sub-agents finished after commands.");
+    const auto late_entries = tx.rendered_entries();
+    CHECK(late_entries.size() == 5);
+    CHECK(late_entries[4].kind == TranscriptEntryKind::Ai && !late_entries[4].closed && late_entries[4].continues);
+    CHECK(late_entries[4].text == "Sub-agents finished after commands.");
+
+    tx.finish_ai_turn(100);
+    CHECK(!tx.has_open_turn());
+
+    const auto blocks = tx.rendered_blocks();
+    std::size_t idx_pre = blocks.size(), idx_model = blocks.size(), idx_usage = blocks.size(), idx_post = blocks.size();
+    for (const auto& b : blocks) {
+        if (b.rendered_text.find("Second paragraph already displayed") != std::string::npos) idx_pre = b.block_index;
+        if (b.rendered_text.find("switched to Gemini 4 Carbon") != std::string::npos) idx_model = b.block_index;
+        if (b.rendered_text.find("Context: 128000 / 1000000") != std::string::npos) idx_usage = b.block_index;
+        if (b.rendered_text.find("Sub-agents finished after commands") != std::string::npos) idx_post = b.block_index;
+    }
+    CHECK(idx_pre < blocks.size() && idx_model < blocks.size() && idx_usage < blocks.size() && idx_post < blocks.size());
+    CHECK(idx_pre < idx_model && idx_model < idx_usage && idx_usage < idx_post);
+}
+
+void test_r244_antigravity_usage_reporting() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "r244-usage", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::SessionCursorEngine engine(*store);
+    CHECK(engine.open().is_ok());
+    CHECK(engine.register_session("emma", 55, true).is_ok());
+
+    sync_ns::SessionMeter meter;
+    meter.session_id = 55;
+    meter.harness = "antigravity";
+    meter.account = "glenn@example.com";
+    meter.model = "gemini-4-carbon";
+    meter.context_used = 256000;
+    meter.context_size = 1000000;
+    meter.input_tokens = 410000;
+    meter.output_tokens = 52000;
+    meter.cached_read_tokens = 300000;
+    meter.cached_write_tokens = 15000;
+    meter.quota_windows.push_back(sync_ns::QuotaWindow{"Cloud Code", 84, 3600});
+    meter.quota_windows.push_back(sync_ns::QuotaWindow{"G1", 62, 1800});
+    CHECK(engine.set_session_meter(meter).is_ok());
+
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.send_hello().is_ok());
+    pump(srv, win);
+
+    WindowShell shell;
+    CHECK(shell.open_tab([&] {
+        TabState t;
+        t.tab_id = 1;
+        t.session_id = 55;
+        t.group = TabGroup::Ai;
+        t.title = "Emma";
+        return t;
+    }()).is_ok());
+    AnimationPolicy anim;
+    shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 20, 0.016, anim);
+
+    const std::string rep = shell.format_usage_for_session(55);
+    CHECK(rep.find("Antigravity does not report usage") == std::string::npos);
+    CHECK(rep.find("Cloud Code 84% left") != std::string::npos);
+    CHECK(rep.find("G1 62% left") != std::string::npos);
+    CHECK(rep.find("Context: 256000 / 1000000") != std::string::npos);
+    CHECK(rep.find("410000 input") != std::string::npos);
+    CHECK(rep.find("52000 output") != std::string::npos);
+    CHECK(rep.find("315000 cached") != std::string::npos);
+
+    // Even when Cloud Code/G1 quota windows are absent or metrics are cold zero, NEVER say "Antigravity does not report usage"!
+    sync_ns::SessionMeter no_quota;
+    no_quota.session_id = 55;
+    no_quota.harness = "antigravity";
+    no_quota.context_used = 4096;
+    no_quota.context_size = 1000000;
+    no_quota.input_tokens = 5000;
+    no_quota.output_tokens = 800;
+    const std::string acp_only = format_antigravity_usage(no_quota);
+    CHECK(acp_only.find("Antigravity does not report usage") == std::string::npos);
+    CHECK(acp_only.find("Context: 4096 / 1000000") != std::string::npos);
+    CHECK(acp_only.find("5000 input") != std::string::npos);
+
+    const std::string cold = format_antigravity_usage(sync_ns::SessionMeter{});
+    CHECK(cold.find("Antigravity does not report usage") == std::string::npos);
+    CHECK(cold.find("Context: 0 / 0") != std::string::npos);
+
+    // Legacy notice containing "Antigravity does not report usage" is scrubbed and upgraded cleanly!
+    shell.append_session_command_notice(55, "**Usage**\nAntigravity does not report usage", "antigravity");
+    const auto ents = shell.transcript_for_session(55).rendered_entries();
+    CHECK(ents.size() == 1);
+    CHECK(ents[0].text.find("Antigravity does not report usage") == std::string::npos);
+    CHECK(ents[0].text.find("Context: 256000 / 1000000") != std::string::npos);
+    srv.stop();
+}
+
+void test_r245_knight_rider_half_width_cap_and_grey_overflow_popup() {
+    // 1. Direct layout math: strict <= 1/2 row width cap + accurate overflow count!
+    const KnightRiderLayout unclipped = compute_knight_rider_layout(3, 600.0f, 17.3f, 4.0f);
+    CHECK(!unclipped.clipped);
+    CHECK(unclipped.rendered_lamps == 3);
+    CHECK(unclipped.overflow_count == 0);
+    CHECK(unclipped.bar_width_pt <= 300.0f);
+
+    const KnightRiderLayout clipped = compute_knight_rider_layout(40, 600.0f, 17.3f, 4.0f);
+    CHECK(clipped.clipped);
+    CHECK(clipped.rendered_lamps < 40);
+    CHECK(clipped.rendered_lamps + clipped.overflow_count == 40);
+    CHECK(clipped.bar_width_pt <= 300.0f);  // MUST NOT exceed 1/2 row width!
+    CHECK(clipped.max_bar_width_pt == 300.0f);
+
+    const KnightRiderLayout narrow = compute_knight_rider_layout(10, 120.0f, 17.3f, 4.0f);
+    CHECK(narrow.clipped);
+    CHECK(narrow.bar_width_pt <= 60.0f);
+    CHECK(narrow.rendered_lamps + narrow.overflow_count == 10);
+
+    // 2. KnightRiderBar state carries capped lamp count & "+N" grey popup text
+    KnightRiderBar bar;
+    bar.set_row_width(400.0f, 1.0f);  // max_bar_w = 200 pt -> at most 9 lamps (9*17.3 + 8*4 = 187.7 <= 200)
+    bar.apply_sync_cursor(sync_ns::CursorState::Working, 25);
+    CHECK(bar.state().requested_agents == 25);
+    CHECK(bar.state().clipped);
+    CHECK(bar.state().lamp_count < 25);
+    CHECK(bar.state().bar_width_pt <= 200.0f);
+    CHECK(bar.state().overflow_count == 25 - bar.state().lamp_count);
+    CHECK(bar.state().overflow_popup_text == "+" + std::to_string(bar.state().overflow_count));
+
+    // 3. WidgetRenderer emits <= 1/2 width KnightRiderLamps + little grey BadgePill to the right!
+    WidgetTree tree;
+    WidgetNode root;
+    root.kind = WidgetKind::Column;
+    root.style.padding = 0.0f;
+    const std::uint32_t root_id = tree.add_node(std::move(root));
+
+    WidgetNode kr_clipped;
+    kr_clipped.kind = WidgetKind::KnightRider;
+    kr_clipped.style.fixed_h = 28.0f;
+    kr_clipped.cursor_look = sync_ns::CursorLook::Pulse;
+    kr_clipped.cursor_agents = 30;
+    const std::uint32_t kr_id = tree.add_node(std::move(kr_clipped), root_id);
+
+    ChromeConfig cfg;
+    const ResponsiveMetrics m = compute_responsive_metrics(cfg, FormFactor::Desktop, 600.0f, 400.0f, {}, false, false);
+    ClientLock lock(600.0, false);
+    WidgetRenderer renderer(128u * 1024u);
+    const RenderedFrame rf = renderer.render_frame(tree, nullptr, 0, lock, m, 3);
+
+    std::uint32_t lamp_count = 0;
+    float max_lamp_right = 0.0f;
+    bool found_grey_popup = false;
+    DrawCmd popup_cmd{};
+    for (std::size_t i = 0; i < rf.cmd_count; ++i) {
+        const DrawCmd& c = rf.cmds[i];
+        if (c.widget_id == kr_id && c.kind == DrawCmdKind::KnightRiderLamp) {
+            ++lamp_count;
+            max_lamp_right = std::max(max_lamp_right, c.rect.x + c.rect.w);
+        }
+        if (c.widget_id == kr_id && c.kind == DrawCmdKind::BadgePill) {
+            found_grey_popup = true;
+            popup_cmd = c;
+        }
+    }
+    const float row_w = rf.boxes[kr_id].rect.w;
+    const float bar_span = max_lamp_right - rf.boxes[kr_id].rect.x;
+    CHECK(lamp_count < 30 && lamp_count >= 1);
+    CHECK(bar_span <= row_w * 0.5f + 0.01f);
+    CHECK(found_grey_popup);
+    CHECK(popup_cmd.rect.x >= max_lamp_right);
+    CHECK(popup_cmd.rgba == 0x282A2EFFu);
+    CHECK(popup_cmd.secondary_rgba == 0xAEB5BFFFu);
+    CHECK(popup_cmd.text == "+" + std::to_string(30u - lamp_count));
+
+    // When agents fit inside <= 1/2 row width, NO overflow popup is emitted!
+    tree.nodes_mut()[kr_id].cursor_agents = 3;
+    const RenderedFrame rf_fit = renderer.render_frame(tree, nullptr, 0, lock, m, 1);
+    std::uint32_t fit_lamps = 0;
+    bool fit_popup = false;
+    for (std::size_t i = 0; i < rf_fit.cmd_count; ++i) {
+        if (rf_fit.cmds[i].widget_id == kr_id && rf_fit.cmds[i].kind == DrawCmdKind::KnightRiderLamp) ++fit_lamps;
+        if (rf_fit.cmds[i].widget_id == kr_id && rf_fit.cmds[i].kind == DrawCmdKind::BadgePill) fit_popup = true;
+    }
+    CHECK(fit_lamps == 3);
+    CHECK(!fit_popup);
+}
+
+}  // namespace
+
+
+void test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selection() {
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    shell.set_viewport(FormFactor::Desktop, 1000.0f, 780.0f);
+
+    TabState t1;
+    t1.tab_id = 1;
+    t1.session_id = 101;
+    t1.group = TabGroup::Ai;
+    t1.title = "Emma";
+    CHECK(shell.open_tab(t1).is_ok());
+
+    TabState t2;
+    t2.tab_id = 2;
+    t2.session_id = 202;
+    t2.group = TabGroup::Ai;
+    t2.title = "Stella";
+    CHECK(shell.open_tab(t2).is_ok());
+    CHECK(shell.select_tab(1, 1.0).is_ok());
+
+    DraftState& d1 = shell.draft_for_session(101);
+    d1.text = "Hello selected prompt draft";
+    d1.selection_anchor = 6;
+    d1.caret = 14; // "selected" highlighted
+
+    DraftState& d2 = shell.draft_for_session(202);
+    d2.text = "Stella draft";
+    d2.selection_anchor = 0;
+    d2.caret = 6;
+
+    auto make_tree = [](bool modal_open = false, bool select_popup_open = false) {
+        WidgetTree tree;
+        WidgetNode root_n;
+        root_n.kind = WidgetKind::Column;
+        const std::uint32_t root_id = tree.add_node(std::move(root_n));
+
+        WidgetNode sel;
+        sel.kind = WidgetKind::Select;
+        sel.label = "Model";
+        sel.focusable = true;
+        sel.interactive = true;
+        sel.menu_popup_open = select_popup_open;
+        sel.style.fixed_h = 32.0f;
+        (void)tree.add_node(std::move(sel), root_id);
+
+        WidgetNode comp;
+        comp.kind = WidgetKind::Composer;
+        comp.action_id = "prompt_send";
+        comp.focusable = true;
+        comp.interactive = true;
+        comp.style.fixed_h = 56.0f;
+        const std::uint32_t comp_id = tree.add_node(std::move(comp), root_id);
+
+        WidgetNode modal;
+        modal.kind = WidgetKind::Modal;
+        modal.label = "Confirm";
+        modal.modal_open = modal_open;
+        modal.style.fixed_h = 120.0f;
+        (void)tree.add_node(std::move(modal), root_id);
+        return std::make_pair(std::move(tree), comp_id);
+    };
+
+    auto count_prompt_visuals = [](const RenderedFrame& rf, std::uint32_t comp_id) {
+        std::uint32_t carets = 0;
+        std::uint32_t selections = 0;
+        for (std::size_t i = 0; i < rf.cmd_count; ++i) {
+            if (rf.cmds[i].widget_id != comp_id) continue;
+            if (rf.cmds[i].kind == DrawCmdKind::PromptCaret) ++carets;
+            if (rf.cmds[i].kind == DrawCmdKind::PromptSelection) ++selections;
+        }
+        return std::make_pair(carets, selections);
+    };
+
+    auto [base_tree, comp_id] = make_tree(false, false);
+    shell.set_panel_tree(0, std::move(base_tree));
+    shell.renderer().set_prompt_widget_id(comp_id);
+    shell.renderer().set_focused_widget_id(comp_id);
+
+    // 1. Baseline: active tab with no menu/popup draws BOTH prompt caret AND prompt selection highlight!
+    {
+        const RenderedFrame rf = shell.render_active_frame(0);
+        const auto [carets, selections] = count_prompt_visuals(rf, comp_id);
+        CHECK(!shell.is_prompt_suppressed());
+        CHECK(rf.focused_widget_id == comp_id);
+        CHECK(carets == 1);
+        CHECK(selections == 1);
+    }
+
+    // 2. Every tab menu kind (SessionMenu, AccountMenu, PhoneMenu, Picker, AccountServerDialog) suppresses BOTH
+    //    caret and selection highlight while open, blocks Enter activation on prompt, and restores both on dismissal!
+    const TabMenuKind menu_kinds[] = {
+        TabMenuKind::SessionMenu,
+        TabMenuKind::AccountMenu,
+        TabMenuKind::PhoneMenu,
+        TabMenuKind::Picker,
+        TabMenuKind::AccountServerDialog,
+    };
+    for (TabMenuKind mk : menu_kinds) {
+        CHECK(shell.open_tab_menu(1, mk).is_ok());
+        CHECK(shell.is_prompt_suppressed());
+        const RenderedFrame rf_open = shell.render_active_frame(1);
+        const auto [open_carets, open_sels] = count_prompt_visuals(rf_open, comp_id);
+        CHECK(rf_open.focused_widget_id != comp_id);
+        CHECK(open_carets == 0);
+        CHECK(open_sels == 0);
+
+        KeyEvent enter_ev;
+        enter_ev.key = KeyCode::Enter;
+        const UiAction blocked_enter = shell.key_press(enter_ev, 2.0);
+        CHECK(blocked_enter.action_id != "prompt_send");
+
+        // Escape dismisses menu and restores focus, caret, and exact selection range!
+        KeyEvent esc_ev;
+        esc_ev.key = KeyCode::Escape;
+        const UiAction dism = shell.key_press(esc_ev, 2.1);
+        CHECK(dism.kind == UiActionKind::DismissModal);
+        CHECK(!shell.is_prompt_suppressed());
+        const RenderedFrame rf_restored = shell.render_active_frame(2);
+        const auto [rest_carets, rest_sels] = count_prompt_visuals(rf_restored, comp_id);
+        CHECK(rf_restored.focused_widget_id == comp_id);
+        CHECK(rest_carets == 1);
+        CHECK(rest_sels == 1);
+        CHECK(shell.draft_for_session(101).text == "Hello selected prompt draft");
+        CHECK(shell.draft_for_session(101).selection_anchor == 6);
+        CHECK(shell.draft_for_session(101).caret == 14);
+    }
+
+    // 3. Per-tab isolation: menu open on inactive tab 2 MUST NOT suppress active tab 1's prompt!
+    CHECK(shell.open_tab_menu(2, TabMenuKind::SessionMenu).is_ok());
+    CHECK(!shell.is_prompt_suppressed());
+    {
+        const RenderedFrame rf_t1 = shell.render_active_frame(3);
+        const auto [c1, s1] = count_prompt_visuals(rf_t1, comp_id);
+        CHECK(c1 == 1 && s1 == 1);
+    }
+    // Switching to tab 2 suppresses tab 2's prompt until tab 2's menu closes!
+    CHECK(shell.select_tab(2, 3.0).is_ok());
+    CHECK(shell.is_prompt_suppressed());
+    {
+        const RenderedFrame rf_t2 = shell.render_active_frame(4);
+        const auto [c2, s2] = count_prompt_visuals(rf_t2, comp_id);
+        CHECK(c2 == 0 && s2 == 0);
+    }
+    shell.close_tab_menu(2);
+    {
+        const RenderedFrame rf_t2_ok = shell.render_active_frame(5);
+        const auto [c2_ok, s2_ok] = count_prompt_visuals(rf_t2_ok, comp_id);
+        CHECK(c2_ok == 1 && s2_ok == 1);
+    }
+    CHECK(shell.select_tab(1, 3.5).is_ok());
+
+    // 4. Secret dialog (`open_secret_prompt`) suppresses prompt caret + selection and restores both on cancel/submit!
+    CHECK(shell.open_secret_prompt(1, "emma", "default", "TEST_KEY").is_ok());
+    CHECK(shell.is_prompt_suppressed());
+    {
+        const RenderedFrame rf_sec = shell.render_active_frame(6);
+        const auto [cs, ss] = count_prompt_visuals(rf_sec, comp_id);
+        CHECK(cs == 0 && ss == 0);
+    }
+    (void)shell.cancel_secret_dialog(false);
+    {
+        const RenderedFrame rf_after_sec = shell.render_active_frame(7);
+        const auto [ca, sa] = count_prompt_visuals(rf_after_sec, comp_id);
+        CHECK(rf_after_sec.focused_widget_id == comp_id);
+        CHECK(ca == 1 && sa == 1);
+    }
+
+    // 5. Declarative WidgetKind::Modal (`modal_open = true`) and Select dropdown (`menu_popup_open = true`) also suppress!
+    {
+        auto [m_tree, m_comp] = make_tree(true, false);
+        shell.set_panel_tree(0, std::move(m_tree));
+        shell.renderer().set_prompt_widget_id(m_comp);
+        const RenderedFrame rf_mod = shell.render_active_frame(8);
+        const auto [cm, sm] = count_prompt_visuals(rf_mod, m_comp);
+        CHECK(cm == 0 && sm == 0);
+
+        KeyEvent esc_ev;
+        esc_ev.key = KeyCode::Escape;
+        CHECK(shell.key_press(esc_ev, 4.0).kind == UiActionKind::DismissModal);
+        const RenderedFrame rf_mod_closed = shell.render_active_frame(9);
+        const auto [cmc, smc] = count_prompt_visuals(rf_mod_closed, m_comp);
+        CHECK(cmc == 1 && smc == 1);
+    }
+    {
+        auto [s_tree, s_comp] = make_tree(false, true);
+        shell.set_panel_tree(0, std::move(s_tree));
+        shell.renderer().set_prompt_widget_id(s_comp);
+        const RenderedFrame rf_sel = shell.render_active_frame(10);
+        const auto [csel, ssel] = count_prompt_visuals(rf_sel, s_comp);
+        CHECK(csel == 0 && ssel == 0);
+    }
+}
+
+void test_r249_standalone_whitespace_reply_dropped_while_continued_preserved() {
+    SessionTranscript tx;
+
+    // 1. Standalone whitespace-only AI turn MUST be dropped completely (zero empty Ai entry).
+    tx.begin_ai_turn(1);
+    tx.append_streaming_ai(1, "   \n\t\r  ");
+    tx.finish_ai_turn(1);
+    CHECK(tx.committed_entries().empty());
+
+    // 2. Normal reply followed by mid-turn command cut + whitespace-only continuation MUST preserve the continuation spaces!
+    tx.begin_ai_turn(2);
+    tx.append_streaming_ai(2, "First part");
+    tx.append_command_notice("Notice in middle", true);
+    tx.append_streaming_ai(2, "   ");
+    tx.finish_ai_turn(2);
+
+    const auto& entries = tx.committed_entries();
+    CHECK(entries.size() == 3);
+    CHECK(entries[0].kind == TranscriptEntryKind::Ai && !entries[0].continues && entries[0].text == "First part");
+    CHECK(entries[1].kind == TranscriptEntryKind::Notice);
+    CHECK(entries[2].kind == TranscriptEntryKind::Ai && entries[2].continues && entries[2].text == "   ");
+}
+
+int main() {
+    test_chrome_tabs_groups_drag_pips_undo_and_responsive();
+    test_pending_dash_perimeter_snapping_all_64_steps();
+    test_issue_1098_image_quote_rich_copy_and_math();
+    test_r239_knight_rider_cursor_and_a10_sync();
+    test_terminal_kinetic_scroll_and_audio_cues();
+    test_client_lock_platforms_blanking_and_starlark_refusal();
+    test_all_32_widgets_virtual_scroll_modal_and_diagnostic_banner();
+    test_window_handover_roundtrip_and_crc_corruption();
+    test_r240_r241_secrets_dialog();
+    test_r242_ai_opened_named_session();
+    test_r243_streaming_command_ordering();
+    test_r244_antigravity_usage_reporting();
+    test_r245_knight_rider_half_width_cap_and_grey_overflow_popup();
+    test_r248_menu_popup_picker_secret_dialog_suppress_prompt_caret_and_selection();
+    test_r249_standalone_whitespace_reply_dropped_while_continued_preserved();
+    std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
+    return 0;
+}
