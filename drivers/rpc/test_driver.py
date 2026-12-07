@@ -507,6 +507,13 @@ class Protocol(unittest.TestCase):
                     self.assertFalse((account / "sent").exists())
             self.assertFalse(memory.exists())
 
+    def test_codex_account_budget_reaches_the_native_harness(self):
+        with self.driver("codex", "--account-capacity", "32") as (p, home):
+            self.assertEqual(self.reply(p, 1)[-1]["outcome"], "ok")
+            recorded = json.loads((home / "subagent-limit.json").read_text())
+            self.assertEqual(recorded["args"], ["-c", "agents.max_concurrent_threads_per_session=31"])
+            self.assertTrue((home.parents[2] / "account-capacity" / home.name).is_dir())
+
     def test_the_sub_agent_limit_reaches_each_harness(self):
         # ais.json's max_subagents: the server's --max-subagents reaches every harness by its own setting, as
         # tests/driver/subagent_limit_cases.json says, read from what the harness was started with (fake_harness: its
