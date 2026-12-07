@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -193,6 +194,8 @@ public:
     [[nodiscard]] Status start_session(const std::string& session_id);
     [[nodiscard]] Status note_session_ended(const std::string& session_id, const std::vector<EndedWorkLine>& lines);
     [[nodiscard]] Status restore_after_restart();
+    // Preserves live = true for sessions reattached across an intentional Engine swap while marking only un-adopted live sessions driver_unknown.
+    [[nodiscard]] Status adopt_across_swap(const std::set<std::string>& adopted_live_sessions);
     [[nodiscard]] Status record_newer_evidence(const std::string& session_id, EndedWorkLine update);
     // Three-step notice lifecycle: write_notice -> mark_pipe_arrived -> confirm_notice.
     [[nodiscard]] Status write_notice(const std::string& session_id, std::uint64_t& out_notice_id, std::string& out_block,
