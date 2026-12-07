@@ -332,6 +332,13 @@ struct OutOfCreditsStatus {
 // R244: Antigravity /usage formatter (never emits "Antigravity does not report usage").
 std::string format_antigravity_usage(const sync::SessionMeter& meter);
 
+// v1.0.44 (78d29433): /agents short model name and Markdown table formatter matching server/conversation.star &
+// Hub::applyMessage (effective parent model/effort resolution + true child_count > 1024 overflow handling).
+std::string short_agent_model_name(std::string_view model);
+std::string format_agents_table(const sync::SessionAgentsRecord& rec,
+                                const std::map<std::string, std::string>& default_efforts = {},
+                                const std::vector<std::string>& catalog_order = {});
+
 class SessionTranscript {
 public:
     void begin_ai_turn(std::uint64_t turn_id);

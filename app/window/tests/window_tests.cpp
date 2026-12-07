@@ -1089,6 +1089,16 @@ void test_r246_knight_rider_two_thirds_cap_badge_above_and_clamp() {
     CHECK(narrow.drawn_width_pt <= 80.01f);
     CHECK(narrow.rendered_lamps + narrow.overflow_count == 10);
 
+    // v1.0.44 (d25197c2): Large fleet counts (100 and 1025 = 1024 default sub-agents + 1 root) clamp cleanly <= 2/3!
+    const KnightRiderLayout fleet_100 = compute_knight_rider_layout(100u, 1200.0f, 17.3f, 4.0f, 66.666667f, 36.0f, 50.0f);
+    CHECK(fleet_100.clipped && fleet_100.above);
+    CHECK(fleet_100.rendered_lamps + fleet_100.overflow_count == 100u);
+    CHECK(fleet_100.drawn_width_pt <= 800.01f);
+    const KnightRiderLayout fleet_1025 = compute_knight_rider_layout(1025u, 1200.0f, 17.3f, 4.0f, 66.666667f, 44.0f, 50.0f);
+    CHECK(fleet_1025.clipped && fleet_1025.above);
+    CHECK(fleet_1025.rendered_lamps + fleet_1025.overflow_count == 1025u);
+    CHECK(fleet_1025.drawn_width_pt <= 800.01f);
+
     // Aurora's ceiling: cap active_child_agents at kMaxChildAgents (4096) -> kMaxActiveAgents (4097) with zero wrap!
     CHECK(clamp_active_child_agents(0u) == 0u);
     CHECK(clamp_active_child_agents(4096u) == 4096u);
@@ -1762,6 +1772,159 @@ void test_handover_preserves_inflight_terminal_csi_osc() {
     CHECK(term_d.cwd() == "/tmp/emma-esc");
 }
 
+
+void test_v1044_passive_waits_out_of_credits_and_agents_table() {
+    store_ns::MemFs memfs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(memfs, "a11_win_v1044", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    sync_ns::SessionCursorEngine cur(*store);
+    CHECK(cur.open(false).is_ok());
+    CHECK(cur.register_session("alpha", 501, true).is_ok());
+
+    auto pump = [&]() {
+        for (int i = 0; i < 6; ++i) {
+            CHECK(win.tick().is_ok());
+            CHECK(srv.tick().is_ok());
+            CHECK(win.tick().is_ok());
+        }
+    };
+
+    WindowShell shell(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    TabState t1;
+    t1.tab_id = 1;
+    t1.session_id = 501;
+    t1.group = TabGroup::Ai;
+    t1.title = "Alpha";
+    CHECK(shell.open_tab(t1).is_ok());
+    shell.set_session_credits_out(501, OutOfCreditsStatus{false, 1796090400u, "user@example.test"});
+
+    // 1. Passive waits (self-wake + own + ssh) show blue Working & working_agents=1 when credits are available.
+    sync_ns::SessionActivityInputs s1;
+    s1.session_id = 501;
+    s1.ai = "alpha";
+    s1.account = "acct-alpha";
+    CHECK(cur.set_session_state(s1).is_ok());
+    CHECK(cur.schedule_wake({"wk-501", "alpha", "alpha", 0, 0, false, false}).is_ok());
+    CHECK(cur.declare_ownership({"own-501", "alpha", 0, "bench", false}).is_ok());
+    CHECK(cur.start_ssh_job({"ssh-501", 501, false, false}).is_ok());
+    pump();
+    shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
+    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Pulse);
+    CHECK(shell.tab_strip().find_tab(1)->working_agents == 1u);
+    CHECK(!shell.out_of_credits_for_session(501).has_value());
+
+    // 2. Out of credits via CreditsBook yields passive waits to None + Out-of-credits bubble + tab working_agents=0.
+    CHECK(cur.set_account_credits_out("acct-alpha", 1796090400u).is_ok());
+    shell.set_session_credits_out(501, OutOfCreditsStatus{true, 1796090400u, "user@example.test"});
+    pump();
+    shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
+    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.tab_strip().find_tab(1)->working_agents == 0u);
+    CHECK(shell.out_of_credits_for_session(501).has_value());
+    CHECK(shell.out_of_credits_for_session(501)->account == "user@example.test");
+
+    // 3. Optimistic prompt + active turn (`open_turn = true`) pulses blue & hides bubble; turn end returns to bubble
+    // even while passive waits (wake/own/ssh) remain!
+    shell.cursor_for_session(501).on_optimistic_prompt_send();
+    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Pulse);
+    CHECK(!shell.out_of_credits_for_session(501).has_value());
+    s1.open_turn = true;
+    CHECK(cur.set_session_state(s1).is_ok());
+    pump();
+    shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
+    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::Pulse);
+    CHECK(!shell.out_of_credits_for_session(501).has_value());
+
+    s1.open_turn = false;
+    CHECK(cur.set_session_state(s1).is_ok());
+    pump();
+    shell.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
+    CHECK(shell.cursor_for_session(501).state().look == sync_ns::CursorLook::None);
+    CHECK(shell.tab_strip().find_tab(1)->working_agents == 0u);
+    CHECK(shell.out_of_credits_for_session(501).has_value());
+
+    // Window handover v4 preserves OutOfCreditsStatus metadata (`account`, `reset_at`) cleanly.
+    const auto win_ho = shell.save_handover();
+    WindowShell swapped(ChromeConfig{}, PlatformAuthKind::AppleLocalAuthentication, 600.0, false);
+    CHECK(swapped.restore_handover(store_ns::ByteSpan(win_ho)).is_ok());
+    swapped.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
+    CHECK(swapped.out_of_credits_for_session(501).has_value());
+    CHECK(swapped.out_of_credits_for_session(501)->account == "user@example.test");
+    CHECK(swapped.out_of_credits_for_session(501)->reset_at == 1796090400u);
+
+    // Clearing credits restores Working (Pulse) on remaining passive waits.
+    CHECK(cur.clear_account_credits_out("acct-alpha").is_ok());
+    pump();
+    swapped.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
+    CHECK(swapped.cursor_for_session(501).state().look == sync_ns::CursorLook::Pulse);
+    CHECK(!swapped.out_of_credits_for_session(501).has_value());
+
+    // 4. v1.0.44 /agents reporting for Muse, Antigravity (>1024 overflow), Claude short names, & empty state.
+    CHECK(short_agent_model_name("claude-opus-5-5-20261201[1m]") == "Opus 5.5");
+    CHECK(swapped.format_agents_for_session(501) == "No agents at work");
+
+    sync_ns::SessionAgentsRecord agy;
+    agy.session_id = 501;
+    agy.harness = "antigravity";
+    agy.parent_model = "gemini";
+    agy.total_agents = 1051u;
+    agy.child_count = 1050u;
+    for (int i = 0; i < 1050; ++i) {
+        agy.children.push_back({"w-" + std::to_string(i), "gemini-4-hydrogen", "high"});
+    }
+    CHECK(cur.set_session_agents(agy).is_ok());
+    pump();
+    swapped.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
+    const std::string agy_tbl = swapped.format_agents_for_session(
+        501,
+        {{"gemini-4-neon", "high"}, {"gemini-4-carbon", "high"}, {"gemini-4-hydrogen", "high"}},
+        {"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"});
+    CHECK(agy_tbl ==
+          "| Model | Agents | high | \xE2\x80\x94 |\n"
+          "|:--|:--|:-:|:-:|:-:|\n"
+          "| gemini-4-hydrogen | 1024 | 1024 |  |\n"
+          "| \xE2\x80\x94 | 26 |  | 26 |\n"
+          "| gemini-4-neon | 1 | 1 |  |\n"
+          "| **Total** | ==**1051**== | **1025** | **26** |");
+
+    sync_ns::SessionAgentsRecord muse;
+    muse.session_id = 501;
+    muse.harness = "muse";
+    muse.total_agents = 101u;
+    muse.child_count = 100u;
+    for (int i = 0; i < 100; ++i) {
+        muse.children.push_back({"m-" + std::to_string(i), "muse-spark-1.3", "medium"});
+    }
+    CHECK(cur.set_session_agents(muse).is_ok());
+    pump();
+    swapped.sync_from_engine(win, sync_ns::LinkPhase::Connected, 0, 0.016, AnimationPolicy{});
+    const std::string muse_tbl = swapped.format_agents_for_session(
+        501, {}, {"muse-wonder-1.0", "muse-spark-1.3"});
+    CHECK(muse_tbl ==
+          "| Model | Agents | medium | high |\n"
+          "|:--|:--|:-:|:-:|:-:|\n"
+          "| muse-spark-1.3 | 100 | 100 |  |\n"
+          "| muse-wonder-1.0 | 1 |  | 1 |\n"
+          "| **Total** | ==**101**== | **100** | **1** |");
+
+    // R243 sealing + /agents command notice renders cleanly in SessionTranscript.
+    swapped.transcript_for_session(501).begin_ai_turn(77);
+    swapped.transcript_for_session(501).append_streaming_ai(77, "Checking workers...");
+    swapped.append_session_command_notice(501, muse_tbl, "muse");
+    const auto entries = swapped.transcript_for_session(501).committed_entries();
+    CHECK(entries.size() == 2u);
+    CHECK(entries[0].kind == TranscriptEntryKind::Ai && entries[0].closed && entries[0].text == "Checking workers...");
+    CHECK(entries[1].kind == TranscriptEntryKind::Notice && entries[1].text == muse_tbl);
+
+    srv.stop();
+    CHECK(store->close().is_ok());
+}
+
 int main() {
     test_chrome_tabs_groups_drag_pips_undo_and_responsive();
     test_pending_dash_perimeter_snapping_all_64_steps();
@@ -1784,6 +1947,7 @@ int main() {
     test_v1043_out_of_credits_frame1_blue_cursor_and_sibling_recovery();
     test_v1043_hide_mode_zero_shuffle_and_cross_mode_backfill();
     test_handover_preserves_inflight_terminal_csi_osc();
+    test_v1044_passive_waits_out_of_credits_and_agents_table();
     std::printf("app_window_tests: %d checks passed, 0 failed\n", g_checks.load());
     return 0;
 }
