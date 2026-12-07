@@ -4,14 +4,14 @@ Status: **proposed, to be settled with Glenn.** Drafted 2026-12-04 on `v2`, besi
 [nexus-2.md](nexus-2.md). Each layer stands only on the layers below it (and on core's layer 6, the interface); each
 is secured before the next starts, by the same bar as core: a TLA+ model bound to the code by trace checks in CI,
 reversed witnesses, a layout model where it does index arithmetic, tests on a real store including every refusal, a
-second reader's probes, then locked with Glenn. Line estimates are non-blank lines of the layer's own code at 2.0.
+second reader's probes, then locked with Glenn. Line estimates are non-blank lines of the layer's own code at 2.0. Terminology (Glenn, 2026-12-06): *"I would like to say that the application layer is the engine. The scripting layer is the game. The core is the kernel."*
 
 Scope (Glenn, 2026-12-04): "We do our whole security roadmap, in v2." / "nexus becomes secure. v2." / "plus the whole
 integration of nova-tools/nova-sprint, reimplemented from scratch inside application layer and scripting layer (with
 as much in scripting layer as we can get away with)". Also in 2.0: per-AI Unix users, each AI launched as its user,
 the wall blocking an AI's own ssh and shell, and an MCP ssh tool that logs in as the calling AI with its own key.
 
-## Application layer (C++ on Prax)
+## Application layer — the engine (C++ on Prax)
 
 | # | layer | owns | lines |
 |---|---|---|---|
@@ -29,7 +29,7 @@ the wall blocking an AI's own ssh and shell, and an MCP ssh tool that logs in as
 | A12 | Work edges | git (clone, branch, push), the forge (PR, CI status, merge), a headless application server on each bench running dealt work, the plays runner | 3,000 |
 | A13 | Starlark host | starlark-rust in both hosts; the capability API below; bounded steps and time; trace events for TLC; live reload, last good, under 100 ms save to screen | 3,000 |
 
-## Scripting layer (Starlark)
+## Scripting layer — the game (Starlark)
 
 | # | layer | owns | lines |
 |---|---|---|---|

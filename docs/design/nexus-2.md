@@ -27,6 +27,7 @@ beyond Glenn's words and is his to overrule. The core's internal layer list is s
   "nexus core should be minimal dependencies." / "as small as possible." / "Make sure the nexus core is a minimal,
   maximally portable, minimally dependent externally layer. It should compile EVERYWHERE"
 
+Terminology update (Glenn, 2026-12-06): *"I would like to say that the application layer is the engine. The scripting layer is the game. The core is the kernel."* (In the 2026-12-04 brief above, "game" referred to the application layer; from 2026-12-06 on, core is the kernel, application is the engine, and scripting is the game.)
 
 The test of the design: a change made from inside nexus, remotely, can never leave nexus unable to come back.
 
@@ -34,7 +35,7 @@ The test of the design: a change made from inside nexus, remotely, can never lea
 
 | | nexus core | application layer | scripting layer |
 |---|---|---|---|
-| What | the kernel: the OS window and input, the connection, the supervisor of application processes with rollback, the rescue view | C++ on Prax: AI tabs, dashboard, terminal, sprint, new apps (mail, browser, calendar), new tab types, Glenn's and Patrick's customizations; and (**proposed**, see Core size) the store, secrets, sync and every service | Starlark: customization and config |
+| What | the kernel: the OS window and input, the connection, the supervisor of application processes with rollback, the rescue view | the engine (C++ on Prax): AI tabs, dashboard, terminal, sprint, new apps (mail, browser, calendar), new tab types, Glenn's and Patrick's customizations; and (**proposed**, see Core size) the store, secrets, sync and every service | the game (Starlark): customization and config |
 | How it changes | its own build and version, installed by hand | an application build, swapped live by core | a file saved, picked up live by the application hosts |
 | Who, from where | from outside nexus, with physical access; never from inside nexus while Glenn travels | from inside nexus, remotely, for months | from inside nexus, talking with an AI |
 | Safety contract | never breaks; links no Prax; a new core that fails its first start boots back to the fallback core | worst case is "whoops, roll back": core rolls back by itself; the connection stays up and the window never reloads | a failing edit keeps the last good version live and says what is wrong; save to screen under 100 ms |
