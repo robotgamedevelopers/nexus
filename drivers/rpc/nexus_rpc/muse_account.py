@@ -4,6 +4,7 @@ import asyncio
 import errno
 import json
 import os
+import secrets
 import stat
 from contextlib import ExitStack, contextmanager
 
@@ -26,9 +27,24 @@ CHILD_TOOLS_NOTE = (
     "these: use them.")
 
 
+# Muse 1.4.25 honors `model` and `effort` on Agent Definitions in `.agents/agents/<name>.md` of a `--trust-workspace`
+# room on the native `subagent_spawn` lane (`tbh_config::agent_definitions`, verified against Muse 1.4.25 `muse serve`).
+# Omitting `tools` (`definition_tool_mode: "all"`) keeps the session's served MCP tools and sub-agent control tools
+# while `--disable-shell`, `--disable-write` and `_EXCLUDED` leave no Muse workspace tool enabled.
+SUBAGENT_AGENTS = (
+    ("general-purpose", "muse-spark-1.3", "medium",
+     "General-purpose sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."),
+    ("spark", "muse-spark-1.3", "medium",
+     "Sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."),
+    ("wonder", "muse-wonder-1.0", "high",
+     "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at high effort."),
+)
+
+
 def subagent_instructions():
     """The parent's instructions for its sub-agents (driver.Turn): what they have, and the note each one is given."""
-    return ("\nYou can start sub-agents with subagent_spawn: each has your nexus tools and no others. They keep running"
+    return ("\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
+            " effort; wonder: muse-wonder-1.0, high): each has your nexus tools and no others. They keep running"
             " after your reply ends, and when they finish nexus gives you their results in a new turn. A sub-agent"
             " does not see these instructions, and Muse tells it its shell is disabled: begin every subagent_spawn"
             " objective with this note, word for word, then the task:\n" + CHILD_TOOLS_NOTE)
@@ -49,15 +65,98 @@ _EXCLUDED = ("workflow", "read_file", "search", "read_memory", "work_stop", "wor
              "snooze_reminder")
 
 
+def _agent_definition(name, model, effort, description):
+    return (
+        "---\n"
+        f"name: {name}\n"
+        f"description: {description}\n"
+        f"model: {model}\n"
+        f"effort: {effort}\n"
+        "---\n"
+        "Complete the delegated task using only the effective capabilities supplied for this agent. Return a concise"
+        " result to the parent.\n\n"
+        f"{CHILD_TOOLS_NOTE}\n"
+    )
+
+
+@contextmanager
+def _room_directory(room, parts=(), *, create=True):
+    """Pin `room` and each directory in `parts` with O_NOFOLLOW (`DIRECTORY`), requiring owner-only 0o700 dirs."""
+    try:
+        fd = os.open(room, DIRECTORY)
+    except OSError as err:
+        raise Failure("Muse needs a private chat directory owned by the nexus server.") from err
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise Failure("Muse needs a private chat directory owned by the nexus server.")
+        for part in parts:
+            if create:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                except OSError as err:
+                    raise Failure("Muse needs a private chat directory owned by the nexus server.") from err
+            try:
+                child = os.open(part, DIRECTORY, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    yield None
+                    return
+                raise Failure("Muse needs a private chat directory owned by the nexus server.") from None
+            except OSError as err:
+                raise Failure("Muse needs a private chat directory owned by the nexus server.") from err
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise Failure("Muse needs a private chat directory owned by the nexus server.")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _write_config(fd, name, content):
+    tmp = ".nexus-" + secrets.token_hex(12)
+    writer = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(writer, "w", encoding="utf-8") as stream:
+            stream.write(content)
+        os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+
+
+def _sync_room_agents(room, *, enabled):
+    if enabled:
+        with _room_directory(room, (".agents", "agents"), create=True) as fd:
+            for name, model, effort, description in SUBAGENT_AGENTS:
+                _write_config(fd, f"{name}.md", _agent_definition(name, model, effort, description))
+    else:
+        with _room_directory(room, (".agents", "agents"), create=False) as fd:
+            if fd is not None:
+                for name, *_ in SUBAGENT_AGENTS:
+                    try:
+                        os.unlink(f"{name}.md", dir_fd=fd)
+                    except FileNotFoundError:
+                        pass
+
+
 def chat_command(binary, home, cwd, *, project_socket=None):
     room = home / "room"
-    room.mkdir(mode=0o700, exist_ok=True)
-    info = room.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise Failure("Muse needs a private chat directory owned by the nexus server.")
+    try:
+        os.mkdir(room, 0o700)
+    except FileExistsError:
+        pass
+    _sync_room_agents(room, enabled=bool(project_socket))
     # The runtime supplies a private HOME/XDG tree and intentionally omits API keys.
     # --trust-workspace: Muse withholds a session's MCP servers (the tools the driver serves) from an untrusted
-    # workspace. The workspace is this private chat room, which holds no skills or rules but the driver's.
+    # workspace. The workspace is this private chat room, which holds no skills or rules, and only the driver's
+    # sub-agent definitions when project tools are served.
     # The explicit roster removes reminder agents that would otherwise run their own model turns.
     command = [
         str(binary), "serve", "--trust-workspace", "--provider", "meta",
@@ -68,8 +167,9 @@ def chat_command(binary, home, cwd, *, project_socket=None):
         # With the served tools the AI may start sub-agents, which have the same served tools and nothing else
         # (each served call is approved on this session, project_tools.muse_choice). Muse 1.4.25 drops a session's
         # MCP tools from any named run.toolset that lists a built-in tool, so the default toolset stays and every
-        # built-in tool but the sub-agent ones is excluded by name. Muse finds no agent definitions but its own
-        # general-purpose one: the room and the account's config hold none.
+        # built-in tool but the sub-agent ones is excluded by name. The room's `.agents/agents` definitions pin
+        # default `general-purpose` (and `spark`) spawns to `muse-spark-1.3` at `medium` effort while offering
+        # `wonder` (`muse-wonder-1.0`, `high` effort).
         command += ["-c", 'run.subagent_delegation_mode="auto"',
                     "-c", "run.context_slimming.excluded_tool_names=" + json.dumps(list(_EXCLUDED))]
     else:

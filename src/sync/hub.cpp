@@ -809,9 +809,10 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                    "message bus roster. Set reply_to to the received message ID when replying.";
         return "nexus delivers incoming peer messages to this conversation. Send with nexus_bus_send, to another "
                "nexus AI or to an AI outside nexus in your message bus roster. Set reply_to to the received message ID "
-               "when replying. A turn another AI's message opens is peer talk: the person does not see it at "
-               "all, so answer that AI with nexus_bus_send, and you may end the turn with no text at all. To "
-               "ask the person something from it, end the turn with the question.";
+               "when replying. In a turn another AI's message opens (peer talk), hide mode hides incoming bus "
+               "messages and tool calls while showing any text you write to the person: answer that AI with "
+               "nexus_bus_send, write text when the person should see what you are doing or asking, and you may "
+               "end a routine peer turn with no text when nothing needs to be reported to the person.";
     }
     if (action.starts_with("status ")) {
         auto& [note, taking] = notes_[source->info.aiName];

@@ -742,14 +742,14 @@ reason. An answer to the person's own command shows whatever the profile says, a
 (`answer`, "The command table" below): `/info`, `/usage`, `/model` and `/effort` alone (their lists) and their refusals, `/goal`'s status,
 "Context compacted", and why a command or prompt of the person's was not taken.
 
-Peer talk shows nothing (docs/peer-talk.md; Glenn, 2026-12-01: "i'm totally OK with this."; 2026-12-02: "i don't
-need or want to see 3 messages with stella"): a turn another AI's bus message opened is peer talk, the message, the
-AI's text and its tool lines, and in hide mode it is no item at all: no count line, no Show control, no placeholder,
-no gap. A turn the person started is never peer talk, nor anything after the person writes into a peer turn, nor a
-notice; the AI's text that ends a peer turn with a question for the person shows as the AI's text once the turn is
-over. `transcript_style.hide_mode.peer_talk` is `"fold"` (stock: shown as nothing) or `"show"`, which draws peer
-talk as any entry of its kind (the AI's text shown, its bus messages and tool lines hidden by `kinds`); hide mode off
-shows every entry.
+Peer talk shows the AI's prose in stock hide mode while hiding bus and tool entries (docs/peer-talk.md; the owner,
+2026-12-06; Glenn, 2026-12-01: "i'm totally OK with this."; 2026-12-02: "i don't need or want to see 3 messages with
+stella"): a turn another AI's bus message opened is peer talk, the message, the AI's text and its tool lines.
+`transcript_style.hide_mode.peer_talk` is `"show"` (stock: drawn as any entry of its kind — the AI's text shown, its
+bus messages and tool lines hidden by `kinds`) or `"fold"`, where in hide mode peer talk is no item at all (no count
+line, no Show control, no placeholder, no gap) except the AI's text that ends a peer turn with a question once the turn
+is over. A turn the person started is never peer talk, nor anything after the person writes into a peer turn, nor a
+notice; hide mode off shows every entry.
 
 The working strip and the prompt stay. With it off, every entry shows as it always has, under `show_tools`,
 `show_notices` and `hidden_notice_fragments` above.

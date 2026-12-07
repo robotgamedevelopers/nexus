@@ -1760,14 +1760,12 @@ void switchRunIsOneBubble() {
     }
 }
 
-// Peer talk (docs/peer-talk.md): in hide mode what the server marked peer talk (another AI's message that opened a
-// turn, and the AI's text and tool lines in it) shows nothing at all: no line, no count, no Show, no space (Glenn,
-// 2026-12-02: "i don't need or want to see 3 messages with stella"). The transcript lays out exactly as it would with
-// the peer entries absent: the same items, the person's next message at the same place. With hide mode off everything
-// shows as before; a turn the person started is never hidden; the AI's text that ends a peer turn with a question
-// shows once the turn is over; peer text still growing is never drawn.
-// Plant: put back the quiet line (any item for a run of peer talk); the items differ and the next message moves.
-void peerTalkHiddenShowsNothing() {
+// Peer talk (docs/peer-talk.md): in stock hide mode (transcript_style.hide_mode.peer_talk = "show"), incoming bus
+// messages and tool lines in a turn another AI's message opened stay hidden by hide_mode.kinds, while the AI's own
+// white prose messages (completed and growing) stay visible so the person sees the AI acting on and discussing the
+// message. With "peer_talk": "fold", peer talk shows nothing at all (no line, no count, no Show, no space) except the
+// AI's question that ends its turn.
+void peerTalkStockShowsProseAndHidesBusAndTools() {
     const auto peer = [](EntryKind kind, std::string text) {
         Entry e{kind, std::move(text)};
         e.peer = true;
@@ -1780,6 +1778,79 @@ void peerTalkHiddenShowsNothing() {
         return false;
     };
     const auto frames = [](Harness& h) { for (int i = 0; i < 3; ++i) h.frame(); };
+
+    Harness h;
+    CHECK(!h.look.transcriptStyle.hideModeFoldsPeerTalk);
+    h.view.hideMode = true;
+    CursorState cursor = CursorState::Busy;
+    std::string live = "Streaming peer summary.";
+    bool growingPeer = true;
+    h.view.cursor = [&](std::size_t) { return cursor; };
+    h.view.growing = [&](std::size_t) { return &live; };
+    h.view.growingPeer = [&](std::size_t) { return growingPeer; };
+
+    h.model.append(0, Entry{EntryKind::Person, "hello"});
+    h.model.append(0, Entry{EntryKind::AI, "Hi there."});
+    h.model.append(0, peer(EntryKind::Bus, "stella\nCan you check the ring test?"));
+    h.model.append(0, peer(EntryKind::AI, "Noted, checking the ring test."));
+    h.model.append(0, peer(EntryKind::Tool, "Bash: ctest -R ring"));
+    h.model.append(0, peer(EntryKind::AI, "Done with the ring test."));
+    h.model.append(0, peer(EntryKind::Tool, "nexus_bus_send: to stella"));
+    h.model.append(0, peer(EntryKind::Bus, "stella\nMerged, thank you."));
+    frames(h);
+
+    // Hide mode on (stock): both white AI prose replies and live growing peer text show; bus messages and tools hide.
+    CHECK(contains(h, "hello") && contains(h, "Hi there."));
+    CHECK(contains(h, "Noted, checking the ring test.") && contains(h, "Done with the ring test."));
+    CHECK(contains(h, "Streaming peer summary."));
+    CHECK(!contains(h, "Can you check the ring test?") && !contains(h, "Merged, thank you."));
+    CHECK(!contains(h, "message from") && !contains(h, "Bash: ctest -R ring") && !contains(h, "nexus_bus_send"));
+
+    // Command-H toggles hide mode off: incoming bus messages and tool lines appear; Command-H again restores hide mode.
+    live.clear();
+    growingPeer = false;
+    cursor = CursorState::Idle;
+    h.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
+    frames(h);
+    CHECK(!h.view.hideMode);
+    CHECK(contains(h, "Can you check the ring test?") && contains(h, "Merged, thank you."));
+    CHECK(contains(h, "Noted, checking the ring test.") && contains(h, "Done with the ring test."));
+    CHECK(contains(h, "ctest -R ring"));
+
+    h.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
+    frames(h);
+    CHECK(h.view.hideMode);
+    CHECK(contains(h, "Noted, checking the ring test.") && contains(h, "Done with the ring test."));
+    CHECK(!contains(h, "Can you check the ring test?") && !contains(h, "Merged, thank you."));
+    CHECK(!contains(h, "ctest -R ring"));
+}
+
+void peerTalkHiddenShowsNothing() {
+    std::string why;
+    TranscriptStyle foldedStyle;
+    CHECK(readTranscriptStyleJson(R"({"hide_mode": {"peer_talk": "fold"}})", foldedStyle, why) && why.empty() &&
+          foldedStyle.hideModeFoldsPeerTalk);
+    const auto fold = [](Harness& h) {
+        h.view.windowApp.transcriptStyle.hideModeFoldsPeerTalk = true;
+        h.look.transcriptStyle.hideModeFoldsPeerTalk = true;
+    };
+    const auto peer = [](EntryKind kind, std::string text) {
+        Entry e{kind, std::move(text)};
+        e.peer = true;
+        return e;
+    };
+    const auto contains = [](Harness& h, const std::string& part) {
+        std::vector<std::string> texts;
+        textsUnder(h, h.window(), texts);
+        for (const auto& t : texts) if (t.find(part) != std::string::npos) return true;
+        return false;
+    };
+    const auto frames = [&](Harness& h) {
+        for (int i = 0; i < 3; ++i) {
+            fold(h);
+            h.frame();
+        }
+    };
     const auto table = [&](Model& model, bool withPeer) {
         model.append(0, Entry{EntryKind::Person, "hello"});
         model.append(0, Entry{EntryKind::AI, "Hi there."});
@@ -1793,8 +1864,10 @@ void peerTalkHiddenShowsNothing() {
         model.append(0, Entry{EntryKind::Person, "what are you two doing?"});
     };
     {
-        // Hidden: nothing of it, and the layout is the one without it.
+        // With peer_talk "fold": nothing of it, and the layout is the one without it.
         Harness with, without;
+        fold(with);
+        fold(without);
         with.view.hideMode = without.view.hideMode = true;
         table(with.model, true);
         table(without.model, false);
@@ -1820,8 +1893,9 @@ void peerTalkHiddenShowsNothing() {
         CHECK(withoutGap > 0 && std::abs(withGap - withoutGap) < 0.5f);
     }
     {
-        // Hide mode off: every entry as before.
+        // Hide mode off (even with peer_talk "fold"): every entry as before.
         Harness h;
+        fold(h);
         h.view.hideMode = false;
         table(h.model, true);
         frames(h);
@@ -1831,6 +1905,7 @@ void peerTalkHiddenShowsNothing() {
     {
         // A turn the person started is never hidden: another AI's message steered into it is not peer talk.
         Harness h;
+        fold(h);
         h.view.hideMode = true;
         h.model.append(0, Entry{EntryKind::Person, "fix it"});
         h.model.append(0, Entry{EntryKind::Bus, "stella\nI can help"});
@@ -1839,9 +1914,10 @@ void peerTalkHiddenShowsNothing() {
         CHECK(contains(h, "Working on it with Stella."));
     }
     {
-        // A question that ends a peer turn shows once the turn is over, not while it runs; a question mid-turn (a
-        // tool line of the turn follows) never does.
+        // Under peer_talk "fold", a question that ends a peer turn shows once the turn is over, not while it runs; a
+        // question mid-turn (a tool line of the turn follows) never does.
         Harness h;
+        fold(h);
         h.view.hideMode = true;
         CursorState cursor = CursorState::Busy;
         h.view.cursor = [&](std::size_t) { return cursor; };
@@ -1857,8 +1933,9 @@ void peerTalkHiddenShowsNothing() {
         CHECK(!contains(h, "message with") && !contains(h, "Shall we merge"));
     }
     {
-        // Peer text still growing shows nothing; the person's reply growing shows as ever.
+        // Under peer_talk "fold", peer text still growing shows nothing; the person's reply growing shows as ever.
         Harness h;
+        fold(h);
         h.view.hideMode = true;
         std::string live = "Streaming to Stella";
         bool growingPeer = true;
@@ -5975,9 +6052,15 @@ void hideModeClassificationIsPolicy() {
     CHECK(read(R"({"hide_mode": {"kinds": ["bus"], "notice_fragments": ["finished."]}})", style, why));
     CHECK(style.hideModeKinds == std::vector<EntryKind>{EntryKind::Bus});
     CHECK(style.hideModeNoticeFragments == std::vector<std::string>{"finished."});
-    CHECK(read(R"({})", style, why) && style.hideModeKinds == (std::vector<EntryKind>{EntryKind::Tool, EntryKind::Bus}));
+    CHECK(!style.hideModeFoldsPeerTalk);
+    CHECK(read(R"({"hide_mode": {"peer_talk": "fold"}})", style, why) && style.hideModeFoldsPeerTalk);
+    CHECK(read(R"({"hide_mode": {"peer_talk": "show"}})", style, why) && !style.hideModeFoldsPeerTalk);
+    style = TranscriptStyle{};
+    CHECK(read(R"({})", style, why) && style.hideModeKinds == (std::vector<EntryKind>{EntryKind::Tool, EntryKind::Bus}) &&
+          !style.hideModeFoldsPeerTalk);
     for (const char* bad : {R"({"hide_mode": {"kinds": ["ai"]}})", R"({"hide_mode": {"kinds": ["person"]}})",
                             R"({"hide_mode": {"notice_fragments": [""]}})", R"({"hide_mode": {"chatter": []}})",
+                            R"({"hide_mode": {"peer_talk": "hide"}})",
                             R"({"hide_mode": []})"}) {
         why.clear();
         CHECK(!read(bad, style, why) && why.find("hide_mode") != std::string::npos);
@@ -6448,7 +6531,12 @@ void commandHTogglesHideMode() {
     h.view.hideModeChanged = [&] { ++saved; };
     hideModeTranscript(h.model, 0);
     h.model.append(1, Entry{EntryKind::AI, "Emma's own words."});
-    h.model.append(1, Entry{EntryKind::Bus, "alex\nA note for Emma."});
+    Entry peerBus{EntryKind::Bus, "alex\nA note for Emma."};
+    peerBus.peer = true;
+    Entry peerReply{EntryKind::AI, "Acting on the note now."};
+    peerReply.peer = true;
+    h.model.append(1, peerBus);
+    h.model.append(1, peerReply);
     h.frame();
     h.frame();
     const auto shows = [&](const char* text) { return h.hasText(h.window(), text); };
@@ -6480,11 +6568,11 @@ void commandHTogglesHideMode() {
     // The same edges as with everything shown.
     CHECK(near(one.left, firstAI.left) && near(two.left, firstAI.left));
     CHECK(near(edge("Thanks.").right, person.right));
-    // The other AI's tab too: its card from another AI is hidden.
+    // The other AI's tab too: its bus note is hidden while its peer-turn AI prose stays visible.
     h.commandDigit(2);
     h.frame();
     CHECK(h.model.tab(h.model.active()).name == "emma");
-    CHECK(shows("Emma's own words.") && !shows("A note for Emma."));
+    CHECK(shows("Emma's own words.") && shows("Acting on the note now.") && !shows("A note for Emma."));
     h.commandDigit(1);
     h.frame();
     // A double-click quotes the AI's text in hide mode as in the other.
@@ -13980,6 +14068,7 @@ const InputCase kInputCases[] = {
     {"aDoubleClickQuotesEveryKindOfBlock", [] { aDoubleClickQuotesEveryKindOfBlock(); }},
     {"hideModeKeepsOnlyProseKinds", [] { hideModeKeepsOnlyProseKinds(); }},
     {"hideModeClassificationIsPolicy", [] { hideModeClassificationIsPolicy(); }},
+    {"peerTalkStockShowsProseAndHidesBusAndTools", [] { peerTalkStockShowsProseAndHidesBusAndTools(); }},
     {"commandAnswersShowInHideMode", [] { commandAnswersShowInHideMode(); }},
     {"commandHTogglesHideMode", [] { commandHTogglesHideMode(); }},
     {"hideModeKeepsTheTopEntryInPlace", [] { hideModeKeepsTheTopEntryInPlace(); }},
@@ -14231,6 +14320,7 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--peer") {
+        peerTalkStockShowsProseAndHidesBusAndTools();
         peerTalkHiddenShowsNothing();
         peerShownDecides();
         return failures ? 1 : 0;
@@ -14238,6 +14328,7 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--hide") {
         hideModeKeepsOnlyProseKinds();
         hideModeClassificationIsPolicy();
+        peerTalkStockShowsProseAndHidesBusAndTools();
         commandAnswersShowInHideMode();
         commandHTogglesHideMode();
         hideModeKeepsTheTopEntryInPlace();

@@ -538,9 +538,8 @@ if(NEXUS_WINDOW)
     set_tests_properties(window_functional_problem_tab PROPERTIES LABELS functional TIMEOUT 30)
     # Compact work groups: the latest three lines, a double-click that quotes every line and draws no popup, and a
     # double-click on every kind of block.
-    # Peer talk (docs/peer-talk.md): in hide mode it shows nothing (no line, no count, no space: the layout is the one
-    # without it), a turn the person started is never hidden, a question that ends a peer turn shows, peer text growing
-    # is never drawn.
+    # Peer talk (docs/peer-talk.md): in stock hide mode ("show") the AI's prose shows while incoming bus messages and
+    # tool lines hide; under "fold" it shows nothing (no line, no count, no space) except an ending question.
     add_test(NAME window_functional_peer_talk COMMAND nexus_input_tests --peer)
     set_tests_properties(window_functional_peer_talk PROPERTIES LABELS functional TIMEOUT 30)
     add_test(NAME window_functional_work_groups COMMAND nexus_input_tests --work)

@@ -902,6 +902,9 @@ class Turn:
         sub-agents run, so a message the server writes meanwhile goes to the harness as it comes, as the one before it
         did; held for the next turn, it waited until every sub-agent ended (Emma, 2026-12-02: 59 and 22 minutes).
         models/TurnStop.tla Queues: Steer (PromptOpen), Complete, Answer; NotHeldBehindAgents."""
+        end_step = getattr(handle, "end_step", None)
+        if end_step:
+            end_step()
         self.ahead = False
         self.clear_parent_tools(push=False)
         self.clear_step_settle()
@@ -923,6 +926,8 @@ class Turn:
                     handle(msg["method"], msg.get("params") or {})
                 else:
                     rpc.events.append((msg["method"], msg.get("params") or {}))
+            if end_step:
+                end_step()
             if (self.harness in QUEUES and self.children > 0
                     and any(i not in self.flight and i not in self.refused for i, _ in self.steers)):
                 self.clear_parent_tools(push=False)

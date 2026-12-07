@@ -112,8 +112,9 @@ struct SessionEntry {
     // where a message was taken into the turn or at the entry limit (server/supervisor.h Effect::continues).
     bool continues = false;
     // Peer talk (docs/peer-talk.md, models/PeerTalk.tla): another AI's bus message that opens a turn of its own or goes
-    // into such a turn, and the AI's text and tool lines in that turn before anything the person wrote into it. The
-    // window shows it as nothing in hide mode (docs/peer-talk.md). Never the person's entry or a notice.
+    // into such a turn, and the AI's text and tool lines in that turn before anything the person wrote into it. Stock
+    // hide mode ("show") hides the bus and tool entries while keeping the AI's prose; "fold" hides all of it except an
+    // ending question (docs/peer-talk.md). Never the person's entry or a notice.
     bool peer = false;
     // A notice that says the AI's context was compacted (Supervisor's compaction end, or the person's /compact): the
     // window draws it as the light blue compaction bubble, in hide mode too (docs/compaction.md). False otherwise.

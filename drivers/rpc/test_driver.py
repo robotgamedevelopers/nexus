@@ -3077,6 +3077,71 @@ class SessionMeterDriverTests(unittest.TestCase):
         self.assertEqual(list(after_missing.keys()), ["quota"])
         self.assertEqual(after_missing["quota"], [{"minutes": 300, "used_percent": 12}])
 
+    def test_acp_step_boundaries_emit_text_end_for_grok_and_antigravity_without_splitting_subagent_tools(self):
+        emitted = []
+        with patch.object(driver, "emit", side_effect=lambda kind, **fields: emitted.append({"kind": kind, **fields})):
+            # Grok: step 1 ends with response_completed + nexus_bus_send tool_call; step 2 starts without leading space.
+            turn_g, _ = self._turn("grok", sid="s-grok-steps")
+            up_g = backends.acp_update(turn_g)
+            up_g("session/update", {"sessionId": "s-grok-steps", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Hold until that guidance is in."}}})
+            up_g("_x.ai/session_notification", {"sessionId": "s-grok-steps", "update": {"sessionUpdate": "response_completed"}})
+            up_g("session/update", {"sessionId": "s-grok-steps", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "tc-bus", "name": "nexus_bus_send", "status": "completed"}})
+            up_g("session/update", {"sessionId": "s-grok-steps", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Ada has the guidance question in her current turn."}}})
+            up_g("_x.ai/session_notification", {"sessionId": "s-grok-steps", "update": {"sessionUpdate": "response_completed"}})
+            grok_text = [(e["kind"], e.get("delta")) for e in emitted if e["kind"] in ("text", "text-end")]
+            self.assertEqual(grok_text, [
+                ("text", "Hold until that guidance is in."),
+                ("text-end", None),
+                ("text", "Ada has the guidance question in her current turn."),
+                ("text-end", None),
+            ])
+
+            # Antigravity: subagent tool_call ("sub-1:call-1") must NOT split mid-sentence parent streaming, whereas
+            # parent tool_call / agent_thought_chunk DOES emit text-end and re-arms quota_notice buffering on step 2.
+            emitted.clear()
+            turn_a, _ = self._turn("antigravity", sid="s-agy-steps")
+            up_a = backends.acp_update(turn_a)
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Keep going on the "}}})
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "sub-1:call-1", "name": "call_mcp_tool", "status": "in_progress"}})
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "read."}}})
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "parent-call-1", "name": "nexus_bus_send", "status": "completed"}})
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Waiting on a child stays blue."}}})
+            up_a("session/update", {"sessionId": "s-agy-steps", "update": {"sessionUpdate": "agent_thought_chunk"}})
+            agy_text = [(e["kind"], e.get("delta")) for e in emitted if e["kind"] in ("text", "text-end")]
+            self.assertEqual(agy_text, [
+                ("text", "Keep going on the "),
+                ("text", "read."),
+                ("text-end", None),
+                ("text", "Waiting on a child stays blue."),
+                ("text-end", None),
+            ])
+
+            # Step 2 split-chunk quota notice after step 1 text-end raises usage-limit without leaking partial text.
+            emitted.clear()
+            with self.assertRaises(backends.Failure) as ctx:
+                up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "⚠ Individual quota "}}})
+                up_a("session/update", {"sessionId": "s-agy-steps", "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "reached. Please upgrade your subscription to increase your limits. Resets in 15m."}}})
+                up_a.release()
+            self.assertEqual(ctx.exception.code, "usage-limit")
+            self.assertEqual([e for e in emitted if e["kind"] == "text"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
