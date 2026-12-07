@@ -34,7 +34,7 @@ store::Bytes encode_session_inputs(const SessionActivityInputs& in) {
     if (in.model_limit_pending) flags |= 1u << 11;
     if (in.credits_out) flags |= 1u << 12;
     w.u16(flags);
-    w.u32(in.child_agents);
+    w.u32(std::min(in.child_agents, kMaxChildAgents));
     w.str(in.goal);
     return w.take();
 }
@@ -58,7 +58,7 @@ bool decode_session_inputs(store::ByteSpan data, SessionActivityInputs& out) {
     out.turn_errored = (flags & (1u << 10)) != 0;
     out.model_limit_pending = (flags & (1u << 11)) != 0;
     out.credits_out = (flags & (1u << 12)) != 0;
-    out.child_agents = r.u32();
+    out.child_agents = std::min(r.u32(), kMaxChildAgents);
     out.goal = r.str();
     return r.ok() && r.done();
 }
@@ -232,7 +232,8 @@ Activity compute_activity(const SessionActivityInputs& in, const PendingWaitLedg
 
 std::uint32_t compute_active_agents(const SessionActivityInputs& in, Activity act) noexcept {
     if (act != Activity::Busy && act != Activity::Working) return 0;
-    return std::max<std::uint32_t>(1u, in.child_agents + (in.open_turn ? 1u : 0u));
+    const std::uint32_t clamped_children = std::min(in.child_agents, kMaxChildAgents);
+    return std::max<std::uint32_t>(1u, clamped_children + (in.open_turn ? 1u : 0u));
 }
 
 bool link_lost(LinkPhase phase, std::uint64_t heard_ms_ago) noexcept {
@@ -294,7 +295,7 @@ store::Bytes encode_session_cursor_record(const SessionCursorRecord& rec) {
     w.u64(rec.session_id);
     w.str(rec.ai);
     w.u8(static_cast<std::uint8_t>(rec.activity));
-    w.u32(rec.active_agents);
+    w.u32(std::min(rec.active_agents, kMaxActiveAgents));
     w.u8(rec.credits_out ? 1u : 0u);
     return w.take();
 }
@@ -307,7 +308,7 @@ bool decode_session_cursor_record(store::ByteSpan data, SessionCursorRecord& out
     std::uint8_t act_raw = r.u8();
     if (act_raw > static_cast<std::uint8_t>(Activity::Down)) return false;
     out.activity = static_cast<Activity>(act_raw);
-    out.active_agents = r.u32();
+    out.active_agents = std::min(r.u32(), kMaxActiveAgents);
     out.credits_out = r.u8() != 0;
     return r.ok() && r.done();
 }
@@ -349,7 +350,7 @@ bool decode_cursor_fast_cb(store::ByteSpan data, void* raw_ctx) {
     if (act_raw > static_cast<std::uint8_t>(Activity::Down)) return false;
     auto* out = static_cast<FastCursorView*>(raw_ctx);
     out->activity = static_cast<Activity>(act_raw);
-    out->active_agents = store::get_u32(p + 14u + ai_len);
+    out->active_agents = std::min(store::get_u32(p + 14u + ai_len), kMaxActiveAgents);
     out->credits_out = p[18u + ai_len] != 0;
     return true;
 }
@@ -551,12 +552,14 @@ Status SessionCursorEngine::set_session_state(const SessionActivityInputs& in) {
     if (ledger_.primary_sessions.find(in.ai) == ledger_.primary_sessions.end()) {
         ledger_.primary_sessions[in.ai] = in.session_id;
     }
-    sessions_[in.session_id] = in;
+    SessionActivityInputs clamped = in;
+    clamped.child_agents = std::min(in.child_agents, kMaxChildAgents);
+    sessions_[clamped.session_id] = clamped;
 
     auto st = store_.transact([&](store::Transaction& tx) {
-        auto ss = tx.put(kKindSessionWaits, session_key(in.session_id), encode_session_inputs(in));
+        auto ss = tx.put(kKindSessionWaits, session_key(clamped.session_id), encode_session_inputs(clamped));
         if (!ss.is_ok()) return ss;
-        return flush_session_unlocked(tx, in);
+        return flush_session_unlocked(tx, clamped);
     });
     return st.is_ok() ? Status::ok() : Status::make(Code::Failed, st.message());
 }
@@ -798,6 +801,7 @@ KnightRiderCapMetadata compute_knight_rider_cap(std::uint32_t active_agents,
                                                 float row_width_pt,
                                                 float cell_width_pt,
                                                 float gap_pt) noexcept {
+    active_agents = std::min(active_agents, kMaxActiveAgents);
     KnightRiderCapMetadata out;
     out.requested_agents = active_agents;
     const float safe_row = (std::isfinite(row_width_pt) && row_width_pt > 0.0f) ? row_width_pt : 0.0f;

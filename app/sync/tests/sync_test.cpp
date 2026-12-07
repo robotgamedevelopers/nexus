@@ -679,6 +679,26 @@ void test_r243_seal_before_command_and_r245_knight_rider_cap() {
     CHECK(cap.rendered_lamps + cap.overflow_agents == 20u);
     CHECK(cap.bar_width_pt <= 100.0f);
 
+    // Protocol ceiling: child_agents = UINT32_MAX must clamp to kMaxChildAgents (no u32 wrap to 0!).
+    in.child_agents = UINT32_MAX;
+    in.open_turn = true;
+    CHECK(cur.set_session_state(in).is_ok());
+    const auto rec_max = cur.record_for(7);
+    CHECK(rec_max.has_value());
+    CHECK(rec_max->active_agents == sync_ns::kMaxChildAgents + 1u);
+    pump(srv, win);
+    std::uint32_t rep_active = 0;
+    CHECK(sync_ns::replicated_cursor_of(win, 7, sync_ns::LinkPhase::Connected, 0, &rep_active) ==
+          sync_ns::CursorState::Busy);
+    CHECK(rep_active == sync_ns::kMaxChildAgents + 1u);
+    const auto cap_max = sync_ns::replicated_knight_rider_cap(win, 7, sync_ns::LinkPhase::Connected, 0, 200.0f);
+    CHECK(cap_max.requested_agents == sync_ns::kMaxChildAgents + 1u);
+
+    in.open_turn = false;
+    in.child_agents = sync_ns::kMaxChildAgents + 500u;
+    CHECK(cur.set_session_state(in).is_ok());
+    CHECK(cur.record_for(7)->active_agents == sync_ns::kMaxChildAgents);
+
     srv.stop();
     CHECK(store->close().is_ok());
 }
