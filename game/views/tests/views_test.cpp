@@ -508,12 +508,13 @@ void test_sprint_dashboard_regressions_and_r245() {
     check(d_closed.result_json.find("sprint.act.retry") == std::string::npos,
           "card with only closed receipts must omit Retry button completely");
 
-    // 4. R245: Knight Rider <= 50% width + muted grey +N overflow pill.
-    check(d_open.result_json.find("\"max_width_fraction\":0.5") != std::string::npos &&
+    // 4. R246: Knight Rider <= 2/3 width + muted grey +N overflow pill + above=true when > 50%.
+    check(d_open.result_json.find("\"max_width_fraction\":0.6666") != std::string::npos &&
               d_open.result_json.find("\"wrap\":false") != std::string::npos &&
+              d_open.result_json.find("\"above\":true") != std::string::npos &&
               d_open.result_json.find("\"+17\"") != std::string::npos &&
               d_open.result_json.find("\"overflow_tone\":\"muted\"") != std::string::npos,
-          "R245 knight_rider must enforce <= 0.5 width, no wrap, and grey +17 overflow pill");
+          "R246 knight_rider must enforce <= 2/3 width, no wrap, above=true, and grey +17 overflow pill");
 }
 
 } // namespace
@@ -559,6 +560,58 @@ static void test_r248_prompt_caret_and_selection_suppressed_under_menus_and_moda
           "Escape while overlay_open=true must dispatch dismiss_overlay");
 }
 
+
+static void test_v1042_peer_talk_show_and_aurora_4096_clamp() {
+    ViewsHost host;
+    CompileReport rep = host.load_from_directory(g_repo_root, true);
+    check_str(rep.ok, "load_from_directory for v1.0.42 failed: " + rep.error);
+
+    auto snap = host.snapshot();
+    check(snap != nullptr, "snapshot present");
+    const std::string theme_json = detail::json_dump(snap->resolved_theme);
+    check(theme_json.find("\"scanner_share_percent\":66.666667") != std::string::npos,
+          "resolved theme must carry R246 scanner_share_percent=66.666667");
+    check(theme_json.find("\"peer_talk\":\"show\"") != std::string::npos,
+          "resolved theme must default hide_mode.peer_talk to show per v1.0.42");
+
+    // Refusal when hide_mode.kinds tries to hide AI prose or invalid peer_talk mode
+    LayerOpOutcome bad_kinds =
+        host.apply_ui_layer_op("set", "transcript_style.hide_mode.kinds", detail::JsonValue(detail::JsonArray{detail::JsonValue("ai")}), "emma", "test");
+    check(!bad_kinds.ok, "hide_mode.kinds hiding ai must be refused");
+    LayerOpOutcome bad_pt =
+        host.apply_ui_layer_op("set", "transcript_style.hide_mode.peer_talk", detail::JsonValue("bogus"), "emma", "test");
+    check(!bad_pt.ok, "invalid peer_talk mode must be refused");
+
+    // v1.0.42 stock Cmd+H peer_talk="show" keeps AI prose in peer turns visible while hiding bus/tool
+    CallOutcome vis = host.call(
+        "game/views/ui_dsl.star",
+        "filter_transcript_entries",
+        R"([[{"kind":"bus","peer":true,"text":"stella: check"},{"kind":"ai","peer":true,"text":"Checking ring."},{"kind":"tool","peer":true,"text":"Bash: ctest"}], true, "show"])");
+    check_str(vis.ok, "filter_transcript_entries show failed: " + vis.error);
+    check(vis.result_json.find("Checking ring.") != std::string::npos &&
+              vis.result_json.find("stella: check") == std::string::npos &&
+              vis.result_json.find("Bash: ctest") == std::string::npos,
+          "stock v1.0.42 peer_talk=show must show peer AI prose and hide bus/tool");
+
+    CallOutcome fold_vis = host.call(
+        "game/views/ui_dsl.star",
+        "filter_transcript_entries",
+        R"([[{"kind":"bus","peer":true,"text":"stella: check"},{"kind":"ai","peer":true,"text":"Checking ring."},{"kind":"ai","peer":true,"text":"Deploy now?"}], true, "fold", ["tool","bus"], [], false, false])");
+    check_str(fold_vis.ok, "filter_transcript_entries fold failed: " + fold_vis.error);
+    check(fold_vis.result_json.find("Checking ring.") == std::string::npos &&
+              fold_vis.result_json.find("Deploy now?") != std::string::npos,
+          "explicit peer_talk=fold must fold non-question peer AI prose and keep ending question");
+
+    // Aurora kMaxChildAgents=4096 clamp in Knight Rider overflow math
+    CallOutcome kr_cap = host.call(
+        "game/views/ui_dsl.star",
+        "resolve_knight_rider",
+        R"([500000, 600.0])");
+    check_str(kr_cap.ok, "resolve_knight_rider clamp failed: " + kr_cap.error);
+    check(kr_cap.result_json.find("\"requested_lamps\":4097") != std::string::npos,
+          "Aurora kMaxChildAgents=4096 ceiling must clamp requested_lamps to 4097");
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::string(argv[i]) == "--root") {
@@ -575,6 +628,7 @@ int main(int argc, char** argv) {
     test_surfaces_redaction_and_sprint_dashboard();
     test_sprint_dashboard_regressions_and_r245();
     test_r248_prompt_caret_and_selection_suppressed_under_menus_and_modals();
+    test_v1042_peer_talk_show_and_aurora_4096_clamp();
     test_concurrent_reader_reload_contention();
 
     std::cout << "game_views_unit: all S3 + S9 unit & concurrent reload checks passed\n";

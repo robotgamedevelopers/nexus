@@ -21,8 +21,9 @@ FIXED_CHROME = {
     "strip_border_height": 1,
     "tab_divider_height": 2,
     "overlay_opacity": 1.0,
-    "scanner_share_percent": 50,
-    "knight_rider_max_width_fraction": 0.5,
+    "scanner_share_percent": 66.666667,
+    "knight_rider_max_width_fraction": 2.0 / 3.0,
+    "hide_mode": {"enabled": True, "kinds": ["tool", "bus"], "notice_fragments": [], "peer_talk": "show"},
 }
 
 SPACING = {
@@ -158,8 +159,8 @@ LOCKED_KEYS = {
     "ui_style.zoom_step": "zoom_step is locked at 0.1",
     "ui_style.zoom_min": "zoom_min is locked at 0.5",
     "ui_scroll": "scroll physics tuning is locked",
-    "ui_style.scanner_share_percent": "R245: knight_rider max width share is locked at 50%",
-    "ui_style.knight_rider_max_width_fraction": "R245: knight_rider max_width_fraction is locked at 0.5",
+    "ui_style.scanner_share_percent": "R246: knight_rider max width share is locked at 2/3 (66.666667%)",
+    "ui_style.knight_rider_max_width_fraction": "R246: knight_rider max_width_fraction is locked at 2/3",
 }
 
 ALLOWED_ROOT_KEYS = [
@@ -167,7 +168,7 @@ ALLOWED_ROOT_KEYS = [
     "ui_fonts", "ui_keys", "window_keys", "tab_labels", "overlay_opacity",
     "lock_idle_minutes", "client_lock", "rescue_chord", "overlay_hotkey",
     "hold_on_enter", "model_effort_keys", "hide_mode_keys", "tab_groups",
-    "tab_reorder", "reorder_tabs", "ui_scroll",
+    "tab_reorder", "reorder_tabs", "ui_scroll", "transcript_style",
 ]
 
 _HEX_DIGITS = "0123456789abcdefABCDEF"
@@ -253,6 +254,12 @@ def _validate_merged(merged):
     min_ratio = 7.0 if mode == "high_contrast" else 4.5
     if contrast_ratio(fg, bg) < min_ratio:
         return {"ok": False, "error": "contrast ratio below minimum " + str(min_ratio)}
+    hm = merged.get("transcript_style", {}).get("hide_mode", {})
+    if hm.get("peer_talk", "show") not in ["show", "fold"]:
+        return {"ok": False, "error": "transcript_style.hide_mode.peer_talk must be show or fold"}
+    for k in hm.get("kinds", []):
+        if k not in ["tool", "bus", "notice"]:
+            return {"ok": False, "error": "transcript_style.hide_mode.kinds cannot hide " + str(k)}
     return {"ok": True, "palette": pal}
 
 def resolve_theme(layer = {}, palette_name = "dark"):
@@ -268,6 +275,7 @@ def resolve_theme(layer = {}, palette_name = "dark"):
         "overlay_opacity": FIXED_CHROME["overlay_opacity"],
         "scanner_share_percent": FIXED_CHROME["scanner_share_percent"],
         "knight_rider_max_width_fraction": FIXED_CHROME["knight_rider_max_width_fraction"],
+        "transcript_style": {"hide_mode": dict(FIXED_CHROME["hide_mode"])},
         "ui_palette": {},
         "ui_colors": {
             "background": pal_def["bg0"],
@@ -386,6 +394,8 @@ def test_theme_tokens_and_locked_refusals():
     ts = rt["theme"]["tab_style"]
     if ts["height"] != 52 or ts["tab_height"] != 42:
         fail("expected tab_style 52 / 42")
+    if rt["theme"]["transcript_style"]["hide_mode"]["peer_talk"] != "show" or rt["theme"]["scanner_share_percent"] != 66.666667:
+        fail("expected v1.0.42 peer_talk=show and R246 scanner_share_percent=66.666667")
     hc = resolve_theme({}, "high_contrast")
     if not hc["ok"] or hc["theme"]["palette"]["text1"] != "#ffffff":
         fail("high contrast palette invalid")
