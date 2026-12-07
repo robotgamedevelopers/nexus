@@ -189,7 +189,7 @@ int run_app_host(int argc, char** argv) {
     const char* abi_name = std::strcmp(role, "server") == 0 ? "nexus_app_run_server" : "nexus_app_run_window";
     if (lib.symbol(abi_name, sym).ok()) {
         set_env_var("NEXUS_APP_ROOT", root); set_env_var("NEXUS_APP_DIR", app_dir); set_env_var("NEXUS_APP_BUILD_ID", build_id);
-        NexusAppRunOptsRaw opts{}; opts.connection_handle = reinterpret_cast<std::intptr_t>(platform::standard_handle(0));
+        NexusAppRunOptsRaw opts{}; opts.connection_handle = static_cast<std::intptr_t>(platform::standard_handle(0));
         for (int i = 5; i < argc; ++i) if (std::strcmp(argv[i], "--expect-handover") == 0) opts.flags |= 1u;
         std::fprintf(stdout, "IFACE\n"); std::fflush(stdout);
         using AbiFn = int (*)(NexusAppRunOptsRaw*);

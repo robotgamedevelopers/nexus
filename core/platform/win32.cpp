@@ -134,10 +134,7 @@ public: OwnerOnly() {
             !SetSecurityDescriptorDacl(&descriptor_, TRUE, acl, FALSE)) {
             return;
         }
-        attributes_.nLength = sizeof attributes_;
-        attributes_.lpSecurityDescriptor = &descriptor_;
-        attributes_.bInheritHandle = FALSE;
-        ok_ = true;
+        attributes_.nLength = sizeof attributes_; attributes_.lpSecurityDescriptor = &descriptor_; attributes_.bInheritHandle = FALSE; ok_ = true;
     }
     SECURITY_ATTRIBUTES* get() { return ok_ ? &attributes_ : nullptr; }
 
@@ -149,46 +146,53 @@ private: std::vector<unsigned char> user_;
 };
 
 struct Staged { native_handle channel, handle; HANDLE ack; };
-struct StagedPool { std::mutex mu; std::atomic<std::size_t> count{0}; std::vector<Staged> list; };
-StagedPool& staged_pool() { static auto* p = [] { auto* sp = new StagedPool(); sp->list.reserve(16); return sp; }(); return *p; }
-
-std::wstring ack_name(ULONG pid, native_handle h) {
-    return L"Local\\nx-ack-" + std::to_wstring(pid) + L"-" + std::to_wstring(static_cast<std::uintptr_t>(h));
+struct StagedPool { CRITICAL_SECTION cs; std::atomic<std::size_t> count; Staged* items; std::size_t size, cap; };
+StagedPool* make_staged_pool() {
+    auto* sp = static_cast<StagedPool*>(HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(StagedPool)));
+    if (sp != nullptr) { InitializeCriticalSection(&sp->cs); sp->count.store(0, std::memory_order_relaxed); sp->cap = 32; sp->items = static_cast<Staged*>(HeapAlloc(GetProcessHeap(), 0, sizeof(Staged) * sp->cap)); }
+    return sp;
 }
-
+StagedPool& staged_pool() {
+    static StagedPool* p = [] {
+        StagedPool* sp = nullptr; OwnerOnly owner; const DWORD pid = GetCurrentProcessId();
+        HANDLE mu = owner.get() ? CreateMutexW(owner.get(), FALSE, (L"Local\\nx-sm-" + std::to_wstring(pid)).c_str()) : nullptr;
+        if (mu != nullptr) {
+            (void)WaitForSingleObject(mu, INFINITE);
+            HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, owner.get(), PAGE_READWRITE, 0, sizeof(void*), (L"Local\\nx-sp-" + std::to_wstring(pid)).c_str());
+            if (map != nullptr) {
+                const bool created = GetLastError() != ERROR_ALREADY_EXISTS;
+                if (void* v = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(void*))) {
+                    auto** slot = static_cast<StagedPool**>(v); if (*slot == nullptr) *slot = make_staged_pool();
+                    sp = *slot; UnmapViewOfFile(v);
+                }
+                if (!created) CloseHandle(map);
+            }
+            ReleaseMutex(mu); CloseHandle(mu);
+        }
+        return sp ? sp : make_staged_pool();
+    }();
+    return *p;
+}
+std::wstring ack_name(ULONG pid, native_handle h) { return L"Local\\nx-ack-" + std::to_wstring(pid) + L"-" + std::to_wstring(static_cast<std::uintptr_t>(h)); }
 void sweep_staged(native_handle closing_channel) {
-    StagedPool& pool = staged_pool();
-    if (pool.count.load(std::memory_order_acquire) == 0) return;
-    std::vector<HANDLE> drop;
-    {
-        std::lock_guard<std::mutex> lk(pool.mu);
-        auto it = std::remove_if(pool.list.begin(), pool.list.end(), [&](const Staged& s) {
-            const bool acked = s.ack != nullptr && WaitForSingleObject(s.ack, 0) == WAIT_OBJECT_0;
-            if (!acked && s.channel != closing_channel) return false;
-            if (!acked) drop.push_back(as_handle(s.handle));
-            if (s.ack != nullptr) drop.push_back(s.ack);
-            return true;
-        });
-        pool.list.erase(it, pool.list.end());
-        pool.count.store(pool.list.size(), std::memory_order_release);
+    StagedPool& pool = staged_pool(); if (pool.count.load(std::memory_order_acquire) == 0) return;
+    std::vector<HANDLE> drop; EnterCriticalSection(&pool.cs); std::size_t write = 0;
+    for (std::size_t i = 0; i < pool.size; ++i) {
+        const Staged& s = pool.items[i]; const bool acked = s.ack != nullptr && WaitForSingleObject(s.ack, 0) == WAIT_OBJECT_0;
+        if (!acked && s.channel != closing_channel) { pool.items[write++] = s; continue; }
+        if (!acked) drop.push_back(as_handle(s.handle)); if (s.ack != nullptr) drop.push_back(s.ack);
     }
+    pool.size = write; pool.count.store(pool.size, std::memory_order_release); LeaveCriticalSection(&pool.cs);
     for (HANDLE h : drop) CloseHandle(h);
 }
-
 bool take_staged(native_handle h, bool intra_only) {
-    StagedPool& pool = staged_pool();
-    HANDLE ack = nullptr;
-    {
-        std::lock_guard<std::mutex> lk(pool.mu);
-        auto it = std::find_if(pool.list.begin(), pool.list.end(),
-                               [&](const Staged& s) { return s.handle == h && (!intra_only || s.ack == nullptr); });
-        if (it == pool.list.end()) return false;
-        ack = it->ack;
-        pool.list.erase(it);
-        pool.count.store(pool.list.size(), std::memory_order_release);
+    StagedPool& pool = staged_pool(); HANDLE ack = nullptr; bool found = false; EnterCriticalSection(&pool.cs);
+    for (std::size_t i = 0; i < pool.size; ++i) {
+        if (pool.items[i].handle == h && (!intra_only || pool.items[i].ack == nullptr)) {
+            ack = pool.items[i].ack; pool.items[i] = pool.items[--pool.size]; pool.count.store(pool.size, std::memory_order_release); found = true; break;
+        }
     }
-    if (ack != nullptr) CloseHandle(ack);
-    return true;
+    LeaveCriticalSection(&pool.cs); if (!found) return false; if (ack != nullptr) CloseHandle(ack); return true;
 }
 
 }  // namespace
@@ -1309,17 +1313,13 @@ Status read_some_timeout(const Handle& connection, void* data, std::size_t capac
 
 namespace {
 Status peer_process(HANDLE pipe, const char* call, DWORD access, Handle& proc, ULONG& peer) {
-    DWORD flags = 0;
-    if (!GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr)) return from_last(std::string(call) + ": pipe info");
-    BOOL ok = (flags & PIPE_SERVER_END) != 0 ? GetNamedPipeClientProcessId(pipe, &peer)
-                                             : GetNamedPipeServerProcessId(pipe, &peer);
+    DWORD flags = 0; if (!GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr)) return from_last(std::string(call) + ": pipe info");
+    BOOL ok = (flags & PIPE_SERVER_END) != 0 ? GetNamedPipeClientProcessId(pipe, &peer) : GetNamedPipeServerProcessId(pipe, &peer);
     if (!ok) return from_last(std::string(call) + ": the other end's process");
     if (peer == GetCurrentProcessId()) return Status{};
     proc = Handle(as_native(OpenProcess(access | SYNCHRONIZE, FALSE, peer)));
     if (!proc.valid()) return from_last(std::string(call) + ": open process " + std::to_string(peer));
-    if (WaitForSingleObject(as_handle(proc.get()), 0) != WAIT_TIMEOUT) {
-        return refuse(Code::closed, 0, std::string(call) + ": the process at the other end has ended");
-    }
+    if (WaitForSingleObject(as_handle(proc.get()), 0) != WAIT_TIMEOUT) return refuse(Code::closed, 0, std::string(call) + ": the process at the other end has ended");
     return Status{};
 }
 }  // namespace
@@ -1328,42 +1328,34 @@ Status peer_process(HANDLE pipe, const char* call, DWORD access, Handle& proc, U
 // consumed (intra-process take_staged / cross-process DUPLICATE_CLOSE_SOURCE + ACK) or channel close/disconnect.
 Status send_handle(const Handle& connection, native_handle handle) {
     DWORD info = 0;
-    if (handle == invalid_handle || handle == 0 || !GetHandleInformation(as_handle(handle), &info)) {
-        return refuse(Code::invalid, 0, "send_handle: not an open handle");
-    }
-    HANDLE pipe = as_handle(connection.get());
-    Handle peer_proc;
-    ULONG peer = 0;
+    if (handle == invalid_handle || handle == 0 || !GetHandleInformation(as_handle(handle), &info)) return refuse(Code::invalid, 0, "send_handle: not an open handle");
+    HANDLE pipe = as_handle(connection.get()); Handle peer_proc; ULONG peer = 0;
     if (Status ps = peer_process(pipe, "send_handle", 0, peer_proc, peer); !ps.ok()) return ps;
-    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) {
-        Status ps = from_last("send_handle: the other end");
-        if (ps.code == Code::closed) sweep_staged(connection.get());
-        return ps;
-    }
-    sweep_staged(invalid_handle);
-    HANDLE staged = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), GetCurrentProcess(), &staged, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-        return from_last("send_handle: DuplicateHandle");
-    }
-    Handle guard(as_native(staged));
-    HANDLE ack = nullptr;
+    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) { Status ps = from_last("send_handle: the other end"); if (ps.code == Code::closed) sweep_staged(connection.get()); return ps; }
+    sweep_staged(invalid_handle); HANDLE staged = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), as_handle(handle), GetCurrentProcess(), &staged, 0, FALSE, DUPLICATE_SAME_ACCESS)) return from_last("send_handle: DuplicateHandle");
+    Handle guard(as_native(staged)); HANDLE ack = nullptr;
     if (peer != GetCurrentProcessId()) {
-        (void)take_staged(guard.get(), false);
-        OwnerOnly owner;
-        if (owner.get() == nullptr) {
-            if (GetLastError() == ERROR_SUCCESS) SetLastError(ERROR_INVALID_SECURITY_DESCR);
-            return from_last("send_handle: security");
-        }
+        (void)take_staged(guard.get(), false); OwnerOnly owner;
+        if (owner.get() == nullptr) { if (GetLastError() == ERROR_SUCCESS) SetLastError(ERROR_INVALID_SECURITY_DESCR); return from_last("send_handle: security"); }
         const std::wstring ename = ack_name(GetCurrentProcessId(), guard.get());
         for (int i = 0; i < 64 && ack == nullptr; ++i) {
-            HANDLE ev = CreateEventW(owner.get(), TRUE, FALSE, ename.c_str());
-            if (ev == nullptr) return from_last("send_handle: ack event");
-            if (GetLastError() != ERROR_ALREADY_EXISTS) { ack = ev; break; }
-            CloseHandle(ev); Sleep(1);
+            HANDLE ev = CreateEventW(owner.get(), TRUE, FALSE, ename.c_str()); if (ev == nullptr) return from_last("send_handle: ack event");
+            if (GetLastError() != ERROR_ALREADY_EXISTS) { ack = ev; break; } CloseHandle(ev); Sleep(1);
         }
         if (ack == nullptr) return refuse(Code::busy, 0, "send_handle: ack event busy");
     }
-    { StagedPool& pool = staged_pool(); std::lock_guard<std::mutex> lk(pool.mu); pool.list.push_back({connection.get(), guard.get(), ack}); pool.count.store(pool.list.size(), std::memory_order_release); }
+    {
+        StagedPool& pool = staged_pool(); EnterCriticalSection(&pool.cs);
+        if (pool.size == pool.cap) {
+            const std::size_t ncap = pool.cap ? pool.cap * 2 : 32;
+            if (auto* ni = static_cast<Staged*>(pool.items ? HeapReAlloc(GetProcessHeap(), 0, pool.items, sizeof(Staged) * ncap) : HeapAlloc(GetProcessHeap(), 0, sizeof(Staged) * ncap))) { pool.items = ni; pool.cap = ncap; }
+        }
+        bool ok = pool.size < pool.cap && pool.items != nullptr;
+        if (ok) { pool.items[pool.size++] = {connection.get(), guard.get(), ack}; pool.count.store(pool.size, std::memory_order_release); }
+        LeaveCriticalSection(&pool.cs);
+        if (!ok) { if (ack != nullptr) CloseHandle(ack); return refuse(Code::os, ERROR_OUTOFMEMORY, "send_handle: out of memory"); }
+    }
     unsigned char message[9] = {'H'};
     std::uint64_t value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(staged));
     std::memcpy(message + 1, &value, sizeof value);

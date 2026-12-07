@@ -325,10 +325,15 @@ int main() {
     // Verify standalone `nexus-core place-app` and `nexus-core service-config` CLI verbs + origin refusal!
     {
         const std::string svc_out = (work / "explicit-svc.conf").string();
-        CmdResult sc = run_cmd({cli_bin, "service-config", "--root", core_home, "--output", svc_out}, clean_env);
+#if defined(_WIN32)
+        const std::string svc_root = "/opt/nexus-cutover", svc_boot = "/opt/nexus-cutover/boot.exe";
+#else
+        const std::string& svc_root = core_home, &svc_boot = boot_exe;
+#endif
+        CmdResult sc = run_cmd({cli_bin, "service-config", "--root", svc_root, "--output", svc_out}, clean_env);
         CHECK(!sc.status.signaled && sc.status.code == 0);
         std::string sc_text;
-        CHECK(file_has(svc_out, sc_text) && sc_text.find(boot_exe) != std::string::npos);
+        CHECK(file_has(svc_out, sc_text) && sc_text.find(svc_boot) != std::string::npos);
         CHECK(sc_text.find("/apps/") == std::string::npos && sc_text.find("/cores/") == std::string::npos);
 
         CmdResult pa = run_cmd({cli_bin, "place-app", "--root", core_home, "--app", app_mod, "--sign-seeds", seeds}, clean_env);

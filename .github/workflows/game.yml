@@ -1,5 +1,5 @@
 # nexus game layers S2+S4 (game/, Starlark policy & small tools): per pull request and push on fleet runners, < 2m,
-# reusing the runner's warmed starlark-rust target cache (cmake/policy.cmake convention). Zero TLC on PRs (#966).
+# reusing the runner's warmed fleet-build Rust/Cargo cache. Zero TLC on PRs (#966).
 
 name: game
 
@@ -25,17 +25,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          sparse-checkout: |
-            game
-            .github
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: game-s2-s4-linux
+          rust: "true"
       - name: Build and test game layers S2+S4
+        shell: bash
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/game-linux"
-          rm -rf "$dir"
-          cmake -S game -B "$dir" -G Ninja
-          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
-          bash .github/ctest.sh --test-dir "$dir" -j "$(sh .github/job-cores.sh)" --output-on-failure
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S game -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
 
   macos:
     name: game (macos)
@@ -45,17 +48,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          sparse-checkout: |
-            game
-            .github
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: game-s2-s4-macos
+          rust: "true"
       - name: Build and test game layers S2+S4
+        shell: bash
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/game-macos"
-          rm -rf "$dir"
-          cmake -S game -B "$dir"
-          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
-          bash .github/ctest.sh --test-dir "$dir" -j "$(sh .github/job-cores.sh)" --output-on-failure
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S game -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
 
   game-everywhere:
     needs: [linux, macos]
