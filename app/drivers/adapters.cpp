@@ -641,13 +641,37 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
     if (starts.empty()) return std::string(source);
 
     std::vector<std::string> refused;
-#if !defined(_WIN32)
     struct Candidate {
         std::size_t where = 0;
         std::string relative;
         std::string hex_name;
         std::string file_name;
     };
+    auto accept_image_bytes = [&](const std::string& relative, const std::vector<std::uint8_t>& buf,
+                                  std::uint64_t reported_size) {
+        std::string mime;
+        std::uint32_t w = 0, h = 0;
+        bool known_magic = false;
+        const bool ok_ext = parse_image_magic_and_extent(buf, mime, w, h, known_magic);
+        if (!known_magic) return;
+        if (buf.size() > kMaxPastedImageBytes) {
+            refused.push_back(relative + " is " + std::to_string(reported_size) + " bytes, past the " +
+                              std::to_string(kMaxPastedImageBytes) + " an image may be");
+            return;
+        }
+        if (!ok_ext) {
+            refused.push_back(relative + " is a damaged image: no size could be read");
+        } else if (std::max(w, h) > kMaxPastedImageSide) {
+            refused.push_back(relative + " is " + std::to_string(w) + " x " + std::to_string(h) +
+                              " pixels, past the " + std::to_string(kMaxPastedImageSide) + " a side an image may be");
+        } else if (images_out.size() >= kMaxPastedImageCount) {
+            refused.push_back(relative + " is past the " + std::to_string(kMaxPastedImageCount) +
+                              " images one prompt gives");
+        } else {
+            images_out.push_back(PastedImagePart{relative, mime, base64_encode_bytes(buf.data(), buf.size()), w, h});
+        }
+    };
+#if !defined(_WIN32)
     std::vector<Candidate> named;
     std::map<std::string, int> folders;
     for (const auto& [hex_name, positions] : starts) {
@@ -701,53 +725,24 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
             buf.insert(buf.end(), tmp, tmp + nr);
         }
         ::close(ffd);
-        std::string mime;
-        std::uint32_t w = 0, h = 0;
-        bool known_magic = false;
-        const bool ok_ext = parse_image_magic_and_extent(buf, mime, w, h, known_magic);
-        if (!known_magic) continue;
-        if (buf.size() > kMaxPastedImageBytes) {
-            refused.push_back(c.relative + " is " + std::to_string(st.st_size) + " bytes, past the " +
-                              std::to_string(kMaxPastedImageBytes) + " an image may be");
-            continue;
-        }
-        if (!ok_ext) {
-            refused.push_back(c.relative + " is a damaged image: no size could be read");
-        } else if (std::max(w, h) > kMaxPastedImageSide) {
-            refused.push_back(c.relative + " is " + std::to_string(w) + " x " + std::to_string(h) +
-                              " pixels, past the " + std::to_string(kMaxPastedImageSide) + " a side an image may be");
-        } else if (images_out.size() >= kMaxPastedImageCount) {
-            refused.push_back(c.relative + " is past the " + std::to_string(kMaxPastedImageCount) +
-                              " images one prompt gives");
-        } else {
-            images_out.push_back(PastedImagePart{c.relative, mime, base64_encode_bytes(buf.data(), buf.size()), w, h});
-        }
+        accept_image_bytes(c.relative, buf, static_cast<std::uint64_t>(st.st_size));
     }
     for (const auto& [_, fd] : folders) ::close(fd);
 #else
     namespace fs = std::filesystem;
-    struct Candidate {
-        std::size_t where = 0;
-        std::string relative;
-        std::string hex_name;
-        std::string file_name;
-    };
     std::vector<Candidate> named;
     std::error_code ec;
-    const fs::path inc_dir = fs::path(std::string(cwd)) / "incoming";
-    const auto inc_st = fs::symlink_status(inc_dir, ec);
-    if (!ec && !fs::is_symlink(inc_st) && fs::is_directory(inc_st)) {
+    const fs::path inc_p = fs::path(std::string(cwd)) / "incoming";
+    if (!fs::is_symlink(inc_p, ec) && !ec && fs::is_directory(inc_p, ec) && !ec) {
         for (const auto& [hex_name, positions] : starts) {
-            const fs::path hex_dir = inc_dir / hex_name;
-            const auto hex_st = fs::symlink_status(hex_dir, ec);
-            if (ec || fs::is_symlink(hex_st) || !fs::is_directory(hex_st)) continue;
+            const fs::path hex_p = inc_p / hex_name;
+            if (fs::is_symlink(hex_p, ec) || ec || !fs::is_directory(hex_p, ec) || ec) continue;
             std::vector<std::string> names;
-            for (const auto& entry : fs::directory_iterator(hex_dir, ec)) {
+            for (const auto& entry : fs::directory_iterator(hex_p, ec)) {
                 if (ec) break;
                 const std::string nm = entry.path().filename().string();
                 if (!nm.empty() && nm[0] != '.') names.push_back(nm);
             }
-            if (ec) continue;
             std::sort(names.begin(), names.end());
             for (const auto& nm : names) {
                 const std::string rel = "incoming/" + hex_name + "/" + nm;
@@ -764,45 +759,24 @@ std::string collect_prompt_with_images(std::string_view source, std::string_view
         return a.where != b.where ? a.where < b.where : a.relative < b.relative;
     });
     for (const auto& c : named) {
-        const fs::path fpath = inc_dir / c.hex_name / c.file_name;
-        const auto fst = fs::symlink_status(fpath, ec);
-        if (ec || fs::is_symlink(fst) || !fs::is_regular_file(fst)) continue;
-        const std::uintmax_t fsize = fs::file_size(fpath, ec);
+        const fs::path fp = inc_p / c.hex_name / c.file_name;
+        if (fs::is_symlink(fp, ec) || ec || !fs::is_regular_file(fp, ec) || ec) continue;
+        const std::uintmax_t fsz = fs::file_size(fp, ec);
         if (ec) continue;
-        std::ifstream in(fpath, std::ios::binary);
-        if (!in) continue;
+        std::ifstream in(fp, std::ios::binary);
+        if (!in.is_open()) continue;
         std::vector<std::uint8_t> buf;
         const std::size_t cap = kMaxPastedImageBytes + 1u;
         char tmp[16384];
-        while (buf.size() < cap && in) {
+        while (buf.size() < cap && in.good()) {
             const std::size_t want = std::min<std::size_t>(sizeof(tmp), cap - buf.size());
             in.read(tmp, static_cast<std::streamsize>(want));
-            const std::streamsize nr = in.gcount();
-            if (nr <= 0) break;
+            const std::streamsize got = in.gcount();
+            if (got <= 0) break;
             buf.insert(buf.end(), reinterpret_cast<const std::uint8_t*>(tmp),
-                       reinterpret_cast<const std::uint8_t*>(tmp) + static_cast<std::size_t>(nr));
+                       reinterpret_cast<const std::uint8_t*>(tmp) + got);
         }
-        std::string mime;
-        std::uint32_t w = 0, h = 0;
-        bool known_magic = false;
-        const bool ok_ext = parse_image_magic_and_extent(buf, mime, w, h, known_magic);
-        if (!known_magic) continue;
-        if (buf.size() > kMaxPastedImageBytes) {
-            refused.push_back(c.relative + " is " + std::to_string(fsize) + " bytes, past the " +
-                              std::to_string(kMaxPastedImageBytes) + " an image may be");
-            continue;
-        }
-        if (!ok_ext) {
-            refused.push_back(c.relative + " is a damaged image: no size could be read");
-        } else if (std::max(w, h) > kMaxPastedImageSide) {
-            refused.push_back(c.relative + " is " + std::to_string(w) + " x " + std::to_string(h) +
-                              " pixels, past the " + std::to_string(kMaxPastedImageSide) + " a side an image may be");
-        } else if (images_out.size() >= kMaxPastedImageCount) {
-            refused.push_back(c.relative + " is past the " + std::to_string(kMaxPastedImageCount) +
-                              " images one prompt gives");
-        } else {
-            images_out.push_back(PastedImagePart{c.relative, mime, base64_encode_bytes(buf.data(), buf.size()), w, h});
-        }
+        accept_image_bytes(c.relative, buf, static_cast<std::uint64_t>(fsz));
     }
 #endif
     if (!images_out.empty() && !takes_images) {

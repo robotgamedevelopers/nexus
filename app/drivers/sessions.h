@@ -173,6 +173,8 @@ public:
 
     // Scans all sessions for expired `resetAt` holds and dispatches automatic wake turns.
     std::vector<std::string> check_reset_auto_wakes(std::uint64_t now_ms);
+    // v1.0.43 (NeverOutWithCredits): clears OutOfCredits + driver_down + CreditsBook across ALL sibling sessions on `account` and dispatches pending wakes.
+    std::vector<std::string> clear_account_credits(std::string_view account, std::uint64_t now_ms = 0);
 
     // Formats 4-line nexus_health readout for a session.
     std::string health_report(const std::string& session_id,
@@ -215,7 +217,7 @@ private:
 
     Status persist_session(const SessionSnapshot& snap);
     Status recover_from_store(const std::map<std::string, HandoverProcessState>* live_handovers = nullptr);
-    void mark_turn_answered(Runtime& rt, bool force = false);
+    void mark_turn_answered(Runtime& rt, std::uint64_t now_ms = 0, bool force = false);
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
