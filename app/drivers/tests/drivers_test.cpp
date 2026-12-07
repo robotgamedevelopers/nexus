@@ -1383,6 +1383,357 @@ void test_r243_seal_growing_text_before_mid_turn_commands() {
     std::printf("  PASS test_r243_seal_growing_text_before_mid_turn_commands\n");
 }
 
+
+void test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter() {
+    const TempDir tmp("r249");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "r249", st::OpenOptions{}, store).is_ok());
+    MockProcessHost host;
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "g-r249", tmp.path.string(), mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "agy-silent";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Antigravity;
+    cfg.account = "glenn-google";
+    cfg.account_has_fallback = true;
+    cfg.binary = "/bin/agy";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+
+    // 1. Direct human prompt with zero tools and zero text MUST still surface ErrorCode::Harness!
+    CHECK(mgr->submit_prompt("agy-silent", "Hello Emma").is_ok());
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Agent executor error: model output must contain either output text or tool calls"}})");
+    CHECK(mgr->poll_session("agy-silent", 0, 1000).is_ok());
+    CHECK(mgr->session("agy-silent")->open_turn == 0);
+
+    // 2. Automated wake turn with empty model output MUST translate to clean Ok completion + preserve usage!
+    CHECK(mgr->send_automated_wake("agy-silent", "Sub-agents finished.", 2000).is_ok());
+    CHECK(mgr->session("agy-silent")->open_turn != 0);
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"model output must contain either output text or tool calls","data":{"usage":{"inputTokens":3100,"outputTokens":0,"cachedReadTokens":2900}}}})");
+    CHECK(mgr->poll_session("agy-silent", 0, 2100).is_ok());
+    CHECK(mgr->session("agy-silent")->open_turn == 0);
+    CHECK(!mgr->session("agy-silent")->driver_down);
+    CHECK(mgr->session("agy-silent")->meter.has_value());
+    CHECK(mgr->session("agy-silent")->meter->tokens->input == 3100);
+    CHECK(mgr->session("agy-silent")->meter->tokens->cached_read.value_or(0) == 2900);
+
+    // 3. Peer bus envelope turn (with leading [nexus: ...] system note) translates to clean Ok completion!
+    CHECK(mgr->submit_prompt(
+        "agy-silent",
+        "[nexus: status note]\n\nNexus message from rowan (id 42)\n\nFYI landed.",
+        nullptr, /*is_peer=*/false).is_ok());
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","id":5,"error":{"code":-32603,"message":"model output must contain either output text or tool calls"}})");
+    CHECK(mgr->poll_session("agy-silent", 0, 3000).is_ok());
+    CHECK(mgr->session("agy-silent")->open_turn == 0);
+    CHECK(!mgr->session("agy-silent")->driver_down);
+
+    // 4. Direct human prompt AFTER a tool call executed + standalone whitespace-only reply filtering:
+    const std::size_t tr_before = mgr->session("agy-silent")->transcript.size();
+    CHECK(mgr->submit_prompt("agy-silent", "Send bus ack and stop").is_ok());
+    host.enqueue_stdout_all(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"  \\n\\t  \"}}}}");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"tc-bus-1","kind":"mcp","title":"nexus_bus_send"}}})");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-bus-1","status":"completed"}}})");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","id":6,"error":{"code":-32603,"message":"model output must contain either output text or tool calls"}})");
+    CHECK(mgr->poll_session("agy-silent", 0, 4000).is_ok());
+    CHECK(mgr->session("agy-silent")->open_turn == 0);
+    CHECK(!mgr->session("agy-silent")->driver_down);
+    CHECK(mgr->session("agy-silent")->transcript.size() == tr_before + 1);
+    CHECK(mgr->session("agy-silent")->transcript.back().kind == SessionSnapshot::TranscriptItem::Kind::UserPrompt);
+
+    // 5. Whitespace on a CONTINUED chunk (after mid-turn command cut) MUST be preserved verbatim!
+    CHECK(mgr->submit_prompt("agy-silent", "Stream with cut").is_ok());
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Word1"}}}})");
+    CHECK(mgr->poll_session("agy-silent", 0, 5000).is_ok());
+    CHECK(mgr->append_mid_turn_notice("agy-silent", "Mid-turn notice").is_ok());
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"   "}}}})");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}})");
+    CHECK(mgr->poll_session("agy-silent", 0, 5100).is_ok());
+    const auto& tr = mgr->session("agy-silent")->transcript;
+    CHECK(tr.size() >= 3);
+    CHECK(tr[tr.size() - 3].text == "Word1");
+    CHECK(tr[tr.size() - 2].text == "Mid-turn notice");
+    CHECK(tr[tr.size() - 1].kind == SessionSnapshot::TranscriptItem::Kind::AiText);
+    CHECK(tr[tr.size() - 1].text == "   ");
+    std::printf("  PASS test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter\n");
+}
+
+void test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel() {
+    const TempDir tmp("r250");
+    st::MemFs fs;
+    std::unique_ptr<st::Store> store;
+    CHECK(st::Store::open(fs, "r250", st::OpenOptions{}, store).is_ok());
+
+    // Simulate real Antigravity physics: if a new session/prompt arrives while an earlier prompt is mid-generation
+    // (not parked on background subagents!), Antigravity aborts the earlier prompt with an RPC error!
+    bool agy_mid_generation = false;
+    std::string active_prompt_rpc_id;
+    std::vector<std::string> prompt_writes;
+    bool mid_flight_abort_triggered = false;
+
+    MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+        if (line.find("session/prompt") == std::string::npos) return {};
+        prompt_writes.emplace_back(line);
+        JsonValue req;
+        CHECK(parse_json(line, req).is_ok());
+        std::string new_id;
+        if (auto s = req.get_str("id")) new_id = *s;
+        else if (auto n = req.get_u64("id")) new_id = std::to_string(*n);
+        std::vector<std::string> replies;
+        if (agy_mid_generation && !active_prompt_rpc_id.empty()) {
+            mid_flight_abort_triggered = true;
+            replies.push_back("{\"jsonrpc\":\"2.0\",\"id\":\"" + active_prompt_rpc_id +
+                              "\",\"error\":{\"code\":-32800,\"message\":\"prompt cancelled by concurrent session/prompt\"}}");
+        }
+        active_prompt_rpc_id = new_id;
+        agy_mid_generation = true;
+        return replies;
+    });
+
+    std::unique_ptr<DriverSessionManager> mgr;
+    CHECK(DriverSessionManager::open(*store, host, "g-r250", tmp.path.string(), mgr).is_ok());
+
+    SessionConfig cfg;
+    cfg.session_id = "agy-fifo";
+    cfg.ai_name = "emma";
+    cfg.harness = Harness::Antigravity;
+    cfg.binary = "/bin/agy";
+    cfg.account_home = tmp.path.string();
+    cfg.project_dir = tmp.path.string();
+    cfg.include_project_tools = false;
+    CHECK(mgr->create_or_update_session(cfg).is_ok());
+    CHECK(mgr->start_driver("agy-fifo").is_ok());
+
+    // 1. P0 (id: 3) opens, spawns background subagent, replies, and parks waiting on subagent at t=1300ms.
+    std::uint64_t turn_id = 0;
+    CHECK(mgr->submit_prompt("agy-fifo", "Run sprint workers", &turn_id).is_ok());
+    CHECK(prompt_writes.size() == 1);
+
+    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"sid-1"}})");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid-1","update":{"sessionUpdate":"tool_call","toolCallId":"inv-1","name":"invoke_subagent","status":"in_progress","rawInput":{"Role":"Worker 1"}}}})");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"inv-1","status":"completed"}}})");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Worker 1 running."}}}})");
+    CHECK(mgr->poll_session("agy-fifo", 0, 1000).is_ok());
+    CHECK(mgr->session("agy-fifo")->child_count == 1);
+
+    // P0 parks on background subagent at t=1300ms (>= 1000 + 250ms).
+    agy_mid_generation = false;
+    CHECK(mgr->poll_session("agy-fifo", 0, 1300).is_ok());
+
+    // 2. Glenn presses Enter on S1 ("Please give Stella your hydrogen WIP") then S2 ("So she can update the RESULTS.md")
+    //    and S3 ("And ping Rowan") back-to-back while subagent is still running!
+    CHECK(mgr->steer_open_turn("agy-fifo", "Please give Stella your hydrogen WIP", true, nullptr, 1310).is_ok());
+    CHECK(mgr->steer_open_turn("agy-fifo", "So she can update the RESULTS.md", true, nullptr, 1320).is_ok());
+    CHECK(mgr->steer_open_turn("agy-fifo", "And ping Rowan", true, nullptr, 1330).is_ok());
+
+    // ONLY S1 was written; S2 and S3 are held safely in pending_steers (ZERO mid-flight abort!).
+    CHECK(!mid_flight_abort_triggered);
+    CHECK(prompt_writes.size() == 2);
+    CHECK(prompt_writes[1].find("nexus-steer-1") != std::string::npos);
+    CHECK(prompt_writes[1].find("Please give Stella your hydrogen WIP") != std::string::npos);
+    CHECK(mgr->session("agy-fifo")->pending_steers.size() == 2);
+
+    // 3. Antigravity hands off from parked P0 (id: 3 -> end_turn) to S1, and S1 thinks + runs a parent tool + replies.
+    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}})");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Preparing WIP..."}}}})");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid-1","update":{"sessionUpdate":"tool_call","toolCallId":"parent-tc-1","name":"nexus_bus_send","status":"in_progress"}}})");
+    CHECK(mgr->poll_session("agy-fifo", 0, 1400).is_ok());
+    CHECK(mgr->session("agy-fifo")->open_turn == turn_id);
+    CHECK(prompt_writes.size() == 2); // S2 still held while parent tool runs!
+
+    // Parent tool completes and S1 streams its reply at t=1500ms.
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"parent-tc-1","status":"completed"}}})");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Sent WIP to Stella."}}}})");
+    CHECK(mgr->poll_session("agy-fifo", 0, 1500).is_ok());
+    CHECK(prompt_writes.size() == 2); // Not settled yet!
+
+    // 4. At t=1800ms (>= 1500 + 250ms), S1 parks on subagent wait -> driver IMMEDIATELY hands off to S2 (and NOT S3 yet!),
+    //    even while background subagent emits `<sub_uuid>:<call_uuid>` tool calls!
+    agy_mid_generation = false;
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid-1","update":{"sessionUpdate":"tool_call","toolCallId":"1755b521-9efe-498f-bf81-9f2aa8bc4245:sub-call-1","name":"project_shell","status":"in_progress"}}})");
+    CHECK(mgr->poll_session("agy-fifo", 0, 1800).is_ok());
+    CHECK(!mid_flight_abort_triggered);
+    CHECK(prompt_writes.size() == 3);
+    CHECK(prompt_writes[2].find("nexus-steer-2") != std::string::npos);
+    CHECK(prompt_writes[2].find("So she can update the RESULTS.md") != std::string::npos);
+    CHECK(mgr->session("agy-fifo")->pending_steers.size() == 1);
+
+    // 5. Antigravity hands off from parked S1 ("nexus-steer-1" -> end_turn) to S2; S2 finishes and subagent finishes so S2 returns end_turn -> S3 IMMEDIATELY dispatches!
+    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":"nexus-steer-1","result":{"stopReason":"end_turn"}})");
+    host.enqueue_stdout_all(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sid-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Told Stella about RESULTS.md."}}}})");
+    agy_mid_generation = false;
+    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":"nexus-steer-2","result":{"stopReason":"end_turn"}})");
+    CHECK(mgr->poll_session("agy-fifo", 0, 2200).is_ok());
+    CHECK(!mid_flight_abort_triggered);
+    CHECK(prompt_writes.size() == 4);
+    CHECK(prompt_writes[3].find("nexus-steer-3") != std::string::npos);
+    CHECK(mgr->session("agy-fifo")->open_turn == turn_id);
+
+    // 6. S3 completes -> turn closes cleanly with exact FIFO delivery [1, 2, 3] and zero refused/lost steers!
+    host.enqueue_stdout_all(R"({"jsonrpc":"2.0","id":"nexus-steer-3","result":{"stopReason":"end_turn"}})");
+    CHECK(mgr->poll_session("agy-fifo", 0, 2500).is_ok());
+    CHECK(!mid_flight_abort_triggered);
+    CHECK(!mgr->session("agy-fifo")->concurrent_steer_sent);
+    CHECK(mgr->session("agy-fifo")->open_turn == 0);
+    const std::vector<std::uint64_t> expected_order{1, 2, 3};
+    CHECK(mgr->session("agy-fifo")->delivered_steers == expected_order);
+    CHECK(mgr->session("agy-fifo")->refused_steers.empty());
+    CHECK(mgr->session("agy-fifo")->child_count == 0);
+    std::printf("  PASS test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel\n");
+}
+
+void test_r251_antigravity_agents_manage_subagents_kill_and_kill_all() {
+    HarnessAdapter agy(Harness::Antigravity);
+    std::vector<proto::DriverMessage> evs;
+
+    CHECK(agy.feed_vendor_line(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"root-sid"}})", 1, evs, 100).is_ok());
+    CHECK(agy.vendor_session_id() == "root-sid");
+
+    // 1. Spawn 3 workers with bareACP tool_call_update (only toolCallId + status); labels MUST be Role (never Prompt).
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call","toolCallId":"inv-a","name":"invoke_subagent","status":"in_progress","rawInput":{"Role":"Card Worker A","Prompt":"DO NOT SHOW PROMPT"}}}})",
+        1, evs, 110).is_ok());
+    CHECK(agy.active_child_count() == 0);
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call","toolCallId":"inv-b","name":"invoke_subagent","status":"in_progress","rawInput":{"Role":"Card Worker B","Prompt":"DO NOT SHOW PROMPT"}}}})",
+        1, evs, 120).is_ok());
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call","toolCallId":"inv-c","name":"invoke_subagent","status":"in_progress","rawInput":{"Role":"Card Worker C"}}}})",
+        1, evs, 130).is_ok());
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"inv-a","status":"completed"}}})",
+        1, evs, 140).is_ok());
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"inv-b","status":"completed"}}})",
+        1, evs, 150).is_ok());
+    // Refused invoke_subagent ("failed") MUST NOT increment running count!
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"inv-refused","name":"invoke_subagent","status":"failed","rawInput":{"Role":"Bad"}}}})",
+        1, evs, 155).is_ok());
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"inv-c","status":"completed"}}})",
+        1, evs, 160).is_ok());
+    // Foreign sessionId MUST be ignored!
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"inv-z","name":"invoke_subagent","status":"completed","rawInput":{"Role":"Stranger"}}}})",
+        1, evs, 165).is_ok());
+
+    CHECK(agy.active_child_count() == 3);
+    const std::vector<std::string> expected3{"Card Worker A", "Card Worker B", "Card Worker C"};
+    CHECK(agy.active_child_labels() == expected3);
+
+    // 2. Worker A makes a forwarded subagent tool call (`<conv_uuid>:<call_uuid>`), mapping its ConversationId.
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call","toolCallId":"11111111-1111-1111-1111-111111111111:call-1","name":"project_shell","status":"in_progress"}}})",
+        1, evs, 170).is_ok());
+
+    // 3. `manage_subagents(Action="list")` and failed `manage_subagents(Action="kill")` MUST NOT change count!
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"mg-list","name":"manage_subagents","status":"completed","rawInput":{"Action":"list"}}}})",
+        1, evs, 180).is_ok());
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"mg-fail","name":"manage_subagents","status":"failed","rawInput":{"Action":"kill","ConversationIds":["11111111-1111-1111-1111-111111111111"]}}}})",
+        1, evs, 185).is_ok());
+    CHECK(agy.active_child_count() == 3);
+
+    // 4. `manage_subagents(Action="kill", ConversationIds=[...])` kills mapped Worker A AND unmapped 1-card Worker B!
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call","toolCallId":"mg-k1","name":"manage_subagents","status":"in_progress","rawInput":{"Action":"kill","ConversationIds":["11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-222222222222"]}}}})",
+        1, evs, 190).is_ok());
+    CHECK(agy.active_child_count() == 3); // Still in_progress!
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"mg-k1","status":"completed"}}})",
+        1, evs, 195).is_ok());
+    CHECK(agy.active_child_count() == 1);
+    const std::vector<std::string> expected1{"Card Worker C"};
+    CHECK(agy.active_child_labels() == expected1);
+
+    // Duplicate kill of already-killed ConversationId MUST be idempotent (never underflow or kill Worker C!).
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"mg-dup","name":"manage_subagents","status":"completed","rawInput":{"Action":"kill","ConversationIds":["11111111-1111-1111-1111-111111111111"]}}}})",
+        1, evs, 200).is_ok());
+    CHECK(agy.active_child_count() == 1);
+
+    // 5. Simulate 272 1-card workers spawned and killed via `Action="kill"` -> count MUST stay bounded (0), NEVER +272!
+    for (int i = 0; i < 272; ++i) {
+        const std::string inv_id = "card-inv-" + std::to_string(i);
+        const std::string kill_id = "card-kill-" + std::to_string(i);
+        const std::string conv_id = "card-conv-uuid-" + std::to_string(i);
+        CHECK(agy.feed_vendor_line(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"root-sid\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"" +
+                inv_id + "\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"rawInput\":{\"Role\":\"Card " + std::to_string(i) + "\"}}}}",
+            1, evs, 300 + static_cast<std::uint64_t>(i)).is_ok());
+        CHECK(agy.active_child_count() == 2); // Worker C + current card worker
+        CHECK(agy.feed_vendor_line(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"root-sid\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"" +
+                kill_id + "\",\"name\":\"manage_subagents\",\"status\":\"completed\",\"rawInput\":{\"Action\":\"kill\",\"ConversationIds\":[\"" + conv_id + "\"]}}}}",
+            1, evs, 600 + static_cast<std::uint64_t>(i)).is_ok());
+        CHECK(agy.active_child_count() == 1); // Back to just Worker C!
+    }
+
+    // 6. `Action="list"` with live roster reconciles active vs idle subagents while preserving Roles,
+    //    and `send_message(Recipient=...)` re-activates an idle worker with its saved Role!
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"inv-json","name":"invoke_subagent","status":"completed","rawInput":{"Role":"Persistent Worker 1"},"rawOutput":{"conversationId":"conv-pw-1"}}}})",
+        1, evs, 910).is_ok());
+    CHECK(agy.active_child_count() == 2); // Worker C + Persistent Worker 1
+
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"mg-list-roster","name":"manage_subagents","status":"completed","rawInput":{"Action":"list"},"rawOutput":{"subagents":[{"conversationId":"conv-pw-1","state":"idle"},{"conversationId":"conv-pw-2","role":"Persistent Worker 2","state":"running"}]}}}})",
+        1, evs, 920).is_ok());
+    CHECK(agy.active_child_count() == 1);
+    CHECK(agy.active_child_labels() == std::vector<std::string>{"Persistent Worker 2"});
+
+    // Re-wake idle conv-pw-1 via send_message(Recipient="conv-pw-1") -> count becomes 2 and Role "Persistent Worker 1" is preserved!
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call","toolCallId":"sm-1","name":"send_message","status":"in_progress","rawInput":{"Recipient":"conv-pw-1","Message":"Next brief"}}}})",
+        1, evs, 930).is_ok());
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"sm-1","status":"completed"}}})",
+        1, evs, 935).is_ok());
+    CHECK(agy.active_child_count() == 2);
+    const std::vector<std::string> expected_reconciled{"Persistent Worker 2", "Persistent Worker 1"};
+    CHECK(agy.active_child_labels() == expected_reconciled);
+
+    // Subagent forwarded MCP tool call (`conv-pw-1:mcp-9`) MUST NOT mark parent has_active_mcp_call()!
+    CHECK(!agy.has_active_mcp_call());
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call","toolCallId":"conv-pw-1:mcp-9","kind":"mcp","title":"nexus_ssh"}}})",
+        1, evs, 940).is_ok());
+    CHECK(!agy.has_active_mcp_call());
+
+    // 7. `Action="kill_all"` clears all running workers to 0!
+    CHECK(agy.feed_vendor_line(
+        R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"root-sid","update":{"sessionUpdate":"tool_call_update","toolCallId":"mg-ka","name":"manage_subagents","status":"completed","rawInput":{"Action":"kill_all"}}}})",
+        1, evs, 1000).is_ok());
+    CHECK(agy.active_child_count() == 0);
+    CHECK(agy.active_child_labels().empty());
+    std::printf("  PASS test_r251_antigravity_agents_manage_subagents_kill_and_kill_all\n");
+}
+
 void test_zero_alloc_steady_state_line_scanner_and_adversarial() {
     proto::LineReader scanner(4096);
 
@@ -1462,6 +1813,9 @@ int main(int argc, char** argv) {
         test_person_steer_preempts_antigravity_mcp_without_cancel();
         test_r244_antigravity_quota_usage_update_and_usage_report();
         test_r243_seal_growing_text_before_mid_turn_commands();
+        test_r249_antigravity_silent_empty_output_and_whitespace_reply_filter();
+        test_r250_antigravity_back_to_back_steer_fifo_no_midflight_cancel();
+        test_r251_antigravity_agents_manage_subagents_kill_and_kill_all();
         test_zero_alloc_steady_state_line_scanner_and_adversarial();
     }
     if (run_func) {

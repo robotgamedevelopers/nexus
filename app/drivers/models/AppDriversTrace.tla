@@ -18,12 +18,12 @@ TraceStep(r) ==
                                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                                  signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
                                  cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                                 committedRev, loadedRev, mcpWait, cancelOnPreempt>>
+                                 committedRev, loadedRev, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
                ELSE /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                                  children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                                  signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
                                  cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                                 committedRev, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt>>
+                                 committedRev, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
       [] r.op = "open" ->
             /\ turnsTotal < MaxTurns
             /\ ~driverDown[r.s]
@@ -40,7 +40,7 @@ TraceStep(r) ==
             /\ UNCHANGED <<clock, crashes, queueLen, children, creditsOut, quotaZero, hasFallback, resetAt,
                          wakePending, driverDown, signInHeld, returnOwed, returnLost, sentWhileHeld, badAdminStart,
                          cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                         committedRev, dirtyTree, loadedFromDirty, mcpWait, cancelOnPreempt>>
+                         committedRev, dirtyTree, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
       [] r.op = "queue" -> QueuePrompt(r.s)
       [] r.op = "spawn_child" -> SpawnChild(r.s)
       [] r.op = "finish_child" -> FinishChild(r.s)
@@ -59,7 +59,7 @@ TraceStep(r) ==
             /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, turnSeq, queueLen, children,
                          hasFallback, signInHeld, returnOwed, returnLost, sentWhileHeld, badAdminStart,
                          cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                         committedRev, dirtyTree, loadedRev, loadedFromDirty, cancelOnPreempt>>
+                         committedRev, dirtyTree, loadedRev, loadedFromDirty, cancelOnPreempt, staleKilledChild, concurrentSteer>>
       [] r.op = "wake" ->
             /\ turnsTotal < MaxTurns
             /\ wakePending[r.s]
@@ -80,7 +80,7 @@ TraceStep(r) ==
             /\ UNCHANGED <<clock, crashes, queueLen, children, quotaZero, hasFallback, signInHeld,
                          returnOwed, returnLost, badAdminStart, cliActive, cliPrev,
                          cliVerified, cliCanaryOk, cliUpdating, badCliPromoted, committedRev, dirtyTree,
-                         loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt>>
+                         loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
       [] r.op = "admin_start" ->
             /\ driverDown[r.s]
             /\ ~signInHeld[r.s]
@@ -91,7 +91,7 @@ TraceStep(r) ==
                          children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, signInHeld,
                          returnOwed, returnCarried, returnLost, sentWhileHeld, cliActive, cliPrev,
                          cliVerified, cliCanaryOk, cliUpdating, badCliPromoted, committedRev, dirtyTree,
-                         loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt>>
+                         loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
       [] r.op = "crash" ->
             /\ crashes < MaxCrashes
             /\ durableLive[r.s]
@@ -111,7 +111,7 @@ TraceStep(r) ==
             /\ UNCHANGED <<clock, turnsTotal, turnSeq, queueLen, creditsOut, quotaZero, hasFallback, resetAt,
                          wakePending, signInHeld, sentWhileHeld, badAdminStart, cliActive, cliPrev, cliVerified,
                          cliCanaryOk, cliUpdating, badCliPromoted, committedRev, dirtyTree, loadedRev,
-                         loadedFromDirty, cancelOnPreempt>>
+                         loadedFromDirty, cancelOnPreempt, staleKilledChild, concurrentSteer>>
       [] r.op = "try_cli" ->
             /\ ~cliUpdating
             /\ cliActive = 1
@@ -132,7 +132,7 @@ TraceStep(r) ==
             /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
                          children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                          signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
-                         committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt>>
+                         committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild, concurrentSteer>>
       [] r.op = "begin_mcp" ->
             /\ openTurns[r.s] = 1
             /\ ~mcpWait[r.s]
@@ -141,7 +141,7 @@ TraceStep(r) ==
                          children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                          signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
                          cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                         committedRev, dirtyTree, loadedRev, loadedFromDirty, cancelOnPreempt>>
+                         committedRev, dirtyTree, loadedRev, loadedFromDirty, cancelOnPreempt, staleKilledChild, concurrentSteer>>
       [] r.op = "preempt_mcp" ->
             /\ openTurns[r.s] = 1
             /\ mcpWait[r.s]
@@ -155,7 +155,31 @@ TraceStep(r) ==
                          creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
                          signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
                          cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
-                         committedRev, dirtyTree, loadedRev, loadedFromDirty>>
+                         committedRev, dirtyTree, loadedRev, loadedFromDirty, staleKilledChild, concurrentSteer>>
+      [] r.op = "kill_child" ->
+            /\ driverAlive[r.s]
+            /\ children[r.s] > 0
+            /\ IF r.faultKillChild
+               THEN /\ staleKilledChild' = TRUE
+                    /\ UNCHANGED <<children, wakePending>>
+               ELSE /\ staleKilledChild' = staleKilledChild
+                    /\ children' = [children EXCEPT ![r.s] = @ - 1]
+                    /\ wakePending' = [wakePending EXCEPT ![r.s] = ((openTurns[r.s] = 0 /\ children'[r.s] = 0) \/ @)]
+            /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+                         creditsOut, quotaZero, hasFallback, resetAt, driverDown,
+                         signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
+                         cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
+                         committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, concurrentSteer>>
+      [] r.op = "steer_fifo" ->
+            /\ openTurns[r.s] = 1
+            /\ IF r.faultConcurrentSteer
+               THEN concurrentSteer' = TRUE
+               ELSE concurrentSteer' = concurrentSteer
+            /\ UNCHANGED <<clock, turnsTotal, crashes, driverAlive, durableLive, openTurns, turnSeq, queueLen,
+                         children, creditsOut, quotaZero, hasFallback, resetAt, wakePending, driverDown,
+                         signInHeld, returnOwed, returnCarried, returnLost, sentWhileHeld, badAdminStart,
+                         cliActive, cliPrev, cliVerified, cliCanaryOk, cliUpdating, badCliPromoted,
+                         committedRev, dirtyTree, loadedRev, loadedFromDirty, mcpWait, cancelOnPreempt, staleKilledChild>>
       [] OTHER -> FALSE
 
 TraceInit == Init /\ cursor = 1
@@ -180,4 +204,5 @@ Matches == LET r == Trace[cursor] IN
         /\ r.cliActive = cliActive
         /\ r.loadedFromDirty = loadedFromDirty
         /\ r.mcpWait = mcpWait["s1"]
+        /\ r.concurrentSteer = concurrentSteer
 =============================================================================

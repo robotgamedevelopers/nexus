@@ -46,7 +46,10 @@ struct TraceStep {
     std::uint64_t cli_active = 1;
     bool loaded_from_dirty = false;
     bool fault_cancel_preempt = false;
+    bool fault_kill_child = false;
+    bool fault_concurrent_steer = false;
     bool mcp_wait = false;
+    bool concurrent_steer = false;
 };
 
 std::string tbool(bool b) { return b ? "TRUE" : "FALSE"; }
@@ -90,6 +93,17 @@ std::string make_child_msg_json(Harness h, std::uint32_t count, const char* cid,
     return proto::encode_driver_message(ca);
 }
 
+std::string make_agy_invoke_subagent_json(const char* tid, const char* role) {
+    return std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":")") +
+           tid + R"(","name":"invoke_subagent","status":"completed","rawInput":{"Role":")" + role + R"("}}}})";
+}
+
+std::string make_agy_kill_subagent_json(const char* tid, const char* conv_id) {
+    return std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":")") +
+           tid + R"(","name":"manage_subagents","status":"completed","rawInput":{"Action":"kill","ConversationIds":[")" +
+           conv_id + R"("]}}}})";
+}
+
 std::string make_mcp_call_json(const char* cid, const char* title) {
     return std::string(R"({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":")") +
            cid + R"(","kind":"mcp","title":")" + title + R"("}}})";
@@ -128,6 +142,8 @@ int main(int argc, char** argv) {
     if (faulty == "lostturnreturn") faults.drop_turn_return_on_crash = true;
     if (faulty == "staleinstructions") faults.allow_dirty_instructions = true;
     if (faulty == "cancelonpreempt") faults.send_cancel_on_person_preempt = true;
+    if (faulty == "ignorekillsubagent") faults.ignore_manage_subagents_kill = true;
+    if (faulty == "concurrentsteer") faults.unbounded_queue_steers = true;
 
     std::unique_ptr<DriverSessionManager> mgr;
     if (!DriverSessionManager::open(*store, host, "srv-guid-walk", "/srv", mgr, faults).is_ok()) return 1;
@@ -168,7 +184,8 @@ int main(int argc, char** argv) {
 
     auto emit_state = [&](std::string op, bool val = false, bool ver = false, bool can = false,
                           bool f_ov = false, bool f_wk = false, bool f_az = false, bool f_cl = false,
-                          bool f_lr = false, bool f_di = false, bool f_cp = false) -> TraceStep {
+                          bool f_lr = false, bool f_di = false, bool f_cp = false,
+                          bool f_kc = false, bool f_cs = false) -> TraceStep {
         const SessionSnapshot* snap = mgr->session("s1");
         TraceStep ts;
         ts.op = std::move(op);
@@ -182,7 +199,10 @@ int main(int argc, char** argv) {
         ts.fault_lost_return = f_lr;
         ts.fault_dirty = f_di;
         ts.fault_cancel_preempt = f_cp;
+        ts.fault_kill_child = f_kc;
+        ts.fault_concurrent_steer = f_cs;
         ts.mcp_wait = snap->mcp_wait_active;
+        ts.concurrent_steer = snap->concurrent_steer_sent;
         ts.clock = clock;
         ts.open_turns = (open_turns_shadow > 1) ? open_turns_shadow : (snap->open_turn != 0 ? 1 : 0);
         ts.children = snap->child_count;
@@ -390,6 +410,47 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
+            } else if (faulty == "ignorekillsubagent") {
+                if (drain_and_switch(true, Harness::Antigravity)) continue;
+                if (open_turns_shadow == 0 && !snap->driver_down) {
+                    if (mgr->submit_prompt("s1", "spawn-worker", nullptr, false).is_ok()) {
+                        open_turns_shadow = 1;
+                        durable_live_shadow = true;
+                        trace.push_back(emit_state("open"));
+                        continue;
+                    }
+                }
+                if (open_turns_shadow == 1 && children_shadow == 0) {
+                    children_shadow = 1;
+                    host.enqueue_stdout_all(make_agy_invoke_subagent_json("inv-f1", "Worker 1"));
+                    (void)mgr->poll_session("s1", 0, clock * 1000ULL);
+                    trace.push_back(emit_state("spawn_child"));
+                    continue;
+                }
+                if (open_turns_shadow == 1 && children_shadow == 1) {
+                    host.enqueue_stdout_all(make_agy_kill_subagent_json("kill-f1", "conv-uuid-f1"));
+                    (void)mgr->poll_session("s1", 0, clock * 1000ULL);
+                    fault_fired = true;
+                    trace.push_back(emit_state("kill_child", false, false, false, false, false, false, false, false, false, false, true, false));
+                    break;
+                }
+            } else if (faulty == "concurrentsteer") {
+                if (drain_and_switch(true, Harness::Antigravity)) continue;
+                if (open_turns_shadow == 0 && !snap->driver_down) {
+                    if (mgr->submit_prompt("s1", "p0-active", nullptr, false).is_ok()) {
+                        open_turns_shadow = 1;
+                        durable_live_shadow = true;
+                        trace.push_back(emit_state("open"));
+                        continue;
+                    }
+                }
+                if (open_turns_shadow == 1) {
+                    (void)mgr->steer_open_turn("s1", "s1-back-to-back", true, nullptr, clock * 1000ULL);
+                    (void)mgr->steer_open_turn("s1", "s2-back-to-back", true, nullptr, clock * 1000ULL);
+                    fault_fired = true;
+                    trace.push_back(emit_state("steer_fifo", false, false, false, false, false, false, false, false, false, false, false, true));
+                    break;
+                }
             }
         }
 
@@ -439,10 +500,15 @@ int main(int argc, char** argv) {
             host.enqueue_stdout_all(make_mcp_call_json("mcp-1", "nexus_bus_status"));
             (void)mgr->poll_session("s1", 0, clock * 1000ULL);
             trace.push_back(emit_state("begin_mcp"));
-        } else if (c < 82 && cfg.harness == Harness::Antigravity && open_turns_shadow == 1 && snap->mcp_wait_active && faulty != "cancelonpreempt") {
+        } else if (c < 81 && cfg.harness == Harness::Antigravity && open_turns_shadow == 1 && snap->mcp_wait_active && faulty != "cancelonpreempt") {
             std::string yield_note;
-            if (mgr->steer_open_turn("s1", "live user check", true, &yield_note).is_ok()) {
+            if (mgr->steer_open_turn("s1", "live user check", true, &yield_note, clock * 1000ULL).is_ok()) {
                 trace.push_back(emit_state("preempt_mcp"));
+            }
+        } else if (c < 83 && cfg.harness == Harness::Antigravity && open_turns_shadow == 1 && !snap->mcp_wait_active && faulty != "concurrentsteer") {
+            if (mgr->steer_open_turn("s1", "s1-queued", true, nullptr, clock * 1000ULL).is_ok() &&
+                mgr->steer_open_turn("s1", "s2-queued", true, nullptr, clock * 1000ULL).is_ok()) {
+                trace.push_back(emit_state("steer_fifo"));
             }
         } else if (c < 86 && durable_live_shadow && faulty.empty()) {
             (void)mgr->handle_driver_crash("s1", "simulated crash");
@@ -514,6 +580,8 @@ int main(int argc, char** argv) {
             << ", faultLostReturn |-> " << tbool(r.fault_lost_return)
             << ", faultDirty |-> " << tbool(r.fault_dirty)
             << ", faultCancelPreempt |-> " << tbool(r.fault_cancel_preempt)
+            << ", faultKillChild |-> " << tbool(r.fault_kill_child)
+            << ", faultConcurrentSteer |-> " << tbool(r.fault_concurrent_steer)
             << ", clock |-> " << r.clock
             << ", openTurns |-> " << r.open_turns
             << ", children |-> " << r.children
@@ -526,7 +594,8 @@ int main(int argc, char** argv) {
             << ", returnOwed |-> " << r.return_owed
             << ", cliActive |-> " << r.cli_active
             << ", loadedFromDirty |-> " << tbool(r.loaded_from_dirty)
-            << ", mcpWait |-> " << tbool(r.mcp_wait) << "]";
+            << ", mcpWait |-> " << tbool(r.mcp_wait)
+            << ", concurrentSteer |-> " << tbool(r.concurrent_steer) << "]";
         if (i + 1 < trace.size()) out << ",";
         out << "\n";
     }

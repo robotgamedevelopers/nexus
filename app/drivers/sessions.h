@@ -29,6 +29,8 @@ struct DriverFaultToggles {
     bool allow_dirty_instructions = false;
     bool send_cancel_on_person_preempt = false;
     bool allow_unsealed_notice_order = false;
+    bool ignore_manage_subagents_kill = false;
+    bool unbounded_queue_steers = false;
 };
 
 struct SessionConfig {
@@ -74,6 +76,7 @@ struct SessionSnapshot {
     std::string instructions_sha256;
     bool loaded_from_dirty_tree = false;
     bool open_turn_is_peer = false;
+    bool open_turn_is_wake = false;
     bool mcp_wait_active = false;
     std::string mcp_wait_nonce;
     std::string mcp_wait_tool;
@@ -81,6 +84,17 @@ struct SessionSnapshot {
     std::string last_mcp_yield_notice;
     bool last_steer_sent_cancel = false;
     std::string growing_text;
+    bool growing_continuing = false;
+    struct PendingSteer {
+        std::uint64_t steer_id = 0;
+        std::string text;
+        bool person = true;
+    };
+    std::deque<PendingSteer> pending_steers;
+    std::vector<std::uint64_t> in_flight_steers;
+    std::vector<std::uint64_t> delivered_steers;
+    std::vector<std::uint64_t> refused_steers;
+    bool concurrent_steer_sent = false;
     struct TranscriptItem {
         enum class Kind { UserPrompt, AiText, Notice };
         Kind kind = Kind::Notice;
@@ -127,7 +141,7 @@ public:
     // Sends mid-turn steer (`steer` feature); when `person == true` on a prompt-queuing harness blocked in MCP,
     // immediately preempts the MCP wait with a fast yield notice without sending `session/cancel`.
     Status steer_open_turn(const std::string& session_id, std::string text, bool person = true,
-                           std::string* yield_notice_out = nullptr);
+                           std::string* yield_notice_out = nullptr, std::uint64_t now_ms = 0);
 
     // Stops the open turn safely.
     Status stop_open_turn(const std::string& session_id);
@@ -192,8 +206,10 @@ private:
     Status open_turn_internal(Runtime& rt, std::string prompt, bool is_wake, std::uint64_t now_ms,
                               std::uint64_t* turn_out, bool is_peer = false);
     Status apply_driver_message(Runtime& rt, const proto::DriverMessage& msg, std::uint64_t now_ms);
-    void seal_growing_internal(Runtime& rt);
-    static void reset_dead_driver(Runtime& rt);
+    Status push_pending_steers(Runtime& rt, std::uint64_t now_ms);
+    void sync_steer_tracking(Runtime& rt);
+    void seal_growing_internal(Runtime& rt, bool cut = false);
+    void reset_dead_driver(Runtime& rt);
     void update_meter_from_usage(Runtime& rt, const proto::Usage& u, std::optional<double> cost);
 
     store::Store& store_;

@@ -108,6 +108,331 @@ std::string build_jsonrpc_req(std::uint64_t req_id, std::string_view method, Jso
     return JsonValue(std::move(o)).dump();
 }
 
+std::string build_jsonrpc_str_req(std::string req_id, std::string_view method, JsonValue params) {
+    JsonValue::Object o;
+    o["jsonrpc"] = "2.0";
+    o["id"] = std::move(req_id);
+    o["method"] = std::string(method);
+    o["params"] = std::move(params);
+    return JsonValue(std::move(o)).dump();
+}
+
+inline constexpr std::string_view kSilentTurnError =
+    "model output must contain either output text or tool calls";
+inline constexpr std::string_view kSteerIdPrefix = "nexus-steer-";
+
+bool ascii_lower_contains(std::string_view hay, std::string_view needle_lower) {
+    if (needle_lower.empty()) return true;
+    if (hay.size() < needle_lower.size()) return false;
+    for (std::size_t i = 0; i + needle_lower.size() <= hay.size(); ++i) {
+        bool ok = true;
+        for (std::size_t j = 0; j < needle_lower.size(); ++j) {
+            const unsigned char ch = static_cast<unsigned char>(hay[i + j]);
+            const char lc = (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : static_cast<char>(ch);
+            if (lc != needle_lower[j]) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+std::string_view ltrim_ascii(std::string_view sv) {
+    std::size_t i = 0;
+    while (i < sv.size() && (sv[i] == ' ' || sv[i] == '\t' || sv[i] == '\n' || sv[i] == '\r')) ++i;
+    return sv.substr(i);
+}
+
+std::string_view strip_nexus_lead(std::string_view prompt) {
+    std::string_view s = ltrim_ascii(prompt);
+    for (;;) {
+        if (s.rfind("(nexus:", 0) == 0) {
+            const auto pos = s.find(")\n\n");
+            if (pos != std::string_view::npos) {
+                s = ltrim_ascii(s.substr(pos + 3));
+                continue;
+            }
+        }
+        if (s.rfind("[nexus:", 0) == 0) {
+            const auto pos = s.find("]\n\n");
+            if (pos != std::string_view::npos) {
+                s = ltrim_ascii(s.substr(pos + 3));
+                continue;
+            }
+        }
+        break;
+    }
+    return s;
+}
+
+bool starts_with_digits_and(std::string_view line, std::string_view rest_prefix) {
+    std::size_t i = 0;
+    while (i < line.size() && line[i] >= '0' && line[i] <= '9') ++i;
+    if (i == 0) return false;
+    return line.substr(i).rfind(rest_prefix, 0) == 0;
+}
+
+bool is_wake_or_peer_prompt_envelope(std::string_view prompt) {
+    const std::string_view body = strip_nexus_lead(prompt);
+    const auto nl = body.find('\n');
+    const std::string_view line = (nl == std::string_view::npos) ? body : body.substr(0, nl);
+    if ((line.rfind("Nexus message from ", 0) == 0 || line.rfind("Message from ", 0) == 0) &&
+        line.find(" (id ") != std::string_view::npos && !line.empty() && line.back() == ')') {
+        if (line.rfind("Nexus ", 0) == 0 || line.find(" on the message bus (id ") != std::string_view::npos) {
+            return true;
+        }
+    }
+    if (starts_with_digits_and(line, " messages from other AIs waited for you.")) return true;
+    if ((line.rfind("Note from ", 0) == 0 || line.rfind("Timer from ", 0) == 0) &&
+        line.find("; id nw-") != std::string_view::npos && !line.empty() && line.back() == ')') {
+        return true;
+    }
+    if (line.rfind("Sub-agents finished", 0) == 0 ||
+        starts_with_digits_and(line, " sub-agent finished") ||
+        starts_with_digits_and(line, " sub-agents finished")) {
+        return true;
+    }
+    return false;
+}
+
+std::optional<std::uint64_t> extract_steer_id_from_doc(const JsonValue& doc) {
+    const auto sid = doc.get_str("id");
+    if (!sid || sid->rfind(kSteerIdPrefix, 0) != 0) return std::nullopt;
+    const std::string_view tail = std::string_view(*sid).substr(kSteerIdPrefix.size());
+    if (tail.empty()) return std::nullopt;
+    std::uint64_t val = 0;
+    for (char c : tail) {
+        if (c < '0' || c > '9') return std::nullopt;
+        val = val * 10u + static_cast<std::uint64_t>(c - '0');
+    }
+    return val;
+}
+
+bool is_silent_turn_error_obj(const JsonValue& error_obj) {
+    if (auto msg = error_obj.get_str("message"); msg && ascii_lower_contains(*msg, kSilentTurnError)) {
+        return true;
+    }
+    if (const JsonValue* data = error_obj.get("data")) {
+        if (auto ds = data->as_string(); ds && ascii_lower_contains(*ds, kSilentTurnError)) return true;
+        const std::string dumped = data->dump();
+        if (ascii_lower_contains(dumped, kSilentTurnError)) return true;
+    }
+    return false;
+}
+
+bool extract_error_usage(const JsonValue& error_obj, proto::Usage& out) {
+    if (const JsonValue* u = error_obj.get("usage"); u && u->is_object()) {
+        if (parse_acp_usage_fields(*u, out)) return true;
+    }
+    if (const JsonValue* data = error_obj.get("data"); data && data->is_object()) {
+        if (const JsonValue* du = data->get("usage"); du && du->is_object()) {
+            if (parse_acp_usage_fields(*du, out)) return true;
+        }
+    }
+    return false;
+}
+
+bool is_hex_uuid_36(std::string_view s) {
+    if (s.size() != 36) return false;
+    for (std::size_t i = 0; i < 36; ++i) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (s[i] != '-') return false;
+        } else {
+            const char c = s[i];
+            const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+    }
+    return true;
+}
+
+std::string find_uuid_in_text(std::string_view s) {
+    if (s.size() < 36) return {};
+    for (std::size_t i = 0; i + 36 <= s.size(); ++i) {
+        const std::string_view sub = s.substr(i, 36);
+        if (is_hex_uuid_36(sub)) return std::string(sub);
+    }
+    return {};
+}
+
+std::string trim_ascii_copy(std::string_view sv) {
+    std::size_t b = 0;
+    while (b < sv.size() && (sv[b] == ' ' || sv[b] == '\t' || sv[b] == '\n' || sv[b] == '\r')) ++b;
+    std::size_t e = sv.size();
+    while (e > b && (sv[e - 1] == ' ' || sv[e - 1] == '\t' || sv[e - 1] == '\n' || sv[e - 1] == '\r')) --e;
+    return std::string(sv.substr(b, e - b));
+}
+
+std::string lower_ascii_copy(std::string_view sv) {
+    std::string out(sv);
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
+    }
+    return out;
+}
+
+bool is_inactive_subagent_state(std::string_view state) {
+    const std::string s = lower_ascii_copy(trim_ascii_copy(state));
+    return s == "idle" || s == "stopped" || s == "killed" || s == "completed" || s == "done" ||
+           s == "failed" || s == "terminated" || s == "exited" || s == "cancelled" || s == "canceled";
+}
+
+std::string collect_antigravity_tool_text(const JsonValue& upd) {
+    std::vector<std::string> parts;
+    if (const JsonValue* ro = upd.get("rawOutput")) {
+        if (const auto* rs = ro->as_string()) parts.push_back(*rs);
+    }
+    if (const JsonValue* content = upd.get("content")) {
+        if (const auto* cs = content->as_string()) {
+            parts.push_back(*cs);
+        } else if (content->is_object()) {
+            const JsonValue* inner = content->get("content") && content->get("content")->is_object()
+                                         ? content->get("content")
+                                         : content;
+            if (auto tx = inner->get_str("text")) parts.push_back(*tx);
+        } else if (const auto* carr = content->as_array()) {
+            for (const auto& item : *carr) {
+                if (const auto* is = item.as_string()) {
+                    parts.push_back(*is);
+                } else if (item.is_object()) {
+                    const JsonValue* inner = item.get("content") && item.get("content")->is_object()
+                                                 ? item.get("content")
+                                                 : &item;
+                    if (auto tx = inner->get_str("text")) parts.push_back(*tx);
+                }
+            }
+        }
+    }
+    if (parts.empty()) {
+        if (const JsonValue* ro = upd.get("rawOutput"); ro && (ro->is_object() || ro->is_array())) {
+            return ro->dump();
+        }
+        return {};
+    }
+    std::string joined = parts[0];
+    for (std::size_t i = 1; i < parts.size(); ++i) {
+        if (parts[i] != parts[0]) joined += "\n" + parts[i];
+    }
+    return joined;
+}
+
+std::string extract_conv_id_from_update(const JsonValue& upd) {
+    for (const char* field : {"rawOutput", "output", "result"}) {
+        if (const JsonValue* ro = upd.get(field); ro && ro->is_object()) {
+            for (const char* k : {"conversationId", "ConversationId", "conversation_id", "subagentId"}) {
+                if (auto cid = ro->get_str(k)) {
+                    std::string trimmed = trim_ascii_copy(*cid);
+                    if (!trimmed.empty()) return trimmed;
+                }
+            }
+        }
+    }
+    const std::string text = collect_antigravity_tool_text(upd);
+    if (!text.empty()) {
+        const auto brace = text.find('{');
+        if (brace != std::string::npos) {
+            const auto close = text.rfind('}');
+            if (close != std::string::npos && close > brace) {
+                JsonValue parsed;
+                if (parse_json(std::string_view(text).substr(brace, close - brace + 1), parsed).is_ok() &&
+                    parsed.is_object()) {
+                    for (const char* k : {"conversationId", "ConversationId", "conversation_id"}) {
+                        if (auto cid = parsed.get_str(k)) {
+                            std::string trimmed = trim_ascii_copy(*cid);
+                            if (!trimmed.empty()) return trimmed;
+                        }
+                    }
+                }
+            }
+        }
+        const auto key_pos = text.find("\"conversationId\"");
+        if (key_pos != std::string::npos) {
+            const auto colon = text.find(':', key_pos + 16);
+            if (colon != std::string::npos) {
+                const auto q1 = text.find('"', colon + 1);
+                const auto q2 = (q1 != std::string::npos) ? text.find('"', q1 + 1) : std::string::npos;
+                if (q1 != std::string::npos && q2 != std::string::npos && q2 > q1 + 1) {
+                    std::string trimmed = trim_ascii_copy(std::string_view(text).substr(q1 + 1, q2 - q1 - 1));
+                    if (!trimmed.empty()) return trimmed;
+                }
+            }
+        }
+        std::string u = find_uuid_in_text(text);
+        if (!u.empty()) return u;
+    }
+    return {};
+}
+
+bool parse_managed_subagent_list(const JsonValue& upd, std::vector<JsonValue>& rows_out) {
+    rows_out.clear();
+    if (const JsonValue* ro = upd.get("rawOutput")) {
+        if (const auto* arr = ro->as_array()) {
+            for (const auto& r : *arr) {
+                if (r.is_object()) rows_out.push_back(r);
+            }
+            return true;
+        }
+        if (ro->is_object()) {
+            if (const JsonValue* sa = ro->get("subagents"); sa && sa->as_array()) {
+                for (const auto& r : *sa->as_array()) {
+                    if (r.is_object()) rows_out.push_back(r);
+                }
+                return true;
+            }
+        }
+    }
+    const std::string text = collect_antigravity_tool_text(upd);
+    if (trim_ascii_copy(text).empty()) return false;
+    const auto lb = text.find('[');
+    const auto rb = text.rfind(']');
+    if (lb != std::string::npos && rb != std::string::npos && rb >= lb) {
+        JsonValue parsed;
+        if (parse_json(std::string_view(text).substr(lb, rb - lb + 1), parsed).is_ok() && parsed.as_array()) {
+            for (const auto& r : *parsed.as_array()) {
+                if (r.is_object()) rows_out.push_back(r);
+            }
+            return true;
+        }
+    }
+    if (ascii_lower_contains(text, "0 active") ||
+        ascii_lower_contains(text, "no active subagent") ||
+        ascii_lower_contains(text, "no active direct subagent")) {
+        return true;
+    }
+    return false;
+}
+
+void extract_manage_subagents_fields(const JsonValue* src, std::string& action_out,
+                                     std::vector<std::string>& ids_out) {
+    if (!src || !src->is_object()) return;
+    for (const char* ak : {"Action", "action"}) {
+        if (auto act = src->get_str(ak); act && !act->empty()) {
+            action_out = *act;
+            break;
+        }
+    }
+    for (const char* ik : {"ConversationIds", "conversation_ids", "conversationIds", "SubagentIds", "subagent_ids"}) {
+        if (const JsonValue* arr_v = src->get(ik); arr_v && arr_v->as_array()) {
+            for (const auto& elem : *arr_v->as_array()) {
+                if (const auto* s = elem.as_string(); s && !s->empty()) {
+                    if (std::find(ids_out.begin(), ids_out.end(), *s) == ids_out.end()) {
+                        ids_out.push_back(*s);
+                    }
+                }
+            }
+        }
+    }
+    for (const char* sk : {"ConversationId", "conversation_id", "conversationId", "SubagentId"}) {
+        if (auto s = src->get_str(sk); s && !s->empty()) {
+            if (std::find(ids_out.begin(), ids_out.end(), *s) == ids_out.end()) {
+                ids_out.push_back(*s);
+            }
+        }
+    }
+}
+
 } // namespace
 
 bool ModelCatalogStore::needs_refresh(const std::optional<HarnessCatalog>& current, std::uint64_t now_ms,
@@ -484,6 +809,109 @@ bool HarnessAdapter::record_child_end(const std::string& id) {
     return true;
 }
 
+void HarnessAdapter::clear_antigravity_turn_children(std::vector<proto::DriverMessage>* events_out) {
+    bool changed = false;
+    for (const auto& inv_id : agy_spawned_ids_) {
+        if (record_child_end(inv_id)) changed = true;
+    }
+    agy_invoked_.clear();
+    agy_roles_.clear();
+    agy_spawned_ids_.clear();
+    agy_managing_.clear();
+    agy_messaged_.clear();
+    conv_to_invoke_.clear();
+    invoke_to_conv_.clear();
+    killed_conv_ids_.clear();
+    if (changed && events_out != nullptr) {
+        events_out->push_back(make_child_agents_msg());
+    }
+}
+
+void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_view prompt,
+                                        bool is_wake, bool is_peer, std::uint64_t now_ms) {
+    turn_active_ = true;
+    p0_req_id_ = p0_req_id;
+    ahead_ = (harness_ == Harness::Antigravity);
+    turn_is_wake_or_peer_ = is_wake || is_peer || is_wake_or_peer_prompt_envelope(prompt);
+    tools_used_ = false;
+    had_person_steer_ = false;
+    has_pending_steers_ = false;
+    prompt_generating_ = (harness_ == Harness::Antigravity);
+    saw_prompt_reply_ = false;
+    last_reply_ms_ = now_ms;
+    parent_tools_.clear();
+    in_flight_steers_.clear();
+    delivered_steers_.clear();
+    refused_steers_.clear();
+    person_steers_.clear();
+    concurrent_steer_sent_ = false;
+    agy_invoked_.clear();
+    agy_managing_.clear();
+    agy_messaged_.clear();
+    killed_conv_ids_.clear();
+}
+
+void HarnessAdapter::set_turn_active(bool v) {
+    turn_active_ = v;
+    if (!v) {
+        ahead_ = false;
+        prompt_generating_ = false;
+        saw_prompt_reply_ = false;
+        parent_tools_.clear();
+        in_flight_steers_.clear();
+        has_pending_steers_ = false;
+    }
+}
+
+bool HarnessAdapter::handoff_pending() const {
+    if (harness_ != Harness::Antigravity || unbounded_queue_steers_) return false;
+    const std::size_t limit = ahead_ ? 0u : 1u;
+    return in_flight_steers_.size() > limit;
+}
+
+void HarnessAdapter::advance_clock(std::uint64_t now_ms) {
+    if (harness_ != Harness::Antigravity || unbounded_queue_steers_) return;
+    if (!prompt_generating_ || handoff_pending() || !parent_tools_.empty() || !saw_prompt_reply_) return;
+    if (now_ms >= last_reply_ms_ + kAntigravityIdleSettleMs) {
+        prompt_generating_ = false;
+    }
+}
+
+bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms) {
+    if (harness_ != Harness::Antigravity || unbounded_queue_steers_) return true;
+    advance_clock(now_ms);
+    return !prompt_generating_ && !handoff_pending();
+}
+
+void HarnessAdapter::note_mcp_preempted() {
+    active_mcp_calls_.clear();
+    parent_tools_.clear();
+    if (harness_ == Harness::Antigravity && !handoff_pending()) {
+        prompt_generating_ = false;
+    }
+}
+
+void HarnessAdapter::on_steer_dispatched(std::uint64_t steer_id, bool person) {
+    if (person) {
+        person_steers_.insert(steer_id);
+        had_person_steer_ = true;
+    }
+    if (harness_ == Harness::Antigravity) {
+        const std::size_t allowed_in_flight = ahead_ ? 0u : 1u;
+        if (prompt_generating_ || in_flight_steers_.size() > allowed_in_flight) {
+            concurrent_steer_sent_ = true;
+        }
+        in_flight_steers_.insert(steer_id);
+        if (!unbounded_queue_steers_) {
+            prompt_generating_ = true;
+            parent_tools_.clear();
+            saw_prompt_reply_ = false;
+        }
+    } else {
+        delivered_steers_.push_back(steer_id);
+    }
+}
+
 std::vector<std::string> HarnessAdapter::active_child_labels() const {
     std::vector<std::string> out;
     for (const auto& cid : child_order_) {
@@ -646,13 +1074,15 @@ std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t tur
             return build_jsonrpc_req(req_id, "_x.ai/interject", JsonValue(std::move(p)));
         }
         case Harness::Antigravity: {
+            (void)req_id;
             JsonValue::Object block;
             block["type"] = "text";
             block["text"] = std::string(text);
             JsonValue::Object p;
             p["sessionId"] = std::string(vendor_sid);
             p["prompt"] = JsonValue(JsonValue::Array{JsonValue(std::move(block))});
-            return build_jsonrpc_req(req_id, "session/prompt", JsonValue(std::move(p)));
+            return build_jsonrpc_str_req(std::string(kSteerIdPrefix) + std::to_string(steer_id),
+                                         "session/prompt", JsonValue(std::move(p)));
         }
         case Harness::Claude:
         case Harness::Mock:
@@ -717,7 +1147,8 @@ void HarnessAdapter::emit_codex_image(const JsonValue& item, std::uint64_t activ
 }
 
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
-                                        std::vector<proto::DriverMessage>& events_out) {
+                                        std::vector<proto::DriverMessage>& events_out,
+                                        std::uint64_t now_ms) {
     events_out.clear();
     if (line.empty()) return Status::ok();
     if (harness_ == Harness::Mock) {
@@ -840,6 +1271,70 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     const JsonValue* error_obj = doc.get("error");
 
     if (error_obj && error_obj->is_object()) {
+        if (harness_ == Harness::Antigravity) {
+            if (const auto steer_id = extract_steer_id_from_doc(doc)) {
+                const bool silent_ok = is_silent_turn_error_obj(*error_obj) &&
+                                       (tools_used_ || person_steers_.count(*steer_id) == 0);
+                in_flight_steers_.erase(*steer_id);
+                if (silent_ok) {
+                    delivered_steers_.push_back(*steer_id);
+                    proto::Usage u;
+                    const bool got_u = extract_error_usage(*error_obj, u);
+                    if (!in_flight_steers_.empty()) {
+                        prompt_generating_ = true;
+                    } else {
+                        prompt_generating_ = false;
+                    }
+                    if (!ahead_ && in_flight_steers_.empty() && !has_pending_steers_) {
+                        (void)seal_text_block(active_turn, events_out);
+                        clear_antigravity_turn_children(&events_out);
+                        turn_active_ = false;
+                        active_mcp_calls_.clear();
+                        proto::Done dn;
+                        dn.turn = active_turn;
+                        dn.outcome = proto::Outcome::Ok;
+                        if (got_u) dn.usage = u;
+                        events_out.push_back(std::move(dn));
+                    } else if (got_u) {
+                        events_out.push_back(std::move(u));
+                    }
+                } else {
+                    person_steers_.erase(*steer_id);
+                    refused_steers_.insert(*steer_id);
+                    if (!handoff_pending()) {
+                        prompt_generating_ = !in_flight_steers_.empty();
+                    }
+                }
+                return Status::ok();
+            }
+
+            if (is_silent_turn_error_obj(*error_obj) &&
+                (tools_used_ || (turn_is_wake_or_peer_ && !had_person_steer_))) {
+                ahead_ = false;
+                proto::Usage u;
+                const bool got_u = extract_error_usage(*error_obj, u);
+                if (!in_flight_steers_.empty()) {
+                    prompt_generating_ = true;
+                    if (got_u) events_out.push_back(std::move(u));
+                } else if (has_pending_steers_) {
+                    prompt_generating_ = false;
+                    if (got_u) events_out.push_back(std::move(u));
+                } else {
+                    (void)seal_text_block(active_turn, events_out);
+                    clear_antigravity_turn_children(&events_out);
+                    prompt_generating_ = false;
+                    turn_active_ = false;
+                    active_mcp_calls_.clear();
+                    proto::Done dn;
+                    dn.turn = active_turn;
+                    dn.outcome = proto::Outcome::Ok;
+                    if (got_u) dn.usage = u;
+                    events_out.push_back(std::move(dn));
+                }
+                return Status::ok();
+            }
+        }
+
         proto::Error err;
         err.cause = error_obj->get_str("message").value_or("harness JSON-RPC error");
         if (active_turn > 0) err.turn = active_turn;
@@ -914,6 +1409,50 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         }
 
         if (auto stop_reason = result->get_str("stopReason")) {
+            if (harness_ == Harness::Antigravity) {
+                const auto steer_id = extract_steer_id_from_doc(doc);
+                const auto num_id = doc.get_u64("id");
+                if (steer_id.has_value()) {
+                    in_flight_steers_.erase(*steer_id);
+                    delivered_steers_.push_back(*steer_id);
+                    if (!in_flight_steers_.empty()) {
+                        prompt_generating_ = true;
+                        saw_prompt_reply_ = false;
+                        parent_tools_.clear();
+                    } else {
+                        prompt_generating_ = false;
+                        saw_prompt_reply_ = false;
+                    }
+                    if (ahead_ || !in_flight_steers_.empty() || has_pending_steers_) {
+                        if (has_usage) events_out.push_back(std::move(parsed_usage));
+                        return Status::ok();
+                    }
+                    clear_antigravity_turn_children(&events_out);
+                } else if (p0_req_id_ != 0 && num_id.has_value() && *num_id == p0_req_id_) {
+                    ahead_ = false;
+                    if (!in_flight_steers_.empty()) {
+                        prompt_generating_ = true;
+                        saw_prompt_reply_ = false;
+                        parent_tools_.clear();
+                        if (has_usage) events_out.push_back(std::move(parsed_usage));
+                        return Status::ok();
+                    }
+                    prompt_generating_ = false;
+                    saw_prompt_reply_ = false;
+                    if (has_pending_steers_) {
+                        if (has_usage) events_out.push_back(std::move(parsed_usage));
+                        return Status::ok();
+                    }
+                    clear_antigravity_turn_children(&events_out);
+                } else {
+                    // Explicit non-p0 synthetic Done (e.g. walk / legacy test id): close turn cleanly.
+                    ahead_ = false;
+                    in_flight_steers_.clear();
+                    has_pending_steers_ = false;
+                    prompt_generating_ = false;
+                    saw_prompt_reply_ = false;
+                }
+            }
             (void)seal_text_block(active_turn, events_out);
             turn_active_ = false;
             active_mcp_calls_.clear();
@@ -930,34 +1469,269 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
     }
 
     if (method == "session/update" && params) {
+        if (harness_ == Harness::Antigravity && !vendor_sid_.empty()) {
+            if (const auto msg_sid = params->get_str("sessionId");
+                msg_sid && !msg_sid->empty() && *msg_sid != vendor_sid_) {
+                return Status::ok();
+            }
+        }
         const JsonValue* upd = params->get("update");
-        if (!upd) return Status::ok();
+        if (!upd || !upd->is_object()) return Status::ok();
         const auto kind = upd->get_str("sessionUpdate").value_or("");
+
+        // R251: Antigravity subagent tracking (invoke_subagent Role + manage_subagents kill & kill_all).
+        bool handled_agy_subagent = false;
+        if (harness_ == Harness::Antigravity && (kind == "tool_call" || kind == "tool_call_update")) {
+            if (const auto tid_opt = upd->get_str("toolCallId"); tid_opt && !tid_opt->empty()) {
+                const std::string& tid = *tid_opt;
+                const auto colon = tid.find(':');
+                if (colon != std::string::npos && colon > 0) {
+                    const std::string sub_conv = tid.substr(0, colon);
+                    if (!sub_conv.empty() && conv_to_invoke_.find(sub_conv) == conv_to_invoke_.end() &&
+                        killed_conv_ids_.find(sub_conv) == killed_conv_ids_.end()) {
+                        for (const auto& cand : child_order_) {
+                            if (agy_spawned_ids_.count(cand) > 0 && invoke_to_conv_.find(cand) == invoke_to_conv_.end()) {
+                                conv_to_invoke_[sub_conv] = cand;
+                                invoke_to_conv_[cand] = sub_conv;
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    const auto name = upd->get_str("name").value_or("");
+                    const JsonValue* raw = upd->get("rawInput");
+                    const JsonValue* args = upd->get("args");
+                    if (name == "invoke_subagent") {
+                        handled_agy_subagent = true;
+                        std::string role;
+                        if (raw && raw->is_object()) {
+                            role = raw->get_str("Role").value_or(raw->get_str("role").value_or(""));
+                        }
+                        if (role.empty() && args && args->is_object()) {
+                            role = args->get_str("Role").value_or(args->get_str("role").value_or(""));
+                        }
+                        auto existing = agy_invoked_.find(tid);
+                        if (existing == agy_invoked_.end()) {
+                            agy_invoked_[tid] = role;
+                        } else if (!role.empty()) {
+                            existing->second = role;
+                        }
+                    } else if (name == "manage_subagents") {
+                        handled_agy_subagent = true;
+                        AgyManageOp& op = agy_managing_[tid];
+                        extract_manage_subagents_fields(raw, op.action, op.conversation_ids);
+                        extract_manage_subagents_fields(args, op.action, op.conversation_ids);
+                    } else if (name == "send_message") {
+                        handled_agy_subagent = true;
+                        const JsonValue* inp = (raw && raw->is_object()) ? raw : ((args && args->is_object()) ? args : nullptr);
+                        if (inp) {
+                            auto rec = inp->get_str("Recipient");
+                            if (!rec) rec = inp->get_str("recipient");
+                            if (rec) {
+                                const std::string trimmed = trim_ascii_copy(*rec);
+                                if (!trimmed.empty()) agy_messaged_[tid] = trimmed;
+                            }
+                        }
+                    }
+
+                    const auto st = upd->get_str("status").value_or("");
+                    if (auto inv_it = agy_invoked_.find(tid); inv_it != agy_invoked_.end()) {
+                        handled_agy_subagent = true;
+                        if (st == "completed") {
+                            std::string role = std::move(inv_it->second);
+                            agy_invoked_.erase(inv_it);
+                            const std::string parsed_cid = extract_conv_id_from_update(*upd);
+                            const std::string cid = !parsed_cid.empty() ? parsed_cid : tid;
+                            if (role.empty()) {
+                                if (auto rit = agy_roles_.find(cid); rit != agy_roles_.end()) role = rit->second;
+                            }
+                            agy_roles_[cid] = role;
+                            agy_spawned_ids_.insert(cid);
+                            record_child_start(cid, role);
+                            if (!parsed_cid.empty()) {
+                                conv_to_invoke_[parsed_cid] = cid;
+                                invoke_to_conv_[cid] = parsed_cid;
+                            }
+                            events_out.push_back(make_child_agents_msg());
+                        } else if (st == "failed" || st == "cancelled" || st == "canceled" || st == "rejected") {
+                            agy_invoked_.erase(inv_it);
+                        }
+                    } else if (auto mg_it = agy_managing_.find(tid); mg_it != agy_managing_.end()) {
+                        handled_agy_subagent = true;
+                        extract_manage_subagents_fields(raw, mg_it->second.action, mg_it->second.conversation_ids);
+                        extract_manage_subagents_fields(args, mg_it->second.action, mg_it->second.conversation_ids);
+                        if (st == "completed" || st == "failed" || st == "cancelled" || st == "canceled" || st == "rejected") {
+                            const AgyManageOp op = std::move(mg_it->second);
+                            agy_managing_.erase(mg_it);
+                            if (st == "completed") {
+                                if (op.action == "kill_all") {
+                                    bool changed = false;
+                                    for (const auto& sid : agy_spawned_ids_) {
+                                        if (record_child_end(sid)) changed = true;
+                                    }
+                                    agy_roles_.clear();
+                                    agy_spawned_ids_.clear();
+                                    conv_to_invoke_.clear();
+                                    invoke_to_conv_.clear();
+                                    killed_conv_ids_.clear();
+                                    if (changed) events_out.push_back(make_child_agents_msg());
+                                } else if (op.action == "kill" && !ignore_manage_subagents_kill_) {
+                                    bool changed = false;
+                                    for (const auto& cid : op.conversation_ids) {
+                                        if (cid.empty() || killed_conv_ids_.count(cid) > 0) continue;
+                                        killed_conv_ids_.insert(cid);
+                                        agy_roles_.erase(cid);
+                                        if (agy_spawned_ids_.erase(cid) > 0) {
+                                            conv_to_invoke_.erase(cid);
+                                            invoke_to_conv_.erase(cid);
+                                            if (record_child_end(cid)) changed = true;
+                                        } else if (auto mit = conv_to_invoke_.find(cid); mit != conv_to_invoke_.end()) {
+                                            const std::string inv_id = mit->second;
+                                            conv_to_invoke_.erase(mit);
+                                            invoke_to_conv_.erase(inv_id);
+                                            agy_spawned_ids_.erase(inv_id);
+                                            agy_roles_.erase(inv_id);
+                                            if (record_child_end(inv_id)) changed = true;
+                                        } else {
+                                            std::string target_inv;
+                                            for (const auto& cand : child_order_) {
+                                                if (agy_spawned_ids_.count(cand) > 0 &&
+                                                    invoke_to_conv_.find(cand) == invoke_to_conv_.end()) {
+                                                    target_inv = cand;
+                                                    break;
+                                                }
+                                            }
+                                            if (!target_inv.empty()) {
+                                                agy_spawned_ids_.erase(target_inv);
+                                                agy_roles_.erase(target_inv);
+                                                if (record_child_end(target_inv)) changed = true;
+                                            }
+                                        }
+                                    }
+                                    if (changed) events_out.push_back(make_child_agents_msg());
+                                } else if (op.action == "list") {
+                                    std::vector<JsonValue> rows;
+                                    if (parse_managed_subagent_list(*upd, rows)) {
+                                        for (const auto& sid : agy_spawned_ids_) {
+                                            (void)record_child_end(sid);
+                                        }
+                                        agy_spawned_ids_.clear();
+                                        conv_to_invoke_.clear();
+                                        invoke_to_conv_.clear();
+                                        std::set<std::string> live_ids;
+                                        for (const auto& row : rows) {
+                                            auto cid_opt = row.get_str("conversationId");
+                                            if (!cid_opt) cid_opt = row.get_str("id");
+                                            if (!cid_opt) continue;
+                                            const std::string cid = trim_ascii_copy(*cid_opt);
+                                            if (cid.empty()) continue;
+                                            live_ids.insert(cid);
+                                            killed_conv_ids_.erase(cid);
+                                            auto role_opt = row.get_str("role");
+                                            if (!role_opt) role_opt = row.get_str("Role");
+                                            if (role_opt && !role_opt->empty()) {
+                                                agy_roles_[cid] = *role_opt;
+                                            } else if (agy_roles_.find(cid) == agy_roles_.end()) {
+                                                agy_roles_[cid] = "";
+                                            }
+                                            auto state_opt = row.get_str("state");
+                                            if (!state_opt) state_opt = row.get_str("status");
+                                            if (state_opt && is_inactive_subagent_state(*state_opt)) {
+                                                continue;
+                                            }
+                                            agy_spawned_ids_.insert(cid);
+                                            conv_to_invoke_[cid] = cid;
+                                            invoke_to_conv_[cid] = cid;
+                                            record_child_start(cid, agy_roles_[cid]);
+                                        }
+                                        for (auto it = agy_roles_.begin(); it != agy_roles_.end();) {
+                                            if (live_ids.count(it->first) == 0) it = agy_roles_.erase(it);
+                                            else ++it;
+                                        }
+                                        events_out.push_back(make_child_agents_msg());
+                                    }
+                                }
+                            }
+                        }
+                    } else if (auto ms_it = agy_messaged_.find(tid); ms_it != agy_messaged_.end()) {
+                        handled_agy_subagent = true;
+                        if (st == "completed" || st == "failed" || st == "cancelled" || st == "canceled" || st == "rejected") {
+                            const std::string recipient = std::move(ms_it->second);
+                            agy_messaged_.erase(ms_it);
+                            if (st == "completed" && !recipient.empty()) {
+                                killed_conv_ids_.erase(recipient);
+                                const std::string role = agy_roles_[recipient];
+                                agy_spawned_ids_.insert(recipient);
+                                conv_to_invoke_[recipient] = recipient;
+                                invoke_to_conv_[recipient] = recipient;
+                                record_child_start(recipient, role);
+                                events_out.push_back(make_child_agents_msg());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (harness_ == Harness::Antigravity && !handoff_pending()) {
+            if (kind == "tool_call" || kind == "tool_call_update") {
+                tools_used_ = true;
+                const auto tid = upd->get_str("toolCallId").value_or("");
+                const auto st = upd->get_str("status").value_or("");
+                if (!tid.empty() && tid.find(':') == std::string::npos) {
+                    prompt_generating_ = true;
+                    saw_prompt_reply_ = false;
+                    if (st == "completed" || st == "failed" || st == "cancelled" || st == "rejected") {
+                        parent_tools_.erase(tid);
+                    } else {
+                        parent_tools_.insert(tid);
+                    }
+                }
+            } else if (kind == "agent_thought_chunk" || kind == "plan") {
+                prompt_generating_ = true;
+                saw_prompt_reply_ = false;
+            } else if (kind == "usage_update") {
+                prompt_generating_ = true;
+                if (saw_prompt_reply_ && parent_tools_.empty()) {
+                    last_reply_ms_ = now_ms;
+                }
+            }
+        }
+
         if (kind == "agent_message_chunk") {
             if (const JsonValue* c = upd->get("content")) {
                 if (auto txt = c->get_str("text"); txt && !txt->empty()) {
                     in_text_block_ = true;
+                    if (harness_ == Harness::Antigravity && !handoff_pending()) {
+                        prompt_generating_ = true;
+                        parent_tools_.clear();
+                        saw_prompt_reply_ = true;
+                        last_reply_ms_ = now_ms;
+                    }
                     events_out.push_back(proto::Text{active_turn, *txt});
                 }
             }
         } else if (kind == "tool_call") {
+            tools_used_ = true;
             const auto tid = upd->get_str("toolCallId").value_or("");
             const auto call_kind = upd->get_str("kind").value_or("");
             const auto title = upd->get_str("title").value_or(call_kind.empty() ? std::string("tool") : call_kind);
             events_out.push_back(proto::Tool{active_turn, title, ""});
-            if (call_kind == "subagent" && !tid.empty()) {
+            if (!handled_agy_subagent && call_kind == "subagent" && !tid.empty()) {
                 record_child_start(tid, title);
                 events_out.push_back(make_child_agents_msg());
-            } else if (!tid.empty() && (call_kind == "mcp" || title.rfind("mcp_", 0) == 0 ||
-                                        title.rfind("nexus_", 0) == 0 || upd->get_bool("mcp").value_or(false))) {
+            } else if (!tid.empty() && tid.find(':') == std::string::npos &&
+                       (call_kind == "mcp" || title.rfind("mcp_", 0) == 0 ||
+                        title.rfind("nexus_", 0) == 0 || upd->get_bool("mcp").value_or(false))) {
                 active_mcp_calls_[tid] = safe_label_trunc(title);
             }
         } else if (kind == "tool_call_update") {
+            tools_used_ = true;
             const auto tid = upd->get_str("toolCallId").value_or("");
             const auto st = upd->get_str("status").value_or("");
             if ((st == "completed" || st == "failed") && !tid.empty()) {
                 active_mcp_calls_.erase(tid);
-                if (record_child_end(tid)) {
+                if (!handled_agy_subagent && agy_spawned_ids_.count(tid) == 0 && record_child_end(tid)) {
                     events_out.push_back(make_child_agents_msg());
                 }
             }
