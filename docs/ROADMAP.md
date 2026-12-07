@@ -54,6 +54,7 @@ possible in Starlark.
 | Decision, needs Glenn: settle the application and scripting layer lists in docs/design/nexus-2-layers.md (A1 to A13, S1 to S9, proposed) | ❌ |
 | Decision, needs Glenn: Ansible stays an external program nexus runs (recommendation: yes) | ❌ |
 | Decision, needs Glenn: lock core layer 1 (Platform, #947) once secured | ❌ |
+| Decision, needs Glenn: lock core layer 2 (Boot and fallback core) once secured | ❌ |
 | Every nexus security change goes to v2 only, never to the 1.x line | ❌ |
 | (d) nova-tools reimplemented from scratch: cairn, roadmap, reserve, bus routing, config and fleet in Starlark (S4 to S6) over the C++ vault, wall, jobs, bus and work edges | ❌ |
 | (d) nova-sprint reimplemented from scratch: card machine, run, landing and merge queue, verbs and dashboard in Starlark (S7 to S9) over store transactions, ticks and work edges; not a line-by-line port, keeping what v1 taught | ❌ |

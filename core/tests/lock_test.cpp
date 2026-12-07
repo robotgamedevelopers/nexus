@@ -10,7 +10,9 @@
 #define NOMINMAX
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
+#include <vector>
 #endif
 
 using namespace nexus::core::platform;
@@ -103,6 +105,24 @@ void refusals() {
     CHECK(!a.held());
 }
 
+void lock_fd_cloexec() {
+#if !defined(_WIN32)
+    std::vector<bool> was_open(1024, false);
+    for (int fd = 0; fd < 1024; ++fd) was_open[static_cast<std::size_t>(fd)] = (::fcntl(fd, F_GETFD) >= 0);
+    Lock lk;
+    CHECK_OK(Lock::try_acquire("work/cloexec.lock", lk));
+    int found = -1;
+    for (int fd = 0; fd < 1024; ++fd) {
+        if (!was_open[static_cast<std::size_t>(fd)] && ::fcntl(fd, F_GETFD) >= 0) {
+            found = fd;
+            break;
+        }
+    }
+    CHECK(found >= 0);
+    CHECK((::fcntl(found, F_GETFD) & FD_CLOEXEC) != 0);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -116,6 +136,8 @@ int main() {
     moves();
     phase("refusals");
     refusals();
+    phase("lock_fd_cloexec");
+    lock_fd_cloexec();
     fs::remove_all("work");
     return check::finish("core_lock_test");
 }

@@ -1,50 +1,54 @@
 // nexus core, layer 1: the parts of the platform that are the same on every OS.
 #include "internal.h"
+#include <algorithm>
 
 namespace nexus::core::platform {
 
 const char* code_name(Code code) {
     switch (code) {
-        case Code::ok: return "ok";
-        case Code::invalid: return "invalid";
-        case Code::not_found: return "not_found";
-        case Code::busy: return "busy";
-        case Code::exists: return "exists";
-        case Code::too_long: return "too_long";
-        case Code::closed: return "closed";
-        case Code::os: return "os";
+        case Code::ok: return "ok"; case Code::invalid: return "invalid"; case Code::not_found: return "not_found";
+        case Code::busy: return "busy"; case Code::exists: return "exists"; case Code::too_long: return "too_long";
+        case Code::closed: return "closed"; case Code::os: return "os";
     }
     return "unknown";
 }
 
-Status durable_replace(const std::string& path, const void* data, std::size_t size) {
-    return internal::durable_replace_until(path, data, size, 0);
+Status durable_replace(const std::string& path, const void* data, std::size_t size, bool executable) {
+    return internal::durable_replace_until(path, data, size, 0, nullptr, nullptr, executable);
 }
 
 Lock& Lock::operator=(Lock&& other) noexcept {
-    if (this != &other) {
-        release();
-        file_ = std::move(other.file_);
-    }
+    if (this != &other) { release(); file_ = std::move(other.file_); }
     return *this;
 }
 
 Listener& Listener::operator=(Listener&& other) noexcept {
-    if (this != &other) {
-        close();
-        handle_ = std::move(other.handle_);
-        spare_ = std::move(other.spare_);
-        lock_ = std::move(other.lock_);
-        name_ = std::move(other.name_);
-    }
+    if (this != &other) { close(); handle_ = std::move(other.handle_); spare_ = std::move(other.spare_); lock_ = std::move(other.lock_); name_ = std::move(other.name_); }
     return *this;
 }
 
 Listener::~Listener() { close(); }
 
-namespace internal {
+namespace internal { std::string temp_path(const std::string& path) { return path + ".tmp"; } }  // namespace internal
 
-std::string temp_path(const std::string& path) { return path + ".tmp"; }
+Status EmergencyFdReserve::reserve(std::size_t count) { target_ = count; return replenish(); }
 
-}  // namespace internal
+Status EmergencyFdReserve::replenish() {
+    while (fds_.size() < target_) {
+        Handle h;
+        if (Status s = internal::open_spare_handle(h); !s.ok()) return s;
+        fds_.push_back(std::move(h));
+    }
+    while (fds_.size() > target_) fds_.pop_back();
+    return Status{};
+}
+
+void EmergencyFdReserve::clear() { target_ = 0; fds_.clear(); }
+
+EmergencyFdReserve::ScopedLoan::ScopedLoan(EmergencyFdReserve& reserve, std::size_t need) : reserve_(reserve) {
+    for (std::size_t i = 0; i < need && !reserve_.fds_.empty(); ++i) reserve_.fds_.pop_back();
+}
+
+EmergencyFdReserve::ScopedLoan::~ScopedLoan() { (void)reserve_.replenish(); }
+
 }  // namespace nexus::core::platform

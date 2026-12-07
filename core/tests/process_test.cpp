@@ -2,6 +2,7 @@
 // status, the group kill reaching a grandchild, no zombie after a drop, exactly the descriptors named, the lock across
 // processes and never inherited, and every refusal. Real processes and a little real time (waiting for a killed
 // grandchild to be gone), so not a unit test.
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -15,7 +16,10 @@
 
 #if !defined(_WIN32)
 #include <signal.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 using namespace nexus::core::platform;
@@ -138,6 +142,38 @@ void kill_group() {
     CHECK_OK(g.process.wait(status));
     CHECK(status.signaled);
     CHECK(gone(grandchild));
+
+    // A child that already exited into a zombie before kill_group (without polling/waiting first): on macOS/XNU,
+    // kill(-pgid, SIGKILL) returns EPERM when only a zombie remains in the group; kill_group and wait must succeed.
+    Child z;
+    CHECK_OK(start({"exit", "7"}, z));
+    CHECK(read_all(z.output).empty());
+#if defined(_WIN32)
+    HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(z.process.pid()));
+    CHECK(proc != nullptr);
+    CHECK(WaitForSingleObject(proc, 5000) == WAIT_OBJECT_0);
+    CloseHandle(proc);
+#else
+    for (int i = 0; i < 1000; ++i) {
+        siginfo_t si = {};
+        if (::waitid(P_PID, static_cast<id_t>(z.process.pid()), &si, WEXITED | WNOHANG | WNOWAIT) == 0 &&
+            si.si_pid == static_cast<pid_t>(z.process.pid())) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+#endif
+    CHECK_OK(z.process.kill_group());
+    CHECK_OK(z.process.wait(status));
+    CHECK(!status.signaled && status.code == 7);
+
+    // Rapid exit vs kill_group race (exercises mid-exit P_LEXIT EPERM on XNU as well as SZOMB).
+    for (int i = 0; i < 100; ++i) {
+        Child r;
+        CHECK_OK(start({"exit", "0"}, r));
+        CHECK_OK(r.process.kill_group());
+        CHECK_OK(r.process.wait(status));
+    }
 }
 
 // A child that left its group (setpgid into its parent's) is still killed by kill_group, and a drop of it ends (it once waited forever:
@@ -218,6 +254,18 @@ void environment_and_directory() {
     there.directory = fs::absolute("work/elsewhere").string();
     CHECK_OK(start({"cwd"}, f, there));
     CHECK(fs::equivalent(read_all(f.output), "work/elsewhere"));
+
+    std::string env_val;
+    CHECK(environment_value("CORE_TEST_INHERITED", env_val) && env_val == "from the parent");
+    CHECK(!environment_value("CORE_TEST_NO_SUCH_VAR_XYZ", env_val) && env_val.empty());
+    CHECK(!environment_value("BAD=KEY", env_val));
+    const std::vector<std::string> entries = environment_entries();
+    CHECK(std::find(entries.begin(), entries.end(), "CORE_TEST_INHERITED=from the parent") != entries.end());
+#if defined(_WIN32)
+    CHECK(process_group_id() == 0);
+#else
+    CHECK(process_group_id() > 0);
+#endif
 }
 
 #if !defined(_WIN32)
@@ -356,6 +404,51 @@ void refusals() {
     CHECK_REFUSED(p.kill_group(), Code::closed);
 }
 
+#if !defined(_WIN32)
+volatile std::sig_atomic_t g_usr1_hits = 0;
+void on_usr1(int) { ++g_usr1_hits; }
+
+void read_file_eintr_retry() {
+    Handle r_sock, w_sock;
+    CHECK_OK(local_pair(r_sock, w_sock));
+    struct sigaction sa{}, old_sa{};
+    sa.sa_handler = on_usr1;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;  // Ensure SA_RESTART is clear so recv/recvmsg returns EINTR
+    CHECK(::sigaction(SIGUSR1, &sa, &old_sa) == 0);
+    g_usr1_hits = 0;
+    pid_t pid = ::fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        r_sock.reset();
+        struct timespec ts{0, 3000000};
+        ::nanosleep(&ts, nullptr);
+        ::kill(::getppid(), SIGUSR1);
+        ::nanosleep(&ts, nullptr);
+        const char msg[] = "eintr-ok";
+        (void)write_all(w_sock, msg, sizeof(msg) - 1);
+        w_sock.reset();
+        ::_exit(0);
+    }
+    w_sock.reset();
+    char buf[32] = {};
+    std::string out;
+    Status rs;
+    for (;;) {
+        std::size_t got = 0;
+        rs = read_some(r_sock, buf, sizeof buf, got);
+        if (!rs.ok() || got == 0) break;
+        out.append(buf, got);
+    }
+    int raw = 0;
+    while (::waitpid(pid, &raw, 0) < 0 && errno == EINTR) {}
+    ::sigaction(SIGUSR1, &old_sa, nullptr);
+    CHECK_OK(rs);
+    CHECK(g_usr1_hits >= 1);
+    CHECK(out == "eintr-ok");
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -380,6 +473,8 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
     phase("exact_descriptors");
     exact_descriptors();
+    phase("read_file_eintr_retry");
+    read_file_eintr_retry();
 #endif
     phase("lock_across_processes");
     lock_across_processes();

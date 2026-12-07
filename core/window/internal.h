@@ -1,0 +1,59 @@
+// Internal backend contract for nexus core layer 8 (core/window/).
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include "window/window.h"
+
+namespace nexus::core::window {
+
+struct SurfaceBacking {
+    virtual ~SurfaceBacking() = default;
+};
+
+struct BackendHost {
+    virtual ~BackendHost() = default;
+    virtual BackendKind kind() const noexcept = 0;
+    virtual bool has_native_display() const noexcept = 0;
+    virtual Status open(const WindowOptions& opts, WindowGeometry& in_out_geom) = 0;
+    virtual void close() = 0;
+    virtual Status upload_surface(std::unique_ptr<SurfaceBacking>& backing, const SurfaceDesc& desc,
+                                  const std::uint8_t* rgba_pixels, platform::Handle native_handle) = 0;
+    virtual Status present_surface(const SurfaceBacking* backing, const SurfaceDesc& desc,
+                                   const WindowGeometry& geom, bool stretch) = 0;
+    virtual void clear_surface() noexcept = 0;
+    virtual Status poll_events(WindowEvent* out, std::size_t cap, std::size_t& out_count, WindowGeometry& in_out_geom) = 0;
+    virtual Status readback(const SurfaceBacking* backing, const SurfaceDesc& desc,
+                            std::uint32_t& out_w, std::uint32_t& out_h, std::vector<std::uint8_t>& out_rgba) = 0;
+};
+
+std::unique_ptr<BackendHost> make_backend_host();
+std::unique_ptr<BackendHost> make_headless_backend_host();
+
+inline void swizzle_rgba_bgra(const std::uint8_t* src, std::uint32_t src_stride,
+                              std::uint8_t* dst, std::uint32_t dst_stride, std::uint32_t w, std::uint32_t h) noexcept {
+    for (std::uint32_t y = 0; y < h; ++y) {
+        const std::uint8_t* s = src + static_cast<std::size_t>(y) * src_stride;
+        std::uint8_t* d = dst + static_cast<std::size_t>(y) * dst_stride;
+        for (std::uint32_t x = 0; x < w; ++x) {
+            d[x * 4u + 0u] = s[x * 4u + 2u]; d[x * 4u + 1u] = s[x * 4u + 1u];
+            d[x * 4u + 2u] = s[x * 4u + 0u]; d[x * 4u + 3u] = s[x * 4u + 3u];
+        }
+    }
+}
+
+inline void copy_rows_rgba(const std::uint8_t* src, std::uint32_t src_stride,
+                           std::uint8_t* dst, std::uint32_t dst_stride, std::uint32_t w, std::uint32_t h) noexcept {
+    const std::size_t row_bytes = static_cast<std::size_t>(w) * 4u;
+    for (std::uint32_t y = 0; y < h; ++y) {
+        const std::uint8_t* s = src + static_cast<std::size_t>(y) * src_stride;
+        std::uint8_t* d = dst + static_cast<std::size_t>(y) * dst_stride;
+        for (std::size_t b = 0; b < row_bytes; ++b) d[b] = s[b];
+    }
+}
+
+}  // namespace nexus::core::window
