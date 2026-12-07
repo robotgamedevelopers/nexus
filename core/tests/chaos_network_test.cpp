@@ -35,6 +35,20 @@ void phase(const char* name) {
     std::fflush(stdout);
 }
 
+void poll_nap(int& idle_spins, int us) {
+#if defined(_WIN32)
+    (void)us;
+    if (++idle_spins < 512) {
+        std::this_thread::yield();
+    } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+#else
+    (void)idle_spins;
+    std::this_thread::sleep_for(std::chrono::microseconds(us));
+#endif
+}
+
 #if !defined(_WIN32)
 int count_open_fds() {
     int n = 0;
@@ -343,6 +357,7 @@ private:
         std::deque<std::vector<std::uint8_t>> history_c2s, history_s2c;
         auto last_flush = std::chrono::steady_clock::now();
         std::uint64_t pkt_counter = 0;
+        int proxy_idle = 0;
 
         while (!stop_.load(std::memory_order_relaxed)) {
             bool did_work = false;
@@ -445,7 +460,7 @@ private:
                 flush_queue(ooo_q, rng);
                 last_flush = now;
             }
-            if (!did_work) std::this_thread::sleep_for(std::chrono::microseconds(200));
+            if (!did_work) poll_nap(proxy_idle, 200); else proxy_idle = 0;
         }
     }
 
@@ -553,6 +568,7 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
         std::vector<std::uint8_t> io_buf(16384);
         bool all_done = false;
         bool prev_outage = false;
+        int srv_idle = 0;
 
         while (!stop_all.load(std::memory_order_relaxed) && std::chrono::steady_clock::now() < hard_deadline) {
             const std::uint64_t s_tx0 = server.tx_seq(), s_rx0 = server.rx_highest_seq();
@@ -626,9 +642,10 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
                 }
                 if (all_done && server.tx_state_num() <= server.peer_acked_state()) break;
                 if (!progressed && !s_net_io && server.in_outage()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                else if (!progressed && !s_net_io) std::this_thread::sleep_for(std::chrono::microseconds(100));
+                else if (!progressed && !s_net_io) poll_nap(srv_idle, 100);
+                else srv_idle = 0;
             } else {
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                poll_nap(srv_idle, 200);
             }
         }
 
@@ -661,6 +678,7 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
         auto blackout_end = std::chrono::steady_clock::time_point{};
         std::uint64_t tx_at_rebind = 0;
         bool port_sent_tx = false;
+        int cli_idle = 0;
 
         while (std::chrono::steady_clock::now() < hard_deadline) {
             const auto now_tp = std::chrono::steady_clock::now();
@@ -777,7 +795,8 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
             }
             if (all_done && client.tx_state_num() <= client.peer_acked_state()) break;
             if (!progressed && !c_net_io && proxy.stats.blackout.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            else if (!progressed && !c_net_io) std::this_thread::sleep_for(std::chrono::microseconds(100));
+            else if (!progressed && !c_net_io) poll_nap(cli_idle, 100);
+            else cli_idle = 0;
         }
 
         // Pump briefly so peer receives final ACKs cleanly
