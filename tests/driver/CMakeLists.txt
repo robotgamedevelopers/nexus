@@ -183,7 +183,8 @@ foreach(witness KeyLost:liveness:StopHonoured ToolSurvives:invariant:StopEndsToo
                 StopDropsQueue:action:StopKeepsQueue HeldToEnd:invariant:NotHeldAtBoundary
                 LosesOnStop:invariant:DeliveredOnce EndsUnanswered:invariant:DeliveredOnce
                 InterruptKills:invariant:KeepsAgents
-                HeldBehindAgents:invariant:NotHeldBehindAgents)
+                HeldBehindAgents:invariant:NotHeldBehindAgents
+                PreemptsFlight:invariant:AtMostOneInFlight)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 expect)
@@ -205,7 +206,7 @@ tlc_test(tlc_turn_stop_trace_faulty_ends-unanswered_rejected TurnStopTrace TurnS
          PYSCRIPT turn_walk.py DATA TurnStopTraceData SEED 1 STEPS 600 FAULTY ends-unanswered)
 # held-behind-agents walks Antigravity: the driver before 2026-12-02, which held a message once the turn's own
 # prompt was answered though one written into the turn still ran.
-foreach(fault interrupt-kills tool-survives held-behind-agents)
+foreach(fault interrupt-kills tool-survives held-behind-agents preempts-flight)
     tlc_test(tlc_turn_stop_trace_faulty_${fault}_rejected TurnStopTrace TurnStopTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT turn_walk.py DATA TurnStopTraceData SEED 1 STEPS 600
              FAULTY ${fault})

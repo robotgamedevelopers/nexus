@@ -928,7 +928,7 @@ def keep_room(room, sid):
 
 
 @asynccontextmanager
-async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, session_open=None, preempt=None, write_dirs=(), read_dirs=(), mcp=None):
+async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, session_open=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), mcp=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
     of its own harness data (antigravity_grants). `instructions`: the AI's standing instructions, for the room's
     sub-agent definition (antigravity_account.write_project_agents). `banner`: when a result carries the wall's line
@@ -981,6 +981,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
             reply = {"jsonrpc": "2.0", "id": msg["id"]}
             try:
                 method, params = msg.get("method"), msg.get("params", {})
+                if method == "tools/call" and on_tool_call is not None:
+                    on_tool_call()
                 if method == "initialize":
                     result = {"protocolVersion": params["protocolVersion"], "capabilities": {"tools": {}},
                               "serverInfo": {"name": "nexus_project", "version": "1"}}

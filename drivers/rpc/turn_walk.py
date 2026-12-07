@@ -59,7 +59,7 @@ from wake_walk import App, Clock, Provider
 AGENTS = [f"a{i}" for i in range(1, 201)]
 MAX_QUEUE = 200     # TurnStop.tla MaxQueue: the queue's bound and the messages written into turns, in all
 TOOL_PID = 990001   # the tool command's process, in a group of its own: a row of the walk's process table only
-FAULTS = ("ends-unanswered", "interrupt-kills", "tool-survives", "held-behind-agents")
+FAULTS = ("ends-unanswered", "interrupt-kills", "tool-survives", "held-behind-agents", "preempts-flight")
 
 
 class SteeredApp(App):
@@ -85,7 +85,7 @@ class SteeredApp(App):
 
 class QueuedApp(Harness):
     """Antigravity's ACP server: each session/prompt held open until the walk answers it, the turn's own (`ahead`) and
-    each the driver writes into the turn, which agy runs in the order written."""
+    each the driver writes into the turn once the active prompt parks on sub-agents (`park`)."""
 
     def __init__(self, rng):
         super().__init__("antigravity", rng)
@@ -99,6 +99,10 @@ class QueuedApp(Harness):
         if msg.get("method") == "session/prompt":
             self.ahead = True
         super().request(msg)
+
+    def park(self):
+        self.event("session/update", sessionId="provider-session",
+                   update={"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Reply"}})
 
     def running(self):
         """The steer the harness runs: the oldest unanswered, once the turn's own prompt is answered."""
@@ -199,11 +203,13 @@ class Walk:
 
     def record(self, op, a=""):
         inbox, flight, refused, running = self.msgs()
+        generating = bool(self.queues and self.running and not self.dead and self.turn is not None
+                          and self.turn.prompt_generating)
         self.records.append({
             "op": op, "a": a, "turn": self.s_turn, "asked": self.asked, "driver": self.d(),
             "harness": self.harness(), "tool": "running" if self.tool else "none", "queue": self.queue,
             "agents": "running" if self.turn is not None and self.turn.children > 0 else "none",
-            "inbox": inbox, "flight": flight, "refused": refused, "running": running})
+            "inbox": inbox, "flight": flight, "refused": refused, "running": running, "generating": generating})
 
     def flush(self):
         """Records the step under way as the state stands: called before a step of the driver's own that it led to."""
@@ -263,6 +269,8 @@ class Walk:
 
         def init(turn, *a, **k):
             real_init(turn, *a, **k)
+            if walk.faulty == "preempts-flight":
+                turn._queues_unbounded = True
             walk.turn = turn
 
         async def run(turn):
@@ -275,6 +283,12 @@ class Walk:
             if walk.faulty == "ends-unanswered":
                 turn.target = None
                 return
+            if walk.faulty == "held-behind-agents":
+                real_running = turn.running
+                def cut_target():
+                    real_running()
+                    turn.target = None
+                turn.running = cut_target
             await real_end(turn, rpc, handle)
 
         async def reap(proc, rpc, **k):
@@ -304,8 +318,7 @@ class Walk:
         async def to_thread(f, *a, **k):
             return f(*a, **k)
 
-        if walk.faulty == "held-behind-agents":
-            driver.QUEUES = set()   # the driver before 2026-12-02: nothing written into the turn once its prompt ends
+        driver.ANTIGRAVITY_IDLE_SETTLE = 0
         driver.Turn.__init__, driver.Turn.run, driver.Turn.steered_end = init, run, steered_end
         driver.Turn.reaped, driver.Turn.steer_answer = reaped, steer_answer
         driver.reap, driver.end_tree = reap, end_tree
@@ -342,7 +355,8 @@ class Walk:
         if self.queue < MAX_QUEUE:
             c += [(("queue", ""), 1)]
         if d == "working":
-            c += [(("tool", ""), 2)] if not self.tool else []
+            can_tool = not self.tool and (not self.queues or (self.turn is not None and self.turn.prompt_generating))
+            c += [(("tool", ""), 2)] if can_tool else []
             c += [(("complete", ""), 3)] if not self.tool else []
             fresh = [a for a in AGENTS if a not in self.spawned]
             c += [(("spawn", fresh[0]), 1)] if fresh and self.turn.children == 0 and not self.queues else []
@@ -355,8 +369,13 @@ class Walk:
         if self.s_turn == "running" and self.written < MAX_QUEUE:
             c += [(("steer", ""), 4)]
         if self.queues and self.app is not None and self.app.alive and d in ("working", "ending"):
-            # The steer agy runs is answered (once its sub-agents end); one behind it may be refused.
+            # The open prompt may finish its foreground step and park on sub-agents; the steer agy runs may be
+            # answered (once its sub-agents end); one behind it may be refused.
             running = self.app.running()
+            _, flight_n, _, _ = self.msgs()
+            if (not self.tool and self.turn is not None and self.turn.prompt_generating and flight_n == 0
+                    and (d == "working" or running is not None)):
+                c += [(("park", ""), 4)]
             c += [(("answer", str(running)), 3)] if running is not None and d == "ending" else []
             c += [(("refuse", str(ident)), 1) for ident in self.app.steers if ident != running]
         elif self.app is not None and self.app.alive and d in ("working", "ending"):
@@ -387,6 +406,8 @@ class Walk:
             self.tool = True
         elif op == "tool-ends":
             self.tool = False
+        elif op == "park":
+            self.app.park()
         elif op == "complete":
             if self.queues:
                 self.app.complete()
@@ -442,7 +463,7 @@ def tla(value):
 
 
 FIELDS = ("op", "turn", "asked", "driver", "harness", "tool", "queue", "agents", "inbox", "flight", "refused",
-          "running")
+          "running", "generating")
 
 
 def write(records, out, queues=False):
@@ -468,7 +489,7 @@ def main():
             faulty = arg.removeprefix("--faulty-")
         else:
             raise SystemExit(f"turn_walk.py: unknown argument {arg}")
-    if seed > 100 or faulty == "held-behind-agents":
+    if seed > 100 or faulty in ("held-behind-agents", "preempts-flight"):
         harness = "antigravity"     # how tests/driver/CMakeLists.txt asks for it: tlc.cmake passes a seed and a fault
     # Concurrent walks each play a separate server and account; their model-discovery locks are separate too.
     with (tempfile.TemporaryDirectory(dir=Path(out).resolve().parent) as room,

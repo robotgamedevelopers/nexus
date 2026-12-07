@@ -96,6 +96,9 @@ STEERS = {"antigravity", "codex", "grok", "muse"}
 # (fixtures/antigravity-1.5.16-subagent-prompt-during.json). Its turn runs on while any prompt is unanswered
 # (Turn.steered_end, Turn.running).
 QUEUES = {"antigravity"}
+# How long after the parent's last streamed reply chunk (with no open parent tool call) before an unanswered
+# Antigravity session/prompt is known to be parked waiting on background sub-agents rather than mid-generation.
+ANTIGRAVITY_IDLE_SETTLE = float(os.environ.get("NEXUS_AGY_IDLE_SETTLE", "0.25"))
 # The JSON-RPC id prefix of the steer commands the driver sends, by the message's id; their answers are routed to
 # the turn (Rpc.read, Turn.steer_answer), never to a call.
 STEER = "nexus-steer-"
@@ -324,7 +327,15 @@ class Rpc:
                         self.steered(ident, True)  # a refused goal was answered; never replay it as a new prompt
                         await push()
                     else:
-                        self.steered(ident, "error" not in msg)
+                        err_obj = msg.get("error")
+                        silent_ok = (
+                            isinstance(err_obj, dict)
+                            and "model output must contain either output text or tool calls"
+                            in str(err_obj.get("message", "")).lower()
+                            and getattr(self, "silent_steer_ok", None) is not None
+                            and self.silent_steer_ok(ident)
+                        )
+                        self.steered(ident, "error" not in msg or silent_ok)
                 if answered and answered():
                     return {}
                 continue
@@ -398,6 +409,7 @@ class Rpc:
                     failure.detail = json.dumps(err.get("data"))[:2000] if err.get("data") is not None else ""
                     failure.method = method
                     failure.rpc_code = err.get("code")
+                    failure.rpc_error = err if isinstance(err, dict) else None
                     raise failure
                 return msg["result"]
 
@@ -458,6 +470,10 @@ class Turn:
         self.flight = set()     # ids of the steers written to the harness, not yet answered
         self.sent = []          # those ids in the order written: a harness that queues prompts runs them in it
         self.ahead = True       # the turn's own prompt is unanswered (QUEUES: the harness runs it, not a steer)
+        self.prompt_generating = False  # QUEUES: an open session/prompt is actively running a foreground model/tool step
+        self.parent_tools = set()       # QUEUES: parent toolCallIds (no ':') currently pending or in_progress
+        self.saw_prompt_reply = False   # QUEUES: parent streamed agent_message_chunk since step began
+        self._idle_timer = None         # QUEUES: settle timer marking an unanswered prompt parked on sub-agents
         self.refused = set()    # ids the harness refused: never written again, kept for the next turn
         # The harness's process, its RPC and the resources it holds (its tool socket among them), kept after a turn
         # while sub-agents it runs outlive it (docs/driver-protocol.md, "Waking the AI"); the next turn runs on it.
@@ -469,6 +485,9 @@ class Turn:
         self.goal_steers = set()
         self.codex_goal = None        # CodexGoal while a Codex host is attached
         self.wake = False       # this turn opened for the driver's own wake
+        self.peer = False       # this turn opened for peer/bus mail
+        self.tools_used = False
+        self.had_person_steer = False
         self.adopt = None       # the id of a turn the harness began itself, for this Nexus turn to take
         self.results = {}       # sub-agents' results the AI has not had, for the next turn (backends.codex_gather)
         self.paths = {}         # each Codex sub-agent's path, by its thread (backends.codex_gather)
@@ -503,10 +522,13 @@ class Turn:
                 args.meter = meter
         return meter
 
-    def renew(self, prompt, number, wake):
+    def renew(self, prompt, number, wake, peer=False):
         """The next nexus turn on the host this one kept, at the model and effort the server last set: the harness's
         prompt selects either one that changed (backends.PROMPTS)."""
         self.prompt, self.number, self.wake = prompt, number, wake
+        self.peer = peer
+        self.tools_used = False
+        self.had_person_steer = False
         self.goal_prompt = False
         self.goal_steers.clear()
         self.model = self.args.model or self.model
@@ -520,9 +542,13 @@ class Turn:
         for ev in list(getattr(self, "preempt_events", ())):
             ev.set()
         if hasattr(self, "preempt_events"): self.preempt_events.clear()
+        self._cancel_idle_timer()
         self.target = None
         self.flight, self.refused = set(), set()
         self.sent, self.ahead = [], True
+        self.prompt_generating = False
+        self.parent_tools = set()
+        self.saw_prompt_reply = False
 
     async def idle(self):
         """Between turns, with the host kept: reads it (backends.IDLE) until its harness has work for the AI, and
@@ -575,6 +601,7 @@ class Turn:
     async def release(self, stopped=False, why=ENDED_STOPPED):
         """Ends the kept host and everything it runs, its sub-agents among them (models/TurnStop.tla StopEndsTools);
         `why` is what ended it (host_ended)."""
+        self._cancel_idle_timer()
         if self.host is None:
             return
         proc, rpc = self.host
@@ -610,7 +637,13 @@ class Turn:
         if person:
             if not hasattr(self, "person_steers"): self.person_steers = set()
             self.person_steers.add(ident)
+            self.had_person_steer = True
         self.queue_report()
+
+    def silent_steer_ok(self, ident):
+        return self.harness == "antigravity" and (
+            bool(getattr(self, "tools_used", False)) or ident not in getattr(self, "person_steers", ())
+        )
 
     def preempt_person_steer(self):
         for ev in list(getattr(self, "preempt_events", ())):
@@ -625,18 +658,101 @@ class Turn:
     def preempt_handle(self):
         return _PreemptHandle(self)
 
+    def _handoff_pending(self):
+        return self.harness in QUEUES and not getattr(self, "_queues_unbounded", False) and (
+            len(getattr(self, "flight", ())) > (0 if getattr(self, "ahead", True) else 1)
+        )
+
+    def _queues_blocked(self):
+        if self.harness not in QUEUES or getattr(self, "_queues_unbounded", False):
+            return False
+        return bool(getattr(self, "prompt_generating", False)) or self._handoff_pending()
+
+    def _cancel_idle_timer(self):
+        timer = getattr(self, "_idle_timer", None)
+        if timer is not None:
+            timer.cancel()
+            self._idle_timer = None
+
+    def _arm_idle_timer(self):
+        self._cancel_idle_timer()
+        if (self.harness not in QUEUES or self.settled or self._handoff_pending()
+                or getattr(self, "parent_tools", ()) or not getattr(self, "saw_prompt_reply", False)):
+            return
+        loop = asyncio.get_running_loop()
+        self._idle_timer = loop.call_later(ANTIGRAVITY_IDLE_SETTLE, self._on_prompt_parked)
+
+    def _on_prompt_parked(self):
+        self._idle_timer = None
+        if (self.harness not in QUEUES or self.settled or self._handoff_pending()
+                or getattr(self, "parent_tools", ()) or not getattr(self, "saw_prompt_reply", False)):
+            return
+        self.prompt_generating = False
+        if self.target is not None and any(
+                i not in self.flight and i not in self.refused for i, _ in self.steers):
+            asyncio.create_task(self.push_steers())
+
+    def prompt_began(self):
+        if self.harness not in QUEUES:
+            return
+        self._cancel_idle_timer()
+        self.prompt_generating = True
+        if not hasattr(self, "parent_tools"):
+            self.parent_tools = set()
+        self.parent_tools.clear()
+        self.saw_prompt_reply = False
+
+    def acp_tool_update(self, tool_id, status):
+        if self.harness not in QUEUES or self._handoff_pending():
+            return
+        if not isinstance(tool_id, str) or ":" in tool_id:
+            return  # background sub-agent tool call (<subagent_uuid>:<call_uuid>)
+        self._cancel_idle_timer()
+        self.prompt_generating = True
+        self.saw_prompt_reply = False
+        if not hasattr(self, "parent_tools"):
+            self.parent_tools = set()
+        if status in ("completed", "failed", "cancelled", "rejected"):
+            self.parent_tools.discard(tool_id)
+        else:
+            self.parent_tools.add(tool_id)
+
+    def acp_thinking(self):
+        if self.harness not in QUEUES or self._handoff_pending():
+            return
+        self._cancel_idle_timer()
+        self.prompt_generating = True
+        self.saw_prompt_reply = False
+
+    def acp_usage_pulse(self):
+        if self.harness not in QUEUES or self._handoff_pending():
+            return
+        self.prompt_generating = True
+        if getattr(self, "saw_prompt_reply", False) and not getattr(self, "parent_tools", ()):
+            self._arm_idle_timer()
+
+    def acp_reply_chunk(self):
+        if self.harness not in QUEUES or self._handoff_pending():
+            return
+        self.prompt_generating = True
+        if not getattr(self, "parent_tools", ()):
+            self.saw_prompt_reply = True
+            self._arm_idle_timer()
+
     async def steering(self, rpc, method, params):
         """The harness's turn runs and takes a message by `method`, its params `params(text)`: every one waiting goes to
         it now, and each the server writes later as it comes (push_steers). models/TurnStop.tla Steer; bound by
         drivers/rpc/turn_walk.py (TurnStopTrace.tla)."""
         self.target = (rpc, method, params)
         rpc.steered = self.steer_answer
+        rpc.silent_steer_ok = self.silent_steer_ok
         await self.push_steers()
 
     async def push_steers(self):
         """Writes each message not yet written to the harness, into the running turn; the harness's answer says whether
-        it took it in (steer_answer)."""
-        if self.target is None or self.settled:
+        it took it in (steer_answer). On Antigravity (QUEUES), concurrent session/prompt calls abort an in-flight prompt
+        and run out of order, so steers are serialized strictly FIFO once the open prompt parks on sub-agents."""
+        if self.target is None or self.settled or self._queues_blocked():
             return
         rpc, method, params = self.target
         if self.codex_goal is not None and self.codex_goal.steer is not None:
@@ -651,6 +767,10 @@ class Turn:
                     self.codex_goal.steer = (ident, goal_method, self.codex_goal.revision, self.push_steers)
                     await rpc.write({"id": f"{STEER}{ident}", "method": goal_method, "params": body})
                     return  # ordered mutations: wait for its acknowledgement before sending another
+                if self.harness in QUEUES and not getattr(self, "_queues_unbounded", False):
+                    self.prompt_began()
+                    await rpc.write({"id": f"{STEER}{ident}", "method": method, "params": params(text)})
+                    return  # one session/prompt at a time on QUEUES: never cancel an in-flight prompt
                 await rpc.write({"id": f"{STEER}{ident}", "method": method, "params": params(text)})
 
     def steer_answer(self, ident, ok):
@@ -662,8 +782,21 @@ class Turn:
         self.flight.discard(ident)
         if ok:
             self.taken(ident)
-        elif any(i == ident for i, _ in self.steers):
-            self.refused.add(ident)
+            if self.harness in QUEUES and not getattr(self, "_queues_unbounded", False):
+                if self.flight:
+                    self.prompt_began()
+                else:
+                    self._cancel_idle_timer()
+                    self.prompt_generating = False
+        else:
+            if any(i == ident for i, _ in self.steers):
+                self.refused.add(ident)
+            if self.harness in QUEUES and not getattr(self, "_queues_unbounded", False) and not self._handoff_pending():
+                self._cancel_idle_timer()
+                self.prompt_generating = False
+                if self.target is not None and any(
+                        i not in self.flight and i not in self.refused for i, _ in self.steers):
+                    asyncio.create_task(self.push_steers())
         self.running()
 
     def taken(self, ident):
@@ -695,22 +828,38 @@ class Turn:
 
         Nothing more is written into it, but on a harness that queues prompts (QUEUES): there a steer is a prompt of
         its own, the harness's turn runs on while any is unanswered, and agy keeps one open for as long as its
-        sub-agents run, so a message the server writes meanwhile goes to the harness as it comes, as the one before it
-        did; held for the next turn, it waited until every sub-agent ended (Emma, 2026-12-02: 59 and 22 minutes).
-        models/TurnStop.tla Queues: Steer (PromptOpen), Complete, Answer; NotHeldBehindAgents."""
+        sub-agents run, so each waiting message goes to the harness strictly FIFO once the open prompt parks on
+        sub-agents; held for the next turn, it waited until every sub-agent ended (Emma, 2026-12-02: 59 and 22 minutes).
+        models/TurnStop.tla Queues: Steer, Park, Complete, Answer; NotHeldBehindAgents, AtMostOneInFlight."""
         self.ahead = False
         if self.harness in QUEUES:
+            if not getattr(self, "_queues_unbounded", False):
+                if self.flight:
+                    self.prompt_began()
+                else:
+                    self._cancel_idle_timer()
+                    self.prompt_generating = False
             self.running()
         else:
             self.target = None
-        while self.flight:
-            msg = await rpc.read(answered=lambda: not self.flight)
-            if "method" not in msg:
-                continue
-            if handle:
-                handle(msg["method"], msg.get("params") or {})
-            else:
-                rpc.events.append((msg["method"], msg.get("params") or {}))
+        while True:
+            while self.flight:
+                msg = await rpc.read(answered=lambda: not self.flight)
+                if "method" not in msg:
+                    continue
+                if handle:
+                    handle(msg["method"], msg.get("params") or {})
+                else:
+                    rpc.events.append((msg["method"], msg.get("params") or {}))
+            if (self.harness in QUEUES and not getattr(self, "_queues_unbounded", False) and self.children > 0
+                    and any(i not in self.flight and i not in self.refused for i, _ in self.steers)):
+                self.prompt_generating = False
+                await self.push_steers()
+                if self.flight:
+                    self.running()
+                    continue
+            break
+        self._cancel_idle_timer()
         self.target = None
 
     async def send_mail(self, args):
@@ -737,6 +886,7 @@ class Turn:
         return await self.mail_request("bus-query", query, result, wait)
 
     async def health(self):
+        self.tools_used = True
         """nexus_health: one short answer an AI reads before long work: are its tools up, does the bus answer,
         how many of its sub-agent slots are in use, and the session status meter (project_tools.HEALTH)."""
         from .health import health_text
@@ -828,6 +978,7 @@ class Turn:
         return await self.mail_request("session-open", fields, result, wait=35)
 
     async def mail_request(self, kind, args, result, wait=30):
+        self.tools_used = True
         nonce = uuid.uuid4().hex
         msg = {"turn": self.number, "nonce": nonce, **args}
         if len(json.dumps({"kind": kind, **msg}, ensure_ascii=False).encode()) >= LIMIT:
@@ -1148,6 +1299,7 @@ class Turn:
                     vault_set=asker.set_vault if asker else None,
                     session_open=self.session_open_request if session_open else None,
                     preempt=self.preempt_handle(),
+                    on_tool_call=lambda: setattr(self, "tools_used", True),
                     write_dirs=getattr(self, "write_dir", []), read_dirs=getattr(self, "read_dir", []),
                     mcp=mcp_spec(None, dial_wall) if dial_wall else None))
                 self.room = room
@@ -1272,6 +1424,7 @@ class Turn:
                 turn=self.number,
             )
         finally:
+            self._cancel_idle_timer()
             self.current_meter().finalize_live_tokens()
             if asker:
                 # The turn's end, before its done: its open ask is cancelled (RpcAskSecret.tla Close).
@@ -1505,9 +1658,11 @@ async def serve(args, reader=None):
                     await asyncio.gather(watch, return_exceptions=True)
                     watch = None
                 if turn and turn.host:
-                    turn.renew(msg["prompt"], n, msg.get("wake") is True)
+                    turn.renew(msg["prompt"], n, msg.get("wake") is True, peer=msg.get("peer") is True)
                 else:
                     turn = Turn(args, msg["prompt"], n)
+                    turn.wake = msg.get("wake") is True
+                    turn.peer = msg.get("peer") is True
                 turn.goal_prompt = goal_command
                 active = asyncio.create_task(turn.run())
             elif kind == "stop":

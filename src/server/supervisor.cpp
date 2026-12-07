@@ -1802,6 +1802,14 @@ Output Supervisor::flushOpen(Millis now) {
 }
 
 void Supervisor::flush(bool cut) {
+    const auto isAsciiSpace = [](char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    };
+    if (!cut && !continuing_ && !gathered_.empty() &&
+            std::all_of(gathered_.begin(), gathered_.end(), isAsciiSpace)) {
+        gathered_.clear();
+        return;
+    }
     if (!gathered_.empty()) {
         effect(Effect::What::Reply, std::move(gathered_), state_.openTurn);
         out_.effects.back().continues = continuing_;

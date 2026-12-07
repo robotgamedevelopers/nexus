@@ -17,7 +17,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, TurnStopTraceData
 
-VARIABLES turn, asked, driver, harness, tool, queue, cut, inbox, flight, refused, running, agents, lost, written,
+VARIABLES turn, asked, driver, harness, tool, queue, cut, inbox, flight, refused, running, generating, agents, lost, written,
           delivered, requeued, discarded, missed, i
 
 T == INSTANCE TurnStop WITH MaxQueue <- TraceMaxQueue, Fault <- "none", Queues <- TraceQueues
@@ -31,6 +31,7 @@ Step(r) ==
       [] r.op = "tool-ends"  -> T!ToolEnds
       [] r.op = "spawn"      -> T!Spawn
       [] r.op = "agent-ends" -> T!AgentEnds
+      [] r.op = "park"       -> T!Park
       [] r.op = "steer"      -> T!Steer
       [] r.op = "accept"     -> T!Accept
       [] r.op = "answer"     -> T!Answer
@@ -48,9 +49,9 @@ TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ turn = r.turn /\ asked = r.asked /\ driver = r.driver /\ harness = r.harness /\ tool = r.tool
              /\ queue = r.queue /\ agents = r.agents /\ inbox = r.inbox /\ flight = r.flight /\ refused = r.refused
-             /\ running = r.running
+             /\ running = r.running /\ generating = r.generating
 
-traceVars == <<turn, asked, driver, harness, tool, queue, cut, inbox, flight, refused, running, agents, lost, written,
+traceVars == <<turn, asked, driver, harness, tool, queue, cut, inbox, flight, refused, running, generating, agents, lost, written,
                delivered, requeued, discarded, missed, i>>
 
 TraceInit == T!Init /\ i = 1
@@ -71,5 +72,7 @@ NotHeldAtBoundary == T!NotHeldAtBoundary
 DeliveredOnce == T!DeliveredOnce
 KeepsAgents == T!KeepsAgents
 NotHeldBehindAgents == T!NotHeldBehindAgents
+AtMostOneInFlight == T!AtMostOneInFlight
 StopKeepsQueue == T!StopKeepsQueue
+PromptsSerialized == T!PromptsSerialized
 =============================================================================
