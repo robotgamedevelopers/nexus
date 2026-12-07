@@ -39,6 +39,11 @@ typedef void (*NexusA13HostInvokeFn)(
 
 typedef void (*NexusA13TestResetFn)(void* host_ctx);
 
+typedef void (*NexusA13BytesSinkFn)(
+    void* sink_ctx,
+    const uint8_t* ptr,
+    size_t len);
+
 typedef struct NexusA13HostCallbacks {
     void* host_ctx;
     NexusA13HostInvokeFn host_invoke;
@@ -64,6 +69,15 @@ typedef struct NexusA13CallResult {
     NexusA13OwnedStr error;
     NexusA13EvalStats stats;
 } NexusA13CallResult;
+
+typedef struct NexusA13UiEvalResult {
+    int32_t ok;
+    NexusA13OwnedStr error;
+    NexusA13OwnedStr err_module;
+    uint32_t err_line;
+    uint32_t err_col;
+    NexusA13EvalStats stats;
+} NexusA13UiEvalResult;
 
 void nexus_a13_resp_set(NexusA13RespBuf* resp, const char* ptr, size_t len, int32_t ok);
 void nexus_a13_string_free(char* ptr);
@@ -110,6 +124,16 @@ void nexus_a13_bundle_call_slice(
     NexusA13SliceResultFn out_cb);
 
 size_t nexus_a13_bundle_frozen_heap_bytes(const NexusA13Bundle* bundle);
+
+NexusA13UiEvalResult nexus_a13_bundle_eval_ui(
+    const NexusA13Bundle* bundle,
+    const char* module_name,
+    const char* fn_name,
+    const char* ctx_json,
+    NexusA13EvalLimits limits,
+    NexusA13HostCallbacks callbacks,
+    NexusA13BytesSinkFn bytes_sink,
+    void* sink_ctx);
 
 #ifdef __cplusplus
 }
