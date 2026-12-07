@@ -247,6 +247,7 @@
      ("rf-design" "Design the Nexus fleet management resource model for CI, workers, AI sessions and GPU jobs")
      ("rf-hardware" "Find fleet resources matching all requested tags and capacity requirements")
      ("rf-build" "Build and enforce fleet admission before porting Sprint")
+     ("rf-standalone" "Use fleet discovery and reservations directly with no active sprint")
      ("rf-port" "Port Sprint from the v3 design branches onto the working resource model")
      ("rf-cards" "Generate candidate cards mechanically and lint them before tier qualification")
      ("rf-measure" "Record per-card model fit, verified outcome, wall time, price and machine occupancy")
@@ -258,6 +259,7 @@
      ("rf-design" "done" "t-rf-design")
      ("rf-hardware" "done" "t-rf-hardware")
      ("rf-build" "done" "t-rf-build")
+     ("rf-standalone" "done" "t-rf-standalone")
      ("rf-port" "done" "t-rf-port")
      ("rf-cards" "done" "t-rf-cards")
      ("rf-measure" "done" "t-rf-measure")
@@ -270,6 +272,8 @@
    :note "Nexus fleet management exposes one inventory query to people, CI, workers and AIs. Return resources satisfying every requested tag and capacity constraint, with host identity and current availability. Support extensible named capabilities and numeric capacity comparisons. Each machine advertises GPU presence, GPU type, processor type (for example m5, m5-max or m3-ultra), and installed memory in bytes. A job may require any GPU or a specific type, a processor type, and a minimum amount of memory. First match those requirements, then check live reservations and available memory before admission. On unified-memory hosts, charge GPU and CPU allocations against their shared physical pool. Test that an incompatible idle host is skipped and a compatible busy host queues the job until capacity frees.")
   (:id "t-rf-build" :type :task :title "Build and enforce fleet admission before porting Sprint" :state :todo
    :note "Have each work type acquire and release real capacity through Nexus. When CI, a worker and an AI request the same last slot, admit only what fits, show who holds it and why the rest wait, and recover capacity after cancellation or restart. Test mixed workloads across the fleet and drain a reserved host on time.")
+  (:id "t-rf-standalone" :type :task :title "Exercise the fleet API outside Sprint" :state :todo
+   :note "With Sprint stopped and no sprint membership, an authorized person or AI queries for a matching GPU and enough free memory, reserves it for an ordinary job, inspects its status, and releases it. Verify that CI and workers observe the reservation and that the capacity becomes available again after release. Run this acceptance test before integrating Sprint.")
   (:id "t-rf-port" :type :task :title "Port Sprint from the v3 design branches onto the working resource model" :state :todo
    :note "Sprint submits requirements and consumes grants from the Nexus fleet API. Fleet management remains the single owner of discovery, reservations, queueing, admission, release and recovery. Run dispatch, inference, checking and CI through that same admission path. Demonstrate an end-to-end card, including queueing for its checker, under competing fleet load.")
   (:id "t-rf-cards" :type :task :title "Generate candidate cards mechanically and lint them before tier qualification" :state :todo
