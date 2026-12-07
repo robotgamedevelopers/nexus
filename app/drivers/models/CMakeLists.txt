@@ -39,6 +39,8 @@ app_drivers_tlc(app_drivers_tlc_unverified_cli AppDrivers witnesses/WAppDriversU
 app_drivers_tlc(app_drivers_tlc_lost_return AppDrivers witnesses/WAppDriversLostTurnReturn.cfg invariant PROPERTY NoLostTurnReturn)
 app_drivers_tlc(app_drivers_tlc_stale_instr AppDrivers witnesses/WAppDriversStaleInstructions.cfg invariant PROPERTY InstructionsCommittedOnly)
 app_drivers_tlc(app_drivers_tlc_cancel_preempt AppDrivers witnesses/WAppDriversCancelOnPreempt.cfg invariant PROPERTY NoCancelOnPersonPreempt)
+app_drivers_tlc(app_drivers_tlc_ignore_kill_child AppDrivers witnesses/WAppDriversIgnoreKillSubagent.cfg invariant PROPERTY KilledSubagentsCleared)
+app_drivers_tlc(app_drivers_tlc_concurrent_steer AppDrivers witnesses/WAppDriversConcurrentSteer.cfg invariant PROPERTY SteersSerializedFifo)
 
 foreach(seed 1 2 3)
     app_drivers_tlc(app_drivers_tlc_trace_${seed} AppDriversTrace AppDriversTrace.cfg pass
@@ -59,3 +61,7 @@ app_drivers_tlc(app_drivers_tlc_trace_faulty_instr AppDriversTrace AppDriversTra
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY staleinstructions)
 app_drivers_tlc(app_drivers_tlc_trace_faulty_preempt AppDriversTrace AppDriversTrace.cfg invariant PROPERTY NoCancelOnPersonPreempt NODEADLOCK
                 WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY cancelonpreempt)
+app_drivers_tlc(app_drivers_tlc_trace_faulty_kill_child AppDriversTrace AppDriversTrace.cfg invariant PROPERTY KilledSubagentsCleared NODEADLOCK
+                WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY ignorekillsubagent)
+app_drivers_tlc(app_drivers_tlc_trace_faulty_steer_fifo AppDriversTrace AppDriversTrace.cfg invariant PROPERTY SteersSerializedFifo NODEADLOCK
+                WALK app_drivers_walk DATA AppDriversTraceData SEED 1 STEPS 80 FAULTY concurrentsteer)

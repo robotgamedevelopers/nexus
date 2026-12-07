@@ -225,6 +225,8 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
         rt.snap.config = cfg;
         rt.adapter = std::make_unique<HarnessAdapter>(cfg.harness);
         rt.adapter->set_image_scope(CodexImageScope{cfg.project_dir, cfg.account_home, cfg.keep_out});
+        rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
+        rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
         Status ps = persist_session(rt.snap);
         if (!ps.is_ok()) return ps;
         if (!cfg.binary.empty()) {
@@ -241,6 +243,8 @@ Status DriverSessionManager::create_or_update_session(const SessionConfig& cfg) 
     }
     it->second.snap.config = cfg;
     it->second.adapter->set_image_scope(CodexImageScope{cfg.project_dir, cfg.account_home, cfg.keep_out});
+    it->second.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
+    it->second.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
     if (!cfg.binary.empty()) {
         updater_.use(std::string(harness_name(cfg.harness)), cfg.binary);
     }
@@ -390,10 +394,20 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     const std::uint64_t turn = rt.snap.next_turn++;
     rt.snap.open_turn = turn;
     rt.snap.open_turn_is_peer = is_peer;
+    rt.snap.open_turn_is_wake = is_wake;
+    rt.snap.growing_continuing = false;
+    rt.snap.pending_steers.clear();
+    rt.snap.in_flight_steers.clear();
+    rt.snap.delivered_steers.clear();
+    rt.snap.refused_steers.clear();
+    rt.snap.concurrent_steer_sent = false;
     rt.snap.mcp_wait_active = false;
     rt.snap.mcp_wait_nonce.clear();
     rt.snap.mcp_wait_tool.clear();
-    rt.adapter->set_turn_active(true);
+    const std::uint64_t p0_req_id = (rt.snap.config.harness == Harness::Mock) ? 0ULL : rt.next_req_id++;
+    rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
+    rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
+    rt.adapter->begin_turn_context(p0_req_id, full_prompt, is_wake, is_peer, now_ms);
     if (!is_wake && !prompt.empty()) {
         rt.snap.transcript.push_back(
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, turn, prompt});
@@ -407,7 +421,7 @@ Status DriverSessionManager::open_turn_internal(Runtime& rt, std::string prompt,
     if (rt.snap.config.harness == Harness::Mock) {
         line = proto::encode_server_message(proto::Send{turn, full_prompt, is_wake, false, is_peer});
     } else {
-        line = rt.adapter->encode_turn_start(rt.next_req_id++, turn, rt.snap.vendor_session_id,
+        line = rt.adapter->encode_turn_start(p0_req_id, turn, rt.snap.vendor_session_id,
                                              full_prompt, rt.snap.config.model, rt.snap.config.effort);
     }
     Status ws = rt.proc->write_line(line);
@@ -439,6 +453,7 @@ Status DriverSessionManager::begin_mcp_wait(const std::string& session_id, std::
     rt.snap.mcp_wait_active = true;
     rt.snap.mcp_wait_nonce = std::move(call_id);
     rt.snap.mcp_wait_tool = std::move(tool_name);
+    rt.adapter->set_tools_used(true);
     return persist_session(rt.snap);
 }
 
@@ -454,8 +469,48 @@ Status DriverSessionManager::finish_mcp_wait(const std::string& session_id, std:
     return persist_session(rt.snap);
 }
 
+void DriverSessionManager::sync_steer_tracking(Runtime& rt) {
+    rt.snap.in_flight_steers.assign(rt.adapter->in_flight_steers().begin(), rt.adapter->in_flight_steers().end());
+    rt.snap.delivered_steers = rt.adapter->delivered_steers();
+    rt.snap.refused_steers.assign(rt.adapter->refused_steers().begin(), rt.adapter->refused_steers().end());
+    rt.snap.concurrent_steer_sent = rt.adapter->concurrent_steer_sent();
+}
+
+Status DriverSessionManager::push_pending_steers(Runtime& rt, std::uint64_t now_ms) {
+    if (rt.snap.open_turn == 0 || !rt.proc) return Status::ok();
+    const bool mcp_busy = rt.snap.mcp_wait_active || rt.adapter->has_active_mcp_call();
+    if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers && mcp_busy) {
+        rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
+        sync_steer_tracking(rt);
+        return Status::ok();
+    }
+    while (!rt.snap.pending_steers.empty() && rt.adapter->can_dispatch_queued_steer(now_ms)) {
+        SessionSnapshot::PendingSteer ps = std::move(rt.snap.pending_steers.front());
+        rt.snap.pending_steers.pop_front();
+        rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
+        rt.adapter->on_steer_dispatched(ps.steer_id, ps.person);
+
+        std::string line;
+        if (rt.snap.config.harness == Harness::Mock) {
+            line = proto::encode_server_message(
+                proto::Steer{rt.snap.open_turn, ps.steer_id, ps.text, false, ps.person});
+        } else {
+            line = rt.adapter->encode_steer(rt.next_req_id++, rt.snap.open_turn, ps.steer_id,
+                                            rt.snap.vendor_session_id, ps.text);
+        }
+        Status ws = rt.proc->write_line(line);
+        if (!ws.is_ok()) return ws;
+        if (rt.adapter->queues_steers() && !faults_.unbounded_queue_steers) {
+            break; // Strictly one session/prompt steer at a time on Antigravity!
+        }
+    }
+    rt.adapter->set_has_pending_steers(!rt.snap.pending_steers.empty());
+    sync_steer_tracking(rt);
+    return Status::ok();
+}
+
 Status DriverSessionManager::steer_open_turn(const std::string& session_id, std::string text, bool person,
-                                             std::string* yield_notice_out) {
+                                             std::string* yield_notice_out, std::uint64_t now_ms) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
     Runtime& rt = it->second;
@@ -480,7 +535,7 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
-        rt.adapter->clear_mcp_calls();
+        rt.adapter->note_mcp_preempted();
         ++rt.snap.mcp_preempt_count;
         rt.snap.last_mcp_yield_notice = notice;
         if (yield_notice_out) *yield_notice_out = std::move(notice);
@@ -495,16 +550,11 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         }
     }
 
-    std::string line;
-    if (rt.snap.config.harness == Harness::Mock) {
-        line = proto::encode_server_message(
-            proto::Steer{rt.snap.open_turn, rt.next_steer_id++, text, false, person});
-    } else {
-        line = rt.adapter->encode_steer(rt.next_req_id++, rt.snap.open_turn, rt.next_steer_id++,
-                                        rt.snap.vendor_session_id, text);
-    }
-    Status ws = rt.proc->write_line(line);
-    if (!ws.is_ok()) return ws;
+    const std::uint64_t sid = rt.next_steer_id++;
+    rt.snap.pending_steers.push_back(SessionSnapshot::PendingSteer{sid, std::move(text), person});
+    rt.adapter->set_has_pending_steers(true);
+    Status ds = push_pending_steers(rt, now_ms);
+    if (!ds.is_ok()) return ds;
     return persist_session(rt.snap);
 }
 
@@ -559,11 +609,24 @@ void DriverSessionManager::update_meter_from_usage(Runtime& rt, const proto::Usa
     if (cost) m.cost_usd = cost;
 }
 
-void DriverSessionManager::seal_growing_internal(Runtime& rt) {
+void DriverSessionManager::seal_growing_internal(Runtime& rt, bool cut) {
+    const auto is_ascii_space = [](char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    };
+    if (!cut && !rt.snap.growing_continuing && !rt.snap.growing_text.empty() &&
+        std::all_of(rt.snap.growing_text.begin(), rt.snap.growing_text.end(), is_ascii_space)) {
+        rt.snap.growing_text.clear();
+        std::vector<proto::DriverMessage> unused;
+        (void)rt.adapter->seal_text_block(rt.snap.open_turn, unused);
+        return;
+    }
     if (!rt.snap.growing_text.empty()) {
         rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
             SessionSnapshot::TranscriptItem::Kind::AiText, rt.snap.open_turn, std::move(rt.snap.growing_text)});
         rt.snap.growing_text.clear();
+        rt.snap.growing_continuing = cut;
+    } else if (!cut) {
+        rt.snap.growing_continuing = false;
     }
     std::vector<proto::DriverMessage> unused;
     (void)rt.adapter->seal_text_block(rt.snap.open_turn, unused);
@@ -593,6 +656,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         return Status::ok();
     }
     if (const auto* bq = std::get_if<proto::BusQuery>(&msg)) {
+        rt.adapter->set_tools_used(true);
         if (rt.snap.open_turn != 0) {
             rt.snap.mcp_wait_active = true;
             rt.snap.mcp_wait_nonce = bq->nonce;
@@ -601,6 +665,7 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         return Status::ok();
     }
     if (const auto* bd = std::get_if<proto::BusSend>(&msg)) {
+        rt.adapter->set_tools_used(true);
         if (rt.snap.open_turn != 0) {
             rt.snap.mcp_wait_active = true;
             rt.snap.mcp_wait_nonce = bd->nonce;
@@ -683,10 +748,14 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         } else if (er->code == proto::ErrorCode::RateLimit) {
             rt.snap.credits.throttled(er->resets_at);
         }
-        seal_growing_internal(rt);
+        seal_growing_internal(rt, false);
         rt.adapter->set_turn_active(false);
         rt.snap.open_turn = 0;
         rt.snap.open_turn_is_peer = false;
+        rt.snap.open_turn_is_wake = false;
+        rt.snap.growing_continuing = false;
+        rt.snap.pending_steers.clear();
+        rt.snap.in_flight_steers.clear();
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
@@ -706,10 +775,15 @@ Status DriverSessionManager::apply_driver_message(Runtime& rt, const proto::Driv
         if (dn->usage || dn->session_cost_usd) {
             update_meter_from_usage(rt, dn->usage.value_or(proto::Usage{}), dn->session_cost_usd);
         }
-        seal_growing_internal(rt);
+        seal_growing_internal(rt, false);
+        sync_steer_tracking(rt);
         rt.adapter->set_turn_active(false);
         rt.snap.open_turn = 0;
         rt.snap.open_turn_is_peer = false;
+        rt.snap.open_turn_is_wake = false;
+        rt.snap.growing_continuing = false;
+        rt.snap.pending_steers.clear();
+        rt.snap.in_flight_steers.clear();
         rt.snap.mcp_wait_active = false;
         rt.snap.mcp_wait_nonce.clear();
         rt.snap.mcp_wait_tool.clear();
@@ -755,12 +829,23 @@ Status DriverSessionManager::poll_session(const std::string& session_id, int tim
 
     for (const auto& ln : lines) {
         std::vector<proto::DriverMessage> evs;
-        Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs);
+        Status fs = rt.adapter->feed_vendor_line(ln, rt.snap.open_turn, evs, now_ms);
         if (!fs.is_ok()) return fs;
         for (const auto& ev : evs) {
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
         }
+        if (rt.snap.open_turn != 0) {
+            Status ps = push_pending_steers(rt, now_ms);
+            if (!ps.is_ok()) return ps;
+        }
+    }
+    if (rt.snap.open_turn != 0) {
+        rt.adapter->advance_clock(now_ms);
+        Status ps = push_pending_steers(rt, now_ms);
+        if (!ps.is_ok()) return ps;
+    } else {
+        sync_steer_tracking(rt);
     }
 
     const ProcessExit ex = rt.proc->poll_exit();
@@ -788,6 +873,10 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.snap.durable_live = false;
     rt.snap.open_turn = 0;
     rt.snap.open_turn_is_peer = false;
+    rt.snap.open_turn_is_wake = false;
+    rt.snap.growing_continuing = false;
+    rt.snap.pending_steers.clear();
+    rt.snap.in_flight_steers.clear();
     rt.snap.mcp_wait_active = false;
     rt.snap.mcp_wait_nonce.clear();
     rt.snap.mcp_wait_tool.clear();
@@ -796,6 +885,8 @@ void DriverSessionManager::reset_dead_driver(Runtime& rt) {
     rt.adapter = std::make_unique<HarnessAdapter>(rt.snap.config.harness);
     rt.adapter->set_image_scope(
         CodexImageScope{rt.snap.config.project_dir, rt.snap.config.account_home, rt.snap.config.keep_out});
+    rt.adapter->set_ignore_manage_subagents_kill(faults_.ignore_manage_subagents_kill);
+    rt.adapter->set_unbounded_queue_steers(faults_.unbounded_queue_steers);
 }
 
 Status DriverSessionManager::handle_driver_crash(const std::string& session_id, std::string reason) {
@@ -913,7 +1004,7 @@ std::string DriverSessionManager::usage_report(const std::string& session_id) co
 Status DriverSessionManager::seal_growing_text(const std::string& session_id) {
     auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return Status::not_found("unknown session: " + session_id);
-    seal_growing_internal(it->second);
+    seal_growing_internal(it->second, it->second.snap.open_turn != 0);
     return persist_session(it->second.snap);
 }
 
@@ -923,7 +1014,7 @@ Status DriverSessionManager::append_mid_turn_notice(const std::string& session_i
     Runtime& rt = it->second;
     if (!faults_.allow_unsealed_notice_order) {
         // R243 invariant: always seal any non-empty streaming `growing` block BEFORE appending notice!
-        seal_growing_internal(rt);
+        seal_growing_internal(rt, rt.snap.open_turn != 0);
     }
     rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{
         SessionSnapshot::TranscriptItem::Kind::Notice, rt.snap.open_turn, std::move(notice_text)});
@@ -968,11 +1059,15 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
     evs.reserve(4);
     return reader.scan(chunk, [&](std::string_view line) {
         evs.clear();
-        Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs);
+        Status fs = rt.adapter->feed_vendor_line(line, rt.snap.open_turn, evs, now_ms);
         if (!fs.is_ok()) return fs;
         for (const auto& ev : evs) {
             Status as = apply_driver_message(rt, ev, now_ms);
             if (!as.is_ok()) return as;
+        }
+        if (rt.snap.open_turn != 0) {
+            Status ps = push_pending_steers(rt, now_ms);
+            if (!ps.is_ok()) return ps;
         }
         return Status::ok();
     });
