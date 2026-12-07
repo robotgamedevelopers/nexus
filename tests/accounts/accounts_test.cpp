@@ -76,6 +76,16 @@ void layout() {
     // Writing what was read gives the same text: a save never reshuffles the lists.
     CHECK(accounts::accountsText(back) == a);
     CHECK(accounts::aisText(back) == f);
+    Registry limited = r;
+    limited.accounts.front().provider = "codex";
+    limited.accounts.front().maxConcurrentTurns = 32;
+    CHECK(accounts::readAccounts(accounts::accountsText(limited), "accounts.json", &back).ok);
+    CHECK(back.accounts == limited.accounts);
+    limited.accounts.front().provider = "claude";
+    CHECK(!accounts::readAccounts(accounts::accountsText(limited), "accounts.json", &back).ok);
+    limited.accounts.front().provider = "codex";
+    limited.accounts.front().maxConcurrentTurns = 1;
+    CHECK(!accounts::readAccounts(accounts::accountsText(limited), "accounts.json", &back).ok);
     Registry labeled = r;
     auto& account = labeled.accounts.front();
     account.label = "Work";
