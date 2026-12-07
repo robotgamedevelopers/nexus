@@ -1,4 +1,4 @@
-# App A1 TLA+ checks (label model): AppRuntime.tla, its 5 reversed witnesses, and traced walks of the real C++ code.
+# App A1+A7 TLA+ checks (label model): AppRuntime.tla + AppBroker.tla, reversed witnesses, and traced code walks.
 if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
     message(FATAL_ERROR "NEXUS_APP_MODELS is ON but TLA2TOOLS_JAR ('$ENV{TLA2TOOLS_JAR}') is not tla2tools.jar")
 endif()
@@ -34,6 +34,7 @@ function(app_tlc name module cfg expect)
     set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT ${timeout})
 endfunction()
 
+# ---- Layer A1: Application Runtime ----
 app_tlc(app_tlc_runtime AppRuntime AppRuntime.cfg pass)
 app_tlc(app_tlc_runtime_earlyready AppRuntime witnesses/WAppRuntimeEarlyReady.cfg invariant PROPERTY NoEarlyReady)
 app_tlc(app_tlc_runtime_badmanifest AppRuntime witnesses/WAppRuntimeBadManifest.cfg invariant PROPERTY ManifestCompat)
@@ -47,3 +48,20 @@ foreach(seed 1 2 3)
 endforeach()
 app_tlc(app_tlc_runtime_trace_faulty AppRuntimeTrace AppRuntimeTrace.cfg invariant PROPERTY Matches
         WALK app_runtime_walk DATA AppRuntimeTraceData SEED 1 STEPS 400 FAULTY earlyready)
+
+# ---- Layer A7: Security-Hardened PQ MCP Broker ----
+app_tlc(app_tlc_broker AppBroker AppBroker.cfg pass)
+app_tlc(app_tlc_broker_spoofcaller AppBroker witnesses/WAppBrokerSpoofCaller.cfg invariant PROPERTY CallerNotSpoofed)
+app_tlc(app_tlc_broker_nonadminexec AppBroker witnesses/WAppBrokerNonAdminExec.cfg invariant PROPERTY AdminOnlySecretsExec)
+app_tlc(app_tlc_broker_wrongownerkey AppBroker witnesses/WAppBrokerWrongOwnerKey.cfg invariant PROPERTY OwnerScopedKeys)
+app_tlc(app_tlc_broker_classicaltls AppBroker witnesses/WAppBrokerClassicalTls.cfg invariant PROPERTY PostQuantumOnly)
+app_tlc(app_tlc_broker_unredacted AppBroker witnesses/WAppBrokerUnredactedResult.cfg invariant PROPERTY OutputRedacted)
+app_tlc(app_tlc_broker_unaudited AppBroker witnesses/WAppBrokerUnauditedCall.cfg invariant PROPERTY EveryCallAudited)
+app_tlc(app_tlc_broker_stealfocus AppBroker witnesses/WAppBrokerStealFocus.cfg invariant PROPERTY NoFocusSteal)
+
+foreach(seed 1 2 3)
+    app_tlc(app_tlc_broker_trace_${seed} AppBrokerTrace AppBrokerTrace.cfg pass
+            WALK app_broker_walk DATA AppBrokerTraceData SEED ${seed} STEPS 400)
+endforeach()
+app_tlc(app_tlc_broker_trace_faulty AppBrokerTrace AppBrokerTrace.cfg invariant PROPERTY Matches
+        WALK app_broker_walk DATA AppBrokerTraceData SEED 1 STEPS 400 FAULTY unaudited)

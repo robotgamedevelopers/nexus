@@ -1,0 +1,193 @@
+----------------------------- MODULE AppBroker ------------------------------
+(***************************************************************************)
+(* nexus application, layer A7 (docs/design/nexus-2-layers.md, §A7):       *)
+(* MCP broker security state machine: server-bound caller identity (never  *)
+(* JSON spoofable), admin-only non-child secrets.exec (v2-secrets-exec-    *)
+(* scope), owner & access-domain scoped SSH keys (glenn+mas vs robot),     *)
+(* mandatory post-quantum SSH/TLS (ML-KEM / 256-bit AEAD only), mandatory  *)
+(* output secret redaction (A3, including R241 vault set prompt),          *)
+(* focus-preserving secondary session open (R242), and 100% immutable call *)
+(* auditing (A6).                                                          *)
+(*                                                                         *)
+(* Mode "broker" is the code. The 7 reversed witnesses (witnesses/):       *)
+(*   "spoofcaller"      trusts JSON caller identity over server endpoint   *)
+(*   "nonadminexec"     allows non-admin or child AI to run secrets.exec   *)
+(*   "wrongownerkey"    loads _MAS key outside owner=glenn & mas domain    *)
+(*   "classicaltls"     permits classical KEX or <256-bit cipher on SSH/TLS*)
+(*   "unredactedresult" leaves raw secret unredacted in tool/vault output  *)
+(*   "unauditedcall"    executes tool call without recording audit entry   *)
+(*   "stealfocus"       steals user focus/close on nexus_session_open      *)
+(***************************************************************************)
+EXTENDS Naturals
+
+CONSTANTS MaxCalls, Mode
+
+ASSUME Mode \in {"broker", "spoofcaller", "nonadminexec", "wrongownerkey",
+                 "classicaltls", "unredactedresult", "unauditedcall", "stealfocus"}
+
+VARIABLES
+    boundAi,         \* {"emma", "muse"}: authenticated endpoint AI
+    boundOwner,      \* {"glenn", "patrick"}: endpoint account owner
+    boundDomain,     \* {"robot", "mas"}: endpoint workspace access domain
+    boundAdmin,      \* BOOLEAN: admin seat status
+    boundChild,      \* BOOLEAN: child subagent status
+    usedCalls,       \* Nat: number of dispatched tool calls
+    auditCount,      \* Nat: number of immutable audit records written
+    spoofAccepted,   \* sticky latch
+    nonAdminExecRan, \* sticky latch
+    wrongKeyLoaded,  \* sticky latch
+    classicalUsed,   \* sticky latch
+    rawSecretLeaked, \* sticky latch
+    unauditedCall,   \* sticky latch
+    focusStolen      \* sticky latch
+
+vars == <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
+          usedCalls, auditCount, spoofAccepted, nonAdminExecRan,
+          wrongKeyLoaded, classicalUsed, rawSecretLeaked, unauditedCall, focusStolen>>
+
+AIs == {"emma", "muse"}
+Owners == {"glenn", "patrick"}
+Domains == {"robot", "mas"}
+
+Init ==
+    /\ boundAi = "emma"
+    /\ boundOwner = "glenn"
+    /\ boundDomain = "robot"
+    /\ boundAdmin = FALSE
+    /\ boundChild = FALSE
+    /\ usedCalls = 0
+    /\ auditCount = 0
+    /\ spoofAccepted = FALSE
+    /\ nonAdminExecRan = FALSE
+    /\ wrongKeyLoaded = FALSE
+    /\ classicalUsed = FALSE
+    /\ rawSecretLeaked = FALSE
+    /\ unauditedCall = FALSE
+    /\ focusStolen = FALSE
+
+AuditBump ==
+    IF Mode = "unauditedcall"
+    THEN /\ auditCount' = auditCount
+         /\ unauditedCall' = TRUE
+    ELSE /\ auditCount' = auditCount + 1
+         /\ UNCHANGED unauditedCall
+
+SwitchSession(ai, own, dom, adm, chd) ==
+    /\ ai \in AIs /\ own \in Owners /\ dom \in Domains
+    /\ adm \in BOOLEAN /\ chd \in BOOLEAN
+    /\ boundAi' = ai
+    /\ boundOwner' = own
+    /\ boundDomain' = dom
+    /\ boundAdmin' = adm
+    /\ boundChild' = chd
+    /\ UNCHANGED <<usedCalls, auditCount, spoofAccepted, nonAdminExecRan,
+                 wrongKeyLoaded, classicalUsed, rawSecretLeaked, unauditedCall, focusStolen>>
+
+CallWithJsonCaller(jsonAi) ==
+    /\ usedCalls < MaxCalls
+    /\ usedCalls' = usedCalls + 1
+    /\ AuditBump
+    /\ IF jsonAi # boundAi /\ Mode = "spoofcaller" THEN
+          spoofAccepted' = TRUE
+       ELSE
+          UNCHANGED spoofAccepted
+    /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
+                 nonAdminExecRan, wrongKeyLoaded, classicalUsed, rawSecretLeaked, focusStolen>>
+
+SecretsExecCall(isExec) ==
+    /\ usedCalls < MaxCalls
+    /\ usedCalls' = usedCalls + 1
+    /\ AuditBump
+    /\ IF isExec /\ (~boundAdmin \/ boundChild) /\ Mode = "nonadminexec" THEN
+          nonAdminExecRan' = TRUE
+       ELSE
+          UNCHANGED nonAdminExecRan
+    /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
+                 spoofAccepted, wrongKeyLoaded, classicalUsed, rawSecretLeaked, focusStolen>>
+
+VaultSetCall(hadSecret) ==
+    /\ usedCalls < MaxCalls
+    /\ usedCalls' = usedCalls + 1
+    /\ AuditBump
+    /\ IF hadSecret /\ Mode = "unredactedresult" THEN
+          rawSecretLeaked' = TRUE
+       ELSE
+          UNCHANGED rawSecretLeaked
+    /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
+                 spoofAccepted, nonAdminExecRan, wrongKeyLoaded, classicalUsed, focusStolen>>
+
+SessionOpenCall(wantsSteal) ==
+    /\ usedCalls < MaxCalls
+    /\ usedCalls' = usedCalls + 1
+    /\ AuditBump
+    /\ IF ~boundChild /\ wantsSteal /\ Mode = "stealfocus" THEN
+          focusStolen' = TRUE
+       ELSE
+          UNCHANGED focusStolen
+    /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
+                 spoofAccepted, nonAdminExecRan, wrongKeyLoaded, classicalUsed, rawSecretLeaked>>
+
+SshCall(targetDom, wantMasKey, pqSshOk) ==
+    /\ usedCalls < MaxCalls
+    /\ usedCalls' = usedCalls + 1
+    /\ AuditBump
+    /\ LET masAllowed == (boundOwner = "glenn" /\ boundDomain = "mas")
+           keyForbidden == wantMasKey /\ ~masAllowed
+           domForbidden == (targetDom = "mas") /\ ~masAllowed
+       IN
+       IF (keyForbidden \/ domForbidden) THEN
+          /\ IF Mode = "wrongownerkey" THEN wrongKeyLoaded' = TRUE ELSE UNCHANGED wrongKeyLoaded
+          /\ UNCHANGED classicalUsed
+       ELSE IF ~pqSshOk THEN
+          /\ UNCHANGED wrongKeyLoaded
+          /\ IF Mode = "classicaltls" THEN classicalUsed' = TRUE ELSE UNCHANGED classicalUsed
+       ELSE
+          UNCHANGED <<wrongKeyLoaded, classicalUsed>>
+    /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
+                 spoofAccepted, nonAdminExecRan, rawSecretLeaked, focusStolen>>
+
+SocialTlsCall(pqTlsOk, hadSecret) ==
+    /\ usedCalls < MaxCalls
+    /\ usedCalls' = usedCalls + 1
+    /\ AuditBump
+    /\ IF ~pqTlsOk THEN
+          /\ IF Mode = "classicaltls" THEN classicalUsed' = TRUE ELSE UNCHANGED classicalUsed
+          /\ UNCHANGED rawSecretLeaked
+       ELSE
+          /\ UNCHANGED classicalUsed
+          /\ IF hadSecret /\ Mode = "unredactedresult" THEN
+                rawSecretLeaked' = TRUE
+             ELSE
+                UNCHANGED rawSecretLeaked
+    /\ UNCHANGED <<boundAi, boundOwner, boundDomain, boundAdmin, boundChild,
+                 spoofAccepted, nonAdminExecRan, wrongKeyLoaded, focusStolen>>
+
+Next ==
+    \/ \E ai \in AIs, own \in Owners, dom \in Domains, adm, chd \in BOOLEAN :
+         SwitchSession(ai, own, dom, adm, chd)
+    \/ \E j_ai \in AIs : CallWithJsonCaller(j_ai)
+    \/ \E is_ex \in BOOLEAN : SecretsExecCall(is_ex)
+    \/ \E sec \in BOOLEAN : VaultSetCall(sec)
+    \/ \E stl \in BOOLEAN : SessionOpenCall(stl)
+    \/ \E tdom \in Domains, mas, pq \in BOOLEAN : SshCall(tdom, mas, pq)
+    \/ \E pq, sec \in BOOLEAN : SocialTlsCall(pq, sec)
+
+Spec == Init /\ [][Next]_vars
+
+TypeOK ==
+    /\ boundAi \in AIs
+    /\ boundOwner \in Owners
+    /\ boundDomain \in Domains
+    /\ boundAdmin \in BOOLEAN
+    /\ boundChild \in BOOLEAN
+    /\ usedCalls \in 0..MaxCalls
+    /\ auditCount \in 0..MaxCalls
+
+CallerNotSpoofed == ~spoofAccepted
+AdminOnlySecretsExec == ~nonAdminExecRan
+OwnerScopedKeys == ~wrongKeyLoaded
+PostQuantumOnly == ~classicalUsed
+OutputRedacted == ~rawSecretLeaked
+EveryCallAudited == ~unauditedCall /\ (usedCalls = auditCount)
+NoFocusSteal == ~focusStolen
+=============================================================================
