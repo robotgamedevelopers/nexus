@@ -302,15 +302,48 @@ Status generate_pq_identity(PqIdentity& out, std::string_view hrp) {
     return identity_from_seed(seed.data(), out, hrp);
 }
 
+namespace {
+
+std::array<std::uint8_t, 32> derive_nxkey_auth_key(const std::uint8_t seed[64]) {
+    static constexpr std::string_view kDom = "NXKEY-V2-SELF-AUTH";
+    std::uint8_t buf[18 + 64];
+    std::memcpy(buf, kDom.data(), kDom.size());
+    std::memcpy(buf + kDom.size(), seed, 64);
+    auto k = crypto::sha3_256(buf, sizeof(buf));
+    wipe_memory(buf, sizeof(buf));
+    return k;
+}
+
+std::string build_nxkey_aad(std::string_view hrp, std::string_view pub_bech32) {
+    return "NXKEY-SECRET-V2-AAD:" + std::string(hrp) + ":" + std::string(pub_bech32);
+}
+
+} // namespace
+
 std::string encode_private_identity(const PqIdentity& id) {
-    // Public recipient comment on first line + NXKEY-SECRET-V2-<hex seed> on second line.
-    return "# pq_recipient: " + id.pub.bech32 + "\n" + std::string(kKeyPrefix) +
-           crypto::base64_encode(id.seed.data(), id.seed.size(), false) + "\n";
+    const std::string_view hrp = starts_with(id.pub.bech32, "age1pq1") ? "age1pq" : "nxpq";
+    const std::uint8_t hrp_tag = (hrp == "age1pq") ? 0x02u : 0x01u;
+    auto ak = derive_nxkey_auth_key(id.seed.data());
+    const std::uint8_t zero_nonce[12]{};
+    const std::string aad = build_nxkey_aad(hrp, id.pub.bech32);
+    std::vector<std::uint8_t> ct_tag;
+    (void)crypto::chacha20_poly1305_seal(ak.data(), zero_nonce,
+                                         reinterpret_cast<const std::uint8_t*>(aad.data()), aad.size(),
+                                         &hrp_tag, 1, ct_tag);
+    wipe_memory(ak.data(), ak.size());
+
+    std::vector<std::uint8_t> packed(64 + ct_tag.size());
+    std::memcpy(packed.data(), id.seed.data(), 64);
+    std::memcpy(packed.data() + 64, ct_tag.data(), ct_tag.size());
+    std::string out = "# pq_recipient: " + id.pub.bech32 + "\n" + std::string(kKeyPrefix) +
+                      crypto::base64_encode(packed.data(), packed.size(), false) + "\n";
+    wipe_memory(packed.data(), packed.size());
+    return out;
 }
 
 Status decode_private_identity(std::string_view text, PqIdentity& out) {
     std::size_t pos = 0;
-    std::string hrp = "nxpq";
+    std::string comment_rec;
     while (pos < text.size()) {
         std::size_t nl = text.find('\n', pos);
         if (nl == std::string_view::npos) nl = text.size();
@@ -319,8 +352,7 @@ Status decode_private_identity(std::string_view text, PqIdentity& out) {
         pos = nl + 1;
         if (line.empty()) continue;
         if (starts_with(line, "# pq_recipient: ")) {
-            std::string_view rec = line.substr(16);
-            if (starts_with(rec, "age1pq1")) hrp = "age1pq";
+            comment_rec = std::string(line.substr(16));
             continue;
         }
         if (line[0] == '#') continue;
@@ -331,13 +363,41 @@ Status decode_private_identity(std::string_view text, PqIdentity& out) {
         }
         if (starts_with(line, kKeyPrefix)) {
             std::vector<std::uint8_t> raw;
-            if (!crypto::base64_decode(line.substr(kKeyPrefix.size()), raw) || raw.size() != 64) {
+            if (!crypto::base64_decode(line.substr(kKeyPrefix.size()), raw) || raw.size() != 64 + 1 + crypto::kTagBytes) {
                 if (!raw.empty()) wipe_memory(raw.data(), raw.size());
-                return Status::fail(ErrorCode::tampered_or_corrupt, "corrupt NXKEY-SECRET-V2 seed payload");
+                return Status::fail(ErrorCode::tampered_or_corrupt, "corrupt or unauthenticated NXKEY-SECRET-V2 payload");
             }
-            Status s = identity_from_seed(raw.data(), out, hrp);
+            auto ak = derive_nxkey_auth_key(raw.data());
+            const std::uint8_t zero_nonce[12]{};
+            bool authed = false;
+            for (std::string_view cand_hrp : {std::string_view("nxpq"), std::string_view("age1pq")}) {
+                PqIdentity cand;
+                if (!identity_from_seed(raw.data(), cand, cand_hrp).ok()) continue;
+                const std::string aad = build_nxkey_aad(cand_hrp, cand.pub.bech32);
+                SecretBytes pt;
+                if (crypto::chacha20_poly1305_open(ak.data(), zero_nonce,
+                                                   reinterpret_cast<const std::uint8_t*>(aad.data()), aad.size(),
+                                                   raw.data() + 64, raw.size() - 64, pt)) {
+                    const std::uint8_t expected_tag = (cand_hrp == "age1pq") ? 0x02u : 0x01u;
+                    if (pt.size() == 1 && pt.data()[0] == expected_tag) {
+                        out = std::move(cand);
+                        authed = true;
+                        break;
+                    }
+                }
+            }
+            wipe_memory(ak.data(), ak.size());
             wipe_memory(raw.data(), raw.size());
-            return s;
+            if (!authed) {
+                return Status::fail(ErrorCode::tampered_or_corrupt,
+                                    "NXKEY-SECRET-V2 HRP/recipient AEAD authentication failed");
+            }
+            if (!comment_rec.empty() && comment_rec != out.pub.bech32) {
+                out = PqIdentity{};
+                return Status::fail(ErrorCode::tampered_or_corrupt,
+                                    "pq_recipient header does not match authenticated NXKEY-SECRET-V2 identity");
+            }
+            return Status::success();
         }
         return Status::fail(ErrorCode::invalid_argument, "unrecognized vault key format");
     }

@@ -303,10 +303,8 @@ Status Transaction::commit(std::uint64_t* committed_seq) {
     }
 
     if (need_compact) {
-        Status cs = store_.compact();
-        if (!cs.is_ok()) {
-            return cs;
-        }
+        // Optional post-commit auto-compaction failure never invalidates an already-durable transaction commit.
+        (void)store_.compact();
     }
     return Status::ok();
 }
@@ -358,8 +356,8 @@ Status Store::open(Fs& fs, std::string dir, OpenOptions opts, std::unique_ptr<St
         if (!ds.is_ok()) {
             return ds;
         }
-        s->seq_ = rec.snapshot_seq;
     }
+    s->seq_ = rec.snapshot_seq;
     Status mr = s->opts_.manifest.check_readable(rec.snapshot_min_reader_major, s->disk_kinds_);
     if (!mr.is_ok()) {
         return mr;
@@ -486,6 +484,10 @@ Status Store::get_at(const std::string& kind, const std::string& key, std::uint6
         return Status::not_found("history before seq " + std::to_string(history_floor_seq_) +
                                  " has been trimmed from the bounded history window");
     }
+    const auto fit = floor_records_.find(RecordKeyView{kind, key});
+    if (fit != floor_records_.end() && fit->second.version <= at_tx_seq) {
+        out = fit->second;
+    }
     for (const auto& h : history_) {
         if (h.tx_seq > at_tx_seq) break;
         if (h.kind != kind || h.key != key) continue;
@@ -565,51 +567,74 @@ Status Store::apply_batch_bytes(std::uint64_t batch_seq, ByteSpan payload,
     if (!r.ok() || count == 0 || count > r.remaining()) {
         return Status::failed("journal batch seq " + std::to_string(batch_seq) + " has empty or corrupt op count");
     }
+    struct DecodedOp {
+        HistoryOp op = HistoryOp::Put;
+        std::string kind;
+        std::string key;
+        SchemaVersion sv;
+        Bytes val;
+    };
+    std::vector<DecodedOp> decoded;
+    decoded.reserve(count);
+
+    // Phase 1: Validate every operation and trailing frame bounds before mutating in-memory store state.
     for (std::uint32_t i = 0; i < count; ++i) {
         const std::uint8_t raw_op = r.u8();
-        const std::string kind = r.str();
-        const std::string key = r.str();
-        if (!r.ok()) {
-            return Status::failed("journal batch seq " + std::to_string(batch_seq) + " op truncated");
+        DecodedOp dop;
+        dop.kind = r.str();
+        dop.key = r.str();
+        if (!r.ok() || dop.kind.empty() || dop.key.empty()) {
+            return Status::failed("journal batch seq " + std::to_string(batch_seq) + " op truncated or empty key");
         }
         if (raw_op == static_cast<std::uint8_t>(HistoryOp::Put)) {
-            SchemaVersion sv;
-            sv.major = r.u16();
-            sv.minor = r.u16();
-            sv.min_reader_major = r.u16();
-            Bytes val = r.bytes();
+            dop.op = HistoryOp::Put;
+            dop.sv.major = r.u16();
+            dop.sv.minor = r.u16();
+            dop.sv.min_reader_major = r.u16();
+            dop.val = r.bytes();
             if (!r.ok()) {
                 return Status::failed("journal batch seq " + std::to_string(batch_seq) + " put payload truncated");
             }
-            auto rit = records_.find(RecordKeyView{kind, key});
-            if (rit != records_.end()) {
-                rit->second.version = batch_seq;
-                rit->second.schema = sv;
-                rit->second.value.assign(val.begin(), val.end());
-            } else {
-                records_.emplace(RecordKey{kind, key}, Record{kind, key, batch_seq, sv, val});
-            }
-            disk_kinds_[kind] = sv;
-            history_.push_back(HistoryEntry{next_history_seq_++, batch_seq, HistoryOp::Put, kind, key,
-                                            batch_seq, sv, val});
-            if (out_events != nullptr) {
-                out_events->push_back(WatchEvent{batch_seq, HistoryOp::Put, kind, key, batch_seq, sv, std::move(val)});
-            }
         } else if (raw_op == static_cast<std::uint8_t>(HistoryOp::Erase)) {
-            auto rit = records_.find(RecordKeyView{kind, key});
-            if (rit != records_.end()) records_.erase(rit);
-            history_.push_back(HistoryEntry{next_history_seq_++, batch_seq, HistoryOp::Erase, kind, key,
-                                            0, {}, {}});
-            if (out_events != nullptr) {
-                out_events->push_back(WatchEvent{batch_seq, HistoryOp::Erase, kind, key, 0, {}, {}});
-            }
+            dop.op = HistoryOp::Erase;
         } else {
             return Status::failed("journal batch seq " + std::to_string(batch_seq) +
                                   " contains unknown op code " + std::to_string(raw_op));
         }
+        decoded.push_back(std::move(dop));
     }
     if (!r.done()) {
         return Status::failed("journal batch seq " + std::to_string(batch_seq) + " has trailing unparsed bytes");
+    }
+
+    // Phase 2: Commit validated batch atomically in memory.
+    for (auto& dop : decoded) {
+        if (dop.op == HistoryOp::Put) {
+            auto rit = records_.find(RecordKeyView{dop.kind, dop.key});
+            if (rit != records_.end()) {
+                rit->second.version = batch_seq;
+                rit->second.schema = dop.sv;
+                rit->second.value = dop.val;
+            } else {
+                records_.emplace(RecordKey{dop.kind, dop.key},
+                                 Record{dop.kind, dop.key, batch_seq, dop.sv, dop.val});
+            }
+            disk_kinds_[dop.kind] = dop.sv;
+            history_.push_back(HistoryEntry{next_history_seq_++, batch_seq, HistoryOp::Put, dop.kind, dop.key,
+                                            batch_seq, dop.sv, dop.val});
+            if (out_events != nullptr) {
+                out_events->push_back(WatchEvent{batch_seq, HistoryOp::Put, dop.kind, dop.key,
+                                                 batch_seq, dop.sv, std::move(dop.val)});
+            }
+        } else {
+            auto rit = records_.find(RecordKeyView{dop.kind, dop.key});
+            if (rit != records_.end()) records_.erase(rit);
+            history_.push_back(HistoryEntry{next_history_seq_++, batch_seq, HistoryOp::Erase, dop.kind, dop.key,
+                                            0, {}, {}});
+            if (out_events != nullptr) {
+                out_events->push_back(WatchEvent{batch_seq, HistoryOp::Erase, dop.kind, dop.key, 0, {}, {}});
+            }
+        }
     }
     seq_ = batch_seq;
     trim_history_unlocked();
@@ -655,6 +680,18 @@ Bytes Store::encode_snapshot() const {
         w.u16(h.schema.minor);
         w.u16(h.schema.min_reader_major);
         w.bytes(h.value);
+    }
+
+    w.u32(static_cast<std::uint32_t>(floor_records_.size()));
+    for (const auto& [rk, rec] : floor_records_) {
+        (void)rk;
+        w.str(rec.kind);
+        w.str(rec.key);
+        w.u64(rec.version);
+        w.u16(rec.schema.major);
+        w.u16(rec.schema.minor);
+        w.u16(rec.schema.min_reader_major);
+        w.bytes(rec.value);
     }
     return w.take();
 }
@@ -719,14 +756,55 @@ Status Store::decode_snapshot(ByteSpan payload) {
         history_.push_back(std::move(h));
     }
 
-    if (!r.ok() || !r.done()) {
+    if (!r.ok()) {
         return Status::failed("corrupt snapshot body in " + dir_);
+    }
+    floor_records_.clear();
+    if (!r.done()) {
+        const std::uint32_t floor_count = r.u32();
+        if (!r.ok() || floor_count > r.remaining()) {
+            return Status::failed("corrupt snapshot body in " + dir_);
+        }
+        for (std::uint32_t i = 0; i < floor_count && r.ok(); ++i) {
+            Record frec;
+            frec.kind = r.str();
+            frec.key = r.str();
+            frec.version = r.u64();
+            frec.schema.major = r.u16();
+            frec.schema.minor = r.u16();
+            frec.schema.min_reader_major = r.u16();
+            frec.value = r.bytes();
+            floor_records_.emplace(RecordKey{frec.kind, frec.key}, std::move(frec));
+        }
+        if (!r.ok() || !r.done()) {
+            return Status::failed("corrupt snapshot body in " + dir_);
+        }
+    } else {
+        for (const auto& [rk, rec] : records_) {
+            bool in_hist = false;
+            for (const auto& h : history_) {
+                if (h.kind == rec.kind && h.key == rec.key) { in_hist = true; break; }
+            }
+            if (!in_hist || rec.version < history_floor_seq_) {
+                floor_records_[rk] = rec;
+            }
+        }
     }
     return Status::ok();
 }
 
 void Store::trim_history_unlocked() {
+    auto fold_into_floor = [&](const HistoryEntry& h) {
+        if (h.op == HistoryOp::Erase) {
+            auto fit = floor_records_.find(RecordKeyView{h.kind, h.key});
+            if (fit != floor_records_.end()) floor_records_.erase(fit);
+        } else {
+            floor_records_[RecordKey{h.kind, h.key}] =
+                Record{h.kind, h.key, h.record_version, h.schema, h.value};
+        }
+    };
     if (opts_.max_history_entries == 0) {
+        for (const auto& h : history_) fold_into_floor(h);
         history_floor_seq_ = seq_ + 1;
         history_.clear();
         return;
@@ -741,6 +819,7 @@ void Store::trim_history_unlocked() {
         ++cut;
     }
     if (cut > 0) {
+        for (std::size_t i = 0; i < cut; ++i) fold_into_floor(history_[i]);
         history_floor_seq_ = history_[cut - 1].tx_seq + 1;
         history_.erase(history_.begin(), history_.begin() + static_cast<std::ptrdiff_t>(cut));
     }

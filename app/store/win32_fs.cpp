@@ -72,6 +72,23 @@ SECURITY_ATTRIBUTES non_inheritable() {
     return sa;
 }
 
+Status check_no_reparse_path(const std::wstring& w, const std::string& path) {
+    const DWORD attrs = ::GetFileAttributesW(w.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return Status::refused("reparse point or symlink refused: " + path);
+    }
+    return Status::ok();
+}
+
+Status check_no_reparse_handle(HANDLE h, const std::string& path) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(h, &info)) return win_error("GetFileInformationByHandle", path);
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return Status::refused("reparse point or symlink refused: " + path);
+    }
+    return Status::ok();
+}
+
 Status write_all_win(HANDLE h, ByteSpan data, const std::string& path) {
     std::size_t done = 0;
     while (done < data.size()) {
@@ -157,15 +174,19 @@ public:
 
     Status make_dir(const std::string& dir) override {
         const std::wstring w = widen(dir);
+        Status rp = check_no_reparse_path(w, dir);
+        if (!rp.is_ok()) return rp;
         if (!::CreateDirectoryW(w.c_str(), nullptr)) {
             const DWORD err = ::GetLastError();
             if (err != ERROR_ALREADY_EXISTS) return win_error("CreateDirectoryW", dir, err);
         }
-        return Status::ok();
+        return check_no_reparse_path(w, dir);
     }
 
     Status list(const std::string& dir, std::vector<std::string>& names) override {
         names.clear();
+        Status rp = check_no_reparse_path(widen(dir), dir);
+        if (!rp.is_ok()) return rp;
         const std::wstring w = widen(dir + "\\*");
         WIN32_FIND_DATAW fd{};
         HANDLE h = ::FindFirstFileW(w.c_str(), &fd);
@@ -190,8 +211,9 @@ public:
         out.clear();
         SECURITY_ATTRIBUTES sa = non_inheritable();
         WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
-                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!h.valid()) return win_error("CreateFileW(read)", path);
+        if (Status rp = check_no_reparse_handle(h.get(), path); !rp.is_ok()) return rp;
         LARGE_INTEGER sz{};
         if (!::GetFileSizeEx(h.get(), &sz)) return win_error("GetFileSizeEx", path);
         if (sz.QuadPart <= 0) return Status::ok();
@@ -210,9 +232,11 @@ public:
 
     Status write_new(const std::string& path, ByteSpan data) override {
         SECURITY_ATTRIBUTES sa = non_inheritable();
+        if (Status rp = check_no_reparse_path(widen(path), path); !rp.is_ok()) return rp;
         WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_WRITE, 0, &sa, CREATE_ALWAYS,
-                                  FILE_ATTRIBUTE_NORMAL, nullptr));
+                                  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!h.valid()) return win_error("CreateFileW(write)", path);
+        if (Status rp = check_no_reparse_handle(h.get(), path); !rp.is_ok()) return rp;
         Status w = write_all_win(h.get(), data, path);
         if (!w.is_ok()) return w;
         if (!::FlushFileBuffers(h.get())) return win_error("FlushFileBuffers", path);
@@ -220,6 +244,8 @@ public:
     }
 
     Status rename(const std::string& from, const std::string& to) override {
+        if (Status rp = check_no_reparse_path(widen(from), from); !rp.is_ok()) return rp;
+        if (Status rp = check_no_reparse_path(widen(to), to); !rp.is_ok()) return rp;
         if (!::MoveFileExW(widen(from).c_str(), widen(to).c_str(), MOVEFILE_REPLACE_EXISTING)) {
             return win_error("MoveFileExW", from);
         }
@@ -227,6 +253,7 @@ public:
     }
 
     Status remove(const std::string& path) override {
+        if (Status rp = check_no_reparse_path(widen(path), path); !rp.is_ok()) return rp;
         if (!::DeleteFileW(widen(path).c_str())) {
             return win_error("DeleteFileW", path);
         }
@@ -237,8 +264,9 @@ public:
         SECURITY_ATTRIBUTES sa = non_inheritable();
         WinHandle h(::CreateFileW(widen(dir).c_str(), GENERIC_READ | GENERIC_WRITE,
                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
-                                  OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+                                  OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!h.valid()) return win_error("CreateFileW(dir)", dir);
+        if (Status rp = check_no_reparse_handle(h.get(), dir); !rp.is_ok()) return rp;
         if (!::FlushFileBuffers(h.get())) return win_error("FlushFileBuffers(dir)", dir);
         return Status::ok();
     }
@@ -248,8 +276,10 @@ public:
         out.reset();
         SECURITY_ATTRIBUTES sa = non_inheritable();
         WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_READ | GENERIC_WRITE,
-                                  FILE_SHARE_READ, &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+                                  FILE_SHARE_READ, &sa, OPEN_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!h.valid()) return win_error("CreateFileW(append)", path);
+        if (Status rp = check_no_reparse_handle(h.get(), path); !rp.is_ok()) return rp;
         LARGE_INTEGER sz{};
         if (!::GetFileSizeEx(h.get(), &sz)) return win_error("GetFileSizeEx", path);
         if (size_out != nullptr) *size_out = sz.QuadPart > 0 ? static_cast<std::uint64_t>(sz.QuadPart) : 0;
@@ -260,8 +290,9 @@ public:
     Status truncate_and_sync(const std::string& path, std::uint64_t bytes) override {
         SECURITY_ATTRIBUTES sa = non_inheritable();
         WinHandle h(::CreateFileW(widen(path).c_str(), GENERIC_WRITE, 0, &sa, OPEN_EXISTING,
-                                  FILE_ATTRIBUTE_NORMAL, nullptr));
+                                  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!h.valid()) return win_error("CreateFileW(truncate)", path);
+        if (Status rp = check_no_reparse_handle(h.get(), path); !rp.is_ok()) return rp;
         LARGE_INTEGER off{};
         off.QuadPart = static_cast<LONGLONG>(bytes);
         if (!::SetFilePointerEx(h.get(), off, nullptr, FILE_BEGIN) || !::SetEndOfFile(h.get())) {
@@ -281,10 +312,12 @@ public:
         }
         SECURITY_ATTRIBUTES sa = non_inheritable();
         const std::string lock_path = dir + "/lock";
+        if (Status rp = check_no_reparse_path(widen(dir), dir); !rp.is_ok()) return rp;
         WinHandle h(::CreateFileW(widen(lock_path).c_str(), GENERIC_READ | GENERIC_WRITE,
                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
-                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (!h.valid()) return win_error("CreateFileW(lock)", lock_path);
+        if (Status rp = check_no_reparse_handle(h.get(), lock_path); !rp.is_ok()) return rp;
         OVERLAPPED ov{};
         ov.OffsetHigh = 1;
         const DWORD flags = LOCKFILE_FAIL_IMMEDIATELY | (mode == LockMode::Exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0);

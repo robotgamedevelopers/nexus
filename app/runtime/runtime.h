@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -156,6 +157,7 @@ private:
     std::map<std::uint64_t, ChannelState> channels_;
     std::deque<core::interface::Channel> outbound_channels_;
     std::map<std::uint64_t, HeldProcess> held_processes_;
+    std::set<std::uint64_t> adopted_lent_ids_;
 };
 
 }  // namespace nexus::app::runtime

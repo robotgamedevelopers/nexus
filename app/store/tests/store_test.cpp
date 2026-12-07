@@ -818,6 +818,137 @@ void test_concurrent_threads_single_store() {
 
 } // namespace
 
+
+void test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base() {
+    // 1. Snapshot base / trimmed floor records remain readable via get_at across trims and compaction!
+    {
+        MemFs mem;
+        OpenOptions opts;
+        opts.max_history_entries = 3;
+        opts.auto_compact_bytes = 0;
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "base", opts, s).is_ok());
+        // tx 1: static record that will slide out of history_ into floor_records_
+        CHECK(s->transact([](Transaction& tx) { return tx.put("cfg", "static", bytes_of("base-v1")); }).is_ok());
+        // tx 2..5: 4 writes to another key push tx 1 out of the 3-entry history window (floor becomes 3)
+        for (int i = 2; i <= 5; ++i) {
+            CHECK(s->transact([i](Transaction& tx) {
+                return tx.put("cfg", "hot", bytes_of("h-" + std::to_string(i)));
+            }).is_ok());
+        }
+        CHECK(s->history_floor_seq() == 3);
+        std::optional<Record> rec;
+        CHECK(s->get_at("cfg", "static", 4, rec).is_ok() && rec.has_value() && str_of(rec->value) == "base-v1");
+
+        // Now overwrite "static" at tx 6, compact, reopen, and check get_at(4) still sees "base-v1" and get_at(6) sees "base-v2"!
+        CHECK(s->transact([](Transaction& tx) { return tx.put("cfg", "static", bytes_of("base-v2")); }).is_ok());
+        CHECK(s->compact().is_ok());
+        CHECK(s->close().is_ok());
+
+        std::unique_ptr<Store> s2;
+        CHECK(Store::open(mem, "base", opts, s2).is_ok());
+        CHECK(s2->get_at("cfg", "static", 4, rec).is_ok() && rec.has_value() && str_of(rec->value) == "base-v1");
+        CHECK(s2->get_at("cfg", "static", 6, rec).is_ok() && rec.has_value() && str_of(rec->value) == "base-v2");
+    }
+
+    // 2. Empty-payload snapshot with snapshot_seq > 0 still restores Store::seq() on open!
+    {
+        MemFs mem;
+        CHECK(mem.make_dir("esnap").is_ok());
+        Bytes snap(Journal::kSnapshotHeaderBytes, 0);
+        put_u32(snap.data() + 0, 0x32414E53u); // "SNA2"
+        put_u16(snap.data() + 4, 1);           // format_major = 1
+        put_u16(snap.data() + 6, 1);           // min_reader_major = 1
+        put_u64(snap.data() + 8, 42);          // snapshot_seq = 42
+        put_u32(snap.data() + 16, 0);
+        put_u32(snap.data() + 20, 0);          // empty payload
+        put_u32(snap.data() + 24, crc32c({}));
+        put_u32(snap.data() + 28, crc32c(ByteSpan(snap.data(), 28)));
+        CHECK(mem.write_new("esnap/snapshot", snap).is_ok());
+
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(mem, "esnap", OpenOptions{}, s).is_ok());
+        CHECK(s->seq() == 42);
+
+        // 3. format_major != 1 in snapshot header MUST be rejected!
+        put_u16(snap.data() + 4, 2); // format_major = 2 (unknown wire envelope!)
+        put_u32(snap.data() + 28, crc32c(ByteSpan(snap.data(), 28)));
+        CHECK(s->close().is_ok());
+        CHECK(mem.write_new("esnap/snapshot", snap).is_ok());
+        std::unique_ptr<Store> bad_fmt;
+        CHECK(!Store::open(mem, "esnap", OpenOptions{}, bad_fmt).is_ok());
+    }
+
+    // 4. Two-phase apply_batch_bytes: a batch with valid op 0 and invalid op 1 fails cleanly on recovery without partial state.
+    {
+        MemFs mem;
+        CHECK(mem.make_dir("twophase").is_ok());
+        Writer bw;
+        bw.u32(2); // 2 ops
+        bw.u8(static_cast<std::uint8_t>(HistoryOp::Put));
+        bw.str("cfg");
+        bw.str("must_not_apply");
+        bw.u16(1); bw.u16(0); bw.u16(1);
+        bw.bytes(bytes_of("partial"));
+        bw.u8(99); // invalid raw_op on op #2!
+        bw.str("cfg");
+        bw.str("bad");
+        Bytes payload = bw.take();
+
+        Bytes frame(Journal::kBatchHeaderBytes + payload.size());
+        put_u32(frame.data() + 0, 0x32425854u); // "TXB2"
+        put_u16(frame.data() + 4, 1);
+        put_u16(frame.data() + 6, 1);
+        put_u64(frame.data() + 8, 1);
+        put_u32(frame.data() + 16, 2);
+        put_u32(frame.data() + 20, static_cast<std::uint32_t>(payload.size()));
+        put_u32(frame.data() + 24, crc32c(payload));
+        put_u32(frame.data() + 28, crc32c(ByteSpan(frame.data(), 28)));
+        std::copy(payload.begin(), payload.end(), frame.begin() + Journal::kBatchHeaderBytes);
+        CHECK(mem.write_new("twophase/log", frame).is_ok());
+
+        std::unique_ptr<Store> s;
+        CHECK(!Store::open(mem, "twophase", OpenOptions{}, s).is_ok());
+    }
+
+    // 5. Durable commit returns Ok even if optional post-commit auto-compaction fails!
+    {
+        class FailSnapshotFs final : public Fs {
+        public:
+            explicit FailSnapshotFs(MemFs& inner) : inner_(inner) {}
+            Status make_dir(const std::string& d) override { return inner_.make_dir(d); }
+            Status list(const std::string& d, std::vector<std::string>& n) override { return inner_.list(d, n); }
+            Status read_whole(const std::string& p, Bytes& o) override { return inner_.read_whole(p, o); }
+            Status write_new(const std::string& p, ByteSpan d) override {
+                if (p.find("snapshot.tmp") != std::string::npos) return Status::failed("simulated ENOSPC on snapshot.tmp");
+                return inner_.write_new(p, d);
+            }
+            Status rename(const std::string& a, const std::string& b) override { return inner_.rename(a, b); }
+            Status remove(const std::string& p) override { return inner_.remove(p); }
+            Status sync_dir(const std::string& d) override { return inner_.sync_dir(d); }
+            Status open_append(const std::string& p, std::unique_ptr<AppendFile>& o, std::uint64_t* s) override {
+                return inner_.open_append(p, o, s);
+            }
+            Status truncate_and_sync(const std::string& p, std::uint64_t b) override { return inner_.truncate_and_sync(p, b); }
+            Status lock(const std::string& d, LockMode m, std::unique_ptr<FileLock>& o) override { return inner_.lock(d, m, o); }
+            Status adopt_lock(const std::string& d, int fd, std::unique_ptr<FileLock>& o) override { return inner_.adopt_lock(d, fd, o); }
+        private:
+            MemFs& inner_;
+        };
+        MemFs mem;
+        FailSnapshotFs ffs(mem);
+        OpenOptions opts;
+        opts.auto_compact_bytes = 1; // trigger auto-compact on every commit
+        std::unique_ptr<Store> s;
+        CHECK(Store::open(ffs, "ac", opts, s).is_ok());
+        std::uint64_t cseq = 0;
+        CHECK(s->transact([](Transaction& tx) { return tx.put("k", "a", bytes_of("durable")); }, &cseq).is_ok());
+        CHECK(cseq == 1 && str_of(s->get("k", "a")->value) == "durable");
+        CHECK(!s->compact().is_ok()); // explicit compact still surfaces the error
+    }
+    std::printf("  PASS test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base\n");
+}
+
 int main(int argc, char** argv) {
     bool run_unit = true;
     bool run_func = true;
@@ -842,6 +973,7 @@ int main(int argc, char** argv) {
         test_watches_only_after_durability();
         test_schema_additive_rollback_and_breaking_refusal();
         test_single_writer_memfs_and_dir_removed();
+        test_a2_hardening_atomic_decode_format_major_auto_compact_and_get_at_base();
     }
     if (run_func) {
         std::printf("Running app_store functional tests:\n");

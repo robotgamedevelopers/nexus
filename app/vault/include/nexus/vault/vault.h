@@ -144,11 +144,16 @@ private:
     std::string key_file_path(std::string_view seat) const;
     std::string registry_path() const;
     std::string lock_path(std::string_view seat) const;
+    std::string registry_lock_path() const;
+    std::string intent_file_path(std::string_view seat) const;
     Status save_registry();
+    Status save_registry_unlocked();
+    Status recover_intents();
     Status upsert_seat_payload(std::string_view seat, std::string_view name, const SecretBytes& value,
                                bool is_key_seed, const PqIdentity& identity, std::size_t symmetric_bits);
     Status load_seat_payload(std::string_view caller_ai, std::string_view target_seat,
-                             const PqIdentity& identity, VaultPayload& out) const;
+                             const PqIdentity& identity, VaultPayload& out,
+                             bool allow_uninitialized_empty = false) const;
     void record_audit(AuditEvent ev);
 
     std::string root_dir_;

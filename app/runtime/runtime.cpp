@@ -310,7 +310,9 @@ Status AppHost::dispatch_message(Message& msg, AppHandler& handler, std::uint64_
                 hp.held = true;
                 hp.exited = false;
                 hp.handle = std::move(msg.handle);
-                ++held_adopted_;
+                if (adopted_lent_ids_.insert(n.process_id).second) {
+                    ++held_adopted_;
+                }
             } else if (n.op == ProcessNoticeOp::held) {
                 hp.held = true;
                 if (msg.handle.valid()) hp.handle = std::move(msg.handle);

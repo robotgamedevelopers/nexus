@@ -68,8 +68,8 @@ void scan_pem_keys(std::string_view text, std::vector<ScanFinding>& out) {
             pos = hit + kBegin.size();
             continue;
         }
-        std::size_t span_end = header_end + kPriv.size();
-        if (const auto end_hdr = text.find(kEndPrefix, span_end); end_hdr != std::string_view::npos) {
+        std::size_t span_end = text.size();
+        if (const auto end_hdr = text.find(kEndPrefix, header_end + kPriv.size()); end_hdr != std::string_view::npos) {
             if (const auto tail = text.find("-----", end_hdr + kEndPrefix.size()); tail != std::string_view::npos) {
                 span_end = tail + 5;
             }
@@ -118,11 +118,18 @@ void scan_bearer_and_kv(std::string_view text, std::vector<ScanFinding>& out) {
         pos = std::max(hit + 7, tend);
     }
 
-    static constexpr std::array<std::pair<const char*, const char*>, 5> kFields{{
+    static constexpr std::array<std::pair<const char*, const char*>, 12> kFields{{
+        {"access_token", "kv_access_token"},
+        {"access-token", "kv_access_token"},
         {"api_key", "kv_api_key"},
         {"bot_token", "kv_bot_token"},
+        {"client_secret", "kv_client_secret"},
+        {"client-secret", "kv_client_secret"},
         {"oauth_token", "kv_oauth_token"},
+        {"oauth-token", "kv_oauth_token"},
         {"password", "kv_password"},
+        {"refresh_token", "kv_refresh_token"},
+        {"refresh-token", "kv_refresh_token"},
         {"secret", "kv_secret"},
     }};
     for (const auto& [name, rule] : kFields) {
@@ -197,6 +204,7 @@ void BuiltinSecretScanner::scan_into(std::string_view text, SecretPolicy policy,
     scan_prefix(text, "xoxr-", "slack_token", 10, is_slack_tail, raw);
     scan_prefix(text, "xoxs-", "slack_token", 10, is_slack_tail, raw);
     scan_prefix(text, "AGE-SECRET-KEY-1", "age_secret_key", 20, is_upper_alnum, raw);
+    scan_prefix(text, "NXKEY-SECRET-V2-", "nexus_pq_secret_key", 16, is_bearer_char, raw);
     scan_pem_keys(text, raw);
     scan_bearer_and_kv(text, raw);
 

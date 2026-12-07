@@ -20,6 +20,7 @@ struct RedactScratch {
     std::string work;
     std::string tmp;
     std::string repl;
+    ~RedactScratch();
 };
 
 struct RedactorConfig {
@@ -42,6 +43,7 @@ struct RedactorConfig {
 class Redactor {
 public:
     explicit Redactor(RedactorConfig cfg = {});
+    ~Redactor();
 
     void add_secret(std::string_view name, const SecretBytes& value);
     void add_secret_view(std::string_view name, std::string_view value);
@@ -71,6 +73,7 @@ private:
 class StreamRedactor {
 public:
     explicit StreamRedactor(const Redactor& redactor);
+    ~StreamRedactor();
 
     std::string feed(std::string_view chunk);
     std::string finish();

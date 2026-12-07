@@ -480,6 +480,118 @@ void test_store_refusals_cas_and_corruption() {
           "trailing bytes refused");
 }
 
+
+void test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender() {
+    std::printf("-- a9_bus_hardening\n");
+
+    // 1. Scanner: NXKEY-SECRET-V2-, access_token, client_secret, oauth-token, refresh_token, and UNCLOSED PEM body!
+    BuiltinSecretScanner scanner;
+    for (const char* sample : {
+             "key NXKEY-SECRET-V2-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890+/==",
+             "access_token=tok_live_1234567890abcdef",
+             "client_secret: cs_prod_9876543210abcdef",
+             "oauth-token=oa_secret_1122334455667788",
+             "refresh_token: rf_secret_9988776655443322",
+         }) {
+        const ScanResult sr = scanner.scan(sample, SecretPolicy::Redact);
+        check(!sr.clean, "new secret pattern flagged");
+        check(sr.redacted_text.find("1234567890") == std::string::npos &&
+              sr.redacted_text.find("9876543210") == std::string::npos &&
+              sr.redacted_text.find("1122334455") == std::string::npos &&
+              sr.redacted_text.find("9988776655") == std::string::npos,
+              "new secret pattern redacted cleanly");
+    }
+    const std::string unclosed_pem = "header\n-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSk\nUNCLOSED_BODY_SECRET_LINE";
+    const ScanResult pem_sr = scanner.scan(unclosed_pem, SecretPolicy::Redact);
+    check(!pem_sr.clean && pem_sr.redacted_text.find("MIIEvgIBAD") == std::string::npos &&
+          pem_sr.redacted_text.find("UNCLOSED_BODY_SECRET_LINE") == std::string::npos,
+          "unclosed PEM private key body is completely redacted");
+
+    // 2. CAS conflict on OutsideBridge send NEVER double-invokes outside_relay_fn_!
+    MemoryStoreBackend store;
+    ManualClock clock(1'796'000'000'000ull);
+    TestWakeSink sink;
+    BusOptions opts;
+    opts.pending_lease_ms = 5000;
+    BusEngine bus(store, clock, scanner, sink, opts);
+    check(bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok, "init_home");
+    check(bus.add_ai("emma", "studio", {"emma-code"}).ok, "add emma");
+    check(bus.add_ai("rowan", "studio", {"rowan-code"}).ok, "add rowan");
+    std::uint64_t e1 = 0, r1 = 0, r2 = 0;
+    check(bus.open_session("emma", e1, "main", "studio", true).ok, "open e1");
+    check(bus.open_session("rowan", r1, "s1", "studio", true).ok, "open r1");
+    check(bus.open_session("rowan", r2, "s2", "studio", true).ok, "open r2");
+
+    int relay_calls = 0;
+    bus.set_outside_relay_fn([&](const std::string&, const SendRequest&) {
+        ++relay_calls;
+        return Status::Ok();
+    });
+    store.inject_conflict_once();
+    const SendReceipt brc = bus.send(SendRequest{e1, {}, "rowan-code", "outside", "single send only", {}, {}});
+    check(brc.status.ok && brc.outside_bridge && relay_calls == 1,
+          "outside_relay_fn invoked strictly ONCE even across CAS retry");
+
+    // 3. Validate from_ai against from_session on send() and schedule()!
+    const SendReceipt spoof_from = bus.send(SendRequest{e1, "rowan", "rowan", "spoof", "mismatch", {}, {}});
+    check(!spoof_from.status.ok && spoof_from.status.code == "sender_mismatch",
+          "mismatched from_ai vs from_session refused");
+
+    check(bus.schedule(ScheduleRequest{e1, "rowan", "emma", "s", "b", "", "10m", "", ""}).status.code == "sender_mismatch",
+          "mismatched author_ai vs from_session refused in schedule");
+
+    // 4. confirm_vendor_turn returns error when matching 0 TakenPending messages, and TakenPending lease expiry requeues!
+    check(bus.confirm_vendor_turn(r1, 99999, "vt-none").code == "unknown_attempt",
+          "confirm_vendor_turn with 0 matching messages returns unknown_attempt error");
+
+    sink.next_kind = WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
+    check(bus.send(SendRequest{e1, "emma", "rowan.2", "lease-test", "pending msg", {}, {}}).status.ok, "send to r1");
+    const DispatchReport dr1 = bus.dispatch_session(r1);
+    check(dr1.status.ok && dr1.attempted_messages == 1 && sink.delivered.size() == 1, "dispatched into TakenPending");
+    const std::uint64_t first_attempt = sink.delivered.back().expected_attempt;
+
+    // Advance clock past pending_lease_ms (5000ms) -> dispatch_session requeues expired TakenPending and re-delivers!
+    clock.advance(6000);
+    sink.next_kind = WakeDeliveryOutcome::Kind::AcceptedInTurn;
+    const DispatchReport dr2 = bus.dispatch_session(r1);
+    check(dr2.status.ok && dr2.delivered_messages == 1, "expired TakenPending lease requeued and delivered");
+    check(bus.confirm_vendor_turn(r1, first_attempt, "late-vt").code == "unknown_attempt",
+          "stale confirm_vendor_turn after lease expiry refused");
+
+    // 5. FIFO timestamp ordering preserved when releasing held / moved messages!
+    sink.delivered.clear();
+    check(bus.set_duty("rowan", Duty::Off).ok, "rowan off duty");
+    check(bus.send(SendRequest{e1, {}, "rowan." + std::to_string(r2), "first-ts", "OLDER_MSG_100", {}, {}}).status.ok,
+          "send older to r2");
+    clock.advance(2000);
+    check(bus.send(SendRequest{e1, {}, "rowan." + std::to_string(r1), "second-ts", "NEWER_MSG_200", {}, {}}).status.ok,
+          "send newer to r1");
+    // Archive r2 so OLDER_MSG_100 moves onto continuing session r1 AFTER NEWER_MSG_200 in vector position!
+    check(bus.archive_session(r2).ok, "archive r2 moves older message onto r1");
+    check(bus.set_duty("rowan", Duty::On).ok, "rowan back on duty");
+    const DispatchReport dr_fifo = bus.dispatch_session(r1);
+    check(dr_fifo.status.ok && dr_fifo.delivered_messages == 2 && !sink.delivered.empty(), "both messages delivered");
+    const std::string& combined = sink.delivered.back().prompt;
+    check(combined.find("OLDER_MSG_100") < combined.find("NEWER_MSG_200"),
+          "FIFO timestamp ordering preserved across held release and session move");
+
+    // 6. corrupt_store surfaced on decode failure across read/bridge/snapshot_checked!
+    StoredState corrupt;
+    corrupt.version = 0;
+    corrupt.encoded_bytes = "CORRUPT_GARBAGE_BYTES";
+    MemoryStoreBackend cstore;
+    (void)cstore.commit(0, corrupt);
+    BusEngine cbus(cstore, clock, scanner, sink);
+    BusState out_st;
+    check(cbus.snapshot_checked(out_st).code == "corrupt_store", "snapshot_checked surfaces corrupt_store");
+    BoardNote bnote;
+    std::string bfmt;
+    check(cbus.board_read("emma", "n-1", bnote, bfmt).code == "corrupt_store", "board_read surfaces corrupt_store");
+    check(cbus.receive_bridge(BridgeReceiveRequest{"nexus/emma.1", "rowan", "s", "b", {}, "up-1"}).status.code == "corrupt_store",
+          "receive_bridge surfaces corrupt_store");
+    check(cbus.who().find("corrupt_store") != std::string::npos, "who() surfaces corrupt_store");
+}
+
 } // namespace
 
 int main() {
@@ -490,6 +602,7 @@ int main() {
     test_scheduled_and_repeating();
     test_board_cas_and_concurrency();
     test_store_refusals_cas_and_corruption();
+    test_a9_bus_hardening_scanner_cas_relay_confirm_corrupt_fifo_lease_and_sender();
     std::printf("app_bus_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

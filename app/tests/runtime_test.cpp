@@ -508,6 +508,85 @@ void test_rescue_chord_double_guard_and_zero_sleep_deadlines() {
     CHECK(dl_host.phase() == AppPhase::refused);
 }
 
+
+void test_a1_hardening_lent_dedup_manifest_and_adopt_deadline() {
+    // 1. Empty record_versions_read or missing record_write is refused by check_app_manifest.
+    AppManifest empty_reads = default_manifest();
+    empty_reads.record_versions_read.clear();
+    CHECK_REFUSED(check_app_manifest(empty_reads, empty_reads.core_major, empty_reads.core_minor, 0), Code::invalid);
+
+    AppManifest zero_write = default_manifest();
+    zero_write.record_write = 0;
+    CHECK_REFUSED(check_app_manifest(zero_write, zero_write.core_major, zero_write.core_minor, 0), Code::invalid);
+
+    AppManifest unfloored_write = default_manifest();
+    unfloored_write.record_versions_read = {1u};
+    unfloored_write.record_write = 2u;
+    CHECK_REFUSED(check_app_manifest(unfloored_write, unfloored_write.core_major, unfloored_write.core_minor, 0),
+                  Code::invalid);
+
+    // 2. Duplicate ProcessNoticeOp::lent for the same process_id does NOT inflate held_adopted_.
+    HostConfig cfg;
+    cfg.side = Side::server;
+    cfg.manifest = default_manifest();
+    cfg.expected_held = 2;
+    AppHost host(cfg);
+    Session core_sess(Role::core);
+    Handle core_conn, app_conn;
+    Hello hello;
+    CHECK_OK(connect_host(host, core_sess, core_conn, app_conn, hello));
+
+    TestHandler handler;
+    for (int dup = 0; dup < 2; ++dup) {
+        Handle a, b;
+        CHECK_OK(local_pair(a, b));
+        Message pn;
+        pn.kind = MessageKind::process_notice;
+        pn.process_notice.op = ProcessNoticeOp::lent;
+        pn.process_notice.process_id = 777;
+        pn.handle = std::move(b);
+        CHECK_OK(core_sess.send(core_conn, pn));
+        CHECK_OK(host.recv_once(app_conn, handler));
+    }
+    CHECK(host.held_adopted() == 1);
+    CHECK(!host.can_mark_ready());
+    CHECK_REFUSED(host.mark_ready(app_conn, "dup-777"), Code::invalid);
+
+    // Distinct second process_id unlocks ready.
+    {
+        Handle a, b;
+        CHECK_OK(local_pair(a, b));
+        Message pn;
+        pn.kind = MessageKind::process_notice;
+        pn.process_notice.op = ProcessNoticeOp::lent;
+        pn.process_notice.process_id = 778;
+        pn.handle = std::move(b);
+        CHECK_OK(core_sess.send(core_conn, pn));
+        CHECK_OK(host.recv_once(app_conn, handler));
+    }
+    CHECK(host.held_adopted() == 2 && host.can_mark_ready());
+
+#if !defined(_WIN32)
+    // 3. Stalled pre-ready adoption in AppModule::run exits cleanly within deadline instead of hanging forever.
+    AppModule mod;
+    CHECK_OK(AppModule::load(NEXUS_TEST_REAL_MODULE, mod));
+    Handle stall_core, stall_app;
+    CHECK_OK(local_pair(stall_core, stall_app));
+    Status stall_st;
+    std::thread srv([&]() {
+        stall_st = mod.run(Side::server, stall_app, /*expect_handover=*/true, /*expected_held=*/1u,
+                           /*heartbeat_timeout_ms=*/60u);
+    });
+    Session stall_sess(Role::core);
+    Hello stall_hello;
+    CHECK_OK(stall_sess.accept_hello(stall_core, stall_hello));
+    // Intentionally never send handover or lent descriptor; srv must time out promptly.
+    srv.join();
+    CHECK(!stall_st.ok());
+    CHECK(stall_st.what.find("deadline") != std::string::npos);
+#endif
+}
+
 }  // namespace
 
 int main() {
@@ -517,5 +596,6 @@ int main() {
     test_early_ready_refusal_and_handle_adoption();
     test_channels_processes_surfaces_and_swap_drain();
     test_rescue_chord_double_guard_and_zero_sleep_deadlines();
+    test_a1_hardening_lent_dedup_manifest_and_adopt_deadline();
     return check::finish("app_runtime_test");
 }

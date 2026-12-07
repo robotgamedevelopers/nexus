@@ -268,9 +268,17 @@ void Redactor::add_secret(std::string_view name, const SecretBytes& value) {
 void Redactor::add_secret_view(std::string_view name, std::string_view value) {
     if (name.empty() || value.size() < cfg_.min_secret_len) return;
     const std::string tag = "<" + std::string(name) + ">";
+    auto wipe_std_str = [](std::string& str) {
+        if (!str.empty()) {
+            wipe_memory(str.data(), str.size());
+            str.clear();
+        }
+    };
     auto add_cand = [&](std::string n) {
         if (n.size() >= cfg_.min_secret_len || n == value) {
             rules_.push_back({std::move(n), tag, false});
+        } else {
+            wipe_std_str(n);
         }
     };
     add_cand(std::string(value));
@@ -282,9 +290,11 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
             if (c == '+') c = '-';
             else if (c == '/') c = '_';
         }
-        add_cand(b64_pad);
-        if (b64_raw != b64_pad) add_cand(b64_raw);
-        if (b64u != b64_raw) add_cand(std::move(b64u));
+        const bool raw_diff = (b64_raw != b64_pad);
+        const bool u_diff = (b64u != b64_raw);
+        add_cand(std::move(b64_pad));
+        if (raw_diff) add_cand(std::move(b64_raw)); else wipe_std_str(b64_raw);
+        if (u_diff) add_cand(std::move(b64u)); else wipe_std_str(b64u);
     }
     if (cfg_.expand_hex) {
         add_cand(crypto::hex_encode(value.data(), value.size()));
@@ -292,13 +302,26 @@ void Redactor::add_secret_view(std::string_view name, std::string_view value) {
     if (cfg_.expand_url_encoded) {
         std::string u_up = url_encode(value, true);
         std::string u_lo = url_encode(value, false);
-        if (u_up != value) add_cand(u_up);
-        if (u_lo != u_up && u_lo != value) add_cand(u_lo);
+        const bool lo_diff = (u_lo != u_up && u_lo != value);
+        if (u_up != value) add_cand(std::move(u_up)); else wipe_std_str(u_up);
+        if (lo_diff) add_cand(std::move(u_lo)); else wipe_std_str(u_lo);
     }
     rebuild_order();
 }
 
+RedactScratch::~RedactScratch() {
+    if (!work.empty()) wipe_memory(work.data(), work.size());
+    if (!tmp.empty()) wipe_memory(tmp.data(), tmp.size());
+    if (!repl.empty()) wipe_memory(repl.data(), repl.size());
+}
+
+Redactor::~Redactor() { clear(); }
+
 void Redactor::clear() {
+    for (auto& r : rules_) {
+        if (!r.needle.empty()) wipe_memory(r.needle.data(), r.needle.size());
+        r.needle.clear();
+    }
     rules_.clear();
     max_literal_len_ = 0;
 }
@@ -415,6 +438,11 @@ std::size_t Redactor::max_holdback_len(std::string_view tail) const {
 
 StreamRedactor::StreamRedactor(const Redactor& redactor) : redactor_(redactor) {}
 
+StreamRedactor::~StreamRedactor() {
+    if (!buffer_.empty()) wipe_memory(buffer_.data(), buffer_.size());
+    buffer_.clear();
+}
+
 std::string StreamRedactor::feed(std::string_view chunk) {
     buffer_.append(chunk.data(), chunk.size());
     const std::size_t tail_scan_len = std::min<std::size_t>(buffer_.size(), 16384);
@@ -423,6 +451,7 @@ std::string StreamRedactor::feed(std::string_view chunk) {
     const std::size_t emit_len = buffer_.size() - hold;
     if (emit_len == 0) return {};
     std::string out = redactor_.scrub(std::string_view(buffer_.data(), emit_len));
+    wipe_memory(buffer_.data(), emit_len);
     buffer_.erase(0, emit_len);
     return out;
 }
