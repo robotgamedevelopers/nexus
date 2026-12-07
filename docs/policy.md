@@ -758,9 +758,12 @@ The working strip and the prompt stay. With it off, every entry shows as it alwa
   saved at once to `hide-mode.txt` in the window's home, `~/.nexus/client` ("nexus hide mode 1", then `hide` or
   `show`), and a launch starts in the mode last chosen. A file that cannot be read is named in a warning and leaves the
   mode on. `nexus --screenshot --state` draws every entry; with `--hide-mode` it draws hide mode on.
-- **One reply reads as one.** Where only hidden entries stand between two of the AI's texts, the second stands a
-  paragraph's gap under the first (the gap between paragraphs of one message, `ui_style.line_pitch`), not an entry's,
-  so the two read as one reply, with no empty box between them; the AI's text still growing follows on the same way.
+- **One reply reads as one.** Where nothing shown stands between two of the AI's texts (whether directly adjacent,
+  separated only by tools hidden in both modes by `hidden_tool_prefixes` or `show_tools`, or separated by entries hide
+  mode leaves out), the second stands a paragraph's gap under the first (the gap between paragraphs of one message,
+  `ui_style.line_pitch`), not an entry's, so the two read as one reply, with no empty box between them, and toggling
+  Command-H never shuffles the transcript when nothing hidden by hide mode stands between them; the AI's text still
+  growing follows on the same way.
   Where the second goes on the first's text block (the server cut the block where a message was taken into the turn,
   and marked the rest, `continues` in `docs/formats.md`), the two are one text, drawn as the AI wrote it: a link, a
   code span, bold or a code block the cut fell inside draws whole, in its paragraph. With hide mode off the message
@@ -777,8 +780,9 @@ The working strip and the prompt stay. With it off, every entry shows as it alwa
   src/key_forward.h). `/help` lists the key.
 
 The window tests check the kinds kept (`hideModeKeepsOnlyProseKinds`), the key, both modes' edges, quoting and the
-one-reply gap (`commandHTogglesHideMode`), the place kept (`hideModeKeepsTheTopEntryInPlace`), still frames drawn
-offscreen at the end and scrolled up (`hideModeChangesWithoutFlicker`), the saved file (`hideModeIsKeptAndDefaultsOn`)
+one-reply gap (`commandHTogglesHideMode`, `hideModeDoesNotShuffleWhenNothingVisibleChanges`), the place kept
+(`hideModeKeepsTheTopEntryInPlace`), still frames drawn offscreen at the end and scrolled up (`hideModeChangesWithoutFlicker`),
+the saved file (`hideModeIsKeptAndDefaultsOn`)
 and the key through AppKit (`window_functional_key_forward`). `nexus_input_tests --hide-shot DIR` draws one transcript
 in both modes to DIR/hide-off.png and DIR/hide-on.png.
 

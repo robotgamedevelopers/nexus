@@ -6594,6 +6594,134 @@ void commandHTogglesHideMode() {
     CHECK(near(edge("Let me look at the bench.").left, firstAI.left));
 }
 
+// Toggling Command-H when no visible entry comes or goes on the page (adjacent AI blocks, or AI blocks separated only
+// by tools hidden in both modes by hidden_tool_prefixes, plus a live growing AI reply) moves zero pixels vertically or
+// horizontally, both overflowing at the foot and scrolled up.
+void hideModeDoesNotShuffleWhenNothingVisibleChanges() {
+    for (const bool withGrowing : {false, true}) {
+        Harness h;
+        h.view.hideMode = true;
+        std::string live = withGrowing ? "Live streaming follow-up paragraph at the foot." : "";
+        h.view.growing = [&](std::size_t id) -> const std::string* {
+            return id == h.model.tab(0).id && !live.empty() ? &live : nullptr;
+        };
+        for (int turn = 0; turn < 14; ++turn) {
+            const std::string tag = std::to_string(turn);
+            h.model.append(0, Entry{EntryKind::Person, "Prompt " + tag + ": check the sweep pace and cutoff."});
+            h.model.append(0, Entry{EntryKind::AI, "StepA " + tag + ": checking latest counts across languages."});
+            h.model.append(0, Entry{EntryKind::AI, "StepB " + tag + ": pace is steady at 105 verified solves per hour."});
+            h.model.append(0, Entry{EntryKind::Tool, "Agent: spawn verifier " + tag});
+            h.model.append(0, Entry{EntryKind::Tool, "SendMessage: verifier " + tag});
+            h.model.append(0, Entry{EntryKind::AI, "StepC " + tag + ": recorded the cutoff in the sweep handoff."});
+            h.model.append(0, Entry{EntryKind::Tool, "nexus_bus_send: status " + tag});
+            h.model.append(0, Entry{EntryKind::AI, "StepD " + tag + ": 1,000 verified cards is the finish line."});
+        }
+        for (int i = 0; i < 4; ++i) h.frame();
+
+        std::vector<std::string> needles = {
+            "Prompt 12:",
+            "StepA 12:",
+            "StepB 12:",
+            "StepC 12:",
+            "StepD 12:",
+            "Prompt 13:",
+            "StepA 13:",
+            "StepB 13:",
+            "StepC 13:",
+            "StepD 13:",
+        };
+        if (withGrowing) needles.push_back("Live streaming follow-up");
+
+        const auto capture = [&](const std::vector<std::string>& prefixes) {
+            std::vector<PrRect> rects;
+            for (const auto& prefix : prefixes) {
+                const auto node = h.findTextStarting(h.window(), prefix);
+                CHECK(node != kPrLayoutNodeNone);
+                rects.push_back(node ? h.bounds(node) : PrRect{});
+            }
+            return rects;
+        };
+
+        const float paragraph = h.look.ui.line_pitch * h.look.ui.scale(h.look.textSteps);
+        const auto atFootOn = capture(needles);
+        for (int toggle = 0; toggle < 3; ++toggle) {
+            h.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
+            h.frame();
+            CHECK(h.view.hideMode == (toggle % 2 == 1));
+            CHECK(!h.findTextStarting(h.window(), "Agent:") && !h.findTextStarting(h.window(), "SendMessage:") &&
+                  !h.findTextStarting(h.window(), "nexus_bus_send:"));
+            const auto now = capture(needles);
+            CHECK(now.size() == atFootOn.size());
+            for (std::size_t k = 0; k < now.size() && k < atFootOn.size(); ++k) {
+                if (now[k].top != atFootOn[k].top || now[k].bottom != atFootOn[k].bottom ||
+                    now[k].left != atFootOn[k].left || now[k].right != atFootOn[k].right) {
+                    std::fprintf(stderr, "  growing=%d toggle=%d [%s]: top %.2f vs %.2f, bottom %.2f vs %.2f\n",
+                                 int(withGrowing), toggle, needles[k].c_str(),
+                                 double(now[k].top), double(atFootOn[k].top),
+                                 double(now[k].bottom), double(atFootOn[k].bottom));
+                }
+                CHECK(now[k].top == atFootOn[k].top && now[k].bottom == atFootOn[k].bottom &&
+                      now[k].left == atFootOn[k].left && now[k].right == atFootOn[k].right);
+            }
+            // Adjacent AI items keep a paragraph's gap (Part::ContinuedReply) in both modes.
+            const auto& laid = h.view.hideMode ? h.view.hiddenItems[0] : h.view.items[0];
+            CHECK(laid.first.size() == 14 * 5);
+            if (!withGrowing) {
+                const auto rows = h.entries();
+                CHECK(rows.size() >= 5);
+                if (rows.size() >= 5) {
+                    const std::size_t n = rows.size();
+                    CHECK(near(h.bounds(rows[n - 3]).top - h.bounds(rows[n - 4]).bottom, paragraph));
+                    CHECK(near(h.bounds(rows[n - 2]).top - h.bounds(rows[n - 3]).bottom, paragraph));
+                    CHECK(near(h.bounds(rows[n - 1]).top - h.bounds(rows[n - 2]).bottom, paragraph));
+                }
+            }
+        }
+
+        // Scrolled up into the middle of the transcript: once scroll glide settles, toggling Command-H moves zero pixels.
+        const PrRect port = h.bounds(h.view.transcript);
+        const PrVec2 middle{(port.left + port.right) / 2, (port.top + port.bottom) / 2};
+        h.push(pointerEvent(PrAppEventKind_PointerMove, middle));
+        for (int step = 0; step < 4; ++step) {
+            h.push(scrollEvent(middle, PrVec2{0, -450}));
+            h.frame();
+        }
+        for (int settle = 0; settle < 90; ++settle) h.frame();
+        std::vector<std::string> midNeedles;
+        for (int turn = 0; turn < 14; ++turn) {
+            const std::string tag = std::to_string(turn);
+            for (const std::string& s : {
+                "Prompt " + tag + ":",
+                "StepA " + tag + ":",
+                "StepB " + tag + ":",
+                "StepC " + tag + ":",
+                "StepD " + tag + ":",
+            }) {
+                if (const auto n = h.findTextStarting(h.window(), s)) {
+                    const PrRect r = h.bounds(n);
+                    if (r.bottom > port.top && r.top < port.bottom) midNeedles.push_back(s);
+                }
+            }
+        }
+        CHECK(midNeedles.size() >= 4);
+        const auto midBase = capture(midNeedles);
+        for (int toggle = 0; toggle < 3; ++toggle) {
+            h.key(PrAppKey('H'), PrAppKeyCode_KeyH, style::kCommand);
+            h.frame();
+            const auto now = capture(midNeedles);
+            for (std::size_t k = 0; k < now.size() && k < midBase.size(); ++k) {
+                if (now[k].top != midBase[k].top || now[k].bottom != midBase[k].bottom) {
+                    std::fprintf(stderr, "  scrolled growing=%d toggle=%d [%s]: top %.4f vs %.4f\n",
+                                 int(withGrowing), toggle, midNeedles[k].c_str(),
+                                 double(now[k].top), double(midBase[k].top));
+                }
+                CHECK(now[k].top == midBase[k].top && now[k].bottom == midBase[k].bottom &&
+                      now[k].left == midBase[k].left && now[k].right == midBase[k].right);
+            }
+        }
+    }
+}
+
 // A view scrolled up keeps the entry at its top where it was when hide mode changes, either way, and nothing in view
 // moves in the frames after (the heights of what was not laid out in that mode are measured as it shows).
 void hideModeKeepsTheTopEntryInPlace() {
@@ -14068,6 +14196,7 @@ const InputCase kInputCases[] = {
     {"peerTalkStockShowsProseAndHidesBusAndTools", [] { peerTalkStockShowsProseAndHidesBusAndTools(); }},
     {"commandAnswersShowInHideMode", [] { commandAnswersShowInHideMode(); }},
     {"commandHTogglesHideMode", [] { commandHTogglesHideMode(); }},
+    {"hideModeDoesNotShuffleWhenNothingVisibleChanges", [] { hideModeDoesNotShuffleWhenNothingVisibleChanges(); }},
     {"hideModeKeepsTheTopEntryInPlace", [] { hideModeKeepsTheTopEntryInPlace(); }},
     {"hideModeChangesWithoutFlicker", [] { hideModeChangesWithoutFlicker(); }, true},
     {"aReplyCutByATakenMessageDrawsWhole", [] { aReplyCutByATakenMessageDrawsWhole(); }},
@@ -14328,6 +14457,7 @@ int main(int argc, char** argv) {
         peerTalkStockShowsProseAndHidesBusAndTools();
         commandAnswersShowInHideMode();
         commandHTogglesHideMode();
+        hideModeDoesNotShuffleWhenNothingVisibleChanges();
         hideModeKeepsTheTopEntryInPlace();
         hideModeChangesWithoutFlicker();
         return failures ? 1 : 0;

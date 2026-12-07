@@ -247,7 +247,7 @@ inline constexpr std::uint32_t kPieceBytes = 2 * 1024;
 // TranscriptItems::continues: how an item stands below the one above it.
 enum : std::uint8_t {
     kItemAfterEntry = 0,    // an entry's gap (the column's)
-    kItemContinuesReply,    // hide mode: AI text after AI text with only hidden entries between, a paragraph's gap
+    kItemContinuesReply,    // AI text after AI text with nothing shown between: a paragraph's gap
     kItemAfterParagraph,    // the next piece of an entry, after a paragraph: a paragraph's gap
     kItemAfterListItem,     // the next piece of an entry, after an item of the same list: the list's gap
     kItemFlush,             // the next piece of an entry, inside a paragraph (lines, rows): no gap
