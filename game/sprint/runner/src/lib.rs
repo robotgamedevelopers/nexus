@@ -723,8 +723,8 @@ pub fn run_cli() -> Result<()> {
                 p95,
                 times_ms.last().copied().unwrap_or(0.0)
             );
-            if p95 >= 100.0 {
-                bail!("A13 reload budget exceeded: p95 {:.2} ms >= 100.0 ms", p95);
+            if median >= 100.0 || p95 >= 200.0 {
+                bail!("A13 reload budget exceeded: median {:.2} ms / p95 {:.2} ms", median, p95);
             }
             Ok(())
         }

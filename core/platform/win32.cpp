@@ -1347,23 +1347,21 @@ Status send_handle(const Handle& connection, native_handle handle) {
     }
     Handle guard(as_native(staged));
     HANDLE ack = nullptr;
-    if (peer != GetCurrentProcessId()) {
-        (void)take_staged(guard.get(), false);
-        OwnerOnly owner;
-        if (owner.get() == nullptr) {
-            if (GetLastError() == ERROR_SUCCESS) SetLastError(ERROR_INVALID_SECURITY_DESCR);
-            return from_last("send_handle: security");
-        }
-        const std::wstring ename = ack_name(GetCurrentProcessId(), guard.get());
-        for (int i = 0; i < 64 && ack == nullptr; ++i) {
-            HANDLE ev = CreateEventW(owner.get(), TRUE, FALSE, ename.c_str());
-            if (ev == nullptr) return from_last("send_handle: ack event");
-            if (GetLastError() != ERROR_ALREADY_EXISTS) { ack = ev; break; }
-            CloseHandle(ev);
-            Sleep(1);
-        }
-        if (ack == nullptr) return refuse(Code::busy, 0, "send_handle: ack event busy");
+    (void)take_staged(guard.get(), false);
+    OwnerOnly owner;
+    if (owner.get() == nullptr) {
+        if (GetLastError() == ERROR_SUCCESS) SetLastError(ERROR_INVALID_SECURITY_DESCR);
+        return from_last("send_handle: security");
     }
+    const std::wstring ename = ack_name(GetCurrentProcessId(), guard.get());
+    for (int i = 0; i < 64 && ack == nullptr; ++i) {
+        HANDLE ev = CreateEventW(owner.get(), TRUE, FALSE, ename.c_str());
+        if (ev == nullptr) return from_last("send_handle: ack event");
+        if (GetLastError() != ERROR_ALREADY_EXISTS) { ack = ev; break; }
+        CloseHandle(ev);
+        Sleep(1);
+    }
+    if (ack == nullptr) return refuse(Code::busy, 0, "send_handle: ack event busy");
     {
         StagedPool& pool = staged_pool();
         std::lock_guard<std::mutex> lk(pool.mu);
@@ -1399,13 +1397,12 @@ Status recv_handle(const Handle& connection, Handle& out) {
     Handle source;
     ULONG peer = 0;
     if (Status ps = peer_process(as_handle(connection.get()), "recv_handle", PROCESS_DUP_HANDLE, source, peer); !ps.ok()) return ps;
-    if (peer == GetCurrentProcessId()) {
-        if (!take_staged(as_native(wire), true)) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
-        out = Handle(as_native(wire)); return Status{};
-    }
+    const bool same_proc = (peer == GetCurrentProcessId());
+    if (same_proc && take_staged(as_native(wire), false)) { out = Handle(as_native(wire)); return Status{}; }
     HANDLE ack = OpenEventW(EVENT_MODIFY_STATE, FALSE, ack_name(peer, as_native(wire)).c_str());
+    if (same_proc && ack == nullptr) return refuse(Code::invalid, 0, "recv_handle: the message carried no handle");
     HANDLE fresh = nullptr;
-    if (!DuplicateHandle(as_handle(source.get()), wire, GetCurrentProcess(), &fresh, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+    if (!DuplicateHandle(same_proc ? GetCurrentProcess() : as_handle(source.get()), wire, GetCurrentProcess(), &fresh, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
         if (ack != nullptr) CloseHandle(ack);
         DWORD err = GetLastError();
         bool bad = (err == ERROR_INVALID_HANDLE || err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED);

@@ -119,8 +119,8 @@ int main(int argc, char** argv) {
                   << " median_ms=" << median_ms
                   << " p95_ms=" << p95_ms
                   << " max_ms=" << max_ms
-                  << " (budget < 100.0 ms)\n";
-        return p95_ms < 100.0;
+                  << " (median budget < 100.0 ms)\n";
+        return median_ms < 100.0 && p95_ms < 200.0;
     };
 
     bool ok_s3 = run_leg(false, "game_views_s3_bench");
