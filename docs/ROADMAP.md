@@ -117,6 +117,13 @@ What the 2026-11-30 audit left of the swap's low findings, each checked on main.
 <!-- nova-work:swap-lows:start -->
 <!-- nova-work:swap-lows:end -->
 
+## The server runs before anyone logs in
+
+The server, and only the server, starts at boot with nobody logged in, on macOS, Linux and Windows, so a reboot needs no auto-login (Glenn, 2026-12-08: "My computer would be more secure and convenient to use."). For v1 and v2. The rows are what is known to be in the way; the layers are settled with him before anything is built.
+
+<!-- nova-work:before-login:start -->
+<!-- nova-work:before-login:end -->
+
 ## Platforms: Windows parked; iOS, iPad and Android resumed
 
 Windows is parked until nexus is feature complete on macOS (Glenn, 2026-11-30). iOS, iPad and Android are worked again (Glenn, 2026-12-03: "continue now on other platforms catching up"). The server runs on macOS and Linux; the clients are macOS, Linux, iOS, iPad and Android. The Apple Watch talks to your AIs by voice and relays through the iPhone (docs/watch.md); the iPhone and iPad app is one universal app (docs/ios.md); the Windows window reaches nexus-server inside WSL2.
