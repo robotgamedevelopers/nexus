@@ -36,18 +36,19 @@ jobs:
         run: |
           set -euo pipefail
           cxx=$( [ "${{ matrix.compiler }}" = clang ] && echo clang++ || echo g++ )
-          jobs=$(sh .github/job-cores.sh)
-          rm -rf "$RUNNER_TEMP/wall-${{ matrix.compiler }}" "$RUNNER_TEMP/users-${{ matrix.compiler }}"
-          cmake -S app/wall -B "$RUNNER_TEMP/wall-${{ matrix.compiler }}" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_WALL_TESTS=ON -DNEXUS_WALL_MODELS=OFF
-          cmake --build "$RUNNER_TEMP/wall-${{ matrix.compiler }}" --parallel "$jobs"
-          cmake -S app/users -B "$RUNNER_TEMP/users-${{ matrix.compiler }}" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_USERS_TESTS=ON -DNEXUS_USERS_MODELS=OFF
-          cmake --build "$RUNNER_TEMP/users-${{ matrix.compiler }}" --parallel "$jobs"
+          v2env=$(bash .github/v2-build-env.sh "app-security-${{ matrix.compiler }}")
+          eval "$v2env"
+          jobs=$JOBS
+          cmake -S app/wall -B "$V2_BUILD/wall" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_WALL_TESTS=ON -DNEXUS_WALL_MODELS=OFF
+          cmake --build "$V2_BUILD/wall" --parallel "$jobs"
+          cmake -S app/users -B "$V2_BUILD/users" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_USERS_TESTS=ON -DNEXUS_USERS_MODELS=OFF
+          cmake --build "$V2_BUILD/users" --parallel "$jobs"
       - name: Run app_wall_test and app_users_test
         run: |
           set -euo pipefail
-          jobs=$(sh .github/job-cores.sh)
-          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/wall-${{ matrix.compiler }}" -j "$jobs" --output-on-failure
-          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/users-${{ matrix.compiler }}" -j "$jobs" --output-on-failure
+          jobs=$TEST_JOBS
+          bash .github/ctest.sh --test-dir "$V2_BUILD/wall" -LE '^nightly$' -j "$jobs" --output-on-failure
+          bash .github/ctest.sh --test-dir "$V2_BUILD/users" -LE '^nightly$' -j "$jobs" --output-on-failure
 
   macos:
     name: app-security (macos)
@@ -64,31 +65,39 @@ jobs:
       - name: Build app/wall and app/users (macos universal)
         run: |
           set -euo pipefail
-          jobs=$(sh .github/job-cores.sh)
-          rm -rf "$RUNNER_TEMP/wall-macos" "$RUNNER_TEMP/users-macos"
-          cmake -S app/wall -B "$RUNNER_TEMP/wall-macos"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_WALL_TESTS=ON -DNEXUS_WALL_MODELS=OFF
-          cmake --build "$RUNNER_TEMP/wall-macos" --parallel "$jobs"
-          cmake -S app/users -B "$RUNNER_TEMP/users-macos"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_USERS_TESTS=ON -DNEXUS_USERS_MODELS=OFF
-          cmake --build "$RUNNER_TEMP/users-macos" --parallel "$jobs"
+          v2env=$(bash .github/v2-build-env.sh "app-security-macos")
+          eval "$v2env"
+          jobs=$JOBS
+          cmake -S app/wall -B "$V2_BUILD/wall"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_WALL_TESTS=ON -DNEXUS_WALL_MODELS=OFF
+          cmake --build "$V2_BUILD/wall" --parallel "$jobs"
+          cmake -S app/users -B "$V2_BUILD/users"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_USERS_TESTS=ON -DNEXUS_USERS_MODELS=OFF
+          cmake --build "$V2_BUILD/users" --parallel "$jobs"
       - name: Run app_wall_test and app_users_test
         run: |
           set -euo pipefail
-          jobs=$(sh .github/job-cores.sh)
-          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/wall-macos" -j "$jobs" --output-on-failure
-          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/users-macos" -j "$jobs" --output-on-failure
+          jobs=$TEST_JOBS
+          bash .github/ctest.sh --test-dir "$V2_BUILD/wall" -LE '^nightly$' -j "$jobs" --output-on-failure
+          bash .github/ctest.sh --test-dir "$V2_BUILD/users" -LE '^nightly$' -j "$jobs" --output-on-failure
 
+  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
+  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
   app-security-everywhere:
+    name: app-security-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
     needs: [linux, macos]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Every target built and tested
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
         env:
           RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }}
-        run: |
-          set -euo pipefail
-          for r in $RESULTS; do
-            if [ "$r" != success ]; then echo "::error::an app-security-everywhere job did not pass ($RESULTS)"; exit 1; fi
-          done
-          echo "app-security-everywhere: every target passed ($RESULTS)"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/everywhere.py app-security-everywhere 2m

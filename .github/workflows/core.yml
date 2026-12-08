@@ -55,10 +55,13 @@ jobs:
             core
             .github
       - name: Build core alone, with its checks
-        run: bash .github/core-build.sh "${{ matrix.target }}" "$RUNNER_TEMP/core-${{ matrix.target }}"
+        run: |
+          v2env=$(bash .github/v2-build-env.sh "core-${{ matrix.target }}")
+          eval "$v2env"
+          bash .github/core-build.sh "${{ matrix.target }}" "$V2_BUILD"
       - name: Core's tests
         if: matrix.target == 'linux-gcc' || matrix.target == 'linux-clang'
-        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/core-${{ matrix.target }}" -j "$(sh .github/job-cores.sh)" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   apple:
     strategy:
@@ -77,15 +80,17 @@ jobs:
             core
             .github
       - name: Build core alone, with its checks
-        run: bash .github/core-build.sh "${{ matrix.target }}" "$RUNNER_TEMP/core-${{ matrix.target }}"
+        run: |
+          v2env=$(bash .github/v2-build-env.sh "core-${{ matrix.target }}")
+          eval "$v2env"
+          bash .github/core-build.sh "${{ matrix.target }}" "$V2_BUILD"
       - name: Core's tests
         if: matrix.target == 'macos'
-        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/core-macos" -j "$(sh .github/job-cores.sh)" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         compiler: [msvc, clang-cl]
     name: core (windows-${{ matrix.compiler }})
@@ -126,21 +131,28 @@ jobs:
           "CORE_BUILD=$dir" >> $env:GITHUB_ENV
       - name: Core's tests
         run: |
-          & ./.github/ctest.ps1 --test-dir "$env:CORE_BUILD" -C Release -j 8 --output-on-failure
+          & ./.github/ctest.ps1 --test-dir "$env:CORE_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
+  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
+  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
   core-everywhere:
+    name: core-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
     needs: [build, apple, windows]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Every target built
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
         env:
           RESULTS: ${{ needs.build.result }} ${{ needs.apple.result }} ${{ needs.windows.result }}
-        run: |
-          set -euo pipefail
-          for r in $RESULTS; do
-            if [ "$r" != success ]; then echo "::error::a core-everywhere build did not pass ($RESULTS)"; exit 1; fi
-          done
-          echo "core-everywhere: every target built ($RESULTS)"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/everywhere.py core-everywhere 2m

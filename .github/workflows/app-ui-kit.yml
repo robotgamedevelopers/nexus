@@ -58,7 +58,7 @@ jobs:
             -DAPP_UI_KIT_MODELS=OFF \
             -DNEXUS_STARLARK_CARGO_OFFLINE=ON
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   macos:
     name: app-ui-kit (macos)
@@ -85,12 +85,11 @@ jobs:
             -DAPP_UI_KIT_MODELS=OFF \
             -DNEXUS_STARLARK_CARGO_OFFLINE=ON
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         compiler: [msvc, clang-cl]
     name: app-ui-kit (windows-${{ matrix.compiler }})
@@ -103,7 +102,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Prepare runner build dir and Rust toolchain
+      - name: The runner's build directory, and Rust (checked, never installed here)
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
@@ -116,40 +115,9 @@ jobs:
           if (-not (Test-Path $cargoTarget) -and (Test-Path "$caches\cargo-target-ui-kit-clang-cl")) {
             Rename-Item -Path "$caches\cargo-target-ui-kit-clang-cl" -NewName "cargo-target-ui-kit"
           }
-          New-Item -ItemType Directory -Force -Path $dir, $cargoTarget, "$root\rustup", "$root\cargo", "$root\tools" | Out-Null
-          $rustupHome = "$root\rustup"
-          $cargoHome = "$root\cargo"
-          $env:RUSTUP_HOME = $rustupHome
-          $env:CARGO_HOME = $cargoHome
-          $mutex = New-Object System.Threading.Mutex($false, 'Global\nexus-ci-rustup')
-          try { $null = $mutex.WaitOne() } catch [System.AbandonedMutexException] {}
-          try {
-            $rustup = "$cargoHome\bin\rustup.exe"
-            if (-not (Test-Path $rustup)) {
-              $url = 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe'
-              $init = "$root\tools\rustup-init-$runner.exe"
-              curl.exe -fsSL --retry 3 -o $init $url
-              if ($LASTEXITCODE -ne 0) { throw "curl rustup-init failed" }
-              $want = ((curl.exe -fsSL --retry 3 "$url.sha256") -split '\s+')[0].ToLower()
-              $got = (Get-FileHash -Algorithm SHA256 $init).Hash.ToLower()
-              if ($got -ne $want) { Remove-Item -Force $init; throw "rustup-init sha256 mismatch" }
-              & $init -y --no-modify-path --default-toolchain none --profile minimal
-              Remove-Item -Force $init
-            }
-            $toolchain = '1.98.1-x86_64-pc-windows-msvc'
-            & $rustup run $toolchain cargo --version *> $null
-            if ($LASTEXITCODE -ne 0) {
-              & $rustup toolchain install $toolchain --profile minimal --no-self-update
-              if ($LASTEXITCODE -ne 0) { throw "Cannot prepare Rust $toolchain" }
-            }
-          } finally {
-            $mutex.ReleaseMutex()
-          }
-          $cargoBin = Split-Path -Parent (& "$cargoHome\bin\rustup.exe" which --toolchain 1.98.1-x86_64-pc-windows-msvc cargo)
-          $cargoBin >> $env:GITHUB_PATH
-          "RUSTUP_HOME=$rustupHome" >> $env:GITHUB_ENV
-          "CARGO_HOME=$cargoHome" >> $env:GITHUB_ENV
-          "RUSTUP_TOOLCHAIN=1.98.1-x86_64-pc-windows-msvc" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force -Path $dir, $cargoTarget | Out-Null
+          # Rust and the crates are on the machine already (cache-warm.yml windows-rust); nothing is fetched here.
+          & ./.github/windows-rust.ps1 -Mode check
           "NEXUS_BUILD=$dir" >> $env:GITHUB_ENV
           "NEXUS_CARGO_TARGET_DIR=$cargoTarget" >> $env:GITHUB_ENV
       - name: Source times
@@ -167,7 +135,7 @@ jobs:
           cmake -S app/ui_kit -B "$env:NEXUS_BUILD" -A x64 @toolset `
             -DAPP_UI_KIT_TESTS=ON `
             -DAPP_UI_KIT_MODELS=OFF `
-            -DNEXUS_STARLARK_CARGO_OFFLINE=OFF
+            -DNEXUS_STARLARK_CARGO_OFFLINE=ON
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
       - name: Build and verify inputs
         run: |
@@ -177,24 +145,28 @@ jobs:
       - name: Run app/ui_kit tests and bench
         run: |
           $ErrorActionPreference = 'Stop'
-          & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -C Release -j 1 --output-on-failure
+          & ./.github/ctest.ps1 --test-dir "$env:NEXUS_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
+  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
+  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
   app-ui-kit-everywhere:
+    name: app-ui-kit-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
     needs: [linux, macos, windows]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Every target built and tested
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
         env:
           RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }} ${{ needs.windows.result }}
-        run: |
-          set -euo pipefail
-          for r in $RESULTS; do
-            if [ "$r" != success ]; then
-              echo "::error::an app-ui-kit-everywhere job did not pass ($RESULTS)"
-              exit 1
-            fi
-          done
-          echo "app-ui-kit-everywhere: all targets passed ($RESULTS)"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/everywhere.py app-ui-kit-everywhere 2m

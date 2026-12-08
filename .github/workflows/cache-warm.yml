@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "warm this job alone (linux, linux-window, android, core, macos, watch, ios, windows, tailscale); empty for all"
+        description: "warm this job alone (linux, linux-window, android, core, macos, watch, ios, windows, windows-rust, tailscale); empty for all"
         required: false
         default: ""
 
@@ -303,6 +303,32 @@ jobs:
           lto: "OFF"
 
   # The Tailscale shim's primed key directory on each machine (one slot per runner), built and tested with no time limit.
+  # Rust and the crates v2's Windows legs compile (app/starlark's host under app/ui_kit, game/views), put on captain
+  # once here so a per-commit job never installs or downloads them: rustup and the pinned toolchain into
+  # D:\nexus-ci\rustup and D:\nexus-ci\cargo, shared by the machine's runners, and `cargo fetch --locked` of each lock
+  # file, so the builds run cargo --offline (.github/windows-rust.ps1). The per-commit jobs only check for them and fail
+  # by name, with this command: gh workflow run cache-warm.yml --ref v2 -f only=windows-rust. Not parked: v2 builds on
+  # Windows per commit.
+  windows-rust:
+    if: inputs.only == '' || inputs.only == 'windows-rust'
+    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            app/starlark/rust
+            game/views/rust
+            .github
+      - name: Rust and the crates
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./.github/windows-rust.ps1 -Mode install
+
   tailscale:
     if: inputs.only == '' || inputs.only == 'tailscale'
     uses: ./.github/workflows/tailscale.yml

@@ -50,9 +50,11 @@ void Session::notify(Step step, std::uint64_t seq, ChannelId ch, std::uint64_t n
 }
 
 bool Session::accept_replay(std::uint64_t seq) noexcept {
+#ifdef NEXUS_CORE_FAULT_ACCEPT_REPLAY  // planted only in core_link_walk_mut_replay: the model must go red
+    return true;
+#endif
     if (!has_rx_ || seq > rx_highest_seq_) return true;
-    std::uint64_t offset = rx_highest_seq_ - seq;
-    return offset < 64 && (rx_replay_mask_ & (std::uint64_t{1} << offset)) == 0;
+    return rx_highest_seq_ - seq < 64 && (rx_replay_mask_ & (std::uint64_t{1} << (rx_highest_seq_ - seq))) == 0;
 }
 
 Status Session::open_channel(const std::string& name, ChannelId& out_id) {

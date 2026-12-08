@@ -147,6 +147,14 @@ add_test(NAME core_load_bench_quick COMMAND core_load_bench --quick
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_load_bench)
 set_tests_properties(core_load_bench_quick PROPERTIES LABELS functional TIMEOUT 60)
 set_tests_properties(core_chaos_network_test core_fs_torture_test core_load_bench_quick core_dst_torture core_chaos_process_test core_all_layers_integration_test PROPERTIES COST 100)
+# The nightly tier: the torture, chaos and load runs (caps of 60 to 300 s, each longer than a 2-minute per-commit job)
+# and the packaging cutover carry label nightly. Per-commit CI runs ctest -LE '^nightly$'; the nightly (v2-nightly.yml)
+# runs them with no time limit (NEXUS_TLC_UNCAPPED below).
+set_property(TEST core_fs_torture_test core_chaos_process_test core_chaos_network_test core_dst_torture core_load_bench_quick
+             APPEND PROPERTY LABELS nightly)
+if(TEST packaging_cutover_test)
+    set_property(TEST packaging_cutover_test APPEND PROPERTY LABELS nightly)
+endif()
 
 core_test(core_fuzz_corpus_test fuzz_corpus_test.cpp functional)
 target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/fuzz)
@@ -160,6 +168,21 @@ foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk he
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
+# The link walk again on link code with the replay check planted open (session.cpp, NEXUS_CORE_FAULT_ACCEPT_REPLAY):
+# core_tlc_connection_trace_mut_replay must go red on it. Its own copy of the link library; nexus_core_link is untouched.
+if(NEXUS_CORE_MODELS)
+    add_library(core_link_mut_replay STATIC ${PROJECT_SOURCE_DIR}/link/socket.cpp ${PROJECT_SOURCE_DIR}/link/bootstrap.cpp
+                ${PROJECT_SOURCE_DIR}/link/codec.cpp ${PROJECT_SOURCE_DIR}/link/session.cpp)
+    target_compile_definitions(core_link_mut_replay PRIVATE NEXUS_CORE_FAULT_ACCEPT_REPLAY)
+    target_include_directories(core_link_mut_replay PUBLIC ${PROJECT_SOURCE_DIR})
+    target_link_libraries(core_link_mut_replay PUBLIC nexus_core_platform nexus_core_crypto $<$<BOOL:${WIN32}>:ws2_32>)
+    target_compile_options(core_link_mut_replay PRIVATE ${core_warnings})
+    add_executable(core_link_walk_mut_replay link_walk.cpp)
+    target_compile_definitions(core_link_walk_mut_replay PRIVATE ${test_definitions})
+    target_link_libraries(core_link_walk_mut_replay PRIVATE core_link_mut_replay)
+    target_include_directories(core_link_walk_mut_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_link_walk_mut_replay PRIVATE ${core_warnings})
+endif()
 if(NEXUS_CORE_FUZZ)
     add_executable(fuzz_rescue_vt fuzz_rescue_vt.cpp)
     target_link_libraries(fuzz_rescue_vt PRIVATE nexus_core_rescue -fsanitize=fuzzer)
@@ -251,3 +274,11 @@ core_check_test(core_rescue_nodiscard_planted "nodiscard"
 core_check_test(core_rescue_switch_enum_planted "${expect_switch_msg}"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_rescue_switch_enum_planted_obj ${planted_config_arg})
 set_tests_properties(core_nodiscard_planted core_switch_enum_planted core_rescue_nodiscard_planted core_rescue_switch_enum_planted PROPERTIES RESOURCE_LOCK core_planted_build)
+
+# The nightly has no time limit: with NEXUS_TLC_UNCAPPED no test here has a ctest TIMEOUT (0 is none).
+if(NEXUS_TLC_UNCAPPED)
+    get_property(core_every_test DIRECTORY PROPERTY TESTS)
+    if(core_every_test)
+        set_tests_properties(${core_every_test} PROPERTIES TIMEOUT 0)
+    endif()
+endif()

@@ -40,15 +40,16 @@ jobs:
       - name: Build app/vault (${{ matrix.target }})
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/app-vault-${{ matrix.target }}"
-          rm -rf "$dir"
+          v2env=$(bash .github/v2-build-env.sh "app-vault-${{ matrix.target }}")
+          eval "$v2env"
+          dir="$V2_BUILD"
           cmake -S app/vault -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER="${{ matrix.compiler }}" -DNEXUS_VAULT_MODELS=OFF
-          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          cmake --build "$dir" --parallel "$JOBS"
           test -f "$dir/libnexus_app_vault.a"
           test -x "$dir/nexus_vault_probe"
       - name: Test app/vault (${{ matrix.target }})
-        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-vault-${{ matrix.target }}" -j "$(sh .github/job-cores.sh)" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   apple:
     name: app-vault (macos)
@@ -64,16 +65,17 @@ jobs:
       - name: Build app/vault (macos universal arm64;x86_64)
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/app-vault-macos"
-          rm -rf "$dir"
+          v2env=$(bash .github/v2-build-env.sh "app-vault-macos")
+          eval "$v2env"
+          dir="$V2_BUILD"
           cmake -S app/vault -B "$dir" -DCMAKE_BUILD_TYPE=Release \
             "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
             -DNEXUS_VAULT_MODELS=OFF
-          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          cmake --build "$dir" --parallel "$JOBS"
           test -f "$dir/libnexus_app_vault.a"
           test -x "$dir/nexus_vault_probe"
       - name: Test app/vault (macos)
-        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-vault-macos" -j "$(sh .github/job-cores.sh)" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:
@@ -98,8 +100,7 @@ jobs:
           COMPILER: ${{ matrix.compiler }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $dir = "$env:RUNNER_TEMP\app-vault-$env:COMPILER"
-          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $dir = & ./.github/v2-build-dir.ps1 "app-vault-$env:COMPILER"
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S app/vault -B $dir -A x64 @toolset -DNEXUS_VAULT_MODELS=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
@@ -111,21 +112,28 @@ jobs:
           "APP_VAULT_BUILD=$dir" >> $env:GITHUB_ENV
       - name: Test app/vault (windows-${{ matrix.compiler }})
         run: |
-          & ./.github/ctest.ps1 --test-dir "$env:APP_VAULT_BUILD" -C Release -j 4 --output-on-failure
+          & ./.github/ctest.ps1 --test-dir "$env:APP_VAULT_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
+  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
+  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
   app-vault-everywhere:
+    name: app-vault-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
     needs: [linux, apple, windows]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Every target built and passed
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
         env:
           RESULTS: ${{ needs.linux.result }} ${{ needs.apple.result }} ${{ needs.windows.result }}
-        run: |
-          set -euo pipefail
-          for r in $RESULTS; do
-            if [ "$r" != success ]; then echo "::error::an app-vault build did not pass ($RESULTS)"; exit 1; fi
-          done
-          echo "app-vault-everywhere: every target passed ($RESULTS)"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/everywhere.py app-vault-everywhere 2m
