@@ -763,6 +763,16 @@ bool buildTreeOf(const std::string& self, bool macos, std::string* build, std::s
     return true;
 }
 
+bool confirmServing(Ports& ports, ServerSeen* last) {
+    const std::uint64_t until = ports.nowMs() + ports.confirmMs;
+    *last = ports.status();
+    while (!(last->serving && !last->draining) && ports.nowMs() < until) {
+        ports.sleepMs(200);
+        *last = ports.status();
+    }
+    return last->serving && !last->draining;
+}
+
 int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
     r = Result{};
     Options o = given;
@@ -1438,15 +1448,11 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
 
     // confirm: SERVING.
     if (!o.dryRun) {
-        const std::uint64_t until = ports.nowMs() + ports.confirmMs;
-        ServerSeen last = ports.status();
-        while (!(last.serving && !last.draining) && ports.nowMs() < until) {
-            ports.sleepMs(200);
-            last = ports.status();
-        }
-        if (!last.serving)
-            return s.fail(kExitFailed, "the server is not serving after " + std::to_string(ports.confirmMs / 1000) +
-                                       " s: " + dir + "/server.log says why");
+        ServerSeen last;
+        if (!confirmServing(ports, &last))
+            return s.fail(kExitFailed, std::string(last.serving ? "the server is still draining" : "the server is not serving") +
+                                       " after " + std::to_string(ports.confirmMs / 1000) + " s: " + dir +
+                                       "/server.log says why");
         s.note("SERVING: build " + (last.build.empty() ? std::string("none") : last.build));
     }
 

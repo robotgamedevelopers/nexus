@@ -203,6 +203,10 @@ unsigned testJobs(long online, long allowed);
 // The build tree and the checkout of a build tree's program (`self`): false with why when it is not one.
 bool buildTreeOf(const std::string& self, bool macos, std::string* build, std::string* source, std::string* why);
 
+// The confirm: waits up to ports.confirmMs for the server to serve, not draining (as handover's and install's
+// confirms ask). True when it does; `*last` is the status it last read.
+bool confirmServing(Ports& ports, ServerSeen* last);
+
 // Setup with these ports.
 int run(const Context& ctx, const Options& options, Ports& ports, Result& r);
 
