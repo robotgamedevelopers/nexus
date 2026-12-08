@@ -204,7 +204,9 @@ Resize(nr, nc) ==
     /\ cursorCol' = IF Mode = "cursoroob" THEN cursorCol ELSE Min(cursorCol, nc - 1)
     /\ savedRow' = Min(savedRow, nr - 1)
     /\ savedCol' = Min(savedCol, nc - 1)
-    /\ pendingWrap' = FALSE
+    \* A same-size resize is a no-op in core/rescue/grid.cpp (Grid::resize returns early):
+    \* a repeated configure event must not drop a pending autowrap.
+    /\ pendingWrap' = IF nr = rows /\ nc = cols THEN pendingWrap ELSE FALSE
     /\ viewOffset' = IF screen = "alt" THEN 0 ELSE Min(viewOffset, scrollback)
     /\ UNCHANGED <<mode, trigger, screen, scrollback, ptyOpen, goodBuildReady, oscState, oscBytes, chordLeaked>>
 

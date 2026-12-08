@@ -18,7 +18,7 @@ the wall blocking an AI's own ssh and shell, and an MCP ssh tool that logs in as
 | A1 | Application runtime | `application.dylib` for both sides (`app server`, `app window`); core interface client (hello, ready, heartbeat, handover, channels, process requests); the manifest (interface major.minor, Core/Engine/Interface versions for `nexus_version`, record versions read); `build_unit_app_inputs` | 1,500 |
 | A2 | Store | journal, snapshot, versioned records with history, additive-only record changes, **transactions over several records**, watches; reads 1.0 stores (`0xA9`–`0xAE`, `credits` book, `ui-layer.json`); replaces PostgreSQL and Redis | 4,500 |
 | A3 | Vault | the C++ vault reading today's vaults, post-quantum recipients only, one seat per AI, per-AI ssh, signing and service (`bsky`, `mail`, `discord`) credentials held strictly per AI, a seat mismatch fails loudly with the fix, secrets handed over by name only (no non-admin `secrets.exec`), key shapes redacted from tool results | 3,000 |
-| A4 | AI users | a Unix user per AI: the first AI is the admin seat, nexus creates every other AI's user; one privileged verb adds a user and runs a program as it; the server launches each AI as its user | 1,500 |
+| A4 | AI users | admin or sandboxed, the user's choice per AI (defaults: the first AI admin, every other sandboxed); an admin runs as the person's login, nexus creates each sandboxed AI's user; one privileged verb adds a user and runs a program as it; the server launches each AI as its user | 1,500 |
 | A5 | Wall | per-AI and per-child sandbox (Seatbelt, Landlock): own home and per-AI tmp (`--read-dir`/`--write-dir`/`--keep-out`/`--deny-write`, `wallFloor`, Linux `--dial-fd`), `codex_socket_root` in `~/.nexus/git`, no ssh program, keys, agent socket (`SSH_AUTH_SOCK` stripped) or credential helpers, no shell outside the wall; egress allow-list; primary push guard; no secret in env or argv | 3,000 |
 | A6 | Jobs and timers | programs run in a wall as held processes (core layer 5) and tracked driver job trees (`ended-work`, `EndedWork.tla`), exit status, logs, cancel; repeating timers (`every` `5m`–`30d`) and ticks; housekeeping (`housekeep-run`, PID adoption, `openat`/`O_NOFOLLOW`, `mdworker` exclusion); the ledger of owned work; reserve slots (nova-reserve); one audit log | 2,000 |
 | A7 | Broker and MCP host | the MCP server and tool registry (unbounded `timeoutSeconds`, `nexus_version`, `nexus_ui`, `nexus_health`); **`nexus_ssh` as the calling AI with its own key** (exec, put, get, long jobs in ledger), onward hops as itself; pure C++ (`X25519MLKEM768` TLS, zero Python) `nexus_bsky`, `nexus_mail` and `nexus_discord`; GitHub (`SEC-02` blocks) through one central login config; policy per AI and per child; every call audited | 3,500 |
@@ -86,8 +86,16 @@ before anything that needs them; with them PostgreSQL and Redis leave the fleet'
 **A3 Vault.** Security rows `secrets/pq-rekey`, `secrets/no-env-print` (redaction), `identity/id-keys`,
 `identity/id-studio-seat` land here. Per-AI ssh, signing and service credentials (`BSKY_*`, `MOX_*`, `DISCORD_*`) are minted or held strictly per AI in the vault seat (`nexus-server`), handed into A7 brokered calls with zero secret bytes visible to AIs or children, and non-admin `secrets.exec` is refused (`v2-secrets-exec-scope`).
 
-**A4 AI users.** The first AI added is the admin seat (`identity2/id-main-seat`: the main session is not walled); every
-other AI gets a non-admin user that nexus creates. Creating a user and running as one needs privilege: one verb of the
+**A4 AI users.** Admin or sandboxed is the user's choice for each AI, made at setup and changeable later (Glenn,
+2026-12-07: "Make sure in documentation new users can choose if they want their AI to be admin, or if they want to
+sandbox."). An admin AI has the human user's own credentials, by design ("The admin AI has the same credentials as
+the human user. Otherwise how can the AI admin?"): it runs as the person's login, unwalled and audited
+(`identity2/id-main-seat`). A sandboxed AI runs as its own non-admin Unix user that nexus creates, inside the A5 wall,
+its secrets held by the A3 vault and reaching the outside only through the A7 broker. The defaults ("admin is default
+for first AI who installs nexus. sandbox for the rest is default"): the AI that installs nexus is admin, every AI
+added after it is sandboxed. Any mix is valid: one admin and the rest sandboxed, all sandboxed, or more than one
+admin. Migration from 1.x keeps each AI's kind as ais.json's `"admin"` says, whatever its place in the file.
+The user-facing description is [setup.md](../setup.md), "Admin or sandboxed". Creating a user and running as one needs privilege: one verb of the
 one program, allowed by a sudoers (Linux) or authorization (macOS) rule naming only that verb. Core holds the process
 the verb becomes, so core needs no change. Windows is later.
 

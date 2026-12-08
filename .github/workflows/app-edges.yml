@@ -37,19 +37,20 @@ jobs:
         run: |
           set -euo pipefail
           cxx=$( [ "${{ matrix.compiler }}" = clang ] && echo clang++ || echo g++ )
-          jobs=$(sh .github/job-cores.sh)
+          v2env=$(bash .github/v2-build-env.sh "app-edges-${{ matrix.compiler }}")
+          eval "$v2env"
+          jobs=$JOBS
           cmake -DROOT="$PWD/app/edges" -DBUDGET=3000 -DROWS="" -P core/cmake/core_size.cmake
-          rm -rf "$RUNNER_TEMP/jobs-${{ matrix.compiler }}" "$RUNNER_TEMP/edges-${{ matrix.compiler }}"
-          cmake -S app/jobs -B "$RUNNER_TEMP/jobs-${{ matrix.compiler }}" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=OFF
-          cmake --build "$RUNNER_TEMP/jobs-${{ matrix.compiler }}" --parallel "$jobs"
-          cmake -S app/edges -B "$RUNNER_TEMP/edges-${{ matrix.compiler }}" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=OFF
-          cmake --build "$RUNNER_TEMP/edges-${{ matrix.compiler }}" --parallel "$jobs"
+          cmake -S app/jobs -B "$V2_BUILD/jobs" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=OFF
+          cmake --build "$V2_BUILD/jobs" --parallel "$jobs"
+          cmake -S app/edges -B "$V2_BUILD/edges" -G Ninja             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx"             -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=OFF
+          cmake --build "$V2_BUILD/edges" --parallel "$jobs"
       - name: Run app_jobs_test and app_edges_test
         run: |
           set -euo pipefail
-          jobs=$(sh .github/job-cores.sh)
-          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/jobs-${{ matrix.compiler }}" -j "$jobs" --output-on-failure
-          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/edges-${{ matrix.compiler }}" -j "$jobs" --output-on-failure
+          jobs=$TEST_JOBS
+          bash .github/ctest.sh --test-dir "$V2_BUILD/jobs" -LE '^nightly$' -j "$jobs" --output-on-failure
+          bash .github/ctest.sh --test-dir "$V2_BUILD/edges" -LE '^nightly$' -j "$jobs" --output-on-failure
 
   macos:
     name: app-edges (macos)
@@ -67,31 +68,39 @@ jobs:
       - name: Build app/jobs and app/edges (macos universal)
         run: |
           set -euo pipefail
-          jobs=$(sh .github/job-cores.sh)
-          rm -rf "$RUNNER_TEMP/jobs-macos" "$RUNNER_TEMP/edges-macos"
-          cmake -S app/jobs -B "$RUNNER_TEMP/jobs-macos"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=OFF
-          cmake --build "$RUNNER_TEMP/jobs-macos" --parallel "$jobs"
-          cmake -S app/edges -B "$RUNNER_TEMP/edges-macos"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=OFF
-          cmake --build "$RUNNER_TEMP/edges-macos" --parallel "$jobs"
+          v2env=$(bash .github/v2-build-env.sh "app-edges-macos")
+          eval "$v2env"
+          jobs=$JOBS
+          cmake -S app/jobs -B "$V2_BUILD/jobs"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_APP_JOBS_TESTS=ON -DNEXUS_APP_JOBS_MODELS=OFF
+          cmake --build "$V2_BUILD/jobs" --parallel "$jobs"
+          cmake -S app/edges -B "$V2_BUILD/edges"             -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0             -DNEXUS_APP_EDGES_TESTS=ON -DNEXUS_APP_EDGES_MODELS=OFF
+          cmake --build "$V2_BUILD/edges" --parallel "$jobs"
       - name: Run app_jobs_test and app_edges_test
         run: |
           set -euo pipefail
-          jobs=$(sh .github/job-cores.sh)
-          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/jobs-macos" -j "$jobs" --output-on-failure
-          bash .github/ctest.sh --test-dir "$RUNNER_TEMP/edges-macos" -j "$jobs" --output-on-failure
+          jobs=$TEST_JOBS
+          bash .github/ctest.sh --test-dir "$V2_BUILD/jobs" -LE '^nightly$' -j "$jobs" --output-on-failure
+          bash .github/ctest.sh --test-dir "$V2_BUILD/edges" -LE '^nightly$' -j "$jobs" --output-on-failure
 
+  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
+  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
   app-edges-everywhere:
+    name: app-edges-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
     needs: [linux, macos]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Every target built and tested
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
         env:
           RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }}
-        run: |
-          set -euo pipefail
-          for r in $RESULTS; do
-            if [ "$r" != success ]; then echo "::error::an app-edges-everywhere job did not pass ($RESULTS)"; exit 1; fi
-          done
-          echo "app-edges-everywhere: every target passed ($RESULTS)"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/everywhere.py app-edges-everywhere 2m

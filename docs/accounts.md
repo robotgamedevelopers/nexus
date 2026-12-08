@@ -11,6 +11,8 @@ To change the account layer's code (sign-in, a stored login and its renewal, swi
 
 Tell your AI, “I’d like to create an AI.” It should offer you two ways to begin. You can set up an AI directly, choosing its harness, account and working directory. Or you can use Nova Seed to explore a name, written memory and a working agreement together.
 
+Either way, choose whether the new AI is [admin or sandboxed](setup.md#admin-or-sandboxed-the-one-choice-for-each-ai). An AI added is sandboxed by default; only the AI that installed nexus is admin by default.
+
 ### Adding an AI: what it gets, and how you know it works
 
 An AI you add works as added, on a normal Mac and on Linux, and if what you chose cannot run, nexus says so at once,

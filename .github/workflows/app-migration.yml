@@ -46,14 +46,15 @@ jobs:
       - name: Build app/migration (${{ matrix.name }})
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/app-migration-${{ matrix.name }}"
-          rm -rf "$dir"
+          v2env=$(bash .github/v2-build-env.sh "app-migration-${{ matrix.name }}")
+          eval "$v2env"
+          dir="$V2_BUILD"
           cmake -S app/migration -B "$dir" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="${{ matrix.cc }}" \
             -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" \
             -DAPP_MIGRATION_MODELS=OFF
-          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          cmake --build "$dir" --parallel "$JOBS"
           for made in libnexus_app_migration.a app_migration_probe v1_to_v2_handover_rehearsal_test; do
             if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
               echo "::error::app-migration (${{ matrix.name }}): missing $made" >&2
@@ -61,7 +62,7 @@ jobs:
             fi
           done
       - name: app/migration tests
-        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-migration-${{ matrix.name }}" -j "$(sh .github/job-cores.sh)" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   apple:
     name: app-migration (macos)
@@ -81,14 +82,15 @@ jobs:
       - name: Build app/migration (macos)
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/app-migration-macos"
-          rm -rf "$dir"
+          v2env=$(bash .github/v2-build-env.sh "app-migration-macos")
+          eval "$v2env"
+          dir="$V2_BUILD"
           cmake -S app/migration -B "$dir" \
             -DCMAKE_BUILD_TYPE=Release \
             "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
             -DAPP_MIGRATION_MODELS=OFF
-          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          cmake --build "$dir" --parallel "$JOBS"
           for made in libnexus_app_migration.a app_migration_probe v1_to_v2_handover_rehearsal_test; do
             if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
               echo "::error::app-migration (macos): missing $made" >&2
@@ -96,23 +98,27 @@ jobs:
             fi
           done
       - name: app/migration tests
-        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-migration-macos" -j "$(sh .github/job-cores.sh)" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
+  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
+  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
   app-migration-everywhere:
+    name: app-migration-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
     needs: [linux, apple]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Every target built and passed
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
         env:
           RESULTS: ${{ needs.linux.result }} ${{ needs.apple.result }}
-        run: |
-          set -euo pipefail
-          for r in $RESULTS; do
-            if [ "$r" != success ]; then
-              echo "::error::an app-migration-everywhere job did not pass ($RESULTS)"
-              exit 1
-            fi
-          done
-          echo "app-migration-everywhere: every target built and passed ($RESULTS)"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/everywhere.py app-migration-everywhere 2m

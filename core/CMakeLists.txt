@@ -37,6 +37,8 @@ if(NEXUS_CORE_FUZZ)
 endif()
 # The nightly (core-models-v2 in main's nightly.yml) has no time limit: with this on, no model check has a ctest TIMEOUT.
 option(NEXUS_TLC_UNCAPPED "No ctest TIMEOUT on a model check (the nightly)" OFF)
+# Each trace check runs its walk at seeds 1..NEXUS_CORE_TRACE_SEEDS; the nightly gives 40 (v2-models.yml).
+set(NEXUS_CORE_TRACE_SEEDS 3 CACHE STRING "Seeds per core trace check (1..N)")
 
 if(MSVC)
     add_compile_options(/MP)

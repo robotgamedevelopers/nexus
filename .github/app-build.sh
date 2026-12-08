@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One app-everywhere build of nexus application A1 (app.yml): app/ alone (app/CMakeLists.txt), in a fresh build
-# directory, for one target, with its compiler. Every build runs build_unit_app_inputs and build_unit_app_size
+# One app-everywhere build of nexus application A1 (app.yml): app/ alone (app/CMakeLists.txt), in the runner's kept
+# build directory (.github/v2-build-env.sh), for one target, with its compiler. Every build runs build_unit_app_inputs and build_unit_app_size
 # (targets of ALL); native ones also build the tests.
 #
 # Usage: app-build.sh TARGET BUILD_DIR, TARGET one of
@@ -32,10 +32,9 @@ case "$target" in
     ;;
 esac
 
-rm -rf "$dir"
 start=$(date +%s)
 cmake -S app -B "$dir" "${args[@]}"
-cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+cmake --build "$dir" --parallel "${JOBS:-$(sh .github/job-cores.sh)}"
 for made in libnexus_app_runtime.a libnexus_app_broker.a "libnexus_application.$ext" nexus_app_host nexus_broker_host; do
   if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
     echo "::error::app-build.sh $target: the build made no $made" >&2
