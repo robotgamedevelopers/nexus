@@ -13206,7 +13206,12 @@ void cleanNoticePresentation() {
         "work's sign-in was not finished in 10 minutes: show nexus's window to sign in again",
         "work was signed in in the browser",
         "Signed in to work as subscriber@example.test.",
-        "The previous harness session belongs to a different account. Starting fresh."
+        "The previous harness session belongs to a different account. Starting fresh.",
+        // The delivery notices builds 1.0.54 and before wrote, still in an older store (docs/formats.md, "The removed
+        // delivery notice"; Glenn, 2026-12-07: "I don't want to see this").
+        "This reply arrived while your latest message was still awaiting confirmation.",
+        "Reply from background work that began before your message.",
+        "Reply started before delivery of your latest message was confirmed."
     };
     for (const auto& text : routine) h.model.append(0, {EntryKind::Notice, text});
     // An account switch is no longer routine: it shows, as its blue bubble's one line (Glenn, 2026-11-30: "If you auto

@@ -318,7 +318,10 @@
       "Signed in to ",
       "Signed out of ",
       "The previous harness session belongs to a different account.",
-      "The previous harness session has no recorded account."
+      "The previous harness session has no recorded account.",
+      "This reply arrived while your latest message was still awaiting confirmation.",
+      "Reply from background work that began before your message.",
+      "Reply started before delivery of your latest message was confirmed."
     ],
     "hide_mode": {
       "kinds": ["tool", "bus"],

@@ -680,7 +680,8 @@ accepts 0–64 logical points before keyboard zoom. All fields are optional. Set
 to `false` to hide those transcript entries in the client. Their history stays available when you enable them
 again. `hidden_notice_fragments` hides only notices containing one of its case-sensitive strings (at most 32
 nonempty strings of at most 256 bytes). It never hides user messages, AI replies or tools. The shipped profile hides
-routine authentication and account-switch history, including expired sign-in attempts. Visible app responses use
+routine authentication and account-switch history, including expired sign-in attempts, and the delivery notices
+builds 1.0.54 and before wrote (docs/formats.md, "The removed delivery notice"). Visible app responses use
 left-aligned dark bubbles with white text and the shared Markdown renderer, including `/info`; `/help` opens its
 own full-window sheet.
 Other failures and command responses remain visible; `/help` remains available. Setting the list to `[]` restores the

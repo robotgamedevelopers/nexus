@@ -3997,10 +3997,14 @@ void testComingBack() {
 
 void testSteerPlace() {
     {
+        // Text of a background turn that began before the person's message: the AI's reply, and no notice of the
+        // server's own (Glenn, 2026-12-07, of "This reply arrived while your latest message was still awaiting
+        // confirmation.": "I don't want to see this").
         Supervisor s = steered();
-        const Output background = s.message(Text{1, "previous", true}, kStart + 2);
-        CHECK(background.effects.size() == 1 && background.effects[0].deliveryStatus);
-        CHECK(s.message(TextEnd{1}, kStart + 3).effects.front().text == "previous");
+        CHECK(s.message(Text{1, "previous"}, kStart + 2).effects.empty());
+        const Output ended = s.message(TextEnd{1}, kStart + 3);
+        CHECK(ended.effects.size() == 1 && ended.effects.front().what == Effect::What::Reply &&
+              ended.effects.front().text == "previous");
         CHECK(s.message(Text{1, "current"}, kStart + 4).effects.empty());
     }
     {
@@ -4016,9 +4020,8 @@ void testSteerPlace() {
         s.steer("high", kStart + 2);
         s.message(driver::Queue{1, {1}, {}}, kStart + 3);
         if (accepted) s.message(driver::Queue{1, {}, {}}, kStart + 4);
-        const Output first = s.message(Text{1, "Reply"}, kStart + 5);
-        CHECK(first.effects.size() == (accepted ? 0u : 1u));
-        if (!first.effects.empty()) CHECK(first.effects.front().deliveryStatus && shownInTranscript(first.effects.front()));
+        // A reply while the steer is still unconfirmed gathers as the AI's text, with no notice before it.
+        CHECK(s.message(Text{1, "Reply"}, kStart + 5).effects.empty());
         CHECK(s.message(Text{1, "."}, kStart + 6).effects.empty());
         s.message(Settled{1, false}, kStart + 7);
         const Output finished = s.message(doneOf(1), kStart + 8);

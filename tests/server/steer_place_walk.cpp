@@ -130,7 +130,7 @@ private:
                 }
             } else if (e.what == Effect::What::Prompt) {
                 log_.push_back("[k |-> \"person\", ps |-> <<>>, seen |-> " + std::to_string(pieces_) + ", on |-> FALSE]");
-            } else if (!e.deliveryStatus) { // this model tracks the placement of dialogue
+            } else {
                 fail("an effect the walk does not expect: " + e.text);
             }
         }

@@ -106,6 +106,13 @@ bool has(const std::vector<std::string>& lines, const std::string& part) {
     return std::any_of(lines.begin(), lines.end(), [&](const std::string& l) { return has(l, part); });
 }
 
+// A delivery notice of the kind builds 1.0.54 and before wrote before a reply that reached the server while the person's
+// latest message was unconfirmed (Glenn, 2026-12-07: "I don't want to see this"): none is ever in a transcript.
+bool deliveryNotice(const std::vector<std::string>& lines) {
+    return has(lines, "awaiting confirmation") || has(lines, "began before your message") ||
+           has(lines, "before delivery of your latest message");
+}
+
 void writeFile(const std::string& path, const std::string& text) {
     std::ofstream out(path);
     out << text;
@@ -506,13 +513,13 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
     liveMirror.apply(live, s.hub->state());
     CHECK((drawn(live, liveMirror) == std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA."}));
     writeState(s, "steer_2_taken_in");
-    // The fake received the steer but the model has not reached its tool boundary.
-    // This older text must carry its delivery status even after a fresh window connects.
-    const std::string pending = "N This reply arrived while your latest message was still awaiting confirmation.";
+    // The fake received the steer but the model has not reached its tool boundary: the text after it streams as the
+    // AI's reply, with no notice of the server's own before it (Glenn, 2026-12-07, of "This reply arrived while your
+    // latest message was still awaiting confirmation.": "I don't want to see this").
     CHECK(s.serveUntil([&] { return s.sup().gathered() == "The CLA says…"; }, 10));
     liveMirror.apply(live, s.hub->state());
     CHECK((drawn(live, liveMirror) ==
-           std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA.", pending, "F The CLA says… (growing)"}));
+           std::vector<std::string>{"P go", "F Reading the CLA", "P Ignore the CLA.", "F The CLA says… (growing)"}));
     writeState(s, "steer_3_after");
     // Another AI's message over the bus, taken into the turn the same way, stands below the reply so far too.
     std::string why;
@@ -522,7 +529,7 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
         CHECK(false);
     }
     CHECK(s.serveUntil([&] { return s.driver().nextTurn == 2 && idle(s); }, 10));
-    const std::vector<std::string> expect = {"P go", "F Reading the CLA", "P Ignore the CLA.", pending, "F The CLA says…",
+    const std::vector<std::string> expect = {"P go", "F Reading the CLA", "P Ignore the CLA.", "F The CLA says…",
                                              "N bea\nand the licence", "F Skipping it now."};
     if (s.transcript() != expect) dump(s);
     CHECK(s.transcript() == expect);
@@ -537,6 +544,7 @@ void steerPlace(Server& s, const std::string& dir, const std::string& fake) {
     sync::Mirror freshMirror;
     freshMirror.apply(fresh, s.hub->state());
     CHECK(drawn(fresh, freshMirror) == expect);
+    CHECK(!deliveryNotice(s.transcript()) && !deliveryNotice(drawn(fresh, freshMirror)));
     CHECK(s.driver().waiting.empty());
 }
 
@@ -2615,8 +2623,7 @@ void isolation(Server& s, const std::string& dir, const std::string& fake) {
     stop3.session = kAda3;
     CHECK(apply(stop3));
     const std::vector<std::string> adaReplies = {
-        "P a1", "N This reply arrived while your latest message was still awaiting confirmation.",
-        "F reply to a1", "P a2", "F reply to a2"
+        "P a1", "F reply to a1", "P a2", "F reply to a2"
     };
     CHECK(s.serveUntil([&] {
         return transcriptOf(kAda).size() == adaReplies.size() && activity(kAda) == sync::Activity::Idle &&
@@ -2627,6 +2634,7 @@ void isolation(Server& s, const std::string& dir, const std::string& fake) {
 
     // The server: each prompt in the session it named, once; each reply after its own prompt; bob's error his alone.
     CHECK(transcriptOf(kAda) == adaReplies);
+    CHECK(!deliveryNotice(transcriptOf(kAda)) && !deliveryNotice(transcriptOf(kAda3)));
     CHECK((transcriptOf(kBob) == std::vector<std::string>{"P b1"}));
     CHECK(activity(kBob) == sync::Activity::Down && activity(kAda) == sync::Activity::Idle &&
           activity(kAda3) == sync::Activity::Idle);

@@ -408,8 +408,6 @@ void putSup(Writer& w, const Supervisor::Snapshot& s, std::uint32_t version) {
     if (s.turnAnswered) w.flag("turn-answered", true);
     if (s.lastWokeResetAt != 0) w.num("last-woke-reset-at", s.lastWokeResetAt);
     if (s.lastNow != 0) w.num("last-now", s.lastNow);
-    if (s.deliveryStatusShown) w.flag("delivery-status-shown", true);
-    if (s.personWaitsForNextTurn) w.flag("person-waits", true);
 }
 
 bool getPhase(Reader& r, Phase* p) {
@@ -437,6 +435,7 @@ bool getStage(Reader& r, Stage* s) {
 }
 
 bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
+    bool retired = false;
     bool joining = false;
     std::string join;
     if (!(getState(r, &s->state, version) && r.list("queued", &s->queue) && getPhase(r, &s->phase) && getStage(r, &s->stage) &&
@@ -499,8 +498,9 @@ bool getSup(Reader& r, Supervisor::Snapshot* s, std::uint32_t version) {
            r.flagIfThere("turn-answered", &s->turnAnswered) &&
            (!r.next("last-woke-reset-at") || r.num("last-woke-reset-at", &s->lastWokeResetAt)) &&
            (!r.next("last-now") || r.num("last-now", &s->lastNow)) &&
-           r.flagIfThere("delivery-status-shown", &s->deliveryStatusShown) &&
-           r.flagIfThere("person-waits", &s->personWaitsForNextTurn);
+           // An older server's record may still carry the flags of the removed delivery notice: read and set aside
+           // (docs/formats.md, "The removed delivery notice").
+           r.flagIfThere("delivery-status-shown", &retired) && r.flagIfThere("person-waits", &retired);
 }
 
 void putProcess(Writer& w, const SwapProcess& p) {
