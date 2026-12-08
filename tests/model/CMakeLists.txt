@@ -1076,6 +1076,10 @@ tlc_test(tlc_tab_sessions_witness_late TabSessions witnesses/WTabSessionsLate.cf
 tlc_test(tlc_tab_sessions_witness_forget TabSessions witnesses/WTabSessionsForget.cfg action PROPERTY ArchiveSent)
 tlc_test(tlc_tab_sessions_witness_again TabSessions witnesses/WTabSessionsAgain.cfg invariant PROPERTY ArchiveOnce)
 tlc_test(tlc_tab_sessions_witness_show TabSessions witnesses/WTabSessionsShow.cfg invariant PROPERTY ShownNotArchived)
+# Command-L on a session again after Command-W on its load's page (ReloadsClosed): the witness archives the closed
+# load's session though the tab's page awaits it back.
+tlc_test(tlc_tab_sessions_witness_rearchive TabSessions witnesses/WTabSessionsRearchive.cfg invariant
+         PROPERTY LoadNotArchived)
 # Command-N's opening prompt (Open, Type; sync::PageQueue): witnesses: the typed prompts sent before it, it sent again
 # at a later state, a pick that sends one, a wait that ends with the session and sends none.
 tlc_test(tlc_tab_sessions_witness_early TabSessions witnesses/WTabSessionsEarly.cfg invariant PROPERTY OpeningFirst)
@@ -1093,7 +1097,9 @@ tlc_test(tlc_tab_sessions_witness_eager TabSessions witnesses/WTabSessionsEager.
 tlc_test(tlc_tab_sessions_witness_losetyped TabSessions witnesses/WTabSessionsLoseTyped.cfg action PROPERTY NoTypedLost)
 tlc_test(tlc_tab_sessions_live TabSessions TabSessionsLive.cfg pass)
 tlc_test(tlc_tab_sessions_witness_stall TabSessions witnesses/WTabSessionsStall.cfg liveness)
-foreach(seed 1 2 3)
+# Seed 3 never settles a Command-N page with a typed prompt behind the opening, even in 2000 steps (the walk's own
+# coverage check refuses it, on main as of 2026-12-08); seed 4 does, as 5-8 do.
+foreach(seed 1 2 4)
     tlc_test(tlc_tab_sessions_trace_seed_${seed} TabSessionsTrace TabSessionsTrace.cfg pass
              SIMPLEWALK tab_sessions_walk DATA TabSessionsTraceData SEED ${seed} STEPS 1000)
 endforeach()

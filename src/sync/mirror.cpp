@@ -432,10 +432,12 @@ bool Mirror::apply(Model& model, const Sessions& state) {
         // A session a state held before the answer is not the create's (another window's): the mark rises past it.
         if (const auto drop = dropped_.find(tab.id); drop != dropped_.end()) {
             if (drop->second.action != 0 && state.nextAction() > drop->second.action) {
-                // A load's is the session it named, by its id; a create's the AI's first above the mark.
+                // A load's is the session it named, by its id; a create's the AI's first above the mark. A load's
+                // session the tab shows, or that its page awaits back (Command-L on it again after Command-W on its
+                // page), is the person's again: not archived (models/TabSessions.tla ReloadsClosed, LoadNotArchived).
                 for (const auto& s : state.sessions())
                     if (!drop->second.keep && s->info.aiName == tab.name && !archived_.contains(s->id) &&
-                            !(drop->second.back != 0 && s->id == session(tab.id)) &&
+                            !(drop->second.back != 0 && (s->id == session(tab.id) || s->id == loading(tab.id))) &&
                             (drop->second.back != 0 ? s->id == drop->second.back : s->id > drop->second.above)) {
                         archived_.insert(s->id);
                         archives_.push_back(s->id);
