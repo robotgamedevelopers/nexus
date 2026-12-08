@@ -2185,7 +2185,13 @@ bool Drivers::accountCreditsAvailable(const std::string& account, Millis now, bo
         }
     }
     if (bookChanged && !options_.creditsBook.empty()) {
-        if (saveCreditsBook(options_.creditsBook, creditsBook_)) creditsBookSaid_.clear();
+        if (saveCreditsBook(options_.creditsBook, creditsBook_)) {
+            creditsBookSaid_.clear();
+        } else if (creditsBookSaid_ != options_.creditsBook) {
+            creditsBookSaid_ = options_.creditsBook;
+            std::fprintf(stderr, "nexus-server: credits: cannot write %s: an account out of credits is not remembered "
+                         "across a restart until it can be written\n", options_.creditsBook.c_str());
+        }
     }
     for (auto& [sid, slot] : slots_) {
         Output out = slot.sup.creditsAvailable(account, now);

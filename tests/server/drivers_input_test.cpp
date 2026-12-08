@@ -5,10 +5,15 @@
 // In memory only: the store on store::MemFs, the driver a fake process behind Drivers::Host, the time a constant.
 
 #include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -17,6 +22,7 @@
 
 #include "accounts/registry.h"
 #include "driver/protocol.h"
+#include "server/credits_book.h"
 #include "server/drivers.h"
 #include "server/durable.h"
 #include "store/fs.h"
@@ -357,18 +363,85 @@ void aNexusToolCallFromTheOpenTurnBringsTheCreditsBack() {
     CHECK(w.hub->creditChecks().known("one").verdict != sync::CreditVerdict::Out);
 }
 
+// The credits book (Drivers::accountCreditsAvailable): an account's credits back is written to the book, and a write
+// that fails is said once on stderr, as keepBook says its own; a failure is never silent. The book is read at the
+// start, then its file is made a directory, so the rename over it fails. Plant: drop the else branch that says it, and
+// the check fails. Real files, in the test's working directory only; the wall a constant.
+void aCreditsBookThatCannotBeWrittenIsSaid() {
+    namespace fs = std::filesystem;
+    const fs::path dir = "drivers_input_test.credits";
+    const std::string path = (dir / "credits").string();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    constexpr std::uint64_t wall = 1000000000000;
+    {
+        CreditsBook book;
+        book.out("acct-1", wall / 1000 + 3600);
+        CHECK(saveCreditsBook(path, book));
+    }
+    store::MemFs memFs;
+    FakeHost host;
+    std::string why;
+    DurableStore store;
+    CHECK(store.open(memFs, "/store", &why));
+    Drivers::Options o;
+    o.table = "/drivers";
+    o.home = "/home";
+    o.timing = Timing{kFar, kFar, kFar, kFar};
+    o.clock = [] { return kNow; };
+    o.wall = [] { return wall; };
+    o.creditsBook = path;
+    o.machine = "box";
+    o.host = &host;
+    o.readTable = [](std::string* text, std::string*) {
+        *text = "driver claude /fake/driver\nai ada claude /work\n";
+        return true;
+    };
+    o.quiet = true;
+    Drivers drivers(store, std::move(o));
+    sync::Hub hub(store, sync::Limits{}, &drivers);
+    drivers.attach(hub);
+    accounts::Registry reg;
+    reg.ais.push_back(accounts::AI{"ada", {}, std::string()});
+    hub.useAccounts(reg, nullptr);
+    CHECK(drivers.start(kNow));
+    fs::remove(path);
+    fs::create_directories(dir / "credits" / "in-the-way");
+    const std::string said = (dir / "stderr").string();
+    std::fflush(stderr);
+    const int saved = ::dup(STDERR_FILENO);
+    const int file = ::open(said.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    CHECK(saved >= 0 && file >= 0);
+    if (saved < 0 || file < 0) return;
+    ::dup2(file, STDERR_FILENO);
+    ::close(file);
+    CHECK(drivers.accountCreditsAvailable("acct-1", kNow));
+    CHECK(drivers.accountCreditsAvailable("acct-1", kNow));     // nothing changed: nothing written, nothing said
+    std::fflush(stderr);
+    ::dup2(saved, STDERR_FILENO);
+    ::close(saved);
+    std::ifstream in(said);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string line = "nexus-server: credits: cannot write " + path + ":";
+    CHECK(text.find(line) != std::string::npos);
+    CHECK(text.find(line) == text.rfind(line));
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
     aDriverThatStopsReadingIsTakenAsBroken();
     aDriversNameIsTheSessions();
     aNexusToolCallFromTheOpenTurnBringsTheCreditsBack();
+    aCreditsBookThatCannotBeWrittenIsSaid();
     if (failures != 0) {
         std::fprintf(stderr, "drivers_input_test: %d check(s) failed\n", failures);
         return 1;
     }
     std::printf("drivers_input_test: a driver that stops reading its input is taken as broken past the bound; a "
                 "driver's name line is the session's harness name; a nexus tool call from the open turn brings the "
-                "credits back\n");
+                "credits back; a credits book that cannot be written is said\n");
     return 0;
 }
