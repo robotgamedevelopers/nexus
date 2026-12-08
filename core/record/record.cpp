@@ -27,7 +27,26 @@ namespace wire = nexuscorerecord;
 namespace {
 
 constexpr std::size_t kHdr = 16, kSlotHdr = 32;
-constexpr std::uint32_t kSlotVersion = 1;
+// Slot frames: version 2 checks its payload with FNV-1a-64 over the generation and the payload. Version 1 (still
+// read) used CRC32C, which cannot tell payloads apart: each ends with its own CRC32C (the generated table's), so by
+// CRC's residue property every one has the same CRC32C, and a write torn over an older record of the same length
+// read back as valid, the old record under the new generation (found by the record's trace check).
+constexpr std::uint32_t kSlotVersion = 2;
+
+std::uint64_t slot_check(std::uint64_t gen, const std::uint8_t* payload, std::size_t len) {
+    std::uint64_t h = 14695981039346656037ull;
+    auto mix = [&](std::uint8_t b) {
+        h ^= b;
+        h *= 1099511628211ull;
+    };
+    for (int i = 0; i < 8; ++i) {
+        mix(static_cast<std::uint8_t>((gen >> (8 * i)) & 0xffu));
+    }
+    for (std::size_t i = 0; i < len; ++i) {
+        mix(payload[i]);
+    }
+    return h;
+}
 
 Status refuse(Code c, const std::string& w) { return {c, 0, w}; }
 
@@ -142,13 +161,17 @@ SlotData read_slot(const std::string& path) {
     if (all_zero) { out.kind = SlotKind::empty; return out; }
     if (raw.size() < kSlotHdr) { out.kind = SlotKind::corrupt; out.err = refuse(Code::invalid, "slot truncated"); return out; }
     const auto* p = reinterpret_cast<const std::uint8_t*>(raw.data());
-    if (std::memcmp(p, "NXRS", 4) != 0 || wire::TableFixedGet32(p + 4) != kSlotVersion ||
+    const std::uint32_t version = wire::TableFixedGet32(p + 4);
+    if (std::memcmp(p, "NXRS", 4) != 0 || (version != 1 && version != kSlotVersion) ||
         wire::TableFixedGet32(p + 28) != wire::schema_crc32c(p, 28)) {
         out.kind = SlotKind::corrupt; out.err = refuse(Code::invalid, "slot header mismatch"); return out;
     }
     const std::uint64_t gen = get64(p + 8);
     const std::uint32_t plen = wire::TableFixedGet32(p + 16), pcrc = wire::TableFixedGet32(p + 20);
-    if (gen == 0 || plen == 0 || kSlotHdr + plen > raw.size() || wire::schema_crc32c(p + kSlotHdr, plen) != pcrc) {
+    const bool fits = gen != 0 && plen != 0 && kSlotHdr + plen <= raw.size();
+    const bool checked = fits && (version == 1 ? wire::schema_crc32c(p + kSlotHdr, plen) == pcrc
+                                               : slot_check(gen, p + kSlotHdr, plen) == get64(p + 20));
+    if (!checked) {
         out.kind = SlotKind::corrupt; out.err = refuse(Code::invalid, "slot payload checksum mismatch"); return out;
     }
     s = decode(raw.substr(kSlotHdr, plen), out.rec, &out.info);
@@ -165,8 +188,7 @@ std::string build_slot_frame(std::uint64_t gen, const std::string& payload) {
     wire::TableFixedPut32(p + 4, kSlotVersion);
     put64(p + 8, gen);
     wire::TableFixedPut32(p + 16, static_cast<std::uint32_t>(payload.size()));
-    wire::TableFixedPut32(p + 20, wire::schema_crc32c(reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size()));
-    wire::TableFixedPut32(p + 24, 0);
+    put64(p + 20, slot_check(gen, reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size()));
     wire::TableFixedPut32(p + 28, wire::schema_crc32c(p, 28));
     std::memcpy(p + kSlotHdr, payload.data(), payload.size());
     return buf;
@@ -202,6 +224,8 @@ Status load_unlocked(const std::string& root, CoreRecord& out, LoadInfo* info, b
         }
         return {};
     }
+    // One slot corrupt and the other still empty: no write ever finished (the first one was torn by a power loss),
+    // so there is no record yet, as before that write (CoreRecord.tla, FirstTearReadable). Both corrupt is unreadable.
     const bool one_corrupt_one_zero = (sa.kind == SlotKind::corrupt && sb.kind == SlotKind::empty) || (sb.kind == SlotKind::corrupt && sa.kind == SlotKind::empty);
     const Status slot_err = sa.kind == SlotKind::corrupt ? sa.err : sb.err;
     if ((sa.kind == SlotKind::corrupt || sb.kind == SlotKind::corrupt) && !one_corrupt_one_zero) return slot_err;
@@ -211,8 +235,7 @@ Status load_unlocked(const std::string& root, CoreRecord& out, LoadInfo* info, b
         if (s.ok()) { if (info) info->found = true; return {}; }
         return one_corrupt_one_zero ? slot_err : s;
     }
-    if (one_corrupt_one_zero) return slot_err;
-    if (allow_missing && s.code == Code::not_found) { out = {}; if (info) *info = {}; return {}; }
+    if ((allow_missing || one_corrupt_one_zero) && s.code == Code::not_found) { out = {}; if (info) *info = {}; return {}; }
     return s;
 }
 
@@ -275,11 +298,19 @@ Status persist(const std::string& root, const std::function<Status(CoreRecord&)>
 
     std::string bytes;
     if (!(s = encode(rec, bytes)).ok()) return s;
-    if (opts.stop_after_step == 0 && any_slot) {
-        const bool write_b = (active_slot == 1) || (active_slot == 0 && (sb_kind == SlotKind::missing || (sa_kind == SlotKind::empty && sb_kind == SlotKind::corrupt)));
+    if (any_slot) {
+        // The slot not holding the record read: so a torn write leaves that one. With none valid, the empty slot
+        // (a corrupt one, a torn first write, is kept until the next write).
+        const bool write_b = (active_slot == 1) || (active_slot == 0 && (sb_kind == SlotKind::missing || sa_kind == SlotKind::corrupt));
         const std::string target = root + (write_b ? "/record.slot.b" : "/record.slot.a");
         const std::string other  = root + (write_b ? "/record.slot.a" : "/record.slot.b");
-        return write_slot_with_ballast(root, target, other, build_slot_frame(max_gen + 1, bytes));
+        const std::string frame = build_slot_frame(max_gen + 1, bytes);
+        if (opts.stop_after_step != 0) {
+            // The power fails half way through the frame: its first half over the slot, the rest as it was.
+            if (!(s = platform::overwrite_file_inplace(target, frame.data(), frame.size() / 2)).ok()) return s;
+            return refuse(Code::os, "stopped after step " + std::to_string(opts.stop_after_step) + " (a torn slot write)");
+        }
+        return write_slot_with_ballast(root, target, other, frame);
     }
     auto do_replace = [&]() { return platform::internal::durable_replace_until(root + "/record", bytes.data(), bytes.size(), opts.stop_after_step, opts.step_seen, opts.step_context); };
     return opts.stop_after_step == 0 ? with_ballast_retry(root, do_replace) : do_replace();
@@ -488,7 +519,14 @@ Status init_survival_storage(const std::string& root, const SurvivalOptions& opt
     if (!(s = acquire_record_lock(root, lock)).ok()) return s;
     if (!(s = platform::preallocate_file(root + "/record.slot.a", opts.slot_bytes)).ok()) return s;
     if (!(s = platform::preallocate_file(root + "/record.slot.b", opts.slot_bytes)).ok()) return s;
-    if (opts.ballast_bytes > 0 && !(s = platform::preallocate_file(root + "/ballast", opts.ballast_bytes)).ok()) return s;
+    // The ballast, made or grown back only with room to spare: on a full disk the start goes on without it (it was
+    // given up to let a save through), and trying to grow it there would take the last free bytes.
+    std::uint64_t have = 0, room = 0;
+    const bool present = platform::file_size(root + "/ballast", have).ok();
+    if (opts.ballast_bytes > 0 && (!present || have < opts.ballast_bytes) && platform::free_space(root, room).ok() &&
+        room >= 2 * opts.ballast_bytes) {
+        (void)platform::preallocate_file(root + "/ballast", opts.ballast_bytes);
+    }
     SlotData sa = read_slot(root + "/record.slot.a"), sb = read_slot(root + "/record.slot.b");
     if ((sa.kind == SlotKind::empty && sb.kind == SlotKind::empty) || (sa.kind == SlotKind::corrupt && sb.kind == SlotKind::empty) || (sa.kind == SlotKind::empty && sb.kind == SlotKind::corrupt)) {
         std::string legacy; CoreRecord parsed;
@@ -517,10 +555,49 @@ Status inspect_storage(const std::string& root, StorageStatus& out) {
     SlotData sa, sb;
     (void)probe_slots(root, sa, sb);
     out.slots_present = (sa.kind != SlotKind::missing && sb.kind != SlotKind::missing);
+    static const char* const kinds[] = {"missing", "empty", "valid", "corrupt", "unreadable"};
+    out.slot_kind[0] = kinds[static_cast<int>(sa.kind)];
+    out.slot_kind[1] = kinds[static_cast<int>(sb.kind)];
+    out.slot_generation[0] = sa.kind == SlotKind::valid ? sa.generation : 0;
+    out.slot_generation[1] = sb.kind == SlotKind::valid ? sb.generation : 0;
     if (sa.kind == SlotKind::valid || sb.kind == SlotKind::valid) {
         const bool pick_b = sb.kind == SlotKind::valid && (sa.kind != SlotKind::valid || sb.generation >= sa.generation);
         out.active_slot = pick_b ? 2 : 1;
         out.generation = pick_b ? sb.generation : sa.generation;
+    }
+    return {};
+}
+
+Status reset_storage(const std::string& root, std::vector<std::string>& kept) {
+    kept.clear();
+    if (bad_str({root}, true)) return refuse(Code::invalid, "reset_storage: invalid root");
+    Lock lock;
+    if (Status s = acquire_record_lock(root, lock); !s.ok()) return s;
+    CoreRecord probe;
+    if (load_unlocked(root, probe, nullptr, true).ok()) {
+        return refuse(Code::exists, "reset_storage " + root + ": the record can be read; nothing to reset");
+    }
+    // The first <name>.bad-<n> not taken yet: an earlier reset's copies are kept too.
+    int n = 1;
+    std::string taken;
+    while (n < 1000 && platform::read_file(root + "/record.slot.a.bad-" + std::to_string(n), 0, taken).code != Code::not_found) {
+        ++n;
+    }
+    for (const char* name : {"record.slot.a", "record.slot.b", "record"}) {
+        const std::string path = root + "/" + name;
+        std::string bytes;
+        Status s = platform::read_file(path, max_record_bytes, bytes);
+        if (s.code == Code::not_found) continue;
+        if (!s.ok()) return s;
+        const std::string copy = path + ".bad-" + std::to_string(n);
+        if (!(s = platform::durable_replace(copy, bytes.data(), bytes.size())).ok()) return s;
+        kept.push_back(copy);
+        if (std::string(name) == "record") {
+            if (!(s = platform::remove_file(path)).ok()) return s;
+            continue;
+        }
+        const std::string zeros(bytes.size(), '\0');
+        if (!(s = platform::overwrite_file_inplace(path, zeros.data(), zeros.size())).ok()) return s;
     }
     return {};
 }

@@ -84,6 +84,8 @@ Status list_directory(const std::string& path, std::vector<std::string>& entries
 Status remove_tree(const std::string& path);
 Status file_size(const std::string& path, std::uint64_t& size_out);
 Status preallocate_file(const std::string& path, std::uint64_t bytes);
+// The bytes free to this user on the volume that holds `path` (a directory or a file).
+Status free_space(const std::string& path, std::uint64_t& bytes);
 Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size);
 Status truncate_file(const std::string& path, std::uint64_t size);
 Status remove_file(const std::string& path);

@@ -132,7 +132,7 @@ enum class Step {
     place = 1, start_swap, cand_hello, cand_self_check, cand_ready, cand_surface, cand_crash_check, check_timeout,
     finish_check, cand_crash_before_switch, frame_switch, probation_advance, promote, cand_crash_probation,
     cand_hb_stall, probation_hb_timeout, frame_rollback, lg_idle_crash, lg_crash, lg_restart_ready,
-    lg_restart_present, lg_restart_fail, power_loss, ring_step_back,
+    lg_restart_present, lg_restart_fail, power_loss, ring_step_back, promote_retry,
 };
 
 class Observer {

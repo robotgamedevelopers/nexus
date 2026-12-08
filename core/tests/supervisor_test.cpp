@@ -578,7 +578,10 @@ void test_power_loss_and_rescue() {
     e.held.active = 0;
     supervisor::Supervisor sup2(e.root, e.store, e.held, e.peer, e.clock, e.opts, supervisor::default_verifier());
     CHECK_OK(sup2.start());
-    CHECK(sup2.is_shunned(b_int));
+    // The interrupted swap is cleared, not shunned: a power loss is not the candidate's fault, and it can be swapped
+    // in again (CoreSupervisor.tla, HealthyNeverShunned; it used to be shunned as "interrupted").
+    CHECK(!sup2.is_shunned(b_int));
+    CHECK(sup2.record().probation.empty());
     CHECK(sup2.snapshot().last_good == e.base_id);
     CHECK(sup2.snapshot().phase == supervisor::Phase::restarting_last_good);
     e.peer.pass_check(sup2.snapshot().last_good_pair, 800);

@@ -120,10 +120,13 @@ Status Supervisor::start() { if (Status vs = validate_options(); !vs.ok()) retur
 
     has_clock_ms_ = false;
     const std::int64_t now = monotonic_now_ms();
-    if (!record_.probation.empty()) { const std::string interrupted = record_.probation;
-        if (interrupted != record_.last_good) add_shun(interrupted, "interrupted during swap/probation before promotion", now);
+    if (!record_.probation.empty()) {
+        // A swap or probation cut short by a restart (a power loss, or a promotion whose save failed before the core
+        // went down) is not the candidate's fault: it is cleared, not shunned, and the build can be swapped in again.
+        // (It used to be shunned as "interrupted", a build that had just passed probation too.)
         record_.probation.clear();
-        (void)save_record_durable(); } if (record_.last_good.empty()) { transition_rescue("", "no last_good application build recorded"); return Status{}; }
+        (void)save_record_durable();
+    } if (record_.last_good.empty()) { transition_rescue("", "no last_good application build recorded"); return Status{}; }
     if (Status vs = validate_candidate("last_good", record_.last_good); !vs.ok()) { const std::string why = vs.what, first_bad = record_.last_good;
         if (!record_.good_ring.empty() && record_.good_ring.front() == first_bad) record_.good_ring.erase(record_.good_ring.begin());
         while (!record_.good_ring.empty()) { const std::string fb = record_.good_ring.front();
@@ -415,7 +418,9 @@ Status Supervisor::step() {
                 return Status{};
             }
             if (elapsed_at_least(now, probation_started_ms_, options_.probation_ms) && now >= promote_retry_at_ms_) {
-                emit(Step::probation_advance, cand_id_);
+                if (promote_retry_at_ms_ == 0) {
+                    emit(Step::probation_advance, cand_id_);
+                }
                 SupervisorRecord saved = record_, promoted = record_;
                 promoted.last_good = cand_id_;
                 erase_str(promoted.good_ring, cand_id_);
@@ -427,8 +432,11 @@ Status Supervisor::step() {
                 record_ = promoted;
                 Status s = save_record_durable();
                 if (!s.ok()) {
+                    // The promotion's save failed (a full disk, the record's lock held): the candidate stays in
+                    // probation and the save is tried again in a second; nothing ends the daemon for it.
                     record_ = std::move(saved);
                     promote_retry_at_ms_ = now + std::min<std::int64_t>(options_.probation_ms, 1000);
+                    emit(Step::promote_retry, cand_id_, false, s.what);
                     return s;
                 }
                 stop_and_revoke(lg_pair_);

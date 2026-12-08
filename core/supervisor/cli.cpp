@@ -70,6 +70,26 @@ int queue_swap(const std::string& root, const std::string& id, std::FILE* out, s
     return 0;
 }
 
+// `core reset-record ROOT`: an unreadable record moved aside (its bytes kept beside it), the root starting with no
+// record; a running daemon reads it again. Refused for a record that can be read.
+int cmd_reset_record(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
+    if (args.size() != 2) {
+        std::fprintf(err, "usage: core reset-record ROOT\n");
+        return 2;
+    }
+    const std::string& root = args[1];
+    std::vector<std::string> kept;
+    if (Status s = record::reset_storage(root, kept); !s.ok()) {
+        return cli_err(err, "nexus core reset-record", s);
+    }
+    for (const std::string& k : kept) {
+        std::fprintf(out, "kept %s\n", k.c_str());
+    }
+    std::fprintf(out, "the record is reset: no last_good; place an application (core place-app)\n");
+    (void)via_daemon(root, "reload", out, err);
+    return 0;
+}
+
 int cmd_swap(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     if (args.size() != 3) {
         std::fprintf(err, "usage: core swap ROOT BUILD_ID\n");
@@ -90,14 +110,23 @@ int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
     const std::string& root = args[1];
     if (!platform::directory_exists(root)) { std::fprintf(err, "nexus core status: root '%s' not found\n", root.c_str()); return 1; }
     record::CoreRecord rec; record::LoadInfo linfo;
-    if (Status rs = record::load_snapshot(root, rec, &linfo, true); !rs.ok()) { std::fprintf(err, "nexus core status: record unreadable (%s)\n", rs.what.c_str()); return 1; }
     record::StorageStatus st; (void)record::inspect_storage(root, st);
+    std::string live;
+    const bool daemon_up = control_request(root, "status", live).ok();
+    if (Status rs = record::load_snapshot(root, rec, &linfo, true); !rs.ok()) {
+        std::fprintf(err, "nexus core status: record unreadable (%s): slot a %s, slot b %s; `core reset-record %s` moves it aside\n",
+                     rs.what.c_str(), st.slot_kind[0].c_str(), st.slot_kind[1].c_str(), root.c_str());
+        std::fprintf(out, "daemon=%s\n", daemon_up ? live.c_str() : "(not running)");
+        return 1;
+    }
     const std::string cur = read_link_id(root, "current"), fb = read_link_id(root, "fallback");
     const char* app_phase = !rec.rescue_reason.empty() || rec.last_good.id.empty() ? "rescue" : (rec.probation.active ? "probation" : "running");
     std::fprintf(out, "root=%s\nboot.current=%s (%s)\nboot.fallback=%s (%s)\nstorage.slots=%s active_slot=%d generation=%llu ballast_bytes=%llu\napp.phase=%s\napp.last_good=%s\n",
                  root.c_str(), cur.c_str(), boot_build_state(root, cur).c_str(), fb.c_str(), boot_build_state(root, fb).c_str(),
                  st.slots_present ? "ready" : "none", st.active_slot, static_cast<unsigned long long>(st.generation),
                  static_cast<unsigned long long>(st.ballast_size), app_phase, rec.last_good.id.empty() ? "(none)" : rec.last_good.id.c_str());
+    std::fprintf(out, "storage.slot_a=%s/%llu storage.slot_b=%s/%llu\n", st.slot_kind[0].c_str(), static_cast<unsigned long long>(st.slot_generation[0]),
+                 st.slot_kind[1].c_str(), static_cast<unsigned long long>(st.slot_generation[1]));
     std::fprintf(out, "app.good_ring="); if (rec.good_ring.empty()) std::fprintf(out, "(empty)");
     for (std::size_t i = 0; i < rec.good_ring.size(); ++i) std::fprintf(out, "%s%s", i == 0 ? "" : ",", rec.good_ring[i].id.c_str());
     std::fprintf(out, "\napp.probation=%s\n", rec.probation.active ? rec.probation.candidate.id.c_str() : "(none)");
@@ -107,12 +136,7 @@ int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
     for (const auto& s : rec.shun) std::fprintf(out, "  shun %s: %s\n", s.id.c_str(), s.reason.c_str());
     std::fprintf(out, "app.held=%zu handover_bytes=%zu next_frame_seq=%llu\n", rec.held_processes.size(), rec.handover.size(), static_cast<unsigned long long>(rec.next_frame_seq));
     // What the running daemon says now (the lines above are the record on disk).
-    std::string live;
-    if (control_request(root, "status", live).ok()) {
-        std::fprintf(out, "daemon=%s\n", live.c_str());
-    } else {
-        std::fprintf(out, "daemon=(not running)\n");
-    }
+    std::fprintf(out, "daemon=%s\n", daemon_up ? live.c_str() : "(not running)");
     return 0; }
 
 int cmd_logs(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
@@ -285,7 +309,11 @@ int place_app_impl(const std::string& root, const std::string& app_lib, const st
     SupervisorRecord srec;
     if (Status s = fs_store.load(srec); !s.ok()) return cli_err(err, "nexus core place-app: load record", s);
     if (srec.last_good.empty()) {
-        // The first application of a root: there is nothing to check it against or fall back to, so it is last_good.
+        // The first application of a root. A running daemon (in rescue, with nothing to run) swaps it in, through
+        // the check and probation; with none running there is nothing to check it against, so it is last_good.
+        if (const int rc = via_daemon(root, "swap " + out_id, err, err); rc >= 0) {
+            return rc;
+        }
         srec.last_good = out_id;
         srec.good_ring = {out_id};
         if (Status s = fs_store.save(srec); !s.ok()) return cli_err(err, "nexus core place-app: save record", s);
@@ -408,11 +436,12 @@ int recovery_verb(const std::vector<std::string>& args, std::FILE* out, std::FIL
     if (word == "last-good") return cmd_last_good(args, out, err);
     if (word == "shun") return cmd_shun(args, out, err);
     if (word == "swap") return cmd_swap(args, out, err);
+    if (word == "reset-record") return cmd_reset_record(args, out, err);
     if (word == "install") return cmd_install(args, out, err);
     if (word == "place-app") return cmd_place_app(args, out, err);
     if (word == "service-config") return cmd_service_config(args, out, err);
     if (word == "boot" || word == "install-boot" || word == "mark-good" || word == "service") return boot::verb(args);
-    std::fprintf(err, "usage: core <status|logs|swap|rollback|last-good|shun|boot|install|place-app|service-config|install-boot|mark-good|service> ...\n");
+    std::fprintf(err, "usage: core <status|logs|swap|reset-record|rollback|last-good|shun|boot|install|place-app|service-config|install-boot|mark-good|service> ...\n");
     return 2;
 }
 

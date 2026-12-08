@@ -265,6 +265,38 @@ void test_swap_over_control() {
 #endif
 }
 
+// An unreadable record (both slots bad): the daemon shows rescue and stays up; `core reset-record` moves the record
+// aside (its bytes kept) and the daemon reads it again; the next `core place-app` is swapped in by the daemon.
+void test_reset_record() {
+    std::printf("-- an unreadable record: rescue, core reset-record, an application placed again\n");
+#if defined(_WIN32)
+    std::printf("(Windows: the control channel is not wired; covered by core_record_test and core_daemon_test)\n");
+    CHECK(true);
+#else
+    const std::string home = "/tmp/nxcr-" + std::to_string(platform::current_process_id());
+    Root r(home, NEXUS_APP_MODULE_BIN);
+    const std::string junk(4096, 'J');
+    for (const char* slot : {"/record.slot.a", "/record.slot.b"}) {
+        CHECK_OK(platform::overwrite_file_inplace(r.root + slot, junk.data(), junk.size()));
+    }
+    Daemon d(r);
+    auto live = [&](const std::string& name) {
+        std::string reply;
+        return run_cli({"status", r.root}, r.env).out.find(name) != std::string::npos;
+    };
+    CHECK(wait_for(20000, [&] { return r.good() && live("phase=rescue"); }));
+    Ran reset = run_cli({"reset-record", r.root}, r.env);
+    CHECK(reset.code == 0 && reset.out.find("kept " + r.root + "/record.slot.a.bad-1") != std::string::npos);
+    CHECK(wait_for(10000, [&] { return live("daemon=ok phase=rescue last_good=(none)"); }));
+    Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_APP_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
+    CHECK(placed.code == 0);
+    CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + r.app_id); }));
+    CHECK(d.running());
+    CHECK(d.stop() == 0);
+    fs::remove_all(home);
+#endif
+}
+
 // The shell behind rescue, on a real pseudo-terminal: it runs a command; Ctrl-C reaches the job in front (the
 // terminal is the shell's controlling terminal); `exit` ends it.
 void test_rescue_shell() {
@@ -319,5 +351,6 @@ int main(int argc, char** argv) {
     if (which == "hung") test_hung_application();
     if (which == "shell") test_rescue_shell();
     if (which == "swap") test_swap_over_control();
+    if (which == "reset") test_reset_record();
     return check::finish("core_daemon_functional_test");
 }

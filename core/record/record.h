@@ -50,8 +50,14 @@ struct SurvivalOptions {
 struct StorageStatus {
     bool slots_present = false; int active_slot = 0; std::uint64_t generation = 0;
     bool ballast_present = false; std::uint64_t ballast_size = 0;
+    // Each slot (a, b): "missing", "empty", "valid", "corrupt" or "unreadable" (an I/O error), and its generation when
+    // valid (CoreRecord.tla's slot layout).
+    std::string slot_kind[2];
+    std::uint64_t slot_generation[2] = {0, 0};
 };
 struct WriteOptions {
+    // Test only: stop as a power loss would. On the legacy `record` file, after the durable_replace step named; on
+    // the slots, after the first half of the new frame is written over the target slot (a torn write).
     int stop_after_step = 0; void (*step_seen)(int, void*) = nullptr; void* step_context = nullptr;
     platform::EmergencyFdReserve* fd_reserve = nullptr;
     bool allow_minor_downgrade = false; bool allow_corrupt_overwrite = false;
@@ -84,7 +90,14 @@ Status decode(const std::string& bytes, CoreRecord& out, LoadInfo* info = nullpt
 
 // Locked atomic disk persistence (`<root>/record`, `<root>/record.slot.a|b`, `<root>/ballast`, `<root>/record.lock`)
 // and plain `key value` config (`<root>/config`).
+// Makes the two slots (zero-filled) and the ballast. The ballast is made, or grown back after it was given up on a
+// full disk, only while the volume has room to spare for it (free space at least twice its size); otherwise it is
+// left as it is, and that is no failure: a start on a full disk goes on without it.
 Status init_survival_storage(const std::string& root, const SurvivalOptions& opts = {});
+// `core reset-record`: an unreadable record is moved aside (each slot, and a legacy `record`, copied to
+// <name>.bad-<n>; `kept` names the copies) and the slots made empty again: the root starts with no record. Refused
+// (exists) for a record that can be read.
+Status reset_storage(const std::string& root, std::vector<std::string>& kept);
 Status release_ballast(const std::string& root, bool* released = nullptr);
 Status inspect_storage(const std::string& root, StorageStatus& out);
 Status load(const std::string& root, CoreRecord& out, LoadInfo* info = nullptr, bool allow_missing = false);

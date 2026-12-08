@@ -21,6 +21,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -283,6 +284,10 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
             if (n < 0) {
                 if (errno == EINTR) continue;
                 Status s = from_errno(call + ": pwrite");
+                // What it wrote is given back: a file that was there goes back to its size, a new one goes.
+                if (existed) {
+                    (void)::ftruncate(fd, static_cast<off_t>(cur));
+                }
                 file.reset();
                 if (!existed) ::unlink(path.c_str());
                 return s;
@@ -292,6 +297,15 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
     }
     if (sync_fd(fd) != 0) return from_errno(call + ": fsync");
     return sync_parent_dir(path, call, true);
+}
+
+Status free_space(const std::string& path, std::uint64_t& bytes) {
+    struct statvfs st {};
+    if (::statvfs(path.c_str(), &st) != 0) {
+        return from_errno("free_space " + path);
+    }
+    bytes = static_cast<std::uint64_t>(st.f_bavail) * static_cast<std::uint64_t>(st.f_frsize);
+    return Status{};
 }
 
 Status overwrite_file_inplace(const std::string& path, const void* data, std::size_t size) {

@@ -278,6 +278,38 @@ public:
     }
 };
 
+// The record on files, whose next promotion save (the candidate on probation written as last_good) can be made to
+// fail as a full disk with its ballast spent would.
+class WalkStore : public supervisor::RecordStore {
+public:
+    explicit WalkStore(supervisor::FileRecordStore& inner) : inner(inner) {}
+    supervisor::FileRecordStore& inner;
+    bool fail_promotion = false;
+    platform::Status load(supervisor::SupervisorRecord& out) override { return inner.load(out); }
+    platform::Status save(const supervisor::SupervisorRecord& record) override {
+        supervisor::SupervisorRecord disk;
+        if (fail_promotion && inner.load(disk).ok() && !disk.probation.empty() && record.probation.empty() &&
+            record.last_good == disk.probation) {
+            fail_promotion = false;
+            return platform::Status{platform::Code::os, 28, "write: No space left on device"};
+        }
+        return inner.save(record);
+    }
+    bool build_placed(const std::string& root, const std::string& id) const override { return inner.build_placed(root, id); }
+    platform::Status read_build_manifest(const std::string& root, const std::string& id,
+                                         supervisor::SchemaVersion& out) const override {
+        return inner.read_build_manifest(root, id, out);
+    }
+    platform::Status read_build_manifest_info(const std::string& root, const std::string& id,
+                                              supervisor::ManifestInfo& out) const override {
+        return inner.read_build_manifest_info(root, id, out);
+    }
+    platform::Status verify_build_placed(const std::string& root, const std::string& id,
+                                         supervisor::PackageVerifier& verifier) const override {
+        return inner.verify_build_placed(root, id, verifier);
+    }
+};
+
 // The shell behind the rescue view: started by the daemon, ended now and then by the walk (a person's `exit`).
 class WalkTerminal : public supervisor::RescueTerminal {
 public:
@@ -408,6 +440,7 @@ public:
             "lg_restart_fail",
             "power_loss",
             "ring_step_back",
+            "promote_retry",
         };
         record(names[static_cast<int>(s)], id, flag);
         if (faulty_earlygood && s == supervisor::Step::frame_switch) faulted = true;
@@ -504,7 +537,8 @@ int main(int argc, char** argv) {
     recorder.faulty_earlygood = args.faulty == "earlygood";
     recorder.number(first_id);
 
-    auto sup = std::make_unique<supervisor::Supervisor>(root, store, held, peer, clock, opts,
+    WalkStore flaky(store);
+    auto sup = std::make_unique<supervisor::Supervisor>(root, flaky, held, peer, clock, opts,
                                                         supervisor::default_verifier(), &recorder);
     recorder.sup = sup.get();
     if (recorder.faulty_earlygood) supervisor::WalkFaultAccess::enable(*sup, true);
@@ -593,7 +627,8 @@ int main(int argc, char** argv) {
             recorder.enabled = false;
             peer.reset_for_power_loss();
             held.reset_for_power_loss();
-            sup = std::make_unique<supervisor::Supervisor>(root, store, held, peer, clock, opts,
+            flaky.fail_promotion = false;
+            sup = std::make_unique<supervisor::Supervisor>(root, flaky, held, peer, clock, opts,
                                                            supervisor::default_verifier(), &recorder);
             recorder.sup = sup.get();
             // The shell and the rescue view die with the daemon: a new one, a new view.
@@ -633,6 +668,10 @@ int main(int argc, char** argv) {
         }
 
         if (terminal->alive && random.below(8) == 0) terminal->alive = false;  // the person types `exit`
+        // In probation, now and then the disk fills just as the candidate is promoted: that save fails.
+        if (!recorder.faulty_earlygood && snap.phase == supervisor::Phase::probation && random.below(12) == 0) {
+            flaky.fail_promotion = true;
+        }
         clock.now += 2000;
         daemon->step();
     }

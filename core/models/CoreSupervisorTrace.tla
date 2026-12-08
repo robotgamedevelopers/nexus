@@ -24,6 +24,7 @@ Step(r) ==
       [] r.op = "frame_switch"            -> FrameSwitch
       [] r.op = "probation_advance"       -> ProbationAdvance
       [] r.op = "promote"                 -> Promote
+      [] r.op = "promote_retry"           -> PromoteSaveFails
       [] r.op = "cand_crash_probation"    -> CandCrashProbation
       [] r.op = "cand_hb_stall"           -> CandHbStall
       [] r.op = "probation_hb_timeout"    -> ProbationHbTimeout
@@ -45,7 +46,7 @@ Step(r) ==
                                                                  candHasSurface, candAlive, liveCands, candHbOk, probReady,
                                                                  swapFromRunning, connUp, heldAlive, diskFull, ballast,
                                                                  enospcBricked, recordUnreadable, clobberedUnreadable, crashes,
-                                                                 daemon, marked, interrupted, shell>>
+                                                                 daemon, marked, shell>>
       [] r.op = "power_loss"              -> PowerLoss
       [] r.op = "daemon_mark"             -> DaemonMark
       [] r.op = "shell_start"             -> ShellStart

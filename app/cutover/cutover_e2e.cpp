@@ -975,6 +975,15 @@ bool wait_for_cond(int timeout_ms, const std::function<bool()>& pred) {
     return pred();
 }
 
+// The launcher's kill takes its own group only: the core it started leads a group of its own, and lives on until it
+// sees its lifeline close. Waits for it to let go of the root (its supervisor.lock) before the record is read.
+bool wait_core_gone(const std::string& core_home) {
+    return wait_for_cond(10000, [&]() {
+        nexus::core::platform::Lock probe;
+        return nexus::core::platform::Lock::try_acquire(core_home + "/supervisor.lock", probe).ok();
+    });
+}
+
 int app_child_main(int argc, char** argv) {
     if (argc < 4) return 2;
     const std::string dso_path = argv[2];
@@ -1842,6 +1851,7 @@ void run_packaging_and_swap_e2e_test(const std::string& self_exe) {
         nexus::core::platform::ExitStatus ex{};
         if (bproc.running()) { (void)bproc.kill_group(); (void)bproc.wait(ex); }
         CUTOVER_CHECK(ok_good);
+        CUTOVER_CHECK(wait_core_gone(core_home));
     }
 
     // 4. Place Candidate B & C via real signed `nexus-core place-app` and run live Supervisor swap A -> B -> C(crash) -> B

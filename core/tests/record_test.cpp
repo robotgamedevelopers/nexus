@@ -523,12 +523,13 @@ void good_ring_and_ping_pong_slots(const std::string& root) {
     CHECK_OK(record::inspect_storage(dir, st));
     CHECK(st.ballast_present && st.ballast_size == 0);
 
-    // Slot-mode #1078 recovery: allow_corrupt_overwrite recovers corrupt slots cleanly!
+    // Slot-mode #1078 recovery: allow_corrupt_overwrite recovers corrupt slots cleanly (both corrupt: the write goes
+    // to slot b, as it does whenever slot a is corrupt and neither is valid).
     record::SaveOptions slot_rec;
     slot_rec.allow_corrupt_overwrite = true;
     CHECK_OK(record::save(dir, s2, slot_rec));
     CHECK_OK(record::load(dir, loaded, &linfo));
-    CHECK(linfo.slot_generation == 1 && linfo.active_slot == 1 && loaded.last_good.id == "g2");
+    CHECK(linfo.slot_generation == 1 && linfo.active_slot == 2 && loaded.last_good.id == "g2");
 
     // Slot-mode #1078 downgrade protection: newer-minor payload in slot must not be downgraded by normal save/update!
     {
@@ -642,9 +643,19 @@ void slice1_corrupt_zero_legacy_and_locked_ballast(const std::string& base) {
     CHECK_OK(record::load(dir, out));
     CHECK(out.last_good.id == "legacy-good-build" && out.next_frame_seq == 9);
 
-    // 2) Without a valid legacy <root>/record, 1-corrupt + 1-zero MUST still fail closed!
+    // 2) Without a valid legacy <root>/record, 1-corrupt + 1-zero is a first write torn by a power loss: no write
+    //    ever finished, so there is no record yet (it used to refuse, and the root was bricked: review H1). The
+    //    next save goes to the empty slot, and the torn one is kept until the write after.
     fs::remove(dir + "/record");
-    CHECK_REFUSED(record::load(dir, out), Code::invalid);
+    CHECK_OK(record::load(dir, out, nullptr, true));
+    CHECK(out.last_good.id.empty());
+    CHECK_OK(record::load(dir, out));
+    record::CoreRecord first;
+    first.last_good.id = "first-good-build";
+    CHECK_OK(record::save(dir, first));
+    CHECK(read_raw(dir + "/record.slot.a") == std::string(8192, 'X'));
+    CHECK_OK(record::load(dir, out));
+    CHECK(out.last_good.id == "first-good-build");
 
     // Restore legacy <root>/record and verify init_survival_storage seeds slots from it cleanly!
     fs::remove(dir + "/record.slot.a");
@@ -674,6 +685,100 @@ void slice1_corrupt_zero_legacy_and_locked_ballast(const std::string& base) {
 
 }  // namespace
 
+// A fresh install whose first write is torn by a power loss is not bricked; an unreadable record is reset by hand,
+// its bytes kept; a start with no room for the ballast goes on without it (CoreRecord.tla: FirstTearReadable,
+// ResetRecord, StartSurvivesFullDisk).
+void torn_first_write_reset_and_ballast(const std::string& base) {
+    std::printf("-- a torn first write, a reset, no room for the ballast\n");
+    const std::string dir = base + "-torn";
+    fs::remove_all(dir);
+    record::SurvivalOptions sopts;
+    sopts.slot_bytes = 8192;
+    sopts.ballast_bytes = 16384;
+    CHECK_OK(record::init_survival_storage(dir, sopts));
+    record::CoreRecord first;
+    first.last_good.id = "first";
+    record::WriteOptions torn;
+    torn.stop_after_step = 1;
+    CHECK(!record::save(dir, first, torn).ok());
+    record::StorageStatus st;
+    CHECK_OK(record::inspect_storage(dir, st));
+    CHECK(st.slot_kind[0] == "corrupt" && st.slot_kind[1] == "empty");
+    record::CoreRecord out;
+    CHECK_OK(record::load(dir, out));
+    CHECK(out.last_good.id.empty());
+    CHECK_OK(record::save(dir, first));
+    CHECK_OK(record::inspect_storage(dir, st));
+    CHECK(st.slot_kind[0] == "corrupt" && st.slot_kind[1] == "valid" && st.slot_generation[1] == 1);
+    // A write torn after that leaves the record as it was.
+    record::CoreRecord second = first;
+    second.last_good.id = "second";
+    CHECK(!record::save(dir, second, torn).ok());
+    CHECK_OK(record::load(dir, out));
+    CHECK(out.last_good.id == "first");
+    CHECK_OK(record::save(dir, second));
+    CHECK_OK(record::load(dir, out));
+    CHECK(out.last_good.id == "second");
+
+    // A write torn over an older record that differs from the new one only in its second half: the slot must read
+    // corrupt, never as the old record under the new generation (slot frames version 1 checked the payload with
+    // CRC32C, the same for every payload that ends with its own CRC32C, so it read valid, and the next write went
+    // over the newest record).
+    {
+        const std::string tdir = base + "-residue";
+        fs::remove_all(tdir);
+        CHECK_OK(record::init_survival_storage(tdir, sopts));
+        record::CoreRecord r;
+        r.last_good = {"b1", "apps/b", 1, 0, 1, 1};
+        r.good_ring = {r.last_good};
+        r.held_processes.push_back({"h1", "ai", "walk", 100, 200, 1, {}});
+        CHECK_OK(record::set_handover(r, {2}));
+        CHECK_OK(record::save(tdir, r));
+        CHECK_OK(record::set_handover(r, {3}));
+        CHECK_OK(record::save(tdir, r));
+        CHECK(!record::save(tdir, r, torn).ok());
+        record::StorageStatus rs;
+        CHECK_OK(record::inspect_storage(tdir, rs));
+        CHECK(rs.slot_kind[0] == "corrupt" && rs.slot_kind[1] == "valid" && rs.slot_generation[1] == 2);
+        record::CoreRecord got;
+        CHECK_OK(record::load(tdir, got));
+        CHECK(got.handover.size() == 1 && got.handover[0] == 3);
+    }
+
+    // A readable record is not reset.
+    std::vector<std::string> kept;
+    CHECK_REFUSED(record::reset_storage(dir, kept), Code::exists);
+    // Both slots unreadable: refused until a person resets it; the bytes are kept beside it.
+    const std::string junk(8192, 'Q');
+    write_raw(dir + "/record.slot.a", junk);
+    write_raw(dir + "/record.slot.b", junk);
+    CHECK_REFUSED(record::load(dir, out), Code::invalid);
+    CHECK_OK(record::reset_storage(dir, kept));
+    CHECK(kept.size() == 2 && read_raw(dir + "/record.slot.a.bad-1") == junk && read_raw(dir + "/record.slot.b.bad-1") == junk);
+    CHECK_OK(record::load(dir, out, nullptr, true));
+    CHECK(out.last_good.id.empty());
+    CHECK_OK(record::save(dir, first));
+    CHECK_OK(record::load(dir, out));
+    CHECK(out.last_good.id == "first");
+
+    // No room for the ballast (asked for more than the volume has): the storage is made without it, not refused.
+    const std::string full = base + "-full";
+    fs::remove_all(full);
+    record::SurvivalOptions huge = sopts;
+    huge.ballast_bytes = std::uint64_t(1) << 60;
+    CHECK_OK(record::init_survival_storage(full, huge));
+    CHECK(fs::exists(full + "/record.slot.a") && !fs::exists(full + "/ballast"));
+    // A ballast given up (released on a full disk) is grown back only with room to spare, never at the cost of the
+    // start.
+    CHECK_OK(record::init_survival_storage(full, sopts));
+    CHECK(fs::exists(full + "/ballast") && fs::file_size(full + "/ballast") == 16384);
+    bool released = false;
+    CHECK_OK(record::release_ballast(full, &released));
+    CHECK(released && fs::file_size(full + "/ballast") == 0);
+    CHECK_OK(record::init_survival_storage(full, huge));
+    CHECK(fs::file_size(full + "/ballast") == 0);
+}
+
 int main() {
     const std::string root = fs::absolute("record-root").string();
     fs::remove_all(root);
@@ -691,5 +796,6 @@ int main() {
     config_reader(root);
     good_ring_and_ping_pong_slots(root);
     slice1_corrupt_zero_legacy_and_locked_ballast(root);
+    torn_first_write_reset_and_ballast(root);
     return check::finish("core_record_test");
 }

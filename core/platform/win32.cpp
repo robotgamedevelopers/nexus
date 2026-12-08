@@ -1406,6 +1406,19 @@ Status DynamicLibrary::symbol(const char* name, void*& out) const {
 void DynamicLibrary::close() noexcept { if (h_ != nullptr) { FreeLibrary(static_cast<HMODULE>(h_)); h_ = nullptr; } }
 
 
+Status free_space(const std::string& path, std::uint64_t& bytes) {
+    std::wstring wide;
+    if (!widen(path, wide)) {
+        return refuse(Code::invalid, 0, "free_space " + path + ": not text");
+    }
+    ULARGE_INTEGER avail{};
+    if (!GetDiskFreeSpaceExW(wide.c_str(), &avail, nullptr, nullptr)) {
+        return from_last("free_space " + path);
+    }
+    bytes = static_cast<std::uint64_t>(avail.QuadPart);
+    return Status{};
+}
+
 Status open_terminal(Handle&, Handle&, std::uint16_t, std::uint16_t) {
     return Status{Code::os, 0, "open_terminal: the Windows pseudoconsole is not wired into core yet"};
 }

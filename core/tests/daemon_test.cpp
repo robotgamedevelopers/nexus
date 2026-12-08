@@ -443,9 +443,105 @@ void test_control_verbs() {
     CHECK(daemon.control("bogus").rfind("error unknown request", 0) == 0);
 }
 
+// A record store on files that refuses every save while `full` (a full disk with its ballast spent).
+class FullableStore : public supervisor::RecordStore {
+public:
+    explicit FullableStore(supervisor::FileRecordStore& inner) : inner_(inner) {}
+    bool full = false;
+    int refused = 0;
+    platform::Status load(supervisor::SupervisorRecord& out) override { return inner_.load(out); }
+    platform::Status save(const supervisor::SupervisorRecord& record) override {
+        if (full) {
+            ++refused;
+            return {Code::os, 28, "write: No space left on device"};
+        }
+        return inner_.save(record);
+    }
+    bool build_placed(const std::string& root, const std::string& id) const override { return inner_.build_placed(root, id); }
+    platform::Status read_build_manifest(const std::string& root, const std::string& id,
+                                         supervisor::SchemaVersion& out) const override {
+        return inner_.read_build_manifest(root, id, out);
+    }
+    platform::Status read_build_manifest_info(const std::string& root, const std::string& id,
+                                              supervisor::ManifestInfo& out) const override {
+        return inner_.read_build_manifest_info(root, id, out);
+    }
+    platform::Status verify_build_placed(const std::string& root, const std::string& id,
+                                         supervisor::PackageVerifier& verifier) const override {
+        return inner_.verify_build_placed(root, id, verifier);
+    }
+
+private:
+    supervisor::FileRecordStore& inner_;
+};
+
+// The promotion's save fails (a full disk): the candidate stays in probation, the save is tried again each second,
+// the daemon runs on; once the disk has room the candidate is promoted. (It used to end the daemon.)
+void test_promotion_save_retried() {
+    std::printf("-- a promotion whose save fails: retried, the daemon up\n");
+    const std::string root = fs::absolute("promote").string();
+    fs::remove_all(root);
+    fs::create_directories(root);
+    FakeClock clock;
+    AcceptAll verifier;
+    NoHeld held;
+    HealthyPeer peer;
+    supervisor::FileRecordStore files(root);
+    FullableStore store(files);
+    supervisor::Options options;
+    options.headless = true;
+    options.probation_ms = 2000;
+    supervisor::Supervisor sup(root, store, held, peer, clock, options, verifier);
+    rescue::DisplayRuntime runtime;
+    window::WindowOptions wopts{};
+    wopts.rescue_width_px = 320;
+    wopts.rescue_height_px = 200;
+    CHECK_OK(runtime.open(wopts, 3, window::make_headless_backend_host()));
+    auto place = [&](const std::string& tag) {
+        supervisor::AppPackage pkg;
+        pkg.server_bytes = "server-" + tag;
+        pkg.window_bytes = "window-" + tag;
+        std::string id;
+        CHECK_OK(supervisor::place_package(root, files, verifier, pkg, id));
+        return id;
+    };
+    const std::string a = place("a");
+    supervisor::SupervisorRecord rec;
+    rec.last_good = a;
+    CHECK_OK(files.save(rec));
+    supervisor::DaemonOptions d;
+    d.root = root;
+    supervisor::Daemon daemon(d, sup, peer, runtime, clock, nullptr);
+    daemon.start();
+    for (int i = 0; i < 3; ++i) {
+        clock.now += 100;
+        daemon.step();
+    }
+    const std::string b = place("b");
+    CHECK(daemon.control("swap " + b).rfind("ok ", 0) == 0);
+    clock.now += 100;
+    daemon.step();
+    CHECK(sup.snapshot().phase == supervisor::Phase::probation);
+    store.full = true;
+    for (int i = 0; i < 5; ++i) {
+        clock.now += 1000;
+        daemon.step();
+    }
+    CHECK(store.refused >= 3);
+    CHECK(sup.snapshot().phase == supervisor::Phase::probation && sup.snapshot().last_good == a);
+    store.full = false;
+    clock.now += 1000;
+    daemon.step();
+    CHECK(sup.snapshot().phase == supervisor::Phase::running && sup.snapshot().last_good == b);
+    supervisor::SupervisorRecord disk;
+    CHECK_OK(files.load(disk));
+    CHECK(disk.last_good == b && disk.shun.empty());
+}
+
 }  // namespace
 
 int main() {
+    test_promotion_save_retried();
     test_control_verbs();
     test_rescue_shell();
     test_bad_application_marks_good();

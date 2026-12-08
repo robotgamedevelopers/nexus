@@ -100,7 +100,7 @@ if(NOT IOS)
     target_compile_options(core_daemon_functional_test PRIVATE ${core_warnings})
     add_dependencies(core_daemon_functional_test nexus_core nexus_application_module core_test_hang_module
                      core_test_stub_b_module)
-    foreach(case broken healthy hung shell swap)
+    foreach(case broken healthy hung shell swap reset)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
         add_test(NAME core_daemon_functional_${case} COMMAND core_daemon_functional_test ${case}
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
