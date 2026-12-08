@@ -137,8 +137,9 @@ int harnesses(const Paths& p);   // `nexus-server harnesses`: each harness's pro
 // driver. Exit 0 when every AI is ready, 1 when one is not, 2 when it could not check. `self` is this program's path.
 int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::string& self);
 // install's canary (server/install.h Canary): each AI's driver of the placed build `build` (the drivers file's lines
-// pinned to <dir>/builds/<build>/), started fresh with --check and never --check-provider, all at once; each AI's
-// readiness in *ais. False with why when the AIs or the drivers file do not read.
+// pinned to <dir>/builds/<build>/), started fresh with --check and never --check-provider, all at once, a verified
+// Claude account's driver given that build's own helper held to its own manifest (server/ai_check.h canaryOfBuild);
+// each AI's readiness in *ais. False with why when the AIs or the drivers file do not read.
 bool canaryReadiness(const Paths& p, const std::string& build, std::vector<install::AIReady>* ais, std::string* why);
 // `nexus-server housekeep [--dry-run]`: asks the running server for a housekeeping run now (docs/housekeeping.md),
 // waits for its process to end, and prints what it did (housekeeping::statusMain). Exit 0 when it ran, 1 when the

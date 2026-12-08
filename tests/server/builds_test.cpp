@@ -314,7 +314,10 @@ void helper() {
     CHECK(helperOfBuild(dir, sha256Hex(ours), &why) == dir + "/nexus-claude-auth" && why.empty());
     std::ofstream(dir + "/nexus-claude-auth", std::ios::binary) << "#!/usr/bin/python3 -I\n# an older build\n";
     CHECK(helperOfBuild(dir, sha256Hex(ours), &why).empty());
-    CHECK(has(why, "not this build's helper") && has(why, sha256Hex(ours)));
+    CHECK(has(why, "is not the helper this program was built with (sha256 " + sha256Hex(ours) + ")"));
+    // The refusal names whose digest the helper was held to, as the caller says it.
+    CHECK(helperOfBuild(dir, sha256Hex(ours), &why, "build abc's manifest lists").empty() &&
+          has(why, "is not the helper build abc's manifest lists (sha256 " + sha256Hex(ours) + ")"));
     // One that cannot be read is refused too: the check never fails open.
     std::ofstream(dir + "/nexus-claude-auth", std::ios::binary | std::ios::trunc) << ours;
     std::filesystem::permissions(dir + "/nexus-claude-auth", std::filesystem::perms::none);
@@ -322,6 +325,44 @@ void helper() {
     CHECK(helperOfBuild(dir, sha256Hex(ours), &why).empty() && has(why, "cannot be read"));
     std::filesystem::permissions(dir + "/nexus-claude-auth", std::filesystem::perms::owner_all);
     std::filesystem::remove_all(dir);
+
+    // A placed build's helper is held to that build's own manifest, whichever program asks (helperOfPlacedBuild): two
+    // builds with different helpers each pass with their own, and one whose helper's bytes are not the ones its
+    // manifest lists is refused, naming the build.
+    const std::string buildsDir = "builds_test_placed";
+    std::filesystem::remove_all(buildsDir);
+    std::filesystem::create_directory(buildsDir);
+    auto place = [&](const std::string& helperBytes, bool listHelper) {
+        std::vector<Entry> entries{dirEntry("bin"), file("bin/nexus-server", "#!/bin/sh\n", true)};
+        if (listHelper) entries.push_back(file("bin/nexus-claude-auth", helperBytes, true));
+        Manifest m;
+        m.tree = treeHash(entries);
+        m.entries = entries;
+        const std::string root = buildsDir + "/" + m.tree;
+        std::filesystem::create_directories(root + "/bin");
+        std::ofstream(root + "/manifest", std::ios::binary) << manifestText(m);
+        std::ofstream(root + "/bin/nexus-server", std::ios::binary) << "#!/bin/sh\n";
+        if (!helperBytes.empty()) std::ofstream(root + "/bin/nexus-claude-auth", std::ios::binary) << helperBytes;
+        return m.tree;
+    };
+    const std::string before = place("#!/usr/bin/python3 -I\n# the build before\n", true);
+    const std::string target = place("#!/usr/bin/python3 -I\n# the target\n", true);
+    why.clear();
+    CHECK(helperOfPlacedBuild(buildsDir, before, &why) == buildsDir + "/" + before + "/bin/nexus-claude-auth" && why.empty());
+    CHECK(helperOfPlacedBuild(buildsDir, target, &why) == buildsDir + "/" + target + "/bin/nexus-claude-auth" && why.empty());
+    // Changed after placing: refused, naming the build's manifest as whose digest it was held to.
+    std::ofstream(buildsDir + "/" + target + "/bin/nexus-claude-auth", std::ios::binary | std::ios::trunc) << "# other\n";
+    CHECK(helperOfPlacedBuild(buildsDir, target, &why).empty() &&
+          has(why, "is not the helper build " + target + "'s manifest lists"));
+    // A build that lists none and has none: the path, for the driver's own check to name; one there all the same is
+    // refused.
+    const std::string none = place("", false);
+    CHECK(helperOfPlacedBuild(buildsDir, none, &why) == buildsDir + "/" + none + "/bin/nexus-claude-auth");
+    std::ofstream(buildsDir + "/" + none + "/bin/nexus-claude-auth", std::ios::binary) << "# stray\n";
+    CHECK(helperOfPlacedBuild(buildsDir, none, &why).empty() && has(why, "(sha256 none)"));
+    // Not placed, or a manifest that does not read: refused, never run.
+    CHECK(helperOfPlacedBuild(buildsDir, std::string(64, 'f'), &why).empty() && has(why, "manifest does not read"));
+    std::filesystem::remove_all(buildsDir);
 }
 
 // What the disk holds against a build (diskFormatsRefusal), and reading it (readDiskFormats) over MemFs: the store's

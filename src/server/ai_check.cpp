@@ -1,0 +1,97 @@
+#include "server/ai_check.h"
+
+#include <poll.h>
+
+#include <algorithm>
+#include <chrono>
+
+#include "server/builds.h"
+
+namespace nexus::server::health {
+
+namespace {
+
+// Milliseconds on the steady clock: the probes' deadlines.
+Millis steadyNow() {
+    return static_cast<Millis>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+} // namespace
+
+std::vector<Row> runCheck(const CheckFiles& files, const std::string& self, const Helper& helper, bool startNothing,
+                          bool deep, FileLook* look) {
+    FileLook& fileLook = look != nullptr ? *look : realFiles();
+    std::vector<Row> rows;
+    World world;
+    world.registry = files.registry;
+    world.tablePath = files.driversPath;
+    world.table = parseDriverTable(files.drivers, files.home);
+    world.signedIn = files.signedIn;
+    world.machine = files.machine;
+    world.hostName = files.hostName;
+    world.home = files.home;
+    world.outUntil = files.outUntil;
+    world.verifiedHelper = helper.path;
+    world.verifiedHelperRefused = helper.refused;
+    world.authClaude = files.authClaude;
+    const std::vector<Subject> subjects = health::subjects(world);
+    std::map<std::string, Verdict> verdicts;
+    Probes probes(posixProbes());
+    std::uint64_t generation = 0;
+    for (const Subject& s : subjects) {
+        if (auto v = before(s, fileLook, files.home, files.driversPath, self)) {
+            verdicts[s.name] = *v;
+        } else if (startNothing) {
+            verdicts[s.name] = Verdict{sync::Readiness::Unknown, "passed every check that starts nothing; its "
+                "driver was not started (--static)", "Run `nexus-server check-ais` without --static to start it.",
+                "static"};
+        } else {
+            // A person asked (check-ais): the check goes as far as the provider. An install's canary never.
+            probes.start(Ticket{s.name, ++generation, deep}, probeArgv(s, deep), steadyNow());
+        }
+    }
+    while (probes.running() > 0) {
+        std::vector<pollfd> fds = probes.fds();
+        const int wait = probes.waitMs(steadyNow());
+        ::poll(fds.data(), static_cast<nfds_t>(fds.size()), wait < 0 ? 100 : wait);
+        for (Probes::Done& d : probes.serve(steadyNow())) {
+            const auto s = std::find_if(subjects.begin(), subjects.end(), [&](const auto& x) { return x.name == d.ticket.ai; });
+            if (s != subjects.end()) verdicts[s->name] = judge(*s, d.result, fileLook, files.home, self);
+        }
+    }
+    for (const Subject& s : subjects) {
+        const Verdict& v = verdicts[s.name];
+        rows.push_back(Row{s.name, s.harness, v.state == sync::Readiness::Unknown && v.check == "static" ?
+            "unchecked" : stateWord(v.state), v.state == sync::Readiness::Ready && s.admin ? kAdminNote :
+            v.reason, v.fix, v.check});
+    }
+    return rows;
+}
+
+bool canaryOfBuild(const CheckFiles& files, const std::string& build, std::vector<install::AIReady>* ais,
+                   std::string* why, FileLook* look) {
+    ais->clear();
+    if (files.registry == nullptr) {
+        *why = "the canary was given no accounts and AIs to check";
+        return false;
+    }
+    // Each driver line names the build through the stable link (<dir>/current/...): pinned to the build checked, so
+    // its drivers are the ones started, whichever build is current and whatever program runs the install.
+    CheckFiles pinned = files;
+    pinned.drivers = install::pinDriversToBuild(files.drivers, files.serverDir, build);
+    const std::string buildsDir = files.serverDir + "/builds";
+    const std::string self = buildsDir + "/" + build + "/bin/nexus-server";
+    // The build's own helper, held to its own manifest: the program running the install may be another build's (the
+    // target's, run from its stage, checks the build before; the build before's checks the target), and its compiled
+    // digest says nothing of this build's helper.
+    Helper helper;
+    helper.path = builds::helperOfPlacedBuild(buildsDir, build, &helper.refused);
+    if (!helper.path.empty()) helper.refused.clear();
+    for (const Row& r : runCheck(pinned, self, helper, false, false, look)) {
+        ais->push_back(install::AIReady{r.name, r.state == "ready", r.reason});
+    }
+    return true;
+}
+
+} // namespace nexus::server::health

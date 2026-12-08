@@ -448,7 +448,15 @@ std::vector<Subject> subjects(const World& w) {
             s.accountEmail = account->email;
             s.command.insert(s.command.end(), {"--account-email", account->email, "--verified-helper",
                                                w.verifiedHelper, "--auth-claude", w.authClaude});
+        } else if (account != nullptr && account->requiresVerifiedEmail() && s.takesAccount &&
+                   !w.verifiedHelperRefused.empty()) {
+            // The build's helper was refused: not ready, saying which helper and which digest (before), never
+            // checked as if it had no verified login.
+            s.helperRefused = w.verifiedHelperRefused;
         }
+        // Left out deliberately, and only then, when no helper was asked for (a check given no program, whose build
+        // is not known) or no Claude CLI is found to name with --auth-claude: the driver's own check then says the
+        // account has no login it can use (account.ts readAccount), which is loud.
         // Checked as a start takes it: a memory directory ais.json names must be there (docs/accounts.md).
         if (s.driverProblem.empty()) addMemory(&s.command, s.harness, w.home, w.registry, ai.name);
         if (s.driverProblem.empty()) addMaxSubagents(&s.command, s.harness, w.registry, ai.name);
@@ -467,6 +475,7 @@ std::string fingerprint(const Subject& s) {
     put(s.name);
     put(s.harness);
     put(s.driverProblem.empty() ? "" : "problem");
+    put(s.helperRefused);
     for (const std::string& w : s.command) put(w);
     put("|");
     put(s.cwd);
@@ -528,6 +537,12 @@ std::optional<Verdict> before(const Subject& s, FileLook& files, const std::stri
                         s.harness + "` line.",
                         "Add a line `driver " + s.harness + " <program> [<argument>...]` to " + tablePath +
                         " (drivers/claude/drivers.example has each harness's line); it is read at each prompt.");
+    }
+    if (!s.helperRefused.empty()) {
+        return notReady("helper", s.name + "'s account " + s.account + " signs in with a verified Claude login, and "
+                        "the credential helper its check runs was refused: " + s.helperRefused + ".",
+                        "Place that build again (`nexus builds place`), then install it again; until then " + s.name +
+                        " is not checked without its verified login.");
     }
     if (s.takesAccount && s.account.empty()) {
         return notReady("account", s.name + " has no account, and its " + s.harness + " driver needs one.",

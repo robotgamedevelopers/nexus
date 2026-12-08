@@ -39,6 +39,7 @@
 #include "policy/host.h"
 #include "policy/limits.h"
 #include "policy/stale.h"
+#include "server/ai_check.h"
 #include "server/ai_health.h"
 #include "server/credits_book.h"
 #include "server/one_home.h"
@@ -173,12 +174,18 @@ std::string verifiedStoreDigest(const std::string& accountDir) {
     return digest;
 }
 
-// The verified Claude helper in `dir` when it is this build's (builds::helperOfBuild), else empty, said loudly.
-std::string helperOfThisBuild(const std::string& dir) {
-    std::string why;
-    std::string path = builds::helperOfBuild(dir, NEXUS_CLAUDE_AUTH_SHA256, &why);
-    if (path.empty()) std::fprintf(stderr, "nexus-server: %s\n", why.c_str());
-    return path;
+// The verified Claude helper in `dir`, this program's own folder, when it is the helper this program was built with
+// (builds::helperOfBuild), else none and why, said loudly. Only ever this program's own folder: a placed build's helper
+// is held to that build's manifest (server/ai_check.h canaryOfBuild), never to this program's digest.
+health::Helper helperOfThisBuild(const std::string& dir) {
+    health::Helper helper;
+    helper.path = builds::helperOfBuild(dir, NEXUS_CLAUDE_AUTH_SHA256, &helper.refused, "this program was built with");
+    if (helper.path.empty()) {
+        std::fprintf(stderr, "nexus-server: %s\n", helper.refused.c_str());
+    } else {
+        helper.refused.clear();
+    }
+    return helper;
 }
 
 // The user on the other end of a connected Unix socket: getpeereid on macOS, SO_PEERCRED on Linux.
@@ -530,6 +537,7 @@ private:
     void saveUpdates();
     std::optional<harness::Policy> updatePolicy();   // none: the policy failed (nothing is checked or installed)
     std::string verifiedHelper_;
+    std::string verifiedHelperRefused_;   // why this build's helper was refused at the start (helperOfThisBuild)
     std::string authClaude_;
     // The server's renewer of verified Claude logins (docs/secrets.md "Renewing a Claude login", models/Renewal.tla):
     // one helper run at a time, each account looked at every kRenewCheckMs while a driver runs on it. Drivers never
@@ -738,7 +746,11 @@ bool Server::restoreAll(std::string* why) {
     machine_ = machine;
     host_ = host;
     probes_ = std::make_unique<health::Probes>(health::posixProbes());
-    if (!paths_.bin.empty()) verifiedHelper_ = helperOfThisBuild(paths_.bin);
+    if (!paths_.bin.empty()) {
+        const health::Helper helper = helperOfThisBuild(paths_.bin);
+        verifiedHelper_ = helper.path;
+        verifiedHelperRefused_ = helper.refused;
+    }
     const char* path = std::getenv("PATH");
     authClaude_ = settings_.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings_.claude;
     Drivers::Options driverOptions{paths_.drivers, paths_.home, Timing{}, nowMs,
@@ -1892,6 +1904,7 @@ void Server::healthScan(Millis now) {
     world.hostName = host_;
     world.home = paths_.home;
     world.verifiedHelper = verifiedHelper_;
+    world.verifiedHelperRefused = verifiedHelperRefused_;
     world.authClaude = authClaude_;
     if (drivers_) {
         world.outUntil = drivers_->outUntil();
@@ -4369,15 +4382,13 @@ bool askLines(const Paths& p, const std::string& request, std::string* reply, st
     return true;
 }
 
-// The rows of a check run in this process, not in the server: the files as they are (the drivers file's text in
-// `drivers`), each account's login as the server would take it at its start, and (unless `startNothing`) each AI's
-// driver started with --check, and with --check-provider when `deep`.
-std::vector<health::Row> checkWith(const Paths& p, const std::string& drivers, const std::string& self, bool startNothing,
-                                   bool deep, std::string* why) {
-    std::vector<health::Row> rows;
+// What a check run in this process reads, not the server: the config, the accounts and AIs and each account's login as
+// the server would take them at its start, and the drivers file's text `drivers`. False with why when they do not read.
+// `registry` holds the accounts and AIs the result points at.
+bool checkFilesOf(const Paths& p, const std::string& drivers, accounts::Registry* registry, health::CheckFiles* out,
+                  std::string* why) {
     ServerSettings settings;
-    if (!readConfig(p.config, &settings, why)) return rows;
-    accounts::Registry registry;
+    if (!readConfig(p.config, &settings, why)) return false;
     const std::string configDir = p.dir + "/nexus-config";
     auto text = [](const std::string& path) {
         std::ifstream in(path);
@@ -4386,64 +4397,45 @@ std::vector<health::Row> checkWith(const Paths& p, const std::string& drivers, c
         return all.str();
     };
     const accounts::Read a = accounts::readAccounts(text(configDir + "/accounts.json"), configDir + "/accounts.json",
-                                                    &registry);
-    const accounts::Read f = accounts::readAIs(text(configDir + "/ais.json"), configDir + "/ais.json", &registry);
+                                                    registry);
+    const accounts::Read f = accounts::readAIs(text(configDir + "/ais.json"), configDir + "/ais.json", registry);
     if (!a.ok || !f.ok) {
         for (const std::string& e : a.errors) std::fprintf(stderr, "nexus-server: %s\n", e.c_str());
         for (const std::string& e : f.errors) std::fprintf(stderr, "nexus-server: %s\n", e.c_str());
         *why = "the accounts and AIs in " + configDir + " do not read (above); `nexus-server config check` says more";
-        return rows;
+        return false;
     }
-    const std::string host = hostName();
-    health::World world;
-    world.registry = &registry;
-    world.tablePath = p.drivers;
-    world.table = parseDriverTable(drivers, p.home);
-    for (const accounts::Account& account : registry.accounts) {
+    health::CheckFiles& c = *out;
+    c.registry = registry;
+    c.serverDir = p.dir;
+    c.home = p.home;
+    c.driversPath = p.drivers;
+    c.drivers = drivers;
+    for (const accounts::Account& account : registry->accounts) {
         if (health::accountSignedIn(account, p.home, p.accounts, static_cast<std::uint64_t>(wallMs())))
-            world.signedIn.insert(account.name);
+            c.signedIn.insert(account.name);
     }
-    world.machine = serverMachine(settings.machine, host);
-    world.hostName = host;
-    world.home = p.home;
+    c.hostName = hostName();
+    c.machine = serverMachine(settings.machine, c.hostName);
     // The accounts out of credits as the server last wrote them (server/credits_book.h), as its health check takes them.
-    world.outUntil = loadCreditsBook(p.dir + "/credits", static_cast<std::uint64_t>(wallMs()) / 1000).entries();
-    if (!self.empty()) world.verifiedHelper = helperOfThisBuild(store::dir_of(self));
+    c.outUntil = loadCreditsBook(p.dir + "/credits", static_cast<std::uint64_t>(wallMs()) / 1000).entries();
     const char* path = std::getenv("PATH");
-    world.authClaude = settings.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings.claude;
-    const std::vector<health::Subject> subjects = health::subjects(world);
-    std::map<std::string, Verdict> verdicts;
-    health::Probes probes(health::posixProbes());
-    std::uint64_t generation = 0;
-    for (const health::Subject& s : subjects) {
-        if (auto v = health::before(s, health::realFiles(), p.home, p.drivers, self)) {
-            verdicts[s.name] = *v;
-        } else if (startNothing) {
-            verdicts[s.name] = Verdict{sync::Readiness::Unknown, "passed every check that starts nothing; its "
-                "driver was not started (--static)", "Run `nexus-server check-ais` without --static to start it.",
-                "static"};
-        } else {
-            // A person asked (check-ais): the check goes as far as the provider. An install's canary never.
-            probes.start(Ticket{s.name, ++generation, deep}, health::probeArgv(s, deep), static_cast<Millis>(nowMs()));
-        }
-    }
-    while (probes.running() > 0) {
-        std::vector<pollfd> fds = probes.fds();
-        const int wait = probes.waitMs(static_cast<Millis>(nowMs()));
-        ::poll(fds.data(), static_cast<nfds_t>(fds.size()), wait < 0 ? 100 : wait);
-        for (health::Probes::Done& d : probes.serve(static_cast<Millis>(nowMs()))) {
-            const auto s = std::find_if(subjects.begin(), subjects.end(), [&](const auto& x) { return x.name == d.ticket.ai; });
-            if (s != subjects.end())
-                verdicts[s->name] = health::judge(*s, d.result, health::realFiles(), p.home, self);
-        }
-    }
-    for (const health::Subject& s : subjects) {
-        const Verdict& v = verdicts[s.name];
-        rows.push_back(health::Row{s.name, s.harness, v.state == sync::Readiness::Unknown && v.check == "static" ?
-            "unchecked" : health::stateWord(v.state), v.state == sync::Readiness::Ready && s.admin ? health::kAdminNote :
-            v.reason, v.fix, v.check});
-    }
-    return rows;
+    c.authClaude = settings.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings.claude;
+    return true;
+}
+
+// The rows of a check run in this process, not in the server, of this program's own build: the files as they are (the
+// drivers file's text in `drivers`) and (unless `startNothing`) each AI's driver started with --check, and with
+// --check-provider when `deep`. A verified Claude account's driver is given the helper beside `self`, held to the
+// digest compiled into this program: the program's own build, so its own helper (helperOfThisBuild).
+std::vector<health::Row> checkWith(const Paths& p, const std::string& drivers, const std::string& self, bool startNothing,
+                                   bool deep, std::string* why) {
+    accounts::Registry registry;
+    health::CheckFiles files;
+    if (!checkFilesOf(p, drivers, &registry, &files, why)) return {};
+    health::Helper helper;
+    if (!self.empty()) helper = helperOfThisBuild(store::dir_of(self));
+    return health::runCheck(files, self, helper, startNothing, deep);
 }
 
 std::string fileText(const std::string& path) {
@@ -4466,18 +4458,13 @@ bool canaryReadiness(const Paths& p, const std::string& build, std::vector<insta
         *why = "no drivers file at " + p.drivers;
         return false;
     }
-    // Each driver line names the build through the stable link (<dir>/current/...): pinned to the build checked, so
-    // its drivers are the ones started, whichever build is current and whatever the server runs.
-    const std::string drivers = install::pinDriversToBuild(fileText(p.drivers), p.dir, build);
-    const std::string self = p.dir + "/builds/" + build + "/bin/nexus-server";
-    const std::vector<health::Row> rows = checkWith(p, drivers, self, false, false, why);
-    if (!why->empty()) {
-        return false;
-    }
-    for (const health::Row& r : rows) {
-        ais->push_back(install::AIReady{r.name, r.state == "ready", r.reason});
-    }
-    return true;
+    // The build's own drivers and its own helper, held to its own manifest (server/ai_check.h canaryOfBuild): never this
+    // program's digest, which is another build's whenever the program running the install is not `build` (the studio,
+    // 2026-12-08: the target's program refused the build before's helper and checked its Claude AIs without it).
+    accounts::Registry registry;
+    health::CheckFiles files;
+    if (!checkFilesOf(p, fileText(p.drivers), &registry, &files, why)) return false;
+    return health::canaryOfBuild(files, build, ais, why);
 }
 
 namespace {

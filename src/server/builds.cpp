@@ -2152,13 +2152,14 @@ Status holdBuild(const std::string& program, BuildHold& out, const std::function
     return Status::ok();
 }
 
-std::string helperOfBuild(const std::string& dir, const std::string& digest, std::string* why) {
+std::string helperOfBuild(const std::string& dir, const std::string& digest, std::string* why,
+                          const std::string& whose) {
     const std::string path = dir + "/nexus-claude-auth";
     std::error_code ec;
     if (std::filesystem::symlink_status(path, ec).type() == std::filesystem::file_type::not_found) return path;
     std::ifstream file(path, std::ios::binary);
     if (!file) {
-        if (why) *why = path + " cannot be read to check it is this build's helper: refused, never run";
+        if (why) *why = path + " cannot be read to check it is the helper " + whose + ": refused, never run";
         return {};
     }
     std::ostringstream contents;
@@ -2166,12 +2167,33 @@ std::string helperOfBuild(const std::string& dir, const std::string& digest, std
     const std::string found = sha256Hex(contents.str());
     if (file.bad() || found != digest) {
         if (why) {
-            *why = path + " is not this build's helper (sha256 " + found + ", this build's " + digest +
-                   "): refused, never run; place this build again (nexus builds place)";
+            *why = path + " (sha256 " + found + ") is not the helper " + whose + " (sha256 " +
+                   (digest.empty() ? std::string("none") : digest) +
+                   "): refused, never run; place that build again (nexus builds place)";
         }
         return {};
     }
     return path;
+}
+
+std::string helperOfPlacedBuild(const std::string& buildsDir, const std::string& hash, std::string* why) {
+    const std::string bin = buildsDir + "/" + hash + "/bin";
+    Manifest manifest;
+    const store::Status read = readBuildManifest(buildsDir, hash, &manifest);
+    if (!read.is_ok()) {
+        if (why) {
+            *why = "build " + hash + "'s manifest does not read (" + read.message() + "), so its helper " + bin +
+                   "/nexus-claude-auth cannot be checked against it: refused, never run";
+        }
+        return {};
+    }
+    std::string listed;
+    for (const Entry& e : manifest.entries) {
+        if (e.path == "bin/nexus-claude-auth" && e.kind == EntryKind::File) listed = e.sha;
+    }
+    // A build that lists none: its folder has none either (the manifest is every entry of it), so the path goes back
+    // for the driver's own check to name; one there all the same is held to "none" and refused.
+    return helperOfBuild(bin, listed, why, "build " + hash + "'s manifest lists");
 }
 
 namespace {
