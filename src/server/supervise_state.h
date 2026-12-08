@@ -71,6 +71,10 @@ store::Status noteIntentionalStop(store::Fs& fs, const std::string& superviseDir
 //     build: an explicit start overrides an earlier stop, so the supervisor the start is handed to does start it
 //     (models/handover/Handover.tla StartStep, HInterruptMarksStopped).
 store::Status noteHandoverStart(store::Fs& fs, const std::string& superviseDir);
+//   - noteExplicitStart: `supervise --start` handed to the launch agent clears what the supervisor's own `--start`
+//     clears under its lock (supervision.cpp Load): the marker, and `state`'s stopped, halted and crash count, so the
+//     agent's supervisor, run without --start, starts the server.
+store::Status noteExplicitStart(store::Fs& fs, const std::string& superviseDir);
 
 // Whether an intentional stop (`supervise/stopped`) keeps the supervisor from starting a server. Never while a handover
 // is unfinished (`handover/state` present): that handover asked for a server, and the supervisor resumes it and clears
