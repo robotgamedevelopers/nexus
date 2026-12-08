@@ -2,6 +2,7 @@
 from . import served
 import asyncio
 from contextlib import asynccontextmanager
+import contextvars
 import hashlib
 import json
 import os
@@ -800,6 +801,41 @@ async def next_line(reader):
         return chunk, None
 
 
+# The harness's cancel of the request being answered (MCP notifications/cancelled), set in that request's own task by
+# answer_each: a call the harness gave up (Muse cuts one at 3 minutes) ends as a preempt ends it (Cancellable).
+_CANCELLED = contextvars.ContextVar("nexus_project_cancelled", default=None)
+CANCELLED = "notifications/cancelled"
+
+
+class Cancellable:
+    """The preempt the tools wait on (driver._PreemptHandle, or None), and the harness's cancel of this request: either
+    ends the call's work the same way (shell's process group killed, a nexus_ssh job left running and recorded)."""
+
+    def __init__(self, preempt):
+        self._preempt = preempt
+
+    def pending(self):
+        ev = _CANCELLED.get()
+        return bool(ev is not None and ev.is_set()) or bool(self._preempt is not None and self._preempt.pending())
+
+    def wait_task(self):
+        ev = _CANCELLED.get()
+        base = self._preempt.wait_task() if self._preempt is not None else None
+        if ev is None:
+            return base if base is not None else asyncio.create_task(asyncio.Event().wait())
+
+        async def either():
+            waits = [asyncio.ensure_future(ev.wait()), *([base] if base is not None else [])]
+            try:
+                await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for wait in waits:
+                    if not wait.done():
+                        wait.cancel()
+                await asyncio.gather(*waits, return_exceptions=True)
+        return asyncio.create_task(either())
+
+
 async def answer_each(reader, writer, respond):
     """Serve one harness connection: read its JSON-RPC lines and answer each request (respond(msg, send) -> the
     reply) on `writer`, one line each, whole. `send` writes one message; a notification (no id) is not answered.
@@ -812,13 +848,15 @@ async def answer_each(reader, writer, respond):
     running finish and are answered before the connection closes; a cancelled connection cancels them."""
     lock = asyncio.Lock()
     running = set()
+    cancels = {}    # each request's id: the event its cancel notification sets
 
     async def send(message):
         async with lock:
             writer.write(json.dumps(message).encode() + b"\n")
             await writer.drain()
 
-    async def answer(msg):
+    async def answer(msg, cancelled):
+        _CANCELLED.set(cancelled)
         try:
             reply = await respond(msg, send)
         except Exception as error:  # never a call left unanswered: the harness would wait out its deadline
@@ -860,8 +898,18 @@ async def answer_each(reader, writer, respond):
                 await refuse(None, -32600, "The request is not one JSON-RPC object, so it was not run.")
                 continue
             if "id" not in msg:
+                params = msg.get("params")
+                ident = params.get("requestId") if isinstance(params, dict) else None
+                if msg.get("method") == CANCELLED and isinstance(ident, (int, str)) and ident in cancels:
+                    cancels[ident].set()
                 continue
-            task = asyncio.create_task(answer(msg))
+            ident = msg["id"]
+            cancelled = asyncio.Event()
+            task = asyncio.create_task(answer(msg, cancelled))
+            if isinstance(ident, (int, str)):
+                cancels[ident] = cancelled
+                task.add_done_callback(lambda _, ident=ident, ev=cancelled: cancels.pop(ident, None)
+                                       if cancels.get(ident) is ev else None)
             running.add(task)
             task.add_done_callback(running.discard)
         await asyncio.gather(*running)
@@ -933,6 +981,8 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
     (WallBanner). `memory`: the AI's own memory directory (memory.open_memory_dir), which its shell writes
     (with_memory). `mcp`: the command the harness starts to reach these tools, when it is not `nc -U` on the socket
     (account_runtime.mcp_spec: nexus-sandbox dial in a Linux wall)."""
+    # A call the harness cancels ends as a preempted one does (Cancellable, answer_each).
+    preempt = Cancellable(preempt)
     # nexus_sandbox runs the packaged sandbox, an admin's session included (whose shell has no wall).
     sandbox = wall
     # nexus_fleet's context: the admin mark, and the server's fleet-config directory and the AI's name.

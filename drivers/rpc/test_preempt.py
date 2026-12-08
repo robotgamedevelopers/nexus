@@ -1,5 +1,6 @@
 """Live person nudge preemption in project_tools / broker_tools / driver without session/cancel."""
 import asyncio
+import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -262,6 +263,55 @@ class PreemptTools(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(child_wait.done(), "a message of the new turn interrupted the child's earlier call")
                 child_wait.cancel()
                 await asyncio.gather(child_wait, return_exceptions=True)
+
+    async def test_the_harness_cancel_ends_its_abandoned_call_and_a_child_call_runs_on(self):
+        # Muse cuts a call at 3 minutes and says so with MCP's notifications/cancelled. A call it abandoned that still
+        # waits when the next turn opens (renew wakes nothing since #1165) ends at that cancel, as a preempt ends it;
+        # a sub-agent's call on the same connection with no cancel runs on. No real time: only yields to the loop.
+        turn = driver.Turn(SimpleNamespace(harness="muse", model="", effort="", cwd="/tmp"), "work", 1)
+        handle = project_tools.Cancellable(turn.preempt_handle())
+        replies = []
+
+        class Writer:
+            def write(self, data):
+                replies.append(json.loads(data))
+
+            async def drain(self):
+                pass
+
+        async def respond(msg, send):
+            wait = handle.wait_task()   # project_shell / nexus_ssh waiting on its command, as shell() does
+            await wait
+            return {"jsonrpc": "2.0", "id": msg["id"],
+                    "result": {"content": [{"type": "text", "text": project_tools.INTERRUPTED_TEXT}]}}
+
+        async def settle():
+            for _ in range(20):
+                await asyncio.sleep(0)
+
+        def line(obj):
+            return json.dumps(obj).encode() + b"\n"
+
+        reader = asyncio.StreamReader()
+        with mock.patch.object(driver, "emit"):
+            serving = asyncio.create_task(project_tools.answer_each(reader, Writer(), respond))
+            reader.feed_data(line({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "project_shell"}}))
+            reader.feed_data(line({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "project_shell"}}))
+            await settle()
+            turn.renew("the next turn", 2, wake=False)
+            await settle()
+            self.assertEqual(replies, [])
+            reader.feed_data(line({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                   "params": {"requestId": 7, "reason": "timed out"}}))
+            await settle()
+            self.assertEqual([r["id"] for r in replies], [7], "the abandoned call did not end at the harness's cancel")
+            reader.feed_data(line({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 99}}))
+            await settle()
+            self.assertEqual([r["id"] for r in replies], [7], "a cancel of another request ended the child's call")
+            reader.feed_data(line({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 8}}))
+            reader.feed_eof()
+            await serving
+        self.assertEqual([r["id"] for r in replies], [7, 8])
 
     async def test_parent_tool_hold_expires_cleanly_if_update_dropped(self):
         args = SimpleNamespace(harness="antigravity", model="", effort="high", cwd="/tmp")
