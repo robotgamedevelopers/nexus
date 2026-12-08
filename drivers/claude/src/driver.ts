@@ -69,6 +69,7 @@ import { nativeBusStatus, type BusStatus, busSendTool, ledgerTools, type LedgerA
 import { isAccountName, kTokenFile } from './account.js';
 import {
     cut,
+    cutAtSentence,
     decodeServerLine,
     encode,
     isSecretWhy,
@@ -1631,7 +1632,7 @@ export class Driver {
      * crossed it; until then Claude's other messages (its agents' counts among them) go on as they come.
      */
     private wake(m: SDKMessage, replay: boolean, requested: boolean): void {
-        const lines = this.finished.slice(0, 16).map((r) => `- ${cut(r, 400)}`);
+        const lines = this.finished.slice(0, 16).map((r) => `- ${cutAtSentence(r, 400)}`);
         const n = this.finished.length;
         const agents = n - this.commands;
         const parts = [...(agents > 0 ? [`${String(agents)} sub-agent${agents === 1 ? '' : 's'}`] : []),

@@ -6,7 +6,8 @@ import { test } from 'node:test';
 
 import { isApiKeyVariable, scrub } from '../../src/env.js';
 import {
-    cut, decodeServerLine, encode, isSecretWhy, isSessionId, kMaxLineBytes, kMaxSecretWhyBytes, LineReader, oneLine,
+    cut, cutAtSentence, decodeServerLine, encode, isSecretWhy, isSessionId, kMaxLineBytes, kMaxSecretWhyBytes,
+    LineReader, oneLine,
 } from '../../src/protocol.js';
 
 function decode(text: string): ReturnType<typeof decodeServerLine> {
@@ -147,6 +148,20 @@ void test('the lines the driver writes', () => {
     for (const bad of ['', '-x', 'a b', 'x'.repeat(257), 'é']) {
         assert.ok(!isSessionId(bad), bad);
     }
+});
+
+void test('a long sub-agent summary is cut at a sentence end within its limit, never mid-sentence (rough edge 5)', () => {
+    // Plant: cut at the limit as cut does, and the summary ends mid-word.
+    const summary = 'worker: ' + 'The build passed on every bench. '.repeat(11) + 'Then the docs were checked and updated too';
+    const shown = cutAtSentence(summary, 400);
+    assert.ok(shown.length <= 400);
+    assert.ok(shown.endsWith('bench. …'), shown);
+    assert.ok(summary.startsWith(shown.slice(0, -2)));
+    assert.equal(cutAtSentence('Is it? Yes! ' + 'z'.repeat(500), 400), 'Is it? Yes! …');
+    assert.equal(cutAtSentence('v1.2 is out ' + 'q'.repeat(500), 400), 'v1.2 is out …');
+    assert.equal(cutAtSentence('word '.repeat(100), 400).slice(-6), 'word …');
+    assert.equal(cutAtSentence('x'.repeat(500), 400), cut('x'.repeat(500), 400));
+    assert.equal(cutAtSentence('done. More', 400), 'done. More');
 });
 
 void test('the environment loses every API-key, inherited login, and ssh-agent variable', () => {
