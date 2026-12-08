@@ -1,6 +1,7 @@
 // Functional tests of the real daemon, `core run` (core/supervisor/daemon.h), as the launcher starts it: the core
 // binary, a root of its own, an application placed with `core place-app`, and the launcher's lifeline on its standard
 // input. Real processes, real files, a little real time; no network.
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -63,6 +64,8 @@ Ran run_cli(const std::vector<std::string>& args, const std::vector<std::string>
     }
     platform::ExitStatus ex{};
     if (proc.wait(ex).ok() && !ex.signaled) ran.code = ex.code;
+    // Windows writes text lines with \r\n: the lines are compared without it.
+    ran.out.erase(std::remove(ran.out.begin(), ran.out.end(), '\r'), ran.out.end());
     return ran;
 }
 
