@@ -56,10 +56,10 @@ SHOWN = 16
 MISSING = "target_missing"
 
 
-def _says_missing(value, depth=0):
+def _says_missing(value, depth=0, words=False):
     """Whether Muse's answer says target_missing: a whole value of its JSON (its status, code or reason), never a part
-    of one, so a child's summary that mentions the word is not read as one; or, for an answer that is no JSON (a
-    failure's reason), a word of its text."""
+    of one, so a child's summary that mentions the word is not read as one; or, with words (a failure's reason, which
+    is Muse's own text), a word of a text that is no JSON."""
     if isinstance(value, dict):
         return depth < 4 and any(_says_missing(v, depth + 1) for v in value.values())
     if isinstance(value, list):
@@ -72,16 +72,17 @@ def _says_missing(value, depth=0):
         try:
             return _says_missing(json.loads(value), 1)
         except ValueError:
-            return re.search(r"(?<![A-Za-z0-9_])" + MISSING + r"(?![A-Za-z0-9_])", value) is not None
+            return words and re.search(r"(?<![A-Za-z0-9_])" + MISSING + r"(?![A-Za-z0-9_])", value) is not None
     return False
 
 
 def disowned(method, item):
-    """The subagentId a completed sub-agent tool call (any subagent_* but subagent_spawn) named, when Muse answered it
-    target_missing; else None (backends.MuseAgents, SpawnSlots.update; models/SpawnSlots.tla Disown)."""
+    """The subagentId a failed sub-agent tool call (any subagent_* but subagent_spawn) named, when Muse answered it
+    target_missing; else None. A call that did not fail drops nothing, whatever its answer mentions: a misread would
+    drop a live child, and with it the count that keeps its host (backends.MuseAgents, SpawnSlots.update; models/SpawnSlots.tla Disown)."""
     if (method != "item/completed" or not isinstance(item, dict) or item.get("kind") != "toolCall"
             or not isinstance(item.get("tool"), str) or not item["tool"].startswith("subagent_")
-            or item["tool"] == "subagent_spawn"):
+            or item["tool"] == "subagent_spawn" or item.get("status") != "failed"):
         return None
     try:
         args = json.loads(item.get("args") or "{}")
@@ -90,7 +91,7 @@ def disowned(method, item):
     child = args.get("subagent_id") if isinstance(args, dict) else None
     if not isinstance(child, str) or not child:
         return None
-    if _says_missing(item.get("visibleOutput")) or _says_missing(item.get("failureReason")):
+    if _says_missing(item.get("visibleOutput")) or _says_missing(item.get("failureReason"), words=True):
         return child
     return None
 

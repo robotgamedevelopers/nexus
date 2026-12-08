@@ -415,16 +415,20 @@ endforeach()
 tlc_test(tlc_rpc_spawn_slots SpawnSlots SpawnSlots.cfg pass)
 tlc_test(tlc_rpc_spawn_slots_witness_deaf WSpawnSlotsDeaf WSpawnSlotsDeaf.cfg invariant PROPERTY Known)
 tlc_test(tlc_rpc_spawn_slots_witness_lost WSpawnSlotsLost WSpawnSlotsLost.cfg invariant PROPERTY Known)
-tlc_test(tlc_rpc_spawn_slots_witness_kept WSpawnSlotsKept WSpawnSlotsKept.cfg invariant PROPERTY DisownedNotHeld)
+tlc_test(tlc_rpc_spawn_slots_witness_kept WSpawnSlotsKept WSpawnSlotsKept.cfg invariant PROPERTY DisownedNotHeld
+         NIGHTLY)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_rpc_spawn_slots_trace_seed_${seed} SpawnSlotsTrace SpawnSlotsTrace.cfg pass PYWALK
              PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED ${seed} STEPS 150)
 endforeach()
-foreach(fault deaf lost kept)
+foreach(fault deaf lost)
     tlc_test(tlc_rpc_spawn_slots_trace_faulty_${fault}_rejected SpawnSlotsTrace SpawnSlotsTrace.cfg invariant
              PROPERTY TraceMatches PYWALK PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED 1 STEPS 150
              FAULTY ${fault})
 endforeach()
+tlc_test(tlc_rpc_spawn_slots_trace_faulty_kept_rejected SpawnSlotsTrace SpawnSlotsTrace.cfg invariant
+         PROPERTY TraceMatches PYWALK PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED 1 STEPS 150
+         FAULTY kept NIGHTLY)
 # The wake (models/RpcWake.tla): sub-agents outliving the turn, the driver's wake, the server opening one turn per
 # batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped

@@ -117,6 +117,23 @@ class Slots(unittest.TestCase):
             slots.update(method, params)
         self.assertEqual(set(slots.holders), {"a"})
 
+    def test_a_call_that_did_not_fail_drops_nothing(self):
+        # Only a failed call is Muse disowning the child: a completed one whose answer says target_missing anywhere,
+        # as a JSON value or in plain text, leaves the child held (a misread would drop a live child and can end its
+        # host). A failed call's plain-text answer counts only in its failureReason.
+        slots = SpawnSlots()
+        slots.update(*child("a", "running"))
+        for tool, output in (("subagent_status", '{"status":"running","note":"target_missing"}'),
+                             ("subagent_send_message", "sent; the child is fixing target_missing in health"),
+                             ("subagent_wait", '{"reason":"target_missing"}')):
+            method, params = missing("a", tool, output=output)
+            params["item"]["status"] = "completed"
+            slots.update(method, params)
+        slots.update(*missing("a", "subagent_status", output="target_missing in the child's own words"))
+        self.assertEqual(set(slots.holders), {"a"})
+        slots.update(*missing("a", "subagent_status", failure="target_missing"))
+        self.assertEqual(set(slots.holders), set())
+
     def test_a_new_host_frees_every_slot_of_a_refused_ai(self):
         slots = SpawnSlots()
         slots.update(*child("a", "running"))
