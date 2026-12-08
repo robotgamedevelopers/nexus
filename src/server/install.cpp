@@ -521,6 +521,9 @@ int Engine::run(const std::string& hash, Result& r) {
         // said, naming the build and why, never dropped from the comparison silently (the studio, 2026-12-08).
         if (before_.canaryRan) {
             for (const std::string& line : uncheckedLines(before_.ready, before_.build, "before")) r.err.push_back(line);
+            if (std::string line = nothingComparedLine(before_.ready, before_.build); !line.empty()) {
+                r.err.push_back(line);
+            }
         }
     }
     if (before_.outside) {
@@ -679,6 +682,15 @@ bool Engine::canary(const std::string& target, bool swapped, std::vector<std::st
         for (const std::string& line : uncheckedLines(after, target, "after")) r.err.push_back(line);
     }
     if (lost.empty()) {
+        const bool compared =
+            std::any_of(before_.ready.begin(), before_.ready.end(), [](const AIReady& a) { return a.ready; });
+        if (!compared) {
+            // Nothing was ready before (nothingComparedLine said why): never claimed as "every AI ready before".
+            r.out.push_back("canary: 0 AIs compared on " + target + ": none was ready before (" +
+                            std::to_string(after.size()) + " checked, their drivers started from the build, no provider "
+                            "asked)");
+            return true;
+        }
         r.out.push_back("canary: every AI ready before is ready on " + target + " (" + std::to_string(after.size()) +
                         " checked, their drivers started from the build, no provider asked)");
         return true;
@@ -793,6 +805,16 @@ std::vector<std::string> lostReadiness(const std::vector<AIReady>& before, const
         }
     }
     return lost;
+}
+
+std::string nothingComparedLine(const std::vector<AIReady>& before, const std::string& build) {
+    if (before.empty()) return "canary: no AI is configured on " + build + ", so nothing was compared";
+    std::string why;
+    for (const AIReady& a : before) {
+        if (a.ready) return std::string();
+        why += (why.empty() ? "" : "; ") + a.name + ": " + (a.reason.empty() ? std::string("not ready") : a.reason);
+    }
+    return "canary: no AI was ready before on " + build + ", so nothing was compared: " + why;
 }
 
 std::vector<std::string> uncheckedLines(const std::vector<AIReady>& ais, const std::string& build, const std::string& when) {

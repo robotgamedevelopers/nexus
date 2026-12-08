@@ -738,6 +738,26 @@ void testCanary() {
         CHECK(g.run(r) == kExitOk);
         CHECK(has(r.err, "canary: stella not checked before on " + kOld + ": helper of " + kOld + " refused"));
     }
+    // No AI ready before: nothing is compared, said in one line with each AI's why (or none configured), and the
+    // summary says 0 compared, never "every AI ready before"; the install's exit is unchanged.
+    CHECK(nothingComparedLine({{"a", true, ""}, {"b", false, "x"}}, kOld).empty());
+    CHECK(nothingComparedLine({}, kOld) == "canary: no AI is configured on " + kOld + ", so nothing was compared");
+    {
+        Rig g(false, true);
+        g.w.readyOn[kOld] = {{"stella", false, "stella's driver could not be started"}, {"juno", false, ""}};
+        g.w.readyOn[kNew] = {{"stella", false, "the same"}, {"juno", true, ""}};
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(has(r.err, "canary: no AI was ready before on " + kOld + ", so nothing was compared: stella: stella's "
+                         "driver could not be started; juno: not ready"));
+        CHECK(has(r.out, "canary: 0 AIs compared on " + kNew + ": none was ready before (2 checked"));
+        CHECK(!has(r.out, "every AI ready before"));
+        Rig none(false, true);
+        Result rn;
+        CHECK(none.run(rn) == kExitOk);
+        CHECK(has(rn.err, "canary: no AI is configured on " + kOld + ", so nothing was compared"));
+        CHECK(has(rn.out, "canary: 0 AIs compared on " + kNew));
+    }
     const std::string hash(64, 'c');
     CHECK(pinDriversToBuild("driver claude /n/venv/bin/node /srv/current/drivers/claude/dist/src/main.js\n"
                             "primary-driver codex [\"/srv/venv/bin/python\",\"/srv/current/bin/x\"]\n",

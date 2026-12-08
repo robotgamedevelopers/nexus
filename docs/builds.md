@@ -775,7 +775,9 @@ object and patterns Go's regexp compiles. The rpc drivers run from the server's 
 which no build holds: the canary's fresh process runs what is installed there now, which is what every new session
 runs. The same check runs on the build before at inspect, from the same process, so an AI not ready for a reason of
 this machine (not signed in, a session whose privacy differs) is not counted against the target: only an AI ready
-before and not after is. With no server before there is nothing to compare, and install says so. A canary that
+before and not after is. With no server before there is nothing to compare, and install says so; with no AI ready
+before (or none configured) nothing is compared either, and install says so in one line with each AI's why, its
+summary saying 0 AIs compared, its exit unchanged (`install::nothingComparedLine`). A canary that
 cannot check the target at all (the AIs do not read) is not kept either.
 
 **Each build's own helper.** A Claude AI on a verified account (an email configured) is checked as a session starts

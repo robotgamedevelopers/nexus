@@ -171,6 +171,12 @@ struct AIReady {
 // the build that served before the install, "after" for the target.
 std::vector<std::string> uncheckedLines(const std::vector<AIReady>& ais, const std::string& build, const std::string& when);
 
+// The line install writes when the canary's pass on the build before found no AI ready, so nothing is compared and the
+// target cannot be refused by the canary (a 0-of-0 pass is said, never silent): "canary: no AI was ready before on
+// <build>, so nothing was compared: <ai>: <why>; ..." or, with none configured, "canary: no AI is configured on
+// <build>, so nothing was compared". Empty when an AI was ready before. The install's exit is unchanged by it.
+std::string nothingComparedLine(const std::vector<AIReady>& before, const std::string& build);
+
 // The canary's port: each AI's driver of the placed build (its hash) started fresh (from <dir>/builds/<build>/, never
 // a running driver), its tools listed and its health check passed, with no provider call; each AI's readiness in
 // *ais. False with why when it could not be run at all (the AIs or the drivers file do not read). The real one is
