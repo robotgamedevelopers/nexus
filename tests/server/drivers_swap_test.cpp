@@ -1209,7 +1209,9 @@ void testCollaboratorAvailability() {
     const auto bgWakeSend = lastSend(stellaPid2);
     CHECK(bgWakeSend.has_value());
     if (bgWakeSend) {
-        CHECK(contains(bgWakeSend->prompt, "Sub-agents finished."));
+        // The notes alone: the driver gives this plain send what its wake held, so the wake's own words would give
+        // the AI the same results twice (models/RpcWake.tla GivenOnce).
+        CHECK(!contains(bgWakeSend->prompt, "Sub-agents finished."));
         CHECK(contains(bgWakeSend->prompt, "Emma is back online (has credits again)."));
     }
     const std::uint64_t t9 = img.drivers->supervisor(stella)->state().openTurn;
