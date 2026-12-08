@@ -4146,6 +4146,27 @@ void testComingBack() {
         CHECK(written(o).empty());
     }
     {
+        // Off duty: the person's native command that goes ahead of a waiting message keeps its goal mark, and the
+        // message behind it never takes the mark (a bus prompt cannot become a native operation).
+        sync::Duty duty = sync::Duty::Off;
+        std::string owed;
+        Supervisor s = present(duty, owed);
+        s.bus(a, kStart + 2);
+        s.prompt("/goal clear", kStart + 2, true, true);
+        CHECK((s.state().waiting == std::vector<std::string>{a, "/goal clear"}));
+        s.message(Settled{1, false}, kStart + 3);
+        Output o = s.message(doneOf(1), kStart + 3);
+        CHECK((written(o) == std::vector<ServerMessage>{Send{2, "/goal clear", false, true}}));
+        CHECK(s.state().waiting == std::vector<std::string>{a} && s.state().waitingGoals.empty());
+        s.message(Settled{2, false}, kStart + 4);
+        o = s.message(doneOf(2), kStart + 4);
+        CHECK(written(o).empty());
+        CHECK(written(s.presenceSeen(kStart + 5)).empty());
+        duty = sync::Duty::On;
+        o = s.presenceSeen(kStart + 6);
+        CHECK((written(o) == std::vector<ServerMessage>{Send{3, a, false, false, true}}));  // a plain peer turn
+    }
+    {
         // The summary opens the next turn's prompt, before anything else, once; a turn the harness woke itself for
         // carries none, and leaves it for the next.
         sync::Duty duty = sync::Duty::On;
