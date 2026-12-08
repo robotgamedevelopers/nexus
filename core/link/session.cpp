@@ -49,9 +49,23 @@ Status FileEpochStore::open(const std::string& path, const std::vector<std::uint
     platform::Status rs = platform::read_file(path, 256, text);
     if (rs.code == platform::Code::not_found) return Status{};
     if (!rs.ok()) return Status{Code::os, rs.os_error, rs.what};
-    unsigned long long check = 0, next = 0, floor = 0;
-    char tail = 0;
-    if (std::sscanf(text.c_str(), "nexus-link-epochs 1 %16llx %llu %llu%c", &check, &next, &floor, &tail) != 4 || tail != '\n') {
+    // "nexus-link-epochs 1 <check, 16 hex> <next> <floor>\n", parsed by hand (MSVC's CRT deprecates sscanf).
+    std::uint64_t check = 0, next = 0, floor = 0;
+    const std::string head = "nexus-link-epochs 1 ";
+    bool parsed = text.size() > head.size() && text.compare(0, head.size(), head) == 0 && text.back() == '\n';
+    std::size_t at = head.size();
+    auto number = [&](std::uint64_t& v, unsigned base, char end) {
+        const std::size_t from = at;
+        for (; at < text.size() && text[at] != end; ++at) {
+            const char c = text[at];
+            const int d = (c >= '0' && c <= '9') ? c - '0' : (base == 16 && c >= 'a' && c <= 'f') ? c - 'a' + 10 : -1;
+            if (d < 0 || v > (~std::uint64_t{0} - static_cast<unsigned>(d)) / base) return false;
+            v = v * base + static_cast<unsigned>(d);
+        }
+        return at > from && at < text.size() && at - from <= 20 && text[at++] == end;
+    };
+    parsed = parsed && number(check, 16, ' ') && number(next, 10, ' ') && number(floor, 10, '\n') && at == text.size();
+    if (!parsed) {
         return Status{Code::protocol, 0, "epoch store " + path + " does not parse; it is never reset (that could send a nonce "
                                          "twice): move it aside only together with a new link key"};
     }

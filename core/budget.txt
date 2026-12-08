@@ -12,7 +12,7 @@ platform 2625
 crypto 1050
 boot 375
 record 675
-link 1843
+link 1856
 held 600
 interface 780
 supervisor 1685
