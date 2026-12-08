@@ -121,6 +121,28 @@ core_tlc(core_tlc_connection_trace_faulty CoreConnectionTrace CoreConnectionTrac
 # The mutation: the same walk on link code whose replay check accepts everything (NEXUS_CORE_FAULT_ACCEPT_REPLAY).
 core_tlc(core_tlc_connection_trace_mut_replay CoreConnectionTrace CoreConnectionTrace.cfg invariant PROPERTY NoReplayAccepted
          NODEADLOCK WALK core_link_walk_mut_replay DATA CoreConnectionTraceData SEED 1 STEPS 120)
+# The link across restarts (CoreLinkEpoch.tla, layer 4: the sequence layout at 2 counter bits, epochs, the floor,
+# the nudge, the connection held across an application swap), its reversed witnesses, and the code's trace checks with
+# a planted-fault mutant for each invariant the trace carries (core/tests/link_epoch_walk.cpp).
+core_tlc(core_tlc_link_epoch CoreLinkEpoch CoreLinkEpoch.cfg pass NODEADLOCK)
+core_tlc(core_tlc_link_epoch_live CoreLinkEpoch CoreLinkEpochLive.cfg pass NODEADLOCK)
+core_tlc(core_tlc_link_epoch_noepoch CoreLinkEpoch witnesses/WLinkEpochNoEpoch.cfg invariant PROPERTY NoNonceReuse NODEADLOCK)
+core_tlc(core_tlc_link_epoch_wrap CoreLinkEpoch witnesses/WLinkEpochWrap.cfg invariant PROPERTY NoNonceReuse NODEADLOCK)
+core_tlc(core_tlc_link_epoch_oldorder CoreLinkEpoch witnesses/WLinkEpochOldOrder.cfg invariant PROPERTY RestartNeverSilenced NODEADLOCK)
+core_tlc(core_tlc_link_epoch_nofloor CoreLinkEpoch witnesses/WLinkEpochNoFloor.cfg invariant PROPERTY NoReplayAcrossRestart NODEADLOCK)
+core_tlc(core_tlc_link_epoch_nonudge CoreLinkEpoch witnesses/WLinkEpochNoNudge.cfg temporal PROPERTY ReconnectAfterRestart NODEADLOCK)
+core_tlc(core_tlc_link_epoch_appowned CoreLinkEpoch witnesses/WLinkEpochAppOwned.cfg invariant PROPERTY ConnectionSurvivesSwap NODEADLOCK)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
+    core_tlc(core_tlc_link_epoch_trace_${seed} CoreLinkEpochTrace CoreLinkEpochTrace.cfg pass NODEADLOCK
+             WALK core_link_epoch_walk DATA CoreLinkEpochTraceData SEED ${seed} STEPS 200)
+endforeach()
+core_tlc(core_tlc_link_epoch_trace_mut_noepoch CoreLinkEpochTrace witnesses/WLinkEpochTraceNoNonceReuse.cfg invariant
+         PROPERTY NoNonceReuse NODEADLOCK WALK core_link_epoch_walk_mut_noepoch DATA CoreLinkEpochTraceData SEED 1 STEPS 200)
+core_tlc(core_tlc_link_epoch_trace_mut_nofloor CoreLinkEpochTrace witnesses/WLinkEpochTraceNoReplayAcrossRestart.cfg invariant
+         PROPERTY NoReplayAcrossRestart NODEADLOCK WALK core_link_epoch_walk_mut_nofloor DATA CoreLinkEpochTraceData SEED 1 STEPS 200)
+core_tlc(core_tlc_link_epoch_trace_mut_nonudge CoreLinkEpochTrace witnesses/WLinkEpochTraceReconnectAfterRestart.cfg invariant
+         PROPERTY ReconnectAfterRestart NODEADLOCK WALK core_link_epoch_walk_mut_nonudge DATA CoreLinkEpochTraceData SEED 1 STEPS 200
+         FAULTY wide)
 # Held processes (CoreHeld.tla, layer 5).
 core_tlc(core_tlc_held CoreHeld CoreHeld.cfg pass NODEADLOCK)
 core_tlc(core_tlc_held_killonswap CoreHeld witnesses/WHeldKillOnSwap.cfg invariant PROPERTY HeldSurviveSwap NODEADLOCK)

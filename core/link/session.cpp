@@ -254,7 +254,9 @@ Status Session::process_packet(const Endpoint& from, const std::vector<std::uint
 #endif
     if (stale) {
         ++replay_drops_; notify(Step::replay_drop, seq, 0, 0, from, raw.size());
+#ifndef NEXUS_CORE_FAULT_NO_NUDGE  // planted only in core_link_epoch_walk_mut_nonudge: a fresh run says nothing
         if (!has_rx_ && from.valid() && transport_.can_send_to(from)) nudge_to_ = from;
+#endif
         return Status{};
     }
     if (!new_epoch && !accept_replay(seq)) {

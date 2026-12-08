@@ -162,27 +162,37 @@ target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/f
 target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
 
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk held_walk interface_walk supervisor_walk window_walk rescue_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk link_epoch_walk held_walk interface_walk supervisor_walk window_walk rescue_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
     target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue)
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
-# The link walk again on link code with the replay check planted open (session.cpp, NEXUS_CORE_FAULT_ACCEPT_REPLAY):
-# core_tlc_connection_trace_mut_replay must go red on it. Its own copy of the link library; nexus_core_link is untouched.
+# The link walks again on link code with one fault planted (session.cpp), each its own copy of the link library
+# (nexus_core_link is untouched); the trace check named must go red on it (core/models/CMakeLists.txt):
+#   core_link_walk_mut_replay         NEXUS_CORE_FAULT_ACCEPT_REPLAY  core_tlc_connection_trace_mut_replay
+#   core_link_epoch_walk_mut_noepoch  NEXUS_CORE_FAULT_NO_EPOCH       core_tlc_link_epoch_trace_mut_noepoch
+#   core_link_epoch_walk_mut_nofloor  NEXUS_CORE_FAULT_NO_FLOOR       core_tlc_link_epoch_trace_mut_nofloor
+#   core_link_epoch_walk_mut_nonudge  NEXUS_CORE_FAULT_NO_NUDGE       core_tlc_link_epoch_trace_mut_nonudge
 if(NEXUS_CORE_MODELS)
-    add_library(core_link_mut_replay STATIC ${PROJECT_SOURCE_DIR}/link/socket.cpp ${PROJECT_SOURCE_DIR}/link/bootstrap.cpp
-                ${PROJECT_SOURCE_DIR}/link/codec.cpp ${PROJECT_SOURCE_DIR}/link/session.cpp)
-    target_compile_definitions(core_link_mut_replay PRIVATE NEXUS_CORE_FAULT_ACCEPT_REPLAY)
-    target_include_directories(core_link_mut_replay PUBLIC ${PROJECT_SOURCE_DIR})
-    target_link_libraries(core_link_mut_replay PUBLIC nexus_core_platform nexus_core_crypto $<$<BOOL:${WIN32}>:ws2_32>)
-    target_compile_options(core_link_mut_replay PRIVATE ${core_warnings})
-    add_executable(core_link_walk_mut_replay link_walk.cpp)
-    target_compile_definitions(core_link_walk_mut_replay PRIVATE ${test_definitions})
-    target_link_libraries(core_link_walk_mut_replay PRIVATE core_link_mut_replay)
-    target_include_directories(core_link_walk_mut_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_compile_options(core_link_walk_mut_replay PRIVATE ${core_warnings})
+    function(core_link_mutant walk mut define)
+        add_library(core_link_mut_${mut} STATIC ${PROJECT_SOURCE_DIR}/link/socket.cpp ${PROJECT_SOURCE_DIR}/link/bootstrap.cpp
+                    ${PROJECT_SOURCE_DIR}/link/codec.cpp ${PROJECT_SOURCE_DIR}/link/session.cpp)
+        target_compile_definitions(core_link_mut_${mut} PRIVATE ${define})
+        target_include_directories(core_link_mut_${mut} PUBLIC ${PROJECT_SOURCE_DIR})
+        target_link_libraries(core_link_mut_${mut} PUBLIC nexus_core_platform nexus_core_crypto $<$<BOOL:${WIN32}>:ws2_32>)
+        target_compile_options(core_link_mut_${mut} PRIVATE ${core_warnings})
+        add_executable(core_${walk}_mut_${mut} ${walk}.cpp)
+        target_compile_definitions(core_${walk}_mut_${mut} PRIVATE ${test_definitions})
+        target_link_libraries(core_${walk}_mut_${mut} PRIVATE core_link_mut_${mut})
+        target_include_directories(core_${walk}_mut_${mut} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        target_compile_options(core_${walk}_mut_${mut} PRIVATE ${core_warnings})
+    endfunction()
+    core_link_mutant(link_walk replay NEXUS_CORE_FAULT_ACCEPT_REPLAY)
+    core_link_mutant(link_epoch_walk noepoch NEXUS_CORE_FAULT_NO_EPOCH)
+    core_link_mutant(link_epoch_walk nofloor NEXUS_CORE_FAULT_NO_FLOOR)
+    core_link_mutant(link_epoch_walk nonudge NEXUS_CORE_FAULT_NO_NUDGE)
 endif()
 if(NEXUS_CORE_FUZZ)
     add_executable(fuzz_rescue_vt fuzz_rescue_vt.cpp)

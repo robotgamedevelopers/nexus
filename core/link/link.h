@@ -294,6 +294,7 @@ public: Session(SessionOptions options, PacketCipher& cipher, DatagramTransport&
     std::uint64_t boot_epoch() const noexcept { return boot_epoch_; }
     std::uint64_t rx_epoch() const noexcept { return has_rx_ ? (rx_highest_seq_ >> counter_bits_) : 0; }
     std::uint64_t peer_restarts() const noexcept { return peer_restarts_; }
+    std::uint64_t peer_boot_epoch() const noexcept { return peer_boot_epoch_; }
     std::int64_t rto_ms() const noexcept { return rto_ms_; }
     std::int64_t srtt_ms() const noexcept { return srtt_ms_; }
 

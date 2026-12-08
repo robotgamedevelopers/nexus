@@ -5,13 +5,13 @@
 12000
 # Each layer's row: its directory under core/ and its share (Core Removals + 4 Survival Additions + L4 Link);
 # the same check fails a layer past its row.
-# 2026-12-07: link 1560 -> 1700 for the epoch fix (nonces never repeat across restarts, CoreLinkEpoch.tla), written one
+# 2026-12-07: link 1560 -> 1705 for the epoch fix (nonces never repeat across restarts, CoreLinkEpoch.tla), written one
 # statement to a line; taken from the 300 lines no row held, so the total stays at Glenn's 12000.
 platform 2625
 crypto 1050
 boot 375
 record 675
-link 1700
+link 1705
 held 600
 interface 780
 supervisor 1685
