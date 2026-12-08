@@ -285,8 +285,9 @@ Status preallocate_file(const std::string& path, std::uint64_t bytes) {
                 if (errno == EINTR) continue;
                 Status s = from_errno(call + ": pwrite");
                 // What it wrote is given back: a file that was there goes back to its size, a new one goes.
-                if (existed) {
-                    (void)::ftruncate(fd, static_cast<off_t>(cur));
+                if (existed && ::ftruncate(fd, static_cast<off_t>(cur)) != 0) {
+                    // The grow failed and so did giving it back: the file keeps what it took; the write's error is
+                    // the one that matters.
                 }
                 file.reset();
                 if (!existed) ::unlink(path.c_str());
