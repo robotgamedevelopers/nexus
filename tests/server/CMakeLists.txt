@@ -1638,7 +1638,7 @@ add_executable(drivers_swap_test drivers_swap_test.cpp)
 target_link_libraries(drivers_swap_test PRIVATE nexus_drivers nexus_durable)
 target_compile_options(drivers_swap_test PRIVATE ${warnings})
 foreach(group midturn refusals presentfirst relay newconfig stale_idle stale_working queued_goal stale_kept_claude stale_held
-        pinned_claude archived loaded_held discord availability)
+        pinned_claude archived loaded_held version discord availability)
     add_test(NAME swap_unit_drivers_${group} COMMAND drivers_swap_test ${group})
     set_tests_properties(swap_unit_drivers_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()
