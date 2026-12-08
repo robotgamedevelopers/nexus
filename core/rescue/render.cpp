@@ -359,7 +359,8 @@ platform::Status DisplayRuntime::open(const window::WindowOptions& opts, std::ui
 }
 void DisplayRuntime::close() noexcept { presenter_.close(); rescue_rgba_.clear(); }
 platform::Status DisplayRuntime::step_frame(supervisor::Supervisor& sup, interface::FrameTick& out_tick) {
-    if (auto s = sup.step(); !s.ok()) return s;
+    // A refusal from the supervisor's step (a save it retries) is reported after the frame, never instead of it.
+    const platform::Status stepped = sup.step();
     sup.on_frame_tick(); const auto snap = sup.snapshot(); session_.sync_supervisor(snap, restart_budget_);
     if (session_.active()) {
         if (Status rs = session_.render({rescue_rgba_.data(), rescue_w_, rescue_h_, rescue_w_ * 4u, scale_, RenderTarget::PixelFormat::rgba8}); !rs.ok()) return {rs.code, rs.os_error, rs.what};
@@ -367,15 +368,21 @@ platform::Status DisplayRuntime::step_frame(supervisor::Supervisor& sup, interfa
     }
     if (auto s = presenter_.sync_supervisor(snap); !s.ok()) return s;
     if (session_.active() && !presenter_.snapshot().rescue_active) { if (auto s = presenter_.enter_rescue(); !s.ok()) return s; }
-    return presenter_.tick_frame(out_tick);
+    const platform::Status ticked = presenter_.tick_frame(out_tick);
+    return stepped.ok() ? ticked : stepped;
 }
 
 platform::Status DisplayRuntime::route_next_input(bool& out_had_event, interface::Message& out_app_msg, window::OwnerId& out_target, std::vector<std::uint8_t>& out_pty_bytes) {
     out_had_event = false; out_pty_bytes.clear(); bool toggled = false;
     const bool popped = presenter_.pop_input(out_app_msg, out_target, toggled);
     if (toggled) {
-        out_had_event = true; if (presenter_.snapshot().rescue_active) session_.activate_chord();
-        else if (Status rs = session_.try_return_to_app(); !rs.ok()) return {rs.code, rs.os_error, rs.what};
+        out_had_event = true;
+        if (presenter_.snapshot().rescue_active) {
+            session_.activate_chord();
+        } else if (!session_.try_return_to_app().ok()) {
+            // The chord asked to leave rescue with no good build to show: the window stays in rescue.
+            return presenter_.enter_rescue();
+        }
         return {};
     }
     if (!popped) return {};

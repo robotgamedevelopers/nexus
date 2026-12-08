@@ -96,12 +96,19 @@ void first_starts() {
     CHECK(has(c, "refused") && !has(c, "good") && link("fallback") == a);
     CHECK(text(root + "/cores/" + c + "/refused").find("no first-start-good mark within 200 ms") != std::string::npos);
 
-    // A first start cut short (its `tried` there, no verdict): refused at once, never started.
-    const std::string d = install_new();
-    CHECK(platform::durable_replace(root + "/cores/" + d + "/tried", "tried\n", 6).ok());
+    // A first start cut short once (its `tried` there, no verdict; the launcher or the host died): begun again, not
+    // refused, since a power loss is not the build's fault (CoreBoot.tla, SoundNeverRefused).
+    const std::string d0 = install_new();
+    CHECK(platform::durable_replace(root + "/cores/" + d0 + "/tried", "tried\n", 6).ok());
     CHECK_OK(launch("good", ended));
-    CHECK(has(d, "refused") && !has(d, "good") && link("fallback") == a);
-    CHECK(text(root + "/cores/" + d + "/refused").find("cut short") != std::string::npos);
+    CHECK(has(d0, "good") && !has(d0, "refused") && link("fallback") == d0);
+    CHECK(text(root + "/cores/" + d0 + "/tried") == "tried 2\n");
+    // Three first starts begun and cut short: refused, never started again.
+    const std::string d = install_new();
+    CHECK(platform::durable_replace(root + "/cores/" + d + "/tried", "tried 3\n", 8).ok());
+    CHECK_OK(launch("good", ended));
+    CHECK(has(d, "refused") && !has(d, "good") && link("fallback") == d0);
+    CHECK(text(root + "/cores/" + d + "/refused").find("cut short 3 times") != std::string::npos);
 
     // A build that cannot be started at all: refused, the fallback started.
     const std::string path = builds + "/not-a-program";
@@ -112,7 +119,7 @@ void first_starts() {
     fs::permissions(root + "/cores/" + e + "/core", fs::perms::owner_all);
 #endif
     CHECK_OK(launch("good", ended));
-    CHECK(has(e, "refused") && link("fallback") == a);
+    CHECK(has(e, "refused") && link("fallback") == d0);
 
     // A good new build replaces the fallback.
     const std::string f = install_new();
@@ -129,8 +136,9 @@ public:
 void deaths() {
     std::printf("-- the launcher dies part way\n");
     platform::ExitStatus ended;
-    const std::string before = link("fallback");
-    // Dies right after starting a new build's first start: the build is killed with it, and refused next time.
+    std::string before = link("fallback");
+    // Dies right after starting a new build's first start: the build is killed with it, and its first start begun
+    // again next time (a launcher's death is not the build's fault), where it marks itself good.
     const std::string g = install_new();
     Stopper stop;
     stop.stop_after = 2;
@@ -140,7 +148,8 @@ void deaths() {
     CHECK(stop.steps.size() == 2 && stop.steps[0] == boot::Step::start && stop.steps[1] == boot::Step::spawnfirst);
     CHECK(has(g, "tried") && !has(g, "refused"));
     CHECK_OK(launch("good", ended));
-    CHECK(has(g, "refused") && !has(g, "good") && link("fallback") == before);
+    CHECK(has(g, "good") && !has(g, "refused") && link("fallback") == g);
+    before = g;
 
     // Dies between a good build's mark and its promotion: the next start promotes it.
     const std::string h = install_new();

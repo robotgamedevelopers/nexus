@@ -5,13 +5,15 @@
 12000
 # Each layer's row: its directory under core/ and its share (Core Removals + 4 Survival Additions + L4 Link);
 # the same check fails a layer past its row.
+# NOT GLENN'S WORD: rows raised by the core daemon fixes (branch rowan/v2-core-daemon) are what that code needs, written
+# one statement to a line as v1 is; each raise is named in its commit and in the pull request, for Glenn to decide.
 platform 2625
 crypto 1050
-boot 375
+boot 385
 record 675
 link 1560
 held 600
 interface 780
-supervisor 1685
+supervisor 1790
 window 1450
 rescue 900

@@ -12,6 +12,7 @@
 #include "held/held.h"
 #include "interface/interface.h"
 #include "rescue/rescue.h"
+#include "supervisor/daemon.h"
 #include "supervisor/supervisor.h"
 
 namespace {
@@ -118,7 +119,7 @@ public: DaemonAppPeer(std::string root, window::Presenter& presenter) : root_(st
         (void)it->second.sess[1]->send(it->second.conn[1], tk);
     }
 
-    void send_input(supervisor::PairId pair, const interface::Message& msg) {
+    void send_input(supervisor::PairId pair, const interface::Message& msg) override {
         auto it = live_.find(pair); if (it == live_.end() || it->second.stub || !it->second.sess[1]) return;
         (void)it->second.sess[1]->send(it->second.conn[1], msg);
     }
@@ -193,58 +194,92 @@ int run_app_host(int argc, char** argv) {
     return fn(role, root.c_str(), build_id.c_str(), argc - 5, argv + 5);
 }
 
+// A fault of the core itself (no root, a second daemon on the root, no display at all) ends it with 1; anything an
+// application or the record does never does: it shows rescue and stays up (daemon.h).
+int core_fault(const platform::Status& s) {
+    std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str());
+    return 1;
+}
+
 int run_daemon(int argc, char** argv) {
-    const std::string root = argv[2], id = argv[3]; std::string hl_env;
-    bool headless = platform::environment_value("NEXUS_CORE_HEADLESS", hl_env) && hl_env == "1", once = false;
+    const std::string root = argv[2], id = argv[3];
+    std::string hl_env;
+    bool headless = platform::environment_value("NEXUS_CORE_HEADLESS", hl_env) && hl_env == "1";
+    bool once = false;
     for (int i = 4; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--headless") == 0) headless = true;
-        else if (std::strcmp(argv[i], "--once") == 0) once = true;
-        else { std::fprintf(stderr, "nexus core run: unknown option '%s'\n", argv[i]); return 2; }
-    }
-    if (auto s = platform::durable_make_directory(root); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
-    platform::Lock sup_lock;
-    if (auto s = platform::Lock::try_acquire(root + "/supervisor.lock", sup_lock); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
-    supervisor::FileRecordStore store(root);
-    if (auto s = store.init_survival(); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
-    supervisor::RecordHeldTable held_table(root);
-    held::Manager held_mgr; if (auto s = held_mgr.open(&held_table); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
-    rescue::DisplayRuntime runtime; window::WindowOptions wopts{}; wopts.headless = headless; wopts.rescue_width_px = 640; wopts.rescue_height_px = 400;
-    if (auto s = runtime.open(wopts, 3); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
-    supervisor::ManagerHeldHost held_host(held_mgr); DaemonAppPeer peer(root, runtime.presenter());
-    supervisor::Options sopts{}; sopts.headless = headless;
-    supervisor::Supervisor sup(root, store, held_host, peer, boot::system_clock(), sopts);
-    if (auto s = sup.start(); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
-    interface::FrameTick tick{};
-    const auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (std::chrono::steady_clock::now() < dl) {
-        if (auto s = runtime.step_frame(sup, tick); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
-        const auto ph = sup.snapshot().phase;
-        if (ph == supervisor::Phase::running || ph == supervisor::Phase::probation || ph == supervisor::Phase::rescue) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    if (!sup.snapshot().last_good.empty() && sup.snapshot().phase != supervisor::Phase::running && sup.snapshot().phase != supervisor::Phase::probation) {
-        std::fprintf(stderr, "nexus core run: application %s failed (%s)\n", sup.snapshot().last_good.c_str(), sup.snapshot().rescue_reason.c_str());
-        return 1;
-    }
-    if (!id.empty() && platform::directory_exists(root + "/cores/" + id)) {
-        if (auto s = boot::mark_good(root, id); !s.ok()) { std::fprintf(stderr, "nexus core run: %s\n", s.what.c_str()); return 1; }
-    }
-    if (!once) {
-        if (const platform::native_handle in_raw = platform::standard_handle(0); in_raw != platform::invalid_handle) {
-            platform::Handle lifeline(in_raw);
-            for (;;) {
-                char ch = 0; std::size_t got = 0;
-                auto rs = platform::read_some_timeout(lifeline, &ch, 1, 16, got);
-                if ((rs.ok() && got == 0) || rs.code == platform::Code::closed) break;
-                if (!runtime.step_frame(sup, tick).ok()) { (void)lifeline.release(); return 1; }
-                bool had = false; interface::Message msg{}; window::OwnerId tgt = 0; std::vector<std::uint8_t> pty;
-                if (!runtime.route_next_input(had, msg, tgt, pty).ok()) { (void)lifeline.release(); return 1; }
-                if (had && tgt != window::kRescueOwner && tgt != 0) peer.send_input(tgt, msg);
-            }
-            (void)lifeline.release();
+        if (std::strcmp(argv[i], "--headless") == 0) {
+            headless = true;
+        } else if (std::strcmp(argv[i], "--once") == 0) {
+            once = true;
+        } else {
+            std::fprintf(stderr, "nexus core run: unknown option '%s'\n", argv[i]);
+            return 2;
         }
     }
-    runtime.close(); (void)held_mgr.shutdown();
+    if (auto s = platform::durable_make_directory(root); !s.ok()) {
+        return core_fault(s);
+    }
+    platform::Lock sup_lock;
+    if (auto s = platform::Lock::try_acquire(root + "/supervisor.lock", sup_lock); !s.ok()) {
+        return core_fault(s);
+    }
+    supervisor::FileRecordStore store(root);
+    if (auto s = store.init_survival(); !s.ok()) {
+        std::fprintf(stderr, "nexus core run: survival storage: %s\n", s.what.c_str());
+    }
+    supervisor::RecordHeldTable held_table(root);
+    held::Manager held_mgr;
+    if (auto s = held_mgr.open(&held_table); !s.ok()) {
+        std::fprintf(stderr, "nexus core run: held processes: %s\n", s.what.c_str());
+    }
+    rescue::DisplayRuntime runtime;
+    window::WindowOptions wopts{};
+    wopts.headless = headless;
+    wopts.rescue_width_px = 640;
+    wopts.rescue_height_px = 400;
+    if (auto s = runtime.open(wopts, 3); !s.ok()) {
+        if (headless) {
+            return core_fault(s);
+        }
+        // No window on this machine: the core runs headless, still reachable over its control channel and ssh.
+        std::fprintf(stderr, "nexus core run: no window (%s); running headless\n", s.what.c_str());
+        wopts.headless = headless = true;
+        if (auto hs = runtime.open(wopts, 3); !hs.ok()) {
+            return core_fault(hs);
+        }
+    }
+    supervisor::ManagerHeldHost held_host(held_mgr);
+    DaemonAppPeer peer(root, runtime.presenter());
+    supervisor::Options sopts{};
+    sopts.headless = headless;
+    supervisor::Supervisor sup(root, store, held_host, peer, boot::system_clock(), sopts);
+    supervisor::DaemonOptions dopts;
+    dopts.root = root;
+    dopts.core_id = id;
+    supervisor::Daemon daemon(dopts, sup, peer, runtime, boot::system_clock(), stderr);
+    daemon.start();
+    const platform::native_handle in_raw = platform::standard_handle(0);
+    platform::Handle lifeline(in_raw);
+    for (;;) {
+        // The launcher's end of the lifeline closing is the one way out: the launcher is gone.
+        if (in_raw != platform::invalid_handle) {
+            char ch = 0;
+            std::size_t got = 0;
+            const auto rs = platform::read_some_timeout(lifeline, &ch, 1, 16, got);
+            if ((rs.ok() && got == 0) || rs.code == platform::Code::closed) {
+                break;
+            }
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+        daemon.step();
+        if (once && daemon.marked()) {
+            break;
+        }
+    }
+    (void)lifeline.release();
+    runtime.close();
+    (void)held_mgr.shutdown();
     return 0;
 }
 

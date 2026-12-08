@@ -79,6 +79,8 @@ core_tlc(core_tlc_boot_earlypromote CoreBoot witnesses/WBootEarlypromote.cfg inv
 core_tlc(core_tlc_boot_killnoreap CoreBoot witnesses/WBootKillnoreap.cfg invariant PROPERTY GoodNotRefused)
 core_tlc(core_tlc_boot_notried CoreBoot witnesses/WBootNotried.cfg temporal PROPERTY Settles)
 core_tlc(core_tlc_boot_nodeadline CoreBoot witnesses/WBootNodeadline.cfg temporal PROPERTY Settles)
+core_tlc(core_tlc_boot_cutrefuse CoreBoot witnesses/WBootCutrefuse.cfg invariant PROPERTY SoundNeverRefused)
+core_tlc(core_tlc_boot_exitonapp CoreBoot witnesses/WBootExitonapp.cfg invariant PROPERTY SoundNeverRefused)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_boot_trace_${seed} CoreBootTrace CoreBootTrace.cfg pass
              WALK core_boot_walk DATA CoreBootTraceData SEED ${seed} STEPS 300)
@@ -168,6 +170,7 @@ core_tlc(core_tlc_supervisor_nosigverify CoreSupervisor witnesses/WSupervisorNos
 core_tlc(core_tlc_supervisor_enospcfail CoreSupervisor witnesses/WSupervisorEnospcfail.cfg invariant PROPERTY EmergencyRollbackSucceeds)
 core_tlc(core_tlc_supervisor_clobberunreadable CoreSupervisor witnesses/WSupervisorClobberUnreadable.cfg invariant PROPERTY NoClobberUnreadable)
 core_tlc(core_tlc_supervisor_deadwarmrollback CoreSupervisor witnesses/WSupervisorDeadWarmRollback.cfg invariant PROPERTY ActiveLgAlive)
+core_tlc(core_tlc_supervisor_exitonrescue CoreSupervisor witnesses/WSupervisorExitonrescue.cfg invariant PROPERTY CoreUp)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_supervisor_trace_${seed} CoreSupervisorTrace CoreSupervisorTrace.cfg pass
              WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED ${seed} STEPS 250)

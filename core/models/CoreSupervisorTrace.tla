@@ -1,8 +1,9 @@
 ------------------------- MODULE CoreSupervisorTrace -------------------------
 (***************************************************************************)
 (* Trace validation: TLC checks that one run of the real C++ Supervisor    *)
-(* and FileRecordStore (core/supervisor/) is a valid behaviour of          *)
-(* CoreSupervisor.tla (Mode "supervisor").                                 *)
+(* and FileRecordStore (core/supervisor/), run by the real Daemon           *)
+(* (core/supervisor/daemon.h), is a valid behaviour of CoreSupervisor.tla   *)
+(* (Mode "supervisor"): the daemon's good mark is a step of its own.       *)
 (***************************************************************************)
 EXTENDS CoreSupervisor, CoreSupervisorTraceData, TLC
 
@@ -43,8 +44,10 @@ Step(r) ==
                                                                  cand, candCompat, candHello, candSelfCheck, candReady,
                                                                  candHasSurface, candAlive, liveCands, candHbOk, probReady,
                                                                  swapFromRunning, connUp, heldAlive, diskFull, ballast,
-                                                                 enospcBricked, recordUnreadable, clobberedUnreadable, crashes>>
+                                                                 enospcBricked, recordUnreadable, clobberedUnreadable, crashes,
+                                                                 daemon, marked>>
       [] r.op = "power_loss"              -> PowerLoss
+      [] r.op = "daemon_mark"             -> DaemonMark
       [] OTHER                            -> FALSE
 
 TraceInit == Init /\ cursor = 1
@@ -66,4 +69,6 @@ Matches == LET r == Trace[cursor] IN
     /\ lgCrashes = r.lgCrashes
     /\ connUp = r.connUp
     /\ heldAlive = r.heldAlive
+    /\ marked = r.marked
+    /\ daemon = "up"
 =============================================================================

@@ -11,6 +11,7 @@
 
 #include "boot/boot.h"
 #include "held/held.h"
+#include "interface/interface.h"
 #include "platform/platform.h"
 #include "record/record.h"
 
@@ -76,6 +77,11 @@ public: virtual ~AppPeer() = default;
     virtual void set_idle(PairId pair, bool idle) = 0;
     virtual void poll_events(std::vector<AppEvent>& out) = 0;
     virtual bool pair_alive(PairId) const { return true; }
+    // Input from the window for the pair it shows (the daemon routes it; the rescue chord never comes here).
+    virtual void send_input(PairId pair, const interface::Message& message) {
+        (void)pair;
+        (void)message;
+    }
 };
 
 class PackageVerifier {
@@ -230,6 +236,8 @@ private: friend struct WalkFaultAccess;
     Phase phase_ = Phase::stopped;
     PairId next_pair_id_ = 1, active_pair_ = 0, lg_pair_ = 0, cand_pair_ = 0;
     std::string cand_id_, pending_fail_id_, pending_fail_reason_;
+    // A start of last_good that failed, judged at the next step as a failed restart is (begin_restart_last_good).
+    std::string pending_start_fail_;
     bool lg_idle_ = false, lg_has_new_surface_ = false, cand_has_new_surface_ = false, restart_ready_to_present_ = false;
     bool swap_from_running_ = false, has_clock_ms_ = false, fault_early_promote_ = false;
     std::uint64_t presented_surface_ = 0, lg_surface_ = 0, lg_pending_surface_ = 0, cand_pending_surface_ = 0;

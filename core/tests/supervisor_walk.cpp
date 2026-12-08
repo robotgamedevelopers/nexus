@@ -3,6 +3,7 @@
 // version, no surface), frame-boundary switches, 2-minute probation, warm rollbacks (crash & heartbeat stall),
 // promotion, post-probation last_good crashes & restarts, crash-loop -> Rescue, Rescue recovery, and PowerLoss
 // recovery. --faulty-earlygood plants premature last_good update before probation finishes, which TLC must reject.
+// The frames are the real Daemon's (core/supervisor/daemon.h), on a headless window: its good mark is in the trace.
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -11,6 +12,8 @@
 #include <vector>
 
 #include "crypto/pq_sign.h"
+#include "rescue/rescue.h"
+#include "supervisor/daemon.h"
 #include "supervisor/supervisor.h"
 #include "walk.h"
 
@@ -294,11 +297,12 @@ std::string active_name(supervisor::ActiveSlot slot) {
     return "none";
 }
 
-class Recorder : public supervisor::Observer {
+class Recorder : public supervisor::Observer, public supervisor::DaemonObserver {
 public:
     std::string root;
     supervisor::FileRecordStore* store = nullptr;
     supervisor::Supervisor* sup = nullptr;
+    supervisor::Daemon* daemon = nullptr;
     WalkHeldHost* held = nullptr;
     WalkPeer* peer = nullptr;
     bool enabled = false;
@@ -346,7 +350,12 @@ public:
             ", phase |-> \"" + phase_name(snap.phase) + "\", active |-> \"" + active_name(snap.active_slot) +
             "\", presented |-> " + std::to_string(pres_num) + ", cand |-> " + std::to_string(cand_num) +
             ", lgCrashes |-> " + std::to_string(snap.lg_crashes_in_window) + ", connUp |-> TRUE, heldAlive |-> " +
-            walk::boolean(held->all_alive()) + "]");
+            walk::boolean(held->all_alive()) + ", marked |-> " + walk::boolean(daemon != nullptr && daemon->marked()) +
+            "]");
+    }
+
+    void on_daemon(const char* step) override {
+        if (enabled && std::string(step) == "mark") record("daemon_mark", "");
     }
 
     void on_step(supervisor::Step s, const std::string& id, bool flag, const std::string&) override {
@@ -478,7 +487,20 @@ int main(int argc, char** argv) {
     recorder.sup = sup.get();
     if (recorder.faulty_earlygood) supervisor::WalkFaultAccess::enable(*sup, true);
 
-    if (!sup->start().ok()) return 1;
+    // The daemon on a headless window; its good mark is due 20 s of walk time after it starts, so it comes inside the
+    // trace (the start below takes at most 6 s).
+    rescue::DisplayRuntime runtime;
+    window::WindowOptions wopts{};
+    wopts.headless = true;
+    wopts.rescue_width_px = 320;
+    wopts.rescue_height_px = 200;
+    if (!runtime.open(wopts, 3).ok()) return 1;
+    supervisor::DaemonOptions dopts;
+    dopts.root = root;
+    dopts.mark_after_ms = 20000;
+    auto daemon = std::make_unique<supervisor::Daemon>(dopts, *sup, peer, runtime, clock, nullptr, &recorder);
+    recorder.daemon = daemon.get();
+    daemon->start();
     for (int i = 0; i < 6 && sup->snapshot().phase != supervisor::Phase::running; ++i) {
         clock.now += 1000;
         sup->on_frame_tick();
@@ -548,7 +570,9 @@ int main(int argc, char** argv) {
             sup = std::make_unique<supervisor::Supervisor>(root, store, held, peer, clock, opts,
                                                            supervisor::default_verifier(), &recorder);
             recorder.sup = sup.get();
-            if (!sup->start().ok()) return 1;
+            daemon = std::make_unique<supervisor::Daemon>(dopts, *sup, peer, runtime, clock, nullptr, &recorder);
+            recorder.daemon = daemon.get();
+            daemon->start();
             recorder.enabled = true;
             recorder.record("power_loss", "");
             ++world_crashes;
@@ -578,8 +602,7 @@ int main(int argc, char** argv) {
         }
 
         clock.now += 2000;
-        sup->on_frame_tick();
-        if (!sup->step().ok()) return 1;
+        daemon->step();
     }
 
     const std::string defs = "TraceApps == 1.." + std::to_string(recorder.ids.size()) +

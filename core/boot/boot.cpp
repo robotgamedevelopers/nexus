@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 
 #include "crypto/pq_sign.h"
@@ -66,6 +67,24 @@ Status probe_good(const std::string& root, const std::string& id, bool& is_good)
 }
 
 Status write_text(const std::string& path, const std::string& text) { return durable_replace(path, text.data(), text.size()); }
+
+// How many first starts of a build may begin before one that was cut short (its launcher or the host died) gets it
+// refused: a power loss is not the build's fault, and a build that takes the host down every time is refused all the
+// same, after this many (CoreBoot.tla's FirstStarts).
+constexpr int kFirstStarts = 3;
+
+// The first starts begun, from the `tried` mark: "tried <n>", or "tried" (one) as it was written before.
+int first_starts(const std::string& root, const std::string& id) {
+    std::string text;
+    if (!read_file(mark(root, id, "tried"), 64, text).ok()) {
+        return 0;
+    }
+    int n = 1;
+    if (text.rfind("tried ", 0) == 0) {
+        n = std::atoi(text.c_str() + 6);
+    }
+    return n < 1 ? 1 : n;
+}
 
 // The build a link names; empty when the link is missing or names no build.
 std::string read_link(const std::string& root, const char* name) {
@@ -240,15 +259,17 @@ Status launch(const std::string& root, Clock& clock, const LaunchOptions& option
     }
     const bool current_tried = probe_or(mark(root, current, "tried"), s);
     if (!s.ok()) return s;
-    if (current_tried) {
-        s = write_text(mark(root, current, "refused"), "its first start was cut short: the launcher or the host died\n");
+    const int starts = current_tried ? first_starts(root, current) : 0;
+    if (starts >= kFirstStarts) {
+        s = write_text(mark(root, current, "refused"),
+                       "its first start was cut short " + std::to_string(starts) + " times: the launcher or the host died\n");
         if (!s.ok()) std::fprintf(stderr, "nexus core boot: refused mark write failed (%s); falling back\n", s.what.c_str());
         if (report(Step::start, fallback, "spawn")) return stopped(Step::start);
         return start_fallback("current " + current + " was refused");
     }
 
-    // The first start of `current`.
-    if (!(s = write_text(mark(root, current, "tried"), "tried\n")).ok()) {
+    // The first start of `current` (again, when an earlier one was cut short).
+    if (!(s = write_text(mark(root, current, "tried"), "tried " + std::to_string(starts + 1) + "\n")).ok()) {
         std::fprintf(stderr, "nexus core boot: tried mark write failed (%s); falling back\n", s.what.c_str());
         bool fb_good = false;
         if (probe_good(root, fallback, fb_good).ok() && fb_good) return start_fallback("tried mark write failed: " + s.what);

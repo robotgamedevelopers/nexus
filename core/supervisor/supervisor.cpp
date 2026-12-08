@@ -69,6 +69,7 @@ void Supervisor::transition_rescue(const std::string& build_id, const std::strin
     active_pair_ = 0; lg_idle_ = false; clear_cand_state();
     lg_pending_surface_ = 0; lg_has_new_surface_ = false; restart_ready_to_present_ = false; presented_surface_ = 0; peer_.switch_presentation(0, 0, ++record_.next_frame_seq);
     record_.probation.clear(); record_.rescue_build = build_id; record_.rescue_reason = reason; if (persist_record) (void)save_record_durable();
+    pending_start_fail_.clear();
     phase_ = Phase::rescue; }
 
 void Supervisor::advance_good_ring_or_rescue(const std::string& failing_id, const std::string& reason, std::int64_t now) { ManifestInfo failing_mf{};
@@ -108,10 +109,10 @@ Status Supervisor::start() { if (Status vs = validate_options(); !vs.ok()) retur
     Status s = store_.load(loaded);
     if (!s.ok()) { record_ = SupervisorRecord{};
         transition_rescue("", "failed to load supervisor record: " + s.what, false);
-        return s; } record_ = std::move(loaded);
+        return Status{s.code, s.os_error, record_.rescue_reason}; } record_ = std::move(loaded);
     if (!record_.last_good.empty() && record_.good_ring.empty()) record_.good_ring.push_back(record_.last_good);
     presented_surface_ = lg_surface_ = lg_pending_surface_ = 0; lg_has_new_surface_ = restart_ready_to_present_ = false;
-    pending_fail_id_.clear(); pending_fail_reason_.clear(); lg_crash_times_.clear();
+    pending_fail_id_.clear(); pending_fail_reason_.clear(); pending_start_fail_.clear(); lg_crash_times_.clear();
 
     has_clock_ms_ = false;
     const std::int64_t now = monotonic_now_ms();
@@ -130,10 +131,20 @@ Status Supervisor::start() { if (Status vs = validate_options(); !vs.ok()) retur
     return Status{}; }
 
 void Supervisor::begin_restart_last_good(const std::string& reason, std::int64_t now) { (void)reason; const PairId pid = next_pair_id_++;
-    Status s = peer_.start_pair_limited(pid, record_.last_good, app_dir(record_.last_good), record_.handover, options_.candidate_limits); if (!s.ok()) { record_lg_crash(now);
-        if (crash_loop_reached(now)) advance_good_ring_or_rescue(record_.last_good, "last_good failed to start: " + s.what, now);
-        else transition_rescue(record_.last_good, "last_good failed to start: " + s.what);
-        return; } if (!(s = held_.lend_to(pid)).ok()) { PairId p = pid; stop_and_revoke(p);
+    Status s = peer_.start_pair_limited(pid, record_.last_good, app_dir(record_.last_good), record_.handover, options_.candidate_limits);
+    if (!s.ok()) {
+        // A start that fails is a failed restart, judged at the next step as one is (fail_restart_last_good): tried
+        // again below the crash-loop limit, then the ring steps back. Never straight to rescue on the first failure.
+        lg_pair_ = 0;
+        active_pair_ = 0;
+        restart_ready_to_present_ = false;
+        check_ = CheckState{};
+        check_.started_ms = now;
+        pending_start_fail_ = "last_good failed to start: " + s.what;
+        phase_ = Phase::restarting_last_good;
+        return;
+    }
+    if (!(s = held_.lend_to(pid)).ok()) { PairId p = pid; stop_and_revoke(p);
         transition_rescue(record_.last_good, "failed to lend held processes to last_good: " + s.what);
         return; } lg_pair_ = pid; lg_idle_ = restart_ready_to_present_ = false;
     check_ = CheckState{}; check_.started_ms = lg_srv_hb_ms_ = lg_win_hb_ms_ = now;
@@ -441,6 +452,12 @@ Status Supervisor::step() {
         }
 
         case Phase::restarting_last_good: {
+            if (!pending_start_fail_.empty()) {
+                const std::string why = std::move(pending_start_fail_);
+                pending_start_fail_.clear();
+                fail_restart_last_good(why, now);
+                return Status{};
+            }
             if (restart_ready_to_present_) {
                 for (const AppEvent& ev : events) {
                     if (ev.pair != lg_pair_) continue;
