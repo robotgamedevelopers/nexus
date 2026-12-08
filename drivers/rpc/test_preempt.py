@@ -243,6 +243,26 @@ class PreemptTools(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([m["id"] for m in written], ["nexus-steer-3"])
             turn.note_acp_tool("sub-uuid:call-1", "call_mcp_tool", "completed")
 
+    async def test_a_new_turn_on_a_kept_host_never_interrupts_a_sub_agents_tool_call(self):
+        # The host kept for sub-agents (Grok, Muse, Codex) runs the next turn in the same Turn (renew). A tool call
+        # still waiting then is a child's: neither the new turn nor a person's message in it may answer it with
+        # INTERRUPTED_TEXT, or the child ends its work unfinished. No real time: only yields to the loop.
+        for harness in ("grok", "muse", "codex"):
+            with self.subTest(harness=harness), mock.patch.object(driver, "emit"):
+                args = SimpleNamespace(harness=harness, model="", effort="", cwd="/tmp")
+                turn = driver.Turn(args, "spawn a child", 1)
+                child_wait = turn.preempt_handle().wait_task()   # the child's project_shell / nexus_ssh in flight
+                await asyncio.sleep(0)
+                turn.renew("friend status line", 2, wake=False)
+                await asyncio.sleep(0)
+                self.assertFalse(child_wait.done(), "the new turn interrupted the child's tool call")
+                turn.take_steer(1, "a person's message into the new turn", person=True)
+                turn.preempt_person_steer()
+                await asyncio.sleep(0)
+                self.assertFalse(child_wait.done(), "a message of the new turn interrupted the child's earlier call")
+                child_wait.cancel()
+                await asyncio.gather(child_wait, return_exceptions=True)
+
     async def test_parent_tool_hold_expires_cleanly_if_update_dropped(self):
         args = SimpleNamespace(harness="antigravity", model="", effort="high", cwd="/tmp")
         turn = driver.Turn(args, "work", 1)

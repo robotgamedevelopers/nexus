@@ -547,8 +547,10 @@ class Turn:
         self.current_meter().begin_turn()
         self.steers = []
         if hasattr(self, "person_steers"): self.person_steers.clear()
-        for ev in list(getattr(self, "preempt_events", ())):
-            ev.set()
+        # A tool call still waiting when the next turn opens is a sub-agent's (the last turn's own calls ended with
+        # it): it runs to its end, and no person's message of this turn stops it. Waking it here answered it with the
+        # "interrupted" text and the child ended its work (johnny, 2026-12-08: children ending 0 with "Stopping so the
+        # live message can run" whenever a status line, a timer or another child's result opened the parent's turn).
         if hasattr(self, "preempt_events"): self.preempt_events.clear()
         self.clear_parent_tools(push=False)
         self.clear_step_settle()
