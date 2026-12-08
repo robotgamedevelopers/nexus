@@ -39,7 +39,7 @@ core_tlc(core_tlc_lock CoreLock CoreLock.cfg pass)
 core_tlc(core_tlc_lock_unlink CoreLock witnesses/WLockUnlink.cfg invariant PROPERTY Mutex)
 core_tlc(core_tlc_lock_inherit CoreLock witnesses/WLockInherit.cfg invariant PROPERTY NoWedge)
 core_tlc(core_tlc_lock_dirlock CoreLock witnesses/WLockDirlock.cfg invariant PROPERTY NoWedge)
-foreach(seed 1 2 3)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_lock_trace_${seed} CoreLockTrace CoreLockTrace.cfg pass
              WALK core_lock_walk DATA CoreLockTraceData SEED ${seed} STEPS 400)
 endforeach()
@@ -52,7 +52,7 @@ core_tlc(core_tlc_durable_nosync CoreDurable witnesses/WDurableNosync.cfg invari
 core_tlc(core_tlc_durable_inplace CoreDurable witnesses/WDurableInplace.cfg invariant PROPERTY WholeInMemory NODEADLOCK)
 core_tlc(core_tlc_durable_nodirsync CoreDurable witnesses/WDurableNodirsync.cfg invariant PROPERTY DurableOnDisk
          NODEADLOCK)
-foreach(seed 1 2 3)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_durable_trace_${seed} CoreDurableTrace CoreDurableTrace.cfg pass
              WALK core_durable_walk DATA CoreDurableTraceData SEED ${seed} STEPS 400)
 endforeach()
@@ -64,7 +64,7 @@ core_tlc(core_tlc_reap CoreReap CoreReap.cfg pass NODEADLOCK)
 core_tlc(core_tlc_reap_killreaped CoreReap witnesses/WReapKillreaped.cfg invariant PROPERTY NoStrangerKilled NODEADLOCK)
 core_tlc(core_tlc_reap_nowait CoreReap witnesses/WReapNowait.cfg invariant PROPERTY NoZombie NODEADLOCK)
 core_tlc(core_tlc_reap_grouponly CoreReap witnesses/WReapGrouponly.cfg invariant PROPERTY NoHang NODEADLOCK)
-foreach(seed 1 2 3)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_reap_trace_${seed} CoreReapTrace CoreReapTrace.cfg pass
              WALK core_reap_walk DATA CoreReapTraceData SEED ${seed} STEPS 300)
 endforeach()
@@ -79,7 +79,7 @@ core_tlc(core_tlc_boot_earlypromote CoreBoot witnesses/WBootEarlypromote.cfg inv
 core_tlc(core_tlc_boot_killnoreap CoreBoot witnesses/WBootKillnoreap.cfg invariant PROPERTY GoodNotRefused)
 core_tlc(core_tlc_boot_notried CoreBoot witnesses/WBootNotried.cfg temporal PROPERTY Settles)
 core_tlc(core_tlc_boot_nodeadline CoreBoot witnesses/WBootNodeadline.cfg temporal PROPERTY Settles)
-foreach(seed 1 2 3)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_boot_trace_${seed} CoreBootTrace CoreBootTrace.cfg pass
              WALK core_boot_walk DATA CoreBootTraceData SEED ${seed} STEPS 300)
 endforeach()
@@ -96,7 +96,7 @@ core_tlc(core_tlc_record_dropheld CoreRecord witnesses/WRecordDropheld.cfg invar
 core_tlc(core_tlc_record_badcompat CoreRecord witnesses/WRecordBadcompat.cfg invariant PROPERTY AdditiveReadable NODEADLOCK)
 core_tlc(core_tlc_record_badring CoreRecord witnesses/WRecordBadring.cfg invariant PROPERTY RingConsistent NODEADLOCK)
 core_tlc(core_tlc_record_noballast CoreRecord witnesses/WRecordNoballast.cfg invariant PROPERTY EnospcRollbackSafe NODEADLOCK)
-foreach(seed 1 2 3)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_record_trace_${seed} CoreRecordTrace CoreRecordTrace.cfg pass
              WALK core_record_walk DATA CoreRecordTraceData SEED ${seed} STEPS 300)
 endforeach()
@@ -112,7 +112,7 @@ core_tlc(core_tlc_connection_no_roam CoreConnection witnesses/WConnectionNoRoam.
 core_tlc(core_tlc_connection_unordered CoreConnection witnesses/WConnectionUnordered.cfg invariant PROPERTY OrderedDelivery)
 core_tlc(core_tlc_connection_nonce_reuse CoreConnection witnesses/WConnectionNonceReuse.cfg invariant PROPERTY MonotonicNonce)
 core_tlc(core_tlc_connection_weak_key CoreConnection witnesses/WConnectionWeakKey.cfg invariant PROPERTY PostQuantumKey)
-foreach(seed 1 2 3)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_connection_trace_${seed} CoreConnectionTrace CoreConnectionTrace.cfg pass
              WALK core_link_walk DATA CoreConnectionTraceData SEED ${seed} STEPS 120)
 endforeach()
@@ -130,7 +130,7 @@ core_tlc(core_tlc_held_killreaped CoreHeld witnesses/WHeldKillReaped.cfg invaria
 core_tlc(core_tlc_held_stalepid CoreHeld witnesses/WHeldStalePid.cfg invariant PROPERTY NoStaleAdopt NODEADLOCK)
 core_tlc(core_tlc_held_lenddead CoreHeld witnesses/WHeldLendDead.cfg invariant PROPERTY DeadLentHasStatus NODEADLOCK)
 core_tlc(core_tlc_held_allowheldinstall CoreHeld witnesses/WHeldAllowHeldInstall.cfg invariant PROPERTY InstallNeverFromHeld NODEADLOCK)
-foreach(seed 1 2 3)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_held_trace_${seed} CoreHeldTrace CoreHeldTrace.cfg pass
              WALK core_held_walk DATA CoreHeldTraceData SEED ${seed} STEPS 300)
 endforeach()
@@ -146,7 +146,7 @@ core_tlc(core_tlc_interface_duphello CoreInterface witnesses/WInterfaceDupHello.
 core_tlc(core_tlc_interface_rescueleak CoreInterface witnesses/WInterfaceRescueLeak.cfg invariant PROPERTY RescueNeverDelivered)
 core_tlc(core_tlc_interface_badframe CoreInterface witnesses/WInterfaceBadFrame.cfg invariant PROPERTY FramesBounded)
 core_tlc(core_tlc_interface_badhandle CoreInterface witnesses/WInterfaceBadHandle.cfg invariant PROPERTY FramesBounded)
-foreach(seed 1 2 3)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_interface_trace_${seed} CoreInterfaceTrace CoreInterfaceTrace.cfg pass
              WALK core_interface_walk DATA CoreInterfaceTraceData SEED ${seed} STEPS 300)
 endforeach()
@@ -168,7 +168,7 @@ core_tlc(core_tlc_supervisor_nosigverify CoreSupervisor witnesses/WSupervisorNos
 core_tlc(core_tlc_supervisor_enospcfail CoreSupervisor witnesses/WSupervisorEnospcfail.cfg invariant PROPERTY EmergencyRollbackSucceeds)
 core_tlc(core_tlc_supervisor_clobberunreadable CoreSupervisor witnesses/WSupervisorClobberUnreadable.cfg invariant PROPERTY NoClobberUnreadable)
 core_tlc(core_tlc_supervisor_deadwarmrollback CoreSupervisor witnesses/WSupervisorDeadWarmRollback.cfg invariant PROPERTY ActiveLgAlive)
-foreach(seed 1 2 3)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_supervisor_trace_${seed} CoreSupervisorTrace CoreSupervisorTrace.cfg pass
              WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED ${seed} STEPS 250)
 endforeach()
@@ -193,7 +193,7 @@ core_tlc(core_tlc_window WindowPresenter WindowPresenter.cfg pass NODEADLOCK)
 core_tlc(core_tlc_window_blankswap WindowPresenter witnesses/WWindowBlankFrameOnSwap.cfg invariant PROPERTY NoBlankOnSwap NODEADLOCK)
 core_tlc(core_tlc_window_rescueleak WindowPresenter witnesses/WWindowRescueChordLeaked.cfg invariant PROPERTY RescueNeverLeaked NODEADLOCK)
 core_tlc(core_tlc_window_crashdrop WindowPresenter witnesses/WWindowCrashDropsSurface.cfg invariant PROPERTY SurfacePreservedOnCrash NODEADLOCK)
-foreach(seed 1 2 3)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_window_trace_${seed} WindowPresenterTrace WindowPresenterTrace.cfg pass NODEADLOCK
              WALK core_window_walk DATA WindowPresenterTraceData SEED ${seed} STEPS 250)
 endforeach()
@@ -207,7 +207,7 @@ core_tlc(core_tlc_rescue_scrolloverflow RescueView witnesses/WRescueScrollOverfl
 core_tlc(core_tlc_rescue_oscunbounded RescueView witnesses/WRescueOscUnbounded.cfg invariant PROPERTY OscBounded)
 core_tlc(core_tlc_rescue_cursoroob RescueView witnesses/WRescueCursorOob.cfg invariant PROPERTY CursorInBounds)
 core_tlc(core_tlc_rescue_stuckactive RescueView witnesses/WRescueStuckActive.cfg temporal PROPERTY CanRecover)
-foreach(seed 1 2 3)
+foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_rescue_trace_${seed} RescueViewTrace RescueViewTrace.cfg pass
              WALK core_rescue_walk DATA RescueViewTraceData SEED ${seed} STEPS 200)
 endforeach()
