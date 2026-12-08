@@ -55,6 +55,11 @@ function(app_sync_add_inputs_check program)
             find_program(app_sync_inputs_tool NAMES dumpbin HINTS "${linker_dir}" "${compiler_dir}")
             set(fmt coff-dumpbin)
         endif()
+        # A reconfigure (a kept build directory) finds app_sync_inputs_tool cached and skips the search above: the
+        # format follows the tool found, or dumpbin is run with llvm-readobj's flags and reports nothing.
+        if(app_sync_inputs_tool MATCHES "dumpbin(\\.exe)?$")
+            set(fmt coff-dumpbin)
+        endif()
         if(NOT app_sync_inputs_tool)
             message(FATAL_ERROR "build_unit_app_sync_inputs: neither llvm-readobj nor dumpbin beside ${CMAKE_CXX_COMPILER} or ${CMAKE_LINKER}")
         endif()

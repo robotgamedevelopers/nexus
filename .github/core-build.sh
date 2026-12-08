@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One core-everywhere build of nexus core (core.yml): core alone (core/CMakeLists.txt), in a fresh build directory,
-# for one target, with its compiler. Every build runs core's two build checks (build_unit_core_inputs and
+# One core-everywhere build of nexus core (core.yml): core alone (core/CMakeLists.txt), in the runner's kept build
+# directory (.github/v2-build-env.sh), for one target, with its compiler. Every build runs core's two build checks (build_unit_core_inputs and
 # build_unit_core_size, targets of ALL); a native one also builds the tests. The build must make core's library and
 # its probe, or the job fails: a job that compiles nothing is not a pass.
 #
@@ -46,10 +46,9 @@ case "$target" in
     ;;
 esac
 
-rm -rf "$dir"
 start=$(date +%s)
 cmake -S core -B "$dir" "${args[@]}"
-cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+cmake --build "$dir" --parallel "${JOBS:-$(sh .github/job-cores.sh)}"
 for made in libnexus_core_platform.a libnexus_core_boot.a libnexus_core_record.a libnexus_core_bearssl.a libnexus_core_monocypher.a libnexus_core_pqclean.a libnexus_core_crypto.a libnexus_core_link.a libnexus_core_held.a libnexus_core_schema.a libnexus_core_interface.a libnexus_core_supervisor.a libnexus_core_window.a libnexus_core_rescue_font.a libnexus_core_rescue.a core nexus-core nexus_core_probe; do
   if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
     echo "::error::core-build.sh $target: the build made no $made" >&2

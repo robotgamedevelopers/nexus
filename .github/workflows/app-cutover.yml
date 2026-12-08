@@ -53,7 +53,7 @@ jobs:
           export TMPDIR="$RUNNER_TEMP/cutover-tmp"
           cmake -S app/cutover -B "$NEXUS_BUILD" -G Ninja             -DCMAKE_BUILD_TYPE=Release             -DCMAKE_C_COMPILER="$BUILD_CC"             -DCMAKE_CXX_COMPILER="$BUILD_CXX"             -DCMAKE_C_COMPILER_LAUNCHER=ccache             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache             -DNEXUS_CUTOVER_TESTS=ON             -DNEXUS_STARLARK_CARGO_OFFLINE=ON
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   macos:
     name: app-cutover (macos)
@@ -78,4 +78,4 @@ jobs:
           export TMPDIR="$RUNNER_TEMP/cutover-tmp"
           cmake -S app/cutover -B "$NEXUS_BUILD" -G Ninja             -DCMAKE_BUILD_TYPE=Release             -DCMAKE_C_COMPILER_LAUNCHER=ccache             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache             -DNEXUS_CUTOVER_TESTS=ON             -DNEXUS_STARLARK_CARGO_OFFLINE=ON
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure

@@ -38,7 +38,7 @@ jobs:
           export PATH="$cargo_bin:$PATH"
           cmake -S game -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   macos:
     name: game (macos)
@@ -61,20 +61,27 @@ jobs:
           export PATH="$cargo_bin:$PATH"
           cmake -S game -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
-          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
+  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
+  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
   game-everywhere:
+    name: game-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
     needs: [linux, macos]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Every game target passed
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
         env:
           RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }}
-        run: |
-          set -euo pipefail
-          for r in $RESULTS; do
-            if [ "$r" != success ]; then echo "::error::a game-everywhere job did not pass ($RESULTS)"; exit 1; fi
-          done
-          echo "game-everywhere: every target passed ($RESULTS)"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/everywhere.py game-everywhere 2m

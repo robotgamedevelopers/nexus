@@ -53,8 +53,9 @@ if(NOT NEXUS_V1_LEGACY AND NOT CMAKE_SYSTEM_NAME STREQUAL "watchOS" AND
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
 
         add_test(NAME v2_full_stack_e2e_test COMMAND $<TARGET_FILE:v2_full_stack_e2e_test>)
+        # A 180 s end-to-end run: the nightly tier (per-commit CI runs -LE '^nightly$').
         set_tests_properties(v2_full_stack_e2e_test PROPERTIES
-            LABELS "e2e;functional"
+            LABELS "e2e;functional;nightly"
             TIMEOUT 180)
     endif()
 

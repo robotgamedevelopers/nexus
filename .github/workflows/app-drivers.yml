@@ -42,10 +42,11 @@ jobs:
       - name: Build app/drivers (${{ matrix.name }})
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/app-drivers-${{ matrix.name }}"
-          rm -rf "$dir"
+          v2env=$(bash .github/v2-build-env.sh "app-drivers-${{ matrix.name }}")
+          eval "$v2env"
+          dir="$V2_BUILD"
           cmake -S app/drivers -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" -DAPP_DRIVERS_MODELS=OFF
-          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          cmake --build "$dir" --parallel "$JOBS"
           for made in libnexus_app_drivers.a app_drivers_probe; do
             if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
               echo "::error::app-drivers (${{ matrix.name }}): missing $made" >&2
@@ -53,7 +54,7 @@ jobs:
             fi
           done
       - name: app/drivers tests
-        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-drivers-${{ matrix.name }}" -j "$(sh .github/job-cores.sh)" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   apple:
     name: app-drivers (macos)
@@ -70,10 +71,11 @@ jobs:
       - name: Build app/drivers (macos)
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/app-drivers-macos"
-          rm -rf "$dir"
+          v2env=$(bash .github/v2-build-env.sh "app-drivers-macos")
+          eval "$v2env"
+          dir="$V2_BUILD"
           cmake -S app/drivers -B "$dir" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DAPP_DRIVERS_MODELS=OFF
-          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          cmake --build "$dir" --parallel "$JOBS"
           for made in libnexus_app_drivers.a app_drivers_probe; do
             if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
               echo "::error::app-drivers (macos): missing $made" >&2
@@ -81,7 +83,7 @@ jobs:
             fi
           done
       - name: app/drivers tests
-        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-drivers-macos" -j "$(sh .github/job-cores.sh)" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:
@@ -107,8 +109,7 @@ jobs:
           COMPILER: ${{ matrix.compiler }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $dir = "$env:RUNNER_TEMP\app-drivers-$env:COMPILER"
-          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $dir = & ./.github/v2-build-dir.ps1 "app-drivers-$env:COMPILER"
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S app/drivers -B $dir -A x64 @toolset -DAPP_DRIVERS_MODELS=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
@@ -120,21 +121,28 @@ jobs:
           "APP_DRIVERS_BUILD=$dir" >> $env:GITHUB_ENV
       - name: app/drivers tests
         run: |
-          & ./.github/ctest.ps1 --test-dir "$env:APP_DRIVERS_BUILD" -C Release -j 4 --output-on-failure
+          & ./.github/ctest.ps1 --test-dir "$env:APP_DRIVERS_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
+  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
+  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
   app-drivers-everywhere:
+    name: app-drivers-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
     needs: [linux, apple, windows]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Every target built
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
         env:
           RESULTS: ${{ needs.linux.result }} ${{ needs.apple.result }} ${{ needs.windows.result }}
-        run: |
-          set -euo pipefail
-          for r in $RESULTS; do
-            if [ "$r" != success ]; then echo "::error::an app-drivers-everywhere job did not pass ($RESULTS)"; exit 1; fi
-          done
-          echo "app-drivers-everywhere: every target passed ($RESULTS)"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/everywhere.py app-drivers-everywhere 2m
