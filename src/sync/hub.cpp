@@ -1466,8 +1466,20 @@ std::string Hub::sendBus(SessionId from, const std::string& nonce, const std::st
         const bool numeric = parsed.ec == std::errc{} && parsed.ptr == suffix.data() + suffix.size();
         if (dash > 6 && (numeric || suffix == "*")) {
             to = to.substr(6, dash - 6);
+            // Never the sending session itself: a send to another tab of the same AI (or to all its tabs) reaches the
+            // others, and the sender has its receipt alone, never its own message back as an incoming turn (rough
+            // edge 13, 2026-12-08).
+            bool self = false;
             for (const auto& session : state_.sessions())
-                if (session->info.aiName == to && (suffix == "*" || session->id == id)) tabs.push_back(session->id);
+                if (session->info.aiName == to && (suffix == "*" || session->id == id)) {
+                    if (session->id == from) self = true;
+                    else tabs.push_back(session->id);
+                }
+            if (tabs.empty() && self) {
+                why = "That address is this session; nothing is sent to yourself. Name another tab (nexus_bus_status "
+                      "show sessions lists them), or give at, in or every to set a timed message for yourself.";
+                return {};
+            }
             if (tabs.empty() || !accounts_->aiNamed(to)) {
                 why = "No open tab matches that address. List open tabs with nexus_bus_status show sessions.";
                 return {};
