@@ -119,7 +119,8 @@ class Walk:
             if not self.in_turn:
                 out += [("restart", None)]
         out += [("free", k) for k in sorted(self.held)] * 2
-        out += [("disown", k) for k in sorted(self.held)]
+        if self.held:
+            out.append(("disown", min(self.held)))
         out += [("finish", None)] if self.in_turn else [("start", None)] * 2
         return out
 
