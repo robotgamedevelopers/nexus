@@ -40,6 +40,7 @@ possible in Starlark.
 | (b) security pqc/pq-software: nexus's key exchange and key sizes reviewed against CNSA 2.0 | ❌ |
 | (b) security pqc/pq-tls: every TLS connection nexus makes or serves negotiates X25519MLKEM768 | ❌ |
 | (c) A Unix user per AI: the first AI is the admin seat, nexus creates every other AI's user (A4) | ❌ |
+| (c) Admin or sandboxed is the user's choice per AI, at setup and later: admin runs as the person's login with their credentials, sandboxed as its own user in the wall behind the broker; defaults the installing AI admin, every other AI sandboxed (A4) | ❌ |
 | (c) The server launches each AI as its own user, through one privileged verb, held by core with no core change (A4) | ❌ |
 | (c) The wall blocks an AI's own ssh and shell: no ssh program, keys, agent socket or credential helpers inside it (A5) | ❌ |
 | (c) The MCP ssh tool logs in as the calling AI with its own key, and onward hops go as the same AI (A7) | ❌ |
