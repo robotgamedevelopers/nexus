@@ -711,7 +711,9 @@ class MuseAgents:
     counts while its status is "inProgress"; any other status, or its item/completed, ends it. A sub-agent's item
     also ends at its controlStatus: Muse 1.4.25 keeps the item inProgress once the child's result is ready
     (fixtures/muse-1.4.25-subagent-wait.json), so it counts only while accepted, starting, running or closing
-    (Muse 1.4.25's SubagentControlStatus). A child Muse marks recoveryPending runs nothing: its runtime ended with the
+    (Muse 1.4.25's SubagentControlStatus), and ends when a sub-agent tool call naming it is answered target_missing:
+    Muse no longer knows it, so it runs nothing, whatever its item said last (spawn_slots.disowned). A child Muse marks
+    recoveryPending runs nothing: its runtime ended with the
     host it ran on (recovery_available, runtime_restarted_without_live_child_handle, wake_policy do_not_wake), Muse
     resumes it only when told to, and the driver closes it (muse_recovered, models/MuseRoster.tla). An end
     Muse never reports leaves it counted until the turn ends, when the driver reaps the host and every agent with it
@@ -724,6 +726,7 @@ class MuseAgents:
 
     def __init__(self, *, model="", effort="", role_models=None):
         self.running = {}   # item id: its agentPath as Muse gave it ("main/hostname/1"), never its objective (a prompt)
+        self.ids = {}       # item id: the child's subagentId, where its item gave one
         self.models = {}    # item id: (model, effort) from the item, its role definition, or the parent session
         self.parent_model = model if isinstance(model, str) else ""
         self.parent_effort = effort if isinstance(effort, str) else ""
@@ -760,6 +763,12 @@ class MuseAgents:
     def update(self, method, params):
         """Takes one notification on the turn's session; returns the number of agents running."""
         item = params.get("item")
+        gone = spawn_slots.disowned(method, item)
+        if gone is not None:
+            for key in [k for k, child in self.ids.items() if child == gone]:
+                self.running.pop(key, None)
+                self.models.pop(key, None)
+                self.ids.pop(key, None)
         if method in self.METHODS and isinstance(item, dict) and item.get("kind") in self.KINDS:
             key = item.get("itemId")
             if isinstance(key, str):
@@ -770,9 +779,12 @@ class MuseAgents:
                     path = item.get("agentPath")
                     self.running[key] = path if isinstance(path, str) else self.running.get(key, "")
                     self.models[key] = self._resolve_run(item, self.models.get(key, ("", "")))
+                    if isinstance(item.get("subagentId"), str):
+                        self.ids[key] = item["subagentId"]
                 else:
                     self.running.pop(key, None)
                     self.models.pop(key, None)
+                    self.ids.pop(key, None)
         return len(self.running)
 
     def labels(self):

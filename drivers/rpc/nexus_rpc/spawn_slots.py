@@ -16,6 +16,7 @@ Nothing here does I/O; the caller writes what it returns.
 """
 
 import json
+import re
 
 # Muse's default agents.execution_capacity: the root's own slot and seven sub-agents.
 MUSE_SLOTS = 8
@@ -47,6 +48,51 @@ def _numbers(value, out):
 
 # How many holders a readout names; the rest are counted.
 SHOWN = 16
+
+# Muse's answer to a sub-agent tool call (subagent_status, subagent_wait, subagent_cancel and the rest) naming a child it
+# no longer knows: the child is no longer Muse's to run, so it holds nothing and runs nothing, whatever its item said
+# last (an AI's 27 children read accepted for 11 hours on 2026-12-08 while status, wait and cancel all said
+# target_missing).
+MISSING = "target_missing"
+
+
+def _says_missing(value, depth=0):
+    """Whether Muse's answer says target_missing: a whole value of its JSON (its status, code or reason), never a part
+    of one, so a child's summary that mentions the word is not read as one; or, for an answer that is no JSON (a
+    failure's reason), a word of its text."""
+    if isinstance(value, dict):
+        return depth < 4 and any(_says_missing(v, depth + 1) for v in value.values())
+    if isinstance(value, list):
+        return depth < 4 and any(_says_missing(v, depth + 1) for v in value)
+    if not isinstance(value, str):
+        return False
+    if value == MISSING:
+        return True
+    if depth == 0:
+        try:
+            return _says_missing(json.loads(value), 1)
+        except ValueError:
+            return re.search(r"(?<![A-Za-z0-9_])" + MISSING + r"(?![A-Za-z0-9_])", value) is not None
+    return False
+
+
+def disowned(method, item):
+    """The subagentId a completed sub-agent tool call (any subagent_* but subagent_spawn) named, when Muse answered it
+    target_missing; else None (backends.MuseAgents, SpawnSlots.update; models/SpawnSlots.tla Disown)."""
+    if (method != "item/completed" or not isinstance(item, dict) or item.get("kind") != "toolCall"
+            or not isinstance(item.get("tool"), str) or not item["tool"].startswith("subagent_")
+            or item["tool"] == "subagent_spawn"):
+        return None
+    try:
+        args = json.loads(item.get("args") or "{}")
+    except (TypeError, ValueError):
+        return None
+    child = args.get("subagent_id") if isinstance(args, dict) else None
+    if not isinstance(child, str) or not child:
+        return None
+    if _says_missing(item.get("visibleOutput")) or _says_missing(item.get("failureReason")):
+        return child
+    return None
 
 
 def running_readout(harness, labels, programs=0, limit=None):
@@ -102,6 +148,12 @@ class SpawnSlots:
             self.occupied = seen.get("occupied")
             self.refused, self.notice = True, False
             return "refused"
+        gone = disowned(method, item)
+        if gone is not None:
+            # Muse no longer knows the child: it leaves the holders. Whether Muse still counts it against the root's
+            # slots is Muse's; no free-slot line is owed for it (the readout's "Muse counted" line says what Muse saw).
+            self.holders.pop(gone, None)
+            return None
         child = item.get("subagentId")
         if item.get("kind") != "subagent" or not isinstance(child, str):
             return None

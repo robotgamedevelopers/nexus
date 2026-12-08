@@ -23,6 +23,17 @@ def refused(occupied=8, limit=8):
                                                         "status": "failed", "visibleOutput": json.dumps(output)}}
 
 
+def missing(sid, tool="subagent_status", output=None, failure=None):
+    """A sub-agent tool call naming sid, which Muse answers target_missing (it no longer knows the child)."""
+    item = {"kind": "toolCall", "itemId": f"{tool}-{sid}", "tool": tool, "status": "failed",
+            "args": json.dumps({"command_id": "c1", "subagent_id": sid})}
+    if output is not None:
+        item["visibleOutput"] = output
+    if failure is not None:
+        item["failureReason"] = failure
+    return "item/completed", {"sessionId": SID, "item": item}
+
+
 class Muse:
     """turn/steer answered by a fake Muse: taken in while `take`, refused as by an ended turn otherwise."""
 
@@ -72,6 +83,39 @@ class Slots(unittest.TestCase):
         self.assertFalse(slots.refused)
         self.assertEqual(slots.take_notice(), spawn_slots.FREE)
         self.assertIsNone(slots.take_notice())
+
+    def test_a_child_muse_answers_target_missing_for_holds_no_slot(self):
+        # An AI's 27 children read accepted in nexus_health for 11 hours (2026-12-08) while subagent_status, _wait and
+        # _cancel all answered target_missing: a child Muse no longer knows runs nothing and leaves the holders. No
+        # free-slot line is owed for it, since no slot is known to have freed (models/SpawnSlots.tla Disown).
+        slots = SpawnSlots()
+        for sid in ("a", "b", "c", "d"):
+            slots.update(*child(sid, "accepted"))
+        slots.update(*refused())
+        self.assertIsNone(slots.update(*missing("a", output=json.dumps({"status": "rejected",
+                                                                         "reason": "target_missing"}))))
+        self.assertIsNone(slots.update(*missing("b", "subagent_wait", output=json.dumps(
+            {"error": {"code": "target_missing", "message": "no such sub-agent"}}))))
+        self.assertIsNone(slots.update(*missing("c", "subagent_cancel", failure="target_missing: no sub-agent c")))
+        self.assertEqual(set(slots.holders), {"d"})
+        self.assertNotIn("main/a/1", slots.readout())
+        self.assertTrue(slots.refused)
+        self.assertIsNone(slots.take_notice())
+
+    def test_only_muses_own_target_missing_answer_disowns(self):
+        # A child's result that mentions the word, a spawn, a call naming no child and an answer that is no failure
+        # leave the holders as they are.
+        slots = SpawnSlots()
+        slots.update(*child("a", "running"))
+        summary = json.dumps({"status": "ready", "subagent_id": "a", "summary": "fixed target_missing in health"})
+        for method, params in (missing("a", "subagent_wait", output=summary),
+                               missing("a", "subagent_spawn", output='{"reason":"target_missing"}'),
+                               ("item/completed", {"sessionId": SID, "item": {
+                                   "kind": "toolCall", "tool": "subagent_status", "args": "{}",
+                                   "visibleOutput": '{"reason":"target_missing"}'}}),
+                               ("item/updated", missing("a", output='{"reason":"target_missing"}')[1])):
+            slots.update(method, params)
+        self.assertEqual(set(slots.holders), {"a"})
 
     def test_a_new_host_frees_every_slot_of_a_refused_ai(self):
         slots = SpawnSlots()
