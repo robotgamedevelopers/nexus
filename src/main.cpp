@@ -1571,7 +1571,7 @@ int nexusClientMain(int argc, char** argv) {
     bool printConfig = false;
     unsigned bench = 0;
     const char* server = nullptr;
-    const char* serverCommand = nullptr;
+    [[maybe_unused]] const char* serverCommand = nullptr;   // used only where the link is built (NEXUS_LINK)
     const char* state = nullptr;
     bool lost = false;
     bool hideShot = false;
@@ -1580,7 +1580,7 @@ int nexusClientMain(int argc, char** argv) {
     bool askShot = false;           // --ask-code: the screenshot shows the sign-in code's ask card (view.cpp askCard)
     bool sessionMenuShot = false;   // --session-menu: the screenshot shows the menu of the AI's sessions open
     bool archiveShot = false;       // --archive-ask: the screenshot shows Command-W's question
-    float helpScroll = 0;           // --help-scroll PX: scrolled that far down
+    [[maybe_unused]] float helpScroll = 0;  // --help-scroll PX: scrolled that far down (a screenshot; NEXUS_LINK)
     float shotWidth = 0, shotHeight = 0;    // --size WxH: the screenshot's size in points
     bool usage = false;
     const std::vector<std::string> launchArgs(argv + 1, argv + argc);   // a restart's new window takes them again

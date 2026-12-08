@@ -66,6 +66,10 @@ terminals_functional_create                 pr       NEXUS_SERVER_PARTS+UNIX  # 
 server_functional_discord_loopback          pr       NEXUS_SERVER_PARTS+UNIX  # nexus_discord offline loopback HTTP REST v10 flow and non-bot/redirect refusals
 server_functional_mail_call                 pr       NEXUS_SERVER_PARTS+UNIX  # nexus_mail: Mox IMAP/SMTP broker via nova-secrets seat nexus-server
 server_functional_bsky_call                 pr       NEXUS_SERVER_PARTS+UNIX  # nexus_bsky offline loopback PDS + nova-secrets exec across all 5 verbs
+install_canary_functional_differs           pr       NEXUS_SERVER_PARTS+UNIX  # install's canary: each build's Claude driver given its own build's helper, whichever program installs (0.7 s Studio Release, 2026-12-08)
+install_canary_functional_broken            pr       NEXUS_SERVER_PARTS+UNIX  # install's canary: a target whose helper cannot read Claude's settings rolled back naming the AI (0.4 s)
+install_canary_functional_refused           pr       NEXUS_SERVER_PARTS+UNIX  # install's canary: a target helper not its manifest's refused, never run, rolled back saying which (0.2 s)
+install_canary_functional_before_refused    pr       NEXUS_SERVER_PARTS+UNIX  # install's canary: a build before whose helper is refused named, its AIs "not checked before" (0.3 s)
 
 # Fast unit tests named here so they cannot drop out of the pull request tier.
 policy_unit_stale_bundle                    pr       NEXUS_POLICY_TOOL_TESTS            # the stale applied-bundle warning's comparison

@@ -78,7 +78,10 @@ struct Subject {
     std::vector<std::string> keepsOut;
     std::vector<std::string> reads;     // its old homes, read only (home.h oldHomesReadable): --read-dir when limited
     std::string accountEmail;       // a Claude account with a configured email: verified (Drivers::resolve)
-    bool admin = false;             // admin (isAdmin, server/driver_table.h), never limited: started with --no-sandbox
+    // Its account is a verified Claude login and the check's helper was refused (World::verifiedHelperRefused): why.
+    // Not ready for it (before), never checked without its verified login.
+    std::string helperRefused;
+    bool admin = false;            // admin (isAdmin, server/driver_table.h), never limited: started with --no-sandbox
 };
 
 // What the server knows to build each subject: the accounts and AIs it holds, the drivers file, which accounts are
@@ -97,6 +100,10 @@ struct World {
     std::string home;               // $HOME
     std::string verifiedHelper;     // as Drivers::Options: a verified Claude account's start takes them
     std::string authClaude;
+    // Why the helper of the build checked was refused (builds::helperOfBuild, helperOfPlacedBuild), with verifiedHelper
+    // empty: an AI on a verified Claude account is then not ready, saying so (Subject::helperRefused), and never
+    // checked without --verified-helper, which would ask its driver about another login than the one it runs on.
+    std::string verifiedHelperRefused;
     // Each account out of credits with a reset time ahead, Unix seconds (Drivers::outUntil, the credits book): an AI
     // on one is out of credits until then (before), never called signed out for it.
     std::map<std::string, std::uint64_t> outUntil;

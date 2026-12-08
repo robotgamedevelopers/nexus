@@ -57,7 +57,11 @@ icon or menu (the bundle is also `LSUIElement`) and never takes the focus. Every
 `nexus-claude-auth`, the sandbox's bwrap and socat) are found in the build's `bin/` (`helperDirOf`). The server runs only
 its own build's `nexus-claude-auth`: the program carries the helper's SHA-256 from its build, and a helper with other
 bytes (one copied from another build) is refused and never run, said in the server's log (`builds::helperOfBuild`,
-`builds_unit_helper`); an older helper renews a login beside the server's renewer.
+`builds_unit_helper`); an older helper renews a login beside the server's renewer. That compiled digest is held only to
+the program's own folder. A placed build's helper checked by another program (install's canary) is held to that
+build's own manifest instead ("The canary", "Each build's own helper"), so no step compares one build's helper with
+another build's digest. A refusal names the helper, its digest and whose digest it was held to, and a verified Claude
+AI is not ready while its helper is refused, never checked without its verified login.
 
 What runs as part of nexus on macOS, then, is Nexus.app and plain child processes it starts; no other application,
 bundle or separately signed program:
@@ -771,8 +775,29 @@ object and patterns Go's regexp compiles. The rpc drivers run from the server's 
 which no build holds: the canary's fresh process runs what is installed there now, which is what every new session
 runs. The same check runs on the build before at inspect, from the same process, so an AI not ready for a reason of
 this machine (not signed in, a session whose privacy differs) is not counted against the target: only an AI ready
-before and not after is. With no server before there is nothing to compare, and install says so. A canary that
+before and not after is. With no server before there is nothing to compare, and install says so; with no AI ready
+before (or none configured) nothing is compared either, and install says so in one line with each AI's why, its
+summary saying 0 AIs compared, its exit unchanged (`install::nothingComparedLine`). A canary that
 cannot check the target at all (the AIs do not read) is not kept either.
+
+**Each build's own helper.** A Claude AI on a verified account (an email configured) is checked as a session starts
+it: its driver gets `--account-email`, `--auth-claude` and `--verified-helper`, and its check reads Claude's OAuth
+settings through that helper (`checkRenewal` in drivers/claude/src/check.ts). The canary gives each build's drivers
+that build's own helper, `<dir>/builds/<hash>/bin/nexus-claude-auth`, held to the digest that build's own manifest
+lists for it (`builds::helperOfPlacedBuild`, `server/ai_check.h` `canaryOfBuild`), so the build before is checked with
+its helper and the target with its, whichever program runs the install: the target's own from its stage, or the
+build before's. Until 2026-12-08 every helper was held to the digest compiled into the program running the install,
+another build's whenever the two builds' helpers differed: the studio's install of de69eac1 (run by its own program)
+refused cc17167e's helper and checked that build's Claude AIs without their verified login, and an install run by
+the build before's program would have done the same to the target's, so a target with a broken helper was kept. A
+helper that is not the one its manifest lists is refused and never run, and each verified Claude AI is then not
+ready, the reason naming the helper, its digest and the build whose manifest it was held to: on the target, the
+install rolls back naming the AI (`install_canary_functional` `differs`, `broken`, `refused`). A signed-out AI says
+`helper` too, not `account`: signing in runs the same helper. On the build before, such an AI counts as not ready
+before, so the target is not held to it; install says so in one line per cause, `canary: stella not checked before on
+<build>: <why>`, never dropping it silently (`before_refused`, `install::uncheckedLines`). The verified
+arguments are left out only when no helper was asked for (a check given no program) or no Claude CLI is found to
+name; the driver's check then says the account has no login it can use.
 
 The model's `Canary` step (`models/Install.tla`) holds `BrokenNeverKept`: a target whose drivers stop an AI that was
 ready is never installed, unless `--force`. Its reversed witnesses are the canary left out (`no-canary`, the code
