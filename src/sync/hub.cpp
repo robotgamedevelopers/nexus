@@ -2352,6 +2352,10 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             } else {
                 for (const auto& notice : plan.notices)
                     notices.emplace_back(answer(notice), std::string());
+                // The usage card shows only a known percentage (AGENTS.md "The usage card", locked): with none, nothing
+                // is drawn and the log says so; how its lookup ended is the lookup's own line.
+                if (usageCommand && plan.delivery == policy::Delivery::None && plan.notices.empty())
+                    logQuiet(action.session, session.info.aiName, "/usage: no usage percentage known, nothing shown");
             }
             if (plan.text)
                 text = &*plan.text;
@@ -3631,8 +3635,8 @@ std::string Hub::usageState(SessionId id, const StoredSession& session, policy::
                     return w.first.first != 0 &&
                         (row->provider != "claude" || !w.first.second.empty() || w.first.first == 10080);
                 });
-            // What /usage says of the lookup when it has no reading to show (never a bare "Unavailable" for an
-            // account that has one: Glenn, 2026-12-05). Grok and Muse have none.
+            // How the account's last lookup ended, handed to the policy as state; the shipped usage card shows none of
+            // it (AGENTS.md "The usage card", locked 2026-12-08): the server log has it. Grok and Muse have none.
             if (row->provider == "claude" || row->provider == "codex" || row->provider == "antigravity") {
                 policy::UsageLookupState lookup;
                 lookup.limitSeconds = kUsageLookupSeconds;
@@ -3709,9 +3713,15 @@ bool Hub::answerPendingUsage(const std::string* account) {
         bool planned = policy::messagePlan(application_, path, false, "send", state, plan, refused);
         if (planned && !path.empty() && (plan.delivery != policy::Delivery::None || plan.notices.empty()))
             planned = policy::messagePlan(application_, {}, false, "send", state, plan, refused);
+        // The usage card shows only a known percentage (AGENTS.md "The usage card", locked): an answer with none, or a
+        // policy that failed, draws nothing and is the log's alone.
+        if (!planned || plan.notices.empty()) {
+            logQuiet(p.session, session->info.aiName, !planned ? "/usage was not answered: " + refused :
+                                                                 "/usage: no usage percentage known, nothing shown");
+            continue;
+        }
         std::vector<SessionChange> notices;
-        if (!planned) notices.push_back({answer("Usage unavailable: " + refused), {}});
-        else for (const auto& notice : plan.notices) notices.emplace_back(answer(notice), std::string());
+        for (const auto& notice : plan.notices) notices.emplace_back(answer(notice), std::string());
         std::string why;
         if (!commitNoticeOrdered(p.session, *session, notices, {}, 0, &why)) {
             std::fprintf(stderr, "nexus-server: /usage in session %llu was not answered: %s\n",

@@ -28,6 +28,14 @@ ais_functional_steer_into_turn              pr       NEXUS_SERVER_PARTS  # a pro
 ais_functional_steer_place                  pr       NEXUS_SERVER_PARTS  # a steered message stands below the reply so far, stored and drawn
 ais_functional_isolation                    pr       NEXUS_SERVER_PARTS  # two AIs, three sessions on one account: each item in its own session, once
 ais_functional_out_of_credits               pr       NEXUS_SERVER_PARTS  # a usage limit with no account to take the work: out, once, nothing said; back when answered
+ais_functional_usage_card_claude            pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: Weekly and Fable
+ais_functional_usage_card_claude_no_fable   pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: Weekly alone
+ais_functional_usage_card_codex             pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: one line
+ais_functional_usage_card_antigravity       pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: one line
+ais_functional_usage_card_grok              pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: one line
+ais_functional_usage_card_muse              pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: one line
+ais_functional_usage_card_unknown           pr       NEXUS_SERVER_PARTS  # the locked usage card (AGENTS.md "The usage card"), end to end: nothing drawn, logged
+window_functional_usage_card_locked         pr       NEXUS_WINDOW        # the locked usage card draws exactly its lines, aligned left, still
 ais_functional_fable_auto_opus              pr       NEXUS_SERVER_PARTS  # out of Fable on Claude: the server switches to Opus and the work goes on; the account is not out
 claude_auth_verified                        pr       NEXUS_SERVER_PARTS  # the verified Claude login: enroll, access, and usage never renewing it
 claude_auth_renewal                         pr       NEXUS_SERVER_PARTS  # the server's renewer: journal, save before use, a lost reply never resent, a cut at every step, no token leaked

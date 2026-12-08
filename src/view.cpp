@@ -4684,12 +4684,18 @@ struct Builder {
             constexpr std::string_view rateFooter = "Using API Rate";
             constexpr std::string_view oldFooter = "Credits available";
             bool hasZeroLeft = false;
+            // The locked card (AGENTS.md "The usage card"; owner, 2026-12-08: "never change this again."): a server's
+            // rows read "Usage x% used", or Claude's "Weekly x% used" and "Fable y% used", and the card is those rows
+            // alone, with no title above them. A server from before the lock sends "% left" rows under the title.
+            bool locked = false;
             while (!remaining.empty()) {
                 const auto newline = remaining.find('\n');
                 const auto line = remaining.substr(0, newline);
-                const bool isQuota = line.ends_with("% left") || line.ends_with(" unavailable");
+                const bool used = line.ends_with("% used");
+                const bool isQuota = used || line.ends_with("% left") || line.ends_with(" unavailable");
+                locked = locked || used;
                 if (footers.empty() && isQuota) {
-                    const auto suffix = line.ends_with("% left") ? line.size() - 6 : line.size();
+                    const auto suffix = line.ends_with("% left") || used ? line.size() - 6 : line.size();
                     const auto gap = line.substr(0, suffix).rfind(' ');
                     if (gap != line.npos) {
                         rows.emplace_back(line.substr(0, gap), line.substr(gap + 1));
@@ -4712,7 +4718,7 @@ struct Builder {
                 remaining.remove_prefix(newline + 1);
             }
             if (!rows.empty()) {
-                select(plainLabel(label(parent, "Usage", textStyle(PrKitTextRole_Strong, tone))));
+                if (!locked) select(plainLabel(label(parent, "Usage", textStyle(PrKitTextRole_Strong, tone))));
                 const auto grid = prKitBox(kit, parent, {}, {.direction = PrKitDirection_Row,
                     .gap = look.transcriptStyle.captionPaddingX * k()});
                 const auto names = prKitBox(kit, grid, {}, {.align = PrKitAlign_Start});
