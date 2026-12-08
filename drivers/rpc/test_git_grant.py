@@ -827,13 +827,12 @@ class SshCopyPlaces(unittest.TestCase):
         Path(argv[-1]).write_text("never")
         with self.assertRaises(ValueError):
             finish()
-        # A file where a folder would go.
+        # A file where a folder would go: refused before the copy runs.
         (self.home / "plain").write_text("")
-        argv, finish = fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "plain/x/y.txt", "remote": "/r"},
-                                      self.home, self.cwd, tmp=(self.tmp,))
         with self.assertRaises(ValueError) as caught:
-            finish()
-        self.assertIn("could not be made", str(caught.exception))
+            fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "plain/x/y.txt", "remote": "/r"},
+                           self.home, self.cwd, tmp=(self.tmp,))
+        self.assertIn("cannot be made", str(caught.exception))
         self.assertEqual(list(self.other.iterdir()), [])
 
     def test_copy_to_sends_the_files_mode(self):

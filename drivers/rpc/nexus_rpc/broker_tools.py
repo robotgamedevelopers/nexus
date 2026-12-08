@@ -615,7 +615,7 @@ def target_folder(home, path, remote, tmp=(), make=False):
             raise outside(roots)
     except OSError:
         os.close(folder)
-        raise ValueError(f"The folder {folder_path} could not be made: name a folder in {where(roots)}.") from None
+        raise ValueError(f"The folder {folder_path} cannot be made: name a folder in {where(roots)}.") from None
     except ValueError:
         os.close(folder)
         raise
@@ -640,7 +640,8 @@ def _deepest_folder(folder_path, roots):
             path = path.parent
         except OSError:
             break
-    raise ValueError(f"The folder {folder_path} cannot be reached: name a folder in {where(roots)}.")
+    raise ValueError(f"The folder {folder_path} cannot be made: something on its way is not a folder; name a folder in "
+                     f"{where(roots)}.")
 
 
 def check_target(home, path, remote, tmp=()):
