@@ -574,6 +574,9 @@ public:
     NoteDelivery deliverNote(const std::string& recipient, const std::string& id, const std::string& author,
                              const std::string& display, const std::string& prompt, std::string* why,
                              SessionId set = 0);
+    // Whether the store holds a delivery receipt naming wake delivery id `id` in `session`: its own, or a batch's of
+    // overdue wakes (sync::batchId; a batch's `id` given to deliverNote names its wakes joined by '+').
+    bool noteReceipted(SessionId session, const std::string& id) const;
     // The session a wake to `to` set in session `set` goes to: `set` while it is open and `to`'s (a wake an AI set for
     // itself, with several of its sessions open); else noteSession(to).
     SessionId wakeSession(const std::string& to, SessionId set) const;

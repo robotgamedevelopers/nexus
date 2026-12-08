@@ -1605,10 +1605,18 @@ Hub::NoteDelivery Hub::deliverNote(const std::string& recipient, const std::stri
         if (why) *why = recipient + " is no longer an AI of this nexus.";
         return NoteDelivery::Gone;
     }
-    const SessionId session = wakeSession(recipient, author == recipient ? set : 0);
+    // A batch of overdue wakes from several authors goes as nexus's (Drivers::serveWakes), to the session it was made
+    // for; nexus's own notes have none.
+    const SessionId session = wakeSession(recipient, author == recipient || author == kNexusAuthor ? set : 0);
     bool busy = false, delivered = false;
     if (session != 0) {
-        delivered = store_.applied(mailKey(session, id)) != 0;
+        // Every wake it gives has its receipt already: its own, or a batch's that names it (sync::batchId).
+        delivered = true;
+        for (std::size_t at = 0; at <= id.size() && delivered;) {
+            const auto end = std::min(id.find('+', at), id.size());
+            delivered = noteReceipted(session, id.substr(at, end - at));
+            at = end + 1;
+        }
         const auto* stored = store_.find(session);
         readHeld();
         busy = !stored || stored->driver.openTurn != 0 || !holdReason(session).empty();
@@ -1620,6 +1628,15 @@ Hub::NoteDelivery Hub::deliverNote(const std::string& recipient, const std::stri
     }
     return deliverBus(recipient, id, author, display, prompt, why, session, true) ? NoteDelivery::Delivered
                                                                                  : NoteDelivery::Refused;
+}
+
+bool Hub::noteReceipted(SessionId session, const std::string& id) const {
+    if (store_.applied(mailKey(session, id)) != 0) return true;
+    const std::string head = mailKey(session, "nw-");
+    for (const auto& [key, count] : store_.appliedFrom(head))
+        if (count != 0 && key.find('+', head.size()) != key.npos && receiptNames(key.substr(head.size() - 3), id))
+            return true;
+    return false;
 }
 
 std::string Hub::heldKey(SessionId session, const std::string& id) {

@@ -337,6 +337,32 @@ void refusals() {
 }
 
 // Timers (docs/notes.md, "Timers"; models/RepeatWakes.tla): a wake with `every` and a key repeats on its cadence.
+// Which wakes are overdue, and a batch's one receipt naming each of its wakes (sync::overdue, batchId, receiptNames).
+void overdueParts() {
+    sync::Wake a{"nw-e-1", "ada", "ada", kT0, kT0 + kMin, "One", "first"};
+    sync::Wake b{"nw-e-2", "bo", "ada", kT0, kT0 + 2 * kMin, "Two", "second"};
+    sync::Wake t{"nw-e-3", "ada", "ada", kT0, kT0 + kMin, "Timer", "t", "k", 0, 30 * kMin, kT0 + kMin};
+    CHECK(!sync::overdue(a, kT0));                                   // not due
+    CHECK(!sync::overdue(a, kT0 + kMin + sync::kOverdueMs - 1));     // due, not a minute late: live
+    CHECK(sync::overdue(a, kT0 + kMin + sync::kOverdueMs));
+    CHECK(!sync::overdue(t, kT0 + 100 * kMin));                      // a timer's missed times are one delivery already
+    const std::string id = sync::batchId({a, b, t});
+    CHECK(id == "nw-e-1+nw-e-2+nw-e-3@" + std::to_string(kT0 + kMin));
+    CHECK(sync::receiptNames(id, "nw-e-1") && sync::receiptNames(id, "nw-e-2") &&
+          sync::receiptNames(id, sync::deliveryId(t)));
+    CHECK(!sync::receiptNames(id, "nw-e-") && !sync::receiptNames(id, "nw-e-3") && !sync::receiptNames(id, ""));
+    CHECK(sync::receiptNames("nw-e-1", "nw-e-1") && !sync::receiptNames("nw-e-11", "nw-e-1"));
+    const std::string prompt = sync::overduePrompt({a, b}, kT0 + 3 * 24 * 60 * kMin);
+    CHECK(has(prompt, "2 timed messages came due while you were away"));
+    CHECK(has(prompt, "[1 of 2] OVERDUE: due " + sync::utcTime(kT0 + kMin) + " (2d23h59m ago)\nNote from ada"));
+    CHECK(has(prompt, "[2 of 2] OVERDUE: due " + sync::utcTime(kT0 + 2 * kMin) + " (2d23h58m ago)\nNote from bo"));
+    // The authors' words only inside their envelopes (BUS-1): the subject is in the envelope, never in nexus's line.
+    CHECK(!has(prompt, "ago), subject"));
+    const std::string shown = sync::overdueDisplay({a, b}, kT0 + 3 * 24 * 60 * kMin);
+    CHECK(has(shown, "[2 of 2] OVERDUE: due " + sync::utcTime(kT0 + 2 * kMin) + " (2d23h58m ago), from bo (id nw-e-2)"
+                     "\n\nTwo\n\nsecond"));
+}
+
 void timers() {
     std::string why;
     CHECK(sync::durationText(30 * kMin) == "30m" && sync::durationText(24 * 60 * kMin) == "1d");
@@ -1950,8 +1976,8 @@ void overdueWakesComeTogether() {
         const std::string in = g.toDriver("ada");
         CHECK(count(in, "\"kind\":\"send\"") == 1);
         CHECK(has(in, "4 timed messages came due while you were away"));
-        CHECK(count(in, "OVERDUE") == 4);
-        CHECK(has(in, "[1 of 4] OVERDUE: due " + sync::utcTime(kT0 + 60 * kMin) + " (3d ago" ));
+        CHECK(count(in, "] OVERDUE: due ") == 4);
+        CHECK(has(in, "[1 of 4] OVERDUE: due " + sync::utcTime(kT0 + 60 * kMin) + " (2d23h ago)"));
         CHECK(has(in, "[2 of 4] OVERDUE: due " + sync::utcTime(kT0 + 90 * kMin)));
         CHECK(has(in, "[4 of 4] OVERDUE: due " + sync::utcTime(kT0 + 180 * kMin)));
         for (const char* part : {"First check", "Second check", "Third check", "From bo", "look at the build",
@@ -2511,6 +2537,7 @@ int main() {
     wakes();
     wakeKeys();
     timers();
+    overdueParts();
     storedTimers();
     board();
     boardListing();

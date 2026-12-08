@@ -1,7 +1,8 @@
 -------------------------------- MODULE Notes --------------------------------
 (***************************************************************************)
 (* Wakes and the board's take (src/sync/notes.h postWake, cancelWake,      *)
-(* wakeStep, removeWake, takeNote; Hub::deliverNote; Drivers::serveWakes;  *)
+(* wakeStep, removeWake, batchId, takeNote; Hub::deliverNote;              *)
+(* Drivers::serveWakes, which gives overdue wakes to one AI as one turn;   *)
 (* server/note_store.h; docs/notes.md).                                    *)
 (*                                                                         *)
 (* A wake is posted for an AI (itself or another) and kept in the server's *)
@@ -93,6 +94,21 @@ Deliver(w) ==
              /\ turn' = [turn EXCEPT ![r] = TRUE]
     /\ UNCHANGED <<up, to, file, cancelled, taken, checked, wins>>
 
+\* Overdue wakes (sync::overdue): two or more to one AI that came due while it was away go as one turn, all of them
+\* and their one receipt (sync::batchId, naming each) in one store step (Drivers::serveWakes; Glenn, 2026-12-07: never
+\* one turn each, days late). None already delivered is among them (each such goes by Deliver's Done), and never into
+\* an open turn.
+DeliverOverdue(S, a) ==
+    /\ up /\ S \subseteq pending /\ Cardinality(S) >= 2
+    /\ \A w \in S : to[w] = a /\ (w \notin receipts \/ Bug = "fires_twice")
+    /\ ~turn[a] \/ Bug = "mid_turn"
+    /\ pending' = pending \ S
+    /\ receipts' = receipts \cup S
+    /\ fired' = [w \in Wakes |-> IF w \in S THEN fired[w] + 1 ELSE fired[w]]
+    /\ mid' = (mid \/ turn[a])
+    /\ turn' = [turn EXCEPT ![a] = TRUE]
+    /\ UNCHANGED <<up, to, file, cancelled, taken, checked, wins>>
+
 \* The notes are written as they are now (after a delivery).
 Save ==
     /\ up /\ file # pending
@@ -128,6 +144,7 @@ Mark(a) ==
 Next ==
     \/ \E w \in Wakes, a \in AIs : Post(w, a)
     \/ \E w \in Wakes : Cancel(w) \/ Deliver(w)
+    \/ \E a \in AIs, S \in SUBSET Wakes : DeliverOverdue(S, a)
     \/ \E a \in AIs : Turn(a) \/ Take(a) \/ Check(a) \/ Mark(a)
     \/ Save \/ Crash \/ Restart
 

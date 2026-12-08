@@ -5,7 +5,7 @@
 // one other nexus AI. nexus holds it and delivers it once, as a turn, at its time or after, never into an open turn:
 // "Note from <author>, set for <time> (posted <time>; id nw-N)", its text in a bus envelope. Until then the sender sees
 // it in `scheduled` and may `cancel` it, and a wake an AI set for itself shows it as waiting (its pip glows, and `who`
-// says "waiting until <time>").
+// says "waiting until <time>"). Two or more that came due while their AI was away are one turn (overdue, below).
 //
 // A timer is a wake that repeats: nexus_bus_send with `every` (a duration, 5m to 30d) and a `key`, first due at `at` or
 // `in` if given, else one `every` from now. After each delivery its next time is the first of its cadence (its first
@@ -137,6 +137,22 @@ WakeStep wakeStep(bool recipientBusy, bool delivered);
 // and the due time of this delivery ("nw-...@<ms>"), so that each of its deliveries is once (FiresOnce) and the receipt
 // of one never reads as the next's (models/RepeatWakes.tla DoneOnlyIfDelivered).
 std::string deliveryId(const Wake& w);
+// Overdue (Glenn, 2026-12-07): one-shot wakes that came due while their AI was away (its driver down, the server
+// stopped, signed out, out of credits, off duty) are delivered together, in one turn, never one turn each, days late.
+// A wake delivered once is overdue when its due time is at least kOverdueMs before now; a timer never is (its missed
+// times are one delivery already). Two or more overdue for one session go as one batch (Drivers::serveWakes): its
+// prompt says how many, then each, earliest first, marked OVERDUE with its due time and how late, in its own envelope.
+// One alone, or one due while its AI is live, comes as it always has.
+inline constexpr std::uint64_t kOverdueMs = 60'000;
+inline constexpr std::size_t kMaxOverdueBatch = 32;    // the most wakes one batch gives; the rest go in the next turn
+bool overdue(const Wake& w, std::uint64_t now);
+// A batch's receipt id: its wakes' delivery ids joined by '+' ("nw-a+nw-b"), so one store step receipts every one of
+// them (models/Notes.tla DeliverOverdue, FiresOnce). Whether `receipt` (such an id, or one wake's own) names `id`.
+std::string batchId(const std::vector<Wake>& ws);
+bool receiptNames(const std::string& receipt, const std::string& id);
+// The prompt and the transcript's text of a batch of overdue wakes, earliest first.
+std::string overduePrompt(const std::vector<Wake>& ws, std::uint64_t now);
+std::string overdueDisplay(const std::vector<Wake>& ws, std::uint64_t now);
 // Remove a wake (delivered, or its recipient gone): false when it was not pending.
 bool removeWake(Notes& notes, const std::string& id);
 // The author of the notes nexus itself sets (dropWakeGone): never an AI's name, so cancel by its recipient alone.
