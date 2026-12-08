@@ -282,11 +282,36 @@ void testState() {
     CHECK(!noteHandoverBegin(fs, "/supervise").is_ok());
     CHECK(!noteHandoverTarget(fs, "/supervise", kB3).is_ok());
     CHECK(!noteHandoverStart(fs, "/supervise").is_ok());
+    CHECK(!noteExplicitStart(fs, "/supervise").is_ok());
     store::Bytes left;
     CHECK(fs.read_all(std::string("/supervise/") + kStateFile, left).is_ok());
     CHECK(std::string(left.begin(), left.end()) == damaged);
     SuperviseState refused;
     CHECK(!loadEffectiveState(fs, "/supervise", &refused).is_ok());
+
+    // `supervise --start` handed to the launch agent (noteExplicitStart): `nexus-server stop` wrote the marker and
+    // `stopped 1` in the state, and a halt `halted 1` with its crashes. The agent's supervisor runs without --start and
+    // reads the state, so both are cleared there, not only the marker, or it prints "stopped" and starts nothing.
+    store::MemFs sfs;
+    CHECK(noteExplicitStart(sfs, "/supervise").is_ok());   // no /supervise: nothing to clear
+    CHECK(sfs.private_dir("/supervise").is_ok());
+    SuperviseState stoppedHalted;
+    stoppedHalted.build = kB1;
+    stoppedHalted.crashes = 4;
+    stoppedHalted.halted = true;
+    stoppedHalted.stopped = true;
+    stoppedHalted.shunned = {kB3};
+    CHECK(writeStateFile(sfs, "/supervise", stoppedHalted).is_ok());
+    CHECK(writeStoppedMarker(sfs, "/supervise").is_ok());
+    CHECK(noteExplicitStart(sfs, "/supervise").is_ok());
+    CHECK(!hasStoppedMarker(sfs, "/supervise"));
+    SuperviseState started;
+    CHECK(loadEffectiveState(sfs, "/supervise", &started).is_ok());
+    CHECK(!started.stopped);
+    CHECK(!started.halted);
+    CHECK(started.crashes == 0);
+    CHECK(started.build == kB1);
+    CHECK(started.shunned == std::set<std::string>{kB3});
 }
 
 void testUnits() {
