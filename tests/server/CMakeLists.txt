@@ -595,6 +595,8 @@ tlc_test(tlc_ended_work_witness_one_step WEndedWorkOneStep WEndedWorkOneStep.cfg
          PROPERTY ClearedWasReceived)
 tlc_test(tlc_ended_work_witness_later_in_memory WEndedWorkLaterInMemory WEndedWorkLaterInMemory.cfg invariant
          PROPERTY UpdatesKept)
+tlc_test(tlc_ended_work_witness_release_unsaid WEndedWorkReleaseUnsaid WEndedWorkReleaseUnsaid.cfg invariant
+         PROPERTY ClearedWasReceived)
 tlc_test(tlc_resume_interrupted_witness_turn_only WResumeTurnOnly WResumeTurnOnly.cfg invariant PROPERTY Debt)
 tlc_test(tlc_resume_interrupted_witness_keeps_mark WResumeKeepsMark WResumeKeepsMark.cfg invariant PROPERTY Debt)
 tlc_test(tlc_resume_interrupted_witness_driver_exit WResumeOnDriverExit WResumeOnDriverExit.cfg invariant

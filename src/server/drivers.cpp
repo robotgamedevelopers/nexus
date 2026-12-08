@@ -2446,6 +2446,30 @@ void Drivers::flushInput(Process& p, Millis now) {
 }
 
 // Up to `limit` bytes of the driver's output, as messages to its supervisor.
+std::string Drivers::releaseEndedWork(sync::SessionId id, Output& out, const std::string& number,
+                                      std::string& why) {
+    std::uint64_t notice = 0;
+    const bool valid = !number.empty() && number.size() <= 19 && number[0] != '0' &&
+        number.find_first_not_of("0123456789") == std::string::npos;
+    if (valid) notice = std::stoull(number);
+    const std::string ai = aiOf(id);
+    std::string answer;
+    for (auto& [sid, slot] : slots_) {
+        if (notice == 0 || aiOf(sid) != ai) continue;
+        std::vector<std::string> carried;
+        Output o = slot.sup.releaseEndedWork(notice, carried);
+        if (sid == id) append(out, std::move(o));
+        else if (!carried.empty()) releasedElsewhere_.emplace_back(sid, std::move(o));
+        if (carried.empty()) continue;
+        answer += std::string(answer.empty() ? "" : "\n") + "Released ended-work-" + number + ", conversation " +
+                  std::to_string(sid) + ". What it said, now off your ledger:";
+        for (const auto& line : carried) answer += "\n- " + line;
+    }
+    if (answer.empty())
+        why = "No notice ended-work-" + number + " of yours waits. nexus_own list shows what does.";
+    return answer;
+}
+
 void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std::size_t limit, bool* changed) {
     Process& p = *t.proc;
     std::vector<driver::DriverReader::Item> items;
@@ -2533,7 +2557,15 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
             // The AI's nexus_own or nexus_duty, from a live turn, as a bus-send is taken (docs/coming-back.md).
             std::string why;
             std::string answer;
+            static constexpr std::string_view kEndedWork = "ended-work-";
             if (p.nativeBus && hub_ && t.sup.takesBusSend(ask->turn) && ask->nonce.size() == 32 &&
+                    ask->nonce.find_first_not_of("0123456789abcdef") == std::string::npos && ask->action == "release" &&
+                    ask->id.starts_with(kEndedWork)) {
+                // A notice of ended work, by the id nexus_own list printed (rough edge 25, 2026-12-08): released through
+                // the supervisor that keeps it, its lines in the answer (models/EndedWork.tla Release).
+                answer = releaseEndedWork(id, out, ask->id.substr(kEndedWork.size()), why);
+                if (!answer.empty()) showWaiting(aiOf(id), changed);
+            } else if (p.nativeBus && hub_ && t.sup.takesBusSend(ask->turn) && ask->nonce.size() == 32 &&
                     ask->nonce.find_first_not_of("0123456789abcdef") == std::string::npos) {
                 answer = hub_->ledgerAsk(id, sync::Hub::LedgerAsk{ask->action, ask->id, ask->what, ask->until,
                                                                   ask->howToStop, ask->state, ask->note}, why);
@@ -3000,6 +3032,8 @@ bool Drivers::serve(Millis now, bool* changed) {
             *changed = true;    // text that only grew changes nothing durable: it shows as the open entry
         }
     }
+    for (auto& [sid, o] : std::exchange(releasedElsewhere_, {}))
+        if (slots_.contains(sid) && !run(sid, std::move(o), now, false, changed)) return false;
     for (const std::string& account : answeredAccounts) {
         if (!accountCreditsAvailable(account, now, changed)) return false;
     }

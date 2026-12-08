@@ -2505,6 +2505,20 @@ Output Supervisor::endedWorkSeen(std::vector<std::pair<std::string, std::string>
     return finish();
 }
 
+Output Supervisor::releaseEndedWork(std::uint64_t notice, std::vector<std::string>& carried) {
+    if (notice == 0 || state_.endedWorkId != notice || state_.endedWork.empty()) return finish();
+    for (const auto& line : state_.endedWork) carried.push_back(line);
+    state_.endedWork.clear();
+    state_.endedWorkId = 0;
+    state_.endedWorkTurn = 0;   // a confirmation of the turn that carried it, if one comes, finds nothing to clear
+    state_.endedWorkRepeat = 0;
+    out_.durable = true;
+    std::vector<std::string> later;
+    sync::supersedeEndedWork(later, std::exchange(state_.endedWorkLater, {}), true);
+    noteEndedWork(std::move(later));
+    return finish();
+}
+
 std::string Supervisor::endedWorkBlock(const std::vector<std::string>& lines, std::uint64_t id, std::uint8_t repeat) {
     if (lines.empty()) return {};
     std::string text = "[nexus: notice ended-work-" + std::to_string(id) + ", what became of your previous driver's "

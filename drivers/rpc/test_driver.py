@@ -2506,12 +2506,17 @@ class LedgerCalls(unittest.TestCase):
         self.assertEqual(ledger_args(OWN, {"action": "declare", "what": "bench", "until": "+2h", "how_to_stop": "pkill b"}),
                          {"action": "declare", "what": "bench", "until": "+2h", "how_to_stop": "pkill b"})
         self.assertEqual(ledger_args(OWN, {"action": "release", "id": "own-3"}), {"action": "release", "id": "own-3"})
+        # A notice of ended work, by the id nexus_own list prints (rough edge 25, 2026-12-08).
+        self.assertEqual(ledger_args(OWN, {"action": "release", "id": "ended-work-17"}),
+                         {"action": "release", "id": "ended-work-17"})
         self.assertEqual(ledger_args(OWN, {"action": "list"}), {"action": "list"})
         self.assertEqual(ledger_args(DUTY, {"state": "off", "until": "2026-12-01T18:00:00Z", "note": "reading"}),
                          {"action": "duty", "state": "off", "until": "2026-12-01T18:00:00Z", "note": "reading"})
         self.assertEqual(ledger_args(DUTY, {}), {"action": "duty"})
         for name, bad in ((OWN, {"action": "declare"}), (OWN, {"action": "release"}), (OWN, {"action": "list", "id": "own-1"}),
-                          (OWN, {"action": "release", "id": "own-0"}), (OWN, {"action": "declare", "what": "x", "until": "2h"}),
+                          (OWN, {"action": "release", "id": "own-0"}), (OWN, {"action": "release", "id": "ended-work-0"}),
+                          (OWN, {"action": "release", "id": "ended-work-"}), (OWN, {"action": "release", "id": "ended-work-1x"}),
+                          (OWN, {"action": "release", "id": "work-1"}), (OWN, {"action": "declare", "what": "x", "until": "2h"}),
                           (OWN, {"action": "list", "until": "+1h"}), (OWN, {"action": "wave"}), (OWN, []),
                           (DUTY, {"state": "away"}), (DUTY, {"until": "+1h"}), (DUTY, {"state": "on", "extra": "x"}),
                           ("nexus_other", {"action": "list"})):

@@ -181,7 +181,7 @@ NATIVE_TOOL = served.tool("nexus_bus_send")
 OWN = "nexus_own"
 DUTY = "nexus_duty"
 UNTIL = r"\+[1-9][0-9]{0,5}[mh]|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
-OWN_ID = r"own-[1-9][0-9]*"
+OWN_ID = r"(?:own|ended-work)-[1-9][0-9]*"   # a declaration, or a notice of ended work (both as list shows them)
 OWN_TOOL = served.tool(OWN)
 DUTY_TOOL = served.tool(DUTY)
 

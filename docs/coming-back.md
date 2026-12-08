@@ -131,7 +131,9 @@ The notice is kept in the server's store (the driver record's tag `0xAE`, docs/f
 the driver until your driver confirms the turn that carried it (it says anything about that turn). A restart or a
 driver's end before that confirmation sends it again with your next prompt, with the same id, labelled "possibly
 repeated (nexus restarted before it was confirmed)" or "(its driver ended before it was confirmed)": it may reach you
-twice, never zero times. Until it is confirmed, `nexus_own list` shows it. Newer evidence seen after the notice was written (a read that
+twice, never zero times. Until it is confirmed, `nexus_own list` shows it, and `nexus_own` action `release` with its
+id, `ended-work-<n>`, takes it off: the answer gives every line it clears, and newer evidence seen while it was in
+flight becomes the next notice, as a confirmation does (`Release` in `models/EndedWork.tla`). Newer evidence seen after the notice was written (a read that
 shows a process gone) is kept in the store at once, beside the notice: sent again, the notice carries it over the
 line it supersedes, marked "(an update: newer evidence than an earlier notice gave)"; confirmed, it is the next
 notice, marked the same; `nexus_own list` shows it over the old line meanwhile. At most 16 lines are kept; past that the oldest are counted,

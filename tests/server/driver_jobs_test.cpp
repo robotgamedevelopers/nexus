@@ -852,6 +852,73 @@ void newerEvidenceAfterConfirmationIsTheNextNotice() {
 
 }  // namespace
 
+// nexus_own list shows a notice of ended work not yet confirmed by its id, ended-work-<N>, and nexus_own release takes
+// that id (Emma, 2026-12-08, rough edge 25: release refused it, "the schema accepts only own-<n>"). The release clears
+// it as a confirmation does, through the session's supervisor, and its answer carries every line it cleared, so the AI
+// has each (models/EndedWork.tla Release, ClearedWasReceived). An id with no such notice is refused in words and
+// clears nothing.
+void aReleaseByTheListedIdClearsTheNotice() {
+    store::MemFs shared;
+    std::uint64_t next = 1;
+    {
+        Rig g(&shared);
+        g.send("run the batch");
+        g.driverSays(driver::Hello{1, "claude", {"limit"}});
+        g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
+        g.host.procs[101] = FakeHost::Proc{kDriver, kDriver, 2, "claude"};
+        g.host.procs[102] = FakeHost::Proc{101, 102, 3, "zsh"};
+        const std::uint64_t turn = g.drivers->supervisor(g.id)->state().openTurn;
+        g.driverSays(driver::Done{turn, driver::Outcome::Ok, std::nullopt, std::nullopt});
+        g.now += kJobRefreshMs;
+        g.serve();
+        CHECK(g.drivers->shutdown(g.now));
+        for (int i = 0; i < 4 && g.drivers->alive() && !g.host.inOpen; ++i) g.serve();
+        g.now += kGrace;
+        g.serve();
+        next = g.num;
+    }
+    Rig g(&shared, {}, "/home", next);
+    g.send("what now?");
+    g.driverSays(driver::Hello{1, "claude", {"limit", "native-bus"}});
+    g.driverSays(driver::Credential{driver::Billing::Subscription, "max"});
+    const sync::StoredSession* s = g.store.find(g.id);
+    CHECK(s != nullptr && !s->driver.endedWork.empty() && s->driver.endedWorkTurn != 0);
+    if (s == nullptr || s->driver.endedWork.empty()) return;
+    const std::string id = "ended-work-" + std::to_string(s->driver.endedWorkId);
+    const std::vector<std::string> lines = s->driver.endedWork;
+    const std::uint64_t turn = g.drivers->supervisor(g.id)->state().openTurn;
+    // An id with no notice: refused, and the notice stays.
+    std::size_t from = g.host.written.size();
+    driver::LedgerQuery wrong{};
+    wrong.turn = turn;
+    wrong.nonce = "000000000000000000000000000000a1";
+    wrong.action = "release";
+    wrong.id = "ended-work-999999";
+    g.driverSays(wrong);
+    CHECK(contains({writtenSince(g, from)}, "No notice ended-work-999999 of yours waits"));
+    s = g.store.find(g.id);
+    CHECK(s != nullptr && s->driver.endedWork == lines);
+    // The id list printed: released, its lines in the answer, and gone from the store.
+    from = g.host.written.size();
+    driver::LedgerQuery rel{};
+    rel.turn = turn;
+    rel.nonce = "000000000000000000000000000000a2";
+    rel.action = "release";
+    rel.id = id;
+    g.driverSays(rel);
+    const std::string answer = writtenSince(g, from);
+    CHECK(contains({answer}, "Released " + id + ", conversation " + std::to_string(g.id)));
+    CHECK(contains({answer}, "zsh (pid 102)"));
+    s = g.store.find(g.id);
+    CHECK(s != nullptr && s->driver.endedWork.empty() && s->driver.endedWorkId == 0 && s->driver.endedWorkTurn == 0);
+    // Released twice: nothing waits under that id any more.
+    from = g.host.written.size();
+    rel.nonce = "000000000000000000000000000000a3";
+    g.driverSays(rel);
+    CHECK(contains({writtenSince(g, from)}, "No notice " + id + " of yours waits"));
+    finishAll(g);
+}
+
 int main() {
     pure();
     endsEverythingItStarted();
@@ -865,6 +932,7 @@ int main() {
     aCrashBetweenCommitAndPipeLosesNothing();
     newerEvidenceSurvivesARestart();
     newerEvidenceAfterConfirmationIsTheNextNotice();
+    aReleaseByTheListedIdClearsTheNotice();
     if (failures != 0) {
         for (const std::string& l : lastLog) std::fprintf(stderr, "log: %s\n", l.c_str());
         std::fprintf(stderr, "driver_jobs_test: %d check(s) failed\n", failures);

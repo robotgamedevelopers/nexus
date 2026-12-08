@@ -292,7 +292,7 @@
     }
   },
   "nexus_own": {
-    "description": "Your ledger of work in flight (docs/coming-back.md). declare: say you own work nexus cannot see (a benchmark in a code cell, a job on another machine), with what, optional until (+90m, +2h or a UTC time 2026-12-01T18:00:00Z) and how_to_stop; it stays across restarts until you release it. release: by its id (own-<n>). list: everything in flight for you: your conversations at work, what you declared, messages you sent not yet given, messages waiting for you oldest first, and your presence.",
+    "description": "Your ledger of work in flight (docs/coming-back.md). declare: say you own work nexus cannot see (a benchmark in a code cell, a job on another machine), with what, optional until (+90m, +2h or a UTC time 2026-12-01T18:00:00Z) and how_to_stop; it stays across restarts until you release it. release: by its id (own-<n>), or a notice of ended work by the id list shows (ended-work-<n>), whose lines the answer gives. list: everything in flight for you: your conversations at work, what you declared, messages you sent not yet given, messages waiting for you oldest first, and your presence.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -306,7 +306,7 @@
         },
         "id": {
           "type": "string",
-          "pattern": "^own-[1-9][0-9]*$"
+          "pattern": "^(?:own|ended-work)-[1-9][0-9]*$"
         },
         "what": {
           "type": "string",
