@@ -462,6 +462,11 @@ public:
     // entry, pending turn and receipt commit together. The caller acknowledges the bus only after the batch flush.
     bool receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
                     const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
+    // The same for a message nexus itself sends (server/house.h): its ID is a name of lowercase letters, digits and
+    // dashes ("house-edge-re-26391371"), not a bus stream ID, so it keeps its own receipt ("nexus:house:in:..."), and is
+    // admitted once however many passes retry it. False, with why naming the recipient or the ID, when refused.
+    bool receiveHouse(const std::string& recipient, const std::string& id, const std::string& sender,
+                      const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
     // `status text <words>`, `status open`, `status busy` and `status clear` set the asking AI's own line that friends
     // read with who (in memory: set again after a server restart).
     // nexus_bus_status: "pending" counts the messages waiting for the conversation's next turn and those written into

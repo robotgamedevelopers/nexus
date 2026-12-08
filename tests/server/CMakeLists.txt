@@ -303,6 +303,12 @@ if(NEXUS_LINK)
         add_test(NAME ${test} COMMAND ${test})
         set_tests_properties(${test} PROPERTIES LABELS functional TIMEOUT 30)
     endforeach()
+    # The restart wait after a refused delivery (BusListeners::refusedRetryAfter): 1 s, doubling, capped; no real time.
+    add_executable(bus_listener_backoff_test bus_listener_backoff_test.cpp)
+    target_compile_options(bus_listener_backoff_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(bus_listener_backoff_test PRIVATE nexus_bus)
+    add_test(NAME bus_listener_unit_backoff COMMAND bus_listener_backoff_test)
+    set_tests_properties(bus_listener_unit_backoff PROPERTIES LABELS unit TIMEOUT 30)
     # A delivery's body staged as it arrives, never refused for its size (src/server/bus_frame.h,
     # models/BusBodyStaging.tla, docs/accounts.md "Message bus ownership"): the decoder's unit tests (bus_frame_test,
     # staging inside their working directory). Its spec, witnesses and walks are in tests/model. End to end:
@@ -1823,6 +1829,14 @@ if(NOT WIN32)
     foreach(group records edges fixed asked plain source commands moved)
         add_test(NAME house_unit_${group} COMMAND house_test ${group})
         set_tests_properties(house_unit_${group} PROPERTIES LABELS unit)
+    endforeach()
+    # What reaches an AI (sync::Hub::receiveHouse): a tell under its own ID, once, and a refusal naming its true cause.
+    add_executable(house_delivery_test house_delivery_test.cpp)
+    target_compile_options(house_delivery_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(house_delivery_test PRIVATE nexus_durable nexus_house)
+    foreach(group delivered once refused)
+        add_test(NAME house_delivery_unit_${group} COMMAND house_delivery_test ${group})
+        set_tests_properties(house_delivery_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
     endforeach()
     add_executable(house_walk house_walk.cpp)
     target_compile_options(house_walk PRIVATE ${NEXUS_WARNINGS})
