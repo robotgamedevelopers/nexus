@@ -837,7 +837,8 @@ class SshCopyPlaces(unittest.TestCase):
 
     def test_copy_to_sends_the_files_mode(self):
         # Johnny, 2026-12-08: copy_to landed a file mode 0600. scp makes the remote file with the sent file's mode, so
-        # the copy staged for it keeps the source's, never setuid, setgid or sticky.
+        # the copy staged for it keeps the source's, never setuid, setgid or sticky. The driver's umask is 077.
+        self.addCleanup(os.umask, os.umask(0o077))
         for mode, sent in ((0o644, 0o644), (0o600, 0o600), (0o755, 0o755), (0o4755, 0o755), (0o2750, 0o750)):
             with self.subTest(mode=oct(mode)):
                 source = self.home / f"m{mode:o}"
