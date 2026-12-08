@@ -204,8 +204,20 @@ def _session_usage_lines(su):
         out.append("Tokens %s in%s, %s out" % (_fmt_tok(su["input_tokens"]), cstr, _fmt_tok(su["output_tokens"])))
     if "cost_ten_thousandths" in su:
         c = int(su["cost_ten_thousandths"])
-        out.append("Cost $0.00" if c == 0 else ("Cost $0.%04d" % c if c < 100 else "Cost $%d.%02d" % (c // 10000, (c % 10000 + 50) // 100)))
+        # Starlark's % takes no width or zero flag ("%04d" fails the whole command), so digits are padded by hand.
+        # Under a cent shows four places; otherwise rounded to cents, carrying into dollars (9960 is $1.00, never $0.100).
+        if c == 0:
+            out.append("Cost $0.00")
+        elif c < 100:
+            out.append("Cost $0.%s" % _zero_pad(c, 4))
+        else:
+            cents = (c + 50) // 100
+            out.append("Cost $%d.%s" % (cents // 100, _zero_pad(cents % 100, 2)))
     return out
+
+def _zero_pad(n, width):
+    s = str(n)
+    return "0" * (width - len(s)) + s if len(s) < width else s
 
 def _command(state, config):
     words = state["text"].split()
