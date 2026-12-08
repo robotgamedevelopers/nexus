@@ -5871,7 +5871,7 @@ std::string Hub::ledgerAsk(SessionId from, const LedgerAsk& ask, std::string& wh
     }
     if (ask.action == "release") {
         if (!ask.id.starts_with("own-")) {
-            why = "Name the declaration to release by its id, own-<n> (nexus_own list shows them).";
+            why = "Name what to release by the id nexus_own list shows: own-<n>, or ended-work-<n>.";
             return {};
         }
         for (const auto& [key, count] : store_.appliedFrom(ownIdPrefix(ai, ask.id))) {

@@ -132,6 +132,24 @@ Confirm(s) ==
     /\ upd' = [upd EXCEPT ![s] = IF Clears THEN later[s] ELSE @ + later[s]] /\ later' = [later EXCEPT ![s] = 0]
     /\ UNCHANGED <<up, restored, alive, live, endsSeen, endsUnseen, gotSeen, gotUnknown, verified, gotUpd, stops, ends>>
 
+\* The AI releases the notice by the id nexus_own list printed (nexus_own release ended-work-<N>, rough edge 25,
+\* 2026-12-08: list showed the id, release refused it, and the notice stayed until a turn confirmed it). From a live
+\* turn of its own (Drivers' ledger query, Supervisor::releaseEndedWork), with facts owed: the release's answer
+\* carries every line it clears (ReleaseCarries; a witness clears without carrying them), so the AI has them, then
+\* they are cleared as a confirmation clears them: what was seen while a notice was in flight is the next notice.
+ReleaseCarries == TRUE
+Release(s) ==
+    /\ up /\ s \in restored /\ alive[s] /\ seen[s] + unknown[s] + upd[s] > 0
+    /\ gotSeen' = IF ReleaseCarries THEN [gotSeen EXCEPT ![s] = @ + seen[s]] ELSE gotSeen
+    /\ gotUnknown' = IF ReleaseCarries THEN [gotUnknown EXCEPT ![s] = @ + unknown[s]] ELSE gotUnknown
+    /\ gotUpd' = IF ReleaseCarries THEN [gotUpd EXCEPT ![s] = @ + upd[s]] ELSE gotUpd
+    /\ confSeen' = [confSeen EXCEPT ![s] = @ + seen[s]] /\ confUnknown' = [confUnknown EXCEPT ![s] = @ + unknown[s]]
+    /\ seen' = [seen EXCEPT ![s] = 0] /\ unknown' = [unknown EXCEPT ![s] = 0]
+    /\ carried' = [carried EXCEPT ![s] = FALSE] /\ arrived' = [arrived EXCEPT ![s] = FALSE]
+    /\ confUpd' = [confUpd EXCEPT ![s] = @ + upd[s]]
+    /\ upd' = [upd EXCEPT ![s] = later[s]] /\ later' = [later EXCEPT ![s] = 0]
+    /\ UNCHANGED <<up, restored, alive, live, endsSeen, endsUnseen, verified, stops, ends>>
+
 \* What a stop leaves of the updates beside a notice in flight (the identity: they are in the store; the witness
 \* WEndedWorkLaterInMemory drops them, as Supervisor::endedSeenLater_ did at 4fab5a91).
 LaterKept(f) == f
@@ -200,7 +218,8 @@ Restore(s) ==
 Tick == UNCHANGED vars
 
 Next ==
-    \/ \E s \in S : StartDriver(s) \/ DriverExit(s) \/ Write(s) \/ Pipe(s) \/ Confirm(s) \/ Restore(s) \/ Verify(s)
+    \/ \E s \in S : StartDriver(s) \/ DriverExit(s) \/ Write(s) \/ Pipe(s) \/ Confirm(s) \/ Release(s) \/ Restore(s)
+       \/ Verify(s)
     \/ CleanStop \/ Crash \/ ServerStart \/ Tick
 
 Spec == Init /\ [][Next]_vars

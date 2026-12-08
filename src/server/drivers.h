@@ -507,6 +507,10 @@ private:
     void flushInput(Process& p, Millis now);
     void tell(Process& p, const std::string& line, Millis now);
     void readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std::size_t limit, bool* changed = nullptr);
+    // nexus_own release ended-work-<number> asked from session `id` (its output `out`): every session of the
+    // same AI whose notice has that id releases it (Supervisor::releaseEndedWork). The answer names each and carries
+    // its lines; none: empty, and `why` says so.
+    std::string releaseEndedWork(sync::SessionId id, Output& out, const std::string& number, std::string& why);
     void collect(sync::SessionId id, Slot& t, Output& out, Millis now);
     void log(sync::SessionId id, const std::string& what) const;
 
@@ -604,6 +608,9 @@ private:
         driver::BusSend message;
     };
     std::vector<SendMail> mail_;
+    // Ended-work notices of other sessions an AI released (nexus_own release ended-work-<N>): their outputs, run after
+    // the read of every slot (readSome reads one slot's driver; another's output is not run in the middle of it).
+    std::vector<std::pair<sync::SessionId, Output>> releasedElsewhere_;
     // The wakes and the board (sync/notes.h, server/note_store.h; docs/notes.md): read at the first use.
     std::unique_ptr<NoteStore> notes_;
     bool notesTried_ = false;

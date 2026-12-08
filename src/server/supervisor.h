@@ -703,6 +703,11 @@ public:
     // (jobKey, "zsh (pid 102)") and the line that replaces the one opening with it. Applied to the notice not yet
     // written; held until the notice is confirmed when it is in flight (so nothing written is changed under it).
     Output endedWorkSeen(std::vector<std::pair<std::string, std::string>> seen);
+    // The AI released the notice `notice` (nexus_own release ended-work-<N>, by the id nexus_own list printed): when it
+    // is this session's notice, its lines are appended to `carried` (the release's answer gives them to the AI) and
+    // it is cleared as a confirmation clears it; what was seen while it was in flight is the next notice
+    // (models/EndedWork.tla Release, ClearedWasReceived). Any other id changes nothing and carries nothing.
+    Output releaseEndedWork(std::uint64_t notice, std::vector<std::string>& carried);
     // The block a send opens with: the notice's id, whether it is possibly repeated and why, then each line.
     static std::string endedWorkBlock(const std::vector<std::string>& lines, std::uint64_t id = 0,
                                       std::uint8_t repeat = 0);
