@@ -16,6 +16,6 @@ record 740
 link 1560
 held 600
 interface 780
-supervisor 2510
+supervisor 2515
 window 1450
 rescue 940

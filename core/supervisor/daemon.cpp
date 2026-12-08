@@ -291,6 +291,14 @@ Status ControlChannel::open(const std::string& root) {
     if (Status s = platform::Listener::listen(control_endpoint(root), listener_); !s.ok()) {
         return s;
     }
+    // A channel it cannot serve is not opened: a client would connect and wait for an answer that never comes (on
+    // Windows, where a waiting accept is not wired yet). With none, the verbs work on the record.
+    platform::Handle first;
+    bool got = false;
+    if (Status s = listener_.accept_ready(first, got); !s.ok()) {
+        listener_.close();
+        return s;
+    }
     open_ = true;
     return Status{};
 }
