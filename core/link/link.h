@@ -337,7 +337,7 @@ private: struct Channel {
     std::uint64_t rx_highest_seq_ = 0, rx_replay_mask_ = 0, last_roam_seq_ = 0, tx_seq_ = 0;
     std::uint64_t next_fragment_id_ = 1, tx_state_num_ = 0, rx_state_num_ = 0, peer_acked_state_ = 0;
     std::uint32_t next_channel_num_ = 0;
-    std::size_t tx_rr_cursor_ = 0;
+    std::size_t tx_rr_cursor_ = 0, ctl_rr_cursor_ = 0;
     bool has_clock_ms_ = false;
     std::int64_t last_clock_ms_ = 0, srtt_ms_ = 0, rto_ms_ = 200, last_tx_ms_ = -1, last_rx_ms_ = -1, next_tx_ms_ = 0, ack_progress_ms_ = 0, rto_deadline_ms_ = 0;
     std::uint64_t roams_ = 0, replay_drops_ = 0, auth_drops_ = 0, boot_epoch_ = 0, peer_boot_epoch_ = 0, peer_restarts_ = 0;

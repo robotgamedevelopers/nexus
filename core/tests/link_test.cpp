@@ -843,6 +843,43 @@ void test_budget_omitted_control_and_reordered_ack() {
     CHECK(got_over.find(over200) != std::string::npos);
 }
 
+// #1082 C-04, the part v2 lacked: controls left out of a full instruction are sent again at the pacing interval, and the
+// next instruction starts with the first one left out, so no channel's open, ack or close waits an RTO or starves
+// behind the channels before it.
+void test_omitted_controls_paced_and_fair() {
+    TestClock clock;
+    SimNetwork net;
+    SimPort c_port(net, true), s_port(net, false);
+    std::vector<std::uint8_t> key(32, 0x24);
+    link::Aes256OcbCipher c_cipher, s_cipher;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c_cipher));
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, s_cipher));
+    link::MemoryEpochStore c_epochs, s_epochs;
+    link::SessionOptions c_opt;
+    c_opt.role = link::Role::client;
+    c_opt.peer = net.server_ep;
+    c_opt.max_diff_bytes = 64;  // two opens of a 20-byte name, at most, in one instruction
+    c_opt.initial_rto_ms = 400;
+    c_opt.pacing_ms = 5;
+    c_opt.heartbeat_ms = 2000;
+    c_opt.epochs = &c_epochs;
+    link::SessionOptions s_opt = c_opt;
+    s_opt.role = link::Role::server;
+    s_opt.peer = link::Endpoint{};
+    s_opt.epochs = &s_epochs;
+    link::Session client(c_opt, c_cipher, c_port, clock), server(s_opt, s_cipher, s_port, clock);
+    std::vector<link::ChannelId> ids(8);
+    for (auto& id : ids) CHECK_LINK_OK(client.open_channel("channel-with-a-name", id));
+    std::int64_t elapsed = 0;
+    for (; elapsed < 2000 && server.channels().size() < ids.size(); elapsed += 5) {
+        CHECK_LINK_OK(client.tick());
+        CHECK_LINK_OK(server.tick());
+        clock.advance(5);
+    }
+    CHECK(server.channels().size() == ids.size());
+    CHECK(elapsed < 200);  // well under one RTO (400 ms), let alone one for each instruction the opens need
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -871,6 +908,7 @@ int main(int argc, char** argv) {
     test_real_udp_loopback_roam();
     test_slice1_aurora_hardening();
     test_budget_omitted_control_and_reordered_ack();
+    test_omitted_controls_paced_and_fair();
 
     return check::finish("link");
 }
