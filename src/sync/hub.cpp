@@ -2377,6 +2377,8 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
                 refresh(action.session);
                 return true;
             }
+            // /merge: every session of this AI made one (docs/merge.md); never a prompt, and never a question.
+            if (plan.delivery == policy::Delivery::Merge) return startMerge(action, session, why, client);
             if (plan.delivery == policy::Delivery::Name) {
                 auto info = session.info;
                 info.name = shortName(plan.text ? *plan.text : std::string());

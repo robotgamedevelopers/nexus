@@ -44,6 +44,7 @@
 #include "sync/credit_checks.h"
 #include "sync/friend_notes.h"
 #include "sync/ledger.h"
+#include "sync/merge.h"
 #include "sync/secrets.h"
 #include "sync/sessions.h"
 
@@ -348,6 +349,17 @@ public:
         (void)id;
         (void)present;
     }
+    // Session `id` is about to be archived by /merge (docs/merge.md): its driver's background programs are spared by
+    // the end that follows (nothing is killed), and each is returned with how to reach and stop it, for the merged
+    // session's ledger. None for a responder that runs no programs.
+    struct SparedJob {
+        std::string what;       // one line: the program, its pid and group, and the session it ran in
+        std::string howToStop;  // one line
+    };
+    virtual std::vector<SparedJob> spareJobs(SessionId id) {
+        (void)id;
+        return {};
+    }
     // Session `id` was just closed, durable: its driver is ended, and nothing of it is written again.
     virtual void closed(SessionId id) { (void)id; }
     // Archived session `id` was just loaded, durable, its driver's state cleaned (Hub::loadSession): what is left of
@@ -449,6 +461,26 @@ public:
     // log only."). One line each, "session <id> (<ai>): <what>", or "account <name>: <what>".
     void quietLogWith(std::function<void(const std::string&)> log) { quietLog_ = std::move(log); }
     bool serveGoals(); // due reminders, without reinterpreting their text as application commands
+    // /merge (docs/merge.md, sync/merge.h, models/Merge.tla): each merge under way goes on as far as it can now: the
+    // sessions whose live turn ended are archived, the one summary pass starts once all are, its answer opens the
+    // merged session, and a failure loads the archived sessions back and says so in the merged one. The first call
+    // after a start takes up again a merge a server before this one left unfinished (the "Merging" bubble names its
+    // sessions). The server calls it on every pass. True when what a window gets changed.
+    bool serveMerges();
+    // The merge of `ai`'s sessions under way, for tests and the walk: none when no merge runs.
+    struct MergeState {
+        merge::Run run;
+        SessionId made = 0;          // the merged session
+        SessionId summary = 0;       // the summary pass's session, once it started (0: none)
+        std::size_t summaryFrom = 0; // its transcript's size when the pass was sent: the answer follows
+        std::vector<std::string> labels;
+        std::vector<Responder::SparedJob> carried;
+        std::string why;             // a failure's cause, said in the merged session
+    };
+    const MergeState* mergeOf(const std::string& ai) const {
+        const auto it = merges_.find(ai);
+        return it == merges_.end() ? nullptr : &it->second;
+    }
     // What the harness of session `id` said of its native goal (Responder::nativeGoal; driver::GoalReport): `state`
     // "set" with the goal's text, "cleared" (by /goal clear, or met), or "refused" with the harness's cause. Only this
     // makes a native goal active or stops it, so the goal shown is the one the harness holds. True when it changed
@@ -1087,6 +1119,16 @@ private:
     bool secretAction(const Action& action, std::string* why, const std::string& client);
     bool createSession(const Action& action, std::string* why, const std::string& client, bool requireDefault = false);
     bool closeSession(const Action& action, std::string* why, const std::string& client);
+    // /merge (hub_merge.cpp).
+    bool startMerge(const Action& action, const StoredSession& session, std::string* why, const std::string& client);
+    bool mergeBusy(SessionId id);
+    bool mergeStep(const std::string& ai);
+    bool mergeSummarize(const std::string& ai, MergeState& m, std::string* why);
+    bool mergeOpen(const std::string& ai, MergeState& m, const std::string& summary, std::string* why);
+    void mergeFailed(const std::string& ai, MergeState& m, const merge::Effects& effects);
+    void resumeMerges();
+    std::map<std::string, MergeState> merges_;    // by AI: the merge of its sessions under way
+    bool mergesResumed_ = false;
     bool loadSession(const Action& action, std::string* why, const std::string& client);
     bool prepareSessionInfo(const std::string& aiName, const SessionInfo* source, bool requireDefault,
                             SessionInfo& info, std::string* why);

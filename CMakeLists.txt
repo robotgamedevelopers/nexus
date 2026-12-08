@@ -388,7 +388,7 @@ add_library(nexus_sync STATIC src/sync/formats.cpp src/sync/actions.cpp src/sync
     src/sync/hub.cpp src/sync/friend_notes.cpp src/sync/mirror.cpp src/sync/tab_sessions.cpp src/sync/client.cpp src/sync/ai_strip.cpp src/sync/secrets.cpp src/sync/notes.cpp
     src/sync/signin.cpp src/sync/redial.cpp src/sync/disconnected.cpp src/sync/dashboards.cpp src/sync/attention.cpp
     src/sync/problem_lines.cpp src/sync/sign_in_notices.cpp src/sync/bus_envelope.cpp
-    src/sync/ledger.cpp src/sync/terminal_state.cpp src/sync/merge.cpp)
+    src/sync/ledger.cpp src/sync/terminal_state.cpp src/sync/merge.cpp src/sync/hub_merge.cpp)
 target_include_directories(nexus_sync PUBLIC src)
 target_compile_definitions(nexus_sync PRIVATE NEXUS_VERSION="${PROJECT_VERSION}")
 target_compile_options(nexus_sync PRIVATE ${NEXUS_WARNINGS})

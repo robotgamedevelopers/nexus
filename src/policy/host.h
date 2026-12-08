@@ -85,6 +85,21 @@ struct HarnessUpdates {
 };
 HarnessUpdates harnessUpdates(Host& host, const std::string& path, std::string& why);
 
+// /merge (docs/merge.md, sync/merge.h): the server policy's decide("merge"), config.json "merge". `ranking`, per
+// harness, its model patterns and effort levels, each lowest to highest (sync::merge::Ranking); a harness it does not
+// name has none, and a merge on it is refused. `inputBytes`, the most bytes of merged transcript the one summary pass
+// is given (cut from the oldest end), a whole number from 4096 to 900000 (under the driver protocol's line limit). A
+// policy that fails reads no rankings and the default budget, and says why.
+struct MergeRanking {
+    std::vector<std::string> models;
+    std::vector<std::string> efforts;
+};
+struct MergeSettings {
+    std::map<std::string, MergeRanking> ranking;
+    std::uint64_t inputBytes = 480000;
+};
+MergeSettings mergeSettings(Host& host, const std::string& path, std::string& why);
+
 // An empty Enter while the AI works with prompts queued (sync::ActionKind::TakeQueue): the server policy's
 // decide("take_queue") says whether the open turn stops and the queue goes as the next turn's one prompt, and the text
 // that joins the queued prompts (config.json take_queue_join, a blank line by default). True with `join` set: take the

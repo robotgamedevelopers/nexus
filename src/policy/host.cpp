@@ -300,6 +300,8 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
         } else if (!client && name == "goal") {
             plan.delivery = Delivery::Goal;
             if (text.data) plan.text.emplace(text.data, text.size);
+        } else if (!text.data && name == "merge" && prJsonCount(d, 0) == 1) {
+            plan.delivery = Delivery::Merge;        // /merge: every session of the AI made one (docs/merge.md)
         } else if (!client && !text.data && (name == "clear_context" || name == "compact_context")) {
             plan.delivery = name == "clear_context" ? Delivery::Clear : Delivery::Compact;
         } else if (!client && text.data && (name == "set_model" || name == "set_effort")) {
@@ -432,6 +434,55 @@ HarnessUpdates harnessUpdates(Host& host, const std::string& path, std::string& 
         }
     } else if (pins != kPrJsonMissing) {
         why = "harness_updates' pins must be an object of harness to version";
+    }
+    return out;
+}
+
+MergeSettings mergeSettings(Host& host, const std::string& path, std::string& why) {
+    MergeSettings out;
+    why.clear();
+    const auto answer = host.decide(path, "merge", "{}", why);
+    if (!why.empty()) return out;
+    std::unique_ptr<PrJson, decltype(&prJsonDestroy)> doc(prJsonCreate(), prJsonDestroy);
+    auto* d = doc.get();
+    if (!prJsonParse(d, pr(answer), nullptr) || prJsonKind(d, 0) != PrJsonKind_Object) {
+        why = "merge must return {ranking, input_bytes}";
+        return out;
+    }
+    const auto bytes = prJsonMember(d, 0, pr("input_bytes"));
+    if (bytes != kPrJsonMissing) {
+        const double n = prJsonNumber(d, bytes, -1);
+        if (prJsonKind(d, bytes) == PrJsonKind_Number && n >= 4096 && n <= 900000 && n == std::floor(n))
+            out.inputBytes = static_cast<std::uint64_t>(n);
+        else why = "merge's input_bytes must be a whole number of bytes from 4096 to 900000";
+    }
+    const auto strings = [&](PrJsonValueIndex list, std::vector<std::string>& into) {
+        if (list == kPrJsonMissing || prJsonKind(d, list) != PrJsonKind_Array) return false;
+        for (std::uint32_t i = 0; i < prJsonCount(d, list); ++i) {
+            const auto item = prJsonElement(d, list, i);
+            const auto text = prJsonString(d, item);
+            if (prJsonKind(d, item) != PrJsonKind_String || text.size == 0 || text.size > 128) return false;
+            into.emplace_back(text.data, text.size);
+        }
+        return !into.empty();
+    };
+    const auto ranking = prJsonMember(d, 0, pr("ranking"));
+    if (ranking != kPrJsonMissing && prJsonKind(d, ranking) == PrJsonKind_Object) {
+        for (PrJsonValueIndex k = prJsonFirst(d, ranking); k != kPrJsonMissing; k = prJsonAfter(d, ranking, k)) {
+            const auto key = prJsonString(d, k);
+            const auto v = prJsonMember(d, ranking, key);
+            MergeRanking r;
+            if (v == kPrJsonMissing || prJsonKind(d, v) != PrJsonKind_Object ||
+                    !strings(prJsonMember(d, v, pr("models")), r.models) ||
+                    !strings(prJsonMember(d, v, pr("efforts")), r.efforts)) {
+                why = "merge's ranking of " + std::string(key.data, key.size) + " must be {\"models\": [patterns, "
+                      "lowest first], \"efforts\": [levels, lowest first]}";
+                continue;
+            }
+            out.ranking[std::string(key.data, key.size)] = std::move(r);
+        }
+    } else if (ranking != kPrJsonMissing) {
+        why = "merge's ranking must be an object of harness to {models, efforts}";
     }
     return out;
 }
