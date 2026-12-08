@@ -376,8 +376,21 @@ ends the whole login (`invalid_grant`). So the renewer keeps these rules:
   `credential` line says `api-key`) is no refused token, and is never renewed or asked to sign in; its driver is held
   until the person's next prompt, with the cause in the server's log. Paid extra usage is no refusal at all.
 - **The same request the CLI makes.** The helper reads the token endpoint and client id from the installed Claude CLI
-  (its production OAuth settings: exactly one of each, on a Claude or Anthropic host, or it refuses with exit 17)
   and sends the CLI's refresh: `grant_type=refresh_token`, the refresh token, the client id and the grant's scopes.
+  The CLI holds them in one of two forms. Up to Claude Code 2.1.337 its file holds its JavaScript as source text, and
+  the helper reads them from the production OAuth object (the one that begins
+  `{BASE_API_URL:"https://api.anthropic.com"`): exactly one such object, with one `TOKEN_URL` and one `CLIENT_ID`.
+  From 2.1.339 the file holds it compiled: no such object is left, and its strings sit in a pool end to end with no
+  delimiter between them, so no byte says where one ends. There the helper takes the known production pair (the
+  token endpoint `https://platform.claude.com/v1/oauth/token` and the client id 2.1.337 holds, public constants of
+  the CLI) only when each value is in the file exactly once and not continued as a longer value (a path, query or
+  fragment after the endpoint; a dash beside the id). Either way the endpoint is on a Claude or Anthropic host, or
+  the helper refuses with exit 17, and a CLI that changes either value or holds a second copy of one is refused.
+  `nexus-claude-auth settings --claude <path>` runs this read alone (no account, no credential, no network: exit 0
+  or 17), and the Claude driver's `--check` runs it for a verified account, so a Claude nexus cannot renew on fails
+  the check, and a harness update to it is sent back (docs/harness-updates.md). Claude Code 2.1.339, installed by
+  the harness updater on 2026-12-07, was the CLI that changed form: before this read every renewal was refused with
+  17, and once the access token ended the verified AI's driver could not start for hours.
 - **A write-ahead journal.** The journal `.verified-claude-renew` names the stored grant by its digest, never the
   token, and a phase: `guard` at rest, `sending` before a first request, `resending` before the one resend, `revoked`
   after `invalid_grant`. Each phase is written and synced before the act it names. The reply is saved durably (a

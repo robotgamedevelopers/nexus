@@ -436,6 +436,30 @@ void testSteps() {
         CHECK(m.version("/home/bin/claude") == "2.1.289");
         CHECK(m.links["/home/bin/claude"] == "/home/versions/2.1.289");
     }
+    // Claude Code 2.1.339 (2026-12-07): the helper could not read the CLI's OAuth settings, so no verified login could
+    // be renewed on it, and the check before and after passed because the driver's --check never read them; it kept
+    // the version and the login ran out. The driver's --check reads them now (drivers/claude/src/check.ts
+    // checkRenewal), and a verified AI it finds unable to renew sends the version back, refused for good.
+    {
+        Machine m = claudeMachine("2.1.337");
+        Ports p = m.ports();
+        const std::string unread = "the Claude executable /home/bin/claude's OAuth settings could not be read, so nexus "
+                                   "could not renew main's login on it";
+        p.canary = [&](const std::string&, std::vector<Ready>* ais, std::string*) {
+            const bool renewable = m.version("/home/bin/claude") != "2.1.339";
+            *ais = {Ready{"rowan", renewable, renewable ? "" : unread}, Ready{"ai2", true, ""}};
+            return true;
+        };
+        const Result r = update(claude, "/home/bin/claude", "2.1.339", "/keep", {}, p);
+        CHECK(r.end == Result::End::RolledBack && !r.backFailed);
+        CHECK(contains(r.why, "rowan was ready on 2.1.337 and is not on 2.1.339: " + unread));
+        CHECK(m.version("/home/bin/claude") == "2.1.337");
+        Engine book(table());
+        book.use("claude", "/home/bin/claude");
+        book.checked("claude", 0, CheckResult{true, "2.1.337", "", ""});
+        book.updated("claude", 0, r);
+        CHECK(book.book("claude")->refused.contains("2.1.339"));   // BrokenOnce: never installed again
+    }
     // An AI not ready before is no reason to go back.
     {
         Machine m = claudeMachine("2.1.289");
