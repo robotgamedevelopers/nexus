@@ -2172,7 +2172,7 @@ export class Driver {
                     // A sub-agent's own message: the model it runs (/agents), told once it changes what was said.
                     this.toolModels.set(m.parent_tool_use_id, (m.message as {model: string}).model);
                     if (this.toolModels.size > 256) this.toolModels.delete(this.toolModels.keys().next().value ?? '');
-                    const ids = [...this.children.keys()].slice(0, 64);
+                    const ids = [...this.children.keys()].slice(0, 1024);
                     const models = ids.map((id) => cut(this.toolModels.get(this.taskTools.get(id) ?? '') ?? '', 120));
                     if (models.join('\n') !== this.writtenModels) this.writeChildren();
                 }

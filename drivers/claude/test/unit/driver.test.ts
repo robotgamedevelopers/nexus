@@ -149,6 +149,21 @@ void test('a shell is labelled only by a description its call named, and at most
     assert.equal(last?.kind === 'child-agents' ? last.labels?.length : -1, 1024);
 });
 
+void test('with more than 64 agents, a sub-agent\'s model that changes no agent\'s line writes no child-agents line', async () => {
+    // The line goes only when what it says changes: it is compared over the same 1024 agents it carries.
+    const { host } = await started();
+    const base = {type: 'system', uuid: '00000000-0000-0000-0000-000000000000', session_id: S} as const;
+    for (let i = 0; i < 65; i++)
+        host.harness.emit({ ...base, subtype: 'task_started', task_type: 'local_agent', task_id: `a${i}`, description: `w${i}` } as const);
+    await settle();
+    assert.equal(host.take().filter((m) => m.kind === 'child-agents').length, 65);
+    // A message from a sub-agent no running task is linked to: the models of the 65 stay as they were.
+    host.harness.emit({ type: 'assistant', parent_tool_use_id: 'tool-none', session_id: S, uuid: '00000000-0000-0000-0000-000000000001',
+        message: { id: 'sub1', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'working' }] } } as unknown as SDKMessage);
+    await settle();
+    assert.deepEqual(host.take().filter((m) => m.kind === 'child-agents'), []);
+});
+
 void test('child agents: an ambient task, a late notification of an older run, and a new harness', async () => {
     const host = new TestHost();
     const driver = new Driver(host, { account: 'main', cwd: '/work', resume: 'gone-3', settingSources: [] });
