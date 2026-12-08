@@ -265,10 +265,11 @@ StallWith(S, counted) ==
     /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, busy, sOpen, sCount, sBusy, up, falseRestart,
                    fresh, falseNotice, toldEnded>>
 Stall(S) == StallWith(S, TRUE)
+\* A step of theirs the timer sees (their transcripts grew) is work they did: bounded by MaxWork as a Step is.
 Revive(S) ==
-    /\ up /\ host /\ S # {} /\ S \subseteq stalled
-    /\ stalled' = stalled \ S /\ Report(Cardinality(known \ stalled'))
-    /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, busy, sOpen, sCount, sBusy, up, falseRestart,
+    /\ up /\ host /\ S # {} /\ S \subseteq stalled /\ work < MaxWork
+    /\ stalled' = stalled \ S /\ work' = work + 1 /\ Report(Cardinality(known \ stalled'))
+    /\ UNCHANGED <<turns, open, host, running, spawned, hq, known, busy, sOpen, sCount, sBusy, up, falseRestart,
                    fresh, falseNotice, toldEnded>>
 
 \* note: the driver adds its note to a new host's prompt when it is owed (this driver), or never (the one before it).
