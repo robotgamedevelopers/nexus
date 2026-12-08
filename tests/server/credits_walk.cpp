@@ -333,8 +333,8 @@ int main(int argc, char** argv) {
         if (!sup->held()) return std::string("none");
         return sup->credits().out ? sup->credits().account : std::string("stray");
     };
-    // What the hub knows, watches, draws and has in flight (OutOfCredits' known, kreset, fresh, watch, shownOn,
-    // flying), as it holds them: nothing here is checked against the time but the names "ahead" and "past".
+    // What the hub knows, watches, draws and has in flight, and the accounts a /usage waits on (OutOfCredits' known,
+    // kreset, fresh, watch, shownOn, flying, asking), as it holds them: nothing here is checked against the time but the names "ahead" and "past".
     const auto hubRecord = [&] {
         const sync::CreditChecks& c = hub->creditChecks();
         const auto verdict = [&](const char* name) {
@@ -365,7 +365,8 @@ int main(int argc, char** argv) {
           << "\"], fresh |-> " << setOf([&](const char* name) { return c.fresh(name, gWall); })
           << ", watch |-> \"" << (watch.empty() ? "none" : watch) << "\", shownOn |-> \""
           << (shown ? shown->account : "none") << "\", shownReset |-> \"" << (shown ? resetName(shown->resetAt) : "none")
-          << "\", flying |-> " << setOf([&](const char* name) { return c.flying().contains(name); });
+          << "\", flying |-> " << setOf([&](const char* name) { return c.flying().contains(name); })
+          << ", asking |-> " << setOf([&](const char* name) { return hub->usageWaiting().contains(name); });
         return r.str();
     };
     // A bus message Drivers refused while held: it stays in its inbox and is tried again (OutOfCredits' due, with a

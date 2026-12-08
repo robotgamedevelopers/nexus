@@ -2137,60 +2137,9 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             (start + 6 == text->size() || text->find_first_of(" \t\r\n", start + 6) == start + 6);
         const bool updateCommand = start != std::string::npos && text->compare(start, 7, "/update") == 0 &&
             (start + 7 == text->size() || text->find_first_of(" \t\r\n", start + 7) == start + 7);
-        if (accounts_ && usageCommand) {
-            const auto now = goalClock_();
-            const auto* row = accounts_->account(session.info.account);
-            if (row && row->provider == session.info.harness && row->billing == accounts::Billing::Subscription) {
-                state.creditsAvailable = creditsAvailable_.contains(row->name);
-                // The person looks: the server looks the account's usage up now (Server::refreshSubscriptionUsage),
-                // and the next /usage shows what it found.
-                // Any signed-in subscription is handed over, as before; the server answers at once for one that has
-                // no lookup (Server::usageCommand).
-                const bool signedIn = signedIn_.contains(row->name);
-                const bool flying = signedIn && checks_.ask(row->name, creditsNow());
-                // What /usage says of the lookup when it has no reading to show (never a bare "Unavailable" for an
-                // account that has one: Glenn, 2026-12-05). Grok, Muse and Antigravity have none.
-                if (row->provider == "claude" || row->provider == "codex" || row->provider == "antigravity") {
-                    policy::UsageLookupState lookup;
-                    lookup.limitSeconds = kUsageLookupSeconds;
-                    if (!signedIn) {
-                        lookup.state = "no_lookup";
-                        lookup.why = "not_signed_in";
-                    } else if (flying) {
-                        lookup.state = "running";
-                    } else if (const auto ended = lookupEnds_.find(row->name); ended != lookupEnds_.end()) {
-                        lookup.state = lookupEndWord(ended->second.first.how);
-                        lookup.code = ended->second.first.code;
-                        lookup.why = ended->second.first.why;
-                        lookup.agoSeconds = (std::max(now, ended->second.second) - ended->second.second) / 1000;
-                    }
-                    lookup.nextSeconds = (checks_.waitBeforeLookup(row->name, now) + 999) / 1000;
-                    state.usageLookup = std::move(lookup);
-                }
-                const auto sample = quota_.find(row->name);
-                if (sample == quota_.end() || sample->second.empty()) {
-                    state.usage.push_back({row->provider, row->name, 0, -1, 0, {}, true});
-                } else {
-                    for (const auto& [window, value] : sample->second)
-                        state.usage.push_back({row->provider, row->name, int(window.first), int(value.percent),
-                            (std::max(now, value.observedMs) - value.observedMs) / 60000, window.second, true});
-                }
-            }
-        }
-        if (usageCommand) {
-            if (const auto su = sessionUsage_.find(action.session); su != sessionUsage_.end() && !su->second.empty()) {
-                policy::MessageState::SessionUsageInfo info;
-                info.contextUsed = su->second.contextUsed;
-                info.contextWindow = su->second.contextWindow;
-                info.inputTokens = su->second.inputTokens;
-                info.outputTokens = su->second.outputTokens;
-                info.cachedTokens = su->second.cacheReadTokens + su->second.cacheWriteTokens;
-                info.hasTokens = su->second.hasTokens;
-                if (su->second.costUsd)
-                    info.costTenThousandths = static_cast<std::uint64_t>(std::llround(*su->second.costUsd * 10000.0));
-                state.sessionUsage = std::move(info);
-            }
-        }
+        // /usage on an account whose lookup runs with no reading to show is answered when the lookup ends (usageLooked,
+        // or past its time limit: creditsTick), never with a wait.
+        const std::string waitsFor = usageCommand ? usageState(action.session, session, state, true) : std::string();
         if (responder_ && text->find("/info") != std::string::npos) state.aiInfo = responder_->aiInfo(session.info.aiName);
         // A bare /name answers with the name the session menu shows (the policy words one with none, ui_text
         // session_unnamed): the person's own, the harness's or the first prompt's.
@@ -2330,8 +2279,14 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         if (!planned) {
             refused = "Message application: " + refused;
         } else {
-            for (const auto& notice : plan.notices)
-                notices.emplace_back(answer(notice), std::string());
+            if (!waitsFor.empty() && plan.delivery == policy::Delivery::None) {
+                // Nothing is drawn while it waits, and nothing waits on it: the person's next prompt or command goes
+                // as ever (Glenn, 2026-12-07: "as long as it doesn't block me").
+                pendingUsage_.push_back(PendingUsage{action.session, waitsFor, goalClock_()});
+            } else {
+                for (const auto& notice : plan.notices)
+                    notices.emplace_back(answer(notice), std::string());
+            }
             if (plan.text)
                 text = &*plan.text;
             // /name: the session's own name, or none (sync/tab_sessions.h sessionName), kept on the server; never a prompt.
@@ -3584,6 +3539,125 @@ void Hub::clearAccountCredits(const std::string& account, std::vector<SessionId>
     }
 }
 
+// /usage's rows for session `id` (applyMessage, answerPendingUsage): its account's readings, how its last lookup ended
+// and its session's own usage. `look`: the person asks now, so a lookup may start (CreditChecks::ask, at most one per
+// account per five minutes); false only reads. Returns the account whose answer waits for its lookup: one running now
+// with no reading to show, which the person is answered with when it ends (Glenn, 2026-12-07, of "Looking up usage now
+// (up to 15 s); ask /usage again in a moment": "that's also not OK"); empty when the answer is ready now.
+std::string Hub::usageState(SessionId id, const StoredSession& session, policy::MessageState& state, bool look) {
+    std::string waitsFor;
+    if (accounts_) {
+        const auto now = goalClock_();
+        const auto* row = accounts_->account(session.info.account);
+        if (row && row->provider == session.info.harness && row->billing == accounts::Billing::Subscription) {
+            state.creditsAvailable = creditsAvailable_.contains(row->name);
+            // The person looks: the server looks the account's usage up now (Server::refreshSubscriptionUsage).
+            // Any signed-in subscription is handed over, as before; the server answers at once for one that has
+            // no lookup (Server::usageCommand).
+            const bool signedIn = signedIn_.contains(row->name);
+            const bool flying = signedIn && (look ? checks_.ask(row->name, creditsNow())
+                                                  : checks_.flying().contains(row->name));
+            const auto sample = quota_.find(row->name);
+            // A reading /usage shows: any window but the limit mark (window 0, which Drivers leaves at a usage-limit
+            // stop); for Claude its weekly window or a per-model one (conversation.star).
+            const bool reading = sample != quota_.end() && std::any_of(sample->second.begin(), sample->second.end(),
+                [&](const auto& w) {
+                    return w.first.first != 0 &&
+                        (row->provider != "claude" || !w.first.second.empty() || w.first.first == 10080);
+                });
+            // What /usage says of the lookup when it has no reading to show (never a bare "Unavailable" for an
+            // account that has one: Glenn, 2026-12-05). Grok and Muse have none.
+            if (row->provider == "claude" || row->provider == "codex" || row->provider == "antigravity") {
+                policy::UsageLookupState lookup;
+                lookup.limitSeconds = kUsageLookupSeconds;
+                if (!signedIn) {
+                    lookup.state = "no_lookup";
+                    lookup.why = "not_signed_in";
+                } else if (flying && look) {
+                    lookup.state = "running";
+                    if (!reading) waitsFor = row->name;
+                } else if (flying) {
+                    // Past its time limit and still not ended (answerPendingUsage from creditsTick): told as timed out.
+                    lookup.state = "timed_out";
+                } else if (const auto ended = lookupEnds_.find(row->name); ended != lookupEnds_.end()) {
+                    lookup.state = lookupEndWord(ended->second.first.how);
+                    lookup.code = ended->second.first.code;
+                    lookup.why = ended->second.first.why;
+                    lookup.agoSeconds = (std::max(now, ended->second.second) - ended->second.second) / 1000;
+                }
+                lookup.nextSeconds = (checks_.waitBeforeLookup(row->name, now) + 999) / 1000;
+                state.usageLookup = std::move(lookup);
+            }
+            if (sample == quota_.end() || sample->second.empty()) {
+                state.usage.push_back({row->provider, row->name, 0, -1, 0, {}, true});
+            } else {
+                for (const auto& [window, value] : sample->second)
+                    state.usage.push_back({row->provider, row->name, int(window.first), int(value.percent),
+                        (std::max(now, value.observedMs) - value.observedMs) / 60000, window.second, true});
+            }
+        }
+    }
+    if (const auto su = sessionUsage_.find(id); su != sessionUsage_.end() && !su->second.empty()) {
+        policy::MessageState::SessionUsageInfo info;
+        info.contextUsed = su->second.contextUsed;
+        info.contextWindow = su->second.contextWindow;
+        info.inputTokens = su->second.inputTokens;
+        info.outputTokens = su->second.outputTokens;
+        info.cachedTokens = su->second.cacheReadTokens + su->second.cacheWriteTokens;
+        info.hasTokens = su->second.hasTokens;
+        if (su->second.costUsd)
+            info.costTenThousandths = static_cast<std::uint64_t>(std::llround(*su->second.costUsd * 10000.0));
+        state.sessionUsage = std::move(info);
+    }
+    return waitsFor;
+}
+
+// The /usage answers waiting on `account`'s lookup (its end: usageLooked), or with none (creditsTick), each waiting
+// past the lookup's time limit and a margin: each answered now, as the person's /usage would be, in its session. True
+// when one was.
+bool Hub::answerPendingUsage(const std::string* account) {
+    const auto now = goalClock_();
+    const std::uint64_t limit = (std::uint64_t(kUsageLookupSeconds) + kUsageAnswerMarginSeconds) * 1000;
+    std::vector<PendingUsage> due;
+    std::erase_if(pendingUsage_, [&](const PendingUsage& p) {
+        const bool ready = account ? p.account == *account : now < p.askedMs || now - p.askedMs >= limit;
+        if (ready) due.push_back(p);
+        return ready;
+    });
+    bool answered = false;
+    for (const PendingUsage& p : due) {
+        const StoredSession* session = store_.find(p.session);
+        if (session == nullptr) continue;
+        const std::string text = "/usage";
+        policy::MessageState state{text, session->info.aiName, session->info.model, session->queue.size(),
+            session->driver.openTurn != 0, session->info.effort, session->info.harness,
+            responder_ ? responder_->catalog(session->info) : std::string{}};
+        if (const auto* row = accounts_ ? accounts_->account(session->info.account) : nullptr) {
+            state.accountEmail = row->email;
+            state.loginState = usable(row->name) ? "signed in" : (signsIn(row->name) ? "signed out" : "unconfirmed");
+        }
+        usageState(p.session, *session, state, false);
+        policy::MessagePlan plan;
+        std::string refused;
+        const auto path = bundlePath_();
+        bool planned = policy::messagePlan(application_, path, false, "send", state, plan, refused);
+        if (planned && !path.empty() && (plan.delivery != policy::Delivery::None || plan.notices.empty()))
+            planned = policy::messagePlan(application_, {}, false, "send", state, plan, refused);
+        std::vector<SessionChange> notices;
+        if (!planned) notices.push_back({answer("Usage unavailable: " + refused), {}});
+        else for (const auto& notice : plan.notices) notices.emplace_back(answer(notice), std::string());
+        std::string why;
+        if (!commitNoticeOrdered(p.session, *session, notices, {}, 0, &why)) {
+            std::fprintf(stderr, "nexus-server: /usage in session %llu was not answered: %s\n",
+                         static_cast<unsigned long long>(p.session), why.c_str());
+            continue;
+        }
+        refresh(p.session);
+        answered = true;
+    }
+    return answered;
+}
+
 bool Hub::usageLooked(const std::string& account, const std::optional<UsageReading>& reading,
                       const UsageLookupEnd& end) {
     if (end.how != LookupEnd::None) lookupEnds_[account] = {end, goalClock_()};
@@ -3614,7 +3688,8 @@ bool Hub::usageLooked(const std::string& account, const std::optional<UsageReadi
     auto changed = checks_.answered(account, verdict, resetAt, creditsNow(), true);
     if (verdict == CreditVerdict::Available) clearAccountCredits(account, changed);
     refreshAll(changed);
-    return !changed.empty();
+    const bool answered = answerPendingUsage(&account);
+    return !changed.empty() || answered;
 }
 
 bool Hub::reportLimit(const std::string& account, std::uint64_t resetAt) {
@@ -3640,7 +3715,8 @@ bool Hub::reportAnswered(SessionId id, const std::string& account) {
 bool Hub::creditsTick() {
     const auto changed = checks_.tick(goalClock_());
     refreshAll(changed);
-    return !changed.empty();
+    const bool answered = answerPendingUsage(nullptr);
+    return !changed.empty() || answered;
 }
 
 // A reset time in words for the log: UTC, to the minute.

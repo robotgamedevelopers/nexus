@@ -417,9 +417,11 @@ void hub_unknown_is_ready() {
     w.now += kFive;
     CHECK(w.to(1, "one") && w.to(1, "muse") && w.credits(1) == Credits{});
     // /usage in a session on a Claude slot with no email is handed to the server as before, which answers at once
-    // (it has no lookup): nothing is claimed.
+    // (it has no lookup): nothing is claimed, and the /usage waiting on it is answered then.
     CHECK(w.to(1, "legacy") && w.hub.apply(act(ActionKind::Send, 1, "/usage")));
-    CHECK(w.hub.takeUsageAsked() == Names{"legacy"} && !w.hub.usageLooked("legacy", std::nullopt));
+    CHECK(w.hub.takeUsageAsked() == Names{"legacy"});
+    CHECK(w.hub.usageLooked("legacy", std::nullopt, {LookupEnd::NoLookup, 0, "no_verified_email"}));
+    CHECK(w.last(1) == "**Usage**\nUsage lookup not run: the account has no verified email");
     CHECK(w.credits(1) == Credits{});
     // An API-billed account has no included usage to run out of.
     w.hub.reportLimit("api", kReset);
@@ -575,9 +577,10 @@ void hub_rotation_skips_accounts_known_out() {
 void hub_usage_still_asks() {
     World w;
     CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
-    CHECK(w.last(1).starts_with("**Usage**"));
     CHECK(w.hub.takeUsageAsked() == Names{"one"});
-    CHECK(w.hub.usageLooked("one", UsageReading{63, 82, 10, false, 0}) == false);
+    // No reading yet: answered when the lookup ends, with what it read (hub_usage_says_why has the rest).
+    CHECK(w.hub.usageLooked("one", UsageReading{63, 82, 10, false, 0}));
+    CHECK(w.last(1) == "**Usage**\nWeekly 37% left\nFable 18% left");
     CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
     CHECK(w.last(1).find("Weekly 37% left") != std::string::npos && w.last(1).find("Fable 18% left") != std::string::npos);
     CHECK(w.hub.takeUsageAsked().empty());
@@ -588,57 +591,98 @@ void hub_usage_still_asks() {
 }
 
 // /usage never answers a bare "Unavailable" for an account that has a lookup (Glenn, 2026-12-05: one account's /usage
-// said "Unavailable" while another's worked, and nothing said why). It says the lookup runs, or how the last one ended
-// (sync::LookupEnd, worded by the server policy's conversation.star) and when the five-minute rule lets the next one
-// through. The test plays the server's ends; no helper runs.
+// said "Unavailable" while another's worked, and nothing said why), and never with a wait (Glenn, 2026-12-07, of
+// "Looking up usage now (up to 15 s); ask /usage again in a moment": "that's also not OK"): asked while a lookup runs
+// with no reading to show, it is answered when the lookup ends, with what it read or how it ended (sync::LookupEnd,
+// worded by the server policy's conversation.star), and nothing is drawn meanwhile. The test plays the server's ends
+// on the hub's clock; no helper runs and no real time passes.
 void hub_usage_says_why() {
     World w;
+    const auto entries = [&](SessionId id = 1) { return w.store.find(id)->transcript.size(); };
     const auto usage = [&](SessionId id = 1) {
         CHECK(w.hub.apply(act(ActionKind::Send, id, "/usage")));
         return w.last(id);
     };
-    // No reading yet: the person's /usage starts the lookup and says so, never "Unavailable".
-    CHECK(usage() == "**Usage**\nLooking up usage now (up to 15 s); ask /usage again in a moment");
+    // No reading yet: the person's /usage starts the lookup, and its answer waits for it: nothing is drawn.
+    std::size_t before = entries();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")));
+    CHECK(entries() == before);
     CHECK(w.hub.takeUsageAsked() == Names{"one"});
-    CHECK(usage() == "**Usage**\nLooking up usage now (up to 15 s); ask /usage again in a moment");
+    // It blocks nothing (Glenn, 2026-12-07: "as long as it doesn't block me"): the person's prompt goes straight
+    // through meanwhile, and so does another command.
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "carry on")));
+    CHECK(entries() == before + 2 && w.store.find(1)->transcript[before]->text == "carry on");
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/name")) && entries() == before + 3);
+    // Asked again while it runs: the same lookup, not another, and the answer waits too.
+    before = entries();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before);
     CHECK(w.hub.takeUsageAsked().empty());
-    // It timed out: said as timed out, with how long ago and when asking again is allowed.
-    w.now += 2000;
-    CHECK(!w.hub.usageLooked("one", std::nullopt, {LookupEnd::TimedOut, 0, {}}));
+    // It timed out: each /usage waiting is answered now, in one short line, never "ask again".
+    w.now += 15000;
+    CHECK(w.hub.usageLooked("one", std::nullopt, {LookupEnd::TimedOut, 0, {}}));
+    CHECK(entries() == before + 2);
+    for (std::size_t i = before; i < before + 2; ++i) {
+        CHECK(w.store.find(1)->transcript[i]->text == "**Usage**\nUsage unavailable: lookup timed out (15 s)");
+        CHECK(w.store.find(1)->transcript[i]->answer);
+    }
+    // Asked within five minutes: no lookup, answered at once with how the last one ended.
     w.now += 120 * 1000;
-    CHECK(usage() == "**Usage**\nUsage lookup timed out (15 s) 2 minutes ago\n"
-                     "Asking again is allowed in 3 minutes (one lookup per account every 5 minutes)");
+    CHECK(usage() == "**Usage**\nUsage unavailable: lookup timed out (15 s)");
     CHECK(w.hub.takeUsageAsked().empty());      // the rule holds: nothing asked within five minutes
-    // Each other end, one lookup each, five minutes apart.
+    // Each other end, one lookup each, five minutes apart: answered when it ends.
     const auto ends = [&](const UsageLookupEnd& end, std::optional<UsageReading> reading = std::nullopt) {
         w.now += kFive;
-        CHECK(usage().starts_with("**Usage**\nLooking up usage now"));
+        const std::size_t asked = entries();
+        CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == asked);
         CHECK(w.hub.takeUsageAsked() == Names{"one"});
+        w.now += 3000;
         w.hub.usageLooked("one", reading, end);
-        return usage();
+        CHECK(entries() == asked + 1);
+        return w.last(1);
     };
-    const std::string again = "\nAsking again is allowed in 5 minutes (one lookup per account every 5 minutes)";
-    CHECK(ends({LookupEnd::Failed, 12, {}}) ==
-          "**Usage**\nUsage lookup failed (helper exit 12: no verified login) just now" + again);
-    CHECK(ends({LookupEnd::Failed, 13, {}}) == "**Usage**\nUsage lookup failed (helper exit 13: the stored access "
-                                               "token has expired or the provider refused it) just now" + again);
-    CHECK(ends({LookupEnd::Failed, 99, {}}) == "**Usage**\nUsage lookup failed (helper exit 99) just now" + again);
+    CHECK(ends({LookupEnd::Failed, 12, {}}) == "**Usage**\nUsage unavailable: lookup failed (helper exit 12: no verified login)");
+    CHECK(ends({LookupEnd::Failed, 13, {}}) == "**Usage**\nUsage unavailable: lookup failed (helper exit 13: the stored "
+                                               "access token has expired or the provider refused it)");
+    CHECK(ends({LookupEnd::Failed, 99, {}}) == "**Usage**\nUsage unavailable: lookup failed (helper exit 99)");
     CHECK(ends({LookupEnd::CouldNotRun, 0, "not_found"}) ==
-          "**Usage**\nUsage lookup could not run (helper not found) just now" + again);
+          "**Usage**\nUsage unavailable: lookup could not run (helper not found)");
     CHECK(ends({LookupEnd::CouldNotRun, 9, "signal"}) ==
-          "**Usage**\nUsage lookup could not run (killed by signal 9) just now" + again);
-    CHECK(ends({LookupEnd::Unreadable, 0, {}}) ==
-          "**Usage**\nUsage lookup failed (its answer could not be read) just now" + again);
+          "**Usage**\nUsage unavailable: lookup could not run (killed by signal 9)");
+    CHECK(ends({LookupEnd::Unreadable, 0, {}}) == "**Usage**\nUsage unavailable: lookup failed (its answer could not be read)");
     CHECK(ends({LookupEnd::ReadNothing, 0, {}}, UsageReading{-1, -1, -1, false, 0}) ==
-          "**Usage**\nUsage lookup answered with no usage windows just now" + again);
+          "**Usage**\nUsage unavailable: lookup answered with no usage windows");
     CHECK(ends({LookupEnd::NoLookup, 0, "no_helper"}) == "**Usage**\nUsage lookup not run: no usage helper is installed");
-    // A reading shows as ever.
+    // A reading shows when the lookup that read it ends.
     CHECK(ends({LookupEnd::Read, 0, {}}, UsageReading{40, -1, 12, false, 0}) == "**Usage**\nWeekly 60% left");
-    // Codex says its own exit with no Claude meaning.
+    // With a reading, /usage answers at once and waits for nothing, while the five-minute rule starts a fresh lookup;
+    // that lookup's end answers no one.
+    w.now += kFive;
+    before = entries();
+    CHECK(usage() == "**Usage**\nWeekly 60% left" && entries() == before + 1);
+    CHECK(w.hub.takeUsageAsked() == Names{"one"});
+    w.hub.usageLooked("one", UsageReading{50, -1, 12, false, 0}, {LookupEnd::Read, 0, {}});
+    CHECK(entries() == before + 1);
+    // A lookup that never says it ended: past its time limit and a margin, the waiting /usage is answered as timed out.
+    CHECK(w.to(1, "two") && w.hub.takeUsageAsked() == Names{"two"});
+    before = entries();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before);
+    w.now += 19999;
+    w.hub.creditsTick();
+    CHECK(entries() == before);
+    w.now += 1;
+    CHECK(w.hub.creditsTick() && entries() == before + 1);
+    CHECK(w.last(1) == "**Usage**\nUsage unavailable: lookup timed out (15 s)");
+    w.hub.usageLooked("two", std::nullopt, {LookupEnd::TimedOut, 0, {}});
+    CHECK(entries() == before + 1);     // answered once
+    // Codex waits the same way, and says its own exit with no Claude meaning, and when asking again is allowed.
+    const std::string again = "\nAsking again is allowed in 5 minutes (one lookup per account every 5 minutes)";
     CHECK(w.to(1, "cx") && w.hub.takeUsageAsked() == Names{"cx"});
+    before = entries();
+    CHECK(w.hub.apply(act(ActionKind::Send, 1, "/usage")) && entries() == before);
     w.hub.usageLooked("cx", std::nullopt, {LookupEnd::Failed, 1, {}});
-    CHECK(usage() == "**Usage**\nUsage lookup failed (helper exit 1) just now" + again);
-    // An account not signed in is not looked up, and says so.
+    CHECK(entries() == before + 1 && w.last(1) == "**Usage**\nUsage lookup failed (helper exit 1) just now" + again);
+    // An account not signed in is not looked up, and says so at once.
+    w.now += kFive;
     CHECK(w.to(1, "two") && w.hub.takeUsageAsked() == Names{"two"});
     w.hub.usageLooked("two", std::nullopt, {LookupEnd::NoLookup, 0, "account_changed"});
     w.hub.reportSignedIn("two", false);

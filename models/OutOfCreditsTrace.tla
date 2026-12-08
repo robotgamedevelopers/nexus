@@ -21,18 +21,19 @@
 (* And a provider's stated wait: turns ended in a rate limit with or      *)
 (* without one (waits), and what came during it, kept and sent after it   *)
 (* (due: a wake the supervisor keeps, a bus message left in its inbox).   *)
+(* And each /usage whose answer waits on its account's lookup (asking).   *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, TLC, OutOfCreditsTraceData
 
 VARIABLES credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-          known, kreset, fresh, watch, shownOn, flying, model, pending, modelOut, waits, due, l
+          known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due, l
 
 C == INSTANCE OutOfCredits
 
 specVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-              known, kreset, fresh, watch, shownOn, flying, model, pending, modelOut, waits, due>>
+              known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due>>
 traceVars == <<credits, held, open, errored, bubbles, said, sent, reset, given, account, outOn, blockedOn,
-               known, kreset, fresh, watch, shownOn, flying, model, pending, modelOut, waits, due, l>>
+               known, kreset, fresh, watch, shownOn, flying, asking, model, pending, modelOut, waits, due, l>>
 
 \* The walk writes what the hub knows of each account as a record by account name.
 ByAccount(rec) == [a \in C!Accounts |-> rec[a]]
@@ -51,7 +52,7 @@ Is(k) ==
     /\ said = r.said /\ sent = r.sent /\ reset = r.reset /\ given = r.given /\ account = r.account
     /\ outOn = r.outOn /\ blockedOn = r.blockedOn
     /\ known = ByAccount(r.known) /\ kreset = ByAccount(r.kreset) /\ fresh = r.fresh /\ watch = r.watch
-    /\ shownOn = r.shownOn /\ flying = r.flying
+    /\ shownOn = r.shownOn /\ flying = r.flying /\ asking = r.asking
     /\ model = r.model /\ pending = r.pending /\ modelOut = r.modelOut /\ waits = r.waits /\ due = r.due
     /\ Sound(r)
 
@@ -61,7 +62,7 @@ Becomes(k) ==
     /\ said' = r.said /\ sent' = r.sent /\ reset' = r.reset /\ given' = r.given /\ account' = r.account
     /\ outOn' = r.outOn /\ blockedOn' = r.blockedOn
     /\ known' = ByAccount(r.known) /\ kreset' = ByAccount(r.kreset) /\ fresh' = r.fresh /\ watch' = r.watch
-    /\ shownOn' = r.shownOn /\ flying' = r.flying
+    /\ shownOn' = r.shownOn /\ flying' = r.flying /\ asking' = r.asking
     /\ model' = r.model /\ pending' = r.pending /\ modelOut' = r.modelOut /\ waits' = r.waits /\ due' = r.due
     /\ Sound(r)
 
@@ -107,5 +108,6 @@ FreshIsKnown == C!FreshIsKnown
 NoAccountOutForModel == C!NoAccountOutForModel
 HoldOnItsModel == C!HoldOnItsModel
 HeldRunsNothing == C!HeldRunsNothing
+AnswerWaitsOnLookup == C!AnswerWaitsOnLookup
 
 =============================================================================
