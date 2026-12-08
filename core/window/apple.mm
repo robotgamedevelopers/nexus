@@ -97,9 +97,9 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
     void close() override { @autoreleasepool {
 #if !TARGET_OS_IPHONE
             if (window_) { [window_ close]; window_ = nil; }
+            for (auto& sl : imported_) { if (sl.second) { CFRelease(sl.second); sl.second = nullptr; } sl.first = 0; }
 #endif
-            layer_.contents = nil; layer_ = nil; native_display_ = false; has_presented_ = false;
-            for (auto& sl : imported_) { if (sl.second) { CFRelease(sl.second); sl.second = nullptr; } sl.first = 0; } } }
+            layer_.contents = nil; layer_ = nil; native_display_ = false; has_presented_ = false; } }
 
     Status upload_surface(std::unique_ptr<SurfaceBacking>& backing, const SurfaceDesc& desc, const std::uint8_t* rgba_pixels, platform::Handle native_handle) override {
         std::uint32_t row_bytes = 0; std::size_t need = 0;
@@ -252,8 +252,8 @@ class AppleHost final : public BackendHost { public: BackendKind kind() const no
 
 private: bool native_display_ = false, has_presented_ = false;
     CALayer* layer_ = nil;
-    std::array<std::pair<std::uint64_t, IOSurfaceRef>, 6> imported_{}; std::size_t import_cursor_ = 0;
 #if !TARGET_OS_IPHONE
+    std::array<std::pair<std::uint64_t, IOSurfaceRef>, 6> imported_{}; std::size_t import_cursor_ = 0;
     NSWindow* window_ = nil;
 #endif
 };
