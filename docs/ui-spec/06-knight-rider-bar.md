@@ -147,6 +147,16 @@ server restarts and live engine swaps — whenever ANY of the following holds:
 5. **SSH jobs and `/goal`:** a background `nexus_ssh` job started by this session is still running or uncollected, or
    an active `/goal` continuation loop (`info.goal` non-empty) is pending for this session.
 
+**Out of credits wins over passive waits (R261, v1.0.44).** Items 3 to 5, and a `/goal` loop or file job with no turn
+running, are passive waits. They never hold the cursor blue on a session that is out of credits: once a usage limit
+or an out-of-credits lookup is reported, a session with only passive waits shows `Idle` with the "Out of credits"
+bubble and no cursor (`None`, R257). Only a real turn or a running child agent hides the bubble and pulses blue.
+Passive waits also never block an `/account` switch's credit lookup, never open a credit-check or attention turn, and
+never make `nexus_bus_status who` call an out-of-credits AI working. Covered in v2 code: `app/sync/session_cursor.cpp`
+(passive waits vs `credits_out`), `app/drivers/sessions.cpp` (held wakes never report Busy), `game/views/ui_dsl.star`;
+`app/sync/models/AppSyncCursor.tla` `PassiveWaitYieldsToOutOfCredits` (its witness `WAppSyncCursorPassiveOutStaysBlue`
+plants the blue bug).
+
 ```
   [#]      solid, still, the prompt box's grey
 ```

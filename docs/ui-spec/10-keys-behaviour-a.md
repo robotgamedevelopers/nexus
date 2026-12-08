@@ -242,8 +242,10 @@ path" marks a gap to fill, not a key to add.
 | reset the text scale to its default (3.10) | 3, ask your AI | needs an AI path; Command-= and Command-- still reach every size |
 | reload the sprint page (10.7) | 3, ask your AI | needs an AI path |
 | prompt the person to store a vault secret (7.7, 7.8) | 3, AI tool (`nexus_secrets(action="set", name=...)`) | opens the masked AskCard in the calling AI's tab bound to `vault/<ai>/<account>`, returning only `stored` or `cancelled`/`refused` (R241) |
-| open a visible secondary session (3.7, 7.16) | 3, AI tool (`nexus_session_open(name, brief)`) | opens a visible secondary session with a short lowercase name without stealing focus, starts `brief`, and never auto-closes on finish (R242) |
 | reveal a vault secret (7.8) | none | the pointer only, by the secrets exception: a secret never passes through an AI |
+
+Opening a new session is not on this list: it has a key, Command-N (`new_session`, 10.3), and only the person reaches
+it. No AI tool opens a session (`nexus_session_open` retired in v1.0.52, PR #1136; R267, superseding R242).
 
 ## 10.11 Who gets a key first
 

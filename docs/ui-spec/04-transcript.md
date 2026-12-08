@@ -452,6 +452,17 @@ out), never handed to the AI, and changes nothing (R093, R223). Its answer is on
 Markdown table (4.4.6) and nothing else: no heading line. The count is the knight rider bar's (06), the AI's own turn
 among them.
 
+Every child agent counts under its real model and effort on every harness (R260, v1.0.44, PR #1126): Antigravity
+children by `invoke_subagent`'s `Model` and `TypeName` (`browser` is `flash`, any other type inherits the session's),
+confirmed from the child's own transcript once it names a model; Muse children by the item's `modelId` and
+`reasoningEffort`, else by role (`general-purpose` and `spark` are `muse-spark-1.3` at `medium`, `wonder` is
+`muse-wonder-1.0` at `high`), else the session's. A child keeps its model and effort across `send_message`,
+`manage_subagents` and later turns of a parked host. A session whose model or effort reads `default`, `selected` or a
+family prefix is shown by its effective model and effort. Up to 1024 children are named one by one; past that the
+count stays true and no child becomes a parent row. Covered in v2 code: `app/drivers/adapters.cpp`
+(`park_antigravity_turn`, Muse role defaults), `app/sync/session_cursor.h` (`kMaxChildLabels = 1024`, true
+`child_count`), `app/window/transcript.h`, `game/views/ui_dsl.star`.
+
 ```
   .-------------------------------------------.
   | Model      | Agents | low | medium | high |   header row: code_fill, Strong

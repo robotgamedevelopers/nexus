@@ -1540,6 +1540,8 @@ customization may change anything here (R209, R018).
 
 ### R242 — `nexus_session_open(name, brief)` background visible secondary session
 
+Superseded by R267 (v1.0.52): the tool is retired and only the person creates sessions.
+
 - Date: 2026-12-06. Source: live / PR #1108 (`2a302bb5`; `TabStrip::open_ai_named_session`, `WindowShell::open_ai_named_session`, `WindowShell::on_ai_turn_finished`).
 - Rule: `nexus_session_open(name, brief)` opens a visible secondary session in the AI tab group with a normalized short lowercase name (e.g. `"hydrogen pro"`, trimmed and ASCII-lowercased, `<= 64` printable characters) without stealing focus or switching the active tab/session (or altering phone view), starts its turn on `brief`, and never auto-closes when its turn finishes.
 
@@ -1651,3 +1653,23 @@ customization may change anything here (R209, R018).
 
 - Date: 2026-12-07. Source: `v1.0.44` (`3255fe7d` & `453d6804`, `src/server/drivers.cpp`, `src/server/supervisor.cpp`, `drivers/rpc/nexus_rpc/{backends.py,driver.py}`).
 - Rule: Load and apply `<dir>/credits` (`CreditsBook`) in `Drivers::startSession` (covering `/clear` cold starts) and `Drivers::adopt` + `Supervisor::adopt` (covering hot-swaps where an idle session's snapshot did not carry out-of-credits or only another sibling session / hub usage check recorded the account's book entry). On Antigravity turn end (`Turn` finish), call `AntigravityAgents.park()` when present instead of discarding the tracker so `running`/`invoked`/`managing`/`messaged` clear for parked hosts while live idle sub-agents keep their `(Role, model, effort)` for later `send_message` / `manage_subagents` calls; on Muse (`muse_prompt`), fall back to `turn.agents.parent_model` when `turn.session_model` and `turn.model` are unset.
+
+### R264 — Antigravity's low AI credit balance sentence is the account bubble
+
+- Date: 2026-12-07. Source: `v1.0.46` (PR #1130, `c54443d1`, `a7842d5d`, `drivers/rpc/nexus_rpc/backends.py` `QUOTA_PHRASES`/`QUOTA_NOTICES`, `tests/driver/quota_cases.json`).
+- Rule: "Your AI credits balance is too low to continue." from Antigravity, alone or after ordinary reply text, with an optional "Resets in ..." tail, is account exhaustion: it goes through the usage-limit event and reset lookup to the shared red "Out of credits" bubble, the reply text before it is kept, and a sentence split across stream chunks is buffered at that boundary rather than shown.
+
+### R265 — Person corrections keep their order across turn boundaries
+
+- Date: 2026-12-07. Source: `v1.0.47` (PR #1131, `754a0274`, `2cec4c79`, `50e97a04`, `3607f58b`, `7db30dd9`; `docs/driver-protocol.md` rule 5, `src/server/supervisor.cpp`, `drivers/rpc/nexus_rpc/{driver,backends}.py`, `models/TurnStop.tla`, `models/TakeQueue.tla`). Related open request: PR #1128 (`t-fa-person-latest`).
+- Rule: Reply text that arrives while the person's newer message is not yet confirmed taken is preceded by one server notice ("This reply arrived while your latest message was still awaiting confirmation.", or "Reply from background work that began before your message." for text a driver marks `beforePrompt`), the provider's words left whole; at a successful natural turn boundary a steering harness gets every queued person message together, in send order, within the size and native-goal boundaries; the RPC drivers wait for a steer's acceptance before offering the next, and a refused steer and those behind it wait in order for the next turn; Muse drains an unrelated background turn and opens the person's input before forwarding corrections; a delayed reply stays in its own session after a tab switch and through the store to a reconnected client.
+
+### R266 — Trim clipboard padding from API keys only
+
+- Date: 2026-12-07. Source: `v1.0.48` (PR #1132, `e102779c`, `7ca63f08`, `src/frame_host.cpp`, `tests/window/test_frames.cpp`).
+- Rule: Saving a vault value whose name is `API_KEY` or ends in `_API_KEY` trims leading and trailing ASCII whitespace; every other name, passphrases included, keeps its bytes exactly.
+
+### R267 — Only the person creates sessions
+
+- Date: 2026-12-07. Source: `v1.0.52` (PR #1136, `27dbf9ef`, `a5fdaf04`, `AGENTS.md@v1.0.52`, `docs/driver-protocol.md`); AGENTS.md rule text (the owner's recorded decision). Supersedes R242.
+- Rule: Only the person creates new tab sessions, with Command-N for the selected AI; no AI driver offers an MCP tool or driver-protocol command that opens a sibling session, and the server treats the retired `session-open` driver message as an unknown kind and skips it.

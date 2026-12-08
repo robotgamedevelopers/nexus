@@ -214,6 +214,10 @@ bar, close box or toolkit buttons are drawn:
   have **no** follow-up `Message` confirmation card: save success closes AskCard directly back to the chat prompt, while
   save failure keeps AskCard open inline with `ui_text.vault_save_failed` / error text so the user can retry (read
   errors still surface `vault_failed` / `vault_unavailable`).
+- **Set** trims clipboard padding from API keys only: a name `API_KEY` or ending in `_API_KEY` is saved without leading
+  or trailing ASCII whitespace, from a paste or typing alike; any other name is saved byte for byte (R266, v1.0.48, PR
+  #1132; v1 `src/frame_host.cpp`, test `tests/window/test_frames.cpp` through the native paste event). Not yet in v2
+  code (`app/window/secret_dialog.cpp`): roadmap `t-v2-api-key-trim`.
 
 ```
  +==================================+

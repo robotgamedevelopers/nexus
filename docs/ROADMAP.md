@@ -68,6 +68,15 @@ possible in Starlark.
 | (b) Wall and broker parity through v1.0.35 (A5, A7, S2): wallFloor (SEC-09), codex_socket_root (~/.nexus/git), nexus_ssh automatic nexus_own ledger declare/release, --read-dir/--write-dir/--keep-out/--deny-write across all drivers, Linux --dial-fd, SSH_AUTH_SOCK strip, ssh_stand_ins, primary push guard, GitHub SEC-02 blocks, cairn SEC-01, per-AI TMPDIR, and unbounded timeoutSeconds | ❌ |
 | (d) 1.0 store and schema migration through v1.0.35 (A1, A2, A10): read 1.0 stores cleanly including tags 0xA9-0xAE, Nexus.schema kSchemaBuild (0x39584af31757bb13), credits book, and ui-layer.json | ❌ |
 | (d) Quote displayed reply images by double-click, copy images at original resolution across remote windows (Copy Image over A10 sync.blob), and copy paragraph-image-paragraph selections cleanly to rich and plain clipboard targets (GitHub #1098; A10, A11, S3) | ❌ |
+| (d) v1.0.52 parity: only the person creates sessions; retire nexus_session_open from the broker, drivers and window (A7, A8, A11; UI R267) | ❌ |
+| (d) v1.0.45 parity: nexus_ssh runs an operator-approved process with one named vault secret on any registered fleet member (A3, A7) | ❌ |
+| (d) v1.0.46 and v1.0.49 parity: Antigravity account sentences are a usage limit, and Codex's revoked network permission is its own cause (A8) | ❌ |
+| (d) v1.0.47 parity: person corrections keep their order across turn boundaries, with one delivery notice before late reply text (A8, A11; UI R265) | ❌ |
+| (d) v1.0.48 parity: API key saves trim clipboard padding, other secrets keep their bytes (A3, A11; UI R266) | ❌ |
+| (d) v1.0.49 parity: drivers and fleet jobs get a 262144 open-file budget within the host limits (A5, A7, A8) | ❌ |
+| (d) v1.0.50 parity: list open tabs and address one tab or all of an AI's tabs over the bus (A9, A7) | ❌ |
+| (d) v1.0.51 parity: one shared concurrent-turn budget per Codex account, max_concurrent_turns (A2, A8) | ❌ |
+| (d) v1.0.36 parity: an upgrade from an ad-hoc signed client resets the per-folder TCC grants, and the LaunchAgent names its bundle (A11 packaging) | ❌ |
 | complete | 1% |
 
 [Source data](roadmap.sexp)
@@ -543,6 +552,31 @@ Every AI set up the same by construction: fleet benches, one nexus executable, s
 [Source data](roadmap.sexp)
 
 <!-- nova-work:fleet-nexus:end -->
+
+## Post-v2 fleet resources and Sprint v3
+
+Nexus fleet management owns the resource inventory, tags, discovery queries, reservations, queues and admission controls for every workload. Build and test these with CI, workers and AI sessions before porting Sprint from the v3 branches. Sprint requests resources through the same fleet API as every other client. The benchmark supplies evidence about model fit. Nexus owns the live allocation decision.
+
+<!-- nova-work:post-v2-fleet:start -->
+
+| feature | done |
+|---|:---:|
+| Design the Nexus fleet management resource model for CI, workers, AI sessions and GPU jobs | ❌ |
+| Find fleet resources matching all requested tags and capacity requirements | ❌ |
+| Build and enforce fleet admission before porting Sprint | ❌ |
+| Use fleet discovery and reservations directly with no active sprint | ❌ |
+| Show AI activity and fleet capacity as the primary dashboard when no sprint is active | ❌ |
+| Port Sprint from the v3 design branches onto the working resource model | ❌ |
+| Generate candidate cards mechanically and lint them before tier qualification | ❌ |
+| Record per-card model fit, verified outcome, wall time, price and machine occupancy | ❌ |
+| Choose the first model and escalation order from evidence and current fleet capacity | ❌ |
+| Ask about urgency and MacBook availability before choosing local inference | ❌ |
+| Validate routing policies on unseen problems and replay a week of demand | ❌ |
+| complete | 0% |
+
+[Source data](roadmap.sexp)
+
+<!-- nova-work:post-v2-fleet:end -->
 
 ## Nexus.app as small as possible
 
