@@ -9,6 +9,20 @@
 namespace nexus {
 namespace {
 
+// Inline math that is one symbol alone at the end of `text` (an AI's "Frontier $\to$ Heavy"), as that symbol's character.
+void latexSymbol(std::string& text) {
+    static constexpr std::pair<std::string_view, std::string_view> symbols[] = {
+        {"\\to", "→"}, {"\\rightarrow", "→"}, {"\\leftarrow", "←"}, {"\\gets", "←"}, {"\\leftrightarrow", "↔"},
+        {"\\Rightarrow", "⇒"}, {"\\times", "×"}, {"\\le", "≤"}, {"\\leq", "≤"}, {"\\ge", "≥"}, {"\\geq", "≥"},
+        {"\\ne", "≠"}, {"\\neq", "≠"}, {"\\approx", "≈"}, {"\\pm", "±"}, {"\\cdot", "·"}, {"\\infty", "∞"}};
+    if (text.size() < 3 || !text.ends_with('$')) return;
+    const size_t open = text.rfind('$', text.size() - 2);
+    if (open == text.npos) return;
+    const std::string_view math = std::string_view(text).substr(open + 1, text.size() - open - 2);
+    for (const auto& [name, symbol] : symbols)
+        if (math == name) { text.replace(open, text.npos, symbol); return; }
+}
+
 struct Writer {
     ChatMarkdown paragraphs;
     struct List { bool ordered; uint64_t next; size_t firstParagraph, columns; };
@@ -54,6 +68,8 @@ struct Writer {
                 runs.back().inlineCode == (code > 0) && runs.back().emphasized == emphasized)
             runs.back().text.append(text);
         else runs.push_back({std::string(text), static_cast<PrKitTextRole>(role), href, code > 0, false, emphasized});
+        // Only in an AI's drawn runs: never code, and never the runs placed back in the source (chatSourceRuns, unmerged).
+        if (merge && !preserveBreaks && role != PrKitTextRole_Mono) latexSymbol(runs.back().text);
     }
 
     void visit(const PrMarkdownStep& s) {
