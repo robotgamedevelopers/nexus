@@ -2393,6 +2393,7 @@ void FrameHost::stepAttention(std::uint64_t nowMs) {
     for (const auto& s : accountState_.sessions()) {
         if (s->attention.level != sync::AttentionLevel::None) sessions.push_back({s->id, s->info.aiName, s->attention});
     }
+    notifier_.serverRun(accountState_.terminalEpoch());
     const sync::NotifyStep step = notifier_.step(sessions, desired, nowMs, rules);
     for (const sync::SessionId id : step.withdraw) {
         if (withdrawNotice) withdrawNotice(id);

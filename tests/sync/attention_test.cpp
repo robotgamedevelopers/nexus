@@ -159,6 +159,48 @@ void notifier_posts_once_rate_limited_and_withdraws() {
     CHECK(n.step({}, 0, 400'001, rules).withdraw.empty());
 }
 
+// A window outlives a server: a restart (or a build swap) starts a new desk, which numbers its marks from 0 again. The
+// window's notifier forgets the old run's seqs on the new run, its first state posts nothing (as a launch's), and the
+// new run's next event is posted. Red with serverRun a no-op: the new desk's seq 1 is at or below the 2 seen before.
+void notifier_starts_over_on_a_new_server_run() {
+    NotifyRules rules;
+    rules.minIntervalMs = 0;
+    const auto state = [](const AttentionDesk& desk) {
+        std::vector<NotifySession> out;
+        for (SessionId s : {SessionId{1}, SessionId{2}})
+            if (desk.mark(s).level != AttentionLevel::None) out.push_back({s, "ada", desk.mark(s)});
+        return out;
+    };
+    AttentionNotifier n;
+    AttentionDesk first;
+    n.serverRun(0x1111);
+    CHECK(first.event(1, AttentionReason::Question, "a?") && first.event(1, AttentionReason::Question, "b?"));
+    CHECK(n.step(state(first), 0, 1, rules).post.empty());              // the launch's first state: from before
+    CHECK(first.event(2, AttentionReason::Question, "c?"));
+    auto st = n.step(state(first), 0, 2, rules);
+    CHECK(st.post.size() == 1 && st.post[0].session == 2 && st.post[0].seq == 3);
+    CHECK(n.run() == 0x1111 && n.seen(1) == 2 && n.seen(2) == 3);
+    // The same run on a new link: nothing forgotten, nothing posted again.
+    n.serverRun(0x1111);
+    CHECK(n.step(state(first), 0, 3, rules).post.empty() && n.seen(1) == 2);
+
+    // The server starts again: a new desk, a new run. A mark already there when the window first hears the new run is
+    // not posted (no burst on a reconnect); the next one is, though its seq is below the old run's.
+    AttentionDesk second;
+    CHECK(second.event(2, AttentionReason::Question, "d?") && second.mark(2).seq == 1);
+    n.serverRun(0x2222);
+    CHECK(n.run() == 0x2222 && n.seen(1) == 0 && n.seen(2) == 0);
+    st = n.step(state(second), 0, 4, rules);
+    CHECK(st.post.empty() && n.seen(2) == 1);
+    CHECK(st.withdraw.empty());                                          // session 2 is still marked: it stands
+    CHECK(second.event(1, AttentionReason::Question, "e?") && second.mark(1).seq == 2);
+    st = n.step(state(second), 0, 5, rules);
+    CHECK(st.post.size() == 1 && st.post[0].session == 1 && st.post[0].seq == 2 && st.post[0].text == "e?");
+    CHECK(second.event(2, AttentionReason::Finished, "f") && second.mark(2).seq == 3);
+    st = n.step(state(second), 0, 6, rules);
+    CHECK(st.post.size() == 1 && st.post[0].session == 2 && st.post[0].seq == 3);
+}
+
 SessionId ensureOne(Hub& hub, const std::string& ai) {
     Action a;
     a.kind = ActionKind::Ensure;
@@ -309,6 +351,7 @@ int main() {
     questions_and_long_turns();
     reporter_sends_on_change_and_mends_once();
     notifier_posts_once_rate_limited_and_withdraws();
+    notifier_starts_over_on_a_new_server_run();
     hub_marks_clears_and_tells_each_window();
     wire_carries_marks_view_and_detail();
     if (failures != 0) {

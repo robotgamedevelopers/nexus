@@ -1449,16 +1449,17 @@ foreach(fault ack receipt)
 endforeach()
 
 # Attention marks (src/sync/attention.h, models/Attention.tla): the spec, its reversed witnesses (a window's local clear,
-# an event that marks a viewed session, no report on a new link), the code's walks on several seeds checked against it,
-# and the walks of the broken code rejected.
+# an event that marks a viewed session, no report on a new link, seqs kept across a server run), the code's walks on
+# several seeds checked against it, and the walks of the broken code rejected.
 tlc_test(tlc_attention_spec Attention Attention.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_attention_local Attention witnesses/WAttentionLocal.cfg liveness)
 tlc_test(tlc_attention_postviewed Attention witnesses/WAttentionPostViewed.cfg invariant PROPERTY ViewedNeverMarked)
 tlc_test(tlc_attention_nomend Attention witnesses/WAttentionNoMend.cfg invariant PROPERTY Agreed)
+tlc_test(tlc_attention_keepseen Attention witnesses/WAttentionKeepSeen.cfg invariant PROPERTY OwedIsNew)
 foreach(seed 1 2 3 4 5)
     tlc_test(tlc_attention_trace_${seed} AttentionTrace AttentionTrace.cfg pass ATTENTIONWALK SEED ${seed} STEPS 600)
 endforeach()
-foreach(fault local nomend postviewed)
+foreach(fault local nomend postviewed keepseen)
     tlc_test(tlc_attention_trace_faulty_${fault} AttentionTrace AttentionTrace.cfg invariant PROPERTY Matches
              ATTENTIONWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()

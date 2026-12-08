@@ -108,7 +108,8 @@
 #               PromptAttachmentsTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of sends-loading, drops,
 #               locked
 #   ATTENTIONWALK optional, in place of WALK: tests/model's attention_trace; it is run first and writes
-#               AttentionTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of local, nomend, postviewed
+#               AttentionTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of local, nomend, postviewed,
+#               keepseen
 #   IMAGEWALK   optional, in place of WALK: tests/model's reply_images_walk; it is run first and writes
 #               ReplyImagesTraceData.tla into WORK, with SEED and STEPS, and FAULTY one of recheck, cap, retry
 #   SIMPLEWALK  optional, in place of WALK: a walk run as `<walk> SEED STEPS WORK/DATA.tla [--faulty-FAULTY]`
@@ -733,10 +734,11 @@ elseif(DEFINED ATTACHWALK AND NOT "${ATTACHWALK}" STREQUAL "")
     endif()
 elseif(DEFINED ATTENTIONWALK AND NOT "${ATTENTIONWALK}" STREQUAL "")
     set(walk_args "${SEED}" "${STEPS}" "${WORK}/AttentionTraceData.tla")
-    if(FAULTY STREQUAL "local" OR FAULTY STREQUAL "nomend" OR FAULTY STREQUAL "postviewed")
+    if(FAULTY STREQUAL "local" OR FAULTY STREQUAL "nomend" OR FAULTY STREQUAL "postviewed" OR
+            FAULTY STREQUAL "keepseen")
         list(APPEND walk_args "--faulty-${FAULTY}")
     elseif(DEFINED FAULTY AND NOT FAULTY STREQUAL "")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not local, nomend or postviewed")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not local, nomend, postviewed or keepseen")
     endif()
     execute_process(COMMAND "${ATTENTIONWALK}" ${walk_args}
         RESULT_VARIABLE walk_rc OUTPUT_VARIABLE walk_out ERROR_VARIABLE walk_out TIMEOUT 60)
