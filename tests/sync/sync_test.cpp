@@ -1173,8 +1173,13 @@ void usage_of_acp_harnesses() {
         CHECK(hub.apply(act(ActionKind::Send, session, "/usage")));
         return store.find(session)->transcript.back()->text;
     };
-    CHECK(usage(2) == "**Usage**\nLooking up usage now (up to 15 s); ask /usage again in a moment");
+    // Antigravity's lookup runs with no reading yet: the answer waits for it to end, never a wait line.
+    const auto waiting = store.find(2)->transcript.size();
+    CHECK(hub.apply(act(ActionKind::Send, 2, "/usage")) && store.find(2)->transcript.size() == waiting);
     CHECK(hub.takeUsageAsked() == std::set<std::string>{"a"});
+    CHECK(hub.usageLooked("a", std::nullopt, {LookupEnd::NoLookup, 0, "not_rpc_driver"}));
+    CHECK(store.find(2)->transcript.size() == waiting + 1 &&
+          store.find(2)->transcript.back()->text == "**Usage**\nUsage lookup not run: its driver is not nexus's RPC driver");
     CHECK(usage(3) == "**Usage**\nUnavailable");
     hub.reportQuota("g", 43200, 37);
     CHECK(usage(1) == "**Usage**\nMonthly 63% left");
@@ -1257,6 +1262,10 @@ void every_command_answered_out_of_credits_and_signed_out() {
             // Enter sends and Command+Enter queues: a command is answered either way, busy or not (Glenn, 2026-11-30:
             // "Rowan was busy. Typing "/info" did nothing.").
             hub.apply(act(kind, 1, command));
+            // The server ends each lookup the hub hands it (Server::refreshSubscriptionUsage; home, a Claude slot with no
+            // email, has none): a /usage that waited on it is answered then.
+            for (const std::string& name : hub.takeUsageAsked())
+                hub.usageLooked(name, std::nullopt, {LookupEnd::NoLookup, 0, "no_verified_email"});
             CHECK(updateCalls == (command == "/update" ? 1 : 0));
             const auto* s = store.find(1);
             bool prompted = !s->queue.empty() || !s->driver.waiting.empty();

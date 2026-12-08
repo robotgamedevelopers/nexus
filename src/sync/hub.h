@@ -822,7 +822,7 @@ public:
     // has credits: a session a person switched to it shows the "Out of credits" bubble at once when it is out, and
     // nothing when it has credits or the reading says neither (models/OutOfCredits.tla Result). True when what a
     // window gets changed. `end` says how it ended (sync/credit_checks.h LookupEnd), which the next /usage says when it
-    // has no reading to show; None keeps nothing of it.
+    // has no reading to show; None keeps nothing of it. Each /usage waiting on this lookup is answered now.
     bool usageLooked(const std::string& account, const std::optional<UsageReading>& reading,
                      const UsageLookupEnd& end = {});
     // A turn's own evidence of its account's credits (Drivers): its harness reported the account's usage limit, with
@@ -841,8 +841,16 @@ public:
     bool reportAnswered(SessionId id, const std::string& account);
     // The reset times that have arrived: the bubbles shown from an answer they belonged to go (Glenn, 2026-12-01: "the
     // exception being I think if the account reset time has arrived!"). The server calls it each pass; the time is the
-    // hub's clock (goalsWith). True when what a window gets changed.
+    // hub's clock (goalsWith). A /usage still waiting past its lookup's time limit is answered. True when what a window
+    // gets changed.
     bool creditsTick();
+    // The accounts a /usage waits on (its lookup runs, and it had no reading to show): answered when the lookup ends
+    // (usageLooked) or past its time limit (creditsTick). models/OutOfCredits.tla asking.
+    std::set<std::string> usageWaiting() const {
+        std::set<std::string> out;
+        for (const PendingUsage& p : pendingUsage_) out.insert(p.account);
+        return out;
+    }
     // What is known of each account's credits and what each session shows of it, for the walk and the tests.
     const CreditChecks& creditChecks() const { return checks_; }
     // The AIs the person prompted (sent or queued) since the last call: the server checks again one its health check
@@ -1181,6 +1189,14 @@ private:
     CreditChecks checks_;                    // each account's credits as known, each session's bubble from it
     // By account: how its last usage lookup ended and when (ms), for /usage (usageLooked).
     std::map<std::string, std::pair<UsageLookupEnd, std::uint64_t>> lookupEnds_;
+    // Each /usage whose answer waits for its account's lookup to end (usageState), oldest first, with when it was asked
+    // (ms): answered by answerPendingUsage, in memory only (a swap or a restart mid-lookup leaves it unanswered).
+    struct PendingUsage { SessionId session; std::string account; std::uint64_t askedMs; };
+    std::vector<PendingUsage> pendingUsage_;
+    // Past the lookup's own limit a /usage is answered anyway, after this margin for the server's poll of its end.
+    static constexpr int kUsageAnswerMarginSeconds = 5;
+    std::string usageState(SessionId id, const StoredSession& session, policy::MessageState& state, bool look);
+    bool answerPendingUsage(const std::string* account);
     std::set<SessionId> allOutSaid_;         // sessions whose "every account is out" line the log already has
     bool lookable(const std::string& account) const;
     void refreshAll(const std::vector<SessionId>& ids);

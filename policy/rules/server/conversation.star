@@ -50,7 +50,10 @@ _PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscrib
 # /usage said a bare "Unavailable" while another's worked, and nothing said why). The server says how the lookup ended
 # (state "usage_lookup": src/sync/credit_checks.h LookupEnd, Server::refreshSubscriptionUsage); the words are here. A
 # lookup runs only when a person asks, at most once per account every five minutes (AGENTS.md), so the answer says when
-# the next one is allowed.
+# the next one is allowed. /usage never answers with a wait: one asked while a lookup runs with no reading to show is
+# answered when that lookup ends, or past its time limit (Hub::answerPendingUsage; Glenn, 2026-12-07, of "Looking up
+# usage now (up to 15 s); ask /usage again in a moment": "that's also not OK"). Claude says an end with no reading in
+# one short line; the server log has the rest.
 _LOOKUP_EXITS = {
     # src/server/nexus-claude-auth's refusals; its `usage` never renews a login.
     "claude": {
@@ -84,7 +87,7 @@ def _lookup_lines(lookup, harness):
     code = int(lookup.get("code", 0))
     why = lookup.get("why", "")
     if state == "running":
-        return ["Looking up usage now (up to %d s); ask /usage again in a moment" % limit]
+        return ["Usage unavailable"]
     if state == "no_lookup":
         return ["Usage lookup not run: " + _LOOKUP_NOT_RUN.get(why, why or "no lookup")]
     if state == "timed_out":
@@ -100,6 +103,8 @@ def _lookup_lines(lookup, harness):
         head = "Usage lookup answered with no usage windows"
     else:
         return ["Unavailable"]
+    if harness == "claude":
+        return ["Usage unavailable: " + head[len("Usage "):]]
     ago = int(lookup.get("ago_seconds", 0))
     lines = [head + (" just now" if ago < 60 else " " + _minutes(ago, False) + " ago")]
     wait = int(lookup.get("next_seconds", 0))
