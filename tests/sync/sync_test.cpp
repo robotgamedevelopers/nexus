@@ -2910,7 +2910,7 @@ void mirror_marks_entries_not_received() {
     m.set_draft(1, "line two");
     CHECK(m.hold_draft(1));
     CHECK(mirror.apply(m, stateOf("bo", t, {})));
-    CHECK(m.tab(1).held == "line one\nline two");
+    CHECK(m.tab(1).held == "line one\n\nline two");
     CHECK(!mirror.missingHistory(m.tab(1).id) && tr.size() == 10);
     for (unsigned i = 0; i < 10; ++i) CHECK(tr[i].text == std::to_string(i));
 }
@@ -3159,7 +3159,7 @@ void mirror_shows_a_chosen_session() {
     CHECK(mirror.apply(m, Sessions({view(1, "ada", "one"), view(2, "bo", "b")})));
     CHECK(mirror.session(ada) == 1 && m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "one");
     // The closed one's held message stays to send there, after the neighbour's own.
-    CHECK(m.tab(0).draft == "for four" && m.tab(0).held == "typed\nheld for four");
+    CHECK(m.tab(0).draft == "for four" && m.tab(0).held == "typed\n\nheld for four");
 }
 
 // Command-N: the create copies the session the tab shows, and the tab shows the AI's first session above the mark as

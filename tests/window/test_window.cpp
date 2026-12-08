@@ -756,7 +756,7 @@ void composersComeBackAfterAQuit() {
         keepStep(keeper, model, mem.store());
         CHECK(model.set_draft(ada, "still typing"));
         keepStep(keeper, model, mem.store());
-        CHECK(model.tab(ada).held == "first line\nsecond line");
+        CHECK(model.tab(ada).held == "first line\n\nsecond line");
     }
     bool readable = false;
     std::string warning;
@@ -771,7 +771,7 @@ void composersComeBackAfterAQuit() {
     strip.take(model, aiList({"ada", "bo"}));
     keepStep(keeper, model, mem.store());
     const Tab& ada = model.tab(tabNamed(model, "ada"));
-    CHECK(ada.held == "first line\nsecond line");
+    CHECK(ada.held == "first line\n\nsecond line");
     CHECK(ada.draft == "still typing");
     CHECK(model.tab(tabNamed(model, "bo")).held.empty() && model.tab(tabNamed(model, "bo")).draft.empty());
     CHECK(mem.writes == writes);            // given back as saved: nothing to write
