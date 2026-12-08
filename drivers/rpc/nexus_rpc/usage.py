@@ -16,6 +16,25 @@ from .codex_account import matches_personal, personal_email
 from .driver import Rpc
 
 
+def codex_reading(snapshot):
+    """Codex's `account/rateLimits/read` answer as the five numbers the lookup prints (tests/driver/usage_card_cases.json)."""
+    limits = (snapshot.get("rateLimitsByLimitId") or {}).get("codex") or snapshot.get("rateLimits") or {}
+    values = {}
+    resets = 0
+    if limits.get("limitId") in (None, "codex"):
+        for key in ("primary", "secondary"):
+            row = limits.get(key) or {}
+            used = row.get("usedPercent")
+            if type(used) is int and 0 <= used <= 100:
+                values[row.get("windowDurationMins")] = used
+                at = row.get("resetsAt")
+                if used >= 100 and type(at) is int and 0 < at <= 2**53 and at > resets:
+                    resets = at
+    credits = limits.get("credits") or {}
+    available = credits.get("hasCredits") is True or credits.get("unlimited") is True
+    return values.get(10080, -1), -1, values.get(300, -1), int(available), resets
+
+
 async def windows(binary, account):
     home = home_for("codex", account)
     if not enrolled(home, "codex"):
@@ -37,22 +56,7 @@ async def windows(binary, account):
         if expected and not matches_personal(expected, auth.get("email"), auth.get("planType")):
             raise ValueError("Wrong account.")
         subscription("codex", auth.get("planType"))
-        snapshot = await rpc.call("account/rateLimits/read", {})
-        limits = (snapshot.get("rateLimitsByLimitId") or {}).get("codex") or snapshot.get("rateLimits") or {}
-        values = {}
-        resets = 0
-        if limits.get("limitId") in (None, "codex"):
-            for key in ("primary", "secondary"):
-                row = limits.get(key) or {}
-                used = row.get("usedPercent")
-                if type(used) is int and 0 <= used <= 100:
-                    values[row.get("windowDurationMins")] = used
-                    at = row.get("resetsAt")
-                    if used >= 100 and type(at) is int and 0 < at <= 2**53 and at > resets:
-                        resets = at
-        credits = limits.get("credits") or {}
-        available = credits.get("hasCredits") is True or credits.get("unlimited") is True
-        return values.get(10080, -1), -1, values.get(300, -1), int(available), resets
+        return codex_reading(await rpc.call("account/rateLimits/read", {}))
     finally:
         if proc.returncode is None:
             proc.kill()
@@ -116,6 +120,27 @@ def format_antigravity_usage(info: dict) -> list[str]:
     return [header, *lines]
 
 
+def _refused(provider, why):
+    """Exit 1 with the cause as one line on stderr, which the server's log line for the lookup keeps (redacted:
+    server/usage_lookup.h). A lookup never fails silently (AGENTS.md): Antigravity's exited 1 with nothing said
+    (2026-12-07 and 12-08), so its log line could not say why."""
+    print(f"nexus_rpc.usage {provider}: {why}", file=sys.stderr)
+    return 1
+
+
+def _cause(err):
+    """`err` in plain words, each short enough that the log's redaction (a word of 16 or more token characters) keeps
+    it: the exception's own text, said with what kind of failure it was."""
+    said = " ".join(str(err).split())
+    if isinstance(err, QuotaUnauthorized):
+        return "the provider refused the login" + (f" ({said})" if said else "")
+    if isinstance(err, TimeoutError):
+        return "timed out at 9 s"
+    if isinstance(err, EOFError):
+        return "the harness closed before it answered"
+    return said or "failed (" + type(err).__name__ + ")"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--provider", choices=("codex", "antigravity"), default="codex")
@@ -123,9 +148,9 @@ def main():
     parser.add_argument("--account", required=True)
     args = parser.parse_args()
     if args.binary is not None and not args.binary.is_absolute():
-        return 1
+        return _refused(args.provider, "--binary is not an absolute path")
     if args.provider == "codex" and args.binary is None:
-        return 1
+        return _refused(args.provider, "no --binary for codex")
     try:
         if args.provider == "antigravity":
             info = asyncio.run(asyncio.wait_for(antigravity_windows(args.binary, args.account), timeout=9))
@@ -134,8 +159,8 @@ def main():
             return 0
         print(*asyncio.run(asyncio.wait_for(windows(args.binary, args.account), timeout=9)))
         return 0
-    except (OSError, ValueError, Failure, KeyError, TypeError, TimeoutError, EOFError, QuotaUnauthorized):
-        return 1
+    except (OSError, ValueError, Failure, KeyError, TypeError, TimeoutError, EOFError, QuotaUnauthorized) as err:
+        return _refused(args.provider, _cause(err))
 
 
 if __name__ == "__main__":

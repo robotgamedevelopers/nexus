@@ -196,8 +196,9 @@ int main() {
     }
     CHECK(plan(server, "send", "/update", false).delivery == nexus::policy::Delivery::UpdateHarness);
     CHECK(plan(server, "send", "/update all", false).delivery == nexus::policy::Delivery::None);
+    // /usage with no percentage known answers with nothing at all, and is never sent (AGENTS.md "The usage card").
     const auto usage = plan(server, "send", "/usage now", false);
-    CHECK(usage.notices.size() == 1 && usage.notices.front().starts_with("**Usage**"));
+    CHECK(usage.notices.empty() && usage.delivery == nexus::policy::Delivery::None && !usage.text);
     const auto info = plan(server, "send", "/info please", false);
     CHECK(info.notices.size() == 1 && info.notices.front().starts_with("**Session info**"));
     if (failures != 0) {

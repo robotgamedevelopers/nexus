@@ -451,6 +451,8 @@ if(NEXUS_WINDOW)
     target_compile_options(nexus_input_tests PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_input_tests PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
         prax::image_select prax::compress_select)
+    target_compile_definitions(nexus_input_tests PRIVATE
+        NEXUS_USAGE_CARDS="${PROJECT_SOURCE_DIR}/tests/driver/usage_card_cases.json")
     # `nexus_input_queue_shot --take-queue-shot DIR`, where the server's supervisor is built, draws an empty Enter taking
     # the queue, through the window and the server's own state machine, before and after. A program of its own, run by
     # hand and by no test: linked into nexus_input_tests it made the window's tests build the server, so that a change
@@ -460,7 +462,8 @@ if(NEXUS_WINDOW)
         target_compile_options(nexus_input_queue_shot PRIVATE ${NEXUS_WARNINGS})
         target_link_libraries(nexus_input_queue_shot PRIVATE nexus_frame prax::png prax::gpu_select prax::draw_select
             prax::image_select prax::compress_select nexus_supervisor)
-        target_compile_definitions(nexus_input_queue_shot PRIVATE NEXUS_TAKE_QUEUE_SHOT)
+        target_compile_definitions(nexus_input_queue_shot PRIVATE NEXUS_TAKE_QUEUE_SHOT
+            NEXUS_USAGE_CARDS="${PROJECT_SOURCE_DIR}/tests/driver/usage_card_cases.json")
     endif()
     add_test(NAME window_application COMMAND ${CMAKE_COMMAND} "-DTOOL=${policy_tool}" "-DCHECK=$<TARGET_FILE:nexus_input_tests>"
         "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/window-application" "-DRULES=${PROJECT_SOURCE_DIR}/policy/rules"
@@ -517,6 +520,10 @@ if(NEXUS_WINDOW)
     # code block the cut fell inside draws whole, and a link completing late moves nothing.
     add_test(NAME window_functional_cut_replies COMMAND nexus_input_tests --cut-replies)
     set_tests_properties(window_functional_cut_replies PROPERTIES LABELS functional TIMEOUT 60)
+    # The usage card, LOCKED (AGENTS.md "The usage card"): every card of tests/driver/usage_card_cases.json draws exactly
+    # its lines, aligned left, with no title, and still across frames.
+    add_test(NAME window_functional_usage_card_locked COMMAND nexus_input_tests --usage-card)
+    set_tests_properties(window_functional_usage_card_locked PROPERTIES LABELS functional TIMEOUT 30)
     # Out of credits: one dark red bubble, in hide mode too, never stacked, gone when the credits are back.
     add_test(NAME window_functional_out_of_credits COMMAND nexus_input_tests --out-of-credits)
     set_tests_properties(window_functional_out_of_credits PROPERTIES LABELS functional TIMEOUT 30)

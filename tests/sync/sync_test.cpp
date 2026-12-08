@@ -1003,7 +1003,11 @@ void conversation_commands() {
     CHECK(store.find(1)->info.contextEpoch == 1 && !store.find(1)->driver.summary);
     CHECK(store.find(1)->info.model == "m1" && store.find(1)->info.effort == "high");
     CHECK(store.find(2)->info.contextEpoch == 0 && store.find(2)->transcript.empty());
-    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("No subscription bound") != std::string::npos);
+    // No subscription bound: no percentage known, so the usage card shows nothing (AGENTS.md "The usage card").
+    {
+        const auto before = store.find(1)->transcript.size();
+        CHECK(send("/usage") && store.find(1)->transcript.size() == before);
+    }
     // /agents (Glenn, 2026-12-05): the agents the bar draws, the AI's own turn first with the session's model and effort
     // (m1, high), then each child as its driver reported it; a row per model, most agents first and then by name; a
     // column per effort level, low to high, then one for an effort not reported; a bold Total row, its count
@@ -1105,60 +1109,38 @@ void conversation_commands() {
     hub.reportQuota("three", 10080, 82, "Fable");
     applied = std::string(NEXUS_SYNC_FIXTURES) + "/forwarding-server.json";
     const auto siblingSize = store.find(2)->transcript.size();
-    // A Claude session's answer is Weekly and Fable only: its context, tokens and cost are not shown (Glenn,
-    // 2026-12-07: "should only show Weekly and Fable" "the other stuff... nobody asked for.").
+    // The locked usage card (AGENTS.md "The usage card"; owner, 2026-12-08): Claude's is "Weekly x% used" and its Fable
+    // window when supplied, and nothing else: no context, tokens, cost or API-rate line.
     hub.setSessionUsage(1, SessionUsage{42000, 1000000, 14, 1100, 760600, 0, true, 27.64});
     CHECK(send("/usage"));
     const auto summary = store.find(1)->transcript.back()->text;
-    CHECK(summary == "**Usage**\nWeekly 63% left\nFable 18% left");
-    CHECK(summary.find("Using API Rate") == std::string::npos);
-    CHECK(summary.find("codex") == std::string::npos && summary.find("two") == std::string::npos);
+    CHECK(summary == "**Usage**\nWeekly 37% used\nFable 82% used");
     CHECK(store.find(2)->transcript.size() == siblingSize);
     // Only the account the person asked about is looked up: "one" (signed in, used by another session) and "two" (not
     // signed in) are not, and nothing is asked again until the person asks again (the owner, 2026-11-30).
     CHECK(hub.takeUsageAsked() == std::set<std::string>{"three"} && hub.takeUsageAsked().empty());
+    // Codex: one line, the most used of its windows (weekly 100%, five-hour 27%), with credits on: no API-rate line.
     CHECK(hub.apply(act(ActionKind::Queue, 2, "/usage")));
-    const auto& reply = store.find(2)->transcript.back()->text;
-    CHECK(reply.find("Weekly 0% left") != std::string::npos && reply.ends_with("\nUsing API Rate"));
-    CHECK(store.find(2)->queue.empty() && reply.find("73% left") != std::string::npos && reply.find("claude") == std::string::npos);
-    // A usage-limit stop leaves a 100%-used mark (window 0) that, with credits on, shows "Using API Rate"; a later real
-    // reading of the account under 100% supersedes it (a reset), a reading still at 100% does not.
+    CHECK(store.find(2)->transcript.back()->text == "**Usage**\nUsage 100% used");
+    CHECK(store.find(2)->queue.empty());
+    // A usage-limit stop leaves a 100%-used mark (window 0), which Claude's card never shows.
     hub.setVerifiedQuota("three", 10, -1, -1, true);
     hub.reportQuota("three", 0, 100);
-    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Using API Rate") != std::string::npos);
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text == "**Usage**\nWeekly 10% used");
     hub.reportQuota("three", 10080, 100);
-    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Using API Rate") != std::string::npos);
-    hub.reportQuota("three", 10080, 0);
-    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Weekly 100% left") != std::string::npos);
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text == "**Usage**\nWeekly 100% used");
     // No reading for a window (here Fable, -1: Claude leaves it out while the session runs another model) has no row.
     CHECK(store.find(1)->transcript.back()->text.find("Fable") == std::string::npos);
     // A per-model window shows by the name it arrives with, after Weekly: nothing is looked for by name.
     hub.reportQuota("three", 10080, 30, "Nimbus");
-    CHECK(send("/usage") && store.find(1)->transcript.back()->text.find("Weekly 100% left\nNimbus 70% left") != std::string::npos);
-    // Every row of the answer reads "<window> N% left", for every harness.
-    for (const SessionId id : {SessionId{1}, SessionId{2}}) {
-        CHECK(hub.apply(act(ActionKind::Queue, id, "/usage")));
-        std::string_view rest = store.find(id)->transcript.back()->text;
-        CHECK(rest.starts_with("**Usage**\n"));
-        rest.remove_prefix(10);
-        while (!rest.empty()) {
-            const auto end = rest.find('\n');
-            const auto line = rest.substr(0, end);
-            CHECK(line == "Using API Rate" || line.ends_with("% left"));
-            if (end == rest.npos) break;
-            rest.remove_prefix(end + 1);
-        }
-    }
-    CHECK(store.find(1)->transcript.back()->text.find("unavailable") == std::string::npos);
-    CHECK(store.find(1)->transcript.back()->text.find("Using API Rate") == std::string::npos);
+    CHECK(send("/usage") && store.find(1)->transcript.back()->text == "**Usage**\nWeekly 100% used\nNimbus 30% used");
     hub.setVerifiedQuota("one", 50, -1, 27, true);
     CHECK(hub.apply(act(ActionKind::Send, 2, "/usage")));
-    CHECK(store.find(2)->transcript.back()->text.find("Using API Rate") == std::string::npos);
-
+    CHECK(store.find(2)->transcript.back()->text == "**Usage**\nUsage 50% used");
 }
 
-// /usage for the ACP harnesses (server/conversation.star): Grok's billing period is its window, a month named Monthly; a
-// Grok account with no reading yet stays Unavailable; Antigravity, whose ACP reports no quota, says so in one line.
+// /usage for the ACP harnesses (server/conversation.star, the locked card): Grok's and Antigravity's card is the one
+// line "Usage x% used"; an account with no reading shows nothing, and so does a lookup that failed.
 void usage_of_acp_harnesses() {
     MemoryStore store;
     Hub hub(store, Limits{}, nullptr, [] { return std::string(); });
@@ -1176,41 +1158,25 @@ void usage_of_acp_harnesses() {
         CHECK(hub.apply(act(ActionKind::Send, session, "/usage")));
         return store.find(session)->transcript.back()->text;
     };
-    // Antigravity's lookup runs with no reading yet: the answer waits for it to end, never a wait line.
+    // Antigravity's lookup runs with no reading yet: the answer waits for it to end, never a wait line; it ends with
+    // nothing read, so nothing is shown (AGENTS.md "The usage card": no failure text, nothing at all).
     const auto waiting = store.find(2)->transcript.size();
     CHECK(hub.apply(act(ActionKind::Send, 2, "/usage")) && store.find(2)->transcript.size() == waiting);
     CHECK(hub.takeUsageAsked() == std::set<std::string>{"a"});
-    CHECK(hub.usageLooked("a", std::nullopt, {LookupEnd::NoLookup, 0, "not_rpc_driver"}));
-    CHECK(store.find(2)->transcript.size() == waiting + 1 &&
-          store.find(2)->transcript.back()->text == "**Usage**\nUsage lookup not run: its driver is not nexus's RPC driver");
-    CHECK(usage(3) == "**Usage**\nUnavailable");
+    hub.usageLooked("a", std::nullopt, {LookupEnd::Failed, 1, {}});
+    CHECK(store.find(2)->transcript.size() == waiting);
+    // Grok with no reading yet: nothing.
+    const auto grokBefore = store.find(3)->transcript.size();
+    CHECK(hub.apply(act(ActionKind::Send, 3, "/usage")) && store.find(3)->transcript.size() == grokBefore);
     hub.reportQuota("g", 43200, 37);
-    CHECK(usage(1) == "**Usage**\nMonthly 63% left");
+    CHECK(usage(1) == "**Usage**\nUsage 37% used");
     hub.reportQuota("h", 10080, 12);
-    CHECK(usage(3) == "**Usage**\nWeekly 88% left");
-    // A limit or per-model quota + SessionMeter context/tokens report cleanly for Antigravity, never "does not report".
+    CHECK(usage(3) == "**Usage**\nUsage 12% used");
+    // Antigravity's per-model quota is one line, the most used model's; its session's context and tokens are not shown.
     hub.reportQuota("a", 300, 25, "gemini-4-carbon");
-    hub.setSessionUsage(2, SessionUsage{15000, 1000000, 17, 10, 3, 0, true, std::nullopt});
-    CHECK(usage(2) == "**Usage**\ngemini-4-carbon 75% left\nContext 15k/1M (2%)\nTokens 17 in (3 cached), 10 out");
-    // Even without quota buckets yet, live session usage is reported when SessionMeter has context/tokens.
-    hub.setSessionUsage(2, SessionUsage{25000, 1000000, 100, 40, 0, 0, true, std::nullopt});
-    CHECK(hub.apply(act(ActionKind::Send, 1, "/usage")));
-    CHECK(usage(2).find("Context 25k/1M (3%)") != std::string::npos);
-    // The cost row: Starlark's % has no "%04d", which once failed the whole /usage answer with a traceback (Glenn,
-    // 2026-12-07). Under a cent shows four places; otherwise cents, rounding carries into dollars.
-    const auto cost = [&](double usd) {
-        hub.setSessionUsage(2, SessionUsage{std::nullopt, std::nullopt, 0, 0, 0, 0, false, usd});
-        const auto text = usage(2);
-        const auto at = text.find("Cost $");
-        return at == std::string::npos ? text : text.substr(at);
-    };
-    CHECK(cost(0.0) == "Cost $0.00");
-    CHECK(cost(0.0042) == "Cost $0.0042");
-    CHECK(cost(0.0001) == "Cost $0.0001");
-    CHECK(cost(0.05) == "Cost $0.05");
-    CHECK(cost(0.996) == "Cost $1.00");
-    CHECK(cost(1.996) == "Cost $2.00");
-    CHECK(cost(12.3456) == "Cost $12.35");
+    hub.reportQuota("a", 300, 60, "claude-opus-5-5");
+    hub.setSessionUsage(2, SessionUsage{15000, 1000000, 17, 10, 3, 0, true, 0.0042});
+    CHECK(usage(2) == "**Usage**\nUsage 60% used");
 }
 
 // The server's rows of the command table (client/window.star _COMMANDS: /info, /usage, /model, /effort, /goal, /compact,
@@ -1252,6 +1218,9 @@ void every_command_answered_out_of_credits_and_signed_out() {
             hub.useAccounts(registry, nullptr);
             if (state != State::SignedOut) hub.reportSignedIn("home", true);
             CHECK(hub.apply(act(ActionKind::SetAccount, 1, "home")) || state == State::SignedOut);
+            // A weekly reading, so /usage has its card to answer with in every state (with none it shows nothing:
+            // AGENTS.md "The usage card").
+            hub.reportQuota("home", 10080, 37);
             if (state == State::OutOfCredits) CHECK(hub.setCredits(1, Credits{true, 1796090400, "ada@example.test"}));
             if (state == State::MidTurn) {
                 DriverState busy = store.find(1)->driver;
@@ -4525,13 +4494,14 @@ void mid_turn_commands_render_below_growing_text() {
     Hub hub(store, Limits{});
     withSessions(hub, {"emma"});
     CHECK(hub.setOpen(1, "Already displayed AI wall of text."));
-    CHECK(hub.apply(act(ActionKind::Send, 1, "/usage")));
+    // /name answers with a notice whatever the account (a /usage with no percentage known shows nothing).
+    CHECK(hub.apply(act(ActionKind::Send, 1, "/name")));
     const auto* view = hub.state().find(1);
     CHECK(view != nullptr && view->entries.size() == 2);
     CHECK(view->entries[0]->kind == EntryKind::AI && view->entries[0]->closed &&
           view->entries[0]->text == "Already displayed AI wall of text.");
     CHECK(view->entries[1]->kind == EntryKind::Notice && view->entries[1]->answer &&
-          view->entries[1]->text.starts_with("**Usage**\n"));
+          view->entries[1]->text.starts_with("**Name**\n"));
     // Subsequent streaming text after the command renders after the notice.
     CHECK(hub.setOpen(1, "Continued AI output.", true));
     view = hub.state().find(1);

@@ -9,6 +9,8 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <regex>
 #include <thread>
 #include <initializer_list>
 #include <map>
@@ -8855,6 +8857,96 @@ void midTurnNoticeOrdersBelowDisplayedGrowingText() {
     }
 }
 
+// The usage card, LOCKED (AGENTS.md "The usage card"; owner, 2026-12-08: "never change this again."): each card of
+// tests/driver/usage_card_cases.json, as the server sends it (its "**Usage**" mark, then its lines), draws exactly its
+// lines, each as its name and its "x% used", and nothing else: no "Usage" title over them, no other text. The names
+// share one left edge, and five more frames move and change nothing (still frames). Plant: draw the title again for a
+// "% used" card (view.cpp `locked`), and this goes red.
+std::vector<std::string> usageCards() {
+    std::ifstream in(NEXUS_USAGE_CARDS, std::ios::binary);
+    std::ostringstream all;
+    all << in.rdbuf();
+    const std::string text = all.str();
+    std::vector<std::string> cards;
+    static const std::regex card("\"card\": \"((?:[^\"\\\\]|\\\\.)*)\"");
+    for (auto it = std::sregex_iterator(text.begin(), text.end(), card); it != std::sregex_iterator(); ++it) {
+        std::string raw = (*it)[1], out;
+        for (std::size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == '\\' && i + 1 < raw.size()) out += raw[++i] == 'n' ? '\n' : raw[i];
+            else out += raw[i];
+        }
+        if (!out.empty()) cards.push_back(out);
+    }
+    return cards;
+}
+
+void usageCardDrawsTheLockedLines() {
+    const auto cards = usageCards();
+    CHECK(cards.size() >= 5);
+    for (const std::string& card : cards) {
+        Harness h;
+        h.extent = h.view.extent = {900, 700};
+        h.model.append(0, Entry{EntryKind::Person, "/usage"});
+        h.model.append(0, Entry{EntryKind::Notice, "**Usage**\n" + card, 0, 2, 0, true});
+        h.frame();
+        h.frame();
+        const PrLayoutNode entry = h.entries().back();
+        std::vector<std::string> texts;
+        textsUnder(h, entry, texts);
+        // Each line "<name> <x>% used" is its two labels, in order, and that is all the card draws.
+        std::vector<std::string> want;
+        std::istringstream lines(card);
+        for (std::string line; std::getline(lines, line);) {
+            const auto gap = line.rfind(' ', line.size() - 6);
+            want.push_back(line.substr(0, gap));
+            want.push_back(line.substr(gap + 1));
+        }
+        std::vector<std::string> sorted = texts, wanted = want;
+        std::sort(sorted.begin(), sorted.end());
+        std::sort(wanted.begin(), wanted.end());
+        if (sorted != wanted) {
+            std::fprintf(stderr, "  usage card [%s] drew:", card.c_str());
+            for (const auto& t : texts) std::fprintf(stderr, " [%s]", t.c_str());
+            std::fprintf(stderr, "\n  LOCKED: AGENTS.md \"The usage card\" (owner, 2026-12-08: \"never change this again.\")\n");
+        }
+        CHECK(sorted == wanted);
+        // The names align left, on one edge.
+        std::vector<float> lefts;
+        for (std::size_t i = 0; i < want.size(); i += 2)
+            if (const auto n = h.findText(entry, want[i])) lefts.push_back(h.bounds(n).left);
+        CHECK(!lefts.empty() && std::all_of(lefts.begin(), lefts.end(), [&](float x) { return std::abs(x - lefts.front()) < 0.5f; }));
+        // Still frames: five more frames draw the same texts in the same places.
+        std::vector<PrRect> first;
+        for (const auto& t : want) first.push_back(h.bounds(h.findText(entry, t)));
+        for (int f = 0; f < 5; ++f) {
+            h.frame();
+            const PrLayoutNode again = h.entries().back();
+            std::vector<std::string> now;
+            textsUnder(h, again, now);
+            CHECK(now == texts);
+            for (std::size_t i = 0; i < want.size(); ++i) {
+                const PrRect b = h.bounds(h.findText(again, want[i]));
+                CHECK(b.left == first[i].left && b.top == first[i].top && b.right == first[i].right && b.bottom == first[i].bottom);
+            }
+        }
+    }
+}
+
+// `nexus_input_tests --usage-card-shot FILE`: every card of tests/driver/usage_card_cases.json, each answering a
+// /usage, drawn at 2x as the window draws them (offscreen.h), to look at.
+int usageCardShot(const char* path) {
+    Harness h;
+    h.extent = h.view.extent = {700, 2000};
+    for (const std::string& card : usageCards()) {
+        h.model.append(0, Entry{EntryKind::Person, "/usage"});
+        h.model.append(0, Entry{EntryKind::Notice, "**Usage**\n" + card, 0, 2, 0, true});
+    }
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
 void scannerTwoThirdsAndGreyOverflowPill() {
     {
         Harness h;
@@ -14443,6 +14535,12 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 3 && std::string(argv[1]) == "--pips-shot") return pipsShot(argv[2]);
+    if (argc == 3 && std::string(argv[1]) == "--usage-card-shot") return usageCardShot(argv[2]);
+    if (argc == 2 && std::string(argv[1]) == "--usage-card") {
+        usageCardDrawsTheLockedLines();
+        if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--profile-knobs") {
         profileKnobsReachTheWindow();
         return failures ? 1 : 0;

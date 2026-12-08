@@ -1624,6 +1624,42 @@ void fableAuto(Server& s, const std::string& dir, const std::string& fake, bool 
     CHECK(std::count(after.begin(), after.end(), "F Third.") == 1);
 }
 
+// The usage card, LOCKED (AGENTS.md "The usage card"; owner, 2026-12-08: "never change this again."), end to end per
+// harness: ada's driver (the fake driver speaking as `harness`) reports its account's usage windows in a turn, as that
+// harness's driver does (Quota lines), and the person's /usage in the session is answered with exactly the locked card:
+// "Usage x% used" on every harness, Claude's "Weekly x% used" and its Fable line only when supplied. With no window
+// reported, nothing is drawn and the server log says so. `quota` is the driver's lines; `card` the lines drawn.
+void usageCard(Server& s, const std::string& dir, const std::string& fake, const std::string& harness,
+               const std::string& quota, const std::string& card) {
+    std::vector<std::string> quiet;
+    s.hub->quietLogWith([&](const std::string& line) { quiet.push_back(line); });
+    setUpAccounts(s, dir, fake, "emit {\"kind\":\"hello\",\"protocol\":1,\"harness\":\"" + harness + "\",\"features\":[\"limit\"]}\n"
+        "emit {\"kind\":\"credential\",\"billing\":\"subscription\",\"plan\":\"pro\"}\n"
+        "send\n" + quota + "emit {\"kind\":\"text\",\"delta\":\"Done.\"}\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\n", harness);
+    s.hub->reportSignedIn("a1", true);
+    CHECK(s.hub->apply(s.action(sync::ActionKind::SetAccount, "a1")));
+    s.send("hello");
+    CHECK(s.serveUntil([&] { return idle(s) && s.driver().nextTurn == 2; }, 10));
+    const std::size_t before = s.store.find(kAda)->transcript.size();
+    s.send("/usage");
+    s.serveUntil([] { return false; }, 0.2);
+    const auto& transcript = s.store.find(kAda)->transcript;
+    if (card.empty()) {
+        CHECK(transcript.size() == before);
+        CHECK(std::any_of(quiet.begin(), quiet.end(), [](const std::string& line) {
+            return has(line, "/usage: no usage percentage known, nothing shown"); }));
+    } else {
+        CHECK(transcript.size() == before + 1);
+        const std::string drawn = transcript.back()->text;
+        if (drawn != "**Usage**\n" + card)
+            std::fprintf(stderr, "  %s: /usage drew [%s], want [**Usage**\n%s]. LOCKED: AGENTS.md \"The usage card\" (owner, "
+                         "2026-12-08: \"never change this again.\")\n", harness.c_str(), drawn.c_str(), card.c_str());
+        CHECK(drawn == "**Usage**\n" + card && transcript.back()->answer);
+    }
+    // Nothing went to the AI: /usage is nexus's own, answered in the session.
+    CHECK(s.driver().nextTurn == 2 && s.store.find(kAda)->queue.empty());
+}
+
 // A session on no account, whose AI's driver takes one: no driver starts, and the session is told how to link an
 // account.
 void noAccount(Server& s, const std::string& dir, const std::string& fake) {
@@ -2841,6 +2877,20 @@ int main(int argc, char** argv) {
                 {"fable_auto_opus", [](Server& s, const std::string& d, const std::string& f) { fableAuto(s, d, f, false); }},
                 {"fable_reading_opus", [](Server& s, const std::string& d, const std::string& f) { fableAuto(s, d, f, true); }},
                 {"limit_unsupported", limitUnsupported}, {"no_account", noAccount},
+                {"usage_card_claude", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "claude", "emit {\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":42}\n" "emit {\"kind\":\"quota\",\"minutes\":10080,\"model\":\"Fable\",\"used_percent\":74}\n" "emit {\"kind\":\"quota\",\"minutes\":300,\"used_percent\":8}\n", "Weekly 42% used\nFable 74% used"); }},
+                {"usage_card_claude_no_fable", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "claude", "emit {\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":63}\n" "emit {\"kind\":\"quota\",\"minutes\":300,\"used_percent\":12}\n", "Weekly 63% used"); }},
+                {"usage_card_codex", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "codex", "emit {\"kind\":\"quota\",\"minutes\":300,\"used_percent\":12}\n" "emit {\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":48}\n", "Usage 48% used"); }},
+                {"usage_card_antigravity", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "antigravity", "emit {\"kind\":\"quota\",\"minutes\":300,\"model\":\"gemini-4-carbon\",\"used_percent\":41}\n" "emit {\"kind\":\"quota\",\"minutes\":300,\"model\":\"claude-opus-5-5\",\"used_percent\":12}\n", "Usage 41% used"); }},
+                {"usage_card_grok", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "grok", "emit {\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":37}\n", "Usage 37% used"); }},
+                {"usage_card_muse", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "muse", "emit {\"kind\":\"quota\",\"minutes\":300,\"used_percent\":20}\n" "emit {\"kind\":\"quota\",\"minutes\":10080,\"used_percent\":55}\n", "Usage 55% used"); }},
+                {"usage_card_unknown", [](Server& s, const std::string& d, const std::string& f) {
+                    usageCard(s, d, f, "grok", "", ""); }},
                 {"ai_removed", aiRemoved}, {"ai_back_limited", aiBackLimited},
                 {"ai_removed_starting", aiRemovedStarting}, {"ai_back_before_stop", aiBackBeforeStop},
                 {"ai_back_limited_queue", aiBackLimitedQueue}, {"ai_back_moved", aiBackMoved},

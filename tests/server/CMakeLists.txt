@@ -80,6 +80,15 @@ target_link_libraries(usage_lookup_test PRIVATE nexus_supervisor)
 target_compile_options(usage_lookup_test PRIVATE ${warnings})
 add_test(NAME server_unit_usage_lookup COMMAND usage_lookup_test)
 set_tests_properties(server_unit_usage_lookup PROPERTIES LABELS unit TIMEOUT 30)
+# The usage card, LOCKED (AGENTS.md "The usage card"): every case of tests/driver/usage_card_cases.json, for every
+# harness, from what its code gives the server through the server's own parse, the hub and the shipped policy to the
+# card's text. Its failure names the owner's rule. No process, no time, no socket.
+add_executable(usage_card_test usage_card_test.cpp)
+target_link_libraries(usage_card_test PRIVATE nexus_supervisor)
+target_compile_options(usage_card_test PRIVATE ${warnings})
+target_compile_definitions(usage_card_test PRIVATE NEXUS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME server_unit_usage_card_locked COMMAND usage_card_test)
+set_tests_properties(server_unit_usage_card_locked PROPERTIES LABELS unit TIMEOUT 30)
 
 add_executable(supervisor_test supervisor_test.cpp)
 target_link_libraries(supervisor_test PRIVATE nexus_supervisor)
@@ -371,6 +380,8 @@ if(NOT WIN32)
     foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route primary_admin restart
                  orphan escaped_output queue queue_unconfigured restart_unconfigured
                  stop_hammered stop_logged steer_into_turn steer_place account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model fable_auto_opus fable_reading_opus limit_unsupported no_account
+                 usage_card_claude usage_card_claude_no_fable usage_card_codex usage_card_antigravity usage_card_grok
+                 usage_card_muse usage_card_unknown
                  ai_removed ai_back_limited ai_removed_starting ai_back_before_stop
                  ai_back_limited_queue ai_back_moved ai_back_account no_registry no_registry_listed
                  instance_dir image_scope instance_elsewhere instance_moved

@@ -4,9 +4,9 @@
 // server policy's conversation.star).
 //
 // The log line names the account and how the lookup ended, and nothing private: no token, no email, nothing of the
-// account directory's files. The helpers print no stderr of their own (nexus-claude-auth exits with a code and says
-// nothing; nexus_rpc.usage likewise), so the first stderr line is kept only as a clue, cut short, with every word that
-// could carry a credential or an address replaced.
+// account directory's files. nexus-claude-auth exits with a code and says nothing; nexus_rpc.usage says its cause in
+// one line on stderr ("nexus_rpc.usage antigravity: the provider refused the login (HTTP 401)"); the first stderr
+// line is kept, cut short, with every word that could carry a credential or an address replaced.
 //
 // No OS, no time, no process: the command's result is an argument.
 

@@ -46,70 +46,29 @@ def _family_model(name, choices, resolved):
 # OK"): typed, one is answered here with a notice and never handed to the AI or its harness.
 _PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
 
-# What /usage says of an account's last usage lookup when it has no reading to show (Glenn, 2026-12-05: one account's
-# /usage said a bare "Unavailable" while another's worked, and nothing said why). The server says how the lookup ended
-# (state "usage_lookup": src/sync/credit_checks.h LookupEnd, Server::refreshSubscriptionUsage); the words are here. A
-# lookup runs only when a person asks, at most once per account every five minutes (AGENTS.md), so the answer says when
-# the next one is allowed. /usage never answers with a wait: one asked while a lookup runs with no reading to show is
-# answered when that lookup ends, or past its time limit (Hub::answerPendingUsage; Glenn, 2026-12-07, of "Looking up
-# usage now (up to 15 s); ask /usage again in a moment": "that's also not OK"). Claude says an end with no reading in
-# one short line; the server log has the rest.
-_LOOKUP_EXITS = {
-    # src/server/nexus-claude-auth's refusals; its `usage` never renews a login.
-    "claude": {
-        11: "the stored login is another email's",
-        12: "no verified login",
-        13: "the stored access token has expired or the provider refused it",
-        15: "the account was busy (its login was being renewed)",
-        17: "the Claude CLI's sign-in settings could not be read",
-    },
-}
-_LOOKUP_NOT_RUN = {
-    "not_signed_in": "the account is not signed in",
-    "no_verified_email": "the account has no verified email",
-    "not_subscription": "the account is not a subscription",
-    "no_lookup_for_harness": "this harness has none",
-    "not_rpc_driver": "its driver is not nexus's RPC driver",
-    "no_helper": "no usage helper is installed",
-    "no_claude_cli": "no Claude CLI was found",
-    "account_changed": "the account changed while it ran",
-    "server_stopping": "the server is stopping",
-    "no_account": "the account is not configured",
-}
-
-def _minutes(seconds, rounding_up):
-    minutes = (seconds + 59) // 60 if rounding_up else seconds // 60
-    return "1 minute" if minutes == 1 else "%d minutes" % minutes
-
-def _lookup_lines(lookup, harness):
-    state = lookup.get("state", "")
-    limit = int(lookup.get("limit_seconds", 15))
-    code = int(lookup.get("code", 0))
-    why = lookup.get("why", "")
-    if state == "running":
-        return ["Usage unavailable"]
-    if state == "no_lookup":
-        return ["Usage lookup not run: " + _LOOKUP_NOT_RUN.get(why, why or "no lookup")]
-    if state == "timed_out":
-        head = "Usage lookup timed out (%d s)" % limit
-    elif state == "failed":
-        meaning = _LOOKUP_EXITS.get(harness, {}).get(code)
-        head = "Usage lookup failed (helper exit %d%s)" % (code, ": " + meaning if meaning else "")
-    elif state == "could_not_run":
-        head = "Usage lookup could not run (" + ("killed by signal %d" % code if why == "signal" else "helper not found" if why == "not_found" else "helper did not start") + ")"
-    elif state == "unreadable":
-        head = "Usage lookup failed (its answer could not be read)"
-    elif state == "read_nothing":
-        head = "Usage lookup answered with no usage windows"
-    else:
-        return ["Unavailable"]
-    if harness == "claude":
-        return ["Usage unavailable: " + head[len("Usage "):]]
-    ago = int(lookup.get("ago_seconds", 0))
-    lines = [head + (" just now" if ago < 60 else " " + _minutes(ago, False) + " ago")]
-    wait = int(lookup.get("next_seconds", 0))
-    lines.append("Asking again is allowed now" if wait <= 0 else "Asking again is allowed in " + _minutes(wait, True) + " (one lookup per account every 5 minutes)")
-    return lines
+# /usage: the usage card, LOCKED (AGENTS.md, "The usage card"; owner, 2026-12-08: "This usage dialog is *NOT SUBJECT
+# TO CHANGE*", "It is finished.", "LOCK THIS IN", "never change this again."). Every harness: one line, "Usage x% used".
+# Claude alone: "Weekly x% used", and its per-model window ("Fable y% used") only when the provider supplied it.
+# Nothing more: no lookup failure, no retry line, no context, tokens, cost or API-rate line. A percentage not known
+# shows nothing; how the lookup ended is the server log's alone (server/usage_lookup.h). The window's card draws these
+# lines under the "**Usage**" mark, which it never draws (src/view.cpp). Guarded by usage_card_unit and
+# ais_functional_usage_card_*: a change here that fails them breaks the owner's lock.
+def _usage_lines(rows):
+    shown = [row for row in rows if row["active"] and row["percent"] >= 0]
+    if not shown:
+        return []
+    if shown[0]["harness"] == "claude":
+        weekly = [min(100, int(row["percent"])) for row in shown if not row["model"] and row["minutes"] == 10080]
+        if not weekly:
+            return []
+        models = {}
+        for row in shown:
+            if row["model"]:
+                models[row["model"]] = max(models.get(row["model"], 0), min(100, int(row["percent"])))
+        return ["Weekly %d%% used" % max(weekly)] + [_text(name) + " %d%% used" % models[name] for name in sorted(models)]
+    # Every other harness: the account's one figure, the most used of the windows its provider reported (the one that
+    # runs out first).
+    return ["Usage %d%% used" % max([min(100, int(row["percent"])) for row in shown])]
 
 # /agents (Glenn, 2026-12-05: "Just let me go /agents and you print out how may you have", "group them into models",
 # "for effort, I want you to have a column per-effort level", "totals at the bottom"): the agents the knight rider bar
@@ -186,44 +145,6 @@ def _agents_table(state):
     lines.append("| " + " | ".join(total) + " |")
     return "\n".join(lines)
 
-def _fmt_tok(n):
-    v = int(n)
-    for unit, suffix in [(1000000, "M"), (1000, "k")]:
-        if v >= unit:
-            t = (v * 10 + unit // 2) // unit
-            return ("%d%s" % (t // 10, suffix)) if t % 10 == 0 else ("%d.%d%s" % (t // 10, t % 10, suffix))
-    return str(v)
-
-def _session_usage_lines(su):
-    if not su:
-        return []
-    out = []
-    used, win = su.get("context_used"), su.get("context_window")
-    if used != None and win != None and int(win) > 0:
-        out.append("Context %s/%s (%d%%)" % (_fmt_tok(used), _fmt_tok(win), (int(used) * 100 + int(win) // 2) // int(win)))
-    elif used != None or (win != None and int(win) > 0):
-        out.append(("Context %s" if used != None else "Context window %s") % _fmt_tok(used if used != None else win))
-    if "input_tokens" in su and "output_tokens" in su:
-        cached = int(su.get("cached_tokens", 0))
-        cstr = " (%s cached)" % _fmt_tok(cached) if cached > 0 else ""
-        out.append("Tokens %s in%s, %s out" % (_fmt_tok(su["input_tokens"]), cstr, _fmt_tok(su["output_tokens"])))
-    if "cost_ten_thousandths" in su:
-        c = int(su["cost_ten_thousandths"])
-        # Starlark's % takes no width or zero flag ("%04d" fails the whole command), so digits are padded by hand.
-        # Under a cent shows four places; otherwise rounded to cents, carrying into dollars (9960 is $1.00, never $0.100).
-        if c == 0:
-            out.append("Cost $0.00")
-        elif c < 100:
-            out.append("Cost $0.%s" % _zero_pad(c, 4))
-        else:
-            cents = (c + 50) // 100
-            out.append("Cost $%d.%s" % (cents // 100, _zero_pad(cents % 100, 2)))
-    return out
-
-def _zero_pad(n, width):
-    s = str(n)
-    return "0" * (width - len(s)) + s if len(s) < width else s
-
 def _command(state, config):
     words = state["text"].split()
     if words and words[0].lower() in _PURCHASE_COMMANDS:
@@ -242,47 +163,11 @@ def _command(state, config):
     # /usage and /info answer with words after them too: they ask for nothing else (Glenn, 2026-12-01, of the
     # window's commands: "Please do not show me noise like this").
     if cmd == "/usage":
-        lines = ["**Usage**"]
-        rows = [row for row in state.get("usage", []) if row["active"]]
-        su_lines = _session_usage_lines(state.get("session_usage"))
-        if not rows:
-            lines.append("No subscription bound")
-        else:
-            windows = {}
-            models = []
-            for row in rows:
-                if row["percent"] >= 0:
-                    minutes = row["minutes"]
-                    label = row["model"] or {300: "5-hour", 10080: "Weekly", 43200: "Monthly", 0: "Included"}.get(minutes, str(minutes) + "-minute")
-                    windows[label] = "%d%% left" % max(0, 100 - row["percent"])
-                    if row["model"] and label not in models:
-                        models.append(label)
-            # Claude shows the weekly window and then each per-model window its answer carries, by whatever name it
-            # arrives (today Fable): nothing is looked for by name, so a window Anthropic renames or adds still shows. Its
-            # answer leaves a model's window out while the session runs another model (Glenn, 2026-12-01: "if you are
-            # using Opus, it omits the fable measurement." "So if that happens, just omit the fable line entirely."): a
-            # window with no reading has no row; it is not a measured zero.
-            # Every row, for every harness, reads "<window> N% left": whatever a provider reports (used, remaining, a
-            # count) is turned into percent left before it reaches here (Glenn, 2026-12-01: "Just make sure that we
-            # consistently report (translating if need be) so that our language is always x% left").
-            labels = ([label for label in ["Weekly"] if label in windows] + sorted(models)) if rows[0]["harness"] == "claude" else sorted(windows)
-            lines += [_text(label) + " " + windows[label] for label in labels]
-            if not labels:
-                if state.get("usage_lookup"):
-                    lines += _lookup_lines(state["usage_lookup"], rows[0]["harness"])
-                elif rows[0]["harness"] == "antigravity":
-                    if not su_lines:
-                        lines.append("Antigravity does not report usage")
-                else:
-                    lines.append("Unavailable")
-            if state.get("credits_available", False) and any([row["percent"] >= 100 for row in rows]):
-                lines.append("Using API Rate")
-        # Claude's answer is its weekly window and each per-model window it reports (today Fable), and nothing else
-        # (Glenn, 2026-12-07: "should only show Weekly and Fable" "and fable only if provided." "the other stuff...
-        # nobody asked for."): no context, tokens or cost rows for a Claude session.
-        if state["harness"] != "claude" and not (rows and rows[0]["harness"] == "claude"):
-            lines += su_lines
-        return [{"op": "notice", "text": "\n".join(lines)}]
+        # The locked usage card (_usage_lines above). Nothing known: no notice at all, and the hub logs it.
+        lines = _usage_lines(state.get("usage", []))
+        if not lines:
+            return []
+        return [{"op": "notice", "text": "\n".join(["**Usage**"] + lines)}]
     if cmd == "/goal":
         text = state["text"].strip()[len(cmd):].strip()
         if not text:
