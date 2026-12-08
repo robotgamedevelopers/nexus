@@ -281,6 +281,14 @@ private:
         state_ = Sessions(std::move(sessions));
         state_.setNextAction(served_);
         const std::set<SessionId> archivedBefore = mirror_.archivedSessions();
+        // A closed load answered while the tab's page awaits that session back (models/TabSessions.tla ReloadsClosed):
+        // asked for again, no longer a session closed while it was being made.
+        const bool reloads = dropAnswered_ && dropBack_ != 0 && mirror_.deferred(tab_) &&
+                             mirror_.loading(tab_) == dropBack_;
+        if (reloads) {
+            doomedAll_.erase(dropBack_);
+            if (doomed_ == dropBack_) doomed_ = 0;
+        }
         mirror_.apply(model_, state_);
         // As FrameHost::newPagesAfterApply: the closed pages' sessions archived, each once; a deferred create sent,
         // or given up at the limit on sessions.

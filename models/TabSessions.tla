@@ -80,7 +80,9 @@
 (* "late", Command-W keeps the wait (the page's session is shown when it  *)
 (* comes); "forget", Command-W forgets the create (nothing archived);     *)
 (* "again", the archive is sent at every state that holds the session;    *)
-(* "show", a session the window archived can be given way to.             *)
+(* "show", a session the window archived can be given way to;             *)
+(* "rearchive", a closed load's session is archived though the tab's page *)
+(* awaits it back (Command-L on it again after Command-W on its page).    *)
 (*                                                                         *)
 (* The opening prompt (Glenn, 2026-12-04: "When I load a new session with *)
 (* cmd-n, please implicitly put in as if i typed it "Let's begin"";        *)
@@ -105,7 +107,7 @@ CONSTANTS MaxId, MaxOpen, Bug, OthersMake
 
 ASSUME MaxId >= 2 /\ MaxOpen >= 1 /\ OthersMake \in BOOLEAN /\
        Bug \in {"none", "first", "lost", "stuck", "oldest", "late", "forget", "again", "show", "early", "twice",
-               "pickopens", "noopening", "unseen", "eager", "losetyped", "stall"}
+               "pickopens", "noopening", "unseen", "eager", "losetyped", "stall", "rearchive"}
 
 VARIABLES
     open,       \* the ids of the sessions the server holds with the AI
@@ -243,6 +245,12 @@ Shows(h, arch, lb) ==
       [] g # {}                     -> GivesWay(g, shown)
       [] OTHER                      -> shown
 
+\* A state that shows a closed page's load answered, while the tab's page awaits that same session back (Command-L on
+\* it again after Command-W on its page, deferred behind the closed one): the person asked for it again, so it is
+\* theirs, as Load's "loaded again" makes it. The window does not archive it (Mirror::apply); a state that holds it
+\* shows it, and one that does not sends the deferred load.
+ReloadsClosed == dropAnswered /\ dropBack # 0 /\ deferred /\ back = dropBack
+
 \* The window receives the server's newest state. First the closed page's create, once a state shows it answered:
 \* the AI's first session above its mark that the window has not archived is archived now, once, and the wait on it
 \* ends, with or without one (the "again" bug: archive at every state, never ending). Never before the answer: a
@@ -258,7 +266,9 @@ Receive ==
               ELSE IF Bug = "again" THEN Fresh(open, drop) ELSE Fresh(open, drop) \ archived
         res == (drop # 0 \/ dropBack # 0) /\ dropAnswered
         \* A closed load's session the tab has come to show meanwhile (given way to) is the tab's: not archived.
-        arch == IF res /\ ~dropKeep /\ fd # {} /\ dropBack \notin {shown} \ {0} THEN {Min(fd)} ELSE {}
+        \* So is one the tab's page awaits back (ReloadsClosed; the "rearchive" bug: archived all the same).
+        reload == ReloadsClosed /\ Bug # "rearchive"
+        arch == IF res /\ ~dropKeep /\ fd # {} /\ dropBack \notin {shown} \ {0} /\ ~reload THEN {Min(fd)} ELSE {}
         archived2 == archived \cup arch
         stalled == Bug = "stall" /\ back # 0
         \* The load the page awaits now: one sent, or one held back whose wait is over (a state that holds its session
@@ -305,8 +315,11 @@ Receive ==
     /\ due' = (due /\ ~madeEnd /\ ~otherEnd)
     /\ typed' = (typed /\ ~madeEnd /\ ~otherEnd)
     /\ fate' = IF typed /\ madeEnd THEN "sent" ELSE IF typed /\ otherEnd THEN "back" ELSE "none"
+    \* Asked for again (ReloadsClosed): no longer a session closed while it was being made.
+    /\ doomed' = IF ReloadsClosed /\ doomed = dropBack THEN 0 ELSE doomed
+    /\ doomedAll' = IF ReloadsClosed THEN doomedAll \ {dropBack} ELSE doomedAll
     /\ ev' = "receive"
-    /\ UNCHANGED <<open, nextId, dropAsked, lastMade, doomed, doomedAll, gone>>
+    /\ UNCHANGED <<open, nextId, dropAsked, lastMade, gone>>
 
 \* A pending page's wait left for another press's page (leave: its create or load sent, not deferred): kept in mind as
 \* a left page's (drop, dropBack), whose session is kept, not archived (dropKeep), so the next create or load waits for
@@ -479,8 +492,11 @@ OpeningSent == [][ev' = "receive" /\ due /\ newMade' # newMade => newMade' \ new
 NeverShowsClosed == shown \notin doomedAll
 \* ... the window archives only such sessions ...
 ArchivesItsOwn == archived \subseteq doomedAll
-\* ... and archives it at the first state that holds it.
-ArchiveSent == [][ev' = "receive" /\ doomed # 0 /\ doomed \in held' => doomed \in archived']_vars
+\* ... and archives it at the first state that holds it, unless the person asked for it again (ReloadsClosed).
+ArchiveSent == [][ev' = "receive" /\ doomed # 0 /\ ~ReloadsClosed /\ doomed \in held' => doomed \in archived']_vars
+\* ... and never archives the session the tab's page awaits back (else a load of it, sent behind the archive, is
+\* answered by a state the window passes over, the session open and never shown).
+LoadNotArchived == back # 0 => back \notin archived
 
 \* A new session asked for in the tab is the one it shows as soon as the window holds it.
 NewIsShown ==

@@ -4307,6 +4307,41 @@ void mirror_load_waits_for_the_create() {
     CHECK((mirror.takeArchives() == std::vector<SessionId>{3}) && mirror.session(ada) == 6);
 }
 
+// Command-L on a session again after Command-W on its load's page, the closed load still out (models/TabSessions.tla
+// ReloadsClosed, LoadNotArchived, NeverShowsClosed): the second load waits behind the closed one; when that one is
+// answered with the session back, the person has asked for it again, so the window does not archive it and the tab
+// shows it, no load sent. Archived, a load of it sent behind the archive could be answered by a state the window
+// passes over (it held the session archived), the session open and never shown. Plant: drop the `loading` clause in
+// Mirror::apply's closed-page archive (takeArchives returns {3}: the first check fails).
+void mirror_reload_after_closed_load_is_shown() {
+    Model m(ais2());
+    Mirror mirror;
+    const std::size_t ada = m.tab(0).id;
+    auto view = [](SessionId id, const std::string& text) {
+        return std::make_shared<const SessionView>(tailOf(id, infoOf("ada"), {entry(EntryKind::Person, text)}, {},
+                                                          Tail{}));
+    };
+    Sessions two({view(2, "two")});
+    two.setNextAction(1);
+    mirror.apply(m, two);
+    CHECK(mirror.session(ada) == 2);
+    // Command-L for archived 3, sent; Command-W on its page; Command-L for 3 again: held back behind the closed one.
+    CHECK(mirror.awaitLoadShown(m, 0, 3));
+    mirror.loadSent(ada, 1);
+    CHECK(mirror.closeNewPage(m, 0, two) && mirror.session(ada) == 2);
+    CHECK(mirror.takeWaitEnd(ada).first == Mirror::WaitEnd::Closed);
+    CHECK(mirror.awaitLoadShown(m, 0, 3));
+    CHECK(mirror.deferred(ada) && mirror.loading(ada) == 3 && mirror.outstanding(ada) && !mirror.createDue(ada));
+    // The closed load answered: 3 is back. Not archived; the tab shows it, and no load is due.
+    Sessions back({view(2, "two"), view(3, "three")});
+    back.setNextAction(2);
+    mirror.apply(m, back);
+    CHECK(mirror.takeArchives().empty() && !mirror.archived(3));
+    CHECK(mirror.session(ada) == 3 && !mirror.pending(ada) && mirror.loading(ada) == 0 && !mirror.createDue(ada));
+    CHECK(mirror.takeWaitEnd(ada) == std::make_pair(Mirror::WaitEnd::Made, SessionId(3)));
+    CHECK(m.tab(0).transcript.size() == 1 && m.tab(0).transcript[0].text == "three");
+}
+
 // The dirty flag over the in-memory store (sync::applyStoredStep, the same rule as store::Store::apply): a session made
 // is clean, a notice keeps it so, a prompt makes it dirty for good (a later info that says clean does not undo it), and
 // a clean session archives like any other ("there is only archive"). Command-N's opening prompt and the AI's answer to
@@ -4560,6 +4595,7 @@ const Case kCases[] = {
     {"mirror_shows_a_chosen_session", mirror_shows_a_chosen_session},
     {"mirror_awaits_a_new_session", mirror_awaits_a_new_session},
     {"mirror_load_waits_for_the_create", mirror_load_waits_for_the_create},
+    {"mirror_reload_after_closed_load_is_shown", mirror_reload_after_closed_load_is_shown},
     {"session_rows_newest_first", session_rows_newest_first},
     {"session_names", session_names},
     {"session_label_passes_the_opening_prompt", session_label_passes_the_opening_prompt},
