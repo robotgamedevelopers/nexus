@@ -1188,6 +1188,21 @@ void usage_of_acp_harnesses() {
     hub.setSessionUsage(2, SessionUsage{25000, 1000000, 100, 40, 0, 0, true, std::nullopt});
     CHECK(hub.apply(act(ActionKind::Send, 1, "/usage")));
     CHECK(usage(2).find("Context 25k/1M (3%)") != std::string::npos);
+    // The cost row: Starlark's % has no "%04d", which once failed the whole /usage answer with a traceback (Glenn,
+    // 2026-12-07). Under a cent shows four places; otherwise cents, rounding carries into dollars.
+    const auto cost = [&](double usd) {
+        hub.setSessionUsage(2, SessionUsage{std::nullopt, std::nullopt, 0, 0, 0, 0, false, usd});
+        const auto text = usage(2);
+        const auto at = text.find("Cost $");
+        return at == std::string::npos ? text : text.substr(at);
+    };
+    CHECK(cost(0.0) == "Cost $0.00");
+    CHECK(cost(0.0042) == "Cost $0.0042");
+    CHECK(cost(0.0001) == "Cost $0.0001");
+    CHECK(cost(0.05) == "Cost $0.05");
+    CHECK(cost(0.996) == "Cost $1.00");
+    CHECK(cost(1.996) == "Cost $2.00");
+    CHECK(cost(12.3456) == "Cost $12.35");
 }
 
 // The server's rows of the command table (client/window.star _COMMANDS: /info, /usage, /model, /effort, /goal, /compact,
