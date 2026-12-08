@@ -101,7 +101,7 @@ workers), alongside repeating `every` timers (`5m`–`30d`, `RepeatWakes.tla`) a
 holding it in the broker only; onward hops go as the same AI (the fleet's sshd allows forwarding only for AI logins,
 `identity2/id-no-forwarding`, a fleet item). Keys load by access domain, taken from the calling session's workspace org and never from an argument: a robotgamedevelopers workspace loads only the AI's robot key, a mas-bandwidth one its robot and mas keys (mas may read robot, never the reverse), anything unknown or mixed is robot; each call logs its domain and the key names. Also `identity2/id-remote-exec`, `github/nexus-own-login`, `fleet-workers/fw-no-keys`. Runs `nexus_bsky`, `nexus_mail` (IMAP/SMTP) and `nexus_discord` (REST v10, `/users/@me` `bot: true`, no redirects, `allowed_mentions.parse=[]`, untrusted-data framing) in **pure C++** over TLS with `X25519MLKEM768` (never `python3` subprocesses, satisfying `no Node/TypeScript/Python` and `pqc/pq-tls`), using strictly per-AI credentials scoped in A3 and `S2` (cross-AI refusal, non-admin `secrets.exec` refused). Tracks `nexus_ssh` long jobs in `nexus_own` ledger, handles unbounded `timeoutSeconds`, `nexus_version`, `nexus_health` and `nexus_ui`, enforces GitHub `SEC-02` URL/percent-encoding/`--attach`/`-w`/`-e`/`GH_BROWSER` blocks, and checks `cairn` paths (`OpenRoot`/`Lstat`, `SEC-01`).
 
-**A8 Drivers.** The Node and Python drivers rewritten in C++ (already in nexus 2), keeping every v1.0.35 capability across Claude, Codex, Antigravity, Grok and Muse: `--read-dir`/`--write-dir`/`--keep-out`, `SessionMeter` feeding `nexus_health`'s 4th line (`Meter:`), `Drivers::adminStart` `0%` credits refusal, `resetAt` auto-wakeup (`heldWake_` + `limitWake_`, `OutOfCredits.tla` `LiftCreditHold`, `CreditsBook`), separate `turnOpen` vs `children` working state, durable `ended-work` delivery/ack, Antigravity isolated `"useG1Credits": true` + `--gemini-dir <home>/.gemini --cli_dir_name=.` + `accountHasFallbackCredits` + 24h model/effort cache, and `/usage` (`usage_lookup.h`), `/agents` and `/update` (`harness_update.cpp`). An AI is woken by its driver, so nova-bus hooks are dropped.
+**A8 Drivers.** The Node and Python drivers rewritten in C++ (already in nexus 2), keeping every v1.0.35 capability (and the v1.0.36–v1.0.52 contracts below) across Claude, Codex, Antigravity, Grok and Muse: `--read-dir`/`--write-dir`/`--keep-out`, `SessionMeter` feeding `nexus_health`'s 4th line (`Meter:`), `Drivers::adminStart` `0%` credits refusal, `resetAt` auto-wakeup (`heldWake_` + `limitWake_`, `OutOfCredits.tla` `LiftCreditHold`, `CreditsBook`), separate `turnOpen` vs `children` working state, durable `ended-work` delivery/ack, Antigravity isolated `"useG1Credits": true` + `--gemini-dir <home>/.gemini --cli_dir_name=.` + `accountHasFallbackCredits` + 24h model/effort cache, and `/usage` (`usage_lookup.h`), `/agents` and `/update` (`harness_update.cpp`). An AI is woken by its driver, so nova-bus hooks are dropped.
 
 **A9 Bus.** nova-bus in C++ over A2, with A8 for wake; `secrets/scanner` runs on every message. Keeps `FriendNotes` collaborator availability pushes (`blocked`/`NoteKind::Blocked`, direct `0%` alerts, `immediate` 0 ms coalesce bypass on hard state changes, `reliesOn` mute override, `delivery` landed-after-stuck), `LedgerView::unavailable` restore on driver restart, and per-session wakes (`notes-per-session`).
 
@@ -122,6 +122,86 @@ nexus-2.md holds: no file system, network, processes or secret bytes directly, o
 **S7 to S9 Sprint.** nova-sprint from scratch, keeping what v1 taught (including role-preserving `nexus-sprint rehook` across restarts, `t-fa-hook-kept`), not ported line by line. Every state machine
 (card states, judgements, hooks and rows, the run, landing and the merge queue, setup) gets its TLA+ module first,
 and the Starlark emits trace events through A13 that TLC checks per PR, as `CardMachineTrace.tla` does today.
+
+## v1.0.36 to v1.0.52: what the point releases established, by layer
+
+v2 keeps every behaviour the v1.0.x point releases shipped. Live v1 behaviour wins over older text here; where an
+owner ruling is involved, the newest wins. Person-visible rules are in the UI spec (rulings R237–R265); this section
+states the server, driver, store and MCP contracts and says where v2 stands. "Covered" names the v2 code that already
+does it; a roadmap id means it is still to build. Every fix is mapped, one row each, in `docs/v2-v1-parity.md`.
+
+**A2 Store and A10 Sync.**
+- The credits book applies on a cold start (including after `/clear`) and when a swap adopts a session, also for a
+  session with no earlier slot or whose snapshot lacked the entry (v1.0.44, PR #1126, `3255fe7d`). Covered:
+  `app/drivers/sessions.cpp` (`apply_credits_book_if_idle`), `app/sync/session_cursor.h` (`credits_book`).
+- Passive waits (self-wakes, `nexus_own` entries, file and `nexus_ssh` jobs, `/goal`) are tracked apart from turn
+  activity and yield to Out of credits (v1.0.44, `453d6804`; UI R260). Covered: `app/sync/session_cursor.cpp`,
+  `app/drivers/sessions.cpp`, `app/sync/models/AppSyncCursor.tla` `PassiveWaitYieldsToOutOfCredits`.
+- Up to 1024 child labels and the true child count past that (v1.0.44, `78d29433`; UI R261). Covered:
+  `app/drivers/protocol.h`, `app/sync/session_cursor.h` (`kMaxChildLabels = 1024`).
+
+**A3 Vault and A7 Broker.**
+- `nexus_ssh` `run` with `vaultJob` and `secret` (no `command`) starts an operator-installed process on any registered
+  fleet member: the job record (`vault-jobs/<AI>/<account>/<job>.json`, mode 0600, `"fleet": true`, one key, absolute
+  argv) and the grant `secrets.exec.<job>` fix the program, the active session supplies the AI and account, and the
+  single named value travels in SSH's private input (on the server machine, a private local pipe). The job keeps its ID
+  and exit status; its stdout and stderr are discarded before any job file exists; records sit under `fleet-jobs/` in
+  the account's namespace. Every AI and child chooses any registered fleet machine per call (v1.0.45, PR #1129,
+  `c5d97f19`, `777f0431`). Roadmap: `t-v2-fleet-vault-job`.
+- Saving a vault value named `API_KEY` or `*_API_KEY` trims surrounding ASCII whitespace; other names keep their bytes
+  (v1.0.48, PR #1132; UI R264). Roadmap: `t-v2-api-key-trim`.
+- `nexus_session_open` is retired: no driver lists it, the broker does not serve it, and the server skips the old
+  `session-open` driver message as an unknown kind (v1.0.52, PR #1136; UI R265). v2 still serves it
+  (`app/broker/mcp_server.cpp`, `app/drivers/adapters.cpp` `encode_session_open`, `app/window/chrome.h`). Roadmap:
+  `t-v2-retire-session-open`.
+
+**A5 Wall and A6 Jobs.**
+- The driver launcher raises the inherited soft open-file limit to 262144, bounded by the hard limit and on macOS by
+  `kern.maxfilesperproc`, never lowering a higher one; regular and private `nexus_ssh` fleet jobs raise theirs the same
+  way on the remote host (v1.0.49, PR #1133, `a44ac764`, `169ded26`). v2 `core/platform/posix.cpp` only clamps a
+  given `max_open_files`. Roadmap: `t-v2-fd-budget`.
+- macOS: the client keeps a persistent local signing identity ("Nexus Local Signer"), and an upgrade from an ad-hoc or
+  differently signed client resets the four per-folder TCC services (Downloads, Desktop, Documents, removable volumes;
+  never full disk) and the LaunchAgent names `AssociatedBundleIdentifiers` (v1.0.36, PR #1106, `67b684a1`). Covered in
+  part: `core/cmake/macos_signing.cmake`. Roadmap: `t-v2-macos-tcc-reset`.
+
+**A8 Drivers.**
+- Stock `max_subagents` is 1024 (1 to 1024); Muse gets `agents.execution_capacity = min(n + 1, 64)` (v1.0.44,
+  `d25197c2`). Covered: `app/drivers/wall_spec.{h,cpp}` (`kDefaultMaxSubagents`, `muse_execution_capacity`).
+- `/agents` model and effort for Antigravity and Muse children, kept across `send_message`, `manage_subagents` and
+  parked hosts (v1.0.44, `78d29433`, `3255fe7d`; UI R261). Covered: `app/drivers/adapters.cpp`
+  (`park_antigravity_turn`, Muse role defaults, `invoke_subagent` `TypeName`).
+- Antigravity's account sentences ("Individual quota reached. ...", "Your AI credits balance is too low to continue.")
+  are a usage limit, never reply text: they go through `usage-limit` and the reset lookup, text before them is kept, and
+  a split sentence is buffered (v1.0.46, PR #1130; UI R262). Codex's "application network permission was revoked" turn
+  failure is kept as its own cause (`provider_access_denied`) with the fix "Check the provider's access for this account
+  before continuing.", credentials and the recovery budget untouched (v1.0.49, PR #1133). Roadmap:
+  `t-v2-provider-notices`.
+- Turn boundaries (v1.0.47, PR #1131; UI R263): `text` may carry `beforePrompt` (Codex marks notifications buffered
+  before its `turn/steer`); the server puts one delivery notice before reply text that arrives while the person's newer
+  message is unconfirmed; at a successful natural boundary a steering harness gets every queued person message at once,
+  in order, within the size and native-goal limits; the RPC drivers wait for a steer's acceptance before offering the
+  next, and a refused steer and those after it wait in order; Muse drains an unrelated background turn and opens the
+  person's input first. The state survives a swap (`swap_record`). Roadmap: `t-v2-turn-boundary-order`.
+- Codex accounts may set `max_concurrent_turns` (2 to 1024) in `accounts.json`: every Nexus-managed Codex root and its
+  children on that credential share one arrival-ordered queue on the Nexus server, slots are reserved before the app
+  server starts and the admitted child allowance is passed to Codex, a new root waits when fewer than two slots are
+  free, and an orphaned app server keeps its reservation until it exits; unset, nothing changes (v1.0.51, PR #1135).
+  Roadmap: `t-v2-codex-account-budget`.
+- v1.0.36–v1.0.43 driver fixes (Codex generated images staged under `<cwd>/incoming/generated/` as inline Markdown;
+  Antigravity steer FIFO, parent-tool hold, sub-agent tracking, silent turns, overage credits, step `text-end`; Muse
+  role defaults and sub-agent settling; Out of credits cleared on live progress) are rulings R244, R247, R249–R253,
+  R255, R256, R259. Covered: `app/drivers/codex_images.cpp`, `app/drivers/adapters.{h,cpp}`,
+  `app/drivers/wall_spec.cpp`, `app/drivers/sessions.cpp`.
+
+**A9 Bus.**
+- `nexus_bus_status` `show sessions` lists open tabs 32 a page (ID, AI, tab name, address), all AIs or one by `name`,
+  paged with `after`; `nexus-<ai>-<id>` reaches one tab and `nexus-<ai>-*` every open tab of that AI; a stale or
+  wrong-owner address is refused and never opens a tab; a message sent to a tab address carries
+  "Reply address: nexus-<sender>-<id>" and a reply with its ID returns to the sending tab; an ordinary AI name still
+  goes to the continuing conversation, its envelope byte-for-byte as before (v1.0.50, PR #1134). v2's bus has per-session
+  addresses of its own (`app/bus/addressing.cpp`: `<ai>.<id>`, `<ai>-<slug>`) but not these forms, the wildcard or the
+  listing. Roadmap: `t-v2-tab-addressing`.
 
 ## For Glenn
 
