@@ -469,6 +469,7 @@
      ("bl-install-confirm" "`nexus-server install` and the supervisor confirm SERVING under the boot job; the confirm step's \"in the login session (keychain readable)\" check goes once nothing reads the keychain, and a server found in a login session is moved to the boot job by the same install")
      ("bl-window-later" "The window is the only part that waits for a login: it connects to the server already running, the AIs have been working since boot, and anything that needs the person's screen (a browser sign-in, a code card) waits and says so instead of failing")
      ("bl-filevault" "With FileVault on, macOS starts nothing until the disk is unlocked at the boot screen, so a boot job can start only after that unlock; say so in docs/setup.md, with the planned-restart form that carries the unlock across one reboot (`fdesetup authrestart`), and measure it rather than assume it")
+     ("bl-every-platform" "The same on every platform a server runs on, macOS, Linux and Windows (Glenn, 2026-12-08: \"Similarly, on windows and linux it must do the same.\"), and the server only (\"This applies only to the nexus server, obviously.\"): on Windows the server, which runs in WSL2 today, is started at boot by a service or a startup task with nobody signed in; each platform is proved by a reboot with auto-login off, then an AI answering a bus message before anyone logs in")
      ("bl-v2" "v2's core is built this way from its first layer: a boot service with its own store, no login session assumed anywhere")
      )
    :columns (("done" "done"))
@@ -478,6 +479,7 @@
      ("bl-install-confirm" "done" "t-bl-install-confirm")
      ("bl-window-later" "done" "t-bl-window-later")
      ("bl-filevault" "done" "t-bl-filevault")
+     ("bl-every-platform" "done" "t-bl-every-platform")
      ("bl-v2" "done" "t-bl-v2")
      ))
   (:id "t-bl-boot-job" :type :task :title "A boot job runs the server as the person's user with nobody logged in (macOS launch daemon, Linux unit)" :state :todo)
@@ -485,6 +487,7 @@
   (:id "t-bl-install-confirm" :type :task :title "install and the supervisor work under the boot job, and move a login-session server to it" :state :todo)
   (:id "t-bl-window-later" :type :task :title "The window connects at login to a server already running; what needs the screen waits and says so" :state :todo)
   (:id "t-bl-filevault" :type :task :title "FileVault: what runs after the disk unlock and before the desktop login, measured and documented" :state :todo)
+  (:id "t-bl-every-platform" :type :task :title "The server before login on macOS, Linux and Windows, each proved by a reboot with auto-login off" :state :todo)
   (:id "t-bl-v2" :type :task :title "v2's core is a boot service from its first layer" :state :todo)
   ; Glenn, 2026-11-30: Windows, iOS, iPad and watch client work is parked until nexus is feature complete on macOS.
   ; Glenn, 2026-12-03, lifted that for iOS, iPad and Android: "continue now on other platforms catching up". Windows
