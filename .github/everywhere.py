@@ -2,7 +2,7 @@
 """The verdict of a v2 "-everywhere" job (core.yml, app-*.yml, game-*.yml): every leg of this run, by name, as passed,
 failed, timed out or did not run.
 
-A timeout is never a failure (Glenn, repeated through 2026-12-04): a leg GitHub cancelled at its timeout-minutes is
+A timeout is never a failure (the owner's rule, repeated through 2026-12-04): a leg GitHub cancelled at its timeout-minutes is
 reported as timed out, by name, with its limit, never as "did not pass". The job fails only when a leg finished on its
 own and was red. A leg that timed out or did not run is named in a warning and in the step summary, and the job's
 last line says "timed out", so a green mark is never read as "every target passed" when one was not checked.
