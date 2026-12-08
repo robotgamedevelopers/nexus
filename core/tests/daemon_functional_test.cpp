@@ -149,9 +149,52 @@ void test_broken_application() {
     CHECK(d.stop() == 0);
 }
 
+std::string field(const std::string& status, const std::string& name) {
+    const std::size_t at = status.find(name + "=");
+    if (at == std::string::npos) return {};
+    const std::size_t start = at + name.size() + 1;
+    return status.substr(start, status.find('\n', start) - start);
+}
+
+// The stub application, healthy: it answers core's heartbeats. The old peer never beat the server side, so after
+// 5 s its server looked stalled and in about 15 s it crash-looped and was shunned. Now it runs on.
+void test_healthy_application() {
+    std::printf("-- the stub application: still running, never shunned, past 15 s\n");
+    Root r("healthy", NEXUS_APP_MODULE_BIN);
+    Daemon d(r);
+    CHECK(wait_for(20000, [&] { return field(r.status(), "app.phase") == "running" && r.good(); }));
+    std::string first_marker;
+    CHECK_OK(platform::read_file(r.root + "/app_ran.server", 128, first_marker));
+    std::this_thread::sleep_for(std::chrono::milliseconds(17000));
+    const std::string status = r.status();
+    CHECK(field(status, "app.phase") == "running");
+    CHECK(field(status, "app.shun_count") == "0");
+    CHECK(field(status, "app.last_good") == r.app_id);
+    CHECK(d.running());
+    CHECK(d.stop() == 0);
+}
+
+// A hung application: ready, then silent, its process alive and its connection open. Core's heartbeats go
+// unanswered; the supervisor restarts it until it crash-loops, and it is shunned: a hang is noticed, not only a
+// closed socket.
+void test_hung_application() {
+    std::printf("-- a hung application: noticed by its silence, shunned, rescue\n");
+    Root r("hung", NEXUS_HANG_MODULE_BIN);
+    Daemon d(r);
+    CHECK(wait_for(60000, [&] { return field(r.status(), "app.shun_count") == "1"; }));
+    const std::string status = r.status();
+    CHECK(field(status, "app.phase") == "rescue");
+    CHECK(status.find("heartbeat stalled") != std::string::npos);
+    CHECK(d.running() && r.good());
+    CHECK(d.stop() == 0);
+}
+
 }  // namespace
 
-int main() {
-    test_broken_application();
+int main(int argc, char** argv) {
+    const std::string which = argc > 1 ? argv[1] : "";
+    if (which == "broken") test_broken_application();
+    if (which == "healthy") test_healthy_application();
+    if (which == "hung") test_hung_application();
     return check::finish("core_daemon_functional_test");
 }

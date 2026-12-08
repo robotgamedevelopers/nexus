@@ -45,7 +45,7 @@ Step(r) ==
                                                                  candHasSurface, candAlive, liveCands, candHbOk, probReady,
                                                                  swapFromRunning, connUp, heldAlive, diskFull, ballast,
                                                                  enospcBricked, recordUnreadable, clobberedUnreadable, crashes,
-                                                                 daemon, marked>>
+                                                                 daemon, marked, interrupted>>
       [] r.op = "power_loss"              -> PowerLoss
       [] r.op = "daemon_mark"             -> DaemonMark
       [] OTHER                            -> FALSE

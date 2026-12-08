@@ -240,7 +240,7 @@ endif()
 
 # ---- The daemon, `core run`: the supervisor, the window and the rescue view joined (supervisor/daemon.h) ----
 
-add_library(nexus_core_daemon STATIC supervisor/daemon.h supervisor/daemon.cpp)
+add_library(nexus_core_daemon STATIC supervisor/daemon.h supervisor/daemon.cpp supervisor/peer.h supervisor/peer.cpp)
 target_link_libraries(nexus_core_daemon PUBLIC nexus_core_boot nexus_core_supervisor nexus_core_rescue)
 target_compile_options(nexus_core_daemon PRIVATE ${core_warnings})
 
@@ -306,7 +306,10 @@ endif()
 
 # Minimal signed cutover application shared module (`application.{dylib,so,dll}`), loaded dynamically by `core app <role>`.
 if(NOT IOS)
+    # It speaks the interface through core's own interface library, linked in: position-independent code for that.
+    set_target_properties(nexus_core_platform nexus_core_schema nexus_core_interface PROPERTIES POSITION_INDEPENDENT_CODE ON)
     add_library(nexus_application_module SHARED cmake/application_stub.cpp)
+    target_link_libraries(nexus_application_module PRIVATE nexus_core_interface)
     set_target_properties(nexus_application_module PROPERTIES PREFIX "" OUTPUT_NAME "application")
     target_compile_options(nexus_application_module PRIVATE ${core_warnings})
     if(MSVC)

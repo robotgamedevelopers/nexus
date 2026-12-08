@@ -11,6 +11,10 @@ bool elapsed_at_least(std::int64_t now, std::int64_t since, std::int64_t thresho
     return now >= since && (static_cast<std::uint64_t>(now) - static_cast<std::uint64_t>(since)) >= static_cast<std::uint64_t>(threshold); }
 Status refuse(Code code, const std::string& what) { return {code, 0, what}; }
 std::string format_exit(const platform::ExitStatus& st) { return (st.signaled ? "signal " : "exit code ") + std::to_string(st.code); }
+// An exit, with what the peer saw when it saw it (a closed connection, a refused frame), when it said.
+std::string format_exit(const AppEvent& ev) {
+    return format_exit(ev.exit_status) + (ev.detail.empty() ? "" : ": " + ev.detail);
+}
 const char* role_name(AppRole role) { return role == AppRole::server ? "server" : "window"; } void erase_str(std::vector<std::string>& v, const std::string& id) {
     for (auto it = v.begin(); it != v.end();) it = (*it == id) ? v.erase(it) : std::next(it); }
 
@@ -237,7 +241,7 @@ void Supervisor::fail_restart_last_good(const std::string& reason, std::int64_t 
 
 bool Supervisor::handle_check_event(const AppEvent& ev, CheckState& st, bool is_candidate, std::int64_t now, Step& fail_step, std::string& fail_reason) { switch (ev.kind) {
         case AppEvent::Kind::exited: fail_step = Step::cand_crash_check;
-            fail_reason = std::string(role_name(ev.role)) + " exited during check (" + format_exit(ev.exit_status) + ")";
+            fail_reason = std::string(role_name(ev.role)) + " exited during check (" + format_exit(ev) + ")";
             return false; case AppEvent::Kind::hello: if (!options_.core_version.accepts(ev.version)) { fail_step = Step::cand_hello;
                 fail_reason = std::string("incompatible Core.schema version from ") + role_name(ev.role) + ": core " + options_.core_version.str() + ", app needs " + ev.version.req_str();
                 return false; } if (ev.min_readable_state_epoch > ev.current_state_epoch) { fail_step = Step::cand_hello;
@@ -355,7 +359,7 @@ Status Supervisor::step() {
             for (const AppEvent& ev : events) {
                 if (ev.pair != cand_pair_) continue;
                 if (ev.kind == AppEvent::Kind::exited) {
-                    fail_checking_candidate("candidate exited before frame-boundary switch (" + format_exit(ev.exit_status) + ")", Step::cand_crash_before_switch, now);
+                    fail_checking_candidate("candidate exited before frame-boundary switch (" + format_exit(ev) + ")", Step::cand_crash_before_switch, now);
                     return Status{};
                 }
                 if (ev.kind == AppEvent::Kind::self_check_failed) { fail_checking_candidate("self-check failed before switch: " + ev.detail, Step::cand_self_check, now); return Status{}; }
@@ -374,7 +378,7 @@ Status Supervisor::step() {
             for (const AppEvent& ev : events) {
                 if (ev.pair != cand_pair_) continue;
                 if (ev.kind == AppEvent::Kind::exited) {
-                    begin_probation_rollback(std::string(role_name(ev.role)) + " exited during probation (" + format_exit(ev.exit_status) + ")", Step::cand_crash_probation, now);
+                    begin_probation_rollback(std::string(role_name(ev.role)) + " exited during probation (" + format_exit(ev) + ")", Step::cand_crash_probation, now);
                     return Status{};
                 }
                 if (ev.kind == AppEvent::Kind::self_check_failed) {
@@ -430,7 +434,7 @@ Status Supervisor::step() {
             for (const AppEvent& ev : events) {
                 if (ev.pair != lg_pair_) continue;
                 if (ev.kind == AppEvent::Kind::exited) {
-                    lg_died = true; death_why = std::string(role_name(ev.role)) + " exited (" + format_exit(ev.exit_status) + ")";
+                    lg_died = true; death_why = std::string(role_name(ev.role)) + " exited (" + format_exit(ev) + ")";
                     break;
                 }
                 update_peer_event(false, ev, now, true);
@@ -461,7 +465,7 @@ Status Supervisor::step() {
             if (restart_ready_to_present_) {
                 for (const AppEvent& ev : events) {
                     if (ev.pair != lg_pair_) continue;
-                    if (ev.kind == AppEvent::Kind::exited) { fail_restart_last_good("last_good exited before frame switch (" + format_exit(ev.exit_status) + ")", now); return Status{}; }
+                    if (ev.kind == AppEvent::Kind::exited) { fail_restart_last_good("last_good exited before frame switch (" + format_exit(ev) + ")", now); return Status{}; }
                     if (ev.kind == AppEvent::Kind::heartbeat) (ev.role == AppRole::server ? lg_srv_hb_ms_ : lg_win_hb_ms_) = now;
                 }
                 if (frame_fallback_due()) perform_restart_present(now);

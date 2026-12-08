@@ -250,9 +250,13 @@ public:
         inbox.clear();
     }
 
+    // Builds the walk made fault (a crash it injected): not healthy, whatever their plan.
+    std::set<std::string> faulted;
+
     void inject_crash(supervisor::PairId pair, supervisor::AppRole role, int code) {
         auto it = pairs.find(pair);
         if (it == pairs.end() || !it->second.alive) return;
+        faulted.insert(it->second.build_id);
         it->second.alive = false;
         supervisor::AppEvent ev;
         ev.pair = pair;
@@ -605,7 +609,15 @@ int main(int argc, char** argv) {
         daemon->step();
     }
 
-    const std::string defs = "TraceApps == 1.." + std::to_string(recorder.ids.size()) +
+    // Healthy: the builds with a good plan that the walk never made crash (CoreSupervisor.tla, HealthyNeverShunned).
+    std::string healthy;
+    for (const auto& [id, n] : recorder.ids) {
+        auto plan = peer.plans.find(id);
+        if (plan != peer.plans.end() && plan->second == Plan::good && peer.faulted.count(id) == 0) {
+            healthy += (healthy.empty() ? "" : ", ") + std::to_string(n);
+        }
+    }
+    const std::string defs = "TraceHealthy == {" + healthy + "}\nTraceApps == 1.." + std::to_string(recorder.ids.size()) +
                              "\nTraceCrashLimit == " + std::to_string(opts.crash_loop_limit) +
                              "\nTraceMaxWorldCrashes == " + std::to_string(world_crashes + 1) + "\n";
     return walk::write(args.out, "CoreSupervisorTraceData", recorder.records, defs) ? 0 : 1;

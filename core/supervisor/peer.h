@@ -1,0 +1,80 @@
+// nexus core: the production application peer (docs/design/nexus-2.md, "The core/application interface"). Each pair is
+// two child processes, `core app server` and `core app window`, each on a connection of its own that speaks the
+// interface. Everything it tells the supervisor is what the application said or did:
+//   hello          the side's own hello, with its version and state epochs
+//   self-check     the server side's ready: an application says ready only once its own start checks have passed
+//   ready, surface what each side sends
+//   heartbeat      each side's answer to core's: core beats every ready side once a second
+//   exited         the side's process ended, or its connection closed
+// An application that stops answering is hung; the supervisor's heartbeat timeout restarts it (CoreSupervisor.tla,
+// HealthyNeverShunned: a healthy application, which answers, is never shunned for silence).
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "boot/boot.h"
+#include "interface/interface.h"
+#include "supervisor/supervisor.h"
+#include "window/window.h"
+
+namespace nexus::core::supervisor {
+
+class ProcessPeer final : public AppPeer {
+public:
+    ProcessPeer(std::string root, window::Presenter& presenter, boot::Clock& clock, std::int64_t beat_every_ms = 1000);
+    ~ProcessPeer() override;
+
+    Status start_pair(PairId pair, const std::string& build_id, const std::string& app_dir,
+                      const std::vector<std::uint8_t>& handover) override;
+    Status start_pair_limited(PairId pair, const std::string& build_id, const std::string& app_dir,
+                              const std::vector<std::uint8_t>& handover,
+                              const platform::ResourceLimits& limits) override;
+    Status stop_pair(PairId pair) override;
+    Status request_handover(PairId pair, std::vector<std::uint8_t>& out) override;
+    void send_frame_tick(PairId pair, std::uint64_t frame_seq) override;
+    void switch_presentation(PairId active_pair, std::uint64_t surface_handle, std::uint64_t frame_seq) override;
+    void set_idle(PairId pair, bool idle) override;
+    void poll_events(std::vector<AppEvent>& out) override;
+    bool pair_alive(PairId pair) const override;
+    void send_input(PairId pair, const interface::Message& message) override;
+
+private:
+    struct Side {
+        platform::Handle conn;
+        platform::Process proc;
+        std::unique_ptr<interface::Session> session;
+        bool ready = false;
+        bool ended = false;
+        std::int64_t last_beat_ms = 0;
+        // Messages sent since the side last said anything: core sends a tick only while few are unanswered, so a
+        // side that stops reading never fills its connection and never holds up core's frame.
+        int unanswered = 0;
+        std::uint64_t round = 0;
+        std::vector<std::uint8_t> handover;
+        bool handed_over = false;
+    };
+    struct Pair {
+        std::string build_id;
+        Side sides[2];
+    };
+
+    Status start_side(PairId pair, Pair& p, int r, const std::string& build_id,
+                      const std::vector<std::uint8_t>& handover, const platform::ResourceLimits& limits);
+    void pump(PairId pair, Pair& p, std::int64_t now);
+    void ended(PairId pair, Side& side, int r, const std::string& why);
+    void push(PairId pair, int r, AppEvent::Kind kind);
+    static void stop(Pair& p);
+
+    std::string root_;
+    window::Presenter& presenter_;
+    boot::Clock& clock_;
+    std::int64_t beat_every_ms_;
+    std::map<PairId, Pair> pairs_;
+    std::vector<AppEvent> events_;
+};
+
+}  // namespace nexus::core::supervisor

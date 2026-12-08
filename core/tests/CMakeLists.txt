@@ -70,17 +70,33 @@ add_test(NAME core_all_layers_integration_test COMMAND core_all_layers_integrati
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
 set_tests_properties(core_all_layers_integration_test PROPERTIES LABELS functional TIMEOUT 60)
 
-# The real daemon, `core run`, as the launcher starts it (core/supervisor/daemon.h).
-add_executable(core_daemon_functional_test daemon_functional_test.cpp)
-target_compile_definitions(core_daemon_functional_test PRIVATE ${test_definitions} NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>")
-target_link_libraries(core_daemon_functional_test PRIVATE nexus_core_platform)
-target_include_directories(core_daemon_functional_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_options(core_daemon_functional_test PRIVATE ${core_warnings})
-add_dependencies(core_daemon_functional_test nexus_core)
-file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_test)
-add_test(NAME core_daemon_functional_test COMMAND core_daemon_functional_test
-         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_test)
-set_tests_properties(core_daemon_functional_test PROPERTIES LABELS functional TIMEOUT 90)
+# The real daemon, `core run`, as the launcher starts it (core/supervisor/daemon.h), with the stub application, a
+# broken one, and a hung one (the stub built to stop answering once ready; for these tests only).
+if(NOT IOS)
+    add_library(core_test_hang_module SHARED ${PROJECT_SOURCE_DIR}/cmake/application_stub.cpp)
+    target_compile_definitions(core_test_hang_module PRIVATE NEXUS_STUB_HANG_AFTER_READY=1)
+    target_link_libraries(core_test_hang_module PRIVATE nexus_core_interface)
+    target_compile_options(core_test_hang_module PRIVATE ${core_warnings})
+    set_target_properties(core_test_hang_module PROPERTIES PREFIX "" OUTPUT_NAME "application_hang")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        nexus_core_sign_program(core_test_hang_module)
+    endif()
+    add_executable(core_daemon_functional_test daemon_functional_test.cpp)
+    target_compile_definitions(core_daemon_functional_test PRIVATE ${test_definitions}
+        NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>"
+        NEXUS_APP_MODULE_BIN="$<TARGET_FILE:nexus_application_module>"
+        NEXUS_HANG_MODULE_BIN="$<TARGET_FILE:core_test_hang_module>")
+    target_link_libraries(core_daemon_functional_test PRIVATE nexus_core_platform)
+    target_include_directories(core_daemon_functional_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_daemon_functional_test PRIVATE ${core_warnings})
+    add_dependencies(core_daemon_functional_test nexus_core nexus_application_module core_test_hang_module)
+    foreach(case broken healthy hung)
+        file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
+        add_test(NAME core_daemon_functional_${case} COMMAND core_daemon_functional_test ${case}
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
+        set_tests_properties(core_daemon_functional_${case} PROPERTIES LABELS functional TIMEOUT 90)
+    endforeach()
+endif()
 
 if(NOT IOS)
     add_executable(nexus_bad_core_v201 bad_core_v201.cpp)

@@ -346,6 +346,7 @@ int main() {
 
     // Verify `nexus-core status` & `nexus-core logs` report the refused v2.0.1 and healthy fallback v2.0.0 + last_good app!
     CmdResult st = run_cmd({cli_bin, "status", core_home}, clean_env);
+    std::printf("%s%s", st.out.c_str(), st.err.c_str());
     CHECK(!st.status.signaled && st.status.code == 0);
     CHECK(st.out.find("boot.current=" + v201_id + " (refused)") != std::string::npos);
     CHECK(st.out.find("boot.fallback=" + v200_id + " (good)") != std::string::npos);

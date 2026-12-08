@@ -1,7 +1,17 @@
-// Minimal zero-Prax cutover application shared library (`application.{dylib,so,dll}`) loaded by `core app <role>`.
+// The smallest application core can run (`application.{dylib,so,dll}`, installed to lib/nexus and loaded by `core app
+// <role>`): it speaks the core/application interface for real, as any application must. Each side says hello with its
+// own version, says ready, answers every heartbeat and frame tick from core with a heartbeat of its own, and hands
+// over (empty) when asked to drain; the window side shows one blank surface. It ends when core closes the connection.
+// It also leaves `app_ran.<role>` under the root, naming its build, for the packaging test.
+#include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
+
+#include "interface/interface.h"
+#include "platform/platform.h"
 
 #if defined(_WIN32)
 #define NEXUS_APP_EXPORT __declspec(dllexport)
@@ -9,27 +19,110 @@
 #define NEXUS_APP_EXPORT __attribute__((visibility("default")))
 #endif
 
-extern "C" NEXUS_APP_EXPORT int nexus_application_main(const char* role, const char* root, const char* build_id,
-                                                       int argc, char** argv) {
-    if (role == nullptr || root == nullptr || build_id == nullptr || role[0] == '\0' || root[0] == '\0' || build_id[0] == '\0') {
+namespace {
+
+using namespace nexus::core;
+
+// As core's run_app_host passes it (core/supervisor/cli_main.cpp).
+struct RunOptions {
+    std::uint32_t struct_size;
+    std::uint32_t abi_version;
+    std::intptr_t connection_handle;
+    std::uint32_t flags;
+    std::uint32_t expected_held;
+    std::uint64_t heartbeat_timeout_ms;
+    char error_buf[512];
+};
+
+int fail(RunOptions* options, const platform::Status& s) {
+    if (options != nullptr) {
+        std::snprintf(options->error_buf, sizeof options->error_buf, "%s", s.what.c_str());
+    }
+    return 1;
+}
+
+void leave_marker(interface::Side side) {
+    std::string root, build;
+    if (!platform::environment_value("NEXUS_APP_ROOT", root) || !platform::environment_value("NEXUS_APP_BUILD_ID", build)) {
+        return;
+    }
+    const std::string text = build + "\n";
+    const char* role = side == interface::Side::server ? "server" : "window";
+    (void)platform::durable_replace(root + "/app_ran." + role, text.data(), text.size());
+}
+
+int run(interface::Side side, RunOptions* options) {
+    if (options == nullptr || options->connection_handle == platform::invalid_handle) {
         return 2;
     }
-    bool once = false;
-    for (int i = 0; i < argc; ++i) {
-        if (argv[i] != nullptr && std::strcmp(argv[i], "--once") == 0) once = true;
+    leave_marker(side);
+    platform::Handle conn(static_cast<platform::native_handle>(options->connection_handle));
+    interface::Limits limits;
+    limits.io_timeout_ms = 30000;  // core beats every second: thirty seconds of silence is a core that is gone
+    interface::Session session(interface::Role::application, limits);
+    interface::Hello hello;
+    hello.side = side;
+    hello.major = interface::kInterfaceMajor;
+    hello.min_minor = 0;
+    hello.minor = interface::kInterfaceMinor;
+    hello.schema_build = interface::schema_build();
+    hello.current_state_epoch = 1;
+    interface::HelloReply reply;
+    platform::Status s = session.client_handshake(conn, hello, &reply);
+    if (s.ok() && !reply.accepted) {
+        s = platform::Status{platform::Code::invalid, 0, "core refused the hello: " + reply.reason};
     }
-    const std::string marker_path = std::string(root) + "/app_ran." + role;
-    if (std::FILE* f = std::fopen(marker_path.c_str(), "wb")) {
-        const std::string line = std::string(build_id) + "\n";
-        (void)std::fwrite(line.data(), 1, line.size(), f);
-        std::fclose(f);
-    } else {
-        return 1;
+    if (s.ok()) {
+        interface::Message ready;
+        ready.kind = interface::MessageKind::ready;
+        ready.ready = {side, "stub ready"};
+        s = session.send(conn, ready);
     }
-    std::fprintf(stdout, "READY 1.0 %s %s\n", role, build_id);
-    std::fflush(stdout);
-    if (!once) {
-        while (std::fgetc(stdin) != EOF) {}
+    if (s.ok() && side == interface::Side::window) {
+        // One blank surface: shared memory of zeros, behind a handle core keeps (the far end of a pair here).
+        platform::Handle near_end, far_end;
+        s = platform::local_pair(near_end, far_end);
+        interface::Message surface;
+        surface.kind = interface::MessageKind::surface;
+        surface.surface = {1, 64, 64, 1.0f, interface::SurfaceKind::shm, 256, 1};
+        surface.handle = std::move(far_end);
+        if (s.ok()) s = session.send(conn, surface);
     }
-    return 0;
+#if defined(NEXUS_STUB_HANG_AFTER_READY)
+    // Built only for core's tests (core_test_hang_module): ready, then hung, its process alive and its connection open.
+    while (s.ok()) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+#endif
+    std::uint64_t round = 0;
+    while (s.ok()) {
+        interface::Message in;
+        s = session.recv(conn, in);
+        if (!s.ok()) {
+            break;
+        }
+        interface::Message out;
+        if (in.kind == interface::MessageKind::heartbeat || in.kind == interface::MessageKind::frame_tick) {
+            out.kind = interface::MessageKind::heartbeat;
+            out.heartbeat = {side, ++round};
+            s = session.send(conn, out);
+        } else if (in.kind == interface::MessageKind::channel && in.channel.name == "nexus.runtime.drain") {
+            out.kind = interface::MessageKind::handover;
+            out.handover = {side, 1, {}};
+            s = session.send(conn, out);
+        }
+    }
+    (void)conn.release();
+    // Core closing the connection is the stub's normal end.
+    return s.code == platform::Code::closed ? 0 : fail(options, s);
+}
+
+}  // namespace
+
+extern "C" NEXUS_APP_EXPORT int nexus_app_run_server(void* options) {
+    return run(interface::Side::server, static_cast<RunOptions*>(options));
+}
+
+extern "C" NEXUS_APP_EXPORT int nexus_app_run_window(void* options) {
+    return run(interface::Side::window, static_cast<RunOptions*>(options));
 }
