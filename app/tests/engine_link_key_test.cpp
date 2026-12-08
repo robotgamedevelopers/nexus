@@ -1,0 +1,84 @@
+// The engine's link key (app/engine/engine.h: load_or_create_link_key, read_connect_file, check_link_bind_address):
+// a unit test, so no sockets, no network and no real time; it writes only under its own working directory.
+//   - the install's key is random, made once, kept 0600, the same on every later start;
+//   - a key file of another size, or one group or others may read, is refused, never replaced;
+//   - a client's NEXUS CONNECT file must be 0600;
+//   - the link binds loopback or a specific address, never a wildcard.
+#include "app/engine/engine.h"
+#include "core/link/link.h"
+#include "core/platform/platform.h"
+#include "tests/check.h"
+
+#include <string>
+#include <vector>
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
+
+namespace engine = nexus::app::engine;
+namespace link = nexus::core::link;
+namespace platform = nexus::core::platform;
+
+namespace {
+
+void test_key_made_once_kept_0600() {
+    const std::string dir = "link-key";
+    (void)platform::remove_tree(dir);
+    CHECK(platform::durable_make_directory(dir).ok());
+    std::vector<std::uint8_t> k1, k2, other;
+    CHECK(engine::load_or_create_link_key(dir + "/link.key", k1).ok());
+    CHECK(k1.size() == link::kAes256KeyBytes);
+    CHECK(engine::load_or_create_link_key(dir + "/link.key", k2).ok());
+    CHECK(k1 == k2);  // the same key on every later start
+    CHECK(engine::load_or_create_link_key(dir + "/other.key", other).ok());
+    CHECK(other.size() == link::kAes256KeyBytes && other != k1);  // random, not derived
+#if !defined(_WIN32)
+    struct stat st {};
+    CHECK(::stat((dir + "/link.key").c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+    CHECK(::chmod((dir + "/link.key").c_str(), 0644) == 0);
+    std::vector<std::uint8_t> refused;
+    CHECK(!engine::load_or_create_link_key(dir + "/link.key", refused).ok() && refused.empty());
+    CHECK(::chmod((dir + "/link.key").c_str(), 0600) == 0);
+#endif
+    const std::string short_key(16, 'x');
+    CHECK(platform::durable_replace(dir + "/short.key", short_key.data(), short_key.size()).ok());
+    std::vector<std::uint8_t> bad;
+    CHECK(!engine::load_or_create_link_key(dir + "/short.key", bad).ok());
+    std::string still;
+    CHECK(platform::read_file(dir + "/short.key", 64, still).ok() && still == short_key);  // refused, not replaced
+    (void)platform::remove_tree(dir);
+}
+
+void test_connect_file() {
+    const std::string dir = "connect-file";
+    (void)platform::remove_tree(dir);
+    CHECK(platform::durable_make_directory(dir).ok());
+    const std::vector<std::uint8_t> key(32, 0x61);
+    const std::string line = link::format_connect_line(60123, key);
+    CHECK(platform::durable_replace(dir + "/ready", line.data(), line.size()).ok());
+    link::ConnectInfo ci;
+    CHECK(engine::read_connect_file(dir + "/ready", ci).ok());
+    CHECK(ci.port == 60123 && ci.key == key);
+#if !defined(_WIN32)
+    CHECK(::chmod((dir + "/ready").c_str(), 0640) == 0);
+    link::ConnectInfo refused;
+    CHECK(!engine::read_connect_file(dir + "/ready", refused).ok() && refused.key.empty());
+#endif
+    CHECK(!engine::read_connect_file(dir + "/missing", ci).ok());
+    (void)platform::remove_tree(dir);
+}
+
+void test_bind_address() {
+    for (const char* wild : {"0.0.0.0", "::", "[::]", "", "*", "0"}) CHECK(!engine::check_link_bind_address(wild).ok());
+    for (const char* ok : {"127.0.0.1", "::1", "100.101.102.103", "fd7a:115c:a1e0::1"}) CHECK(engine::check_link_bind_address(ok).ok());
+    CHECK(!engine::check_link_bind_address("example.com").ok());
+}
+
+}  // namespace
+
+int main() {
+    test_key_made_once_kept_0600();
+    test_connect_file();
+    test_bind_address();
+    return check::finish("engine_link_key");
+}

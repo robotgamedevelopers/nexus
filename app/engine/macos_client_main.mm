@@ -18,30 +18,6 @@
 
 namespace {
 
-bool hex_to_bytes_mac(const std::string& hex, std::vector<std::uint8_t>& out) {
-    if (hex.size() != 64) return false;
-    out.resize(32);
-    for (std::size_t i = 0; i < 32; ++i) {
-        auto nib = [](char c) -> int {
-            if (c >= '0' && c <= '9') return c - '0';
-            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-            return -1;
-        };
-        const int hi = nib(hex[i * 2]);
-        const int lo = nib(hex[i * 2 + 1]);
-        if (hi < 0 || lo < 0) return false;
-        out[i] = static_cast<std::uint8_t>((hi << 4) | lo);
-    }
-    return true;
-}
-
-std::vector<std::uint8_t> default_mac_key() {
-    std::vector<std::uint8_t> k(32);
-    for (std::size_t i = 0; i < 32; ++i) k[i] = static_cast<std::uint8_t>(0xA5u ^ (i * 7u + 3u));
-    return k;
-}
-
 std::string default_dylib_beside_exe(const char* argv0) {
     @autoreleasepool {
         NSBundle* bundle = [NSBundle mainBundle];
@@ -81,7 +57,7 @@ int main(int argc, char** argv) {
         cfg.scale = 2.0f;
         std::string dylib_path = default_dylib_beside_exe(argc > 0 ? argv[0] : nullptr);
         std::string server_host = "127.0.0.1";
-        std::string key_hex;
+        std::string connect_file;
         std::uint16_t port = 0;
         bool headless = false;
         bool overlay = true;
@@ -99,7 +75,7 @@ int main(int argc, char** argv) {
             else if (arg == "--dylib") dylib_path = next_val();
             else if (arg == "--host") server_host = next_val();
             else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
-            else if (arg == "--key-hex") key_hex = next_val();
+            else if (arg == "--connect-file") connect_file = next_val();
             else if (arg == "--gui") headless = false;
             else if (arg == "--headless") headless = true;
             else if (arg == "--no-overlay") overlay = false;
@@ -107,13 +83,19 @@ int main(int argc, char** argv) {
         }
 
         if (mode == "ssp-client") {
-            std::vector<std::uint8_t> key = default_mac_key();
-            if (!key_hex.empty() && !hex_to_bytes_mac(key_hex, key)) {
-                std::fprintf(stderr, "Nexus.app: invalid --key-hex\n");
+            // The key comes from a 0600 file with the server's NEXUS CONNECT line, never from argv or a constant.
+            nexus::core::link::ConnectInfo ci;
+            if (connect_file.empty()) {
+                std::fprintf(stderr, "Nexus.app: --connect-file required (a 0600 file with the server's NEXUS CONNECT line)\n");
                 return 2;
             }
+            if (const auto cs = read_connect_file(connect_file, ci); !cs.ok()) {
+                std::fprintf(stderr, "Nexus.app: %s\n", cs.what.c_str());
+                return 2;
+            }
+            if (port == 0) port = ci.port;
             SspClientReport rep;
-            if (const auto st = run_ssp_client_e2e(cfg, server_host, port, key, send_shutdown, rep); !st.ok()) {
+            if (const auto st = run_ssp_client_e2e(cfg, server_host, port, ci.key, send_shutdown, rep); !st.ok()) {
                 std::fprintf(stderr, "Nexus.app ssp-client failed: %s\n", st.what.c_str());
                 return 1;
             }

@@ -217,10 +217,22 @@ private:
     NexusAppRunOptions* options,
     const EngineConfig& cfg);
 
-// Runs UnifiedServerEngine over a real Core Layer 4 SSP (AES-256-OCB3 UDP) server socket.
-// Prints `NEXUS_SSP_CONNECT <port> <key_b64>` to stdout (and optional ready_file) when bound,
-// then serves `"nexus.mcp"` and `"nexus.sync"` channels until `"nexus.control"` sends `"shutdown"`
-// or `max_ms` elapses.
+// The link key: never compiled in, derived or put on a command line (the v2 review, security C1 and M2).
+//   load_or_create_link_key   the install's key at path: 32 random bytes made once (platform::random_bytes) and kept
+//                             in a 0600 file (durable_replace); a file of another size, or one that group or others
+//                             may read, is refused
+//   read_connect_file         a client's NEXUS CONNECT line from a 0600 file (the server's ready file, or one the
+//                             ssh bootstrap wrote)
+//   check_link_bind_address   a bind address is a specific one (loopback or the tailnet's), never a wildcard
+[[nodiscard]] core::platform::Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t>& out);
+[[nodiscard]] core::platform::Status read_connect_file(const std::string& path, core::link::ConnectInfo& out);
+[[nodiscard]] core::platform::Status check_link_bind_address(const std::string& host);
+
+// Runs UnifiedServerEngine over a real Core Layer 4 SSP (AES-256-OCB3 UDP) server socket on bind_host (a specific
+// address, check_link_bind_address). Writes its NEXUS CONNECT line, which holds the key, only to ready_file (0600),
+// and to stdout only with print_connect (an ssh bootstrap, where stdout is the ssh channel); prints the port
+// otherwise. Then serves `"nexus.mcp"` and `"nexus.sync"` channels until `"nexus.control"` sends `"shutdown"` or
+// `max_ms` elapses. The link's epochs are kept in state_dir.
 [[nodiscard]] int run_ssp_server_loop(
     UnifiedServerEngine& engine,
     const std::string& bind_host,
@@ -228,7 +240,8 @@ private:
     const std::vector<std::uint8_t>& key,
     const std::string& ready_file,
     std::int64_t max_ms,
-    const std::string& state_dir);
+    const std::string& state_dir,
+    bool print_connect = false);
 
 // Connects from a client (e.g. macOS mini-m5) to a remote UnifiedServerEngine (e.g. Linux vision)
 // over real Core Layer 4 SSP UDP, executes an RPC sequence over `"nexus.mcp"`, syncs A2 Store

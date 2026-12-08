@@ -15,7 +15,10 @@
 #include <thread>
 
 #if !defined(_WIN32)
+#include <sys/stat.h>
 #include <unistd.h>
+
+#include <cerrno>
 #endif
 
 namespace nexus::app::engine {
@@ -1590,6 +1593,81 @@ private:
 
 }  // namespace
 
+Status check_link_bind_address(const std::string& host) {
+    if (host.empty() || host == "0.0.0.0" || host == "::" || host == "[::]" || host == "0" || host == "*") {
+        return Status{Code::invalid, 0, "the link binds a specific address (127.0.0.1, ::1 or this host's tailnet "
+                                         "address), never a wildcard: '" + host + "' would take packets from every network"};
+    }
+    if (!core::link::udp_address_usable(host)) {
+        return Status{Code::invalid, 0, "the link's bind address '" + host + "' is not an IPv4 or IPv6 address"};
+    }
+    return Status{};
+}
+
+namespace {
+
+// A file holding a key is the owner's alone: refused if group or others may read or write it.
+Status check_owner_only(const std::string& path) {
+#if !defined(_WIN32)
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0) return Status{Code::not_found, errno, path + ": " + std::strerror(errno)};
+    if ((st.st_mode & 077) != 0) {
+        char mode[8];
+        std::snprintf(mode, sizeof mode, "%03o", static_cast<unsigned>(st.st_mode & 0777));
+        return Status{Code::invalid, 0, path + " holds a link key, so it is the owner's alone (0600); it is " + mode +
+                                            ": chmod 600 it"};
+    }
+#else
+    (void)path;
+#endif
+    return Status{};
+}
+
+}  // namespace
+
+Status load_or_create_link_key(const std::string& path, std::vector<std::uint8_t>& out) {
+    out.clear();
+    std::string bytes;
+    const Status rs = core::platform::read_file(path, 64, bytes);
+    if (rs.code == Code::not_found) {
+        std::vector<std::uint8_t> key(core::link::kAes256KeyBytes);
+        if (Status gs = core::platform::random_bytes(key.data(), key.size()); !gs.ok()) return gs;
+        if (Status ws = core::platform::durable_replace(path, key.data(), key.size()); !ws.ok()) {
+            core::link::secure_zero(key.data(), key.size());
+            return ws;
+        }
+        out = std::move(key);
+        return Status{};
+    }
+    if (!rs.ok()) return rs;
+    if (Status ps = check_owner_only(path); !ps.ok()) {
+        core::link::secure_zero(bytes.data(), bytes.size());
+        return ps;
+    }
+    if (bytes.size() != core::link::kAes256KeyBytes) {
+        core::link::secure_zero(bytes.data(), bytes.size());
+        return Status{Code::invalid, 0, path + " is not a 32-byte link key; it is never replaced by nexus (a new key "
+                                            "means every window bootstraps again): move it aside to make a new one"};
+    }
+    out.assign(bytes.begin(), bytes.end());
+    core::link::secure_zero(bytes.data(), bytes.size());
+    return Status{};
+}
+
+Status read_connect_file(const std::string& path, core::link::ConnectInfo& out) {
+    out = core::link::ConnectInfo{};
+    std::string text;
+    if (Status rs = core::platform::read_file(path, 4096, text); !rs.ok()) return rs;
+    Status result = check_owner_only(path);
+    if (result.ok()) {
+        if (const auto ps = core::link::parse_connect(text, out); !ps.ok()) {
+            result = Status{Code::invalid, 0, path + ": " + ps.what};
+        }
+    }
+    core::link::secure_zero(text.data(), text.size());
+    return result;
+}
+
 int run_ssp_server_loop(
     UnifiedServerEngine& engine,
     const std::string& bind_host,
@@ -1597,7 +1675,12 @@ int run_ssp_server_loop(
     const std::vector<std::uint8_t>& key,
     const std::string& ready_file,
     std::int64_t max_ms,
-    const std::string& state_dir) {
+    const std::string& state_dir,
+    bool print_connect) {
+    if (const auto bs = check_link_bind_address(bind_host); !bs.ok()) {
+        std::fprintf(stderr, "SSP bind: %s\n", bs.what.c_str());
+        return 2;
+    }
     // The link's epochs and floor for this key, kept in the state directory across restarts (CoreLinkEpoch.tla):
     // without them a restarted server would send its nonces again under the same key.
     core::link::FileEpochStore epochs;
@@ -1616,13 +1699,19 @@ int run_ssp_server_loop(
         return 1;
     }
 
-    const std::string connect_line = core::link::format_connect_line(udp.local_port(), key);
-    std::printf("%s\n", connect_line.c_str());
+    std::string connect_line = core::link::format_connect_line(udp.local_port(), key);
+    if (print_connect) std::printf("%s", connect_line.c_str());
+    else std::printf("nexus-engine ssp-server: listening on %s port %u\n", bind_host.c_str(), static_cast<unsigned>(udp.local_port()));
     std::fflush(stdout);
     if (!ready_file.empty()) {
-        std::ofstream ofs(ready_file, std::ios::binary | std::ios::trunc);
-        ofs << connect_line << "\n";
+        const auto ws = core::platform::durable_replace(ready_file, connect_line.data(), connect_line.size());  // 0600
+        core::link::secure_zero(connect_line.data(), connect_line.size());
+        if (!ws.ok()) {
+            std::fprintf(stderr, "SSP ready file: %s\n", ws.what.c_str());
+            return 1;
+        }
     }
+    core::link::secure_zero(connect_line.data(), connect_line.size());
 
     core::link::SessionOptions sopts;
     sopts.role = core::link::Role::server;

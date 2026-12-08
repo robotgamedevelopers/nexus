@@ -9,34 +9,6 @@
 #include <string>
 #include <vector>
 
-namespace {
-
-bool hex_to_bytes(const std::string& hex, std::vector<std::uint8_t>& out) {
-    if (hex.size() != 64) return false;
-    out.resize(32);
-    for (std::size_t i = 0; i < 32; ++i) {
-        auto nibble = [](char c) -> int {
-            if (c >= '0' && c <= '9') return c - '0';
-            if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
-            if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
-            return -1;
-        };
-        const int hi = nibble(hex[i * 2]);
-        const int lo = nibble(hex[i * 2 + 1]);
-        if (hi < 0 || lo < 0) return false;
-        out[i] = static_cast<std::uint8_t>((hi << 4) | lo);
-    }
-    return true;
-}
-
-std::vector<std::uint8_t> default_test_key() {
-    std::vector<std::uint8_t> k(32);
-    for (std::size_t i = 0; i < 32; ++i) k[i] = static_cast<std::uint8_t>(0xA5u ^ (i * 7u + 3u));
-    return k;
-}
-
-}  // namespace
-
 int main(int argc, char** argv) {
     using namespace nexus::app::engine;
 
@@ -49,10 +21,11 @@ int main(int argc, char** argv) {
     const std::string mode = argv[1];
     EngineConfig cfg;
     std::string module_path;
-    std::string bind_host = "0.0.0.0";
+    std::string bind_host = "127.0.0.1";  // loopback unless --bind names the tailnet address; never a wildcard
     std::string server_host = "127.0.0.1";
     std::string ready_file;
-    std::string key_hex;
+    std::string connect_file;
+    bool print_connect = false;
     std::uint16_t port = 0;
     std::int64_t max_ms = 30000;
     std::intptr_t conn_fd = nexus::core::platform::invalid_handle;
@@ -83,7 +56,14 @@ int main(int argc, char** argv) {
         else if (arg == "--bind") bind_host = next_val();
         else if (arg == "--host") server_host = next_val();
         else if (arg == "--port") port = static_cast<std::uint16_t>(std::strtoul(next_val().c_str(), nullptr, 10));
-        else if (arg == "--key-hex") key_hex = next_val();
+        else if (arg == "--connect-file") connect_file = next_val();
+        else if (arg == "--print-connect") print_connect = true;
+        else if (arg == "--key-hex") {
+            std::fprintf(stderr, "nexus-engine: --key-hex is gone: a key on the command line is readable by every local "
+                                 "user (ps); the server keeps its key in <state-dir>/link.key and the client reads "
+                                 "--connect-file\n");
+            return 2;
+        }
         else if (arg == "--ready-file") ready_file = next_val();
         else if (arg == "--max-ms") max_ms = std::strtoll(next_val().c_str(), nullptr, 10);
         else if (arg == "--connection-fd") conn_fd = static_cast<std::intptr_t>(std::strtoll(next_val().c_str(), nullptr, 10));
@@ -160,9 +140,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine ssp-server: --state-dir required\n");
             return 2;
         }
-        std::vector<std::uint8_t> key = default_test_key();
-        if (!key_hex.empty() && !hex_to_bytes(key_hex, key)) {
-            std::fprintf(stderr, "nexus-engine ssp-server: --key-hex must be 64 hex chars\n");
+        if (const auto bs = check_link_bind_address(bind_host); !bs.ok()) {
+            std::fprintf(stderr, "nexus-engine ssp-server: %s\n", bs.what.c_str());
             return 2;
         }
         UnifiedServerEngine eng(cfg);
@@ -170,21 +149,31 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine ssp-server open failed: %s\n", st.what.c_str());
             return 1;
         }
-        return run_ssp_server_loop(eng, bind_host, port, key, ready_file, max_ms, cfg.state_dir);
+        // The install's key, random, made once and kept 0600 in the state directory (opened above, so it exists).
+        std::vector<std::uint8_t> key;
+        if (const auto ks = load_or_create_link_key(cfg.state_dir + "/link.key", key); !ks.ok()) {
+            std::fprintf(stderr, "nexus-engine ssp-server: link key: %s\n", ks.what.c_str());
+            return 1;
+        }
+        const int rc = run_ssp_server_loop(eng, bind_host, port, key, ready_file, max_ms, cfg.state_dir, print_connect);
+        nexus::core::link::secure_zero(key.data(), key.size());
+        return rc;
     }
 
     if (mode == "ssp-client") {
-        if (port == 0) {
-            std::fprintf(stderr, "nexus-engine ssp-client: --port required\n");
+        if (connect_file.empty()) {
+            std::fprintf(stderr, "nexus-engine ssp-client: --connect-file required (a 0600 file with the server's "
+                                 "NEXUS CONNECT line, its ready file or the ssh bootstrap's)\n");
             return 2;
         }
-        std::vector<std::uint8_t> key = default_test_key();
-        if (!key_hex.empty() && !hex_to_bytes(key_hex, key)) {
-            std::fprintf(stderr, "nexus-engine ssp-client: --key-hex must be 64 hex chars\n");
+        nexus::core::link::ConnectInfo ci;
+        if (const auto cs = read_connect_file(connect_file, ci); !cs.ok()) {
+            std::fprintf(stderr, "nexus-engine ssp-client: %s\n", cs.what.c_str());
             return 2;
         }
+        if (port == 0) port = ci.port;
         SspClientReport rep;
-        if (const auto st = run_ssp_client_e2e(cfg, server_host, port, key, send_shutdown, rep); !st.ok()) {
+        if (const auto st = run_ssp_client_e2e(cfg, server_host, port, ci.key, send_shutdown, rep); !st.ok()) {
             std::fprintf(stderr, "nexus-engine ssp-client failed: %s\n", st.what.c_str());
             return 1;
         }
