@@ -8,7 +8,14 @@ import { lockCatalog } from './catalog-lock.js';
 import { isAccountName } from './account.js';
 import { catalogKey, contextLabels, contextSize, firstCatalogModel, kModelName, type ModelRow } from './catalog.js';
 
-interface CacheStamp { checked?: unknown; generation?: unknown }
+interface CacheStamp { checked?: unknown; generation?: unknown; format?: unknown }
+
+/**
+ * How rows become catalog names. A cached catalog stamped with another format is refreshed at the next start whatever
+ * its age: catalogs written the morning before Fable's row was kept (2026-12-07) listed only sonnet, opus and haiku
+ * for a day after the driver that keeps it was running. Raise it with any change to how rows are named or kept.
+ */
+export const kCatalogFormat = 2;
 
 export function catalogAccount(directory: string, account: string): string {
     if (!isAccountName(account)) throw new Error('Invalid catalog account');
@@ -50,7 +57,7 @@ export async function sessionModel(directory: string, account: string, captured:
         if (captured === undefined || refreshGeneration(directory) !== captured) return { first, refresh: false };
         if (first !== undefined && previous !== undefined) {
             const stamp = JSON.parse(previous) as CacheStamp;
-            if (stamp.generation === captured && typeof stamp.checked === 'number') {
+            if (stamp.generation === captured && stamp.format === kCatalogFormat && typeof stamp.checked === 'number') {
                 const age = now() - stamp.checked;
                 if (0 <= age && age < 86400_000) return { first, refresh: false };
             }
@@ -86,7 +93,7 @@ export async function sessionModel(directory: string, account: string, captured:
         const labels = contextLabels(named);
         const catalog = { order, models, resolved, ...(Object.keys(values).length ? { values } : {}),
             ...(Object.keys(labels).length ? { labels } : {}) };
-        const data = JSON.stringify({ ...catalog, checked: now(), generation: captured });
+        const data = JSON.stringify({ ...catalog, checked: now(), generation: captured, format: kCatalogFormat });
         if (Buffer.byteLength(data) > 16384) return first;
         await publish(directory, JSON.stringify({ ...catalog, account }));
         await publish(folder, data);

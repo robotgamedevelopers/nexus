@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -111,6 +111,31 @@ void test('Claude discovery keeps Fable as `fable`, its SDK value the driver\'s 
     // The server-wide copy carries it too.
     const shared = JSON.parse(await readFile(join(root, 'claude.json'), 'utf8')) as Written;
     assert.deepEqual(shared.order, ['opus', 'fable', 'sonnet', 'haiku']);
+});
+
+// A catalog an older driver wrote stays until a driver that names rows the same way writes it again (2026-12-08): the
+// accounts discovered on the morning of 2026-12-07 kept a catalog with no fable, written before Fable's row was kept,
+// and the picker on them showed only sonnet, opus and haiku for a day after the driver that keeps it was running.
+void test('Claude discovery refreshes a catalog an older driver wrote, however young', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-discovery-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const folder = catalogAccount(root, 'one');
+    await mkdir(folder, { recursive: true });
+    // The account catalog as that driver wrote it, checked an hour before this start.
+    const old = { order: ['sonnet', 'opus', 'haiku'], models: { sonnet: [...efforts], opus: [...efforts], haiku: [...efforts] },
+        resolved: { sonnet: 'claude-sonnet-5-5', opus: 'claude-opus-5-5', haiku: 'claude-haiku-5-5' },
+        checked: 1, generation: '' };
+    await writeFile(join(folder, 'claude.json'), JSON.stringify(old));
+    let calls = 0;
+    const start = () => sessionModel(root, 'one', refreshGeneration(root), () => { calls++; return Promise.resolve(sdkRows); },
+        () => 1 + 3600_000);
+    assert.equal(await start(), 'opus');
+    assert.equal(calls, 1);
+    const written = JSON.parse(readAccountCatalog(folder) ?? '{}') as Written;
+    assert.deepEqual(written.order, ['opus', 'fable', 'sonnet', 'haiku']);
+    // What this driver wrote is kept for the day.
+    assert.equal(await start(), 'opus');
+    assert.equal(calls, 1);
 });
 
 // Two Fables of the newest version told apart only by their context (Glenn, 2026-12-07: "only if there are multiple

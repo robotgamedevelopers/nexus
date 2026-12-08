@@ -11,7 +11,9 @@ harnesses automatically)."
 
 Type `/update` once in any conversation to mark all harnesses due. The request survives a server restart.
 The next session on each harness requests a binary check and refreshes the models available to its account.
-A successful discovery is reused for up to 24 hours. A failed discovery leaves the last successful list available
+A successful discovery is reused for up to 24 hours, and only by a Claude driver that names models the same way: one
+written by an older driver (its `format` stamp, `drivers/claude/src/discovery.ts` `kCatalogFormat`) is refreshed at the
+next session. A failed discovery leaves the last successful list available
 and the next session can retry. Antigravity can also refresh earlier when the session advertises changed offerings.
 
 The daily binary updater continues to run independently. Version pins, idle-time installation and rollback still
