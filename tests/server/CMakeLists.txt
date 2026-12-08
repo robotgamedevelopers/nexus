@@ -356,7 +356,7 @@ endif()
 
 # Each case in a directory of its own under the build tree.
 if(NOT WIN32)
-    foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route restart
+    foreach(case normal stop silent turn_error turn_error_recovers exit_mid_turn malformed ignores_stop kill flood fails_first_start resume primary_route primary_admin restart
                  orphan escaped_output queue queue_unconfigured restart_unconfigured
                  stop_hammered stop_logged steer_into_turn steer_place account window unconfigured bus_admission bus_default_instance sign_in no_credential usage_limit out_of_credits continuation bus_continuation fable_switch_account fable_switch_model fable_auto_opus fable_reading_opus limit_unsupported no_account
                  ai_removed ai_back_limited ai_removed_starting ai_back_before_stop
@@ -1834,7 +1834,9 @@ endif()
 #               step (launchctl faked); KDE's
 #               hotkey (setup_unit_kde) against a fake kglobalaccel and a fake HOME in its working directory: KWin's
 #               walk loses Alt-` and Alt-~ only, Nexus gets Alt-`, the printed undo puts it all back, a second run
-#               changes nothing. No time, processes or sockets, and no file outside the working directory.
+#               changes nothing; the installing AI admin by default (primary-admin), sandboxed with --sandboxed, an AI
+#               added later sandboxed, and ais.json never written by the choice (setup_unit_admin). No time, processes
+#               or sockets, and no file outside the working directory.
 #   functional  setup_functional_first: in a directory of its own with HOME inside it, a build tree made around a copy of
 #               the real program, with ctest, npm, uv and `claude --version` faked and the login item's registration
 #               faked (the fake starts the supervisor, as the service manager would): tested, placed, configured
@@ -1859,7 +1861,7 @@ endif()
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers claude ctest tree usage name wsl1 desktop kde fetch)
+foreach(group record drivers claude ctest tree usage name wsl1 desktop kde fetch admin)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

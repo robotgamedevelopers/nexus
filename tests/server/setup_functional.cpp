@@ -388,6 +388,7 @@ int first(const std::string& program, const std::string& root) {
     CHECK(seen.serving && seen.build == rec.build);
     const std::string drivers = read(ctx.serverDir + "/drivers");
     CHECK(has(drivers, "primary claude main " + root + "/work\n"));
+    CHECK(has(drivers, "\nprimary-admin\n"));   // the installing AI is admin by default (docs/setup.md)
     CHECK(has(drivers, ctx.serverDir + "/venv/bin/python") && has(drivers, "/current/drivers/claude/dist/src/main.js"));
     CHECK(read(ctx.serverDir + "/config") == "claude " + root + "/fake/claude\n");
     // The driver runs the person's own claude, the same path as the config's, never one it installed.

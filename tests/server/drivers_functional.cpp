@@ -919,6 +919,45 @@ void primaryRoute(Server& s, const std::string& dir, const std::string& fake) {
           retained->transcript.back()->kind == EntryKind::Notice);
 }
 
+// The installing AI made admin by setup (the drivers file's primary-admin, docs/setup.md "Admin or sandboxed"): the
+// primary conversation's driver starts with --no-sandbox and no limit, on a subscription account (an API-billed one is
+// never admin: setup_unit_admin). ais.json gains no AI for it.
+void primaryAdmin(Server& s, const std::string& dir, const std::string& fake) {
+    const std::string workspace = dir + "/installer-workspace";
+    std::filesystem::create_directory(workspace);
+    const std::string script = dir + "/primary.script";
+    writeFile(script, "record " + dir + "/starts.log\n" + kHello +
+        "send\nemit {\"kind\":\"done\",\"outcome\":\"ok\"}\nexit 0\n");
+    std::ostringstream text;
+    text << "primary-driver codex [" << std::quoted(fake) << ",\"--script\"," << std::quoted(script) << "]\n"
+         << "primary codex personal " << workspace << "\nprimary-admin\n";
+    writeFile(dir + "/drivers", text.str());
+    const DriverTable table = parseDriverTable(text.str(), dir);
+    CHECK(table.errors.empty() && table.primary && table.primary->admin);
+    if (!table.primary) return;
+
+    auto registry = adaRegistry();
+    registry.accounts.push_back({"personal", "codex"});
+    CHECK(s.hub->useAccounts(registry, nullptr).empty());
+    s.hub->reportSignedIn("personal", true);
+    const sync::SessionInfo binding{std::string(kPrimaryChat), "codex", "personal", {}, {}, table.primary->instance()};
+    std::string why;
+    CHECK(s.hub->ensurePrimary(binding, &why));
+    const auto id = s.hub->primarySession();
+    CHECK(id.has_value());
+    if (!id) return;
+    sync::Action a = s.action(sync::ActionKind::Send, "first");
+    a.session = *id;
+    CHECK(s.hub->apply(a));
+    CHECK(s.serveUntil([&] {
+        return s.drivers->pid(*id) < 0 && s.store.find(*id)->driver.nextTurn == 2;
+    }, 10));
+    const std::string starts = readFile(dir + "/starts.log");
+    CHECK(has(starts, "cwd=" + workspace + "\n"));
+    CHECK(has(starts, "sandbox=none\n") && !has(starts, "limit="));
+    CHECK(s.hub->accounts()->aiNamed(kPrimaryChat) == nullptr);
+}
+
 // The session id a driver reports is the next start's --resume, and the directory is its --cwd.
 void resume(Server& s, const std::string& dir, const std::string& fake) {
     setUp(dir, fake, "record " + dir + "/starts.log\n" + kHello + "send\nemit {\"kind\":\"session\",\"id\":\"s-9\"}\n"
@@ -2783,7 +2822,7 @@ int main(int argc, char** argv) {
             const std::vector<std::pair<std::string, Case>> cases = {{"normal", normal}, {"stop", stop}, {"closed", closed}, {"isolation", isolation},
                 {"silent", silent}, {"turn_error", turnError}, {"exit_mid_turn", exitMidTurn}, {"malformed", malformed},
                 {"ignores_stop", ignoresStop}, {"kill", kill}, {"flood", flood},
-                {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"orphan", orphan},
+                {"fails_first_start", failsFirstStart}, {"resume", resume}, {"primary_route", primaryRoute}, {"primary_admin", primaryAdmin}, {"orphan", orphan},
                 {"escaped_output", escapedOutput}, {"queue", queue}, {"queue_unconfigured", queueUnconfigured},
                 {"unconfigured", unconfigured}, {"stop_hammered", stopHammered}, {"stop_logged", stopLogged}, {"steer_into_turn", steerIntoTurn}, {"steer_place", steerPlace}, {"account", account},
                 {"window", window}, {"bus_admission", busAdmission}, {"bus_default_instance", busDefaultInstance},

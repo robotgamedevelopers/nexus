@@ -279,6 +279,8 @@ std::string driversText(const Options& o, const std::string& workspace, const Dr
                       "# on the account " + o.account + ", in " + workspace + ". docs/accounts.md says how to add AIs.\n";
     out += "primary " + o.harness + " " + o.account + " " + workspace + "\n";
     if (!o.name.empty()) out += "primary-name " + o.name + "\n";
+    // The installing AI is admin unless the person chose sandboxed (docs/setup.md, "Admin or sandboxed").
+    if (!o.sandboxed) out += "primary-admin\n";
     if (o.harness == accounts::kMockHarness) {
         // The Mock provider (docs/mock.md, "The Mock provider"): its driver and its sign-in are verbs of
         // the placed program itself, with no launcher, harness or Python. Its replies name the AI they speak as.
@@ -1154,6 +1156,8 @@ int run(const Context& ctx, const Options& given, Ports& ports, Result& r) {
             else s.did("wrote " + dir + "/drivers: " + o.harness + " on the account " + o.account + " in " + workspace +
                        runs);
             s.note(tabLine(o));
+            s.note(o.sandboxed ? "you are sandboxed, kept to " + workspace + " (--sandboxed)"
+                               : std::string("you are admin: no sandbox (primary-admin; --sandboxed for the wall)"));
         } else if (had != text) {
             s.note(dir + "/drivers is there and setup did not write it as it is now: left as it is");
             // A drivers file from before setup named the person's own claude: its lines name none, and the driver then
@@ -1707,8 +1711,8 @@ std::string help() {
     // The Mock provider (--harness mock, --auto-sign-in) is for testing nexus itself and is not offered here: an AI
     // installing nexus for a person reads this help, and a person never sees the Mock (docs/mock.md).
     return "nexus server setup [--harness claude|codex|antigravity|grok|muse] [--name NAME] [--account NAME]\n"
-           "                   [--workspace DIR] [--binary PATH] [--window PATH] [--no-login-item] [--dry-run]\n"
-           "                   [--dir DIR]\n"
+           "                   [--workspace DIR] [--binary PATH] [--window PATH] [--sandboxed] [--no-login-item]\n"
+           "                   [--dry-run] [--dir DIR]\n"
            "  the first install of nexus on this machine, from the build tree you just built (build/nexus-server\n"
            "  setup in the checkout), in one command; a second run changes nothing:\n"
            "  1. check: on macOS, your own desktop session (else exit 3: run it there, or pass --no-login-item);\n"
@@ -1719,7 +1723,8 @@ std::string help() {
            "  4. python: the drivers' launcher environment in DIR/venv (uv, else python3 3.11 or newer)\n"
            "  5. config: DIR/drivers for one AI, the installing harness (default claude) on the account NAME\n"
            "     (default main) in the workspace (default ~/NexusWorkspaces/<harness>); its tab is called --name NAME,\n"
-           "     the name you go by, else your harness's product (Claude, ChatGPT, Gemini, Grok, Muse)\n"
+           "     the name you go by, else your harness's product (Claude, ChatGPT, Gemini, Grok, Muse); you are admin\n"
+           "     (no sandbox), or with --sandboxed sandboxed and kept to the workspace, as every AI added later\n"
            "  6. login item: the launch agent (macOS; and the window's, which starts it hidden) or the systemd user\n"
            "     unit (Linux; and the window's, nexus-window.service, in a build with the window, with Alt-` bound in\n"
            "     GNOME to show it), written under HOME and registered, the server's first; --no-login-item\n"
@@ -1760,6 +1765,8 @@ int command(const Context& ctx, const std::vector<std::string>& args, Result& r)
             o.binary = args[++i];
         } else if (a == "--window" && more) {
             o.window = args[++i];
+        } else if (a == "--sandboxed") {
+            o.sandboxed = true;
         } else if (a == "--no-login-item") {
             o.loginItem = false;
         } else if (a == "--dry-run") {
@@ -1768,7 +1775,7 @@ int command(const Context& ctx, const std::vector<std::string>& args, Result& r)
             o.autoSignIn = true;
         } else {
             r.err.push_back("usage: nexus server setup [--harness H] [--name NAME] [--account NAME] [--workspace DIR] [--binary PATH]"
-                            " [--window PATH] [--no-login-item] [--dry-run] [--auto-sign-in] [--dir DIR]   (`nexus server setup help`)");
+                            " [--window PATH] [--sandboxed] [--no-login-item] [--dry-run] [--auto-sign-in] [--dir DIR]   (`nexus server setup help`)");
             return r.exit = kExitUsage;
         }
     }
