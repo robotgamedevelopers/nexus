@@ -106,6 +106,12 @@ if(NOT IOS)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
         set_tests_properties(core_daemon_functional_${case} PROPERTIES LABELS functional TIMEOUT 90)
     endforeach()
+    # On Windows, process starts are slow enough that the cases which wait on a running daemon in real time do not
+    # fit beside the rest in a per-commit job's 2 minutes: there they run in the nightly tier, with no time limit.
+    if(WIN32)
+        set_property(TEST core_daemon_functional_broken core_daemon_functional_healthy core_daemon_functional_hung
+                     APPEND PROPERTY LABELS nightly)
+    endif()
 endif()
 
 if(NOT IOS)
