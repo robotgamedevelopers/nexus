@@ -880,6 +880,57 @@ void test_omitted_controls_paced_and_fair() {
     CHECK(elapsed < 200);  // well under one RTO (400 ms), let alone one for each instruction the opens need
 }
 
+// #1082's RTO-versus-heartbeat livelock: Emma's test, with epoch stores. v2's link already keeps a retransmit
+// deadline per channel that a heartbeat does not move (5b89d433, from emma/core-chaos), so it passes unchanged.
+void test_rto_not_starved_by_frequent_heartbeat() {
+    TestClock clock;
+    SimNetwork net;
+    SimPort c_port(net, true), s_port(net, false);
+    std::vector<std::uint8_t> key(32, 0x5A);
+    link::Aes256OcbCipher c_cipher, s_cipher;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c_cipher));
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, s_cipher));
+
+    // Configure max_rto_ms (240ms) > heartbeat_ms (40ms): heartbeats MUST NOT postpone pending RTO!
+    link::SessionOptions c_opt;
+    link::MemoryEpochStore c_epochs, s_epochs;
+    c_opt.epochs = &c_epochs;
+    c_opt.role = link::Role::client;
+    c_opt.peer = net.server_ep;
+    c_opt.initial_rto_ms = 60;
+    c_opt.max_rto_ms = 240;
+    c_opt.heartbeat_ms = 40;
+    c_opt.outage_threshold_ms = 2000;
+    link::SessionOptions s_opt = c_opt;
+    s_opt.role = link::Role::server;
+    s_opt.peer = link::Endpoint{};
+    s_opt.epochs = &s_epochs;
+
+    link::Session client(c_opt, c_cipher, c_port, clock), server(s_opt, s_cipher, s_port, clock);
+    link::ChannelId id = 0;
+    CHECK_LINK_OK(client.open_channel("hb-rto", id));
+    pump(client, server, clock, 4, 20);
+
+    // Drop the initial transmission of "recover-me" during outage while client ticks every 40ms (backing off RTO > 40ms)
+    net.outage = true;
+    CHECK_LINK_OK(client.write_channel(id, "recover-me", 10));
+    for (int i = 0; i < 12; ++i) { clock.advance(45); CHECK_LINK_OK(client.tick()); }
+    CHECK(client.rto_ms() > c_opt.heartbeat_ms);
+
+    // End outage and tick at 45ms (< 240ms RTO!): heartbeat fires repeatedly, MUST still let RTO fire & deliver!
+    net.outage = false;
+    std::string rx;
+    for (int i = 0; i < 30 && rx.size() < 10; ++i) {
+        clock.advance(45);
+        CHECK_LINK_OK(client.tick());
+        CHECK_LINK_OK(server.tick());
+        std::string tmp;
+        CHECK_LINK_OK(server.read_channel_string(id, 64, tmp));
+        rx += tmp;
+    }
+    CHECK(rx == "recover-me");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -909,6 +960,7 @@ int main(int argc, char** argv) {
     test_slice1_aurora_hardening();
     test_budget_omitted_control_and_reordered_ack();
     test_omitted_controls_paced_and_fair();
+    test_rto_not_starved_by_frequent_heartbeat();
 
     return check::finish("link");
 }
