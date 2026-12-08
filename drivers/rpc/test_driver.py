@@ -1272,6 +1272,26 @@ class Protocol(unittest.TestCase):
                 p_grok, 1, "Nexus message from rowan (id nx-42)\nSent: 2026-12-06T21:00:00Z\n\nack")
             self.assertEqual(ev_g[-1]["outcome"], "error", ev_g)
 
+    def test_antigravity_silent_peer_turn_behind_a_return_summary(self):
+        # Rough edge 27 (Emma, 2026-12-08): a peer turn that opens after an interruption carries the return summary
+        # ahead of the bus message, so its first line is no "Nexus message from"; the server says it is peer talk
+        # (send's peer), and its silent end is a clean done, never an error that forces a retry turn.
+        err_msg = "Model output must contain either output text or tool calls, these cannot both be empty."
+        prompt = ("[nexus: since you were last here]\nWaiting for you, oldest first:\n- from rowan, sent 2026-12-08 "
+                  "14:00Z, \"status\"\n\nNexus message from rowan (id nx-42)\nSent: 2026-12-08T14:00:00Z\n\nack")
+        with self.driver("antigravity") as (p, home):
+            (home / "any-prompt").touch()
+            (home / "prompt-errors.json").write_text(json.dumps({
+                "response": {"error": {"code": -32603, "message": err_msg}},
+            }))
+            events = self._send_and_collect(p, 1, prompt, peer=True)
+            self.assertFalse(any(e["kind"] == "error" for e in events), events)
+            self.assertEqual(events[-1]["outcome"], "ok", events)
+            # The same words with no peer mark read as a person's prompt that said nothing: still the harness error.
+            events = self._send_and_collect(p, 2, prompt)
+            self.assertEqual([e["code"] for e in events if e["kind"] == "error"], ["harness"], events)
+            self.assertEqual(events[-1]["outcome"], "error", events)
+
     def test_a_new_antigravity_host_says_the_restart_notice_is_not_one(self):
         # agy tells the AI its subagents and background tasks were stopped by a server restart whenever it loads the
         # conversation into a new process. Parked between turns that end well, its host still ends at a failed or

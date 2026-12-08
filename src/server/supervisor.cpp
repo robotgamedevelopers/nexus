@@ -552,6 +552,15 @@ Output Supervisor::rotationExhausted() {
     return finish();
 }
 
+Output Supervisor::progressed(std::uint64_t turn, Millis now) {
+    lastNow_ = now;
+    // As text or a tool line from the open turn is (Supervisor::message).
+    if (turn != 0 && turn == state_.openTurn && !turnErrored_) {
+        markTurnAnswered();
+    }
+    return finish();
+}
+
 Output Supervisor::creditsAvailable(const std::string& account, Millis now) {
     lastNow_ = now;
     if (account.empty() || (!credits_.out() && credits_.reportedAccount() != account) ||
@@ -2194,6 +2203,9 @@ void Supervisor::writeNext() {
         notesOnly ? sendOf(turn, notes.substr(notesStart)) : sendOf(turn, prefix + openPrompt_ + notes);
     send.wake = wake && prefix.empty() && notes.empty() && !state_.goalTurn;
     send.goalCommand = state_.goalTurn;
+    // Peer talk, as the server decided it (PeerTalk.tla Open): the driver need not read it from the prompt's words, which
+    // a return summary or a notice before them hides (rough edge 27, 2026-12-08: Antigravity's silent peer turns).
+    send.peer = peerTurn_ && !send.wake && !send.goalCommand;
     command(Command::Kind::Write, {}, encode(send).line);
     // A wake kept through a stated wait or limit recovery is settled once this turn opens.
     heldWake_.reset();

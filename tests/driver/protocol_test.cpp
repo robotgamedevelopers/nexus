@@ -58,7 +58,8 @@ const std::vector<std::string> kTexts = {"", "hi", "two\nlines\r\n", "\"q\" \\ /
 
 std::vector<ServerMessage> serverMessages() {
     std::vector<ServerMessage> all = {Stop{3}, Stop{kMaxTurn}, Send{kMaxTurn, "last"}, Send{2, "woken", true},
-        Send{3, "/goal clear", false, true}, Steer{3, 2, "/goal clear", true},
+        Send{3, "/goal clear", false, true}, Send{4, "Nexus message from rowan", false, false, true},
+        Steer{3, 2, "/goal clear", true},
         Settings{"claude-opus-5-5", "high"}, Settings{"opus", ""}, Settings{"", "low"},
         ServerInfo{{"secrets"}}, ServerInfo{{}, "/build/bin/nexus-roadmap"},
         ServerInfo{{}, "", "/build/bin/nexus-cairn", "/store/cairn/42"},
@@ -166,6 +167,9 @@ void roundtrip() {
     }
     // The wire names, as the document gives them.
     CHECK(encode(ServerMessage{Send{1, "hi"}}).line == "{\"kind\":\"send\",\"turn\":1,\"prompt\":\"hi\"}\n");
+    // Peer talk is said (rough edge 27); a send that is not says nothing, as before.
+    CHECK(encode(ServerMessage{Send{1, "hi", false, false, true}}).line ==
+          "{\"kind\":\"send\",\"turn\":1,\"prompt\":\"hi\",\"peer\":true}\n");
     CHECK(contains(encode(ServerMessage{Send{1, "/goal clear", true, true}}).error, "wake"));
     CHECK(encode(ServerMessage{Stop{4}}).line == "{\"kind\":\"stop\",\"turn\":4}\n");
     CHECK(encode(ServerMessage{Settings{"opus", "max"}}).line ==

@@ -256,16 +256,119 @@ void aDriversNameIsTheSessions() {
     CHECK(info().promptName == "Profile the physics step");
 }
 
+
+// ada's driver, on account one, has turn 1 open; then the account's usage limit with no reset time (rough edge 21:
+// Antigravity's generic 429): the session is out of credits with none known. `wall` is the hub's clock.
+struct OutWorld {
+    store::MemFs fs;
+    FakeHost host;
+    std::string why;
+    DurableStore store;
+    std::unique_ptr<Drivers> drivers;
+    std::unique_ptr<sync::Hub> hub;
+    std::uint64_t wall = 1796090000000ull;
+    bool changed = false;
+    sync::SessionId id = 0;
+    int num = 1;
+
+    OutWorld() {
+        CHECK(store.open(fs, "/store", &why));
+        Drivers::Options o;
+        o.table = "/drivers";
+        o.home = "/home";
+        o.timing = Timing{kFar, kFar, kFar, kFar};
+        o.clock = [] { return kNow; };
+        o.machine = "box";
+        o.host = &host;
+        o.readTable = [](std::string* text, std::string*) {
+            *text = "driver claude /fake/driver\nai ada claude /work\n";
+            return true;
+        };
+        o.quiet = true;
+        drivers = std::make_unique<Drivers>(store, std::move(o));
+        hub = std::make_unique<sync::Hub>(store, sync::Limits{}, drivers.get());
+        drivers->attach(*hub);
+        hub->goalsWith([this] { return wall; });
+        hub->probeSignInWith([](const accounts::Account&) { return true; });
+        accounts::Registry reg;
+        reg.accounts.push_back(accounts::Account{"one", "claude"});
+        reg.ais.push_back(accounts::AI{"ada", {"one"}, "one"});
+        hub->useAccounts(reg, nullptr);
+        hub->adoptDefaults();
+        hub->reportSignedIn("one", true);
+        CHECK(drivers->start(kNow));
+        sync::Action ensure;
+        ensure.num = num++;
+        ensure.kind = sync::ActionKind::Ensure;
+        ensure.aiName = "ada";
+        CHECK(hub->apply(ensure, &why, "window"));
+        CHECK(drivers->serve(kNow, &changed));
+        CHECK(store.ids().size() == 1);
+        if (store.ids().empty()) return;
+        id = store.ids()[0];
+        prompt("first prompt");
+        host.out += driver::encode(driver::Hello{1, "claude", {"limit"}}).line;
+        host.out += driver::encode(driver::Credential{driver::Billing::Subscription, "max"}).line;
+        CHECK(drivers->serve(kNow, &changed));
+        const std::uint64_t turn = open();
+        CHECK(turn != 0);
+        host.out += driver::encode(driver::Error{"usage limit reached", "wait", turn, driver::ErrorCode::UsageLimit,
+                                                 std::nullopt}).line;
+        host.out += driver::encode(driver::Done{turn, driver::Outcome::Error, std::nullopt, std::nullopt}).line;
+        CHECK(drivers->serve(kNow, &changed));
+        CHECK(credits().out && credits().resetAt == 0);
+    }
+    void prompt(const std::string& text) {
+        sync::Action send;
+        send.num = num++;
+        send.kind = sync::ActionKind::Send;
+        send.session = id;
+        send.text = text;
+        CHECK(hub->apply(send, &why, "window"));
+        CHECK(drivers->serve(kNow, &changed));
+    }
+    std::uint64_t open() { return drivers->supervisor(id) ? drivers->supervisor(id)->state().openTurn : 0; }
+    sync::Credits credits() { return hub->state().find(id)->credits; }
+    std::size_t entries() { return store.find(id)->transcript.size(); }
+};
+
+// A nexus tool called from the open turn (here nexus_bus_status) is the model's answer: the credits are back in the
+// hub before the call is answered, and the pass is told the hub changed (rough edge 21: an Antigravity turn shows the
+// server nothing else). A call from a turn that is not open changes nothing. Plant: drop readSome's call of
+// Supervisor::progressed, or its *changed, and a check fails.
+void aNexusToolCallFromTheOpenTurnBringsTheCreditsBack() {
+    OutWorld w;
+    w.prompt("go on");   // the person's own prompt is never held: it is the check
+    const Supervisor* sup = w.drivers->supervisor(w.id);
+    CHECK(sup != nullptr);
+    if (sup == nullptr) return;
+    const std::uint64_t turn = w.open();
+    CHECK(turn != 0);
+    CHECK(sup->credits().out);
+    // From a turn that is not the open one: nothing.
+    w.host.out += driver::encode(driver::BusQuery{turn + 7, std::string(32, 'b'), "status"}).line;
+    CHECK(w.drivers->serve(kNow, &w.changed));
+    CHECK(sup->credits().out);
+    // From the open turn: the credits are back, in the hub too, and the pass is told.
+    w.changed = false;
+    w.host.out += driver::encode(driver::BusQuery{turn, std::string(32, 'a'), "status"}).line;
+    CHECK(w.drivers->serve(kNow, &w.changed));
+    CHECK(!sup->credits().out && !w.credits().out && w.changed);
+    CHECK(w.hub->creditChecks().known("one").verdict != sync::CreditVerdict::Out);
+}
+
 }  // namespace
 
 int main() {
     aDriverThatStopsReadingIsTakenAsBroken();
     aDriversNameIsTheSessions();
+    aNexusToolCallFromTheOpenTurnBringsTheCreditsBack();
     if (failures != 0) {
         std::fprintf(stderr, "drivers_input_test: %d check(s) failed\n", failures);
         return 1;
     }
     std::printf("drivers_input_test: a driver that stops reading its input is taken as broken past the bound; a "
-                "driver's name line is the session's harness name\n");
+                "driver's name line is the session's harness name; a nexus tool call from the open turn brings the "
+                "credits back\n");
     return 0;
 }

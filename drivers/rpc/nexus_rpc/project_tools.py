@@ -64,6 +64,23 @@ def permission(params, session, tools):
     return {"outcome": "cancelled"}
 
 
+def object_arguments(msg):
+    """`msg` with a tools/call's `arguments` given as a JSON string that parses to an object read as that object, and
+    only that (Emma, 2026-12-08, rough edge 26: Antigravity's nexus-worker sub-agents reach the project tools through
+    call_mcp_tool and often pass its Arguments as a JSON string, which every tool then refused). Any other string, and
+    every other value, is left as it was, so the tool validates it as before and refuses what is no object."""
+    params = msg.get("params") if isinstance(msg, dict) else None
+    if not isinstance(params, dict) or msg.get("method") != "tools/call" or not isinstance(params.get("arguments"), str):
+        return msg
+    try:
+        parsed = json.loads(params["arguments"])
+    except ValueError:
+        return msg
+    if not isinstance(parsed, dict):
+        return msg
+    return {**msg, "params": {**params, "arguments": parsed}}
+
+
 def muse_choice(params, session, tools):
     """The choiceId a Muse `approval/request` gets: allow once for a tool this driver serves to this session (the
     session MCP server is named "nexus", so Muse names its tools mcp__nexus__<tool>), else the choice that rejects."""
@@ -1098,6 +1115,7 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
 
         async def respond(msg, send):
             reply = {"jsonrpc": "2.0", "id": msg["id"]}
+            msg = object_arguments(msg)
             try:
                 method, params = msg.get("method"), msg.get("params", {})
                 if method == "tools/call" and on_tool_call is not None:
