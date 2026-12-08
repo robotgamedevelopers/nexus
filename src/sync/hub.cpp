@@ -368,6 +368,23 @@ std::string busReceiptKey(const std::string& recipient, const std::string& id) {
     return "nexus:bus:in:" + recipient + ":" + id;
 }
 
+// The receipt of a message nexus itself sends (server/house.h: "house-edge-re-26391371", "house-asked-<round>"): a
+// name of lowercase letters, digits and dashes, never a bus stream ID ("<number>-<number>", busReceiptKey), which the
+// house never had; its own key space, so that no bus ID and no house ID can take the other's receipt.
+std::string houseReceiptKey(const std::string& recipient, const std::string& id) {
+    const bool name = !id.empty() && id.size() <= 96 && id.front() != '-' &&
+        id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos;
+    if (!accounts::isName(recipient) || !name) return {};
+    return "nexus:house:in:" + recipient + ":" + id;
+}
+
+// What is wrong with a recipient and an ID that busReceiptKey or houseReceiptKey refused: the one and not the other.
+std::string receiptProblem(const std::string& recipient, bool house) {
+    if (!accounts::isName(recipient)) return "The message bus recipient is invalid.";
+    return house ? "The message ID is invalid (nexus's own messages take lowercase letters, digits and dashes)."
+                 : "The message ID is invalid (a message bus ID is two numbers joined by a dash).";
+}
+
 } // namespace
 
 // An action that changes no session: the client's counter moves in a step of its own, so it is never taken again.
@@ -796,7 +813,22 @@ bool Hub::noteBusRelay(SessionId from, const std::string& nonce, std::string* wh
 
 bool Hub::receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
                      const std::string& displayBody, const std::string& promptBody, std::string* why) {
-    return deliverBus(recipient, busReceiptKey(recipient, id), sender, displayBody, promptBody, why);
+    const auto key = busReceiptKey(recipient, id);
+    if (key.empty()) {
+        if (why) *why = receiptProblem(recipient, false);
+        return false;
+    }
+    return deliverBus(recipient, key, sender, displayBody, promptBody, why);
+}
+
+bool Hub::receiveHouse(const std::string& recipient, const std::string& id, const std::string& sender,
+                       const std::string& displayBody, const std::string& promptBody, std::string* why) {
+    const auto key = houseReceiptKey(recipient, id);
+    if (key.empty()) {
+        if (why) *why = receiptProblem(recipient, true);
+        return false;
+    }
+    return deliverBus(recipient, key, sender, displayBody, promptBody, why);
 }
 
 std::string Hub::busStatus(SessionId from, const std::string& action,

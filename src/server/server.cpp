@@ -2262,7 +2262,7 @@ std::variant<driver::BusResult, std::function<driver::BusResult()>> Server::bsky
 }
 
 // Each kHousePassMs: the edges the running build fixes noted, a round started when one is due, and what is owed sent
-// as a message from Nexus to each AI (sync::Hub::receiveBus keeps each id once; one it refuses now is tried again at the
+// as a message from Nexus to each AI (sync::Hub::receiveHouse keeps each id once; one it refuses now is tried again at the
 // next pass). A tell or a round goes through Nexus's own delivery only: no message bus, nothing off this machine.
 bool Server::housePass(Millis now) {
     if (!house_ || !hub_ || hub_->accounts() == nullptr || now < nextHousePass_) return false;
@@ -2274,7 +2274,7 @@ bool Server::housePass(Millis now) {
     for (const house::Message& m : house_->pass(wall, settings_.askedEvery, ais)) {
         const std::string prompt = "From nexus itself (not a person or another AI):\n\n" + m.body;
         std::string why;
-        if (!hub_->receiveBus(m.to, m.id, house::kSender, m.body, prompt, &why)) {
+        if (!hub_->receiveHouse(m.to, m.id, house::kSender, m.body, prompt, &why)) {
             if (houseRefused_.insert(m.id + "/" + m.to).second)
                 std::fprintf(stderr, "nexus-server: house: %s for %s waits: %s\n", m.id.c_str(), m.to.c_str(), why.c_str());
             if (hub_->failed()) return changed;
