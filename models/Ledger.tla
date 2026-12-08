@@ -31,6 +31,13 @@
 (* prompt and the messages it takes). Coming back on duty answers with it *)
 (* at once.                                                                *)
 (*                                                                         *)
+(* What A declared and a return summary named, unchanged since (its until *)
+(* time not passed since), the next return summary counts in one line     *)
+(* rather than naming again (Hub::returnSummary, toldKey; rough edge 10,   *)
+(* 2026-12-08: thirty old remote jobs reprinted in every summary). What is *)
+(* named is marked in the store, so a restart keeps the fold. A summary    *)
+(* still covers exactly what is in flight: named or counted.              *)
+(*                                                                         *)
 (* A fresh conversation (A has not replied in it: new, or cleared by the   *)
 (* person, who chose a fresh start) is no return: a turn opening in it is  *)
 (* owed nothing, and what was owed is not carried past it.                *)
@@ -55,13 +62,17 @@
 (*   "nexusSets"     Nexus puts A back on duty when it restarts:           *)
 (*                   OnlyTheAISetsPresence                                 *)
 (*   "freshToo"      a fresh conversation given a summary: NoneWhenFresh   *)
+(*   "foldNew"       a summary counts a declaration no summary named:      *)
+(*                   FoldOnlyTold                                          *)
+(*   "reprint"       a summary names again one named and unchanged:        *)
+(*                   NoReprint                                             *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS Msgs, Decls, MaxPerson, MaxRestarts, Fault
 
 Faults == {"none", "dropOff", "deliverOff", "holdPerson", "steerAvailable", "forget", "expire", "stale", "mailOnly",
-           "noSummary", "nexusSets", "freshToo"}
+           "noSummary", "nexusSets", "freshToo", "foldNew", "reprint"}
 ASSUME Fault \in Faults /\ Msgs \in Nat /\ Decls \in Nat /\ MaxPerson \in Nat /\ MaxRestarts \in Nat
 
 Duties == {"on", "available", "off"}
@@ -86,10 +97,15 @@ VARIABLES
     missed,      \* a turn opened while a summary was owed, with none
     spoke,       \* A has replied in its conversation since it began or was cleared
     freshGiven,  \* a summary was given in a fresh conversation
-    restarts
+    restarts,
+    told,        \* declarations a return summary named, unchanged since (the store's marks)
+    folded,      \* the declarations the last summary counted rather than named
+    foldedUntold,\* a summary counted a declaration no earlier summary named
+    reprinted    \* a summary named again a declaration named before and unchanged
 
 vars == <<duty, setter, sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, turn, decls,
-          dropped, ledger, owed, summary, truth, missed, spoke, freshGiven, restarts>>
+          dropped, ledger, owed, summary, truth, missed, spoke, freshGiven, restarts, told, folded, foldedUntold,
+          reprinted>>
 
 Range(s) == {s[i] : i \in DOMAIN s}
 Sent == 1..sent
@@ -109,18 +125,38 @@ TypeOK ==
     /\ decls \in [1..Decls -> {"none", "held", "released"}] /\ dropped \subseteq 1..Decls
     /\ owed \in BOOLEAN /\ missed \in BOOLEAN /\ spoke \in BOOLEAN /\ freshGiven \in BOOLEAN
     /\ restarts \in 0..MaxRestarts
+    /\ told \subseteq 1..Decls /\ folded \subseteq 1..Decls /\ foldedUntold \in BOOLEAN /\ reprinted \in BOOLEAN
 
 Init ==
     /\ duty = "on" /\ setter = "ai" /\ sent = 0 /\ held = <<>> /\ waiting = <<>> /\ given = <<>> /\ lost = {}
     /\ givenOff = {} /\ steeredAvail = {} /\ person = 0 /\ personHeld = FALSE /\ turn = FALSE
     /\ decls = [x \in 1..Decls |-> "none"] /\ dropped = {} /\ ledger = {} /\ owed = FALSE
     /\ summary = {} /\ truth = {} /\ missed = FALSE /\ spoke = FALSE /\ freshGiven = FALSE /\ restarts = 0
+    /\ told = {} /\ folded = {} /\ foldedUntold = FALSE /\ reprinted = FALSE
 
 \* A turn's opening says what was owed: in A's continuing conversation, or (the fault) in a fresh one too.
 Says == owed /\ (spoke \/ Fault = "freshToo")
 
 \* What a summary lists of what is in flight: all of it, or (the fault) the messages alone.
 Listed(f) == IF Fault = "mailOnly" THEN {i \in f : i[1] = "mail"} ELSE f
+
+Held(d) == {x \in 1..Decls : d[x] = "held"}
+Owns(xs) == {<<"own", x>> : x \in xs}
+\* What a return summary counts rather than names: what was named before and is unchanged since; or (the faults)
+\* everything held, or nothing.
+Fold == CASE Fault = "foldNew" -> Held(decls)
+          [] Fault = "reprint" -> {}
+          [] OTHER -> told \cap Held(decls)
+\* A return summary given at a turn's opening, of in-flight set f: it names f less what it folds and counts the fold;
+\* what it named is marked. Not given: nothing of it changes.
+Return(f) ==
+    IF Says /\ Fault # "noSummary"
+    THEN /\ summary' = Listed(f) \cup Owns(Fold) /\ truth' = f
+         /\ folded' = Fold
+         /\ told' = told \cup Held(decls)
+         /\ foldedUntold' = (foldedUntold \/ ~(Fold \subseteq told))
+         /\ reprinted' = (reprinted \/ (told \cap Held(decls)) \ Fold # {})
+    ELSE UNCHANGED <<summary, truth, folded, told, foldedUntold, reprinted>>
 
 \* Message m given to A's supervisor (Supervisor::bus): into the running turn when A is on duty and nothing waits ahead,
 \* else waiting for the next turn.
@@ -146,7 +182,7 @@ Send ==
           ELSE /\ ToDriver(m) /\ UNCHANGED <<held, lost>>
        /\ ledger' = Shown(decls, held', waiting', FALSE)
     /\ UNCHANGED <<duty, setter, person, personHeld, turn, decls, dropped, owed, summary, truth, missed, spoke,
-                   freshGiven, restarts>>
+                   freshGiven, restarts, told, folded, foldedUntold, reprinted>>
 
 \* The oldest held message goes to A's supervisor once A is not off duty (Hub::deliverHeld).
 Release ==
@@ -154,7 +190,7 @@ Release ==
     /\ held' = Tail(held) /\ ToDriver(Head(held))
     /\ ledger' = Shown(decls, held', waiting', FALSE)
     /\ UNCHANGED <<duty, setter, sent, lost, person, personHeld, turn, decls, dropped, owed, summary, truth, missed,
-                   spoke, freshGiven, restarts>>
+                   spoke, freshGiven, restarts, told, folded, foldedUntold, reprinted>>
 
 \* The person sends A a prompt: it always goes (Hub's Send; nothing of presence touches it), and opens a turn when A is
 \* idle; while a turn runs it waits for the next, as before.
@@ -169,12 +205,12 @@ Person ==
                THEN UNCHANGED <<waiting, given, givenOff>>
                ELSE /\ given' = given \o waiting /\ waiting' = <<>>
                     /\ givenOff' = IF duty = "off" THEN givenOff \cup Range(waiting) ELSE givenOff
-            /\ summary' = IF Says /\ Fault # "noSummary" THEN Listed(InFlight(decls, held, waiting')) ELSE summary
-            /\ truth' = IF Says /\ Fault # "noSummary" THEN InFlight(decls, held, waiting') ELSE truth
+            /\ Return(InFlight(decls, held, waiting'))
             /\ missed' = (missed \/ (Says /\ Fault = "noSummary"))
             /\ freshGiven' = (freshGiven \/ (Says /\ ~spoke))
             /\ owed' = FALSE
-       ELSE UNCHANGED <<turn, waiting, given, givenOff, summary, truth, missed, freshGiven, owed>>
+       ELSE UNCHANGED <<turn, waiting, given, givenOff, summary, truth, missed, freshGiven, owed, told, folded,
+                        foldedUntold, reprinted>>
     /\ ledger' = Shown(decls, held, waiting', FALSE)
     /\ UNCHANGED <<duty, setter, sent, held, lost, steeredAvail, decls, dropped, spoke, restarts>>
 
@@ -183,8 +219,7 @@ Open ==
     /\ ~turn /\ waiting # <<>> /\ (duty # "off" \/ Fault = "deliverOff")
     /\ turn' = TRUE /\ given' = given \o waiting /\ waiting' = <<>>
     /\ givenOff' = IF duty = "off" THEN givenOff \cup Range(waiting) ELSE givenOff
-    /\ summary' = IF Says /\ Fault # "noSummary" THEN Listed(InFlight(decls, held, <<>>)) ELSE summary
-    /\ truth' = IF Says /\ Fault # "noSummary" THEN InFlight(decls, held, <<>>) ELSE truth
+    /\ Return(InFlight(decls, held, <<>>))
     /\ missed' = (missed \/ (Says /\ Fault = "noSummary"))
     /\ freshGiven' = (freshGiven \/ (Says /\ ~spoke))
     /\ owed' = FALSE
@@ -194,12 +229,14 @@ Open ==
 \* A's turn ends, with its reply.
 End == /\ turn /\ turn' = FALSE /\ spoke' = TRUE
        /\ UNCHANGED <<duty, setter, sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, decls,
-                      dropped, ledger, owed, summary, truth, missed, freshGiven, restarts>>
+                      dropped, ledger, owed, summary, truth, missed, freshGiven, restarts, told, folded, foldedUntold,
+                      reprinted>>
 
 \* The person clears A's conversation while A is idle: a fresh start.
 Clear == /\ ~turn /\ spoke' = FALSE
          /\ UNCHANGED <<duty, setter, sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, turn,
-                        decls, dropped, ledger, owed, summary, truth, missed, freshGiven, restarts>>
+                        decls, dropped, ledger, owed, summary, truth, missed, freshGiven, restarts, told, folded,
+                        foldedUntold, reprinted>>
 
 \* A sets its presence, in a turn (nexus_duty). Back from off duty, the answer is the summary, at once.
 SetDuty ==
@@ -208,9 +245,11 @@ SetDuty ==
         /\ duty' = s /\ setter' = "ai"
         /\ IF duty = "off" /\ Fault # "noSummary"
            THEN /\ summary' = Listed(InFlight(decls, held, waiting)) /\ truth' = InFlight(decls, held, waiting)
-           ELSE UNCHANGED <<summary, truth>>
+                /\ folded' = {}
+           ELSE UNCHANGED <<summary, truth, folded>>
+    \* the answer names all and marks nothing (Hub::setDuty)
     /\ UNCHANGED <<sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, turn, decls, dropped,
-                   ledger, owed, missed, spoke, freshGiven, restarts>>
+                   ledger, owed, missed, spoke, freshGiven, restarts, told, foldedUntold, reprinted>>
 
 \* A declares work it owns (nexus_own declare), in a turn.
 Declare ==
@@ -220,7 +259,8 @@ Declare ==
         /\ decls' = [decls EXCEPT ![x] = "held"]
         /\ ledger' = Shown(decls', held, waiting, FALSE)
     /\ UNCHANGED <<duty, setter, sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, turn,
-                   dropped, owed, summary, truth, missed, spoke, freshGiven, restarts>>
+                   dropped, owed, summary, truth, missed, spoke, freshGiven, restarts, told, folded, foldedUntold,
+                   reprinted>>
 
 \* A releases one (nexus_own release), in a turn.
 Undeclare ==
@@ -230,24 +270,30 @@ Undeclare ==
         /\ decls' = [decls EXCEPT ![x] = "released"]
         /\ ledger' = Shown(decls', held, waiting, TRUE)
     /\ UNCHANGED <<duty, setter, sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, turn,
-                   dropped, owed, summary, truth, missed, spoke, freshGiven, restarts>>
+                   dropped, owed, summary, truth, missed, spoke, freshGiven, restarts, told, folded, foldedUntold,
+                   reprinted>>
 
-\* A declaration's until time passes: it is asked about through the summary, never dropped.
+\* A declaration's until time passes: it is asked about through the summary, never dropped; it changed, so the next
+\* return summary names it again.
 Until ==
     /\ \E x \in 1..Decls :
         /\ decls[x] = "held"
+        /\ told' = told \ {x}
         /\ IF Fault = "expire"
            THEN /\ decls' = [decls EXCEPT ![x] = "none"] /\ dropped' = dropped \cup {x}
                 /\ ledger' = Shown(decls', held, waiting, FALSE) /\ UNCHANGED owed
            ELSE /\ owed' = TRUE /\ UNCHANGED <<decls, dropped, ledger>>
     /\ UNCHANGED <<duty, setter, sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, turn,
-                   summary, truth, missed, spoke, freshGiven, restarts>>
+                   summary, truth, missed, spoke, freshGiven, restarts, folded, foldedUntold, reprinted>>
 
-\* Something else interrupted A: its account changed, the person compacted the conversation, a long gap.
+\* Something else interrupted A: its account changed, the person compacted the conversation, a long gap (in which until
+\* times may pass: what passed changed), the server told A to go on after a turn's error or a driver's failure.
 Interrupt ==
     /\ owed' = TRUE
+    /\ \E passed \in SUBSET Held(decls) : told' = told \ passed
     /\ UNCHANGED <<duty, setter, sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, turn,
-                   decls, dropped, ledger, summary, truth, missed, spoke, freshGiven, restarts>>
+                   decls, dropped, ledger, summary, truth, missed, spoke, freshGiven, restarts, folded, foldedUntold,
+                   reprinted>>
 
 \* The server starts again (a restart, a crash, a swap): the open turn is cut; what is held and what waits are the
 \* store's; the declarations and the presence are the store's too.
@@ -260,8 +306,9 @@ Restart ==
        ELSE UNCHANGED <<decls, dropped>>
     /\ IF Fault = "nexusSets" THEN duty' = "on" /\ setter' = "nexus" ELSE UNCHANGED <<duty, setter>>
     /\ ledger' = Shown(decls', held, waiting, FALSE)
+    \* what was named is the store's: kept
     /\ UNCHANGED <<sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, summary, truth, missed,
-                   spoke, freshGiven>>
+                   spoke, freshGiven, told, folded, foldedUntold, reprinted>>
 
 Next == Send \/ Release \/ Person \/ Open \/ End \/ Clear \/ SetDuty \/ Declare \/ Undeclare \/ Until \/ Interrupt \/
         Restart
@@ -290,4 +337,8 @@ SummaryAfterInterruption == ~missed
 OnlyTheAISetsPresence == setter = "ai"
 \* A fresh conversation is never given a return summary.
 NoneWhenFresh == ~freshGiven
+\* A summary counts only what an earlier one named, unchanged since.
+FoldOnlyTold == ~foldedUntold
+\* A summary never names again what an earlier one named, unchanged since.
+NoReprint == ~reprinted
 =============================================================================

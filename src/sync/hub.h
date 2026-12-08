@@ -546,6 +546,10 @@ public:
     std::string returnSummary(SessionId id, const std::vector<std::string>* waiting = nullptr);
     // The server started (Drivers::start): every open session that has had a turn is owed a return summary.
     void serverStarted();
+    // Session `id`'s AI is told to go on after a turn the server did not let finish while it ran (a recovery after a
+    // turn's error or a driver's failure, the end of a usage limit's wait: Supervisor's kInterruptedPrompt): `why`, one
+    // sentence, is owed to its next turn's return summary, with what it left running (docs/coming-back.md).
+    void interrupted(SessionId id, std::string why);
     // A Nexus AI's nexus_bus_send (docs/driver-protocol.md, "Native peer messaging"): to another Nexus AI, by its
     // name or as nexus/<name>, delivered here and its receipt returned; to a name outside Nexus in the sending AI's
     // bus roster (setBusSenders), nothing is delivered here, and *relay (when given) is filled for the server to send
@@ -1267,6 +1271,8 @@ private:
     std::map<SessionId, std::uint64_t> lastTurnMs_;
     std::set<std::string> askedUntil_;
     mutable std::map<std::string, std::pair<std::uint64_t, Presence>> presence_;
+    // One of an AI's other conversations not at work, as its ledger lists it (ledgerView).
+    std::string otherConversation(SessionId other, const StoredSession& s, Activity activity) const;
     void owe(SessionId id, std::string said, bool hard);
     std::string setDuty(SessionId from, const std::string& ai, const LedgerAsk& ask, std::string& why);
 

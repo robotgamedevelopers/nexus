@@ -12,7 +12,7 @@
 // The steps it records, each with what the code holds after it: bo's presence (Hub::presenceOf), the messages held
 // (what each id says, Hub::busDelivery), waiting (the supervisor's state), written in a turn, the person's prompts,
 // whether a turn is open, each declaration (the store's keys), the ledger (Hub::ledgerView), and whether a return
-// summary was given in the step and what it listed:
+// summary was given in the step, what it named and how many declarations it counted in one line:
 //   send       ada sends bo the next message (Hub::sendBus)
 //   release    Nexus gives bo what it holds, as it can (Hub::deliverHeld): one record for each message given
 //   person     the person sends bo a prompt, while bo is idle
@@ -106,8 +106,11 @@ std::set<Item> itemsOf(const std::string& text) {
     std::set<Item> out;
     std::istringstream in(text);
     for (std::string line; std::getline(in, line);) {
-        if (line.starts_with("- own-")) {
-            out.insert({"own", std::stoul(line.substr(6, line.find(':') - 6))});
+        // A declaration named ("- own-k: what ..."), never the line that asks about one past its until time
+        // ("- own-k (what) is past its until time ..."), which a summary that folds it still carries.
+        const std::size_t digits = line.find_first_not_of("0123456789", 6);
+        if (line.starts_with("- own-") && digits != std::string::npos && digits > 6 && line[digits] == ':') {
+            out.insert({"own", std::stoul(line.substr(6, digits - 6))});
         } else if (line.starts_with("- from ")) {
             const auto at = line.find(", \"m");
             if (at == std::string::npos) fail("a waiting line with no subject: " + line);
@@ -115,6 +118,19 @@ std::set<Item> itemsOf(const std::string& text) {
         }
     }
     return out;
+}
+
+// How many declarations a return summary counted in one line rather than naming them (renderLedger's "- and <n> more
+// you declared, ..."): 0 when it names every one.
+std::size_t foldedOf(const std::string& text) {
+    const std::string mark = "\n- and ";
+    for (std::size_t at = text.find(mark); at != std::string::npos; at = text.find(mark, at + 1)) {
+        const std::size_t digits = at + mark.size();
+        const std::size_t end = text.find(' ', digits);
+        if (end != std::string::npos && text.compare(end, 18, " more you declared") == 0)
+            return std::stoul(text.substr(digits, end - digits));
+    }
+    return 0;
 }
 
 struct View {
@@ -126,6 +142,8 @@ struct View {
     std::set<Item> ledger;
     bool gave = false;
     std::set<Item> summary;
+    std::size_t folded = 0;
+    std::set<std::size_t> passed;   // declarations whose until time the step passed
 };
 
 class Walk;
@@ -175,9 +193,10 @@ public:
     // The walk did what its check is about: a message that came while bo was available and in a turn, with nothing
     // waiting ahead of it (the one the fault steers); one held while bo was off duty and given later; bo back on duty
     // from off; a declaration held across a restart; an until time asked about; and a turn in a conversation the
-    // person cleared after something owed a summary (which a fresh start keeps back).
+    // person cleared after something owed a summary (which a fresh start keeps back); and a summary that counted what
+    // an earlier one named rather than naming it again.
     bool fired() const {
-        return availChance_ && offReleased_ && backFromOff_ && declRestarted_ && untilAsked_ && freshKept_;
+        return availChance_ && offReleased_ && backFromOff_ && declRestarted_ && untilAsked_ && freshKept_ && foldSeen_;
     }
 
     void write(const std::string& path, std::uint64_t seed) const {
@@ -250,6 +269,8 @@ private:
             if (!said.empty()) {
                 gave_ = true;
                 summary_ = itemsOf(said);
+                folded_ = foldedOf(said);
+                if (folded_ != 0) foldSeen_ = true;
             }
             return said;
         };
@@ -311,6 +332,14 @@ private:
         return soonest;
     }
 
+    // The declarations held whose until time is in (from, to]: what a step that moved the clock so changed.
+    std::set<std::size_t> passedIn(std::uint64_t from, std::uint64_t to) {
+        std::set<std::size_t> out;
+        for (const auto& own : hub_->ledgerView(bo_).owned)
+            if (own.until > from && own.until <= to) out.insert(std::stoul(own.id.substr(4)));
+        return out;
+    }
+
     // What the code holds now, in the model's terms.
     View observe() {
         View v;
@@ -345,6 +374,8 @@ private:
         View after = observe();
         after.gave = std::exchange(gave_, false);
         after.summary = after.gave ? summary_ : std::set<Item>{};
+        after.folded = after.gave ? folded_ : 0;
+        after.passed = std::exchange(passed_, {});
         const std::uint64_t open = sup_->state().openTurn;
         if (op != "person" && open != 0 && open != openBefore_) {
             View mid = after;
@@ -356,6 +387,8 @@ private:
             mid.turn = false;
             mid.gave = false;
             mid.summary.clear();
+            mid.folded = 0;
+            mid.passed.clear();
             push(op, mid);
             push("open", after);
         } else {
@@ -381,6 +414,11 @@ private:
             for (std::size_t i = 0; i < s.size(); ++i) out += std::string(i ? ", " : "") + "\"" + s[i] + "\"";
             return out + ">>";
         };
+        const auto nums = [](const std::set<std::size_t>& s) {
+            std::string out = "{";
+            for (const auto n : s) out += (out.size() > 1 ? ", " : "") + std::to_string(n);
+            return out + "}";
+        };
         const auto items = [](const std::set<Item>& s) {
             std::string out = "{";
             bool first = true;
@@ -395,7 +433,7 @@ private:
           << seq(v.held) << ", waiting |-> " << seq(v.waiting) << ", given |-> " << seq(v.given) << ", person |-> "
           << v.person << ", turn |-> " << flag(v.turn) << ", decls |-> " << strs(v.decls) << ", ledger |-> "
           << items(v.ledger) << ", restarts |-> " << v.restarts << ", gave |-> " << flag(v.gave) << ", summary |-> "
-          << items(v.summary) << "]";
+          << items(v.summary) << ", folded |-> " << v.folded << ", passed |-> " << nums(v.passed) << "]";
         trace_.push_back(r.str());
     }
 
@@ -462,6 +500,7 @@ private:
                 if (!answer.starts_with(kReturnHead)) fail("back on duty with no summary: " + answer);
                 gave_ = true;
                 summary_ = itemsOf(answer);
+                folded_ = foldedOf(answer);
                 backFromOff_ = true;
             }
             handle(s.presenceSeen(++now_));     // Drivers::run, each pass
@@ -481,11 +520,15 @@ private:
             if (!answer.starts_with("Released own-")) fail("release: " + answer + why);
             record("undeclare");
         } else if (op == "until") {
+            const auto from = clock_;
             clock_ = *pendingUntil();
+            passed_ = passedIn(from, clock_);
             untilOwed_ = true;
             record("until");
         } else if (op == "interrupt") {
+            const auto from = clock_;
             clock_ += 3 * 60 * 60 * 1000;
+            passed_ = passedIn(from, clock_);
             ++gaps_;
             record("interrupt");
         } else if (op == "restart") {
@@ -540,6 +583,9 @@ private:
     bool pendingBus_ = false, sending_ = false, given_ = false;
     bool gave_ = false;
     std::set<Item> summary_;
+    std::size_t folded_ = 0;
+    bool foldSeen_ = false;
+    std::set<std::size_t> passed_;
     View view_;
     std::vector<std::string> trace_;
     bool hadTurn_ = false, turnSinceStart_ = false, untilOwed_ = false;
@@ -576,7 +622,8 @@ int main(int argc, char** argv) {
         }
     }
     std::fprintf(stderr, "ledger_walk: no walk from seed %llu met an available turn, held mail while off duty, a "
-                 "return to duty, a declaration across a restart, an until time and a fresh start in 2000 attempts\n",
+                 "return to duty, a declaration across a restart, an until time, a fresh start and a folded summary in "
+                 "2000 attempts\n",
                  static_cast<unsigned long long>(seed));
     return 1;
 }

@@ -180,6 +180,11 @@ struct Config {
     // the AI shows stopped meanwhile (activity).
     std::function<sync::Duty()> presence{};
     std::function<std::string(const std::vector<std::string>& waiting)> returnSummary{};
+    // The AI is told to go on (kInterruptedPrompt) after a turn this server did not let finish: a recovery after a
+    // turn's error or a driver's failure, or the end of a usage limit's wait. `why` is what ended that turn, as nexus
+    // recorded it, one sentence for the hub's return summary (Hub::interrupted), so the AI's next turn says why and
+    // what it left running, not only "The session was interrupted". Unset: nothing is said.
+    std::function<void(const std::string& why)> interrupted{};
     // Collaborator availability pushes ready at turn start (Hub::takeNotesCheck); empty when none.
     std::function<std::string(std::uint64_t* at)> readyFriendNotes{};
     std::size_t maxEntryBytes = 32 * 1024;  // the hub's text limit: longer text is split into several entries
@@ -769,6 +774,12 @@ private:
     // A system prompt (the server's kInterruptedPrompt, or a driver's wake) first among the waiting prompts: durable,
     // and no effect, so nothing shows it as the person's entry or as a notice; the transcript shows only the AI's turn.
     void putFirst(std::string prompt);
+    // What ended the turn a recovery tells the AI to go on from (recover), as nexus recorded it.
+    std::string recoveredWhy() const;
+    // What ended the turn the end of a usage limit's wait tells the AI to go on from (tryLimitWake).
+    std::string limitWhy() const;
+    // Said once, with kInterruptedPrompt put first by a recovery or a limit's end (Config::interrupted).
+    void tellInterrupted(const std::string& why);
     void popWaiting();
     void popQueued(std::size_t count);
     // `code` and `cause`: the failure the notice tells (Effect::problemCode); empty, the server's own report, `why`.

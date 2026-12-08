@@ -2606,6 +2606,91 @@ void testRecoverLimitsAdopted() {
     CHECK(!off.owed() && !off.recoveryDue());
 }
 
+// Why the AI is told to go on (rough edge 9, 2026-12-08: after a 401 auth expiry and after a driver's failure the next
+// turn said only "The session was interrupted", with no cause): a recovery for work, and the end of a usage limit's
+// wait, each say once what ended the turn, as nexus recorded it, for the hub's return summary (Config::interrupted,
+// Hub::interrupted). A recovery for no work, and a turn the person stopped, say nothing.
+void testRecoverSaysWhy() {
+    std::vector<std::string> told;
+    // As recovering(), with what the supervisor says kept in `told`.
+    const auto telling = [&told] {
+        Config c = config();
+        c.maxRecoveries = 2;
+        c.interrupted = [&told](const std::string& why) { told.push_back(why); };
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("build it", kStart);
+        s.message(Hello{1, "h"}, kStart + 1);
+        s.message(Session{"h-1"}, kStart + 1);
+        CHECK(s.phase() == Phase::Working);
+        return s;
+    };
+    const auto has = [](const std::string& text, const std::string& part) {
+        return text.find(part) != std::string::npos;
+    };
+    {
+        // The turn's error: its cause, said once, when the recovery tells the AI to go on.
+        Supervisor s = telling();
+        s.message(Error{"API Error: 401 {\"type\":\"authentication_error\",\"message\":\"OAuth token has expired\"}",
+                        "sign in again", 1, ErrorCode::Harness}, kStart + 2);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+        CHECK(told.empty());
+        s.tick(kStart + 12);
+        CHECK(told.size() == 1 && s.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+        CHECK(told.size() == 1 &&
+              has(told[0], "Your last turn ended in an error its driver reported: API Error: 401") &&
+              has(told[0], "OAuth token has expired") && has(told[0], "restarted none of your background work"));
+        s.exited("exited with status 0", kStart + 13);
+        s.message(Hello{1, "h"}, kStart + 14);
+        CHECK(told.size() == 1);
+    }
+    told.clear();
+    {
+        // The driver's failure with a turn open: why it ended.
+        Supervisor s = telling();
+        s.exited("was killed by signal 9", kStart + 2);
+        s.tick(kStart + 12);
+        CHECK(told.size() == 1 && has(told[0], "Your driver failed while you were working: ") &&
+              has(told[0], "signal 9"));
+    }
+    told.clear();
+    {
+        // A driver that failed while idle, and a turn the person stopped: nobody is told to go on, nothing is said.
+        Supervisor i = telling();
+        i.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 2);
+        i.exited("exited with status 1", kStart + 3);
+        i.tick(kStart + 13);
+        Supervisor st = telling();
+        st.stop(kStart + 2);
+        st.message(Error{"it failed", "", 1, ErrorCode::Harness}, kStart + 3);
+        st.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 3);
+        st.tick(kStart + 13);
+        CHECK(told.empty());
+    }
+    {
+        // The end of a usage limit's wait: the limit, and when it reset.
+        Config c = config();
+        c.account = "first";
+        c.maxRecoveries = 3;
+        std::uint64_t wall = 1796090000ull * 1000;
+        c.wallMs = [&wall] { return wall; };
+        c.interrupted = [&told](const std::string& why) { told.push_back(why); };
+        Output o;
+        Supervisor s(c, {}, kStart, &o);
+        s.prompt("ship it", kStart);
+        s.message(Hello{1, "h"}, kStart);
+        s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart + 10);
+        s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart + 11);
+        s.rotationExhausted();
+        CHECK(told.empty());
+        wall = 1796090400ull * 1000;
+        o = s.tick(kStart + 400'000);
+        CHECK(sends(o, 2, kInterruptedPrompt));
+        CHECK(told.size() == 1 && has(told[0], "Your last turn stopped at its account's usage limit, which reset at "
+                                               "2026-12-01T02:00:00Z"));
+    }
+}
+
 void testRecover() {
     const std::string resume = kInterruptedPrompt;
 
@@ -4610,6 +4695,7 @@ const Group kGroups[] = {
     {"restart", testRestart},
     {"interrupted", testInterrupted},
     {"recover", testRecover},
+    {"recover_says_why", testRecoverSaysWhy},
     {"recover_limits", testRecoverLimitsAdopted},
     {"recover_ending_restart", testRecoverThenRestart},
     {"system_prompts", testSystemPrompts},

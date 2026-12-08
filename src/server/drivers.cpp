@@ -1027,6 +1027,7 @@ Config Drivers::config(sync::SessionId id, const ResolvedDriver& driver) const {
     if (hub_) {
         c.presence = [this, name = c.name] { return hub_->presenceOf(name).duty; };
         c.returnSummary = [this, id](const std::vector<std::string>& waiting) { return hub_->returnSummary(id, &waiting); };
+        c.interrupted = [this, id](const std::string& why) { hub_->interrupted(id, why); };
         c.readyFriendNotes = [this, id](std::uint64_t* at) { return hub_->takeNotesCheck(id, at); };
     }
     c.continuationContext = [this, id, name = c.name] {

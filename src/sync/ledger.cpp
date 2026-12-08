@@ -123,6 +123,10 @@ std::optional<Ownership> ownFromKey(std::string_view ai, std::string_view key) {
     return Ownership{std::string(key.substr(0, colon)), f[3], f[4], *since, *until, *session};
 }
 
+std::string toldKey(std::string_view ai, const Ownership& own) {
+    return "nexus:told:" + std::string(ai) + ":" + own.id + ":" + std::to_string(own.since);
+}
+
 std::string dutyPrefix(std::string_view ai) { return "nexus:duty:" + std::string(ai) + ":"; }
 
 std::string dutyKey(std::string_view ai, std::uint64_t n, const Presence& presence) {
@@ -227,11 +231,12 @@ void supersedeEndedWork(std::vector<std::string>& lines, const std::vector<std::
 }
 
 bool inFlight(const LedgerView& view) {
-    return !view.owned.empty() || !view.sent.empty() || !view.waiting.empty() || !view.working.empty() ||
-           view.personQueued != 0 || !view.endedWork.empty();
+    return !view.owned.empty() || view.ownedFolded != 0 || !view.sent.empty() || !view.waiting.empty() ||
+           !view.working.empty() || view.personQueued != 0 || !view.endedWork.empty();
 }
 
-std::string renderLedger(const LedgerView& view, std::string_view head, std::size_t sentNamed) {
+std::string renderLedger(const LedgerView& view, std::string_view head, std::size_t sentNamed,
+                         std::size_t othersNamed) {
     // New requests first: what changed (short), then who is waiting for the AI, then what it left running, then what
     // it sent that is not yet given, which after a long outage can be a long and old list (docs/coming-back.md).
     std::string out(head);
@@ -267,7 +272,7 @@ std::string renderLedger(const LedgerView& view, std::string_view head, std::siz
         part("What became of your previous drivers' background work, not yet confirmed received:");
         for (const auto& line : view.endedWork) out += "\n" + line;
     }
-    if (!view.working.empty() || !view.owned.empty()) {
+    if (!view.working.empty() || !view.owned.empty() || view.ownedFolded != 0) {
         part("What you left running:");
         for (const auto& line : view.working) out += "\n- " + line;
         for (const auto& own : view.owned) {
@@ -277,6 +282,18 @@ std::string renderLedger(const LedgerView& view, std::string_view head, std::siz
             out += "). To stop: " + (own.howToStop.empty() ? std::string("not given") : own.howToStop) +
                    ". Its state now: unknown to nexus, which cannot see it; check it before starting it again";
         }
+        if (view.ownedFolded != 0)
+            out += "\n- and " + std::to_string(view.ownedFolded) +
+                   " more you declared, named in an earlier summary and unchanged since; nexus_own list names every one";
+    }
+    if (!view.others.empty()) {
+        const std::size_t named = std::min(othersNamed, view.others.size());
+        part(named < view.others.size()
+                 ? "Your other conversations, not working now (" + std::to_string(view.others.size()) +
+                       "; the newest " + std::to_string(named) + " named here, up to " +
+                       std::to_string(kMaxLedgerMail) + " in nexus_own list):"
+                 : std::string("Your other conversations, not working now:"));
+        for (std::size_t i = view.others.size() - named; i < view.others.size(); ++i) out += "\n- " + view.others[i];
     }
     if (!view.sent.empty()) {
         const std::size_t named = std::min(sentNamed, view.sent.size());

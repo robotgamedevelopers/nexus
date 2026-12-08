@@ -5538,6 +5538,27 @@ std::vector<Ownership> Hub::ownedBy(const std::string& ai) const {
     return out;
 }
 
+// One of an AI's other conversations not at work, for its ledger: its id, its name, and its state as the server holds
+// it now (Hub::ledgerView).
+std::string Hub::otherConversation(SessionId other, const StoredSession& s, Activity activity) const {
+    const auto& info = s.info;
+    const std::string& name = !info.name.empty() ? info.name : !info.harnessName.empty() ? info.harnessName
+                                                                                          : info.promptName;
+    std::string line = "your conversation " + std::to_string(other) +
+        (name.empty() ? std::string() : " (\"" + name + "\")") + ": ";
+    if (const auto c = credits_.find(other); c != credits_.end() && c->second.out)
+        line += "out of credits" +
+            (c->second.resetAt != 0 ? ", until " + utcOf(c->second.resetAt * 1000) : std::string());
+    else if (activity == Activity::Down)
+        line += "stopped, its driver down";
+    else
+        line += "idle, no turn open";
+    const std::size_t waits = s.driver.waiting.size() + s.queue.size();
+    if (waits != 0)
+        line += "; " + std::to_string(waits) + (waits == 1 ? " prompt waits" : " prompts wait") + " for its next turn";
+    return line + ". nexus started nothing there for you";
+}
+
 LedgerView Hub::ledgerView(SessionId id, const std::vector<std::string>* waiting) {
     readHeld();
     LedgerView view;
@@ -5553,15 +5574,20 @@ LedgerView Hub::ledgerView(SessionId id, const std::vector<std::string>* waiting
         const auto* s = store_.find(other);
         if (!s) continue;
         if (s->info.aiName == ai) {
-            // Its other conversations at work.
-            if (other != id)
-                if (const auto a = activity_.find(other);
-                        a != activity_.end() && (a->second.first == Activity::Working || a->second.first == Activity::Busy)) {
+            // Its other conversations at work; and those not at work, with their state, so that one that stalled
+            // while the AI was away is seen (a conversation that never had a turn is left out).
+            if (other != id) {
+                const auto a = activity_.find(other);
+                if (a != activity_.end() && (a->second.first == Activity::Working || a->second.first == Activity::Busy)) {
                     std::string line = "your conversation " + std::to_string(other) + " is working";
                     if (a->second.second > 1)
                         line += " (" + std::to_string(a->second.second - 1) + " sub-agents or background programs)";
                     view.working.push_back(line);
+                } else if (s->driver.nextTurn > 1) {
+                    view.others.push_back(otherConversation(other, *s, a == activity_.end() ? Activity::Idle
+                                                                                            : a->second.first));
                 }
+            }
             // Messages waiting for it: given to its driver for the next turn, then those nexus holds, oldest first.
             for (const auto& prompt : other == id && waiting ? *waiting : s->driver.waiting)
                 if (const auto h = busHeaderOf(prompt))
@@ -5660,7 +5686,33 @@ std::string Hub::returnSummary(SessionId id, const std::vector<std::string>* wai
     if (owed.said.empty()) return {};
     if (!owed.hard && !inFlight(view) && view.unavailable.empty()) return {};
     view.changed = std::move(owed.said);
-    return renderLedger(view, kReturnHead, kReturnSentNamed) + "\n\n";
+    // What it declared and was named in an earlier summary, unchanged since, is one count line; the rest is named, and
+    // marked named (toldKey; models/Ledger.tla FoldOnlyTold, NoReprint). Changed: past its until time since it was
+    // named. nexus_own list names every one.
+    std::vector<Ownership> named;
+    for (auto& own : view.owned) {
+        const std::uint64_t want = own.until != 0 && own.until <= view.now ? 2 : 1;
+        const auto key = toldKey(s->info.aiName, own);
+        std::uint64_t told = store_.applied(key);
+        if (told == want) {
+            ++view.ownedFolded;
+            continue;
+        }
+        for (std::string problem; told < want; ++told)
+            if (!store_.commit(0, {}, key, told + 1, &problem)) {
+                logQuiet(id, s->info.aiName, "the return summary named " + own.id + " but could not keep that it did "
+                         "(it is named again next time): " + problem);
+                break;
+            }
+        named.push_back(std::move(own));
+    }
+    view.owned = std::move(named);
+    return renderLedger(view, kReturnHead, kReturnSentNamed, kReturnOthersNamed) + "\n\n";
+}
+
+void Hub::interrupted(SessionId id, std::string why) {
+    if (store_.find(id) == nullptr || why.empty()) return;
+    owe(id, std::move(why), true);
 }
 
 std::string Hub::setDuty(SessionId from, const std::string& ai, const LedgerAsk& ask, std::string& why) {

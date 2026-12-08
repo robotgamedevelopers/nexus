@@ -75,24 +75,37 @@ waiting for you must not be found under it; the AIs living in nexus, 2026-12-05)
 
 1. **What changed while you were away**: the nexus server started again (a restart or a swap ended your driver; your
    harness starts fresh from its saved conversation, and nexus restarted none of your background work: what it knows
-   of each piece is said in the block just before this summary); your account changed (from which to which); your
-   conversation was compacted by the person; how long it has been since your last turn.
+   of each piece is said in the block just before this summary); why your last turn ended, when nexus told you to go
+   on while it ran (the error your driver reported, such as an expired login's 401, as nexus recorded it; your driver's
+   failure; a usage limit whose wait is over); your account changed (from which to which); your conversation was
+   compacted by the person; how long it has been since your last turn.
 2. **Who is waiting for you**: the messages waiting, oldest first, with each sender and send time. Where one sender has
    more than one message waiting, each later one says which earlier one of theirs it follows ("follows emma's message
    of 14:03:07Z"). nexus lists them in order and never judges whether a later one replaces an earlier one: their own
    words say that. The person's queued prompts are counted.
 3. **What you left running**: your other conversations at work, and what you declared, each with its how-to-stop line,
    any past its until time marked so, and each marked "unknown to nexus": nexus cannot see declared work, so its state
-   now is yours to check before you start it again.
-4. **What you sent that is not yet given**, and why each waits. The summary names the newest three, with each one's id
+   now is yours to check before you start it again. What an earlier return summary named and that has not changed
+   since (it has not passed its until time) is not named again: one line counts it (`- and 30 more you declared,
+   named in an earlier summary and unchanged since; nexus_own list names every one`). Whether one was named is kept in
+   the server's store, so a restart keeps the count; a new declaration, and one past its until time since it was
+   named, are named.
+4. **Your other conversations not working now**: each of your other conversations that has had a turn and has none
+   open, with its state as the server holds it (idle, stopped with its driver down, or out of credits until a time) and
+   how many prompts wait for its next turn, so one that stalled while you were away is seen; nexus starts nothing in
+   them for you. The summary names the newest five and counts the rest; `nexus_own list` names up to 20.
+5. **What you sent that is not yet given**, and why each waits. The summary names the newest three, with each one's id
    and status as it is, and counts the rest; `nexus_own list` names up to 20, and `nexus_bus_status delivery` with an
-   id says where any one is. Reading the summary or the ledger sends nothing, marks nothing given and changes nothing.
-5. **Your presence.**
+   id says where any one is. Reading the summary or the ledger sends nothing and marks nothing given; the summary's
+   one write is the mark of each declaration it named (above).
+6. **Your presence.**
 
 It lists what is in flight besides what the turn itself gives you: the messages that open the turn come right after
 the block, in the same prompt, and are not listed twice.
 
-An interruption is: the server started again (a restart, a crash, a swap to a new build); your session's account
+An interruption is: the server started again (a restart, a crash, a swap to a new build); nexus told you to go on
+after a turn that did not finish while it ran (a recovery after a turn's error or a driver's failure, or the end of a
+usage limit's wait, with "The session was interrupted. Please continue"); your session's account
 changed; the person compacted the conversation; you set yourself back on duty (the answer to that call is the
 summary); a gap of more than two hours since your last turn; or something you declared passed its until time.
 With nothing in flight and nothing waiting, an interruption gives no block unless something changed (a restart, an
@@ -216,4 +229,6 @@ person's prompt always given (`PersonAlwaysGoes`), nothing steered into a turn w
 declaration leaves only by its release (`NeverDroppedSilently`), the ledger lists exactly what is declared and waiting
 (`LedgerTrue`), the return summary lists exactly what was in flight when it was given (`SummaryExact`) and is given at
 the first turn after each interruption (`SummaryAfterInterruption`), and presence changes only by the AI's own call
-(`OnlyTheAISetsPresence`), and a fresh conversation is never given a summary (`NoneWhenFresh`). Each has a reversed witness under `models/witnesses/WLedger*.cfg`.
+(`OnlyTheAISetsPresence`), a fresh conversation is never given a summary (`NoneWhenFresh`), and a summary counts in
+one line only declarations an earlier one named, unchanged since (`FoldOnlyTold`), and never names those again
+(`NoReprint`). Each has a reversed witness under `models/witnesses/WLedger*.cfg`.

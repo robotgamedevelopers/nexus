@@ -2187,6 +2187,115 @@ void test_ledger_backlog() {
     for (const auto& id : old) CHECK(has(hub.busDelivery(bo, id), "QUEUED"));
 }
 
+// The return summary after an interruption the server made while it ran, and after a restart (rough edges 9, 10 and
+// 23, 2026-12-08): it says why the last turn ended (Hub::interrupted; "The session was interrupted" alone said
+// nothing), lists what the AI left running and its other conversations with their state (a second conversation that
+// stalled across a credit pause sat idle, and nothing said so), and folds what it declared and was named in an earlier
+// summary, unchanged since, behind one count line (about thirty two-day-old remote jobs came back each time), kept in
+// the store across a restart; one that changed (past its until time) and one new are named. nexus_own list names all.
+void test_return_brief() {
+    class Driver final : public Responder {
+    public:
+        SessionInfo defaults(const std::string& name) const override { return {name, "driver", {}, {}, {}}; }
+        std::vector<SessionChange> prepareBus(SessionId, const std::string&, std::string&) override { return {}; }
+        std::vector<SessionChange> send(SessionId, const std::string&) override { return {}; }
+        std::vector<SessionChange> stop(SessionId) override { return {}; }
+        void sent(SessionId, bool) override {}
+        void configured(SessionId, const SessionInfo&) override {}
+        std::vector<SessionChange> queue(SessionId, const std::string& text) override { return {SessionChange{nullptr, text}}; }
+    } driver;
+    store::MemFs fs;
+    accounts::Registry registry;
+    registry.ais.push_back({"ada", {}, {}, {}});
+    registry.ais.push_back({"bo", {}, {}, {}});
+    std::uint64_t clock = 1764590587123;    // 2025-12-01T12:03:07Z
+    const auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    std::string why;
+    const auto Ask = [](std::string action, std::string what = {}, std::string until = {}, std::string howToStop = {}) {
+        Hub::LedgerAsk a;
+        a.action = std::move(action);
+        a.what = std::move(what);
+        a.until = std::move(until);
+        a.howToStop = std::move(howToStop);
+        return a;
+    };
+    const SessionId bo = 2, second = 3;
+    const std::string folded2 = "- and 2 more you declared, named in an earlier summary and unchanged since; nexus_own "
+                                "list names every one";
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        hub.goalsWith([&] { return clock; });
+        CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
+        CHECK(hub.apply(ensure(2, "bo"), &why, "w"));
+        CHECK(hub.apply(create(3, "bo", 2), &why, "w"));
+        // Both of bo's conversations had turns; bo has replied in its continuing one.
+        DriverState had;
+        had.nextTurn = 4;
+        CHECK(ds.commit(bo, {SessionChange{nullptr, {}, had}}, "", 0, &why));
+        CHECK(ds.commit(second, {SessionChange{nullptr, {}, had}}, "", 0, &why));
+        CHECK(ds.commit(bo, {SessionChange{entry(EntryKind::AI, "Running the tests."), {}}}, "", 0, &why));
+        CHECK(hub.ledgerAsk(bo, Ask("declare", "nexus_ssh job 0123456789abcdef on hetzner1: make test", {},
+                                    "nexus_ssh action wait, host hetzner1, job 0123456789abcdef"), why)
+                  .starts_with("Declared own-1:"));
+        CHECK(hub.ledgerAsk(bo, Ask("declare", "a bench on vision", "+1m"), why).starts_with("Declared own-2:"));
+        // A 401 ended bo's turn; its recovery tells bo to go on, and why.
+        hub.interrupted(bo, "Your last turn ended in an error its driver reported: API Error: 401 OAuth token has "
+                            "expired.");
+        const auto first = hub.returnSummary(bo);
+        CHECK(first.starts_with("[nexus: since you were last here]\nWhat changed while you were away:\n- Your last turn "
+                                "ended in an error its driver reported: API Error: 401 OAuth token has expired."));
+        CHECK(has(first, "- own-1: nexus_ssh job 0123456789abcdef on hetzner1: make test") &&
+              has(first, "- own-2: a bench on vision") && !has(first, "more you declared"));
+        CHECK(has(first, "Your other conversations, not working now:\n- your conversation 3: idle, no turn open. nexus "
+                         "started nothing there for you"));
+        CHECK(hub.returnSummary(bo).empty());                       // said once
+        hub.interrupted(bo, {});                                    // nothing to say: nothing owed
+        CHECK(hub.returnSummary(bo).empty());
+        // Another interruption: the two named before, unchanged, are one line.
+        hub.serverStarted();
+        const auto again = hub.returnSummary(bo);
+        CHECK(has(again, "What you left running:\n" + folded2) && !has(again, "- own-1:") && !has(again, "- own-2:"));
+        // Reading the ledger marks nothing and names every one.
+        const auto list = hub.ledgerAsk(bo, Ask("list"), why);
+        CHECK(has(list, "- own-1: nexus_ssh job") && has(list, "- own-2: a bench") && !has(list, "more you declared"));
+        CHECK(has(list, "Your other conversations, not working now:\n- your conversation 3: idle"));
+        // A new one is named; the rest stay folded.
+        CHECK(hub.ledgerAsk(bo, Ask("declare", "a review"), why).starts_with("Declared own-3:"));
+        hub.serverStarted();
+        const auto third = hub.returnSummary(bo);
+        CHECK(has(third, "- own-3: a review") && has(third, folded2) && !has(third, "- own-1:"));
+    }
+    // A restart keeps what was named: the fold holds. own-2 past its until time changed, and is named again, once.
+    fs.crash(fs.plan_all(false));
+    {
+        server::DurableStore ds;
+        CHECK(openOn(fs, ds));
+        Hub hub(ds, Limits{}, &driver);
+        hub.useAccounts(registry, nullptr);
+        hub.goalsWith([&] { return clock; });
+        hub.serverStarted();
+        const auto restarted = hub.returnSummary(bo);
+        CHECK(has(restarted, "The nexus server started again") && has(restarted, "- and 3 more you declared") &&
+              !has(restarted, "- own-"));
+        clock += 2 * 60 * 1000;
+        hub.serverStarted();
+        const auto past = hub.returnSummary(bo);
+        CHECK(has(past, "- own-2: a bench on vision (declared 2025-12-01T12:03:07Z, past its until time") &&
+              has(past, folded2) && !has(past, "- own-1:") && !has(past, "- own-3:"));
+        hub.serverStarted();
+        CHECK(has(hub.returnSummary(bo), "- and 3 more you declared"));
+        // Released, it is gone from the count.
+        CHECK(hub.ledgerAsk(bo, [] { Hub::LedgerAsk a; a.action = "release"; a.id = "own-1"; return a; }(), why)
+                  .starts_with("Released own-1"));
+        hub.serverStarted();
+        const auto released = hub.returnSummary(bo);
+        CHECK(has(released, folded2) && !has(released, "- own-"));
+    }
+}
+
 // The ledger's text and its keys in the store (sync/ledger.h): what goes in comes out, and an until reads as written.
 void test_ledger_text() {
     Ownership own{"own-4", "bench: \"a\"; b", "kill it", 1764590587123, 1764597787123, 7};
@@ -2777,7 +2886,7 @@ const Group kGroups[] = {{"restart", test_restart}, {"resend", test_resend}, {"c
                          {"migrate", test_migrate}, {"kinds", test_kinds}, {"switch_notice_reconnect", test_switch_notice_reconnect},
                          {"answer_reconnect", test_answer_reconnect}, {"peer_reconnect", test_peer_reconnect},
                          {"compaction_reconnect", test_compaction_reconnect},
-                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held}, {"ledger", test_ledger}, {"ledger_text", test_ledger_text}, {"ledger_backlog", test_ledger_backlog},
+                         {"bus_reconnect", test_bus_reconnect}, {"bus_history", test_bus_history}, {"native_bus", test_native_bus}, {"bus_sent_time", test_bus_sent_time}, {"native_bus_held", test_native_bus_held}, {"ledger", test_ledger}, {"ledger_text", test_ledger_text}, {"ledger_backlog", test_ledger_backlog}, {"return_brief", test_return_brief},
                          {"native_bus_outside", test_native_bus_outside},
                          {"native_bus_outside_session", test_native_bus_outside_session}, {"friend_status", test_friend_status},
                          {"friend_notes", test_friend_notes}, {"friend_notes_hub", test_friend_notes_hub},
