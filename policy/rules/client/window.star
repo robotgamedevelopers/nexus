@@ -157,7 +157,7 @@ _COMMAND_PROBLEMS = {
     "/load": "/load takes nothing after it: it opens this AI's archived sessions, as Command-L does.",
     "/terminal": "/terminal takes nothing after it: it opens a terminal tab, as Command-T does.",
     "/merge": "/merge takes nothing after it: it merges every session of this AI into one.",
-    "/close": "/close takes nothing after it but all: /close closes this session, as Command-W does, without asking, and /close all closes every session of this AI, leaving one fresh one.",
+    "/close": "/close takes nothing after it but all: /close all closes every session of this AI.",
     "/logout": "/logout takes nothing after it: it signs out of this conversation's account.",
     "/secrets": "Use /secrets, /secrets NAME or /secrets set NAME.",
 }

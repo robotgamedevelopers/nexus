@@ -83,7 +83,7 @@ int main() {
     nexus::policy::Host host("client");
     const std::vector<std::string> window{"/help", "/account", "/logout", "/quiet",
                                           "/loud", "/secrets", "/stop", "/new", "/terminal", "/close",
-                                          "/restart", "/quit"};
+                                          "/restart", "/quit", "/merge"};
     for (const char* key : {"Enter", "Command+Enter"}) {
         // The account commands reach prompt_key only when their keys are not bound (a picker is open): never a
         // prompt, one short line, no noise.
@@ -176,7 +176,7 @@ int main() {
     // /load sits in Conversation after Command-L's row (Glenn, 2026-12-05: "cmd-L and /load are the same!").
     // /help is listed first, in Essentials, since the help key went (2026-12-05).
     // /new and /terminal sit in Tabs, each after its key's row (Glenn, 2026-12-08).
-    const std::vector<std::string> listed{"/help", "/update", "/quiet", "/loud", "/new", "/terminal", "/load", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
+    const std::vector<std::string> listed{"/help", "/update", "/quiet", "/loud", "/new", "/terminal", "/load", "/clear", "/compact", "/merge", "/goal", "/name", "/stop", "/account",
                                           "/model", "/effort", "/logout", "/usage", "/agents", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)
