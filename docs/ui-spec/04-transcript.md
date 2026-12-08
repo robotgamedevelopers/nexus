@@ -226,7 +226,7 @@ out-of-credits bubble and restoring the pulsing blue Knight Rider bar — immedi
 leave a stale "Out of credits" card on screen while the AI works (R247, refining R102, R103, R156). Caption geometry, left
 edge, outline `credits_outline_width`; lines in `ui_colors.credits_ink`: `ui_text.credits_out` (Strong), the account's
 email else its name (Body), `ui_text.credits_resets_at` in local time with the `clock` names (Body). At rest while out (`Idle`), no state cursor
-draws (`None`); as soon as the person sends a prompt (`view->outgoing` Frame 1 `Busy`) or a turn tries to run (`Busy`/`Working`), `sync::showsOutOfCredits` and `Hub::refresh` suppress the bubble (`view.credits.out == false`) while the blue working strip pulses (keeping `Hub::rawCredits` friend presence and ethical `Supervisor::creditsHeld` / `waitUntil_` holds intact), returning the bubble immediately if the turn hits the usage limit again. Whenever any session on the account answers without error (`out.answeredOn`) or a usage lookup reports `CreditVerdict::Available`, `Credits::available`, `Supervisor::creditsAvailable`, `Drivers::accountCreditsAvailable`, and `Hub::clearAccountCredits` clear the bubble, `creditsHold_`, and `<dir>/credits` (`CreditsBook`) across every sibling session using that account (R257; part 06). On Antigravity ACP (`agy acp`), launching
+draws (`None`); as soon as the person sends a prompt (`view->outgoing` Frame 1 `Busy`) or a turn tries to run (`Busy`/`Working`), `sync::showsOutOfCredits` and `Hub::refresh` suppress the bubble (`view.credits.out == false`) while the blue working strip pulses (keeping `Hub::rawCredits` friend presence and ethical `Supervisor::creditsHeld` / `waitUntil_` holds intact), returning the bubble immediately if the turn hits the usage limit again. Whenever any session on the account answers without error (`out.answeredOn`) or a usage lookup reports `CreditVerdict::Available`, `Credits::available`, `Supervisor::creditsAvailable`, `Drivers::accountCreditsAvailable`, and `Hub::clearAccountCredits` clear the bubble, `creditsHold_`, and `<dir>/credits` (`CreditsBook`) across every sibling session using that account (R257; part 06). Passive session waits (`Hub::setWaiting` for one-shot self-wakes, unreleased `nexus_own` ownership, and file/`nexus_ssh` jobs, plus `Supervisor::activity` held wakes `heldWake_`/`limitWake_`) are tracked separately from active supervisor/child work so passive waits show blue `Working` while credits remain, yield immediately to `Idle` (`CursorState::None`) + the `"Out of credits"` bubble when out without blocking `/account` switch credit lookups or marking peers working, normalize `Idle` agent counts to `0`, and carry `CreditsBook` across hot-swap `Drivers::adopt` and `/clear` cold restarts (R261, R263). On Antigravity ACP (`agy acp`), launching
 with `userSettings.useAiCredits = true` seeded in `<home>/.gemini/config/config.json` enables Google One AI overage
 credits (`beyond = true` only when spendable credit balance meets `minimumCreditAmountForUsage` / `minimumUsableCreditAmount`,
 filtering dust balances), and `Hub::usageLooked` returns `CreditVerdict::Available` for `antigravity` alongside `codex`
@@ -474,16 +474,15 @@ among them.
   then each effort column's total in bold, blank for zero.
 - **None at work.** The answer is the one line "No agents at work".
 
-The AI's own turn counts at the session's model and effort. What each harness reports of a child agent (nothing is
-looked up for what is not reported; it shows as `—` or falls back as above):
+The AI's own turn counts at the session's effective model and effort (when `session.info.model` or `effort` is unset, `"default"`, `"selected"`, or an alphabetic family prefix such as `"gemini"`, `Hub::applyMessage` resolves it against `aiInfo` and the catalog's `order` and `default_efforts`; R262). Up to `kMaxChildLabels = 1024` child `(label, model, effort)` entries cross `child-agents` while `Hub::setChildren` tracks true `childCounts_[id]` so child counts above `1024` render overflow children on `—` instead of turning them into parent rows (R262). What each harness reports of a child agent (nothing is looked up over the network; it shows as `—` or falls back as above):
 
 | harness | count | model | effort |
 |---|---|---|---|
 | Claude | yes | yes (the Agent call's, then the child's own messages') | no |
 | Codex | yes | yes | yes |
 | Grok | yes | yes | no |
-| Muse | yes | no | no |
-| Antigravity | yes | no (only a role) | no |
+| Muse | yes | yes (`modelId`, `SUBAGENT_ROLES`, else `parent_model`) | yes (`reasoningEffort`, `SUBAGENT_ROLES`, catalog `defaultReasoningEffort`, else parent) |
+| Antigravity | yes | yes (`invoke_subagent` `Model`/`TypeName` (`browser` -> `flash`, others -> `inherit`), confirmed from `<brain>/<cid>/.system_generated/logs/transcript.jsonl` via `O_NOFOLLOW`; preserved across `send_message`, `manage_subagents`, and parked hosts) | yes (effective session/catalog `default_efforts`) |
 
 **4.5.5 Bare /name answer.** `/name` alone changes nothing and answers in one bubble, like `/usage`, with the session's
 current name (`**Name**` in Strong over `<name>` or `ui_text.session_unnamed`, "new session", when the session has no

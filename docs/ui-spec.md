@@ -16,8 +16,8 @@ short of a ruling, the body says "Build this:" and the appendix "Where v1.0.35 d
 instead. "Not determined:" marks the few points neither a ruling nor the code settles.
 
 Line numbers in "Where v1.0.35 differs", "Fixed values index", and "Sources" cite v1.0.35 (tag `v1.0.35`,
-commit ac4191e3) unless marked prax (77764d7c) or synced from `v1.0.36`–`v1.0.43` (`R237`–`R259`, through
-`origin/main` `1709b11f`). The body has none.
+commit ac4191e3) unless marked prax (77764d7c) or synced from `v1.0.36`–`v1.0.44` (`R237`–`R263`, through
+`origin/main` `82daf295`). The body has none.
 
 ## How to read it
 
