@@ -166,7 +166,7 @@ That one command, from the checkout, does the rest (`build/nexus-server setup he
 - makes the drivers' Python environment in `~/.nexus/server/venv` (with uv);
 - configures you as the primary AI, using account `main` and workspace `~/NexusWorkspaces/<harness>` by default (for example, `~/NexusWorkspaces/codex`), as admin unless you pass `--sandboxed` ([Admin or sandboxed](#admin-or-sandboxed-the-one-choice-for-each-ai)). Setup writes the drivers file. The server creates `accounts.json` and `ais.json` from it. Run `nexus-server check-ais` to see the primary conversation and any other configured AIs.
 - writes and loads the login items: the server's, and the window's, which starts nexus hidden now and at every login;
-- confirms the server answers `SERVING`, and prints the person's one step.
+- confirms the server answers `SERVING` and is not draining, and prints the person's one step.
 
 Options: `--harness codex` if you are Codex (likewise `antigravity`, `grok`, `muse`, with `--binary PATH` if its
 program is not on your PATH); `--workspace DIR` for the folder you should work in (not the home directory itself);

@@ -676,6 +676,48 @@ void fetch() {
 
 } // namespace
 
+// The confirm waits for SERVING, not draining, as handover's and install's do: a server still draining at the deadline
+// is not taken as serving (setup would print SERVING and exit 0 while it hands over or stops). Time is the fake clock.
+void confirm() {
+    std::uint64_t now = 0;
+    int polls = 0;
+    ServerSeen seen;
+    Ports ports;
+    ports.nowMs = [&] { return now; };
+    ports.sleepMs = [&](std::uint64_t ms) { now += ms; };
+    ports.status = [&] {
+        ++polls;
+        return seen;
+    };
+    ports.confirmMs = 1000;
+    ServerSeen last;
+
+    seen.serving = true;
+    seen.draining = true;
+    seen.build = "ab12";
+    CHECK(!confirmServing(ports, &last));
+    CHECK(last.serving && last.draining);
+    CHECK(now >= ports.confirmMs);
+
+    // Draining, then serving within the deadline: confirmed.
+    now = 0;
+    polls = 0;
+    ports.status = [&] {
+        ++polls;
+        ServerSeen s = seen;
+        s.draining = polls < 3;
+        return s;
+    };
+    CHECK(confirmServing(ports, &last));
+    CHECK(last.serving && !last.draining && last.build == "ab12" && polls == 3);
+
+    // Not serving at all: not confirmed.
+    now = 0;
+    ports.status = [] { return ServerSeen{}; };
+    CHECK(!confirmServing(ports, &last));
+    CHECK(!last.serving);
+}
+
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "";
     if (group == "record") record();
@@ -690,8 +732,9 @@ int main(int argc, char** argv) {
     else if (group == "kde") kde();
     else if (group == "fetch") fetch();
     else if (group == "admin") admin();
+    else if (group == "confirm") confirm();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
