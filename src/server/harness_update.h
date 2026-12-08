@@ -7,9 +7,10 @@
 // It installs only at a safe moment: no turn open and no background work on any AI of that harness (Drivers::
 // harnessQuiet), and while it does, every start of that harness's driver runs the program's real file as it was before
 // (Drivers::pinPrograms), never the version being tried. After the install it runs every AI's no-provider check (the
-// driver's --check, the install canary's, PR #588) on the new version; an AI that was ready and is not sends the
-// harness back to the version before (its links flipped back, or the copy nexus kept put back), the version is refused
-// and never installed again, and the server log says which and why in one line. Nothing past a ceiling a driver
+// driver's --check, the install canary's, PR #588; for a verified Claude account it includes the read of the OAuth
+// settings its login is renewed with, nexus-claude-auth settings) on the new version; an AI that was ready and is not
+// sends the harness back to the version before (its links flipped back, or the copy nexus kept put back), the version
+// is refused and never installed again, and the server log says which and why in one line. Nothing past a ceiling a driver
 // declares is installed, and a harness the person pins is never updated.
 //
 // Engine is the book (pure: time is an argument, nothing runs); update(), check() and look() are the steps, run on a

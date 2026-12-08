@@ -37,7 +37,12 @@ requires a manual install.
   on that harness (each driver's `--check` with its tools step, the install canary of PR #588). An AI that was ready
   before and is not after sends the harness back to the version before, at once: its links flipped back, or the copy
   nexus kept put back. That version is refused and never installed again. A harness whose updater can only install its
-  newest is held on the version it went back to until that version changes by other hands.
+  newest is held on the version it went back to until that version changes by other hands. For an AI on a verified
+  Claude account the check includes the read of the OAuth settings that nexus renews its login with
+  (`nexus-claude-auth settings`: the installed CLI's file read, no provider asked, no credential read;
+  docs/secrets.md, "Renewing a Claude login"), so a Claude version whose login nexus could not renew is sent back. Claude
+  Code 2.1.339 (2026-12-07) was kept before this: the check passed, every renewal was refused, and the AI stopped once
+  its token ended.
 - **A ceiling.** Nothing newer than a version a driver declares it works with is installed (none is declared today).
 - **A stop in the middle.** The server keeps its book (`harness-updates` in its directory). Read back in the middle of an
   update (a stop, a crash), the next safe moment sends the harness back to the version before: the version tried was

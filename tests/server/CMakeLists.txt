@@ -158,6 +158,12 @@ if(NOT WIN32)
         add_test(NAME claude_auth_renewal COMMAND ${Python3_EXECUTABLE} -I
                  ${CMAKE_CURRENT_SOURCE_DIR}/claude_auth_renewal_test.py ${CMAKE_BINARY_DIR}/nexus-claude-auth)
         set_tests_properties(claude_auth_renewal PROPERTIES LABELS functional TIMEOUT 60)
+        # The renewal's OAuth settings read, on made-up CLI files of both forms (source text, 2.1.339's string pool),
+        # and its `settings` operation, which the driver's --check runs; its scratch directory is made in the build tree.
+        add_test(NAME claude_auth_settings COMMAND ${Python3_EXECUTABLE} -I
+                 ${CMAKE_CURRENT_SOURCE_DIR}/claude_auth_settings_test.py ${CMAKE_BINARY_DIR}/nexus-claude-auth
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(claude_auth_settings PROPERTIES LABELS functional TIMEOUT 60)
         if(NEXUS_LINK)
             add_test(NAME managed_services_functional COMMAND ${Python3_EXECUTABLE} -I
                 ${CMAKE_CURRENT_SOURCE_DIR}/managed_services_functional.py ${NEXUS_SERVER_PROGRAM})

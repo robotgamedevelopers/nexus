@@ -31,6 +31,7 @@ ais_functional_out_of_credits               pr       NEXUS_SERVER_PARTS  # a usa
 ais_functional_fable_auto_opus              pr       NEXUS_SERVER_PARTS  # out of Fable on Claude: the server switches to Opus and the work goes on; the account is not out
 claude_auth_verified                        pr       NEXUS_SERVER_PARTS  # the verified Claude login: enroll, access, and usage never renewing it
 claude_auth_renewal                         pr       NEXUS_SERVER_PARTS  # the server's renewer: journal, save before use, a lost reply never resent, a cut at every step, no token leaked
+claude_auth_settings                        pr       NEXUS_SERVER_PARTS  # the renewal's OAuth settings read from both CLI forms (2.1.339's string pool), and its refusals
 sprint_board                                pr       NEXUS_WINDOW        # the dashboard tab
 window_state_screenshot                     pr       NEXUS_WINDOW+NEXUS_LINK  # the window drawn from a state
 window_image_bubble_screenshot              pr       NEXUS_WINDOW+NEXUS_LINK  # a pasted image then text in a person's bubble
