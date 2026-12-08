@@ -85,7 +85,7 @@ STATUS_TOOL = served.tool("nexus_bus_status")
 
 STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS) + "; delivery also takes id, the "
                   "nx-... id its send receipt gave; who may take a name; start takes the name of the AI to start; status takes "
-                  "text or taking; notify may take "
+                  "text, taking or both; notify may take "
                   "on or off; cancel, board read, board save and board take take the id scheduled or board lists; board "
                   "post takes text, and to and attach if given; board save also a name if given; the others take "
                   "nothing else.")
@@ -94,8 +94,8 @@ STATUS_REFUSAL = ("Invalid status query: action is one of " + ", ".join(ACTIONS)
 # tools.json's nexus_bus_status text maxLength.
 STATUS_TEXT_LIMIT = 65536
 # A status query refused: what the status action takes, said plainly rather than the whole list of actions.
-STATUS_SET_REFUSAL = ("Give the status action one of text (what you work on: any words, punctuation included; friends "
-                      "read its first 200 bytes as one line) or taking (open, busy or clear), and nothing else.")
+STATUS_SET_REFUSAL = ("Give the status action text (what you work on: any words, punctuation included; friends "
+                      "read its first 200 bytes as one line), taking (open, busy or clear), or both, and nothing else.")
 
 
 def refusal(args):
@@ -105,7 +105,8 @@ def refusal(args):
 
 def status_line(args):
     """The query line of an action other than the notes verbs, or None for an invalid one: delivery takes the id of a
-    sent message, who may take the name of one AI, start takes it, status its text or taking, and notify on or off."""
+    sent message, who may take the name of one AI, start takes it, status its text, taking or both, and notify on or
+    off."""
     if args["action"] == "show sessions":
         name, after = args.get("name"), args.get("after", "0")
         if set(args) - {"action", "name", "after"} or (name is not None and not
@@ -123,12 +124,18 @@ def status_line(args):
     if args["action"] == "status":
         # Any words, punctuation and all, as the schema allows (STATUS_TEXT_LIMIT); the server keeps the first 200
         # bytes as one line and its answer says when it cut (Hub::busStatus; Johnny, 2026-12-05).
-        if (set(args) == {"action", "text"} and isinstance(args["text"], str) and args["text"].strip()
-                and len(args["text"]) <= STATUS_TEXT_LIMIT):
-            return "status text " + args["text"]
-        if set(args) == {"action", "taking"} and args["taking"] in ("open", "busy", "clear"):
+        # Text, taking or both in one call (rough edge 14), each checked as it is alone; both go as
+        # "status <taking> text <words>".
+        if not set(args) - {"action"} or set(args) - {"action", "text", "taking"}:
+            return None
+        if "text" in args and not (isinstance(args["text"], str) and args["text"].strip()
+                                   and len(args["text"]) <= STATUS_TEXT_LIMIT):
+            return None
+        if "taking" in args and args["taking"] not in ("open", "busy", "clear"):
+            return None
+        if "text" not in args:
             return "status " + args["taking"]
-        return None
+        return "status " + (args["taking"] + " " if "taking" in args else "") + "text " + args["text"]
     if args["action"] == "notify" and len(args) == 2:
         (key, value), = ((k, v) for k, v in args.items() if k != "action")
         ok = key in ("on", "off") and isinstance(value, str) and len(value) <= 256 and re.fullmatch(KINDS, value)

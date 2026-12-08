@@ -880,7 +880,16 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
     }
     if (action.starts_with("status ")) {
         auto& [note, taking] = notes_[source->info.aiName];
-        const std::string what = action.substr(7);
+        std::string what = action.substr(7);
+        // Both in one call (rough edge 14, 2026-12-08): `status <open|busy|clear> text <words>` sets the taking as
+        // alone, then the text as alone; clear with a text clears the taking and leaves the new text.
+        for (const char* t : {"open", "busy", "clear"})
+            if (what.starts_with(std::string(t) + " text ")) {
+                if (std::string(t) == "clear") taking.clear();
+                else taking = t;
+                what = what.substr(std::string(t).size() + 1);
+                break;
+            }
         // Friends read one line of at most kStatusBytes: a longer text is kept to its first kStatusBytes (never in the
         // middle of a character), and the answer says so (Johnny, 2026-12-05: a status cut with nothing said).
         constexpr std::size_t kStatusBytes = 200;

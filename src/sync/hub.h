@@ -468,7 +468,7 @@ public:
     bool receiveHouse(const std::string& recipient, const std::string& id, const std::string& sender,
                       const std::string& displayBody, const std::string& promptBody, std::string* why = nullptr);
     // `status text <words>`, `status open`, `status busy` and `status clear` set the asking AI's own line that friends
-    // read with who (in memory: set again after a server restart).
+    // read with who (in memory: set again after a server restart); `status <open|busy|clear> text <words>` sets both.
     // nexus_bus_status: "pending" counts the messages waiting for the conversation's next turn and those written into
     // its open turn that the driver still holds (`held`, the supervisor's: each prompt and how many milliseconds ago it
     // was written, when known), so it never says "Waiting 0" while mail is held (Emma, 2026-12-02).
