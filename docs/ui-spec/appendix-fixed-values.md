@@ -372,6 +372,9 @@ Line numbers are v1.0.35 (tag v1.0.35, commit ac4191e3) throughout. Every value 
 | 5.8 | PARENT_TOOL_HOLD_MAX_SECONDS = 120.0 s (Antigravity parent tool steer hold bound, R252) | drivers/rpc/nexus_rpc/driver.py |
 | 10.15 | Muse `subagent_spawn` agent pins (`general-purpose`/`spark`: `muse-spark-1.3` `medium`; `wonder`: `muse-wonder-1.0` `high`, R256) | drivers/rpc/nexus_rpc/muse_account.py |
 | 6.4 / 10.15 | Muse root `agents.execution_capacity = 64` (settled pre-resume via `settle_session_subagents`, `re-f1cfac82`, R259) | drivers/rpc/nexus_rpc/muse_account.py |
+| 6.4 / 10.15 | kDefaultMaxSubagents = 1024 (`ais.json` overrides `[1, 1024]`, raised from 32; `MUSE_MOST_CAPACITY = 64` for Muse `min(n + 1, 64)`, R260) | src/accounts/registry.h; drivers/claude/src/subagents.ts; drivers/rpc/nexus_rpc/subagent_limit.py; app/sync/session_cursor.h; game/views/ui_dsl.star |
+| 4.5.4 / 6.4 | kMaxChildLabels = 1024 (`MAX_CHILD_LABELS = 1024`, raised from 64; `Hub::setChildren` preserves `childCounts_[id]` past 1024, R262) | src/driver/protocol.h; drivers/rpc/nexus_rpc/driver.py; src/sync/hub.cpp; app/sync/session_cursor.h; game/views/ui_dsl.star |
+| 4.3.9 / 6.3 | CreditsBook (`<dir>/credits`) persisted & applied across `Drivers::startSession` (`/clear`), `Drivers::adopt`, `Supervisor::adopt`, & `app/sync` handover (`R261`, `R263`) | src/server/server.cpp; src/server/drivers.cpp; src/server/supervisor.cpp; app/sync/session_cursor.cpp; app/window/window_shell.cpp |
 | 6.4 | head shape (Gaussian) | src/scanner_glow.h:112-115 |
 | 6.4 | afterglow step | src/scanner_glow.h:119 |
 | 6.4 | afterglow horizon | src/scanner_glow.h:121 |
