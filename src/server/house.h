@@ -6,7 +6,7 @@
 // The rough edge's life (models/RoughEdge.tla): a report is on disk before its receipt is given (NeverLost); an AI is
 // told an edge is fixed only by a server running a build whose source lists it in docs/rough-edges-fixed.txt
 // (ToldOnlyIfFixed), once per AI and edge (TellOnce). The tell itself is a bus message the hub keeps exactly once by
-// its id (sync::Hub::receiveBus); House only says which are owed and records each once delivered.
+// its id (sync::Hub::receiveHouse); House only says which are owed and records each once delivered.
 //
 // The files, under <server dir>/house, are this server's alone: one record per line, appended and fsynced, each a line
 // of tab-separated key=value fields (escape()). A last line without its newline is a write a crash cut, and is not a
@@ -95,7 +95,7 @@ struct Reply {
     std::string error;
 };
 
-// A bus message House owes an AI: a tell or a round's questions. `id` keeps it once (sync::Hub::receiveBus).
+// A bus message House owes an AI: a tell or a round's questions. `id` keeps it once (sync::Hub::receiveHouse).
 struct Message {
     enum class Kind { Tell, Round } kind = Kind::Tell;
     std::string to, id, body;
