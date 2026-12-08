@@ -3326,6 +3326,59 @@ bool Drivers::serveWakes(bool* changed) {
     }
     const std::uint64_t now = wallNow();
     if (notes_ == nullptr || now == 0 || notes_->notes().wakes.empty()) return true;
+    // What a delivery of `ws` (one wake, or a batch of overdue ones) came to, for each of them.
+    const auto settle = [&](const std::vector<sync::Wake>& ws, sync::Hub::NoteDelivery r, const std::string& why,
+                            sync::SessionId session) {
+        for (const sync::Wake& w : ws) {
+            // Refused for a cause that may pass (no AIs list held, a drivers-file problem, a config reload under way,
+            // the store): kept as it is, timer or not, and tried again a minute on; said once in the log.
+            if (r == sync::Hub::NoteDelivery::Refused) {
+                if (!wakeRetry_.contains(w.id))
+                    log(session, "wake " + w.id + " from " + w.author + " to " + w.to + " could not be delivered now (" +
+                        why + "); kept, and tried again each minute");
+                wakeRetry_[w.id] = now + kWakeRetryMs;
+                continue;
+            }
+            wakeRetry_.erase(w.id);
+            // Delivered: one delivered once goes, a timer's next time is the first of its cadence after now (missed
+            // times are this one delivery, never a burst; models/RepeatWakes.tla). Gone (its recipient is no longer an
+            // AI of this nexus): it goes, timer or not, and its author, another AI still here, is told once by a note
+            // from nexus put in its place in the same write (sync::dropWakeGone).
+            if (r == sync::Hub::NoteDelivery::Delivered) {
+                log(session, "wake " + w.id + " from " + w.author + " delivered to " + w.to +
+                    (ws.size() > 1 ? " (overdue, one of " + std::to_string(ws.size()) + " in one turn)" : ""));
+                sync::wakeDelivered(notes_->notes(), w.id, now);
+            } else {
+                const bool tell = hub_->accounts() != nullptr && hub_->accounts()->aiNamed(w.author) != nullptr;
+                const std::string notice = sync::dropWakeGone(notes_->notes(), w.id, now, tell, nullptr);
+                log(session, "wake " + w.id + " from " + w.author + " to " + w.to + " dropped (" + why + ")" +
+                    (notice.empty() ? std::string() : "; its author is told by " + notice));
+            }
+        }
+        if (r == sync::Hub::NoteDelivery::Refused) return;
+        std::string failed;
+        // Not kept: it is in the store's receipts, so the next server's pass finds it delivered and drops it then (a
+        // timer: moves it on).
+        if (!notes_->save(&failed)) log(session, "notes: " + failed);
+        for (const sync::Wake& w : ws) showWaiting(w.author, changed);
+        if (changed) *changed = true;
+    };
+    // One wake, as it always came.
+    const auto deliverOne = [&](const sync::Wake& w, sync::SessionId session) {
+        std::string why;
+        const std::string display = (w.every == 0 ? "Note, set for " + sync::utcTime(w.due)
+                                                  : "Timer, due " + sync::utcTime(w.due) + ", every " +
+                                                        sync::durationText(w.every) + " (key " + w.key + ")") +
+                                    "\n\n" + w.subject + "\n\n" + w.body;
+        // Each delivery of a timer has a receipt of its own (sync::deliveryId), so the next one is not read as done.
+        const auto r = hub_->deliverNote(w.to, sync::deliveryId(w), w.author, display, sync::wakePrompt(w), &why,
+                                         w.session);
+        if (hub_->failed()) return false;
+        if (r != sync::Hub::NoteDelivery::NotNow) settle({w}, r, why, session);
+        return true;
+    };
+    // The overdue ones (sync::overdue), by the session each goes to: two or more go together, in one turn.
+    std::map<std::pair<std::string, sync::SessionId>, std::vector<sync::Wake>> overdue;
     for (const sync::Wake& w : sync::dueWakes(notes_->notes(), now)) {
         if (const auto retry = wakeRetry_.find(w.id); retry != wakeRetry_.end() && now < retry->second) continue;
         // Never into a turn (models/Notes.tla NoMidTurn): its recipient's driver, if one runs, has no turn open and is
@@ -3340,45 +3393,44 @@ bool Drivers::serveWakes(bool* changed) {
         if (w.author != w.to && w.author != sync::kNexusAuthor && options_.wakesFromOthers &&
                 !options_.wakesFromOthers(w.to) && !running)
             continue;
-        std::string why;
-        const std::string display = (w.every == 0 ? "Note, set for " + sync::utcTime(w.due)
-                                                  : "Timer, due " + sync::utcTime(w.due) + ", every " +
-                                                        sync::durationText(w.every) + " (key " + w.key + ")") +
-                                    "\n\n" + w.subject + "\n\n" + w.body;
-        // Each delivery of a timer has a receipt of its own (sync::deliveryId), so the next one is not read as done.
-        const auto r = hub_->deliverNote(w.to, sync::deliveryId(w), w.author, display, sync::wakePrompt(w), &why,
-                                         w.session);
-        if (hub_->failed()) return false;
-        if (r == sync::Hub::NoteDelivery::NotNow) continue;
-        // Refused for a cause that may pass (no AIs list held, a drivers-file problem, a config reload under way, the
-        // store): kept as it is, timer or not, and tried again a minute on; said once in the log.
-        if (r == sync::Hub::NoteDelivery::Refused) {
-            if (!wakeRetry_.contains(w.id))
-                log(session, "wake " + w.id + " from " + w.author + " to " + w.to + " could not be delivered now (" +
-                    why + "); kept, and tried again each minute");
-            wakeRetry_[w.id] = now + kWakeRetryMs;
+        if (session != 0 && sync::overdue(w, now)) {
+            overdue[{w.to, session}].push_back(w);
             continue;
         }
-        wakeRetry_.erase(w.id);
-        // Delivered: one delivered once goes, a timer's next time is the first of its cadence after now (missed times
-        // are this one delivery, never a burst; models/RepeatWakes.tla). Gone (its recipient is no longer an AI of this
-        // nexus): it goes, timer or not, and its author, another AI still here, is told once by a note from nexus put
-        // in its place in the same write (sync::dropWakeGone).
-        if (r == sync::Hub::NoteDelivery::Delivered) {
-            log(session, "wake " + w.id + " from " + w.author + " delivered to " + w.to);
-            sync::wakeDelivered(notes_->notes(), w.id, now);
-        } else {
-            const bool tell = hub_->accounts() != nullptr && hub_->accounts()->aiNamed(w.author) != nullptr;
-            const std::string notice = sync::dropWakeGone(notes_->notes(), w.id, now, tell, nullptr);
-            log(session, "wake " + w.id + " from " + w.author + " to " + w.to + " dropped (" + why + ")" +
-                (notice.empty() ? std::string() : "; its author is told by " + notice));
+        if (!deliverOne(w, session)) return false;
+    }
+    for (auto& [where, all] : overdue) {
+        const sync::SessionId session = where.second;
+        // Each already given (a crash came between its delivery and the notes' write) goes now, as one would alone.
+        std::vector<sync::Wake> ws;
+        for (sync::Wake& w : all) {
+            if (hub_->noteReceipted(session, sync::deliveryId(w))) settle({w}, sync::Hub::NoteDelivery::Delivered, {}, session);
+            else ws.push_back(std::move(w));
         }
-        std::string failed;
-        // Not kept: it is in the store's receipts, so the next server's pass finds it delivered and drops it then (a
-        // timer: moves it on).
-        if (!notes_->save(&failed)) log(session, "notes: " + failed);
-        showWaiting(w.author, changed);
-        if (changed) *changed = true;
+        if (ws.empty()) continue;
+        if (ws.size() == 1) {
+            if (!deliverOne(ws.front(), session)) return false;
+            continue;
+        }
+        // The batch, earliest first (dueWakes' order), as many as fit the hub's text limit; the rest go in a turn after.
+        const std::size_t limit = hub_->limits().text;
+        while (ws.size() > 1 && (ws.size() > sync::kMaxOverdueBatch ||
+                                 sync::overduePrompt(ws, now).size() > limit ||
+                                 sync::overdueDisplay(ws, now).size() + 1 + std::string_view(sync::kNexusAuthor).size() >
+                                     limit))
+            ws.pop_back();
+        if (ws.size() == 1) {
+            if (!deliverOne(ws.front(), session)) return false;
+            continue;
+        }
+        // From one author, as that author's; from several, as nexus's (each envelope inside still names its own).
+        const bool one = std::all_of(ws.begin(), ws.end(), [&](const sync::Wake& w) { return w.author == ws[0].author; });
+        const std::string author = one ? ws[0].author : std::string(sync::kNexusAuthor);
+        std::string why;
+        const auto r = hub_->deliverNote(where.first, sync::batchId(ws), author, sync::overdueDisplay(ws, now),
+                                         sync::overduePrompt(ws, now), &why, session);
+        if (hub_->failed()) return false;
+        if (r != sync::Hub::NoteDelivery::NotNow) settle(ws, r, why, session);
     }
     return true;
 }

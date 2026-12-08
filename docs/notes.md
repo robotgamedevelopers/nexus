@@ -36,6 +36,16 @@ Subject: <subject>
 --- <mark> ---
 ```
 
+Overdue wakes come together (the owner, 2026-12-07). One-time wakes that came due while their AI was away (its driver
+down, the server stopped, its account signed out or out of credits, off duty) are not given one turn each, days late:
+when two or more are due for one session and each is at least a minute past its time, they go in one turn, earliest
+first (at most 32, and as many as fit the prompt limit; the rest go in the turn after). The prompt says how many came
+due while the AI was away, then each one, marked with nexus's line `[1 of 3] OVERDUE: due <time> (<how late> ago)`,
+followed by its own envelope (its author, subject and text, framed as above). The turn's one receipt names every wake
+it gave (`nw-…-1+nw-…-2`), committed with the turn, so a crash before the notes file is written gives none of them
+again. One alone, or one that comes due while its AI is up and idle, comes by itself as above. Timers never batch:
+their missed times are already one delivery (below).
+
 While an AI has a wake of its own pending, it is waiting rather than stopped:
 
 - Its pip glows as working.

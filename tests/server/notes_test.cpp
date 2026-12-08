@@ -337,6 +337,32 @@ void refusals() {
 }
 
 // Timers (docs/notes.md, "Timers"; models/RepeatWakes.tla): a wake with `every` and a key repeats on its cadence.
+// Which wakes are overdue, and a batch's one receipt naming each of its wakes (sync::overdue, batchId, receiptNames).
+void overdueParts() {
+    sync::Wake a{"nw-e-1", "ada", "ada", kT0, kT0 + kMin, "One", "first"};
+    sync::Wake b{"nw-e-2", "bo", "ada", kT0, kT0 + 2 * kMin, "Two", "second"};
+    sync::Wake t{"nw-e-3", "ada", "ada", kT0, kT0 + kMin, "Timer", "t", "k", 0, 30 * kMin, kT0 + kMin};
+    CHECK(!sync::overdue(a, kT0));                                   // not due
+    CHECK(!sync::overdue(a, kT0 + kMin + sync::kOverdueMs - 1));     // due, not a minute late: live
+    CHECK(sync::overdue(a, kT0 + kMin + sync::kOverdueMs));
+    CHECK(!sync::overdue(t, kT0 + 100 * kMin));                      // a timer's missed times are one delivery already
+    const std::string id = sync::batchId({a, b, t});
+    CHECK(id == "nw-e-1+nw-e-2+nw-e-3@" + std::to_string(kT0 + kMin));
+    CHECK(sync::receiptNames(id, "nw-e-1") && sync::receiptNames(id, "nw-e-2") &&
+          sync::receiptNames(id, sync::deliveryId(t)));
+    CHECK(!sync::receiptNames(id, "nw-e-") && !sync::receiptNames(id, "nw-e-3") && !sync::receiptNames(id, ""));
+    CHECK(sync::receiptNames("nw-e-1", "nw-e-1") && !sync::receiptNames("nw-e-11", "nw-e-1"));
+    const std::string prompt = sync::overduePrompt({a, b}, kT0 + 3 * 24 * 60 * kMin);
+    CHECK(has(prompt, "2 timed messages came due while you were away"));
+    CHECK(has(prompt, "[1 of 2] OVERDUE: due " + sync::utcTime(kT0 + kMin) + " (2d23h59m ago)\nNote from ada"));
+    CHECK(has(prompt, "[2 of 2] OVERDUE: due " + sync::utcTime(kT0 + 2 * kMin) + " (2d23h58m ago)\nNote from bo"));
+    // The authors' words only inside their envelopes (BUS-1): the subject is in the envelope, never in nexus's line.
+    CHECK(!has(prompt, "ago), subject"));
+    const std::string shown = sync::overdueDisplay({a, b}, kT0 + 3 * 24 * 60 * kMin);
+    CHECK(has(shown, "[2 of 2] OVERDUE: due " + sync::utcTime(kT0 + 2 * kMin) + " (2d23h58m ago), from bo (id nw-e-2)"
+                     "\n\nTwo\n\nsecond"));
+}
+
 void timers() {
     std::string why;
     CHECK(sync::durationText(30 * kMin) == "30m" && sync::durationText(24 * 60 * kMin) == "1d");
@@ -1917,6 +1943,84 @@ void wakeBackToItsSession() {
 // A timer through the server (docs/notes.md, "Timers"): set with every and a key, refused without them or out of
 // range; on its cadence, never into a turn, the times missed while its AI was busy one delivery; through a crash
 // between a delivery and the notes' write, never twice and moved on; through a restart; and cancel stops it for good.
+// One-shot timed messages that came due while their AI was away (its driver down, the server stopped) come together,
+// in one turn, each marked overdue with the time it was due and its subject, earliest first: never one turn each,
+// days late (Glenn, 2026-12-07). Their receipts are one store step, so a crash before the notes' write gives none of
+// them again (models/Notes.tla DeliverOverdue, FiresOnce). One due while its AI is live comes alone, as before.
+void overdueWakesComeTogether() {
+    const fs::path root = fs::current_path() / "wake-overdue";
+    fs::remove_all(root);
+    store::MemFs shared;
+    std::uint64_t num = 1;
+    std::string notesBefore;
+    {
+        Rig g(shared, root, num);
+        g.prompt("ada", "plan the week");
+        CHECK(!idAfter(g.sendTimed("ada", "ada", "", "1h", "First check", "look at the build"), "Scheduled").empty());
+        CHECK(!idAfter(g.sendTimed("ada", "ada", "", "2h", "Second check", "read the profile"), "Scheduled").empty());
+        CHECK(!idAfter(g.sendTimed("ada", "ada", "", "3h", "Third check", "merge if green"), "Scheduled").empty());
+        g.done("ada");
+        g.prompt("bo", "remind ada");
+        CHECK(!idAfter(g.sendTimed("bo", "ada", "", "90m", "From bo", "the review is ready"), "Scheduled").empty());
+        g.done("bo");
+        notesBefore = readFile(root / "notes" / "notes");
+    }
+    {
+        // The server comes back days later: all four are due, and overdue.
+        Rig g(shared, root, num);
+        g.wall = kT0 + 3 * 24 * 60 * kMin;
+        g.serve();
+        g.serve();
+        g.opened("ada");
+        g.serve();
+        const std::string in = g.toDriver("ada");
+        CHECK(count(in, "\"kind\":\"send\"") == 1);
+        CHECK(has(in, "4 timed messages came due while you were away"));
+        CHECK(count(in, "] OVERDUE: due ") == 4);
+        CHECK(has(in, "[1 of 4] OVERDUE: due " + sync::utcTime(kT0 + 60 * kMin) + " (2d23h ago)"));
+        CHECK(has(in, "[2 of 4] OVERDUE: due " + sync::utcTime(kT0 + 90 * kMin)));
+        CHECK(has(in, "[4 of 4] OVERDUE: due " + sync::utcTime(kT0 + 180 * kMin)));
+        for (const char* part : {"First check", "Second check", "Third check", "From bo", "look at the build",
+                                 "the review is ready", "merge if green", "Note from bo, set for"})
+            CHECK(has(in, part));
+        g.done("ada");
+        g.serve();
+        g.serve();
+        g.opened("ada");
+        CHECK(count(g.toDriver("ada"), "\"kind\":\"send\"") == 1);
+        CHECK(sync::decodeNotes(readFile(root / "notes" / "notes"))->wakes.empty());
+    }
+    // A crash between that delivery and the notes' write: the old notes, with all four; the store has the receipt of
+    // the one turn that gave them, so none comes again.
+    writeFile(root / "notes" / "notes", notesBefore);
+    {
+        Rig g(shared, root, num);
+        g.wall = kT0 + 3 * 24 * 60 * kMin + kMin;
+        g.serve();
+        g.serve();
+        g.opened("ada");
+        CHECK(!has(g.toDriver("ada"), "OVERDUE"));
+        CHECK(!has(g.toDriver("ada"), "Note from"));
+        CHECK(sync::decodeNotes(readFile(root / "notes" / "notes"))->wakes.empty());
+    }
+    // Live: one comes due while its AI is up and idle, on time: alone, as before, not marked overdue.
+    {
+        Rig g(shared, root, num);
+        g.wall = kT0 + 4 * 24 * 60 * kMin;
+        g.prompt("ada", "one more");
+        CHECK(!idAfter(g.sendTimed("ada", "ada", "", "10m", "On time", "now"), "Scheduled").empty());
+        g.done("ada");
+        g.wall += 10 * kMin;
+        g.serve();
+        g.opened("ada");
+        const std::string in = g.toDriver("ada");
+        CHECK(count(in, "Note from ada, set for " + sync::utcTime(g.wall)) == 1);
+        CHECK(!has(in, "OVERDUE"));
+        g.done("ada");
+    }
+    fs::remove_all(root);
+}
+
 void timerThroughTheServer() {
     const fs::path root = fs::current_path() / "wake-timer";
     fs::remove_all(root);
@@ -2433,6 +2537,7 @@ int main() {
     wakes();
     wakeKeys();
     timers();
+    overdueParts();
     storedTimers();
     board();
     boardListing();
@@ -2458,6 +2563,7 @@ int main() {
     wakeFromOthersFiltered();
     keyThroughTheServer();
     timerThroughTheServer();
+    overdueWakesComeTogether();
     theBoard();
     boardAttachScope();
     boardAttachOwnTempOnly();
