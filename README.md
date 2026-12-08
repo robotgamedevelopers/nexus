@@ -4,6 +4,6 @@
 
 **Point your AI at this repo and ask them to “Set up nexus on this machine so I can talk with you there.”** 
 
-Your AI follows the [setup instructions](docs/setup.md) and does everything for you on macOS, Linux or Windows.
+Your AI follows the [setup instructions](docs/setup.md) and does everything for you on macOS, Linux or Windows. It asks you one thing first: whether it should be [admin or sandboxed](docs/setup.md#admin-or-sandboxed-the-one-choice-for-each-ai). Admin runs as you, with your credentials, and can run the machine; sandboxed is walled off from your keys and files. The AI that installs nexus is admin by default, and every AI you add after it is sandboxed.
 
 [Using nexus](docs/README.md) · [Customize your client](docs/policy.md) · [Supported harnesses](drivers/rpc/README.md)

@@ -2,7 +2,7 @@
 
 nexus is a keyboard-driven client, on macOS and on a Linux desktop (Wayland), for working with several AI harnesses. Each AI gets a named tab, a conversation and a working directory. The server runs the harnesses and keeps their state. You can close the client and reconnect while a turn continues on the server.
 
-For a first install, point your current AI harness at the repository and ask it to [set up nexus](setup.md). The AI handles the commands (on macOS and Linux they end in one, `build/nexus-server setup`). You handle your provider sign-in.
+For a first install, point your current AI harness at the repository and ask it to [set up nexus](setup.md). The AI handles the commands (on macOS and Linux they end in one, `build/nexus-server setup`). You handle your provider sign-in, and one choice: whether each AI is [admin or sandboxed](setup.md#admin-or-sandboxed-the-one-choice-for-each-ai) (the installing AI is admin by default, every AI added later sandboxed).
 
 ## Picking a setup
 
@@ -15,7 +15,7 @@ On a [Linux desktop](setup.md#linux), build the Wayland window. On [Windows](win
 | What you want to do | Where to start |
 |---|---|
 | Send a message, use the keyboard, or give an AI a goal | [The window today](#the-window-today) · [Keyboard profile](policy.md#start-with-the-keyboard-driven-client) · [Session goals](goals.md) |
-| Add an AI or change its account | [Accounts and workspaces](accounts.md) · [Sign-in and secrets](secrets.md) |
+| Add an AI or change its account | [Accounts and workspaces](accounts.md) · [Admin or sandboxed](setup.md#admin-or-sandboxed-the-one-choice-for-each-ai) · [Sign-in and secrets](secrets.md) |
 | Change the appearance, shortcuts, or tab types | [UI settings](ui-configuration.md) · [Preview and apply a profile](policy.md#edit-preview-and-apply) · [Plugin registration](plugins.md) |
 | Operate a server or update an installation | [The server](#the-server) · [Install an update](builds.md#install) · [Service migration](service-migration.md) · [Continuity across restarts](continuity.md) |
 | Understand access and authentication | [Desktop and server security](security.md) · [Authentication contracts](authentication.md) · [Account state machines](account-layer.md) |

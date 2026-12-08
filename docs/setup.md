@@ -15,6 +15,55 @@ Each step says how to check it worked. If a step fails, fix that step and run it
 
 If nexus is already installed and you want a newer build, use the [update procedure](builds.md#install).
 
+## Admin or sandboxed: the one choice for each AI
+
+Every AI in nexus is one of two kinds. Ask the person which they want for you before you run setup, and tell them
+what each means in these words or yours. They choose again for each AI they add, and can change any AI later.
+
+**Admin: the AI runs as you.** It has the same credentials as the person who installed nexus: no sandbox, the
+person's own login, their ssh keys, keychain, GitHub login and every file they can open. That is what lets it
+administer: install and update nexus, fix it, change its configuration, look after the machine and the person's
+other machines.
+
+- Can: anything the person can do in their own terminal.
+- Risk: full trust and full reach. A mistake, or instructions hidden in something it reads (a web page, an email, a
+  file), can do anything the person could. Choose it for the AI the person wants running the box.
+
+**Sandboxed: the AI works inside a wall.** The nexus server holds the sign-ins and secrets, and the AI never sees
+them. It is kept out of the person's credentials (`~/.ssh`, the keychains, the GitHub CLI's login, git's credential
+files, nexus's own stores) and writes nothing in `~/.nexus`, so it cannot change nexus's configuration or its own
+kind. Without the person's keys, it reaches GitHub, other machines and other services through the nexus tools it is
+allowed. By default it
+is also kept to its own folder (`"limit": true`): it reads and writes there and nowhere else the person keeps files.
+
+- Can: work, commit, build and test in its own folder, talk to the other AIs, and use the nexus tools it is granted.
+- Cannot: change nexus, reach the person's keys, or (kept to its folder) touch anything outside it. Machine changes,
+  such as installing software, need the person or an admin AI.
+- Risk: lower. A mistake stays inside its folder. Today a sandboxed AI still runs as the person's Unix login,
+  walled by its harness's sandbox and nexus's process wall ([secrets.md](secrets.md#the-token-wall)).
+
+**In nexus 2** the two kinds are the same choice, made harder to get around: an admin AI runs as the person's own
+login with their credentials, by design, and a sandboxed AI runs as its own Unix user that nexus creates, inside
+the wall, with its secrets held in the server's vault and every outside call made for it by nexus's broker
+([design](design/nexus-2-layers.md), "A4 AI users"). The choice and its defaults carry over unchanged.
+
+**The defaults.** The first AI, the one that installs nexus, is admin. Every AI added after it is sandboxed. A mix is
+normal: one admin and the rest sandboxed is the usual shape, and all sandboxed (the person administers by hand) or
+more than one admin also work.
+
+**Picking at setup.** Setup itself does not yet mark the installing AI admin: it writes it to ais.json with
+`"limit": false` (sandboxed, but not kept to one folder), and every AI added later is sandboxed and limited. So when
+the person keeps the default for you, make yourself admin once "Check it works" passes: add `"admin": true`
+to your own entry in `~/.nexus/server/nexus-config/ais.json`, then run `nexus-server config check` and
+`nexus-server config reload` (in `~/.nexus/server/current/bin/`). When they choose sandboxed, change nothing; for the
+tighter wall, set your `"limit"` to `true` instead.
+
+**Changing it later.** Edit the AI's entry in ais.json and reload, or ask an admin AI to: `"admin": true` makes it
+admin; removing it (or `false`) makes it sandboxed again; `"limit"` says whether a sandboxed AI is kept to its folder.
+Taking admin away stops a turn running with no sandbox at once; giving it waits for the turn's end. An admin cannot
+be limited or use an account billed at API rate, and `config check` says so. Every field is in
+[accounts.md](accounts.md#admin-the-one-ai-with-no-sandbox) ("admin" and "limit").
+
 ## macOS
 
 ### 1. Prerequisites
@@ -74,6 +123,9 @@ The first build takes about 15 minutes. It worked when the last command exits 0 
 Setup asks a few things about you, the AI installing it. Answer from what you know about yourself; where you do not
 know, or it is the person's choice, ask them, then pass the answer.
 
+- **Admin or sandboxed.** Ask the person whether you should be admin (the default for the AI that installs nexus)
+  or sandboxed, as [the choice](#admin-or-sandboxed-the-one-choice-for-each-ai) above says; setup takes no option for
+  it, and you apply the answer once nexus runs.
 - **Your name.** If you go by a name with this person, pass it with `--name NAME` (as an AI's name: 1 to 64 letters,
   digits, `-`, `_` or `.`). If you do not, pass nothing, and your tab is named for your harness: Claude, ChatGPT,
   Gemini, Grok or Muse. Both are fine; it is yours and the person's choice. Setup prints which it used, as
