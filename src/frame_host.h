@@ -504,6 +504,7 @@ private:
         std::vector<Attachment> attachments;    // what the send took, listed again if the upload fails
         std::string typed;                      // the text typed with them, given back if it fails
         std::vector<std::pair<std::string, std::shared_ptr<const std::string>>> placed;  // incoming/ path, bytes
+        bool blipped = false;                   // its press blipped (blipped_): taken back if it fails
     };
     std::future<UploadResult> upload_;
     sync::Sessions accountState_;
@@ -545,6 +546,7 @@ private:
     std::set<sync::SessionId> takes_;
     // Queued prompts whose send blip already played on the press (submit): their prompt shows later, silently.
     std::map<sync::SessionId, int> blipped_;
+    void unblip(sync::SessionId session);
     // Input shows at once, on the press, never after the server's round trip (Glenn, 2026-12-02: "everything driven by
     // the user from input, must have immediate change (visuals, sounds...)"), never grey ahead of the server (Glenn,
     // 2026-11-30: grey means stopped; GreyCursor.tla). The model of both is models/PressedLook.tla. Until the server's

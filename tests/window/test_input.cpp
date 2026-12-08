@@ -12214,6 +12214,90 @@ void problemStaysWithItsTab() {
     CHECK(anyTextHas(allTexts(h), "the disk is full"));
 }
 
+// A send that never went takes its press's blip back (FrameHost::blipped_): its prompt never shows, so the next prompt
+// that does (one the turn's end takes from the queue, say) blips as ever. Two ways a send never goes: its upload fails,
+// or the model-limit choice it waited for is refused. Plant: drop the unblip in FrameHost::finishUpload's failure, or
+// in sendAfterChoice's not-landed path; that case's next prompt shows silently.
+void failedSendLeavesTheNextBlip() {
+    for (const bool upload : {true, false}) {
+        Harness h(aisNamed(2), true, true);
+        test::FakeLink link;
+        FrameHost host;
+        HandLoader loader;
+        host.model = &h.model;
+        host.view = &h.view;
+        host.ui = h.ui;
+        host.connect(&link, "test");
+        loader.attach(host);
+        h.view.selected = [&] { host.personSelected(); };
+        host.uploadCommand = [&](const Command&, int, std::string_view) {
+            CommandResult reply;
+            reply.end = CommandResult::End::Exited;
+            reply.code = 1;
+            reply.err = "nexus-receive: the disk is full.";
+            return reply;
+        };
+        const auto& sounds = h.view.windowApp.surface;
+        std::vector<std::string> played;
+        h.view.playChirp = [&](const Chirp& cue) { played.push_back(&cue == &sounds.sendChirp ? "send" : "other"); };
+        std::size_t persons = 0;
+        // The server's state: f1's session at limit `request` (0: none), with `persons` prompts shown.
+        const auto publish = [&](std::uint64_t request) {
+            auto session = std::make_shared<sync::SessionView>();
+            session->id = 19;
+            session->info = {"f1", "claude", "first", "fable", ""};
+            session->info.limitRequest = request;
+            session->info.limitAccount = request ? "second" : "";
+            session->info.limitModel = request ? "opus" : "";
+            for (std::size_t i = 0; i < persons; ++i)
+                session->entries.push_back(std::make_shared<const sync::SessionEntry>(
+                    sync::SessionEntry{EntryKind::Person, "p" + std::to_string(i)}));
+            link.state.phase = sync::LinkPhase::Connected;
+            link.state.loopback = true;
+            link.state.sessions = sync::Sessions({session});
+            link.state.sessions.setDashboards({{"Dashboard", "http://dashboard.test/"}});
+            link.state.sessions.setAIs({{"f1", {{"first"}, {"second"}}}, {"f2"}});
+            link.state.sessions.setNextAction(link.sent.size() + 1);
+            link.changed = true;
+            host.pollLink();
+            h.frame();
+        };
+        publish(0);
+        h.commandDigit(2);
+        host.pollAttachments();
+        h.frame();
+        CHECK(h.active().name == "f1");
+        if (upload) {
+            CHECK(host.stageFile("notes.txt", "for f1"));
+            loader.run(host, 0);
+            h.type("with a file");
+            h.enter(style::kCommand);
+            CHECK(loader.jobs.size() == 1);
+            if (loader.jobs.size() != 1) continue;
+            loader.run(host, 0);
+            host.finishUpload();
+            h.frame();
+            CHECK(h.active().held.find("with a file") != std::string::npos);
+        } else {
+            publish(88);
+            h.key(PrAppKey('O'), PrAppKeyCode_KeyO, style::kCommand | PrAppModifierFlag_Shift);
+            h.type("not yet");
+            h.enter(style::kCommand);
+            publish(88);                    // the choice applied, refused: the session is still at its limit
+            h.frame();
+            CHECK(h.active().held.find("not yet") != std::string::npos);
+            CHECK(h.view.problem.find("did not happen") != std::string::npos);
+            publish(0);
+        }
+        // A prompt shows that this window's press did not send (the turn's end took it from the queue): it blips.
+        played.clear();
+        persons = 1;
+        publish(0);
+        std::printf("failed %s, then a prompt shows: played %zu\n", upload ? "upload" : "limit choice", played.size());
+        CHECK((played == std::vector<std::string>{"send"}));
+    }
+}
+
 // ---- Terminal tabs ----
 
 // Command-T adds a terminal tab at the end, shows it below the strip at the window's full width, with no prompt and
@@ -14225,6 +14309,7 @@ const InputCase kInputCases[] = {
     {"queuedBubbleDashOutlineUniformAcrossSteps", [] { queuedBubbleDashOutlineUniformAcrossSteps(); }},
     {"attachmentsNeverWaitAndLoadOnce", [] { attachmentsNeverWaitAndLoadOnce(); }},
     {"problemStaysWithItsTab", [] { problemStaysWithItsTab(); }},
+    {"failedSendLeavesTheNextBlip", [] { failedSendLeavesTheNextBlip(); }},
     {"escapeHidesAndCommandEscapeStops", [] { escapeHidesAndCommandEscapeStops(); }},
     {"forwardedCommandEscapeStops", [] { forwardedCommandEscapeStops(); }},
     {"typedStopTargetsActiveTurn", [] { typedStopTargetsActiveTurn(); }},
