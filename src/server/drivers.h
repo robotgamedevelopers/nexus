@@ -203,7 +203,7 @@ public:
         // nexus_bsky (server/bsky_call.h): prepares an AT Protocol call synchronously (validating and checking
         // credentials.json) and returns either an immediate BusResult refusal or an off-loop worker returning BusResult.
         std::function<std::variant<driver::BusResult, std::function<driver::BusResult()>>(
-            const std::string& ai, const driver::BskyCall&)> bsky{};
+            const std::string& ai, bool admin, const driver::BskyCall&)> bsky{};
         // The running build's source folder, its hash and Nexus's version (house::Source): each driver is told them,
         // and serves nexus_source from the folder. Empty: no source.
         std::string source{};
@@ -242,12 +242,15 @@ public:
         // nexus_mail (server/mail_call.h, roadmap t-v1-mail-min): called on-loop to validate and resolve the calling
         // AI's own Mox mailbox credential, returning either an immediate BusResult refusal or an off-loop closure.
         std::function<std::variant<driver::BusResult, std::function<driver::BusResult()>>(
-            const std::string& ai, const driver::MailCall&)> mail{};
+            const std::string& ai, bool admin, const driver::MailCall&)> mail{};
     };
 
     // Over the sessions in `store`; attach() the hub that commits to it before anything else.
     Drivers(const sync::SessionStore& store, Options options);
     ~Drivers() override;            // ends every driver still running: input closed, SIGKILL, collected
+    // Whether the session `info` runs as admin (isAdmin, server/driver_table.h, over the drivers file and the accounts
+    // and AIs held now): the one answer the server gives every admin check, the hub's `who` seat among them.
+    bool admin(const sync::SessionInfo& info) const { return adminOf(info); }
     Drivers(const Drivers&) = delete;
     Drivers& operator=(const Drivers&) = delete;
 
@@ -464,9 +467,7 @@ private:
     ResolvedDriver resolveUnpinned(sync::SessionId id) const;
     const accounts::Instance* instanceOf(const sync::SessionInfo& info) const;
     bool limitedOf(const sync::SessionInfo& info) const;
-    bool adminOf(const sync::SessionInfo& info) const;
-    // The primary conversation's admin, from the drivers file's `primary-admin` line (primaryAdminFor).
-    bool primaryAdminOf(const sync::SessionInfo& info) const;
+    bool sessionAdmin(sync::SessionId id) const;   // adminOf the stored session's info; false for none
     std::vector<std::string> keepsOut() const;
     // The old homes the AI may still read (docs/one-home.md): its ais.json "old_homes", less those its home's
     // .old-homes-done names, and only those that are directories now (a driver refuses a read directory not there).
@@ -615,7 +616,8 @@ private:
     // sets *later, and its answer goes to the driver when the copy is done (serveFileJobs).
     std::optional<std::string> notesQuery(sync::SessionId id, const driver::BusQuery& q, std::string* why, bool* later);
     // nexus_bus_status start <name>, from session `from` (docs/continuity.md, "Why a driver is down"): an AI with fleet
-    // admin (ais.json "admin": true, not limited) asks nexus to start AI `name`'s driver again. Each of its sessions here
+    // admin (isAdmin: ais.json "admin": true and not limited, or the primary conversation's primary-admin) asks nexus
+    // to start AI `name`'s driver again. Each of its sessions here
     // that shows down is answered for, one line each: held for a sign-in (or on an account signed out), nothing is
     // done and no login is asked (only the person signs in); down for a reason a start mends (Supervisor::adminStartable)
     // the start is asked of its slot (startAskedBy, run at its next serve: Supervisor::adminStart) and logged; down for

@@ -596,6 +596,11 @@ void Drivers::sweep(Millis now, bool all) {
             (void)run(id, slot->second.sup.endedWorkSeen(std::move(seen)), now, false);
 }
 
+bool Drivers::sessionAdmin(sync::SessionId id) const {
+    const sync::StoredSession* stored = store_.find(id);
+    return stored != nullptr && adminOf(stored->info);
+}
+
 std::string Drivers::aiOf(sync::SessionId id) const {
     const sync::StoredSession* stored = store_.find(id);
     if (stored == nullptr) return std::string();
@@ -759,24 +764,18 @@ const accounts::Instance* Drivers::instanceOf(const sync::SessionInfo& info) con
 
 // Whether the session's driver starts limited to its directory: the server decides, from the accounts and AIs it
 // holds (accounts::limitedFor: the AI's "limit", always for an API-billed account, and limited when it holds none).
-// The primary conversation is in no ais.json: it is limited unless the drivers file makes it admin (primary-admin).
+// An admin (isAdmin) is never limited: the primary conversation, in no ais.json, is limited unless it is admin.
 bool Drivers::limitedOf(const sync::SessionInfo& info) const {
-    if (info.aiName == kPrimaryChat && primaryAdminOf(info)) return false;
-    return accounts::limitedFor(hub_ != nullptr ? hub_->accounts() : nullptr, info.aiName, info.account);
+    return !adminOf(info) && accounts::limitedFor(hub_ != nullptr ? hub_->accounts() : nullptr, info.aiName, info.account);
 }
 
-// Whether the session's driver starts with no sandbox: ais.json's admin (accounts::adminFor), never when limited;
-// for the primary conversation, the drivers file's primary-admin (primaryAdminFor).
+// Whether the session runs as admin, with no sandbox: isAdmin (server/driver_table.h) over the drivers file as it is
+// now (one that does not read is a table with an error: no primary is admin) and the accounts and AIs held.
 bool Drivers::adminOf(const sync::SessionInfo& info) const {
-    if (info.aiName == kPrimaryChat) return primaryAdminOf(info);
-    return !limitedOf(info) &&
-        accounts::adminFor(hub_ != nullptr ? hub_->accounts() : nullptr, info.aiName, info.account);
-}
-
-bool Drivers::primaryAdminOf(const sync::SessionInfo& info) const {
     std::string problem;
-    const DriverTable table = readDriverTable(problem);
-    return problem.empty() && primaryAdminFor(table, hub_ != nullptr ? hub_->accounts() : nullptr, info);
+    DriverTable table = readDriverTable(problem);
+    if (!problem.empty()) table.errors.push_back(problem);
+    return isAdmin(table, hub_ != nullptr ? hub_->accounts() : nullptr, info);
 }
 
 // The directories a limited driver keeps out on top of its own (ais.json "limit_keeps_out"); none without files.
@@ -805,21 +804,23 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
     const DriverTable table = readDriverTable(problem);
     for (const auto& [name, ai] : table.ais)
         if (!ai.cwd.empty()) context.aiDirs.push_back(ai.cwd);
-    // The admin AI's directories on this machine (ais.json "admin"): no other AI's wall writes them.
+    // The admins' directories on this machine (isAdmin): no other AI's wall writes them. The installing AI made admin
+    // by setup (primary-admin): its workspace; an AI of ais.json, asked of the AI alone (no account).
     std::vector<std::string> adminDirs;
-    // The installing AI made admin by setup (primary-admin): its workspace is the admin's too.
-    if (table.primary && table.primary->admin && table.errors.empty() && !table.primary->cwd.empty())
+    const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr;
+    if (table.primary && !table.primary->cwd.empty() && isAdmin(table, registry, table.primary->session()))
         adminDirs.push_back(table.primary->cwd);
-    if (const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr)
+    if (registry != nullptr)
         for (const auto& ai : registry->ais) {
-            if (ai.admin) {
+            const bool admin = isAdmin(table, registry, sync::SessionInfo{ai.name, {}, {}, {}, {}});
+            if (admin) {
                 const auto row = table.ais.find(ai.name);
                 if (row != table.ais.end() && !row->second.cwd.empty()) adminDirs.push_back(row->second.cwd);
             }
             for (const auto& in : ai.instances)
                 if (!in.dir.empty() && sameMachine(in.machine, options_.machine, options_.hostName)) {
                     context.aiDirs.push_back(in.dir);
-                    if (ai.admin) adminDirs.push_back(in.dir);
+                    if (admin) adminDirs.push_back(in.dir);
                 }
         }
     context.temp = wallTemp(std::getenv("TMPDIR"));
@@ -2621,7 +2622,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                     "Use nexus_mail from a live nexus session on a server that offers it."}).line, now);
                 continue;
             }
-            auto work = options_.mail(aiOf(id), *mail);
+            auto work = options_.mail(aiOf(id), sessionAdmin(id), *mail);
             if (const auto* immediate = std::get_if<driver::BusResult>(&work)) {
                 tell(p, driver::encode(*immediate).line, now);
                 continue;
@@ -2647,7 +2648,7 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
                     "Use nexus_bsky from a live nexus session on a server that offers it."}).line, now);
                 continue;
             }
-            auto prepared = options_.bsky(aiOf(id), *bsky);
+            auto prepared = options_.bsky(aiOf(id), sessionAdmin(id), *bsky);
             if (auto* immediate = std::get_if<driver::BusResult>(&prepared)) {
                 tell(p, driver::encode(driver::BusResult{bsky->nonce, immediate->receipt, immediate->error}).line, now);
                 continue;
@@ -2757,7 +2758,8 @@ std::string Drivers::adminStart(sync::SessionId from, const std::string& name) {
     if (asker == nullptr || hub_ == nullptr || hub_->accounts() == nullptr) return {};
     const std::string& who = asker->info.aiName;
     if (!adminOf(asker->info))
-        return "Only an AI with fleet admin (\"admin\": true in ais.json, and not limited) can start another AI's driver. "
+        return "Only an AI with fleet admin (\"admin\": true in ais.json and not limited, or the primary conversation "
+               "with the drivers file's primary-admin) can start another AI's driver. "
                "Ask the person, or an AI that has it (nexus_bus_status who shows each AI's seat).";
     if (!hub_->accounts()->aiNamed(name))
         return "No AI named " + name + " is in this nexus. nexus_bus_status who lists them.";

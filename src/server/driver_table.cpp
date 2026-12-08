@@ -68,6 +68,10 @@ std::string DriverTable::Primary::shownName() const {
     return product.empty() ? harness : std::string(product);
 }
 
+sync::SessionInfo DriverTable::Primary::session() const {
+    return sync::SessionInfo{std::string(kPrimaryChat), harness, account, {}, {}, instance()};
+}
+
 bool DriverTable::Primary::matches(const sync::SessionInfo& info) const {
     return info.aiName == kPrimaryChat && info.account == account && info.harness == harness && info.instance == instance();
 }
@@ -142,7 +146,8 @@ DriverTable parseDriverTable(std::string_view text, const std::string& home) {
     return table;
 }
 
-bool primaryAdminFor(const DriverTable& table, const accounts::Registry* registry, const sync::SessionInfo& info) {
+bool isAdmin(const DriverTable& table, const accounts::Registry* registry, const sync::SessionInfo& info) {
+    if (info.aiName != kPrimaryChat) return accounts::adminFor(registry, info.aiName, info.account);
     if (registry == nullptr || !table.errors.empty() || !table.primary || !table.primary->admin ||
         !table.primary->matches(info)) {
         return false;

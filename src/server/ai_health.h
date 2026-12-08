@@ -78,7 +78,7 @@ struct Subject {
     std::vector<std::string> keepsOut;
     std::vector<std::string> reads;     // its old homes, read only (home.h oldHomesReadable): --read-dir when limited
     std::string accountEmail;       // a Claude account with a configured email: verified (Drivers::resolve)
-    bool admin = false;             // ais.json's admin (accounts::adminFor), never limited: started with --no-sandbox
+    bool admin = false;             // admin (isAdmin, server/driver_table.h), never limited: started with --no-sandbox
 };
 
 // What the server knows to build each subject: the accounts and AIs it holds, the drivers file, which accounts are

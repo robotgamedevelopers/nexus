@@ -440,7 +440,7 @@ std::vector<Subject> subjects(const World& w) {
         }
         s.defaultDir = s.cwd == defaultHome(w.home, ai.name);
         s.limited = accounts::limitedFor(w.registry, ai.name, s.account);
-        s.admin = !s.limited && accounts::adminFor(w.registry, ai.name, s.account);
+        s.admin = isAdmin(w.table, w.registry, sync::SessionInfo{ai.name, s.harness, s.account, {}, {}});
         s.keepsOut = w.registry->keepsOut;
         if (takesReadDirs(s.harness)) s.reads = oldHomesReadable(w.home, w.registry, ai.name);
         if (account != nullptr && account->requiresVerifiedEmail() && s.takesAccount && !w.verifiedHelper.empty() &&

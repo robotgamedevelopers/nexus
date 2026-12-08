@@ -472,8 +472,13 @@ public:
     // What one Nexus AI is doing, from state the hub already holds (nexus_bus_status who; Glenn, 2026-12-02:
     // "Visibility is good and will help friends work together."). The one place a friend's state is read: who formats
     // it, and a change of it per AI is observed by comparing two of them.
+    // With `withPrimary`, the primary conversation too (kPrimaryChat, in no ais.json), as `who` lists it.
     using FriendStatus = sync::FriendStatus;
-    std::vector<FriendStatus> friends() const;
+    std::vector<FriendStatus> friends(bool withPrimary = false) const;
+    // Whether a session runs as admin, as the server decides every admin check (server/driver_table.h isAdmin: ais.json's
+    // admin, or the primary conversation with the drivers file's primary-admin): the seat friends() gives. None given,
+    // no AI shows admin (the deny direction): the hub never reads admin from ais.json alone.
+    void adminWith(std::function<bool(const SessionInfo&)> admin) { admin_ = std::move(admin); }
     // What session `id`'s child agents are working on (Supervisor::childLabels; in memory only): `count` children,
     // the first of them labelled by `labels`; and each one's model and effort as its harness reported them ("" for none;
     // /agents).
@@ -1209,6 +1214,7 @@ private:
     std::function<bool()> takers_;
     std::function<std::uint64_t()> clock_;
     std::function<std::uint64_t()> goalClock_ = [] { return std::uint64_t(0); };
+    std::function<bool(const SessionInfo&)> admin_;   // adminWith
     // Nexus AIs' messages nexus holds for a recipient that cannot take them yet, oldest first (sendBus, deliverHeld):
     // read from the store (each held message's transcript entry and receipt) at the first use after a start.
     struct HeldMail {

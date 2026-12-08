@@ -260,20 +260,20 @@ void admin() {
     const DriverTable a = parseDriverTable(asAdmin, "/h");
     CHECK(a.errors.empty() && a.primary && a.primary->admin);
     if (!a.primary) return;
-    CHECK(primaryAdminFor(a, &registry, primaryOf(a)));
+    CHECK(isAdmin(a, &registry, primaryOf(a)));
     // Never on an API-billed account, an account the files do not hold, or with no files held (deny-leaning).
     accounts::Registry api = registry;
     api.accounts.front().billing = accounts::Billing::Api;
-    CHECK(!primaryAdminFor(a, &api, primaryOf(a)));
+    CHECK(!isAdmin(a, &api, primaryOf(a)));
     const accounts::Registry empty;
-    CHECK(!primaryAdminFor(a, &empty, primaryOf(a)));
-    CHECK(!primaryAdminFor(a, nullptr, primaryOf(a)));
+    CHECK(!isAdmin(a, &empty, primaryOf(a)));
+    CHECK(!isAdmin(a, nullptr, primaryOf(a)));
     // A drivers file with an error, or another conversation's binding, is not the admin's.
     const DriverTable broken = parseDriverTable(asAdmin + "nonsense\n", "/h");
-    CHECK(broken.primary && broken.primary->admin && !primaryAdminFor(broken, &registry, primaryOf(a)));
+    CHECK(broken.primary && broken.primary->admin && !isAdmin(broken, &registry, primaryOf(a)));
     auto elsewhere = primaryOf(a);
     elsewhere.instance = "another";
-    CHECK(!primaryAdminFor(a, &registry, elsewhere));
+    CHECK(!isAdmin(a, &registry, elsewhere));
     // A primary-admin line with words, or a second one, is an error, never read as admin.
     CHECK(!parseDriverTable(asAdmin + "primary-admin\n", "/h").errors.empty());
     CHECK(!parseDriverTable(asAdmin + "primary-admin yes\n", "/h").errors.empty());
@@ -286,7 +286,7 @@ void admin() {
     CHECK(sb.errors.empty() && sb.primary && !sb.primary->admin);
     if (!sb.primary) return;
     CHECK(sb.primary->instance() == a.primary->instance());   // the mark is not the conversation's identity
-    CHECK(!primaryAdminFor(sb, &registry, primaryOf(sb)));
+    CHECK(!isAdmin(sb, &registry, primaryOf(sb)));
     // The Mock's drivers file takes the same choice.
     Options mock;
     mock.harness = "mock";
@@ -305,7 +305,7 @@ void admin() {
     CHECK(accounts::problems(later).empty());
     CHECK(accounts::limitedFor(&later, "ada", "main") && !accounts::adminFor(&later, "ada", "main"));
     const nexus::sync::SessionInfo adaSession{"ada", "claude", "main", {}, {}, {}};
-    CHECK(!primaryAdminFor(a, &later, adaSession));
+    CHECK(!isAdmin(a, &later, adaSession));
     // ais.json written back holds no admin for it.
     CHECK(!has(accounts::aisText(later), "\"admin\""));
 
