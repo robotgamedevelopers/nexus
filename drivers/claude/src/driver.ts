@@ -1668,10 +1668,14 @@ export class Driver {
         }
         // The AI's nexus tools, by Claude Code's own status of their server: one marked failed is reconnected, else
         // brought back in a new process, before this turn's prompt, and the AI is told with it (tool-link.ts).
-        const status = this.harness;
+        let status = this.harness;
         if (status?.mcpServerStatus !== undefined) {
             await this.started();
-            if (!waiting() || !this.ready || this.harness !== status) return;
+            if (!waiting() || !this.ready) return;
+            // A --resume id Claude does not know replaced the harness during the check: the turn starts on the new one.
+            status = this.harness;
+        }
+        if (status?.mcpServerStatus !== undefined) {
             const back = await toolsBack({mcpServerStatus: status.mcpServerStatus.bind(status),
                 ...(status.reconnectMcpServer === undefined ? {} : {reconnectMcpServer: status.reconnectMcpServer.bind(status)})},
             (line) => { this.host.log(line); });
