@@ -409,11 +409,14 @@ endforeach()
 # A Muse AI's sub-agent slots (models/SpawnSlots.tla; drivers/rpc/nexus_rpc/spawn_slots.py, backends.muse_slots,
 # muse_owed): a refused spawn is answered in the turn with who holds the slots, and once one frees the AI is told, in
 # the running turn or at its next one, so it never polls. The spec per commit; a reversed witness for the driver
-# before it, which read past root_capacity_exhausted (Known), and for one that drops the line when a slot frees
-# between turns; and the binding, the driver's own walk (drivers/rpc/spawn_slots_walk.py), each fault shown rejected.
+# before it, which read past root_capacity_exhausted (Known), for one that drops the line when a slot frees between
+# turns, and for one that keeps a child Muse answered target_missing among the holders (DisownedNotHeld); and the
+# binding, the driver's own walk (drivers/rpc/spawn_slots_walk.py), each fault shown rejected.
 tlc_test(tlc_rpc_spawn_slots SpawnSlots SpawnSlots.cfg pass)
 tlc_test(tlc_rpc_spawn_slots_witness_deaf WSpawnSlotsDeaf WSpawnSlotsDeaf.cfg invariant PROPERTY Known)
 tlc_test(tlc_rpc_spawn_slots_witness_lost WSpawnSlotsLost WSpawnSlotsLost.cfg invariant PROPERTY Known)
+tlc_test(tlc_rpc_spawn_slots_witness_kept WSpawnSlotsKept WSpawnSlotsKept.cfg invariant PROPERTY DisownedNotHeld
+         NIGHTLY)
 foreach(seed 1 2 3 4)
     tlc_test(tlc_rpc_spawn_slots_trace_seed_${seed} SpawnSlotsTrace SpawnSlotsTrace.cfg pass PYWALK
              PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED ${seed} STEPS 150)
@@ -423,6 +426,9 @@ foreach(fault deaf lost)
              PROPERTY TraceMatches PYWALK PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED 1 STEPS 150
              FAULTY ${fault})
 endforeach()
+tlc_test(tlc_rpc_spawn_slots_trace_faulty_kept_rejected SpawnSlotsTrace SpawnSlotsTrace.cfg invariant
+         PROPERTY TraceMatches PYWALK PYSCRIPT spawn_slots_walk.py DATA SpawnSlotsTraceData SEED 1 STEPS 150
+         FAULTY kept NIGHTLY)
 # The wake (models/RpcWake.tla): sub-agents outliving the turn, the driver's wake, the server opening one turn per
 # batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped

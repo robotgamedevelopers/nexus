@@ -2181,6 +2181,26 @@ class ChildModels(unittest.TestCase):
         out = self.emitted(agy, [call("pending"), call("completed")])
         self.assertEqual(out, [{"kind": "child-agents", "count": 1, "labels": ["Runner"]}])
 
+    def test_muse_counts_no_child_it_answers_target_missing_for(self):
+        # An AI's 27 children read accepted for 11 hours (2026-12-08) while subagent_status, _wait and _cancel said
+        # target_missing: a child Muse no longer knows runs nothing, so the count and the labels drop it.
+        muse = backends.MuseAgents()
+
+        def child(n):
+            return lambda turn: turn.child_agents(turn.agents.update("item/started", {"item": {
+                "kind": "subagent", "itemId": f"i{n}", "subagentId": f"subagent-{n}", "agentPath": f"main/x/{n}",
+                "status": "inProgress", "controlStatus": "accepted"}}))
+
+        def cancel(n, said):
+            return lambda turn: turn.child_agents(turn.agents.update("item/completed", {"item": {
+                "kind": "toolCall", "itemId": f"c{n}", "tool": "subagent_cancel", "status": "failed",
+                "args": json.dumps({"command_id": "c", "subagent_id": f"subagent-{n}"}), "visibleOutput": said}}))
+
+        out = self.emitted(muse, [child(1), child(2), cancel(1, json.dumps({"status": "rejected",
+                                                                              "reason": "target_missing"})),
+                                  cancel(2, json.dumps({"status": "cancelled"}))])
+        self.assertEqual(out[-1], {"kind": "child-agents", "count": 1, "labels": ["main/x/2"]})
+
     def test_muse_reports_item_role_and_parent_models_and_efforts(self):
         muse = backends.MuseAgents(model="muse-wonder-1.0", effort="high")
 

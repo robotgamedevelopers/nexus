@@ -45,8 +45,9 @@
 \*
 \* Grok reports its sub-agents the same way (subagent_spawned, then subagent_finished, which may never come, on the
 \* parent's session; backends.GrokAgents), Muse too: a subagent item on the root session whose controlStatus goes
-\* accepted or running (a start, or new work given by subagent_send_message), then resultReady or closed, which may
-\* never come (backends.MuseAgents). Antigravity reports sub-agents via invoke_subagent (binding conversationId),
+\* accepted or running (a start, or new work given by subagent_send_message), then resultReady or closed, or a
+\* sub-agent tool call naming it that Muse answers target_missing (it no longer knows the child), which may never come
+\* (backends.MuseAgents). Antigravity reports sub-agents via invoke_subagent (binding conversationId),
 \* send_message (re-waking an idle sub-agent), and manage_subagents (kill, kill_all, and list reconciling active vs idle
 \* sub-agents; backends.AntigravityAgents), while an un-queried idle transition goes unreported until the turn ends.
 \*

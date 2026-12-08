@@ -10,7 +10,7 @@ Each seed walks one harness, by the seed (1: Codex, 2: Grok, 3: Muse, 4: Antigra
 that harness in this process, speaking its protocol as recorded (fixtures/*-subagent-*.json): its handshake, sub-agents
 started (a spawn, or more work for one whose work ended) and ended, each in the forms its tracker reads (Codex's
 subAgentActivity, collabAgentToolCall and agent-thread turns; Grok's subagent_spawned and subagent_finished; Muse's
-subagent items and their controlStatus; Antigravity's completed invoke_subagent, whose end it never reports), an end
+subagent items and their controlStatus, or a sub-agent tool call naming one answered target_missing; Antigravity's completed invoke_subagent, whose end it never reports), an end
 the harness never reports, the parent's turn completing or failing, the harness closing, and a parked host
 (Antigravity, driver.PARKS) doing work of its own. It plays the server too,
 by nexus-server's rules (a send with no turn open and the driver's lines read; a stop of the open turn, or of a host
@@ -175,7 +175,7 @@ class Harness:
                        update={"sessionUpdate": "subagent_spawned", "subagent_id": a}, **tag)
         elif h == "muse":
             self.event("item/updated" if again else "item/started", sessionId=SID, item={
-                "kind": "subagent", "itemId": f"item-{a}", "status": "inProgress",
+                "kind": "subagent", "itemId": f"item-{a}", "subagentId": f"subagent-{a}", "status": "inProgress",
                 "controlStatus": "accepted" if again else "running"}, **tag)
         else:
             self.seq += 1
@@ -222,8 +222,16 @@ class Harness:
             self.event("_x.ai/session_notification", sessionId=SID,
                        update={"sessionUpdate": "subagent_finished", "subagent_id": a, "output": f"R-{a}"}, **tag)
         elif h == "muse":
-            form = self.rng.choice(("resultReady", "closed", "completed"))
-            if form == "completed":
+            form = self.rng.choice(("resultReady", "closed", "completed", "missing"))
+            if form == "missing":
+                # A sub-agent tool call naming it, which Muse answers target_missing: it no longer knows the child.
+                tool = self.rng.choice(("subagent_status", "subagent_wait", "subagent_cancel"))
+                self.seq += 1
+                self.event("item/completed", sessionId=SID, item={
+                    "kind": "toolCall", "itemId": f"{tool}-{a}-{self.seq}", "tool": tool, "status": "failed",
+                    "args": json.dumps({"command_id": f"c-{self.seq}", "subagent_id": f"subagent-{a}"}),
+                    "visibleOutput": json.dumps({"status": "rejected", "reason": "target_missing"})}, **tag)
+            elif form == "completed":
                 self.event("item/completed", sessionId=SID, item={
                     "kind": "subagent", "itemId": f"item-{a}", "status": "completed", "controlStatus": "closed"},
                     **tag)
