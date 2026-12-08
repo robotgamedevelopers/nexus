@@ -762,6 +762,31 @@ class ProjectTests(unittest.TestCase):
                     workspace_root(str(root), [excluded])
 
 
+class StringArguments(unittest.TestCase):
+    """Rough edge 26 (Emma, 2026-12-08): Antigravity's nexus-worker sub-agents call the project tools through
+    call_mcp_tool and often give its Arguments as a JSON string. A string that parses to an object is that object; any
+    other value is left for the tool's own validation to refuse."""
+
+    def test_a_json_string_of_an_object_is_the_object_and_nothing_else_changes(self):
+        import json
+        from nexus_rpc.project_tools import object_arguments
+
+        args = {"command": "hostname", "timeoutSeconds": 30}
+        call = {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": "project_shell", "arguments": json.dumps(args)}}
+        self.assertEqual(object_arguments(call)["params"], {"name": "project_shell", "arguments": args})
+        self.assertEqual(object_arguments(call)["id"], 4)
+        # Only an object: a string of a list, a number, a string or null, and one that is no JSON, stay strings.
+        for said in ("[1, 2]", "3", '"x"', "null", "{not json", "", "hostname"):
+            same = {**call, "params": {"name": "project_shell", "arguments": said}}
+            self.assertEqual(object_arguments(same), same, said)
+        # An object stays as it is, and so do calls with no arguments and other methods.
+        for same in ({**call, "params": {"name": "project_shell", "arguments": args}},
+                     {**call, "params": {"name": "project_shell"}},
+                     {"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {"arguments": json.dumps(args)}}):
+            self.assertEqual(object_arguments(same), same)
+
+
 class NativeBus(unittest.IsolatedAsyncioTestCase):
     async def test_a_native_send_takes_every_recipient_its_schema_names(self):
         # The driver's own check (Turn.send_mail) takes the recipients the tool's schema names: an AI of this Nexus,
@@ -826,6 +851,11 @@ class NativeBus(unittest.IsolatedAsyncioTestCase):
                     answer = await request("tools/call", {"name": "nexus_bus_send", "arguments": args})
                     self.assertEqual(answer["result"]["content"][0]["text"], "receipt")
                     self.assertEqual(calls, [args])
+                    # Arguments given as a JSON string of an object (an Antigravity sub-agent's call_mcp_tool) are that
+                    # object (object_arguments; rough edge 26).
+                    answer = await request("tools/call", {"name": "nexus_bus_send", "arguments": json.dumps(args)})
+                    self.assertEqual(answer["result"]["content"][0]["text"], "receipt")
+                    self.assertEqual(calls, [args, args])
                 finally:
                     writer.close()
                     await writer.wait_closed()

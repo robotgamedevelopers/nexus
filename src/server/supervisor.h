@@ -400,6 +400,11 @@ public:
     // Another session on `account` answered a turn with no error, or a usage lookup reported `account` has credits:
     // if this session was out of credits on `account`, its bubble and credit hold clear at once (the owner, 2026-12-06).
     Output creditsAvailable(const std::string& account, Millis now);
+    // The AI called a nexus tool from turn `turn` (a bus send or query, its ledger, the house): when that is the open
+    // turn, its model answered with a tool call, which is progress (OutOfCredits.tla ProgressWith), as text, a tool line
+    // or a child agent are: the credits are back and the bubble goes, mid-turn (rough edge 21, 2026-12-08: `who` said
+    // "out of credits" inside a live working turn of a harness that writes no tool lines, Antigravity's).
+    Output progressed(std::uint64_t turn, Millis now);
     // The session's instance changed (sync::Hub settles it, or a reload moved it): its directory is `cwd`, and `here`
     // says whether it is on this server's machine. A driver started in another directory, or any driver once the
     // instance is elsewhere, is ended quietly once no turn is open, like an account change; the next starts in `cwd`.

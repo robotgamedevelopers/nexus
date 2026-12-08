@@ -23,6 +23,8 @@
 #include "pr/json.h"
 #include <memory>
 #include <sstream>
+#include <type_traits>
+#include <variant>
 
 #include "server/ai_health.h"
 #include "server/driver_messages.h"
@@ -2503,6 +2505,26 @@ void Drivers::readSome(sync::SessionId id, Slot& t, Output& out, Millis now, std
         }
         const Phase before = t.sup.phase();
         const bool talking = before == Phase::Idle || before == Phase::Working || before == Phase::Stopping;
+        // A nexus tool called from the open turn is its model's answer: progress, so the credits are back (Supervisor::
+        // progressed), told to the hub before this call is answered, so a `who` it asks sees it (rough edge 21).
+        const std::uint64_t called = std::visit([](const auto& m) -> std::uint64_t {
+            using M = std::decay_t<decltype(m)>;
+            if constexpr (std::is_same_v<M, driver::BusQuery> || std::is_same_v<M, driver::BusSend> ||
+                          std::is_same_v<M, driver::LedgerQuery> || std::is_same_v<M, driver::House> ||
+                          std::is_same_v<M, driver::MailCall> || std::is_same_v<M, driver::BskyCall>)
+                return m.turn;
+            else
+                return 0;
+        }, *item.message);
+        if (called != 0 && called == t.sup.state().openTurn && t.sup.credits().out) {
+            Output progress = t.sup.progressed(called, now);
+            if (hub_ && progress.answeredOn) {
+                // As serve's own merge does: what the hub changed is said, so the pass sends the windows the new state.
+                if (hub_->reportAnswered(id, *progress.answeredOn) && changed != nullptr) *changed = true;
+                if (hub_->setCredits(id, t.sup.credits()) && changed != nullptr) *changed = true;
+            }
+            append(out, std::move(progress));
+        }
         if (const auto* query = std::get_if<driver::BusQuery>(&*item.message)) {
             const bool active = p.nativeBus && hub_ && before == Phase::Working && t.sup.state().openTurn == query->turn &&
                 query->nonce.size() == 32 && query->nonce.find_first_not_of("0123456789abcdef") == std::string::npos;

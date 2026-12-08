@@ -314,7 +314,7 @@ a notice. The reference drivers (`drivers/claude/src/images.ts`, `drivers/rpc/ne
 
 | kind | fields | meaning |
 |---|---|---|
-| `send` | `turn` (required), `prompt` (string, required), `wake` or `goalCommand` (`true`, optional) | a prompt; opens turn `turn`. `wake` when the turn opens for the driver's own `wake` (below, "Waking the AI"): its prompt is the wake's |
+| `send` | `turn` (required), `prompt` (string, required), `wake` or `goalCommand` (`true`, optional), `peer` (`true`, optional) | a prompt; opens turn `turn`. `wake` when the turn opens for the driver's own `wake` (below, "Waking the AI"): its prompt is the wake's. `peer` when the turn opens for another AI's message (peer talk, docs/peer-talk.md, as the server decides it), which may end with no text; a field an older driver skips |
 | `stop` | `turn` (required) | stop turn `turn`, if it is the open turn |
 | `settings` | `model` (non-empty string, optional), `effort` (non-empty string, optional); at least one | the model and effort for the turns that follow |
 | `server` | `features` (array of strings, required), `source`, `build`, `version` (strings, optional: above, "The house") | what this server takes beyond version 1, written once, right after the driver's `hello` and before any `send`: `"secrets"` means it takes `ask-secret` (docs/secrets.md); `"house"` means it takes `house` (above, "The house"); `"ui"` means it takes `house` with action `"ui"` (nexus_ui, docs/ui-configuration.md); `"version"` means it takes `house` with action `"version"` (nexus_version, [house.md](house.md)); `"discord"` means it takes `house` with action `"discord"` (nexus_discord). A driver that does not know the kind skips it (rule 8) and never asks. |
@@ -402,7 +402,9 @@ longer waits for (after a restart of either side).
 A turn may end cleanly with `done` (`outcome: "ok"`) without writing any `text` block (for example, on a wake or peer
 bus turn where the AI has nothing to say, or after tool calls complete the work silently). On Antigravity, an ACP
 `"model output must contain either output text or tool calls"` prompt error is translated to a clean `"ok"` completion
-(preserving reported usage) when the turn is a wake or peer turn or has already run a tool call, and remains a
+(preserving reported usage) when the turn is a wake or peer turn (the `send`'s `wake` or `peer`, else the prompt's own
+first line; a return summary or a notice ahead of a peer message hid it from the words alone, rough edge 27) or has
+already run a tool call, and remains a
 `harness` error only on a direct human prompt that produced neither tool calls nor text. When the supervisor seals a
 standalone, non-continued text block (`!cut && !continuing_`) whose gathered characters are solely ASCII whitespace
 (`' '`, `'\t'`, `'\n'`, `'\r'`), it drops that empty block without emitting a transcript reply; cut or continuing

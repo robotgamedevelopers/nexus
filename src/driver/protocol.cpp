@@ -191,6 +191,7 @@ struct ServerEncoder {
         w.str("kind", "send").turn(m.turn).str("prompt", m.prompt);
         if (m.wake) w.boolean("wake", true);
         if (m.goalCommand) w.boolean("goalCommand", true);
+        if (m.peer) w.boolean("peer", true);
     }
     void operator()(const Stop& m) { w.str("kind", "stop").turn(m.turn); }
     void operator()(const Settings& m) {
@@ -722,6 +723,7 @@ Decoded<ServerMessage> decodeServerMessage(std::string_view line) {
         m.prompt = f.str("prompt", true);
         m.wake = f.boolean("wake", false);
         m.goalCommand = f.boolean("goalCommand", false);
+        m.peer = f.boolean("peer", false);
         if (m.wake && m.goalCommand) f.fail("a wake cannot be a native goal command");
         return result<ServerMessage>(std::move(m), f);
     }

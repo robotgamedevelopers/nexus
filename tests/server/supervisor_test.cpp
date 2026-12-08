@@ -3117,6 +3117,37 @@ void testOutOfCredits() {
     CHECK(!fable.credits().out);
 }
 
+// A nexus tool called from the open turn is progress (rough edge 21, 2026-12-08: inside a live working turn of an
+// Antigravity AI, whose driver writes no tool lines, `who` still said "out of credits"): the credits are back mid-turn,
+// as with text, a tool line or a child agent. Not from another turn, not after the turn ended in an error, and not
+// while the turn is not open.
+void testCreditsProgressedByCall() {
+    Config c = config();
+    c.account = "first";
+    c.autoAccount = false;
+    Output o;
+    Supervisor s(c, {}, kStart, &o);
+    s.prompt("go", kStart);
+    s.message(Hello{1, "h"}, kStart);
+    s.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit}, kStart);
+    s.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+    s.rotationExhausted();
+    CHECK(s.credits().out);
+    o = s.progressed(1, kStart + 1);                // the turn that ended: no progress of anything open
+    CHECK(s.credits().out && !o.answeredOn);
+    s.prompt("again", kStart + 2);
+    CHECK(s.state().openTurn == 2 && s.credits().out);
+    o = s.progressed(1, kStart + 3);                // an older turn's call: nothing
+    CHECK(s.credits().out && !o.answeredOn);
+    o = s.progressed(0, kStart + 3);
+    CHECK(s.credits().out && !o.answeredOn);
+    o = s.progressed(2, kStart + 4);                // the open turn's call: the credits are back, mid-turn
+    CHECK(!s.credits().out && o.answeredOn && *o.answeredOn == "first");
+    CHECK(s.state().openTurn == 2);
+    o = s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 5);
+    CHECK(!s.credits().out);
+}
+
 // Out of credits across a restart (server/credits_book.h, Config::outAtStart; Studio, 2026-12-03): emma's account ran
 // out with a reset time days ahead, the machine restarted, and the server, knowing nothing of it, started her driver at
 // once for the work it owed; with no network yet, that start ended in the harness's "Authentication required", and the
@@ -4081,7 +4112,7 @@ void testComingBack() {
         CHECK(written(o).empty() && s.state().waiting == std::vector<std::string>{a});
         s.message(Settled{1, false}, kStart + 3);
         o = s.message(doneOf(1), kStart + 3);
-        CHECK(sends(o, 2, a));
+        CHECK((written(o) == std::vector<ServerMessage>{Send{2, a, false, false, true}}));  // peer talk (rough edge 27)
         // On duty again: into the running turn, as always.
         duty = sync::Duty::On;
         o = s.bus(b, kStart + 4);
@@ -4109,7 +4140,7 @@ void testComingBack() {
         owed = "[nexus: since you were last here]\nYour presence: on duty.\n\n";
         const std::string back = owed;
         o = s.presenceSeen(kStart + 6);
-        CHECK(sends(o, 3, back + a));
+        CHECK((written(o) == std::vector<ServerMessage>{Send{3, back + a, false, false, true}}));  // a peer turn behind a summary
         CHECK(owed.empty() && s.state().waiting.empty());
         o = s.presenceSeen(kStart + 7);
         CHECK(written(o).empty());
@@ -4292,12 +4323,15 @@ void testPeerTalk() {
         o = s.message(Text{1, "Mine"}, kStart + 3);
         o = s.message(TextEnd{1}, kStart + 4);
         CHECK(!o.effects[0].peer);
-        s.message(doneOf(1), kStart + 5);
+        o = s.message(doneOf(1), kStart + 5);
         CHECK(s.state().openTurn == 2 && s.peerTurn());
+        // The driver is told the turn is peer talk (send's peer; rough edge 27), and only that turn.
+        CHECK((written(o) == std::vector<ServerMessage>{Send{2, "Message from emma", false, false, true}}));
         s.message(Text{2, "Peer"}, kStart + 6);
         o = s.message(doneOf(2), kStart + 7);
         CHECK(o.effects[0].what == What::Reply && o.effects[0].peer);
         CHECK(s.state().openTurn == 3 && !s.peerTurn());
+        CHECK((written(o) == std::vector<ServerMessage>{Send{3, "goal: keep going"}}));
         o = s.message(Text{3, "Goal"}, kStart + 8);
         o = s.message(TextEnd{3}, kStart + 9);
         CHECK(!o.effects[0].peer);
@@ -4765,6 +4799,7 @@ const Group kGroups[] = {
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},
     {"credits_held", testCreditsHeld},
+    {"credits_progressed_by_call", testCreditsProgressedByCall},
     {"credits_at_start", testCreditsAtStart},
     {"credits_reset_wake", testCreditsResetAutoWake},
     {"unreachable", testUnreachable},

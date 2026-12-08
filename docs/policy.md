@@ -1294,6 +1294,10 @@ take the work (the session is pinned, or Auto finds no other signed-in subscript
   be delivered again, a goal reminder is skipped, and a recovery waits; at the reset time
   they go on. A prompt the person queued is theirs and goes as before. With no reset time, a prompt or a wake is
   the check, as above (`Supervisor::creditsHeld`).
+- **Progress is the answer.** A turn that makes progress while out brings the credits back at once, mid-turn: text,
+  a tool line, a child agent, or a nexus tool it calls from the turn (a bus send or query, `nexus_own`, the house),
+  which a harness that writes no tool lines (Antigravity) makes too, so `who` never says "out of credits" of an AI at
+  work (`Supervisor::progressed`; OutOfCredits.tla `ProgressWith`).
 - **Back across every session on the account.** A turn answered with no error, or a usage lookup reading Available,
   brings the credits back across every session currently using that account: their bubbles and credit holds clear at
   once, the credits book drops the account, and the cursor is as ever (`Supervisor::creditsAvailable`,

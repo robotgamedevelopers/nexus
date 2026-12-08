@@ -51,6 +51,10 @@ struct Send {
     // The turn opens for the driver's own `wake` (docs/driver-protocol.md, "Waking the AI"): its prompt is the wake's.
     bool wake = false;
     bool goalCommand = false;  // the hub explicitly requested a native Codex goal
+    // The turn opens for another AI's message (peer talk, models/PeerTalk.tla Open): a driver may let such a turn end
+    // with no text (docs/driver-protocol.md, "Driver to server": a clean `done` with no `text`); a driver that does
+    // not know it skips it.
+    bool peer = false;
     bool operator==(const Send&) const = default;
 };
 
