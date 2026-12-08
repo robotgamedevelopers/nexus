@@ -2531,6 +2531,15 @@ class DeliveryQuery(unittest.TestCase):
         self.assertIn("punctuation included", refusal({"action": "status", "text": "x", "taking": "maybe"}))
         self.assertEqual(refusal({"action": "who", "name": "a b"}), STATUS_REFUSAL)
 
+    def test_name_names_the_session(self):
+        # docs/merge.md: the AI names the session it is in; the server keeps it lowercase.
+        from nexus_rpc.bus_tool import status_action, STATUS_TOOL
+        self.assertEqual(status_action({"action": "name", "text": "Inky Release"}), "name Inky Release")
+        for bad in ({"action": "name"}, {"action": "name", "text": " "}, {"action": "name", "text": "x" * 1025},
+                    {"action": "name", "text": "x", "name": "ada"}):
+            self.assertIsNone(status_action(bad), bad)
+        self.assertIn("Action name", STATUS_TOOL["description"])
+
     def test_notify_shows_and_sets_the_kinds_friends_push(self):
         from nexus_rpc.bus_tool import status_action, STATUS_TOOL
         self.assertEqual(status_action({"action": "notify"}), "notify")
