@@ -2,6 +2,7 @@ import asyncio
 import base64
 import contextlib
 import errno
+import io
 import json
 import os
 import signal
@@ -3521,6 +3522,80 @@ class SessionMeterDriverTests(unittest.TestCase):
                 up_a.release()
             self.assertEqual(ctx.exception.code, "usage-limit")
             self.assertEqual([e for e in emitted if e["kind"] == "text"], [])
+
+
+class StopCrossingTheEnd(unittest.IsolatedAsyncioTestCase):
+    """A stop that crosses a turn's end is ignored (docs/driver-protocol.md rule 7): once the turn's outcome is decided
+    its wrap-up (the failure handler, then the finally's reap and resources) runs whole, and the driver keeps going.
+    No harness is started: the turn fails at once (no sign-in), and each window is held open by an event."""
+
+    async def run_window(self, window, interrupt):
+        entered, gate, closed = asyncio.Event(), asyncio.Event(), []
+
+        async def held():
+            entered.set()
+            await gate.wait()
+
+        async def refusal_cut(harness, exc, rpc, home):
+            if window == "failure":
+                await held()
+            return None
+
+        class Stack(contextlib.AsyncExitStack):
+            async def aclose(self):
+                if window == "finally":
+                    await held()
+                await super().aclose()
+                closed.append(True)
+
+        reader = asyncio.StreamReader()
+        with tempfile.TemporaryDirectory() as home:
+            args = SimpleNamespace(harness="grok", account="test", account_home=Path(home), cwd=home, resume=None,
+                                   limit=None, project_root=None, keep_out=[], instructions="")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), patch.object(driver, "enrolled", lambda *a: None), \
+                    patch.object(driver, "home_for", lambda *a: Path(home)), \
+                    patch.object(driver.reach, "refusal_cut", refusal_cut), \
+                    patch.object(driver, "AsyncExitStack", Stack):
+                serving = asyncio.ensure_future(driver.serve(args, reader))
+                reader.feed_data(b'{"kind":"send","turn":1,"prompt":"hi"}\n')
+                for _ in range(200):
+                    if entered.is_set():
+                        break
+                    await asyncio.sleep(0)
+                self.assertTrue(entered.is_set(), f"the turn never reached its {window} window")
+                if interrupt == "stop":
+                    reader.feed_data(b'{"kind":"stop","turn":1}\n')
+                else:
+                    reader.feed_eof()
+                for _ in range(20):
+                    await asyncio.sleep(0)
+                gate.set()
+                for _ in range(20):
+                    await asyncio.sleep(0)
+                if interrupt == "stop":
+                    reader.feed_eof()
+                code = await serving
+        return code, closed, [json.loads(line) for line in out.getvalue().splitlines()]
+
+    async def test_a_stop_in_the_failure_handler_is_ignored(self):
+        code, closed, lines = await self.run_window("failure", "stop")
+        self.assertEqual(code, 1)   # the turn's no-credential ends the driver, as it does with no stop: no traceback
+        self.assertEqual(closed, [True])
+        kinds = [(line["kind"], line.get("code") or line.get("outcome")) for line in lines
+                 if line["kind"] in ("error", "done")]
+        self.assertEqual(kinds, [("error", "no-credential"), ("done", "error")])
+
+    async def test_a_stop_in_the_wrap_up_is_ignored(self):
+        code, closed, lines = await self.run_window("finally", "stop")
+        self.assertEqual(code, 1)
+        self.assertEqual(closed, [True])
+        self.assertEqual([line.get("outcome") for line in lines if line["kind"] == "done"], ["error"])
+
+    async def test_the_driver_ending_in_the_wrap_up_lets_it_finish(self):
+        code, closed, _ = await self.run_window("finally", "eof")
+        self.assertEqual(code, 0)
+        self.assertEqual(closed, [True])
 
 
 if __name__ == "__main__":

@@ -463,6 +463,9 @@ class Turn:
         self.number = number
         self.writing = False
         self.abandoned = False
+        # The turn's outcome is decided and it is wrapping up (Turn.run's failure handler and finally): a stop that
+        # comes now crossed its end and is ignored (docs/driver-protocol.md rule 7), never a cancel of the wrap-up.
+        self.ending = False
         self.mail = {}
         self.children = 0       # the agents the harness reports running and the background programs
         self.reported = 0       # the count last written (child-agents): children less the stalled sub-agents
@@ -543,7 +546,7 @@ class Turn:
         self.goal_steers.clear()
         self.model = self.args.model or self.model
         self.effort = self.args.effort
-        self.writing = self.abandoned = self.settled = False
+        self.writing = self.abandoned = self.settled = self.ending = False
         self.usage, self.session_cost = {}, None
         self._meter_sent = None
         self.current_meter().begin_turn()
@@ -1516,6 +1519,7 @@ class Turn:
         except asyncio.CancelledError:
             outcome = "stopped"
         except Failure as exc:
+            self.ending = True
             self.end()
             code = exc.code
             cause = str(exc)
@@ -1553,6 +1557,7 @@ class Turn:
                 turn=self.number,
             )
         finally:
+            self.ending = True
             self.clear_parent_tools(push=False)
             self.clear_step_settle()
             self._acp_live = False
@@ -1805,7 +1810,8 @@ async def serve(args, reader=None):
                 if turn_number(msg) == last and active:
                     # A stopping turn takes no ask, and its open one is cancelled (RpcAskSecret.tla Close).
                     args.asker.closed()
-                    active.cancel()
+                    if not getattr(turn, "ending", False):
+                        active.cancel()
                 elif turn_number(msg) == last and turn and turn.host:
                     # The person's stop with no turn open: the sub-agents that outlived the last turn end.
                     if watch:
@@ -1923,7 +1929,8 @@ async def serve(args, reader=None):
         line.cancel()
         if active and not active.done():
             turn.abandoned = True
-            active.cancel()
+            if not getattr(turn, "ending", False):
+                active.cancel()     # one wrapping up is let finish: its harness is reaped and its resources closed
             await asyncio.gather(active, return_exceptions=True)
         if watch:
             watch.cancel()
