@@ -73,4 +73,4 @@ model (`models/PeerTalkTrace.tla`); a walk with the `keeps` bug planted is rejec
 
 Use `nexus_bus_status` with `action: "show sessions"` to list open tabs across Nexus. Each row gives the owning AI, the session ID, the current display name and its bus address. Pass `name` to list one AI's tabs. When a page gives an `after` value, pass it as a string to read the next page.
 
-Send to `nexus-<ai>-<session-id>` with `nexus_bus_send`. The ID survives a rename. Send to `nexus-<ai>-*` to reach that AI's open tabs. A reply with the received message ID goes back to the sending tab. An ordinary AI name still goes to its continuing conversation.
+Send to `nexus-<ai>-<session-id>` with `nexus_bus_send`. The ID survives a rename. Send to `nexus-<ai>-*` to reach that AI's open tabs. A send never comes back to the tab that sent it: to the AI's own tabs it reaches the others, and an address naming the sending tab itself is refused; the sender has its receipt alone. A reply with the received message ID goes back to the sending tab. An ordinary AI name still goes to its continuing conversation.
