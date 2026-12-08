@@ -53,6 +53,10 @@
 
 #include "server/drain.h"
 
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -199,6 +203,16 @@ std::size_t testsPassed(const std::string& ctestOutput, std::string* why);
 // never more than are online. A container, a CI runner's cpuset or `taskset` gives fewer than are online, and a run
 // as wide as the machine there times out the window's unit tests (the cold run of 2026-12-04: -j 64 on 12 cores).
 unsigned testJobs(long online, long allowed);
+
+// The calls that finish a file setup writes, a seam the unit test fails (setup_unit_write).
+struct FinishCalls {
+    int (*fchmod)(int fd, mode_t mode) = ::fchmod;
+    int (*fsync)(int fd) = ::fsync;
+};
+// Writes `text` to `path` through a file beside it (`path`.setup-tmp) renamed over it, with `mode`. False with why;
+// then the file beside it is closed and gone.
+bool writeFile(const std::string& path, const std::string& text, mode_t mode, std::string* why,
+               const FinishCalls& calls = {});
 
 // The build tree and the checkout of a build tree's program (`self`): false with why when it is not one.
 bool buildTreeOf(const std::string& self, bool macos, std::string* build, std::string* source, std::string* why);
