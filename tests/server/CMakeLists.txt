@@ -1905,8 +1905,9 @@ endif()
 #               walk loses Alt-` and Alt-~ only, Nexus gets Alt-`, the printed undo puts it all back, a second run
 #               changes nothing; the installing AI admin by default (primary-admin), sandboxed with --sandboxed, an AI
 #               added later sandboxed, and ais.json never written by the choice (setup_unit_admin); the confirm
-#               (setup_unit_confirm) never takes a server still draining at its deadline as serving. No time, processes
-#               or sockets, and no file outside the working directory.
+#               (setup_unit_confirm) never takes a server still draining at its deadline as serving; a file setup
+#               cannot finish (fchmod or fsync failing, faked) closed and its .setup-tmp removed (setup_unit_write). No
+#               time, processes or sockets, and no file outside the working directory.
 #   functional  setup_functional_first: in a directory of its own with HOME inside it, a build tree made around a copy of
 #               the real program, with ctest, npm, uv and `claude --version` faked and the login item's registration
 #               faked (the fake starts the supervisor, as the service manager would): tested, placed, configured
@@ -1931,7 +1932,7 @@ endif()
 add_executable(setup_test setup_test.cpp)
 target_link_libraries(setup_test PRIVATE nexus_setup nexus_supervisor)
 target_compile_options(setup_test PRIVATE ${warnings})
-foreach(group record drivers claude ctest tree usage name wsl1 desktop kde fetch admin confirm)
+foreach(group record drivers claude ctest tree usage name wsl1 desktop kde fetch admin confirm write)
     add_test(NAME setup_unit_${group} COMMAND setup_test ${group})
     set_tests_properties(setup_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
 endforeach()

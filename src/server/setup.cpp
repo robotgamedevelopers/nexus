@@ -70,8 +70,10 @@ bool readFile(const std::string& path, std::string* out) {
     return true;
 }
 
-// Writes `text` to `path` through a file beside it renamed over it, with `mode`. False with why.
-bool writeFile(const std::string& path, const std::string& text, mode_t mode, std::string* why) {
+} // namespace
+
+bool writeFile(const std::string& path, const std::string& text, mode_t mode, std::string* why,
+               const FinishCalls& calls) {
     std::error_code ec;
     fs::create_directories(fs::path(path).parent_path(), ec);
     if (ec) {
@@ -91,20 +93,31 @@ bool writeFile(const std::string& path, const std::string& text, mode_t mode, st
         if (n <= 0) {
             *why = "cannot write " + tmp + ": " + std::strerror(errno);
             ::close(fd);
+            ::unlink(tmp.c_str());
             return false;
         }
         done += static_cast<std::size_t>(n);
     }
-    if (::fchmod(fd, mode) != 0 || ::fsync(fd) != 0 || ::close(fd) != 0) {
+    if (calls.fchmod(fd, mode) != 0 || calls.fsync(fd) != 0) {
         *why = "cannot finish " + tmp + ": " + std::strerror(errno);
+        ::close(fd);
+        ::unlink(tmp.c_str());
+        return false;
+    }
+    if (::close(fd) != 0) {
+        *why = "cannot finish " + tmp + ": " + std::strerror(errno);
+        ::unlink(tmp.c_str());
         return false;
     }
     if (::rename(tmp.c_str(), path.c_str()) != 0) {
         *why = "cannot rename " + tmp + " to " + path + ": " + std::strerror(errno);
+        ::unlink(tmp.c_str());
         return false;
     }
     return true;
 }
+
+namespace {
 
 bool exists(const std::string& path) {
     struct stat st{};

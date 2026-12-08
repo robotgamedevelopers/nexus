@@ -5,7 +5,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cerrno>
+#include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -718,6 +721,47 @@ void confirm() {
     CHECK(!last.serving);
 }
 
+// writeFile: a file it cannot finish (fchmod or fsync fails, faked here) is closed and the file beside it removed,
+// as one it cannot write is; the file it was to replace stays as it was.
+int gFinishFd = -1;
+void writeFails() {
+    namespace fs = std::filesystem;
+    const std::string dir = fs::absolute("setup-write").string();
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string path = dir + "/config";
+    std::string why;
+    CHECK(writeFile(path, "first\n", 0600, &why));
+    for (const bool failFchmod : {true, false}) {
+        FinishCalls calls;
+        if (failFchmod) {
+            calls.fchmod = [](int fd, mode_t) {
+                gFinishFd = fd;
+                errno = EPERM;
+                return -1;
+            };
+        } else {
+            calls.fsync = [](int fd) {
+                gFinishFd = fd;
+                errno = EIO;
+                return -1;
+            };
+        }
+        gFinishFd = -1;
+        why.clear();
+        CHECK(!writeFile(path, "second\n", 0600, &why, calls));
+        CHECK(has(why, "cannot finish " + path + ".setup-tmp"));
+        CHECK(gFinishFd >= 0);
+        CHECK(::fcntl(gFinishFd, F_GETFD) == -1 && errno == EBADF);   // closed, not leaked
+        CHECK(!fs::exists(path + ".setup-tmp"));
+        std::string text;
+        std::ifstream in(path);
+        std::getline(in, text);
+        CHECK(text == "first");
+    }
+    fs::remove_all(dir);
+}
+
 int main(int argc, char** argv) {
     const std::string group = argc > 1 ? argv[1] : "";
     if (group == "record") record();
@@ -733,8 +777,9 @@ int main(int argc, char** argv) {
     else if (group == "fetch") fetch();
     else if (group == "admin") admin();
     else if (group == "confirm") confirm();
+    else if (group == "write") writeFails();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin|confirm|write\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
