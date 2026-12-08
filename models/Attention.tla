@@ -25,8 +25,8 @@
 (* run (`wrun`, the run it last stepped in) it first forgets the seqs seen  *)
 (* (serverRun). `owed` (a ghost) holds the sessions marked since the window *)
 (* last stepped in this run: each must be posted on its next step. Notify  *)
-(* FALSE holds the window's notifier still (Attention.cfg, which checks     *)
-(* ReadClears at its size); AttentionNotify.cfg checks it.                  *)
+(* FALSE holds the seqs, the runs and the notifiers still (Attention.cfg,  *)
+(* which checks ReadClears at its size); AttentionNotify.cfg checks them.   *)
 (*                                                                          *)
 (* Fault names a reversed witness, a broken variant TLC must reject:        *)
 (*   "local"      a window clears its own badge when it views a session,    *)
@@ -93,7 +93,7 @@ Deliver(w) ==
     /\ LET v == Head(inbox[w]) IN
        /\ viewer' = [viewer EXCEPT ![w] = v]
        /\ mark' = IF v # 0 THEN [mark EXCEPT ![v] = "none"] ELSE mark
-       /\ mseq' = IF v # 0 THEN [mseq EXCEPT ![v] = 0] ELSE mseq
+       /\ mseq' = IF v # 0 /\ Notify THEN [mseq EXCEPT ![v] = 0] ELSE mseq
        \* Read: nothing is owed for it any more.
        /\ owed' = [x \in Windows |-> owed[x] \ {v}]
     /\ inbox' = [inbox EXCEPT ![w] = Tail(@)]
@@ -107,8 +107,8 @@ Event(s) ==
     /\ IF Viewed(s) /\ Fault # "postviewed"
        THEN UNCHANGED <<mark, seq, mseq, owed>>
        ELSE /\ mark' = [mark EXCEPT ![s] = "needs"]
-            /\ seq' = seq + 1
-            /\ mseq' = [mseq EXCEPT ![s] = seq + 1]
+            /\ seq' = IF Notify THEN seq + 1 ELSE seq
+            /\ mseq' = IF Notify THEN [mseq EXCEPT ![s] = seq + 1] ELSE mseq
             \* Owed to each window that has stepped in this run (one that has not: its first step posts nothing).
             /\ owed' = [w \in Windows |-> IF Notify /\ wrun[w] = run THEN owed[w] \cup {s} ELSE owed[w]]
     /\ UNCHANGED <<viewer, want, asked, inbox, shown, linked, drops>>
@@ -159,7 +159,7 @@ Restart ==
     /\ linked' = [w \in Windows |-> FALSE]
     /\ seq' = 0
     /\ mseq' = [s \in Sessions |-> 0]
-    /\ run' = run + 1
+    /\ run' = IF Notify THEN run + 1 ELSE run
     /\ owed' = [w \in Windows |-> {}]
     /\ UNCHANGED <<want, asked, inbox, shown, events>>
     /\ UNCHANGED <<wrun, seen>>
