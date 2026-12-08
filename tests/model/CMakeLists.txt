@@ -1452,6 +1452,7 @@ endforeach()
 # an event that marks a viewed session, no report on a new link, seqs kept across a server run), the code's walks on
 # several seeds checked against it, and the walks of the broken code rejected.
 tlc_test(tlc_attention_spec Attention Attention.cfg pass WORKERS 4 NIGHTLY)
+tlc_test(tlc_attention_notify Attention AttentionNotify.cfg pass WORKERS 4 NIGHTLY)
 tlc_test(tlc_attention_local Attention witnesses/WAttentionLocal.cfg liveness)
 tlc_test(tlc_attention_postviewed Attention witnesses/WAttentionPostViewed.cfg invariant PROPERTY ViewedNeverMarked)
 tlc_test(tlc_attention_nomend Attention witnesses/WAttentionNoMend.cfg invariant PROPERTY Agreed)

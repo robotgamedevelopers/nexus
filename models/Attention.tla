@@ -24,7 +24,9 @@
 (* above the one it has `seen` for that session, and on a state of a new    *)
 (* run (`wrun`, the run it last stepped in) it first forgets the seqs seen  *)
 (* (serverRun). `owed` (a ghost) holds the sessions marked since the window *)
-(* last stepped in this run: each must be posted on its next step.          *)
+(* last stepped in this run: each must be posted on its next step. Notify  *)
+(* FALSE holds the window's notifier still (Attention.cfg, which checks     *)
+(* ReadClears at its size); AttentionNotify.cfg checks it.                  *)
 (*                                                                          *)
 (* Fault names a reversed witness, a broken variant TLC must reject:        *)
 (*   "local"      a window clears its own badge when it views a session,    *)
@@ -35,7 +37,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Windows, Sessions, MaxEvents, MaxDrops, MaxMsgs, Fault
+CONSTANTS Windows, Sessions, MaxEvents, MaxDrops, MaxMsgs, Fault, Notify
 
 Levels == {"none", "needs"}
 View == Sessions \cup {0}
@@ -108,7 +110,7 @@ Event(s) ==
             /\ seq' = seq + 1
             /\ mseq' = [mseq EXCEPT ![s] = seq + 1]
             \* Owed to each window that has stepped in this run (one that has not: its first step posts nothing).
-            /\ owed' = [w \in Windows |-> IF wrun[w] = run THEN owed[w] \cup {s} ELSE owed[w]]
+            /\ owed' = [w \in Windows |-> IF Notify /\ wrun[w] = run THEN owed[w] \cup {s} ELSE owed[w]]
     /\ UNCHANGED <<viewer, want, asked, inbox, shown, linked, drops>>
     /\ UNCHANGED <<run, wrun, seen>>
 
@@ -117,11 +119,13 @@ Sync(w) ==
     /\ linked[w]
     /\ shown' = [shown EXCEPT ![w] = mark]
     \* The notifier's step: a new run forgets the seqs seen (unless "keepseen"), then each mark's seq is seen.
-    /\ LET was == IF wrun[w] # run /\ Fault # "keepseen" THEN [s \in Sessions |-> 0] ELSE seen[w] IN
-       seen' = [seen EXCEPT ![w] = [s \in Sessions |->
-                    IF mark[s] = "needs" /\ mseq[s] > was[s] THEN mseq[s] ELSE was[s]]]
-    /\ wrun' = [wrun EXCEPT ![w] = run]
-    /\ owed' = [owed EXCEPT ![w] = {}]
+    /\ IF Notify
+       THEN /\ LET was == IF wrun[w] # run /\ Fault # "keepseen" THEN [s \in Sessions |-> 0] ELSE seen[w] IN
+                 seen' = [seen EXCEPT ![w] = [s \in Sessions |->
+                              IF mark[s] = "needs" /\ mseq[s] > was[s] THEN mseq[s] ELSE was[s]]]
+            /\ wrun' = [wrun EXCEPT ![w] = run]
+            /\ owed' = [owed EXCEPT ![w] = {}]
+       ELSE UNCHANGED <<seen, wrun, owed>>
     /\ UNCHANGED <<mark, viewer, want, asked, inbox, linked, events, drops>>
     /\ UNCHANGED <<seq, mseq, run>>
 
