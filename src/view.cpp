@@ -6195,7 +6195,7 @@ struct Builder {
         if (plan.text)
             model.set_draft(active, std::move(*plan.text));
         if ((plan.delivery == policy::Delivery::Hold || plan.delivery == policy::Delivery::Release) &&
-            !tab.draft.empty() && !tab.held.empty() && tab.held.size() + 1 + tab.draft.size() > kPromptBytes) {
+            !tab.draft.empty() && !tab.held.empty() && tab.held.size() + kHeldJoin.size() + tab.draft.size() > kPromptBytes) {
             view.problem = look.words.combined_message_limit;
             return;
         }

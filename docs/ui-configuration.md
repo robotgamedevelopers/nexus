@@ -135,7 +135,7 @@ In the shipped profile, ordinary text typed on an AI tab can be held on the clie
 
 | In the composer | Press | Result |
 |---|---|---|
-| Ordinary text | Enter | Hold the text locally. You can add another line before sending. |
+| Ordinary text | Enter | Hold the text locally. You can add another message before sending: each held message is a paragraph of its own, a blank line between them, in the bubble and in what is sent. |
 | Empty, with text held locally | Enter | Release the held message. |
 | A draft, with no held, sending or unread messages | Command-Enter | Send the draft normally. |
 | Text held locally, with or without a new draft | Command-Enter | Release the combined message. If the AI is working, interrupt for it. |

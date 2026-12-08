@@ -71,6 +71,11 @@ enum class TabKind { Dashboard, AI, Terminal, Extension };
 // The built-in order used by older window descriptions without tab groups.
 int zone(TabKind kind);
 
+// Between two held messages, in the held bubble and in the one prompt their release sends: a blank line, so each is a
+// paragraph of its own (Glenn, 2026-12-07: "I would prefer it if they had a paragraph spacing between them."). A
+// message's own line breaks are kept as typed.
+inline constexpr std::string_view kHeldJoin = "\n\n";
+
 struct TabGroup {
     std::string id;
     std::vector<std::string> types{};
@@ -93,7 +98,7 @@ struct Tab {
     std::string group{};
     std::string declaredGroup{};  // the plugin default when an older fork provides no tab_groups
     std::uint64_t transcriptGeneration = 0;
-    std::string held{};  // one multiline message staged locally until release
+    std::string held{};  // the messages staged locally until release, as one text joined by kHeldJoin
     // The primary conversation's harness and the name its AI goes by (setup --name, the drivers file's primary-name),
     // as the server says them (sync::SessionInfo); empty for every other tab.
     std::string harness{};
@@ -136,8 +141,11 @@ public:
                                 // transcript, clear that draft, true; else false, no change. Never touches a queue.
     bool queue(std::size_t i);  // an AI's tab whose draft is not all-whitespace: append the draft to that tab's queue,
                                 // clear that draft, true; else false, no change. Never touches a transcript.
+    // An AI's tab whose draft is not all-whitespace: the draft goes after what is held, kHeldJoin between, and the
+    // draft clears, true; else false, no change.
     bool hold_draft(std::size_t i);
     void clear_composer(std::size_t i);
+    // Puts text back before what the tab holds, kHeldJoin between (a send that came back, a session's bubble kept).
     void restore_held(std::size_t i, std::string text);
     void pop_held(std::size_t i);
     bool take_queued(std::size_t i);  // an AI's tab whose queue is not empty: its oldest queued prompt leaves the

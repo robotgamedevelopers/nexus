@@ -2356,7 +2356,7 @@ int queueShot(const char* path, bool before) {
 // them.").
 int heldParagraphsShot(const char* path) {
     Harness h;
-    h.extent = h.view.extent = {1000, 520};
+    h.extent = h.view.extent = {1000, 720};
     h.model.append(0, {EntryKind::Person, "Sent: the AI has this one."});
     h.model.append(0, {EntryKind::AI, "Working on it."});
     h.model.set_draft(0, "The first held message.\nIts own second line stays close.");
@@ -14636,11 +14636,11 @@ int main(int argc, char** argv) {
         h.type("second held");
         h.enter();
         h.frame();
-        CHECK(h.active().held == "first held\nsecond held" && link.sent.empty());
+        CHECK(h.active().held == "first held\n\nsecond held" && link.sent.empty());
         h.type("current last");
         h.key(PrAppKey_Enter, PrAppKeyCode_Enter, style::kCommand);
         h.frame();
-        CHECK(link.sent.size() == 1 && link.sent[0].text == "first held\nsecond held\ncurrent last");
+        CHECK(link.sent.size() == 1 && link.sent[0].text == "first held\n\nsecond held\n\ncurrent last");
         h.type("another held");
         h.enter();
         h.enter();

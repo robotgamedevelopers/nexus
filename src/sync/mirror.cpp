@@ -169,7 +169,7 @@ void Mirror::restoreHeld(Model& model, SessionId id, std::size_t tabId, std::str
     }
     if (id == 0) return;
     auto& held = helds_[id];
-    held = held.empty() ? std::move(text) : text + "\n" + held;
+    held = held.empty() ? std::move(text) : text + std::string(kHeldJoin) + held;
 }
 
 void Mirror::leaveNewPage(Model& model, std::size_t i, SessionId to) {

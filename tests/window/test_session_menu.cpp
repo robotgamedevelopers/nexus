@@ -819,12 +819,12 @@ void newSessionIsInstant() {
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
         for (const char c : std::string("more")) w.type(c);
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
-        CHECK(w.ai().held == "hello\nmore" && w.link.sent.size() == sent + 1 && w.view.problem.empty());
+        CHECK(w.ai().held == "hello\n\nmore" && w.link.sent.size() == sent + 1 && w.view.problem.empty());
         // The empty Enter sends the bubble: shown sending, held until the session exists, never to the old one.
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
         CHECK(w.ai().held.empty() && w.ai().draft.empty() && w.link.sent.size() == sent + 1 && w.view.problem.empty());
         CHECK(std::any_of(w.view.outgoing.begin(), w.view.outgoing.end(),
-                          [](const auto& b) { return b.text == "hello\nmore" && b.action == 0; }));
+                          [](const auto& b) { return b.text == "hello\n\nmore" && b.action == 0; }));
         for (const char c : std::string("after")) w.type(c);
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);   // queued again, before the session comes
         w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
@@ -848,7 +848,7 @@ void newSessionIsInstant() {
         CHECK(prompts.size() == 3);
         if (prompts.size() == 3)
             CHECK(prompts[0].opening && prompts[0].text == w.look.words.session_new_prompt &&
-                  prompts[1].session == 3 && prompts[1].text == "hello\nmore" && prompts[2].session == 3 &&
+                  prompts[1].session == 3 && prompts[1].text == "hello\n\nmore" && prompts[2].session == 3 &&
                   prompts[2].text == "after");
         CHECK(std::none_of(w.view.outgoing.begin(), w.view.outgoing.end(), [](const auto& b) { return b.action == 0; }));
         const auto generation = w.ai().transcriptGeneration;
@@ -1220,13 +1220,13 @@ void eachSessionKeepsItsOwnQueue() {
     show(1);
     enter("a1");
     enter("a2");
-    CHECK(w.ai().held == "a1\na2");
+    CHECK(w.ai().held == "a1\n\na2");
     show(2);
     CHECK(w.ai().held.empty());
     enter("b1");
     CHECK(w.ai().held == "b1");
     show(1);
-    CHECK(w.ai().held == "a1\na2");
+    CHECK(w.ai().held == "a1\n\na2");
     show(2);
     CHECK(w.ai().held == "b1");
     // The prompts the window sent, in order, with their sessions (a switch sends its own actions besides).
@@ -1248,9 +1248,9 @@ void eachSessionKeepsItsOwnQueue() {
     };
     CHECK(shownHere() == 1);
     show(1);
-    CHECK(shownHere() == 0 && w.ai().held == "a1\na2");  // B's sending bubble is B's
+    CHECK(shownHere() == 0 && w.ai().held == "a1\n\na2");  // B's sending bubble is B's
     w.key(PrAppKey_Enter, PrAppKeyCode_Enter);           // A's goes to A
-    CHECK(prompts().size() == sent + 2 && prompts().back() == std::make_pair(sync::SessionId(1), std::string("a1\na2")));
+    CHECK(prompts().size() == sent + 2 && prompts().back() == std::make_pair(sync::SessionId(1), std::string("a1\n\na2")));
     CHECK(w.ai().held.empty() && shownHere() == 1);
 }
 

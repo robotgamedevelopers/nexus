@@ -1239,7 +1239,7 @@ void cutActionsAreShown() {
     w.link.state = s;
     w.link.changed = true;
     w.host.pollLink();
-    CHECK(w.model.tab(i).held == "again\nhello across");
+    CHECK(w.model.tab(i).held == "again\n\nhello across");
     CHECK(w.view.problem.find("acknowledged 1 action from") != std::string::npos);
     CHECK(w.view.problem.find("The message is back in its tab") != std::string::npos);
 }
