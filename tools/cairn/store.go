@@ -318,7 +318,30 @@ func (h *rootStore) openFile(rel string, flag int, perm os.FileMode) (*os.File, 
 		}
 		flag |= syscall.O_NOFOLLOW
 	}
+	if flag&os.O_CREATE != 0 && flag&os.O_EXCL == 0 {
+		return h.openOrCreate(c, flag, perm)
+	}
 	return h.root.OpenFile(c, flag, perm)
+}
+
+// openOrCreate is open(O_CREATE) without its macOS race. There, openat(2) on a directory descriptor with O_CREATE but
+// not O_EXCL can fail with ENOENT when several callers create the same name at once (the file is made, yet the loser
+// is told it is missing); a plain Go program reproduces it through os.Root, and O_EXCL never shows it. So: open what
+// is there, else create with O_EXCL, and when another caller created it first (EEXIST) open theirs. Each pass either
+// opens the file or means another caller just created it, so the loop ends; the bound only guards a name that
+// is created and removed again in a loop by someone else.
+func (h *rootStore) openOrCreate(c string, flag int, perm os.FileMode) (*os.File, error) {
+	var err error
+	for i := 0; i < 64; i++ {
+		var f *os.File
+		if f, err = h.root.OpenFile(c, flag&^os.O_CREATE, perm); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			return f, err
+		}
+		if f, err = h.root.OpenFile(c, flag|os.O_EXCL, perm); err == nil || !errors.Is(err, fs.ErrExist) {
+			return f, err
+		}
+	}
+	return nil, err
 }
 
 func (h *rootStore) readFile(rel string) ([]byte, error) {

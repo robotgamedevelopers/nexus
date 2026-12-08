@@ -45,13 +45,23 @@ func lockStoreRoot(h *rootStore, own bool) (*os.File, error) {
 		f, err = h.openFile(".nexus.lock", os.O_CREATE|os.O_RDWR, 0600)
 	}
 	if err != nil {
-		return nil, errors.New("cannot open session lock")
+		return nil, errors.New("cannot open session lock" + osCause(err))
 	}
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		f.Close()
-		return nil, errors.New("cannot lock session store")
+		return nil, errors.New("cannot lock session store" + osCause(err))
 	}
 	return f, nil
+}
+
+// osCause names the operating system's reason for a failure (": no such file or directory"), taken from the errno
+// alone so that no path, which could lie outside the store, reaches the caller; "" when err carries no errno.
+func osCause(err error) string {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return ": " + errno.Error()
+	}
+	return ""
 }
 
 // importNotes copies every note of the previous store's session into this session of the AI's own store, each under

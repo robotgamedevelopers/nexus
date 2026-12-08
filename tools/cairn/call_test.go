@@ -147,3 +147,44 @@ func TestNoteRefusalsNameWhatTheToolTakes(t *testing.T) {
 	require.ErrorContains(t, err, `"args"`)
 	require.ErrorContains(t, err, "nexus_cairn takes action, entry, text")
 }
+
+// Concurrent creators of one name all get the file, and none is told it is missing: on macOS openat(O_CREATE) on a
+// directory descriptor alone fails some of them with ENOENT (openOrCreate in store.go). Many fresh directories make the
+// race likely in one run; a planted plain root.OpenFile is red here on that platform.
+func TestOpenFileCreateRace(t *testing.T) {
+	for round := 0; round < 100; round++ {
+		h, err := openRootStore(t.TempDir(), false, false)
+		require.NoError(t, err)
+		var wg sync.WaitGroup
+		errs := make(chan error, 12)
+		for i := 0; i < 12; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				f, err := h.openFile(".nexus.lock", os.O_CREATE|os.O_RDWR, 0600)
+				if err == nil {
+					err = f.Close()
+				}
+				errs <- err
+			}()
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			require.NoError(t, err)
+		}
+		h.close()
+	}
+}
+
+// The reason for a refused lock reaches the caller as the operating system's words, without any path.
+func TestLockRefusalNamesCause(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, ".nexus.lock"), 0700))
+	h, err := openRootStore(dir, false, false)
+	require.NoError(t, err)
+	defer h.close()
+	_, err = lockStoreRoot(h, false)
+	require.EqualError(t, err, "cannot open session lock: is a directory")
+	require.NotContains(t, err.Error(), dir)
+}
