@@ -1,9 +1,11 @@
-// The shipped client prompt policy (policy/rules/client/window.star, run with no applied bundle) answers /close with a
-// confirm, never a close: the draft becomes /close confirm and a notice says what closing does. Enter on /close confirm
-// is the client-only `close_session` operation; Command+Enter there, text after /close, and text that merely starts
-// with it close nothing and send nothing. /help leaves /close off. Pure logic: no files, no clock, no network. The window
-// sends the close to the server, which decides (tests/sync/sync_test.cpp close_actions_rules,
-// tests/store/durable_test.cpp close).
+// The shipped client prompt policy (policy/rules/client/window.star, run with no applied bundle) answers /close with
+// the client-only `close` operation, at once and never a confirm (Glenn, 2026-12-08: "please add /close which means
+// close the current AI tab session. When done this way there is no confirm dialog."): no draft, no notice, nothing sent.
+// The window closes the session the tab shows, or on the AI's last does what /clear does (src/view.cpp
+// closeShownSession; tests/window/test_session_menu.cpp slashCloseClosesAtOnce). Enter on /close confirm is still the
+// client-only `close_session` operation; Command+Enter there, text after /close, and text that merely starts with it
+// close nothing and send nothing. /help leaves /close off. Pure logic: no files, no clock, no network. Plant: put back
+// the /close draft-and-notice answer in prompt_key (the first checks go red).
 #include "policy/application.h"
 #include "policy/host.h"
 
@@ -38,11 +40,8 @@ int main() {
     nexus::policy::Host host("client");
     for (const char* key : {"Enter", "Command+Enter"}) {
         for (const char* typed : {"/close", "  /close "}) {
-            const auto ask = plan(host, key, typed);
-            CHECK(ask.delivery == Delivery::None);
-            CHECK(ask.text && *ask.text == "/close confirm");
-            CHECK(ask.notices.size() == 1 && ask.notices[0].find("close this session") != std::string::npos &&
-                  ask.notices[0].find("keeps its transcript") != std::string::npos);
+            const auto close = plan(host, key, typed);
+            CHECK(close.delivery == Delivery::Close && !close.text && close.notices.empty());
         }
     }
     const auto confirmed = plan(host, "Enter", "/close confirm");
@@ -54,7 +53,7 @@ int main() {
     CHECK(plan(host, "Enter", "/closer").delivery != Delivery::CloseSession);
     CHECK(plan(host, "Enter", "please /close confirm").delivery != Delivery::CloseSession);
     // /help opens the help sheet, which leaves /close off (Glenn, 2026-12-02: "like closing session, quit window -- these
-    // are just ESC"); typed, it still asks, then closes.
+    // are just ESC"); typed, it closes.
     CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
     std::string why;
     const auto sheet = host.decide({}, "app.help", "{}", why);
@@ -63,6 +62,6 @@ int main() {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
     }
-    std::printf("close command: the shipped policy asks, then closes the session through the server\n");
+    std::printf("close command: the shipped policy closes at once, and /close confirm still closes through the server\n");
     return 0;
 }

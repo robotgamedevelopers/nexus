@@ -1071,7 +1071,9 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/secrets <name>`, `/secrets set <name>` | the vault; anything else: one line with the forms |
 | `/stop <anything>` | stops |
 | `/load <anything>` | one line: it takes nothing after it |
-| `/close <anything>` | one line: type `/close` alone, it asks first |
+| `/new <name>` | makes a new session, as Command-N does, and names it `<name>`, as `/name <name>` does |
+| `/terminal <anything>` | one line: it takes nothing after it |
+| `/close <anything>` | one line: it takes nothing after it |
 | `/restart <anything>`, `/quit <anything>` | one line: it takes nothing after it |
 | `/select`, `/select <email>` | Retired. Shows "Use /account <email>." in the window. |
 | `/switch <anything>` | removed (Glenn, 2026-12-02: "Standardize on /select <account>", "remove switch"): one line, "Use /account <email>.", never sent |
@@ -1096,7 +1098,9 @@ the person's next key, as every line under the transcript does. `/usage` and `/i
 | `/secrets` | window | no | opens the vault | opens the vault |
 | `/stop` | window | no | stops | stops |
 | `/load` | window | no | opens the Load modal, as Command-L does | opens the Load modal, as Command-L does |
-| `/close` | window | no | asks, then closes | asks, then closes |
+| `/new`, `/new <name>` | window | no | a new session, as Command-N | a new session, as Command-N |
+| `/terminal` | window | no | opens a terminal tab, as Command-T | opens a terminal tab, as Command-T |
+| `/close` | window | no | closes the session, or on the last clears it | closes the session, or on the last clears the window's own copy |
 | `/restart` | window | no | restarts the window | restarts the window |
 | `/quit` | window | no | quits the window | quits the window |
 
@@ -1173,13 +1177,21 @@ is a client-only operation that may come before a delivery. Each is one press of
 key's repeats are dropped ("it should correspond to a press, not a hold of enter"). Command-Escape stays a full stop.
 Idle, the empty Enter releases held messages as before, and otherwise does nothing.
 
-`/close` closes the session an AI tab shows, after a confirm. The stock prompt handler answers `/close` with a
-`draft` of `/close confirm` and a notice that says what closing does; Enter on `/close confirm` returns the
-client-only operation `close_session`, and the window sends the server a `Close` action naming the session, then an
-ensure for the tab's AI. The server decides: it closes an idle session (none while the AI works in it or prompts wait
-in it, nor the primary conversation), keeps its transcript, never reuses its id, and frees its place under the limit
-on sessions; the ensure then makes the AI's new session when it has no other. Client `config.json`'s `close_session`
-rewords `confirm` (the draft that confirms) and `ask` (the notice).
+`/close` closes the session an AI tab shows at once, with no confirm (Glenn, 2026-12-08: "When done this way there is
+no confirm dialog. When you are on the last session for that AI tab, /close becomes /clear OK?"). The stock prompt
+handler answers `/close` with the client-only operation `close`. With two live sessions of the AI or more, the window
+plays the close cue and sends the server a `Close` action naming the session, then an ensure for the tab's AI; on the
+AI's last live session it does what `/clear` typed does instead. The server decides: it closes an idle session (none
+while the AI works in it or prompts wait in it, nor the primary conversation), keeps its transcript, never reuses its
+id, and frees its place under the limit on sessions. Enter on `/close confirm` (client `config.json`'s
+`close_session` `confirm` rewords it) returns the client-only operation `close_session`, the same close with no
+last-session rule.
+
+`/new` and `/terminal` are Command-N and Command-T typed (Glenn, 2026-12-08). The stock prompt handler answers
+`/new` with the client-only operation `new_session`, its `text` the words after it when there are any (at most 1024
+bytes), and `/terminal` with `open_terminal`; each must be the only operation. The window makes the session through
+Command-N's own code and, given a name, enters `/name <name>` on the new session's page, which goes once the server
+makes it; it opens the terminal through Command-T's.
 
 `/quit` is a client command, listed by `/help` beside the others. The stock prompt handler returns
 the client-only operation `quit` for it on Enter or Command+Enter. The window clears the draft and

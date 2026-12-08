@@ -69,7 +69,7 @@ struct ModalSpec {
     bool operator==(const ModalSpec&) const = default;
 };
 // The actions a modal's yes may run: archive the session the tab shows (Command-W), sign the AI out (/logout).
-inline constexpr const char* kModalActions[] = {"archive_session", "logout"};
+inline constexpr const char* kModalActions[] = {"archive_session", "clear_session", "logout"};
 // The cues a modal's yes may play (accept_cue): the modals' accept cue, or the generic selection sound.
 inline constexpr const char* kModalAcceptCues[] = {"confirm", "select"};
 struct TabType {

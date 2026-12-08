@@ -6185,6 +6185,39 @@ struct Builder {
             }
             return;
         }
+        if (plan.delivery == policy::Delivery::NewSession) {
+            // /new [name]: Command-N's new session, through the one path (FrameHost newSession), then the name typed
+            // after it entered on the new page as /name <name> is, which goes once the server makes the session
+            // (sendAfterCreate). Refused (the reason is the line under the prompt), the command stays typed.
+            if (model.tab(active).kind != TabKind::AI || !view.newSession || !view.shownSession) return;
+            const std::string typed = model.tab(active).draft;
+            const auto before = view.shownSession();
+            model.set_draft(active, {});
+            view.newSession();
+            if (view.shownSession() == before) {
+                model.set_draft(active, typed);
+                return;
+            }
+            if (plan.text) runTyped(active, "/name " + *plan.text);
+            return;
+        }
+        if (plan.delivery == policy::Delivery::OpenTerminal) {
+            // /terminal: Command-T's terminal tab (openTerminal), the one path.
+            model.set_draft(active, {});
+            openTerminal();
+            return;
+        }
+        if (plan.delivery == policy::Delivery::Close) {
+            // /close: the session the tab shows closed at once, never asking; on the AI's last, /clear.
+            if (model.tab(active).kind != TabKind::AI) {
+                view.problem = look.words.close_needs_ai;
+                return;
+            }
+            model.set_draft(active, {});
+            view.problem.clear();
+            closeShownSession(0, nullptr);
+            return;
+        }
         if (plan.delivery == policy::Delivery::Quit) {
             model.set_draft(active, {});
             if (view.quit) view.quit();
@@ -7988,6 +8021,10 @@ struct Builder {
         // Meta for every other key. Inside the overlay nexus takes its keys (AGENTS.md).
         asking = view.secrets ? view.secrets->showing() : nullptr;
         updateApplication();
+        // The clear_session modal's yes (answerModal): /clear, as typed, on the tab it was asked on while it is in front.
+        if (const auto asked = std::exchange(view.clearAsked, std::nullopt);
+                asked && model.tab_count() && model.tab(model.active()).id == *asked)
+            runTyped(model.active(), "/clear");
         pickerInput = view.selectorVisible() || view.accountPicker.has_value() || !view.choiceKind.empty();
         captureShortcuts(keys);
         view.sessionMenu.followStep = false;    // a tab key's, for its binding in this round alone
@@ -8494,6 +8531,76 @@ struct Builder {
             model.close_tab(model.active());
     }
 
+    // Command-W on an AI's tab (`key`, the press) and /close typed (no key: never asking). Glenn, 2026-12-08: "please add
+    // /close which means close the current AI tab session. When done this way there is no confirm dialog. When you are on
+    // the last session for that AI tab, /close becomes /clear OK?", then of Command-W, "Same for if I do cmd-w" and "(but
+    // cmd-w always has the confirm, if the session is dirty)". The primary conversation is never archived.
+    //   - The new session's page, before the server made it (Command-N just pressed): closed in this frame, with no
+    //     question, however many sessions the AI has (FrameHost closeNewSession; Glenn, 2026-12-04: "user input cmd-w
+    //     must have instant feedback.").
+    //   - Two live sessions or more: Command-W archives the session (FrameHost archiveSession, with its close cue),
+    //     asking first ("Archive <session name>?") when it is dirty; /close closes it, the close /close always made (a
+    //     final close, FrameHost closeSession, for the server to decide), with the close cue and no question. So a dirty
+    //     session is still never archived unasked (models/SessionLife.tla DirtyNeverArchivedUnasked).
+    //   - The AI's last live session: what /clear typed does (runTyped), the draft kept; Command-W asks first ("Clear
+    //     <session name>?") when it is dirty. A window description that makes AI tabs closable keeps the close key's rule.
+    //   - No live session (the primary conversation's tab, or one not shown yet): Command-W does the close key's rule
+    //     (CloseTab), as before sessions; /close clears.
+    // Dirty is Command-W's one test, unchanged since 2026-12-04 ("When is the cmd-w on dirty not going to prompt?" / "on
+    // not dirty."): something typed, held or queued in the tab's prompt, or a session that holds more than notices
+    // (sessionLooksClean), or ui_flags archive_clean_session_without_asking off.
+    void closeShownSession(std::uint64_t lit, const Shortcut* key) {
+        if (!lit && view.closeNewSession && view.closeNewSession()) return;
+        const std::size_t live = view.sessionList ? view.sessionList().size() : 0;
+        const std::uint64_t id = lit ? lit : view.shownSession ? view.shownSession() : 0;
+        const Tab& tab = model.tab(model.active());
+        const bool dirty = !(view.windowApp.surface.flags.archive_clean_session_without_asking && tab.draft.empty() &&
+            tab.held.empty() && tab.queue.empty() && id && view.sessionLooksClean && view.sessionLooksClean(id));
+        if (live < 2 && key && (live == 0 || view.windowApp.closable.value_or(false))) {
+            Shortcut close = *key;
+            close.command = WindowCommand::CloseTab;
+            shortcut(close);
+            return;
+        }
+        if (live >= 2 && id == 0) {
+            view.problem = "This tab shows no session that can be archived.";
+            return;
+        }
+        if (live < 2 && (!key || !dirty)) {
+            runTyped(model.active(), "/clear");
+            return;
+        }
+        if (!key) {
+            if (!view.closeSession) return;
+            view.chirpClosed();     // the close cue, once, on the press and before the close (view.h)
+            view.closeSession();
+            return;
+        }
+        if (!dirty) {
+            if (view.archiveSession) view.archiveSession(id, true);    // its close cue: View::chirpClosed
+            return;
+        }
+        // "Archive <session name>?" or "Clear <session name>?": the name its row in the session menu shows, else the
+        // fresh-session word (Glenn, 2026-12-05: "nothing in it except \"Archive <session name>?\"").
+        std::string name;
+        if (view.sessionList)
+            for (const auto& row : view.sessionList()) if (row.id == id) name = row.label;
+        if (name.empty()) name = view.look->words.session_unnamed;
+        openModalCard(view, live < 2 ? "clear_session" : "archive_session", id, {{"session", name}});
+    }
+
+    // `text` entered on the tab's prompt as if typed, through promptKey, the one path: the draft the tab had is kept
+    // (nothing typed is lost). For /clear (closeShownSession) and the /name after /new.
+    void runTyped(std::size_t active, const std::string& text) {
+        const std::string draft = model.tab(active).draft;
+        // The window's flag for a draft that is a Nexus command was read from the draft this frame: the text is one.
+        const bool command = std::exchange(view.windowApp.surface.promptCommand, true);
+        model.set_draft(active, text);
+        promptKey(active, "Enter");
+        view.windowApp.surface.promptCommand = command;
+        if (active < model.tab_count()) model.set_draft(active, draft);
+    }
+
     void shortcut(const Shortcut& key) {
         switch (key.command) {
             case WindowCommand::OutputSelection:
@@ -8745,46 +8852,11 @@ struct Builder {
                     (void)commandSessionMenu(view, tree, key.argument);
                 break;
             case WindowCommand::ArchiveSession: {
-                // Command-W on an AI's tab whose AI has two live sessions or more: ask first, always (archiveDialog); the
-                // primary conversation is never archived. With its last live session (or none), Command-W does what it
-                // did on an AI's tab before sessions, unchanged: the close key's rule (CloseTab, below), and asks nothing.
-                // From the open session menu (session_menu_passes), the session lit there; otherwise the one shown.
+                // Command-W on an AI's tab: from the open session menu (session_menu_passes), the session lit there;
+                // otherwise the one shown. It asks only when the session is dirty (closeShownSession).
                 const std::uint64_t lit = std::exchange(view.sessionMenu.archiveRow, 0);
                 if (!model.tab_count() || model.tab(model.active()).kind != TabKind::AI) break;
-                // The new session's page, before the server made it (Command-N just pressed): closed in this frame,
-                // with no question, however many sessions the AI has (FrameHost closeNewSession; Glenn, 2026-12-04:
-                // "user input cmd-w must have instant feedback.").
-                if (!lit && view.closeNewSession && view.closeNewSession()) break;
-                const std::size_t live = view.sessionList ? view.sessionList().size() : 0;
-                if (live < 2) {
-                    Shortcut close = key;
-                    close.command = WindowCommand::CloseTab;
-                    shortcut(close);
-                    break;
-                }
-                const std::uint64_t id = lit ? lit : view.shownSession ? view.shownSession() : 0;
-                if (id == 0) {
-                    view.problem = "This tab shows no session that can be archived.";
-                    break;
-                }
-                // Ask only when dirty (Glenn, 2026-12-04: "When is the cmd-w on dirty not going to prompt?" / "on not
-                // dirty."; ui_flags archive_clean_session_without_asking): a session nothing went into, with nothing
-                // typed, queued or held in the tab's prompt, is archived at once by the yes path's action, with the close
-                // cue once and no accept cue. Anything in it, or a session the window cannot tell about, and it asks.
-                const Tab& tab = model.tab(model.active());
-                if (view.windowApp.surface.flags.archive_clean_session_without_asking && tab.draft.empty() &&
-                        tab.held.empty() && tab.queue.empty() && view.sessionLooksClean && view.sessionLooksClean(id) &&
-                        view.archiveSession) {
-                    view.archiveSession(id, true);  // its close cue: FrameHost's archiveSession, View::chirpClosed
-                    break;
-                }
-                // "Archive <session name>?": the name its row in the session menu shows, else the fresh-session word
-                // (Glenn, 2026-12-05: "nothing in it except \"Archive <session name>?\"").
-                std::string name;
-                if (view.sessionList)
-                    for (const auto& row : view.sessionList()) if (row.id == id) name = row.label;
-                if (name.empty()) name = view.look->words.session_unnamed;
-                openModalCard(view, "archive_session", id, {{"session", name}});
+                closeShownSession(lit, &key);
                 break;
             }
         }
@@ -10099,6 +10171,8 @@ void answerModal(View& view, bool yes, bool cue) {
         // (View::chirpClosed), in place of the accept cue; without (the shipped archive_session, accept_cue "select":
         // Glenn, 2026-12-05) the accept cue above is its one sound.
         if (view.archiveSession) view.archiveSession(ask.subject, known && it->second.ownCue);
+    } else if (action == "clear_session") {
+        view.clearAsked = ask.tab;  // /clear, as typed, on that tab's prompt in the next round (Builder::build)
     } else if (action == "logout") {
         if (view.logout && !view.logout() && view.problem.empty()) view.problem = view.look->words.logout_failed;
     }
