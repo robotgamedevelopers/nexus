@@ -2,10 +2,19 @@
 
 #include <poll.h>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
 
 #include "server/builds.h"
+#include "server/credits_book.h"
+#include "server/signin_runner.h"
 
 namespace nexus::server::health {
 
@@ -17,7 +26,69 @@ Millis steadyNow() {
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+std::string textOf(const std::string& path) {
+    std::ifstream in(path);
+    std::ostringstream all;
+    all << in.rdbuf();
+    return all.str();
+}
+
+std::uint64_t wallNowMs() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+std::string thisHostName() {
+    char name[256] = {};
+    if (::gethostname(name, sizeof name - 1) != 0) return std::string();
+    return std::string(name);
+}
+
 } // namespace
+
+bool readCheckFiles(const CheckPlace& place, const ServerSettings& settings, const std::string& drivers,
+                    accounts::Registry* registry, CheckFiles* out, std::string* why) {
+    const std::string configDir = place.dir + "/nexus-config";
+    const accounts::Read a = accounts::readAccounts(textOf(configDir + "/accounts.json"), configDir + "/accounts.json",
+                                                    registry);
+    const accounts::Read f = accounts::readAIs(textOf(configDir + "/ais.json"), configDir + "/ais.json", registry);
+    if (!a.ok || !f.ok) {
+        for (const std::string& e : a.errors) std::fprintf(stderr, "nexus-server: %s\n", e.c_str());
+        for (const std::string& e : f.errors) std::fprintf(stderr, "nexus-server: %s\n", e.c_str());
+        *why = "the accounts and AIs in " + configDir + " do not read (above); `nexus-server config check` says more";
+        return false;
+    }
+    CheckFiles& c = *out;
+    c.registry = registry;
+    c.serverDir = place.dir;
+    c.home = place.home;
+    c.driversPath = place.drivers;
+    c.drivers = drivers;
+    for (const accounts::Account& account : registry->accounts) {
+        if (accountSignedIn(account, place.home, place.accounts, wallNowMs())) c.signedIn.insert(account.name);
+    }
+    c.hostName = thisHostName();
+    c.machine = serverMachine(settings.machine, c.hostName);
+    // The accounts out of credits as the server last wrote them (server/credits_book.h), as its health check takes them.
+    c.outUntil = loadCreditsBook(place.dir + "/credits", wallNowMs() / 1000).entries();
+    const char* path = std::getenv("PATH");
+    c.authClaude = settings.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings.claude;
+    return true;
+}
+
+bool canaryAt(const CheckPlace& place, const ServerSettings& settings, const std::string& build,
+              std::vector<install::AIReady>* ais, std::string* why, FileLook* look) {
+    ais->clear();
+    struct stat st{};
+    if (::stat(place.drivers.c_str(), &st) != 0) {
+        *why = "no drivers file at " + place.drivers;
+        return false;
+    }
+    accounts::Registry registry;
+    CheckFiles files;
+    if (!readCheckFiles(place, settings, textOf(place.drivers), &registry, &files, why)) return false;
+    return canaryOfBuild(files, build, ais, why, look);
+}
 
 std::vector<Row> runCheck(const CheckFiles& files, const std::string& self, const Helper& helper, bool startNothing,
                           bool deep, FileLook* look) {
@@ -89,7 +160,10 @@ bool canaryOfBuild(const CheckFiles& files, const std::string& build, std::vecto
     helper.path = builds::helperOfPlacedBuild(buildsDir, build, &helper.refused);
     if (!helper.path.empty()) helper.refused.clear();
     for (const Row& r : runCheck(pinned, self, helper, false, false, look)) {
-        ais->push_back(install::AIReady{r.name, r.state == "ready", r.reason});
+        // An AI whose check the refused helper kept from running: not ready, and why it was not checked, naming the
+        // build (install says so: uncheckedLines).
+        ais->push_back(install::AIReady{r.name, r.state == "ready", r.reason,
+                                        r.check == "helper" ? helper.refused : std::string()});
     }
     return true;
 }

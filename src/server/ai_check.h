@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "server/ai_health.h"
+#include "server/home.h"
 #include "server/install.h"
 
 namespace nexus::server::health {
@@ -59,5 +60,25 @@ std::vector<Row> runCheck(const CheckFiles& files, const std::string& self, cons
 // when it has no AIs to read (no registry); the caller refuses a config or drivers file that does not read first.
 bool canaryOfBuild(const CheckFiles& files, const std::string& build, std::vector<install::AIReady>* ais,
                    std::string* why, FileLook* look = nullptr);
+
+// Where a check reads, in the server directory (server.h Paths): the directory, $HOME, the drivers file and the logins.
+struct CheckPlace {
+    std::string dir;
+    std::string home;
+    std::string drivers;
+    std::string accounts;
+};
+
+// What a check reads there, as the server would take it at its start: the accounts and AIs (nexus-config), each
+// account's login, the credits book, this machine, and the Claude CLI (`settings`, the config the caller read; else on
+// PATH); `drivers` the drivers file's text. False with why when the accounts and AIs do not read; `registry` holds
+// what the result points at.
+bool readCheckFiles(const CheckPlace& place, const ServerSettings& settings, const std::string& drivers,
+                    accounts::Registry* registry, CheckFiles* out, std::string* why);
+
+// install's canary as `nexus-server install` runs it (server.cpp canaryReadiness, a call into this): the drivers file
+// at place.drivers (none: false, with why), readCheckFiles, then canaryOfBuild.
+bool canaryAt(const CheckPlace& place, const ServerSettings& settings, const std::string& build,
+              std::vector<install::AIReady>* ais, std::string* why, FileLook* look = nullptr);
 
 } // namespace nexus::server::health

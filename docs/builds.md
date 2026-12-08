@@ -790,7 +790,10 @@ refused cc17167e's helper and checked that build's Claude AIs without their veri
 the build before's program would have done the same to the target's, so a target with a broken helper was kept. A
 helper that is not the one its manifest lists is refused and never run, and each verified Claude AI is then not
 ready, the reason naming the helper, its digest and the build whose manifest it was held to: on the target, the
-install rolls back naming the AI (`install_canary_functional` `differs`, `broken`, `refused`). The verified
+install rolls back naming the AI (`install_canary_functional` `differs`, `broken`, `refused`). A signed-out AI says
+`helper` too, not `account`: signing in runs the same helper. On the build before, such an AI counts as not ready
+before, so the target is not held to it; install says so in one line per cause, `canary: stella not checked before on
+<build>: <why>`, never dropping it silently (`before_refused`, `install::uncheckedLines`). The verified
 arguments are left out only when no helper was asked for (a check given no program) or no Claude CLI is found to
 name; the driver's check then says the account has no login it can use.
 

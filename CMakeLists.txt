@@ -618,6 +618,14 @@ if(NEXUS_SERVER_PARTS)
     target_include_directories(nexus_setup PUBLIC src)
     target_compile_options(nexus_setup PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_setup PUBLIC nexus_install nexus_supervision nexus_builds nexus_accounts)
+    # A check of every AI's driver outside the server's loop (src/server/ai_check.h): check-ais from this process, a
+    # harness update's canary and install's canary, which gives each build's drivers that build's own helper. Server
+    # parts, not the link: install_canary_functional builds wherever the server's tests do.
+    add_library(nexus_ai_check STATIC src/server/ai_check.cpp)
+    target_include_directories(nexus_ai_check PUBLIC src)
+    target_compile_options(nexus_ai_check PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(nexus_ai_check PUBLIC nexus_ai_health nexus_builds nexus_install nexus_accounts
+        nexus_signin_runner)
 
     # nexus_ssh and git-connect's primitives (src/server/ssh_call.h): the request's shape, the target's floor and each
     # call's processes as data (a per-call ssh-agent holding one nova-secrets key); and the fleet as the server reads it
@@ -839,12 +847,6 @@ if(NEXUS_LINK)
     target_include_directories(nexus_test_seams_off PUBLIC src)
     target_compile_options(nexus_test_seams_off PRIVATE ${NEXUS_WARNINGS})
     target_link_libraries(nexus_test_seams_off PUBLIC nexus_store)
-    # A check of every AI's driver outside the server's loop (src/server/ai_check.h): check-ais from this process, a
-    # harness update's canary and install's canary, which gives each build's drivers that build's own helper.
-    add_library(nexus_ai_check STATIC src/server/ai_check.cpp)
-    target_include_directories(nexus_ai_check PUBLIC src)
-    target_compile_options(nexus_ai_check PRIVATE ${NEXUS_WARNINGS})
-    target_link_libraries(nexus_ai_check PUBLIC nexus_ai_health nexus_builds nexus_install)
     add_library(nexus_server STATIC src/server/server.cpp src/server/one_home_command.cpp)
     target_compile_options(nexus_server PRIVATE ${NEXUS_WARNINGS})
     target_compile_definitions(nexus_server PRIVATE NEXUS_CLAUDE_AUTH_SHA256="${NEXUS_CLAUDE_AUTH_SHA256}"

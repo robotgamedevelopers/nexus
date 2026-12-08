@@ -723,6 +723,21 @@ void testCanary() {
     // lostReadiness and the drivers file pinned to a build.
     CHECK(lostReadiness({{"a", true, ""}}, {{"a", false, ""}}) == std::vector<std::string>{"a: not ready"});
     CHECK(lostReadiness({{"a", false, "x"}}, {{"a", false, "y"}}).empty());
+    // An AI a build could not be checked for is named, one line per cause, never dropped silently; the build before's
+    // AIs not checked before are said by the engine, in its errors, before the handover.
+    CHECK(uncheckedLines({{"a", true, ""}, {"b", false, "x"}}, kOld, "before").empty());
+    CHECK((uncheckedLines({{"emma", false, "r", "helper refused"}, {"juno", true, ""}, {"stella", false, "r",
+                           "helper refused"}, {"rowan", false, "r", "manifest unread"}}, kOld, "before") ==
+           std::vector<std::string>{"canary: emma, stella not checked before on " + kOld + ": helper refused",
+                                    "canary: rowan not checked before on " + kOld + ": manifest unread"}));
+    {
+        Rig g(false, true);
+        g.w.readyOn[kOld] = {{"stella", false, "its helper", "helper of " + kOld + " refused"}, {"juno", true, ""}};
+        g.w.readyOn[kNew] = {{"stella", true, ""}, {"juno", true, ""}};
+        Result r;
+        CHECK(g.run(r) == kExitOk);
+        CHECK(has(r.err, "canary: stella not checked before on " + kOld + ": helper of " + kOld + " refused"));
+    }
     const std::string hash(64, 'c');
     CHECK(pinDriversToBuild("driver claude /n/venv/bin/node /srv/current/drivers/claude/dist/src/main.js\n"
                             "primary-driver codex [\"/srv/venv/bin/python\",\"/srv/current/bin/x\"]\n",

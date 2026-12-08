@@ -1,5 +1,5 @@
-// Functional tests of install's canary with real drivers and real helpers (server/ai_check.h canaryOfBuild, through
-// install::Engine): two builds placed under a server directory of the test's own (in its working directory; never
+// Functional tests of install's canary with real drivers and real helpers (server/ai_check.h canaryAt, the whole of
+// server.cpp canaryReadiness but reading the config, through install::Engine): two builds placed under a server directory of the test's own (in its working directory; never
 // ~/.nexus), each with its own verified Claude helper (bin/nexus-claude-auth, a small script) and its own Claude driver
 // (drivers/fake-claude, a script that does what drivers/claude/src/check.ts does with --verified-helper: it runs the
 // helper's `settings` read, and with no helper falls back to the account's legacy token, as account.ts readAccount
@@ -11,7 +11,7 @@
 // program it would have done the same to the target's, and a target whose helper cannot read Claude's settings would
 // have been kept.
 //
-// Usage: install_canary_functional <group>   (differs, broken, refused)
+// Usage: install_canary_functional <group>   (differs, broken, refused, before_refused)
 
 #include <sys/stat.h>
 
@@ -27,6 +27,7 @@
 
 #include "driver/protocol.h"
 #include "server/ai_check.h"
+#include "accounts/registry.h"
 #include "server/build_manifest.h"
 #include "server/install.h"
 #include "server/sha256.h"
@@ -166,11 +167,14 @@ struct OrdinaryFiles final : health::FileLook {
     bool mac() const override { return false; }
 };
 
-// The server directory: one AI, stella, on a verified Claude account (an email configured), signed in.
+// The server directory, as `nexus-server install` reads it (canaryAt, server.cpp canaryReadiness's one call): its
+// nexus-config (accounts.json, ais.json), its drivers file, and the logins: one AI, stella, on a verified Claude
+// account (an email configured) signed in with a verified grant of test values (accounts/claude-main, 0700, its
+// verified-claude.json 0600).
 struct Server {
     std::string work;
-    accounts::Registry registry;
-    health::CheckFiles files;
+    health::CheckPlace place;
+    ServerSettings settings;
     OrdinaryFiles look;
 
     explicit Server(const std::string& name) {
@@ -178,7 +182,11 @@ struct Server {
         fs::remove_all(work);
         fs::create_directories(work + "/builds");
         fs::create_directories(work + "/stella");
+        fs::create_directories(work + "/nexus-config");
         fs::create_directories(work + "/accounts/claude-main");
+        ::chmod((work + "/accounts").c_str(), 0700);
+        ::chmod((work + "/accounts/claude-main").c_str(), 0700);
+        accounts::Registry registry;
         accounts::Account account;
         account.name = "claude-main";
         account.provider = "claude";
@@ -189,16 +197,17 @@ struct Server {
         ai.accounts = {"claude-main"};
         ai.preferred = "claude-main";
         registry.ais = {ai};
-        files.registry = &registry;
-        files.serverDir = work;
-        files.home = work;
-        files.driversPath = work + "/drivers";
-        files.drivers = "driver claude " + work + "/current/drivers/fake-claude --account claude-main\n"
-                        "ai stella claude " + work + "/stella\n";
-        files.signedIn = {"claude-main"};
-        files.machine = "test";
-        files.hostName = "test";
-        files.authClaude = work + "/claude";
+        std::ofstream(work + "/nexus-config/accounts.json") << accounts::accountsText(registry);
+        std::ofstream(work + "/nexus-config/ais.json") << accounts::aisText(registry);
+        std::ofstream(work + "/drivers") << "driver claude " + work + "/current/drivers/fake-claude --account "
+                                            "claude-main\nai stella claude " + work + "/stella\n";
+        const std::string grant = work + "/accounts/claude-main/verified-claude.json";
+        std::ofstream(grant) << "{\"version\":1,\"email\":\"stella@example.test\",\"credential\":{\"accessToken\":"
+                                "\"test-access\",\"refreshToken\":\"test-refresh\",\"expiresAt\":4102444800000}}\n";
+        ::chmod(grant.c_str(), 0600);
+        place = health::CheckPlace{work, work, work + "/drivers", work + "/accounts"};
+        settings.machine = "test";
+        settings.claude = work + "/claude";
     }
     ~Server() { fs::remove_all(work); }
 };
@@ -250,7 +259,7 @@ struct FakeControl final : Control {
     }
 };
 
-// Installs `target` over `before` with the real canary (canaryOfBuild) on `server`'s builds.
+// Installs `target` over `before` with the real canary (canaryAt, as `nexus-server install` runs it) on `server`.
 Result install(Server& server, const std::string& before, const std::string& target) {
     World w;
     w.build = before;
@@ -263,7 +272,7 @@ Result install(Server& server, const std::string& before, const std::string& tar
     o.sleep_ms = [](std::uint64_t) {};
     o.build_states = [](const std::string&, const char*, std::uint32_t) { return true; };
     o.canary = [&server](const std::string& build, std::vector<AIReady>* ais, std::string* why) {
-        return health::canaryOfBuild(server.files, build, ais, why, &server.look);
+        return health::canaryAt(server.place, server.settings, build, ais, why, &server.look);
     };
     Engine engine(server.work, server.work, manager, os, control,
                   [&w](const std::string& hash, bool, bool, std::vector<std::string>* out, std::vector<std::string>*) {
@@ -340,12 +349,33 @@ void refused() {
     CHECK(linesOf(s.work + "/driver.log").size() == 1);
 }
 
+// The build before's helper is not the one its manifest lists: its Claude AIs cannot be checked there, and so count as
+// not ready before (the target is not held to them). Said, never dropped silently: one line naming the AI, the build
+// and why ("not checked before"); the target is still checked with its own helper, and kept.
+void beforeRefused() {
+    Server s("install-canary-before-refused");
+    const std::string built = helperScript(s.work, "before", 0);
+    const std::string targetHelper = helperScript(s.work, "target", 0);
+    const std::string before = place(s.work, helperScript(s.work, "changed", 0), built);
+    const std::string target = place(s.work, targetHelper, targetHelper);
+    const Result r = install(s, before, target);
+    CHECK(r.exit == kExitOk);
+    CHECK(has(r.err, "canary: stella not checked before on " + before + ": " + s.work + "/builds/" + before +
+                     "/bin/nexus-claude-auth (sha256 "));
+    CHECK(has(r.err, "is not the helper build " + before + "'s manifest lists (sha256 " + sha256Hex(built) + ")"));
+    int lines = 0;
+    for (const std::string& l : r.err) lines += l.find("not checked before") != std::string::npos ? 1 : 0;
+    CHECK(lines == 1);
+    CHECK((linesOf(s.work + "/helper.log") == std::vector<std::string>{"settings target"}));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
-    const std::map<std::string, void (*)()> groups{{"differs", differs}, {"broken", broken}, {"refused", refused}};
+    const std::map<std::string, void (*)()> groups{{"differs", differs}, {"broken", broken},
+                                                   {"refused", refused}, {"before_refused", beforeRefused}};
     if (argc != 2 || groups.count(argv[1]) == 0) {
-        std::fprintf(stderr, "usage: install_canary_functional differs|broken|refused\n");
+        std::fprintf(stderr, "usage: install_canary_functional differs|broken|refused|before_refused\n");
         return 2;
     }
     groups.at(argv[1])();

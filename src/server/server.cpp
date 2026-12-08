@@ -4382,46 +4382,18 @@ bool askLines(const Paths& p, const std::string& request, std::string* reply, st
     return true;
 }
 
-// What a check run in this process reads, not the server: the config, the accounts and AIs and each account's login as
-// the server would take them at its start, and the drivers file's text `drivers`. False with why when they do not read.
-// `registry` holds the accounts and AIs the result points at.
+// Where a check run in this process reads (server/ai_check.h CheckPlace): the server directory's paths.
+health::CheckPlace checkPlace(const Paths& p) {
+    return health::CheckPlace{p.dir, p.home, p.drivers, p.accounts};
+}
+
+// What a check run in this process reads, not the server: the config here, the rest by health::readCheckFiles, with
+// the drivers file's text `drivers`. False with why when they do not read; `registry` holds what the result points at.
 bool checkFilesOf(const Paths& p, const std::string& drivers, accounts::Registry* registry, health::CheckFiles* out,
                   std::string* why) {
     ServerSettings settings;
-    if (!readConfig(p.config, &settings, why)) return false;
-    const std::string configDir = p.dir + "/nexus-config";
-    auto text = [](const std::string& path) {
-        std::ifstream in(path);
-        std::ostringstream all;
-        all << in.rdbuf();
-        return all.str();
-    };
-    const accounts::Read a = accounts::readAccounts(text(configDir + "/accounts.json"), configDir + "/accounts.json",
-                                                    registry);
-    const accounts::Read f = accounts::readAIs(text(configDir + "/ais.json"), configDir + "/ais.json", registry);
-    if (!a.ok || !f.ok) {
-        for (const std::string& e : a.errors) std::fprintf(stderr, "nexus-server: %s\n", e.c_str());
-        for (const std::string& e : f.errors) std::fprintf(stderr, "nexus-server: %s\n", e.c_str());
-        *why = "the accounts and AIs in " + configDir + " do not read (above); `nexus-server config check` says more";
-        return false;
-    }
-    health::CheckFiles& c = *out;
-    c.registry = registry;
-    c.serverDir = p.dir;
-    c.home = p.home;
-    c.driversPath = p.drivers;
-    c.drivers = drivers;
-    for (const accounts::Account& account : registry->accounts) {
-        if (health::accountSignedIn(account, p.home, p.accounts, static_cast<std::uint64_t>(wallMs())))
-            c.signedIn.insert(account.name);
-    }
-    c.hostName = hostName();
-    c.machine = serverMachine(settings.machine, c.hostName);
-    // The accounts out of credits as the server last wrote them (server/credits_book.h), as its health check takes them.
-    c.outUntil = loadCreditsBook(p.dir + "/credits", static_cast<std::uint64_t>(wallMs()) / 1000).entries();
-    const char* path = std::getenv("PATH");
-    c.authClaude = settings.claude.empty() ? claudeOnPath(path ? path : "/usr/bin:/bin") : settings.claude;
-    return true;
+    return readConfig(p.config, &settings, why) &&
+           health::readCheckFiles(checkPlace(p), settings, drivers, registry, out, why);
 }
 
 // The rows of a check run in this process, not in the server, of this program's own build: the files as they are (the
@@ -4452,19 +4424,12 @@ std::vector<health::Row> checkHere(const Paths& p, const std::string& self, bool
 } // namespace
 
 bool canaryReadiness(const Paths& p, const std::string& build, std::vector<install::AIReady>* ais, std::string* why) {
+    // The build's own drivers and its own helper, held to its own manifest (server/ai_check.h canaryAt, tested whole by
+    // install_canary_functional): never this program's digest, another build's whenever the program running the install
+    // is not `build` (the studio, 2026-12-08).
+    ServerSettings settings;
     ais->clear();
-    struct stat st{};
-    if (::stat(p.drivers.c_str(), &st) != 0) {
-        *why = "no drivers file at " + p.drivers;
-        return false;
-    }
-    // The build's own drivers and its own helper, held to its own manifest (server/ai_check.h canaryOfBuild): never this
-    // program's digest, which is another build's whenever the program running the install is not `build` (the studio,
-    // 2026-12-08: the target's program refused the build before's helper and checked its Claude AIs without it).
-    accounts::Registry registry;
-    health::CheckFiles files;
-    if (!checkFilesOf(p, fileText(p.drivers), &registry, &files, why)) return false;
-    return health::canaryOfBuild(files, build, ais, why);
+    return readConfig(p.config, &settings, why) && health::canaryAt(checkPlace(p), settings, build, ais, why);
 }
 
 namespace {

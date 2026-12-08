@@ -517,6 +517,11 @@ int Engine::run(const std::string& hash, Result& r) {
     if (options_.canary && options_.fault != Fault::NoCanary && before_.serving && !before_.build.empty() &&
         before_.build != hash) {
         before_.canaryRan = options_.canary(before_.build, &before_.ready, &before_.canaryWhy);
+        // An AI the build before could not be checked for counts as not ready before, so the target is not held to it:
+        // said, naming the build and why, never dropped from the comparison silently (the studio, 2026-12-08).
+        if (before_.canaryRan) {
+            for (const std::string& line : uncheckedLines(before_.ready, before_.build, "before")) r.err.push_back(line);
+        }
     }
     if (before_.outside) {
         r.out.push_back("the server (process " + std::to_string(before_.pid) + ") runs outside " + job->name +
@@ -671,6 +676,7 @@ bool Engine::canary(const std::string& target, bool swapped, std::vector<std::st
         lost.push_back("the canary could not check the target's drivers: " + why);
     } else {
         lost = lostReadiness(before_.ready, after);
+        for (const std::string& line : uncheckedLines(after, target, "after")) r.err.push_back(line);
     }
     if (lost.empty()) {
         r.out.push_back("canary: every AI ready before is ready on " + target + " (" + std::to_string(after.size()) +
@@ -787,6 +793,22 @@ std::vector<std::string> lostReadiness(const std::vector<AIReady>& before, const
         }
     }
     return lost;
+}
+
+std::vector<std::string> uncheckedLines(const std::vector<AIReady>& ais, const std::string& build, const std::string& when) {
+    std::vector<std::string> causes;                   // in the order first met
+    std::map<std::string, std::string> names;          // cause: the AIs, comma-separated
+    for (const AIReady& a : ais) {
+        if (a.unchecked.empty()) continue;
+        if (!names.contains(a.unchecked)) causes.push_back(a.unchecked);
+        std::string& list = names[a.unchecked];
+        list += (list.empty() ? "" : ", ") + a.name;
+    }
+    std::vector<std::string> lines;
+    for (const std::string& cause : causes) {
+        lines.push_back("canary: " + names[cause] + " not checked " + when + " on " + build + ": " + cause);
+    }
+    return lines;
 }
 
 // ---- the real ports ----
