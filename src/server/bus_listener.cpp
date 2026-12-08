@@ -37,10 +37,6 @@ using namespace std::chrono_literals;
 // message stays on the bus. BusInbox already reported why, once. Restart after 1 s, doubling each time the same
 // inbox refuses again, up to 30 s; an admitted message resets it. A flat 2 s restart respawned nova-bus and logged
 // "hook exited" every 2 s for as long as an account stayed signed out (Studio, 2026-11-29).
-Clock::duration refusedRetry(int refusals, Clock::duration cap) {
-    const auto wait = std::chrono::seconds(1) * (1LL << std::min(refusals - 1, 5));
-    return std::min<Clock::duration>(wait, cap);
-}
 // How long a hook asked to release its inbox (SIGTERM) is waited for before it is killed. nova-bus's own bound on a
 // clean exit is its read (readBlock, 1 s), an --exec helper's end (WaitDelay, 1 s) and the release of its presence key
 // (cleanupTimeout, 2 s): 4 s. The wait used to be 2.5 s, short of that, so a hook releasing over a slow Redis was
@@ -569,6 +565,11 @@ int BusListeners::waitMs() const {
     return wait;
 }
 
+std::chrono::steady_clock::duration BusListeners::refusedRetryAfter(int refusals, std::chrono::steady_clock::duration cap) {
+    const auto wait = std::chrono::seconds(1) * (1LL << std::min(std::max(refusals, 1) - 1, 5));
+    return std::min<Clock::duration>(wait, cap);
+}
+
 bool BusListeners::serve(const Accept& accept) {
     reapStopped();
     bool accepted = false;
@@ -587,7 +588,7 @@ bool BusListeners::serve(const Accept& accept) {
             if (!running && hook->refused) {
                 hook->stop();
                 hook->refused = false;
-                hook->retryAt = Clock::now() + refusedRetry(++hook->refusals, refusedRetryCap_);
+                hook->retryAt = Clock::now() + refusedRetryAfter(++hook->refusals, refusedRetryCap_);
                 continue;
             }
             if (!running && (hook->tooOld || hook->markRefused)) {

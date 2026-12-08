@@ -303,6 +303,12 @@ if(NEXUS_LINK)
         add_test(NAME ${test} COMMAND ${test})
         set_tests_properties(${test} PROPERTIES LABELS functional TIMEOUT 30)
     endforeach()
+    # The restart wait after a refused delivery (BusListeners::refusedRetryAfter): 1 s, doubling, capped; no real time.
+    add_executable(bus_listener_backoff_test bus_listener_backoff_test.cpp)
+    target_compile_options(bus_listener_backoff_test PRIVATE ${NEXUS_WARNINGS})
+    target_link_libraries(bus_listener_backoff_test PRIVATE nexus_bus)
+    add_test(NAME bus_listener_unit_backoff COMMAND bus_listener_backoff_test)
+    set_tests_properties(bus_listener_unit_backoff PROPERTIES LABELS unit TIMEOUT 30)
     # A delivery's body staged as it arrives, never refused for its size (src/server/bus_frame.h,
     # models/BusBodyStaging.tla, docs/accounts.md "Message bus ownership"): the decoder's unit tests (bus_frame_test,
     # staging inside their working directory). Its spec, witnesses and walks are in tests/model. End to end:
