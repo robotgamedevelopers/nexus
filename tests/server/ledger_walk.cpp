@@ -7,7 +7,7 @@
 // output (Drivers::changes: the supervisor's state into the store; Drivers::run: Hub::busWritten for what was written;
 // Drivers::start: Hub::serverStarted).
 //
-//   ledger_walk <seed> <steps> <out.tla> [--faulty-blind]
+//   ledger_walk <seed> <steps> <out.tla> [--faulty-blind | --faulty-never-fold | --faulty-fold-all]
 //
 // The steps it records, each with what the code holds after it: bo's presence (Hub::presenceOf), the messages held
 // (what each id says, Hub::busDelivery), waiting (the supervisor's state), written in a turn, the person's prompts,
@@ -27,6 +27,10 @@
 //
 // The fault, for the test that shows the check can fail:
 //   --faulty-blind  the supervisor is never told bo's presence: a message goes into a turn bo is in while available
+//   --faulty-never-fold  after each return summary the walk moves every mark of a declaration it named on, so no mark
+//                   matches and the next summary names each again (NoReprint)
+//   --faulty-fold-all    before each return summary the walk marks every declaration held as named, so the summary
+//                   counts what no summary named (FoldOnlyTold)
 
 #include <algorithm>
 #include <cstdio>
@@ -166,7 +170,8 @@ private:
 
 class Walk {
 public:
-    Walk(std::uint64_t seed, bool blind) : rng_{seed * 2654435761u + 1}, blind_(blind), driver_(*this) {
+    Walk(std::uint64_t seed, bool blind, std::string fault)
+        : rng_{seed * 2654435761u + 1}, blind_(blind), fault_(std::move(fault)), driver_(*this) {
         registry_.accounts.push_back({"w", "driver"});
         registry_.ais.push_back({"ada", {}, {}, {}});
         registry_.ais.push_back({"bo", {"w"}, "w", {}});
@@ -196,13 +201,15 @@ public:
     // person cleared after something owed a summary (which a fresh start keeps back); and a summary that counted what
     // an earlier one named rather than naming it again.
     bool fired() const {
-        return availChance_ && offReleased_ && backFromOff_ && declRestarted_ && untilAsked_ && freshKept_ && foldSeen_;
+        return availChance_ && offReleased_ && backFromOff_ && declRestarted_ && untilAsked_ && freshKept_ &&
+               (fault_.empty() ? foldSeen_ : foldChance_);
     }
 
     void write(const std::string& path, std::uint64_t seed) const {
         std::ofstream out(path);
         out << "---- MODULE LedgerTraceData ----\n"
             << "\\* Written by tests/server/ledger_walk.cpp, seed " << seed << (blind_ ? ", --faulty-blind" : "")
+            << (fault_.empty() ? std::string() : ", --faulty-" + fault_)
             << ".\nEXTENDS Naturals, Sequences\nTraceMsgs == " << kMsgs << "\nTraceDecls == " << kDecls
             << "\nTracePerson == " << kPerson << "\nTraceRestarts == " << kRestarts << "\nTrace == <<\n";
         for (std::size_t i = 0; i < trace_.size(); ++i) out << trace_[i] << (i + 1 < trace_.size() ? ",\n" : "\n");
@@ -265,16 +272,38 @@ private:
         if (!blind_) c.presence = [this] { return hub_->presenceOf("bo").duty; };
         // Drivers::config: the summary owed, as the turn's prompt is written; the walk keeps what it said.
         c.returnSummary = [this](const std::vector<std::string>& waiting) {
+            // The faults: the store's marks of bo's conversation moved on (none matches) or planted (every one does).
+            const auto owned = hub_->ledgerView(bo_).owned;
+            markedChance_ = false;
+            for (const auto& own : owned) {
+                const auto key = toldKey("bo", bo_, own);
+                if (ds_->applied(key) != 0) markedChance_ = true;
+                if (fault_ == "fold-all" && ds_->applied(key) == 0) {
+                    plant(key, 1);
+                    markedChance_ = true;
+                }
+            }
             auto said = hub_->returnSummary(bo_, &waiting);
+            if (!said.empty() && fault_ == "never-fold")
+                for (const auto& own : owned) {
+                    const auto key = toldKey("bo", bo_, own);
+                    if (const auto n = ds_->applied(key); n != 0) plant(key, n + 1);
+                }
             if (!said.empty()) {
                 gave_ = true;
                 summary_ = itemsOf(said);
                 folded_ = foldedOf(said);
                 if (folded_ != 0) foldSeen_ = true;
+                if (markedChance_) foldChance_ = true;
             }
             return said;
         };
         return c;
+    }
+
+    void plant(const std::string& key, std::uint64_t n) {
+        std::string why;
+        if (!ds_->commit(0, {}, key, n, &why)) fail("plant " + key + ": " + why);
     }
 
     void startServer() {
@@ -562,6 +591,7 @@ private:
 
     Rng rng_;
     bool blind_;
+    std::string fault_;
     Driver driver_;
     store::MemFs fs_;
     std::optional<DurableStore> ds_;
@@ -585,6 +615,7 @@ private:
     std::set<Item> summary_;
     std::size_t folded_ = 0;
     bool foldSeen_ = false;
+    bool markedChance_ = false, foldChance_ = false;    // a summary given while a declaration held had a mark
     std::set<std::size_t> passed_;
     View view_;
     std::vector<std::string> trace_;
@@ -605,8 +636,12 @@ void Driver::sent(SessionId, bool accepted) { walk_.sent(accepted); }
 
 int main(int argc, char** argv) {
     const bool blind = argc == 5 && std::strcmp(argv[4], "--faulty-blind") == 0;
-    if (argc < 4 || argc > 5 || (argc == 5 && !blind)) {
-        std::fprintf(stderr, "usage: ledger_walk <seed> <steps> <out.tla> [--faulty-blind]\n");
+    std::string fault;
+    if (argc == 5 && std::strcmp(argv[4], "--faulty-never-fold") == 0) fault = "never-fold";
+    if (argc == 5 && std::strcmp(argv[4], "--faulty-fold-all") == 0) fault = "fold-all";
+    if (argc < 4 || argc > 5 || (argc == 5 && !blind && fault.empty())) {
+        std::fprintf(stderr, "usage: ledger_walk <seed> <steps> <out.tla> [--faulty-blind | --faulty-never-fold | "
+                     "--faulty-fold-all]\n");
         return 2;
     }
     const std::uint64_t seed = std::strtoull(argv[1], nullptr, 10);
@@ -614,7 +649,7 @@ int main(int argc, char** argv) {
     // A walk that never met what its check is about would pass for the wrong reason: try the seed's next attempts
     // until one does all of it.
     for (std::uint64_t attempt = 0; attempt < 2000; ++attempt) {
-        Walk walk(seed * 2000 + attempt, blind);
+        Walk walk(seed * 2000 + attempt, blind, fault);
         walk.run(steps);
         if (walk.fired()) {
             walk.write(argv[3], seed);

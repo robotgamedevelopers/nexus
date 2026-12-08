@@ -123,8 +123,9 @@ std::optional<Ownership> ownFromKey(std::string_view ai, std::string_view key) {
     return Ownership{std::string(key.substr(0, colon)), f[3], f[4], *since, *until, *session};
 }
 
-std::string toldKey(std::string_view ai, const Ownership& own) {
-    return "nexus:told:" + std::string(ai) + ":" + own.id + ":" + std::to_string(own.since);
+std::string toldKey(std::string_view ai, std::uint64_t session, const Ownership& own) {
+    return "nexus:told:" + std::string(ai) + ":" + std::to_string(session) + ":" + own.id + ":" +
+           std::to_string(own.since);
 }
 
 std::string dutyPrefix(std::string_view ai) { return "nexus:duty:" + std::string(ai) + ":"; }

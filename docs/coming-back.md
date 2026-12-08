@@ -88,8 +88,9 @@ waiting for you must not be found under it; the AIs living in nexus, 2026-12-05)
    now is yours to check before you start it again. What an earlier return summary named and that has not changed
    since (it has not passed its until time) is not named again: one line counts it (`- and 30 more you declared,
    named in an earlier summary and unchanged since; nexus_own list names every one`). Whether one was named is kept in
-   the server's store, so a restart keeps the count; a new declaration, and one past its until time since it was
-   named, are named.
+   the server's store for each conversation, so a restart keeps the count, and each of your conversations is told
+   what it was not told itself (after a restart every one is owed a summary); a new declaration, and one past its
+   until time since it was named, are named.
 4. **Your other conversations not working now**: each of your other conversations that has had a turn and has none
    open, with its state as the server holds it (idle, stopped with its driver down, or out of credits until a time) and
    how many prompts wait for its next turn, so one that stalled while you were away is seen; nexus starts nothing in
@@ -230,5 +231,5 @@ declaration leaves only by its release (`NeverDroppedSilently`), the ledger list
 (`LedgerTrue`), the return summary lists exactly what was in flight when it was given (`SummaryExact`) and is given at
 the first turn after each interruption (`SummaryAfterInterruption`), and presence changes only by the AI's own call
 (`OnlyTheAISetsPresence`), a fresh conversation is never given a summary (`NoneWhenFresh`), and a summary counts in
-one line only declarations an earlier one named, unchanged since (`FoldOnlyTold`), and never names those again
-(`NoReprint`). Each has a reversed witness under `models/witnesses/WLedger*.cfg`.
+one line only declarations an earlier one in the same conversation named, unchanged since (`FoldOnlyTold`), and never
+names those again (`NoReprint`). Each has a reversed witness under `models/witnesses/WLedger*.cfg`.

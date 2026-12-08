@@ -73,11 +73,13 @@ std::string dutyPrefix(std::string_view ai);
 std::string dutyKey(std::string_view ai, std::uint64_t n, const Presence& presence);
 // The presence a key holds and its number n.
 std::optional<std::pair<std::uint64_t, Presence>> dutyFromKey(std::string_view ai, std::string_view key);
-// Whether a declaration was named in an earlier return summary (Hub::returnSummary; Stella, 2026-12-08: about thirty
-// remote jobs from two days before came back in every summary, burying the current timer): one key per declaration
-// ("nexus:told:<ai>:<id>:<since>"), its counter 1 once it was named, 2 once it was named past its until time. A summary
-// names a declaration again only when it changed since (it passed its until time); the rest are one count line.
-std::string toldKey(std::string_view ai, const Ownership& own);
+// Whether a declaration was named in an earlier return summary of conversation `session` (Hub::returnSummary; Stella,
+// 2026-12-08: about thirty remote jobs from two days before came back in every summary, burying the current timer):
+// one key per declaration and conversation ("nexus:told:<ai>:<session>:<id>:<since>"), its counter 1 once it was named
+// there, 2 once it was named there past its until time. A summary names a declaration again only when it changed since
+// (it passed its until time); the rest are one count line. Per conversation: each of an AI's conversations is told
+// what it was not (after a restart every one is owed a summary), never only the first to open a turn.
+std::string toldKey(std::string_view ai, std::uint64_t session, const Ownership& own);
 
 // An AI's `until`: "+<n>m" or "+<n>h" from now (n from 1, at most 7 days), or a UTC time "2026-12-01T18:00:00Z".
 // Nothing for anything else, or a time not after now.

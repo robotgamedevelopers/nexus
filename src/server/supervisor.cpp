@@ -2417,12 +2417,14 @@ void Supervisor::recover(Millis now) {
     }
     ++recoveries_;
     owed_ = false;
-    if (owedWork_) tellInterrupted(recoveredWhy());     // before the error's marks are cleared
+    const std::string why = owedWork_ ? recoveredWhy() : std::string();     // before the error's marks are cleared
     crashed_ = false;
     turnErrored_ = false;
     if (std::exchange(owedWork_, false)) {
+        // Said only with the prompt this puts first: one the server's start put there already has its own words.
         if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
             putFirst(kInterruptedPrompt);
+            tellInterrupted(why);
         }
         if (phase_ == Phase::Idle) {
             retiring_ = true;

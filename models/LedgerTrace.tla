@@ -23,7 +23,7 @@ EXTENDS Naturals, Sequences, FiniteSets, TLC, LedgerTraceData
 
 VARIABLES duty, setter, sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, turn, decls,
           dropped, ledger, owed, summary, truth, missed, spoke, freshGiven, restarts, told, folded, foldedUntold,
-          reprinted, i
+          reprinted, owedB, i
 
 Q == INSTANCE Ledger WITH Msgs <- TraceMsgs, Decls <- TraceDecls, MaxPerson <- TracePerson,
                           MaxRestarts <- TraceRestarts, Fault <- "none"
@@ -53,7 +53,7 @@ TraceMatches == i > 1 => Is(Trace[i - 1])
 
 traceVars == <<duty, setter, sent, held, waiting, given, lost, givenOff, steeredAvail, person, personHeld, turn, decls,
                dropped, ledger, owed, summary, truth, missed, spoke, freshGiven, restarts, told, folded, foldedUntold,
-               reprinted, i>>
+               reprinted, owedB, i>>
 
 TraceInit == Q!Init /\ i = 1
 
@@ -78,8 +78,9 @@ Gave(r) ==
                  /\ r.folded = Cardinality(folded')
 
 \* The declarations whose until time the code's step passed (r.passed: an until time reached, or a long gap): what
-\* changed since a summary named it, so the model's choice among them is the code's.
-Passed(r) == r.op \in {"until", "interrupt"} => told' = told \ r.passed
+\* changed since a summary named it, so the model's choice among them is the code's. The walk has one conversation of
+\* bo's: the spec's second (OpenB) is never a step of a trace.
+Passed(r) == r.op \in {"until", "interrupt"} => told' = [c \in Q!Convs |-> told[c] \ r.passed]
 
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Becomes(Trace[i]) /\ Gave(Trace[i]) /\ Passed(Trace[i]) /\
              i' = i + 1

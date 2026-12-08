@@ -2267,6 +2267,19 @@ void test_return_brief() {
         hub.serverStarted();
         const auto third = hub.returnSummary(bo);
         CHECK(has(third, "- own-3: a review") && has(third, folded2) && !has(third, "- own-1:"));
+        // bo's second conversation, where it has replied too: after a restart each is owed a summary, and each folds
+        // only what it was told itself. bo's first was told all three; its second, none: it is told all three.
+        CHECK(ds.commit(second, {SessionChange{entry(EntryKind::AI, "Batch two running."), {}}}, "", 0, &why));
+        hub.serverStarted();
+        const auto inFirst = hub.returnSummary(bo);
+        CHECK(has(inFirst, "- and 3 more you declared") && !has(inFirst, "- own-"));
+        const auto inSecond = hub.returnSummary(second);
+        CHECK(has(inSecond, "- own-1: nexus_ssh job") && has(inSecond, "- own-2: a bench") &&
+              has(inSecond, "- own-3: a review") && !has(inSecond, "more you declared"));
+        CHECK(has(inSecond, "Your other conversations, not working now:\n- your conversation 2: idle"));
+        hub.serverStarted();
+        CHECK(has(hub.returnSummary(second), "- and 3 more you declared"));
+        hub.returnSummary(bo);
     }
     // A restart keeps what was named: the fold holds. own-2 past its until time changed, and is named again, once.
     fs.crash(fs.plan_all(false));

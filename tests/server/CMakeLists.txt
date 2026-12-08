@@ -826,7 +826,7 @@ tlc_test(tlc_ledger Ledger Ledger.cfg pass)
 foreach(pair DropOff:NoLoss DeliverOff:NoneWhileOff HoldPerson:PersonAlwaysGoes SteerAvailable:AvailableNoSteer
              Forget:NeverDroppedSilently Expire:NeverDroppedSilently Stale:LedgerTrue MailOnly:SummaryExact
              NoSummary:SummaryAfterInterruption NexusSets:OnlyTheAISetsPresence FreshToo:NoneWhenFresh
-             FoldNew:FoldOnlyTold Reprint:NoReprint)
+             FoldNew:FoldOnlyTold Reprint:NoReprint PerAI:FoldOnlyTold)
     string(REPLACE ":" ";" parts ${pair})
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -839,6 +839,12 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_ledger_trace_faulty_blind_rejected LedgerTrace LedgerTrace.cfg deadlock
          SIMPLEWALK ledger_walk DATA LedgerTraceData SEED 1 STEPS 160 FAULTY blind)
+# The code's summaries with their marks broken by the walk (ledger_walk --faulty-never-fold, --faulty-fold-all): one that
+# names again what it named, and one that counts what it never named, each rejected by the trace check.
+tlc_test(tlc_ledger_trace_faulty_never_fold_rejected LedgerTrace LedgerTrace.cfg deadlock
+         SIMPLEWALK ledger_walk DATA LedgerTraceData SEED 1 STEPS 160 FAULTY never-fold)
+tlc_test(tlc_ledger_trace_faulty_fold_all_rejected LedgerTrace LedgerTrace.cfg deadlock
+         SIMPLEWALK ledger_walk DATA LedgerTraceData SEED 1 STEPS 160 FAULTY fold-all)
 
 # Placement (src/server/builds.h, docs/builds.md, models/placement):
 #   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats rule, the names in the

@@ -2668,6 +2668,21 @@ void testRecoverSaysWhy() {
         CHECK(told.empty());
     }
     {
+        // A recovery whose prompt is there already (the server's own, put first by its start before an adopted
+        // recovery ran): no second prompt, and nothing said over the words that prompt came with.
+        Supervisor s = telling();
+        harnessFails(s, kStart + 2);
+        CHECK(s.owed() && s.owedWork());
+        Supervisor::Snapshot snap = s.snapshot();
+        snap.state.waiting.insert(snap.state.waiting.begin(), kInterruptedPrompt);
+        Config c = config();
+        c.maxRecoveries = 2;
+        c.interrupted = [&told](const std::string& why) { told.push_back(why); };
+        Supervisor a = Supervisor::adopt(c, std::move(snap));
+        a.tick(kStart + 12);
+        CHECK(told.empty() && a.state().waiting == std::vector<std::string>{kInterruptedPrompt});
+    }
+    {
         // The end of a usage limit's wait: the limit, and when it reset.
         Config c = config();
         c.account = "first";

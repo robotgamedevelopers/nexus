@@ -5686,13 +5686,14 @@ std::string Hub::returnSummary(SessionId id, const std::vector<std::string>* wai
     if (owed.said.empty()) return {};
     if (!owed.hard && !inFlight(view) && view.unavailable.empty()) return {};
     view.changed = std::move(owed.said);
-    // What it declared and was named in an earlier summary, unchanged since, is one count line; the rest is named, and
-    // marked named (toldKey; models/Ledger.tla FoldOnlyTold, NoReprint). Changed: past its until time since it was
-    // named. nexus_own list names every one.
+    // What it declared and was named in an earlier summary of this conversation, unchanged since, is one count line;
+    // the rest is named, and marked named here (toldKey; models/Ledger.tla FoldOnlyTold, NoReprint). Changed: past its
+    // until time since it was named. nexus_own list names every one. A released declaration's marks stay, as its own
+    // key does (the store has no removal); nothing reads them again, and the key's time keeps them from another's.
     std::vector<Ownership> named;
     for (auto& own : view.owned) {
         const std::uint64_t want = own.until != 0 && own.until <= view.now ? 2 : 1;
-        const auto key = toldKey(s->info.aiName, own);
+        const auto key = toldKey(s->info.aiName, id, own);
         std::uint64_t told = store_.applied(key);
         if (told == want) {
             ++view.ownedFolded;
