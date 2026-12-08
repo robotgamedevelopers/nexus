@@ -33,8 +33,8 @@ other machines.
 them. It is kept out of the person's credentials (`~/.ssh`, the keychains, the GitHub CLI's login, git's credential
 files, nexus's own stores) and writes nothing in `~/.nexus`, so it cannot change nexus's configuration or its own
 kind. Without the person's keys, it reaches GitHub, other machines and other services through the nexus tools it is
-allowed. By default it
-is also kept to its own folder (`"limit": true`): it reads and writes there and nowhere else the person keeps files.
+allowed. By default it is also kept to its own folder (`"limit": true`): it reads and writes there and nowhere else
+the person keeps files.
 
 - Can: work, commit, build and test in its own folder, talk to the other AIs, and use the nexus tools it is granted.
 - Cannot: change nexus, reach the person's keys, or (kept to its folder) touch anything outside it. Machine changes,
