@@ -2,6 +2,9 @@
 // over a deterministic simulated UDP relay with seeded writes, packet drops, reordering, endpoint roams,
 // extended UDP outages (simulating Tailscale restarts), replay attempts, and forged-packet injections.
 // --faulty-noauth accepts tampered forged packets in the walk's cipher, which TLC's Matches invariant must reject.
+// Each record carries rxAccepted, the server's count of packets the code accepted (its Step::rx events), so a replayed
+// packet the code takes in shows in the trace and CoreConnectionTrace's NoReplayAccepted fails; core_link_walk_mut_replay
+// is this walk built on link code with NEXUS_CORE_FAULT_ACCEPT_REPLAY planted, and its check must go red.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -110,6 +113,12 @@ private:
     std::deque<QueuedPacket> inbox_;
 };
 
+class RxCounter final : public link::Observer {
+public:
+    std::uint64_t accepted = 0;
+    void seen(const link::Event& event) override { if (event.step == link::Step::rx) ++accepted; }
+};
+
 std::string tlc_quote(const std::string& s) { return "\"" + s + "\""; }
 
 }  // namespace
@@ -138,6 +147,8 @@ int main(int argc, char** argv) {
     link::SessionOptions s_opts = c_opts;
     s_opts.role = link::Role::server;
     s_opts.peer = link::Endpoint{};
+    RxCounter server_rx;
+    s_opts.observer = &server_rx;
 
     link::Session client(c_opts, client_cipher, c_sock, clock);
     link::Session server(s_opts, server_cipher, s_sock, clock);
@@ -174,6 +185,7 @@ int main(int argc, char** argv) {
                           ", roams |-> " + std::to_string(server.roams()) +
                           ", authDrops |-> " + std::to_string(server.auth_drops()) +
                           ", replayDrops |-> " + std::to_string(server.replay_drops()) +
+                          ", rxAccepted |-> " + std::to_string(server_rx.accepted) +
                           ", delivered |-> " + std::to_string(total_delivered) +
                           ", outage |-> " + walk::boolean(wire.in_outage) + "]");
     };
@@ -185,7 +197,10 @@ int main(int argc, char** argv) {
         if (!wire.c2s.empty()) {
             QueuedPacket p = std::move(wire.c2s.front());
             wire.c2s.pop_front();
-            if (wire.delivered_c2s.size() < 32) wire.delivered_c2s.push_back(p);
+            // The last 32 packets the server was given: recent ones sit inside its 64-packet replay window, so a
+            // replay of one is caught by the window's mask rather than by its age.
+            if (wire.delivered_c2s.size() == 32) wire.delivered_c2s.erase(wire.delivered_c2s.begin());
+            wire.delivered_c2s.push_back(p);
             s_sock.push_rx(std::move(p));
         }
         if (!server.tick().ok()) return "err";
@@ -208,6 +223,17 @@ int main(int argc, char** argv) {
     int next_roam_idx = 1;
     std::uint64_t next_write_byte = 0;
 
+    // Replays a packet the server has already been given, unchanged: the code must drop it (replayDrops + 1, nothing
+    // accepted); the record says what it did whichever way, and the model judges it.
+    auto replay = [&](std::size_t back) -> bool {
+        QueuedPacket old_pkt = wire.delivered_c2s[wire.delivered_c2s.size() - 1 - back];
+        s_sock.push_rx(std::move(old_pkt));
+        if (!server.tick().ok()) return false;
+        drain_server();
+        emit("replay");
+        return true;
+    };
+
     for (int s = 0; s < args.steps; ++s) {
         if (faulty_noauth && s == 0) {
             std::vector<std::uint8_t> forged;
@@ -228,12 +254,7 @@ int main(int argc, char** argv) {
             if (!client.write_channel(ch, chunk.data(), chunk.size()).ok()) return 1;
             emit("write");
         } else if (act == 3 && !wire.in_outage && wire.delivered_c2s.size() >= 1 && server.peer().valid()) {
-            QueuedPacket old_pkt = wire.delivered_c2s.back();
-            std::uint64_t before_rep = server.replay_drops();
-            s_sock.push_rx(old_pkt);
-            if (!server.tick().ok()) return 1;
-            drain_server();
-            emit(server.replay_drops() == before_rep + 1 ? "replaydrop" : "sync");
+            if (!replay(rng.below(static_cast<unsigned>(wire.delivered_c2s.size())))) return 1;
         } else if (act == 4 && server.peer().valid()) {
             std::vector<std::uint8_t> forged;
             if (!client_cipher.seal(99999, reinterpret_cast<const std::uint8_t*>("\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x80\x00"), 14, forged).ok()) return 1;
@@ -278,6 +299,8 @@ int main(int argc, char** argv) {
         if (pump_pair(true) == "err") return 1;
         emit("sync");
     }
+    // Every trace ends with a replay of the newest packet the server took, whatever the seed drew.
+    if (!replay(0)) return 1;
     if (total_delivered != total_written || observed != expected) {
         std::fprintf(stderr, "final delivery incomplete %llu/%llu\n",
                      static_cast<unsigned long long>(total_delivered),

@@ -160,6 +160,21 @@ foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk he
     target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
+# The link walk again on link code with the replay check planted open (session.cpp, NEXUS_CORE_FAULT_ACCEPT_REPLAY):
+# core_tlc_connection_trace_mut_replay must go red on it. Its own copy of the link library; nexus_core_link is untouched.
+if(NEXUS_CORE_MODELS)
+    add_library(core_link_mut_replay STATIC ${PROJECT_SOURCE_DIR}/link/socket.cpp ${PROJECT_SOURCE_DIR}/link/bootstrap.cpp
+                ${PROJECT_SOURCE_DIR}/link/codec.cpp ${PROJECT_SOURCE_DIR}/link/session.cpp)
+    target_compile_definitions(core_link_mut_replay PRIVATE NEXUS_CORE_FAULT_ACCEPT_REPLAY)
+    target_include_directories(core_link_mut_replay PUBLIC ${PROJECT_SOURCE_DIR})
+    target_link_libraries(core_link_mut_replay PUBLIC nexus_core_platform nexus_core_crypto $<$<BOOL:${WIN32}>:ws2_32>)
+    target_compile_options(core_link_mut_replay PRIVATE ${core_warnings})
+    add_executable(core_link_walk_mut_replay link_walk.cpp)
+    target_compile_definitions(core_link_walk_mut_replay PRIVATE ${test_definitions})
+    target_link_libraries(core_link_walk_mut_replay PRIVATE core_link_mut_replay)
+    target_include_directories(core_link_walk_mut_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(core_link_walk_mut_replay PRIVATE ${core_warnings})
+endif()
 if(NEXUS_CORE_FUZZ)
     add_executable(fuzz_rescue_vt fuzz_rescue_vt.cpp)
     target_link_libraries(fuzz_rescue_vt PRIVATE nexus_core_rescue -fsanitize=fuzzer)

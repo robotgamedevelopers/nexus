@@ -118,6 +118,9 @@ foreach(seed 1 2 3)
 endforeach()
 core_tlc(core_tlc_connection_trace_faulty CoreConnectionTrace CoreConnectionTrace.cfg invariant PROPERTY Matches NODEADLOCK
          WALK core_link_walk DATA CoreConnectionTraceData SEED 1 STEPS 1 FAULTY noauth)
+# The mutation: the same walk on link code whose replay check accepts everything (NEXUS_CORE_FAULT_ACCEPT_REPLAY).
+core_tlc(core_tlc_connection_trace_mut_replay CoreConnectionTrace CoreConnectionTrace.cfg invariant PROPERTY NoReplayAccepted
+         NODEADLOCK WALK core_link_walk_mut_replay DATA CoreConnectionTraceData SEED 1 STEPS 120)
 # Held processes (CoreHeld.tla, layer 5).
 core_tlc(core_tlc_held CoreHeld CoreHeld.cfg pass NODEADLOCK)
 core_tlc(core_tlc_held_killonswap CoreHeld witnesses/WHeldKillOnSwap.cfg invariant PROPERTY HeldSurviveSwap NODEADLOCK)
