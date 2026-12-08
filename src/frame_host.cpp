@@ -586,6 +586,11 @@ void FrameHost::sendTakeQueue(sync::SessionId session) {
     link->send(std::move(action));
 }
 
+// A press that blipped (submit) whose prompt never went: no prompt of its will show, so the next one that does blips.
+void FrameHost::unblip(sync::SessionId session) {
+    if (auto quiet = blipped_.find(session); quiet != blipped_.end() && --quiet->second <= 0) blipped_.erase(quiet);
+}
+
 void FrameHost::finishUpload() {
     if (!upload_.valid() || upload_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
     auto result = upload_.get();
@@ -607,6 +612,7 @@ void FrameHost::finishUpload() {
     // Not sent: the attachments go back above the prompt in paste order, and the text typed with them is held again,
     // in its session's held bubble.
     std::uint64_t to = 0;
+    if (result.blipped) unblip(result.action.session);
     if (bubble != view->outgoing.end()) {
         to = bubble->session;
         view->forgetSending(bubble->tab, bubble->text);
@@ -1059,6 +1065,7 @@ void FrameHost::sendAfterChoice(const sync::Sessions& state) {
                 continue;
             }
             if (bubble != view->outgoing.end()) view->outgoing.erase(bubble);
+            unblip(it->first);      // its press blipped (a prompt sent after the choice is never a Nexus command)
             mirror.restoreHeld(*model, it->first, tabId, action.text);    // back in its session's held bubble
             view->problem = "The switch did not happen: the message is back in its queue.";
         }
@@ -2102,7 +2109,8 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             // A Nexus command (prompt_command) played none and shows no prompt; a "/" line that is no command is a
             // prompt, which blipped (window.star _nexus_command).
             const std::string goal = View::goalSetText(text);
-            if (text.empty() || !command || !goal.empty()) ++blipped_[session];
+            const bool blipped = text.empty() || !command || !goal.empty();
+            if (blipped) ++blipped_[session];
             sync::Action action;
             action.kind = queue ? sync::ActionKind::Queue : sync::ActionKind::Send;
             action.session = session;
@@ -2152,8 +2160,8 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
             upload_ = ready->get_future();
             auto job = [action = std::move(action), files = std::move(files), taken = std::move(taken), typed,
                     target = host, local = localServer, throughWsl = wsl, tabId, aiName, instance, wake = uploadWake, ready,
-                    run = uploadCommand]() mutable {
-                UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}};
+                    run = uploadCommand, blipped]() mutable {
+                UploadResult result{std::move(action), tabId, {}, {}, std::move(taken), std::move(typed), {}, blipped};
                 result.original = result.action.text;
                 for (const auto& file : files) {
                     const std::string header = aiName + "\n" + instance + "\n" + file.name + "\n" +
