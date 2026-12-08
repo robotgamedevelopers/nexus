@@ -2158,14 +2158,15 @@ void slashNewMakesAndNames() {
 }
 
 // /terminal is Command-T typed (Glenn, 2026-12-08): Enter on it opens a terminal tab and shows it, as Command-T does,
-// sends nothing, and leaves the AI's prompt empty. Plant: drop the /terminal row from window.star prompt_key.
+// sends nothing to the AI, and leaves the AI's prompt empty. Plant: drop the /terminal row from window.star prompt_key.
 void slashTerminalOpensATerminal() {
     Window w({{1, "first"}});
     const auto tabs = w.model.tab_count();
     const auto sent = w.link.sent.size();
     enterTyped(w, "/terminal");
     CHECK(w.model.tab_count() == tabs + 1 && w.model.tab(w.model.active()).kind == TabKind::Terminal);
-    CHECK(w.terminals.running.size() == 1 && w.link.sent.size() == sent && w.ai().draft.empty());
+    // Nothing goes to the AI (the window may tell the server what it read as the AI's tab is left, as Command-T's does).
+    CHECK(w.terminals.running.size() == 1 && sendsOf(w, sent).empty() && w.ai().draft.empty());
     // The same as Command-T: one more terminal tab.
     w.key(PrAppKey('T'), PrAppKeyCode_KeyT, style::kCommand);
     CHECK(w.model.tab_count() == tabs + 2 && w.terminals.running.size() == 2);
@@ -2860,7 +2861,8 @@ void commandNWAsAppKitSendsThem() {
         CHECK(v.link.sent.size() == sent);
     }
     {
-        // One live session: Command-Down opens one row; Command-W closes it, asks nothing, sends nothing.
+        // One live session: Command-Down opens one row; Command-W closes the menu and, the session dirty, asks to clear
+        // it (lastSessionCommandWClears), sending nothing; Escape backs out.
         Window w({{1, "only"}});
         w.frames(2);
         w.commandArrow(false);
@@ -2868,8 +2870,10 @@ void commandNWAsAppKitSendsThem() {
         const auto tabs = w.model.tab_count();
         const auto sent = w.link.sent.size();
         chord(w, PrAppKey('W'), PrAppKeyCode_KeyW);
-        CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && !w.view.modal && openModal(w.view) == nullptr);
+        CHECK(!w.menuShows() && !w.view.sessionMenu.gesture.open() && w.view.modal && w.view.modal->id == "clear_session");
         CHECK(w.link.sent.size() == sent && w.model.tab_count() == tabs && w.activeName() == "rowan");
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        CHECK(!w.view.modal && w.link.sent.size() == sent);
         // and the keys work as with no menu: Command-N makes a session.
         chord(w, PrAppKey('N'), PrAppKeyCode_KeyN);
         CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create);
