@@ -193,6 +193,9 @@ bool ClientRestart::begin(double now) {
     if (phase_ != RestartPhase::Idle) return false;
     std::string why;
     if (!ports_.save(&why)) {
+        // Nothing started: what it saved before it failed (the kept drafts) is taken back, as a failed spawn's is.
+        std::string ignored;
+        ports_.reclaim(&ignored);
         ports_.failed("the window's state could not be saved (" + why + ")");
         return false;
     }

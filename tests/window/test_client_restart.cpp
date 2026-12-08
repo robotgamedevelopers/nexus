@@ -165,12 +165,15 @@ void handshakeUp() {
     CHECK(f.count("exit") == 1);
 }
 
+// A save that fails part way (restart.txt not written after the drafts went into the kept drafts) takes back what it
+// saved, as a failed spawn does: no draft is left in kept-drafts.txt for a later launch to give back a second time.
+// Plant: drop the reclaim from ClientRestart::begin's failed save.
 void handshakeSaveFails() {
     Fake f;
     f.saves = false;
     ClientRestart r(f.ports());
     CHECK(!r.begin(0));
-    CHECK((f.calls == Calls{"save", "failed"}) && r.phase() == RestartPhase::Idle);
+    CHECK((f.calls == Calls{"save", "reclaim", "failed"}) && r.phase() == RestartPhase::Idle);
     CHECK(f.why.find("disk full") != std::string::npos);
 }
 
