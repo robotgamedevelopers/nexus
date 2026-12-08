@@ -6,8 +6,8 @@ from pathlib import Path
 from unittest import mock
 
 
-from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, github_route, guarded, login_path, permission, room_setup,
-                                     shell_command, ssh_stand_ins, toolchain_reads, workspace_root)
+from nexus_rpc.project_tools import (COMMAND, SYSTEM_PATH, developer_bin, github_route, guarded, login_path, permission,
+                                     room_setup, shell_command, ssh_stand_ins, toolchain_reads, workspace_root)
 
 
 def _layout(tmp):
@@ -71,10 +71,43 @@ class RoomEnvironment(unittest.TestCase):
             with mock.patch.dict(os.environ, {"HOME": str(home)}):
                 setup = room_setup([], home / ".nexus/account", route, path=f"{home}/link/bin:/usr/bin")
                 plain = room_setup([], None, None, path="/usr/bin", reserve=lambda: None)
-            self.assertEqual(setup["path"], f"{sdk}/bin:/usr/bin")
+            self.assertEqual(setup["path"], developer_bin(f"{sdk}/bin:/usr/bin"))
             self.assertEqual(setup["reads"], [sdk / "bin", sdk / "dotnet1", sdk / "go1", gh])
             self.assertEqual(setup["env"]["GH_CONFIG_DIR"], str(gh))
-            self.assertEqual(plain, {"path": "/usr/bin", "reads": [], "env": {}, "reserve": None, "writes": []})
+            self.assertEqual(plain, {"path": developer_bin("/usr/bin"), "reads": [], "env": {}, "reserve": None,
+                                     "writes": []})
+
+    def test_the_developer_directorys_bin_goes_just_before_usr_bin_on_a_mac(self):
+        # Stella, 2026-12-08: python3 in the default shell printed xcodebuild's FSEvents and DARWIN_USER_CACHE_DIR
+        # warnings before the script ran. /usr/bin's python3 is an xcrun shim; the developer directory's is the program
+        # it runs, which the wall already reads. Just before /usr/bin: a python3 earlier on the person's PATH still wins.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            developer = base / "Xcode.app/Contents/Developer"
+            (developer / "usr/bin").mkdir(parents=True)
+            link = base / "xcode_select_link"
+            link.symlink_to(developer)
+            bin_ = f"{developer}/usr/bin"
+            self.assertEqual(developer_bin("/opt/homebrew/bin:/usr/bin:/bin", link, "darwin"),
+                             f"/opt/homebrew/bin:{bin_}:/usr/bin:/bin")
+            # Once, wherever it already was; at the end when there is no /usr/bin.
+            self.assertEqual(developer_bin(f"{bin_}:/sdk/bin:/usr/bin", link, "darwin"), f"/sdk/bin:{bin_}:/usr/bin")
+            self.assertEqual(developer_bin("/sdk/bin", link, "darwin"), f"/sdk/bin:{bin_}")
+            # A link relative to its folder, as xcode-select may write it.
+            relative = base / "relative_link"
+            relative.symlink_to("Xcode.app/Contents/Developer")
+            self.assertEqual(developer_bin("/usr/bin", relative, "darwin"), f"{bin_}:/usr/bin")
+            # Not a Mac, no link, or a developer directory with no usr/bin: the PATH as it was.
+            self.assertEqual(developer_bin("/usr/bin", link, "linux"), "/usr/bin")
+            self.assertEqual(developer_bin("/usr/bin", base / "missing", "darwin"), "/usr/bin")
+            bare = base / "bare_link"
+            bare.symlink_to(base)
+            self.assertEqual(developer_bin("/usr/bin", bare, "darwin"), "/usr/bin")
+            # The room's shell takes it, after its reads: the wall reads the developer directory without a grant.
+            with mock.patch("nexus_rpc.project_tools.developer_bin", lambda path: developer_bin(path, link, "darwin")):
+                setup = room_setup([], None, None, path="/usr/bin", reserve=lambda: None)
+            self.assertEqual(setup["path"], f"{bin_}:/usr/bin")
+            self.assertEqual(setup["reads"], [])
 
     def test_nova_stand_ins_go_first_on_the_room_and_harness_path(self):
         from nexus_rpc.account_runtime import process_env
@@ -84,11 +117,11 @@ class RoomEnvironment(unittest.TestCase):
             with mock.patch.dict(os.environ, {"NEXUS_NOVA_STAND_INS": str(here)}):
                 setup = room_setup([], None, None, path="/usr/bin")
                 harness = process_env("codex", Path(tmp))
-            self.assertEqual(setup["path"], f"{here}:/usr/bin")
+            self.assertEqual(setup["path"], developer_bin(f"{here}:/usr/bin"))
             self.assertIn(here, setup["reads"])
             self.assertEqual(harness["PATH"], f"{here}:{os.defpath}")
             with mock.patch.dict(os.environ, {"NEXUS_NOVA_STAND_INS": "relative"}):
-                self.assertEqual(room_setup([], None, None, path="/usr/bin")["path"], "/usr/bin")
+                self.assertEqual(room_setup([], None, None, path="/usr/bin")["path"], developer_bin("/usr/bin"))
                 self.assertEqual(process_env("codex", Path(tmp))["PATH"], os.defpath)
 
     def test_github_route_is_the_ai_gh_login_and_its_repository_over_https(self):
@@ -354,6 +387,28 @@ class RealWall(unittest.IsolatedAsyncioTestCase):
             result = await asyncio.wait_for(shell(wall, root, scratch, "git init -q r && cd r && GIT_SSH_COMMAND='printf "
                                                                        "own-ssh >&2; :' git ls-remote git@bench.invalid:o/r.git; true", setup), 60)
             self.assertIn("own-ssh", result["content"][0]["text"])
+
+    async def test_python3_runs_cleanly_in_the_default_shell(self):
+        # Stella, 2026-12-08: /usr/bin/python3 in the wall printed "xcodebuild ... DVTFilePathFSEvents: Failed to start fs
+        # event stream" and a DARWIN_USER_CACHE_DIR error before the script's own output: the xcrun shim, with each
+        # turn's fresh tmp holding no xcrun cache, starts xcodebuild, whose watchers and caches the wall denies. The
+        # default shell's PATH (room_setup) finds the developer directory's python3 first, which needs no xcrun.
+        import asyncio
+        from nexus_rpc.project_tools import shell
+
+        wall = _wall()
+        with tempfile.TemporaryDirectory() as tmp:
+            root, scratch = Path(tmp).resolve() / "project", Path(tmp).resolve() / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            setup = room_setup([], None, None, path=SYSTEM_PATH.replace("/opt/homebrew/bin:/usr/local/bin:", ""),
+                               reserve=lambda: None)
+            result = await asyncio.wait_for(shell(wall, root, scratch, "python3 -c 'print(6 * 7)'", setup), 60)
+            text = result["content"][0]["text"]
+            self.assertFalse(result["isError"], text)
+            self.assertTrue(text.startswith("Exit 0\n42\n"), text)
+            for noise in ("xcodebuild", "FSEvents", "DARWIN_USER_CACHE_DIR", "xcrun"):
+                self.assertNotIn(noise, text)
 
     async def test_nova_reserve_dir_is_written_and_nothing_beside_it(self):
         # The reservation's gate and slot locks are written inside the wall; a file beside the directory is not.
@@ -1206,6 +1261,68 @@ class ShellResult(unittest.IsolatedAsyncioTestCase):
         result = await shell(self.wall, self.tmp / "root", self.tmp / "scratch", command)
         return result["content"][0]["text"]
 
+    def wall_file(self, text):
+        """The WALL line a failed result names, read from the file it names, which is in the AI's own tmp."""
+        import re
+        found = re.search(r"\[project_shell: the wall's grants \(its WALL line, (\d+) bytes\) are in (\S+): cat it\]\n$",
+                          text)
+        self.assertIsNotNone(found, text)
+        path = Path(found.group(2))
+        self.assertEqual(path.parent, self.tmp / "scratch")
+        self.assertEqual(int(found.group(1)), len(path.read_text().rstrip()))
+        return path.read_text()
+
+    async def test_a_failure_puts_its_error_first_and_the_wall_line_in_a_file(self):
+        # Aurora, 2026-12-08: "project_shell failures append a ~2 KB WALL read/write path dump, and results drop the
+        # middle"; "the useful failure line first, bulk behind a reference". A failed call's result starts with its exit
+        # status and the output's last lines, then the output as before, and names the file holding the WALL line in
+        # one line where the line was.
+        text = await self.run_shell("seq 1 40000; echo 'error: the build broke at step 9' >&2; exit 2")
+        self.assertTrue(text.startswith("Exit 2\n[project_shell: the output's last lines]\n39994\n39995\n39996\n39997\n"
+                                        "39998\n39999\n40000\nerror: the build broke at step 9\n"
+                                        "[project_shell: the output from its start]\n1\n2\n"), text[:300])
+        self.assertIn("were left out here", text)
+        self.assertLess(len(text.encode()), 19000, len(text.encode()))
+        self.assertNotIn(self.WALL, text)
+        self.assertEqual(self.wall_file(text), f"{self.WALL}\n")
+        # A short failure is its whole output: nothing repeated.
+        text = await self.run_shell("echo 'no such file' >&2; exit 1")
+        self.assertTrue(text.startswith("Exit 1\nno such file\n[project_shell: the wall's grants"), text)
+        # A timeout: its own sentence first, as before, and the line in a file.
+        from nexus_rpc.project_tools import shell
+
+        class Fires:
+            """The deadline passing as the command ends: no real time."""
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                raise TimeoutError
+        result = await shell(self.wall, self.tmp / "root", self.tmp / "scratch", "echo so far", limit=lambda _s: Fires())
+        text = result["content"][0]["text"]
+        self.assertTrue(text.startswith("Timed out after"), text)
+        self.assertIn("Its output so far:\nso far\n[project_shell: the wall's grants", text)
+        self.assertEqual(self.wall_file(text), f"{self.WALL}\n")
+        # A success keeps the line where it was.
+        self.assertTrue((await self.run_shell("echo fine")).endswith(f"fine\n{self.WALL}\n"))
+
+    def test_the_last_lines_of_a_failure(self):
+        from nexus_rpc.project_tools import ShellOutput
+        output = ShellOutput(walled=False)
+        output.feed(b"".join(b"line %d\n" % i for i in range(1, 21)))
+        self.assertEqual(output.last_lines(), "[project_shell: the output's last lines]\n" +
+                         "".join(f"line {i}\n" for i in range(13, 21)) + "[project_shell: the output from its start]\n")
+        # The whole output in as few lines: nothing to put first.
+        output = ShellOutput(walled=False)
+        output.feed(b"a\nb\n")
+        self.assertEqual(output.last_lines(), "")
+        # One long last line: its last LAST_BYTES bytes.
+        output = ShellOutput(walled=False)
+        output.feed(b"x" * 5000 + b"END\n")
+        last = output.last_lines().split("\n")[1]
+        self.assertEqual(len(last), ShellOutput.LAST_BYTES)
+        self.assertTrue(last.endswith("END"))
+
     async def test_the_result_starts_with_the_commands_output_and_the_wall_line_follows(self):
         text = await self.run_shell("printf 'first\\n'")
         self.assertTrue(text.startswith("Exit 0\nfirst\n"), text)
@@ -1249,13 +1366,16 @@ class ShellResult(unittest.IsolatedAsyncioTestCase):
         for command in ("echo two", "echo three; exit 3", "printf 'no newline'"):
             with self.subTest(command=command):
                 self.assertNotIn("WALL", await run(command))
-        # Refused: the wall would not start (exit 125), or a path it does not grant, whatever the command's exit.
+        # Refused: the wall would not start (exit 125), or a path it does not grant, whatever the command's exit. A
+        # failed call names the file that holds the line (test_a_failure_puts_its_error_first_and_the_wall_line_in_a_file).
         for command in ("echo 'SANDBOX REFUSED: cwd' >&2; exit 125",
                         "echo 'cat: /x: Operation not permitted'; exit 1",
-                        "echo 'ls: /y: Operation not permitted' >&2; echo done",
                         "echo 'sh: /z: Permission denied' >&2; exit 2"):
             with self.subTest(command=command):
-                self.assertTrue((await run(command)).endswith(f"{self.WALL}\n"))
+                text = await run(command)
+                self.assertNotIn(self.WALL, text)
+                self.assertEqual(self.wall_file(text), f"{self.WALL}\n")
+        self.assertTrue((await run("echo 'ls: /y: Operation not permitted' >&2; echo done")).endswith(f"{self.WALL}\n"))
         self.assertNotIn("WALL", await run("echo quiet again"))
         # A grant that came (or went): the new line once, then quiet.
         other = self.tmp / "wall2"
