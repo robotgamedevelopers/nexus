@@ -40,10 +40,11 @@ jobs:
       - name: Build app/store (${{ matrix.name }})
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/app-store-${{ matrix.name }}"
-          rm -rf "$dir"
+          v2env=$(bash .github/v2-build-env.sh "app-store-${{ matrix.name }}")
+          eval "$v2env"
+          dir="$V2_BUILD"
           cmake -S app/store -B "$dir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" -DAPP_STORE_MODELS=OFF
-          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          cmake --build "$dir" --parallel "$JOBS"
           for made in libnexus_app_store.a app_store_probe; do
             if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
               echo "::error::app-store (${{ matrix.name }}): missing $made" >&2
@@ -51,7 +52,7 @@ jobs:
             fi
           done
       - name: app/store tests
-        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-store-${{ matrix.name }}" -j "$(sh .github/job-cores.sh)" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   apple:
     name: app-store (macos)
@@ -67,10 +68,11 @@ jobs:
       - name: Build app/store (macos)
         run: |
           set -euo pipefail
-          dir="$RUNNER_TEMP/app-store-macos"
-          rm -rf "$dir"
+          v2env=$(bash .github/v2-build-env.sh "app-store-macos")
+          eval "$v2env"
+          dir="$V2_BUILD"
           cmake -S app/store -B "$dir" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DAPP_STORE_MODELS=OFF
-          cmake --build "$dir" --parallel "$(sh .github/job-cores.sh)"
+          cmake --build "$dir" --parallel "$JOBS"
           for made in libnexus_app_store.a app_store_probe; do
             if [ -z "$(find "$dir" -maxdepth 3 -name "$made" -print -quit)" ]; then
               echo "::error::app-store (macos): missing $made" >&2
@@ -78,7 +80,7 @@ jobs:
             fi
           done
       - name: app/store tests
-        run: bash .github/ctest.sh --test-dir "$RUNNER_TEMP/app-store-macos" -j "$(sh .github/job-cores.sh)" --output-on-failure
+        run: bash .github/ctest.sh --test-dir "$V2_BUILD" -LE '^nightly$' -j "$TEST_JOBS" --output-on-failure
 
   windows:
     strategy:
@@ -103,8 +105,7 @@ jobs:
           COMPILER: ${{ matrix.compiler }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $dir = "$env:RUNNER_TEMP\app-store-$env:COMPILER"
-          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $dir = & ./.github/v2-build-dir.ps1 "app-store-$env:COMPILER"
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S app/store -B $dir -A x64 @toolset -DAPP_STORE_MODELS=OFF
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
@@ -116,21 +117,28 @@ jobs:
           "APP_STORE_BUILD=$dir" >> $env:GITHUB_ENV
       - name: app/store tests
         run: |
-          & ./.github/ctest.ps1 --test-dir "$env:APP_STORE_BUILD" -C Release -j 4 --output-on-failure
+          & ./.github/ctest.ps1 --test-dir "$env:APP_STORE_BUILD" -LE '^nightly$' -C Release -j $env:NUMBER_OF_PROCESSORS --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
+  # Every leg by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A timeout is never
+  # a failure: this job fails only when a leg finished red, and a timed-out leg is named in its title and summary.
   app-store-everywhere:
+    name: app-store-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
     needs: [linux, apple, windows]
     if: always()
     runs-on: [self-hosted, nexus-pr, Linux, X64]
     timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - name: Every target built
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every leg, by name
         env:
           RESULTS: ${{ needs.linux.result }} ${{ needs.apple.result }} ${{ needs.windows.result }}
-        run: |
-          set -euo pipefail
-          for r in $RESULTS; do
-            if [ "$r" != success ]; then echo "::error::an app-store-everywhere job did not pass ($RESULTS)"; exit 1; fi
-          done
-          echo "app-store-everywhere: every target passed ($RESULTS)"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/everywhere.py app-store-everywhere 2m

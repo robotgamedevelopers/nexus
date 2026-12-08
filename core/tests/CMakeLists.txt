@@ -147,6 +147,14 @@ add_test(NAME core_load_bench_quick COMMAND core_load_bench --quick
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_load_bench)
 set_tests_properties(core_load_bench_quick PROPERTIES LABELS functional TIMEOUT 60)
 set_tests_properties(core_chaos_network_test core_fs_torture_test core_load_bench_quick core_dst_torture core_chaos_process_test core_all_layers_integration_test PROPERTIES COST 100)
+# The nightly tier: the torture, chaos and load runs (caps of 60 to 300 s, each longer than a 2-minute per-commit job)
+# and the packaging cutover carry label nightly. Per-commit CI runs ctest -LE '^nightly$'; the nightly (v2-nightly.yml)
+# runs them with no time limit (NEXUS_TLC_UNCAPPED below).
+set_property(TEST core_fs_torture_test core_chaos_process_test core_chaos_network_test core_dst_torture core_load_bench_quick
+             APPEND PROPERTY LABELS nightly)
+if(TEST packaging_cutover_test)
+    set_property(TEST packaging_cutover_test APPEND PROPERTY LABELS nightly)
+endif()
 
 core_test(core_fuzz_corpus_test fuzz_corpus_test.cpp functional)
 target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/fuzz)
@@ -266,3 +274,11 @@ core_check_test(core_rescue_nodiscard_planted "nodiscard"
 core_check_test(core_rescue_switch_enum_planted "${expect_switch_msg}"
     ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_rescue_switch_enum_planted_obj ${planted_config_arg})
 set_tests_properties(core_nodiscard_planted core_switch_enum_planted core_rescue_nodiscard_planted core_rescue_switch_enum_planted PROPERTIES RESOURCE_LOCK core_planted_build)
+
+# The nightly has no time limit: with NEXUS_TLC_UNCAPPED no test here has a ctest TIMEOUT (0 is none).
+if(NEXUS_TLC_UNCAPPED)
+    get_property(core_every_test DIRECTORY PROPERTY TESTS)
+    if(core_every_test)
+        set_tests_properties(${core_every_test} PROPERTIES TIMEOUT 0)
+    endif()
+endif()

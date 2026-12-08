@@ -23,12 +23,14 @@ on:
 permissions:
   contents: read
 
-# The scheduled run has a group that nothing else enters, so no dispatch can displace or cancel it. A GitHub group holds
-# one waiting run and a newer one cancels it, so each dispatch has a group of its own (its run id): it never replaces
-# another. What bounds the load is the nightly runners themselves: each runs one job at a time, so runs that overlap
-# queue job by job on them, and each job keeps its runner's own build directory.
+# Every run has a group of its own (its run id), the scheduled ones too. One group for every scheduled run wedged the
+# nightly: a group holds one running and one waiting run, so while 2026-12-04's model-large ran for 3.3 days no later
+# night could start, and each newer waiting run cancelled the one before it (the v2 review, build-ci-provenance C2).
+# What bounds the load is the nightly runners themselves: each runs one job at a time, so runs that overlap queue job
+# by job on them, and each job keeps its runner's own build directory. model-large has a job group of its own, so a
+# long or stuck instance holds back only the next night's model-large, never another job.
 concurrency:
-  group: ${{ github.event_name == 'schedule' && 'nightly-schedule' || format('nightly-{0}-{1}', github.event_name, github.run_id) }}
+  group: ${{ format('nightly-{0}-{1}', github.event_name, github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -42,6 +44,9 @@ jobs:
     if: (!inputs.only || contains(format(' {0} ', inputs.only), ' model-large '))
     runs-on: [self-hosted, nexus-nightly, Linux, X64, tlc-large]
     timeout-minutes: 7200
+    concurrency:
+      group: nightly-model-large
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -90,6 +95,153 @@ jobs:
       actions: read
     with:
       prime: true
+
+  # ---- nexus v2 (core/, app/, game/: the top-level build without NEXUS_V1_LEGACY) --------------------------------
+  # Every v2 TLA+ check: each core, app and game model, its reversed witnesses, and the code's trace checks with their
+  # reversed trace witnesses and planted-fault mutants (core_tlc_connection_trace_mut_replay). Every layer's *_MODELS
+  # option is ON, so nothing registered under a layer's models/ is left out, and core's trace checks run seeds 1..40
+  # (NEXUS_CORE_TRACE_SEEDS), not a 3-seed sample. No time limit: NEXUS_TLC_UNCAPPED=ON (cmake/no_test_timeouts.cmake
+  # takes every TIMEOUT off). On the nexus-pr runners, which take a dispatch on any branch: the nexus-nightly group
+  # admits only nightly.yml on main, and until v2 is the default branch this job runs by dispatch on v2
+  # (gh workflow run nightly.yml --ref v2 -f only="v2-models v2-nightly-tier v2-nightly-windows").
+  v2-models:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-models '))
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 7200
+    env:
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Prepare the pinned TLC jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          java="$HOME/sdk/bin/java"
+          [ -x "$java" ] || { echo "::error::no $java on $(hostname -s): the fleet's sdk-toolchain installs the JDK"; exit 1; }
+          "$java" -version
+          dirname "$java" >> "$GITHUB_PATH"
+          echo "JAVA=$java" >> "$GITHUB_ENV"
+          jar="$RUNNER_TEMP/tla2tools.jar"
+          curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$jar"
+          echo "$(cut -d' ' -f1 .github/tla2tools.sha256)  $jar" | sha256sum -c -
+          echo "TLA2TOOLS_JAR=$jar" >> "$GITHUB_ENV"
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-models
+      - name: Configure and build v2 with every model, witness and trace check
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          models=(NEXUS_CORE_MODELS NEXUS_APP_MODELS NEXUS_WALL_MODELS APP_DRIVERS_MODELS APP_UI_KIT_MODELS
+                  NEXUS_APP_BUS_MODELS APP_WINDOW_MODELS NEXUS_USERS_MODELS APP_SYNC_MODELS NEXUS_APP_JOBS_MODELS
+                  NEXUS_STARLARK_MODELS NEXUS_APP_EDGES_MODELS APP_MIGRATION_MODELS NEXUS_VAULT_MODELS APP_STORE_MODELS
+                  NEXUS_GAME_MODELS NEXUS_SPRINT_MODELS NEXUS_GAME_FLEET_MODELS NEXUS_VIEWS_MODELS)
+          # Every *_MODELS option in the tree is in the list above: one added without it fails here, by name.
+          for option in $(grep -rhoE 'option\([A-Z_]+_MODELS' --include=CMakeLists.txt core app game | sed 's/option(//' | sort -u); do
+            case " ${models[*]} " in *" $option "*) ;; *) echo "::error::$option is not turned on by v2-models"; exit 1 ;; esac
+          done
+          on=(); for option in "${models[@]}"; do on+=("-D$option=ON"); done
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_V1_LEGACY=OFF -DNEXUS_TLC_UNCAPPED=ON \
+            -DNEXUS_CORE_TRACE_SEEDS=40 -DNEXUS_STARLARK_CARGO_OFFLINE=ON "${on[@]}"
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+      - name: Every v2 model, witness and trace check
+        shell: bash
+        run: |
+          set -euo pipefail
+          NEXUS_TLC_CORES=2 bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^model$' \
+            -j "$(( JOBS > 2 ? JOBS / 2 : 1 ))" --output-on-failure
+
+  # v2's nightly tier (label nightly; per-commit CI runs -LE '^nightly$'): core's torture, chaos and load runs, the
+  # packaging cutover, the full-stack end to end and ui_kit's wall-clock bench, with no time limit, on Linux and macOS.
+  v2-nightly-tier:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-nightly-tier '))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: Linux
+            arch: X64
+          - os: macOS
+            arch: ARM64
+    name: v2-nightly-tier (${{ matrix.os }})
+    runs-on: [self-hosted, nexus-pr, "${{ matrix.os }}", "${{ matrix.arch }}"]
+    timeout-minutes: 7200
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and caches
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-nightly-tier
+      - name: Configure and build v2
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_V1_LEGACY=OFF -DNEXUS_TLC_UNCAPPED=ON \
+            -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+      - name: The nightly tier
+        shell: bash
+        run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^nightly$' -j "$TEST_JOBS" --output-on-failure
+
+  # The nightly tier on Windows, where the top-level build is core alone: core's torture, chaos and load runs, and
+  # ui_kit's wall-clock bench (red per commit on Windows at a 7.5 ms median, the v2 review H2: reported here, every
+  # night, until it is fixed or its budget is). Rust and the crates come from cache-warm.yml windows-rust.
+  v2-nightly-windows:
+    if: (!inputs.only || contains(format(' {0} ', inputs.only), ' v2-nightly-windows '))
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [msvc, clang-cl]
+    name: v2-nightly-windows (${{ matrix.compiler }})
+    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 7200
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Rust (checked, never installed here)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./.github/windows-rust.ps1 -Mode check
+      - name: Core alone, and app/ui_kit
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
+          $core = & ./.github/v2-build-dir.ps1 "nightly-core-$env:COMPILER"
+          cmake -S core -B $core -A x64 @toolset -DNEXUS_TLC_UNCAPPED=ON
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure (core) exited $LASTEXITCODE" }
+          cmake --build $core --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake --build (core) exited $LASTEXITCODE" }
+          $kit = & ./.github/v2-build-dir.ps1 "nightly-ui-kit-$env:COMPILER"
+          $env:NEXUS_CARGO_TARGET_DIR = "$kit-cargo-target"
+          cmake -S app/ui_kit -B $kit -A x64 @toolset -DAPP_UI_KIT_TESTS=ON -DAPP_UI_KIT_MODELS=OFF -DNEXUS_STARLARK_CARGO_OFFLINE=ON -DNEXUS_TLC_UNCAPPED=ON
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure (ui_kit) exited $LASTEXITCODE" }
+          cmake --build $kit --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake --build (ui_kit) exited $LASTEXITCODE" }
+          "V2_CORE=$core" >> $env:GITHUB_ENV
+          "V2_UI_KIT=$kit" >> $env:GITHUB_ENV
+      - name: The nightly tier
+        run: |
+          & ./.github/ctest.ps1 --test-dir "$env:V2_CORE" -C Release -L '^nightly$' -j $env:NUMBER_OF_PROCESSORS --output-on-failure
+          $core = $LASTEXITCODE
+          & ./.github/ctest.ps1 --test-dir "$env:V2_UI_KIT" -C Release -L '^nightly$' -j $env:NUMBER_OF_PROCESSORS --output-on-failure
+          $kit = $LASTEXITCODE
+          if ($core -ne 0 -or $kit -ne 0) { throw "ctest exited $core (core) and $kit (ui_kit)" }
 
   # The tab label's trace checks (TabLabelTrace.tla), whose walk needs the window's logic: on macOS, as the model job
   # ran them before it moved to Linux.
