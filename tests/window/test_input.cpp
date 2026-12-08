@@ -517,14 +517,27 @@ void enterHoldsAndEmptyEnterSendsExactlyTheText() {
     // The prompt is empty after the send, and the next message starts clean.
     h.type("again");
     CHECK(h.active().draft == "again");
-    // Lines held one after another go as one message, in order, one per line.
+    // Messages held one after another go as one message, in order, a blank line between each: a paragraph apiece, in
+    // the held bubble and in what is sent alike (Glenn, 2026-12-07: "if I do two paragraphs in bubble queue (dashed
+    // line), they get joined without any paragraph space together into one bubble. I would prefer it if they had a
+    // paragraph spacing between them.").
     h.enter();
     h.type("and more");
     h.enter();
-    CHECK(h.active().held == "again\nand more" && h.active().transcript.size() == 1);
+    CHECK(h.active().held == "again\n\nand more" && h.active().transcript.size() == 1);
     h.enter();
-    CHECK(h.active().transcript.size() == 2 && h.active().transcript[1].text == "again\nand more");
+    CHECK(h.active().transcript.size() == 2 && h.active().transcript[1].text == "again\n\nand more");
     CHECK(h.active().held.empty() && h.active().draft.empty());
+    // A message's own line breaks (Shift-Enter) stay as typed: only the join between messages is a blank line.
+    h.type("one");
+    h.enter(PrAppModifierFlag_Shift);
+    h.type("two");
+    h.enter();
+    h.type("three");
+    h.enter();
+    CHECK(h.active().held == "one\ntwo\n\nthree");
+    h.enter();
+    CHECK(h.active().transcript.size() == 3 && h.active().transcript[2].text == "one\ntwo\n\nthree");
 }
 
 // An empty Enter while the AI works (Glenn, 2026-12-02, in steps: "When I press enter, and messages are queued up in
@@ -674,7 +687,7 @@ void commandEnterSendsTheHeldAndTheDraft() {
     h.type("then this");
     h.enter(style::kCommand);
     CHECK(h.active().transcript.size() == 2);
-    CHECK(h.active().transcript.size() == 2 && h.active().transcript[1].text == "first\nthen this");
+    CHECK(h.active().transcript.size() == 2 && h.active().transcript[1].text == "first\n\nthen this");
     CHECK(h.active().queue.empty() && h.active().held.empty() && h.active().draft.empty());
 }
 
@@ -2329,6 +2342,26 @@ int queueShot(const char* path, bool before) {
     h.model.set_draft(0, "Queued: sent, waiting for the AI to take it.");
     h.model.queue(0);
     h.model.set_draft(0, "Held: not sent yet.");
+    h.model.hold_draft(0);
+    h.frame();
+    h.frame();
+    OffscreenFrame shot(h.view, h.fonts, h.extent, 2, false);
+    for (int i = 0; i < 4; ++i) shot.frame();
+    return shot.write(path, false) ? 0 : 1;
+}
+
+// `nexus_input_tests --held-paragraphs-shot FILE`: two messages held one after the other, the first with a line break of
+// its own, in the one dashed bubble at 2x as the window draws it (offscreen.h): a paragraph apiece, a blank line between
+// them as in the text the release sends (Glenn, 2026-12-07, "I would prefer it if they had a paragraph spacing between
+// them.").
+int heldParagraphsShot(const char* path) {
+    Harness h;
+    h.extent = h.view.extent = {1000, 520};
+    h.model.append(0, {EntryKind::Person, "Sent: the AI has this one."});
+    h.model.append(0, {EntryKind::AI, "Working on it."});
+    h.model.set_draft(0, "The first held message.\nIts own second line stays close.");
+    h.model.hold_draft(0);
+    h.model.set_draft(0, "The second held message, a paragraph of its own.");
     h.model.hold_draft(0);
     h.frame();
     h.frame();
@@ -14371,6 +14404,7 @@ int main(int argc, char** argv) {
     if (argc >= 3 && std::string(argv[1]) == "--scanner-frames") return scannerFrames(argc, argv);
     if (argc == 3 && std::string(argv[1]) == "--nudge-shot") return nudgeShot(argv[2]);
     if ((argc == 3 || argc == 4) && std::string(argv[1]) == "--queue-shot") return queueShot(argv[2], argc == 4);
+    if (argc == 3 && std::string(argv[1]) == "--held-paragraphs-shot") return heldParagraphsShot(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--nudge") { commandEnterNudgesBeforeQueueEcho(); emptyEnterWhileWorkingTakesTheQueue(); emptyEnterNudgeFlashesTheScanner(); idleNudgeFlashesTheStoppedCell(); sentWhileWorkingShowsQueuedThenTheSecondEnterNudges(); if (failures) std::fprintf(stderr, "%d checks failed\n", failures); return failures ? 1 : 0; }
     if (argc == 2 && std::string(argv[1]) == "--immediate") {
         goalShowsOnThePress();
