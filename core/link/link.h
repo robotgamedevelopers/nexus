@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -317,6 +318,8 @@ private: struct Channel {
     };
 
     bool accept_replay(std::uint64_t seq) noexcept;
+    bool is_retired(ChannelId id) const noexcept;
+    void prune_retired();
     Status mint_epoch();
     void peer_restarted();
     Status process_packet(const Endpoint& from, const std::vector<std::uint8_t>& raw);
@@ -347,6 +350,7 @@ private: struct Channel {
     std::int64_t last_nudge_ms_ = -1;
     FragmentAssembly assembly_;
     std::map<ChannelId, Channel> channels_;
+    std::deque<ChannelId> retired_;  // the last 512 channels ended both ways: a late open of one is refused (#1082 H-05)
     std::vector<ChannelId> tx_ids_;
     WireDiff rx_diff_, tx_diff_;
     WireInstruction rx_inst_, tx_inst_;

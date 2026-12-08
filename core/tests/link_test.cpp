@@ -931,6 +931,63 @@ void test_rto_not_starved_by_frequent_heartbeat() {
     CHECK(rx == "recover-me");
 }
 
+// #1082 H-05: Emma's test, with epoch stores. 64 channels opened, used and closed both ways leave no channel
+// behind, and a late open of a retired id is refused.
+void test_channel_retirement_and_tombstone() {
+    TestClock clock;
+    SimNetwork net;
+    SimPort c_port(net, true), s_port(net, false);
+    std::vector<std::uint8_t> key(32, 0x3C);
+    link::Aes256OcbCipher c_cipher, s_cipher, ref_cipher;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c_cipher));
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, s_cipher));
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, ref_cipher));
+
+    link::SessionOptions c_opt;
+    link::MemoryEpochStore c_epochs, s_epochs;
+    c_opt.epochs = &c_epochs;
+    c_opt.role = link::Role::client;
+    c_opt.peer = net.server_ep;
+    c_opt.initial_rto_ms = 20;
+    c_opt.max_rto_ms = 80;
+    link::SessionOptions s_opt = c_opt;
+    s_opt.role = link::Role::server;
+    s_opt.peer = link::Endpoint{};
+    s_opt.epochs = &s_epochs;
+
+    link::Session client(c_opt, c_cipher, c_port, clock), server(s_opt, s_cipher, s_port, clock);
+    link::ChannelId last_id = 0;
+    for (int i = 0; i < 64; ++i) {
+        link::ChannelId id = 0;
+        CHECK_LINK_OK(client.open_channel("ephem", id));
+        last_id = id;
+        CHECK_LINK_OK(client.write_channel(id, "ok", 2));
+        CHECK_LINK_OK(client.close_channel(id));
+        pump(client, server, clock, 6, 10);
+        std::string rx;
+        CHECK_LINK_OK(server.read_channel_string(id, 32, rx));
+        CHECK(rx == "ok");
+        CHECK_LINK_OK(server.close_channel(id));
+        pump(client, server, clock, 6, 10);
+    }
+    CHECK(client.channels().empty() && server.channels().empty());
+
+    // A stale/late WireChannelOpen for a retired channel ID MUST be rejected by tombstone ring
+    link::WireDiff zombie;
+    zombie.opens.push_back({last_id, "zombie"});
+    std::vector<std::uint8_t> db, ib, frame, pkt;
+    CHECK_LINK_OK(link::encode_diff(zombie, db));
+    link::WireInstruction inst{link::kProtocolVersion, 0, server.rx_state_num() + 1, 0, 0, db, {}};
+    CHECK_LINK_OK(link::encode_instruction(inst, ib));
+    std::vector<std::vector<std::uint8_t>> frames;
+    CHECK_LINK_OK(link::slice_fragments(99999, 100, 0, ib, 1100, frames));
+    CHECK(frames.size() == 1);
+    CHECK_LINK_OK(ref_cipher.seal(server.rx_highest_seq() + 10, frames[0].data(), frames[0].size(), pkt));
+    net.to_server.push_back(RelayPacket{net.client_ep, net.server_ep, std::move(pkt)});
+    CHECK_LINK_OK(server.tick());
+    CHECK(server.channels().empty());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -961,6 +1018,7 @@ int main(int argc, char** argv) {
     test_budget_omitted_control_and_reordered_ack();
     test_omitted_controls_paced_and_fair();
     test_rto_not_starved_by_frequent_heartbeat();
+    test_channel_retirement_and_tombstone();
 
     return check::finish("link");
 }

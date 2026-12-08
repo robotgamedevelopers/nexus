@@ -8,7 +8,7 @@
 namespace nexus::core::link {
 namespace {
 
-constexpr std::size_t kMaxRxPacketsPerTick = 256, kMaxOooChunks = 256, kMaxChannelNameBytes = 256;
+constexpr std::size_t kMaxRxPacketsPerTick = 256, kMaxOooChunks = 256, kMaxChannelNameBytes = 256, kMaxRetiredChannels = 512;
 constexpr std::uint64_t kDirBit = std::uint64_t{1} << 63, kSeqMask = kDirBit - 1, kMaxSafeSeq = std::uint64_t{1} << 62;
 std::uint64_t role_dir_bit(Role r) noexcept { return r == Role::client ? 0ULL : kDirBit; }
 std::uint64_t peer_dir_bit(Role r) noexcept { return r == Role::client ? kDirBit : 0ULL; }
@@ -104,6 +104,7 @@ void Session::peer_restarted() {
     notify(Step::peer_restart, rx_highest_seq_, 0, peer_restarts_, peer_, 0);
     for (const auto& kv : channels_) notify(Step::close, rx_highest_seq_, kv.first, 0, peer_, 0);
     channels_.clear();
+    retired_.clear();  // the new peer numbers its channels from the start again
     tx_rr_cursor_ = 0;
     ctl_rr_cursor_ = 0;
     rx_state_num_ = 0;
@@ -139,11 +140,29 @@ bool Session::accept_replay(std::uint64_t seq) noexcept {
     return rx_highest_seq_ - seq < 64 && (rx_replay_mask_ & (std::uint64_t{1} << (rx_highest_seq_ - seq))) == 0;
 }
 
+bool Session::is_retired(ChannelId id) const noexcept { return std::find(retired_.begin(), retired_.end(), id) != retired_.end(); }
+
+// A channel ended both ways (closed, drained, every ack through) leaves the map, and its id is kept a while so a late
+// copy of its open cannot bring it back (#1082 H-05: the map grew for ever).
+void Session::prune_retired() {
+    for (auto it = channels_.begin(); it != channels_.end();) {
+        const Channel& ch = it->second;
+        const bool done = ch.local_closed && ch.close_acked && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && ch.rx_eof_seen &&
+                          ch.rx_contiguous >= ch.rx_eof_offset && buf_rem(ch.rx_ready, ch.rx_ready_head) == 0 && !ch.ack_dirty;
+        if (!done) { ++it; continue; }
+        if (retired_.size() >= kMaxRetiredChannels) retired_.pop_front();
+        retired_.push_back(ch.id);
+        it = channels_.erase(it);
+    }
+}
+
 Status Session::open_channel(const std::string& name, ChannelId& out_id) {
     out_id = 0;
     if (name.empty() || name.size() > kMaxChannelNameBytes) return Status{Code::invalid, 0, "invalid channel name"};
+    if (next_channel_num_ >= 0x7FFFFFFFu) return Status{Code::nonce_exhausted, 0, "channel id space used up"};  // #1082 H-05
     bool idle = !has_pending_tx();
     ChannelId id = (opts_.role == Role::client) ? (++next_channel_num_ * 2u - 1u) : (++next_channel_num_ * 2u);
+    if (channels_.count(id) != 0 || is_retired(id)) return Status{Code::nonce_exhausted, 0, "channel id in use"};
     Channel ch;
     ch.id = id; ch.name = name; ch.open_local = true; ch.open_state = ++tx_state_num_;
     channels_.emplace(id, std::move(ch));
@@ -334,13 +353,14 @@ Status Session::apply_instruction(const WireInstruction& inst) {
         std::int64_t base = std::max<std::int64_t>(opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200, srtt_ms_ * 2 + 50);
         rto_ms_ = std::min(rto_ms_, std::min(base, opts_.max_rto_ms));
     }
+    prune_retired();
     return Status{};
 }
 
 Status Session::apply_diff(const WireDiff& diff, std::uint64_t pkt_state) {
     if (!diff.opens.empty() || !diff.chunks.empty() || !diff.closes.empty()) rx_needs_ack_ = true;
     for (const auto& op : diff.opens) {
-        if (op.id == 0 || op.name.empty() || op.name.size() > kMaxChannelNameBytes || channels_.count(op.id)) continue;
+        if (op.id == 0 || op.name.empty() || op.name.size() > kMaxChannelNameBytes || channels_.count(op.id) || is_retired(op.id)) continue;
         Channel ch;
         ch.id = op.id; ch.name = op.name;
         ch.open_local = ch.open_sent = ch.open_acked = ch.close_sent = ch.close_acked = true;
