@@ -326,7 +326,7 @@ def main():
         fail("NEXUS_MOX_PASSWORD is missing.")
     secrets_to_redact.add(password)
     try:
-        req = json.loads(sys.stdin.read(131072))
+        req = json.loads(sys.stdin.read())
     except Exception:
         fail("Invalid request JSON.")
     ai = str(req.get("ai") or "")

@@ -161,6 +161,32 @@ void testCommandAndRedaction() {
     check(res.receipt.empty() && has(res.error, "failed"), "mock failure returned", res.error);
     check(logs.size() == 1 && logs[0] == "nexus mail: ai=stella address=stella@example.com action=send result=failed",
           "failure logged cleanly");
+
+    // The largest send the server accepts (20 recipients of 254 bytes, a 250-byte subject, a 64000-byte body of
+    // control bytes, each escaped to six) reaches the script whole: its request is read to the end, never cut at a
+    // size below what the server sends.
+    driver::MailCall big;
+    big.action = "send";
+    for (int i = 0; i < 20; ++i) {
+        std::string addr = std::string(1, static_cast<char>('a' + i)) + "@";
+        addr += std::string(254 - addr.size() - 4, 'x') + ".com";
+        big.to.push_back(addr);
+    }
+    big.subject = std::string(250, 's');
+    big.body = std::string(64000, '\x01');
+    mail_call::MailRequest bigReq;
+    check(mail_call::validateMailCall(big, bigReq, why), "the largest send is accepted", why);
+    check(mail_call::buildMailCommand("stella", cred, secrets, bigReq, {}, cmd, stdinJson, why),
+          "buildMailCommand builds the largest send", why);
+    check(stdinJson.size() > 131072, "the largest send's request is over 128 KiB", std::to_string(stdinJson.size()));
+    const std::string& script = cmd.arguments.back();
+    const std::size_t readAt = script.find("sys.stdin.read(");
+    check(readAt != std::string::npos, "the script reads its request from stdin");
+    std::size_t bound = 0;
+    for (std::size_t i = readAt + 15; i < script.size() && script[i] >= '0' && script[i] <= '9'; ++i)
+        bound = bound * 10 + static_cast<std::size_t>(script[i] - '0');
+    check(readAt != std::string::npos && (bound == 0 || bound >= stdinJson.size()),
+          "the script reads the whole request", script.substr(readAt, 32));
 }
 
 // Self-contained POSIX runner for the functional loopback test (so mail_call_test needs no extra server object deps).
