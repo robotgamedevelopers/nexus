@@ -275,7 +275,8 @@ Revive(S) ==
 NextNote(see, zero, park, note) ==
     \/ SendWith(note /\ NoteOwed) \/ ParentDone \/ Serve \/ Crash \/ Restart \/ Release
     \/ \E a \in Agents : Start(a) \/ Step(a) \/ \E told \in BOOLEAN : Finish(a, told)
-    \/ \E S \in SUBSET Agents : Stall(S) \/ Revive(S)
+    \/ \E S \in SUBSET known : Stall(S)
+    \/ \E S \in SUBSET stalled : Revive(S)
     \/ \E keep \in BOOLEAN : ReadWithP(see, zero, keep, park)
     \/ FailWith(zero)
 
@@ -372,7 +373,7 @@ StaleKillSpec == Init /\ [][StaleKillNext]_vars /\ Fairness(TRUE, TRUE)
 StallCountedNext ==
     \/ Send \/ ParentDone \/ Serve \/ Crash \/ Restart \/ Release
     \/ \E a \in Agents : Start(a) \/ Step(a) \/ \E told \in BOOLEAN : Finish(a, told)
-    \/ \E S \in SUBSET Agents : StallWith(S, FALSE)
+    \/ \E S \in SUBSET known : StallWith(S, FALSE)
     \/ \E keep \in BOOLEAN : ReadWith(TRUE, TRUE, keep)
     \/ FailWith(TRUE)
 StallCountedSpec == Init /\ [][StallCountedNext]_vars /\ Fairness(TRUE, TRUE)

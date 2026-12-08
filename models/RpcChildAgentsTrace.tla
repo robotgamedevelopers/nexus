@@ -52,7 +52,7 @@ Step(r) ==
     CASE r.op = "send"          -> M!Send /\ r.noted = M!NoteOwed
       [] r.op = "start"         -> M!Start(r.a)
       [] r.op = "step"          -> M!Step(r.a)
-      [] r.op = "stall"         -> \E S \in SUBSET TraceAgents : M!Stall(S)
+      [] r.op = "stall"         -> \E S \in SUBSET known : M!Stall(S)
       [] r.op = "finish-told"   -> M!Finish(r.a, TRUE)
       [] r.op = "finish-untold" -> M!Finish(r.a, FALSE)
       [] r.op = "complete"      -> M!ParentDone
