@@ -82,7 +82,8 @@ int main() {
     using nexus::policy::Delivery;
     nexus::policy::Host host("client");
     const std::vector<std::string> window{"/help", "/account", "/logout", "/quiet",
-                                          "/loud", "/secrets", "/stop", "/close", "/restart", "/quit"};
+                                          "/loud", "/secrets", "/stop", "/new", "/terminal", "/close",
+                                          "/restart", "/quit"};
     for (const char* key : {"Enter", "Command+Enter"}) {
         // The account commands reach prompt_key only when their keys are not bound (a picker is open): never a
         // prompt, one short line, no noise.
@@ -97,6 +98,7 @@ int main() {
             CHECK(!sent(p) && quiet(p));
             if (name == "/help") CHECK(p.delivery == Delivery::Help);
             else if (name == "/stop") CHECK(p.delivery == Delivery::Stop);
+            else if (name == "/new") CHECK(p.delivery == Delivery::NewSession && p.text && *p.text == "extra");
             else CHECK(p.delivery == Delivery::None && p.notices.size() == 1 && p.notices.front().size() < 120 &&
                        p.notices.front().find(name) != std::string::npos);  // one short line naming the command
         }
@@ -118,6 +120,18 @@ int main() {
     CHECK(plan(host, "Enter", "/quit").delivery == Delivery::Quit);
     CHECK(plan(host, "Enter", "/help").delivery == Delivery::Help);
     CHECK(plan(host, "Enter", "/load").delivery == Delivery::Load);
+    // /new is Command-N typed, its words the new session's name; /terminal is Command-T typed; /close closes at once
+    // (Glenn, 2026-12-08). None is sent, and /new alone names nothing. Plant: drop their rows from prompt_key.
+    for (const char* key : {"Enter", "Command+Enter"}) {
+        const auto made = plan(host, key, "/new");
+        CHECK(made.delivery == Delivery::NewSession && !made.text && made.notices.empty());
+        const auto named = plan(host, key, "  /new   the  big refactor ");
+        CHECK(named.delivery == Delivery::NewSession && named.text && *named.text == "the big refactor");
+        const auto terminal = plan(host, key, "/terminal");
+        CHECK(terminal.delivery == Delivery::OpenTerminal && !terminal.text && terminal.notices.empty());
+        CHECK(plan(host, key, "/close").delivery == Delivery::Close);
+    }
+    CHECK(sent(plan(host, "Enter", "/newer things")) && sent(plan(host, "Enter", "/terminals")));
     // No key opens help; /help does (Glenn, 2026-12-05: "I don't believe the help hotkey works. or at least, I can't get
     // it to work. I don't think we need a hotkey for help anyway so please remove it."). On every tab, signed in or
     // not, the window event binds no shortcut to the help command, Command-? (either spelling) is bound to nothing, and
@@ -161,7 +175,8 @@ int main() {
     auto all = commands(host);
     // /load sits in Conversation after Command-L's row (Glenn, 2026-12-05: "cmd-L and /load are the same!").
     // /help is listed first, in Essentials, since the help key went (2026-12-05).
-    const std::vector<std::string> listed{"/help", "/update", "/quiet", "/loud", "/load", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
+    // /new and /terminal sit in Tabs, each after its key's row (Glenn, 2026-12-08).
+    const std::vector<std::string> listed{"/help", "/update", "/quiet", "/loud", "/new", "/terminal", "/load", "/clear", "/compact", "/goal", "/name", "/stop", "/account",
                                           "/model", "/effort", "/logout", "/usage", "/agents", "/info"};   // Sound: column one
     CHECK(all == listed);
     if (all != listed)

@@ -79,7 +79,7 @@ _COMMAND_HELP = [
     # prompt, they simply create a new session in the current AI tab and a terminal tab respectively. /new can take the
     # name as an argument (optionally)."). The name is optional; /new alone makes a session as Command-N does.
     (["/new <name>"], "/new", "New session"),
-    (["/terminal"], "/terminal", "Open terminal"),
+    (["/terminal"], "/terminal", "New terminal"),
     # The effort is optional (/model fable works); shown because it is the common path (Glenn, 2026-12-02: "make sure
     # to document /model <model> <effort>", "since that will be common path", "for example: /model fable high").
     (["/model <model> <effort>"], "/model", "Switch model"),

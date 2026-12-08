@@ -8538,8 +8538,10 @@ struct Builder {
     //   - The new session's page, before the server made it (Command-N just pressed): closed in this frame, with no
     //     question, however many sessions the AI has (FrameHost closeNewSession; Glenn, 2026-12-04: "user input cmd-w
     //     must have instant feedback.").
-    //   - Two live sessions or more: the session archived (FrameHost archiveSession, with its close cue); Command-W asks
-    //     first ("Archive <session name>?") when it is dirty.
+    //   - Two live sessions or more: Command-W archives the session (FrameHost archiveSession, with its close cue),
+    //     asking first ("Archive <session name>?") when it is dirty; /close closes it, the close /close always made (a
+    //     final close, FrameHost closeSession, for the server to decide), with the close cue and no question. So a dirty
+    //     session is still never archived unasked (models/SessionLife.tla DirtyNeverArchivedUnasked).
     //   - The AI's last live session: what /clear typed does (runTyped), the draft kept; Command-W asks first ("Clear
     //     <session name>?") when it is dirty. A window description that makes AI tabs closable keeps the close key's rule.
     //   - No live session (the primary conversation's tab, or one not shown yet): Command-W does the close key's rule
@@ -8564,9 +8566,18 @@ struct Builder {
             view.problem = "This tab shows no session that can be archived.";
             return;
         }
-        if (!key || !dirty) {
-            if (live < 2) runTyped(model.active(), "/clear");
-            else if (view.archiveSession) view.archiveSession(id, true);    // its close cue: View::chirpClosed
+        if (live < 2 && (!key || !dirty)) {
+            runTyped(model.active(), "/clear");
+            return;
+        }
+        if (!key) {
+            if (!view.closeSession) return;
+            view.chirpClosed();     // the close cue, once, on the press and before the close (view.h)
+            view.closeSession();
+            return;
+        }
+        if (!dirty) {
+            if (view.archiveSession) view.archiveSession(id, true);    // its close cue: View::chirpClosed
             return;
         }
         // "Archive <session name>?" or "Clear <session name>?": the name its row in the session menu shows, else the

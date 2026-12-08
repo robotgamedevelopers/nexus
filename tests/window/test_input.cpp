@@ -14829,21 +14829,16 @@ int main(int argc, char** argv) {
         h.frame();
         CHECK(h.view.choiceKind.empty() && h.hides == 0 && h.active().draft == "keep this");
         h.model.set_draft(h.model.active(), {});
-        // /close asks first, by its draft; Enter on the confirm sends the server a close of the tab's session and an
-        // ensure of its AI, and nothing else.
+        // /close closes at once, never asking (Glenn, 2026-12-08); on the AI's one session it does what /clear does:
+        // /clear goes up as the person's text to the session, nothing else is sent, and the prompt is left empty.
         h.type("/close");
-        h.enter();
-        h.frame();
-        CHECK(h.active().draft == "/close confirm" && h.view.problem.find("close this session") != std::string::npos);
         const auto beforeClose = link.sent.size();
         h.enter();
         h.frame();
-        CHECK(link.sent.size() == beforeClose + 2);
-        if (link.sent.size() == beforeClose + 2) {
-            CHECK(link.sent[beforeClose].kind == sync::ActionKind::Close && link.sent[beforeClose].session == 17);
-            CHECK(link.sent[beforeClose + 1].kind == sync::ActionKind::Ensure &&
-                  link.sent[beforeClose + 1].aiName == "f1");
-        }
+        CHECK(link.sent.size() == beforeClose + 1);
+        if (link.sent.size() == beforeClose + 1)
+            CHECK(link.sent[beforeClose].kind == sync::ActionKind::Send && link.sent[beforeClose].session == 17 &&
+                  link.sent[beforeClose].text == "/clear");
         CHECK(h.active().draft.empty());
         CHECK(h.look.prompt.width == 98 && h.view.windowApp.centeredAccounts && h.look.transcriptStyle.glyphPeak == 3);
         link.sent.clear();

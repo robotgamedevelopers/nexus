@@ -1034,7 +1034,7 @@ void selectWithAnAccountStartsItsSignIn() {
 // the generic was-not-sent answer in window.star prompt_key, or bind /account only alone.
 void windowCommandsTakeAWordAfterThem() {
     for (const char* text : {"/help me", "/account x", "/select x", "/switch x", "/login x", "/logout x", "/quiet x",
-                             "/quiet on", "/loud x", "/secrets a b c", "/stop now", "/close x", "/restart x", "/quit x"}) {
+                             "/quiet on", "/loud x", "/secrets a b c", "/stop now", "/terminal x", "/close x", "/restart x", "/quit x"}) {
         Window w;
         int quits = 0, restarts = 0;
         w.view.quit = [&] { ++quits; };
@@ -1073,7 +1073,7 @@ void windowCommandsTakeAWordAfterThem() {
 // every_command_answered_out_of_credits_and_signed_out), and nothing opens sign-in in a command's place. Plant: make
 // prompt_command false (window.star), and the signed-out rows go red: Enter brings the sign-in card back instead.
 void everyCommandRunsOutOfCreditsAndSignedOut() {
-    enum class Does { Server, Help, Picker, Secrets, Dialog, Switch, Quiet, Stop, Close, Restart, Quit };
+    enum class Does { Server, Help, Picker, Secrets, Dialog, Switch, Quiet, Stop, New, Terminal, Close, Restart, Quit };
     struct Row {
         const char* text;
         Does does;
@@ -1103,7 +1103,10 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
         {"/quiet off", Does::Quiet},
         {"/loud", Does::Quiet},
         {"/stop", Does::Stop},
-        {"/close", Does::Close},
+        {"/new", Does::New},
+        {"/new the plan", Does::New},
+        {"/terminal", Does::Terminal},
+        {"/close", Does::Close},        // rowan's one session: what /clear does (Glenn, 2026-12-08)
         {"/restart", Does::Restart},
         {"/quit", Does::Quit},
     };
@@ -1164,7 +1167,19 @@ void everyCommandRunsOutOfCreditsAndSignedOut() {
             case Does::Stop:
                 ok = ok && !sendsText && draft.empty() && sent.size() == 1 && sent[0].kind == sync::ActionKind::Stop;
                 break;
-            case Does::Close: ok = ok && !sendsText && draft == "/close confirm"; break;
+            case Does::New: {
+                // Command-N's create, nothing sent as text (the name waits on the new page for the session).
+                bool create = false;
+                for (const auto& a : sent) create |= a.kind == sync::ActionKind::Create;
+                ok = ok && !sendsText && draft.empty() && create;
+                break;
+            }
+            case Does::Terminal: ok = ok && !sendsText && draft.empty() && sent.empty(); break;
+            case Does::Close:
+                // The last session: /clear, as typed; signed out, the window's own copy cleared.
+                ok = ok && draft.empty() && (signedOut ? !sendsText : sent.size() == 1 &&
+                     sent[0].kind == sync::ActionKind::Send && sent[0].text == "/clear");
+                break;
             case Does::Restart: ok = ok && !sendsText && draft.empty() && restarts == 1; break;
             case Does::Quit: ok = ok && !sendsText && draft.empty() && quits == 1; break;
             }

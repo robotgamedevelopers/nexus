@@ -41,7 +41,8 @@
 //     is the menu's;
 //   - the lit first and last rows take the menu's rounded corners (Glenn, 2026-12-04: "Can you please make the AI tab
 //     session menu rounded");
-//   - Command-W asks before it archives, and the neighbour shows after; with one session it asks nothing.
+//   - Command-W asks before it archives a dirty session, and the neighbour shows after; with one session it clears, asking
+//     first when it is dirty; /close does the same and never asks; /new and /terminal are Command-N and Command-T typed.
 //   - every close, a terminal's tab by Command-W or a session archived by any yes, requests the close cue
 //     (sounds.session_close) exactly once; backing out of the question requests none.
 //
@@ -2030,17 +2031,184 @@ void switchBackIsInstant() {
     }
 }
 
-// With the AI's last live session Command-W does what it did on an AI's tab before sessions: the close key's rule, which
-// on the shipped window closes nothing there. It asks nothing, sends nothing, and the tab stays. Plant: ask to archive
-// with one session (drop the `live < 2` branch in view.cpp ArchiveSession); the first check fails.
-void lastSessionKeepsCommandW() {
-    Window w({{1, "only"}});
+// The Sends (prompts and server commands) sent from index `from`, as session and text.
+std::vector<std::pair<sync::SessionId, std::string>> sendsOf(const Window& w, std::size_t from) {
+    std::vector<std::pair<sync::SessionId, std::string>> out;
+    for (std::size_t i = from; i < w.link.sent.size(); ++i)
+        if (w.link.sent[i].kind == sync::ActionKind::Send || w.link.sent[i].kind == sync::ActionKind::Queue)
+            out.push_back({w.link.sent[i].session, w.link.sent[i].text});
+    return out;
+}
+
+// `text` typed in rowan's prompt and Enter pressed.
+void enterTyped(Window& w, const std::string& text) {
+    w.model.set_draft(w.tabOf("rowan"), text);
+    w.frames(1);
+    w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+    w.frames(2);
+}
+
+// With the AI's last live session Command-W does what /clear does (Glenn, 2026-12-08: of /close, "When you are on the
+// last session for that AI tab, /close becomes /clear OK?", then "Same for if I do cmd-w" and "(but cmd-w always has
+// the confirm, if the session is dirty)"). Clean (Command-W's one test of dirty, cleanArchivesWithoutAsking): /clear goes
+// up at once as typed, no question, nothing closed or archived, the tab stays. Dirty (a prompt in it, or a draft
+// typed): "Clear <session name>?" first and nothing sent; Escape sends nothing; Enter sends /clear and keeps the draft.
+// A key repeat of a held Command-W does nothing more. Plants: the old `live < 2` fall-back to CloseTab in view.cpp
+// closeShownSession (nothing is sent: the first check fails); drop the dirty test there (the second case clears at
+// once); drop clear_session from answerModal (Enter sends nothing).
+void lastSessionCommandWClears() {
+    {   // Clean: cleared at once.
+        Window w({{1, "only"}});
+        w.clean = {1};
+        w.publish();
+        w.frames(2);
+        const auto tabs = w.model.tab_count();
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        CHECK(!w.view.modal && openModal(w.view) == nullptr);
+        CHECK((sendsOf(w, sent) == std::vector<std::pair<sync::SessionId, std::string>>{{1, "/clear"}}));
+        CHECK(w.closesOf(sent, 1) == 0 && w.model.tab_count() == tabs && w.activeName() == "rowan");
+    }
+    {   // Dirty, by a prompt in it: asks first.
+        Window w({{1, "only"}});
+        const auto sent = w.link.sent.size();
+        PrAppEvent e{};
+        e.kind = PrAppEventKind_KeyDown;
+        e.modifiers = style::kCommand;
+        e.keyboard.key = PrAppKey('W');
+        e.keyboard.code = PrAppKeyCode_KeyW;
+        w.input(e);
+        w.frame();
+        CHECK(w.view.modal && w.view.modal->id == "clear_session" && w.link.sent.size() == sent);
+        e.keyboard.repeat = true;               // held: the repeats ask nothing more and send nothing
+        w.input(e);
+        w.frame();
+        e.kind = PrAppEventKind_KeyUp;
+        e.keyboard.repeat = false;
+        w.input(e);
+        w.frame();
+        CHECK(w.view.modal && w.view.modal->id == "clear_session" && w.link.sent.size() == sent);
+        w.key(PrAppKey_Escape, PrAppKeyCode_Escape);
+        w.frames(2);
+        CHECK(!w.view.modal && w.link.sent.size() == sent);
+        w.commandW();
+        CHECK(w.view.modal && w.view.modal->id == "clear_session");
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frames(2);
+        CHECK(!w.view.modal && (sendsOf(w, sent) == std::vector<std::pair<sync::SessionId, std::string>>{{1, "/clear"}}));
+        CHECK(w.closesOf(sent, 1) == 0 && w.transcriptHas("only"));
+    }
+    {   // Dirty, by a draft: asks, and the draft stays after the clear.
+        Window w({{1, "only"}});
+        w.clean = {1};
+        w.publish();
+        w.frames(2);
+        w.type('x');
+        const auto sent = w.link.sent.size();
+        w.commandW();
+        CHECK(w.view.modal && w.view.modal->id == "clear_session" && w.link.sent.size() == sent);
+        w.key(PrAppKey_Enter, PrAppKeyCode_Enter);
+        w.frames(2);
+        CHECK((sendsOf(w, sent) == std::vector<std::pair<sync::SessionId, std::string>>{{1, "/clear"}}));
+        CHECK(w.ai().draft == "x");
+    }
+}
+
+// /new is Command-N typed, and /new <name> names the new session as /name does (Glenn, 2026-12-08: "can you please add
+// /new and /terminal as commands in any AI prompt, they simply create a new session in the current AI tab and a
+// terminal tab respectively. /new can take the name as an argument (optionally)."). Enter on /new sends the one create
+// Command-N sends (the AI's, copying the session shown), with Command-N's cue, and nothing as a prompt; the tab shows
+// the new session once the server makes it. With a name, /name <name> goes to the new session once it exists, after the
+// opening prompt, and never to the old one; /new is never in any transcript. Plants: drop the /new rows from window.star
+// prompt_key (/new goes to the AI as a prompt); drop the runTyped of /name in view.cpp (no name is sent).
+void slashNewMakesAndNames() {
+    {
+        Window w({{1, "first"}});
+        const auto sent = w.link.sent.size();
+        w.names.clear();
+        enterTyped(w, "/new");
+        CHECK(w.link.sent.size() == sent + 1);
+        if (w.link.sent.size() == sent + 1)
+            CHECK(w.link.sent.back().kind == sync::ActionKind::Create && w.link.sent.back().aiName == "rowan" &&
+                  w.link.sent.back().session == 1);
+        CHECK((w.names == std::vector<std::string>{"new"}) && w.ai().draft.empty());
+        w.open.push_back({2, "made"});
+        w.publish();
+        w.frames(4);
+        CHECK(w.mirrorSession() == 2 && w.transcriptHas("made") && !w.transcriptHas("/new"));
+        for (const auto& [session, text] : sendsOf(w, sent)) CHECK(text.find("/new") == std::string::npos &&
+                                                                    text.find("/name") == std::string::npos);
+    }
+    {
+        Window w({{1, "first"}});
+        const auto sent = w.link.sent.size();
+        enterTyped(w, "/new  the big plan ");
+        CHECK(w.link.sent.size() == sent + 1 && w.link.sent.back().kind == sync::ActionKind::Create);
+        CHECK(w.ai().draft.empty() && sendsOf(w, sent).empty());   // the name waits for the session
+        w.open.push_back({2, "made"});
+        w.publish();
+        w.frames(4);
+        CHECK(w.mirrorSession() == 2);
+        const auto sends = sendsOf(w, sent);
+        CHECK(!sends.empty() && sends.back() == std::make_pair(sync::SessionId(2), std::string("/name the big plan")));
+        for (const auto& [session, text] : sends) CHECK(session == 2 && text.find("/new") == std::string::npos);
+        if (sends.empty() || sends.back().second != "/name the big plan")
+            for (const auto& [session, text] : sends) std::fprintf(stderr, "  sent %llu: %s\n", (unsigned long long)session, text.c_str());
+    }
+}
+
+// /terminal is Command-T typed (Glenn, 2026-12-08): Enter on it opens a terminal tab and shows it, as Command-T does,
+// sends nothing, and leaves the AI's prompt empty. Plant: drop the /terminal row from window.star prompt_key.
+void slashTerminalOpensATerminal() {
+    Window w({{1, "first"}});
     const auto tabs = w.model.tab_count();
     const auto sent = w.link.sent.size();
-    w.commandW();
-    CHECK(!w.view.modal && openModal(w.view) == nullptr);
-    CHECK(w.link.sent.size() == sent && w.model.tab_count() == tabs && w.model.tab(w.model.active()).name == "rowan");
-    CHECK(w.transcriptHas("only"));
+    enterTyped(w, "/terminal");
+    CHECK(w.model.tab_count() == tabs + 1 && w.model.tab(w.model.active()).kind == TabKind::Terminal);
+    CHECK(w.terminals.running.size() == 1 && w.link.sent.size() == sent && w.ai().draft.empty());
+    // The same as Command-T: one more terminal tab.
+    w.key(PrAppKey('T'), PrAppKeyCode_KeyT, style::kCommand);
+    CHECK(w.model.tab_count() == tabs + 2 && w.terminals.running.size() == 2);
+}
+
+// /close closes the session the tab shows at once, dirty or not, never asking (Glenn, 2026-12-08: "please add /close
+// which means close the current AI tab session. When done this way there is no confirm dialog. When you are on the last
+// session for that AI tab, /close becomes /clear OK?"): with two sessions, the shown one (with prompts in it) gets the
+// close /close always made (a final Close, then an ensure of the AI) with the close cue once, no question, and /close
+// is sent to no one; with the AI's last session, /clear goes up as typed and nothing is closed. Command-W on the same
+// dirty session still asks (archiveAsksFirst, cleanArchivesWithoutAsking). Plants: put back the /close confirm draft in
+// window.star prompt_key (nothing closes); ask in closeShownSession with no key (a modal shows).
+void slashCloseClosesAtOnce() {
+    {
+        Window w({{1, "first"}, {2, "second"}});
+        w.pick(0);                                // "second", the newest
+        CHECK(w.mirrorSession() == 2);
+        const auto sent = w.link.sent.size();
+        w.names.clear();
+        enterTyped(w, "/close");
+        CHECK(!w.view.modal && openModal(w.view) == nullptr);
+        CHECK(w.link.sent.size() == sent + 2);
+        if (w.link.sent.size() == sent + 2) {
+            CHECK(w.link.sent[sent].kind == sync::ActionKind::Close && w.link.sent[sent].session == 2 &&
+                  w.link.sent[sent].text.empty());
+            CHECK(w.link.sent[sent + 1].kind == sync::ActionKind::Ensure && w.link.sent[sent + 1].aiName == "rowan");
+        }
+        CHECK(w.heardOf("close") == 1 && w.ai().draft.empty() && sendsOf(w, sent).empty());
+        // The same dirty session's Command-W asks first, as before.
+        Window k({{1, "first"}, {2, "second"}});
+        k.pick(0);
+        const auto before = k.link.sent.size();
+        k.commandW();
+        CHECK(k.view.modal && k.view.modal->id == "archive_session" && k.link.sent.size() == before);
+    }
+    {
+        Window w({{1, "only"}});
+        const auto sent = w.link.sent.size();
+        enterTyped(w, "/close");
+        CHECK(!w.view.modal && w.closesOf(sent, 1) == 0);
+        CHECK((sendsOf(w, sent) == std::vector<std::pair<sync::SessionId, std::string>>{{1, "/clear"}}));
+        CHECK(w.ai().draft.empty() && !w.transcriptHas("/close"));
+    }
 }
 
 // A client policy edit the window refuses draws nothing in the person's window (Glenn, 2026-12-05: "please don't show
@@ -3022,7 +3190,10 @@ int main(int argc, char** argv) {
     eachSessionKeepsItsOutputWindow();
     aSwitchIsCompleteInItsFirstFrame();
     switchBackIsInstant();
-    lastSessionKeepsCommandW();
+    lastSessionCommandWClears();
+    slashNewMakesAndNames();
+    slashTerminalOpensATerminal();
+    slashCloseClosesAtOnce();
     everyCloseRequestsTheCloseCueOnce();
     archivedListLoads();
     offscreenDrawsTheCardInk();
