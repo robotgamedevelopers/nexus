@@ -133,7 +133,7 @@ const char* code_name(Code code) noexcept {
 
 const char* step_name(Step step) noexcept {
     static constexpr const char* kNames[] = {"tx", "rx", "roam", "replay_drop", "auth_drop", "open",
-                                             "deliver", "close", "outage_enter", "outage_resume"};
+                                             "deliver", "close", "outage_enter", "outage_resume", "peer_restart"};
     std::size_t idx = static_cast<std::size_t>(step);
     return idx < (sizeof(kNames) / sizeof(kNames[0])) ? kNames[idx] : "unknown";
 }

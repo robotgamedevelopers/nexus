@@ -1596,7 +1596,15 @@ int run_ssp_server_loop(
     std::uint16_t bind_port,
     const std::vector<std::uint8_t>& key,
     const std::string& ready_file,
-    std::int64_t max_ms) {
+    std::int64_t max_ms,
+    const std::string& state_dir) {
+    // The link's epochs and floor for this key, kept in the state directory across restarts (CoreLinkEpoch.tla):
+    // without them a restarted server would send its nonces again under the same key.
+    core::link::FileEpochStore epochs;
+    if (const auto es = core::link::FileEpochStore::open(state_dir + "/link.epochs", key, epochs); !es.ok()) {
+        std::fprintf(stderr, "SSP epoch store: %s\n", es.what.c_str());
+        return 1;
+    }
     core::link::Aes256OcbCipher cipher;
     if (const auto cs = core::link::Aes256OcbCipher::create(key, cipher); !cs.ok()) {
         std::fprintf(stderr, "SSP cipher error: %s\n", cs.what.c_str());
@@ -1620,6 +1628,7 @@ int run_ssp_server_loop(
     sopts.role = core::link::Role::server;
     sopts.pacing_ms = 1;
     sopts.initial_rto_ms = 40;
+    sopts.epochs = &epochs;
     core::link::Session session(sopts, cipher, udp, core::link::system_clock());
     SspSyncBridge sync_bridge(session);
     bool sync_started = false;
@@ -1686,6 +1695,16 @@ Status run_ssp_client_e2e(
     bool send_shutdown,
     SspClientReport& out_report) {
     out_report = SspClientReport{};
+    if (client_cfg.state_dir.empty()) {
+        return Status{Code::invalid, 0, "ssp-client: a state directory is required: the link keeps its epochs there"};
+    }
+    std::error_code dir_ec;
+    std::filesystem::create_directories(client_cfg.state_dir, dir_ec);
+    if (dir_ec) return Status{Code::os, dir_ec.value(), "ssp-client: " + client_cfg.state_dir + ": " + dir_ec.message()};
+    core::link::FileEpochStore epochs;
+    if (const auto es = core::link::FileEpochStore::open(client_cfg.state_dir + "/link-client.epochs", key, epochs); !es.ok()) {
+        return Status{Code::os, 0, "ssp-client epoch store: " + es.what};
+    }
 
     std::string resolved_ip;
     if (const auto rs = core::link::resolve_host_address(server_host, resolved_ip); !rs.ok()) {
@@ -1707,6 +1726,7 @@ Status run_ssp_client_e2e(
     sopts.peer = core::link::Endpoint{resolved_ip, server_port};
     sopts.pacing_ms = 1;
     sopts.initial_rto_ms = 40;
+    sopts.epochs = &epochs;
     core::link::Session session(sopts, cipher, udp, core::link::system_clock());
 
     core::link::ChannelId mcp_cid = 0;

@@ -170,7 +170,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "nexus-engine ssp-server open failed: %s\n", st.what.c_str());
             return 1;
         }
-        return run_ssp_server_loop(eng, bind_host, port, key, ready_file, max_ms);
+        return run_ssp_server_loop(eng, bind_host, port, key, ready_file, max_ms, cfg.state_dir);
     }
 
     if (mode == "ssp-client") {

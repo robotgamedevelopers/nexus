@@ -1,5 +1,5 @@
 #include <algorithm>
-#include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 
@@ -26,23 +26,104 @@ std::int64_t Session::monotonic_now_ms() {
     return last_clock_ms_;
 }
 
-std::uint64_t Session::mint_boot_epoch() {
-    static std::atomic<std::uint64_t> last{0};
-    std::uint8_t rnd = 0; (void)platform::random_bytes(&rnd, sizeof rnd);
-    const auto now_u = static_cast<std::uint64_t>(std::max<std::int64_t>(1, system_clock().now_ms()));
-    const std::uint64_t cand = (((now_u & 0x3FFFFFULL) << 8) | rnd) | 1ULL;
-    for (std::uint64_t prev = last.load(std::memory_order_relaxed);;) {
-        const std::uint64_t next = cand > prev ? cand : (prev + 1ULL);
-        if (last.compare_exchange_weak(prev, next, std::memory_order_relaxed)) return next;
+Status MemoryEpochStore::next_epoch(std::uint64_t& out) {
+    out = ++next_;
+    return Status{};
+}
+
+Status MemoryEpochStore::raise_peer_floor(std::uint64_t epoch) {
+    floor_ = std::max(floor_, epoch);
+    return Status{};
+}
+
+Status FileEpochStore::open(const std::string& path, const std::vector<std::uint8_t>& key, FileEpochStore& out) {
+    out = FileEpochStore{};
+    out.path_ = path;
+    crypto::AesBlockCipher aes;
+    std::uint8_t zero[crypto::kAesBlockSize] = {}, block[crypto::kAesBlockSize] = {};
+    if (key.size() != kAes256KeyBytes || !aes.init(key.data(), key.size()).ok() || !aes.encrypt_block(zero, block).ok()) {
+        return Status{Code::invalid, 0, "epoch store " + path + ": the key is not a 256-bit key"};
     }
+    for (int i = 0; i < 8; ++i) out.check_ = (out.check_ << 8) | block[i];
+    std::string text;
+    platform::Status rs = platform::read_file(path, 256, text);
+    if (rs.code == platform::Code::not_found) return Status{};
+    if (!rs.ok()) return Status{Code::os, rs.os_error, rs.what};
+    unsigned long long check = 0, next = 0, floor = 0;
+    char tail = 0;
+    if (std::sscanf(text.c_str(), "nexus-link-epochs 1 %16llx %llu %llu%c", &check, &next, &floor, &tail) != 4 || tail != '\n') {
+        return Status{Code::protocol, 0, "epoch store " + path + " does not parse; it is never reset (that could send a nonce "
+                                         "twice): move it aside only together with a new link key"};
+    }
+    if (check == out.check_) {
+        out.next_ = next;
+        out.floor_ = floor;
+    }
+    return Status{};
+}
+
+Status FileEpochStore::save(std::uint64_t next, std::uint64_t floor) {
+    char line[96];
+    const int n = std::snprintf(line, sizeof line, "nexus-link-epochs 1 %016llx %llu %llu\n", static_cast<unsigned long long>(check_),
+                                static_cast<unsigned long long>(next), static_cast<unsigned long long>(floor));
+    platform::Status ws = platform::durable_replace(path_, line, static_cast<std::size_t>(n));
+    return ws.ok() ? Status{} : Status{Code::os, ws.os_error, ws.what};
+}
+
+Status FileEpochStore::next_epoch(std::uint64_t& out) {
+    if (Status s = save(next_ + 1, floor_); !s.ok()) return s;
+    out = ++next_;
+    return Status{};
+}
+
+Status FileEpochStore::raise_peer_floor(std::uint64_t epoch) {
+    if (epoch <= floor_) return Status{};
+    if (Status s = save(next_, epoch); !s.ok()) return s;
+    floor_ = epoch;
+    return Status{};
+}
+
+// A new epoch for this sender: from the store, durable before use, and always above every one it had before.
+Status Session::mint_epoch() {
+#ifdef NEXUS_CORE_FAULT_NO_EPOCH  // planted only in core_link_epoch_walk_mut_noepoch: the old code, which kept no epoch,
+    return Status{};             // so every run started its sequence at 0 and counted on, through the epoch bits
+#endif
+    std::uint64_t epoch = 0;
+    if (Status s = opts_.epochs->next_epoch(epoch); !s.ok()) return s;
+    if (epoch == 0 || epoch > (kMaxSafeSeq >> counter_bits_) - 1) {
+        return Status{Code::nonce_exhausted, 0, "link epochs used up under this key: the link needs a new key"};
+    }
+    tx_seq_ = epoch << counter_bits_;
+    return Status{};
+}
+
+// The peer is a new incarnation: it knows none of this session's channels or states, and its floor may cover this
+// side's epoch, so every channel ends (its users open again), the states start over and this side takes a new epoch.
+void Session::peer_restarted() {
+    ++peer_restarts_;
+    notify(Step::peer_restart, rx_highest_seq_, 0, peer_restarts_, peer_, 0);
+    for (const auto& kv : channels_) notify(Step::close, rx_highest_seq_, kv.first, 0, peer_, 0);
+    channels_.clear();
+    tx_rr_cursor_ = 0;
+    rx_state_num_ = 0;
+    peer_acked_state_ = 0;
+    rx_needs_ack_ = true;
+    assembly_.clear();
 }
 
 Session::Session(SessionOptions options, PacketCipher& cipher, DatagramTransport& transport, Clock& clock)
     : opts_(std::move(options)), cipher_(cipher), transport_(transport), clock_(clock), peer_(opts_.peer),
       rto_ms_(opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200) {
     rto_deadline_ms_ = next_tx_ms_ = ack_progress_ms_ = monotonic_now_ms();
-    if (opts_.boot_epoch > 0) { local_boot_epoch_ = opts_.boot_epoch; tx_seq_ = (opts_.boot_epoch & 0x3FFFFFFFULL) << 32; }
-    else { (void)platform::random_bytes(&local_boot_epoch_, sizeof local_boot_epoch_); local_boot_epoch_ |= 1ULL; }
+    counter_bits_ = opts_.counter_bits;
+    if (counter_bits_ == 0 || counter_bits_ > kCounterBits) {
+        fatal_ = Status{Code::invalid, 0, "link session: counter_bits must be 1 to " + std::to_string(kCounterBits)};
+    } else if (opts_.epochs == nullptr) {
+        fatal_ = Status{Code::invalid, 0, "link session: no epoch store, so a restart could send a nonce twice"};
+    } else {
+        fatal_ = mint_epoch();
+    }
+    boot_epoch_ = tx_seq_ >> counter_bits_;
 }
 
 void Session::notify(Step step, std::uint64_t seq, ChannelId ch, std::uint64_t num, const Endpoint& ep, std::size_t bytes) {
@@ -161,16 +242,32 @@ Status Session::process_packet(const Endpoint& from, const std::vector<std::uint
     if ((direction_seq & kDirBit) != peer_dir_bit(opts_.role)) {
         ++auth_drops_; notify(Step::auth_drop, seq, 0, 0, from, raw.size()); return Status{};
     }
-    if (!accept_replay(seq)) {
+    // The epoch first, then the window: a packet of an epoch this side has not taken in this run is taken only above
+    // the floor kept on disk (a restart's replay never is), and a fresh run nudges the sender of a stale one, so a live
+    // peer learns of the restart and moves to a new epoch instead of being dropped for ever.
+    const std::uint64_t epoch = seq >> counter_bits_;
+    const bool new_epoch = !has_rx_ || epoch != (rx_highest_seq_ >> counter_bits_);
+#ifdef NEXUS_CORE_FAULT_NO_FLOOR  // planted only in core_link_epoch_walk_mut_nofloor: the old code, a fresh run takes all
+    const bool stale = has_rx_ && new_epoch && epoch < (rx_highest_seq_ >> counter_bits_);
+#else
+    const bool stale = new_epoch && epoch <= opts_.epochs->peer_floor();
+#endif
+    if (stale) {
+        ++replay_drops_; notify(Step::replay_drop, seq, 0, 0, from, raw.size());
+        if (!has_rx_ && from.valid() && transport_.can_send_to(from)) nudge_to_ = from;
+        return Status{};
+    }
+    if (!new_epoch && !accept_replay(seq)) {
         ++replay_drops_; notify(Step::replay_drop, seq, 0, 0, from, raw.size()); return Status{};
     }
     DecodedFragment frag;
     if (!parse_fragment_frame(rx_plain_.data(), rx_plain_.size(), frag).ok()) {
         ++auth_drops_; notify(Step::auth_drop, seq, 0, 0, from, raw.size()); return Status{};
     }
-    const bool strictly_newer = !has_rx_ || seq > rx_highest_seq_;
-    if (!has_rx_) { has_rx_ = true; rx_highest_seq_ = seq; rx_replay_mask_ = 1ULL; }
-    else if (seq > rx_highest_seq_) {
+    if (new_epoch) {
+        if (Status fs = opts_.epochs->raise_peer_floor(epoch); !fs.ok()) return fs;
+        has_rx_ = true; rx_highest_seq_ = seq; rx_replay_mask_ = 1ULL; assembly_.clear();
+    } else if (seq > rx_highest_seq_) {
         std::uint64_t shift = seq - rx_highest_seq_;
         rx_replay_mask_ = (shift >= 64) ? 1ULL : ((rx_replay_mask_ << shift) | 1ULL);
         rx_highest_seq_ = seq;
@@ -199,20 +296,21 @@ Status Session::process_packet(const Endpoint& from, const std::vector<std::uint
     notify(Step::rx, seq, 0, 0, from, raw.size());
     bool complete = false;
     if (!assembly_.feed(frag, complete, rx_msg_).ok() || !complete) return Status{};
-    return decode_instruction(rx_msg_.data(), rx_msg_.size(), rx_inst_).ok() ? apply_instruction(rx_inst_, strictly_newer) : Status{};
+    return decode_instruction(rx_msg_.data(), rx_msg_.size(), rx_inst_).ok() ? apply_instruction(rx_inst_) : Status{};
 }
 
-Status Session::apply_instruction(const WireInstruction& inst, bool strictly_newer_seq) {
+Status Session::apply_instruction(const WireInstruction& inst) {
+    // The sender's boot epoch: a new one is a new incarnation of the peer (only its packets get past the epoch check
+    // once one of them has, since its epochs are all above the old incarnation's).
     if (inst.chaff.size() == 12 && std::memcmp(inst.chaff.data(), "NXEP", 4) == 0) {
-        std::uint64_t ep = 0; for (int i = 0; i < 8; ++i) ep = (ep << 8) | inst.chaff[4 + i];
-        if (ep != 0) {
-            if (peer_boot_epoch_ == 0) peer_boot_epoch_ = ep;
-            else if (ep != peer_boot_epoch_ && strictly_newer_seq) {
-                peer_boot_epoch_ = ep; rx_state_num_ = 0; peer_acked_state_ = 0; rx_needs_ack_ = true; assembly_.clear();
-                const std::uint32_t local_parity = (opts_.role == Role::client) ? 1u : 0u;
-                for (auto it = channels_.begin(); it != channels_.end();)
-                    if ((it->first & 1u) != local_parity) it = channels_.erase(it);
-                    else { it->second.open_sent = it->second.open_acked = false; it->second.rx_contiguous = 0; it->second.rx_ooo.clear(); ++it; }
+        std::uint64_t ep = 0;
+        for (int i = 0; i < 8; ++i) ep = (ep << 8) | inst.chaff[4 + i];
+        if (ep != 0 && ep != peer_boot_epoch_) {
+            const bool restarted = peer_boot_epoch_ != 0;
+            peer_boot_epoch_ = ep;
+            if (restarted) {
+                peer_restarted();
+                if (Status ms = mint_epoch(); !ms.ok()) return ms;
             }
         }
     }
@@ -332,9 +430,9 @@ bool Session::has_pending_tx() const noexcept {
     return false;
 }
 
-Status Session::transmit(std::int64_t now, bool heartbeat_only) {
+Status Session::transmit(std::int64_t now, bool heartbeat_only, const Endpoint& to) {
     if (cipher_.key_size() != kAes256KeyBytes) return Status{Code::invalid, 0, "post-quantum 256-bit cipher required"};
-    if (!peer_.valid()) return Status{};
+    if (!to.valid()) return Status{};
     if (tx_seq_ >= kMaxSafeSeq) return Status{Code::nonce_exhausted, 0, "tx sequence limit reached"};
     for (auto& c : tx_diff_.chunks) if (c.data.capacity() > 0) chunk_stash_.push_back(std::move(c.data));
     tx_diff_.opens.clear(); tx_diff_.chunks.clear(); tx_diff_.closes.clear(); tx_diff_.acks.clear();
@@ -423,7 +521,7 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
     }
     tx_inst_.protocol_version = kProtocolVersion; tx_inst_.old_num = peer_acked_state_; tx_inst_.new_num = tx_state_num_; tx_inst_.ack_num = rx_state_num_; tx_inst_.throwaway_num = peer_acked_state_; tx_inst_.diff.clear();
     tx_inst_.chaff = {'N', 'X', 'E', 'P', 0, 0, 0, 0, 0, 0, 0, 0};
-    for (int i = 0; i < 8; ++i) tx_inst_.chaff[4 + i] = static_cast<std::uint8_t>((local_boot_epoch_ >> ((7 - i) * 8)) & 0xFFu);
+    for (int i = 0; i < 8; ++i) tx_inst_.chaff[4 + i] = static_cast<std::uint8_t>((boot_epoch_ >> ((7 - i) * 8)) & 0xFFu);
     if (!tx_diff_.empty()) { Status s = encode_diff(tx_diff_, tx_inst_.diff); if (!s.ok()) return s; }
     if (Status eis = encode_instruction(tx_inst_, tx_payload_); !eis.ok()) return eis;
     std::uint16_t ts16 = static_cast<std::uint16_t>(now & 0xFFFF);
@@ -432,14 +530,18 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
                                                 tx_payload_, opts_.max_fragment_payload, tx_frames_, tx_frame_pool_);
     if (!sfs.ok()) return sfs;
     std::uint64_t dir = role_dir_bit(opts_.role);
+    const std::uint64_t counter_mask = (std::uint64_t{1} << counter_bits_) - 1;
     for (const auto& frame : tx_frames_) {
+        if ((tx_seq_ & counter_mask) == counter_mask) {  // this epoch's counter is used up: a new epoch, never a wrap
+            if (Status ms = mint_epoch(); !ms.ok()) return ms;
+        }
         if (tx_seq_ >= kMaxSafeSeq) return Status{Code::nonce_exhausted, 0, "tx sequence limit reached"};
         std::uint64_t seq = ++tx_seq_;
         Status ss = cipher_.seal(dir | seq, frame.data(), frame.size(), tx_pkt_); if (!ss.ok()) return ss;
-        Status ds = transport_.send(peer_, tx_pkt_.data(), tx_pkt_.size());
+        Status ds = transport_.send(to, tx_pkt_.data(), tx_pkt_.size());
         if (ds.code == Code::busy) break;
         if (!ds.ok()) return ds;
-        notify(Step::tx, seq, 0, tx_state_num_, peer_, tx_pkt_.size());
+        notify(Step::tx, seq, 0, tx_state_num_, to, tx_pkt_.size());
     }
     last_tx_ms_ = now;
     bool more = false;
@@ -455,6 +557,7 @@ Status Session::transmit(std::int64_t now, bool heartbeat_only) {
 }
 
 Status Session::tick() {
+    if (!fatal_.ok()) return fatal_;
     if (cipher_.key_size() != kAes256KeyBytes) return Status{Code::invalid, 0, "post-quantum 256-bit cipher required"};
     std::uint64_t pre_rx = rx_state_num_;
     rx_needs_ack_ = false;
@@ -470,6 +573,14 @@ Status Session::tick() {
     if (has_rx_ && last_rx_ms_ >= 0 && !in_outage_ && elapsed_ok(now, last_rx_ms_, opts_.outage_threshold_ms)) {
         in_outage_ = true;
         notify(Step::outage_enter, tx_seq_, 0, 0, peer_, 0);
+    }
+    if (nudge_to_.valid()) {  // a heartbeat to the sender of a stale packet, at most one an RTO
+        const Endpoint to = nudge_to_;
+        nudge_to_ = Endpoint{};
+        if (!has_rx_ && (last_nudge_ms_ < 0 || now - last_nudge_ms_ >= (opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200))) {
+            last_nudge_ms_ = now;
+            if (Status ns = transmit(now, true, to); !ns.ok()) return ns;
+        }
     }
     if (!peer_.valid()) return Status{};
     auto add_ms = [](std::int64_t base, std::int64_t delta) noexcept {
@@ -492,8 +603,8 @@ Status Session::tick() {
         rto_deadline_ms_ = add_ms(now, rto_ms_);
     }
     bool hb_due = opts_.heartbeat_ms > 0 && (last_tx_ms_ < 0 ? has_rx_ : elapsed_ok(now, last_tx_ms_, opts_.heartbeat_ms));
-    if (rx_needs_ack || rto_fired || (has_pending_tx() && now >= next_tx_ms_)) return transmit(now, false);
-    if (hb_due) return transmit(now, !has_pending_tx());
+    if (rx_needs_ack || rto_fired || (has_pending_tx() && now >= next_tx_ms_)) return transmit(now, false, peer_);
+    if (hb_due) return transmit(now, !has_pending_tx(), peer_);
     return Status{};
 }
 

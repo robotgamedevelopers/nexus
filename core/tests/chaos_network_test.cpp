@@ -523,6 +523,8 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
     CHECK(client_tx.open_initial());
 
     nlink::SessionOptions c_opts;
+    nlink::MemoryEpochStore c_opts_epochs;
+    c_opts.epochs = &c_opts_epochs;
     c_opts.role = nlink::Role::client;
     c_opts.peer = proxy.client_target();
     c_opts.max_fragment_payload = cfg.max_fragment_payload;
@@ -534,6 +536,8 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
     c_opts.outage_threshold_ms = cfg.outage_threshold_ms;
 
     nlink::SessionOptions s_opts;
+    nlink::MemoryEpochStore s_opts_epochs;
+    s_opts.epochs = &s_opts_epochs;
     s_opts.role = nlink::Role::server;
     s_opts.max_fragment_payload = cfg.max_fragment_payload;
     s_opts.max_diff_bytes = cfg.max_diff_bytes;

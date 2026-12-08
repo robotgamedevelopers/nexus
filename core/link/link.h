@@ -189,7 +189,7 @@ private: struct Slot {
 
 enum class Role { client, server };
 using ChannelId = std::uint32_t;
-enum class Step { tx, rx, roam, replay_drop, auth_drop, open, deliver, close, outage_enter, outage_resume };
+enum class Step { tx, rx, roam, replay_drop, auth_drop, open, deliver, close, outage_enter, outage_resume, peer_restart };
 const char* step_name(Step step) noexcept;
 
 struct Event { Step step = Step::tx; std::uint64_t seq = 0; ChannelId channel = 0; std::uint64_t num = 0; Endpoint endpoint; std::size_t bytes = 0; };
@@ -199,13 +199,64 @@ public: virtual ~Observer() = default;
     virtual void seen(const Event& event) = 0;
 };
 
+// The sequence layout (CoreLinkEpoch.tla models it at a small width with the same arithmetic): below the direction bit,
+// a packet's sequence is its sender's epoch in the high kEpochBits and a counter from 1 in the low kCounterBits.
+// Epochs come from a counter kept on disk that only rises, so no sequence is ever sent twice under one key, by any
+// incarnation of a sender, and a restarted sender's packets are always above everything it sent before (no wrap).
+inline constexpr unsigned kEpochBits = 22;
+inline constexpr unsigned kCounterBits = 40;
+inline constexpr std::uint64_t kMaxEpoch = (std::uint64_t{1} << kEpochBits) - 1;
+inline constexpr std::uint64_t kMaxCounter = (std::uint64_t{1} << kCounterBits) - 1;
+
+// A sender's epochs and a receiver's floor, kept across restarts for one key.
+//   next_epoch: an epoch never returned before under this key, durable before it is returned.
+//   peer_floor: the highest peer epoch this side ever took a packet in; raise_peer_floor makes a higher one durable
+//               before it returns. A fresh incarnation takes a peer's packets only above the floor, so a packet
+//               recorded before a restart is never taken in again after it.
+class EpochStore {
+public:
+    virtual ~EpochStore() = default;
+    virtual Status next_epoch(std::uint64_t& out) = 0;
+    virtual std::uint64_t peer_floor() const = 0;
+    virtual Status raise_peer_floor(std::uint64_t epoch) = 0;
+};
+
+// One process's epochs, for tests and for a key that dies with the process; a key kept on disk needs FileEpochStore.
+class MemoryEpochStore final : public EpochStore {
+public:
+    Status next_epoch(std::uint64_t& out) override;
+    std::uint64_t peer_floor() const override { return floor_; }
+    Status raise_peer_floor(std::uint64_t epoch) override;
+private:
+    std::uint64_t next_ = 0;
+    std::uint64_t floor_ = 0;
+};
+
+// The epochs of a key kept on disk: one 0600 file, written whole by durable_replace. It names the key it belongs to
+// by a check value (the first 8 bytes of AES-256 of a zero block under the key), so another key starts again at 0;
+// a file that does not parse is refused, never reset.
+class FileEpochStore final : public EpochStore {
+public:
+    static Status open(const std::string& path, const std::vector<std::uint8_t>& key, FileEpochStore& out);
+    Status next_epoch(std::uint64_t& out) override;
+    std::uint64_t peer_floor() const override { return floor_; }
+    Status raise_peer_floor(std::uint64_t epoch) override;
+private:
+    Status save(std::uint64_t next, std::uint64_t floor);
+    std::string path_;
+    std::uint64_t check_ = 0;
+    std::uint64_t next_ = 0;
+    std::uint64_t floor_ = 0;
+};
+
 struct SessionOptions {
     Role role = Role::client;
     Endpoint peer;
     std::size_t max_fragment_payload = kDefaultMaxFragmentPayload, max_diff_bytes = 4096;
     std::size_t tx_queue_limit = 262144, rx_window_bytes = 65536;
     std::int64_t initial_rto_ms = 200, max_rto_ms = 3000, pacing_ms = 5, heartbeat_ms = 2500, outage_threshold_ms = 8000;
-    std::uint64_t boot_epoch = 0;
+    EpochStore* epochs = nullptr;  // required: a session without one refuses to run
+    unsigned counter_bits = kCounterBits;  // 1..kCounterBits; the walks run small widths, as the model does
     Observer* observer = nullptr;
 };
 
@@ -218,7 +269,6 @@ struct ChannelStatus {
 
 class Session {
 public: Session(SessionOptions options, PacketCipher& cipher, DatagramTransport& transport, Clock& clock);
-    static std::uint64_t mint_boot_epoch();
 
     Status open_channel(const std::string& name, ChannelId& out_id);
     Status write_channel(ChannelId id, const void* data, std::size_t size);
@@ -240,6 +290,10 @@ public: Session(SessionOptions options, PacketCipher& cipher, DatagramTransport&
     std::uint64_t roams() const noexcept { return roams_; }
     std::uint64_t replay_drops() const noexcept { return replay_drops_; }
     std::uint64_t auth_drops() const noexcept { return auth_drops_; }
+    std::uint64_t tx_epoch() const noexcept { return tx_seq_ >> counter_bits_; }
+    std::uint64_t boot_epoch() const noexcept { return boot_epoch_; }
+    std::uint64_t rx_epoch() const noexcept { return has_rx_ ? (rx_highest_seq_ >> counter_bits_) : 0; }
+    std::uint64_t peer_restarts() const noexcept { return peer_restarts_; }
     std::int64_t rto_ms() const noexcept { return rto_ms_; }
     std::int64_t srtt_ms() const noexcept { return srtt_ms_; }
 
@@ -261,11 +315,13 @@ private: struct Channel {
     };
 
     bool accept_replay(std::uint64_t seq) noexcept;
+    Status mint_epoch();
+    void peer_restarted();
     Status process_packet(const Endpoint& from, const std::vector<std::uint8_t>& raw);
-    Status apply_instruction(const WireInstruction& inst, bool strictly_newer_seq);
+    Status apply_instruction(const WireInstruction& inst);
     Status apply_diff(const WireDiff& diff);
     bool has_pending_tx() const noexcept;
-    Status transmit(std::int64_t now, bool heartbeat_only);
+    Status transmit(std::int64_t now, bool heartbeat_only, const Endpoint& to);
     std::int64_t monotonic_now_ms();
     void notify(Step step, std::uint64_t seq, ChannelId ch, std::uint64_t num, const Endpoint& ep, std::size_t bytes);
 
@@ -282,7 +338,11 @@ private: struct Channel {
     std::size_t tx_rr_cursor_ = 0;
     bool has_clock_ms_ = false;
     std::int64_t last_clock_ms_ = 0, srtt_ms_ = 0, rto_ms_ = 200, last_tx_ms_ = -1, last_rx_ms_ = -1, next_tx_ms_ = 0, ack_progress_ms_ = 0, rto_deadline_ms_ = 0;
-    std::uint64_t roams_ = 0, replay_drops_ = 0, auth_drops_ = 0, local_boot_epoch_ = 0, peer_boot_epoch_ = 0;
+    std::uint64_t roams_ = 0, replay_drops_ = 0, auth_drops_ = 0, boot_epoch_ = 0, peer_boot_epoch_ = 0, peer_restarts_ = 0;
+    unsigned counter_bits_ = kCounterBits;
+    Status fatal_;
+    Endpoint nudge_to_;
+    std::int64_t last_nudge_ms_ = -1;
     FragmentAssembly assembly_;
     std::map<ChannelId, Channel> channels_;
     std::vector<ChannelId> tx_ids_;

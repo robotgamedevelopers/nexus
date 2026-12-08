@@ -227,7 +227,8 @@ private:
     std::uint16_t bind_port,
     const std::vector<std::uint8_t>& key,
     const std::string& ready_file,
-    std::int64_t max_ms);
+    std::int64_t max_ms,
+    const std::string& state_dir);
 
 // Connects from a client (e.g. macOS mini-m5) to a remote UnifiedServerEngine (e.g. Linux vision)
 // over real Core Layer 4 SSP UDP, executes an RPC sequence over `"nexus.mcp"`, syncs A2 Store

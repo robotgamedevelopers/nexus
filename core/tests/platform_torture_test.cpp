@@ -402,11 +402,14 @@ void torture_udp_connreset_and_drain() {
     CHECK(lnk::Aes256OcbCipher::create(key, c_cipher).ok());
     CHECK(lnk::Aes256OcbCipher::create(key, s_cipher).ok());
     lnk::SessionOptions co, so;
+    lnk::MemoryEpochStore c_epochs, s_epochs;
     co.role = lnk::Role::client;
     co.peer = srv_ep;
     co.initial_rto_ms = 25;
     co.max_rto_ms = 100;
+    co.epochs = &c_epochs;
     so = co;
+    so.epochs = &s_epochs;
     so.role = lnk::Role::server;
     so.peer = lnk::Endpoint{};
     lnk::Session c_sess(co, c_cipher, client, lnk::system_clock());

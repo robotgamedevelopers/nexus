@@ -878,9 +878,13 @@ void run_t1_loopback() {
     CUTOVER_CHECK(parsed.port == srv_udp.local_port() && parsed.key == key);
 
     nexus::core::link::SessionOptions sopts;
+    nexus::core::link::MemoryEpochStore sopts_epochs;
+    sopts.epochs = &sopts_epochs;
     sopts.role = nexus::core::link::Role::server;
     sopts.pacing_ms = 1;
     nexus::core::link::SessionOptions copts;
+    nexus::core::link::MemoryEpochStore copts_epochs;
+    copts.epochs = &copts_epochs;
     copts.role = nexus::core::link::Role::client;
     copts.peer = {"127.0.0.1", parsed.port};
     copts.pacing_ms = 1;
@@ -1939,6 +1943,8 @@ void run_t1_udp_server(std::uint16_t port, const std::string& hex_key) {
     std::fflush(stdout);
 
     nexus::core::link::SessionOptions sopts;
+    nexus::core::link::MemoryEpochStore sopts_epochs;
+    sopts.epochs = &sopts_epochs;
     sopts.role = nexus::core::link::Role::server;
     sopts.pacing_ms = 1;
     nexus::core::link::Session sess(sopts, cipher, udp, nexus::core::link::system_clock());
@@ -1964,6 +1970,8 @@ void run_t1_udp_client(const std::string& host, std::uint16_t port, const std::s
 
     const std::string ip = resolve_ipv4_literal(host);
     nexus::core::link::SessionOptions copts;
+    nexus::core::link::MemoryEpochStore copts_epochs;
+    copts.epochs = &copts_epochs;
     copts.role = nexus::core::link::Role::client;
     copts.peer = {ip, port};
     copts.pacing_ms = 1;

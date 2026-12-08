@@ -166,9 +166,11 @@ void test_post_quantum_keys_and_connect_parse() {
     SimNetwork net;
     SimPort port(net, true);
     Weak128Cipher weak;
+    link::MemoryEpochStore weak_epochs;
     link::SessionOptions opt;
     opt.role = link::Role::client;
     opt.peer = net.server_ep;
+    opt.epochs = &weak_epochs;
     link::Session weak_sess(opt, weak, port, clock);
     CHECK(weak_sess.tick().code == link::Code::invalid);
 }
@@ -353,11 +355,14 @@ void test_session_aes256_ocb_roam_outage_and_security() {
     c_opt.heartbeat_ms = 500;
     c_opt.outage_threshold_ms = 2000;
     c_opt.observer = &c_obs;
+    link::MemoryEpochStore c_epochs, s_epochs;
+    c_opt.epochs = &c_epochs;
 
     link::SessionOptions s_opt = c_opt;
     s_opt.role = link::Role::server;
     s_opt.peer = link::Endpoint{};
     s_opt.observer = &s_obs;
+    s_opt.epochs = &s_epochs;
 
     link::Session client(c_opt, c_cipher, c_port, clock), server(s_opt, s_cipher, s_port, clock);
 
@@ -448,12 +453,17 @@ void test_session_aes256_ocb_roam_outage_and_security() {
         es_opt.observer = nullptr;
         ec_opt.peer = enet.server_ep;
         es_opt.peer = link::Endpoint{};
+        link::MemoryEpochStore ec_epochs, es_epochs;
+        ec_opt.epochs = &ec_epochs;
+        es_opt.epochs = &es_epochs;
         link::Session ecli(ec_opt, ec_c, ec_port, eclk), esrv(es_opt, es_c, es_port, eclk);
         link::ChannelId ech = 0;
         CHECK_LINK_OK(ecli.open_channel("edge", ech));
         CHECK_LINK_OK(ecli.tick());
         CHECK_LINK_OK(esrv.tick());
-        CHECK(!enet.captured_c2s.empty() && esrv.rx_highest_seq() == 1);
+        const std::uint64_t base = ecli.tx_epoch() << link::kCounterBits;  // the layout: epoch high, counter from 1
+        CHECK(ecli.tx_epoch() == 1 && ecli.boot_epoch() == 1);
+        CHECK(!enet.captured_c2s.empty() && esrv.rx_highest_seq() == base + 1);
         const RelayPacket seq1_pkt = enet.captured_c2s[0];
         for (int i = 0; i < 32; ++i) {
             CHECK_LINK_OK(ecli.write_channel(ech, "x", 1));
@@ -463,7 +473,7 @@ void test_session_aes256_ocb_roam_outage_and_security() {
             std::string d; link::ChannelStatus cst;
             if (esrv.channel_status(ech, cst)) (void)esrv.read_channel_string(ech, 256, d);
         }
-        CHECK(esrv.rx_highest_seq() == 65);
+        CHECK(esrv.rx_highest_seq() == base + 65);
         const std::uint64_t pre = esrv.replay_drops();
         enet.to_server.push_back(seq1_pkt);
         CHECK_LINK_OK(esrv.tick());
@@ -503,9 +513,12 @@ void test_real_udp_loopback_roam() {
     c_opt.peer = srv_ep;
     c_opt.initial_rto_ms = 30;
     c_opt.max_rto_ms = 120;
+    link::MemoryEpochStore c_epochs, s_epochs;
+    c_opt.epochs = &c_epochs;
     link::SessionOptions s_opt = c_opt;
     s_opt.role = link::Role::server;
     s_opt.peer = link::Endpoint{};
+    s_opt.epochs = &s_epochs;
 
     link::Session client(c_opt, c_cipher, cli_port, link::system_clock());
     link::Session server(s_opt, s_cipher, srv_sock, link::system_clock());
@@ -645,12 +658,13 @@ void test_slice1_aurora_hardening() {
         c_opt.role = link::Role::client;
         c_opt.peer = net.server_ep;
         c_opt.outage_threshold_ms = 1000;
-        c_opt.boot_epoch = link::Session::mint_boot_epoch();
+        link::MemoryEpochStore c_epochs, s_epochs;  // one per machine: the restarted client shares the first's
+        c_opt.epochs = &c_epochs;
 
         link::SessionOptions s_opt = c_opt;
         s_opt.role = link::Role::server;
         s_opt.peer = link::Endpoint{};
-        s_opt.boot_epoch = link::Session::mint_boot_epoch();
+        s_opt.epochs = &s_epochs;
         s_opt.observer = &s_obs;
 
         link::Session client1(c_opt, c1_cip, c_port, clk), server(s_opt, s_cip, s_port, clk);
@@ -691,13 +705,12 @@ void test_slice1_aurora_hardening() {
         CHECK_LINK_OK(server.read_channel_string(ch1, 1024, got1));
         CHECK(got1 == "-roam");
 
-        // 8b) One-sided client restart with fresh mint_boot_epoch() MUST NOT wedge replay window or SSP state num!
+        // 8b) One-sided client restart, its epoch from the same store, MUST NOT wedge replay window or SSP state num!
         link::Aes256OcbCipher c2_cip;
         CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c2_cip));
-        link::SessionOptions c2_opt = c_opt;
-        c2_opt.boot_epoch = link::Session::mint_boot_epoch();
-        CHECK(c2_opt.boot_epoch > c_opt.boot_epoch);
-        link::Session client2(c2_opt, c2_cip, c_port, clk);
+        link::Session client2(c_opt, c2_cip, c_port, clk);
+        CHECK(client2.boot_epoch() > client1.boot_epoch());
+        CHECK(client2.tx_seq() > client1.tx_seq());
         link::ChannelId ch2 = 0;
         CHECK_LINK_OK(client2.open_channel("restarted", ch2));
         CHECK_LINK_OK(client2.write_channel(ch2, "fresh-epoch", 11));
