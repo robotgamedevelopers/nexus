@@ -1,7 +1,7 @@
 """Per-turn MCP connection to commands run inside the configured project wall."""
 from . import served
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 import contextvars
 import hashlib
 import json
@@ -1061,6 +1061,30 @@ def keep_room(room, sid):
     os.symlink(room.name, link)
 
 
+@contextmanager
+def room_named_or_removed(room, created):
+    """A room this context made (`created`) that no conversation has named by its end (keep_room: a new conversation
+    that failed before the harness gave its session id) is removed then: no later turn can find it. A named room, and
+    one resumed, stays for its conversation."""
+    try:
+        yield
+    finally:
+        if created:
+            try:
+                named = any(entry.name.startswith("session-") and entry.is_symlink()
+                            and os.readlink(entry.path) == room.name for entry in os.scandir(room.parent))
+            except OSError as error:
+                named = True    # unread: kept, as every room was before
+                print(f"nexus_project: the room {room.name} is kept, its names unread: {type(error).__name__}: {error}",
+                      file=sys.stderr, flush=True)
+            if not named:
+                try:
+                    shutil.rmtree(room)
+                except OSError as error:
+                    print(f"nexus_project: the unnamed room {room.name} could not be removed: {type(error).__name__}: "
+                          f"{error}", file=sys.stderr, flush=True)
+
+
 @asynccontextmanager
 async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native_send=None, query_bus=None, ledger=None, source=None, house=None, ui=None, version=None, discord=None, bsky=None, mail=None, roadmap=None, fleet_config=None, vault=None, cairn=None, reserve=None, toolkit_path=None, wall=None, routes=None, admin=False, git_grant=None, broker=None, sprint=None, nova=None, resume=None, link=None, conversation=None, instructions=None, banner=SESSION_BANNER, memory=None, ask_secret=None, vault_set=None, preempt=None, on_tool_call=None, write_dirs=(), read_dirs=(), mcp=None):
     """`conversation`, for an Antigravity AI's walled shell: a call that returns its conversation id, for the grants
@@ -1100,8 +1124,10 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
     room_base = home / "room"
     room_base.mkdir(mode=0o700, exist_ok=True)
     # A conversation's room is kept for its life, and its configuration written again at each turn's start.
-    room = resumed_room(room_base, resume) or Path(tempfile.mkdtemp(dir=room_base, prefix="project-"))
-    with tempfile.TemporaryDirectory(dir=SOCKET_ROOT, prefix="nxm-") as ipc, \
+    resumed = resumed_room(room_base, resume)
+    room = resumed or Path(tempfile.mkdtemp(dir=room_base, prefix="project-"))
+    with room_named_or_removed(room, created=resumed is None), \
+            tempfile.TemporaryDirectory(dir=SOCKET_ROOT, prefix="nxm-") as ipc, \
             tempfile.TemporaryDirectory(prefix="nx-work-") as scratch, \
             tempfile.TemporaryDirectory(dir=home, prefix="ssh-") as stand_ins:
         # ssh, scp and sftp in the wall name nexus_ssh (ssh_stand_ins). Beside the account's room, never in it.
