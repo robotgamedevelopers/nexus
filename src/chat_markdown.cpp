@@ -9,6 +9,24 @@
 namespace nexus {
 namespace {
 
+// Inline math that is one symbol alone (an AI's "Frontier $\to$ Heavy") in `text` from `from`, as that symbol's character.
+void latexSymbols(std::string& text, size_t from) {
+    static constexpr std::pair<std::string_view, std::string_view> symbols[] = {
+        {"\\to", "→"}, {"\\rightarrow", "→"}, {"\\leftarrow", "←"}, {"\\gets", "←"}, {"\\leftrightarrow", "↔"},
+        {"\\Rightarrow", "⇒"}, {"\\times", "×"}, {"\\le", "≤"}, {"\\leq", "≤"}, {"\\ge", "≥"}, {"\\geq", "≥"},
+        {"\\ne", "≠"}, {"\\neq", "≠"}, {"\\approx", "≈"}, {"\\pm", "±"}, {"\\cdot", "·"}, {"\\infty", "∞"}};
+    for (size_t open = text.find('$', from), close; open != text.npos; open = close) {
+        if ((close = text.find('$', open + 1)) == text.npos) return;
+        const std::string_view math = std::string_view(text).substr(open + 1, close - open - 1);
+        for (const auto& [name, symbol] : symbols)
+            if (math == name) {
+                text.replace(open, close + 1 - open, symbol);
+                close = text.find('$', open + symbol.size());
+                break;
+            }
+    }
+}
+
 struct Writer {
     ChatMarkdown paragraphs;
     struct List { bool ordered; uint64_t next; size_t firstParagraph, columns; };
@@ -50,10 +68,14 @@ struct Writer {
             emphasis ? PrKitTextRole_BodyItalic : PrKitTextRole_Body;
         const bool emphasized = role == PrKitTextRole_Strong && emphasis > 0;
         auto& runs = inTable ? paragraphs.back().tableRows.back().back().runs : paragraphs.back().runs;
+        size_t from = 0;    // where a `$` of this text's may open: the run's last before it
         if (merge && !runs.empty() && !runs.back().decoration && runs.back().role == role && runs.back().href == href &&
-                runs.back().inlineCode == (code > 0) && runs.back().emphasized == emphasized)
+                runs.back().inlineCode == (code > 0) && runs.back().emphasized == emphasized) {
+            from = std::min(runs.back().text.rfind('$'), runs.back().text.size());
             runs.back().text.append(text);
-        else runs.push_back({std::string(text), static_cast<PrKitTextRole>(role), href, code > 0, false, emphasized});
+        } else runs.push_back({std::string(text), static_cast<PrKitTextRole>(role), href, code > 0, false, emphasized});
+        // Only in an AI's drawn runs: never code, and never the runs placed back in the source (chatSourceRuns, unmerged).
+        if (merge && !preserveBreaks && role != PrKitTextRole_Mono) latexSymbols(runs.back().text, from);
     }
 
     void visit(const PrMarkdownStep& s) {

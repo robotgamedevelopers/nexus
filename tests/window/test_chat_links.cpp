@@ -235,6 +235,25 @@ void linkShapes() {
           (List{"staged in [board-trial-set.sh", "](<" + web + " -> " + web + ">), all proven"}));
 }
 
+// Inline math of one symbol alone in an AI's reply draws as its character (Glenn, 2026-12-08: Gemini's "Frontier $\to$
+// Heavy" drew its `$\to$`). Prices, other commands, formulas and code stay as written, and the source keeps its bytes.
+void latexSymbols() {
+    CHECK(drawn("strictly in reverse order: Frontier $\\to$ Heavy $\\to$ Pro $\\to$ Flash.") ==
+          List{"strictly in reverse order: Frontier → Heavy → Pro → Flash."});
+    CHECK(drawn("$\\rightarrow$ $\\leftarrow$ $\\gets$ $\\leftrightarrow$ $\\Rightarrow$ $\\times$ $\\le$ $\\leq$ $\\ge$ $\\geq$ "
+                "$\\ne$ $\\neq$ $\\approx$ $\\pm$ $\\cdot$ $\\infty$") == List{"→ ← ← ↔ ⇒ × ≤ ≤ ≥ ≥ ≠ ≠ ≈ ± · ∞"});
+    CHECK(drawn("**fast $\\to$ slow**") == List{"fast → slow"});
+    CHECK(drawn("It costs $5 and $10 today.") == List{"It costs $5 and $10 today."});
+    CHECK(drawn("Write `$\\to$` for an arrow.") == List{"Write $\\to$ for an arrow."});
+    CHECK(drawn("```\na $\\to$ b\n```") == List{"a $\\to$ b\n"});
+    CHECK(drawn("Unknown $\\foo$ and $x \\to y$ and $\\to x$.") == List{"Unknown $\\foo$ and $x \\to y$ and $\\to x$."});
+    // A person's bubble draws what was typed; the runs placed in the source cover its own bytes, the `$\to$` in them.
+    CHECK(parseChatMarkdown("a $\\to$ b", true).front().runs.front().text == "a $\\to$ b");
+    const std::string source = "Frontier $\\to$ Heavy";
+    const auto runs = chatSourceRuns(source, false);
+    CHECK(!runs.empty() && runs.front().start == 0 && runs.back().end == source.size());
+}
+
 // What of a reply still growing draws (chatShownWhileGrowing): all but a link still arriving at its end, from its `[`.
 void shownWhileGrowing() {
     const auto shown = [](const std::string& text) { return text.substr(0, chatShownWhileGrowing(text)); };
@@ -266,6 +285,7 @@ int main() {
     toolLines();
     markdownInTheSource();
     linkShapes();
+    latexSymbols();
     shownWhileGrowing();
     if (failures == 0) std::printf("chat links: all passed\n");
     return failures == 0 ? 0 : 1;
