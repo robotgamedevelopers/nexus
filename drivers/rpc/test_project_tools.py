@@ -1220,6 +1220,63 @@ class OneConnection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(messages), 3)
 
 
+class FailureCause(unittest.IsolatedAsyncioTestCase):
+    """A tool that fails in a way respond catches is answered with the error and its cause, and the same line goes to
+    the server's log (stderr), as answer_each says one it does not catch. Before, respond answered a bare "Project
+    tool failed" or "Project tool timed out" and logged nothing. No socket: the connection is a reader and a writer
+    given to the server's own handler."""
+
+    async def call_failing(self, error):
+        import asyncio
+        import contextlib
+        import io
+        import json
+        from nexus_rpc import project_tools as tools
+
+        async def send(args):
+            raise error
+
+        handlers = []
+
+        class Server:
+            close = lambda self: None
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *exc):
+                return False
+
+        async def start_unix_server(handler, path, **kwargs):
+            handlers.append(handler)
+            return Server()
+
+        lines = []
+        writer = type("W", (), {"write": lambda self, d: lines.append(d), "drain": lambda self: asyncio.sleep(0),
+                                "close": lambda self: None})()
+        reader = asyncio.StreamReader()
+        reader.feed_data(json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
+            "name": "nexus_bus_send", "arguments": {"to": "emma", "subject": "s", "body": "b"}}}).encode() + b"\n")
+        reader.feed_eof()
+        log = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(tools.asyncio, "start_unix_server",
+                                                                       start_unix_server), \
+                contextlib.redirect_stderr(log):
+            async with tools.project_tools(Path(tmp), None, [], native_send=send):
+                await handlers[0](reader, writer)
+        [reply] = [json.loads(line) for line in lines]
+        return reply["error"], log.getvalue()
+
+    async def test_a_failure_says_its_cause(self):
+        error, log = await self.call_failing(OSError(28, "No space left on device"))
+        self.assertEqual(error, {"code": -32603,
+                                 "message": "Project tool failed: OSError: [Errno 28] No space left on device"})
+        self.assertIn("nexus_project: tools/call failed: OSError: [Errno 28] No space left on device", log)
+
+    async def test_a_timeout_says_its_cause(self):
+        error, log = await self.call_failing(TimeoutError("the bus did not answer"))
+        self.assertEqual(error, {"code": -32603, "message": "Project tool timed out: TimeoutError: the bus did not answer"})
+        self.assertIn("nexus_project: tools/call timed out: TimeoutError: the bus did not answer", log)
+
+
 class LinesKept(unittest.IsolatedAsyncioTestCase):
     """A line nexus cannot take is answered with an error, and the connection stays up for the next call. Before
     2026-12-03 one request past the reader's limit (a large file written in one project_shell call), or one line

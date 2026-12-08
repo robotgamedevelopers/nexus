@@ -1208,11 +1208,16 @@ async def project_tools(home, cwd, keep_out, sender=None, *, health=None, native
                     if isinstance(name, str) and name.startswith("nexus_"):
                         result = await asyncio.to_thread(result_cap.cap, name, result, spill)
                     reply["result"] = with_note(result, link) if method == "tools/call" else result
-            except TimeoutError:
+            except TimeoutError as error:
                 # A timeout is never worded as a failure (project_shell says its own, with its limit, in shell).
-                reply["error"] = {"code": -32603, "message": "Project tool timed out"}
-            except (KeyError, TypeError, OSError, ValueError):
-                reply["error"] = {"code": -32603, "message": "Project tool failed"}
+                # Said with its cause, and logged, as answer_each says a failure.
+                print(f"nexus_project: {msg.get('method')} timed out: {type(error).__name__}: {error}", file=sys.stderr,
+                      flush=True)
+                reply["error"] = {"code": -32603, "message": f"Project tool timed out: {type(error).__name__}: {error}"}
+            except (KeyError, TypeError, OSError, ValueError) as error:
+                print(f"nexus_project: {msg.get('method')} failed: {type(error).__name__}: {error}", file=sys.stderr,
+                      flush=True)
+                reply["error"] = {"code": -32603, "message": f"Project tool failed: {type(error).__name__}: {error}"}
             return reply
 
         async def serve(reader, writer):
