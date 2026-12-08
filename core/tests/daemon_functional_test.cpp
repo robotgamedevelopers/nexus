@@ -2,6 +2,7 @@
 // binary, a root of its own, an application placed with `core place-app`, and the launcher's lifeline on its standard
 // input. Real processes, real files, a little real time; no network.
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -11,6 +12,7 @@
 
 #include "check.h"
 #include "platform/platform.h"
+#include "supervisor/daemon.h"
 
 using namespace nexus::core;
 namespace fs = std::filesystem;
@@ -189,6 +191,50 @@ void test_hung_application() {
     CHECK(d.stop() == 0);
 }
 
+// The shell behind rescue, on a real pseudo-terminal: it runs a command; Ctrl-C reaches the job in front (the
+// terminal is the shell's controlling terminal); `exit` ends it.
+void test_rescue_shell() {
+    std::printf("-- the rescue shell on a real terminal\n");
+#if defined(_WIN32)
+    supervisor::ShellTerminal shell(fs::absolute(".").string(), "");
+    CHECK(!shell.start(80, 24).ok());
+#else
+    const std::string root = fs::absolute("shell-root").string();
+    fs::create_directories(root);
+    (void)::setenv("SHELL", "/bin/sh", 1);
+    supervisor::ShellTerminal shell(root, "");
+    CHECK_OK(shell.start(80, 24));
+    std::string out;
+    auto type = [&](const std::string& text) {
+        CHECK_OK(shell.write(std::vector<std::uint8_t>(text.begin(), text.end())));
+    };
+    auto wait_out = [&](const std::string& want, int ms) {
+        return wait_for(ms, [&] {
+            std::vector<std::uint8_t> got;
+            shell.read(got);
+            out.append(got.begin(), got.end());
+            return out.find(want) != std::string::npos;
+        });
+    };
+    type("echo nexus-$((6*7)) \"$NEXUS_CORE_ROOT\"\r");
+    CHECK(wait_out("nexus-42 " + root, 10000));
+    // Ctrl-C ends the job in front (the terminal is the shell's controlling terminal): the next command runs at
+    // once, not after the 30 s sleep.
+    type("sleep 30\r");
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    type("\x03");
+    type("echo after-$((1+1))\r");
+    CHECK(wait_out("after-2", 5000));
+    // `exit` ends it (read on while it closes: a terminal's close waits for its output to drain).
+    type("exit\r");
+    CHECK(wait_for(5000, [&] {
+        std::vector<std::uint8_t> rest;
+        shell.read(rest);
+        return !shell.running();
+    }));
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -196,5 +242,6 @@ int main(int argc, char** argv) {
     if (which == "broken") test_broken_application();
     if (which == "healthy") test_healthy_application();
     if (which == "hung") test_hung_application();
+    if (which == "shell") test_rescue_shell();
     return check::finish("core_daemon_functional_test");
 }

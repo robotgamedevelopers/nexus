@@ -45,15 +45,18 @@ Step(r) ==
                                                                  candHasSurface, candAlive, liveCands, candHbOk, probReady,
                                                                  swapFromRunning, connUp, heldAlive, diskFull, ballast,
                                                                  enospcBricked, recordUnreadable, clobberedUnreadable, crashes,
-                                                                 daemon, marked, interrupted>>
+                                                                 daemon, marked, interrupted, shell>>
       [] r.op = "power_loss"              -> PowerLoss
       [] r.op = "daemon_mark"             -> DaemonMark
+      [] r.op = "shell_start"             -> ShellStart
+      [] r.op = "shell_end"               -> ShellEnd
       [] OTHER                            -> FALSE
 
 TraceInit == Init /\ cursor = 1
 TraceNext == IF cursor < Len(Trace)
     THEN /\ cursor' = cursor + 1
          /\ Step(Trace[cursor'])
+         /\ RescueShownNext
     ELSE UNCHANGED allVars
 TraceSpec == TraceInit /\ [][TraceNext]_allVars
 
@@ -70,5 +73,6 @@ Matches == LET r == Trace[cursor] IN
     /\ connUp = r.connUp
     /\ heldAlive = r.heldAlive
     /\ marked = r.marked
+    /\ shell = r.shell
     /\ daemon = "up"
 =============================================================================

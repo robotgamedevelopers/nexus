@@ -173,6 +173,7 @@ core_tlc(core_tlc_supervisor_deadwarmrollback CoreSupervisor witnesses/WSupervis
 core_tlc(core_tlc_supervisor_exitonrescue CoreSupervisor witnesses/WSupervisorExitonrescue.cfg invariant PROPERTY CoreUp)
 core_tlc(core_tlc_supervisor_healthy CoreSupervisor CoreSupervisorHealthy.cfg pass)
 core_tlc(core_tlc_supervisor_nohbsend CoreSupervisor witnesses/WSupervisorNohbsend.cfg invariant PROPERTY HealthyNeverShunned)
+core_tlc(core_tlc_supervisor_noshell CoreSupervisor witnesses/WSupervisorNoshell.cfg temporal PROPERTY ShellBehindRescue)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_supervisor_trace_${seed} CoreSupervisorTrace CoreSupervisorTrace.cfg pass
              WALK core_supervisor_walk DATA CoreSupervisorTraceData SEED ${seed} STEPS 250)

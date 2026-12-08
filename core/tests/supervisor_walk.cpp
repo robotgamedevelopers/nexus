@@ -278,6 +278,19 @@ public:
     }
 };
 
+// The shell behind the rescue view: started by the daemon, ended now and then by the walk (a person's `exit`).
+class WalkTerminal : public supervisor::RescueTerminal {
+public:
+    bool alive = false;
+    platform::Status start(std::uint16_t, std::uint16_t) override {
+        alive = true;
+        return platform::Status{};
+    }
+    bool running() override { return alive; }
+    void read(std::vector<std::uint8_t>&) override {}
+    platform::Status write(const std::vector<std::uint8_t>&) override { return platform::Status{}; }
+};
+
 std::string phase_name(supervisor::Phase p) {
     switch (p) {
         case supervisor::Phase::running: return "running";
@@ -307,6 +320,7 @@ public:
     supervisor::FileRecordStore* store = nullptr;
     supervisor::Supervisor* sup = nullptr;
     supervisor::Daemon* daemon = nullptr;
+    WalkTerminal* terminal = nullptr;
     WalkHeldHost* held = nullptr;
     WalkPeer* peer = nullptr;
     bool enabled = false;
@@ -355,11 +369,15 @@ public:
             "\", presented |-> " + std::to_string(pres_num) + ", cand |-> " + std::to_string(cand_num) +
             ", lgCrashes |-> " + std::to_string(snap.lg_crashes_in_window) + ", connUp |-> TRUE, heldAlive |-> " +
             walk::boolean(held->all_alive()) + ", marked |-> " + walk::boolean(daemon != nullptr && daemon->marked()) +
-            "]");
+            ", shell |-> \"" + (daemon != nullptr && daemon->shell_running() ? "running" : "none") + "\"]");
     }
 
     void on_daemon(const char* step) override {
-        if (enabled && std::string(step) == "mark") record("daemon_mark", "");
+        if (!enabled) return;
+        const std::string name = step;
+        if (name == "mark") record("daemon_mark", "");
+        if (name == "shell") record("shell_start", "");
+        if (name == "shell_end") record("shell_end", "");
     }
 
     void on_step(supervisor::Step s, const std::string& id, bool flag, const std::string&) override {
@@ -502,7 +520,10 @@ int main(int argc, char** argv) {
     supervisor::DaemonOptions dopts;
     dopts.root = root;
     dopts.mark_after_ms = 20000;
-    auto daemon = std::make_unique<supervisor::Daemon>(dopts, *sup, peer, runtime, clock, nullptr, &recorder);
+    auto terminal = std::make_unique<WalkTerminal>();
+    recorder.terminal = terminal.get();
+    auto daemon = std::make_unique<supervisor::Daemon>(dopts, *sup, peer, runtime, clock, nullptr, &recorder,
+                                                       terminal.get());
     recorder.daemon = daemon.get();
     daemon->start();
     for (int i = 0; i < 6 && sup->snapshot().phase != supervisor::Phase::running; ++i) {
@@ -574,7 +595,12 @@ int main(int argc, char** argv) {
             sup = std::make_unique<supervisor::Supervisor>(root, store, held, peer, clock, opts,
                                                            supervisor::default_verifier(), &recorder);
             recorder.sup = sup.get();
-            daemon = std::make_unique<supervisor::Daemon>(dopts, *sup, peer, runtime, clock, nullptr, &recorder);
+            // The shell and the rescue view die with the daemon: a new one, a new view.
+            terminal = std::make_unique<WalkTerminal>();
+            recorder.terminal = terminal.get();
+            if (!runtime.open(wopts, 3).ok()) return 1;
+            daemon = std::make_unique<supervisor::Daemon>(dopts, *sup, peer, runtime, clock, nullptr, &recorder,
+                                                          terminal.get());
             recorder.daemon = daemon.get();
             daemon->start();
             recorder.enabled = true;
@@ -605,6 +631,7 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        if (terminal->alive && random.below(8) == 0) terminal->alive = false;  // the person types `exit`
         clock.now += 2000;
         daemon->step();
     }

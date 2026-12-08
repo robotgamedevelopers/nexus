@@ -18,7 +18,45 @@ constexpr KeySymEntry kKeySyms[] = {
     {10, KeyCode::enter}, {13, KeyCode::enter}, {0xFF0Du, KeyCode::enter}, {9, KeyCode::tab}, {0xFF09u, KeyCode::tab}, {8, KeyCode::backspace}, {127, KeyCode::backspace}, {0xFF08u, KeyCode::backspace},
     {27, KeyCode::escape}, {0xFF1Bu, KeyCode::escape}, {0xFF51u, KeyCode::left}, {0xFF52u, KeyCode::up}, {0xFF53u, KeyCode::right}, {0xFF54u, KeyCode::down}, {0xFF50u, KeyCode::home}, {0xFF57u, KeyCode::end},
     {0xFF55u, KeyCode::page_up}, {0xFF56u, KeyCode::page_down}, {0xFF63u, KeyCode::ins}, {0xFFFFu, KeyCode::del}, {0xFFBEu, KeyCode::f1}, {0xFFBFu, KeyCode::f2}, {0xFFC0u, KeyCode::f3}, {0xFFC1u, KeyCode::f4},
-    {0xFFC2u, KeyCode::f5}, {0xFFC3u, KeyCode::f6}, {0xFFC4u, KeyCode::f7}, {0xFFC5u, KeyCode::f8}, {0xFFC6u, KeyCode::f9}, {0xFFC7u, KeyCode::f10}, {0xFFC8u, KeyCode::f11}, {0xFFC9u, KeyCode::f12}};
+    {0xFFC2u, KeyCode::f5}, {0xFFC3u, KeyCode::f6}, {0xFFC4u, KeyCode::f7}, {0xFFC5u, KeyCode::f8}, {0xFFC6u, KeyCode::f9}, {0xFFC7u, KeyCode::f10}, {0xFFC8u, KeyCode::f11}, {0xFFC9u, KeyCode::f12},
+    // AppKit's function keys (NSUpArrowFunctionKey and on), as macOS gives them in charactersIgnoringModifiers.
+    {0xF700u, KeyCode::up},
+    {0xF701u, KeyCode::down},
+    {0xF702u, KeyCode::left},
+    {0xF703u, KeyCode::right},
+    {0xF704u, KeyCode::f1},
+    {0xF705u, KeyCode::f2},
+    {0xF706u, KeyCode::f3},
+    {0xF707u, KeyCode::f4},
+    {0xF708u, KeyCode::f5},
+    {0xF709u, KeyCode::f6},
+    {0xF70Au, KeyCode::f7},
+    {0xF70Bu, KeyCode::f8},
+    {0xF70Cu, KeyCode::f9},
+    {0xF70Du, KeyCode::f10},
+    {0xF70Eu, KeyCode::f11},
+    {0xF70Fu, KeyCode::f12},
+    {0xF727u, KeyCode::ins},
+    {0xF728u, KeyCode::del},
+    {0xF729u, KeyCode::home},
+    {0xF72Bu, KeyCode::end},
+    {0xF72Cu, KeyCode::page_up},
+    {0xF72Du, KeyCode::page_down}};
+
+// The text a key's own key-down already typed: Enter, Tab, a newline, or one of AppKit's function keys (the private
+// use code points U+F700 to U+F8FF), which macOS also sends as text. Dropped from the text event, so nothing is typed
+// twice and no arrow types garbage. A paste (more than one character) is not dropped.
+bool text_of_a_typed_key(const std::string& text) {
+    if (text == "\r" || text == "\n" || text == "\t") {
+        return true;
+    }
+    if (text.size() != 3) {
+        return false;
+    }
+    const auto* b = reinterpret_cast<const unsigned char*>(text.data());
+    const std::uint32_t cp = ((b[0] & 0x0Fu) << 12) | ((b[1] & 0x3Fu) << 6) | (b[2] & 0x3Fu);
+    return (b[0] & 0xF0u) == 0xE0u && cp >= 0xF700u && cp <= 0xF8FFu;
+}
 struct KeySeqEntry { KeyCode code; char kind; char letter; const char* num; };
 constexpr KeySeqEntry kKeySeqs[] = {
     {KeyCode::up, 'L', 'A', nullptr}, {KeyCode::down, 'L', 'B', nullptr}, {KeyCode::right, 'L', 'C', nullptr}, {KeyCode::left, 'L', 'D', nullptr}, {KeyCode::home, 'L', 'H', nullptr}, {KeyCode::end, 'L', 'F', nullptr},
@@ -300,6 +338,12 @@ Status RescueSession::on_input(const nexus::core::interface::Input& input, const
             scroll_view(kc == KeyCode::page_up ? std::max<std::int32_t>(1, grid_.rows() / 2) : -std::max<std::int32_t>(1, grid_.rows() / 2));
             return {};
         }
+        // A printable key reaches the shell as the text event the window sends with it: here only the keys with no
+        // text of their own (Enter, the arrows, ...) and control chords are typed, so nothing is typed twice.
+        if (kc == KeyCode::unknown && (input.modifiers & nexus::core::interface::mod::control) == 0) {
+            result.consumed = true;
+            return {};
+        }
         std::uint8_t kbuf[16]{};
         std::size_t kn = encode_key({kc, input.modifiers, kc != KeyCode::unknown ? 0u : input.key_sym, input.repeated}, kbuf, sizeof(kbuf));
         if (kn > 0) {
@@ -310,6 +354,10 @@ Status RescueSession::on_input(const nexus::core::interface::Input& input, const
     }
     case K::text: {
         if (text_offset > input.text.size()) return {Code::invalid, 0, "text offset out of range"};
+        if (text_offset == 0 && text_of_a_typed_key(input.text)) {
+            result.consumed = true;
+            return {};
+        }
         std::size_t rem = input.text.size() - text_offset;
         if (rem == 0) { result.consumed = true; return {}; }
         if (!pty_out || pty_cap == 0) return {pty_out ? Code::too_long : Code::invalid, 0, "pty capacity insufficient"};

@@ -148,7 +148,8 @@ int run_daemon(int argc, char** argv) {
     supervisor::DaemonOptions dopts;
     dopts.root = root;
     dopts.core_id = id;
-    supervisor::Daemon daemon(dopts, sup, peer, runtime, boot::system_clock(), stderr);
+    supervisor::ShellTerminal shell(root, id);
+    supervisor::Daemon daemon(dopts, sup, peer, runtime, boot::system_clock(), stderr, nullptr, &shell);
     daemon.start();
     const platform::native_handle in_raw = platform::standard_handle(0);
     platform::Handle lifeline(in_raw);

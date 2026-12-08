@@ -17,6 +17,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -604,9 +605,11 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
 #if defined(__APPLE__)
 #if !TARGET_OS_OSX
     if (has_limits) return refuse(Code::invalid, 0, call + ": resource limits are not available on this OS");
+    if (options.terminal) return refuse(Code::invalid, 0, call + ": a terminal is not available on this OS");
     const bool use_posix_spawn = true;
 #else
-    const bool use_posix_spawn = options.limits.max_processes == 0 && options.limits.max_open_files == 0;
+    // posix_spawn cannot give a child a controlling terminal: a terminal child is forked.
+    const bool use_posix_spawn = options.limits.max_processes == 0 && options.limits.max_open_files == 0 && !options.terminal;
 #endif
     if (use_posix_spawn) {
         // posix_spawn with POSIX_SPAWN_CLOEXEC_DEFAULT: the child gets exactly the descriptors the file actions name.
@@ -712,6 +715,7 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         froms.push_back(static_cast<int>(sources[i].get()));
     }
     const char* directory = options.directory.empty() ? nullptr : options.directory.c_str();
+    const bool terminal = options.terminal;
 
     int last_signal = NSIG - 1;
 #if defined(SIGRTMAX)
@@ -728,8 +732,13 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         return refuse(code_for(fork_err), fork_err, call + ": fork");
     }
     if (pid == 0) {
-        ::setpgid(0, 0);
+        if (!terminal) {
+            ::setpgid(0, 0);
+        } else if (::setsid() < 0) {
+            child_fail(report_fd, errno);
+        }
         for (std::size_t i = 0; i < targets.size(); ++i) while (::dup2(froms[i], targets[i]) < 0) if (errno != EINTR) child_fail(report_fd, errno);
+        if (terminal && ::ioctl(0, TIOCSCTTY, 0) != 0) child_fail(report_fd, errno);
         for (int fd = 0; fd <= max_target; ++fd) if (std::find(targets.begin(), targets.end(), fd) == targets.end()) ::close(fd);
         close_span(max_target + 1, report_fd - 1, open_max); close_span(report_fd + 1, INT_MAX, open_max);
         if (directory != nullptr && ::chdir(directory) != 0) child_fail(report_fd, errno);
@@ -749,7 +758,9 @@ Status Process::spawn(const SpawnOptions& options, Process& out) {
         child_fail(report_fd, errno);
     }
     ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
-    ::setpgid(pid, pid);
+    if (!terminal) {
+        ::setpgid(pid, pid);  // (a terminal child makes its own session, and so its own group)
+    }
     report_write.reset();
     int child_err = 0; ssize_t n;
     while ((n = ::read(static_cast<int>(report_read.get()), &child_err, sizeof child_err)) < 0 && errno == EINTR) {}
@@ -1270,6 +1281,78 @@ Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms
     }
 }
 Status recv_handle(const Handle& connection, Handle& out) { return recv_handle_timeout(connection, out, -1); }
+
+Status open_terminal(Handle& controller, Handle& terminal, std::uint16_t cols, std::uint16_t rows) {
+#if defined(__APPLE__) && !TARGET_OS_OSX
+    (void)controller;
+    (void)terminal;
+    (void)cols;
+    (void)rows;
+    return refuse(Code::invalid, 0, "open_terminal: no terminal on this OS");
+#else
+    const int m = ::posix_openpt(O_RDWR | O_NOCTTY);
+    if (m < 0) {
+        return from_errno("open_terminal: posix_openpt");
+    }
+    Handle ctl(m);
+    set_cloexec(m);
+    if (::grantpt(m) != 0 || ::unlockpt(m) != 0) {
+        return from_errno("open_terminal: grantpt");
+    }
+    const char* name = ::ptsname(m);
+    if (name == nullptr) {
+        return from_errno("open_terminal: ptsname");
+    }
+    const int t = open_eintr(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (t < 0) {
+        return from_errno(std::string("open_terminal: open ") + name);
+    }
+    Handle term(t);
+    if (Status s = resize_terminal(ctl, cols, rows); !s.ok()) {
+        return s;
+    }
+    if (::fcntl(m, F_SETFL, ::fcntl(m, F_GETFL) | O_NONBLOCK) != 0) {
+        return from_errno("open_terminal: nonblocking");
+    }
+    controller = std::move(ctl);
+    terminal = std::move(term);
+    return Status{};
+#endif
+}
+
+Status resize_terminal(const Handle& controller, std::uint16_t cols, std::uint16_t rows) {
+    struct winsize ws {};
+    ws.ws_col = cols;
+    ws.ws_row = rows;
+    if (::ioctl(static_cast<int>(controller.get()), TIOCSWINSZ, &ws) != 0) {
+        return from_errno("resize_terminal");
+    }
+    return Status{};
+}
+
+Status read_terminal(const Handle& controller, void* data, std::size_t capacity, std::size_t& got) {
+    got = 0;
+    if (!controller.valid()) {
+        return refuse(Code::closed, 0, "read_terminal: closed");
+    }
+    for (;;) {
+        const ssize_t n = ::read(static_cast<int>(controller.get()), data, capacity);
+        if (n >= 0) {
+            got = static_cast<std::size_t>(n);
+            return Status{};
+        }
+        if (errno == EINTR) {
+            continue;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            return refuse(Code::busy, errno, "read_terminal: nothing yet");
+        }
+        if (errno == EIO) {
+            return Status{};  // Linux: every program end of the terminal is closed
+        }
+        return from_errno("read_terminal");
+    }
+}
 
 Status DynamicLibrary::open(const std::string& path, DynamicLibrary& out) {
     if (bad_file_path(path)) return refuse(Code::invalid, 0, "DynamicLibrary::open: invalid path");

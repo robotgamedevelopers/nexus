@@ -86,11 +86,11 @@ if(NOT IOS)
         NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>"
         NEXUS_APP_MODULE_BIN="$<TARGET_FILE:nexus_application_module>"
         NEXUS_HANG_MODULE_BIN="$<TARGET_FILE:core_test_hang_module>")
-    target_link_libraries(core_daemon_functional_test PRIVATE nexus_core_platform)
+    target_link_libraries(core_daemon_functional_test PRIVATE nexus_core_daemon)
     target_include_directories(core_daemon_functional_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(core_daemon_functional_test PRIVATE ${core_warnings})
     add_dependencies(core_daemon_functional_test nexus_core nexus_application_module core_test_hang_module)
-    foreach(case broken healthy hung)
+    foreach(case broken healthy hung shell)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})
         add_test(NAME core_daemon_functional_${case} COMMAND core_daemon_functional_test ${case}
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_daemon_functional_${case})

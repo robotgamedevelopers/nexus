@@ -141,6 +141,9 @@ struct SpawnOptions {
     // output and error) can be given; a number past 2 is refused.
     std::vector<std::pair<int, native_handle>> handles;
     ResourceLimits limits;
+    // The child leads a session of its own, with its handle 0 (a terminal from open_terminal) as its controlling
+    // terminal, so the terminal's interrupt reaches what runs in it. POSIX only; refused elsewhere.
+    bool terminal = false;
 };
 
 // A child process in a group of its own (POSIX: a process group it leads; Windows: a job object that kills the
@@ -255,6 +258,16 @@ Status send_handle(const Handle& connection, native_handle handle);
 // process's handle table (or intra-process staged table), never trusting a wire integer against the receiver's handles.
 Status recv_handle(const Handle& connection, Handle& out);
 Status recv_handle_timeout(const Handle& connection, Handle& out, int timeout_ms);
+
+// ---- A terminal ----
+
+// A pseudo-terminal of `cols` by `rows`: `controller` is core's end (it never blocks: a read with nothing there is
+// refused busy), `terminal` the program's, to give a child as handles 0, 1 and 2 with SpawnOptions::terminal. POSIX;
+// Windows refuses with os (its pseudoconsole is not wired yet).
+Status open_terminal(Handle& controller, Handle& terminal, std::uint16_t cols, std::uint16_t rows);
+Status resize_terminal(const Handle& controller, std::uint16_t cols, std::uint16_t rows);
+// Reads what the program wrote, without waiting: busy when nothing is there; ok with `got` 0 when its end is gone.
+Status read_terminal(const Handle& controller, void* data, std::size_t capacity, std::size_t& got);
 
 class DynamicLibrary {
 public: DynamicLibrary() = default;

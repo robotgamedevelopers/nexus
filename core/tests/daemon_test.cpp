@@ -3,6 +3,7 @@
 // application's phase. A fake clock, a fake application peer and a headless window; the record on files in the test's
 // own directory. No real time, no sockets, no processes.
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -67,6 +68,44 @@ public:
     void poll_events(std::vector<supervisor::AppEvent>&) override {}
 };
 
+// A terminal that prints a prompt when started and keeps what is typed.
+class FakeTerminal : public supervisor::RescueTerminal {
+public:
+    int starts = 0;
+    bool alive = false;
+    bool refuse = false;
+    std::string typed;
+    std::string pending;
+    platform::Status start(std::uint16_t, std::uint16_t) override {
+        ++starts;
+        if (refuse) return {Code::os, 0, "no terminal on this machine"};
+        alive = true;
+        pending = "$ ";
+        return {};
+    }
+    bool running() override { return alive; }
+    void read(std::vector<std::uint8_t>& out) override {
+        out.insert(out.end(), pending.begin(), pending.end());
+        pending.clear();
+    }
+    platform::Status write(const std::vector<std::uint8_t>& bytes) override {
+        typed.append(bytes.begin(), bytes.end());
+        return {};
+    }
+};
+
+std::string grid_text(const rescue::Grid& grid) {
+    std::string text;
+    for (std::uint16_t r = 0; r < grid.rows(); ++r) {
+        for (std::uint16_t c = 0; c < grid.cols(); ++c) {
+            const std::uint32_t cp = grid.cell(c, r).cp;
+            text += cp < 0x80 ? static_cast<char>(cp) : '?';
+        }
+        text += '\n';
+    }
+    return text;
+}
+
 void write_file(const std::string& path, const std::string& text) {
     std::ofstream(path, std::ios::binary) << text;
 }
@@ -127,12 +166,12 @@ struct Rig {
         return o;
     }
 
-    supervisor::Daemon daemon() {
+    supervisor::Daemon daemon(supervisor::RescueTerminal* terminal = nullptr) {
         supervisor::DaemonOptions d;
         d.root = root;
         d.core_id = core_id;
         d.mark_after_ms = 1000;
-        return supervisor::Daemon(d, sup, peer, runtime, clock, log);
+        return supervisor::Daemon(d, sup, peer, runtime, clock, log, nullptr, terminal);
     }
 
     bool good() const { return fs::exists(root + "/cores/" + core_id + "/good"); }
@@ -226,9 +265,58 @@ void test_chord_without_good_build_stays() {
     CHECK(rig.runtime.presenter().snapshot().rescue_active && rig.runtime.rescue().active());
 }
 
+// Rescue has a shell behind it: started when rescue shows, its output in the view, what is typed sent to it; started
+// again (at most once a second) when it ends. With no terminal on the machine, the view says so, once.
+void test_rescue_shell() {
+    std::printf("-- rescue: a shell behind the view\n");
+    {
+        Rig rig("shell", true);
+        FakeTerminal term;
+        supervisor::Daemon daemon = rig.daemon(&term);
+        daemon.start();
+        daemon.step();
+        CHECK(rig.sup.snapshot().phase == supervisor::Phase::rescue);
+        CHECK(term.starts == 1 && term.alive);
+        daemon.step();
+        CHECK(grid_text(rig.runtime.rescue().grid()).rfind("$ ", 0) == 0);
+        window::WindowEvent ev{};
+        ev.kind = interface::InputKind::text;
+        std::memcpy(ev.text, "ls", 2);
+        ev.text_len = 2;
+        CHECK_OK(rig.runtime.presenter().inject_event(ev));
+        window::WindowEvent enter{};
+        enter.kind = interface::InputKind::key_down;
+        enter.key_sym = 13;
+        CHECK_OK(rig.runtime.presenter().inject_event(enter));
+        daemon.step();
+        CHECK(term.typed == "ls\r");
+        term.alive = false;
+        daemon.step();
+        CHECK(grid_text(rig.runtime.rescue().grid()).find("[the shell ended]") != std::string::npos);
+        CHECK(term.starts == 1);
+        rig.clock.now += 1000;
+        daemon.step();
+        CHECK(term.starts == 2 && term.alive);
+    }
+    {
+        Rig rig("noshell", true);
+        FakeTerminal term;
+        term.refuse = true;
+        supervisor::Daemon daemon = rig.daemon(&term);
+        daemon.start();
+        for (int i = 0; i < 5; ++i) {
+            daemon.step();
+            rig.clock.now += 1000;
+        }
+        CHECK(term.starts == 1);
+        CHECK(grid_text(rig.runtime.rescue().grid()).find("[no shell: no terminal on this machine") != std::string::npos);
+    }
+}
+
 }  // namespace
 
 int main() {
+    test_rescue_shell();
     test_bad_application_marks_good();
     test_one_failed_start_is_retried();
     test_unreadable_or_held_record();

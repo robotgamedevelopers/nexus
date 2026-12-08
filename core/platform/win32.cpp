@@ -757,6 +757,7 @@ bool absolute(const std::string& p) {
 Status Process::spawn(const SpawnOptions& options, Process& out) {
     const std::string call = "spawn " + (options.argv.empty() ? std::string("(nothing)") : options.argv[0]); if (options.argv.empty()) return refuse(Code::invalid, 0, call + ": no program");
     if (!absolute(options.argv[0])) return refuse(Code::invalid, 0, call + ": the program is not an absolute path");
+    if (options.terminal) return refuse(Code::invalid, 0, call + ": a terminal is not wired on Windows yet");
     std::wstring program, line, directory, wide;
     for (const auto& a : options.argv) {
         if (has_nul(a) || !widen(a, wide)) return refuse(Code::invalid, 0, call + ": an argument is not text");
@@ -1398,5 +1399,19 @@ Status DynamicLibrary::symbol(const char* name, void*& out) const {
 }
 
 void DynamicLibrary::close() noexcept { if (h_ != nullptr) { FreeLibrary(static_cast<HMODULE>(h_)); h_ = nullptr; } }
+
+
+Status open_terminal(Handle&, Handle&, std::uint16_t, std::uint16_t) {
+    return Status{Code::os, 0, "open_terminal: the Windows pseudoconsole is not wired into core yet"};
+}
+
+Status resize_terminal(const Handle&, std::uint16_t, std::uint16_t) {
+    return Status{Code::os, 0, "resize_terminal: the Windows pseudoconsole is not wired into core yet"};
+}
+
+Status read_terminal(const Handle&, void*, std::size_t, std::size_t& got) {
+    got = 0;
+    return Status{Code::os, 0, "read_terminal: the Windows pseudoconsole is not wired into core yet"};
+}
 
 }  // namespace nexus::core::platform
