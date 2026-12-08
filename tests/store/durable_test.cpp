@@ -1280,6 +1280,15 @@ void test_friend_notes() {
             "Your friends since your last turn:\n- Johnny is back online.\n- Johnny offline (driver down); zero children "
             "running (driver down since 2026-11-30T01:00:00Z: starts held after 3 failed starts).\n- Johnny is back "
             "online."});
+        // Restarted twice and never offline between: one line too.
+        notes.given("bo", now);
+        for (int i = 0; i < 2; ++i) {
+            ++johnny.restartsToday;
+            notes.observe(now += 1'000, {johnny, bo}, {}, offOf);
+        }
+        CHECK(notes.ready("bo", now + sync::kCoalesceMs) == std::vector<std::string>{
+            "Your friends since your last turn:\n- Johnny's driver was restarted 2 times since your last turn to recover "
+            "it, so its background work may be gone; online now."});
     }
     // Held for the next turn, coalesced, filtered, never to itself, never into a turn that runs.
     {
