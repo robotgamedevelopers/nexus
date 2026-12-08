@@ -26,6 +26,7 @@ struct FriendStatus {
     std::string state = "configured";      // working, idle, down (red: broken), or configured (no session yet)
     std::uint32_t pips = 0;                // cells of the working strip the window draws: the AI's turn and each child
     std::vector<std::string> children;     // one per child agent or background program: its harness's label, or ""
+    std::vector<std::uint64_t> childSessions;  // in children's order: the session of the AI that started each one
     std::optional<std::uint64_t> forMs;    // how long it has been in that state, when the hub saw it change
     std::string goal, model, effort;
     std::string harness;                   // the harness its sessions run (its default one before it has any)
