@@ -453,8 +453,9 @@ foreach(fault running-only reap no-busy)
     tlc_test(tlc_rpc_wake_trace_faulty_${fault}_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
              PYWALK SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+# Seed 3: seed 1 takes no wake with friend notes ready while the driver holds results.
 tlc_test(tlc_rpc_wake_trace_faulty_repeat-notes_rejected RpcWakeTrace RpcWakeTrace.cfg invariant PROPERTY TraceMatches
-         PYWALK SEED 1 STEPS 600 FAULTY repeat-notes NIGHTLY)
+         PYWALK SEED 3 STEPS 600 FAULTY repeat-notes NIGHTLY)
 # nexus_ask_secret for every rpc harness (models/RpcAskSecret.tla, drivers/rpc/nexus_rpc/secret_tool.py Asker): one
 # ask open, only in an open turn and only once the server said "secrets", numbers minted once, an answer resolving
 # only its own ask, the open ask dropped at a turn's end. The spec per commit and a reversed witness each: a driver
