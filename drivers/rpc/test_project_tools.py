@@ -1277,6 +1277,54 @@ class FailureCause(unittest.IsolatedAsyncioTestCase):
         self.assertIn("nexus_project: tools/call timed out: TimeoutError: the bus did not answer", log)
 
 
+class UnnamedRoom(unittest.IsolatedAsyncioTestCase):
+    """A room made for a new conversation that no session id came to name (keep_room) is removed when the tools' context
+    ends: a conversation that failed before its session id left one behind at every attempt. A named room, a resumed
+    one, and every other room stay. No socket: the server's start is a stand-in."""
+
+    async def run_context(self, home, resume=None, body=None):
+        import asyncio
+        from nexus_rpc import project_tools as tools
+
+        class Server:
+            close = lambda self: None
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *exc):
+                return False
+
+        async def start_unix_server(handler, path, **kwargs):
+            return Server()
+
+        with mock.patch.object(tools.asyncio, "start_unix_server", start_unix_server):
+            async with tools.project_tools(home, None, [], resume=resume) as (room, _):
+                if body:
+                    body(room)
+        return room
+
+    async def test_a_room_never_named_is_removed_and_a_named_one_kept(self):
+        from nexus_rpc.project_tools import keep_room
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            other = home / "room" / "project-other"
+            other.mkdir(parents=True)
+
+            def fail(room):
+                raise RuntimeError("the harness failed before its session id")
+            with self.assertRaises(RuntimeError):
+                await self.run_context(home, body=fail)
+            unnamed = await self.run_context(home)
+            self.assertFalse(unnamed.exists())
+
+            named = await self.run_context(home, body=lambda room: keep_room(room, "sid-1"))
+            self.assertTrue(named.is_dir())
+            resumed = await self.run_context(home, resume="sid-1")
+            self.assertEqual(resumed, named)
+            self.assertTrue(named.is_dir())
+            self.assertEqual(sorted(p.name for p in (home / "room").iterdir() if not p.is_symlink()),
+                             sorted([named.name, "project-other"]))
+
+
 class LinesKept(unittest.IsolatedAsyncioTestCase):
     """A line nexus cannot take is answered with an error, and the connection stays up for the next call. Before
     2026-12-03 one request past the reader's limit (a large file written in one project_shell call), or one line
