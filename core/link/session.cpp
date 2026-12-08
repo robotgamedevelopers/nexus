@@ -142,12 +142,13 @@ bool Session::accept_replay(std::uint64_t seq) noexcept {
 
 bool Session::is_retired(ChannelId id) const noexcept { return std::find(retired_.begin(), retired_.end(), id) != retired_.end(); }
 
-// A channel ended both ways (closed, drained, every ack through) leaves the map, and its id is kept a while so a late
-// copy of its open cannot bring it back (#1082 H-05: the map grew for ever).
+// A channel ended both ways (closed here, its end read here by the user, drained, every ack through) leaves the map,
+// and its id is kept a while so a late copy of its open cannot bring it back (#1082 H-05: the map grew for ever). A
+// user that never reads the end keeps its channel, so no user is told not_found where it would have read closed.
 void Session::prune_retired() {
     for (auto it = channels_.begin(); it != channels_.end();) {
         const Channel& ch = it->second;
-        const bool done = ch.local_closed && ch.close_acked && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && ch.rx_eof_seen &&
+        const bool done = ch.local_closed && ch.close_acked && buf_rem(ch.tx_buf, ch.tx_buf_head) == 0 && ch.eof_read &&
                           ch.rx_contiguous >= ch.rx_eof_offset && buf_rem(ch.rx_ready, ch.rx_ready_head) == 0 && !ch.ack_dirty;
         if (!done) { ++it; continue; }
         if (retired_.size() >= kMaxRetiredChannels) retired_.pop_front();
@@ -197,7 +198,11 @@ Status Session::read_channel(ChannelId id, void* data, std::size_t capacity, std
     if (!data && capacity > 0) return Status{Code::invalid, 0, "null buffer"};
     Channel& ch = it->second;
     std::size_t avail = buf_rem(ch.rx_ready, ch.rx_ready_head);
-    if (avail == 0) return (ch.rx_eof_seen && ch.rx_contiguous >= ch.rx_eof_offset) ? Status{Code::closed, 0, "eof"} : Status{};
+    if (avail == 0 && ch.rx_eof_seen && ch.rx_contiguous >= ch.rx_eof_offset) {
+        ch.eof_read = true;  // the user has seen the end: the channel may now retire
+        return Status{Code::closed, 0, "eof"};
+    }
+    if (avail == 0) return Status{};
     std::size_t take = std::min(capacity, avail);
     if (take > 0) {
         std::memcpy(data, ch.rx_ready.data() + ch.rx_ready_head, take); ch.rx_ready_head += take;
@@ -611,6 +616,7 @@ Status Session::tick() {
         Status rs = transport_.receive(from, rx_pkt_, got); if (rs.code == Code::busy) break; if (!rs.ok()) return rs; if (!got) break;
         Status ps = process_packet(from, rx_pkt_); if (!ps.ok()) return ps;
     }
+    prune_retired();  // a channel whose user read its end since the last instruction
     std::int64_t now = monotonic_now_ms();
     auto elapsed_ok = [](std::int64_t cur, std::int64_t prev, std::int64_t thr) -> bool {
         return thr > 0 && cur >= prev && static_cast<std::uint64_t>(cur) - static_cast<std::uint64_t>(prev) >= static_cast<std::uint64_t>(thr);

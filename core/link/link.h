@@ -308,7 +308,7 @@ private: struct Channel {
         std::size_t tx_buf_head = 0, rx_ready_head = 0;
         std::uint32_t peer_window = 65536;
         std::uint64_t peer_window_state = 0;  // the instruction whose ack set peer_window (#1082: never a stale one)
-        bool local_closed = false, close_sent = false, close_acked = false, rx_eof_seen = false;
+        bool local_closed = false, close_sent = false, close_acked = false, rx_eof_seen = false, eof_read = false;
         std::uint64_t close_state = 0, rx_contiguous = 0, rx_eof_offset = 0, ack_state = 0, ack_sent_offset = 0;
         std::map<std::uint64_t, std::vector<std::uint8_t>> rx_ooo;
         std::uint64_t dup_ack_base = 0;

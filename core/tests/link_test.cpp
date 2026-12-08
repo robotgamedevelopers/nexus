@@ -964,12 +964,16 @@ void test_channel_retirement_and_tombstone() {
         CHECK_LINK_OK(client.write_channel(id, "ok", 2));
         CHECK_LINK_OK(client.close_channel(id));
         pump(client, server, clock, 6, 10);
-        std::string rx;
+        std::string rx, end;
         CHECK_LINK_OK(server.read_channel_string(id, 32, rx));
         CHECK(rx == "ok");
+        CHECK(server.read_channel_string(id, 32, end).code == link::Code::closed);  // v2: a channel retires once its user read its end
         CHECK_LINK_OK(server.close_channel(id));
         pump(client, server, clock, 6, 10);
+        CHECK(client.read_channel_string(id, 32, end).code == link::Code::closed);
+        pump(client, server, clock, 2, 10);
     }
+    pump(client, server, clock, 20, 30);  // the last acks of the last close
     CHECK(client.channels().empty() && server.channels().empty());
 
     // A stale/late WireChannelOpen for a retired channel ID MUST be rejected by tombstone ring

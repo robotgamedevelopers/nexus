@@ -638,7 +638,13 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
                 all_done = true;
                 for (int i = 0; i < kChannels; ++i) {
                     nlink::ChannelStatus st;
-                    if (!server.channel_status(ch_ids[static_cast<std::size_t>(i)], st) || !rx_eof[static_cast<std::size_t>(i)] ||
+                    const std::size_t ci = static_cast<std::size_t>(i);
+                    if (!server.channel_status(ch_ids[ci], st)) {  // retired: ended both ways, its end read (#1082 H-05)
+                        if (rx_eof[ci] && tx_closed[ci]) continue;
+                        all_done = false;
+                        break;
+                    }
+                    if (!rx_eof[static_cast<std::size_t>(i)] ||
                         !tx_closed[static_cast<std::size_t>(i)] || st.tx_pending_bytes > 0 || st.readable_bytes > 0) {
                         all_done = false;
                         break;
@@ -790,7 +796,13 @@ void run_bidirectional_chaos(const ChaosConfig& cfg, DirectionReport& client_rep
             if (all_done) {
                 for (int i = 0; i < kChannels; ++i) {
                     nlink::ChannelStatus st;
-                    if (!client.channel_status(ch_ids[static_cast<std::size_t>(i)], st) || !rx_eof[static_cast<std::size_t>(i)] ||
+                    const std::size_t ci = static_cast<std::size_t>(i);
+                    if (!client.channel_status(ch_ids[ci], st)) {  // retired: ended both ways, its end read (#1082 H-05)
+                        if (rx_eof[ci] && tx_closed[ci]) continue;
+                        all_done = false;
+                        break;
+                    }
+                    if (!rx_eof[static_cast<std::size_t>(i)] ||
                         !tx_closed[static_cast<std::size_t>(i)] || st.tx_pending_bytes > 0 || st.readable_bytes > 0) {
                         all_done = false;
                         break;
