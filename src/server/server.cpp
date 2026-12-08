@@ -4637,10 +4637,10 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
         text << in.rdbuf();
         const DriverTable table = parseDriverTable(text.str(), p.home);
         if (table.primary)
-            std::printf("primary conversation: %s (%s) on the account %s in %s (not listed above: its sign-in shows in "
-                        "%s; docs/accounts.md adds AIs)\n", table.primary->shownName().c_str(),
+            std::printf("primary conversation: %s (%s) on the account %s in %s, %s (not listed above: its sign-in "
+                        "shows in %s; docs/accounts.md adds AIs)\n", table.primary->shownName().c_str(),
                         table.primary->harness.c_str(), table.primary->account.c_str(), table.primary->cwd.c_str(),
-                        p.log.c_str());
+                        table.primary->admin ? "admin (primary-admin)" : "sandboxed", p.log.c_str());
     }
     const bool allReady = std::all_of(rows.begin(), rows.end(), [](const health::Row& r) { return r.state == "ready"; });
     return allReady ? 0 : 1;

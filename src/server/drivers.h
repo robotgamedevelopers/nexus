@@ -465,6 +465,8 @@ private:
     const accounts::Instance* instanceOf(const sync::SessionInfo& info) const;
     bool limitedOf(const sync::SessionInfo& info) const;
     bool adminOf(const sync::SessionInfo& info) const;
+    // The primary conversation's admin, from the drivers file's `primary-admin` line (primaryAdminFor).
+    bool primaryAdminOf(const sync::SessionInfo& info) const;
     std::vector<std::string> keepsOut() const;
     // The old homes the AI may still read (docs/one-home.md): its ais.json "old_homes", less those its home's
     // .old-homes-done names, and only those that are directories now (a driver refuses a read directory not there).

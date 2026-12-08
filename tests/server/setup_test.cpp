@@ -15,6 +15,8 @@
 #include "accounts/registry.h"
 #include "server/driver_table.h"
 #include "server/setup.h"
+#include "model.h"
+#include "sync/sessions.h"
 #include "wsl_version.h"
 
 using namespace nexus::server;
@@ -221,7 +223,7 @@ void usage() {
     Result r;
     CHECK(command(ctx, {"--frobnicate"}, r) == kExitUsage && !r.err.empty());
     CHECK(command(ctx, {"help"}, r) == kExitOk && !r.out.empty());
-    CHECK(has(help(), "--dry-run") && has(help(), "--no-login-item"));
+    CHECK(has(help(), "--dry-run") && has(help(), "--no-login-item") && has(help(), "--sandboxed"));
     // --auto-sign-in is the Mock's alone: refused for a real provider before any step.
     CHECK(command(ctx, {"--auto-sign-in"}, r) == kExitUsage && has(joined(r.err), "--harness mock"));
     // The Mock provider is for testing nexus itself: the help an installing AI reads never offers it (Glenn, 2026-12-03:
@@ -234,6 +236,89 @@ void usage() {
     Ports none;
     Options o;
     CHECK(run(deep, o, none, r) == kExitUsage && has(joined(r.err), "longer than a Unix socket"));
+}
+
+// Admin or sandboxed (docs/setup.md): the installing AI is admin by default, its drivers file's `primary-admin` line,
+// so its primary conversation starts with no sandbox and unlimited; --sandboxed leaves the line out, and it is
+// sandboxed and limited to its workspace. An AI added later is sandboxed, whatever the primary's line. The choice is
+// the drivers file's alone: the accounts and AIs a server makes from it are the same either way, so it never writes
+// or rewrites ais.json, and an admin is never on an API-billed account.
+void admin() {
+    const DriverPaths p{"/h/v/bin/python", "/opt/homebrew/bin/node", "/h/main.js", "/usr/local/bin/claude"};
+    accounts::Registry registry;
+    registry.accounts.push_back({"main", "claude"});
+    const auto primaryOf = [](const DriverTable& t) {
+        return nexus::sync::SessionInfo{std::string(nexus::kPrimaryChat), t.primary->harness, t.primary->account, {}, {},
+                                        t.primary->instance()};
+    };
+
+    // The first AI: admin by default.
+    Options o;
+    CHECK(!o.sandboxed);
+    const std::string asAdmin = driversText(o, "/h/NexusWorkspaces/claude", p);
+    CHECK(has(asAdmin, "\nprimary-admin\n"));
+    const DriverTable a = parseDriverTable(asAdmin, "/h");
+    CHECK(a.errors.empty() && a.primary && a.primary->admin);
+    if (!a.primary) return;
+    CHECK(primaryAdminFor(a, &registry, primaryOf(a)));
+    // Never on an API-billed account, an account the files do not hold, or with no files held (deny-leaning).
+    accounts::Registry api = registry;
+    api.accounts.front().billing = accounts::Billing::Api;
+    CHECK(!primaryAdminFor(a, &api, primaryOf(a)));
+    CHECK(!primaryAdminFor(a, &accounts::Registry{}, primaryOf(a)));
+    CHECK(!primaryAdminFor(a, nullptr, primaryOf(a)));
+    // A drivers file with an error, or another conversation's binding, is not the admin's.
+    const DriverTable broken = parseDriverTable(asAdmin + "nonsense\n", "/h");
+    CHECK(broken.primary && broken.primary->admin && !primaryAdminFor(broken, &registry, primaryOf(a)));
+    auto elsewhere = primaryOf(a);
+    elsewhere.instance = "another";
+    CHECK(!primaryAdminFor(a, &registry, elsewhere));
+    // A primary-admin line with words, or a second one, is an error, never read as admin.
+    CHECK(!parseDriverTable(asAdmin + "primary-admin\n", "/h").errors.empty());
+    CHECK(!parseDriverTable(asAdmin + "primary-admin yes\n", "/h").errors.empty());
+
+    // The first AI when the person chose sandboxed: no line, sandboxed.
+    o.sandboxed = true;
+    const std::string asSandboxed = driversText(o, "/h/NexusWorkspaces/claude", p);
+    CHECK(!has(asSandboxed, "primary-admin"));
+    const DriverTable sb = parseDriverTable(asSandboxed, "/h");
+    CHECK(sb.errors.empty() && sb.primary && !sb.primary->admin);
+    if (!sb.primary) return;
+    CHECK(sb.primary->instance() == a.primary->instance());   // the mark is not the conversation's identity
+    CHECK(!primaryAdminFor(sb, &registry, primaryOf(sb)));
+    // The Mock's drivers file takes the same choice.
+    Options mock;
+    mock.harness = "mock";
+    mock.account = "mock";
+    CHECK(has(driversText(mock, "/h/w", p), "\nprimary-admin\n"));
+    mock.sandboxed = true;
+    CHECK(!has(driversText(mock, "/h/w", p), "primary-admin"));
+
+    // A later AI: added to ais.json with no fields of its own, it is sandboxed and limited, even beside an admin primary.
+    accounts::Registry later = registry;
+    accounts::AI ada;
+    ada.name = "ada";
+    ada.accounts = {"main"};
+    ada.preferred = "main";
+    later.ais.push_back(ada);
+    CHECK(accounts::problems(later).empty());
+    CHECK(accounts::limitedFor(&later, "ada", "main") && !accounts::adminFor(&later, "ada", "main"));
+    const nexus::sync::SessionInfo adaSession{"ada", "claude", "main", {}, {}, {}};
+    CHECK(!primaryAdminFor(a, &later, adaSession));
+    // ais.json written back holds no admin for it.
+    CHECK(!has(accounts::aisText(later), "\"admin\""));
+
+    // ais.json is never written or rewritten by the choice: the accounts and AIs a server makes from the drivers file
+    // are the same with the line or without (no AI for the primary conversation), and an ais.json already held is
+    // read as it is, its AIs' marks untouched by the primary's.
+    CHECK(accountsFromDrivers(a, "studio") == accountsFromDrivers(sb, "studio"));
+    for (const auto& ai : accountsFromDrivers(a, "studio").ais) CHECK(!ai.admin);
+    CHECK(accountsFromDrivers(a, "studio").ais.empty());
+    const std::string held = accounts::aisText(later);
+    accounts::Registry reread = registry;
+    accounts::readAIs(held, "/h/ais.json", &reread);
+    CHECK(accounts::aisText(reread) == held);
+    CHECK(accounts::limitedFor(&reread, "ada", "main") && !accounts::adminFor(&reread, "ada", "main"));
 }
 
 // Windows needs WSL2 (src/wsl_version.h): WSL1's kernel release is told from WSL2's and a Linux machine's, and setup
@@ -603,8 +688,9 @@ int main(int argc, char** argv) {
     else if (group == "desktop") desktop();
     else if (group == "kde") kde();
     else if (group == "fetch") fetch();
+    else if (group == "admin") admin();
     else {
-        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch\n");
+        std::fprintf(stderr, "usage: setup_test record|drivers|claude|ctest|tree|usage|name|wsl1|desktop|kde|fetch|admin\n");
         return 2;
     }
     if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);

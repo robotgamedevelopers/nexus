@@ -759,14 +759,24 @@ const accounts::Instance* Drivers::instanceOf(const sync::SessionInfo& info) con
 
 // Whether the session's driver starts limited to its directory: the server decides, from the accounts and AIs it
 // holds (accounts::limitedFor: the AI's "limit", always for an API-billed account, and limited when it holds none).
+// The primary conversation is in no ais.json: it is limited unless the drivers file makes it admin (primary-admin).
 bool Drivers::limitedOf(const sync::SessionInfo& info) const {
+    if (info.aiName == kPrimaryChat && primaryAdminOf(info)) return false;
     return accounts::limitedFor(hub_ != nullptr ? hub_->accounts() : nullptr, info.aiName, info.account);
 }
 
-// Whether the session's driver starts with no sandbox: ais.json's admin (accounts::adminFor), never when limited.
+// Whether the session's driver starts with no sandbox: ais.json's admin (accounts::adminFor), never when limited;
+// for the primary conversation, the drivers file's primary-admin (primaryAdminFor).
 bool Drivers::adminOf(const sync::SessionInfo& info) const {
+    if (info.aiName == kPrimaryChat) return primaryAdminOf(info);
     return !limitedOf(info) &&
         accounts::adminFor(hub_ != nullptr ? hub_->accounts() : nullptr, info.aiName, info.account);
+}
+
+bool Drivers::primaryAdminOf(const sync::SessionInfo& info) const {
+    std::string problem;
+    const DriverTable table = readDriverTable(problem);
+    return problem.empty() && primaryAdminFor(table, hub_ != nullptr ? hub_->accounts() : nullptr, info);
 }
 
 // The directories a limited driver keeps out on top of its own (ais.json "limit_keeps_out"); none without files.
@@ -797,6 +807,9 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
         if (!ai.cwd.empty()) context.aiDirs.push_back(ai.cwd);
     // The admin AI's directories on this machine (ais.json "admin"): no other AI's wall writes them.
     std::vector<std::string> adminDirs;
+    // The installing AI made admin by setup (primary-admin): its workspace is the admin's too.
+    if (table.primary && table.primary->admin && table.errors.empty() && !table.primary->cwd.empty())
+        adminDirs.push_back(table.primary->cwd);
     if (const accounts::Registry* registry = hub_ != nullptr ? hub_->accounts() : nullptr)
         for (const auto& ai : registry->ais) {
             if (ai.admin) {

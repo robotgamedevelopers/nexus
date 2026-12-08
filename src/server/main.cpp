@@ -34,8 +34,8 @@
 //        nexus-server handover [<hash>|resume|status|help] [--dir DIR]
 //                                         replaces the running server with a placed build under an OS lock, or
 //                                         resumes an interrupted handover (server/handover.h, docs/builds.md)
-//        nexus-server setup [--harness H] [--account NAME] [--workspace DIR] [--binary PATH] [--no-login-item]
-//                           [--dry-run] [--dir DIR]
+//        nexus-server setup [--harness H] [--account NAME] [--workspace DIR] [--binary PATH] [--sandboxed]
+//                           [--no-login-item] [--dry-run] [--dir DIR]
 //                                         the first install from a build tree: test, place, the drivers' Python, one
 //                                         AI's config, the login item, SERVING (server/setup.h, docs/setup.md)
 //        nexus-server supervise [--start|status|unit ...|help] [--dir DIR]
@@ -121,7 +121,8 @@ int usage() {
                          "       nexus-server stop-turn <session|ai> [--dir DIR]   (stop that AI's current turn)\n"
                          "       nexus-server builds <verb> ... [--dir DIR]   (`nexus-server builds help`)\n"
                          "       nexus-server handover [<hash>|resume|status|help] [--dir DIR]\n"
-                         "       nexus-server setup [--harness H] [--account NAME] [--workspace DIR] [--no-login-item] [--dry-run]\n"
+                         "       nexus-server setup [--harness H] [--account NAME] [--workspace DIR] [--sandboxed] [--no-login-item]\n"
+                         "                          [--dry-run]\n"
                          "                          (the first install, from the build tree: `setup help`)\n"
                          "       nexus-server install <build-dir|hash> [--evidence <file>] [--dir DIR]   (`install help`)\n"
                          "       nexus-server supervise [--start|status|unit ...|help] [--dir DIR]\n"
