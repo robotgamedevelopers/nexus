@@ -792,15 +792,61 @@ class SshCopyPlaces(unittest.TestCase):
                                self.home, self.cwd, tmp=(self.tmp,))
             if path != "/etc/x.txt":
                 self.assertIn(f"must be in your work directory ({self.home}) or {self.tmp}", str(caught.exception))
-        with self.assertRaises(ValueError) as caught:
-            fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "missing/x.txt", "remote": "/r/x"},
-                           self.home, self.cwd, tmp=(self.tmp,))
-        self.assertIn("does not exist", str(caught.exception))
+        # A folder to be made is checked as the file is: inside, outside a .git, never under a link (nothing is made).
+        for path in ("../other/new/x.txt", "out/new/x.txt", str(self.tmp / ".git" / "new" / "x"),
+                     "new/.git/x.txt", "new/.GIT/hooks/x", str(self.other / "new" / "x.txt")):
+            with self.subTest(path=path), self.assertRaises(ValueError) as caught:
+                fleet_ssh_argv({"action": "copy_from", "host": "h", "path": path, "remote": "/r/x.txt"},
+                               self.home, self.cwd, tmp=(self.tmp,))
+            self.assertIn(f"must be in your work directory ({self.home}) or {self.tmp}", str(caught.exception))
+        self.assertFalse((self.home / "new").exists())
         # Without the tmp places, tmp is outside as everything else is.
         with self.assertRaises(ValueError):
             fleet_ssh_argv({"action": "copy_from", "host": "h", "path": str(self.tmp / "t.txt"), "remote": "/r"},
                            self.home, self.cwd)
         self.assertEqual(list(self.other.iterdir()), [])
+
+    def test_copy_from_makes_the_folders_it_lands_in(self):
+        # Aurora, 2026-12-08: a copy "refuses when the destination folder doesn't exist". The folders are made at the
+        # write, inside the work directory or tmp, and the check before the copy makes none.
+        for path, landed in (("new/deeper/got.txt", self.home / "new/deeper/got.txt"),
+                             ("made/", self.home / "made/report.txt"),
+                             (str(self.tmp / "t1/t2/t.txt"), self.tmp / "t1/t2/t.txt"),
+                             (str(self.home / "sub/x/y.txt"), self.home / "sub/x/y.txt")):
+            with self.subTest(path=path):
+                argv, finish = fleet_ssh_argv({"action": "copy_from", "host": "h", "path": path,
+                                               "remote": "/srv/data/report.txt"}, self.home, self.cwd, tmp=(self.tmp,))
+                self.assertFalse(landed.parent.exists())
+                Path(argv[-1]).write_text(f"fetched {path}")
+                finish()
+                self.assertEqual(landed.read_text(), f"fetched {path}")
+        # A folder swapped for a link between the check and the write is not followed.
+        argv, finish = fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "swap/inner/x.txt", "remote": "/r"},
+                                      self.home, self.cwd, tmp=(self.tmp,))
+        (self.home / "swap").symlink_to(self.other)
+        Path(argv[-1]).write_text("never")
+        with self.assertRaises(ValueError):
+            finish()
+        # A file where a folder would go.
+        (self.home / "plain").write_text("")
+        argv, finish = fleet_ssh_argv({"action": "copy_from", "host": "h", "path": "plain/x/y.txt", "remote": "/r"},
+                                      self.home, self.cwd, tmp=(self.tmp,))
+        with self.assertRaises(ValueError) as caught:
+            finish()
+        self.assertIn("could not be made", str(caught.exception))
+        self.assertEqual(list(self.other.iterdir()), [])
+
+    def test_copy_to_sends_the_files_mode(self):
+        # Johnny, 2026-12-08: copy_to landed a file mode 0600. scp makes the remote file with the sent file's mode, so
+        # the copy staged for it keeps the source's, never setuid, setgid or sticky.
+        for mode, sent in ((0o644, 0o644), (0o600, 0o600), (0o755, 0o755), (0o4755, 0o755), (0o2750, 0o750)):
+            with self.subTest(mode=oct(mode)):
+                source = self.home / f"m{mode:o}"
+                source.write_text("x")
+                source.chmod(mode)
+                argv, _ = fleet_ssh_argv({"action": "copy_to", "host": "h", "path": source.name, "remote": "/r/x"},
+                                         self.home, self.cwd, tmp=(self.tmp,))
+                self.assertEqual(os.stat(argv[-2]).st_mode & 0o7777, sent)
 
     def test_copy_to_sends_a_file_from_the_work_directory_or_tmp_only(self):
         (self.tmp / "deep" / "built.bin").write_text("tmp file")
