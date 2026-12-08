@@ -398,6 +398,11 @@ bool Hub::mergeStep(const std::string& ai) {
     auto it = merges_.find(ai);
     if (it == merges_.end()) return false;
     MergeState& m = it->second;
+    // A session someone else archived or closed meanwhile counts as archived: its transcript stands as it is, and a
+    // failure brings it back with the rest (found before anything else, so a failure now knows it too).
+    if (m.run.phase() == merge::Phase::Waiting)
+        for (const SessionId id : m.run.sources())
+            if (!m.run.isArchived(id) && store_.find(id) == nullptr) m.run.gone(id);
     if (store_.find(m.made) == nullptr) {
         m.why = "its new session was closed before it finished.";
         mergeFailed(ai, m, m.run.fail());
@@ -405,9 +410,6 @@ bool Hub::mergeStep(const std::string& ai) {
     }
     bool changed = false;
     if (m.run.phase() == merge::Phase::Waiting) {
-        // A session someone else archived or closed meanwhile counts as archived: its transcript stands as it is.
-        for (const SessionId id : m.run.sources())
-            if (!m.run.isArchived(id) && store_.find(id) == nullptr) m.run.gone(id);
         std::map<SessionId, std::string> waits;
         const merge::Effects effects = m.run.tick([&](SessionId id) {
             std::string w = mergeWait(id);

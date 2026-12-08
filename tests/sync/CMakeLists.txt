@@ -61,7 +61,7 @@ target_compile_options(credit_checks_test PRIVATE ${warnings})
 add_executable(merge_test merge_test.cpp)
 target_link_libraries(merge_test PRIVATE nexus_sync)
 target_compile_options(merge_test PRIVATE ${warnings})
-# The merge state machine's walk (models/MergeTrace.tla), /merge and /close all.
+# The hub's merge walk (models/MergeTrace.tla), /merge and /close all: the real hub over a store in memory.
 add_executable(merge_walk merge_walk.cpp)
 target_link_libraries(merge_walk PRIVATE nexus_sync)
 target_compile_options(merge_walk PRIVATE ${warnings})
@@ -177,8 +177,9 @@ set_tests_properties(sync_unit_redial PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_attention COMMAND attention_test)
 set_tests_properties(sync_unit_attention PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_credit_checks COMMAND credit_checks_test)
-add_test(NAME sync_unit_merge COMMAND merge_test)
 set_tests_properties(sync_unit_credit_checks PROPERTIES LABELS unit TIMEOUT 30)
+add_test(NAME sync_unit_merge COMMAND merge_test)
+set_tests_properties(sync_unit_merge PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_disconnected COMMAND disconnected_test)
 set_tests_properties(sync_unit_disconnected PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_formats COMMAND formats_test)
@@ -518,11 +519,11 @@ endforeach()
 # /merge and /close all (models/Merge.tla; docs/merge.md): the spec on three sessions, turns begun again and two server
 # restarts, every invariant; a reversed witness per bug class (a busy session archived: NothingKilled; the pass before
 # every session is archived: CompactAfterAll; a failure that keeps them archived: FailedRestored; a second pass:
-# OnePass; a summary pass for /close all: NoPassForCloseAll); the state machine's walks (merge_walk) checked against the
-# spec, and a walk that archives busy sessions rejected.
+# OnePass; a summary pass for /close all: NoPassForCloseAll; a turn before the opening: NoTurnBeforeOpening); the hub's
+# walks (merge_walk) checked against the spec, and a walk whose hub archives busy sessions rejected.
 tlc_test(tlc_merge Merge Merge.cfg pass)
 foreach(witness KillBusy:NothingKilled Early:CompactAfterAll NoRestore:FailedRestored Twice:OnePass
-                ClosePass:NoPassForCloseAll)
+                ClosePass:NoPassForCloseAll NoHold:NoTurnBeforeOpening)
     string(REPLACE ":" ";" parts ${witness})
     list(GET parts 0 name)
     list(GET parts 1 property)
@@ -531,7 +532,7 @@ foreach(witness KillBusy:NothingKilled Early:CompactAfterAll NoRestore:FailedRes
 endforeach()
 foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12)
     tlc_test(tlc_merge_trace_seed_${seed} MergeTrace MergeTrace.cfg pass SIMPLEWALK merge_walk
-             DATA MergeTraceData SEED ${seed} STEPS 200)
+             DATA MergeTraceData SEED ${seed} STEPS 400)
 endforeach()
 tlc_test(tlc_merge_trace_faulty_killbusy_rejected MergeTrace MergeTrace.cfg deadlock
-         SIMPLEWALK merge_walk DATA MergeTraceData SEED 2 STEPS 200 FAULTY killbusy)
+         SIMPLEWALK merge_walk DATA MergeTraceData SEED 2 STEPS 400 FAULTY killbusy)

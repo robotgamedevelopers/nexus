@@ -1,21 +1,26 @@
 ---------------------------- MODULE MergeTrace -----------------------------
 (***************************************************************************)
-(* Trace validation: TLC checks that a trace of the real merge state      *)
-(* machine (src/sync/merge.h Run) is a behaviour of Merge.tla. The trace  *)
-(* is written by tests/sync/merge_walk.cpp (a seeded random walk: the     *)
-(* person types /merge or /close all; sessions' turns end and begin again; the hub      *)
-(* ticks; the summary pass answers or fails; the merge fails; the server  *)
-(* restarts) as MergeTraceData.tla beside this module. Each record names  *)
-(* the step and the machine after it: its phase, the sessions busy (the   *)
-(* walk's, which Run is asked about) and archived (Run's), the passes     *)
-(* started, and whether the merged session was opened. TraceMatches holds *)
-(* on every state, and the model's invariants are checked on the trace.   *)
+(* Trace validation: TLC checks that a trace of the real hub carrying out *)
+(* /merge and /close all (src/sync/hub_merge.cpp over src/sync/merge.h    *)
+(* Run, a store in memory, the AI the walk's own) is a behaviour of       *)
+(* Merge.tla. The trace is written by tests/sync/merge_walk.cpp (a seeded *)
+(* random walk: the person types the command; sessions' turns end and     *)
+(* begin; the person archives a session or sends to the new one; the hub  *)
+(* serves its merges; the summary pass answers or goes down; the server   *)
+(* restarts, a new hub over the same store; merges follow one another) as *)
+(* MergeTraceData.tla beside this module. Each record names the step and  *)
+(* what the code holds after it: the phase (the hub's), the sessions busy *)
+(* (a turn the store holds as running) and archived (the store's), the    *)
+(* passes and the opening the AI was sent, and whether the new session    *)
+(* was sent anything before its opening. TraceMatches holds on every      *)
+(* state, and the model's invariants are checked on the trace.            *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, MergeTraceData
 
-VARIABLES fresh, phase, busy, archived, passes, opened, begins, restarts, i
+VARIABLES fresh, phase, busy, archived, passes, opened, early, begins, restarts, merges, i
 
-Q == INSTANCE Merge WITH N <- TraceN, MaxBegins <- TraceBegins, MaxRestarts <- TraceRestarts, Fault <- "none"
+Q == INSTANCE Merge WITH N <- TraceN, MaxBegins <- TraceBegins, MaxRestarts <- TraceRestarts,
+                         MaxMerges <- TraceMerges, Fault <- "none"
 
 ASSUME Len(Trace) >= 1
 
@@ -23,23 +28,27 @@ Step(r) ==
     CASE r.op = "start"    -> Q!Start
       [] r.op = "end"      -> Q!End(r.s)
       [] r.op = "begin"    -> Q!Begin(r.s)
+      [] r.op = "gone"     -> Q!Gone(r.s)
+      [] r.op = "hold"     -> Q!Hold
       [] r.op = "tick"     -> Q!Tick
       [] r.op = "opened"   -> Q!Opened
       [] r.op = "fail"     -> Q!Fail
       [] r.op = "restart"  -> Q!Restart
+      [] r.op = "again"    -> Q!Again
       [] OTHER             -> FALSE
 
 \* The model's merge is the code's in record r.
-Is(r) == /\ phase = r.phase /\ busy = r.busy /\ archived = r.archived /\ passes = r.passes /\ opened = r.opened
+Is(r) == /\ fresh = r.fresh /\ phase = r.phase /\ busy = r.busy /\ archived = r.archived /\ passes = r.passes
+         /\ opened = r.opened /\ early = r.early
 
 TraceMatches == i > 1 => Is(Trace[i - 1])
 
-traceVars == <<fresh, phase, busy, archived, passes, opened, begins, restarts, i>>
+traceVars == <<fresh, phase, busy, archived, passes, opened, early, begins, restarts, merges, i>>
 
 TraceInit == Q!Init /\ fresh = TraceFresh /\ busy = TraceBusy /\ i = 1
 
-Becomes(r) == /\ phase' = r.phase /\ busy' = r.busy /\ archived' = r.archived /\ passes' = r.passes
-              /\ opened' = r.opened
+Becomes(r) == /\ fresh' = r.fresh /\ phase' = r.phase /\ busy' = r.busy /\ archived' = r.archived
+              /\ passes' = r.passes /\ opened' = r.opened /\ early' = r.early
 
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Becomes(Trace[i]) /\ i' = i + 1
 
@@ -54,5 +63,6 @@ CompactAfterAll == Q!CompactAfterAll
 OnePass == Q!OnePass
 NoPassForCloseAll == Q!NoPassForCloseAll
 OpenedOnlyDone == Q!OpenedOnlyDone
+NoTurnBeforeOpening == Q!NoTurnBeforeOpening
 FailedRestored == Q!FailedRestored
 =============================================================================
