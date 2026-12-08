@@ -325,6 +325,13 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.delivery = Delivery::Help;     // the help sheet over the whole window (help_sheet.h)
         } else if (client && !text.data && name == "load" && prJsonCount(d, 0) == 1) {
             plan.delivery = Delivery::Load;     // the Load modal, as Command-L opens it (view.cpp openArchivedSessions)
+        } else if (client && name == "new_session" && prJsonCount(d, 0) == 1 && (!text.data || text.size <= 1024)) {
+            plan.delivery = Delivery::NewSession;   // /new [name]: Command-N's session, named as /name names it
+            if (text.data) plan.text.emplace(text.data, text.size);
+        } else if (client && !text.data && name == "open_terminal" && prJsonCount(d, 0) == 1) {
+            plan.delivery = Delivery::OpenTerminal; // /terminal: Command-T's terminal tab
+        } else if (client && !text.data && name == "close" && prJsonCount(d, 0) == 1) {
+            plan.delivery = Delivery::Close;        // /close: Command-W's close, never asking (view.cpp closeShownSession)
         } else if (client && !text.data && name == "quit") {
             plan.delivery = Delivery::Quit;
         } else if (client && !text.data && name == "close_session" && std::string_view(intent) == "Enter") {

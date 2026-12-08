@@ -21,8 +21,7 @@
   "account_switch_keys": {},
   "model_effort_keys": {"Command+M": "model", "Command+E": "effort"},
   "close_session": {
-    "confirm": "/close confirm",
-    "ask": "Press Enter to close this session. Its place under the session limit is freed, the server keeps its transcript and never reuses its id, and a new session with this AI starts. Clear the prompt to keep it open."
+    "confirm": "/close confirm"
   },
   "output_selection_keys": {"Shift+ArrowUp": "previous", "Shift+ArrowDown": "next", "Escape": "dismiss", "Enter": "quote"},
   "find_keys": {"Command+F": "open", "Command+G": "next", "Command+Shift+G": "previous"},

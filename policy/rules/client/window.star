@@ -75,6 +75,11 @@ _COMMAND_HELP = [
     (["/stop"], "/stop", "Stop AI"),
     # Command-L typed (Glenn, 2026-12-05: "/load is a nexus feature", "cmd-L and /load are the same!").
     (["/load"], "/load", "Load session"),
+    # Command-N and Command-T typed (Glenn, 2026-12-08: "can you please add /new and /terminal as commands in any AI
+    # prompt, they simply create a new session in the current AI tab and a terminal tab respectively. /new can take the
+    # name as an argument (optionally)."). The name is optional; /new alone makes a session as Command-N does.
+    (["/new <name>"], "/new", "New session"),
+    (["/terminal"], "/terminal", "Open terminal"),
     # The effort is optional (/model fable works); shown because it is the common path (Glenn, 2026-12-02: "make sure
     # to document /model <model> <effort>", "since that will be common path", "for example: /model fable high").
     (["/model <model> <effort>"], "/model", "Switch model"),
@@ -147,6 +152,8 @@ _COMMAND_PROBLEMS = {
     "/loud": "/loud takes nothing after it: it turns sounds back on.",
     "/quit": "/quit takes nothing after it: type /quit alone to quit this window.",
     "/load": "/load takes nothing after it: it opens this AI's archived sessions, as Command-L does.",
+    "/terminal": "/terminal takes nothing after it: it opens a terminal tab, as Command-T does.",
+    "/close": "/close takes nothing after it: it closes this session, as Command-W does, without asking.",
     "/logout": "/logout takes nothing after it: it signs out of this conversation's account.",
     "/secrets": "Use /secrets, /secrets NAME or /secrets set NAME.",
 }
@@ -206,6 +213,10 @@ _COMMANDS = {
     "/stop": ("window", False),
     # /load opens the Load modal of the AI's archived sessions, as Command-L does (the same window command).
     "/load": ("window", False),
+    # /new [name] makes a new session of the tab's AI, as Command-N does, and names it as /name does; /terminal opens a
+    # terminal tab, as Command-T does (the same window commands).
+    "/new": ("window", False),
+    "/terminal": ("window", False),
     "/close": ("window", False),
     "/restart": ("window", False),
     "/quit": ("window", False),
@@ -239,11 +250,10 @@ _HIDE_MODE_KEYS = ["Command+H"]
 # config; bound, it is on dashboard tabs only, and /help lists it.
 _RELOAD_DASHBOARD_KEYS = []
 
-# What /close says before it closes anything, and the draft it leaves to confirm with. A fork rewords them with
-# close_session in its config.
+# The draft that closes the session the tab shows with a final close (close_session), as /close did before it closed at
+# once (2026-12-08). A fork rewords it with close_session in its config.
 _CLOSE_SESSION = {
     "confirm": "/close confirm",
-    "ask": "Press Enter to close this session. Its place under the session limit is freed, the server keeps its transcript and never reuses its id, and a new session with this AI starts. Clear the prompt to keep it open.",
 }
 
 def _close_words(config):
@@ -309,6 +319,10 @@ def _modals(config):
         # cue on top (Glenn, 2026-12-05: "can you please make sure when I go \"enter\" in archive session, it just plays
         # the same \"bloop\" as tab selection? This is our generic \"selection\" sound see.").
         "archive_session": {"title": "Archive {session}?", "action": "archive_session", "accept_cue": "select", "open_cue": True},
+        # Command-W on the AI's last session, when it is dirty: "Clear <session name>?", and Enter does what /clear does
+        # (Glenn, 2026-12-08: of /close on the last session, "/close becomes /clear", then "Same for if I do cmd-w" and
+        # "(but cmd-w always has the confirm, if the session is dirty)"). Clean, it clears with no question.
+        "clear_session": {"title": "Clear {session}?", "action": "clear_session", "accept_cue": "select", "open_cue": True},
         # /logout: which account, in the question alone.
         "logout": {"title": sign_out + " of {account}?", "action": "logout"},
     }
@@ -421,8 +435,8 @@ _HELP_GROUPS = [
                "word_delete", "line_move", "clipboard", "remove_attachment", "select_message", "quote_selected",
                "copy_message"]},
     {"title": "Tabs",
-     "items": ["tab_select", "tab_step", "session_new", "session_archive", "session_step", "terminal_open", "tab_close",
-               "tab_move", "dashboard_reload", "tab_type"]},
+     "items": ["tab_select", "tab_step", "session_new", "/new", "session_archive", "session_step", "terminal_open",
+               "/terminal", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
     {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
@@ -1280,13 +1294,22 @@ def handle(event, state, config):
             return [{"op": "load"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/quit":
             return [{"op": "quit"}]
+        # /new is Command-N typed, and the words after it, if any, name the new session as /name does (Glenn,
+        # 2026-12-08); /terminal is Command-T typed. Neither is ever sent to the AI.
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/new"]:
+            name = " ".join(state["text"].split()[1:])
+            return [{"op": "new_session", "text": name}] if name else [{"op": "new_session"}]
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/terminal":
+            return [{"op": "open_terminal"}]
+        # /close closes the session the tab shows at once, never asking (Glenn, 2026-12-08: "please add /close which
+        # means close the current AI tab session. When done this way there is no confirm dialog. When you are on the
+        # last session for that AI tab, /close becomes /clear OK?"): Command-W's close without its question, and on the
+        # AI's last session what /clear does (src/view.cpp closeShownSession).
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/close":
+            return [{"op": "close"}]
         close = _close_words(config)
         if state["key"] == "Enter" and state["text"].strip() == close["confirm"]:
             return [{"op": "close_session"}]
-        if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/close":
-            return [{"op": "draft", "text": close["confirm"]}, {"op": "notice", "text": close["ask"]}]
-        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/close"]:
-            return [{"op": "notice", "text": "Type /close and press Enter: it asks before it closes this session."}]
         if state["key"] == "Enter" and state.get("signed_out") and state["text"].strip() == "/clear":
             return [{"op": "clear_local"}]
         if state["text"] == "/logout":

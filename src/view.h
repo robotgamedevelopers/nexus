@@ -813,6 +813,9 @@ struct View {
     };
     std::optional<ModalAsk> modal;
     bool modalShown = false;
+    // The clear_session modal answered yes on the tab of this id (answerModal): the next round runs /clear there, as
+    // typed (view.cpp closeShownSession), and forgets it.
+    std::optional<std::size_t> clearAsked;
     // shownSession names the session the tab in front shows (0 for none, or the primary's), for Command-W's modal.
     std::function<std::uint64_t()> shownSession;
     // The session archived (Command-W answered yes, or a clean one at once); `closeCue`: it plays the close cue
