@@ -571,9 +571,10 @@ the same keys once and, on a refusal, says so and uses the built-in values. Time
 | `tool_head_bytes` | 8192 | 512 to 98304, at most `tool_answer_bytes` | the head of a larger answer shown in the turn |
 | `tool_spill_file_bytes` | 67108864 | 65536 to 1073741824 | the most of one answer a spill file holds (its start; the answer says when it was cut) |
 | `tool_spill_keep` | 32 | 1 to 1000 | spill files a driver keeps; it removes its oldest past this |
+| `child_stall_ms` | 900000 | 60000 to 86400000 | a sub-agent that shows no step for this long is shown stalled: left out of the child-agents count (no pip) and named stalled in `nexus_health`, never ended; a step brings it back (Antigravity's driver, the one whose harness reports a sub-agent running while it does nothing) |
 
-The four `tool_*` keys reach each driver as `NEXUS_TOOL_ANSWER` when it starts, so a change applies to drivers started
-after it.
+The four `tool_*` keys reach each driver as `NEXUS_TOOL_ANSWER`, and `child_stall_ms` as `NEXUS_CHILD_STALL_MS`, when it
+starts, so a change applies to drivers started after it.
 
 ### A tool answer too large for one turn
 

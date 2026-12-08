@@ -75,7 +75,8 @@
     "tool_answer_bytes": 65536,
     "tool_head_bytes": 8192,
     "tool_spill_file_bytes": 67108864,
-    "tool_spill_keep": 32
+    "tool_spill_keep": 32,
+    "child_stall_ms": 900000
   },
   "harness_updates": {"every_seconds": 86400, "pins": {}},
   "take_queue": {"join": "\n\n"},

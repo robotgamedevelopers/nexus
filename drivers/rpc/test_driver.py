@@ -3132,6 +3132,98 @@ class AntigravityAgentCount(unittest.TestCase):
         ]), [1, 1, 1, 1, 1, 1])
 
 
+class AntigravityStalledChild(unittest.TestCase):
+    """A sub-agent agy reports running while it shows no step (Emma, 2026-12-08: revived after a 401, "running,
+    thinking" with lastStepTime frozen 17 minutes, a live pip until killed by hand) is shown stalled after
+    server_limits child_stall_ms: out of the count, named stalled in nexus_health, never ended; a step brings it back
+    (models/RpcChildAgents.tla Stall, Step). Time is the test's: the tracker's clock."""
+
+    ROOT = "root"
+
+    def setUp(self):
+        self.now = 1000.0
+        self.agents = backends.AntigravityAgents(self.ROOT, stall_seconds=900, clock=lambda: self.now)
+        self.turn = driver.Turn.__new__(driver.Turn)
+        self.turn.children, self.turn.agent_count, self.turn.programs = 0, 0, set()
+        self.turn.agents = self.agents
+        self.turn.harness = "antigravity"
+        self.out = []
+        patcher = patch.object(driver, "emit", lambda kind, **f: self.out.append({"kind": kind, **f}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def update(self, key, name, status, **args):
+        update = {"sessionUpdate": "tool_call_update", "toolCallId": key, "status": status}
+        if name:
+            update.update(name=name, rawInput=args)
+        self.turn.child_agents(self.agents.update("session/update", {"sessionId": self.ROOT, "update": update}))
+
+    def spawn(self, cid, role):
+        self.update(cid, "invoke_subagent", "completed", Role=role)
+
+    def tick(self, seconds):
+        self.now += seconds
+        self.turn._stall_check()
+
+    def test_a_child_with_no_step_past_the_threshold_is_no_pip(self):
+        self.spawn("a", "Worker A")
+        self.spawn("b", "Worker B")
+        self.tick(600)
+        self.update("b:1", None, "completed")       # b's own tool call: a step
+        self.tick(301)                              # a: 901 s with no step; b: 301 s
+        self.assertEqual(self.out[-1], {"kind": "child-agents", "count": 1, "labels": ["Worker B"]})
+        self.assertEqual(sorted(self.agents.running), ["a", "b"])      # never ended: only shown
+        self.assertEqual(self.agents.stalled, {"a"})
+        self.assertEqual(self.turn.children, 2)
+
+    def test_nexus_health_names_the_stalled_child(self):
+        self.spawn("a", "Worker A")
+        self.turn.agent_count = 1
+        self.tick(900)
+        self.assertIn("stalled, no step for 15m: Worker A", self.turn.capacity())
+
+    def test_a_step_brings_it_back(self):
+        self.spawn("a", "Worker A")
+        self.tick(900)
+        self.assertEqual(self.out[-1]["count"], 0)
+        self.update("msg", "send_message", "completed", Recipient="a")    # revived by the parent
+        self.assertEqual(self.out[-1], {"kind": "child-agents", "count": 1, "labels": ["Worker A"]})
+        self.tick(899)
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.update("a:2", None, "completed")
+        self.tick(899)
+        self.assertEqual(self.agents.stalled, set())
+
+    def test_a_tool_call_in_flight_is_never_a_stall(self):
+        self.spawn("a", "Worker A")
+        self.update("a:long", None, "in_progress")   # a project_shell that runs an hour
+        self.tick(3600)
+        self.assertEqual(self.out[-1]["count"], 1)
+        self.update("a:long", None, "completed")
+        self.tick(901)
+        self.assertEqual(self.out[-1]["count"], 0)
+
+    def test_a_growing_transcript_is_a_step(self):
+        with tempfile.TemporaryDirectory() as brain:
+            logs = Path(brain) / "c1" / ".system_generated" / "logs"
+            logs.mkdir(parents=True)
+            (logs / "transcript.jsonl").write_text("{}\n")
+            self.agents.brain_dir = Path(brain)
+            self.spawn("c1", "Worker")
+            self.tick(901)                          # first look: its size is new, so it stepped
+            self.assertEqual(self.out[-1]["count"], 1)
+            self.tick(901)                          # nothing written since
+            self.assertEqual(self.out[-1]["count"], 0)
+            (logs / "transcript.jsonl").write_text("{}\n{}\n")
+            self.tick(900)                          # the stalled one is looked at again: it wrote a step
+            self.assertEqual(self.agents.stalled, set())
+
+    def test_the_threshold_is_the_servers(self):
+        self.assertEqual(backends.child_stall_seconds({"NEXUS_CHILD_STALL_MS": "120000"}), 120)
+        self.assertEqual(backends.child_stall_seconds({}), 900)
+        self.assertEqual(backends.child_stall_seconds({"NEXUS_CHILD_STALL_MS": "5"}), 900)
+
+
 class RecordedAntigravityAgents(unittest.TestCase):
     """backends.AntigravityAgents over Antigravity 1.5.16's own messages (fixtures/antigravity-1.5.16-subagent-*.json),
     recorded from agy acp with the nexus-project profile and a nexus-worker agent against a scripted Gemini gateway."""

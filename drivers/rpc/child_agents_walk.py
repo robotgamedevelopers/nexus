@@ -30,6 +30,8 @@ completed (ZeroOnSuccessSpec); --faulty-blind the driver that never saw an agent
 it with seed 4). TLC must reject each one's trace with TraceMatches violated: the binding can fail. --faulty-no-note
 walks the driver before backends.reload_note (NoNoteSpec; seed 4): a new Antigravity host after a stop, a failure or
 its own work says nothing of agy's restart notice, and TLC rejects its trace at that send (a deadlock).
+--faulty-stall-counted walks the driver before child_stall_ms (seed 4): a sub-agent its timer finds with no step stays
+a live pip, and TLC rejects its trace with TraceMatches violated.
 """
 
 import argparse
@@ -52,7 +54,7 @@ MAX_TURN = 1000     # RpcChildAgents.tla MaxTurn and MaxWork: bounds the walk ne
 MAX_WORK = 1000
 MAX_RUNNING = 3
 SID = "provider-session"
-FAULTS = ("zero-on-success", "blind", "park-reap", "no-note", "ignore-kill")
+FAULTS = ("zero-on-success", "blind", "park-reap", "no-note", "ignore-kill", "stall-counted")
 NOTE = "there was no restart"     # backends.reload_note's words: the prompt the harness is given carries the note
 PARKS = frozenset(driver.PARKS)     # the harnesses that park, whatever a fault makes the driver do
 TRACKERS = (backends.CodexAgents, backends.GrokAgents, backends.MuseAgents, backends.AntigravityAgents)
@@ -199,6 +201,14 @@ class Harness:
                     "sessionUpdate": "tool_call_update", "toolCallId": f"call-{a}", "name": "invoke_subagent",
                     "rawInput": {"Role": f"Worker {a}"}, "status": "completed"}, **tag)
 
+    def step(self, a):
+        """Agent a takes a step of its own: a tool call of its, which agy reports on the parent's session with the
+        sub-agent's id before the call's (Antigravity only: the harness whose sub-agents can stall)."""
+        self.seq += 1
+        self.event("session/update", sessionId=SID, update={
+            "sessionUpdate": "tool_call_update", "toolCallId": f"call-{a}:step-{self.seq}", "status": "completed"},
+            _walk="step")
+
     def end(self, a, *, list_state=None):
         """Agent a's work ends, and the harness says so (for Antigravity: manage_subagents kill or list)."""
         h, tag = self.name, {"_walk": "end"}
@@ -330,14 +340,20 @@ class Walk:
         prefix = KEY_PREFIX[self.harness]
         return {k.removeprefix(prefix) for k in self.turn.agents.running}
 
+    def stalled(self):
+        if not self.host() or not hasattr(self.turn, "agents"):
+            return set()
+        prefix = KEY_PREFIX[self.harness]
+        return {k.removeprefix(prefix) for k in getattr(self.turn.agents, "stalled", ())}
+
     def record(self, op, a="", keep=False):
         if self.over:
             return
         t = self.turn if self.up else None
         self.records.append({
             "op": op, "a": a, "keep": keep, "noted": False, "up": self.up, "open": self.open, "host": self.host(),
-            "running": sorted(self.running), "known": sorted(self.known()),
-            "reported": t.children if t is not None else 0, "busy": t.busy if t is not None else False,
+            "running": sorted(self.running), "known": sorted(self.known()), "stalled": sorted(self.stalled()),
+            "reported": getattr(t, "reported", t.children) if t is not None else 0, "busy": t.busy if t is not None else False,
             "hq": list(self.hq), "dq": list(self.lines), "sOpen": self.s_open, "sCount": self.s_count,
             "sBusy": self.s_busy})
 
@@ -414,6 +430,8 @@ class Walk:
                     tracker.running.clear()
                     tracker.roles.clear()
             backends.AntigravityAgents._apply_manage = stale_manage
+        if self.faulty == "stall-counted":
+            backends.AntigravityAgents.stalled_count = lambda tracker: 0    # the driver that counts a stalled pip
         real_init, real_run, real_idle = driver.Turn.__init__, driver.Turn.run, driver.Turn.idle
         real_release, real_child_agents, real_reaped = driver.Turn.release, driver.Turn.child_agents, driver.Turn.reaped
 
@@ -446,7 +464,7 @@ class Walk:
             if walk.reading:
                 walk.reading = False
                 kind, a = walk.hq.pop(0)
-                if kind not in ("start", "end"):
+                if kind not in ("start", "end", "step"):
                     walk.broken.append(f"child_agents_walk.py: the driver read {kind} where the walk wrote an agent's")
                 walk.record("read", a)
 
@@ -463,7 +481,7 @@ class Walk:
                     n = len(tracker.running)    # read, and passed by
                 else:
                     n = real(tracker, method, params)
-                if tag in ("start", "end"):
+                if tag in ("start", "end", "step"):
                     walk.reading = True
                 return n
             return update
@@ -481,6 +499,8 @@ class Walk:
         driver.Turn.__init__, driver.Turn.run, driver.Turn.idle = init, run, idle
         driver.Turn.release, driver.Turn.child_agents, driver.Turn.reaped = release, child_agents, reaped
         driver.emit = self.emit
+        # A sub-agent's stall is measured on the event loop's clock, which only the walk moves (Turn._stall_check).
+        backends.monotonic = lambda: asyncio.get_running_loop().time()
         driver.enrolled = lambda home, harness: "receipt"
         driver.home_for = lambda harness, account, create=False: self.room
         driver.process_env = lambda harness, home: {}
@@ -521,6 +541,11 @@ class Walk:
                     if self.fresh():
                         c += [(("start", self.fresh()), 3)]
                     c += [(("start", a), 2) for a in sorted(self.on_host - self.running)]
+                if self.harness == "antigravity":
+                    # A sub-agent's own step, and the stall timer passing (Turn._stall_check): Antigravity's alone.
+                    c += [(("step", a), 1) for a in sorted(self.running)]
+                    if self.known() - self.stalled():
+                        c += [(("stall", ""), 1)]
                 if self.harness not in PARKS or not self.running:
                     # agy's prompt ends only once no sub-agent of it has work (it holds the prompt open for them).
                     c += [(("complete", ""), 3)]
@@ -560,6 +585,12 @@ class Walk:
             self.hq.append(("start", a))
             self.app.start(a, again)
             self.record("start", a)
+        elif op == "step":
+            self.hq.append(("step", a))
+            self.app.step(a)
+            self.record("step", a)
+        elif op == "stall":
+            asyncio.get_running_loop().time.now += self.turn.agents.stall_seconds + 1
         elif op == "finish-told":
             can_list = (self.harness == "antigravity" and not self.hq
                         and self.known() == self.running and self.rng.random() < 0.4)
@@ -618,6 +649,8 @@ class Walk:
             self.record("crash")
         elif op == "restart":
             self.record("restart")
+        elif op == "stall":
+            self.record("stall")
 
     async def main(self):
         asyncio.get_running_loop().time = Clock()
@@ -660,7 +693,7 @@ def write(records, out, keeps, parks):
             f"[op |-> {tla(r['op'])}, a |-> {tla(r['a'])}, keep |-> {tla(r['keep'])}, noted |-> {tla(r['noted'])}, "
             f"up |-> {tla(r['up'])}, "
             f"open |-> {tla(r['open'])}, host |-> {tla(r['host'])}, running |-> {tla_set(r['running'])}, "
-            f"known |-> {tla_set(r['known'])}, reported |-> {r['reported']}, busy |-> {tla(r['busy'])}, "
+            f"known |-> {tla_set(r['known'])}, stalled |-> {tla_set(r['stalled'])}, reported |-> {r['reported']}, busy |-> {tla(r['busy'])}, "
             f"hq |-> <<{hq}>>, dq |-> <<{dq}>>, sOpen |-> {tla(r['sOpen'])}, sCount |-> {r['sCount']}, "
             f"sBusy |-> {tla(r['sBusy'])}]")
     Path(out).write_text(

@@ -51,6 +51,15 @@
 \* send_message (re-waking an idle sub-agent), and manage_subagents (kill, kill_all, and list reconciling active vs idle
 \* sub-agents; backends.AntigravityAgents), while an un-queried idle transition goes unreported until the turn ends.
 \*
+\* Stalled (Emma, 2026-12-08: an Antigravity child revived after a 401 sat "running, thinking" with its lastStepTime
+\* frozen 17 minutes and counted as a live pip until killed by hand). agy can report a sub-agent running while it does
+\* nothing, and reports no end of one, so on a harness that parks (Antigravity) the driver's timer marks stalled a
+\* known agent that showed no step for server_limits child_stall_ms (Stall; AntigravityAgents.check_stalls, from
+\* Turn._stall_check), and looks at a stalled one again (Revive: its transcript grew). A stalled agent stays known and
+\* is never ended; the count the driver writes leaves it out (CountIsLive), so it is no pip. A step the harness reports
+\* of it (its own tool call, kind "step", or new work, a "start") brings it back. Which agents stall is the timer's
+\* (time is not modelled), so any known agent may.
+\*
 \* backends.CodexAgents (and the others) is the driver's set (known), Turn.child_agents its report (written when the
 \* number changes), Turn.reaped its zero after the harness is reaped, written before the turn's done, and Turn.say_busy
 \* the busy line. Bound to the code by drivers/rpc/child_agents_walk.py (RpcChildAgentsTrace.tla).
@@ -77,15 +86,17 @@ VARIABLES
     falseRestart, \* history: a parking harness's host ended at a turn that ended well with nothing on it
     fresh,      \* the driver has started no host since it started (its first follows a real restart)
     falseNotice, \* history: a new host told the AI of a restart that never happened, with no note from the driver
-    toldEnded   \* agents whose end was reported on this host and not started again (killed or listed idle/gone)
+    toldEnded,  \* agents whose end was reported on this host and not started again (killed or listed idle/gone)
+    stalled     \* the driver's known agents it shows stalled (AntigravityAgents.stalled): no pip
 
 vars == <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up,
-          falseRestart, fresh, falseNotice, toldEnded>>
+          falseRestart, fresh, falseNotice, toldEnded, stalled>>
 
 Init ==
     /\ turns = 0 /\ work = 0 /\ open = FALSE /\ host = FALSE /\ running = {} /\ spawned = {} /\ hq = <<>>
     /\ known = {} /\ reported = 0 /\ busy = FALSE /\ dq = <<>> /\ sOpen = FALSE /\ sCount = 0 /\ sBusy = FALSE
     /\ up = TRUE /\ falseRestart = FALSE /\ fresh = TRUE /\ falseNotice = FALSE /\ toldEnded = {}
+    /\ stalled = {}
 
 CountLine(n) == [kind |-> "count", n |-> n]
 BusyLine(b) == [kind |-> "busy", n |-> IF b THEN 1 ELSE 0]
@@ -109,7 +120,7 @@ SendWith(noted) ==
     /\ up /\ ~sOpen /\ ~open /\ dq = <<>> /\ turns < MaxTurn
     /\ turns' = turns + 1 /\ work' = 0 /\ open' = TRUE /\ host' = TRUE /\ sOpen' = TRUE /\ spawned' = {}
     /\ fresh' = FALSE /\ falseNotice' = (falseNotice \/ (NoteOwed /\ ~noted))
-    /\ UNCHANGED <<running, hq, known, reported, busy, dq, sCount, sBusy, up, falseRestart, toldEnded>>
+    /\ UNCHANGED <<running, hq, known, reported, busy, dq, sCount, sBusy, up, falseRestart, toldEnded, stalled>>
 
 \* This driver notes exactly when the note is owed.
 Send == SendWith(NoteOwed)
@@ -122,7 +133,15 @@ Start(a) ==
     /\ toldEnded' = toldEnded \ {a}
     /\ hq' = Append(hq, [kind |-> "start", agent |-> a])
     /\ UNCHANGED <<turns, open, host, known, reported, busy, dq, sOpen, sCount, sBusy, up, falseRestart, fresh,
-                   falseNotice>>
+                   falseNotice, stalled>>
+
+\* An agent with work takes a step of its own (a tool call of its), which the harness reports on the parent's session.
+Step(a) ==
+    /\ open /\ Parks /\ a \in running /\ work < MaxWork
+    /\ work' = work + 1
+    /\ hq' = Append(hq, [kind |-> "step", agent |-> a])
+    /\ UNCHANGED <<turns, open, host, running, spawned, known, reported, busy, dq, sOpen, sCount, sBusy, up,
+                   falseRestart, fresh, falseNotice, toldEnded, stalled>>
 
 \* An agent's work ends, in a turn or on a kept host; the harness may report it (completed, interrupted, its thread's
 \* turn/completed, or Antigravity manage_subagents kill/list) or not.
@@ -132,7 +151,7 @@ Finish(a, told) ==
     /\ toldEnded' = IF told THEN toldEnded \cup {a} ELSE toldEnded
     /\ hq' = IF told THEN Append(hq, [kind |-> "end", agent |-> a]) ELSE hq
     /\ UNCHANGED <<turns, work, open, host, spawned, known, reported, busy, dq, sOpen, sCount, sBusy, up,
-                   falseRestart, fresh, falseNotice>>
+                   falseRestart, fresh, falseNotice, stalled>>
 
 \* The parent's turn completes (whatever its status), with agents still running or not; on a harness that parks, with
 \* none running (agy keeps its prompt open while a sub-agent has work: fixtures/antigravity-1.5.16-subagent-spawn.json).
@@ -141,7 +160,7 @@ ParentDone ==
     /\ Parks => running = {}
     /\ hq' = Append(hq, Done)
     /\ UNCHANGED <<turns, work, open, host, running, spawned, known, reported, busy, dq, sOpen, sCount, sBusy, up,
-                   falseRestart, fresh, falseNotice, toldEnded>>
+                   falseRestart, fresh, falseNotice, toldEnded, stalled>>
 
 \* Whether a turn that ends well may keep its host (Turn.run's keep): only a harness that keeps one, and then always
 \* while the driver counts an agent; with none counted, only for results it holds (Codex), which this model leaves open.
@@ -151,6 +170,7 @@ KeepChoices == IF ~Keeps THEN {FALSE} ELSE IF reported > 0 THEN {TRUE} ELSE BOOL
 \* false, then `last` (the turn's done, or nothing for a kept host's end).
 ReapWith(zero, last) ==
     /\ host' = FALSE /\ running' = {} /\ hq' = <<>> /\ known' = {} /\ busy' = FALSE /\ toldEnded' = {}
+    /\ stalled' = {}
     /\ IF zero /\ reported # 0
        THEN reported' = 0 /\ dq' = dq \o <<CountLine(0)>> \o BusyLines(FALSE) \o last
        ELSE UNCHANGED reported /\ dq' = dq \o BusyLines(FALSE) \o last
@@ -165,12 +185,13 @@ EndWith(zero, keep, park) ==
     /\ open' = FALSE
     /\ IF keep
        THEN /\ hq' = Tail(hq) /\ busy' = TRUE /\ dq' = dq \o BusyLines(TRUE) \o <<DoneLine>>
-            /\ UNCHANGED <<host, running, known, reported, falseRestart, fresh, falseNotice, toldEnded>>
+            /\ UNCHANGED <<host, running, known, reported, falseRestart, fresh, falseNotice, toldEnded, stalled>>
        ELSE IF Parks /\ park # "reap"
        THEN /\ hq' = Tail(hq) /\ UNCHANGED <<host, running, busy, falseRestart, fresh, falseNotice>>
             /\ IF park = "fixed"
-               THEN known' = {} /\ toldEnded' = {} /\ reported' = 0 /\ dq' = dq \o CountLines0 \o <<DoneLine>>
-               ELSE UNCHANGED <<known, reported, toldEnded>> /\ dq' = Append(dq, DoneLine)
+               THEN known' = {} /\ toldEnded' = {} /\ stalled' = {} /\ reported' = 0
+                    /\ dq' = dq \o CountLines0 \o <<DoneLine>>
+               ELSE UNCHANGED <<known, reported, toldEnded, stalled>> /\ dq' = Append(dq, DoneLine)
        ELSE ReapWith(zero, <<DoneLine>>) /\ falseRestart' = (falseRestart \/ Parks) /\ UNCHANGED <<fresh, falseNotice>>
 
 \* The driver takes the harness's next notification, in a turn or on a kept host (Turn.idle). Its turn's done ends the
@@ -180,11 +201,13 @@ ReadWithPK(see, keepEnded, zero, keep, park) ==
     /\ up /\ host /\ hq # <<>>
     /\ LET m == Head(hq) IN
        IF m.kind = "done" THEN keep \in KeepChoices /\ EndWith(zero, keep, park)
-       ELSE LET k == IF ~see THEN known
+       ELSE LET k == IF ~see \/ m.kind = "step" THEN known
                      ELSE IF m.kind = "start" THEN known \cup {m.agent}
                      ELSE IF keepEnded THEN known
                      ELSE known \ {m.agent}
-            IN /\ known' = k /\ hq' = Tail(hq) /\ Report(Cardinality(k))
+                \* a step or new work of an agent is live again; an ended one is no longer known
+                st == (stalled \ {m.agent}) \cap k
+            IN /\ known' = k /\ stalled' = st /\ hq' = Tail(hq) /\ Report(Cardinality(k \ st))
                /\ UNCHANGED <<open, host, running, busy, falseRestart, fresh, falseNotice, toldEnded>>
     /\ UNCHANGED <<turns, work, spawned, sOpen, sCount, sBusy, up>>
 
@@ -215,13 +238,13 @@ Serve ==
          [] OTHER            -> sOpen' = FALSE /\ UNCHANGED <<sCount, sBusy>>
     /\ dq' = Tail(dq)
     /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, reported, busy, up, falseRestart, fresh,
-                   falseNotice, toldEnded>>
+                   falseNotice, toldEnded, stalled>>
 
 \* The driver crashes; the harness and its agents end with it. What it wrote before is still read.
 Crash ==
     /\ up
     /\ up' = FALSE /\ open' = FALSE /\ host' = FALSE /\ running' = {} /\ hq' = <<>> /\ known' = {} /\ reported' = 0
-    /\ busy' = FALSE /\ toldEnded' = {}
+    /\ busy' = FALSE /\ toldEnded' = {} /\ stalled' = {}
     /\ UNCHANGED <<turns, work, spawned, dq, sOpen, sCount, sBusy, falseRestart, fresh, falseNotice>>
 
 \* The server sees the exit (Supervisor::exited: the open turn is cut, the count and busy reset) and starts the driver
@@ -230,12 +253,29 @@ Restart ==
     /\ ~up /\ dq = <<>>
     /\ up' = TRUE /\ sOpen' = FALSE /\ sCount' = 0 /\ sBusy' = FALSE /\ fresh' = TRUE
     /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, falseRestart, falseNotice,
-                   toldEnded>>
+                   toldEnded, stalled>>
+
+\* The driver's stall timer (Turn._stall_check) on a harness that parks: some known agents that showed no step for
+\* child_stall_ms are marked stalled (Stall), or stalled ones are live again, their transcript grown (Revive); the count
+\* it writes is the live ones (`counted`: FALSE is the fault, the driver that counts a stalled agent as a pip).
+StallWith(S, counted) ==
+    /\ up /\ host /\ Parks /\ S # {} /\ S \subseteq known \ stalled
+    /\ stalled' = stalled \cup S
+    /\ IF counted THEN Report(Cardinality(known \ stalled')) ELSE UNCHANGED <<reported, dq>>
+    /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, busy, sOpen, sCount, sBusy, up, falseRestart,
+                   fresh, falseNotice, toldEnded>>
+Stall(S) == StallWith(S, TRUE)
+Revive(S) ==
+    /\ up /\ host /\ S # {} /\ S \subseteq stalled
+    /\ stalled' = stalled \ S /\ Report(Cardinality(known \ stalled'))
+    /\ UNCHANGED <<turns, work, open, host, running, spawned, hq, known, busy, sOpen, sCount, sBusy, up, falseRestart,
+                   fresh, falseNotice, toldEnded>>
 
 \* note: the driver adds its note to a new host's prompt when it is owed (this driver), or never (the one before it).
 NextNote(see, zero, park, note) ==
     \/ SendWith(note /\ NoteOwed) \/ ParentDone \/ Serve \/ Crash \/ Restart \/ Release
-    \/ \E a \in Agents : Start(a) \/ \E told \in BOOLEAN : Finish(a, told)
+    \/ \E a \in Agents : Start(a) \/ Step(a) \/ \E told \in BOOLEAN : Finish(a, told)
+    \/ \E S \in SUBSET Agents : Stall(S) \/ Revive(S)
     \/ \E keep \in BOOLEAN : ReadWithP(see, zero, keep, park)
     \/ FailWith(zero)
 
@@ -261,6 +301,7 @@ TypeOK ==
     /\ running \subseteq Agents /\ spawned \subseteq Agents /\ known \subseteq Agents /\ toldEnded \subseteq Agents
     /\ reported \in 0..Cardinality(Agents) /\ sCount \in 0..Cardinality(Agents)
     /\ open => host /\ falseRestart \in BOOLEAN /\ fresh \in BOOLEAN /\ falseNotice \in BOOLEAN
+    /\ stalled \subseteq known
 
 \* Notifications or lines still in flight.
 Quiet == hq = <<>> /\ dq = <<>>
@@ -271,8 +312,12 @@ DrainSafe == running # {} => sOpen \/ sCount > 0 \/ sBusy
 \* The driver's count never drops below the agents running: it has every agent whose start it has read.
 NeverUnder == running \subseteq known \cup {hq[i].agent : i \in {j \in DOMAIN hq : hq[j].kind = "start"}}
 
-\* What the server shows, once the lines in flight are read, is at least the number of agents running.
-ShownCovers == Quiet => sCount >= Cardinality(running)
+\* What the server shows, once the lines in flight are read, is at least the number of agents running that the driver
+\* does not show stalled (a stalled one runs, by agy's word, and shows no step: Stall).
+ShownCovers == Quiet => sCount >= Cardinality(running \ stalled)
+
+\* A stalled agent is no pip: the count the driver last wrote is its live agents, never one it shows stalled.
+CountIsLive == up => reported = Cardinality(known \ stalled)
 
 \* A count never outlives its turn but on a host the server knows is kept: once the server has the turn's done, or
 \* the driver's exit, it holds zero unless the driver said busy.
@@ -322,4 +367,13 @@ StaleKillNext ==
     \/ \E keep \in BOOLEAN : ReadWithPK(TRUE, TRUE, TRUE, keep, "fixed")
     \/ FailWith(TRUE)
 StaleKillSpec == Init /\ [][StaleKillNext]_vars /\ Fairness(TRUE, TRUE)
+\* The driver before child_stall_ms: an agent agy reports running with no step for 17 minutes stays a live pip.
+\* CountIsLive rejects it.
+StallCountedNext ==
+    \/ Send \/ ParentDone \/ Serve \/ Crash \/ Restart \/ Release
+    \/ \E a \in Agents : Start(a) \/ Step(a) \/ \E told \in BOOLEAN : Finish(a, told)
+    \/ \E S \in SUBSET Agents : StallWith(S, FALSE)
+    \/ \E keep \in BOOLEAN : ReadWith(TRUE, TRUE, keep)
+    \/ FailWith(TRUE)
+StallCountedSpec == Init /\ [][StallCountedNext]_vars /\ Fairness(TRUE, TRUE)
 =============================================================================
