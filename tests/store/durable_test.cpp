@@ -950,7 +950,8 @@ void test_friend_status() {
     now += 5'000;
     auto who = hub.busStatus(bo, "who");
     CHECK(who.starts_with("As of 2026-11-30T00:53:25Z\n"));
-    CHECK(has(who, "\nada\tworking\tpips 3\tfor 5s\nada\tchild\tReview the parser fix\nada\tchild\tunlabelled\n"));
+    CHECK(has(who, "\nada\tworking\tpips 3\tfor 5s\nada\tchild\tReview the parser fix\tin nexus-ada-1\n"
+                   "ada\tchild\tunlabelled\tin nexus-ada-1\n"));
     CHECK(has(who, "\nbo\tidle\tpips 0\tfor 5s\n"));
     // Offline last, with why and when it was last online: cy never started.
     CHECK(who.ends_with("\ncy\toffline\tnever started\tnot online since this server started 2026-11-30T00:53:20Z"));
@@ -961,16 +962,27 @@ void test_friend_status() {
     // line with how many run. The pips stay the count the window draws, and `who ada` still counts every child.
     hub.setChildren(ada, 15, {"Review the parser fix", "", "Run the tests", "Run the tests"});
     who = hub.busStatus(bo, "who");
-    CHECK(has(who, "\nada\tworking\tpips 3\tfor 5s\nada\tchild\tReview the parser fix\n"
-                   "ada\tchild\tRun the tests (2 running)\n"
-                   "ada\tchild\t12 unlabelled: background programs, or sub-agents their harness gave no label\nbo\t"));
+    CHECK(has(who, "\nada\tworking\tpips 3\tfor 5s\nada\tchild\tReview the parser fix\tin nexus-ada-1\n"
+                   "ada\tchild\tRun the tests (2 running)\tin nexus-ada-1\n"
+                   "ada\tchild\t12 unlabelled: background programs, or sub-agents their harness gave no label"
+                   "\tin nexus-ada-1\nbo\t"));
     CHECK(has(hub.busStatus(bo, "who ada"), "\t15 children running now\n"));
     // An older driver sends its count alone: every child unlabelled. The last child gone, no child line.
     hub.setChildren(ada, 1, {});
-    CHECK(has(hub.busStatus(bo, "who"), "\nada\tchild\tunlabelled\nbo\t"));
+    CHECK(has(hub.busStatus(bo, "who"), "\nada\tchild\tunlabelled\tin nexus-ada-1\nbo\t"));
     hub.setChildren(ada, 3, {});
     CHECK(has(hub.busStatus(bo, "who"), "\nada\tchild\t3 unlabelled: background programs, or sub-agents their "
-                                        "harness gave no label\nbo\t"));
+                                        "harness gave no label\tin nexus-ada-1\nbo\t"));
+    // Each child line says which of the AI's sessions started it, by the address a send names it with, so friends
+    // can tell one session's stray tasks from another's shells (2026-12-08: 13 "child unlabelled" lines, no owner).
+    CHECK(hub.apply(create(3, "ada", ada), &why, "w"));   // session 3: ada's second, beside its first
+    hub.setChildren(3, 2, {"Run the tests"});
+    CHECK(has(hub.busStatus(bo, "who"), "\nada\tchild\t3 unlabelled: background programs, or sub-agents their "
+                                        "harness gave no label\tin nexus-ada-1\n"
+                                        "ada\tchild\tRun the tests\tin nexus-ada-3\n"
+                                        "ada\tchild\tunlabelled\tin nexus-ada-3\nbo\t"));
+    hub.setChildren(3, 0, {});
+    CHECK(hub.apply(act(4, ActionKind::Close, 3), &why, "w"));
     hub.setChildren(ada, 0, {});
     CHECK(hub.busStatus(bo, "who").find("\tchild\t") == std::string::npos);
     // In full: goal, model and effort, account and credits, the tool and how long it runs, messages waiting, restarts

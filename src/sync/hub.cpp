@@ -1005,27 +1005,38 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                      std::to_string(f.children.size()) + " children running now");
                 for (const auto& sent : sentLines(source->info.aiName, f.name, 5)) line(f.name + "\tfrom you\t" + sent);
             }
-            // One line per label, with how many run under it when more than one does; the children with none (a
-            // sub-agent's background programs, which no harness labels, or a sub-agent from a harness that gave none)
-            // one line with their count, never a line each (2026-12-07: 13 lines of "unlabelled"). The pips above stay
-            // the count the window draws.
-            std::vector<std::pair<std::string, std::size_t>> labels;
-            std::size_t unlabelled = 0;
-            for (const auto& child : f.children) {
-                if (child.empty()) {
-                    ++unlabelled;
-                    continue;
+            // Per session of the AI that started them (its address, nexus-<name>-<id>, as a send names it; the primary
+            // conversation has one), one line per label, with how many run under it when more than one does; the
+            // children with none (a sub-agent's background programs, which no harness labels, or a sub-agent from a
+            // harness that gave none) one line with their count, never a line each (2026-12-07: 13 lines of
+            // "unlabelled", and no saying whose). The pips above stay the count the window draws.
+            std::vector<std::uint64_t> sessions;
+            for (const auto id : f.childSessions)
+                if (std::find(sessions.begin(), sessions.end(), id) == sessions.end()) sessions.push_back(id);
+            for (const auto id : sessions) {
+                const std::string in = f.name == kPrimaryChat ? std::string{}
+                                                              : "\tin nexus-" + f.name + "-" + std::to_string(id);
+                std::vector<std::pair<std::string, std::size_t>> labels;
+                std::size_t unlabelled = 0;
+                for (std::size_t i = 0; i < f.children.size() && i < f.childSessions.size(); ++i) {
+                    if (f.childSessions[i] != id) continue;
+                    const auto& child = f.children[i];
+                    if (child.empty()) {
+                        ++unlabelled;
+                        continue;
+                    }
+                    const auto same =
+                        std::find_if(labels.begin(), labels.end(), [&](const auto& l) { return l.first == child; });
+                    if (same == labels.end()) labels.emplace_back(child, 1);
+                    else ++same->second;
                 }
-                const auto same = std::find_if(labels.begin(), labels.end(), [&](const auto& l) { return l.first == child; });
-                if (same == labels.end()) labels.emplace_back(child, 1);
-                else ++same->second;
+                for (const auto& [label, n] : labels)
+                    line(f.name + "\tchild\t" + label + (n > 1 ? " (" + std::to_string(n) + " running)" : "") + in);
+                if (unlabelled == 1) line(f.name + "\tchild\tunlabelled" + in);
+                if (unlabelled > 1)
+                    line(f.name + "\tchild\t" + std::to_string(unlabelled) +
+                         " unlabelled: background programs, or sub-agents their harness gave no label" + in);
             }
-            for (const auto& [label, n] : labels)
-                line(f.name + "\tchild\t" + label + (n > 1 ? " (" + std::to_string(n) + " running)" : ""));
-            if (unlabelled == 1) line(f.name + "\tchild\tunlabelled");
-            if (unlabelled > 1)
-                line(f.name + "\tchild\t" + std::to_string(unlabelled) +
-                     " unlabelled: background programs, or sub-agents their harness gave no label");
         }
         // The AIs outside Nexus a send reaches: the sending AI's bus roster, less this Nexus's own AIs.
         if (roster != busSenders_.end() && !liveOnly && !offlineOnly)
@@ -1125,8 +1136,10 @@ std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
             if (name == kPrimaryChat && !isPrimary(s->id)) continue;   // a conversation no longer the primary
             const int r = rank(s->activity);
             if (r == 3) f.pips += std::max<std::uint32_t>(1, s->activeAgents);
-            if (const auto kids = children_.find(s->id); kids != children_.end())
+            if (const auto kids = children_.find(s->id); kids != children_.end()) {
                 f.children.insert(f.children.end(), kids->second.begin(), kids->second.end());
+                f.childSessions.insert(f.childSessions.end(), kids->second.size(), s->id);
+            }
             if (const auto* stored = store_.find(s->id)) {
                 if (sessionBlocked(s->id, stored, s->info.account)) f.blocked = true;
                 // A message from another AI waiting for the driver: its header names its id, and Nexus gave it to
