@@ -427,13 +427,13 @@ endforeach()
 # batch, a crossing wake dropped, a stop with no turn open, the idle host's grace. The spec per commit, its wider
 # instance nightly, a reversed witness each for the driver before #214 (reapatend), the driver of #217, which dropped
 # the result of an agent that ended inside the turn (runningonly), a server that opens a turn for every wake
-# (intoturn), one that skips them (nevertaken), and the driver before the busy line, which showed a kept host grey
-# (grey); and the binding, the driver's own walk (drivers/rpc/wake_walk.py)
-# over Codex's app server, with each fault shown rejected.
+# (intoturn), one that skips them (nevertaken), the driver before the busy line, which showed a kept host grey
+# (grey), and the server whose wake's turn with friend notes named the wake's results again (repeated); and the
+# binding, the driver's own walk (drivers/rpc/wake_walk.py) over Codex's app server, with each fault shown rejected.
 tlc_test(tlc_rpc_wake RpcWake RpcWake.cfg pass NIGHTLY)
 tlc_test(tlc_rpc_wake_wide RpcWake RpcWakeWide.cfg pass WORKERS 4 NIGHTLY)
 foreach(witness ReapAtEnd:invariant:ResultsKept RunningOnly:invariant:ResultsKept IntoTurn:invariant:OneTurn
-                NeverTaken:liveness: Grey:invariant:GreyMeansStopped)
+                NeverTaken:liveness: Grey:invariant:GreyMeansStopped Repeated:invariant:GivenOnce)
     string(REPLACE ":" ";" parts "${witness}")
     list(GET parts 0 fault)
     list(GET parts 1 expect)

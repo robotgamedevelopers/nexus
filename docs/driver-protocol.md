@@ -513,7 +513,9 @@ finish their results reach the AI as a new turn of their own.
   person) and opens the next turn for it at once, ahead of the prompts that wait, its `send` naming `wake`. A wake that crosses a `send` on the
   way (a turn open, a stop written, the driver starting or ending) is dropped: the driver gives the turn that send
   opened what the wake held, before its prompt. So each batch of finished results opens at most one turn, and none
-  while a turn is open.
+  while a turn is open. Friend notes ready when the wake's turn opens ride on it: its `send` is then a plain one, which
+  the driver gives what the wake held before the prompt, and the prompt is the notes alone, never the wake's own words
+  again, so each result reaches the AI once (`GivenOnce` in `models/RpcWake.tla`).
 - **The wake's turn.** A harness that begins a turn of its own to give its AI the results (Muse) has that turn taken
   as the wake's: its replies are the nexus turn's, and no prompt goes to the harness. A harness that does not is
   given the wake's prompt as the turn's prompt.

@@ -2180,7 +2180,13 @@ void Supervisor::writeNext() {
             out_.friendNotesAt = notesAt;
         }
     }
-    driver::Send send = sendOf(turn, prefix + openPrompt_ + notes);
+    // A wake's turn that carries friend notes goes as a plain send, since a wake's send takes no prompt. The driver
+    // gives a plain send what its wake held, before the prompt (docs/driver-protocol.md, "Waking the AI"), so the
+    // wake's own words, which name the same results, are left out and the notes go alone: each sub-agent's result
+    // reaches the AI once (models/RpcWake.tla GivenOnce, witness WWakeRepeated). The notes' blank lines go too.
+    const auto text = notes.find_first_not_of('\n');
+    const bool notesOnly = wake && prefix.empty() && text != std::string::npos && !state_.goalTurn;
+    driver::Send send = notesOnly ? sendOf(turn, notes.substr(text)) : sendOf(turn, prefix + openPrompt_ + notes);
     send.wake = wake && prefix.empty() && notes.empty() && !state_.goalTurn;
     send.goalCommand = state_.goalTurn;
     command(Command::Kind::Write, {}, encode(send).line);
