@@ -937,9 +937,21 @@ void test_friend_status() {
     CHECK(who.ends_with("\ncy\toffline\tnever started\tnot online since this server started 2026-11-30T00:53:20Z"));
     // The short form leaves the detail out.
     CHECK(who.find("\tgoal\t") == std::string::npos);
+    // A sub-agent running shell commands: its background programs have no label, and come as one line with their
+    // count, never a line each (13 lines of "ada child unlabelled", 2026-12-07); children with one label come as one
+    // line with how many run. The pips stay the count the window draws, and `who ada` still counts every child.
+    hub.setChildren(ada, 15, {"Review the parser fix", "", "Run the tests", "Run the tests"});
+    who = hub.busStatus(bo, "who");
+    CHECK(has(who, "\nada\tworking\tpips 3\tfor 5s\nada\tchild\tReview the parser fix\n"
+                   "ada\tchild\tRun the tests (2 running)\n"
+                   "ada\tchild\t12 unlabelled: background programs, or sub-agents their harness gave no label\nbo\t"));
+    CHECK(has(hub.busStatus(bo, "who ada"), "\t15 children running now\n"));
     // An older driver sends its count alone: every child unlabelled. The last child gone, no child line.
     hub.setChildren(ada, 1, {});
     CHECK(has(hub.busStatus(bo, "who"), "\nada\tchild\tunlabelled\nbo\t"));
+    hub.setChildren(ada, 3, {});
+    CHECK(has(hub.busStatus(bo, "who"), "\nada\tchild\t3 unlabelled: background programs, or sub-agents their "
+                                        "harness gave no label\nbo\t"));
     hub.setChildren(ada, 0, {});
     CHECK(hub.busStatus(bo, "who").find("\tchild\t") == std::string::npos);
     // In full: goal, model and effort, account and credits, the tool and how long it runs, messages waiting, restarts

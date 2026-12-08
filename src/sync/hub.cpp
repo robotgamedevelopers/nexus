@@ -964,7 +964,27 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                      std::to_string(f.children.size()) + " children running now");
                 for (const auto& sent : sentLines(source->info.aiName, f.name, 5)) line(f.name + "\tfrom you\t" + sent);
             }
-            for (const auto& child : f.children) line(f.name + "\tchild\t" + (child.empty() ? "unlabelled" : child));
+            // One line per label, with how many run under it when more than one does; the children with none (a
+            // sub-agent's background programs, which no harness labels, or a sub-agent from a harness that gave none)
+            // one line with their count, never a line each (2026-12-07: 13 lines of "unlabelled"). The pips above stay
+            // the count the window draws.
+            std::vector<std::pair<std::string, std::size_t>> labels;
+            std::size_t unlabelled = 0;
+            for (const auto& child : f.children) {
+                if (child.empty()) {
+                    ++unlabelled;
+                    continue;
+                }
+                const auto same = std::find_if(labels.begin(), labels.end(), [&](const auto& l) { return l.first == child; });
+                if (same == labels.end()) labels.emplace_back(child, 1);
+                else ++same->second;
+            }
+            for (const auto& [label, n] : labels)
+                line(f.name + "\tchild\t" + label + (n > 1 ? " (" + std::to_string(n) + " running)" : ""));
+            if (unlabelled == 1) line(f.name + "\tchild\tunlabelled");
+            if (unlabelled > 1)
+                line(f.name + "\tchild\t" + std::to_string(unlabelled) +
+                     " unlabelled: background programs, or sub-agents their harness gave no label");
         }
         // The AIs outside Nexus a send reaches: the sending AI's bus roster, less this Nexus's own AIs.
         if (roster != busSenders_.end() && !liveOnly && !offlineOnly)
