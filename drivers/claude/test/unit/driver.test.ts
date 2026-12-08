@@ -573,6 +573,44 @@ void test('a --resume id Claude does not know: a notice, a new session, and the 
     assert.equal(host.exitCode, undefined);
 });
 
+void test('a --resume id Claude does not know, found after the first send began on a query with mcpServerStatus: the turn goes on', async () => {
+    // The SDK's real query has mcpServerStatus, and its accountInfo can answer after the server's first send arrived:
+    // the start waited on the check with the old harness in hand, and its prompt goes into the new one all the same.
+    const host = new TestHost();
+    let lose: (() => void) | undefined;
+    host.prepare = (h) => {
+        Object.assign(h, {mcpServerStatus: () => Promise.resolve([{name: 'nexus', status: 'connected'}])});
+        if (h.start.resume !== undefined) {
+            const lost = new Error('Claude Code returned an error result: No conversation found with session ID: gone-1');
+            h.accountInfo = () => new Promise((_, reject) => { lose = () => { reject(lost); }; });
+        }
+    };
+    const driver = new Driver(host, { account: 'main', cwd: '/work', resume: 'gone-1', settingSources: [] });
+    driver.start();
+    driver.feed(line({ kind: 'send', turn: 5, prompt: 'go on' }));
+    await settle();
+    assert.equal(host.harnesses.length, 1);
+    assert.deepEqual(host.take(), [{ kind: 'hello', protocol: 1, harness: 'claude', features: ['limit', 'native-bus', 'steer', 'settled', 'check'] }]);
+    assert.ok(lose !== undefined);
+    lose();
+    await settle();
+    assert.equal(host.harnesses.length, 2);
+    assert.equal(host.harness.start.resume, undefined);
+    const out = host.take();
+    const e = errorOf(out);
+    assert.equal(e.code, 'session-not-found');
+    assert.equal(e.turn, 5);
+    assert.deepEqual(out.slice(out.indexOf(e) + 1), [
+        { kind: 'credential', billing: 'subscription', plan: 'Claude Ultra' },
+        { kind: 'session', id: 'session-1' },
+    ]);
+    assert.deepEqual(host.harness.prompts, ['go on']);
+    host.harness.emit(...streamedText('session-1', 'm1', ['fresh']), result('session-1'));
+    await settle();
+    assert.deepEqual(host.take().map((m) => m.kind), ['text', 'text-end', 'done']);
+    assert.equal(host.exitCode, undefined);
+});
+
 void test('model and effort apply from the next send, before its prompt; never inside an open turn', async () => {
     const { host, driver } = await started();
     driver.feed(line({ kind: 'settings', model: 'claude-sonnet-5-5', effort: 'high' }));
