@@ -8,7 +8,8 @@
 (* crash) as RpcWakeTraceData.tla beside this module. Each record names    *)
 (* the step, with its agent, and the driver's state, running agents, held  *)
 (* results, count, busy line, unread lines, and the server's unread      *)
-(* lines with the results each send's prompt names, after it. TraceMatches requires the *)
+(* lines with the results each send's prompt names, after it; a server   *)
+(* read says whether friend notes were ready. TraceMatches requires the  *)
 (* spec's to equal the code's; a step the spec cannot take is a deadlock.  *)
 (* The model's invariants are checked on the trace.                        *)
 (***************************************************************************)
@@ -36,7 +37,7 @@ Step(r) ==
       [] r.op = "type"        -> W!Type
       [] r.op = "write"       -> W!Write
       [] r.op = "stop"        -> W!Stop
-      [] r.op = "sread"       -> W!SReadWith("idle")
+      [] r.op = "sread"       -> W!SReadNotes("idle", "fixed", r.notes)
       [] r.op = "restart"     -> W!Restart
       [] OTHER                -> FALSE
 

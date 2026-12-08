@@ -229,8 +229,8 @@ class Walk:
     def busy(self):
         return self.turn.busy if self.up and self.turn is not None else False
 
-    def record(self, op, a="", d=None):
-        self.records.append({"op": op, "a": a, "d": d or self.d(), "run": sorted(self.run()),
+    def record(self, op, a="", d=None, notes=False):
+        self.records.append({"op": op, "a": a, "notes": notes, "d": d or self.d(), "run": sorted(self.run()),
                              "pend": sorted(self.pend()), "children": self.children(), "busy": self.busy(),
                              "dq": list(self.lines), "sq": list(self.sq)})
 
@@ -360,6 +360,7 @@ class Walk:
 
     async def step(self, op, a):
         before = len(self.lines)
+        notes = False
         if op == "spawn":
             self.spawned.add(a)
             self.app.spawn(a)
@@ -413,7 +414,8 @@ class Walk:
                 self.s_open = False
             elif self.up and not self.s_open and not self.waiting:
                 self.s_open = True
-                if self.notes_rng.random() < 0.5:
+                notes = self.notes_rng.random() < 0.5
+                if notes:
                     # Friend notes ready: a plain send whose prompt is the notes alone (the driver gives the results
                     # it holds), or, from the faulty server, the wake's own words naming them before the notes.
                     self.sq.append(("send", False, self.pend() if self.faulty == "repeat-notes" else set()))
@@ -432,7 +434,7 @@ class Walk:
             self.lines = wake_lines
             self.record("wake")
         else:
-            self.record(op, a)
+            self.record(op, a, notes=notes)
 
     async def main(self):
         asyncio.get_running_loop().time = Clock()
@@ -469,7 +471,7 @@ def write(records, out):
         dq = ", ".join(f'[k |-> "{k}", n |-> {n}]' for k, n in r["dq"])
         sq = ", ".join(f'[k |-> "send", w |-> {tla(w)}, r |-> {tla(set(m))}]' if k == "send"
                        else '[k |-> "stop", w |-> FALSE]' for k, w, m in r["sq"])
-        rows.append(f'[op |-> {tla(r["op"])}, a |-> {tla(r["a"])}, d |-> {tla(r["d"])}, '
+        rows.append(f'[op |-> {tla(r["op"])}, a |-> {tla(r["a"])}, notes |-> {tla(r["notes"])}, d |-> {tla(r["d"])}, '
                     f'run |-> {tla(set(r["run"]))}, pend |-> {tla(set(r["pend"]))}, children |-> {r["children"]}, '
                     f'busy |-> {tla(r["busy"])}, '
                     f'dq |-> <<{dq}>>, sq |-> <<{sq}>>]')

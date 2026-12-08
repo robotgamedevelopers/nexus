@@ -233,7 +233,7 @@ Words(words) == IF words = "repeat" THEN pend ELSE {}
 
 \* The server reads the driver's next line; a wake it takes opens the next turn at once, a wake's send, or, with friend
 \* notes ready (notes), a plain one.
-SReadAll(mode, words) ==
+SReadNotes(mode, words, notes) ==
     /\ dq # <<>>
     /\ dq' = Tail(dq)
     /\ LET m == Head(dq) IN
@@ -242,11 +242,12 @@ SReadAll(mode, words) ==
          [] m.k = "done"  -> sOpen' = FALSE /\ UNCHANGED <<sCount, sq, sBusy>>
          [] OTHER         -> IF Takes(mode)
                              THEN /\ sOpen' = TRUE /\ UNCHANGED <<sCount, sBusy>>
-                                  /\ \E notes \in BOOLEAN :
-                                        sq' = Append(sq, IF notes THEN SendLine(FALSE, Words(words))
-                                                                  ELSE SendLine(TRUE, {}))
+                                  /\ sq' = Append(sq, IF notes THEN SendLine(FALSE, Words(words))
+                                                            ELSE SendLine(TRUE, {}))
                              ELSE UNCHANGED <<sOpen, sCount, sq, sBusy>>
     /\ UNCHANGED <<d, up, run, pend, gave, cut, lost, spawned, children, busy, prompts, waiting, stops>>
+
+SReadAll(mode, words) == \E notes \in BOOLEAN : SReadNotes(mode, words, notes)
 
 SReadWith(mode) == SReadAll(mode, "fixed")
 
