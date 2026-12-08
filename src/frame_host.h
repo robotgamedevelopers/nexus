@@ -14,6 +14,7 @@
 #pragma once
 
 #include "signin_forward.h"
+#include <atomic>
 #include <future>
 
 #include <cstdint>
@@ -269,6 +270,16 @@ inline constexpr size_t kAttachmentReaders = 4;
 // A load of an attachment's bytes, run off the frame thread (FrameHost::loadAttachment): the bytes, or empty with
 // `error` set to what went wrong and what to do.
 using AttachmentLoad = std::function<std::string(std::string* error)>;
+
+// The window's app, for a thread that may outlive the window to wake it (uploadWake): shared, and null once the window
+// has closed. A wake holds it by value, never the App that owns it, so a job that ends after the App is gone (an
+// attachment read at quit: startRead's thread is detached) wakes nothing.
+using AppHandle = std::shared_ptr<std::atomic<PrApp*>>;
+inline std::function<void()> appWake(AppHandle app) {
+    return [app = std::move(app)] {
+        if (PrApp* window = app->load()) prAppWake(window);
+    };
+}
 
 struct FrameHost {
     void finishUpload(); // also runs on wake when the overlay is hidden
