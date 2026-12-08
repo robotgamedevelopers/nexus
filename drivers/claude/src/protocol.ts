@@ -525,6 +525,26 @@ export function cut(s: string, max: number): string {
     return s.slice(0, end) + '…';
 }
 
+/**
+ * `s` cut to at most `max` UTF-16 units, as `cut`, but ended at the last sentence end inside the limit (., ! or ?
+ * before a space or the end), else at the last word boundary, else as `cut` does: never mid-sentence when a sentence
+ * ends in time (rough edge 5, 2026-12-08). With an ellipsis when cut.
+ */
+export function cutAtSentence(s: string, max: number): string {
+    if (s.length <= max) {
+        return s;
+    }
+    const room = max - 2;   // for ' …'
+    for (let i = room - 1; i >= 0; i--) {
+        if ('.!?'.includes(s[i] ?? '') && (i + 1 === s.length || /\s/u.test(s[i + 1] ?? ''))) {
+            return `${s.slice(0, i + 1)} …`;
+        }
+    }
+    const space = Math.max(s.lastIndexOf(' ', room), s.lastIndexOf('\n', room));
+    const word = space > 0 ? s.slice(0, space).trimEnd() : '';
+    return word ? `${word} …` : cut(s, max);
+}
+
 /** The longest reason an ask-secret may carry, in UTF-8 bytes (docs/secrets.md). */
 export const kMaxSecretWhyBytes = 200;
 

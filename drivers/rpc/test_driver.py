@@ -2089,6 +2089,31 @@ class ChildLabels(unittest.TestCase):
         self.assertEqual(out[-1]["labels"][1023], "w1023")
 
 
+class WakeSummaries(unittest.TestCase):
+    """A finished sub-agent's result as a wake gives it (rough edge 5): within the same 400 characters, cut at the last
+    sentence's end, else the last word, never mid-sentence. Plant: cut at the limit, and the line ends mid-word."""
+
+    def test_a_long_result_ends_at_a_sentence(self):
+        result = "worker: " + "The build passed on every bench. " * 11 + "Then the docs were checked and updated too"
+        line = backends.woke([result]).split("\n- ", 1)[1]
+        self.assertTrue(line.endswith("bench. …"), line)
+        self.assertLessEqual(len(line), 400)
+        self.assertTrue(result.startswith(line[:-len(" …")]))
+
+    def test_with_no_sentence_end_it_ends_at_a_word(self):
+        result = "worker: " + "word " * 100
+        line = backends.woke([result]).split("\n- ", 1)[1]
+        self.assertTrue(line.endswith("word …"), line)
+        self.assertLessEqual(len(line), 400)
+
+    def test_a_short_result_is_whole_and_one_with_no_space_is_cut_at_the_limit(self):
+        self.assertEqual(backends.woke(["worker: done. More"]), "1 sub-agent finished:\n- worker: done. More")
+        self.assertEqual(backends.sentence_cut("x" * 500, 400), "x" * 400)
+        self.assertEqual(backends.sentence_cut("Done. " + "y" * 500, 400), "Done.")
+        self.assertEqual(backends.sentence_cut("Is it? Yes! " + "z" * 500, 400), "Is it? Yes!")
+        self.assertEqual(backends.sentence_cut("v1.2 is out " + "q" * 500, 400), "v1.2 is out")
+
+
 class ChildModels(unittest.TestCase):
     """/agents: Turn.child_agents carries each child's model and effort beside its label, as each harness reports or
     resolves them at the child's start (docs/driver-protocol.md, child-agents models and efforts)."""

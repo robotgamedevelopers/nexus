@@ -1468,7 +1468,8 @@ async def codex_prompt(rpc, turn):
     results, turn.results = turn.results, {}
     if results:
         given = "\n\n".join(f"Sub-agent {path} finished. Its result:\n{text_}" for path, text_ in results.items())
-        prompt = ("[nexus: your sub-agents finished while no turn was open. Their results follow.]\n\n" + given[:65536]
+        prompt = ("[nexus: your sub-agents finished while no turn was open. Their results follow.]\n\n"
+                  + sentence_cut(given, 65536)
                   + ("" if turn.wake else "\n\n---\n\n" + prompt))
     opts = {"threadId": sid, "input": [text(prompt)] + [
         {"type": "image", "url": f"data:{kind};base64,{base64.b64encode(data).decode('ascii')}"} for _, kind, data in images]}
@@ -2523,9 +2524,23 @@ async def grok_idle(rpc, turn):
             return woke(list(done.values()))
 
 
+def sentence_cut(text, limit):
+    """`text` whole when it fits in `limit` characters; else its start within the limit, ended at the last sentence end
+    there (., ! or ? before a space or the end), else at the last word boundary, else at the limit: never mid-sentence
+    when a sentence ends in time (rough edge 5, 2026-12-08)."""
+    if len(text) <= limit:
+        return text
+    for i in range(limit - 1, -1, -1):
+        if text[i] in ".!?" and (i + 1 == len(text) or text[i + 1].isspace()):
+            return text[:i + 1]
+    space = max(text.rfind(" ", 0, limit + 1), text.rfind("\n", 0, limit + 1))
+    return text[:space].rstrip() if space > 0 and text[:space].strip() else text[:limit]
+
+
 def woke(results):
-    """The prompt of a wake as the session shows it: each finished sub-agent and the start of its result."""
-    lines = [r if len(r) <= 400 else r[:400] + "…" for r in results[:16]]
+    """The prompt of a wake as the session shows it: each finished sub-agent and the start of its result, cut at a
+    sentence's end, the whole line within 400 characters (sentence_cut)."""
+    lines = [r if len(r) <= 400 else sentence_cut(r, 398) + " …" for r in results[:16]]
     head = (f"{len(results)} sub-agent{'s' if len(results) != 1 else ''} finished" if results
             else "Sub-agents finished")
     return head + (":\n" + "\n".join(f"- {line}" for line in lines) if lines else ".")
