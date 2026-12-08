@@ -2116,7 +2116,10 @@ void Supervisor::writeNext() {
     if (state_.continuationPrompt.empty() && mailHeld() && sync::busPrompt(state_.waiting.front())) {
         const auto next = std::find_if(state_.waiting.begin(), state_.waiting.end(),
                                        [](const std::string& p) { return !sync::busPrompt(p); });
+        const auto moved = std::uint64_t(next - state_.waiting.begin());
         std::rotate(state_.waiting.begin(), next, next + 1);
+        // Only bus prompts were ahead of it, and none is a goal: its goal mark, if any, is the first and moves with it.
+        if (!state_.waitingGoals.empty() && state_.waitingGoals.front() == moved) state_.waitingGoals.front() = 0;
     }
     const std::uint64_t turn = state_.nextTurn;
     bool wake = false;
