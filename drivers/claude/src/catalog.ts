@@ -3,8 +3,16 @@
 // known: Claude shows a model set after its start in the conversation as the person's /model, so a driver started again
 // (a handover, a resume) would look like the person switching models (docs/roadmap.sexp, t-takeover-no-interrupt).
 
-/** What a model name in the catalog may be (main.ts writes only such names). */
-export const kModelName = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
+/** What an effort level, or the id a model resolves to, in the catalog may be: a plain identifier. */
+export const kIdentifier = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
+
+/**
+ * What a model name in the catalog may be (main.ts writes only such names): a plain identifier that may end in one
+ * bracketed suffix of 1 to 16 letters and digits, at most 128 characters in all. Claude Code names its 1M-context
+ * variants so: supportedModels() gives Fable as "claude-fable-5-2[1m]", the value --model and setModel take. No space,
+ * quote or shell metacharacter, and no bracket anywhere else (src/window_app.cpp modelValue is the same grammar).
+ */
+export const kModelName = /^(?=.{1,128}$)[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[[A-Za-z0-9]{1,16}\])?$/u;
 
 /** Whether `model` (the start's --model) leaves the session on Claude's default. */
 export function onDefault(model: string | undefined): boolean {

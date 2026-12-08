@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { firstCatalogModel, modelAfterStart, onDefault, startModel } from '../../src/catalog.js';
+import { firstCatalogModel, kIdentifier, kModelName, modelAfterStart, onDefault, startModel } from '../../src/catalog.js';
 
 const catalog = JSON.stringify({ order: ['sonnet', 'opus'], models: { sonnet: [], opus: [] }, resolved: {} });
 
@@ -40,4 +40,20 @@ void test('a session on the default starts on the catalog it knows, and sets not
     assert.equal(startModel(undefined, undefined), undefined);
     assert.equal(modelAfterStart(undefined, undefined, ['sonnet']), 'sonnet');
     assert.equal(modelAfterStart(undefined, undefined, []), undefined);
+});
+
+// A model name may end in one bracketed suffix of letters and digits: Claude Code names its 1M-context variants so
+// ("claude-fable-5-2[1m]", the row supportedModels() gives for Fable). Anything else stays refused: no spaces, quotes,
+// shell metacharacters, a bracket anywhere but one closing group, or an empty or nested group.
+void test('a model name takes one closing bracketed suffix, and nothing looser', () => {
+    for (const name of ['claude-fable-5-2[1m]', 'opus[1m]', 'claude-opus-5-5', 'a/b:c.d_e-f']) assert.equal(kModelName.test(name), true, name);
+    for (const name of ['claude-fable-5-2[]', 'claude-fable-5-2[1m', 'claude-fable[1m]-5', '[1m]', 'a[1m][2m]', 'a[1 m]',
+        'a[$(x)]', 'a;b', 'a b', 'a"b', "a'b", 'a`b', 'a[1m]\n', 'a$b', 'a|b', 'a&b', 'a>b', 'a[[1m]]', 'a[' + 'x'.repeat(17) + ']',
+        'x'.repeat(125) + '[1m]', '-opus'])
+        assert.equal(kModelName.test(name), false, JSON.stringify(name));
+    assert.equal(kModelName.test('x'.repeat(124) + '[1m]'), true);
+    assert.equal(firstCatalogModel('{"order":["claude-fable-5-2[1m]"]}'), 'claude-fable-5-2[1m]');
+    // An effort is a plain identifier: no suffix.
+    assert.equal(kIdentifier.test('high'), true);
+    assert.equal(kIdentifier.test('high[1m]'), false);
 });

@@ -72,3 +72,42 @@ void test('another Claude process can finish discovery after the lock holder die
     assert.equal(await result, 'recovered');
     assert.deepEqual(await readdir(dir), []);
 });
+
+// The rows supportedModels() gives on a Claude subscription with Fable (Agent SDK 0.3.322, 2026-12-07): Fable's row is
+// its 1M-context variant, "claude-fable-5-2[1m]". It was dropped from the catalog for its brackets, so neither the
+// model picker nor `/model fable` could reach Fable. Every row but "default" is kept, in the SDK's order, under the
+// value Claude takes for --model and setModel, with what it resolves to.
+void test('Claude discovery keeps Fable, whose value carries the [1m] suffix', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-discovery-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+    const rows = [
+        { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5', supportedEffortLevels: [...efforts] },
+        { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: 'Opus 5.5', supportedEffortLevels: [...efforts] },
+        { value: 'claude-fable-5-2[1m]', resolvedModel: 'claude-fable-5-2', displayName: 'Fable', description: 'Fable 5.2 with 1M context', supportedEffortLevels: [...efforts] },
+        { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5', supportedEffortLevels: [...efforts] },
+        { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', description: 'Haiku 5.5', supportedEffortLevels: [...efforts] },
+    ];
+    assert.equal(await sessionModel(root, 'one', refreshGeneration(root), () => Promise.resolve(rows), () => 1), 'opus');
+    const written = JSON.parse(readAccountCatalog(catalogAccount(root, 'one')) ?? '{}') as
+        { order: string[]; models: Record<string, string[]>; resolved: Record<string, string> };
+    assert.deepEqual(written.order, ['opus', 'claude-fable-5-2[1m]', 'sonnet', 'haiku']);
+    assert.deepEqual(written.models['claude-fable-5-2[1m]'], [...efforts]);
+    assert.equal(written.resolved['claude-fable-5-2[1m]'], 'claude-fable-5-2');
+    // The server-wide copy the window's picker reads carries it too.
+    const shared = JSON.parse(await readFile(join(root, 'claude.json'), 'utf8')) as { order: string[] };
+    assert.ok(shared.order.includes('claude-fable-5-2[1m]'));
+});
+
+void test('Claude discovery refuses a model value that could break out of its name', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-discovery-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const rows = [{ value: 'opus' }, { value: 'evil[1m]; rm -rf ~' }, { value: 'x[$(id)]' }, { value: 'a b' },
+        { value: 'ok', resolvedModel: 'bad target' }, { value: 'opus2', supportedEffortLevels: ['high', 'high[1m]'] }];
+    await sessionModel(root, 'one', refreshGeneration(root), () => Promise.resolve(rows), () => 1);
+    const written = JSON.parse(readAccountCatalog(catalogAccount(root, 'one')) ?? '{}') as
+        { order: string[]; models: Record<string, string[]>; resolved: Record<string, string> };
+    assert.deepEqual(written.order, ['opus', 'ok', 'opus2']);
+    assert.deepEqual(written.resolved, {});
+    assert.deepEqual(written.models['opus2'], ['high']);
+});

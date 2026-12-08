@@ -6,7 +6,7 @@ import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { lockCatalog } from './catalog-lock.js';
 import { isAccountName } from './account.js';
-import { firstCatalogModel, kModelName } from './catalog.js';
+import { firstCatalogModel, kIdentifier, kModelName } from './catalog.js';
 
 interface ModelRow { value: string; supportedEffortLevels?: readonly string[]; resolvedModel?: string }
 interface CacheStamp { checked?: unknown; generation?: unknown }
@@ -66,10 +66,10 @@ export async function sessionModel(directory: string, account: string, captured:
         if (!refresh) return first;
         const rows = await discover();
         const models = Object.fromEntries(rows.filter(row => row.value !== 'default' && kModelName.test(row.value))
-            .map(row => [row.value, row.supportedEffortLevels?.filter(effort => kModelName.test(effort)) ?? []]));
+            .map(row => [row.value, row.supportedEffortLevels?.filter(effort => kIdentifier.test(effort)) ?? []]));
         const order = Object.keys(models);
         if (!order.length || refreshGeneration(directory) !== captured) return first;
-        const resolved = Object.fromEntries(rows.flatMap(row => row.resolvedModel && kModelName.test(row.resolvedModel)
+        const resolved = Object.fromEntries(rows.flatMap(row => row.resolvedModel && kIdentifier.test(row.resolvedModel)
             && Object.hasOwn(models, row.value) ? [[row.value, row.resolvedModel]] : []));
         const catalog = { order, models, resolved };
         const data = JSON.stringify({ ...catalog, checked: now(), generation: captured });
