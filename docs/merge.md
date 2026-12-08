@@ -12,29 +12,45 @@ sessions.
    session opens in the tab with a light blue **Merging** bubble, drawn like the compaction bubble
    (`transcript_style.compaction.merging`). The bubble stays in the transcript for good, and the conversation goes on
    below it, in that same tab.
-2. A session whose AI is working is **waited for**, never stopped: nexus archives it once its live turn (and its child
-   agents) end. A session that is down, out of credits or held at a model limit is merged from its transcript as it
+2. A session whose AI is working is **waited for**, never stopped: nexus archives it once its live work ends (its turn,
+   its child agents, its background work while no turn runs, prompts queued in it, messages held for it). The new
+   session says which sessions it waits for and why, whenever that changes; a long wait is never a failure, and there
+   is no timer. A session that is down, out of credits or held at a model limit is merged from its transcript as it
    stands. Background programs a merged session's driver started are **not killed** when it is archived: each goes on
-   the AI's ledger (`nexus_own list`) with its pid, its process group and how to stop it.
+   the AI's ledger (`nexus_own list`) at once, with its pid, its process group and how to stop it, and the driver's end,
+   or the server's stop, spares it.
+   Until the merged session's opening has gone out, a prompt the person sends it waits (shown where it was sent) and
+   goes after the opening, in order; another AI's message or a wake for the AI waits too. The summary pass's session
+   takes no prompt.
 3. Nexus does the compaction itself, the same on every harness: it takes every session's transcript, orders all their
    entries by the time each was stored, and interleaves them into **one** transcript, each line attributed by session
    as `<name>.<session id>`, for example `[rowan.112 20:41Z] person: ...`. It then runs **one** summary pass over that
    whole transcript, a turn on the AI's own harness and account in a session of its own (named "merge summary",
-   archived once it answered). Never one summary per session. The summary is organised by piece of work, not by
+   archived once it answered). Never one summary per session. Every break a model could read as a new line is
+   indented inside an entry's line, so nothing a session holds can pass for another line. The summary is organised by piece of work, not by
    session: what each is, where it stands, what is open, and where sessions duplicated or disagreed (the most recent
    word wins; check the record when it matters). When the transcript is too big for the pass (`merge.input_bytes`),
-   it is cut from the **oldest** end of that one stream, old tool output first.
+   it is cut from the **oldest** end of that one stream, old tool output first, to the byte; and the whole prompt is
+   kept to what one driver line takes once escaped. A session loaded back while the merge ran is left out, and the
+   opening says so.
 4. The new session runs on the AI's own harness at the **highest** model and the highest effort found among the merged
    sessions, each chosen on its own. Which is highest is data, per harness: `merge.ranking` in the policy config
-   (`policy/rules/config.json`), model patterns and effort levels each lowest first. A harness with no ranking, or a
-   model or effort the ranking does not name, refuses the merge with a message that says what to add.
+   (`policy/rules/config.json`): `models`, family patterns lowest first (no catch-all, so an unknown model refuses);
+   within a family the higher version wins (claude-opus-5-5 above claude-opus-4-1), then a `variants` entry (`[1m]`);
+   `efforts`, lowest first; and, when the harness's catalog does not say, `default_model` and `default_effort`, what a
+   session with none of its own runs. A default is resolved before ranking; one that cannot be, while another session
+   names its own, refuses, as does a harness with no ranking, a model or effort it does not name, or two models it puts
+   level. Each refusal says what to add. A merge where every session ran the harness's default keeps the AI's own
+   default: an empty model is never written.
 5. The new session opens with the summary, framed exactly: "You are <name>.<new session id>. You have now merged into
    one session, from <name>.<id>, <name>.<id>, ...", then the summary. The opening goes to the AI only, as Command-N's
    opening does; no transcript entry shows it.
 6. The session is named "merged" to begin with. The AI may name it otherwise with `nexus_bus_status` action `name`
    (text: the words); nexus keeps a merged session's names lowercase, its harness's own included.
-7. If the merge fails (the pass could not run, answered nothing, ran out of credits; a step was refused; the new
-   session was closed), the new session says so and every session the merge archived is loaded back.
+7. If the merge fails (the pass could not run, answered nothing, ran out of credits; the opening could not go out; a
+   step was refused; the new session was closed), the new session says so and every session the merge archived, or the
+   person archived meanwhile, is loaded back. When the limit on open sessions would refuse one, the new session is
+   archived first and the failure is said in a session that came back.
 
 ## /close all
 
@@ -56,9 +72,16 @@ says so and the archived sessions are loaded back.
   prompt and of the opening, and the state machine `Run` (waiting, compacting, done, failed).
 - Every entry the store keeps carries the time it was stored (`Entry.at_ms`, docs/formats.md "An entry's time"); an
   entry from before that time existed takes the time of the entry above it in its own session.
-- A server that restarts mid-merge takes it up again from the bubble, which names the sessions: those archived stay
-  archived, and a pass that was running is started again, once.
+- Each merge is kept in the store, a record "nexus:merge:<ai>:<new id>:<m|c>:<sources>" whose counter is its phase
+  (with "nexus:merge-failed:..." for a failure, "nexus:merge-pass:..." for each pass's session and
+  "nexus:merge-held:..." for each prompt held). A server that starts again takes up every merge not ended: those
+  archived stay archived, a pass's session left open is archived, and the pass starts again, once. An ended merge,
+  /close all's included, is never taken up again.
 - `models/Merge.tla` is the specification: nothing busy is archived (`NothingKilled`), the pass reads every session
-  (`CompactAfterAll`), one pass (`OnePass`), none for /close all (`NoPassForCloseAll`), and a failure gives every session
-  back (`FailedRestored`); each has a reversed witness (`models/witnesses/WMerge*.cfg`), and `tests/sync/merge_walk.cpp`
-  writes traces of `Run` that TLC checks against it (`models/MergeTrace.tla`). Unit tests: `tests/sync/merge_test.cpp`.
+  (`CompactAfterAll`), one pass (`OnePass`), none for /close all (`NoPassForCloseAll`), the opening goes out exactly
+  when a merge is done (`OpenedOnlyDone`), no turn before it (`NoTurnBeforeOpening`), and a failure gives every session
+  back (`FailedRestored`); each has a reversed witness (`models/witnesses/WMerge*.cfg`). `tests/sync/merge_walk.cpp`
+  drives the real hub over a store in memory (several merges, sessions archived by the person, prompts to the new
+  session, restarts as a new hub over the same store) and writes traces TLC checks against it
+  (`models/MergeTrace.tla`). Unit tests: `tests/sync/merge_test.cpp`; the entry's time: `store_unit_entry_time`
+  (with a fixture of the bytes, `tests/store/fixtures/entry_time_store.h`) and `durable_unit_entry_time`.
