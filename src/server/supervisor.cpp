@@ -977,6 +977,9 @@ Output Supervisor::stop(Millis now) {
         // (sequence rule 7).
         command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
         effect(Effect::What::Stopped, "Stopped.");
+        // A wake kept through a credits hold named results the stop ends with the host that held them: it goes no
+        // more, or it would open a turn whose driver holds nothing, and with notes ready it would say nothing of them.
+        heldWake_.reset();
         if (std::exchange(limitWake_, false)) out_.durable = true;
         limitInterrupted_ = false;
     } else if (state_.openTurn == 0 && (limitWake_ || limitInterrupted_)) {
@@ -2181,7 +2184,14 @@ void Supervisor::writeNext() {
             out_.friendNotesAt = notesAt;
         }
     }
-    driver::Send send = sendOf(turn, prefix + openPrompt_ + notes);
+    // A wake's turn that carries friend notes goes as a plain send, since a wake's send takes no prompt. The driver
+    // gives a plain send what its wake held, before the prompt (docs/driver-protocol.md, "Waking the AI"), so the
+    // wake's own words, which name the same results, are left out and the notes go alone: each sub-agent's result
+    // reaches the AI once (models/RpcWake.tla GivenOnce, witness WWakeRepeated). The notes' blank lines go too.
+    const auto notesStart = notes.find_first_not_of('\n');
+    const bool notesOnly = wake && prefix.empty() && notesStart != std::string::npos && !state_.goalTurn;
+    driver::Send send =
+        notesOnly ? sendOf(turn, notes.substr(notesStart)) : sendOf(turn, prefix + openPrompt_ + notes);
     send.wake = wake && prefix.empty() && notes.empty() && !state_.goalTurn;
     send.goalCommand = state_.goalTurn;
     command(Command::Kind::Write, {}, encode(send).line);

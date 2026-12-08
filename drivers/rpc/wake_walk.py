@@ -3,7 +3,8 @@ codex, codex_prompt, codex_idle, codex_gather, CodexAgents) with a seeded random
 module (RpcWakeTraceData.tla) for models/RpcWakeTrace.tla, under which TLC checks that the trace is a behaviour of
 models/RpcWake.tla.
 
-    python3 wake_walk.py <seed> <steps> <out.tla> [--faulty-running-only | --faulty-reap | --faulty-no-busy]
+    python3 wake_walk.py <seed> <steps> <out.tla> [--faulty-running-only | --faulty-reap | --faulty-no-busy |
+                                                   --faulty-repeat-notes]
 
 The walk plays Codex's app server in this process, as recorded (fixtures/codex-0.167.2-subagent-*.json): the AI's
 turns, sub-agents spawned in them (subAgentActivity started), each one's own thread completing with its result or its
@@ -22,7 +23,9 @@ only the walk moves (to pass Turn.idle's grace), and nothing leaves the process:
 
 --faulty-running-only walks the driver of #217, which gathered no result of an agent that ended inside a turn (so it
 kept the host only while one ran); --faulty-reap the driver before #214, which reaped the host at every turn's end;
---faulty-no-busy the driver before the busy line, which left a kept host unsaid (Turn.say_busy).
+--faulty-no-busy the driver before the busy line, which left a kept host unsaid (Turn.say_busy); --faulty-repeat-notes
+the server of 2026-12-05 to 12-08, whose wake's turn with friend notes ready was a plain send whose prompt named the
+wake's results again before the notes (Supervisor::writeNext without its notes-only send).
 TLC must reject each one's trace with TraceMatches violated: the binding can fail.
 """
 
@@ -172,6 +175,7 @@ class Provider:
 class Walk:
     def __init__(self, seed, steps, faulty, room):
         self.rng = random.Random(seed)
+        self.notes_rng = random.Random(seed + 1000)   # whether friend notes are ready (its own, so other draws hold)
         self.steps = steps
         self.faulty = faulty
         self.room = room
@@ -225,10 +229,10 @@ class Walk:
     def busy(self):
         return self.turn.busy if self.up and self.turn is not None else False
 
-    def record(self, op, a="", d=None):
-        self.records.append({"op": op, "a": a, "d": d or self.d(), "run": sorted(self.run()),
+    def record(self, op, a="", d=None, notes=False):
+        self.records.append({"op": op, "a": a, "notes": notes, "d": d or self.d(), "run": sorted(self.run()),
                              "pend": sorted(self.pend()), "children": self.children(), "busy": self.busy(),
-                             "dq": list(self.lines)})
+                             "dq": list(self.lines), "sq": list(self.sq)})
 
     # ---- The driver's process ----
 
@@ -356,6 +360,7 @@ class Walk:
 
     async def step(self, op, a):
         before = len(self.lines)
+        notes = False
         if op == "spawn":
             self.spawned.add(a)
             self.app.spawn(a)
@@ -374,7 +379,7 @@ class Walk:
         elif op == "host-closes":
             self.app.close()
         elif op == "dread":
-            kind, wake = self.sq.pop(0)
+            kind, wake, _ = self.sq.pop(0)
             if kind == "send":
                 self.last = self.next_turn
                 self.next_turn += 1
@@ -395,10 +400,10 @@ class Walk:
             self.waiting = 1
         elif op == "write":
             self.s_open, self.waiting = True, 0
-            self.sq.append(("send", False))
+            self.sq.append(("send", False, set()))
         elif op == "stop":
             self.stops += 1
-            self.sq.append(("stop", False))
+            self.sq.append(("stop", False, None))
         elif op == "sread":
             kind, n = self.lines.pop(0)
             if kind == "count":
@@ -409,7 +414,13 @@ class Walk:
                 self.s_open = False
             elif self.up and not self.s_open and not self.waiting:
                 self.s_open = True
-                self.sq.append(("send", True))
+                notes = self.notes_rng.random() < 0.5
+                if notes:
+                    # Friend notes ready: a plain send whose prompt is the notes alone (the driver gives the results
+                    # it holds), or, from the faulty server, the wake's own words naming them before the notes.
+                    self.sq.append(("send", False, self.pend() if self.faulty == "repeat-notes" else set()))
+                else:
+                    self.sq.append(("send", True, set()))
         await self.settle()
         if op == "crash":
             await asyncio.gather(self.serving, return_exceptions=True)
@@ -423,7 +434,7 @@ class Walk:
             self.lines = wake_lines
             self.record("wake")
         else:
-            self.record(op, a)
+            self.record(op, a, notes=notes)
 
     async def main(self):
         asyncio.get_running_loop().time = Clock()
@@ -458,10 +469,12 @@ def write(records, out):
     rows = []
     for r in records:
         dq = ", ".join(f'[k |-> "{k}", n |-> {n}]' for k, n in r["dq"])
-        rows.append(f'[op |-> {tla(r["op"])}, a |-> {tla(r["a"])}, d |-> {tla(r["d"])}, '
+        sq = ", ".join(f'[k |-> "send", w |-> {tla(w)}, r |-> {tla(set(m))}]' if k == "send"
+                       else '[k |-> "stop", w |-> FALSE]' for k, w, m in r["sq"])
+        rows.append(f'[op |-> {tla(r["op"])}, a |-> {tla(r["a"])}, notes |-> {tla(r["notes"])}, d |-> {tla(r["d"])}, '
                     f'run |-> {tla(set(r["run"]))}, pend |-> {tla(set(r["pend"]))}, children |-> {r["children"]}, '
                     f'busy |-> {tla(r["busy"])}, '
-                    f'dq |-> <<{dq}>>]')
+                    f'dq |-> <<{dq}>>, sq |-> <<{sq}>>]')
     Path(out).write_text(
         "-------------------------- MODULE RpcWakeTraceData --------------------------\n"
         "\\* Written by drivers/rpc/wake_walk.py: a trace of the real rpc driver's wake, for RpcWakeTrace.tla.\n"
@@ -475,7 +488,7 @@ def main():
     seed, steps, out = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
     faulty = None
     for arg in sys.argv[4:]:
-        if arg in ("--faulty-running-only", "--faulty-reap", "--faulty-no-busy"):
+        if arg in ("--faulty-running-only", "--faulty-reap", "--faulty-no-busy", "--faulty-repeat-notes"):
             faulty = arg.removeprefix("--faulty-")
         else:
             raise SystemExit(f"wake_walk.py: unknown argument {arg}")

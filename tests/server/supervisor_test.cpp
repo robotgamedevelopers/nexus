@@ -721,6 +721,29 @@ void testWake() {
     s.message(Done{2, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 9);
     o = s.prompt("next", kStart + 10);
     CHECK(sends(o, 3, "next"));     // the person's own prompt is no wake
+    {
+        // Friend notes ready when the wake's turn opens ride on it, so its send is a plain one, and the driver gives
+        // it the results its wake held before the prompt. The wake's own words name those results again: the prompt
+        // is the notes alone, or the AI is given each result twice (a Grok AI's, 2026-12-08: an idle notice with the
+        // child's id and hash, then "1 sub-agent finished" with the same; models/RpcWake.tla GivenOnce).
+        Config c = config();
+        c.maxEntryBytes = 32 * 1024;
+        c.readyFriendNotes = [](std::uint64_t* at) {
+            *at = 7;
+            return std::string(sync::kNotesHeading) + "\n- bo is idle.";
+        };
+        Output first;
+        Supervisor w(c, {}, kStart, &first);
+        w.prompt("hi", kStart);
+        w.message(Hello{1, "h"}, kStart + 1);
+        w.message(ChildAgents{1}, kStart + 2);
+        w.message(Done{1, Outcome::Ok, std::nullopt, std::nullopt}, kStart + 3);
+        w.message(ChildAgents{0}, kStart + 4);
+        o = w.message(Wake{"1 sub-agent finished:\n- 784a90c9: done"}, kStart + 5);
+        const std::string notes = std::string(sync::kNotesHeading).substr(2) + "\n- bo is idle.";
+        CHECK(written(o).size() == 1 && written(o)[0] == ServerMessage(Send{2, notes, false}));
+        CHECK(o.friendNotesAt == 7 && w.state().openTurn == 2);
+    }
 }
 
 // ---- busy: the harness's own work with no turn open (docs/driver-protocol.md; models/RpcWake.tla GreyMeansStopped) ----
@@ -3056,6 +3079,27 @@ void testOutOfCredits() {
         stopped.message(Wake{"agents finished"}, kStart + 4);
         CHECK(stopped.wakeHeld() && stopped.credits().out);
         CHECK(stopped.shownActivity() == sync::Activity::Idle);
+    }
+    // A wake kept through the hold, then the person's stop with no turn open: the stop ends the host and the results
+    // it held, so the wake goes no more (else, sent later with friend notes ready, its turn would carry the notes alone
+    // and say nothing of the results it named; models/RpcWake.tla GivenOnce).
+    {
+        std::uint64_t wall = 1796090000ull * 1000;
+        Config keptCfg = c;
+        keptCfg.wallMs = [&wall] { return wall; };
+        Output ko;
+        Supervisor kept(keptCfg, {}, kStart, &ko);
+        kept.prompt("go", kStart);
+        kept.message(Hello{1, "h"}, kStart);
+        kept.message(Busy{true}, kStart);
+        kept.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        kept.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        kept.rotationExhausted();
+        kept.message(Wake{"1 sub-agent finished:\n- a: done"}, kStart + 1);
+        CHECK(kept.wakeHeld() && kept.creditsHeld());
+        const Output stopOut = kept.stop(kStart + 2);
+        CHECK(written(stopOut) == std::vector<ServerMessage>{ServerMessage(Stop{1})});
+        CHECK(!kept.wakeHeld());
     }
     // Out again, then the server restarts: in memory only, it is gone.
     s.prompt("sixth", kStart);
