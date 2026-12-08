@@ -42,7 +42,8 @@
 //   record <path> [VAR ...]
 //                        append to <path> the arguments it was started with and the directory it works in, as
 //                        `cwd=<--cwd>`, `dir=<working directory>` and `resume=<id>` (empty when not given), then
-//                        `account=<name>`, `limit=<value>` and `memory=<--memory-dir>` (each only when given), and each named environment variable as `VAR=<value>` or
+//                        `account=<name>`, `limit=<value>`, `memory=<--memory-dir>` and `sandbox=none` (--no-sandbox)
+//                        (each only when given), and each named environment variable as `VAR=<value>` or
 //                        `VAR unset`
 //   record-env <path>    append to <path> its whole environment, one `NAME=value` a line, as it was started with it
 //   record-login <path>  append to <path> `login <account>=<token>`: the login the Claude driver would use for
@@ -153,6 +154,7 @@ struct Arguments {
     std::optional<std::string> resume;
     std::optional<std::string> account;
     std::optional<std::string> limit;
+    bool noSandbox = false;     // --no-sandbox, the admin's: recorded, and not used
     std::string script;
     // A verified Claude account's (the server passes all three, as to the Claude driver): its login is read through
     // the helper's `access`, as drivers/claude/src/verified.ts reads it.
@@ -834,6 +836,9 @@ private:
         if (arguments_.memoryDir) {
             out << "memory=" << *arguments_.memoryDir << "\n";
         }
+        if (arguments_.noSandbox) {
+            out << "sandbox=none\n";
+        }
         while (!names.empty()) {
             auto [name, rest] = split(names);
             const char* value = std::getenv(name.c_str());
@@ -869,8 +874,9 @@ Arguments readArguments(int argc, char** argv, bool mock, bool* check) {
     arguments.mock = mock;
     for (int i = 1; i < argc; ++i) {
         const std::string_view a = argv[i];
-        if (a == "--check" || (a == "--no-sandbox" && mock)) {
+        if (a == "--check" || a == "--no-sandbox") {
             *check = *check || a == "--check";
+            arguments.noSandbox = arguments.noSandbox || a == "--no-sandbox";
             continue;
         }
         if ((a == "--cwd" || a == "--resume" || (a == "--script" && !mock) || (a == "--ai" && mock) ||
