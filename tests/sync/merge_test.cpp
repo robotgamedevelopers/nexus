@@ -333,10 +333,16 @@ void hub_failed_merge_restores() {
     f.prompt(one, "hello");
     answer(f.hub, one, "hi");
     f.prompt(two, "/merge");
-    const SessionId made = f.store.ids().back();
+    CHECK(f.hub.mergeOf("ada") != nullptr);
+    if (!f.hub.mergeOf("ada")) return;
+    const SessionId made = f.hub.mergeOf("ada")->made;
     CHECK(f.store.archived(one) && f.store.archived(two));
     const auto* m = f.hub.mergeOf("ada");
     CHECK(m && m->run.phase() == merge::Phase::Compacting);
+    if (!m) {
+        std::fprintf(stderr, "no merge: %s\n", f.store.find(made) ? f.store.find(made)->transcript.back()->text.c_str() : "(no merged session)");
+        return;
+    }
     const SessionId summary = m->summary;
     // The pass's driver goes down.
     CHECK(f.hub.setActivity(summary, Activity::Down));
@@ -351,7 +357,9 @@ void hub_failed_merge_restores() {
     Fixture g;
     const SessionId a = g.session();
     g.prompt(a, "/merge");
-    const SessionId gm = g.store.ids().back();
+    CHECK(g.hub.mergeOf("ada") != nullptr);
+    if (!g.hub.mergeOf("ada")) return;
+    const SessionId gm = g.hub.mergeOf("ada")->made;
     answer(g.hub, g.hub.mergeOf("ada")->summary, "");
     CHECK(g.hub.serveMerges() && g.store.find(a) != nullptr);
     CHECK(g.store.find(gm)->transcript.back()->text.find("no text") != std::string::npos);
@@ -392,15 +400,25 @@ void entries_carry_their_time() {
 } // namespace
 
 int main() {
+    std::fprintf(stderr, "- interleave_orders_by_time_and_attributes\n");
     interleave_orders_by_time_and_attributes();
+    std::fprintf(stderr, "- within_trims_from_the_oldest_end\n");
     within_trims_from_the_oldest_end();
+    std::fprintf(stderr, "- highest_setting_and_its_refusal\n");
     highest_setting_and_its_refusal();
+    std::fprintf(stderr, "- opening_bubble_and_lowercase\n");
     opening_bubble_and_lowercase();
+    std::fprintf(stderr, "- run_state_machine\n");
     run_state_machine();
+    std::fprintf(stderr, "- window_sends_merge_and_awaits\n");
     window_sends_merge_and_awaits();
+    std::fprintf(stderr, "- hub_merges_after_the_live_turn\n");
     hub_merges_after_the_live_turn();
+    std::fprintf(stderr, "- hub_failed_merge_restores\n");
     hub_failed_merge_restores();
+    std::fprintf(stderr, "- hub_refuses_an_unranked_harness\n");
     hub_refuses_an_unranked_harness();
+    std::fprintf(stderr, "- entries_carry_their_time\n");
     entries_carry_their_time();
     if (failures) {
         std::fprintf(stderr, "merge_test: %d failure(s)\n", failures);
