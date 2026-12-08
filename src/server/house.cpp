@@ -293,7 +293,7 @@ Disk posixDisk() {
             }
         }
         struct stat st{};
-        const bool fresh = ::stat(path.c_str(), &st) != 0 || st.st_size == 0;
+        bool fresh = ::stat(path.c_str(), &st) != 0 || st.st_size == 0;
         const int fd = ::open(path.c_str(), O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
         if (fd < 0) return fail("cannot open");
         // A last line a crash cut (no newline) was never receipted: it goes, so that it is neither read as a record
@@ -306,6 +306,8 @@ Disk posixDisk() {
                 ::close(fd);
                 return fail("cannot cut the unfinished last line of");
             }
+            // The cut line was the header itself (the first write, cut before its newline): the file is fresh again.
+            fresh = keep == 0;
         }
         std::string all = fresh ? header + "\n" + text : text;
         const char* p = all.data();
