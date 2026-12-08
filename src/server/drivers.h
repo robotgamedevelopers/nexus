@@ -227,6 +227,9 @@ public:
         // rest, docs/policy.md): the NEXUS_TOOL_ANSWER value each driver is started with (toolAnswerEnv). Empty: the
         // defaults' value (policy::ServerLimits{}).
         std::string toolAnswer{};
+        // How long a sub-agent shows no step before its driver shows it stalled (policy server_limits child_stall_ms):
+        // the NEXUS_CHILD_STALL_MS value each driver is started with.
+        std::uint64_t childStallMs = policy::ServerLimits{}.childStallMs;
         // The accounts out of credits with a reset time ahead, kept across a start (server/credits_book.h; the server's
         // <dir>/credits). Read at start(), each session's supervisor taking its account's entry (Config::outAtStart),
         // and written as a session's credits run out with a reset time and come back (keepBook). Empty: in memory only.

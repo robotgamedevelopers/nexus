@@ -860,6 +860,7 @@ std::vector<std::string> Drivers::wallEnv(const std::vector<std::string>& argv) 
     // dir), which housekeeping removes (docs/housekeeping.md, "tool output"). Every harness's driver, admin or not.
     env.push_back(std::string(policy::kToolAnswerVariable) + "=" +
         (options_.toolAnswer.empty() ? policy::toolAnswerEnv(policy::ServerLimits{}) : options_.toolAnswer));
+    env.push_back(std::string(policy::kChildStallVariable) + "=" + std::to_string(options_.childStallMs));
     return env;
 }
 
@@ -1056,6 +1057,7 @@ void Drivers::setLimits(const policy::ServerLimits& l) {
     options_.recoveryWindow = l.recoveryWindowMs;
     options_.recoveryBackoff.assign(l.recoveryBackoffMs.begin(), l.recoveryBackoffMs.end());
     options_.toolAnswer = policy::toolAnswerEnv(l);
+    options_.childStallMs = l.childStallMs;
     for (auto& [id, slot] : slots_) {
         slot.sup.adopt(options_.timing, options_.maxFailedStarts, options_.maxRecoveries, options_.recoveryWindow,
                        options_.recoveryBackoff);

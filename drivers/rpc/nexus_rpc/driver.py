@@ -464,7 +464,9 @@ class Turn:
         self.writing = False
         self.abandoned = False
         self.mail = {}
-        self.children = 0
+        self.children = 0       # the agents the harness reports running and the background programs
+        self.reported = 0       # the count last written (child-agents): children less the stalled sub-agents
+        self._stall_tick = None # the timer that looks for a stalled sub-agent (_stall_check)
         self.agent_count = 0    # the child agents the harness reports (backends' *Agents trackers)
         self.programs = set()   # the AI's own background programs the harness still runs (backends.codex_programs)
         self.busy = False       # the last busy line: the host is kept between turns (models/RpcWake.tla GreyMeansStopped)
@@ -1005,6 +1007,12 @@ class Turn:
         said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
         labels = [child_label(label) for label in said[:self.agent_count]]
         labels += [""] * (self.agent_count - len(labels))
+        # A stalled sub-agent (child_agents) is named so here: it runs, but showed no step for child_stall_ms.
+        stalled = min(tracker.stalled_count(), self.agent_count) if (
+            self.agent_count and hasattr(tracker, "stalled_count")) else 0
+        if stalled:
+            labels[-stalled:] = [f"stalled, no step for {round(tracker.stall_seconds / 60)}m: {label or 'unlabelled'}"
+                                 for label in labels[-stalled:]]
         # The limit the driver gave the harness (ais.json max_subagents), or none where the harness has no setting.
         limit = getattr(self, "max_subagents", DEFAULT) if knob(self.harness) else None
         return running_readout(self.harness, labels, len(getattr(self, "programs", ())), limit)
@@ -1183,27 +1191,59 @@ class Turn:
             self.agent_count = count
         total = self.agent_count + len(self.programs)
         tracker = getattr(self, "agents", None)
-        said = list(tracker.labels()) if self.agent_count and hasattr(tracker, "labels") else []
-        labels = [child_label(label) for label in said[:min(self.agent_count, MAX_CHILD_LABELS)]]
-        labels += [""] * (min(total, MAX_CHILD_LABELS) - len(labels))
+        # A sub-agent shown stalled (backends.AntigravityAgents.check_stalls; server_limits child_stall_ms) runs on but
+        # is no live pip: the count leaves it out, and its label with it (the tracker lists the live first).
+        stalled = min(tracker.stalled_count(), self.agent_count) if (
+            self.agent_count and hasattr(tracker, "stalled_count")) else 0
+        live = self.agent_count - stalled
+        shown = total - stalled
+        said = list(tracker.labels()) if live and hasattr(tracker, "labels") else []
+        labels = [child_label(label) for label in said[:min(live, MAX_CHILD_LABELS)]]
+        labels += [""] * (min(shown, MAX_CHILD_LABELS) - len(labels))
         if not any(labels):
             labels = []
         # Each agent's model and effort as its harness reported them at its start (/agents; tracker.runs()); "" where
         # it reported none, and for a program. Sent only when one says something, as the labels are.
-        said = list(tracker.runs()) if self.agent_count and hasattr(tracker, "runs") else []
+        said = list(tracker.runs()) if live and hasattr(tracker, "runs") else []
         runs = [(child_label(model or ""), child_label(effort or ""))
-                for model, effort in said[:min(self.agent_count, MAX_CHILD_LABELS)]]
-        runs += [("", "")] * (min(total, MAX_CHILD_LABELS) - len(runs))
+                for model, effort in said[:min(live, MAX_CHILD_LABELS)]]
+        runs += [("", "")] * (min(shown, MAX_CHILD_LABELS) - len(runs))
         models = [model for model, _ in runs] if any(model for model, _ in runs) else []
         efforts = [effort for _, effort in runs] if any(effort for _, effort in runs) else []
-        if (total, labels, models, efforts) != (self.children, getattr(self, "labels", []),
+        self.children = total
+        if (shown, labels, models, efforts) != (getattr(self, "reported", 0), getattr(self, "labels", []),
                                                 getattr(self, "models", []), getattr(self, "efforts", [])):
-            self.children = total
+            self.reported = shown
             self.labels = labels
             self.models = models
             self.efforts = efforts
-            emit("child-agents", count=total, **({"labels": labels} if labels else {}),
+            emit("child-agents", count=shown, **({"labels": labels} if labels else {}),
                  **({"models": models} if models else {}), **({"efforts": efforts} if efforts else {}))
+        self._arm_stall_tick(tracker)
+
+    def _arm_stall_tick(self, tracker):
+        """The timer for the next sub-agent that would be stalled with no step meanwhile (_stall_check), on the event
+        loop's clock; none while no sub-agent runs live. No step arrives from one that is stalled, so only a timer can
+        see it."""
+        if getattr(self, "_stall_tick", None) is not None:
+            self._stall_tick.cancel()
+        self._stall_tick = None
+        at = tracker.next_stall_at() if self.agent_count and hasattr(tracker, "next_stall_at") else None
+        if at is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._stall_tick = loop.call_later(max(0.0, at - tracker.now()), self._stall_check)
+
+    def _stall_check(self):
+        """The stall timer: marks the sub-agents with no step for child_stall_ms stalled, and writes the count."""
+        self._stall_tick = None
+        tracker = getattr(self, "agents", None)
+        if tracker is not None and hasattr(tracker, "check_stalls"):
+            tracker.check_stalls()
+        self.child_agents()
 
     def program(self, key, running):
         """A background program of the AI's starts (running) or ends."""

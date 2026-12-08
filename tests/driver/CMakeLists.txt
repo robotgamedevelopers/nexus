@@ -263,6 +263,10 @@ tlc_test(tlc_rpc_child_agents_witness_park_stale WRpcParkStale WRpcParkStale.cfg
 # witness for the driver before the note.
 tlc_test(tlc_rpc_child_agents_witness_no_note WRpcNoNote WRpcNoNote.cfg invariant PROPERTY NoFalseNotice)
 tlc_test(tlc_rpc_child_agents_witness_stale_kill WRpcStaleKill WRpcStaleKill.cfg invariant PROPERTY NoPhantomEnded)
+# A sub-agent Antigravity reports running with no step for child_stall_ms is no pip (Stall, CountIsLive): a reversed
+# witness for the driver before it, which counted it live.
+tlc_test(tlc_rpc_child_agents_witness_stall_counted WRpcStallCounted WRpcStallCounted.cfg invariant
+         PROPERTY CountIsLive)
 # The binding: the rpc driver's own walk (drivers/rpc/child_agents_walk.py: serve, Turn and each harness's backend and
 # tracker over a fake harness, the server's rules for a send, a stop and the driver's exit, and the driver's crash),
 # each seed's trace checked against RpcChildAgents.tla (RpcChildAgentsTrace.tla): seed 1 walks Codex, 2 Grok, 3 Muse
@@ -288,6 +292,9 @@ tlc_test(tlc_rpc_child_agents_trace_faulty_no-note_rejected RpcChildAgentsTrace 
 tlc_test(tlc_rpc_child_agents_trace_faulty_ignore-kill_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
          PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600
          FAULTY ignore-kill)
+tlc_test(tlc_rpc_child_agents_trace_faulty_stall-counted_rejected RpcChildAgentsTrace RpcChildAgentsTrace.cfg invariant
+         PROPERTY TraceMatches PYWALK PYSCRIPT child_agents_walk.py DATA RpcChildAgentsTraceData SEED 4 STEPS 600
+         FAULTY stall-counted)
 # A Codex AI's background programs (models/CodexPrograms.tla, backends.codex_programs, Turn.program): a command counts
 # only once its exec_command call returned with it running, never one that ends within its call (Glenn, 2026-12-01:
 # "phantom flashes of cells in the knight rider bar for a few frames"). The spec per commit, two threads and two

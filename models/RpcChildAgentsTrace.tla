@@ -32,14 +32,16 @@
 (* - the crash: the driver's stdin closing (serve's end, as when the       *)
 (*   server ends it), which abandons its turn and host writing nothing.    *)
 (* The driver's own state (open, host, known, reported, busy) is read off  *)
-(* the real Turn and tracker; a send's noted is whether the prompt the      *)
+(* the real Turn and tracker (stalled too: a stall is the driver's own      *)
+(* timer, Turn._stall_check, on the loop's clock, which only the walk moves; *)
+(* a step is a sub-agent's own tool call); a send's noted is whether the prompt the      *)
 (* harness was given carries the driver's note on a restart that never     *)
 (* happened (backends.reload_note), and must be exactly when it is owed.   *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, RpcChildAgentsTraceData
 
 VARIABLES turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up,
-          falseRestart, fresh, falseNotice, toldEnded, i
+          falseRestart, fresh, falseNotice, toldEnded, stalled, i
 
 M == INSTANCE RpcChildAgents WITH Agents <- TraceAgents, MaxTurn <- TraceMaxTurn, MaxWork <- TraceMaxWork,
                                   Keeps <- TraceKeeps, Parks <- TraceParks
@@ -49,6 +51,8 @@ ASSUME Len(Trace) >= 1
 Step(r) ==
     CASE r.op = "send"          -> M!Send /\ r.noted = M!NoteOwed
       [] r.op = "start"         -> M!Start(r.a)
+      [] r.op = "step"          -> M!Step(r.a)
+      [] r.op = "stall"         -> M!Stall(r.stalled \ stalled)
       [] r.op = "finish-told"   -> M!Finish(r.a, TRUE)
       [] r.op = "finish-untold" -> M!Finish(r.a, FALSE)
       [] r.op = "complete"      -> M!ParentDone
@@ -66,10 +70,10 @@ TraceMatches ==
     i > 1 => LET r == Trace[i - 1] IN
              /\ up = r.up /\ open = r.open /\ host = r.host /\ running = r.running /\ known = r.known
              /\ reported = r.reported /\ busy = r.busy /\ hq = r.hq /\ dq = r.dq /\ sOpen = r.sOpen
-             /\ sCount = r.sCount /\ sBusy = r.sBusy
+             /\ sCount = r.sCount /\ sBusy = r.sBusy /\ stalled = r.stalled
 
 traceVars == <<turns, work, open, host, running, spawned, hq, known, reported, busy, dq, sOpen, sCount, sBusy, up,
-               falseRestart, fresh, falseNotice, toldEnded, i>>
+               falseRestart, fresh, falseNotice, toldEnded, stalled, i>>
 
 TraceInit == M!Init /\ i = 1
 
@@ -91,4 +95,5 @@ ParkedQuiet == M!ParkedQuiet
 NoFalseRestart == M!NoFalseRestart
 NoFalseNotice == M!NoFalseNotice
 NoPhantomEnded == M!NoPhantomEnded
+CountIsLive == M!CountIsLive
 =============================================================================

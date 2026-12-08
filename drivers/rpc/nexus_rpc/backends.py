@@ -1108,6 +1108,52 @@ def _read_antigravity_transcript_run(brain_dir, cid, offered=()):
     return None
 
 
+# A sub-agent that shows no step for this long is shown stalled, not live (server_limits child_stall_ms, which the
+# server gives every driver as NEXUS_CHILD_STALL_MS; docs/policy.md): agy can report a sub-agent running and thinking
+# while it does nothing (Emma, 2026-12-08: a child revived after a 401 sat "running, thinking" with its lastStepTime
+# frozen for 17 minutes and counted as a live pip until killed by hand). Never ended for it: only shown.
+CHILD_STALL_VARIABLE = "NEXUS_CHILD_STALL_MS"
+CHILD_STALL_DEFAULT_MS = 900_000
+# The clock a stall is measured on: the event loop's own in the driver (asyncio's loop.time() is time.monotonic), a
+# walk's or a test's where they set it.
+monotonic = time.monotonic
+_CHILD_TOOL_ENDS = frozenset({"completed", "failed", "cancelled", "canceled"})
+
+
+def child_stall_seconds(environ=None):
+    """server_limits child_stall_ms as the driver was started with it, in seconds; the default when absent or unreadable
+    (60000 to 86400000 ms, as the server bounds it)."""
+    value = (os.environ if environ is None else environ).get(CHILD_STALL_VARIABLE, "")
+    if value.isdigit() and 60_000 <= int(value) <= 86_400_000:
+        return int(value) / 1000
+    return CHILD_STALL_DEFAULT_MS / 1000
+
+
+def _transcript_size(brain_dir, cid):
+    """The size of a sub-agent's transcript.jsonl (its steps), reached as _read_antigravity_transcript_run reaches it;
+    None when it cannot be read."""
+    if brain_dir is None or not isinstance(cid, str) or not _SUBAGENT_CID_RE.match(cid):
+        return None
+    from .account_runtime import DIRECTORY
+    fd = None
+    try:
+        fd = os.open(brain_dir, DIRECTORY)
+        for part in (cid, ".system_generated", "logs"):
+            nxt = os.open(part, DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        info = os.stat("transcript.jsonl", dir_fd=fd, follow_symlinks=False)
+        return info.st_size if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() else None
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 class AntigravityAgents:
     """The sub-agents an Antigravity turn started that are running (models/RpcChildAgents.tla).
 
@@ -1121,10 +1167,21 @@ class AntigravityAgents:
       roles, and models; Action="kill_all" clears all; Action="list" reconciles running against the reported live roster
       (retaining roles and models for idle sub-agents while counting only active/running ones).
     - A completed send_message(Recipient=<id>) to a known idle sub-agent marks it running again with its bound Role,
-      model, and effort."""
+      model, and effort.
+    - A running sub-agent that shows no step for child_stall_seconds (no completed invoke_subagent or send_message to
+      it, no tool call of its own, and its transcript.jsonl not grown) is stalled once check_stalls() runs (the
+      driver's timer, Turn._stall_check): still running here, but not live in the count (stalled_count) and labelled
+      stalled; a step of its brings it back (models/RpcChildAgents.tla Stall, Step)."""
 
-    def __init__(self, root, *, model="", effort="", offered=(), efforts=None, default_efforts=None, brain_dir=None):
+    def __init__(self, root, *, model="", effort="", offered=(), efforts=None, default_efforts=None, brain_dir=None,
+                 stall_seconds=None, clock=None):
         self.root = root
+        self.stall_seconds = child_stall_seconds() if stall_seconds is None else stall_seconds
+        self.clock = clock          # the time now, seconds; None: monotonic, read at each call
+        self.progress = {}          # conversationId: when it last showed a step
+        self.sizes = {}             # conversationId: its transcript's size when last looked at
+        self.calls = {}             # conversationId: its own tool calls in flight
+        self.stalled = set()        # running conversationIds shown stalled
         self.running = {}       # conversationId (or toolCallId fallback): Role label of each running sub-agent
         self.roles = {}         # conversationId (or toolCallId fallback): Role label of each live (running or idle) sub-agent
         self.models = {}        # conversationId (or toolCallId fallback): (model, effort) of each live sub-agent
@@ -1293,7 +1350,59 @@ class AntigravityAgents:
             self.roles = {cid: r for cid, r in self.roles.items() if cid in live_ids}
             self.models = {cid: m for cid, m in self.models.items() if cid in live_ids}
             self.verified.intersection_update(live_ids)
+            for cid in active:
+                if cid not in self.running:
+                    self._stepped(cid)      # newly active: a send_message the driver did not see, or a new start
             self.running = active
+
+    def now(self):
+        return (self.clock or monotonic)()
+
+    def _stepped(self, cid):
+        """Sub-agent `cid` showed a step: live, measured from now."""
+        self.progress[cid] = self.now()
+        self.stalled.discard(cid)
+
+    def _prune(self):
+        for book in (self.progress, self.sizes, self.calls):
+            for cid in [c for c in book if c not in self.running]:
+                del book[cid]
+        self.stalled &= self.running.keys()
+
+    def check_stalls(self):
+        """Marks stalled each running sub-agent with no tool call in flight that has shown no step for stall_seconds;
+        one whose transcript grew since it was last looked at stepped, a stalled one too (and is live again). A stalled
+        one is looked at again each stall_seconds. Returns whether any changed."""
+        now, changed = self.now(), False
+        for cid in list(self.running):
+            if self.calls.get(cid):
+                continue
+            since = self.progress.setdefault(cid, now)
+            if now - since < self.stall_seconds:
+                continue
+            if cid in self.stalled:
+                self.progress[cid] = now    # looked at now: again in stall_seconds
+            size = _transcript_size(self.brain_dir, cid)
+            if size is not None and size != self.sizes.get(cid):
+                self.sizes[cid] = size
+                changed = changed or cid in self.stalled
+                self._stepped(cid)
+                continue
+            if cid not in self.stalled:
+                self.stalled.add(cid)
+                self.progress[cid] = now
+                changed = True
+        return changed
+
+    def next_stall_at(self):
+        """When the timer next looks (this clock): the next running sub-agent that would be stalled with no step
+        meanwhile, or the next look at a stalled one's transcript; None when none runs with no tool call in flight."""
+        due = [self.progress.get(cid, self.now()) + self.stall_seconds for cid in self.running
+               if not self.calls.get(cid)]
+        return min(due) if due else None
+
+    def stalled_count(self):
+        return len(self.stalled & self.running.keys())
 
     def update(self, method, params):
         """Takes one notification from the harness; returns the number of agents running. A call is known by what its
@@ -1311,10 +1420,15 @@ class AntigravityAgents:
         key, name, raw = update.get("toolCallId"), update.get("name"), update.get("rawInput")
         if not isinstance(key, str):
             return len(self.running)
-        if ":" in key and self.brain_dir is not None:
+        if ":" in key:
             sub_cid = key.split(":", 1)[0]
             if sub_cid in self.running:
-                self._refresh_transcript_run(sub_cid)
+                # A tool call of the sub-agent's own is a step; while one is in flight it is never stalled.
+                calls = self.calls.setdefault(sub_cid, set())
+                (calls.discard if update.get("status") in _CHILD_TOOL_ENDS else calls.add)(key)
+                self._stepped(sub_cid)
+                if self.brain_dir is not None:
+                    self._refresh_transcript_run(sub_cid)
         inp = raw if isinstance(raw, dict) else update.get("args") if isinstance(update.get("args"), dict) else None
         if name == "invoke_subagent":
             prev_role, prev_model, prev_type = self.invoked.get(key, ("", "", ""))
@@ -1347,6 +1461,7 @@ class AntigravityAgents:
                 role = self.roles[cid]
             self.roles[cid] = role
             self.running[cid] = role
+            self._stepped(cid)
             if req_model or type_name or cid not in self.models:
                 self.models[cid] = self._resolve_spawn(req_model, type_name)
                 self.verified.discard(cid)
@@ -1362,17 +1477,28 @@ class AntigravityAgents:
             if status == "completed":
                 role = self.roles.setdefault(recipient, "")
                 self.running[recipient] = role
+                self._stepped(recipient)
                 if recipient not in self.models and not self._refresh_transcript_run(recipient):
                     self.models[recipient] = (self.parent_model, self._effective_parent_effort())
+        self._prune()
         return len(self.running)
 
+    def _order(self):
+        """The running sub-agents, live first, then the stalled: the count the driver writes leaves the stalled out."""
+        return ([cid for cid in self.running if cid not in self.stalled]
+                + [cid for cid in self.running if cid in self.stalled])
+
     def labels(self):
-        """What each sub-agent works on: the Role invoke_subagent gave it; "" where none."""
-        return list(self.running.values())
+        """What each sub-agent works on: the Role invoke_subagent gave it; "" where none. Live ones first."""
+        return [self.running[cid] for cid in self._order()]
+
+    def stalled_labels(self):
+        """The Roles of the stalled sub-agents, for nexus_health."""
+        return [self.running[cid] for cid in self._order() if cid in self.stalled]
 
     def runs(self):
         """Each running sub-agent's (model, effort), in the order of labels()."""
-        return [self.models.get(cid, ("", "")) for cid in self.running]
+        return [self.models.get(cid, ("", "")) for cid in self._order()]
 
     def park(self):
         """End of a turn on a parked host: no sub-agent runs now, while live idle sub-agents keep their Role, model and
@@ -1381,6 +1507,7 @@ class AntigravityAgents:
         self.invoked.clear()
         self.managing.clear()
         self.messaged.clear()
+        self._prune()
 
 
 async def codex(rpc, turn):
