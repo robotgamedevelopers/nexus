@@ -457,6 +457,35 @@
   (:id "t-sw-hash-off-loop" :type :task :title "SWAP-9: hash a swap's target off the server's loop" :state :todo)
   (:id "t-sw-back-after-write" :type :task :title "SWAP-11: settle whether a swap gone back after the replay can leave a store the old build cannot read" :state :todo)
   (:id "t-sw-exit-environment" :type :task :title "SWAP-19: a failed store's exit, not counted as the build crashing" :state :todo)
+  ; Glenn, 2026-12-08, asked whether nexus runs before he logs in (it does not: the server and the window are launch
+  ; agents of his login session): "Can we do this? It would be good and then I could set my machine so if it reboots,
+  ; I don't need to have auto login. My computer would be more secure and convenient to use." and "This applies to v1
+  ; and v2 nexus (so add to roadmap...)". The rows are what is known to be in the way, not a settled layer list: the
+  ; layers go to him before anything is built.
+  (:id "before-login" :type :roadmap :title "The server runs before anyone logs in: a reboot needs no auto-login (v1 and v2)"
+   :rows (
+     ("bl-boot-job" "The server starts at boot with nobody logged in, as the person's own user and never as root: on macOS a launch daemon in place of the launch agent of the login session (`com.nova.service.nexus-server` in gui/<uid> today), on Linux a system unit or a lingering user unit; setup writes it, and auto-login can then be turned off")
+     ("bl-no-keychain" "Nothing the server, a driver or an AI needs at start may depend on the login keychain, which is locked until the person logs in (docs/builds.md: a server outside the login session gives every AI a session where gh and keychain reads fail): list every read of it, and move each into nexus's own store, readable at boot")
+     ("bl-install-confirm" "`nexus-server install` and the supervisor confirm SERVING under the boot job; the confirm step's \"in the login session (keychain readable)\" check goes once nothing reads the keychain, and a server found in a login session is moved to the boot job by the same install")
+     ("bl-window-later" "The window is the only part that waits for a login: it connects to the server already running, the AIs have been working since boot, and anything that needs the person's screen (a browser sign-in, a code card) waits and says so instead of failing")
+     ("bl-filevault" "With FileVault on, macOS starts nothing until the disk is unlocked at the boot screen, so a boot job can start only after that unlock; say so in docs/setup.md, with the planned-restart form that carries the unlock across one reboot (`fdesetup authrestart`), and measure it rather than assume it")
+     ("bl-v2" "v2's core is built this way from its first layer: a boot service with its own store, no login session assumed anywhere")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("bl-boot-job" "done" "t-bl-boot-job")
+     ("bl-no-keychain" "done" "t-bl-no-keychain")
+     ("bl-install-confirm" "done" "t-bl-install-confirm")
+     ("bl-window-later" "done" "t-bl-window-later")
+     ("bl-filevault" "done" "t-bl-filevault")
+     ("bl-v2" "done" "t-bl-v2")
+     ))
+  (:id "t-bl-boot-job" :type :task :title "A boot job runs the server as the person's user with nobody logged in (macOS launch daemon, Linux unit)" :state :todo)
+  (:id "t-bl-no-keychain" :type :task :title "No read of the login keychain at start: each one found and moved into nexus's own store" :state :todo)
+  (:id "t-bl-install-confirm" :type :task :title "install and the supervisor work under the boot job, and move a login-session server to it" :state :todo)
+  (:id "t-bl-window-later" :type :task :title "The window connects at login to a server already running; what needs the screen waits and says so" :state :todo)
+  (:id "t-bl-filevault" :type :task :title "FileVault: what runs after the disk unlock and before the desktop login, measured and documented" :state :todo)
+  (:id "t-bl-v2" :type :task :title "v2's core is a boot service from its first layer" :state :todo)
   ; Glenn, 2026-11-30: Windows, iOS, iPad and watch client work is parked until nexus is feature complete on macOS.
   ; Glenn, 2026-12-03, lifted that for iOS, iPad and Android: "continue now on other platforms catching up". Windows
   ; waits. The server runs on macOS and Linux; the clients are macOS, Linux, iOS, iPad and Android.
