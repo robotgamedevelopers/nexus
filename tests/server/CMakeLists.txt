@@ -2298,4 +2298,13 @@ if(NOT WIN32)
         set_tests_properties(terminals_functional_${group} PROPERTIES LABELS functional TIMEOUT 30)
     endforeach()
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/terminals_work)
+    # A shell that ends between the host's read and its waitpid, made by the preloaded shim (tests/fs_fault_shim.c):
+    # Linux only.
+    if(TARGET nexus_fs_fault_shim)
+        add_dependencies(terminals_functional nexus_fs_fault_shim)
+        add_test(NAME terminals_functional_drain COMMAND terminals_functional drain
+                 ${CMAKE_CURRENT_BINARY_DIR}/terminals_work/drain)
+        set_tests_properties(terminals_functional_drain PROPERTIES LABELS functional TIMEOUT 30
+            ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:nexus_fs_fault_shim>")
+    endif()
 endif()

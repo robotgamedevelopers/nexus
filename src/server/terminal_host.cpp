@@ -319,6 +319,13 @@ int TerminalHost::waitMs() const {
 bool TerminalHost::serve() {
     for (auto& [id, tp] : running_) {
         Running& t = *tp;
+        // Reaped before the read, so that every byte the shell wrote before it ended is read above the line that says
+        // how it ended, never below it.
+        int status = 0;
+        const bool exited = !t.reaped && t.pid > 0 && ::waitpid(t.pid, &status, WNOHANG) == t.pid;
+        if (exited) {
+            t.reaped = true;
+        }
         if (t.master >= 0 && !t.outputEnded) {
             flush(t);
             std::uint8_t buffer[16384];
@@ -349,14 +356,9 @@ bool TerminalHost::serve() {
             }
             (void)prVtermTakeEvents(t.vterm);
         }
-        if (!t.reaped && t.pid > 0) {
-            int status = 0;
-            const pid_t done = ::waitpid(t.pid, &status, WNOHANG);
-            if (done == t.pid) {
-                t.reaped = true;
-                end(t, WIFSIGNALED(status) ? endedLine(true, WTERMSIG(status)) :
-                    endedLine(false, WIFEXITED(status) ? WEXITSTATUS(status) : -1));
-            }
+        if (exited) {
+            end(t, WIFSIGNALED(status) ? endedLine(true, WTERMSIG(status)) :
+                endedLine(false, WIFEXITED(status) ? WEXITSTATUS(status) : -1));
         }
     }
     const auto now = std::chrono::steady_clock::now();
