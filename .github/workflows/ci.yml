@@ -22,7 +22,7 @@
 # Warnings are errors: CMakeLists.txt sets the flags, so these jobs use the plain build commands.
 #
 # Build directories. Each runner keeps its own build directory per configuration beside its checkout, never inside it
-# (.github/actions/fleet-build, windows-build): nothing is downloaded or restored, and a build compiles only what changed
+# ($RUNNER_WORKSPACE/v1-build, apart from the branch v2's: .github/actions/fleet-build, windows-build): nothing is downloaded or restored, and a build compiles only what changed
 # since the last job on that runner; ccache is shared by the runners of a machine, so a runner whose directory is new
 # compiles little. A cold directory (a new runner, a Prax pin change) is warmed by .github/workflows/cache-warm.yml,
 # with no per-commit limit. Each configuration's build and its tests run in one job, on the runner that holds the
@@ -430,7 +430,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          plain="$RUNNER_WORKSPACE/fleet-build/linux-plain"
+          plain="$NEXUS_BUILD_ROOT/linux-plain"
           rm -rf "$plain"
           # Its own output and status go to files (the step's pipes are closed to it, or the step would wait on it), and
           # the status file is written whole once the configure ends. Prax's download cache is safe to share: each file
@@ -464,7 +464,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          plain="$RUNNER_WORKSPACE/fleet-build/linux-plain"
+          plain="$NEXUS_BUILD_ROOT/linux-plain"
           # Started before the build (above): its result, waited for.
           until [ -f "$RUNNER_TEMP/configure-plain.rc" ]; do
             if ! kill -0 "$(cat "$RUNNER_TEMP/configure-plain.pid")" 2>/dev/null && [ ! -f "$RUNNER_TEMP/configure-plain.rc" ]; then
@@ -547,6 +547,9 @@ jobs:
           targets: tier_pr_build_window
           # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
           lto: "OFF"
+          # All of vision's 64 cores, whatever its load from other repositories' runners there: a 2-minute job
+          # (nexus-build's load-limit says why; the linux job's too).
+          load-limit: "false"
       # The tier_pr tests under tests/window but those that run the nexus program (linux-window-program's), by name,
       # through the ctest wrapper (which fails a skipped test and a selection of none).
       - name: The window's tier_pr tests
@@ -607,6 +610,9 @@ jobs:
           targets: tier_pr_build_window_program
           # Whole-program optimisation is for shipping (CMakeLists.txt NEXUS_LTO); off for a pull request.
           lto: "OFF"
+          # All of vision's 64 cores, whatever its load from other repositories' runners there: a 2-minute job
+          # (nexus-build's load-limit says why; the linux job's too).
+          load-limit: "false"
       # The tier_pr tests under tests/window that run the nexus program, by name, through the ctest wrapper; the
       # screenshot from a state must be among them, or the window's drawing went untested.
       - name: The window's tier_pr tests that start the nexus program
@@ -658,6 +664,8 @@ jobs:
           # As the pull requests build it: no whole-program optimisation (CMakeLists.txt NEXUS_LTO).
           lto: "OFF"
           targets: tier_pr_build
+          # All of the machine's cores, whatever its load: a 2-minute job (nexus-build's load-limit says why).
+          load-limit: "false"
       - name: The tier_pr tests, through qemu
         run: bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -L '^tier_pr$' -j "$TEST_JOBS" --output-on-failure
 
@@ -833,3 +841,32 @@ jobs:
       # macOS's x86_64 slice under Rosetta runs in the nightly: built and run beside arm64 it took the job past 2 minutes.
       rosetta: false
       status: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+  # Every check of this run by name: passed, failed, timed out (limit 2m) or did not run (.github/everywhere.py). A
+  # timeout is never a failure: this job fails only when a check finished on its own and was red, and a timed-out check
+  # is named in its title, its warnings and its summary, never counted as passed. The lander reads this one verdict;
+  # a timed-out check is re-run, never read as red. roadmap-publish is a publication, not a check, and is left out.
+  ci-everywhere:
+    name: ci-everywhere${{ contains(needs.*.result, 'cancelled') && ' (timed out)' || '' }}
+    needs: [runners, macos, macos-link, server-policy, server-policy-rpc, python-macos, go-functional, go-functional-macos,
+            claude-driver, tool-schemas, linux, linux-window, linux-window-program, android, roadmap, fleet-pin,
+            schema-generated, tailscale]
+    # Whatever the checks' results, but not in a run that was itself cancelled (a newer push to the pull request
+    # supersedes it): its checks were stopped, not timed out.
+    if: ${{ !cancelled() }}
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+      - name: Every check, by name
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/everywhere.py ci-everywhere 2m roadmap-publish
