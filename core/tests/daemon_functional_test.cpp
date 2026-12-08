@@ -90,6 +90,9 @@ struct Root {
         std::string text;
         CHECK_OK(platform::read_file(root + "/current", 64, text));
         core_id = text.substr(0, text.find('\n'));
+        // Short timings, so the heartbeat cases run in seconds: core beats every 200 ms, a side silent 1 s is hung.
+        const std::string config = "heartbeat_timeout_ms 1000\nprobation_ms 3000\n";
+        CHECK_OK(platform::durable_replace(root + "/config", config.data(), config.size()));
         Ran placed = run_cli({"place-app", "--root", root, "--app", app, "--sign-seeds", kSeeds}, env);
         CHECK(placed.code == 0);
         app_id = placed.out.substr(0, placed.out.find('\n'));
@@ -159,15 +162,13 @@ std::string field(const std::string& status, const std::string& name) {
 }
 
 // The stub application, healthy: it answers core's heartbeats. The old peer never beat the server side, so after
-// 5 s its server looked stalled and in about 15 s it crash-looped and was shunned. Now it runs on.
+// one heartbeat timeout its server looked stalled, and in three it crash-looped and was shunned. Now it runs on.
 void test_healthy_application() {
-    std::printf("-- the stub application: still running, never shunned, past 15 s\n");
+    std::printf("-- the stub application: still running, never shunned, after six heartbeat timeouts\n");
     Root r("healthy", NEXUS_APP_MODULE_BIN);
     Daemon d(r);
     CHECK(wait_for(20000, [&] { return field(r.status(), "app.phase") == "running" && r.good(); }));
-    std::string first_marker;
-    CHECK_OK(platform::read_file(r.root + "/app_ran.server", 128, first_marker));
-    std::this_thread::sleep_for(std::chrono::milliseconds(17000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(6000));
     const std::string status = r.status();
     CHECK(field(status, "app.phase") == "running");
     CHECK(field(status, "app.shun_count") == "0");
@@ -183,7 +184,7 @@ void test_hung_application() {
     std::printf("-- a hung application: noticed by its silence, shunned, rescue\n");
     Root r("hung", NEXUS_HANG_MODULE_BIN);
     Daemon d(r);
-    CHECK(wait_for(60000, [&] { return field(r.status(), "app.shun_count") == "1"; }));
+    CHECK(wait_for(30000, [&] { return field(r.status(), "app.shun_count") == "1"; }));
     const std::string status = r.status();
     CHECK(field(status, "app.phase") == "rescue");
     CHECK(status.find("heartbeat stalled") != std::string::npos);

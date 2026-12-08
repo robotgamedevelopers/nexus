@@ -555,6 +555,7 @@ Status parse_config(const std::string& text, const std::string& source, Config& 
         {"first_start_deadline_ms", &cfg.first_start_deadline_ms},
         {"first_start_poll_ms", &cfg.first_start_poll_ms},
         {"probation_ms", &cfg.probation_ms},
+        {"heartbeat_timeout_ms", &cfg.heartbeat_timeout_ms},
     };
     const struct { const char* name; std::uint64_t* dst; std::uint64_t min_v; } sizes[] = {
         {"ballast_bytes", &cfg.ballast_bytes, 0},

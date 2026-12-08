@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -138,10 +139,19 @@ int run_daemon(int argc, char** argv) {
             return core_fault(hs);
         }
     }
+    // The root's config (record/record.h, Config): a bad one is reported and the defaults run.
+    record::Config config;
+    if (auto s = record::load_config(root, config); !s.ok()) {
+        std::fprintf(stderr, "nexus core run: config: %s; using the defaults\n", s.what.c_str());
+        config = record::Config{};
+    }
     supervisor::ManagerHeldHost held_host(held_mgr);
-    supervisor::ProcessPeer peer(root, runtime.presenter(), boot::system_clock());
+    supervisor::ProcessPeer peer(root, runtime.presenter(), boot::system_clock(),
+                                 std::max<std::int64_t>(50, config.heartbeat_timeout_ms / 5));
     supervisor::Options sopts{};
     sopts.headless = headless;
+    sopts.probation_ms = config.probation_ms;
+    sopts.heartbeat_timeout_ms = config.heartbeat_timeout_ms;
     // The peer beats every side, so an idle last_good that hangs is noticed too.
     sopts.monitor_idle_heartbeats = true;
     supervisor::Supervisor sup(root, store, held_host, peer, boot::system_clock(), sopts);
