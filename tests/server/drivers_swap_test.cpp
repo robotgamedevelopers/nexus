@@ -921,6 +921,11 @@ void testVersionFeatureAndRouting() {
         return std::vector<std::string>{};
     };
 
+    // The nonce is 32 lowercase hex characters, as Drivers requires of every house line (a nonce outside 0-9a-f is
+    // refused before the handler runs). The reply is an opaque stand-in for the real build's two lines, carried back
+    // unchanged: this group tests the routing, not the version, so no version number is written here.
+    const std::string reply = "server: S\nclient: C (w1)";
+
     // With Drivers::Options::version set (even without source/house/ui), "version" is advertised and answered.
     {
         Run r;
@@ -928,12 +933,12 @@ void testVersionFeatureAndRouting() {
         r.image.version = [&](const driver::House& h) {
             ++calls;
             CHECK(h.action == "version");
-            return driver::BusResult{h.nonce, "server: 1.0.27\nclient: 1.0.27 (w1)", ""};
+            return driver::BusResult{h.nonce, reply, ""};
         };
         r.begin();
         const auto feats = serverFeatures(r.proc());
         CHECK(std::find(feats.begin(), feats.end(), "version") != feats.end());
-        const std::string nonce(32, 'v');
+        const std::string nonce(32, 'a');
         driver::House req;
         req.turn = r.turn;
         req.nonce = nonce;
@@ -942,7 +947,7 @@ void testVersionFeatureAndRouting() {
         CHECK(r.image.serve());
         CHECK(calls == 1);
         const auto got = collectBusResults(r.proc());
-        CHECK(got.size() == 1 && got[0] == (driver::BusResult{nonce, "server: 1.0.27\nclient: 1.0.27 (w1)", ""}));
+        CHECK(got.size() == 1 && got[0] == (driver::BusResult{nonce, reply, ""}));
     }
 
     // Without Drivers::Options::version, "version" is not advertised and a house version request is refused cleanly.
@@ -951,7 +956,7 @@ void testVersionFeatureAndRouting() {
         r.begin();
         const auto feats = serverFeatures(r.proc());
         CHECK(std::find(feats.begin(), feats.end(), "version") == feats.end());
-        const std::string nonce(32, 'u');
+        const std::string nonce(32, 'b');
         driver::House req;
         req.turn = r.turn;
         req.nonce = nonce;
