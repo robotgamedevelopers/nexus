@@ -481,6 +481,22 @@ MergeSettings mergeSettings(Host& host, const std::string& path, std::string& wh
                       "lowest first], \"efforts\": [levels, lowest first]}";
                 continue;
             }
+            const auto variants = prJsonMember(d, v, pr("variants"));
+            if (variants != kPrJsonMissing && !strings(variants, r.variants)) {
+                why = "merge's ranking of " + std::string(key.data, key.size) + ": variants must be a list of substrings";
+                continue;
+            }
+            for (const auto& [field, into] : {std::pair{"default_model", &r.defaultModel},
+                                             std::pair{"default_effort", &r.defaultEffort}}) {
+                const auto f = prJsonMember(d, v, pr(field));
+                if (f == kPrJsonMissing) continue;
+                const auto t = prJsonString(d, f);
+                if (prJsonKind(d, f) != PrJsonKind_String || t.size == 0 || t.size > 128) {
+                    why = "merge's ranking of " + std::string(key.data, key.size) + ": " + field + " must be a name";
+                    continue;
+                }
+                into->assign(t.data, t.size);
+            }
             out.ranking[std::string(key.data, key.size)] = std::move(r);
         }
     } else if (ranking != kPrJsonMissing) {

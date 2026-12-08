@@ -330,6 +330,7 @@ public:
     // none of its background jobs (nothing is killed), and each job nexus has seen running is returned with its pid and
     // group, for the merged session's ledger.
     std::vector<sync::Responder::SparedJob> spareJobs(sync::SessionId id) override;
+    void unspare(sync::SessionId id) override { spared_.erase(id); }
     // sync::Responder: an archived session was loaded, its driver's state cleaned in the store (Hub::loadSession):
     // what is left of the driver its archive ended goes unread (its slot with it, so nothing of the archived turn is
     // committed into the loaded session), and the session shows as a restart shows it; its next prompt starts a

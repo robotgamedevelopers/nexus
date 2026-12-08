@@ -1914,6 +1914,9 @@ std::string Hub::holdReason(SessionId id, bool olderHeld) const {
                         (account->requiresVerifiedEmail() && !(probe_ && probe_(*account)))))
         return name + "'s account " + account->name + " is signed out; nexus gives it to " + name +
                " when it is signed in.";
+    if (mergeHolds(id) || mergePass(id))
+        return "nexus is merging " + name + "'s sessions into this one; nexus gives it to " + name +
+               " once the merged session has opened.";
     if (!session->queue.empty())
         return name + " has prompts the person queued ahead of it; nexus gives it to " + name + " after them.";
     if (responder_ && responder_->busHeld(id))
@@ -2520,6 +2523,14 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             refused = "A prompt of " + std::to_string(text->size()) + " bytes was not " + verb(kind) +
                 ": the limit is " + kib(limits_.text) + ".";
         }
+    }
+    // /merge (docs/merge.md): the summary pass's session takes no prompt; one to the new session before its opening
+    // went out waits, shown, and goes once it has (the AI would start a turn with no context: Hub::mergeHold).
+    if (refused.empty() && !goalReminder && (kind == ActionKind::Send || kind == ActionKind::Queue)) {
+        if (mergePass(action.session))
+            refused = "This session is the merge's summary pass: it takes no prompt. The merged session takes yours.";
+        else if (mergeHolds(action.session))
+            return mergeHold(action, *text, why, client);
     }
     if (refused.empty() && (kind == ActionKind::Send || kind == ActionKind::Queue) && accounts_) {
         const auto* a = accounts_->account(session.info.account);
@@ -5583,6 +5594,7 @@ void Hub::owe(SessionId id, std::string said, bool hard) {
 }
 
 void Hub::serverStarted() {
+    resumeMerges();     // every merge not done or failed, taken up again (docs/merge.md)
     const auto now = goalClock_();
     for (const auto id : store_.ids()) {
         const auto* s = store_.find(id);

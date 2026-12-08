@@ -59,29 +59,55 @@ struct Line {
 // entry.
 std::vector<Line> interleave(const std::vector<Stream>& streams);
 
-// A line as the summary pass reads it: "[rowan.112 20:41Z] person: ..." (its later lines indented by two spaces).
+// A line as the summary pass reads it: "[rowan.112 20:41Z] person: ..." (its later lines indented by two spaces, at
+// every break a model may read as one: sync::summaryLines).
 // A line with no time reads "[rowan.112 --:--Z]".
 std::string render(const Line& line);
 
-// The merged transcript as one text within `budget` bytes (its lines rendered, with a line naming each new UTC day).
+// The merged transcript as one text of at most `budget` bytes, exactly (its lines rendered, with a line naming each new
+// UTC day).
 // Too big, it is cut from the OLDEST end of the one stream, never per session: first the oldest tool lines (all but
 // those in the newest quarter of the stream), then the oldest lines of any kind, until it fits; a line alone past
 // the budget keeps its newest part. `left` gets how many lines were left out (0: none), and the text then opens with
 // a line saying so.
 std::string within(const std::vector<Line>& lines, std::size_t budget, std::size_t* left = nullptr);
 
-// The per-harness ranking of models and efforts, kept as data (policy/rules/config.json "merge" "ranking"; docs/merge.md):
-// `models` are patterns ordered lowest to highest, where `*` stands for any run of characters and case is ignored. A
-// model's rank is the index of the most specific pattern it matches (the most characters that are not `*`; on a tie,
-// the higher index). `efforts` are effort levels, lowest to highest. A session with no model of its own (empty or
-// "default") runs the harness's default: it ranks below every model named, and so does an empty effort.
+// The bytes `text` takes as a JSON string's contents, at most (every control character, quote, backslash, U+2028 and
+// U+2029 escaped): what a prompt adds to the driver's line, which may be at most kDriverLine bytes (docs/driver-protocol.md,
+// driver::kMaxLineBytes). The summary pass's prompt is kept to kPromptLine of it, room left for the rest of the line.
+std::size_t escapedSize(std::string_view text);
+inline constexpr std::size_t kDriverLine = 1u << 20;
+inline constexpr std::size_t kPromptLine = kDriverLine - 64 * 1024;
+
+// The per-harness ranking of models and efforts, kept as data (policy/rules/config.json "merge" "ranking"; docs/merge.md).
+// `models` are family patterns ordered lowest to highest, where `*` stands for any run of characters and case is
+// ignored; a model belongs to the most specific pattern it matches (the most characters that are not `*`; on a tie, the
+// higher index), and no pattern catches every model, so a model nobody ranked refuses the merge rather than ranking
+// lowest. Within a family the higher version wins (the numbers in the model's full id, a date of eight digits or more
+// left out: claude-opus-5-5 above claude-opus-4-1, gpt-5.4 above gpt-5.1), then the higher `variants` entry it holds
+// (a substring such as "[1m]", lowest first). Two different models still level after all that cannot be ordered, and
+// refuse the merge. `efforts` are effort levels, lowest to highest. `defaultModel` and `defaultEffort`, when the
+// harness's catalog does not say, name what a session with none of its own (empty or "default") runs.
 struct Ranking {
     std::vector<std::string> models;
     std::vector<std::string> efforts;
+    std::vector<std::string> variants{};
+    std::string defaultModel{};
+    std::string defaultEffort{};
 };
-// The rank of `model`: -1 for the harness's default (empty or "default"), -2 for a model no pattern matches.
-int modelRank(const Ranking& ranking, std::string_view model);
-// The rank of `effort`: -1 for none (empty), -2 for a level the ranking does not name.
+// What the harness's own catalog says (Responder::catalog): its default model, each alias's full id ("opus" ->
+// "claude-opus-5-5"), each model's default effort and the efforts each takes. Empty: it says nothing.
+struct Catalog {
+    std::string defaultModel;
+    std::map<std::string, std::string> resolved;
+    std::map<std::string, std::string> defaultEfforts;
+    std::map<std::string, std::vector<std::string>> efforts;
+};
+// The family of `model` (the index of its pattern), -1 for a model no pattern matches.
+int family(const Ranking& ranking, std::string_view model);
+// The version of a model's full id: its runs of digits before any "[", runs of eight digits or more (dates) left out.
+std::vector<unsigned long> version(std::string_view model);
+// The rank of `effort`, -1 for a level the ranking does not name.
 int effortRank(const Ranking& ranking, std::string_view effort);
 // Whether `text` matches `pattern` (`*` any run, case ignored).
 bool matches(std::string_view pattern, std::string_view text);
@@ -94,18 +120,19 @@ struct Setting {
 };
 struct Choice {
     bool ok = false;
-    std::string model;
+    std::string model;          // empty: every session runs the harness's default, which stays the AI's own
     std::string effort;
     std::string why;            // refused: why, in words that say how to fix it
 };
 // The highest model and the highest effort among `settings`, each on its own (Glenn, 2026-12-08: the new session starts
 // on "the HIGHEST model and effort found among the merged tabs"), for harness `harness` with `ranking` (none: the
-// harness has no ranking, and the merge is refused). A model or effort the ranking does not name refuses it too, naming
-// the session, so a merge never quietly starts lower than a session it took in. With `efforts` given (the levels the
-// harness lists for the chosen model), an effort the model does not take falls to the highest it does that is no
-// higher. None of the sessions with a model of their own: the harness's default (empty).
+// harness has no ranking, and the merge is refused). A session's default is resolved first (the catalog's, else the
+// ranking's); one that cannot be, while another session names its own, refuses, since nobody can say which is higher.
+// A model or effort the ranking does not name, or two models it cannot order, refuses too, naming the sessions, so a
+// merge never quietly starts lower than a session it took in. An effort the chosen model does not take (the catalog's
+// list for it) falls to the highest it does that is no higher.
 Choice highest(std::string_view harness, const std::optional<Ranking>& ranking, const std::vector<Setting>& settings,
-               const std::function<std::vector<std::string>(const std::string& model)>& efforts = {});
+               const Catalog& catalog = {});
 
 // The new session's name to begin with (Glenn, 2026-12-08: "merged" "(or whatever the AI wants to call it.
 // lowercase)").

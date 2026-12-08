@@ -467,9 +467,10 @@ Drivers::~Drivers() {
         if (t.proc->out >= 0) {
             host_->close(t.proc->out);
         }
-        // Every process it started goes with it, now: nothing waits for a grace here (models/DriverEnd.tla).
+        // Every process it started goes with it, now: nothing waits for a grace here (models/DriverEnd.tla); but for
+        // the background jobs of a session /merge archived, which outlive it on the merged session's ledger.
         lookAtTrees(t.proc.get());
-        sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0, {}, false});
+        if (!spared_.contains(id)) sweeps_.push_back(Sweep{id, planEnd(t.proc->tracked, t.proc->pid), 0, {}, false});
         host_->killGroup(t.proc->pid, SIGKILL);
         host_->reap(t.proc->pid);
     }

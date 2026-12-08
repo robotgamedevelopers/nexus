@@ -93,6 +93,9 @@ HarnessUpdates harnessUpdates(Host& host, const std::string& path, std::string& 
 struct MergeRanking {
     std::vector<std::string> models;
     std::vector<std::string> efforts;
+    std::vector<std::string> variants{};    // substrings that rank a model above its plain self ("[1m]"), lowest first
+    std::string defaultModel{};             // what a session with no model of its own runs, when the catalog does not say
+    std::string defaultEffort{};            // likewise its effort
 };
 struct MergeSettings {
     std::map<std::string, MergeRanking> ranking;

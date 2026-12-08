@@ -2,6 +2,8 @@
 
 #include "sync/merge.h"
 
+#include "sync/bus_envelope.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -107,60 +109,83 @@ std::string tail(const std::string& text, std::size_t most) {
 } // namespace
 
 std::string render(const Line& line) {
-    std::string out = "[" + line.label + " " + clock(line.ms) + "] " + who(line) + ": ";
-    for (char c : line.text) {
-        out += c;
-        if (c == '\n') out += "  ";
-    }
+    // Every break a model may read as a new line starts an indented one (sync::summaryLines, the audit BUS-1 rule), so
+    // nothing an entry holds can stand at a line's start and read as "[rowan.112 ...]" of its own.
+    std::string out = "[" + line.label + " " + clock(line.ms) + "] " + who(line) + ": " + summaryLines(line.text);
     while (!out.empty() && (out.back() == ' ' || out.back() == '\n')) out.pop_back();
     out += '\n';
     return out;
 }
 
+namespace {
+std::string dayLine(const std::string& d) { return "--- " + d + " (UTC) ---\n"; }
+std::string leftNote(std::size_t dropped) {
+    return "[nexus: the " + std::to_string(dropped) + " oldest line" + (dropped == 1 ? "" : "s") +
+           " of the merged transcript were left out to fit; old tool output first.]\n";
+}
+} // namespace
+
 std::string within(const std::vector<Line>& lines, std::size_t budget, std::size_t* left) {
     std::vector<std::string> rendered;
+    std::vector<std::string> days;
     rendered.reserve(lines.size());
-    std::size_t total = 0;
+    std::map<std::string, std::size_t> perDay;     // kept lines of each day: its day line stands while one is kept
+    std::size_t total = 0, headers = 0;
     for (const Line& l : lines) {
         rendered.push_back(render(l));
         total += rendered.back().size();
+        days.push_back(l.ms != 0 ? day(l.ms) : std::string());
+        if (!days.back().empty() && perDay[days.back()]++ == 0) headers += dayLine(days.back()).size();
     }
     std::vector<bool> keep(lines.size(), true);
     std::size_t dropped = 0;
-    // The day lines and the note of what was left out are small; a reserve keeps them inside the budget.
-    const std::size_t reserve = std::min<std::size_t>(budget / 8, 256 + 24 * 64);
-    const std::size_t room = budget > reserve ? budget - reserve : 0;
+    // Exact: the lines kept, a day line for each day with one kept, and the note of what was left out.
+    const auto size = [&] { return total + headers + (dropped ? leftNote(dropped).size() : 0); };
+    const auto drop = [&](std::size_t i) {
+        keep[i] = false;
+        total -= rendered[i].size();
+        ++dropped;
+        if (!days[i].empty() && --perDay[days[i]] == 0) headers -= dayLine(days[i]).size();
+    };
     // First the old tool output: every tool line but those in the newest quarter, oldest first.
     const std::size_t toolLimit = lines.empty() ? 0 : std::min(lines.size() - lines.size() / 4, lines.size() - 1);
-    for (std::size_t i = 0; i < toolLimit && total > room; ++i) {
-        if (lines[i].kind != EntryKind::Tool || lines[i].queued) continue;
-        keep[i] = false;
-        total -= rendered[i].size();
-        ++dropped;
-    }
+    for (std::size_t i = 0; i < toolLimit && size() > budget; ++i)
+        if (lines[i].kind == EntryKind::Tool && !lines[i].queued) drop(i);
     // Then the oldest lines of any kind, always keeping the newest line.
-    for (std::size_t i = 0; i + 1 < lines.size() && total > room; ++i) {
-        if (!keep[i]) continue;
-        keep[i] = false;
-        total -= rendered[i].size();
-        ++dropped;
+    for (std::size_t i = 0; i + 1 < lines.size() && size() > budget; ++i)
+        if (keep[i]) drop(i);
+    if (!lines.empty() && size() > budget) {
+        const std::size_t other = size() - rendered.back().size();
+        rendered.back() = tail(rendered.back(), budget > other ? budget - other : 0);
     }
-    if (!lines.empty() && total > room) rendered.back() = tail(rendered.back(), room);
     if (left != nullptr) *left = dropped;
     std::string out;
-    if (dropped != 0)
-        out += "[nexus: the " + std::to_string(dropped) + " oldest line" + (dropped == 1 ? "" : "s") +
-               " of the merged transcript were left out to fit; old tool output first.]\n";
+    if (dropped != 0) out += leftNote(dropped);
     std::string shownDay;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         if (!keep[i]) continue;
-        if (lines[i].ms != 0 && day(lines[i].ms) != shownDay) {
-            shownDay = day(lines[i].ms);
-            out += "--- " + shownDay + " (UTC) ---\n";
+        if (!days[i].empty() && days[i] != shownDay) {
+            shownDay = days[i];
+            out += dayLine(shownDay);
         }
         out += rendered[i];
     }
     return out;
+}
+
+std::size_t escapedSize(std::string_view text) {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        if (c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t') n += 2;
+        else if (c < 0x20 || c == 0x7f) n += 6;
+        else if (c == 0xe2 && i + 2 < text.size() && static_cast<unsigned char>(text[i + 1]) == 0x80 &&
+                 (static_cast<unsigned char>(text[i + 2]) == 0xa8 || static_cast<unsigned char>(text[i + 2]) == 0xa9)) {
+            n += 6;     // U+2028, U+2029: some encoders write \u2028
+            i += 2;
+        } else n += 1;
+    }
+    return n;
 }
 
 bool matches(std::string_view pattern, std::string_view text) {
@@ -185,16 +210,15 @@ bool matches(std::string_view pattern, std::string_view text) {
     return p == pattern.size();
 }
 
-int modelRank(const Ranking& ranking, std::string_view model) {
-    if (model.empty() || model == "default") return -1;
-    int best = -2;
+int family(const Ranking& ranking, std::string_view model) {
+    int best = -1;
     std::size_t bestLiteral = 0;
     for (std::size_t i = 0; i < ranking.models.size(); ++i) {
         const std::string& pattern = ranking.models[i];
         if (!matches(pattern, model)) continue;
         const std::size_t literal = static_cast<std::size_t>(std::count_if(pattern.begin(), pattern.end(),
             [](char c) { return c != '*'; }));
-        if (best == -2 || literal >= bestLiteral) {
+        if (best == -1 || literal >= bestLiteral) {
             best = static_cast<int>(i);
             bestLiteral = literal;
         }
@@ -202,49 +226,141 @@ int modelRank(const Ranking& ranking, std::string_view model) {
     return best;
 }
 
-int effortRank(const Ranking& ranking, std::string_view effort) {
-    if (effort.empty()) return -1;
-    for (std::size_t i = 0; i < ranking.efforts.size(); ++i)
-        if (ranking.efforts[i] == effort) return static_cast<int>(i);
-    return -2;
+std::vector<unsigned long> version(std::string_view model) {
+    model = model.substr(0, model.find('['));
+    std::vector<unsigned long> out;
+    std::size_t i = 0;
+    while (i < model.size()) {
+        if (model[i] < '0' || model[i] > '9') {
+            ++i;
+            continue;
+        }
+        std::size_t j = i;
+        while (j < model.size() && model[j] >= '0' && model[j] <= '9') ++j;
+        if (j - i < 8) out.push_back(std::stoul(std::string(model.substr(i, j - i))));
+        i = j;
+    }
+    return out;
 }
 
+int effortRank(const Ranking& ranking, std::string_view effort) {
+    for (std::size_t i = 0; i < ranking.efforts.size(); ++i)
+        if (ranking.efforts[i] == effort) return static_cast<int>(i);
+    return -1;
+}
+
+namespace {
+bool isDefault(std::string_view model) { return model.empty() || model == "default"; }
+template <class M>
+std::string lookup(const M& map, const std::string& key) {
+    const auto it = map.find(key);
+    return it == map.end() ? std::string() : it->second;
+}
+} // namespace
+
 Choice highest(std::string_view harness, const std::optional<Ranking>& ranking, const std::vector<Setting>& settings,
-               const std::function<std::vector<std::string>(const std::string& model)>& efforts) {
+               const Catalog& catalog) {
     Choice out;
+    const std::string h(harness);
     if (!ranking) {
-        out.why = "/merge needs to know which of " + std::string(harness) + "'s models and efforts is highest, and the "
-            "policy config has no ranking for " + std::string(harness) + ". Add one under \"merge\" \"ranking\" \"" +
-            std::string(harness) + "\" (docs/merge.md), then /merge again.";
+        out.why = "/merge needs to know which of " + h + "'s models and efforts is highest, and the policy config has no "
+            "ranking for " + h + ". Add one under \"merge\" \"ranking\" \"" + h + "\" (docs/merge.md), then /merge again.";
         return out;
     }
-    int bestModel = -1, bestEffort = -1;
+    struct Seen {
+        std::string label, model, full, effort;
+        int fam = -1;
+        std::vector<unsigned long> ver;
+        int variant = 0;
+        int effortRank = -1;
+    };
+    std::vector<Seen> seen;
+    bool anyModel = false, anyEffort = false;
     for (const Setting& s : settings) {
-        const int m = modelRank(*ranking, s.model);
-        if (m == -2) {
-            out.why = "/merge cannot rank the model " + s.model + " of " + s.label + ": no pattern under \"merge\" "
-                "\"ranking\" \"" + std::string(harness) + "\" \"models\" in the policy config matches it. Add it "
-                "(docs/merge.md), then /merge again.";
+        anyModel = anyModel || !isDefault(s.model);
+        anyEffort = anyEffort || !s.effort.empty();
+    }
+    const std::string fixModel = "set its model with /model, or name " + h + "'s default under \"merge\" \"ranking\" \"" +
+                                 h + "\" \"default_model\" (docs/merge.md), then /merge again.";
+    const std::string fixEffort = "set its effort with /effort, or name " + h + "'s default under \"merge\" \"ranking\" \"" +
+                                  h + "\" \"default_effort\" (docs/merge.md), then /merge again.";
+    for (const Setting& s : settings) {
+        Seen x;
+        x.label = s.label;
+        x.model = s.model;
+        if (isDefault(x.model)) x.model = !catalog.defaultModel.empty() ? catalog.defaultModel : ranking->defaultModel;
+        if (anyModel && isDefault(x.model)) {
+            out.why = "/merge cannot tell how " + s.label + "'s model, " + h + "'s default, ranks against the others: " +
+                      fixModel;
             return out;
         }
-        const int e = effortRank(*ranking, s.effort);
-        if (e == -2) {
-            out.why = "/merge cannot rank the effort " + s.effort + " of " + s.label + ": it is not under \"merge\" "
-                "\"ranking\" \"" + std::string(harness) + "\" \"efforts\" in the policy config. Add it "
-                "(docs/merge.md), then /merge again.";
+        if (!isDefault(x.model)) {
+            x.full = lookup(catalog.resolved, x.model);
+            if (x.full.empty()) x.full = x.model;
+            x.fam = family(*ranking, x.full);
+            if (x.fam < 0) x.fam = family(*ranking, x.model);
+            if (x.fam < 0) {
+                out.why = "/merge cannot rank the model " + x.model + " of " + s.label + ": no pattern under \"merge\" "
+                    "\"ranking\" \"" + h + "\" \"models\" in the policy config matches it. Add it (docs/merge.md), "
+                    "then /merge again.";
+                return out;
+            }
+            x.ver = version(x.full);
+            for (std::size_t v = 0; v < ranking->variants.size(); ++v)
+                if (x.model.find(ranking->variants[v]) != std::string::npos ||
+                    x.full.find(ranking->variants[v]) != std::string::npos)
+                    x.variant = static_cast<int>(v) + 1;
+        }
+        x.effort = s.effort;
+        if (x.effort.empty()) {
+            x.effort = lookup(catalog.defaultEfforts, x.model);
+            if (x.effort.empty()) x.effort = lookup(catalog.defaultEfforts, x.full);
+            if (x.effort.empty()) x.effort = ranking->defaultEffort;
+        }
+        if (anyEffort && x.effort.empty()) {
+            out.why = "/merge cannot tell how " + s.label + "'s effort, " + h + "'s default, ranks against the others: " +
+                      fixEffort;
             return out;
         }
-        if (m > bestModel) {
-            bestModel = m;
-            out.model = s.model;
+        if (!x.effort.empty()) {
+            x.effortRank = effortRank(*ranking, x.effort);
+            if (x.effortRank < 0) {
+                out.why = "/merge cannot rank the effort " + x.effort + " of " + s.label + ": it is not under \"merge\" "
+                    "\"ranking\" \"" + h + "\" \"efforts\" in the policy config. Add it (docs/merge.md), then /merge "
+                    "again.";
+                return out;
+            }
         }
-        if (e > bestEffort) {
-            bestEffort = e;
-            out.effort = s.effort;
+        seen.push_back(std::move(x));
+    }
+    const Seen* top = nullptr;
+    for (const Seen& x : seen) {
+        if (isDefault(x.model)) continue;
+        if (top == nullptr) {
+            top = &x;
+            continue;
+        }
+        const auto a = std::tie(x.fam, x.ver, x.variant), b = std::tie(top->fam, top->ver, top->variant);
+        if (a > b) {
+            top = &x;
+        } else if (a == b && x.full != top->full && x.model != top->model) {
+            out.why = "/merge cannot tell which is higher, " + top->model + " (" + top->label + ") or " + x.model + " (" +
+                x.label + "): the ranking under \"merge\" \"ranking\" \"" + h + "\" puts them level. Set one session's "
+                "model with /model, or order them in the ranking (docs/merge.md), then /merge again.";
+            return out;
         }
     }
-    if (efforts && !out.effort.empty()) {
-        const std::vector<std::string> takes = efforts(out.model);
+    if (top != nullptr) out.model = top->model;
+    int bestEffort = -1;
+    for (const Seen& x : seen)
+        if (x.effortRank > bestEffort) {
+            bestEffort = x.effortRank;
+            out.effort = x.effort;
+        }
+    if (!out.effort.empty() && !out.model.empty()) {
+        std::vector<std::string> takes = catalog.efforts.contains(out.model) ? catalog.efforts.at(out.model)
+                                                                             : std::vector<std::string>{};
+        if (takes.empty() && top && catalog.efforts.contains(top->full)) takes = catalog.efforts.at(top->full);
         if (!takes.empty() && std::find(takes.begin(), takes.end(), out.effort) == takes.end()) {
             std::string fallen;
             int fallenRank = -1;
