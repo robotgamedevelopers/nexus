@@ -65,6 +65,8 @@ def _transcript_style(config):
 _COMMAND_HELP = [
     (["/clear"], "/clear", "Clear conversation"),
     (["/compact"], "/compact", "Compact conversation"),
+    # Every session of this AI made one (Glenn, 2026-12-08: "just want to merge them all"; docs/merge.md).
+    (["/merge"], "/merge", "Merge sessions"),
     (["/goal <text>"], "/goal", "Set goal"),   # Glenn, 2026-12-02: "Remove (repeated every 5m)"
     (["/goal"], "/goal", "Show goal"),
     (["/goal clear"], "/goal", "Clear goal"),
@@ -205,6 +207,8 @@ _COMMANDS = {
     # (the server keeps it: SessionInfo name).
     "/name": ("server", False),
     "/compact": ("server", False),
+    # /merge: the window shows the merged session once the server makes it, and the server does the rest (docs/merge.md).
+    "/merge": ("window", False),
     "/clear": ("server", False),
     "/quiet": ("window", False),
     "/loud": ("window", False),
@@ -437,7 +441,7 @@ _HELP_GROUPS = [
     {"title": "Tabs",
      "items": ["tab_select", "tab_step", "session_new", "/new", "session_archive", "session_step", "terminal_open",
                "/terminal", "tab_close", "tab_move", "dashboard_reload", "tab_type"]},
-    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/goal", "/name", "/stop"]},
+    {"title": "Conversation", "items": ["session_load", "/load", "/clear", "/compact", "/merge", "/goal", "/name", "/stop"]},
     # The account command first: "It's the first thing you should know about." (Glenn, 2026-12-02, of it as /select)
     {"title": "Model and account", "items": ["/account", "/model", "/effort", "/logout", "/usage", "/agents", "/info"]},
 ]
@@ -1299,6 +1303,12 @@ def handle(event, state, config):
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/new"]:
             name = " ".join(state["text"].split()[1:])
             return [{"op": "new_session", "text": name}] if name else [{"op": "new_session"}]
+        # /merge merges every session of the tab's AI into one (docs/merge.md): the window sends it to the server and
+        # shows the merged session as soon as the server makes it, as Command-N shows its new one. It never asks.
+        if state["key"] in ["Enter", "Command+Enter"] and state["text"].split()[:1] == ["/merge"]:
+            if len(state["text"].split()) != 1:
+                return [{"op": "notice", "text": "Use /merge on its own: it merges every session of this AI into one."}]
+            return [{"op": "merge"}]
         if state["key"] in ["Enter", "Command+Enter"] and state["text"].strip() == "/terminal":
             return [{"op": "open_terminal"}]
         # /close closes the session the tab shows at once, never asking (Glenn, 2026-12-08: "please add /close which

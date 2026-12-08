@@ -310,6 +310,9 @@ struct TranscriptStyle {
         unsigned ink = 0xffffff;
         std::string running = "Compacting…";
         std::string done = "Compacted";
+        // The merged session's bubble (/merge, docs/merge.md: Glenn, 2026-12-08, "you show me a blue bubble 'Merging'"),
+        // drawn for a compaction entry that names the sessions merged (sync::merge::isBubble), and kept as its marker.
+        std::string merging = "Merging";
         bool operator==(const Compaction&) const = default;
     };
     Compaction compaction;

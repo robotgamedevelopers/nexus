@@ -840,6 +840,19 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                            const std::vector<std::pair<std::string, std::optional<std::uint64_t>>>& held) {
     const auto* source = store_.find(from);
     if (!source || !accounts_ || !accounts_->aiNamed(source->info.aiName)) return {};
+    if (action.starts_with("name ")) {
+        // The AI names the session it is in (docs/merge.md: a merged session is "merged" "(or whatever the AI wants to
+        // call it. lowercase)"): kept as the session's name, lowercase, as /name keeps the person's.
+        const std::string name = merge::lowered(shortName(action.substr(5)));
+        if (name.empty() || name == "clear") return "Give the name as some words.";
+        auto info = source->info;
+        info.name = name;
+        std::string failed;
+        if (info != source->info && !storeCommit(from, {infoChange(std::move(info))}, std::string(), 0, &failed))
+            return "The name was not kept: " + failed;
+        refresh(from);
+        return "This session is named \"" + name + "\": its AI's session menu shows it.";
+    }
     if (action.starts_with("show sessions ")) {
         // The tool supplies the AI name (or * for every AI), then the last ID returned.
         std::istringstream query(action.substr(14));
@@ -2939,6 +2952,9 @@ bool Hub::harnessNamed(SessionId id, const std::string& name) {
     if (session == nullptr) return false;
     auto info = session->info;
     info.harnessName = shortName(name);
+    // A merged session's names are lowercase (docs/merge.md), the harness's own among them.
+    if (!session->transcript.empty() && session->transcript.front() && merge::isBubble(*session->transcript.front()))
+        info.harnessName = merge::lowered(info.harnessName);
     if (info == session->info) return false;
     return commit(id, {infoChange(std::move(info))}, nullptr);
 }

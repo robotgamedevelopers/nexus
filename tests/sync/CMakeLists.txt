@@ -55,6 +55,13 @@ add_executable(credit_checks_test credit_checks_test.cpp)
 target_link_libraries(credit_checks_test PRIVATE nexus_sync)
 target_compile_options(credit_checks_test PRIVATE ${warnings})
 
+# /merge (src/sync/merge.h, src/sync/hub_merge.cpp, docs/merge.md): the interleave and its attribution, the trim from
+# the oldest end, the highest model and effort and its refusal, the opening, lowercase names, the state machine, and the
+# hub's merge and its failure's restore. Logic only: the clock is an argument, the store in memory, the AI the test's.
+add_executable(merge_test merge_test.cpp)
+target_link_libraries(merge_test PRIVATE nexus_sync)
+target_compile_options(merge_test PRIVATE ${warnings})
+
 # What an AI is given of a message on the bus (src/sync/bus_envelope.h, audit BUS-1): logic only, the mark's random
 # source an argument.
 add_executable(bus_envelope_test bus_envelope_test.cpp)
@@ -166,6 +173,7 @@ set_tests_properties(sync_unit_redial PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_attention COMMAND attention_test)
 set_tests_properties(sync_unit_attention PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_credit_checks COMMAND credit_checks_test)
+add_test(NAME sync_unit_merge COMMAND merge_test)
 set_tests_properties(sync_unit_credit_checks PROPERTIES LABELS unit TIMEOUT 30)
 add_test(NAME sync_unit_disconnected COMMAND disconnected_test)
 set_tests_properties(sync_unit_disconnected PROPERTIES LABELS unit TIMEOUT 30)

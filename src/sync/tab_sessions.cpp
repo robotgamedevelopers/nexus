@@ -34,6 +34,28 @@ bool newSession(const Sessions& state, std::string_view ai, SessionId shown, Ses
     return true;
 }
 
+bool mergeSessions(const Sessions& state, std::string_view ai, SessionId shown, Action* send, SessionId* mark,
+                   std::string* why) {
+    if (ai == kPrimaryChat) {
+        if (why) *why = "The primary conversation is one session: there is nothing to merge.";
+        return false;
+    }
+    if (shown == 0 || ai.empty()) {
+        if (why) *why = "This tab shows no session to merge yet.";
+        return false;
+    }
+    SessionId highest = shown;
+    for (const auto& s : state.sessions())
+        if (s->info.aiName == ai) highest = std::max(highest, s->id);
+    Action action;
+    action.kind = ActionKind::Send;
+    action.session = shown;
+    action.text = "/merge";
+    *send = std::move(action);
+    *mark = highest;
+    return true;
+}
+
 std::string shortName(std::string_view text) {
     while (!text.empty()) {
         const auto end = text.find('\n');

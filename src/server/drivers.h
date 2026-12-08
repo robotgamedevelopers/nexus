@@ -326,6 +326,10 @@ public:
     // sync::Responder: the session was closed, idle (the hub closes no session a turn runs in or prompts wait in): its
     // driver is ended quietly, as at a server's stop, and nothing of it is committed from then on (commit drops it).
     void closed(sync::SessionId id) override;
+    // sync::Responder: /merge is about to archive the session (docs/merge.md): its driver's end that follows signals
+    // none of its background jobs (nothing is killed), and each job nexus has seen running is returned with its pid and
+    // group, for the merged session's ledger.
+    std::vector<sync::Responder::SparedJob> spareJobs(sync::SessionId id) override;
     // sync::Responder: an archived session was loaded, its driver's state cleaned in the store (Hub::loadSession):
     // what is left of the driver its archive ended goes unread (its slot with it, so nothing of the archived turn is
     // committed into the loaded session), and the session shows as a restart shows it; its next prompt starts a
@@ -556,6 +560,7 @@ private:
         bool killed = false;    // SIGKILL sent to what was left: the next read is the last look
     };
     std::vector<Sweep> sweeps_;
+    std::set<sync::SessionId> spared_;  // sessions /merge archives: their driver's end signals no background job
     Millis nextLook_ = 0;       // the next look at the drivers' trees (kJobRefreshMs)
     // A look at the running drivers' trees now (track): every one's, or `only`'s.
     void lookAtTrees(Process* only = nullptr);

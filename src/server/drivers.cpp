@@ -507,8 +507,32 @@ void Drivers::endTree(sync::SessionId id, Slot& t, Millis now) {
     if (!lines.empty()) t.sup.noteEndedWork(std::move(lines));
 }
 
+std::vector<sync::Responder::SparedJob> Drivers::spareJobs(sync::SessionId id) {
+    std::vector<sync::Responder::SparedJob> out;
+    auto it = slots_.find(id);
+    if (it == slots_.end() || !it->second.proc) return out;
+    Process& p = *it->second.proc;
+    lookAtTrees(&p);
+    spared_.insert(id);
+    const std::string from = aiOf(id) + "." + std::to_string(id);
+    for (const ProcRow& r : p.tracked) {
+        if (!r.job || nexusProgram(r)) continue;
+        out.push_back({r.name + " (pid " + std::to_string(r.pid) + ", process group " + std::to_string(r.pgid) +
+                       "), a background program of " + from + ", merged",
+                       "kill -TERM -- -" + std::to_string(r.pgid) + " (its process group; kill -KILL if it stays)"});
+    }
+    log(id, "merge: the driver's end spares its " + std::to_string(out.size()) + " background job(s)");
+    return out;
+}
+
 EndPlan Drivers::endJobs(sync::SessionId id, Process& p, Millis now, std::vector<std::string>* lines) {
     lookAtTrees(&p);
+    if (spared_.erase(id) != 0) {
+        // /merge (docs/merge.md): nothing is killed. Its jobs outlive the driver, on the merged session's ledger.
+        log(id, "driver " + std::to_string(p.pid) + " ended for /merge: its background jobs were spared");
+        if (lines != nullptr) lines->clear();
+        return {};
+    }
     // The harness's background jobs (its shells, monitors and what runs in their groups), nothing else of the tree; never
     // nexus's own program (an install the AI ran) nor what it started (planEnd; models/DriverEnd.tla Spared).
     const EndPlan plan = planEnd(p.tracked, p.pid);

@@ -1,6 +1,7 @@
 #include <sstream>
 #include "pr/hash.h"
 #include "view.h"
+#include "sync/merge.h"
 
 #include <algorithm>
 #include <charconv>
@@ -5153,8 +5154,11 @@ struct Builder {
                     // with nothing after it, reads "Compacting…" in its place: two in a row are one bubble whose words
                     // change, never two stacked (compactionAtFoot; docs/compaction.md).
                     const auto& words = look.transcriptStyle.compaction;
-                    const bool again = i + 1 == items.first.size() && compactionAtFoot(tab);
-                    ink(label(bubble, again ? words.running : words.done, textStyle(PrKitTextRole_Strong, kChatTone)),
+                    // The merged session's marker (/merge, docs/merge.md) reads "Merging" for good, never "Compacting…".
+                    const bool merging = !sync::merge::bubbleLabels(e.text).empty();
+                    const bool again = !merging && i + 1 == items.first.size() && compactionAtFoot(tab);
+                    ink(label(bubble, merging ? words.merging : again ? words.running : words.done,
+                              textStyle(PrKitTextRole_Strong, kChatTone)),
                         look.transcriptStyle.compaction.ink);
                 } else if (!switched.empty()) {
                     // The account switch: one line, "Switched to <email>", bold white in the blue bubble (Glenn,
@@ -6199,6 +6203,15 @@ struct Builder {
                 return;
             }
             if (plan.text) runTyped(active, "/name " + *plan.text);
+            return;
+        }
+        if (plan.delivery == policy::Delivery::Merge) {
+            // /merge: sent to the server, which merges every session of the tab's AI (docs/merge.md); the tab shows the
+            // merged session once it is made (FrameHost mergeSessions). Never a question.
+            if (model.tab(active).kind != TabKind::AI || !view.mergeSessions) return;
+            model.set_draft(active, {});
+            view.problem.clear();
+            view.mergeSessions();
             return;
         }
         if (plan.delivery == policy::Delivery::OpenTerminal) {

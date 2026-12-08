@@ -82,7 +82,7 @@
     "input_bytes": 480000,
     "ranking": {
       "claude": {"models": ["*haiku*", "*sonnet*", "*opus*", "*fable*"], "efforts": ["low", "medium", "high", "xhigh", "max"]},
-      "codex": {"models": ["gpt-*mini*", "gpt-*", "gpt-5*-mini*", "gpt-5*", "gpt-5.5*-mini*", "gpt-5.5*"], "efforts": ["minimal", "low", "medium", "high", "xhigh"]},
+      "codex": {"models": ["gpt-*mini*", "gpt-5*-mini*", "gpt-5.5*-mini*", "gpt-*", "gpt-5*", "gpt-5.5*"], "efforts": ["minimal", "low", "medium", "high", "xhigh"]},
       "grok": {"models": ["grok-*", "grok-4.5*", "grok-4.6*", "grok-4.7*-fast*", "grok-4.7*"], "efforts": ["low", "medium", "high", "xhigh"]}
     }
   },
@@ -305,6 +305,7 @@
       "done": "Compacted",
       "fill": "#1479b0",
       "ink": "oklch(1 0 0)",
+      "merging": "Merging",
       "outline": "#5cb4ef",
       "running": "Compacting…"
     },
