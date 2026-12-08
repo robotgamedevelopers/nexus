@@ -381,7 +381,10 @@ ends the whole login (`invalid_grant`). So the renewer keeps these rules:
   the helper reads them from the production OAuth object (the one that begins
   `{BASE_API_URL:"https://api.anthropic.com"`): exactly one such object, with one `TOKEN_URL` and one `CLIENT_ID`.
   From 2.1.339 the file holds it compiled: no such object is left, and its strings sit in a pool end to end with no
-  delimiter between them, so no byte says where one ends. There the helper takes the known production pair (the
+  delimiter between them, so no byte says where one ends. A file is taken for that form only when it holds no
+  source-text key at all (no `TOKEN_URL:"` and no `CLIENT_ID:"` anywhere; 2.1.339 holds none); one that still holds
+  source text but no production object (its base, endpoint or id changed) is refused with exit 17, even if a stray
+  copy of the old values is elsewhere in it. There the helper takes the known production pair (the
   token endpoint `https://platform.claude.com/v1/oauth/token` and the client id 2.1.337 holds, public constants of
   the CLI) only when each value is in the file exactly once and not continued as a longer value (a path, query or
   fragment after the endpoint; a dash beside the id). Either way the endpoint is on a Claude or Anthropic host, or

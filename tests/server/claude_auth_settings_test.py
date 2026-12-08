@@ -93,6 +93,19 @@ class Settings(unittest.TestCase):
         self.refused(pooled_form(extra=URL))
         self.refused(pooled_form(extra=CLIENT))
 
+    def test_source_text_whose_production_object_changed_is_refused_not_read_as_pooled(self):
+        # A CLI that still holds source text but changed its production object (another base, endpoint and id), with
+        # one stray copy of the old URL and the old id elsewhere: no anchor, but it is not the pooled form. Taking the
+        # stale pair would pass --check on a version renewal fails on (the cold reader's case on PR 1158).
+        changed = (b"var o={BASE_API_URL:\"https://api.anthropic.com/\",TOKEN_URL:\"https://platform.claude.com/v2/oauth/"
+                   b"token\",CLIENT_ID:\"00000000-1111-4222-8333-444444444444\"};var stale=[\"" + URL + b"\",\"" +
+                   CLIENT + b"\"];")
+        self.refused(changed)
+
+    def test_a_pooled_file_holding_a_source_text_key_is_refused(self):
+        self.refused(pooled_form(extra=b"x={CLIENT_ID:\"y\"}"))
+        self.refused(pooled_form(extra=b"x={TOKEN_URL:\"y\"}"))
+
     def test_the_source_text_form_still_refuses_what_it_refused(self):
         # Two production objects, a token endpoint off Claude's hosts, an object with no client id: refused as before,
         # never handed to the pool read, though the known pair is in the file.
