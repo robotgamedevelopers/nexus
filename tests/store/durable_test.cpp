@@ -915,6 +915,8 @@ void test_friend_status() {
     Hub hub(ds, Limits{}, &driver);
     std::uint64_t now = 1'796'000'000'000;   // 2026-11-30T00:53:20Z
     hub.goalsWith([&] { return now; });
+    // The server's admin answer (server/driver_table.h isAdmin); here ais.json's half alone, as no primary is made.
+    hub.adminWith([&](const SessionInfo& info) { return accounts::adminFor(&registry, info.aiName, info.account); });
     hub.useAccounts(registry, nullptr);
     CHECK(hub.apply(ensure(1, "ada"), &why, "w"));
     CHECK(hub.apply(ensure(2, "bo"), &why, "w"));

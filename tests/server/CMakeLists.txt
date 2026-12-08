@@ -1650,6 +1650,17 @@ target_compile_options(drivers_input_test PRIVATE ${warnings})
 add_test(NAME drivers_unit_input_bound COMMAND drivers_input_test)
 set_tests_properties(drivers_unit_input_bound PROPERTIES LABELS unit TIMEOUT 30)
 
+# Every admin check gives one answer (server/driver_table.h isAdmin): the driver's --no-sandbox and limit, who's seat,
+# the mail and Bluesky calls' admin, nexus_bus_status start and check-ais agree for an admin primary conversation
+# (primary-admin), a sandboxed one, ais.json's admin and a plain AI; in memory.
+add_executable(admin_checks_test admin_checks_test.cpp)
+target_link_libraries(admin_checks_test PRIVATE nexus_drivers nexus_durable nexus_ai_health)
+target_compile_options(admin_checks_test PRIVATE ${warnings})
+foreach(case admin_primary sandboxed_primary ais_admin plain_ai excluded_primary)
+    add_test(NAME admin_unit_${case} COMMAND admin_checks_test ${case})
+    set_tests_properties(admin_unit_${case} PROPERTIES LABELS unit TIMEOUT 30)
+endforeach()
+
 # Install (src/server/install.h, docs/builds.md "Install", models/Install.tla):
 #   unit   install_test (install_unit_*): the `processes` answer, the service managers' text (systemctl show, launchctl
 #          print), the engine over fakes (a swap under the job; a server outside it drained, its supervisor ended only

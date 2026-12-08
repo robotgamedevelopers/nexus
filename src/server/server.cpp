@@ -594,7 +594,7 @@ private:
     std::map<std::string, std::string> healthPrints_;      // by AI: the inputs its last check looked at
     std::map<std::string, health::Subject> probing_;       // by AI: the subject of the check running
     std::map<std::string, std::string> healthHarness_;     // by AI: its harness at the last scan
-    std::set<std::string> healthAdmin_;                    // the AIs that were ais.json's admin at the last scan
+    std::set<std::string> healthAdmin_;                    // the AIs that were admin (isAdmin) at the last scan
     Millis nextHealthScan_ = 0;
     // nexus keeps house (server/housekeeping.h, docs/housekeeping.md): the run's schedule, the settings the policy last
     // gave and when, and the run going now (its process, started by houseStart).
@@ -622,11 +622,11 @@ private:
     driver::BusResult houseCall(const std::string& ai, const std::string& harness, const driver::House& h);
     driver::BusResult versionCall(const driver::House& h) const;
     std::variant<driver::BusResult, std::function<driver::BusResult()>> mailCall(
-        const std::string& ai, const driver::MailCall& call);
+        const std::string& ai, bool admin, const driver::MailCall& call);
     policy::Host mailPolicy_{"server"};
     policy::Host bskyPolicy_{"server"};
     std::variant<driver::BusResult, std::function<driver::BusResult()>> bskyCall(
-        const std::string& ai, const driver::BskyCall& call);
+        const std::string& ai, bool admin, const driver::BskyCall& call);
     bool housePass(Millis now);
     std::set<std::string> houseRefused_;   // the messages whose wait is logged, once each
     std::string sourceCommit_;
@@ -802,11 +802,12 @@ bool Server::restoreAll(std::string* why) {
             driverOptions.sourceVersion = source.version;
         }
         driverOptions.version = [this](const driver::House& h) { return versionCall(h); };
-        driverOptions.mail = [this](const std::string& ai, const driver::MailCall& call) {
-            return mailCall(ai, call);
+        // Whether the calling session is admin is the drivers' (isAdmin), as every admin check: never ais.json alone.
+        driverOptions.mail = [this](const std::string& ai, bool admin, const driver::MailCall& call) {
+            return mailCall(ai, admin, call);
         };
-        driverOptions.bsky = [this](const std::string& ai, const driver::BskyCall& call) {
-            return bskyCall(ai, call);
+        driverOptions.bsky = [this](const std::string& ai, bool admin, const driver::BskyCall& call) {
+            return bskyCall(ai, admin, call);
         };
         if (house_) {
             driverOptions.house = [this](sync::SessionId, const std::string& ai, const std::string& harness,
@@ -849,6 +850,8 @@ bool Server::restoreAll(std::string* why) {
     // How long a turn ran, for its end's attention mark (sync/attention.h): the steady clock, as the drivers' deadlines.
     hub_->attentionWith([] { return static_cast<std::uint64_t>(nowMs()); });
     drivers_->attach(*hub_);
+    // nexus_bus_status who's seat: admin as the drivers decide it (isAdmin), the primary conversation's included.
+    hub_->adminWith([this](const sync::SessionInfo& info) { return drivers_ && drivers_->admin(info); });
     refreshLimits();   // the policy's timers and limits, before any driver starts
     hub_->placeNewAIs(machine, paths_.home);
     hub_->onHarnessUpdate([this](sync::SessionId id, const sync::SessionInfo&) { requestHarnessUpdate(id); });
@@ -2225,9 +2228,7 @@ driver::BusResult Server::versionCall(const driver::House& h) const {
 }
 
 std::variant<driver::BusResult, std::function<driver::BusResult()>> Server::mailCall(
-    const std::string& ai, const driver::MailCall& call) {
-    const accounts::AI* found = hub_ && hub_->accounts() ? hub_->accounts()->aiNamed(ai) : nullptr;
-    const bool admin = found && found->admin;
+    const std::string& ai, bool admin, const driver::MailCall& call) {
     const std::string bundle = dirNow("policy.bundle.json");
     const std::string creds = dirNow("nexus-config") + "/" + kCredentialsFile;
     const MailSecretsConfig secrets = defaultMailSecrets(paths_.home, paths_.bin);
@@ -2238,9 +2239,7 @@ std::variant<driver::BusResult, std::function<driver::BusResult()>> Server::mail
 }
 
 std::variant<driver::BusResult, std::function<driver::BusResult()>> Server::bskyCall(
-    const std::string& ai, const driver::BskyCall& call) {
-    const accounts::AI* row = (hub_ && hub_->accounts()) ? hub_->accounts()->aiNamed(ai) : nullptr;
-    const bool admin = row != nullptr && row->admin;
+    const std::string& ai, bool admin, const driver::BskyCall& call) {
     const std::string credPath = dirNow("nexus-config") + "/" + kCredentialsFile;
     const std::string bundlePath = dirNow("policy.bundle.json");
     const BskySecretsConfig secrets = defaultBskySecrets(paths_.home, paths_.bin);

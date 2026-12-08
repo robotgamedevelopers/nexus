@@ -922,7 +922,7 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
         const auto line = [&](const std::string& text) { result += (result.empty() ? "" : "\n") + text; };
         const auto roster = busSenders_.find(source->info.aiName);
         const bool outside = roster != busSenders_.end() && roster->second.contains(named) && !accounts_->aiNamed(named);
-        auto all = friends();
+        auto all = friends(true);
         std::stable_partition(all.begin(), all.end(), [](const FriendStatus& f) { return f.offline.empty(); });
         for (const auto& f : all) {
             if (!named.empty() && f.name != named) continue;
@@ -1044,7 +1044,7 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
     return result + items;
 }
 
-std::vector<Hub::FriendStatus> Hub::friends() const {
+std::vector<Hub::FriendStatus> Hub::friends(bool withPrimary) const {
     std::vector<FriendStatus> out;
     if (!accounts_) return out;
     const std::uint64_t now = goalClock_(), today = now / 86'400'000;
@@ -1058,25 +1058,30 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
         return text.substr(0, end) + "...";
     };
     const auto rank = [](Activity a) { return a == Activity::Working || a == Activity::Busy ? 3 : a == Activity::Down ? 2 : 1; };
-    for (const auto& ai : accounts_->ais) {
+    // Each AI of ais.json, by its name and the account it runs on before it has a session (its default, else its first
+    // linked); and the primary conversation when asked for, on its own session's account.
+    std::vector<std::pair<std::string, std::string>> named;
+    for (const auto& ai : accounts_->ais)
+        named.emplace_back(ai.name, !ai.preferred.empty() ? ai.preferred
+                                    : ai.accounts.empty() ? std::string{} : ai.accounts.front());
+    if (withPrimary && primary_)
+        if (const auto* stored = store_.find(*primary_)) named.emplace_back(kPrimaryChat, stored->info.account);
+    for (const auto& [name, first] : named) {
         FriendStatus f;
-        f.name = ai.name;
-        if (const auto said = notes_.find(ai.name); said != notes_.end()) std::tie(f.note, f.taking) = said->second;
-        if (ai.admin) f.seat.push_back("admin");
-        if (ai.limit) f.seat.push_back("limited");
-        f.maxSubagents = accounts_->maxSubagents(ai.name);
-        if (const auto typed = typed_.find(ai.name); typed != typed_.end() && now < typed->second + kDrivenMs)
+        f.name = name;
+        if (const auto said = notes_.find(name); said != notes_.end()) std::tie(f.note, f.taking) = said->second;
+        f.maxSubagents = accounts_->maxSubagents(name);
+        if (const auto typed = typed_.find(name); typed != typed_.end() && now < typed->second + kDrivenMs)
             f.driven = true;
-        if (const auto resets = contextResets_.find(ai.name); resets != contextResets_.end())
+        if (const auto resets = contextResets_.find(name); resets != contextResets_.end())
             f.contextResets = resets->second;
-        // Before it has a session: the harness of its default account, else its first linked.
-        const std::string& first = !ai.preferred.empty() ? ai.preferred
-            : ai.accounts.empty() ? std::string{} : ai.accounts.front();
+        // Before it has a session: the harness of that account.
         if (const auto* account = accounts_->account(first)) f.harness = account->provider;
         const SessionView* shown = nullptr;
         int shownRank = 0;
         for (const auto& s : state_.sessions()) {
-            if (s->info.aiName != ai.name || store_.closed(s->id)) continue;
+            if (s->info.aiName != name || store_.closed(s->id)) continue;
+            if (name == kPrimaryChat && !isPrimary(s->id)) continue;   // a conversation no longer the primary
             const int r = rank(s->activity);
             if (r == 3) f.pips += std::max<std::uint32_t>(1, s->activeAgents);
             if (const auto kids = children_.find(s->id); kids != children_.end())
@@ -1166,7 +1171,12 @@ std::vector<Hub::FriendStatus> Hub::friends() const {
                     f.toolMs = now - toolStart->second.second;
             }
         }
-        f.offDuty = presenceOf(ai.name).duty == Duty::Off;
+        // Its seat: admin as the server decides every admin check (admin_, isAdmin), of the session shown, else of the
+        // AI on the account it runs on first; limited when not admin and its driver starts limited (accounts::limitedFor).
+        const SessionInfo seat = shown ? shown->info : SessionInfo{name, f.harness, first, {}, {}};
+        if (admin_ && admin_(seat)) f.seat.push_back("admin");
+        else if (accounts::limitedFor(&*accounts_, seat.aiName, seat.account)) f.seat.push_back("limited");
+        f.offDuty = presenceOf(name).duty == Duty::Off;
         if (f.offline.empty()) lastOnline_[f.name] = now;
         if (const auto seen = lastOnline_.find(f.name); seen != lastOnline_.end()) f.lastOnlineMs = seen->second;
         out.push_back(std::move(f));

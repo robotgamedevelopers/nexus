@@ -40,7 +40,7 @@ struct FriendStatus {
     unsigned restartsToday = 0;            // recoveries of its sessions since 00:00 UTC (Supervisor, kMaxRecoveries)
     std::string note;                      // what it says it works on (status text), "" for nothing said
     std::string taking;                    // "open" or "busy" as it said (status open|busy), "" for not said
-    std::vector<std::string> seat;         // what its seat in ais.json grants, by name only: admin, limited
+    std::vector<std::string> seat;         // what its seat grants, by name only: admin (Hub::adminWith), limited
     unsigned maxSubagents = 1024;          // the sub-agents it may run at once (ais.json max_subagents, Registry::maxSubagents)
     bool driven = false;                   // a person typed a prompt to it within kDrivenMs
     bool blocked = false;                  // a prompt to the person (secret, sign-in, model-limit) holds it now
