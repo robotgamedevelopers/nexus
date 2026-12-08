@@ -50,11 +50,18 @@ bool is(const nexus::Shortcut* s, nexus::WindowCommand command, const std::strin
 const char* kCatalog = R"("catalog":{"order":["opus","sonnet","haiku"],)"
     R"("models":{"opus":["low","medium","high"],"sonnet":["low","high"],"haiku":[]}},"model":"sonnet","effort":"high")";
 
+// The catalog Claude's driver writes from the rows supportedModels() gives with Fable (drivers/claude discovery.test.ts
+// "keeps Fable"): Fable's value is its 1M-context variant, with a bracketed suffix.
+const char* kFableCatalog = R"("catalog":{"order":["opus","claude-fable-5-2[1m]","sonnet","haiku"],)"
+    R"("models":{"opus":["low","high"],"claude-fable-5-2[1m]":["low","high"],"sonnet":["low","high"],"haiku":["low","high"]},)"
+    R"("resolved":{"opus":"claude-opus-5-5","claude-fable-5-2[1m]":"claude-fable-5-2","sonnet":"claude-sonnet-5-5",)"
+    R"("haiku":"claude-haiku-5-5"}},"model":"opus","effort":"high")";
+
 void describe(nexus::policy::Host& host, nexus::WindowApplication& window, const std::string& extra,
-              const char* tab = "ai", bool pickerOpen = false) {
+              const char* tab = "ai", bool pickerOpen = false, const char* catalog = kCatalog) {
     const std::string ui = R"({"tabs":[{"kind":"ai","label":"rowan","group":"","type":""}],)"
         R"("dismissed":false,"goal_active":false,"help_visible":false,"output_focused":false,"logout":false,)" +
-        std::string(kCatalog) + "," + extra + "}";
+        std::string(catalog) + "," + extra + "}";
     window.update(host, tab, "", true, false, 0, 1, "", {}, pickerOpen, {}, ui);
 }
 
@@ -96,6 +103,35 @@ int main() {
         nexus::WindowApplication window;
         describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model","choice_value":"haiku")");
         CHECK(is(bound(window, "Command+M"), WindowCommand::AccountAction, "point:opus"));
+    }
+    // Fable, whose value ends in "[1m]": the window takes the picker's rows and keys (window_app.cpp modelValue), so
+    // the picker lists it beside what it resolves to and steps to it from opus, and Enter on it chooses it.
+    {
+        nexus::WindowApplication window;
+        describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model")", "ai", false, kFableCatalog);
+        CHECK(is(bound(window, "Command+M"), WindowCommand::AccountAction, "point:claude-fable-5-2[1m]"));
+        CHECK(is(bound(window, "ArrowDown"), WindowCommand::AccountAction, "point:claude-fable-5-2[1m]"));
+        CHECK(window.surface.items.has_value());
+        bool listed = false;
+        if (window.surface.items)
+            for (const auto& item : *window.surface.items)
+                listed |= item.action == "choose:claude-fable-5-2[1m]" && item.text == "claude-fable-5-2[1m] \u2192 claude-fable-5-2";
+        CHECK(listed);
+    }
+    {
+        nexus::WindowApplication window;
+        describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model","choice_value":"claude-fable-5-2[1m]")",
+                 "ai", false, kFableCatalog);
+        CHECK(is(bound(window, "Enter"), WindowCommand::AccountAction, "choose:claude-fable-5-2[1m]"));
+    }
+    // The name stays strict: a value with a space, a shell metacharacter or a bracket other than one closing suffix is
+    // no choice the window takes, so a description that lists one is refused whole (it keeps none of its keys).
+    for (const char* bad : {"a b", "x[$(id)]", "x;y", "x[1m]y", "x[]", "x[1m][2m]"}) {
+        const std::string catalog = std::string(R"("catalog":{"order":[")") + bad + R"("],"models":{")" + bad +
+            R"(":[]}},"model":"opus","effort":"")";
+        nexus::WindowApplication window;
+        describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model")", "ai", false, catalog.c_str());
+        CHECK(window.shortcuts.empty());
     }
     // The effort picker open on sonnet's high: Command+E wraps to low; Command+M changes to the model picker.
     {

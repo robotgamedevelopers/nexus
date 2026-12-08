@@ -53,13 +53,27 @@ bool chord(std::string_view name, PrAppKey& key, PrAppModifierFlags& modifiers) 
     return false;
 }
 
+// A choice a picker points at or chooses: a model, an effort or a session id from the harness's catalog. A plain
+// identifier that may end in one bracketed suffix of 1 to 16 letters and digits, at most 128 characters: Claude names its
+// 1M-context variants so (its Fable row is "claude-fable-5-2[1m]"). No space, quote or shell metacharacter, and no
+// bracket anywhere else: the same grammar as the Claude driver's catalog (drivers/claude/src/catalog.ts kModelName).
+bool modelValue(std::string_view value) {
+    constexpr std::string_view kAlnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    if (value.empty() || value.size() > 128 || kAlnum.find(value.front()) == kAlnum.npos) return false;
+    std::string_view base = value;
+    if (value.back() == ']') {
+        const auto open = value.rfind('[');
+        if (open == value.npos || open == 0) return false;
+        const auto suffix = value.substr(open + 1, value.size() - open - 2);
+        if (suffix.empty() || suffix.size() > 16 || suffix.find_first_not_of(kAlnum) != suffix.npos) return false;
+        base = value.substr(0, open);
+    }
+    return base.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-") == base.npos;
+}
+
 bool accountAction(std::string_view action) {
     if (action == "picker:model" || action == "picker:effort" || action == "picker:close") return true;
-    if (action.starts_with("point:") || action.starts_with("choose:")) {
-        const auto value = action.substr(action.find(':') + 1);
-        return !value.empty() && value.size() <= 128 &&
-            value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-") == value.npos;
-    }
+    if (action.starts_with("point:") || action.starts_with("choose:")) return modelValue(action.substr(action.find(':') + 1));
     if (action == "dismiss" || action == "reveal") return true;
     const auto colon = action.find(':');
     if (colon == action.npos || colon + 1 == action.size() || action.size() > 80) return false;

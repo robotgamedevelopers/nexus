@@ -1187,7 +1187,7 @@ drivers, sessions and services keep running. It works while signed out.
 ### Conversation commands and the activity indicator
 
 The server handles `/info` and `/model [model [effort]]` in the conversation Starlark module.
-A full model ID selects that exact model. A family name such as `astra` selects the highest numbered version in the active harness catalog. For example, `/model astra high` applies high effort to the latest available Astra. Catalog order breaks version ties.
+A full model ID selects that exact model, and so does the full ID a catalog entry resolves to (`claude-fable-5-2` selects the entry `claude-fable-5-2[1m]`). A family name such as `astra` selects the highest numbered version in the active harness catalog. For example, `/model astra high` applies high effort to the latest available Astra. Catalog order breaks version ties.
 A combined selection returns one `set_model` operation with `text` and an optional `effort`.
 Both settings share a durable commit. Submitting bare `/model` or `/effort` in the window
 opens the centered selector, as do Command-M and Command-E on an AI's open prompt (client `config.json`'s
@@ -1196,6 +1196,11 @@ typed: it stays in the prompt, and comes back after a choice is applied. With a 
 next choice, wrapping, and the other key changes to the other selector. Arrow keys move the highlight, Enter applies
 it and Escape restores the prompt. The catalog's `order` array preserves harness discovery order across JSON and Starlark.
 The first listed model is the startup choice when the session has no explicit model. Model identifiers remain the harness's own identifiers.
+A model identifier is letters, digits and `._:/-`, starting with a letter or digit, and may end in one bracketed suffix
+of 1 to 16 letters and digits, at most 128 characters in all: Claude Code names its 1M-context variants so, and lists
+Fable as `claude-fable-5-2[1m]`, which the Claude driver keeps as it is and gives Claude for `--model`. Anything else
+(a space, a quote, a shell metacharacter, a bracket elsewhere) is left out of the catalog by the driver and refused
+by the window (`drivers/claude/src/catalog.ts` `kModelName`, `src/window_app.cpp` `modelValue`).
 When the harness supplies a concrete target for a rolling alias, the model list and session info show it.
 The prompt's Tab binding completes effort against the model typed in the draft.
 The `/info` notice includes the selected AI, optional configured pronouns, account email and sign-in state, model,

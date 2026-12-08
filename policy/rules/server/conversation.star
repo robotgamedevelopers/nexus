@@ -24,6 +24,11 @@ def _model_parts(name):
 def _family_model(name, choices, resolved):
     if name in choices:
         return name
+    # The full id a choice resolves to selects that choice: Claude lists Fable as "claude-fable-5-2[1m]", its
+    # 1M-context variant, resolving to "claude-fable-5-2", and `/model claude-fable-5-2` means it.
+    for candidate in choices:
+        if resolved.get(candidate) == name:
+            return candidate
     best = None
     latest = []
     for candidate in choices:

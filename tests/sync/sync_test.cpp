@@ -1385,6 +1385,50 @@ void model_command_forms() {
     CHECK(logged("model: claude-haiku-5, effort default"));
 }
 
+// /model reaches a model whose harness id ends in a bracketed suffix: Claude's Fable row is its 1M-context variant,
+// "claude-fable-5-2[1m]" (drivers/claude discovery.test.ts "keeps Fable", the catalog it writes from the rows the Agent
+// SDK's supportedModels() gives). The family alias, the full id the row resolves to and the row's own value each select
+// it, with or without an effort, and the session's model is that value, which the driver gives Claude as it is.
+void model_command_bracketed() {
+    class FableResponder : public RecordingResponder {
+    public:
+        std::string catalog(const SessionInfo&) const override {
+            return R"({"order":["opus","claude-fable-5-2[1m]","sonnet","haiku"],)"
+                   R"("models":{"opus":["low","medium","high","xhigh","max"],)"
+                   R"("claude-fable-5-2[1m]":["low","medium","high","xhigh","max"],)"
+                   R"("sonnet":["low","medium","high","xhigh","max"],"haiku":["low","medium","high","xhigh","max"]},)"
+                   R"("resolved":{"opus":"claude-opus-5-5","claude-fable-5-2[1m]":"claude-fable-5-2",)"
+                   R"("sonnet":"claude-sonnet-5-5","haiku":"claude-haiku-5-5"},"account":"home"})";
+        }
+    };
+    FableResponder responder;
+    MemoryStore store;
+    Hub hub(store, Limits{}, &responder, [] { return std::string(); });
+    withSessions(hub, {"ada"});
+    const auto typed = [&](const char* command) {
+        const auto before = store.find(1)->transcript.size();
+        hub.apply(act(ActionKind::Send, 1, command));
+        const auto& t = store.find(1)->transcript;
+        return t.size() == before ? std::string() : t.back()->text;
+    };
+    const auto now = [&](const char* model, const char* effort) {
+        return store.find(1)->info.model == model && store.find(1)->info.effort == effort;
+    };
+    CHECK(typed("/model fable").empty() && now("claude-fable-5-2[1m]", ""));
+    CHECK(typed("/model opus").empty() && now("opus", ""));
+    CHECK(typed("/model fable high").empty() && now("claude-fable-5-2[1m]", "high"));
+    CHECK(typed("/model sonnet").empty() && now("sonnet", ""));
+    CHECK(typed("/model claude-fable-5-2").empty() && now("claude-fable-5-2[1m]", ""));
+    CHECK(typed("/model opus").empty() && typed("/model claude-fable-5-2[1m] max").empty() && now("claude-fable-5-2[1m]", "max"));
+    // A full id a row resolves to selects that row: claude-opus-5-5 is opus's.
+    CHECK(typed("/model claude-opus-5-5").empty() && now("opus", ""));
+    // The bare /model lists it beside what it resolves to; an unknown one is still refused with the choices.
+    const std::string listed = typed("/model");
+    CHECK(listed.find("claude-fable-5-2[1m]") != std::string::npos && listed.find("claude-fable-5-2 ") != std::string::npos);
+    const std::string refused = typed("/model claude-fable-9");
+    CHECK(refused.starts_with("Unknown model ") && refused.find("claude-fable-5-2[1m]") != std::string::npos && now("opus", ""));
+}
+
 void actions_stop_kind() {
     Actions a;
     a.add(act(ActionKind::Stop, sid("ada"), ""));
@@ -4518,6 +4562,7 @@ const Case kCases[] = {
     {"every_command_answered_out_of_credits_and_signed_out", every_command_answered_out_of_credits_and_signed_out,
      kSlow},  // 1.1 s macOS Debug, 9 to 17 s qemu (shard 3)
     {"model_command_forms", model_command_forms},
+    {"model_command_bracketed", model_command_bracketed},
     {"hub_model_limit_choice", hub_model_limit_choice},
     {"hub_model_limit_auto_switch", hub_model_limit_auto_switch},
     {"hub_model_switch_ends_the_hold", hub_model_switch_ends_the_hold},
