@@ -277,7 +277,11 @@ def _command(state, config):
                     lines.append("Unavailable")
             if state.get("credits_available", False) and any([row["percent"] >= 100 for row in rows]):
                 lines.append("Using API Rate")
-        lines += su_lines
+        # Claude's answer is its weekly window and each per-model window it reports (today Fable), and nothing else
+        # (Glenn, 2026-12-07: "should only show Weekly and Fable" "and fable only if provided." "the other stuff...
+        # nobody asked for."): no context, tokens or cost rows for a Claude session.
+        if state["harness"] != "claude" and not (rows and rows[0]["harness"] == "claude"):
+            lines += su_lines
         return [{"op": "notice", "text": "\n".join(lines)}]
     if cmd == "/goal":
         text = state["text"].strip()[len(cmd):].strip()

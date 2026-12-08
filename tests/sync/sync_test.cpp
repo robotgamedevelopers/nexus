@@ -1105,6 +1105,9 @@ void conversation_commands() {
     hub.reportQuota("three", 10080, 82, "Fable");
     applied = std::string(NEXUS_SYNC_FIXTURES) + "/forwarding-server.json";
     const auto siblingSize = store.find(2)->transcript.size();
+    // A Claude session's answer is Weekly and Fable only: its context, tokens and cost are not shown (Glenn,
+    // 2026-12-07: "should only show Weekly and Fable" "the other stuff... nobody asked for.").
+    hub.setSessionUsage(1, SessionUsage{42000, 1000000, 14, 1100, 760600, 0, true, 27.64});
     CHECK(send("/usage"));
     const auto summary = store.find(1)->transcript.back()->text;
     CHECK(summary == "**Usage**\nWeekly 63% left\nFable 18% left");
