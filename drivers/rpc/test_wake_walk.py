@@ -31,7 +31,7 @@ class WakeWalk(unittest.TestCase):
     def test_a_fault_changes_the_trace(self):
         with tempfile.TemporaryDirectory(dir=HERE) as folder:
             good, _ = self.walk(folder, "a.tla")
-            for fault in ("running-only", "reap"):
+            for fault in ("running-only", "reap", "repeat-notes"):
                 bad, _ = self.walk(folder, f"{fault}.tla", f"--faulty-{fault}")
                 self.assertNotEqual(good, bad, fault)
 
