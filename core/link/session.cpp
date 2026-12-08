@@ -328,7 +328,7 @@ Status Session::apply_instruction(const WireInstruction& inst) {
             ch.ack_sent_offset == ch.rx_contiguous && ch.ack_sent_eof == ch.rx_eof_seen && ch.ack_sent_window == cur_avail) ch.ack_dirty = false;
     }
     if (inst.new_num > rx_state_num_) rx_state_num_ = inst.new_num;
-    if (!inst.diff.empty() && detail::decode_diff_cached(inst.diff.data(), inst.diff.size(), rx_diff_, chunk_stash_).ok()) { Status s = apply_diff(rx_diff_); if (!s.ok()) return s; }
+    if (!inst.diff.empty() && detail::decode_diff_cached(inst.diff.data(), inst.diff.size(), rx_diff_, chunk_stash_).ok()) { Status s = apply_diff(rx_diff_, inst.new_num); if (!s.ok()) return s; }
     if (ack_adv) {
         std::int64_t base = std::max<std::int64_t>(opts_.initial_rto_ms > 0 ? opts_.initial_rto_ms : 200, srtt_ms_ * 2 + 50);
         rto_ms_ = std::min(rto_ms_, std::min(base, opts_.max_rto_ms));
@@ -336,7 +336,7 @@ Status Session::apply_instruction(const WireInstruction& inst) {
     return Status{};
 }
 
-Status Session::apply_diff(const WireDiff& diff) {
+Status Session::apply_diff(const WireDiff& diff, std::uint64_t pkt_state) {
     if (!diff.opens.empty() || !diff.chunks.empty() || !diff.closes.empty()) rx_needs_ack_ = true;
     for (const auto& op : diff.opens) {
         if (op.id == 0 || op.name.empty() || op.name.size() > kMaxChannelNameBytes || channels_.count(op.id)) continue;
@@ -396,7 +396,14 @@ Status Session::apply_diff(const WireDiff& diff) {
         auto it = channels_.find(ack.id);
         if (it == channels_.end()) continue;
         Channel& ch = it->second;
-        ch.open_acked = true; ch.peer_window = ack.window;
+        ch.open_acked = true;
+        // The window from the newest instruction only (#1082, Stella's finding): a reordered older ack must not shut
+        // a window a newer one opened. The same instruction may still move it when it acks data or opens it wider.
+        if (pkt_state > ch.peer_window_state ||
+            (pkt_state == ch.peer_window_state && (ack.received > ch.tx_base_offset || ack.window >= ch.peer_window))) {
+            ch.peer_window = ack.window;
+            ch.peer_window_state = pkt_state;
+        }
         if (ack.received > ch.tx_base_offset) {
             std::size_t pend = buf_rem(ch.tx_buf, ch.tx_buf_head);
             std::uint64_t trim = std::min<std::uint64_t>(ack.received - ch.tx_base_offset, pend);

@@ -306,6 +306,7 @@ private: struct Channel {
         std::vector<std::uint8_t> tx_buf, rx_ready;
         std::size_t tx_buf_head = 0, rx_ready_head = 0;
         std::uint32_t peer_window = 65536;
+        std::uint64_t peer_window_state = 0;  // the instruction whose ack set peer_window (#1082: never a stale one)
         bool local_closed = false, close_sent = false, close_acked = false, rx_eof_seen = false;
         std::uint64_t close_state = 0, rx_contiguous = 0, rx_eof_offset = 0, ack_state = 0, ack_sent_offset = 0;
         std::map<std::uint64_t, std::vector<std::uint8_t>> rx_ooo;
@@ -320,7 +321,7 @@ private: struct Channel {
     void peer_restarted();
     Status process_packet(const Endpoint& from, const std::vector<std::uint8_t>& raw);
     Status apply_instruction(const WireInstruction& inst);
-    Status apply_diff(const WireDiff& diff);
+    Status apply_diff(const WireDiff& diff, std::uint64_t pkt_state);
     bool has_pending_tx() const noexcept;
     Status transmit(std::int64_t now, bool heartbeat_only, const Endpoint& to);
     std::int64_t monotonic_now_ms();

@@ -6,12 +6,13 @@
 # Each layer's row: its directory under core/ and its share (Core Removals + 4 Survival Additions + L4 Link);
 # the same check fails a layer past its row.
 # 2026-12-07: link 1560 -> 1705 for the epoch fix (nonces never repeat across restarts, CoreLinkEpoch.tla), written one
-# statement to a line; taken from the 300 lines no row held, so the total stays at Glenn's 12000.
+# statement to a line; taken from the 300 lines no row held, so the total stays at Glenn's 12000. Then up again, from
+# the same 300, for the hand-port of Emma's #1082 (each commit names what it took).
 platform 2625
 crypto 1050
 boot 375
 record 675
-link 1705
+link 1710
 held 600
 interface 780
 supervisor 1685

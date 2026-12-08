@@ -727,6 +727,122 @@ void test_slice1_aurora_hardening() {
     }
 }
 
+// Ported from Emma's #1082 (emma/core-l4-connection, 917671e5) by meaning onto the compacted link: her test, with
+// the epoch stores the link now needs and the server ticked until each window ack is out (v2 batches them).
+void test_budget_omitted_control_and_reordered_ack() {
+    TestClock clock;
+    SimNetwork net;
+    SimPort c_port(net, true), s_port(net, false);
+    std::vector<std::uint8_t> key(32, 0x42);
+    link::Aes256OcbCipher c_cipher, s_cipher;
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, c_cipher));
+    CHECK_LINK_OK(link::Aes256OcbCipher::create(key, s_cipher));
+
+    // Tight max_diff_bytes forces opens/closes/acks and chunks across packets with intentional drops
+    link::SessionOptions c_opt;
+    link::MemoryEpochStore c_epochs, s_epochs;
+    c_opt.epochs = &c_epochs;
+    c_opt.role = link::Role::client;
+    c_opt.peer = net.server_ep;
+    c_opt.max_diff_bytes = 64;
+    c_opt.rx_window_bytes = 256;
+    c_opt.initial_rto_ms = 50;
+    c_opt.max_rto_ms = 200;
+    c_opt.pacing_ms = 5;
+    link::SessionOptions s_opt = c_opt;
+    s_opt.role = link::Role::server;
+    s_opt.peer = link::Endpoint{};
+    s_opt.epochs = &s_epochs;
+
+    link::Session client(c_opt, c_cipher, c_port, clock), server(s_opt, s_cipher, s_port, clock);
+    link::ChannelId c1 = 0, c2 = 0, c3 = 0;
+    CHECK_LINK_OK(client.open_channel("bulk", c1));
+    CHECK_LINK_OK(client.open_channel("ctrl2", c2));
+    CHECK_LINK_OK(client.open_channel("win3", c3));
+    std::string bulk(400, 'B');
+    CHECK_LINK_OK(client.write_channel(c1, bulk.data(), bulk.size()));
+    CHECK_LINK_OK(client.write_channel(c2, "bye", 3));
+    CHECK_LINK_OK(client.close_channel(c2));
+    CHECK_LINK_OK(client.write_channel(c3, std::string(256, 'W').data(), 256));
+
+    // Drop the first c2s packet (carrying initial opens), then pump with advances
+    CHECK_LINK_OK(client.tick());
+    CHECK(!net.to_server.empty());
+    net.to_server.pop_front();
+    clock.advance(60);
+    pump(client, server, clock, 40, 20);
+
+    std::string got1, got2, got3;
+    for (int i = 0; i < 10; ++i) {
+        std::string tmp;
+        CHECK_LINK_OK(server.read_channel_string(c1, 512, tmp));
+        got1 += tmp;
+        CHECK_LINK_OK(server.read_channel_string(c3, 512, tmp));
+        got3 += tmp;
+        pump(client, server, clock, 2, 10);
+    }
+    CHECK_LINK_OK(server.read_channel_string(c2, 64, got2));
+    std::string eof2;
+    CHECK(server.read_channel_string(c2, 64, eof2).code == link::Code::closed);
+    CHECK(got1 == bulk && got2 == "bye" && got3.size() == 256);
+
+    // After draining c3 rx_ready (avail=0 -> 256), server ack MUST reopen client peer_window so more data flows!
+    CHECK_LINK_OK(client.write_channel(c3, "after-window", 12));
+    pump(client, server, clock, 20, 20);
+    std::string got3b;
+    CHECK_LINK_OK(server.read_channel_string(c3, 64, got3b));
+    CHECK(got3b == "after-window");
+
+    // Monotonic per-channel peer_window guard against reordered older ChannelAck packet
+    // Fill server rx_ready to 256 (window = 0), capture server Packet A, drain server rx_ready, emit Packet B (window = 256),
+    // deliver Packet B first, then deliver stale Packet A, and confirm client window remains 256.
+    CHECK_LINK_OK(client.write_channel(c3, std::string(256, 'F').data(), 256));
+    pump(client, server, clock, 12, 15);
+    net.to_client.clear();
+    // Server now has rx_ready = 256 (avail = 0) and should send Packet A on heartbeat or duplicate trigger
+    CHECK_LINK_OK(client.write_channel(c3, "probe", 5));
+    // Force client transmit even if peer_window == 0 or wait for Packet A via server read/ack cycle:
+    // Read 200B so avail=200 (Packet A), then read 56B (avail=256, Packet B), reorder Packet B ahead of Packet A!
+    std::string tmp_drop;
+    // v2's link batches window acks (an ack goes when the window opens past half, or after 25 ms with it dirty), so
+    // the server is ticked until each ack is out rather than once.
+    auto next_server_packet = [&]() {
+        for (int i = 0; i < 100 && net.to_client.empty(); ++i) {
+            clock.advance(30);
+            CHECK_LINK_OK(server.tick());
+        }
+        CHECK(!net.to_client.empty());
+        RelayPacket p = net.to_client.empty() ? RelayPacket{} : net.to_client.back();
+        net.to_client.clear();
+        return p;
+    };
+    CHECK_LINK_OK(server.read_channel_string(c3, 128, tmp_drop));
+    CHECK(tmp_drop.size() == 128);
+    RelayPacket pkt_a = next_server_packet();
+
+    CHECK_LINK_OK(server.read_channel_string(c3, 128, tmp_drop));
+    CHECK(tmp_drop.size() == 128);
+    RelayPacket pkt_b = next_server_packet();
+
+    net.to_client.push_back(pkt_b);
+    CHECK_LINK_OK(client.tick());  // Deliver newer Packet B (window = 256)
+    net.to_client.push_back(pkt_a);
+    CHECK_LINK_OK(client.tick());  // Deliver older Packet A (window = 128, smaller!)
+
+    // Write 200 bytes cleanly exceeding stale Packet A's window (128); block s2c ACKs so ONLY pkt_b's 256B window lets them flow!
+    std::string over200(200, 'M');
+    CHECK_LINK_OK(client.write_channel(c3, over200.data(), over200.size()));
+    for (int i = 0; i < 12; ++i) {
+        clock.advance(10);
+        CHECK_LINK_OK(client.tick());
+        CHECK_LINK_OK(server.tick());
+        net.to_client.clear();
+    }
+    std::string got_over;
+    CHECK_LINK_OK(server.read_channel_string(c3, 512, got_over));
+    CHECK(got_over.find(over200) != std::string::npos);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -754,6 +870,7 @@ int main(int argc, char** argv) {
     test_session_aes256_ocb_roam_outage_and_security();
     test_real_udp_loopback_roam();
     test_slice1_aurora_hardening();
+    test_budget_omitted_control_and_reordered_ack();
 
     return check::finish("link");
 }
