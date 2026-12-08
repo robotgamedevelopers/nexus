@@ -333,7 +333,7 @@ else the window uses the label).
 - **AI tab**: the AI's name alone, as the person named it, with one session or many, on every platform. Nothing is
   appended, prefixed or substituted (no session name, number, count, model, account or state), and switching the
   session shown changes nothing in the strip (R142). A second AI of one product shows as "Claude 2".
-- **Only the person creates sessions (R266, superseding R242)**: a new session of an AI comes from the person alone,
+- **Only the person creates sessions (R265, superseding R242)**: a new session of an AI comes from the person alone,
   with Command-N (10.3). No AI tool or driver message opens a sibling session: `nexus_session_open` is retired (v1.0.52,
   PR #1136), and the server treats the old `session-open` driver message as an unknown kind and skips it.
 - **Other tabs**: `tab_labels[kind]` when present, else the label: the server's dashboard name, the shell's terminal

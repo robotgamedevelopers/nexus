@@ -54,7 +54,7 @@ focus, caret, and prior selection (R248).
 
 The selected AI's live sessions under its tab, newest at the top in order of creation, so the person sees which session
 the tab shows and switches (R129, R139). The tab shows the AI's name alone (R142; 03). Every session in the menu was
-made by the person (Command-N); an AI cannot open one (R266, superseding R242; v1.0.52).
+made by the person (Command-N); an AI cannot open one (R265, superseding R242; v1.0.52).
 
 **Opens.** `window_keys` Command-Up (`previous_session`) or Command-Down (`next_session`) on an AI tab open the menu,
 one session or many, in the frame of the press (R130), with the light already one step from the shown session: Down

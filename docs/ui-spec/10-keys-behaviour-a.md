@@ -245,7 +245,7 @@ path" marks a gap to fill, not a key to add.
 | reveal a vault secret (7.8) | none | the pointer only, by the secrets exception: a secret never passes through an AI |
 
 Opening a new session is not on this list: it has a key, Command-N (`new_session`, 10.3), and only the person reaches
-it. No AI tool opens a session (`nexus_session_open` retired in v1.0.52, PR #1136; R266, superseding R242).
+it. No AI tool opens a session (`nexus_session_open` retired in v1.0.52, PR #1136; R265, superseding R242).
 
 ## 10.11 Who gets a key first
 

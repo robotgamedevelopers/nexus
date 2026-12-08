@@ -1540,6 +1540,8 @@ customization may change anything here (R209, R018).
 
 ### R242 — `nexus_session_open(name, brief)` background visible secondary session
 
+Superseded by R265 (v1.0.52): the tool is retired and only the person creates sessions.
+
 - Date: 2026-12-06. Source: live / PR #1108 (`2a302bb5`; `TabStrip::open_ai_named_session`, `WindowShell::open_ai_named_session`, `WindowShell::on_ai_turn_finished`).
 - Rule: `nexus_session_open(name, brief)` opens a visible secondary session in the AI tab group with a normalized short lowercase name (e.g. `"hydrogen pro"`, trimmed and ASCII-lowercased, `<= 64` printable characters) without stealing focus or switching the active tab/session (or altering phone view), starts its turn on `brief`, and never auto-closes when its turn finishes.
 
@@ -1631,3 +1633,34 @@ customization may change anything here (R209, R018).
 
 - Date: 2026-12-07. Source: `v1.0.43` (`b5fd88ea`, `drivers/rpc/nexus_rpc/muse_account.py`, `backends.py`, `driver.py`, `drivers/rpc/test_muse_account.py`, `docs/rough-edges-fixed.txt`).
 - Rule: Before spawning `muse serve` on a resumed Muse session (`self.harness == "muse" and self.resume`), `muse_account.settle_session_subagents(home, session_id)` traverses `<home>/.local/share/muse/sessions/<YYYY>/<MM>/<DD>/<session_id>` with `O_NOFOLLOW` and owner-UID verification, acquires a non-blocking `flock(LOCK_EX | LOCK_NB)` writer lease on `.session.lock`, sequentially folds each durable child's status in `session.jsonl`, and appends + `fsync`s `subagent.control.status_updated` (`"control_status": "closed"`) for any child not yet `resultReady` or `closed`, preventing crashed `recoveryPending` children whose `owner_state` is already `"closed"` from permanently leaking Muse root execution-pool slots (`agents.execution_capacity = 64`).
+
+### R260 — Passive waits yield to the Out of credits bubble
+
+- Date: 2026-12-07. Source: `v1.0.44` (PR #1126, `453d6804`, `src/sync/hub.{h,cpp}` `Hub::setWaiting`, `src/server/drivers.cpp`, `src/server/supervisor.cpp`, `tests/server/notes_test.cpp`, `tests/sync/credit_checks_test.cpp`); refines R239 and R257.
+- Rule: Self-wakes, unreleased `nexus_own` entries, `nexus_ssh` and file jobs and a `/goal` loop with no turn running are passive waits: on a session out of credits they show `Idle` with the "Out of credits" bubble and no cursor, and only a running turn or child agent hides the bubble and pulses blue; passive waits never block an `/account` switch lookup, never open a credit-check or attention turn, and never report the AI working to friends. The persisted credits book applies on a cold start (also after `/clear`) and on swap adoption, for a session without an earlier slot or whose snapshot lacked the entry (`3255fe7d`).
+
+### R261 — Up to 1024 child agents, each shown with its real model and effort
+
+- Date: 2026-12-06 (words), shipped 2026-12-07. Source: `AGENTS.md@v1.0.44` (owner's recorded decision); `v1.0.44` (PR #1126, `d25197c2`, `78d29433`, `3255fe7d`).
+- Words: "Please increase all AIs so they can have up to 1024 child agents per-session. OK?"
+- Rule: The stock `max_subagents` is 1024 (configurable 1 to 1024; Muse's capacity is `min(n + 1, 64)`, its own ceiling), up to 1024 child labels cross the driver protocol with the true count beyond, and `/agents` counts each Antigravity and Muse child under its real model and effort, kept across `send_message`, `manage_subagents` and parked-host turns.
+
+### R262 — Antigravity's low AI credit balance sentence is the account bubble
+
+- Date: 2026-12-07. Source: `v1.0.46` (PR #1130, `c54443d1`, `a7842d5d`, `drivers/rpc/nexus_rpc/backends.py` `QUOTA_PHRASES`/`QUOTA_NOTICES`, `tests/driver/quota_cases.json`).
+- Rule: "Your AI credits balance is too low to continue." from Antigravity, alone or after ordinary reply text, with an optional "Resets in ..." tail, is account exhaustion: it goes through the usage-limit event and reset lookup to the shared red "Out of credits" bubble, the reply text before it is kept, and a sentence split across stream chunks is buffered at that boundary rather than shown.
+
+### R263 — Person corrections keep their order across turn boundaries
+
+- Date: 2026-12-07. Source: `v1.0.47` (PR #1131, `754a0274`, `2cec4c79`, `50e97a04`, `3607f58b`, `7db30dd9`; `docs/driver-protocol.md` rule 5, `src/server/supervisor.cpp`, `drivers/rpc/nexus_rpc/{driver,backends}.py`, `models/TurnStop.tla`, `models/TakeQueue.tla`). Related open request: PR #1128 (`t-fa-person-latest`).
+- Rule: Reply text that arrives while the person's newer message is not yet confirmed taken is preceded by one server notice ("This reply arrived while your latest message was still awaiting confirmation.", or "Reply from background work that began before your message." for text a driver marks `beforePrompt`), the provider's words left whole; at a successful natural turn boundary a steering harness gets every queued person message together, in send order, within the size and native-goal boundaries; the RPC drivers wait for a steer's acceptance before offering the next, and a refused steer and those behind it wait in order for the next turn; Muse drains an unrelated background turn and opens the person's input before forwarding corrections; a delayed reply stays in its own session after a tab switch and through the store to a reconnected client.
+
+### R264 — Trim clipboard padding from API keys only
+
+- Date: 2026-12-07. Source: `v1.0.48` (PR #1132, `e102779c`, `7ca63f08`, `src/frame_host.cpp`, `tests/window/test_frames.cpp`).
+- Rule: Saving a vault value whose name is `API_KEY` or ends in `_API_KEY` trims leading and trailing ASCII whitespace; every other name, passphrases included, keeps its bytes exactly.
+
+### R265 — Only the person creates sessions
+
+- Date: 2026-12-07. Source: `v1.0.52` (PR #1136, `27dbf9ef`, `a5fdaf04`, `AGENTS.md@v1.0.52`, `docs/driver-protocol.md`); AGENTS.md rule text (the owner's recorded decision). Supersedes R242.
+- Rule: Only the person creates new tab sessions, with Command-N for the selected AI; no AI driver offers an MCP tool or driver-protocol command that opens a sibling session, and the server treats the retired `session-open` driver message as an unknown kind and skips it.
