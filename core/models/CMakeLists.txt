@@ -98,6 +98,8 @@ core_tlc(core_tlc_record_dropheld CoreRecord witnesses/WRecordDropheld.cfg invar
 core_tlc(core_tlc_record_badcompat CoreRecord witnesses/WRecordBadcompat.cfg invariant PROPERTY AdditiveReadable NODEADLOCK)
 core_tlc(core_tlc_record_badring CoreRecord witnesses/WRecordBadring.cfg invariant PROPERTY RingConsistent NODEADLOCK)
 core_tlc(core_tlc_record_noballast CoreRecord witnesses/WRecordNoballast.cfg invariant PROPERTY EnospcRollbackSafe NODEADLOCK)
+core_tlc(core_tlc_record_tornfirstbrick CoreRecord witnesses/WRecordTornfirstbrick.cfg invariant PROPERTY FirstTearReadable NODEADLOCK)
+core_tlc(core_tlc_record_regrowfull CoreRecord witnesses/WRecordRegrowfull.cfg invariant PROPERTY StartSurvivesFullDisk NODEADLOCK)
 foreach(seed RANGE 1 ${NEXUS_CORE_TRACE_SEEDS})
     core_tlc(core_tlc_record_trace_${seed} CoreRecordTrace CoreRecordTrace.cfg pass
              WALK core_record_walk DATA CoreRecordTraceData SEED ${seed} STEPS 300)
