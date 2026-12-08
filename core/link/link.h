@@ -97,8 +97,11 @@ struct ConnectInfo {
     std::uint16_t port = 0;
     std::vector<std::uint8_t> key;
     ConnectInfo() = default;
-    ConnectInfo(const ConnectInfo&) = default;
-    ConnectInfo& operator=(const ConnectInfo&) = default;
+    ConnectInfo(const ConnectInfo& o) : port(o.port), key(o.key) {}
+    ConnectInfo& operator=(const ConnectInfo& o) {  // the old key is zeroed before it is replaced (#1082 M-03)
+        if (this != &o) { secure_zero(key.data(), key.size()); port = o.port; key = o.key; }
+        return *this;
+    }
     ConnectInfo(ConnectInfo&& o) noexcept : port(o.port), key(std::move(o.key)) { o.port = 0; }
     ConnectInfo& operator=(ConnectInfo&& o) noexcept {
         if (this != &o) { secure_zero(key.data(), key.size()); port = o.port; key = std::move(o.key); o.port = 0; }

@@ -9,6 +9,9 @@
 #include <ws2tcpip.h>
 #include <mswsock.h>
 #include <windows.h>
+#ifndef SIO_UDP_CONNRESET  // older SDK headers: the ioctl is always applied, so an ICMP reset never ends a receive (#1082 H-02)
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -50,6 +53,21 @@ bool init_sockets(Status& err) {
 Status sock_error(const std::string& call) {
     int e = ::WSAGetLastError();
     return Status{Code::os, e, call + ": wsa " + std::to_string(e)};
+}
+bool win_absolute_dir(const std::wstring& d) {
+    const bool drive = d.size() >= 3 && ((d[0] >= L'A' && d[0] <= L'Z') || (d[0] >= L'a' && d[0] <= L'z')) && d[1] == L':' &&
+                       (d[2] == L'\\' || d[2] == L'/');
+    return drive || (d.size() >= 2 && d[0] == L'\\' && d[1] == L'\\');
+}
+bool win_is_file(const std::wstring& p) {
+    const DWORD a = ::GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+bool win_to_utf8(const std::wstring& w, std::string& out) {
+    const int n = ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return false;
+    out.assign(static_cast<std::size_t>(n), '\0');
+    return ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), &out[0], n, nullptr, nullptr) == n;
 }
 #else
 using sock_len_t = socklen_t;
@@ -103,11 +121,9 @@ bool prep_udp_socket(std::intptr_t raw) {
     ::SetHandleInformation(reinterpret_cast<HANDLE>(as_sock(raw)), HANDLE_FLAG_INHERIT, 0);
     u_long mode = 1;
     if (::ioctlsocket(as_sock(raw), FIONBIO, &mode) != 0) return false;
-#if defined(SIO_UDP_CONNRESET)
     BOOL off = FALSE;
     DWORD bytes = 0;
     ::WSAIoctl(as_sock(raw), SIO_UDP_CONNRESET, &off, sizeof(off), nullptr, 0, &bytes, nullptr, nullptr);
-#endif
 #if defined(SIO_UDP_NETRESET)
     BOOL net_off = FALSE;
     DWORD net_bytes = 0;
@@ -293,11 +309,36 @@ Status resolve_executable(const std::string& program, std::string& out_path) {
         out_path = program;
         return Status{};
     }
-    char found[MAX_PATH] = {};
-    DWORD len = ::SearchPathA(nullptr, program.c_str(), ".exe", static_cast<DWORD>(sizeof(found)), found, nullptr);
-    if (len == 0 || len >= sizeof(found)) return Status{Code::not_found, static_cast<int>(::GetLastError()), "not on PATH: " + program};
-    out_path = found;
-    return Status{};
+    // Never SearchPathA (#1082 H-02): it looks in the current directory first, so a planted ssh.exe there would get the
+    // key. The system's OpenSSH first, then only the absolute directories of PATH, by their wide names.
+    const int wn = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, program.data(), static_cast<int>(program.size()), nullptr, 0);
+    if (wn <= 0) return Status{Code::invalid, 0, "not UTF-8: " + program};
+    std::wstring wprog(static_cast<std::size_t>(wn), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, program.data(), static_cast<int>(program.size()), &wprog[0], wn);
+    const std::wstring wexe = (wprog.size() >= 4 && ::_wcsicmp(wprog.c_str() + wprog.size() - 4, L".exe") == 0) ? wprog : wprog + L".exe";
+    wchar_t sysdir[MAX_PATH] = {};
+    const UINT slen = ::GetSystemDirectoryW(sysdir, MAX_PATH);
+    if (slen > 0 && slen < MAX_PATH) {
+        const std::wstring cand = std::wstring(sysdir, slen) + L"\\OpenSSH\\" + wexe;
+        if (win_is_file(cand) && win_to_utf8(cand, out_path)) return Status{};
+    }
+    const DWORD plen = ::GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    std::wstring env(plen, L'\0');
+    if (plen > 0) env.resize(::GetEnvironmentVariableW(L"PATH", &env[0], plen));
+    for (std::size_t pos = 0; plen > 0 && pos <= env.size();) {
+        const std::size_t sc = env.find(L';', pos);
+        std::wstring dir = env.substr(pos, sc == std::wstring::npos ? sc : sc - pos);
+        while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+        if (win_absolute_dir(dir)) {
+            for (const std::wstring& tail : {wprog, wexe}) {
+                const std::wstring cand = dir + L'\\' + tail;
+                if (win_is_file(cand) && win_to_utf8(cand, out_path)) return Status{};
+            }
+        }
+        if (sc == std::wstring::npos) break;
+        pos = sc + 1;
+    }
+    return Status{Code::not_found, 0, "not on PATH: " + program};
 #else
     auto ok_exec = [](const std::string& p) { struct stat st = {}; return !p.empty() && p[0] == '/' && ::stat(p.c_str(), &st) == 0 && !S_ISDIR(st.st_mode) && ::access(p.c_str(), X_OK) == 0; };
     if (program.find('/') != std::string::npos) {
@@ -311,8 +352,10 @@ Status resolve_executable(const std::string& program, std::string& out_path) {
     for (std::size_t pos = 0; pos <= env.size();) {
         std::size_t c = env.find(':', pos);
         std::string dir = env.substr(pos, c == std::string::npos ? c : c - pos);
-        std::string cand = (dir.empty() ? "." : dir) + ((dir.empty() || dir.back() != '/') ? "/" : "") + program;
-        if (ok_exec(cand)) { out_path = cand; return Status{}; }
+        if (!dir.empty() && dir[0] == '/') {  // only absolute directories: never the current one (#1082 H-02)
+            std::string cand = dir + (dir.back() != '/' ? "/" : "") + program;
+            if (ok_exec(cand)) { out_path = cand; return Status{}; }
+        }
         if (c == std::string::npos) break;
         pos = c + 1;
     }
@@ -369,9 +412,24 @@ Status read_pipe_deadline(const platform::Handle& read_end, platform::Process& c
         out_output.append(buf, got);
     }
     if (child_ended) { out_exit_code = ended_st.signaled ? -1 : ended_st.code; return Status{}; }
-    platform::ExitStatus st; platform::Status ws = child.wait(st);
-    if (!ws.ok()) return Status{Code::os, ws.os_error, ws.what};
-    out_exit_code = st.signaled ? -1 : st.code; return Status{};
+    // The output is closed but the child may live on (ssh left behind, or a child that closed its stdout): its exit
+    // is waited for within the same deadline, never without one (#1082 H-02).
+    for (;;) {
+        bool ended = false;
+        platform::ExitStatus st;
+        if (platform::Status ws = child.poll(ended, st); !ws.ok()) return Status{Code::os, ws.os_error, ws.what};
+        if (ended) { out_exit_code = st.signaled ? -1 : st.code; return Status{}; }
+        const std::int64_t now_ms = clock.now_ms();
+        if (timeout_ms > 0 && now_ms >= start && now_ms - start >= timeout_ms) {
+            (void)child.kill_group(); platform::ExitStatus kst; (void)child.wait(kst);
+            return Status{Code::timeout, 0, "ssh timed out"};
+        }
+#if defined(_WIN32)
+        ::Sleep(5);
+#else
+        (void)::poll(nullptr, 0, 5);
+#endif
+    }
 }
 
 }  // namespace nexus::core::link

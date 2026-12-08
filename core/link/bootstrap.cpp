@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cctype>
 #include <sstream>
+#include <string_view>
 
 #include "link/link.h"
 
@@ -8,6 +9,34 @@ namespace nexus::core::link {
 namespace {
 
 constexpr const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+// Zeroes a buffer that held key bytes, however the function leaves (#1082 M-03).
+template <typename Buf>
+struct ScrubBuf {
+    Buf& b;
+    ~ScrubBuf() { if (!b.empty()) secure_zero(&b[0], b.size()); }
+};
+
+// Every comma-separated token of ssh -G's list is one of the allowed tokens, exactly (#1082 C-07): a substring test
+// let "curve25519-sha256,mlkem768x25519-sha256" or "mlkem768x25519-sha256-evil" through.
+bool csv_tokens_allowed(std::string_view list, std::string_view allow) {
+    if (list.empty()) return false;
+    for (std::size_t p = 0; p <= list.size();) {
+        const std::size_t c = list.find(',', p);
+        const std::string_view tok = list.substr(p, c == std::string_view::npos ? c : c - p);
+        bool match = false;
+        for (std::size_t q = 0; !tok.empty() && q <= allow.size();) {
+            const std::size_t d = allow.find(',', q);
+            if (tok == allow.substr(q, d == std::string_view::npos ? d : d - q)) { match = true; break; }
+            if (d == std::string_view::npos) break;
+            q = d + 1;
+        }
+        if (!match) return false;
+        if (c == std::string_view::npos) break;
+        p = c + 1;
+    }
+    return true;
+}
 
 int b64_val(unsigned char c) noexcept {
     if (c >= 'A' && c <= 'Z') return c - 'A'; else if (c >= 'a' && c <= 'z') return c - 'a' + 26;
@@ -90,9 +119,11 @@ std::string encode_key(const std::vector<std::uint8_t>& key) {
 Status decode_key(const std::string& text, std::vector<std::uint8_t>& out) {
     out.clear(); if (text.empty() || text.size() > 64) return Status{Code::protocol, 0, "decode_key: bad length"};
     std::string raw = text;
+    ScrubBuf<std::string> scrub_raw{raw};
     while (!raw.empty() && raw.back() == '=') raw.pop_back();
     if (raw.empty() || (raw.size() % 4) == 1 || (raw.size() != text.size() && ((text.size() - raw.size()) > 2 || (text.size() % 4) != 0))) return Status{Code::protocol, 0, "decode_key: bad base64 framing"};
     std::vector<std::uint8_t> dec;
+    ScrubBuf<std::vector<std::uint8_t>> scrub_dec{dec};
     dec.reserve((raw.size() * 3) / 4);
     for (std::size_t i = 0; i < raw.size(); i += 4) {
         int a = b64_val(static_cast<unsigned char>(raw[i]));
@@ -120,25 +151,39 @@ std::string format_connect_line(std::uint16_t port, const std::vector<std::uint8
     return "NEXUS CONNECT " + std::to_string(port) + " " + encode_key(key) + "\n";
 }
 
+// Parsed in place, over views of the output: no stream or line copy holds the key text (#1082 M-03).
 Status parse_connect(const std::string& output, ConnectInfo& out) {
     out = ConnectInfo{};
-    std::istringstream iss(output);
-    std::string line;
     bool found = false;
-    constexpr const char kPrefix[] = "NEXUS CONNECT ";
-    while (std::getline(iss, line)) {
-        line = trim_copy(line);
-        if (line.compare(0, sizeof(kPrefix) - 1, kPrefix) != 0) continue;
-        std::istringstream ls(line.substr(sizeof(kPrefix) - 1));
-        std::string port_str, key_str, extra;
-        if (!(ls >> port_str >> key_str) || (ls >> extra)) return Status{Code::protocol, 0, "malformed NEXUS CONNECT"};
+    constexpr std::string_view kPrefix = "NEXUS CONNECT ";
+    auto trim = [](std::string_view v) {
+        while (!v.empty() && (v.front() == ' ' || v.front() == '\t' || v.front() == '\r' || v.front() == '\n')) v.remove_prefix(1);
+        while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r' || v.back() == '\n')) v.remove_suffix(1);
+        return v;
+    };
+    auto next_token = [](std::string_view v, std::size_t& pos) {
+        while (pos < v.size() && (v[pos] == ' ' || v[pos] == '\t')) ++pos;
+        const std::size_t start = pos;
+        while (pos < v.size() && v[pos] != ' ' && v[pos] != '\t') ++pos;
+        return v.substr(start, pos - start);
+    };
+    for (std::size_t pos = 0; pos < output.size();) {
+        const std::size_t nl = output.find('\n', pos);
+        const std::string_view line = trim(std::string_view(output).substr(pos, nl == std::string::npos ? std::string::npos : nl - pos));
+        pos = nl == std::string::npos ? output.size() : nl + 1;
+        if (line.substr(0, kPrefix.size()) != kPrefix) continue;
+        std::size_t p = kPrefix.size();
+        const std::string_view port_tok = next_token(line, p), key_tok = next_token(line, p), extra = next_token(line, p);
+        if (port_tok.empty() || key_tok.empty() || !extra.empty()) return Status{Code::protocol, 0, "malformed NEXUS CONNECT"};
         unsigned long pv = 0;
-        for (char c : port_str) {
+        for (char c : port_tok) {
             if (!std::isdigit(static_cast<unsigned char>(c))) return Status{Code::protocol, 0, "bad connect port"};
             pv = pv * 10 + static_cast<unsigned long>(c - '0');
             if (pv > 65535) return Status{Code::protocol, 0, "port out of range"};
         }
         if (pv == 0) return Status{Code::protocol, 0, "zero port"};
+        std::string key_str(key_tok);
+        ScrubBuf<std::string> scrub_key{key_str};
         std::vector<std::uint8_t> key;
         if (Status ks = decode_key(key_str, key); !ks.ok()) return ks;
         if (found) {
@@ -152,8 +197,11 @@ Status parse_connect(const std::string& output, ConnectInfo& out) {
 }
 
 static std::vector<std::string> ssh_base_argv(const BootstrapOptions& opts, const char* flag, bool with_timeout) {
+    // No connection sharing (#1082 H-02): a ControlMaster socket would carry the bootstrap over a connection whose KEX
+    // and ciphers this argv never chose.
     std::vector<std::string> argv = {
-        opts.ssh_program, flag, "-o", "BatchMode=yes", "-o", std::string("KexAlgorithms=") + kPqKexAlgorithms,
+        opts.ssh_program, flag, "-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ControlPersist=no",
+        "-o", "ControlPath=none", "-o", std::string("KexAlgorithms=") + kPqKexAlgorithms,
         "-o", std::string("Ciphers=") + kPqSshCiphers,
     };
     if (with_timeout) {
@@ -188,13 +236,12 @@ Status resolve_host(const BootstrapOptions& opts, Clock& clock, CommandRunner& r
             if (!val.empty()) host = val;
         } else if (line.compare(0, 14, "kexalgorithms ") == 0) {
             saw_kex = true;
-            if (line.find("mlkem768") == std::string::npos && line.find("sntrup761") == std::string::npos)
-                return Status{Code::protocol, 0, "ssh -G kexalgorithms lacks post-quantum hybrid KEX"};
+            if (!csv_tokens_allowed(trim_copy(line.substr(14)), kPqKexAlgorithms))
+                return Status{Code::protocol, 0, "ssh -G kexalgorithms allows a KEX that is not post-quantum hybrid"};
         } else if (line.compare(0, 8, "ciphers ") == 0) {
             saw_ciphers = true;
-            if (line.find("128") != std::string::npos || line.find("3des") != std::string::npos || line.find("arcfour") != std::string::npos ||
-                (line.find("aes256") == std::string::npos && line.find("chacha20-poly1305") == std::string::npos))
-                return Status{Code::protocol, 0, "ssh -G ciphers lacks verified 256-bit cipher"};
+            if (!csv_tokens_allowed(trim_copy(line.substr(8)), kPqSshCiphers))
+                return Status{Code::protocol, 0, "ssh -G ciphers allows a cipher that is not a 256-bit one"};
         }
     }
     if (host.empty() || !saw_kex || !saw_ciphers) return Status{Code::protocol, 0, "ssh -G omitted hostname, kexalgorithms, or ciphers"};
@@ -217,6 +264,7 @@ Status bootstrap(const BootstrapOptions& opts, Clock& clock, CommandRunner& runn
     std::string ip;
     if (Status ips = resolve_host_address(target_host, ip); !ips.ok()) return ips;
     int code = -1; std::string raw;
+    ScrubBuf<std::string> scrub_raw{raw};
     if (Status rs = runner.run(bootstrap_argv(opts), opts.timeout_ms, clock, code, raw); !rs.ok()) return rs;
     if (code != 0) return Status{Code::os, code, "ssh bootstrap exited " + std::to_string(code)};
     ConnectInfo ci;

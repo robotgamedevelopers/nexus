@@ -199,6 +199,36 @@ void test_bootstrap_pq_ssh_and_process(const char* self_argv0) {
     mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256\nciphers aes128-gcm@openssh.com\n"}};
     CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
 
+    // #1082 H-02: no ssh connection sharing on either argv.
+    for (const auto* argv : {&r_argv, &b_argv}) {
+        CHECK(has_arg_prefix(*argv, "ControlMaster=no"));
+        CHECK(has_arg_prefix(*argv, "ControlPersist=no"));
+        CHECK(has_arg_prefix(*argv, "ControlPath=none"));
+    }
+    // #1082 C-07: exact token lists. A classical KEX beside a PQ one, a PQ name with a suffix, a weak cipher beside a
+    // strong one, or no lists at all: each refused.
+    mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms curve25519-sha256,mlkem768x25519-sha256\nciphers aes256-gcm@openssh.com\n"}};
+    CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
+    mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256-evil\nciphers aes256-gcm@openssh.com\n"}};
+    CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
+    mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256\nciphers aes256-gcm@openssh.com,blowfish-cbc\n"}};
+    CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
+    mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256,\nciphers aes256-gcm@openssh.com\n"}};
+    CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
+    mock.responses = {{0, "hostname 127.0.0.1\n"}};
+    CHECK(link::bootstrap(opts, clock, mock, res).code == link::Code::protocol);
+    mock.responses = {{0, "hostname 127.0.0.1\nkexalgorithms sntrup761x25519-sha512,mlkem768x25519-sha256\n"
+                          "ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com\n"},
+                      {0, "NEXUS CONNECT 61234 " + link::encode_key(std::vector<std::uint8_t>(32, 0x44)) + "\n"}};
+    CHECK_LINK_OK(link::bootstrap(opts, clock, mock, res));
+
+    // #1082 M-03: a copy of ConnectInfo assigned over another leaves the copy's key, not a mix.
+    link::ConnectInfo a, b;
+    a.port = 1; a.key.assign(32, 0x11);
+    b.port = 2; b.key.assign(32, 0x22);
+    b = a;
+    CHECK(b.port == 1 && b.key == a.key);
+
     // Valid PQ KEX + 256-bit ciphers + 256-bit session key succeeds
     std::vector<std::uint8_t> k32(32, 0x55);
     mock.responses = {{0, "user glenn\nhostname 127.0.0.1\nkexalgorithms mlkem768x25519-sha256\nciphers aes256-gcm@openssh.com\n"},
@@ -228,6 +258,14 @@ void test_bootstrap_pq_ssh_and_process(const char* self_argv0) {
     hang_opts.extra_remote_args = {"--fake-ssh-hang"};
     hang_opts.timeout_ms = 80;
     CHECK(link::bootstrap(hang_opts, link::system_clock(), link::process_command_runner(), pres).code == link::Code::timeout);
+
+    // #1082 H-02: a child that closes its output and lives on is waited for within the deadline, not for ever.
+    link::BootstrapOptions closed_opts = p_opts;
+    closed_opts.extra_remote_args = {"--fake-ssh-close-hang"};
+    closed_opts.timeout_ms = 150;
+    const std::int64_t t0 = link::system_clock().now_ms();
+    CHECK(link::bootstrap(closed_opts, link::system_clock(), link::process_command_runner(), pres).code == link::Code::timeout);
+    CHECK(link::system_clock().now_ms() - t0 < 1500);  // the child sleeps 3 s
 }
 
 void test_codec_and_fragment_assembly() {
@@ -1006,6 +1044,12 @@ int main(int argc, char** argv) {
         if (arg.find("--fake-ssh-fail") != std::string::npos) {
             std::fprintf(stderr, "Permission denied\n");
             return 255;
+        }
+        if (arg.find("--fake-ssh-close-hang") != std::string::npos) {
+            std::fclose(stdout);
+            std::fclose(stderr);
+            std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+            return 0;
         }
         if (arg.find("--fake-ssh-hang") != std::string::npos) {
             std::this_thread::sleep_for(std::chrono::milliseconds(800));
