@@ -13,6 +13,9 @@ Operations (docs/secrets.md, "Verified Claude sign-in"; models/Renewal.tla):
            token's end); --now: renewed though not due (a driver's token was refused while the store holds a login).
 Every operation waits a bounded time for the account's lock, then exits 15 (busy: ask again).
   usage    the subscription's usage windows, read with the stored access token as it is (never renewed).
+  settings the renewal's OAuth settings read from the installed CLI (--claude) alone, and nothing else: no account, no
+           credential, no network. Exit 0, or 17 when renew could not run on this CLI. The driver's --check runs it for
+           a verified account, so a harness update to a CLI nexus cannot renew against is sent back.
 """
 import argparse
 import contextlib
@@ -607,33 +610,80 @@ class OAuthSettings:
 ANCHOR = b'{BASE_API_URL:"https://api.anthropic.com"'
 TOKEN_URL = re.compile(rb'[{,]TOKEN_URL:"(https://[A-Za-z0-9.-]{1,200}/v1/oauth/token)"')
 CLIENT_ID = re.compile(rb'[{,]CLIENT_ID:"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"')
+# The production pair the source-text read takes from Claude Code 2.1.337 (its file, read 2026-12-08). Public constants
+# of the CLI, not secrets. From 2.1.339 the CLI holds its JavaScript compiled: no object literal is left to anchor on,
+# and its strings sit in a pool end to end with no delimiter between them (`...tengu_sorted_waterfall` + the token URL
+# + `active_config...`, `...00000000c4a9` + the client id + `https://...`), so no byte says where a string ends. That
+# form is taken only for a file with no source-text key in it at all (no `TOKEN_URL:"`, no `CLIENT_ID:"`), and in it
+# this pair only when each value is in the file exactly once and not continued as a longer value (a URL path, query
+# or fragment after the URL; a dash on either side of the id): a CLI that changes either value, holds a second copy of
+# one, or still holds source text without the production object, is refused (exit 17) as before.
+KNOWN_TOKEN_URL = b"https://platform.claude.com/v1/oauth/token"
+KNOWN_CLIENT_ID = b"9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 
 
-def oauth_settings(claude):
-    """The token endpoint and client id of the installed Claude CLI's production OAuth configuration, the object that
-    begins with its production API base, read from the CLI's own file (a compiled binary or its script). Exactly one
-    such object, with one of each, on Claude's own hosts; else exit 17."""
-    try:
-        with open(claude.resolve(strict=True), "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-            at = m.find(ANCHOR)
-            if at < 0 or m.find(ANCHOR, at + 1) >= 0:
-                raise Refusal(17)
-            window = m[at:at + 8192]
-    except (OSError, ValueError):
-        raise Refusal(17)
+def on_claude_hosts(url):
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    return parts.port is None and not parts.username and (host == "claude.ai" or host.endswith(".claude.com") or
+                                                          host.endswith(".anthropic.com"))
+
+
+def source_settings(window):
+    """The pair from the source text: the window starts at the production object (ANCHOR) and is cut at the next
+    object's BASE_API_URL; one TOKEN_URL and one CLIENT_ID in it."""
     following = window.find(b"BASE_API_URL:", len(ANCHOR))
     if following > 0:
         window = window[:following]
     urls, ids = TOKEN_URL.findall(window), CLIENT_ID.findall(window)
     if len(urls) != 1 or len(ids) != 1:
         raise Refusal(17)
-    url = urls[0].decode("ascii")
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    if parts.port is not None or parts.username or not (host == "claude.ai" or host.endswith(".claude.com") or
-                                                        host.endswith(".anthropic.com")):
+    return urls[0], ids[0]
+
+
+def once_whole(m, value, before, after):
+    """Whether `value` is in `m` exactly once, its byte before not in `before` and its byte after not in `after`."""
+    at = m.find(value)
+    if at < 0 or m.find(value, at + 1) >= 0:
+        return False
+    end = at + len(value)
+    return (at == 0 or m[at - 1:at] not in before) and (end == len(m) or m[end:end + 1] not in after)
+
+
+def pooled_settings(m):
+    """The pair from a CLI with no source text (2.1.339 on): the known production pair, each value whole and once.
+    Only a file that holds no source-text key at all (no `TOKEN_URL:"` and no `CLIENT_ID:"` anywhere; 2.1.339 has
+    none) is taken for that form: one that still holds source text but whose production object changed (another
+    base, endpoint or id), with a stray copy of the old values elsewhere, is refused (17), never read as stale."""
+    if m.find(b'TOKEN_URL:"') >= 0 or m.find(b'CLIENT_ID:"') >= 0:
         raise Refusal(17)
-    return OAuthSettings(url, ids[0].decode("ascii"))
+    if not once_whole(m, KNOWN_TOKEN_URL, (), (b"/", b"?", b"#")) or \
+            not once_whole(m, KNOWN_CLIENT_ID, (b"-",), (b"-",)):
+        raise Refusal(17)
+    return KNOWN_TOKEN_URL, KNOWN_CLIENT_ID
+
+
+def oauth_settings(claude):
+    """The token endpoint and client id of the installed Claude CLI's production OAuth configuration, read from the
+    CLI's own file (a compiled binary or its script). Where the CLI holds its source text: the object that begins with
+    its production API base, exactly one, with one of each. Where it holds none (no such object): the known production
+    pair, each value in the file once (pooled_settings). On Claude's own hosts; else exit 17. `settings` runs this
+    alone, for the harness updater's check before and after an install (docs/harness-updates.md)."""
+    try:
+        with open(claude.resolve(strict=True), "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            at = m.find(ANCHOR)
+            if at < 0:
+                url, client_id = pooled_settings(m)
+            elif m.find(ANCHOR, at + 1) >= 0:
+                raise Refusal(17)
+            else:
+                url, client_id = source_settings(m[at:at + 8192])
+    except (OSError, ValueError):
+        raise Refusal(17)
+    url = url.decode("ascii")
+    if not on_claude_hosts(url):
+        raise Refusal(17)
+    return OAuthSettings(url, client_id.decode("ascii"))
 
 
 class NeverLeft(Exception):
@@ -855,8 +905,8 @@ def access(account, dfd, email):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["enroll", "access", "renew", "usage"])
-    parser.add_argument("--account-dir", required=True, type=Path)
+    parser.add_argument("operation", choices=["enroll", "access", "renew", "usage", "settings"])
+    parser.add_argument("--account-dir", type=Path, help="every operation but settings")
     parser.add_argument("--email", default=None)
     parser.add_argument("--file", action="append", default=None, metavar="EMAIL=ACCOUNT-DIR")
     parser.add_argument("--claude", required=True, type=Path)
@@ -866,6 +916,13 @@ def main():
     account = args.account_dir
     if not args.claude.is_absolute():
         raise Refusal(13)
+    if args.operation == "settings":
+        # The OAuth settings read alone (oauth_settings): no account, no credential, no network. Exit 0 when a renewal
+        # could be made on this CLI, 17 when not. It prints nothing.
+        oauth_settings(args.claude)
+        return
+    if account is None:
+        parser.error("--account-dir is required for " + args.operation)
     if args.email is not None or args.operation in ("access", "renew"):
         address(args.email)
     others = filing(args.file) if args.operation == "enroll" else []

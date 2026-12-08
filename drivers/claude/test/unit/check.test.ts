@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { Account, AccountRefusal } from '../../src/account.js';
-import { checkStart, kCheckDeadlineMs, realCheckSystem, type CheckSystem, type VersionRun } from '../../src/check.js';
+import { checkStart, kCheckDeadlineMs, kSettingsUnread, oauthSettingsArgs, realCheckSystem, type CheckSystem, type VersionRun } from '../../src/check.js';
+import { runForCheck } from '../../src/claude.js';
 import { kMeasuredClaude } from '../../src/claude.js';
 import { listedTools, toolProblems, type Listed } from '../../src/tool-check.js';
 import { parseArguments } from '../../src/driver.js';
@@ -22,8 +23,9 @@ function failure(code: string): Error {
 const printed = (version: string): VersionRun => ({ status: 0, out: `${version} (Claude Code)\n` });
 
 /** A machine whose every answer can be changed; it records what ran and with what deadline. */
-function machine(change: Partial<CheckSystem> = {}): CheckSystem & { runs: [string, number][] } {
+function machine(change: Partial<CheckSystem> = {}): CheckSystem & { runs: [string, number][]; helperRuns: [string, string[], number][] } {
     const runs: [string, number][] = [];
+    const helperRuns: [string, string[], number][] = [];
     const sys: CheckSystem = {
         platform: 'darwin',
         arch: 'arm64',
@@ -37,10 +39,14 @@ function machine(change: Partial<CheckSystem> = {}): CheckSystem & { runs: [stri
             runs.push([path, deadlineMs]);
             return Promise.resolve(printed(kMeasuredClaude));
         },
+        runHelper: (helper, args, deadlineMs): Promise<VersionRun> => {
+            helperRuns.push([helper, [...args], deadlineMs]);
+            return Promise.resolve({ status: 0, out: '' });
+        },
         tools: () => Promise.resolve([]),
         ...change,
     };
-    return Object.assign(sys, { runs });
+    return Object.assign(sys, { runs, helperRuns });
 }
 
 const account: Account = { name: 'main', dir: `${kHome}/.nexus/server/accounts/main`,
@@ -187,6 +193,35 @@ void test('a verified account needs its grant for the configured email and its b
     assert.equal(broker.errno, 'ENOENT');
 });
 
+void test('a verified account\'s Claude must be one whose OAuth settings the renewal can read', async () => {
+    // Claude Code 2.1.339 (2026-12-07): the helper could not read its OAuth settings, every renewal was refused, and
+    // the harness updater kept it because this check never read them. A harness update's check before and after an
+    // install is this check (docs/harness-updates.md), so a Claude nexus cannot renew on is sent back.
+    const verified = ['--account-email', 'person@example.com', '--verified-helper', '/opt/helper', '--auth-claude', kClaude];
+    const find = (): Account => ({ ...account, token: '' });
+    const good = machine();
+    assert.deepEqual((await check(verified, good, find)).last, { kind: 'ready' });
+    assert.deepEqual(good.helperRuns, [['/opt/helper', ['settings', '--claude', kClaude], kCheckDeadlineMs]]);
+    assert.deepEqual(oauthSettingsArgs(kClaude), ['settings', '--claude', kClaude]);
+    // A legacy account is renewed by no helper here: nothing is run.
+    const legacy = machine();
+    assert.deepEqual((await check([], legacy)).last, { kind: 'ready' });
+    assert.deepEqual(legacy.helperRuns, []);
+    const helping = (run: VersionRun) => machine({ runHelper: () => Promise.resolve(run) });
+    const unread = await failed(verified, 'harness', helping({ status: kSettingsUnread, out: '' }), find);
+    assert.match(unread.cause, /OAuth settings could not be read, so nexus could not renew main's login on it/);
+    assert.match(unread.fix, /nexus-server harnesses/);
+    assert.equal(unread.path, kClaude);
+    assert.equal(unread.status, 17);
+    assert.equal(unread.code, 'other');
+    const slow = await failed(verified, 'harness', helping('timeout'), find);
+    assert.equal(slow.errno, 'ETIMEDOUT');
+    assert.equal(slow.path, '/opt/helper');
+    assert.equal((await failed(verified, 'harness', helping({ error: 'EACCES' }), find)).errno, 'EACCES');
+    assert.equal((await failed(verified, 'harness', helping({ signal: 9 }), find)).signal, 9);
+    assert.equal((await failed(verified, 'harness', helping({ status: 13, out: '' }), find)).status, 13);
+});
+
 void test('a named Claude that dies, fails, hangs or cannot start fails the harness', async () => {
     const running = (run: VersionRun) => machine({ runVersion: () => Promise.resolve(run) });
     const claude = ['--claude', '/opt/claude'];
@@ -223,4 +258,5 @@ void test('a tool a harness refuses fails the tools step, naming it; the real li
     assert.ok(real.some((t) => t.name === 'nexus_sprint'), 'the real listing has nexus_sprint');
     assert.deepEqual(toolProblems(real), []);
     assert.equal(realCheckSystem(kHome).tools, listedTools);
+    assert.equal(realCheckSystem(kHome).runHelper, runForCheck);
 });
