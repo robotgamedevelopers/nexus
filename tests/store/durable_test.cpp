@@ -888,6 +888,23 @@ void test_native_bus() {
     CHECK(ds.find(3)->busPrompts.size() == before3 + 1);
     CHECK(ds.find(4)->busPrompts.size() == before4 + 1);
 
+    // A send to the AI's own tabs never comes back to the sending session as an incoming turn (rough edge 13): its own
+    // address is refused with the reason, and a send to all its tabs reaches the others only, the sender holding the
+    // receipt alone. Plant: keep the sender among the addressed tabs, and session 2 receives its own message.
+    const auto own1 = ds.find(1)->busPrompts.size();
+    const auto own2 = ds.find(2)->busPrompts.size();
+    CHECK(hub.sendBus(2, std::string(32, '3'), "nexus-ada-2", "Self", "To myself.", {}, why).empty());
+    CHECK(why.find("this session") != std::string::npos);
+    CHECK(ds.find(2)->busPrompts.size() == own2);
+    why.clear();
+    const auto siblings = hub.sendBus(2, std::string(32, '4'), "nexus-ada-*", "All my tabs", "Status?", {}, why);
+    CHECK(!siblings.empty() && why.empty());
+    CHECK(ds.find(1)->busPrompts.size() == own1 + 1);
+    CHECK(ds.find(2)->busPrompts.size() == own2);
+    // The other tab answers by the message's id, and the answer reaches the sending tab: delivery between two tabs of
+    // one AI still works both ways.
+    CHECK(!hub.sendBus(1, std::string(32, '5'), "ada", "Re", "Fine here.", siblings, why).empty());
+    CHECK(ds.find(2)->busPrompts.size() == own2 + 1);
 }
 
 // What a Nexus AI sees of its friends (nexus_bus_status who; Glenn, 2026-12-02: "Visibility is good and will help
