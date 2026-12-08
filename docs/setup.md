@@ -47,17 +47,20 @@ the person keeps files.
 normal: one admin and the rest sandboxed is the usual shape, and all sandboxed (the person administers by hand) or
 more than one admin also work.
 
-**Picking at setup.** Setup itself does not yet mark the installing AI admin: it writes it to ais.json with
-`"limit": false` (sandboxed, but not kept to one folder), and every AI added later is sandboxed and limited. So when
-the person keeps the default for you, make yourself admin once "Check it works" passes: add `"admin": true`
-to your own entry in `~/.nexus/server/nexus-config/ais.json`, then run `nexus-server config check` and
-`nexus-server config reload` (in `~/.nexus/server/current/bin/`). When they choose sandboxed, change nothing; for the
-tighter wall, set your `"limit"` to `true` instead.
+**Picking at setup.** Setup makes you admin by default: it writes the line `primary-admin` into the drivers file
+(`~/.nexus/server/drivers`), and your conversation, the primary one, starts with no sandbox. When the person chooses
+sandboxed for you, run setup with `--sandboxed`: the line is left out, and you are sandboxed and kept to your
+workspace (`"limit": true`'s wall). Every AI added later is sandboxed and limited, whichever you are. Setup writes the
+drivers file only when there is none, so running it again never changes the choice, and the choice never writes
+ais.json: the primary conversation is not one of its AIs. `nexus-server check-ais` says which you are, on its
+`primary conversation` line. An admin is never on an account billed at API rate: on one, you run sandboxed.
 
-**Changing it later.** Edit the AI's entry in ais.json and reload, or ask an admin AI to: `"admin": true` makes it
-admin; removing it (or `false`) makes it sandboxed again; `"limit"` says whether a sandboxed AI is kept to its folder.
-Taking admin away stops a turn running with no sandbox at once; giving it waits for the turn's end. An admin cannot
-be limited or use an account billed at API rate, and `config check` says so. Every field is in
+**Changing it later.** For an AI in ais.json, edit its entry and reload, or ask an admin AI to: `"admin": true` makes
+it admin; removing it (or `false`) makes it sandboxed again; `"limit"` says whether a sandboxed AI is kept to its
+folder. Taking admin away there stops a turn running with no sandbox at once; giving it waits for the turn's end. For
+the installing AI's primary conversation, add or remove the `primary-admin` line in the drivers file: it is taken when
+that conversation's driver next starts (a restart of the server starts it again). An admin cannot be limited or use an
+account billed at API rate, and `config check` says so. Every field is in
 [accounts.md](accounts.md#admin-the-one-ai-with-no-sandbox) ("admin" and "limit").
 
 ## macOS
@@ -148,6 +151,12 @@ or, with your name:
 build/nexus-server setup --name NAME
 ```
 
+and, when the person chose sandboxed for you, add `--sandboxed`:
+
+```sh
+build/nexus-server setup --name NAME --sandboxed
+```
+
 That one command, from the checkout, does the rest (`build/nexus-server setup help` lists the steps):
 
 - runs the build's unit tests (`ctest -L unit`) and refuses a build whose tests do not all pass, or that ran none;
@@ -155,13 +164,14 @@ That one command, from the checkout, does the rest (`build/nexus-server setup he
   driver runs your `claude`, which setup finds on your PATH, names in the drivers file (`--claude`) and in the
   server's config, and says the version of;
 - makes the drivers' Python environment in `~/.nexus/server/venv` (with uv);
-- configures you as the primary AI, using account `main` and workspace `~/NexusWorkspaces/<harness>` by default (for example, `~/NexusWorkspaces/codex`). Setup writes the drivers file. The server creates `accounts.json` and `ais.json` from it. Run `nexus-server check-ais` to see the primary conversation and any other configured AIs.
+- configures you as the primary AI, using account `main` and workspace `~/NexusWorkspaces/<harness>` by default (for example, `~/NexusWorkspaces/codex`), as admin unless you pass `--sandboxed` ([Admin or sandboxed](#admin-or-sandboxed-the-one-choice-for-each-ai)). Setup writes the drivers file. The server creates `accounts.json` and `ais.json` from it. Run `nexus-server check-ais` to see the primary conversation and any other configured AIs.
 - writes and loads the login items: the server's, and the window's, which starts nexus hidden now and at every login;
 - confirms the server answers `SERVING`, and prints the person's one step.
 
 Options: `--harness codex` if you are Codex (likewise `antigravity`, `grok`, `muse`, with `--binary PATH` if its
 program is not on your PATH); `--workspace DIR` for the folder you should work in (not the home directory itself);
-`--account NAME` for another account name. `--dry-run` says what it would do and changes nothing.
+`--account NAME` for another account name; `--sandboxed` when the person chose sandboxed for you. `--dry-run` says
+what it would do and changes nothing.
 
 If it stops with exit 4, it names each missing program and the command that installs it (a `claude` older than 2.1.322
 counts as missing, with `claude update`); install those and run it again. For exit 3, read the reason setup prints. If it reports the wrong desktop session, run it from the person’s graphical login. If it reports an existing installation, follow the [update procedure](builds.md#install).

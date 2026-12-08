@@ -265,7 +265,8 @@ void admin() {
     accounts::Registry api = registry;
     api.accounts.front().billing = accounts::Billing::Api;
     CHECK(!primaryAdminFor(a, &api, primaryOf(a)));
-    CHECK(!primaryAdminFor(a, &accounts::Registry{}, primaryOf(a)));
+    const accounts::Registry empty;
+    CHECK(!primaryAdminFor(a, &empty, primaryOf(a)));
     CHECK(!primaryAdminFor(a, nullptr, primaryOf(a)));
     // A drivers file with an error, or another conversation's binding, is not the admin's.
     const DriverTable broken = parseDriverTable(asAdmin + "nonsense\n", "/h");

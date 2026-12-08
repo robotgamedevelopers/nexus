@@ -763,9 +763,11 @@ the field existed: under the token wall (docs/secrets.md), but free to read the 
   whatever the file's version: an AI added by hand to a version 1 file, not yet reloaded, reads limited too (only
   the AIs a version 1 file already held when it was committed read unlimited, as they ran). Set `"limit": false` on
   an AI you want unlimited (yourself as administrator, say) by editing the file.
-- **A fresh install's first AI is unlimited.** The AIs a new server makes from its drivers file, at its first
-  start with no accounts set up (or the upgrade of an install from before accounts), are `"limit": false`, as they ran:
-  that is the person setting nexus up, as administrator. Every AI added after that is limited.
+- **The AIs of an install from before accounts are unlimited.** The AIs a server makes from its drivers file's `ai`
+  lines, at its first start with no accounts set up, are `"limit": false`, as they ran. Every AI added after that is
+  limited. The installing AI of a fresh install is not one of them: setup makes it the primary conversation, admin by
+  its drivers file's `primary-admin` line, or sandboxed and limited to its workspace without it
+  ([setup](setup.md#admin-or-sandboxed-the-one-choice-for-each-ai)).
 - **An AI on an API-billed account is always limited.** An AI that links any account with `"billing": "api"`
   cannot be `false`: `config check` and a reload refuse it, naming both files and the fix; linking such an account to an
   unlimited AI in the window is refused the same way. (The fleet's own workers that run models at API rate outside
@@ -819,6 +821,12 @@ sandboxed, and each lockdown step (docs/secrets.md, "Lockdown") applies to every
 
 - **Explicit, never by name.** Only an edit that says `"admin": true` makes an admin; an AI added, in the window or
   by hand, is not. Absent is `false`, and the file is written back without the field.
+- **The installing AI is admin by default.** Setup writes `primary-admin` into the drivers file for the primary
+  conversation it makes, unless the person chose sandboxed (`setup --sandboxed`), and the server starts that
+  conversation's driver with `--no-sandbox` while the line is there and its account is not API-billed. The line is not
+  in ais.json, so the choice never writes it; removing the line makes the installing AI sandboxed and limited to its
+  workspace from the conversation's next driver start (a restart of the server starts it again). `check-ais` says which on its `primary conversation`
+  line.
 - **Never limited, never API-billed.** An admin's `limit` defaults to `false`; `"limit": true` beside it, or a link to an
   account with `"billing": "api"`, is refused by `config check` and a reload, naming the fix. An AI or account the files
   do not hold is never admin (deny-leaning).
