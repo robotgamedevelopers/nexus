@@ -148,8 +148,9 @@ struct Writer {
             break;
         }
         case PrMarkdownNodeKind_Image:
-            // A local file by its absolute path: its own paragraph, the image itself (the server reads it).
-            if (s.destination.size && s.destination.data[0] == '/' && (enter || inImage)) {
+            // A local file by its absolute path: its own paragraph, the image itself (the server reads it). Not in a
+            // table's cell, which holds runs only: there it is its text and " (path)", as any other image.
+            if (!inTable && s.destination.size && s.destination.data[0] == '/' && (enter || inImage)) {
                 if (enter) {
                     inImage = true;
                     alt.clear();

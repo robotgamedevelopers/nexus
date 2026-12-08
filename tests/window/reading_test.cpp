@@ -2,6 +2,7 @@
 // quoteForPrompt, Model::insert_text), a bus message's sender and body (bus_line.h), and the find bar's matches and
 // cursor (transcript_find.h). No OS, no clock, no window, no network.
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -255,8 +256,34 @@ void tableCellHighlight() {
     CHECK(chatTableMarkdown(table.front()).find("| a == b | ==**7**== |") != std::string::npos);
 }
 
+// A local image in a table's cell is its text and " (path)", as a web image is there: a cell holds runs only, and the
+// image's own paragraph (a path image anywhere else) left the cell's end and the text after it on a paragraph with no
+// table rows (an empty vector's back(): a crash under _GLIBCXX_ASSERTIONS). Outside a table it is still its own
+// paragraph. Plant: drop `!inTable` from the Image case in chat_markdown.cpp.
+void tableCellLocalImage() {
+    const auto text = [](const ChatCell& cell) {
+        std::string out;
+        for (const auto& run : cell.runs) out += run.text;
+        return out;
+    };
+    for (const char* source : {"| a | b |\n|---|---|\n| ![x](/tmp/x.png) | y |\n",
+                               "| a | b |\n|---|---|\n| ![x](/tmp/x.png) after | y |\n"}) {
+        const auto table = parseChatMarkdown(source, true);
+        CHECK(table.size() == 1);
+        if (table.size() != 1) continue;
+        CHECK(table.front().image.empty() && table.front().tableRows.size() == 2);
+        if (table.front().tableRows.size() != 2 || table.front().tableRows[1].size() != 2) continue;
+        const auto& row = table.front().tableRows[1];
+        CHECK(text(row[0]).starts_with("x (/tmp/x.png)") && text(row[1]) == "y");
+    }
+    const auto alone = parseChatMarkdown("before\n\n![x](/tmp/x.png)\n\nafter", true);
+    CHECK(std::count_if(alone.begin(), alone.end(), [](const ChatParagraph& p) {
+        return p.image == "/tmp/x.png" && p.alt == "x"; }) == 1);
+}
+
 int main() {
     tableCellHighlight();
+    tableCellLocalImage();
     quotes();
     busLines();
     finds();
