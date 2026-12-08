@@ -103,6 +103,11 @@ struct FriendEvent {
     std::uint64_t since = 0;               // held: when its latest flip came
     std::size_t flips = 0;                 // held: the flips it stands for
     std::size_t returned = 0;              // a removal: the recipient's messages to it returned (FriendNotes::returned)
+    // Held: when it came. Going offline (driver down, signed out, off duty): why, as `who` says it (FriendStatus::offline),
+    // so that a friend that goes down and comes back again and again is one line with its first and last cause
+    // (FriendNotes::ready; 2026-12-07: six restarts were 18 lines).
+    std::uint64_t at = 0;
+    std::string cause{};
     bool operator==(const FriendEvent&) const = default;
 };
 
@@ -138,7 +143,9 @@ public:
                  const std::function<bool(const std::string&, const std::string&)>& reliesOn = {});
 
     // What `recipient` would be given now: the new AIs first (each its own note), then the changes held since at least
-    // kCoalesceMs as one note. Empty: nothing to give. Whether its turn runs is the hub's to know (Hub::notesGivable):
+    // kCoalesceMs as one note. A friend that went offline twice or more, or had its driver restarted twice or more, is
+    // one line in it, where its last such change stands: how often it went offline and came back, its first and last
+    // cause with their times, how often it was restarted, and whether it is online now; its other news as it came. Empty: nothing to give. Whether its turn runs is the hub's to know (Hub::notesGivable):
     // nothing here gives into a turn. Nothing is removed: `given` does that once they are delivered.
     std::vector<std::string> ready(const std::string& recipient, std::uint64_t now) const;
     // What `ready` gave at `now` was delivered to `recipient` (committed with the turn it rides on): it goes. A

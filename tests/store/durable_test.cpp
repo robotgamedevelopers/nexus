@@ -1245,6 +1245,63 @@ void test_friend_notes() {
         const auto removed = notes.changes({idle, joined}, {idle});
         CHECK(removed.size() == 1 && removed[0].kind == NoteKind::AiRemoved);
     }
+    // A friend that goes down, is restarted to recover it and comes back, six times: one line saying how often, its
+    // first and last cause and where it is now, never 18 lines (2026-12-07); other news is kept as it came, in order.
+    {
+        FriendNotes notes;
+        const auto offOf = [](const std::string&) { return sync::KindsOff{0}; };
+        auto johnny = ai("johnny", "idle"), bo = ai("bo", "idle");
+        std::uint64_t now = 1'796'000'000'000;     // 2026-11-30T00:53:20Z
+        notes.observe(now, {johnny, bo}, {}, offOf);
+        for (int i = 0; i < 6; ++i) {
+            auto down = johnny;
+            down.state = "down";
+            down.offline = "driver down since 2026-11-30T00:5" + std::to_string(i) + ":00Z: " +
+                           (i == 0 ? "its harness exited with status 1" : "The ACP harness ended the turn before completion");
+            notes.observe(now += 60'000, {down, bo}, {}, offOf);
+            ++johnny.restartsToday;
+            notes.observe(now += 1'000, {johnny, bo}, {}, offOf);
+            if (i == 2) {
+                johnny.model = "sonnet";
+                notes.observe(now += 1'000, {johnny, bo}, {}, offOf);
+            }
+        }
+        CHECK(notes.held().at("bo").events.size() == 19);     // all held; the note says them in two lines
+        CHECK(notes.ready("bo", now) == std::vector<std::string>{
+            "Your friends since your last turn:\n- johnny now runs sonnet.\n- Johnny went offline and came back 6 times "
+            "since your last turn (first at 2026-11-30T00:54:20Z: its harness exited with status 1; last at "
+            "2026-11-30T00:59:26Z: The ACP harness ended the turn before completion); its driver was restarted to "
+            "recover it 6 times, so its background work may be gone; online now."});
+        // Down again, and still down: the same one line, offline now, with why.
+        auto down = johnny;
+        down.state = "down";
+        down.offline = "driver down since 2026-11-30T01:00:00Z: starts held after 3 failed starts";
+        notes.observe(now += 60'000, {down, bo}, {}, offOf);
+        const auto still = notes.ready("bo", now);
+        CHECK(still.size() == 1 && still[0].ends_with(
+            "- Johnny went offline 7 times and came back 6 times since your last turn (first at 2026-11-30T00:54:20Z: "
+            "its harness exited with status 1; last at 2026-11-30T01:00:27Z: starts held after 3 failed starts); its "
+            "driver was restarted to recover it 6 times, so its background work may be gone; offline now (driver down "
+            "since 2026-11-30T01:00:00Z: starts held after 3 failed starts)."));
+        // Once down and back is said as it came: nothing to collapse.
+        notes.given("bo", now);
+        notes.observe(now += 1'000, {johnny, bo}, {}, offOf);
+        notes.observe(now += 60'000, {down, bo}, {}, offOf);
+        notes.observe(now += 1'000, {johnny, bo}, {}, offOf);
+        CHECK(notes.ready("bo", now) == std::vector<std::string>{
+            "Your friends since your last turn:\n- Johnny is back online.\n- Johnny offline (driver down); zero children "
+            "running (driver down since 2026-11-30T01:00:00Z: starts held after 3 failed starts).\n- Johnny is back "
+            "online."});
+        // Restarted twice and never offline between: one line too.
+        notes.given("bo", now);
+        for (int i = 0; i < 2; ++i) {
+            ++johnny.restartsToday;
+            notes.observe(now += 1'000, {johnny, bo}, {}, offOf);
+        }
+        CHECK(notes.ready("bo", now + sync::kCoalesceMs) == std::vector<std::string>{
+            "Your friends since your last turn:\n- Johnny's driver was restarted 2 times since your last turn to recover "
+            "it, so its background work may be gone; online now."});
+    }
     // Held for the next turn, coalesced, filtered, never to itself, never into a turn that runs.
     {
         FriendNotes notes;
