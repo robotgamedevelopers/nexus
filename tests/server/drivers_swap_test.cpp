@@ -14,7 +14,7 @@
 // twice, and no swap while it runs.
 //
 //   drivers_swap_test           runs every group
-//   drivers_swap_test <group>   runs one: midturn refusals relay archived ...
+//   drivers_swap_test <group>   runs one: midturn refusals relay archived loaded_held ...
 
 #include <errno.h>
 #include <signal.h>
@@ -840,6 +840,72 @@ void testPinnedClaude() {
     CHECK(std::find(other.begin(), other.end(), "--claude") == other.end());
 }
 
+// An archived session loaded again in the batch whose pass held its driver's signal (Drivers::loaded, release): the
+// session archived (its driver's input close held), the pass's serve past the end grace (its SIGTERM held), then the
+// load, which kills and collects that driver. Nothing kept for it is carried out at release(): the pid is collected and
+// may name another group by then. Plant: drop the erase of held_ in loaded(), and release() signals the pid again.
+void testLoadedHeld() {
+    Run r;
+    r.begin();   // ada's first session, its driver in a turn
+    std::string why;
+    sync::Action create;
+    create.num = ++r.num;
+    create.kind = sync::ActionKind::Create;
+    create.aiName = "ada";
+    CHECK(r.image.hub->apply(create, &why, "window"));
+    CHECK(r.image.serve());
+    const std::vector<sync::SessionId> ids = r.image.store->ids();
+    CHECK(ids.size() == 2);
+    if (ids.size() != 2) return;
+    const sync::SessionId archived = ids[0] == r.id ? ids[1] : ids[0];
+    sync::Action prompt;
+    prompt.num = ++r.num;
+    prompt.kind = sync::ActionKind::Send;
+    prompt.session = archived;
+    prompt.text = "hello";
+    CHECK(r.image.hub->apply(prompt, &why, "window"));
+    CHECK(r.image.serve());
+    const pid_t archivedPid = r.image.drivers->pid(archived);
+    CHECK(archivedPid > 0 && archivedPid != r.pid);
+    FakeHost::Proc* ap = r.host.find(archivedPid);
+    CHECK(ap != nullptr);
+    if (ap == nullptr) return;
+    ap->out += driver::encode(driver::Hello{1, r.image.harness, {"limit"}}).line;
+    CHECK(r.image.serve());
+    const std::uint64_t at = r.image.drivers->supervisor(archived)->state().openTurn;
+    ap->out += driver::encode(driver::Done{at, driver::Outcome::Ok, {}, {}}).line;
+    CHECK(r.image.serve());
+    CHECK(r.image.drivers->supervisor(archived)->phase() == Phase::Idle);
+
+    // One held pass: the archive, the serve past the end grace, the load.
+    r.image.drivers->hold();
+    sync::Action close;
+    close.num = ++r.num;
+    close.kind = sync::ActionKind::Close;
+    close.session = archived;
+    close.text = "archive";   // sync/client.h kArchiveClose
+    CHECK(r.image.hub->apply(close, &why, "window"));
+    CHECK(r.image.store->closed(archived));
+    bool changed = false;
+    CHECK(r.image.drivers->serve(kNow + kFar, &changed));
+    CHECK(ap->alive && ap->inOpen);     // the close and the SIGTERM are held
+    sync::Action load;
+    load.num = ++r.num;
+    load.kind = sync::ActionKind::Load;
+    load.session = archived;
+    CHECK(r.image.hub->apply(load, &why, "window"));
+    CHECK(!ap->alive);                  // killed and collected by loaded()
+    CHECK(r.image.drivers->pid(archived) <= 0);
+    const auto signalled = [&] {
+        return std::count(r.host.groupsSignalled.begin(), r.host.groupsSignalled.end(), archivedPid);
+    };
+    const auto before = signalled();
+    CHECK(before > 0);
+    r.image.drivers->release(kNow + kFar);
+    CHECK(signalled() == before);       // nothing signalled to the collected pid
+    CHECK(r.proc().alive);              // the other session's driver goes on
+}
+
 void testVersionFeatureAndRouting() {
     auto collectBusResults = [](const FakeHost::Proc& proc) {
         std::vector<driver::BusResult> out;
@@ -1284,6 +1350,7 @@ int main(int argc, char** argv) {
                             {"stale_idle", testStaleIdle}, {"stale_working", testStaleWorking}, {"queued_goal", testQueuedGoal},
                             {"stale_kept_claude", testStaleKeptClaude}, {"stale_held", testStaleHeld},
                             {"pinned_claude", testPinnedClaude}, {"archived", testArchived},
+                            {"loaded_held", testLoadedHeld},
                             {"version", testVersionFeatureAndRouting}, {"discord", testDiscordFeatureAndAsyncRouting},
                             {"availability", testCollaboratorAvailability}};
     bool ran = false;
