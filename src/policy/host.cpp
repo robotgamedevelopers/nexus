@@ -302,6 +302,8 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             if (text.data) plan.text.emplace(text.data, text.size);
         } else if (!text.data && name == "merge" && prJsonCount(d, 0) == 1) {
             plan.delivery = Delivery::Merge;        // /merge: every session of the AI made one (docs/merge.md)
+        } else if (!text.data && name == "close_all" && prJsonCount(d, 0) == 1) {
+            plan.delivery = Delivery::CloseAll;     // /close all: every session archived, one fresh one left
         } else if (!client && !text.data && (name == "clear_context" || name == "compact_context")) {
             plan.delivery = name == "clear_context" ? Delivery::Clear : Delivery::Compact;
         } else if (!client && text.data && (name == "set_model" || name == "set_effort")) {

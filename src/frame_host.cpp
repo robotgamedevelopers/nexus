@@ -2275,14 +2275,14 @@ void FrameHost::connect(LinkPort* port, const std::string& serverHost) {
     };
     // /merge: the send to the session the tab shows, for the server to merge every session of its AI (docs/merge.md);
     // the tab shows the merged session as soon as a state holds it (Mirror::awaitNew), as Command-N's new one.
-    view->mergeSessions = [this] {
+    view->mergeSessions = [this](const std::string& text) {
         if (!model->tab_count()) return;
         const Tab& tab = model->tab(model->active());
         if (tab.kind != TabKind::AI) return;
         sync::Action send;
         sync::SessionId mark = 0;
         std::string why;
-        if (!sync::mergeSessions(accountState_, tab.name, mirror.session(tab.id), &send, &mark, &why)) {
+        if (!sync::mergeSessions(accountState_, tab.name, mirror.session(tab.id), &send, &mark, &why, text)) {
             view->problem = why;
             return;
         }

@@ -305,6 +305,7 @@
       "done": "Compacted",
       "fill": "#1479b0",
       "ink": "oklch(1 0 0)",
+      "closed_all": "Closed all",
       "merging": "Merging",
       "outline": "#5cb4ef",
       "running": "Compacting…"

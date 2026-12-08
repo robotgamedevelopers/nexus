@@ -313,6 +313,8 @@ struct TranscriptStyle {
         // The merged session's bubble (/merge, docs/merge.md: Glenn, 2026-12-08, "you show me a blue bubble 'Merging'"),
         // drawn for a compaction entry that names the sessions merged (sync::merge::isBubble), and kept as its marker.
         std::string merging = "Merging";
+        // /close all's fresh session's bubble (docs/merge.md), kept as its marker.
+        std::string closedAll = "Closed all";
         bool operator==(const Compaction&) const = default;
     };
     Compaction compaction;

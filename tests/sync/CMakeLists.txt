@@ -61,6 +61,10 @@ target_compile_options(credit_checks_test PRIVATE ${warnings})
 add_executable(merge_test merge_test.cpp)
 target_link_libraries(merge_test PRIVATE nexus_sync)
 target_compile_options(merge_test PRIVATE ${warnings})
+# The merge state machine's walk (models/MergeTrace.tla), /merge and /close all.
+add_executable(merge_walk merge_walk.cpp)
+target_link_libraries(merge_walk PRIVATE nexus_sync)
+target_compile_options(merge_walk PRIVATE ${warnings})
 
 # What an AI is given of a message on the bus (src/sync/bus_envelope.h, audit BUS-1): logic only, the mark's random
 # source an argument.
@@ -510,3 +514,24 @@ foreach(fault unpaced whole)
     tlc_test(tlc_queue_frames_trace_faulty_${fault}_rejected QueueFramesTrace QueueFramesTrace.cfg deadlock
              SIMPLEWALK queue_frames_walk DATA QueueFramesTraceData SEED 1 STEPS 600 FAULTY ${fault})
 endforeach()
+
+# /merge and /close all (models/Merge.tla; docs/merge.md): the spec on three sessions, turns begun again and two server
+# restarts, every invariant; a reversed witness per bug class (a busy session archived: NothingKilled; the pass before
+# every session is archived: CompactAfterAll; a failure that keeps them archived: FailedRestored; a second pass:
+# OnePass; a summary pass for /close all: NoPassForCloseAll); the state machine's walks (merge_walk) checked against the
+# spec, and a walk that archives busy sessions rejected.
+tlc_test(tlc_merge Merge Merge.cfg pass)
+foreach(witness KillBusy:NothingKilled Early:CompactAfterAll NoRestore:FailedRestored Twice:OnePass
+                ClosePass:NoPassForCloseAll)
+    string(REPLACE ":" ";" parts ${witness})
+    list(GET parts 0 name)
+    list(GET parts 1 property)
+    string(TOLOWER ${name} lower)
+    tlc_test(tlc_merge_witness_${lower} Merge witnesses/WMerge${name}.cfg invariant PROPERTY ${property})
+endforeach()
+foreach(seed 1 2 3 4 5 6 7 8 9 10 11 12)
+    tlc_test(tlc_merge_trace_seed_${seed} MergeTrace MergeTrace.cfg pass SIMPLEWALK merge_walk
+             DATA MergeTraceData SEED ${seed} STEPS 200)
+endforeach()
+tlc_test(tlc_merge_trace_faulty_killbusy_rejected MergeTrace MergeTrace.cfg deadlock
+         SIMPLEWALK merge_walk DATA MergeTraceData SEED 2 STEPS 200 FAULTY killbusy)

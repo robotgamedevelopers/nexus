@@ -793,8 +793,9 @@ struct View {
                                                 // server, a stop action for the server to decide); unset, nothing
     std::function<void()> takeQueue;            // an empty Enter on an AI's tab while it works with prompts queued:
                                                 // a take-queue action for the server to decide; unset, nothing
-    std::function<void()> mergeSessions;        // /merge on an AI's tab: sent for the server to merge every session of
-                                                // its AI, the tab showing the merged one once made (docs/merge.md)
+    std::function<void(const std::string&)> mergeSessions;  // /merge or /close all on an AI's tab: the text sent for
+                                                // the server to merge (or close) every session of its AI, the tab
+                                                // showing the new one once made (docs/merge.md)
     std::function<void()> newSession;           // Command-N on an AI's tab: a create of a session with its AI, which
                                                 // the tab shows once the server makes it (sync/tab_sessions.h); unset,
                                                 // none

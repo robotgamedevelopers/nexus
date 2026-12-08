@@ -35,7 +35,7 @@ bool newSession(const Sessions& state, std::string_view ai, SessionId shown, Ses
 }
 
 bool mergeSessions(const Sessions& state, std::string_view ai, SessionId shown, Action* send, SessionId* mark,
-                   std::string* why) {
+                   std::string* why, std::string_view text) {
     if (ai == kPrimaryChat) {
         if (why) *why = "The primary conversation is one session: there is nothing to merge.";
         return false;
@@ -50,7 +50,7 @@ bool mergeSessions(const Sessions& state, std::string_view ai, SessionId shown, 
     Action action;
     action.kind = ActionKind::Send;
     action.session = shown;
-    action.text = "/merge";
+    action.text = std::string(text);
     *send = std::move(action);
     *mark = highest;
     return true;

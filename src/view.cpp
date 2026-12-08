@@ -5154,10 +5154,12 @@ struct Builder {
                     // with nothing after it, reads "Compacting…" in its place: two in a row are one bubble whose words
                     // change, never two stacked (compactionAtFoot; docs/compaction.md).
                     const auto& words = look.transcriptStyle.compaction;
-                    // The merged session's marker (/merge, docs/merge.md) reads "Merging" for good, never "Compacting…".
-                    const bool merging = !sync::merge::bubbleLabels(e.text).empty();
+                    // The merged session's marker (/merge, docs/merge.md) reads "Merging" for good, never "Compacting…";
+                    // /close all's fresh session's reads "Closed all".
+                    bool closedAll = false;
+                    const bool merging = !sync::merge::bubbleLabels(e.text, &closedAll).empty();
                     const bool again = !merging && i + 1 == items.first.size() && compactionAtFoot(tab);
-                    ink(label(bubble, merging ? words.merging : again ? words.running : words.done,
+                    ink(label(bubble, merging ? (closedAll ? words.closedAll : words.merging) : again ? words.running : words.done,
                               textStyle(PrKitTextRole_Strong, kChatTone)),
                         look.transcriptStyle.compaction.ink);
                 } else if (!switched.empty()) {
@@ -6211,7 +6213,15 @@ struct Builder {
             if (model.tab(active).kind != TabKind::AI || !view.mergeSessions) return;
             model.set_draft(active, {});
             view.problem.clear();
-            view.mergeSessions();
+            view.mergeSessions("/merge");
+            return;
+        }
+        if (plan.delivery == policy::Delivery::CloseAll) {
+            // /close all: the same path as /merge (docs/merge.md): sent to the server, the tab showing the fresh session.
+            if (model.tab(active).kind != TabKind::AI || !view.mergeSessions) return;
+            model.set_draft(active, {});
+            view.problem.clear();
+            view.mergeSessions("/close all");
             return;
         }
         if (plan.delivery == policy::Delivery::OpenTerminal) {

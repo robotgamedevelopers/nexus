@@ -8,7 +8,8 @@
 //
 // This file is the pure part, with no store, process or clock (time is an argument): the interleave, the trim from the
 // stream's oldest end, the choice of model and effort, the words of the prompts, and the merge's state machine
-// (Run), which models/Merge.tla specifies and tests/sync/merge_walk.cpp binds to it. The hub carries out what Run
+// (Run, which also carries /close all: every session archived and one fresh one left, with no summary), which
+// models/Merge.tla specifies and tests/sync/merge_walk.cpp binds to it. The hub carries out what Run
 // decides (Hub::startMerge, Hub::serveMerges).
 
 #pragma once
@@ -118,9 +119,14 @@ std::string lowered(std::string_view name);
 // the sessions merged ("Merging rowan.112, rowan.113."), from which a server that restarts mid-merge takes it up again.
 // The window draws it as its words, transcript_style.compaction.merging (a window from before draws "Compacted").
 inline constexpr char kBubblePrefix[] = "Merging ";
-std::string bubbleText(const std::vector<std::string>& labels);
-// The labels a bubble's text names; empty for text that is no merge bubble's.
-std::vector<std::string> bubbleLabels(std::string_view text);
+// /close all (docs/merge.md, "/close all"; Glenn, 2026-12-08: "clears all sessions for the current AI", then "/close
+// all"): every session of the AI archived, and one fresh session left, its bubble "Closed all: rowan.112, rowan.113."
+// (drawn as transcript_style.compaction.closed_all). The same machine (Run with `fresh`), with no summary pass.
+inline constexpr char kClosedPrefix[] = "Closed all: ";
+std::string bubbleText(const std::vector<std::string>& labels, bool closeAll = false);
+// The labels a bubble's text names; empty for text that is no merge or close-all bubble's. `closeAll`, when given,
+// says which it is.
+std::vector<std::string> bubbleLabels(std::string_view text, bool* closeAll = nullptr);
 bool isBubble(const SessionEntry& entry);
 
 // The one summary pass's prompt: what to write, organised by piece of work and not by session, then the merged
@@ -151,8 +157,9 @@ struct Effects {
 
 class Run {
 public:
-    // A merge of `sources` (every live session of the AI, in id order) into the new session.
-    explicit Run(std::vector<SessionId> sources);
+    // A merge of `sources` (every live session of the AI, in id order) into the new session; `fresh` (/close all): no
+    // summary pass, the new session is done once every session is archived.
+    explicit Run(std::vector<SessionId> sources, bool fresh = false);
     // Each session not yet archived whose live turn has ended (`busy` false) is archived; once every one is, the one
     // summary pass starts. Nothing in Done or Failed.
     Effects tick(const std::function<bool(SessionId)>& busy);
@@ -170,11 +177,13 @@ public:
     Phase phase() const { return phase_; }
     const std::vector<SessionId>& sources() const { return sources_; }
     const std::set<SessionId>& archived() const { return archived_; }
+    bool fresh() const { return fresh_; }
     bool isArchived(SessionId id) const { return archived_.contains(id); }
     unsigned passes() const { return passes_; }     // summary passes started in this server life
 
 private:
     std::vector<SessionId> sources_;
+    bool fresh_ = false;
     std::set<SessionId> archived_;
     Phase phase_ = Phase::Waiting;
     unsigned passes_ = 0;

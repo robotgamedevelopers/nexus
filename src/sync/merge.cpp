@@ -269,16 +269,19 @@ std::string lowered(std::string_view name) {
     return out;
 }
 
-std::string bubbleText(const std::vector<std::string>& labels) {
-    std::string out = kBubblePrefix;
+std::string bubbleText(const std::vector<std::string>& labels, bool closeAll) {
+    std::string out = closeAll ? kClosedPrefix : kBubblePrefix;
     for (std::size_t i = 0; i < labels.size(); ++i) out += (i ? ", " : "") + labels[i];
     return out + ".";
 }
 
-std::vector<std::string> bubbleLabels(std::string_view text) {
-    const std::string_view prefix = kBubblePrefix;
-    if (!text.starts_with(prefix) || !text.ends_with(".")) return {};
-    text = text.substr(prefix.size(), text.size() - prefix.size() - 1);
+std::vector<std::string> bubbleLabels(std::string_view text, bool* closeAll) {
+    const std::string_view merging = kBubblePrefix, closed = kClosedPrefix;
+    const bool isClose = text.starts_with(closed);
+    if ((!isClose && !text.starts_with(merging)) || !text.ends_with(".")) return {};
+    const std::size_t from = isClose ? closed.size() : merging.size();
+    if (text.size() <= from + 1) return {};
+    text = text.substr(from, text.size() - from - 1);
     std::vector<std::string> out;
     while (!text.empty()) {
         const auto comma = text.find(", ");
@@ -289,6 +292,7 @@ std::vector<std::string> bubbleLabels(std::string_view text) {
         if (comma == std::string_view::npos) break;
         text = text.substr(comma + 2);
     }
+    if (closeAll != nullptr) *closeAll = isClose;
     return out;
 }
 
@@ -353,7 +357,7 @@ const char* phaseName(Phase phase) {
     return "failed";
 }
 
-Run::Run(std::vector<SessionId> sources) : sources_(std::move(sources)) {}
+Run::Run(std::vector<SessionId> sources, bool fresh) : sources_(std::move(sources)), fresh_(fresh) {}
 
 Effects Run::tick(const std::function<bool(SessionId)>& busy) {
     Effects out;
@@ -364,6 +368,12 @@ Effects Run::tick(const std::function<bool(SessionId)>& busy) {
         out.archive.push_back(id);
     }
     if (archived_.size() == sources_.size()) {
+        if (fresh_) {
+            // /close all: no summary; the fresh session is done as it is.
+            phase_ = Phase::Done;
+            out.open = true;
+            return out;
+        }
         phase_ = Phase::Compacting;
         ++passes_;
         out.summarize = true;

@@ -2392,6 +2392,8 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
             }
             // /merge: every session of this AI made one (docs/merge.md); never a prompt, and never a question.
             if (plan.delivery == policy::Delivery::Merge) return startMerge(action, session, why, client);
+            // /close all: every session of this AI archived, and one fresh session left (docs/merge.md).
+            if (plan.delivery == policy::Delivery::CloseAll) return startMerge(action, session, why, client, true);
             if (plan.delivery == policy::Delivery::Name) {
                 auto info = session.info;
                 info.name = shortName(plan.text ? *plan.text : std::string());
@@ -2953,7 +2955,9 @@ bool Hub::harnessNamed(SessionId id, const std::string& name) {
     auto info = session->info;
     info.harnessName = shortName(name);
     // A merged session's names are lowercase (docs/merge.md), the harness's own among them.
-    if (!session->transcript.empty() && session->transcript.front() && merge::isBubble(*session->transcript.front()))
+    bool closeAll = false;
+    if (!session->transcript.empty() && session->transcript.front() && merge::isBubble(*session->transcript.front()) &&
+            (merge::bubbleLabels(session->transcript.front()->text, &closeAll), !closeAll))
         info.harnessName = merge::lowered(info.harnessName);
     if (info == session->info) return false;
     return commit(id, {infoChange(std::move(info))}, nullptr);

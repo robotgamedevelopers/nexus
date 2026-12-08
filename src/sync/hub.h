@@ -1120,7 +1120,8 @@ private:
     bool createSession(const Action& action, std::string* why, const std::string& client, bool requireDefault = false);
     bool closeSession(const Action& action, std::string* why, const std::string& client);
     // /merge (hub_merge.cpp).
-    bool startMerge(const Action& action, const StoredSession& session, std::string* why, const std::string& client);
+    bool startMerge(const Action& action, const StoredSession& session, std::string* why, const std::string& client,
+                    bool closeAll = false);
     bool mergeBusy(SessionId id);
     bool mergeStep(const std::string& ai);
     bool mergeSummarize(const std::string& ai, MergeState& m, std::string* why);

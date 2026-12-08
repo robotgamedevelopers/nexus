@@ -147,6 +147,10 @@ def _agents_table(state):
 
 def _command(state, config):
     words = state["text"].split()
+    # /close all (docs/merge.md; Glenn, 2026-12-08: "clears all sessions for the current AI", named "/close all"): every
+    # session of this AI archived, never deleted, and one fresh session left. The window sends it; it never asks.
+    if words == ["/close", "all"]:
+        return [{"op": "close_all"}]
     if words and words[0].lower() in _PURCHASE_COMMANDS:
         return [{"op": "notice", "text": "nexus never buys usage, changes a plan or turns extra usage on. Do that in the provider's own settings, outside nexus."}]
     # The server's rows of the command table (client/window.star _COMMANDS, docs/policy.md "The command table"): each

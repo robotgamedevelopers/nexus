@@ -558,13 +558,13 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
             }
         }
     }
-    // compaction: {"fill", "outline", "ink": "oklch(L C H)" or "#rrggbb"; "running", "done", "merging": the bubble's words}
+    // compaction: {"fill", "outline", "ink": "oklch(L C H)" or "#rrggbb"; "running", "done", "merging", "closed_all": the bubble's words}
     // (docs/compaction.md). A field left out keeps its default.
     const auto compaction = prJsonMember(d, obj, {"compaction", 10});
     if (compaction != kPrJsonMissing) {
         const auto invalid = [&] {
             why = "transcript_style.compaction must be an object with \"fill\", \"outline\" and \"ink\" (\"oklch(L C H)\" or "
-                  "\"#rrggbb\") and \"running\", \"done\" and \"merging\" (nonempty strings of at most 64 bytes, one line)";
+                  "\"#rrggbb\") and \"running\", \"done\", \"merging\" and \"closed_all\" (nonempty strings of at most 64 bytes, one line)";
             return false;
         };
         if (prJsonKind(d, compaction) != PrJsonKind_Object) return invalid();
@@ -579,10 +579,10 @@ bool readTranscriptStyle(const PrJson* d, Index obj, TranscriptStyle& style, std
                 const auto byte = [](float v) { return unsigned(std::lround(std::clamp(v, 0.0f, 1.0f) * 255)); };
                 (key == "fill" ? style.compaction.fill : key == "outline" ? style.compaction.outline : style.compaction.ink) =
                     byte(color.r) << 16 | byte(color.g) << 8 | byte(color.b);
-            } else if (key == "running" || key == "done" || key == "merging") {
+            } else if (key == "running" || key == "done" || key == "merging" || key == "closed_all") {
                 if (text.empty() || text.size() > 64 || text.find('\n') != text.npos) return invalid();
                 (key == "running" ? style.compaction.running : key == "done" ? style.compaction.done
-                                                                             : style.compaction.merging) = std::string(text);
+                    : key == "merging" ? style.compaction.merging : style.compaction.closedAll) = std::string(text);
             } else {
                 return invalid();
             }

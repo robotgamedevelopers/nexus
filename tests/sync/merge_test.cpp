@@ -184,6 +184,7 @@ void window_sends_merge_and_awaits() {
     CHECK(!mergeSessions(state, kPrimaryChat, 3, &send, &mark, &why));
     CHECK(mergeSessions(state, "rowan", 3, &send, &mark, &why));
     CHECK(send.kind == ActionKind::Send && send.session == 3 && send.text == "/merge" && mark == 3);
+    CHECK(mergeSessions(state, "rowan", 3, &send, &mark, &why, "/close all") && send.text == "/close all");
 }
 
 // ---- the hub's part ----
@@ -388,6 +389,56 @@ void hub_refuses_an_unranked_harness() {
     CHECK(store.find(one)->transcript.back()->text.find("no ranking for muse") != std::string::npos);
 }
 
+// /close all: every session of this AI archived (a busy one waited for), one fresh session left with the "Closed all"
+// bubble, the AI's current model and effort (never the highest), the default name, no summary pass, nothing sent;
+// another AI's sessions untouched; background work carried to the ledger.
+void hub_close_all() {
+    Fixture f;
+    const SessionId one = f.session(), two = f.session();
+    set(f.hub, one, "sonnet", "low");
+    set(f.hub, two, "opus", "max");
+    f.prompt(two, "working");                 // two's turn runs on
+    f.ai.jobIn = two;
+    const std::size_t sends = f.ai.sends.size();
+    f.prompt(one, "/close all");
+    const auto* m = f.hub.mergeOf("ada");
+    CHECK(m && m->run.fresh() && m->run.phase() == merge::Phase::Waiting);
+    if (!m) return;
+    const SessionId made = m->made;
+    const auto& info = f.store.find(made)->info;
+    CHECK(info.model == "sonnet" && info.effort == "low" && info.name.empty());   // the tab's own, not the highest
+    bool closedAll = false;
+    CHECK(merge::bubbleLabels(f.store.find(made)->transcript[0]->text, &closedAll).size() == 2 && closedAll);
+    CHECK(f.store.find(made)->transcript[0]->text.starts_with("Closed all: "));
+    CHECK(f.store.archived(one) && f.store.find(two) != nullptr);
+    answer(f.hub, two, "done");
+    CHECK(f.hub.serveMerges());
+    CHECK(!f.hub.mergeOf("ada") && f.store.archived(two) && f.store.find(made) != nullptr);
+    CHECK(f.ai.sends.size() == sends);        // no pass, no opening
+    CHECK(f.store.find(made)->transcript.size() == 1 && f.store.find(made)->driver.nextTurn == 1);
+    CHECK(f.hub.ledgerView(made).owned.size() == 1);
+    // /close all with words after it is not /close all; /merge with words is refused in words.
+    (void)f.tryPrompt(made, "/merge now");
+    CHECK(f.store.find(made)->transcript.back()->text.find("Use /merge on its own") != std::string::npos);
+}
+
+// Only the AI's own sessions: another AI's are never touched.
+void hub_close_all_is_this_ais_alone() {
+    Fixture f;
+    accounts::Registry registry;
+    registry.accounts = {{"one", "claude"}};
+    registry.ais = {{"ada", {"one"}, "one"}, {"bea", {"one"}, "one"}};
+    f.hub.useAccounts(registry, nullptr);
+    const SessionId mine = f.session();
+    Action c;
+    c.kind = ActionKind::Create;
+    c.aiName = "bea";
+    CHECK(f.hub.apply(c));
+    const SessionId theirs = f.store.ids().back();
+    f.prompt(mine, "/close all");
+    CHECK(f.store.archived(mine) && f.store.find(theirs) != nullptr && !f.hub.mergeOf("bea"));
+}
+
 // Every entry the hub stores carries its time.
 void entries_carry_their_time() {
     Fixture f;
@@ -418,6 +469,10 @@ int main() {
     hub_failed_merge_restores();
     std::fprintf(stderr, "- hub_refuses_an_unranked_harness\n");
     hub_refuses_an_unranked_harness();
+    std::fprintf(stderr, "- hub_close_all\n");
+    hub_close_all();
+    std::fprintf(stderr, "- hub_close_all_is_this_ais_alone\n");
+    hub_close_all_is_this_ais_alone();
     std::fprintf(stderr, "- entries_carry_their_time\n");
     entries_carry_their_time();
     if (failures) {

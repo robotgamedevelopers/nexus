@@ -55,8 +55,10 @@ std::vector<std::string> catalogEfforts(const std::string& catalog, const std::s
 
 } // namespace
 
-bool Hub::startMerge(const Action& action, const StoredSession& session, std::string* why, const std::string& client) {
+bool Hub::startMerge(const Action& action, const StoredSession& session, std::string* why, const std::string& client,
+                     bool closeAll) {
     const std::string ai = session.info.aiName;
+    const std::string command = closeAll ? "/close all" : "/merge";
     // /merge never asks: a merge that cannot start says why in the session it was typed in, and changes nothing.
     const auto refuse = [&](const std::string& text) {
         std::vector<SessionChange> said{{notice(text, true, false), {}}};
@@ -65,14 +67,17 @@ bool Hub::startMerge(const Action& action, const StoredSession& session, std::st
         return false;
     };
     if (isPrimary(action.session) || ai == kPrimaryChat)
-        return refuse("The primary conversation is one session: there is nothing to merge.");
-    if (merges_.contains(ai)) return refuse("A merge of " + ai + "'s sessions is already under way.");
+        return refuse(closeAll ? "The primary conversation is one session: /close all does not apply to it."
+                               : "The primary conversation is one session: there is nothing to merge.");
+    if (merges_.contains(ai))
+        return refuse(std::string(merges_.at(ai).run.fresh() ? "A /close all" : "A merge") + " of " + ai +
+                      "'s sessions is already under way.");
     std::vector<SessionId> sources;
     for (const SessionId id : store_.ids())
         if (const auto* s = store_.find(id); s && s->info.aiName == ai && !isPrimary(id)) sources.push_back(id);
     SessionInfo info;
     std::string error;
-    if (!prepareSessionInfo(ai, nullptr, false, info, &error)) return refuse("/merge could not start: " + error);
+    if (!prepareSessionInfo(ai, nullptr, false, info, &error)) return refuse(command + " could not start: " + error);
     std::string policyWhy;
     const policy::MergeSettings settings = policy::mergeSettings(application_, bundlePath_(), policyWhy);
     if (!policyWhy.empty()) logQuiet(action.session, ai, "merge: the policy's merge settings: " + policyWhy);
@@ -88,34 +93,44 @@ bool Hub::startMerge(const Action& action, const StoredSession& session, std::st
         if (s->info.harness == info.harness) found.push_back({labels.back(), s->info.model, s->info.effort});
     }
     const std::string catalog = responder_ ? responder_->catalog(info) : std::string();
-    const merge::Choice choice = merge::highest(info.harness, ranking, found,
-        [&](const std::string& model) { return catalogEfforts(catalog, model); });
+    merge::Choice choice;
+    if (closeAll) {
+        // /close all: the AI's current model and effort, the tab's it was typed in (its own harness's), never the
+        // highest across them; else the AI's defaults.
+        choice.ok = true;
+        choice.model = session.info.harness == info.harness ? session.info.model : info.model;
+        choice.effort = session.info.harness == info.harness ? session.info.effort : info.effort;
+    } else {
+        choice = merge::highest(info.harness, ranking, found,
+            [&](const std::string& model) { return catalogEfforts(catalog, model); });
+    }
     if (!choice.ok) return refuse(choice.why);
     // Room for the merged session: the sessions still at work stay open until their turns end.
     std::size_t staying = 0;
     for (const SessionId id : sources) staying += mergeBusy(id) ? 1 : 0;
     if (store_.size() - (sources.size() - staying) + 1 > limits_.sessions)
-        return refuse("/merge needs room for the merged session while " + std::to_string(staying) + " of " + ai +
+        return refuse(command + " needs room for the new session while " + std::to_string(staying) + " of " + ai +
                       "'s sessions finish their turns, and nexus keeps at most " + std::to_string(limits_.sessions) +
-                      " sessions open. Archive another session, then /merge again.");
+                      " sessions open. Archive another session, then " + command + " again.");
     info.model = choice.model;
     info.effort = choice.effort;
-    info.name = merge::kMergedName;
+    // /close all's session has the name a new session has (none: "new session"); a merged one is "merged".
+    info.name = closeAll ? std::string() : std::string(merge::kMergedName);
     info.clean = true;
     const SessionId made = store_.nextId();
     std::string failed;
     // The merged session and its light blue "Merging" bubble, in one step with the person's /merge.
-    if (!storeCommit(made, {infoChange(info), {notice(merge::bubbleText(labels), false, true), {}}}, client, action.num,
+    if (!storeCommit(made, {infoChange(info), {notice(merge::bubbleText(labels, closeAll), false, true), {}}}, client, action.num,
                      &failed)) {
         if (why != nullptr) *why = "no merged session made for " + ai + ": " + failed;
         return false;
     }
     refresh(made);
     if (responder_ != nullptr) responder_->made(made);
-    logQuiet(made, ai, "merge of " + std::to_string(sources.size()) + " sessions started on " + info.harness + " (model " +
+    logQuiet(made, ai, std::string(closeAll ? "close all" : "merge") + " of " + std::to_string(sources.size()) + " sessions started on " + info.harness + " (model " +
              (choice.model.empty() ? std::string("the harness's default") : choice.model) + ", effort " +
              (choice.effort.empty() ? std::string("the harness's default") : choice.effort) + ")");
-    MergeState state{merge::Run(sources), made, 0, 0, {}, {}, {}};
+    MergeState state{merge::Run(sources, closeAll), made, 0, 0, {}, {}, {}};
     state.labels = std::move(labels);
     merges_.emplace(ai, std::move(state));
     mergeStep(ai);
@@ -187,6 +202,21 @@ bool Hub::mergeStep(const std::string& ai) {
             }
             logQuiet(id, ai, "archived by the merge into session " + std::to_string(m.made));
             changed = true;
+        }
+        if (effects.open && m.run.fresh()) {
+            // /close all: every session is archived and the fresh one stands; what still runs goes on its ledger.
+            for (const auto& job : m.carried) {
+                std::string refused;
+                LedgerAsk ask;
+                ask.action = "declare";
+                ask.what = job.what;
+                ask.howToStop = job.howToStop;
+                (void)ledgerAsk(m.made, ask, refused);
+                if (!refused.empty()) logQuiet(m.made, ai, "close all: " + job.what + " was not declared: " + refused);
+            }
+            logQuiet(m.made, ai, "close all done: " + std::to_string(m.run.sources().size()) + " sessions archived");
+            merges_.erase(ai);
+            return true;
         }
         if (effects.summarize) {
             std::string refused;
@@ -371,7 +401,7 @@ void Hub::mergeFailed(const std::string& ai, MergeState& m, const merge::Effects
         if (loadSession(internal(ActionKind::Load, id), &refused, std::string())) back.push_back(merge::label(ai, id));
         else notBack.push_back(merge::label(ai, id));
     }
-    std::string text = "The merge did not finish: " + m.why;
+    std::string text = std::string(m.run.fresh() ? "/close all did not finish: " : "The merge did not finish: ") + m.why;
     if (!back.empty()) {
         text += " Its sessions are back:";
         for (std::size_t i = 0; i < back.size(); ++i) text += (i ? ", " : " ") + back[i];
@@ -402,10 +432,15 @@ void Hub::resumeMerges() {
         const std::string ai = s->info.aiName;
         if (merges_.contains(ai)) continue;
         std::vector<SessionId> sources;
-        std::vector<std::string> labels = merge::bubbleLabels(s->transcript.back()->text);
+        bool closeAll = false;
+        std::vector<std::string> labels = merge::bubbleLabels(s->transcript.back()->text, &closeAll);
         for (const auto& l : labels)
             if (const SessionId source = merge::labelled(ai, l); source != 0 && source != id) sources.push_back(source);
         if (sources.empty()) continue;
+        // A /close all that finished leaves its fresh session as it was made: taken up again only while one of its
+        // sessions is still open.
+        if (closeAll && std::none_of(sources.begin(), sources.end(), [&](SessionId x) { return store_.find(x); }))
+            continue;
         for (const SessionId other : store_.ids()) {
             const auto* o = store_.find(other);
             if (o && other != id && o->info.aiName == ai && o->info.name == merge::kSummaryName) {
@@ -413,7 +448,7 @@ void Hub::resumeMerges() {
                 (void)closeSession(internal(ActionKind::Close, other, std::string(kArchiveClose)), &refused, std::string());
             }
         }
-        MergeState state{merge::Run(sources), id, 0, 0, {}, {}, {}};
+        MergeState state{merge::Run(sources, closeAll), id, 0, 0, {}, {}, {}};
         state.labels = std::move(labels);
         state.run.restarted();
         for (const SessionId source : sources)
