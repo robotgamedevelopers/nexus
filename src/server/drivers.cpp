@@ -1646,6 +1646,8 @@ void Drivers::loaded(sync::SessionId id) {
             const Millis now = options_.clock();
             endTree(id, t, now);
             host_->killGroup(t.proc->pid, SIGKILL);
+            // Collected here: nothing kept for it is carried out at release(), whose pid may name another group by then.
+            std::erase_if(held_, [&](const Held& h) { return h.pid == t.proc->pid; });
             log(id, "driver " + std::to_string(t.proc->pid) + " of the archived session " + host_->reap(t.proc->pid));
             if (t.proc->out >= 0) host_->close(t.proc->out);
             if (t.proc->in >= 0) host_->close(t.proc->in);
