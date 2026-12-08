@@ -126,7 +126,7 @@ and the Starlark emits trace events through A13 that TLC checks per PR, as `Card
 ## v1.0.36 to v1.0.52: what the point releases established, by layer
 
 v2 keeps every behaviour the v1.0.x point releases shipped. Live v1 behaviour wins over older text here; where an
-owner ruling is involved, the newest wins. Person-visible rules are in the UI spec (rulings R237–R265); this section
+owner ruling is involved, the newest wins. Person-visible rules are in the UI spec (rulings R237–R267); this section
 states the server, driver, store and MCP contracts and says where v2 stands. "Covered" names the v2 code that already
 does it; a roadmap id means it is still to build. Every fix is mapped, one row each, in `docs/v2-v1-parity.md`.
 
@@ -135,9 +135,9 @@ does it; a roadmap id means it is still to build. Every fix is mapped, one row e
   session with no earlier slot or whose snapshot lacked the entry (v1.0.44, PR #1126, `3255fe7d`). Covered:
   `app/drivers/sessions.cpp` (`apply_credits_book_if_idle`), `app/sync/session_cursor.h` (`credits_book`).
 - Passive waits (self-wakes, `nexus_own` entries, file and `nexus_ssh` jobs, `/goal`) are tracked apart from turn
-  activity and yield to Out of credits (v1.0.44, `453d6804`; UI R260). Covered: `app/sync/session_cursor.cpp`,
+  activity and yield to Out of credits (v1.0.44, `453d6804`; UI R261). Covered: `app/sync/session_cursor.cpp`,
   `app/drivers/sessions.cpp`, `app/sync/models/AppSyncCursor.tla` `PassiveWaitYieldsToOutOfCredits`.
-- Up to 1024 child labels and the true child count past that (v1.0.44, `78d29433`; UI R261). Covered:
+- Up to 1024 child labels and the true child count past that (v1.0.44, `78d29433`; UI R260). Covered:
   `app/drivers/protocol.h`, `app/sync/session_cursor.h` (`kMaxChildLabels = 1024`).
 
 **A3 Vault and A7 Broker.**
@@ -149,9 +149,9 @@ does it; a roadmap id means it is still to build. Every fix is mapped, one row e
   the account's namespace. Every AI and child chooses any registered fleet machine per call (v1.0.45, PR #1129,
   `c5d97f19`, `777f0431`). Roadmap: `t-v2-fleet-vault-job`.
 - Saving a vault value named `API_KEY` or `*_API_KEY` trims surrounding ASCII whitespace; other names keep their bytes
-  (v1.0.48, PR #1132; UI R264). Roadmap: `t-v2-api-key-trim`.
+  (v1.0.48, PR #1132; UI R266). Roadmap: `t-v2-api-key-trim`.
 - `nexus_session_open` is retired: no driver lists it, the broker does not serve it, and the server skips the old
-  `session-open` driver message as an unknown kind (v1.0.52, PR #1136; UI R265). v2 still serves it
+  `session-open` driver message as an unknown kind (v1.0.52, PR #1136; UI R267). v2 still serves it
   (`app/broker/mcp_server.cpp`, `app/drivers/adapters.cpp` `encode_session_open`, `app/window/chrome.h`). Roadmap:
   `t-v2-retire-session-open`.
 
@@ -169,15 +169,15 @@ does it; a roadmap id means it is still to build. Every fix is mapped, one row e
 - Stock `max_subagents` is 1024 (1 to 1024); Muse gets `agents.execution_capacity = min(n + 1, 64)` (v1.0.44,
   `d25197c2`). Covered: `app/drivers/wall_spec.{h,cpp}` (`kDefaultMaxSubagents`, `muse_execution_capacity`).
 - `/agents` model and effort for Antigravity and Muse children, kept across `send_message`, `manage_subagents` and
-  parked hosts (v1.0.44, `78d29433`, `3255fe7d`; UI R261). Covered: `app/drivers/adapters.cpp`
+  parked hosts (v1.0.44, `78d29433`, `3255fe7d`; UI R260). Covered: `app/drivers/adapters.cpp`
   (`park_antigravity_turn`, Muse role defaults, `invoke_subagent` `TypeName`).
 - Antigravity's account sentences ("Individual quota reached. ...", "Your AI credits balance is too low to continue.")
   are a usage limit, never reply text: they go through `usage-limit` and the reset lookup, text before them is kept, and
-  a split sentence is buffered (v1.0.46, PR #1130; UI R262). Codex's "application network permission was revoked" turn
+  a split sentence is buffered (v1.0.46, PR #1130; UI R264). Codex's "application network permission was revoked" turn
   failure is kept as its own cause (`provider_access_denied`) with the fix "Check the provider's access for this account
   before continuing.", credentials and the recovery budget untouched (v1.0.49, PR #1133). Roadmap:
   `t-v2-provider-notices`.
-- Turn boundaries (v1.0.47, PR #1131; UI R263): `text` may carry `beforePrompt` (Codex marks notifications buffered
+- Turn boundaries (v1.0.47, PR #1131; UI R265): `text` may carry `beforePrompt` (Codex marks notifications buffered
   before its `turn/steer`); the server puts one delivery notice before reply text that arrives while the person's newer
   message is unconfirmed; at a successful natural boundary a steering harness gets every queued person message at once,
   in order, within the size and native-goal limits; the RPC drivers wait for a steer's acceptance before offering the

@@ -344,10 +344,10 @@ is `credits_out` in bold, the account under it, then `credits_resets_at` in loca
 R103). Antigravity's own account sentences, "Individual quota reached. Please upgrade your subscription to increase
 your limits." and "Your AI credits balance is too low to continue." (each alone, optionally with "Resets in ..."), are
 not reply text: the session shows this shared red account bubble, as for any usage limit, and reply words before the
-sentence stay as written (R262, v1.0.46, PR #1130). not-shown tops a transcript the server did not send whole.
+sentence stay as written (R264, v1.0.46, PR #1130). not-shown tops a transcript the server did not send whole.
 
 The delivery notices are the server's, one notice (4.3.3) placed before the reply text they qualify, at most one per
-reply, and the provider's words after them are left whole (R263, v1.0.47, PR #1131). delivery-pending: reply text
+reply, and the provider's words after them are left whole (R265, v1.0.47, PR #1131). delivery-pending: reply text
 arrived while the person's newer message was sent but not yet confirmed taken by the harness (queued, or written and
 not acknowledged). delivery-before: the harness marked the text as coming from an autonomous turn that began before the
 person's message reached it (`text` `beforePrompt`; Codex marks notifications buffered before its `turn/steer`).
@@ -473,7 +473,7 @@ When an AI calls `nexus_secrets(action="set", name=...)`, or asks for a secret /
 opens in the calling AI's tab bound to `vault/<ai>/<account>` with horizontally centered masked text; pasting
 populates the field without auto-closing and Enter saves, returning only `stored` or `cancelled`/`refused` (R240, R241).
 On save, a value whose name is `API_KEY` or ends in `_API_KEY` loses leading and trailing ASCII whitespace (clipboard
-padding); every other name keeps its bytes exactly, so a passphrase may begin or end with a space (R264, v1.0.48, PR
+padding); every other name keeps its bytes exactly, so a passphrase may begin or end with a space (R266, v1.0.48, PR
 #1132).
 
 | key | words |

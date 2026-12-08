@@ -80,7 +80,7 @@ the prompt limit with `ui_text.prompt_failure` (5.3).
   (archiving an AI's session is 10.3). The tab before it in its group shows, else the one after, else the tab selected
   before; the shell ends. A close plays `sounds.session_close` once on the press (R180).
 - **new_session**, **archive**, **Load**: 10.3.
-- **nexus_session_open** is retired (R265, superseding R242; v1.0.52, PR #1136): only the person creates a session, with **new_session** (Command-N).
+- **nexus_session_open** is retired (R267, superseding R242; v1.0.52, PR #1136): only the person creates a session, with **new_session** (Command-N).
 - **nexus_secrets(action="set", name=...)** (R241): opens the masked AskCard dialog in the calling AI's tab bound to `vault/<ai>/<account>` (R240 UX), returning only `stored` or `cancelled`/`refused`.
 - **open_terminal** adds a terminal at the end of the terminals and shows it; a generic POSIX `openIn` failure takes its
   tab away having said why (Windows WSL2 probe/measure failures keep the tab showing `problems_[id]`; `RemoteTerminals`
