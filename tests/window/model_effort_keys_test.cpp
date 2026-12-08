@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "policy/application.h"
 #include "policy/host.h"
@@ -51,11 +52,37 @@ const char* kCatalog = R"("catalog":{"order":["opus","sonnet","haiku"],)"
     R"("models":{"opus":["low","medium","high"],"sonnet":["low","high"],"haiku":[]}},"model":"sonnet","effort":"high")";
 
 // The catalog Claude's driver writes from the rows supportedModels() gives with Fable (drivers/claude discovery.test.ts
-// "keeps Fable"): Fable's value is its 1M-context variant, with a bracketed suffix.
-const char* kFableCatalog = R"("catalog":{"order":["opus","claude-fable-5-2[1m]","sonnet","haiku"],)"
-    R"("models":{"opus":["low","high"],"claude-fable-5-2[1m]":["low","high"],"sonnet":["low","high"],"haiku":["low","high"]},)"
-    R"("resolved":{"opus":"claude-opus-5-5","claude-fable-5-2[1m]":"claude-fable-5-2","sonnet":"claude-sonnet-5-5",)"
-    R"("haiku":"claude-haiku-5-5"}},"model":"opus","effort":"high")";
+// "keeps Fable as `fable`"): Fable's row is named `fable`; its SDK value, "claude-fable-5-2[1m]", is in `values`, which
+// only the driver reads and nothing shows.
+const char* kFableCatalog = R"("catalog":{"order":["opus","fable","sonnet","haiku"],)"
+    R"("models":{"opus":["low","high"],"fable":["low","high"],"sonnet":["low","high"],"haiku":["low","high"]},)"
+    R"("resolved":{"opus":"claude-opus-5-5","fable":"claude-fable-5-2","sonnet":"claude-sonnet-5-5",)"
+    R"("haiku":"claude-haiku-5-5"},"values":{"fable":"claude-fable-5-2[1m]"}},"model":"opus","effort":"high")";
+
+// Two Fables of one version that differ by context alone (discovery.test.ts "labels rows of one version by context"):
+// each is labelled with its context.
+const char* kTwoFablesCatalog = R"("catalog":{"order":["opus","claude-fable-5-2","fable"],)"
+    R"("models":{"opus":["low","high"],"claude-fable-5-2":["low","high"],"fable":["low","high"]},)"
+    R"("resolved":{"opus":"claude-opus-5-5","claude-fable-5-2":"claude-fable-5-2","fable":"claude-fable-5-2"},)"
+    R"("values":{"fable":"claude-fable-5-2[1m]"},)"
+    R"x("labels":{"claude-fable-5-2":"fable (standard)","fable":"fable (1M)"}},"model":"opus","effort":"high")x";
+
+// The picker's rows' texts, in order (the title first).
+std::vector<std::string> pickerTexts(const nexus::WindowApplication& window) {
+    std::vector<std::string> texts;
+    if (window.surface.items)
+        for (const auto& item : *window.surface.items) texts.push_back(item.text);
+    return texts;
+}
+
+// Whether any of the window's picker rows or keys holds a "[": an SDK value a person must never see.
+bool showsBracket(const nexus::WindowApplication& window) {
+    for (const auto& text : pickerTexts(window)) if (text.find('[') != std::string::npos) return true;
+    if (window.surface.items)
+        for (const auto& item : *window.surface.items) if (item.action.find('[') != std::string::npos) return true;
+    for (const auto& s : window.shortcuts) if (s.type.find('[') != std::string::npos) return true;
+    return false;
+}
 
 void describe(nexus::policy::Host& host, nexus::WindowApplication& window, const std::string& extra,
               const char* tab = "ai", bool pickerOpen = false, const char* catalog = kCatalog) {
@@ -104,29 +131,38 @@ int main() {
         describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model","choice_value":"haiku")");
         CHECK(is(bound(window, "Command+M"), WindowCommand::AccountAction, "point:opus"));
     }
-    // Fable, whose value ends in "[1m]": the window takes the picker's rows and keys (window_app.cpp modelValue), so
-    // the picker lists it beside what it resolves to and steps to it from opus, and Enter on it chooses it.
+    // Fable, named `fable`: the picker lists it as "fable → claude-fable-5-2", steps to it from opus, and Enter on it
+    // chooses `fable`; no row, action or key holds the SDK value's "[1m]".
     {
         nexus::WindowApplication window;
         describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model")", "ai", false, kFableCatalog);
-        CHECK(is(bound(window, "Command+M"), WindowCommand::AccountAction, "point:claude-fable-5-2[1m]"));
-        CHECK(is(bound(window, "ArrowDown"), WindowCommand::AccountAction, "point:claude-fable-5-2[1m]"));
-        CHECK(window.surface.items.has_value());
-        bool listed = false;
-        if (window.surface.items)
-            for (const auto& item : *window.surface.items)
-                listed |= item.action == "choose:claude-fable-5-2[1m]" && item.text == "claude-fable-5-2[1m] \u2192 claude-fable-5-2";
-        CHECK(listed);
+        CHECK(is(bound(window, "Command+M"), WindowCommand::AccountAction, "point:fable"));
+        CHECK(is(bound(window, "ArrowDown"), WindowCommand::AccountAction, "point:fable"));
+        CHECK((pickerTexts(window) == std::vector<std::string>{"Model", "opus \u2192 claude-opus-5-5", "fable \u2192 claude-fable-5-2",
+            "sonnet \u2192 claude-sonnet-5-5", "haiku \u2192 claude-haiku-5-5"}));
+        CHECK(!showsBracket(window));
     }
     {
         nexus::WindowApplication window;
-        describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model","choice_value":"claude-fable-5-2[1m]")",
+        describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model","choice_value":"fable")",
                  "ai", false, kFableCatalog);
-        CHECK(is(bound(window, "Enter"), WindowCommand::AccountAction, "choose:claude-fable-5-2[1m]"));
+        CHECK(is(bound(window, "Enter"), WindowCommand::AccountAction, "choose:fable"));
+        CHECK(!showsBracket(window));
     }
-    // The name stays strict: a value with a space, a shell metacharacter or a bracket other than one closing suffix is
-    // no choice the window takes, so a description that lists one is refused whole (it keeps none of its keys).
-    for (const char* bad : {"a b", "x[$(id)]", "x;y", "x[1m]y", "x[]", "x[1m][2m]"}) {
+    // Two Fables of one version, by context: each row shows its label, and still chooses its own name.
+    {
+        nexus::WindowApplication window;
+        describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model","choice_value":"fable")",
+                 "ai", false, kTwoFablesCatalog);
+        CHECK((pickerTexts(window) == std::vector<std::string>{"Model", "opus \u2192 claude-opus-5-5",
+            "fable (standard) \u2192 claude-fable-5-2", "fable (1M) \u2192 claude-fable-5-2"}));
+        CHECK(is(bound(window, "Enter"), WindowCommand::AccountAction, "choose:fable"));
+        CHECK(is(bound(window, "ArrowUp"), WindowCommand::AccountAction, "point:claude-fable-5-2"));
+        CHECK(!showsBracket(window));
+    }
+    // The window's names stay strict: a catalog name with a bracket, a space or a shell metacharacter is no choice it
+    // takes, so a description that lists one is refused whole (it keeps none of its keys).
+    for (const char* bad : {"a b", "x[$(id)]", "x;y", "claude-fable-5-2[1m]"}) {
         const std::string catalog = std::string(R"("catalog":{"order":[")") + bad + R"("],"models":{")" + bad +
             R"(":[]}},"model":"opus","effort":"")";
         nexus::WindowApplication window;

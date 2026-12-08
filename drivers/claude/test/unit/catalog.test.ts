@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { firstCatalogModel, kIdentifier, kModelName, modelAfterStart, onDefault, startModel } from '../../src/catalog.js';
+import { catalogKey, contextSize, familyOf, firstCatalogModel, kModelName, kSdkValue, modelAfterStart, onDefault, sdkModel, startModel,
+    withSdkModels } from '../../src/catalog.js';
 
 const catalog = JSON.stringify({ order: ['sonnet', 'opus'], models: { sonnet: [], opus: [] }, resolved: {} });
 
@@ -42,18 +43,46 @@ void test('a session on the default starts on the catalog it knows, and sets not
     assert.equal(modelAfterStart(undefined, undefined, []), undefined);
 });
 
-// A model name may end in one bracketed suffix of letters and digits: Claude Code names its 1M-context variants so
-// ("claude-fable-5-2[1m]", the row supportedModels() gives for Fable). Anything else stays refused: no spaces, quotes,
-// shell metacharacters, a bracket anywhere but one closing group, or an empty or nested group.
-void test('a model name takes one closing bracketed suffix, and nothing looser', () => {
-    for (const name of ['claude-fable-5-2[1m]', 'opus[1m]', 'claude-opus-5-5', 'a/b:c.d_e-f']) assert.equal(kModelName.test(name), true, name);
-    for (const name of ['claude-fable-5-2[]', 'claude-fable-5-2[1m', 'claude-fable[1m]-5', '[1m]', 'a[1m][2m]', 'a[1 m]',
-        'a[$(x)]', 'a;b', 'a b', 'a"b', "a'b", 'a`b', 'a[1m]\n', 'a$b', 'a|b', 'a&b', 'a>b', 'a[[1m]]', 'a[' + 'x'.repeat(17) + ']',
-        'x'.repeat(125) + '[1m]', '-opus'])
-        assert.equal(kModelName.test(name), false, JSON.stringify(name));
-    assert.equal(kModelName.test('x'.repeat(124) + '[1m]'), true);
-    assert.equal(firstCatalogModel('{"order":["claude-fable-5-2[1m]"]}'), 'claude-fable-5-2[1m]');
-    // An effort is a plain identifier: no suffix.
-    assert.equal(kIdentifier.test('high'), true);
-    assert.equal(kIdentifier.test('high[1m]'), false);
+// supportedModels() gives Fable as "claude-fable-5-2[1m]", its 1M-context variant. That value is no catalog name and is
+// never shown: the catalog names the row by a clean key, the family of the id it resolves to, and only the driver turns
+// the key back into the value it gives Claude. Every name outside the driver keeps the strict rule.
+void test('a model name is a plain identifier; the bracketed SDK value is the driver\'s alone', () => {
+    for (const name of ['claude-fable-5-2[1m]', 'a[1m]', 'a b', 'a;b', '-opus']) assert.equal(kModelName.test(name), false, name);
+    for (const name of ['fable', 'claude-opus-5-5', 'a/b:c.d_e-f']) assert.equal(kModelName.test(name), true, name);
+    for (const value of ['claude-fable-5-2[1m]', 'opus[200k]']) assert.equal(kSdkValue.test(value), true, value);
+    for (const value of ['claude-fable-5-2', 'claude-fable-5-2[]', 'claude-fable-5-2[1m', 'claude-fable[1m]-5', '[1m]',
+        'a[1m][2m]', 'a[1 m]', 'a[$(x)]', 'a[1m];b', 'a b[1m]', 'a[[1m]]', 'a[' + 'x'.repeat(17) + ']', 'x'.repeat(125) + '[1m]'])
+        assert.equal(kSdkValue.test(value), false, JSON.stringify(value));
+});
+
+void test('a row whose value is no clean name is keyed by its family, its display name, or its family and context', () => {
+    const fable = { value: 'claude-fable-5-2[1m]', resolvedModel: 'claude-fable-5-2', displayName: 'Fable' };
+    assert.equal(catalogKey(fable, new Set(['opus'])), 'fable');
+    assert.equal(catalogKey({ value: fable.value, displayName: 'Fable' }, new Set()), 'fable');
+    assert.equal(catalogKey(fable, new Set(['fable'])), 'fable-1m');
+    assert.equal(catalogKey(fable, new Set(['fable', 'fable-1m'])), undefined);
+    assert.equal(catalogKey({ value: 'claude-fable-5-2[1m]', displayName: 'Fable 5.2' }, new Set()), undefined);
+    assert.equal(catalogKey({ value: 'a[$(id)]', resolvedModel: 'claude-a-1' }, new Set()), undefined);
+    assert.equal(catalogKey({ value: 'opus', resolvedModel: 'claude-opus-5-5' }, new Set()), undefined);
+    assert.equal(familyOf('claude-fable-5-2'), 'fable');
+    assert.equal(familyOf('claude-3-5-sonnet-20241022'), 'sonnet');
+    assert.equal(contextSize('claude-fable-5-2[1m]'), 1_000_000);
+    assert.equal(contextSize('claude-fable-5-2[200k]'), 200_000);
+    assert.equal(contextSize('claude-fable-5-2'), 0);
+});
+
+void test('the driver gives Claude the SDK value a catalog name maps to, at the start and on a switch', async () => {
+    const catalog = JSON.stringify({ order: ['opus', 'fable'], models: { opus: [], fable: [] },
+        values: { fable: 'claude-fable-5-2[1m]', bad: 'x; rm -rf ~' } });
+    assert.equal(sdkModel('fable', catalog), 'claude-fable-5-2[1m]');
+    assert.equal(sdkModel('opus', catalog), 'opus');
+    assert.equal(sdkModel('bad', catalog), 'bad');
+    assert.equal(sdkModel('fable', undefined), 'fable');
+    assert.equal(sdkModel('fable', 'not json'), 'fable');
+    const given: (string | undefined)[] = [];
+    const harness = withSdkModels({ setModel: (model?: string) => { given.push(model); return Promise.resolve(); } }, () => catalog);
+    await harness.setModel('fable');
+    await harness.setModel('opus');
+    await harness.setModel(undefined);
+    assert.deepEqual(given, ['claude-fable-5-2[1m]', 'opus', undefined]);
 });

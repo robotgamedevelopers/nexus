@@ -6,9 +6,8 @@ import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { lockCatalog } from './catalog-lock.js';
 import { isAccountName } from './account.js';
-import { firstCatalogModel, kIdentifier, kModelName } from './catalog.js';
+import { catalogKey, contextLabels, contextSize, firstCatalogModel, kModelName, type ModelRow } from './catalog.js';
 
-interface ModelRow { value: string; supportedEffortLevels?: readonly string[]; resolvedModel?: string }
 interface CacheStamp { checked?: unknown; generation?: unknown }
 
 export function catalogAccount(directory: string, account: string): string {
@@ -65,13 +64,28 @@ export async function sessionModel(directory: string, account: string, captured:
         const { first, refresh } = cached();
         if (!refresh) return first;
         const rows = await discover();
-        const models = Object.fromEntries(rows.filter(row => row.value !== 'default' && kModelName.test(row.value))
-            .map(row => [row.value, row.supportedEffortLevels?.filter(effort => kIdentifier.test(effort)) ?? []]));
+        // Each row by its catalog name: its value when that is a clean name, else a clean key (catalogKey) mapped to
+        // the value in `values`, which only the driver reads (sdkModel). A row with neither is left out.
+        // The largest context is named first, so a family's plain key ("fable") is its largest context's.
+        const taken = new Set(rows.flatMap(row => kModelName.test(row.value) ? [row.value] : []));
+        const keys = new Map<ModelRow, string>();
+        for (const row of [...rows].sort((a, b) => contextSize(b.value) - contextSize(a.value))) {
+            const key = row.value === 'default' ? undefined : kModelName.test(row.value) ? row.value : catalogKey(row, taken);
+            if (key === undefined) continue;
+            taken.add(key);
+            keys.set(row, key);
+        }
+        const named = rows.flatMap(row => { const key = keys.get(row); return key === undefined ? [] : [{ key, row }]; });
+        const models = Object.fromEntries(named.map(({ key, row }) =>
+            [key, row.supportedEffortLevels?.filter(effort => kModelName.test(effort)) ?? []]));
         const order = Object.keys(models);
         if (!order.length || refreshGeneration(directory) !== captured) return first;
-        const resolved = Object.fromEntries(rows.flatMap(row => row.resolvedModel && kIdentifier.test(row.resolvedModel)
-            && Object.hasOwn(models, row.value) ? [[row.value, row.resolvedModel]] : []));
-        const catalog = { order, models, resolved };
+        const resolved = Object.fromEntries(named.flatMap(({ key, row }) =>
+            row.resolvedModel && kModelName.test(row.resolvedModel) ? [[key, row.resolvedModel]] : []));
+        const values = Object.fromEntries(named.flatMap(({ key, row }) => key === row.value ? [] : [[key, row.value]]));
+        const labels = contextLabels(named);
+        const catalog = { order, models, resolved, ...(Object.keys(values).length ? { values } : {}),
+            ...(Object.keys(labels).length ? { labels } : {}) };
         const data = JSON.stringify({ ...catalog, checked: now(), generation: captured });
         if (Buffer.byteLength(data) > 16384) return first;
         await publish(directory, JSON.stringify({ ...catalog, account }));

@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
 import type { Account } from './account.js';
-import { modelAfterStart, startModel } from './catalog.js';
+import { modelAfterStart, sdkModel, startModel, withSdkModels } from './catalog.js';
 import { catalogAccount, readAccountCatalog, refreshGeneration, sessionModel } from './discovery.js';
 import { parseArguments, kSecretMcpToolName, kSecretToolName, nexusMcpServer, type Harness, type HarnessStart } from './driver.js';
 import { brokerTmps, cacheEnv, claudeTmpOf, harnessEnv, makeClaudeTmp, scrub, withoutCredentials } from './env.js';
@@ -161,7 +161,10 @@ function startHarness(start: HarnessStart, account: Account): Harness {
     // On Claude's default, the catalog's first model as it was last read, given at the start (catalog.ts).
     const directory = process.env['NEXUS_CATALOG_DIR'] ?? join(homedir(), '.nexus', 'server', 'catalogs');
     const captured = refreshGeneration(directory);
-    const model = startModel(start.model, readAccountCatalog(catalogAccount(directory, account.name)));
+    const catalogFolder = catalogAccount(directory, account.name);
+    const model = startModel(start.model, readAccountCatalog(catalogFolder));
+    // What Claude is given: the SDK value the catalog maps the name to ("fable" is "claude-fable-5-2[1m]"), else the name.
+    const harnessModel = model === undefined ? undefined : sdkModel(model, readAccountCatalog(catalogFolder));
     const memorySettings = withMemory(wall?.settings, start.memoryDir, start.noMemory === true);
     const baseBroker = start.broker;
     const tmps = wall && baseBroker ? brokerTmps(env['TMPDIR'] ?? tmpdir(), aiTmp()) : undefined;
@@ -181,7 +184,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
             env: withSubagentLimit(harnessEnv(childEnv, account), start.maxSubagents ?? kDefaultMaxSubagents),
             ...(start.sessionId === undefined ? {} : { sessionId: start.sessionId }),
             ...(start.resume === undefined ? {} : { resume: start.resume }),
-            ...(model === undefined ? {} : { model }),
+            ...(harnessModel === undefined ? {} : { model: harnessModel }),
             ...(start.effort === undefined ? {} : { effort: start.effort }),
             ...(start.claudePath === undefined ? {} : { pathToClaudeCodeExecutable: start.claudePath }),
             // No settings files, and so no hooks and no apiKeyHelper, unless the drivers file asks for them.
@@ -224,7 +227,7 @@ function startHarness(start: HarnessStart, account: Account): Harness {
         const after = modelAfterStart(start.model, model, first === undefined ? [] : [first]);
         if (after !== undefined) await stream.setModel(after);
     }).catch(() => process.stderr.write('Claude model discovery did not update the nexus catalog.\n'));
-    return Object.assign(stream, {refreshCatalog});
+    return Object.assign(withSdkModels(stream, () => readAccountCatalog(catalogFolder)), {refreshCatalog});
 }
 
 if (checking) {

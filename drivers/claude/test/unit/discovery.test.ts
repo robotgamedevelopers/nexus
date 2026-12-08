@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { sdkModel } from '../../src/catalog.js';
 import { catalogAccount, readAccountCatalog, refreshGeneration, sessionModel } from '../../src/discovery.js';
 
 void test('one Claude model query per account/day, including concurrent starts and a global update', async t => {
@@ -74,40 +75,77 @@ void test('another Claude process can finish discovery after the lock holder die
 });
 
 // The rows supportedModels() gives on a Claude subscription with Fable (Agent SDK 0.3.322, 2026-12-07): Fable's row is
-// its 1M-context variant, "claude-fable-5-2[1m]". It was dropped from the catalog for its brackets, so neither the
-// model picker nor `/model fable` could reach Fable. Every row but "default" is kept, in the SDK's order, under the
-// value Claude takes for --model and setModel, with what it resolves to.
-void test('Claude discovery keeps Fable, whose value carries the [1m] suffix', async t => {
+// its 1M-context variant, "claude-fable-5-2[1m]". It was dropped from the catalog for its brackets, so neither the model
+// picker nor `/model fable` could reach Fable. The catalog names it `fable`, as opus, sonnet and haiku are named, and
+// keeps the SDK value in `values` for the driver alone; nothing a person reads (order, models, resolved) holds a "[".
+const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+const sdkRows = [
+    { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5', supportedEffortLevels: [...efforts] },
+    { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: 'Opus 5.5', supportedEffortLevels: [...efforts] },
+    { value: 'claude-fable-5-2[1m]', resolvedModel: 'claude-fable-5-2', displayName: 'Fable', description: 'Fable 5.2 with 1M context', supportedEffortLevels: [...efforts] },
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5', supportedEffortLevels: [...efforts] },
+    { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', description: 'Haiku 5.5', supportedEffortLevels: [...efforts] },
+];
+interface Written { order: string[]; models: Record<string, string[]>; resolved: Record<string, string>; values?: Record<string, string>; labels?: Record<string, string> }
+// Every name and text a person can be shown from a catalog: its order, models and efforts, resolved ids and labels.
+function shown(c: Written): string[] {
+    return [...c.order, ...Object.entries(c.models).flat(2), ...Object.entries(c.resolved).flat(),
+        ...Object.entries(c.labels ?? {}).flat()];
+}
+
+void test('Claude discovery keeps Fable as `fable`, its SDK value the driver\'s alone', async t => {
     const root = await mkdtemp(join(tmpdir(), 'claude-discovery-'));
     t.after(() => rm(root, { recursive: true, force: true }));
-    const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-    const rows = [
-        { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5', supportedEffortLevels: [...efforts] },
-        { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: 'Opus 5.5', supportedEffortLevels: [...efforts] },
-        { value: 'claude-fable-5-2[1m]', resolvedModel: 'claude-fable-5-2', displayName: 'Fable', description: 'Fable 5.2 with 1M context', supportedEffortLevels: [...efforts] },
-        { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5', supportedEffortLevels: [...efforts] },
-        { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', description: 'Haiku 5.5', supportedEffortLevels: [...efforts] },
-    ];
-    assert.equal(await sessionModel(root, 'one', refreshGeneration(root), () => Promise.resolve(rows), () => 1), 'opus');
-    const written = JSON.parse(readAccountCatalog(catalogAccount(root, 'one')) ?? '{}') as
-        { order: string[]; models: Record<string, string[]>; resolved: Record<string, string> };
-    assert.deepEqual(written.order, ['opus', 'claude-fable-5-2[1m]', 'sonnet', 'haiku']);
-    assert.deepEqual(written.models['claude-fable-5-2[1m]'], [...efforts]);
-    assert.equal(written.resolved['claude-fable-5-2[1m]'], 'claude-fable-5-2');
-    // The server-wide copy the window's picker reads carries it too.
-    const shared = JSON.parse(await readFile(join(root, 'claude.json'), 'utf8')) as { order: string[] };
-    assert.ok(shared.order.includes('claude-fable-5-2[1m]'));
+    assert.equal(await sessionModel(root, 'one', refreshGeneration(root), () => Promise.resolve(sdkRows), () => 1), 'opus');
+    const text = readAccountCatalog(catalogAccount(root, 'one'));
+    const written = JSON.parse(text ?? '{}') as Written;
+    assert.deepEqual(written.order, ['opus', 'fable', 'sonnet', 'haiku']);
+    assert.deepEqual(written.models['fable'], [...efforts]);
+    assert.equal(written.resolved['fable'], 'claude-fable-5-2');
+    assert.deepEqual(written.values, { fable: 'claude-fable-5-2[1m]' });
+    assert.equal(written.labels, undefined);     // one Fable: its plain name, no context shown
+    assert.deepEqual(shown(written).filter(text => text.includes('[')), []);
+    // `/model fable` reaches Claude as the SDK value, at the start and on a switch.
+    assert.equal(sdkModel('fable', text), 'claude-fable-5-2[1m]');
+    assert.equal(sdkModel('opus', text), 'opus');
+    // The server-wide copy carries it too.
+    const shared = JSON.parse(await readFile(join(root, 'claude.json'), 'utf8')) as Written;
+    assert.deepEqual(shared.order, ['opus', 'fable', 'sonnet', 'haiku']);
+});
+
+// Two Fables of the newest version told apart only by their context (Glenn, 2026-12-07: "only if there are multiple
+// fable choices at the most recent version with different contexts"): each is labelled with its context, and `fable`
+// is the largest context's key.
+void test('Claude discovery labels rows of one version by context only when there are several', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-discovery-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const rows = [...sdkRows.slice(0, 2),
+        { value: 'claude-fable-5-2', resolvedModel: 'claude-fable-5-2', displayName: 'Fable', description: 'Fable 5.2', supportedEffortLevels: [...efforts] },
+        ...sdkRows.slice(2),
+        { value: 'claude-fable-5-1[1m]', resolvedModel: 'claude-fable-5-1', displayName: 'Fable 5.1', description: 'Fable 5.1 with 1M context' }];
+    await sessionModel(root, 'one', refreshGeneration(root), () => Promise.resolve(rows), () => 1);
+    const text = readAccountCatalog(catalogAccount(root, 'one'));
+    const written = JSON.parse(text ?? '{}') as Written;
+    // The older Fable has no free key (its family's is the newest's, its display name is no clean name, and its
+    // family and context "fable-1m" is free): it is `fable-1m`.
+    assert.deepEqual(written.order, ['opus', 'claude-fable-5-2', 'fable', 'sonnet', 'haiku', 'fable-1m']);
+    assert.deepEqual(written.labels, { 'claude-fable-5-2': 'fable (standard)', fable: 'fable (1M)' });
+    assert.deepEqual(written.values, { fable: 'claude-fable-5-2[1m]', 'fable-1m': 'claude-fable-5-1[1m]' });
+    assert.equal(sdkModel('fable', text), 'claude-fable-5-2[1m]');
+    assert.equal(sdkModel('claude-fable-5-2', text), 'claude-fable-5-2');
+    assert.deepEqual(shown(written).filter(text => text.includes('[')), []);
 });
 
 void test('Claude discovery refuses a model value that could break out of its name', async t => {
     const root = await mkdtemp(join(tmpdir(), 'claude-discovery-'));
     t.after(() => rm(root, { recursive: true, force: true }));
-    const rows = [{ value: 'opus' }, { value: 'evil[1m]; rm -rf ~' }, { value: 'x[$(id)]' }, { value: 'a b' },
-        { value: 'ok', resolvedModel: 'bad target' }, { value: 'opus2', supportedEffortLevels: ['high', 'high[1m]'] }];
+    const rows = [{ value: 'opus' }, { value: 'evil[1m]; rm -rf ~' }, { value: 'x[$(id)]', resolvedModel: 'claude-x-1' },
+        { value: 'a b' }, { value: 'y[1m]', displayName: 'Bad Name' }, { value: 'ok', resolvedModel: 'bad target' },
+        { value: 'opus2', supportedEffortLevels: ['high', 'high[1m]'] }];
     await sessionModel(root, 'one', refreshGeneration(root), () => Promise.resolve(rows), () => 1);
-    const written = JSON.parse(readAccountCatalog(catalogAccount(root, 'one')) ?? '{}') as
-        { order: string[]; models: Record<string, string[]>; resolved: Record<string, string> };
+    const written = JSON.parse(readAccountCatalog(catalogAccount(root, 'one')) ?? '{}') as Written;
     assert.deepEqual(written.order, ['opus', 'ok', 'opus2']);
     assert.deepEqual(written.resolved, {});
+    assert.equal(written.values, undefined);
     assert.deepEqual(written.models['opus2'], ['high']);
 });

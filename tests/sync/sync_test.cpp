@@ -1385,20 +1385,29 @@ void model_command_forms() {
     CHECK(logged("model: claude-haiku-5, effort default"));
 }
 
-// /model reaches a model whose harness id ends in a bracketed suffix: Claude's Fable row is its 1M-context variant,
-// "claude-fable-5-2[1m]" (drivers/claude discovery.test.ts "keeps Fable", the catalog it writes from the rows the Agent
-// SDK's supportedModels() gives). The family alias, the full id the row resolves to and the row's own value each select
-// it, with or without an effort, and the session's model is that value, which the driver gives Claude as it is.
+// /model reaches Fable, whose Claude row the driver names `fable` (drivers/claude discovery.test.ts "keeps Fable as
+// `fable`"): its SDK value, "claude-fable-5-2[1m]", is in the catalog's `values`, for the driver alone. The family alias
+// and the full id the row resolves to each select it, with or without an effort; the session's model is `fable`, which
+// the driver turns into the SDK value (catalog.test.ts "gives Claude the SDK value"). Nothing nexus writes in the
+// transcript holds the "[". With two Fables of one version told apart by context, each listed by its label, `/model
+// fable` is the largest context's and the full id the plain one's.
 void model_command_bracketed() {
     class FableResponder : public RecordingResponder {
     public:
+        bool two = false;
         std::string catalog(const SessionInfo&) const override {
-            return R"({"order":["opus","claude-fable-5-2[1m]","sonnet","haiku"],)"
-                   R"("models":{"opus":["low","medium","high","xhigh","max"],)"
-                   R"("claude-fable-5-2[1m]":["low","medium","high","xhigh","max"],)"
+            if (two)
+                return R"({"order":["opus","claude-fable-5-2","fable"],)"
+                       R"("models":{"opus":["low","high"],"claude-fable-5-2":["low","high"],"fable":["low","high"]},)"
+                       R"("resolved":{"opus":"claude-opus-5-5","claude-fable-5-2":"claude-fable-5-2","fable":"claude-fable-5-2"},)"
+                       R"("values":{"fable":"claude-fable-5-2[1m]"},)"
+                       R"x("labels":{"claude-fable-5-2":"fable (standard)","fable":"fable (1M)"},"account":"home"})x";
+            return R"({"order":["opus","fable","sonnet","haiku"],)"
+                   R"("models":{"opus":["low","medium","high","xhigh","max"],"fable":["low","medium","high","xhigh","max"],)"
                    R"("sonnet":["low","medium","high","xhigh","max"],"haiku":["low","medium","high","xhigh","max"]},)"
-                   R"("resolved":{"opus":"claude-opus-5-5","claude-fable-5-2[1m]":"claude-fable-5-2",)"
-                   R"("sonnet":"claude-sonnet-5-5","haiku":"claude-haiku-5-5"},"account":"home"})";
+                   R"("resolved":{"opus":"claude-opus-5-5","fable":"claude-fable-5-2",)"
+                   R"("sonnet":"claude-sonnet-5-5","haiku":"claude-haiku-5-5"},)"
+                   R"("values":{"fable":"claude-fable-5-2[1m]"},"account":"home"})";
         }
     };
     FableResponder responder;
@@ -1414,19 +1423,30 @@ void model_command_bracketed() {
     const auto now = [&](const char* model, const char* effort) {
         return store.find(1)->info.model == model && store.find(1)->info.effort == effort;
     };
-    CHECK(typed("/model fable").empty() && now("claude-fable-5-2[1m]", ""));
+    CHECK(typed("/model fable").empty() && now("fable", ""));
     CHECK(typed("/model opus").empty() && now("opus", ""));
-    CHECK(typed("/model fable high").empty() && now("claude-fable-5-2[1m]", "high"));
+    CHECK(typed("/model fable high").empty() && now("fable", "high"));
     CHECK(typed("/model sonnet").empty() && now("sonnet", ""));
-    CHECK(typed("/model claude-fable-5-2").empty() && now("claude-fable-5-2[1m]", ""));
-    CHECK(typed("/model opus").empty() && typed("/model claude-fable-5-2[1m] max").empty() && now("claude-fable-5-2[1m]", "max"));
+    CHECK(typed("/model claude-fable-5-2").empty() && now("fable", ""));
+    CHECK(typed("/model opus").empty() && typed("/model claude-fable-5-2 max").empty() && now("fable", "max"));
     // A full id a row resolves to selects that row: claude-opus-5-5 is opus's.
     CHECK(typed("/model claude-opus-5-5").empty() && now("opus", ""));
-    // The bare /model lists it beside what it resolves to; an unknown one is still refused with the choices.
+    // The bare /model lists it beside what it resolves to; /info names it; an unknown one is refused with the choices.
     const std::string listed = typed("/model");
-    CHECK(listed.find("claude-fable-5-2[1m]") != std::string::npos && listed.find("claude-fable-5-2 ") != std::string::npos);
+    CHECK(listed.find("fable ` \u2192 ` claude-fable-5-2") != std::string::npos);
     const std::string refused = typed("/model claude-fable-9");
-    CHECK(refused.starts_with("Unknown model ") && refused.find("claude-fable-5-2[1m]") != std::string::npos && now("opus", ""));
+    CHECK(refused.starts_with("Unknown model ") && refused.find(" fable ") != std::string::npos && now("opus", ""));
+    CHECK(typed("/model fable").empty());
+    const std::string info = typed("/info");
+    CHECK(info.find("fable ` \u2192 ` claude-fable-5-2") != std::string::npos);
+    // Two Fables of one version: each listed by its label; `fable` is the 1M row, the full id the standard one.
+    responder.two = true;
+    CHECK(typed("/model opus").empty() && typed("/model fable").empty() && now("fable", ""));
+    CHECK(typed("/model claude-fable-5-2").empty() && now("claude-fable-5-2", ""));
+    const std::string both = typed("/model");
+    CHECK(both.find("fable (standard) ` \u2192 ` claude-fable-5-2") != std::string::npos &&
+          both.find("fable (1M) ` \u2192 ` claude-fable-5-2") != std::string::npos);
+    for (const auto& entry : store.find(1)->transcript) CHECK(entry->text.find('[') == std::string::npos);
 }
 
 void actions_stop_kind() {
