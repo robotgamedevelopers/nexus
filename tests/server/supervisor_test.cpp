@@ -2980,6 +2980,27 @@ void testOutOfCredits() {
         CHECK(stopped.wakeHeld() && stopped.credits().out);
         CHECK(stopped.shownActivity() == sync::Activity::Idle);
     }
+    // A wake kept through the hold, then the person's stop with no turn open: the stop ends the host and the results
+    // it held, so the wake goes no more (else, sent later with friend notes ready, its turn would carry the notes alone
+    // and say nothing of the results it named; models/RpcWake.tla GivenOnce).
+    {
+        std::uint64_t wall = 1796090000ull * 1000;
+        Config keptCfg = c;
+        keptCfg.wallMs = [&wall] { return wall; };
+        Output ko;
+        Supervisor kept(keptCfg, {}, kStart, &ko);
+        kept.prompt("go", kStart);
+        kept.message(Hello{1, "h"}, kStart);
+        kept.message(Busy{true}, kStart);
+        kept.message(Error{"usage limit reached", "wait", 1, ErrorCode::UsageLimit, 1796090400}, kStart);
+        kept.message(Done{1, Outcome::Error, std::nullopt, std::nullopt}, kStart);
+        kept.rotationExhausted();
+        kept.message(Wake{"1 sub-agent finished:\n- a: done"}, kStart + 1);
+        CHECK(kept.wakeHeld() && kept.creditsHeld());
+        const Output stopOut = kept.stop(kStart + 2);
+        CHECK(written(stopOut) == std::vector<ServerMessage>{ServerMessage(Stop{1})});
+        CHECK(!kept.wakeHeld());
+    }
     // Out again, then the server restarts: in memory only, it is gone.
     s.prompt("sixth", kStart);
     s.message(Error{"usage limit reached", "wait", 6, ErrorCode::UsageLimit, 1796090400}, kStart);

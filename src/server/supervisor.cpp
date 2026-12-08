@@ -977,6 +977,9 @@ Output Supervisor::stop(Millis now) {
         // (sequence rule 7).
         command(Command::Kind::Write, {}, encode(Stop{state_.nextTurn - 1}).line);
         effect(Effect::What::Stopped, "Stopped.");
+        // A wake kept through a credits hold named results the stop ends with the host that held them: it goes no
+        // more, or it would open a turn whose driver holds nothing, and with notes ready it would say nothing of them.
+        heldWake_.reset();
         if (std::exchange(limitWake_, false)) out_.durable = true;
         limitInterrupted_ = false;
     } else if (state_.openTurn == 0 && (limitWake_ || limitInterrupted_)) {
