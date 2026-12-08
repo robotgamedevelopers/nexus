@@ -975,7 +975,7 @@ void test_friend_status() {
                                         "harness gave no label\tin nexus-ada-1\nbo\t"));
     // Each child line says which of the AI's sessions started it, by the address a send names it with, so friends
     // can tell one session's stray tasks from another's shells (2026-12-08: 13 "child unlabelled" lines, no owner).
-    CHECK(hub.apply(ensure(3, "ada"), &why, "w"));
+    CHECK(hub.apply(create(3, "ada", ada), &why, "w"));   // session 3: ada's second, beside its first
     hub.setChildren(3, 2, {"Run the tests"});
     CHECK(has(hub.busStatus(bo, "who"), "\nada\tchild\t3 unlabelled: background programs, or sub-agents their "
                                         "harness gave no label\tin nexus-ada-1\n"
