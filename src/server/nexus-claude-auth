@@ -613,10 +613,11 @@ CLIENT_ID = re.compile(rb'[{,]CLIENT_ID:"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 # The production pair the source-text read takes from Claude Code 2.1.337 (its file, read 2026-12-08). Public constants
 # of the CLI, not secrets. From 2.1.339 the CLI holds its JavaScript compiled: no object literal is left to anchor on,
 # and its strings sit in a pool end to end with no delimiter between them (`...tengu_sorted_waterfall` + the token URL
-# + `active_config...`, `...00000000c4a9` + the client id + `https://...`), so no byte says where a string ends. In
-# that form this pair is taken only when each value is in the file exactly once and not continued as a longer value
-# (a URL path, query or fragment after the URL; a dash on either side of the id): a CLI that changes either value, or
-# holds a second copy of one, is refused (exit 17) as before.
+# + `active_config...`, `...00000000c4a9` + the client id + `https://...`), so no byte says where a string ends. That
+# form is taken only for a file with no source-text key in it at all (no `TOKEN_URL:"`, no `CLIENT_ID:"`), and in it
+# this pair only when each value is in the file exactly once and not continued as a longer value (a URL path, query
+# or fragment after the URL; a dash on either side of the id): a CLI that changes either value, holds a second copy of
+# one, or still holds source text without the production object, is refused (exit 17) as before.
 KNOWN_TOKEN_URL = b"https://platform.claude.com/v1/oauth/token"
 KNOWN_CLIENT_ID = b"9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 
@@ -650,7 +651,12 @@ def once_whole(m, value, before, after):
 
 
 def pooled_settings(m):
-    """The pair from a CLI with no source text (2.1.339 on): the known production pair, each value whole and once."""
+    """The pair from a CLI with no source text (2.1.339 on): the known production pair, each value whole and once.
+    Only a file that holds no source-text key at all (no `TOKEN_URL:"` and no `CLIENT_ID:"` anywhere; 2.1.339 has
+    none) is taken for that form: one that still holds source text but whose production object changed (another
+    base, endpoint or id), with a stray copy of the old values elsewhere, is refused (17), never read as stale."""
+    if m.find(b'TOKEN_URL:"') >= 0 or m.find(b'CLIENT_ID:"') >= 0:
+        raise Refusal(17)
     if not once_whole(m, KNOWN_TOKEN_URL, (), (b"/", b"?", b"#")) or \
             not once_whole(m, KNOWN_CLIENT_ID, (b"-",), (b"-",)):
         raise Refusal(17)
