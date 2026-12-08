@@ -95,9 +95,14 @@ sync::StoredSession DurableStore::held(const store::Session& session) {
             ++t.info.contextEpoch;
             t.transcript.clear();
             t.busPrompts.clear();
+            t.entryMs.clear();
             continue;
         }
         if (!e.bus_prompt.empty()) t.busPrompts.emplace(t.transcript.size(), e.bus_prompt);
+        if (e.at_ms != 0 || !t.entryMs.empty()) {
+            t.entryMs.resize(t.transcript.size());
+            t.entryMs.push_back(e.at_ms);
+        }
         t.transcript.push_back(toRef(e));
     }
     t.queue = session.queue;
@@ -230,7 +235,7 @@ bool DurableStore::commit(sync::SessionId id, const std::vector<sync::SessionCha
                                     c.entry->kind == EntryKind::AI && c.entry->continues,
                                     (c.entry->kind == EntryKind::AI || c.entry->kind == EntryKind::Tool ||
                                      c.entry->kind == EntryKind::Bus) && c.entry->peer,
-                                    c.entry->kind == EntryKind::Notice && c.entry->compaction};
+                                    c.entry->kind == EntryKind::Notice && c.entry->compaction, c.atMs};
         } else {
             sc.kind = store::Change::Kind::Enqueue;
             sc.prompt = c.prompt;

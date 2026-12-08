@@ -122,6 +122,7 @@ void applyStoredChange(StoredSession& s, const SessionChange& c) {
     if (c.clearTranscript) {
         s.transcript.clear();
         s.busPrompts.clear();
+        s.entryMs.clear();
         ++s.info.contextEpoch;
     } else if (c.take) {
         s.queue.erase(s.queue.begin());
@@ -131,6 +132,10 @@ void applyStoredChange(StoredSession& s, const SessionChange& c) {
         s.driver = *c.driver;
     } else if (c.entry) {
         if (c.entry->kind == EntryKind::Bus && !c.prompt.empty()) s.busPrompts.emplace(s.transcript.size(), c.prompt);
+        if (c.atMs != 0 || !s.entryMs.empty()) {
+            s.entryMs.resize(s.transcript.size());
+            s.entryMs.push_back(c.atMs);
+        }
         s.transcript.push_back(c.entry);
     } else {
         s.queue.push_back(c.prompt);
@@ -393,7 +398,7 @@ bool Hub::count(const Action& action, std::string* why, const std::string& clien
         return true;
     }
     std::string failed;
-    if (!store_.commit(0, {}, client, action.num, &failed)) {
+    if (!storeCommit(0, {}, client, action.num, &failed)) {
         if (why != nullptr) {
             *why = "action " + std::to_string(action.num) + " was not counted: " + failed;
         }
@@ -510,7 +515,7 @@ bool Hub::takeQueueAction(const Action& action, const StoredSession& session, st
         changes = responder_->takeQueue(action.session, join);
     std::string problem;
     const bool committed = (changes.empty() && client.empty()) ||
-        store_.commit(changes.empty() ? 0 : action.session, changes, client, action.num, &problem);
+        storeCommit(changes.empty() ? 0 : action.session, changes, client, action.num, &problem);
     if (responder_ != nullptr)
         responder_->sent(action.session, committed);
     if (!committed) {
@@ -580,7 +585,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
         const std::string refused = "This session was not closed: messages to " + session->info.aiName +
             " are held for it until it can take them. Close it once they arrive.";
         std::string failed;
-        if (!store_.commit(id, {{entry(EntryKind::Notice, refused), {}}}, client, action.num, &failed)) {
+        if (!storeCommit(id, {{entry(EntryKind::Notice, refused), {}}}, client, action.num, &failed)) {
             if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
             return false;
         }
@@ -596,7 +601,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
             " is working in it, or prompts are waiting in it. Stop it (/stop), let it finish, and close it "
             "again.";
         std::string failed;
-        if (!store_.commit(id, {{entry(EntryKind::Notice, refused), {}}}, client, action.num, &failed)) {
+        if (!storeCommit(id, {{entry(EntryKind::Notice, refused), {}}}, client, action.num, &failed)) {
             if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
             return false;
         }
@@ -609,7 +614,7 @@ bool Hub::closeSession(const Action& action, std::string* why, const std::string
     // only."; AGENTS.md "The server writes nothing of its own into a conversation").
     const std::string ai = session->info.aiName;
     // An archive may be undone (Command-L: loadSession); a /close is final (models/SessionLife.tla ClosedStays).
-    if (!store_.commit(id, {archive ? archiveChange(goalClock_()) : closeChange()}, client, action.num, &failed)) {
+    if (!storeCommit(id, {archive ? archiveChange(goalClock_()) : closeChange()}, client, action.num, &failed)) {
         if (why != nullptr) *why = "session " + std::to_string(id) + " not closed: " + failed;
         return false;
     }
@@ -665,7 +670,7 @@ bool Hub::loadSession(const Action& action, std::string* why, const std::string&
         const StoredSession* shown = action.request != 0 ? store_.find(action.request) : nullptr;
         if (shown == nullptr) return counted(action, refused, why, client);
         std::string failed;
-        if (!store_.commit(action.request, {{answer(refused), {}}}, client, action.num, &failed)) {
+        if (!storeCommit(action.request, {{answer(refused), {}}}, client, action.num, &failed)) {
             if (why != nullptr) *why = "session " + std::to_string(id) + " not loaded: " + failed;
             return false;
         }
@@ -700,7 +705,7 @@ bool Hub::loadSession(const Action& action, std::string* why, const std::string&
         changes.push_back({entry(EntryKind::Notice, said), {}});
     }
     std::string failed;
-    if (!store_.commit(id, changes, client, action.num, &failed)) {
+    if (!storeCommit(id, changes, client, action.num, &failed)) {
         if (why != nullptr) *why = "session " + std::to_string(id) + " not loaded: " + failed;
         return false;
     }
@@ -774,7 +779,7 @@ bool Hub::ensurePrimary(const SessionInfo& binding, std::string* why) {
     }
     const auto id = store_.nextId();
     const SessionInfo info{kPrimaryChat, binding.harness, binding.account, {}, {}, binding.instance};
-    if (!store_.commit(id, {infoChange(info)}, primaryReceipt(id), 1, why)) return false;
+    if (!storeCommit(id, {infoChange(info)}, primaryReceipt(id), 1, why)) return false;
     primary_ = id;
     refresh(id);
     if (responder_) responder_->made(id);
@@ -808,7 +813,7 @@ bool Hub::busRelayNoted(SessionId from, const std::string& nonce) const {
 }
 
 bool Hub::noteBusRelay(SessionId from, const std::string& nonce, std::string* why) {
-    return store_.commit(0, {}, "nexus:relay:" + std::to_string(from) + ":" + nonce, 1, why);
+    return storeCommit(0, {}, "nexus:relay:" + std::to_string(from) + ":" + nonce, 1, why);
 }
 
 bool Hub::receiveBus(const std::string& recipient, const std::string& id, const std::string& sender,
@@ -940,7 +945,7 @@ std::string Hub::busStatus(SessionId from, const std::string& action,
                 if ((off & bit(kind)) == (next & bit(kind))) continue;
                 const std::string key = "nexus:notify:" + ai + ":" + kindName(kind);
                 std::string problem;
-                if (!store_.commit(0, {}, key, store_.applied(key) + 1, &problem)) return "Not kept: " + problem;
+                if (!storeCommit(0, {}, key, store_.applied(key) + 1, &problem)) return "Not kept: " + problem;
             }
             off = next;
             friendNotes_.turnedOff(ai, off);
@@ -1624,7 +1629,7 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
             std::string problem;
             const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Bus,
                 std::string(kNativeBusPrefix) + sender + "\n" + displayBody), promptBody}};
-            if (!store_.commit(sessionId, changes, heldKey(sessionId, key), 1, &problem)) return refuse(problem);
+            if (!storeCommit(sessionId, changes, heldKey(sessionId, key), 1, &problem)) return refuse(problem);
             held_.push_back(HeldMail{sessionId, key, promptBody});
             refresh(sessionId);
             return true;
@@ -1662,7 +1667,7 @@ bool Hub::deliverBus(const std::string& recipient, const std::string& key, const
     at = changes.insert(at, SessionChange{std::move(bus), prompt});
     // The friend notes ride in the prompt to the AI and are never drawn for the person (AGENTS.md "The server writes
     // nothing of its own into a conversation").
-    const bool accepted = store_.commit(sessionId, changes, receipt, 1, &problem);
+    const bool accepted = storeCommit(sessionId, changes, receipt, 1, &problem);
     if (accepted && !notes.empty()) friendNotes_.given(recipient, goalClock_());
     if (accepted && native) mailTimes_[std::to_string(sessionId) + ":" + key].given = goalClock_();
     responder_->sent(sessionId, accepted);
@@ -1935,7 +1940,7 @@ bool Hub::deliverHeld() {
             ++i;
             continue;
         }
-        const bool accepted = store_.commit(changes.empty() ? 0 : h.session, changes, mailKey(h.session, h.id), 1, &problem);
+        const bool accepted = storeCommit(changes.empty() ? 0 : h.session, changes, mailKey(h.session, h.id), 1, &problem);
         if (accepted) mailTimes_[std::to_string(h.session) + ":" + h.id].given = goalClock_();
         responder_->sent(h.session, accepted);
         if (!accepted) {
@@ -1957,7 +1962,7 @@ bool Hub::busWritten(SessionId id, const std::vector<std::string>& ids) {
         // Delivered once more than it was put back (a message given again after a restart cut its turn counts on).
         if (!mailDelivered(id, mail)) {
             const std::string key = deliveredKey(id, mail);
-            ok = store_.commit(0, {}, key, store_.applied(key) + 1, nullptr) && ok;
+            ok = storeCommit(0, {}, key, store_.applied(key) + 1, nullptr) && ok;
         }
     }
     return ok;
@@ -1991,7 +1996,7 @@ std::optional<std::vector<Hub::CutMail>> Hub::cutTurnMail(SessionId id, const Dr
         // already (delivered no more than put back) and does not count it twice.
         if (mailDelivered(id, mail)) {
             const std::string key = againKey(id, mail);
-            if (!store_.commit(0, {}, key, store_.applied(key) + 1, nullptr)) return std::nullopt;
+            if (!storeCommit(0, {}, key, store_.applied(key) + 1, nullptr)) return std::nullopt;
         }
         CutMail c{mail, {}, {}, *prompt};
         const auto line = prompt->substr(0, prompt->find('\n'));
@@ -2036,7 +2041,7 @@ bool Hub::returnCutMail(SessionId id, const CutMail& mail, const std::string& to
     const std::string done = returnedKey(id, mail.id, mail.sender);
     // One record, the whole return: what its id says (busDelivery) is RETURNED from here, through any restart.
     std::string problem;
-    if (!store_.commit(0, {}, done, 1, &problem)) {
+    if (!storeCommit(0, {}, done, 1, &problem)) {
         if (goalLog_) goalLog_("message " + mail.id + " to " + to + " could not be marked returned: " + problem);
         return false;
     }
@@ -2055,7 +2060,7 @@ void Hub::busWakeFailed(SessionId id, const std::vector<std::string>& waiting) {
         if (const std::string mail = busHeaderId(text); !mail.empty()) {
             if (!store_.applied(mailKey(id, mail)) || mailDelivered(id, mail)) continue;
             mailTimes_[std::to_string(id) + ":" + mail].wakeFailed = now;
-            if (!store_.applied(wakeFailedKey(id, mail))) store_.commit(0, {}, wakeFailedKey(id, mail), 1, nullptr);
+            if (!store_.applied(wakeFailedKey(id, mail))) storeCommit(0, {}, wakeFailedKey(id, mail), 1, nullptr);
         }
     }
 }
@@ -2150,7 +2155,7 @@ bool Hub::commitNoticeOrdered(SessionId id, const StoredSession& session, std::v
         return true;
     }
     std::string failed;
-    const bool ok = store_.commit(combined.empty() ? 0 : id, combined, client, num, &failed);
+    const bool ok = storeCommit(combined.empty() ? 0 : id, combined, client, num, &failed);
     if (ok && clearedOpen) open_.erase(id);
     if (usedResponder) responder_->sent(id, ok);
     if (!ok && why != nullptr) {
@@ -2166,7 +2171,7 @@ bool Hub::applyMessage(const Action& action, const StoredSession& session, std::
         if (changes.empty() && client.empty()) {
             return true;    // nothing to change and no counter to move
         }
-        if (store_.commit(changes.empty() ? 0 : action.session, changes, client, action.num, &failed)) {
+        if (storeCommit(changes.empty() ? 0 : action.session, changes, client, action.num, &failed)) {
             return true;
         }
         if (why != nullptr) {
@@ -2652,7 +2657,7 @@ bool Hub::goalReported(SessionId id, const std::string& state, const std::string
         length = text.size();
         what = "command refused by the harness";
     }
-    if (!changes.empty() && !store_.commit(id, changes, {}, 0, nullptr)) return false;
+    if (!changes.empty() && !storeCommit(id, changes, {}, 0, nullptr)) return false;
     if (retired) logGoal("old text reminder ended (Codex holds goals itself now: the person sets it with /goal)", id, ai,
                          retiredLength);
     if (!refusedBy.empty()) {
@@ -2677,7 +2682,7 @@ bool Hub::serveGoals() {
             const std::size_t length = info.goal.size();
             info.goal.clear();
             info.goalNextMs = 0;
-            if (!store_.commit(id, {infoChange(std::move(info))}, {}, 0, nullptr)) break;
+            if (!storeCommit(id, {infoChange(std::move(info))}, {}, 0, nullptr)) break;
             logGoal("old text reminder ended (Codex holds goals itself now: the person sets it with /goal)", id,
                     session->info.aiName, length);
             refresh(id);
@@ -2694,7 +2699,7 @@ bool Hub::serveGoals() {
                     id, session->info.aiName, text.size());
             auto info = session->info;
             info.goalNextMs = now + kGoalIntervalMs;
-            if (!store_.commit(id, {infoChange(std::move(info))}, {}, 0, nullptr)) break;
+            if (!storeCommit(id, {infoChange(std::move(info))}, {}, 0, nullptr)) break;
             refresh(id);
         } else {
             Action reminder;
@@ -2768,7 +2773,7 @@ bool Hub::make(const Action& action, const SessionInfo& info, std::string* why, 
     std::string failed;
     SessionInfo made = info;
     made.clean = true;      // nothing in it yet (SessionInfo::clean)
-    if (!store_.commit(id, {infoChange(made)}, client, action.num, &failed)) {
+    if (!storeCommit(id, {infoChange(made)}, client, action.num, &failed)) {
         if (why != nullptr) {
             *why = "no session made for " + action.aiName + ": " + failed;
         }
@@ -2949,6 +2954,18 @@ void Hub::nameFromPrompt(const StoredSession& session, const std::string& prompt
     if (!info.promptName.empty()) changes.push_back(infoChange(std::move(info)));
 }
 
+bool Hub::storeCommit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
+                      std::uint64_t num, std::string* why) {
+    const std::uint64_t now = goalClock_();
+    const bool stamps = now != 0 && std::any_of(changes.begin(), changes.end(),
+        [](const SessionChange& c) { return c.entry && c.atMs == 0; });
+    if (!stamps) return store_.commit(id, changes, client, num, why);
+    std::vector<SessionChange> stamped = changes;
+    for (SessionChange& c : stamped)
+        if (c.entry && c.atMs == 0) c.atMs = now;
+    return store_.commit(id, stamped, client, num, why);
+}
+
 bool Hub::commit(SessionId id, const std::vector<SessionChange>& changes, std::string* why) {
     if (changes.empty()) {
         return true;
@@ -2959,7 +2976,7 @@ bool Hub::commit(SessionId id, const std::vector<SessionChange>& changes, std::s
         }
         return false;
     }
-    if (!store_.commit(id, changes, std::string(), 0, why)) {
+    if (!storeCommit(id, changes, std::string(), 0, why)) {
         return false;
     }
     // What the step said, for attention: an error told in plain words.
@@ -3095,7 +3112,7 @@ bool Hub::moveTo(SessionId id, const SessionInfo& info, const std::string& notic
     const bool moved = previous != info.account;
     if (!previous.empty() && !info.account.empty() && previous != info.account)
         changes.push_back({switchNotice(info.account), {}});
-    if (!store_.commit(id, changes, std::string(), 0, &failed)) {
+    if (!storeCommit(id, changes, std::string(), 0, &failed)) {
         return false;
     }
     if (moved) {
@@ -3934,7 +3951,7 @@ void Hub::needSignIn(const std::string& account) {
     // The id first, durable, so that it is never minted again, across restarts.
     const std::uint64_t id = store_.applied(kSignInIdsClient) + 1;
     std::string failed;
-    if (!store_.commit(0, {}, kSignInIdsClient, id, &failed)) {
+    if (!storeCommit(0, {}, kSignInIdsClient, id, &failed)) {
         if (secretEvents_ != nullptr) {
             secretEvents_->signInLogged(account + ": a sign-in was not started: its id was not kept: " + failed);
         }
@@ -4024,7 +4041,7 @@ void Hub::signInPrinted(const std::string& account, const SecretValue& token) {
     // durable, else held and written again; never dropped.
     const std::uint64_t id = store_.applied(kSecretIdsClient) + 1;
     std::string failed;
-    if (!store_.commit(0, {}, kSecretIdsClient, id, &failed)) {
+    if (!storeCommit(0, {}, kSecretIdsClient, id, &failed)) {
         // The store has failed (and the server stops): the login is written all the same, never dropped. Its id names
         // it in this server's memory alone.
         if (secretEvents_ != nullptr) {
@@ -4267,7 +4284,7 @@ bool Hub::signOutAction(const Action& action, std::string* why, const std::strin
     }
     const auto message = error.empty() ? "Signed out of " + name + " in nexus." : error;
     std::string failed;
-    if (!store_.commit(action.session, {SessionChange{entry(EntryKind::Notice, message), {}}}, {}, 0, &failed)) {
+    if (!storeCommit(action.session, {SessionChange{entry(EntryKind::Notice, message), {}}}, {}, 0, &failed)) {
         if (why) *why = failed;
         return false;
     }
@@ -4402,7 +4419,7 @@ void Hub::signInRefusal(SessionId session, const std::string& account, const std
         return;
     }
     std::string failed;
-    if (store_.commit(session, {SessionChange{entry(EntryKind::Notice, text), {}}}, {}, 0, &failed)) {
+    if (storeCommit(session, {SessionChange{entry(EntryKind::Notice, text), {}}}, {}, 0, &failed)) {
         refresh(session);
     }
 }
@@ -4456,7 +4473,7 @@ void Hub::writeAccount(const std::string& account, const std::string& text) {
             continue;
         }
         std::string failed;
-        if (store_.commit(id, {SessionChange{entry(EntryKind::Notice, text), {}}}, std::string(), 0, &failed)) {
+        if (storeCommit(id, {SessionChange{entry(EntryKind::Notice, text), {}}}, std::string(), 0, &failed)) {
             refresh(id);
         }
     }
@@ -4552,7 +4569,7 @@ void Hub::dropSwitches(const std::string& account, const std::string& why) {
         const std::string text = why + "; this conversation stays on " +
             (s->info.account.empty() ? std::string("no account") : s->info.account) + ".";
         std::string failed;
-        if (store_.commit(id, {SessionChange{entry(EntryKind::Notice, text), {}}}, std::string(), 0, &failed)) {
+        if (storeCommit(id, {SessionChange{entry(EntryKind::Notice, text), {}}}, std::string(), 0, &failed)) {
             refresh(id);
         }
     }
@@ -4562,7 +4579,7 @@ void Hub::harnessUpdateAnswer(SessionId session, const std::string& line) {
     const auto* s = store_.find(session);
     if (!s || s->info.archivedMs) return;
     std::string why;
-    if (store_.commit(session, {{answer(line), {}}}, {}, 0, &why)) refresh(session);
+    if (storeCommit(session, {{answer(line), {}}}, {}, 0, &why)) refresh(session);
     else std::fprintf(stderr, "nexus-server: update receipt: %s\n", why.c_str());
 }
 
@@ -4573,7 +4590,7 @@ void Hub::tellAccount(const std::string& account, const std::string& text) {
             continue;
         }
         std::string failed;
-        if (store_.commit(id, {SessionChange{entry(EntryKind::Notice, text), {}}}, std::string(), 0, &failed)) {
+        if (storeCommit(id, {SessionChange{entry(EntryKind::Notice, text), {}}}, std::string(), 0, &failed)) {
             refresh(id);
         }
     }
@@ -4692,7 +4709,7 @@ bool Hub::enqueueSecretAsk(const SecretAsker& asker, const std::string& account,
     // The id first, durable, so that it is never minted again, across restarts.
     const std::uint64_t id = store_.applied(kSecretIdsClient) + 1;
     std::string failed;
-    if (!store_.commit(0, {}, kSecretIdsClient, id, &failed)) {
+    if (!storeCommit(0, {}, kSecretIdsClient, id, &failed)) {
         return refuse("the request's id was not kept: " + failed);
     }
     const bool takers = takers_ ? takers_() : false;
@@ -4774,7 +4791,7 @@ void Hub::secretEffects(const SecretEffects& effects) {
         if (!n.told) continue;
         if (n.asker != 0 && store_.find(n.asker) != nullptr) {
             std::string failed;
-            if (store_.commit(n.asker, {SessionChange{entry(EntryKind::Notice, n.text), {}}}, std::string(), 0,
+            if (storeCommit(n.asker, {SessionChange{entry(EntryKind::Notice, n.text), {}}}, std::string(), 0,
                               &failed)) {
                 refresh(n.asker);
             }
@@ -5274,7 +5291,7 @@ std::string Hub::switchModelAfterLimit(SessionId id) {
     if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') name[0] = static_cast<char>(name[0] - 'a' + 'A');
     const std::vector<SessionChange> changes{SessionChange{entry(EntryKind::Notice, words), {}}, infoChange(info),
         SessionChange{nullptr, {}, std::move(driver)}};
-    if (!store_.commit(id, changes, std::string(), 0, nullptr)) return {};
+    if (!storeCommit(id, changes, std::string(), 0, nullptr)) return {};
     // The notification (Glenn, 2026-12-02: "(and put up a notification)"), by the attention path every window's
     // notifications follow, with its flags (notifications, quiet AIs, interval): posted only while no window views the
     // session; the notice above is what a viewing window shows.
@@ -5314,7 +5331,7 @@ bool Hub::resolveLimit(const Action& action, std::string* why, const std::string
     driver.modelLimitPending = false;
     changes.push_back(infoChange(info));
     changes.push_back(SessionChange{nullptr, {}, std::move(driver)});
-    if (!store_.commit(action.session, changes, client, action.num, why))
+    if (!storeCommit(action.session, changes, client, action.num, why))
         return false;
     refresh(action.session);
     if (responder_)
@@ -5744,7 +5761,7 @@ std::string Hub::returnSummary(SessionId id, const std::vector<std::string>* wai
             continue;
         }
         for (std::string problem; told < want; ++told)
-            if (!store_.commit(0, {}, key, told + 1, &problem)) {
+            if (!storeCommit(0, {}, key, told + 1, &problem)) {
                 logQuiet(id, s->info.aiName, "the return summary named " + own.id + " but could not keep that it did "
                          "(it is named again next time): " + problem);
                 break;
@@ -5787,7 +5804,7 @@ std::string Hub::setDuty(SessionId from, const std::string& ai, const LedgerAsk&
     }
     const auto n = presence_[ai].first + 1;
     std::string problem;
-    if (!store_.commit(0, {}, dutyKey(ai, n, next), 1, &problem)) {
+    if (!storeCommit(0, {}, dutyKey(ai, n, next), 1, &problem)) {
         why = "Your presence was not kept: " + problem;
         return {};
     }
@@ -5861,7 +5878,7 @@ std::string Hub::ledgerAsk(SessionId from, const LedgerAsk& ask, std::string& wh
         }
         own.id = "own-" + std::to_string(all.size() + 1);
         std::string problem;
-        if (!store_.commit(0, {}, ownKey(ai, own), 1, &problem)) {
+        if (!storeCommit(0, {}, ownKey(ai, own), 1, &problem)) {
             why = "It was not kept: " + problem;
             return {};
         }
@@ -5879,7 +5896,7 @@ std::string Hub::ledgerAsk(SessionId from, const LedgerAsk& ask, std::string& wh
             if (!own) continue;
             if (count != 1) return own->id + " was released already.";
             std::string problem;
-            if (!store_.commit(0, {}, key, 2, &problem)) {
+            if (!storeCommit(0, {}, key, 2, &problem)) {
                 why = "It was not released: " + problem;
                 return {};
             }

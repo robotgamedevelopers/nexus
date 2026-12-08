@@ -745,3 +745,16 @@ Appended within format 7 (`schema/Nexus.schema`, docs/compaction.md, `models/Com
   detail written as 0 and the answer byte as 0 when they are not set); a notice never carries the `peer` byte, so the
   compaction byte is the last of its tail. A store reader from before it reads what it knows and counts the byte as
   skipped.
+
+### An entry's time
+
+Appended to the store's entry (docs/merge.md, `/merge`): `Entry.at_ms` (`store/store.h`), when the entry was stored,
+in milliseconds of the server's wall clock; 0 when not known. The hub stamps every entry it commits
+(`Hub::storeCommit`); `/merge` orders every merged session's entries by it (`sync/merge.h` `interleave`). It is the last
+field of each kind's tail, written only when set, with the fields before it written at their defaults so that it
+stands after them: a person's entry's tail is the time alone (u64); an AI text's is its `continues` byte, its `peer`
+byte, then the time; a tool line's its `peer` byte, then the time; a bus message's its envelope (written empty when
+unset), its `peer` byte, then the time; a notice's its email end, detail start, answer byte and compaction byte, then
+the time. An entry of any other kind carries none. A store reader from before it reads what it knows and counts the
+time as skipped; an entry from before it reads 0, which `/merge` orders after the entry above it in its own session.
+It is the store's alone: the sessions state does not carry it, and the window never sees it. No format number moves.

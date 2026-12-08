@@ -84,6 +84,9 @@ struct Entry {
     bool continues = false;   // an AI entry's tail: its text goes on the block of the AI entry before it (sync::SessionEntry)
     bool peer = false;        // the AI's text's, a tool line's or a bus message's: peer talk (sync::SessionEntry::peer)
     bool compaction = false;  // a notice's: it says the AI's context was compacted (sync::SessionEntry::compaction)
+    // When it was stored, in ms of the server's wall clock (0: not known, as in every entry from before it): the last
+    // field of each kind's tail (docs/formats.md, "An entry's time"), which /merge orders sessions' entries by.
+    std::uint64_t at_ms = 0;
     bool operator==(const Entry&) const = default;
 };
 

@@ -108,6 +108,10 @@ struct StoredSession {
     DriverState driver;
     // Original driver envelope for each bus entry, indexed by its position in transcript. Server-only.
     std::map<std::size_t, std::string> busPrompts{};
+    // When each entry of transcript was stored, in ms of the server's wall clock, by its position (0, or missing at
+    // the end: an entry from before entries had a time, or a store with no clock). Server-only: /merge orders every
+    // session's entries by it (sync/merge.h).
+    std::vector<std::uint64_t> entryMs{};
 };
 
 // One change to a session: an entry at the end of its transcript; or (entry null) a prompt at the end of its queue;
@@ -130,6 +134,9 @@ struct SessionChange {
     // The first change of a step to an archived session: it is open again, under its own id, with its transcript,
     // queue and driver as they were archived, then the step's other changes (Hub::loadSession cleans its driver).
     bool load = false;
+    // With entry: when it was stored, in ms of the server's wall clock (0: not known). The hub stamps every entry it
+    // commits (Hub::storeCommit); the store keeps it in the entry's tail (docs/formats.md).
+    std::uint64_t atMs = 0;
 };
 
 // The take change: the oldest queued prompt leaves the queue.
@@ -1088,6 +1095,10 @@ private:
     bool make(const Action& action, const SessionInfo& info, std::string* why, const std::string& client);
     // `notes`: friend notes that ride on this prompt when it starts a turn (Hub::apply, a person's prompt), given once
     // it is committed.
+    // The store's commit, with every entry of the step stamped with when it was stored (SessionChange::atMs, the hub's
+    // wall clock: goalsWith) unless it carries a time already. Every step of the hub goes through it.
+    bool storeCommit(SessionId id, const std::vector<SessionChange>& changes, const std::string& client,
+                     std::uint64_t num, std::string* why);
     bool commitNoticeOrdered(SessionId id, const StoredSession& session, std::vector<SessionChange>& notices,
                              const std::string& client, std::uint64_t num, std::string* why);
     bool applyMessage(const Action& input, const StoredSession& session, std::string* why, const std::string& client, bool goalReminder = false,
