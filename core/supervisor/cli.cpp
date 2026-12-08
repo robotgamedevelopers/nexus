@@ -44,6 +44,47 @@ Status ensure_parent_dirs(const std::string& path) { for (std::size_t i = 1; i <
         if (!platform::directory_exists(sub)) { if (Status s = platform::durable_make_directory(sub); !s.ok()) return s; } }
     return Status{}; }
 
+// Sends `request` to the daemon running on `root` and prints its answer: 0 for "ok ...", 1 for an error. -1 when no
+// daemon listens there (none runs, or its channel could not be made): the caller works on the record itself.
+int via_daemon(const std::string& root, const std::string& request, std::FILE* out, std::FILE* err) {
+    std::string reply;
+    const Status s = control_request(root, request, reply);
+    if (s.code == Code::not_found || s.code == Code::too_long) {
+        return -1;
+    }
+    if (!s.ok()) {
+        return cli_err(err, "nexus core: the running daemon did not answer", s);
+    }
+    const bool ok = reply.rfind("ok", 0) == 0;
+    std::fprintf(ok ? out : err, "%s\n", reply.c_str());
+    return ok ? 0 : 1;
+}
+
+// Queues a swap for the daemon's next start (<root>/swap.next): it goes through the check and probation then.
+int queue_swap(const std::string& root, const std::string& id, std::FILE* out, std::FILE* err) {
+    const std::string text = id + "\n";
+    if (Status s = platform::durable_replace(root + "/swap.next", text.data(), text.size()); !s.ok()) {
+        return cli_err(err, "nexus core swap: queue", s);
+    }
+    std::fprintf(out, "core is not running: the swap to %s starts when it does (check, then probation)\n", id.c_str());
+    return 0;
+}
+
+int cmd_swap(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
+    if (args.size() != 3) {
+        std::fprintf(err, "usage: core swap ROOT BUILD_ID\n");
+        return 2;
+    }
+    const std::string& root = args[1];
+    const std::string& id = args[2];
+    if (!valid_build_id(id) || !FileRecordStore(root).is_placed(id)) {
+        std::fprintf(err, "nexus core swap: build '%s' is not placed under %s/apps/\n", id.c_str(), root.c_str());
+        return 1;
+    }
+    const int rc = via_daemon(root, "swap " + id, out, err);
+    return rc >= 0 ? rc : queue_swap(root, id, out, err);
+}
+
 bool parse_u64_cli(const std::string& s, std::uint64_t& out) { if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) return false; errno = 0; char* end = nullptr; unsigned long long v = std::strtoull(s.c_str(), &end, 10); if (errno == ERANGE || end == nullptr || *end != '\0') return false; out = static_cast<std::uint64_t>(v); return true; }
 int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) { if (args.size() != 2) { std::fprintf(err, "usage: core status ROOT\n"); return 2; }
     const std::string& root = args[1];
@@ -65,6 +106,13 @@ int cmd_status(const std::vector<std::string>& args, std::FILE* out, std::FILE* 
     std::fprintf(out, "app.shun_count=%zu\n", rec.shun.size());
     for (const auto& s : rec.shun) std::fprintf(out, "  shun %s: %s\n", s.id.c_str(), s.reason.c_str());
     std::fprintf(out, "app.held=%zu handover_bytes=%zu next_frame_seq=%llu\n", rec.held_processes.size(), rec.handover.size(), static_cast<unsigned long long>(rec.next_frame_seq));
+    // What the running daemon says now (the lines above are the record on disk).
+    std::string live;
+    if (control_request(root, "status", live).ok()) {
+        std::fprintf(out, "daemon=%s\n", live.c_str());
+    } else {
+        std::fprintf(out, "daemon=(not running)\n");
+    }
     return 0; }
 
 int cmd_logs(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
@@ -96,6 +144,9 @@ int cmd_rollback(const std::vector<std::string>& args, std::FILE* out, std::FILE
     const std::string& root = args[1];
     FileRecordStore fs_store(root);
     const std::string req_target = args.size() == 3 ? args[2] : std::string();
+    if (const int rc = via_daemon(root, "rollback" + (req_target.empty() ? std::string() : " " + req_target), out, err); rc >= 0) {
+        return rc;
+    }
     ManifestInfo mf{};
     if (!req_target.empty()) { if (!valid_build_id(req_target) || !fs_store.is_placed(req_target)) {
             std::fprintf(err, "nexus core rollback: build '%s' not placed under %s/apps/\n", req_target.c_str(), root.c_str());
@@ -130,6 +181,9 @@ int cmd_rollback(const std::vector<std::string>& args, std::FILE* out, std::FILE
 int cmd_last_good(const std::vector<std::string>& args, std::FILE* out, std::FILE* err) {
     if (args.size() != 2) { std::fprintf(err, "usage: core last-good ROOT\n"); return 2; }
     const std::string& root = args[1];
+    if (const int rc = via_daemon(root, "last-good", out, err); rc >= 0) {
+        return rc;
+    }
     FileRecordStore fs_store(root);
     std::string chosen;
     Status s = update_record_locked(root, [&](record::CoreRecord& rec) -> Status { chosen.clear();
@@ -156,6 +210,9 @@ int cmd_shun(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
         if (rec.shun.empty()) { std::fprintf(out, "(none)\n"); return 0; }
         for (const auto& e : rec.shun) std::fprintf(out, "%s %s\n", e.id.c_str(), e.reason.c_str());
         return 0; } if (args[2] == "clear") { if (args.size() != 4) { std::fprintf(err, "usage: core shun ROOT clear BUILD_ID\n"); return 2; }
+        if (const int rc = via_daemon(root, "unshun " + args[3], out, err); rc >= 0) {
+            return rc;
+        }
         Status s = update_record_locked(root, [&](record::CoreRecord& rec) { return record::unshun_build(rec, args[3]); });
         if (!s.ok()) return cli_err(err, "nexus core shun clear", s);
         std::fprintf(out, "unshunned %s\n", args[3].c_str());
@@ -163,6 +220,9 @@ int cmd_shun(const std::vector<std::string>& args, std::FILE* out, std::FILE* er
     if (!valid_build_id(id)) { std::fprintf(err, "nexus core shun: invalid build id '%s'\n", id.c_str()); return 2; }
     std::string reason = args.size() >= 4 ? args[3] : "cli shun";
     for (std::size_t i = 4; i < args.size(); ++i) reason += " " + args[i];
+    if (const int rc = via_daemon(root, "shun " + id + " " + reason, out, err); rc >= 0) {
+        return rc;
+    }
     Status s = update_record_locked(root, [&](record::CoreRecord& rec) {
         if (rec.probation.active && rec.probation.candidate.id == id) return record::rollback_probation(rec, reason, 0);
         if (rec.last_good.id == id) return record::step_back_good_ring(rec, reason, 0);
@@ -224,12 +284,18 @@ int place_app_impl(const std::string& root, const std::string& app_lib, const st
     !s.ok()) return cli_err(err, "nexus core place-app", s);
     SupervisorRecord srec;
     if (Status s = fs_store.load(srec); !s.ok()) return cli_err(err, "nexus core place-app: load record", s);
-    if (srec.last_good.empty() || activate) {
+    if (srec.last_good.empty()) {
+        // The first application of a root: there is nothing to check it against or fall back to, so it is last_good.
         srec.last_good = out_id;
-        srec.good_ring.erase(std::remove(srec.good_ring.begin(), srec.good_ring.end(), out_id), srec.good_ring.end());
-        srec.good_ring.insert(srec.good_ring.begin(), out_id);
-        if (srec.good_ring.size() > kMaxGoodRing) srec.good_ring.resize(kMaxGoodRing);
+        srec.good_ring = {out_id};
         if (Status s = fs_store.save(srec); !s.ok()) return cli_err(err, "nexus core place-app: save record", s);
+        return 0;
+    }
+    if (activate && srec.last_good != out_id) {
+        // Never straight to last_good: a swap, through the check and probation, now or at the daemon's next start.
+        std::FILE* quiet = err;
+        const int rc = via_daemon(root, "swap " + out_id, quiet, err);
+        return rc >= 0 ? rc : queue_swap(root, out_id, quiet, err);
     }
     return 0;
 }
@@ -341,11 +407,12 @@ int recovery_verb(const std::vector<std::string>& args, std::FILE* out, std::FIL
     if (word == "rollback") return cmd_rollback(args, out, err);
     if (word == "last-good") return cmd_last_good(args, out, err);
     if (word == "shun") return cmd_shun(args, out, err);
+    if (word == "swap") return cmd_swap(args, out, err);
     if (word == "install") return cmd_install(args, out, err);
     if (word == "place-app") return cmd_place_app(args, out, err);
     if (word == "service-config") return cmd_service_config(args, out, err);
     if (word == "boot" || word == "install-boot" || word == "mark-good" || word == "service") return boot::verb(args);
-    std::fprintf(err, "usage: core <status|logs|rollback|last-good|shun|boot|install|place-app|service-config|install-boot|mark-good|service> ...\n");
+    std::fprintf(err, "usage: core <status|logs|swap|rollback|last-good|shun|boot|install|place-app|service-config|install-boot|mark-good|service> ...\n");
     return 2;
 }
 

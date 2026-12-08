@@ -581,8 +581,9 @@ int main(int argc, char** argv) {
                 placed_ids.push_back(placed);
                 continue;
             }
+            // A swap as `core swap` asks for it, over the control channel: the daemon's own answer to the request.
             const std::string& target = swappable[random.below(static_cast<unsigned>(swappable.size()))];
-            if (!sup->swap(target).ok()) return 1;
+            if (daemon->control("swap " + target).rfind("ok ", 0) != 0) return 1;
             continue;
         }
 

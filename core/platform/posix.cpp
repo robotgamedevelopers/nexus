@@ -995,6 +995,30 @@ Status Listener::accept(Handle& out) {
     return Status{};
 }
 
+Status Listener::accept_ready(Handle& out, bool& got) {
+    got = false;
+    if (!handle_.valid()) {
+        return refuse(Code::closed, 0, "accept: not listening");
+    }
+    struct pollfd p {};
+    p.fd = static_cast<int>(handle_.get());
+    p.events = POLLIN;
+    int n;
+    while ((n = ::poll(&p, 1, 0)) < 0 && errno == EINTR) {
+    }
+    if (n < 0) {
+        return from_errno("accept " + name_);
+    }
+    if (n == 0 || (p.revents & POLLIN) == 0) {
+        return Status{};
+    }
+    if (Status s = accept(out); !s.ok()) {
+        return s;
+    }
+    got = true;
+    return Status{};
+}
+
 void Listener::close() {
     if (handle_.valid()) {
         handle_.reset();

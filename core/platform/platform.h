@@ -223,6 +223,9 @@ public: Listener() = default;
     static Status listen(const std::string& name, Listener& out);
     // Blocks until a client connects. Refusals: closed (not listening), os.
     Status accept(Handle& out);
+    // Takes a client that is waiting, without waiting: `got` false when none is. POSIX; Windows refuses with os for
+    // now (an overlapped wait on the pipe is not wired).
+    Status accept_ready(Handle& out, bool& got);
     void close();
 
 private: Handle handle_;

@@ -220,6 +220,22 @@ Status Supervisor::unshun(const std::string& build_id) { sync_external_shuns();
     for (auto it = record_.shun.begin(); it != record_.shun.end(); ++it) if (it->id == build_id) { record_.shun.erase(it); return save_record_durable(); }
     return refuse(Code::not_found, "unshun " + build_id + ": not on shun list"); }
 
+Status Supervisor::shun(const std::string& build_id, const std::string& reason) {
+    if (!valid_build_id(build_id)) {
+        return refuse(Code::invalid, "shun " + build_id + ": invalid build id");
+    }
+    if (build_id == record_.last_good || build_id == cand_id_) {
+        return refuse(Code::invalid, "shun " + build_id + ": it runs (last_good or the candidate): roll back instead");
+    }
+    const SupervisorRecord prev = record_;
+    add_shun(build_id, reason, monotonic_now_ms());
+    if (Status s = save_record_durable(); !s.ok()) {
+        record_ = prev;
+        return s;
+    }
+    return Status{};
+}
+
 Status Supervisor::enter_rescue(const std::string& reason) { transition_rescue(record_.last_good, reason.empty() ? "operator opened rescue view" : reason);
     return Status{}; }
 
@@ -298,7 +314,9 @@ bool Supervisor::update_peer_event(bool is_cand, const AppEvent& ev, std::int64_
 
 Status Supervisor::step() {
     const std::int64_t now = monotonic_now_ms();
-    sync_external_shuns();
+    // No re-read of the record each frame (it read both 3 MiB slots under the record's lock, about 60 times a second,
+    // and held off every CLI verb): a running daemon's changes come over its control channel, and each save still
+    // merges what is on disk (sync_external_shuns, and the held processes in FileRecordStore::save).
     std::vector<AppEvent> events;
     peer_.poll_events(events);
 

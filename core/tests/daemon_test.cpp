@@ -313,9 +313,140 @@ void test_rescue_shell() {
     }
 }
 
+// A peer whose pairs pass their check at once and answer every heartbeat: healthy applications.
+class HealthyPeer : public Peer {
+public:
+    std::vector<supervisor::AppEvent> inbox;
+    std::vector<supervisor::PairId> live;
+    platform::Status start_pair(supervisor::PairId pair, const std::string&, const std::string&,
+                                const std::vector<std::uint8_t>&) override {
+        ++starts;
+        live.push_back(pair);
+        for (auto role : {supervisor::AppRole::server, supervisor::AppRole::window}) {
+            push(pair, role, supervisor::AppEvent::Kind::hello);
+            push(pair, role, supervisor::AppEvent::Kind::ready);
+        }
+        push(pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::self_check_passed);
+        supervisor::AppEvent surface{};
+        surface.pair = pair;
+        surface.role = supervisor::AppRole::window;
+        surface.kind = supervisor::AppEvent::Kind::surface_frame;
+        surface.surface_handle = 100 + pair;
+        inbox.push_back(surface);
+        return {};
+    }
+    void poll_events(std::vector<supervisor::AppEvent>& out) override {
+        for (supervisor::PairId pair : live) {
+            push(pair, supervisor::AppRole::server, supervisor::AppEvent::Kind::heartbeat);
+            push(pair, supervisor::AppRole::window, supervisor::AppEvent::Kind::heartbeat);
+        }
+        out.swap(inbox);
+        inbox.clear();
+    }
+    platform::Status stop_pair(supervisor::PairId pair) override {
+        for (auto it = live.begin(); it != live.end(); ++it) {
+            if (*it == pair) {
+                live.erase(it);
+                break;
+            }
+        }
+        return {};
+    }
+    void push(supervisor::PairId pair, supervisor::AppRole role, supervisor::AppEvent::Kind kind) {
+        supervisor::AppEvent ev{};
+        ev.pair = pair;
+        ev.role = role;
+        ev.kind = kind;
+        ev.version = supervisor::SchemaVersion{1, 0};
+        inbox.push_back(ev);
+    }
+};
+
+// The control verbs (what `core swap`, `core rollback`, ... send to a running daemon) act on the running supervisor:
+// a swap goes through the check and probation, never straight to last_good; a rollback steps back; a queued swap
+// (swap.next, written while no daemon ran) is taken once the supervisor is idle.
+void test_control_verbs() {
+    std::printf("-- control: swap through probation, rollback, shun, a queued swap\n");
+    const std::string dir = "control";
+    const std::string root = fs::absolute(dir).string();
+    fs::remove_all(root);
+    fs::create_directories(root);
+    FakeClock clock;
+    AcceptAll verifier;
+    NoHeld held;
+    HealthyPeer peer;
+    supervisor::FileRecordStore store(root);
+    supervisor::Options options;
+    options.headless = true;
+    options.probation_ms = 2000;
+    supervisor::Supervisor sup(root, store, held, peer, clock, options, verifier);
+    rescue::DisplayRuntime runtime;
+    window::WindowOptions wopts{};
+    wopts.rescue_width_px = 320;
+    wopts.rescue_height_px = 200;
+    CHECK_OK(runtime.open(wopts, 3, window::make_headless_backend_host()));
+    auto place = [&](const std::string& tag) {
+        supervisor::AppPackage pkg;
+        pkg.server_bytes = "server-" + tag;
+        pkg.window_bytes = "window-" + tag;
+        std::string id;
+        CHECK_OK(supervisor::place_package(root, store, verifier, pkg, id));
+        return id;
+    };
+    // (Each build placed just before it is used: placing collects builds the record does not name, review M4.)
+    const std::string a = place("a");
+    supervisor::SupervisorRecord rec;
+    rec.last_good = a;
+    CHECK_OK(store.save(rec));
+    const std::string c = place("c");
+    // A swap queued while no daemon ran.
+    CHECK_OK(platform::durable_replace(root + "/swap.next", (c + "\n").data(), c.size() + 1));
+    supervisor::DaemonOptions d;
+    d.root = root;
+    supervisor::Daemon daemon(d, sup, peer, runtime, clock, nullptr);
+    daemon.start();
+    CHECK(!fs::exists(root + "/swap.next"));
+    for (int i = 0; i < 4; ++i) {
+        clock.now += 100;
+        daemon.step();
+    }
+    CHECK(sup.snapshot().phase == supervisor::Phase::probation && sup.snapshot().candidate == c);
+    CHECK(sup.snapshot().last_good == a);
+    clock.now += 2500;
+    daemon.step();
+    CHECK(sup.snapshot().phase == supervisor::Phase::running && sup.snapshot().last_good == c);
+
+    CHECK(daemon.control("status").rfind("ok phase=running last_good=" + c, 0) == 0);
+    const std::string b = place("b");
+    const std::string swapped = daemon.control("swap " + b);
+    CHECK(swapped.rfind("ok swapping to " + b, 0) == 0);
+    CHECK(daemon.control("swap " + b).rfind("error ", 0) == 0);  // busy: one swap at a time
+    clock.now += 100;
+    daemon.step();
+    CHECK(sup.snapshot().phase == supervisor::Phase::probation && sup.snapshot().last_good == c);
+    clock.now += 2500;
+    daemon.step();
+    CHECK(sup.snapshot().last_good == b);
+    CHECK(daemon.control("rollback").rfind("ok rolling back", 0) == 0);
+    for (int i = 0; i < 3; ++i) {
+        clock.now += 1500;
+        daemon.step();
+    }
+    CHECK(sup.snapshot().last_good == c && sup.snapshot().phase == supervisor::Phase::running);
+    CHECK(daemon.control("shun " + c).rfind("error ", 0) == 0);  // it runs: roll back instead
+    CHECK(daemon.control("shun " + a + " it was bad").rfind("ok shunned " + a, 0) == 0);
+    CHECK(sup.is_shunned(a));
+    CHECK(daemon.control("unshun " + a).rfind("ok unshunned", 0) == 0);
+    CHECK(daemon.control("rescue").rfind("ok rescue", 0) == 0);
+    CHECK(sup.snapshot().phase == supervisor::Phase::rescue);
+    CHECK(daemon.control("last-good").rfind("ok restarting last_good " + c, 0) == 0);
+    CHECK(daemon.control("bogus").rfind("error unknown request", 0) == 0);
+}
+
 }  // namespace
 
 int main() {
+    test_control_verbs();
     test_rescue_shell();
     test_bad_application_marks_good();
     test_one_failed_start_is_retried();

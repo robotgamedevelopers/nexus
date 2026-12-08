@@ -79,8 +79,10 @@ struct Root {
     std::string home, root, core_id, app_id;
     std::vector<std::string> env;
 
+    // `name` is under the test's directory; an absolute one (the control channel's socket path must be short) is
+    // taken as it is.
     Root(const std::string& name, const std::string& app) {
-        home = fs::absolute(name).string();
+        home = fs::path(name).is_absolute() ? name : fs::absolute(name).string();
         root = home + "/core";
         fs::remove_all(home);
         fs::create_directories(home);
@@ -192,6 +194,77 @@ void test_hung_application() {
     CHECK(d.stop() == 0);
 }
 
+// `core swap`, `core place-app --activate` and `core rollback` reach the running daemon over its control channel and
+// go through the check and probation; a failing candidate is rolled back and shunned; with no daemon running, a swap
+// is queued and taken at its next start. Before, place-app --activate wrote last_good straight, and a running daemon
+// overwrote what the record verbs wrote.
+void test_swap_over_control() {
+    std::printf("-- swap, activate and rollback over the control channel\n");
+#if defined(_WIN32)
+    std::printf("(Windows: the control channel is not wired; the swap is queued for the next start)\n");
+    Root r("swap", NEXUS_APP_MODULE_BIN);
+    Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
+    const std::string b = placed.out.substr(0, placed.out.find('\n'));
+    Ran swapped = run_cli({"swap", r.root, b}, r.env);
+    CHECK(swapped.code == 0 && fs::exists(r.root + "/swap.next"));
+#else
+    // A short root: the control channel is a socket at <root>/control, and socket paths are short.
+    const std::string home = "/tmp/nxcd-" + std::to_string(platform::current_process_id());
+    Root r(home, NEXUS_APP_MODULE_BIN);
+    const std::string a = r.app_id;
+    auto live = [&](const std::string& name) { return field(r.status(), "daemon").find(name) != std::string::npos; };
+    {
+        Daemon d(r);
+        CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + a); }));
+        Ran placed = run_cli({"place-app", "--root", r.root, "--app", NEXUS_STUB_B_MODULE_BIN, "--sign-seeds", kSeeds}, r.env);
+        const std::string b = placed.out.substr(0, placed.out.find('\n'));
+        CHECK(placed.code == 0 && field(r.status(), "app.last_good") == a);
+        Ran swapped = run_cli({"swap", r.root, b}, r.env);
+        CHECK(swapped.code == 0 && swapped.out.find("ok swapping to " + b) != std::string::npos);
+        CHECK(field(r.status(), "app.last_good") == a);  // not straight to last_good
+        CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + b); }));
+        CHECK(field(r.status(), "app.last_good") == b);
+
+        // place-app --activate: a candidate, never last_good at once; the hung one fails probation, is rolled back
+        // and shunned, and b runs on.
+        Ran hung = run_cli({"place-app", "--root", r.root, "--app", NEXUS_HANG_MODULE_BIN, "--sign-seeds", kSeeds, "--activate"},
+                           r.env);
+        // (its standard output, the id, comes last: the swap's answer goes to standard error first)
+        std::string h = hung.out.substr(0, hung.out.find_last_not_of('\n') + 1);
+        h = h.substr(h.find_last_of('\n') + 1);
+        CHECK(hung.code == 0 && field(r.status(), "app.last_good") == b);
+        CHECK(wait_for(20000, [&] {
+            const std::string st = r.status();
+            return field(st, "app.shun_count") == "1" && field(st, "daemon").find("phase=running last_good=" + b) != std::string::npos;
+        }));
+        CHECK(r.status().find("shun " + h) != std::string::npos);
+        CHECK(field(r.status(), "app.last_good") == b);
+
+        // core rollback: to the build before last_good, through the daemon.
+        Ran back = run_cli({"rollback", r.root}, r.env);
+        CHECK(back.code == 0 && back.out.find("ok rolling back") != std::string::npos);
+        CHECK(wait_for(20000, [&] { return live("phase=running last_good=" + a); }));
+        CHECK(d.stop() == 0);
+    }
+    // No daemon: the swap is queued, and the next daemon takes it.
+    std::string b_id;
+    for (const auto& entry : fs::directory_iterator(r.root + "/apps")) {
+        const std::string id = entry.path().filename().string();
+        if (id != a && field(r.status(), "app.good_ring").find(id) != std::string::npos) b_id = id;
+    }
+    CHECK(!b_id.empty());
+    Ran queued = run_cli({"swap", r.root, b_id}, r.env);
+    CHECK(queued.code == 0 && queued.out.find("not running") != std::string::npos && fs::exists(r.root + "/swap.next"));
+    {
+        Daemon d(r);
+        CHECK(wait_for(30000, [&] { return live("phase=running last_good=" + b_id); }));
+        CHECK(!fs::exists(r.root + "/swap.next"));
+        CHECK(d.stop() == 0);
+    }
+    fs::remove_all(home);
+#endif
+}
+
 // The shell behind rescue, on a real pseudo-terminal: it runs a command; Ctrl-C reaches the job in front (the
 // terminal is the shell's controlling terminal); `exit` ends it.
 void test_rescue_shell() {
@@ -239,10 +312,12 @@ void test_rescue_shell() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     const std::string which = argc > 1 ? argv[1] : "";
     if (which == "broken") test_broken_application();
     if (which == "healthy") test_healthy_application();
     if (which == "hung") test_hung_application();
     if (which == "shell") test_rescue_shell();
+    if (which == "swap") test_swap_over_control();
     return check::finish("core_daemon_functional_test");
 }

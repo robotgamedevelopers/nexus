@@ -161,6 +161,10 @@ int run_daemon(int argc, char** argv) {
     supervisor::ShellTerminal shell(root, id);
     supervisor::Daemon daemon(dopts, sup, peer, runtime, boot::system_clock(), stderr, nullptr, &shell);
     daemon.start();
+    supervisor::ControlChannel control;
+    if (auto s = control.open(root); !s.ok()) {
+        std::fprintf(stderr, "nexus core run: no control channel (%s); the verbs work on the record\n", s.what.c_str());
+    }
     const platform::native_handle in_raw = platform::standard_handle(0);
     platform::Handle lifeline(in_raw);
     for (;;) {
@@ -176,6 +180,7 @@ int run_daemon(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(16));
         }
         daemon.step();
+        control.serve(daemon);
         if (once && daemon.marked()) {
             break;
         }

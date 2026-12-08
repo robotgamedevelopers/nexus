@@ -29,6 +29,13 @@
 (* it), a shell is started, and started again when it ends                 *)
 (* (ShellBehindRescue). Mode "noshell" is the old daemon, which dropped    *)
 (* what was typed into the view and ran no shell.                          *)
+(*                                                                         *)
+(* A swap asked for from outside (`core swap`, `core place-app --activate` *)
+(* over the daemon's control channel, or queued in swap.next for its next  *)
+(* start) is StartSwap: through the check and probation. Mode              *)
+(* "activatedirect" is the old `place-app --activate`, which wrote the     *)
+(* build into last_good and the ring at once (ActivateDirect), so a build  *)
+(* that never passed probation became last_good (LastGoodPromoted fails).  *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets, Sequences
 
@@ -37,7 +44,7 @@ CONSTANTS Apps, Mode, CrashLimit, MaxWorldCrashes, Healthy
 ASSUME Mode \in {
     "supervisor", "earlygood", "noswitchframe", "noshun",
     "badversion", "noheartbeatrollback", "norescue", "noplacesync", "killnoreap",
-    "skipring", "nosigverify", "enospcfail", "clobberunreadable", "deadwarmrollback", "exitonrescue", "nohbsend", "noshell"
+    "skipring", "nosigverify", "enospcfail", "clobberunreadable", "deadwarmrollback", "exitonrescue", "nohbsend", "noshell", "activatedirect"
 }
 ASSUME Healthy \subseteq Apps
 
@@ -771,6 +778,24 @@ ShellStart ==
         daemon, marked, interrupted
        >>
 
+\* The old `place-app --activate` only: a placed build written straight into last_good and the ring.
+ActivateDirect(a) ==
+    /\ Mode = "activatedirect"
+    /\ phase \in {"running", "rescue"}
+    /\ a \in placedDisk
+    /\ a \notin shun
+    /\ a # lastGood
+    /\ lastGood' = a
+    /\ goodRing' = PushRing(goodRing, a)
+    /\ UNCHANGED <<
+        placedMem, placedDisk, placedSigned, promoted, probation, shun, failed, phase,
+        active, presentedSurface, cand, candCompat, candHello, candSelfCheck,
+        candReady, candHasSurface, candAlive, liveCands, candHbOk, probReady,
+        lgAlive, lgReadyToPresent, lgCrashes, swapFromRunning, connUp, heldAlive,
+        diskFull, ballast, enospcBricked, skippedRing, rescueBuild, recordUnreadable, clobberedUnreadable, crashes,
+        daemon, marked, interrupted, shell
+       >>
+
 \* The person types `exit`, or the shell dies.
 ShellEnd ==
     /\ shell = "running"
@@ -793,7 +818,7 @@ SteadyStep ==
     /\ UNCHANGED vars
 
 AppNext ==
-    \/ \E a \in Apps : Place(a) \/ StartSwap(a)
+    \/ \E a \in Apps : Place(a) \/ StartSwap(a) \/ ActivateDirect(a)
     \/ FlushPlace
     \/ CandHelloPass \/ CandHelloAcceptBad \/ CandHelloReject \/ CandSelfCheckPass \/ CandSelfCheckFail
     \/ CandBecomeReady \/ CandRenderSurface \/ CandCrashAtCheck \/ TimeoutAtCheck \/ FinishCheck

@@ -75,7 +75,11 @@ int run(interface::Side side, RunOptions* options) {
     if (s.ok()) {
         interface::Message ready;
         ready.kind = interface::MessageKind::ready;
+#if defined(NEXUS_STUB_VARIANT)
+        ready.ready = {side, "stub ready (test variant " NEXUS_STUB_VARIANT ")"};  // other bytes: another build
+#else
         ready.ready = {side, "stub ready"};
+#endif
         s = session.send(conn, ready);
     }
     if (s.ok() && side == interface::Side::window) {

@@ -1119,6 +1119,11 @@ Status Listener::accept(Handle& out) {
     return Status{};
 }
 
+Status Listener::accept_ready(Handle&, bool& got) {
+    got = false;
+    return Status{Code::os, 0, "accept_ready: a waiting accept on a named pipe is not wired into core yet"};
+}
+
 void Listener::close() {
     handle_.reset();
     spare_.reset();

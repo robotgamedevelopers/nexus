@@ -78,6 +78,16 @@ public:
     // and the next frame runs.
     void step();
 
+    // One request from the control channel (or a test), and its one-line answer, "ok ..." or "error ...":
+    //   status                    phase=... last_good=... candidate=... shun_count=...
+    //   swap ID                   a candidate, through its check and probation (Supervisor::swap)
+    //   rollback [ID]             back to ID, or the build before last_good (Supervisor::rollback_to)
+    //   last-good                 out of rescue onto last_good again
+    //   shun ID [REASON] | unshun ID
+    //   reload                    the record read again (after `core reset-record`)
+    //   rescue                    rescue shown now
+    std::string control(const std::string& request);
+
     bool marked() const { return marked_; }
     // Whether the shell behind the rescue view ran at the daemon's last look.
     bool shell_running() const { return terminal_was_running_; }
@@ -86,6 +96,7 @@ private:
     void note(const char* where, const platform::Status& status);
     void mark_good();
     void tend_terminal(const std::vector<std::uint8_t>& typed, std::int64_t now);
+    void take_queued_swap();
 
     DaemonOptions options_;
     Supervisor& supervisor_;
@@ -101,6 +112,23 @@ private:
     std::int64_t started_ms_ = 0;
     bool marked_ = false;
     std::string last_note_;
+    // A swap `core swap` queued in <root>/swap.next while no daemon ran: asked for once the supervisor is idle.
+    std::string queued_swap_;
+};
+
+// The daemon's control channel (supervisor.h, control_endpoint): `core swap`, `core rollback` and the other verbs
+// reach a running daemon through it, so what they change is what the daemon does (before, they edited the record on
+// disk, which the daemon overwrote at its next save). The daemon polls it each frame: one request per connection, one
+// line each way. POSIX; on Windows open refuses for now and the verbs work on the record.
+class ControlChannel {
+public:
+    Status open(const std::string& root);
+    // Answers the requests waiting now (a few a frame).
+    void serve(Daemon& daemon);
+
+private:
+    platform::Listener listener_;
+    bool open_ = false;
 };
 
 }  // namespace nexus::core::supervisor

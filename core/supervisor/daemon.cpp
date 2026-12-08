@@ -11,8 +11,38 @@ namespace {
 // A shell that ends is started again at most this often while rescue shows.
 constexpr std::int64_t kShellRestartMs = 1000;
 
+// How long a control client has to send its request line, and the most clients answered in one frame.
+constexpr int kRequestMs = 200;
+constexpr int kRequestsPerFrame = 4;
+
 void feed_text(rescue::DisplayRuntime& runtime, const std::string& text) {
     runtime.feed_pty(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+}
+
+const char* phase_word(Phase p) {
+    switch (p) {
+        case Phase::stopped:
+            return "stopped";
+        case Phase::running:
+            return "running";
+        case Phase::checking:
+            return "checking";
+        case Phase::ready_to_switch:
+            return "ready_to_switch";
+        case Phase::probation:
+            return "probation";
+        case Phase::rollback_pending:
+            return "rollback_pending";
+        case Phase::restarting_last_good:
+            return "restarting";
+        case Phase::rescue:
+            return "rescue";
+    }
+    return "stopped";
+}
+
+std::string answer(const platform::Status& s, const std::string& ok_text) {
+    return s.ok() ? "ok " + ok_text : "error " + s.what;
 }
 
 }  // namespace
@@ -114,6 +144,11 @@ void Daemon::note(const char* where, const platform::Status& status) {
 void Daemon::start() {
     started_ms_ = clock_.now_ms();
     note("start", supervisor_.start());
+    std::string queued;
+    if (platform::read_file(options_.root + "/swap.next", 256, queued).ok()) {
+        queued_swap_ = queued.substr(0, queued.find('\n'));
+        note("queued swap", platform::remove_file(options_.root + "/swap.next"));
+    }
     if (observer_ != nullptr) {
         observer_->on_daemon("start");
     }
@@ -140,6 +175,7 @@ void Daemon::step() {
     }
     const std::int64_t now = clock_.now_ms();
     tend_terminal(typed, now);
+    take_queued_swap();
     if (!marked_ && now >= started_ms_ && now - started_ms_ >= options_.mark_after_ms) {
         mark_good();
     }
@@ -185,6 +221,102 @@ void Daemon::tend_terminal(const std::vector<std::uint8_t>& typed, std::int64_t 
     terminal_->read(out);
     if (!out.empty()) {
         runtime_.feed_pty(out.data(), out.size());
+    }
+}
+
+void Daemon::take_queued_swap() {
+    const Phase phase = supervisor_.snapshot().phase;
+    if (queued_swap_.empty() || (phase != Phase::running && phase != Phase::rescue)) {
+        return;
+    }
+    const std::string id = std::move(queued_swap_);
+    queued_swap_.clear();
+    note("queued swap", supervisor_.swap(id));
+}
+
+std::string Daemon::control(const std::string& request) {
+    std::vector<std::string> words;
+    for (std::size_t at = 0; at < request.size();) {
+        const std::size_t end = request.find(' ', at);
+        const std::string word = request.substr(at, end == std::string::npos ? std::string::npos : end - at);
+        if (!word.empty()) {
+            words.push_back(word);
+        }
+        at = end == std::string::npos ? request.size() : end + 1;
+    }
+    const std::string verb = words.empty() ? "" : words[0];
+    const std::string arg = words.size() > 1 ? words[1] : "";
+    const StatusSnapshot snap = supervisor_.snapshot();
+    if (verb == "status" && words.size() == 1) {
+        return std::string("ok phase=") + phase_word(snap.phase) + " last_good=" + (snap.last_good.empty() ? "(none)" : snap.last_good) +
+               " candidate=" + (snap.candidate.empty() ? "(none)" : snap.candidate) +
+               " shun_count=" + std::to_string(snap.shun_count);
+    }
+    if (verb == "swap" && words.size() == 2) {
+        return answer(supervisor_.swap(arg), "swapping to " + arg + ": its check, then probation");
+    }
+    if (verb == "rollback" && words.size() <= 2) {
+        const Status s = supervisor_.rollback_to(arg);
+        return answer(s, "rolling back to " + (arg.empty() ? std::string("the build before last_good") : arg));
+    }
+    if (verb == "last-good" && words.size() == 1) {
+        if (snap.phase != Phase::rescue) {
+            return "ok last_good=" + (snap.last_good.empty() ? std::string("(none)") : snap.last_good);
+        }
+        if (snap.last_good.empty()) {
+            return "error no last_good build is recorded";
+        }
+        return answer(supervisor_.rollback_to(snap.last_good), "restarting last_good " + snap.last_good);
+    }
+    if (verb == "shun" && words.size() >= 2) {
+        std::string reason = "cli shun";
+        for (std::size_t i = 2; i < words.size(); ++i) {
+            reason = (i == 2 ? "" : reason + " ") + words[i];
+        }
+        return answer(supervisor_.shun(arg, reason), "shunned " + arg);
+    }
+    if (verb == "unshun" && words.size() == 2) {
+        return answer(supervisor_.unshun(arg), "unshunned " + arg);
+    }
+    if (verb == "reload" && words.size() == 1) {
+        return answer(supervisor_.start(), "the record read again");
+    }
+    if (verb == "rescue" && words.size() == 1) {
+        return answer(supervisor_.enter_rescue("operator opened rescue"), "rescue");
+    }
+    return "error unknown request '" + request + "'";
+}
+
+Status ControlChannel::open(const std::string& root) {
+    if (Status s = platform::Listener::listen(control_endpoint(root), listener_); !s.ok()) {
+        return s;
+    }
+    open_ = true;
+    return Status{};
+}
+
+void ControlChannel::serve(Daemon& daemon) {
+    for (int i = 0; open_ && i < kRequestsPerFrame; ++i) {
+        platform::Handle conn;
+        bool got = false;
+        if (!listener_.accept_ready(conn, got).ok() || !got) {
+            return;
+        }
+        std::string line;
+        char buf[256];
+        while (line.find('\n') == std::string::npos && line.size() < 4096) {
+            std::size_t n = 0;
+            if (!platform::read_some_timeout(conn, buf, sizeof buf, kRequestMs, n).ok() || n == 0) {
+                break;
+            }
+            line.append(buf, n);
+        }
+        line = line.substr(0, line.find('\n'));
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const std::string reply = daemon.control(line) + "\n";
+        (void)platform::write_all_timeout(conn, reply.data(), reply.size(), kRequestMs);
     }
 }
 

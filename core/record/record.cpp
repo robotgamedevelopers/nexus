@@ -2,9 +2,11 @@
 #include "record/record.h"
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstring>
 #include <initializer_list>
 #include <string_view>
+#include <thread>
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable : 4305)
@@ -28,6 +30,22 @@ constexpr std::size_t kHdr = 16, kSlotHdr = 32;
 constexpr std::uint32_t kSlotVersion = 1;
 
 Status refuse(Code c, const std::string& w) { return {c, 0, w}; }
+
+// The record's lock, waited on for a moment when another process holds it (a CLI verb and the daemon each hold it
+// only for one load or save): busy only past that.
+constexpr int kLockWaitMs = 500;
+
+Status acquire_record_lock(const std::string& root, Lock& lock) {
+    Status s;
+    for (int waited = 0; waited <= kLockWaitMs; ++waited) {
+        s = Lock::try_acquire(root + "/record.lock", lock);
+        if (s.code != Code::busy) {
+            return s;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return s;
+}
 bool bad_str(std::initializer_list<std::string_view> ss, bool req = false) {
     for (auto s : ss) if ((req && s.empty()) || s.find('\0') != std::string_view::npos) return true;
     return false;
@@ -239,7 +257,7 @@ Status persist(const std::string& root, const std::function<Status(CoreRecord&)>
     }
     Lock lock;
     Status s = platform::durable_make_directory(root);
-    if (!s.ok() || !(s = Lock::try_acquire(root + "/record.lock", lock)).ok()) return s;
+    if (!s.ok() || !(s = acquire_record_lock(root, lock)).ok()) return s;
 
     bool any_slot = false;
     int active_slot = 0;
@@ -467,7 +485,7 @@ Status init_survival_storage(const std::string& root, const SurvivalOptions& opt
     }
     Status s = platform::durable_make_directory(root); if (!s.ok()) return s;
     Lock lock;
-    if (!(s = Lock::try_acquire(root + "/record.lock", lock)).ok()) return s;
+    if (!(s = acquire_record_lock(root, lock)).ok()) return s;
     if (!(s = platform::preallocate_file(root + "/record.slot.a", opts.slot_bytes)).ok()) return s;
     if (!(s = platform::preallocate_file(root + "/record.slot.b", opts.slot_bytes)).ok()) return s;
     if (opts.ballast_bytes > 0 && !(s = platform::preallocate_file(root + "/ballast", opts.ballast_bytes)).ok()) return s;
@@ -514,7 +532,7 @@ Status load(const std::string& root, CoreRecord& out, LoadInfo* info, bool allow
         if (info) *info = {};
         return {};
     }
-    Lock lock; Status s = Lock::try_acquire(root + "/record.lock", lock);
+    Lock lock; Status s = acquire_record_lock(root, lock);
     if (!s.ok()) return s;
     return load_unlocked(root, out, info, allow_missing);
 }
@@ -527,7 +545,7 @@ Status load_all_recoverable(const std::string& root, std::vector<CoreRecord>& ou
     if (bad_str({root}, true)) return refuse(Code::invalid, "load_all_recoverable: invalid root path");
     if (!platform::directory_exists(root)) return {};
     Lock lock;
-    if (Status s = Lock::try_acquire(root + "/record.lock", lock); !s.ok()) return s;
+    if (Status s = acquire_record_lock(root, lock); !s.ok()) return s;
     SlotData sa, sb;
     (void)probe_slots(root, sa, sb);
     if (sa.kind == SlotKind::io_err) return sa.err;

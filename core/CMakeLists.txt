@@ -184,7 +184,7 @@ target_link_libraries(nexus_core_interface PUBLIC nexus_core_platform nexus_core
 target_compile_options(nexus_core_interface PRIVATE ${core_warnings})
 # ---- Layer 7: application supervisor & CLI ----
 
-add_library(nexus_core_supervisor STATIC supervisor/supervisor.h supervisor/store.cpp supervisor/supervisor.cpp supervisor/cli.cpp)
+add_library(nexus_core_supervisor STATIC supervisor/supervisor.h supervisor/store.cpp supervisor/supervisor.cpp supervisor/cli.cpp supervisor/control.cpp)
 target_link_libraries(nexus_core_supervisor PUBLIC nexus_core_boot nexus_core_record nexus_core_held nexus_core_interface nexus_core_crypto)
 target_compile_options(nexus_core_supervisor PRIVATE ${core_warnings})
 

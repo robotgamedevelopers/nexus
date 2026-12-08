@@ -173,6 +173,8 @@ public: Supervisor(std::string root, RecordStore& store, HeldHost& held, AppPeer
     Status swap(const std::string& build_id);
     Status rollback_to(const std::string& build_id);
     Status unshun(const std::string& build_id);
+    // Shuns a build that is neither last_good nor the candidate (those are stepped back or rolled back instead).
+    Status shun(const std::string& build_id, const std::string& reason);
     Status step();
     void on_frame_tick();
     Status enter_rescue(const std::string& reason);
@@ -247,6 +249,12 @@ private: friend struct WalkFaultAccess;
     CheckState check_{};
     std::vector<std::int64_t> lg_crash_times_;
 };
+
+// The running daemon's control channel (daemon.h, ControlChannel): where it listens for a root (POSIX: <root>/control;
+// Windows: a pipe named for the root), and one request to it, one line each way. Refusals: not_found or closed when
+// no daemon listens there (the caller then works on the record itself), os.
+std::string control_endpoint(const std::string& root);
+Status control_request(const std::string& root, const std::string& request, std::string& reply);
 
 int recovery_verb(const std::vector<std::string>& args, std::FILE* out = stdout, std::FILE* err = stderr);
 int cli_main(int argc, char** argv, std::FILE* out = stdout, std::FILE* err = stderr);
