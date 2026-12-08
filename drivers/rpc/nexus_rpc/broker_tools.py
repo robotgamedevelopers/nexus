@@ -566,15 +566,19 @@ def copy_out_of_home(home, path, into, tmp=()):
         copy = folder / real.name
         with open(fd, "rb", closefd=False) as source, open(copy, "xb") as sink:
             shutil.copyfileobj(source, sink)
+            # The source's mode, which scp gives the file it makes (Johnny, 2026-12-08: copy_to landed a file 0600):
+            # never setuid, setgid or sticky.
+            os.fchmod(sink.fileno(), stat.S_IMODE(info.st_mode) & 0o777)
         return copy
     finally:
         os.close(fd)
 
 
-def target_folder(home, path, remote, tmp=()):
+def target_folder(home, path, remote, tmp=(), make=False):
     """An open descriptor of the folder a copy_from lands in, and the file's name in it; checked where the folder is
     open. `path` names the file (a relative one is taken from the home), or a folder to land in: one ending in '/', or
-    one that exists, gets the file under the remote file's own name. Never `.`, `..` or in a .git."""
+    one that exists, gets the file under the remote file's own name. Never `.`, `..` or in a .git. With `make`, the
+    folders on the way that are not there are made; without, the descriptor is None when any is missing."""
     roots = places(home, tmp)
     if not isinstance(path, str) or not path:
         raise ValueError(f"Name where the file lands, in {where(roots)}.")
@@ -587,20 +591,65 @@ def target_folder(home, path, remote, tmp=()):
     if name in ("", ".", "..", "~") or _is_protected_part(name):
         raise ValueError("The remote path names no file: give the file's name in path." if into_folder else
                          "Name the file itself, not a folder.")
+    folder, missing = _deepest_folder(folder_path, roots)
+    # The folders a copy_from lands in that are not there yet are made (Aurora, 2026-12-08: a copy "refuses when the
+    # destination folder doesn't exist"), each checked as the file itself is, where its parent is open, and opened
+    # without following a link; only when `make`: a check before the copy runs makes nothing.
     try:
-        folder = os.open(folder_path, os.O_RDONLY | os.O_DIRECTORY)
+        below = Path(fd_path(folder))
+        for part in missing:
+            below = below / part
+            if part in ("", ".", "..", "~") or _is_protected_part(part) or not in_places(roots, below, write=True):
+                raise outside(roots)
+            if not make:
+                continue
+            try:
+                os.mkdir(part, dir_fd=folder)
+            except FileExistsError:
+                pass
+            inner = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+            os.close(folder)
+            folder = inner
+        where_ = Path(fd_path(folder)).joinpath(*([] if make else missing))
+        if not in_places(roots, where_ / name, write=True):
+            raise outside(roots)
     except OSError:
-        raise ValueError(f"The folder {folder_path} does not exist: make it first, in {where(roots)}.") from None
-    if not in_places(roots, Path(fd_path(folder)) / name, write=True):
         os.close(folder)
-        raise outside(roots)
+        raise ValueError(f"The folder {folder_path} cannot be made: name a folder in {where(roots)}.") from None
+    except ValueError:
+        os.close(folder)
+        raise
+    if missing and not make:
+        os.close(folder)
+        return None, name
     return folder, name
+
+
+def _deepest_folder(folder_path, roots):
+    """An open descriptor of `folder_path`, or of the deepest folder above it that exists, and the names below it that
+    do not, outermost first."""
+    missing = []
+    path = Path(folder_path)
+    while True:
+        try:
+            return os.open(path, os.O_RDONLY | os.O_DIRECTORY), missing[::-1]
+        except FileNotFoundError:
+            if path.parent == path:
+                break
+            missing.append(path.name)
+            path = path.parent
+        except OSError:
+            break
+    raise ValueError(f"The folder {folder_path} cannot be made: something on its way is not a folder; name a folder in "
+                     f"{where(roots)}.")
 
 
 def check_target(home, path, remote, tmp=()):
     """Refuse a copy_from before it runs when its destination could not be written (write_target checks again, at the
     write)."""
     folder, name = target_folder(home, path, remote, tmp)
+    if folder is None:
+        return  # Its folder is made at the write, so nothing is there to be a link.
     try:
         if stat.S_ISLNK(os.lstat(name, dir_fd=folder).st_mode):
             raise ValueError(f"{Path(fd_path(folder)) / name} is a link: name the file itself.")
@@ -612,7 +661,7 @@ def check_target(home, path, remote, tmp=()):
 
 def write_target(home, path, remote, source, tmp=()):
     """Put `source` where a copy_from lands, through the folder's descriptor; never through a link."""
-    folder, name = target_folder(home, path, remote, tmp)
+    folder, name = target_folder(home, path, remote, tmp, make=True)
     try:
         try:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644, dir_fd=folder)

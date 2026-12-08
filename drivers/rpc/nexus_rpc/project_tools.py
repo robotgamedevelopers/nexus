@@ -138,6 +138,27 @@ def login_path(shell=None, home=None, timeout=10):
     return ":".join(folders)
 
 
+def developer_bin(path, link="/var/db/xcode_select_link", platform=sys.platform):
+    """macOS: `path` with the active developer directory's usr/bin just before /usr/bin (Stella, 2026-12-08: python3 in
+    the default shell printed xcodebuild's FSEvents and DARWIN_USER_CACHE_DIR warnings before the script ran).
+    /usr/bin's python3, git and make are xcrun shims: each turn's tmp starts with no xcrun cache, so the first shim
+    starts xcodebuild to fill it, which the wall denies its watchers and caches. The developer directory's own
+    programs are the ones those shims run, and the wall already reads that directory (nexus-sandbox's developerDir),
+    so this needs no grant and finds nothing on the person's PATH before /usr/bin any differently."""
+    if platform != "darwin":
+        return path
+    try:
+        target = Path(link).parent / os.readlink(link)
+    except OSError:
+        return path
+    folder = target.resolve() / "usr" / "bin"
+    if not folder.is_dir():
+        return path
+    folders = [f for f in path.split(":") if f != str(folder)]
+    at = folders.index("/usr/bin") if "/usr/bin" in folders else len(folders)
+    return ":".join([*folders[:at], str(folder), *folders[at:]])
+
+
 def _under(path, other):
     return path == other or path.is_relative_to(other)
 
@@ -330,6 +351,8 @@ def room_setup(keep_out=(), account=None, routes=None, path=None, reserve=nova_r
     if github:
         reads += [r for r in github["reads"] if r not in reads]
         env.update(github["env"])
+    # After the reads: the wall reads the developer directory already (developer_bin).
+    path = developer_bin(path)
     # nova-reserve's machine directory, written by the shell (shell_command); None when this machine has none.
     return {"path": path, "reads": reads, "env": env, "reserve": reserve(), "writes": writes}
 
@@ -570,13 +593,43 @@ async def shell(wall, root, scratch, command, setup=None, banner=None, timeout=N
         return {"content": [{"type": "text", "text": f"Refused: protected path {modified} cannot be modified inside the sandbox"}], "isError": True}
     if preempted:
         return {"content": [{"type": "text", "text": INTERRUPTED_TEXT}], "isError": False}
+    # A failure's WALL line goes to a file in the AI's tmp, named in one line, so the error is the result's end
+    # (Aurora, 2026-12-08: "project_shell failures append a ~2 KB WALL read/write path dump").
+    failed = timed_out or proc.returncode != 0
+    note = wall_note(scratch, output.wall_line()) if failed and show else None
+    body = output.text(wall=show and note is None)
+    if note:
+        body += ("\n" if body and not body.endswith("\n") else "") + note
     if timed_out:
         said = (f"Timed out after {seconds} s (the limit), killed: the command was stopped, its process group with it, "
                 f"when its timeoutSeconds ran out. Run it again with a higher timeoutSeconds if it needs longer (any "
                 f"length; there is no upper limit). Its output so far:\n")
-        return {"content": [{"type": "text", "text": said + output.text(wall=show)}], "isError": True}
-    return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{output.text(wall=show)}"}],
+        return {"content": [{"type": "text", "text": said + body}], "isError": True}
+    first = output.last_lines() if failed else ""
+    return {"content": [{"type": "text", "text": f"Exit {proc.returncode}\n{first}{body}"}],
             "isError": proc.returncode != 0}
+
+
+WALL_FILE = "project_shell-wall-"
+
+
+def wall_note(scratch, line):
+    """The one line a failed call carries in place of the wall's WALL line, which goes whole to a new file in the AI's
+    own tmp (`scratch`, its TMPDIR, which its shell reads); None when there is no line, or the file could not be made
+    (the line then stays in the result, as before). A new file each time (mkstemp: O_EXCL, never through a link the AI
+    left in its tmp)."""
+    if not line:
+        return None
+    try:
+        fd, name = tempfile.mkstemp(dir=scratch, prefix=WALL_FILE, suffix=".txt")
+    except OSError:
+        return None
+    try:
+        with open(fd, "wb") as f:
+            f.write(line if line.endswith(b"\n") else line + b"\n")
+    except OSError:
+        return None
+    return f"[project_shell: the wall's grants (its WALL line, {len(line.rstrip())} bytes) are in {name}: cat it]\n"
 
 
 class WallBanner:
@@ -658,6 +711,24 @@ class ShellOutput:
         if self._walled:
             self._end_wall()
         return bytes(self._wall or b"")
+
+    LAST_LINES = 8
+    LAST_BYTES = 1024
+
+    def last_lines(self):
+        """A failed command's last lines, first in its result (Aurora, 2026-12-08: "the useful failure line first"), or
+        "" when they are the whole output, which then follows anyway: at most LAST_LINES lines and LAST_BYTES bytes."""
+        if self._walled:
+            self._end_wall()
+        end = bytes(self._tail) if self.total > self.HEAD + self.TAIL else bytes(self._head + self._tail)
+        whole = self.total <= self.HEAD + self.TAIL
+        end = end.rstrip(b"\n")
+        lines = end.split(b"\n")
+        last = b"\n".join(lines[-self.LAST_LINES:])[-self.LAST_BYTES:]
+        if whole and len(last) == len(end):
+            return ""
+        return ("[project_shell: the output's last lines]\n" + last.decode(errors="replace") +
+                "\n[project_shell: the output from its start]\n")
 
     def says(self, markers):
         """Whether the output kept (its head and tail) holds any of `markers`."""
