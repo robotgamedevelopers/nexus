@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "policy/application.h"
 #include "policy/host.h"
@@ -50,11 +51,44 @@ bool is(const nexus::Shortcut* s, nexus::WindowCommand command, const std::strin
 const char* kCatalog = R"("catalog":{"order":["opus","sonnet","haiku"],)"
     R"("models":{"opus":["low","medium","high"],"sonnet":["low","high"],"haiku":[]}},"model":"sonnet","effort":"high")";
 
+// The catalog Claude's driver writes from the rows supportedModels() gives with Fable (drivers/claude discovery.test.ts
+// "keeps Fable as `fable`"): Fable's row is named `fable`; its SDK value, "claude-fable-5-2[1m]", is in `values`, which
+// only the driver reads and nothing shows.
+const char* kFableCatalog = R"("catalog":{"order":["opus","fable","sonnet","haiku"],)"
+    R"("models":{"opus":["low","high"],"fable":["low","high"],"sonnet":["low","high"],"haiku":["low","high"]},)"
+    R"("resolved":{"opus":"claude-opus-5-5","fable":"claude-fable-5-2","sonnet":"claude-sonnet-5-5",)"
+    R"("haiku":"claude-haiku-5-5"},"values":{"fable":"claude-fable-5-2[1m]"}},"model":"opus","effort":"high")";
+
+// Two Fables of one version that differ by context alone (discovery.test.ts "labels rows of one version by context"):
+// each is labelled with its context.
+const char* kTwoFablesCatalog = R"("catalog":{"order":["opus","claude-fable-5-2","fable"],)"
+    R"("models":{"opus":["low","high"],"claude-fable-5-2":["low","high"],"fable":["low","high"]},)"
+    R"("resolved":{"opus":"claude-opus-5-5","claude-fable-5-2":"claude-fable-5-2","fable":"claude-fable-5-2"},)"
+    R"("values":{"fable":"claude-fable-5-2[1m]"},)"
+    R"x("labels":{"claude-fable-5-2":"fable (standard)","fable":"fable (1M)"}},"model":"opus","effort":"high")x";
+
+// The picker's rows' texts, in order (the title first).
+std::vector<std::string> pickerTexts(const nexus::WindowApplication& window) {
+    std::vector<std::string> texts;
+    if (window.surface.items)
+        for (const auto& item : *window.surface.items) texts.push_back(item.text);
+    return texts;
+}
+
+// Whether any of the window's picker rows or keys holds a "[": an SDK value a person must never see.
+bool showsBracket(const nexus::WindowApplication& window) {
+    for (const auto& text : pickerTexts(window)) if (text.find('[') != std::string::npos) return true;
+    if (window.surface.items)
+        for (const auto& item : *window.surface.items) if (item.action.find('[') != std::string::npos) return true;
+    for (const auto& s : window.shortcuts) if (s.type.find('[') != std::string::npos) return true;
+    return false;
+}
+
 void describe(nexus::policy::Host& host, nexus::WindowApplication& window, const std::string& extra,
-              const char* tab = "ai", bool pickerOpen = false) {
+              const char* tab = "ai", bool pickerOpen = false, const char* catalog = kCatalog) {
     const std::string ui = R"({"tabs":[{"kind":"ai","label":"rowan","group":"","type":""}],)"
         R"("dismissed":false,"goal_active":false,"help_visible":false,"output_focused":false,"logout":false,)" +
-        std::string(kCatalog) + "," + extra + "}";
+        std::string(catalog) + "," + extra + "}";
     window.update(host, tab, "", true, false, 0, 1, "", {}, pickerOpen, {}, ui);
 }
 
@@ -96,6 +130,44 @@ int main() {
         nexus::WindowApplication window;
         describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model","choice_value":"haiku")");
         CHECK(is(bound(window, "Command+M"), WindowCommand::AccountAction, "point:opus"));
+    }
+    // Fable, named `fable`: the picker lists it as "fable → claude-fable-5-2", steps to it from opus, and Enter on it
+    // chooses `fable`; no row, action or key holds the SDK value's "[1m]".
+    {
+        nexus::WindowApplication window;
+        describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model")", "ai", false, kFableCatalog);
+        CHECK(is(bound(window, "Command+M"), WindowCommand::AccountAction, "point:fable"));
+        CHECK(is(bound(window, "ArrowDown"), WindowCommand::AccountAction, "point:fable"));
+        CHECK((pickerTexts(window) == std::vector<std::string>{"Model", "opus \u2192 claude-opus-5-5", "fable \u2192 claude-fable-5-2",
+            "sonnet \u2192 claude-sonnet-5-5", "haiku \u2192 claude-haiku-5-5"}));
+        CHECK(!showsBracket(window));
+    }
+    {
+        nexus::WindowApplication window;
+        describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model","choice_value":"fable")",
+                 "ai", false, kFableCatalog);
+        CHECK(is(bound(window, "Enter"), WindowCommand::AccountAction, "choose:fable"));
+        CHECK(!showsBracket(window));
+    }
+    // Two Fables of one version, by context: each row shows its label, and still chooses its own name.
+    {
+        nexus::WindowApplication window;
+        describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model","choice_value":"fable")",
+                 "ai", false, kTwoFablesCatalog);
+        CHECK((pickerTexts(window) == std::vector<std::string>{"Model", "opus \u2192 claude-opus-5-5",
+            "fable (standard) \u2192 claude-fable-5-2", "fable (1M) \u2192 claude-fable-5-2"}));
+        CHECK(is(bound(window, "Enter"), WindowCommand::AccountAction, "choose:fable"));
+        CHECK(is(bound(window, "ArrowUp"), WindowCommand::AccountAction, "point:claude-fable-5-2"));
+        CHECK(!showsBracket(window));
+    }
+    // The window's names stay strict: a catalog name with a bracket, a space or a shell metacharacter is no choice it
+    // takes, so a description that lists one is refused whole (it keeps none of its keys).
+    for (const char* bad : {"a b", "x[$(id)]", "x;y", "claude-fable-5-2[1m]"}) {
+        const std::string catalog = std::string(R"("catalog":{"order":[")") + bad + R"("],"models":{")" + bad +
+            R"(":[]}},"model":"opus","effort":"")";
+        nexus::WindowApplication window;
+        describe(host, window, R"("ai_selection":false,"draft":"","choice_kind":"model")", "ai", false, catalog.c_str());
+        CHECK(window.shortcuts.empty());
     }
     // The effort picker open on sonnet's high: Command+E wraps to low; Command+M changes to the model picker.
     {

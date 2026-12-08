@@ -1129,10 +1129,14 @@ def handle(event, state, config):
                     selected = ui.get("choice_value") or (model if kind == "model" else current_effort)
                     index = values.index(selected) if selected in values else 0
                     targets = catalog.get("resolved", {}) if kind == "model" else {}
+                    # A model's label, where the harness gives one ("fable (1M)" beside "fable (standard)"), stands for
+                    # its name: "fable (1M) → claude-fable-5-2".
+                    names = catalog.get("labels", {}) if kind == "model" else {}
                     texts = []
                     for value in values:
                         target = targets.get(value)
-                        texts.append(value + (" → " + target if target and target != value else ""))
+                        name = names.get(value) or value
+                        texts.append(name + (" → " + target if target and target != name else ""))
                     items = [{"text": "Model" if kind == "model" else "Effort"}]
                     if not values:
                         items.append({"text": "No choices reported yet"})

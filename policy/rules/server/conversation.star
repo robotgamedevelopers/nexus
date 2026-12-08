@@ -24,6 +24,11 @@ def _model_parts(name):
 def _family_model(name, choices, resolved):
     if name in choices:
         return name
+    # The full id a choice resolves to selects that choice: Claude lists Fable as "claude-fable-5-2[1m]", its
+    # 1M-context variant, resolving to "claude-fable-5-2", and `/model claude-fable-5-2` means it.
+    for candidate in choices:
+        if resolved.get(candidate) == name:
+            return candidate
     best = None
     latest = []
     for candidate in choices:
@@ -296,6 +301,7 @@ def _command(state, config):
         identity = state.get("identity", {})
         model = model or identity.get("model") or "unreported"
         target = catalog.get("resolved", {}).get(model)
+        shown_model = catalog.get("labels", {}).get(model) or model
         email = state.get("account_email") or "email unavailable"
         repository = identity.get("repository") or "unreported"
         repo = _code(repository) if identity.get("repository") else _text(repository)
@@ -309,7 +315,7 @@ def _command(state, config):
             # a grid (src/view.cpp sessionInfo, chat_markdown.h chatSessionInfo).
             "- **Harness:** " + _text(state.get("harness") or "unknown"),
             "- **Account:** " + _text(email) + " (" + _text(state.get("login_state") or "unknown") + ")",
-            "- **Model:** " + _code(model) + (" → " + _code(target) if target and target != model else ""),
+            "- **Model:** " + _code(shown_model) + (" → " + _code(target) if target and target != shown_model else ""),
             "- **Effort:** " + _text(state.get("effort") or identity.get("effort") or catalog.get("default_efforts", {}).get(model) or "harness default"),
             "- **Repository:** " + repo,
         ]
@@ -329,10 +335,14 @@ def _command(state, config):
     if len(words) == 1:
         if cmd == "/model":
             targets = catalog.get("resolved", {})
+            # A row's label (the Claude driver's, only where rows of one version differ by context alone: "fable
+            # (1M)") stands for its name.
+            names = catalog.get("labels", {})
             labels = []
             for value in choices:
                 target = targets.get(value)
-                label = _code(value) + (" → " + _code(target) if target and target != value else "")
+                name = names.get(value) or value
+                label = _code(name) + (" → " + _code(target) if target and target != name else "")
                 labels.append("- " + label + (" **(current)**" if value == current else ""))
             return [{"op": "notice", "text": "**Models**\n\n" + "\n".join(labels)}]
         return [{"op": "notice", "text": "**Effort levels**\n\n" + "\n".join(["- " + _code(v) + (" **(current)**" if v == current else "") for v in choices])}]

@@ -1187,7 +1187,7 @@ drivers, sessions and services keep running. It works while signed out.
 ### Conversation commands and the activity indicator
 
 The server handles `/info` and `/model [model [effort]]` in the conversation Starlark module.
-A full model ID selects that exact model. A family name such as `astra` selects the highest numbered version in the active harness catalog. For example, `/model astra high` applies high effort to the latest available Astra. Catalog order breaks version ties.
+A full model ID selects that exact model, and so does the full ID a catalog entry resolves to (`claude-fable-5-2` selects the entry `fable` when no entry is named `claude-fable-5-2` itself). A family name such as `astra` selects the highest numbered version in the active harness catalog. For example, `/model astra high` applies high effort to the latest available Astra. Catalog order breaks version ties.
 A combined selection returns one `set_model` operation with `text` and an optional `effort`.
 Both settings share a durable commit. Submitting bare `/model` or `/effort` in the window
 opens the centered selector, as do Command-M and Command-E on an AI's open prompt (client `config.json`'s
@@ -1196,6 +1196,15 @@ typed: it stays in the prompt, and comes back after a choice is applied. With a 
 next choice, wrapping, and the other key changes to the other selector. Arrow keys move the highlight, Enter applies
 it and Escape restores the prompt. The catalog's `order` array preserves harness discovery order across JSON and Starlark.
 The first listed model is the startup choice when the session has no explicit model. Model identifiers remain the harness's own identifiers.
+A model identifier is letters, digits and `._:/-`, starting with a letter or digit, at most 128 characters; the
+window refuses any other. A harness value that is no such name never reaches a person: Claude Code lists Fable as
+`claude-fable-5-2[1m]`, its 1M-context variant, and the Claude driver names that row `fable`, the family of the id it
+resolves to (else its display name in lower case, else the family and context, `fable-1m`, whichever is free), keeps the
+value in the catalog's `values` map, and gives Claude that value for `--model` and on a switch
+(`drivers/claude/src/catalog.ts` `catalogKey`, `sdkModel`). A family's plain key is its largest context's, so `/model
+fable` runs Fable with 1M context. Only where two rows or more resolve to the same id and differ by context alone does
+the catalog's `labels` map name each with its context, `fable (1M)` and `fable (standard)`; the picker, `/model` and
+`/info` show a label in place of its name, and the name is still what `/model` takes.
 When the harness supplies a concrete target for a rolling alias, the model list and session info show it.
 The prompt's Tab binding completes effort against the model typed in the draft.
 The `/info` notice includes the selected AI, optional configured pronouns, account email and sign-in state, model,
