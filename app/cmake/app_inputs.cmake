@@ -58,6 +58,11 @@ elseif(app_platform STREQUAL "windows")
         find_program(app_inputs_tool NAMES dumpbin HINTS "${linker_dir}" "${compiler_dir}")
         set(app_inputs_format coff-dumpbin)
     endif()
+    # A reconfigure (a kept build directory) finds app_inputs_tool cached and skips the search above: the
+    # format follows the tool found, or dumpbin is run with llvm-readobj's flags and reports nothing.
+    if(app_inputs_tool MATCHES "dumpbin(\\.exe)?$")
+        set(app_inputs_format coff-dumpbin)
+    endif()
     if(NOT app_inputs_tool)
         message(FATAL_ERROR "build_unit_app_inputs: neither llvm-readobj nor dumpbin found")
     endif()

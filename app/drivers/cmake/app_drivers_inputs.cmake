@@ -67,6 +67,11 @@ function(app_drivers_add_inputs_check program)
             find_program(app_drivers_inputs_tool NAMES dumpbin HINTS "${linker_dir}" "${compiler_dir}")
             set(fmt coff-dumpbin)
         endif()
+        # A reconfigure (a kept build directory) finds app_drivers_inputs_tool cached and skips the search above: the
+        # format follows the tool found, or dumpbin is run with llvm-readobj's flags and reports nothing.
+        if(app_drivers_inputs_tool MATCHES "dumpbin(\\.exe)?$")
+            set(fmt coff-dumpbin)
+        endif()
         if(NOT app_drivers_inputs_tool)
             message(FATAL_ERROR "build_unit_app_drivers_inputs: neither llvm-readobj nor dumpbin beside ${CMAKE_CXX_COMPILER} or ${CMAKE_LINKER}")
         endif()
