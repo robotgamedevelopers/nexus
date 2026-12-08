@@ -1830,11 +1830,14 @@ void test('nexus_bus_status who takes a friend\'s name, and status sets what fri
     assert.ok(!(await status.handler({...none, action: 'who', name: 'ada'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', text: 'Fixing the CI'}, {})).isError);
     assert.ok(!(await status.handler({...none, action: 'status', taking: 'busy'}, {})).isError);
-    assert.deepEqual(asked, ['who ada', 'status text Fixing the CI', 'status busy']);
+    // Both in one call (rough edge 14), each checked as it is alone.
+    assert.ok(!(await status.handler({...none, action: 'status', text: 'Reviewing PRs', taking: 'open'}, {})).isError);
+    assert.deepEqual(asked, ['who ada', 'status text Fixing the CI', 'status busy', 'status open text Reviewing PRs']);
     for (const bad of [{...none, action: 'pending', name: 'ada'}, {...none, action: 'status'},
-        {...none, action: 'status', text: 'x', taking: 'open'}, {...none, action: 'who', text: 'x'}] as const)
+        {...none, action: 'status', text: ' ', taking: 'open'}, {...none, action: 'who', text: 'x'},
+        {...none, action: 'who', taking: 'open'}] as const)
         assert.ok((await status.handler(bad, {})).isError, JSON.stringify(bad));
-    assert.equal(asked.length, 3);
+    assert.equal(asked.length, 4);
     assert.ok(status.description.includes('pips'));
 });
 

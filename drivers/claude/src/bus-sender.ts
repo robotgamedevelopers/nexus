@@ -46,9 +46,9 @@ function statusLine(a: StatusArgs): {line: string; problem: string} {
     if (a.to !== undefined || a.attach !== undefined) return refuse('Only board post takes to and attach.');
     if ((on !== undefined || off !== undefined) && (action !== 'notify' || (on !== undefined && off !== undefined)))
         return refuse('Give the notify action one of on or off, or neither to see your settings.');
-    if ((action === 'status') !== ((text === undefined) !== (taking === undefined)))
-        return refuse('Give the status action one of text (what you work on: any words, punctuation included; friends ' +
-            'read its first 200 bytes as one line) or taking (open, busy or clear), and nothing else.');
+    if ((action === 'status') !== (text !== undefined || taking !== undefined))
+        return refuse('Give the status action text (what you work on: any words, punctuation included; friends ' +
+            'read its first 200 bytes as one line), taking (open, busy or clear), or both, and nothing else.');
     // Any words, as tools.json allows (its maxLength); the server keeps the first 200 bytes as one line and its answer
     // says when it cut (Hub::busStatus; Johnny, 2026-12-05).
     if (text !== undefined && (text.trim() === '' || text.length > statusTextLimit))
@@ -59,7 +59,9 @@ function statusLine(a: StatusArgs): {line: string; problem: string} {
     if (name !== undefined && ((action !== 'who' && action !== 'start') || !whoName.test(name)))
         return refuse('Give a name with the who or start action, and only with it.');
     return {problem: '', line: id !== undefined ? `delivery ${id}` : name !== undefined ? `${action} ${name}`
-        : text !== undefined ? `status text ${text}` : taking !== undefined ? `status ${taking}`
+        // Both in one call (rough edge 14): the server takes `status <taking> text <words>`.
+        : text !== undefined ? `status ${taking !== undefined ? `${taking} ` : ''}text ${text}`
+        : taking !== undefined ? `status ${taking}`
         : on !== undefined ? `notify on ${on}` : off !== undefined ? `notify off ${off}` : action};
 }
 export function nativeBusStatus(query: BusStatus) {

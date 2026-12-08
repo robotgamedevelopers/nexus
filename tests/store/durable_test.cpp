@@ -989,6 +989,16 @@ void test_friend_status() {
     CHECK(has(hub.busStatus(bo, "who ada"), "\nada\tsays\tFixing the CI, then the docs; (soon!)\t"));
     CHECK(has(hub.busStatus(ada, "status clear"), "nothing said"));
     CHECK(hub.busStatus(ada, "status maybe").empty());
+    // Text and taking in one call (rough edge 14): both set, each as it is alone (the text one line, cut to 200
+    // bytes); clear with a text clears the taking and keeps the new text. Plant: drop the combined form, and the
+    // answer is empty (the server's "not a status").
+    CHECK(has(hub.busStatus(ada, "status open text Reviewing\tPRs"), "Reviewing PRs; open for new work."));
+    CHECK(has(hub.busStatus(bo, "who ada"), "\nada\tsays\tReviewing PRs\topen for new work\n"));
+    CHECK(has(hub.busStatus(ada, "status busy text " + std::string(300, 'y')), "cut to its first 200"));
+    CHECK(has(hub.busStatus(bo, "who ada"), "\tbusy for new work\n"));
+    CHECK(has(hub.busStatus(ada, "status clear text Idle now"), "Your status, as friends read it with who: Idle now."));
+    CHECK(hub.busStatus(ada, "status maybe text Idle").empty());
+    CHECK(has(hub.busStatus(ada, "status clear"), "nothing said"));
     // The messages bo sent ada, with their stages; one ada answered is answered, which proves it was delivered.
     const std::string sent = hub.sendBus(bo, std::string(32, 'a'), "ada", "Review", "Please check.", {}, why);
     CHECK(!sent.empty());
