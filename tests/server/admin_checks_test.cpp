@@ -122,13 +122,13 @@ struct Seen {
     bool drivers = false;                // Drivers::admin, the server's one call of it
     bool noSandbox = false;              // its driver started with --no-sandbox
     bool limited = false;                // its driver started with --limit cwd
-    std::string seat;                    // who <name>'s seat line, through the driver's bus question
+    std::string seat;                    // who <name>'s seat line, as another AI asks it
     std::optional<bool> mail, bsky;      // the admin flag the mail and Bluesky calls were given
     std::string start;                   // nexus_bus_status start's answer
     std::optional<bool> health;          // check-ais's subject (ais.json's AIs only: the primary is not one)
 };
 
-const std::string kNonceWho(32, 'a'), kNonceMail(32, 'b'), kNonceBsky(32, 'c'), kNonceStart(32, 'd');
+const std::string kNonceMail(32, 'b'), kNonceBsky(32, 'c'), kNonceStart(32, 'd');
 
 constexpr std::string_view kTable = "driver claude /fake/driver\n"
                                     "ai ada claude /work/ada\n"
@@ -208,11 +208,14 @@ Seen ask(const std::string& table, const accounts::Registry& reg, const std::str
     seen.drivers = drivers.admin(info);
 
     sync::Action send;
-    send.num = 2;
+    send.num = name == kPrimaryChat ? 1 : 2;   // the window's next action: the primary conversation took none
     send.kind = sync::ActionKind::Send;
     send.session = id;
     send.text = "first prompt";
-    CHECK(hub.apply(send, &why, "window"));
+    if (!hub.apply(send, &why, "window")) {
+        std::fprintf(stderr, "%s: the prompt was refused: %s\n", name.c_str(), why.c_str());
+        ++failures;
+    }
     CHECK(drivers.serve(kNow, &changed));
     CHECK(drivers.pid(id) > 0);
     seen.noSandbox = std::find(host.argv.begin(), host.argv.end(), "--no-sandbox") != host.argv.end();
@@ -223,12 +226,22 @@ Seen ask(const std::string& table, const accounts::Registry& reg, const std::str
     const std::uint64_t turn = drivers.supervisor(id)->state().openTurn;
     CHECK(turn != 0);
 
-    host.out += driver::encode(driver::BusQuery{turn, kNonceWho, "who " + name}).line;
     host.out += driver::encode(driver::MailCall{turn, kNonceMail, "list"}).line;
     host.out += driver::encode(driver::BskyCall{turn, kNonceBsky, "timeline"}).line;
     host.out += driver::encode(driver::BusQuery{turn, kNonceStart, "start " + std::string(name == "bo" ? "ada" : "bo")}).line;
     for (int round = 0; round < 8 && !host.out.empty(); ++round) CHECK(drivers.serve(kNow, &changed));
-    const std::string who = host.answer(kNonceWho).value_or("(no answer)");
+    // Who, as another AI asks it (the primary conversation is on no bus of its own: Hub::busStatus answers an AI of
+    // ais.json only), of a session of its own.
+    sync::Action other;
+    other.num = send.num + 1;
+    other.kind = sync::ActionKind::Ensure;
+    other.aiName = name == "bo" ? "ada" : "bo";
+    CHECK(hub.apply(other, &why, "window"));
+    sync::SessionId asker = 0;
+    for (const sync::SessionId each : store.ids())
+        if (each != id) asker = each;
+    CHECK(asker != 0);
+    const std::string who = hub.busStatus(asker, "who " + name);
     const std::string seatHead = name + "\tseat\t";
     if (const auto at = who.find(seatHead); at != std::string::npos)
         seen.seat = who.substr(at + seatHead.size(), who.find('\n', at) - at - seatHead.size());

@@ -827,6 +827,12 @@ sandboxed, and each lockdown step (docs/secrets.md, "Lockdown") applies to every
   in ais.json, so the choice never writes it; removing the line makes the installing AI sandboxed and limited to its
   workspace from the conversation's next driver start (a restart of the server starts it again). `check-ais` says which on its `primary conversation`
   line.
+- **One answer, everywhere.** Whether a session is admin is decided in one place (`isAdmin` in
+  `src/server/driver_table.h`): ais.json's `"admin": true` for an AI of the files, or the drivers file's `primary-admin`
+  line for the primary conversation, never on an API-billed account, an account the files do not hold, or a drivers file
+  with an error. Every check asks it, never ais.json alone: the driver's `--no-sandbox` and its limit, the seat
+  `nexus_bus_status who` shows (`who` lists the primary conversation as `@primary`), the admin the mail and Bluesky
+  tools' credentials are chosen with, `nexus_bus_status start`, and `check-ais` (`admin_unit_*`).
 - **Never limited, never API-billed.** An admin's `limit` defaults to `false`; `"limit": true` beside it, or a link to an
   account with `"billing": "api"`, is refused by `config check` and a reload, naming the fix. An AI or account the files
   do not hold is never admin (deny-leaning).

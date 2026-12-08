@@ -467,6 +467,7 @@ private:
     ResolvedDriver resolveUnpinned(sync::SessionId id) const;
     const accounts::Instance* instanceOf(const sync::SessionInfo& info) const;
     bool limitedOf(const sync::SessionInfo& info) const;
+    bool adminOf(const sync::SessionInfo& info) const;
     bool sessionAdmin(sync::SessionId id) const;   // adminOf the stored session's info; false for none
     std::vector<std::string> keepsOut() const;
     // The old homes the AI may still read (docs/one-home.md): its ais.json "old_homes", less those its home's
