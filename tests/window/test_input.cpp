@@ -3,6 +3,7 @@
 // made-up clock (from 1000 s), never the real one. Text is set in the system's fonts, so these are functional tests.
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <sstream>
@@ -14,6 +15,7 @@
 #include <thread>
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -11162,6 +11164,33 @@ void pasteReturnsBeforeItsLoad() {
     CHECK(h.active().draft == "before ");
 }
 
+// A read that ends after the window has closed and its App is gone (a quit during a paste's load: startRead's thread is
+// detached, nothing joins it) wakes nothing: its wake holds the app's handle (appWake), never the App, and finds it
+// null. The handle lives as long as the read's wake does, and goes with it. Plant: capture the handle by reference in
+// appWake (as main.cpp's wake captured `[&a]`): the handle is gone with its owner while the read still holds the wake.
+void attachmentReadAfterCloseWakesNothing() {
+    Harness h;
+    FrameHost host;
+    HandLoader loader;
+    bareHost(h, host, loader);
+    struct Owner {
+        AppHandle wakeApp = std::make_shared<std::atomic<PrApp*>>(nullptr);
+    };
+    auto owner = std::make_unique<Owner>();     // main.cpp's App, as nexusClientMain holds it
+    const std::weak_ptr<std::atomic<PrApp*>> handle = owner->wakeApp;
+    host.uploadWake = appWake(owner->wakeApp);
+    CHECK(host.stageFile("notes.txt", "late"));
+    CHECK(loader.jobs.size() == 1);
+    // The window closes (closeWindow nulls the app), then the App goes, the read still running.
+    *owner->wakeApp = nullptr;
+    host.uploadWake = nullptr;
+    owner.reset();
+    CHECK(!handle.expired());                   // the read's wake still holds the handle
+    if (handle.expired() || loader.jobs.size() != 1) return;
+    loader.run(host);                           // the read ends: its wake finds the app null, and wakes nothing
+    CHECK(loader.jobs.empty() && handle.expired());
+}
+
 // Typing goes on during a load, before and after the paste: the draft below the strip is the person's alone, and the
 // load's end changes only its attachment, never the text or the caret.
 void typingDuringALoadKeepsTheDraft() {
@@ -14298,6 +14327,7 @@ const InputCase kInputCases[] = {
     {"nothingStagedOnceLocked", [] { nothingStagedOnceLocked(); }},
     {"stagingStaysInsideTheBudget", [] { stagingStaysInsideTheBudget(); }},
     {"pasteReturnsBeforeItsLoad", [] { pasteReturnsBeforeItsLoad(); }},
+    {"attachmentReadAfterCloseWakesNothing", [] { attachmentReadAfterCloseWakesNothing(); }},
     {"attachmentTooLargeSaysThePolicysSentence", [] { attachmentTooLargeSaysThePolicysSentence(); }},
     {"noPlusInThePrompt", [] { noPlusInThePrompt(); }},
     {"typingDuringALoadKeepsTheDraft", [] { typingDuringALoadKeepsTheDraft(); }},

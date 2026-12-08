@@ -235,7 +235,7 @@ struct App {
     // opened with the window.
     std::vector<std::pair<std::size_t, std::string>> reopen;
     std::atomic<bool> browserMissing{false};   // the opener's thread found no browser (url_opener.h unopened)
-    std::atomic<PrApp*> wakeApp{nullptr};   // while the window is open: for the link's thread to wake it
+    AppHandle wakeApp = std::make_shared<std::atomic<PrApp*>>(nullptr);  // while the window is open (appWake)
     // What the window does around the view each frame (frame_host.h): the kept preferences, the link, the terminals
     // and the board; and the hitch detector, always on, measuring each frame against the display's budget.
     FrameHost host;
@@ -832,7 +832,7 @@ bool open(void* context, PrStudioWindow* window) {
     // desktop has no default browser (server/setup.h browser).
     a.urls = std::make_unique<UrlOpener>(systemBrowser(prStudioWindowApp(window), [&a] {
         a.browserMissing = true;
-        if (PrApp* app = a.wakeApp.load()) prAppWake(app);
+        if (PrApp* app = a.wakeApp->load()) prAppWake(app);
     }));
     PraxBoard::Desc board;
     board.kit = prStudioWindowKit(window);
@@ -903,9 +903,9 @@ bool open(void* context, PrStudioWindow* window) {
         a.host.signIn.shown();
     }
     setBudget(a, prStudioWindowApp(window));
-    a.wakeApp = prStudioWindowApp(window);
+    *a.wakeApp = prStudioWindowApp(window);
 #if defined(__APPLE__)
-    a.reload.start([&a] { if (auto* app = a.wakeApp.load()) prAppWake(app); });
+    a.reload.start([&a] { if (auto* app = a.wakeApp->load()) prAppWake(app); });
 #endif
     prAppWake(prStudioWindowApp(window));   // a link that changed before the window opened
     // A window that is not an overlay shows from the start: it asks the owner now.
@@ -949,7 +949,7 @@ void closeWindow(void* context, PrStudioWindow*, PrStatus) {
 #if defined(__APPLE__)
     a.reload.stop();
 #endif
-    a.wakeApp = nullptr;
+    *a.wakeApp = nullptr;
     a.window = nullptr;
     a.view.paste = nullptr;
     a.view.dropFiles = nullptr;
@@ -2105,10 +2105,8 @@ int nexusClientMain(int argc, char** argv) {
             }
         }
 #endif
-        options.wake = [&a] {
-            if (PrApp* app = a.wakeApp.load())
-                prAppWake(app);
-        };
+        // Held by the link's, the sign-in's and the attachment reads' threads, which may outlive `a` (appWake).
+        options.wake = appWake(a.wakeApp);
         a.host.uploadWake = options.wake;
         a.host.signIn.wake = options.wake;
         // Attention (frame_host.h): the person sees this window while it is shown and has the keyboard; on macOS,
