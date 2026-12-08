@@ -338,6 +338,12 @@ void commands() {
         std::string why;
         CHECK(again.load(kT0, &why) && why.empty() && again.edges().size() == 1);
     }
+    // A read that fails part way (here: a directory, which opens but whose read is refused) is false, never a partial
+    // or empty file read as whole.
+    {
+        std::string text = "before";
+        CHECK(!posixDisk().read(dir.string(), &text));
+    }
     CHECK((fs::status(dir / "edges").permissions() & fs::perms::group_all) == fs::perms::none);
     std::string out;
     CHECK(edgesCommand(dir.string(), false, &out) == 0 && contains(out, "2 open, 0 fixed") && contains(out, "it broke"));

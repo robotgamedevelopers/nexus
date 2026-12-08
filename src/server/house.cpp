@@ -220,7 +220,11 @@ bool readWhole(const std::string& path, std::string* text) {
     for (;;) {
         const ssize_t n = ::read(fd, buffer, sizeof buffer);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
+        if (n < 0) {
+            ::close(fd);
+            return false;
+        }
+        if (n == 0) break;
         text->append(buffer, static_cast<std::size_t>(n));
     }
     ::close(fd);
