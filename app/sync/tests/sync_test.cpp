@@ -1,0 +1,1099 @@
+#include "wire.h"
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace sync_ns = nexus::app::sync;
+namespace store_ns = nexus::app::store;
+
+namespace {
+
+std::atomic<int> g_checks{0};
+
+void fail_at(const char* expr, int line) {
+    std::fprintf(stderr, "CHECK FAILED at line %d: %s\n", line, expr);
+    std::abort();
+}
+
+#define CHECK(expr)                                        \
+    do {                                                   \
+        g_checks.fetch_add(1, std::memory_order_relaxed);  \
+        if (!(expr)) fail_at(#expr, __LINE__);             \
+    } while (false)
+
+store_ns::Bytes bytes_of(const std::string& s) { return store_ns::Bytes(s.begin(), s.end()); }
+std::string str_of(const store_ns::Bytes& b) { return std::string(b.begin(), b.end()); }
+
+void pump(sync_ns::ServerSync& srv, sync_ns::WindowSync& win, int rounds = 6) {
+    for (int i = 0; i < rounds; ++i) {
+        CHECK(win.tick().is_ok());
+        CHECK(srv.tick().is_ok());
+        CHECK(win.tick().is_ok());
+    }
+}
+
+void test_initial_snapshot_chunking_and_live_deltas() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s1", store_ns::OpenOptions{}, store).is_ok());
+
+    for (int i = 0; i < 12; ++i) {
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put("cards", "c" + std::to_string(i), bytes_of("payload-" + std::to_string(i)));
+        }).is_ok());
+    }
+    CHECK(store->transact([&](store_ns::Transaction& tx) {
+        return tx.put("config", "mode", bytes_of("max-width"));
+    }).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    channels.set_max_read_chunk(17);  // Arbitrary tiny partial reads across frame boundaries!
+
+    sync_ns::ServerOptions sopt;
+    sopt.max_chunk_bytes = 64;  // Forces multiple SnapshotChunk messages
+    sync_ns::ServerSync srv(*store, channels.server_side(), sopt);
+    CHECK(srv.start().is_ok());
+
+    sync_ns::WindowOptions wopt;
+    wopt.client_id = "win-a";
+    sync_ns::WindowSync win(channels.window_side(), wopt);
+
+    std::uint64_t watch_last_seq = 0;
+    std::vector<std::string> watched_keys;
+    auto wid = win.watch(store_ns::WatchFilter{"cards", ""}, [&](const store_ns::WatchBatch& b) {
+        watch_last_seq = b.tx_seq;
+        // Verify watch callback can safely query WindowSync without deadlocking mu_!
+        CHECK(win.applied_seq() == b.tx_seq);
+        for (const auto& ev : b.events) watched_keys.push_back(ev.key);
+    });
+
+    pump(srv, win, 20);
+    CHECK(win.ready());
+    CHECK(win.applied_seq() == store->seq());
+    CHECK(srv.snapshots_sent() == 1);
+    CHECK(win.snapshots_applied() == 1);
+    CHECK(win.list("cards").size() == 12);
+    CHECK(str_of(win.get("config", "mode")->value) == "max-width");
+    CHECK(watch_last_seq == 13);
+
+    // Live multi-record atomic transaction delta
+    watched_keys.clear();
+    CHECK(store->transact([&](store_ns::Transaction& tx) {
+        CHECK(tx.put("cards", "c100", bytes_of("new-card")).is_ok());
+        CHECK(tx.erase("cards", "c0").is_ok());
+        return tx.put("runs", "r1", bytes_of("running"));
+    }).is_ok());
+
+    pump(srv, win, 10);
+    CHECK(win.applied_seq() == 14);
+    CHECK(srv.snapshots_sent() == 1);
+    CHECK(srv.deltas_sent() == 1);
+    CHECK(win.deltas_applied() == 1);
+    CHECK(!win.get("cards", "c0").has_value());
+    CHECK(str_of(win.get("cards", "c100")->value) == "new-card");
+    CHECK(str_of(win.get("runs", "r1")->value) == "running");
+    CHECK(watched_keys.size() == 2);
+
+    win.unwatch(wid);
+}
+
+void test_outage_catchup_and_compaction_snapshot_fallback() {
+    store_ns::MemFs fs;
+    store_ns::OpenOptions sopt;
+    sopt.max_history_entries = 4;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s2", sopt, store).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync srv(*store, channels.server_side());
+    CHECK(srv.start().is_ok());
+
+    sync_ns::WindowSync win(channels.window_side());
+    pump(srv, win);
+    CHECK(win.ready() && win.applied_seq() == 0);
+
+    // Outage while 2 transactions commit (within history retention)
+    channels.set_outage(true);
+    CHECK(store->transact([&](store_ns::Transaction& tx) { return tx.put("cards", "a", bytes_of("1")); }).is_ok());
+    CHECK(store->transact([&](store_ns::Transaction& tx) { return tx.put("cards", "b", bytes_of("2")); }).is_ok());
+    channels.drop_channel_queues(sync_ns::kChannelState);
+    channels.set_outage(false);
+    win.on_link_reconnected();
+
+    pump(srv, win);
+    CHECK(win.applied_seq() == 2);
+    CHECK(srv.snapshots_sent() == 0);  // Caught up strictly incrementally!
+    CHECK(srv.deltas_sent() == 2);
+
+    // Outage while history trims past applied_seq -> must fall back to atomic snapshot
+    channels.set_outage(true);
+    for (int i = 0; i < 8; ++i) {
+        CHECK(store->transact([&](store_ns::Transaction& tx) {
+            return tx.put("cards", "x" + std::to_string(i), bytes_of(std::to_string(i)));
+        }).is_ok());
+    }
+    CHECK(store->compact().is_ok());
+    CHECK(store->history_floor_seq() > win.applied_seq() + 1);
+    channels.drop_channel_queues(sync_ns::kChannelState);
+    channels.set_outage(false);
+    win.on_link_reconnected();
+
+    pump(srv, win);
+    CHECK(win.applied_seq() == store->seq());
+    CHECK(srv.snapshots_sent() == 1);
+    CHECK(win.get("cards", "x7").has_value());
+
+    // Corrupt / gapped DeltaBatch injection must refuse OutOfOrder without altering replica!
+    store_ns::Writer wg;
+    wg.u64(win.applied_seq() + 5);
+    wg.u64(win.applied_seq() + 6);
+    wg.u32(1);
+    wg.u8(static_cast<std::uint8_t>(store_ns::HistoryOp::Put));
+    wg.str("cards");
+    wg.str("evil");
+    wg.u64(999);
+    wg.u16(1); wg.u16(0); wg.u16(1);
+    wg.bytes(bytes_of("bad"));
+    channels.inject_server_to_window(
+        sync_ns::kChannelState,
+        sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::DeltaBatch, wg.out()));
+    CHECK(win.tick().is_ok());  // Returns ok while absorbing ResyncRequest path; refusal tracked!
+    CHECK(win.out_of_order_refusals() == 1);
+    CHECK(!win.get("cards", "evil").has_value());
+}
+
+void test_handover_zero_resync_and_idempotent_commands() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s3", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    int real_executions = 0;
+    auto handler = [&](const sync_ns::SyncCommand& cmd, store_ns::Store& st) {
+        ++real_executions;
+        sync_ns::CommandResult res;
+        res.cmd_seq = cmd.cmd_seq;
+        res.accepted = st.transact([&](store_ns::Transaction& tx) {
+            return tx.put("cmds", cmd.name + ":" + std::to_string(cmd.cmd_seq), cmd.payload);
+        }).is_ok();
+        res.code = res.accepted ? 0u : 1u;
+        res.payload = bytes_of("ack-" + std::to_string(cmd.cmd_seq));
+        return res;
+    };
+    srv->set_command_handler(handler);
+    CHECK(srv->start().is_ok());
+
+    sync_ns::WindowOptions win_opts;
+    win_opts.client_id = "w-swap";
+    auto win = std::make_unique<sync_ns::WindowSync>(channels.window_side(), win_opts);
+    pump(*srv, *win);
+
+    // Send command 1 & verify execution
+    std::uint64_t seq1 = 0;
+    CHECK(win->send_command("prompt", bytes_of("hello"), &seq1).is_ok());
+    pump(*srv, *win);
+    CHECK(real_executions == 1 && srv->executed_cmds() == 1);
+    auto acks = win->take_command_results();
+    CHECK(acks.size() == 1 && acks[0].cmd_seq == 1 && str_of(acks[0].payload) == "ack-1");
+
+    // Queue command 2 BEFORE outage so it stays pending, then snapshot WindowSync handover!
+    channels.set_outage(true);
+    std::uint64_t seq2 = 0;
+    CHECK(win->send_command("prompt", bytes_of("during-swap"), &seq2).is_ok());
+    CHECK(seq2 == 2 && win->pending_command_count() == 1);
+
+    store_ns::Bytes win_ho, srv_ho;
+    CHECK(win->save_handover(win_ho).is_ok());
+    CHECK(srv->save_handover(srv_ho).is_ok());
+    std::uint64_t pre_swap_snaps = srv->snapshots_sent();
+
+    // Commit another server record while BOTH application sides hot-swap!
+    CHECK(store->transact([&](store_ns::Transaction& tx) {
+        return tx.put("cards", "mid-swap", bytes_of("ok"));
+    }).is_ok());
+
+    srv->stop();
+    srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    srv->set_command_handler(handler);
+    CHECK(srv->restore_handover(srv_ho).is_ok());
+    CHECK(srv->start().is_ok());
+
+    win = std::make_unique<sync_ns::WindowSync>(channels.window_side());
+    CHECK(win->restore_handover(win_ho).is_ok());
+    CHECK(win->pending_command_count() == 1);
+    channels.set_outage(false);
+
+    pump(*srv, *win);
+    CHECK(win->applied_seq() == store->seq());
+    CHECK(srv->snapshots_sent() == pre_swap_snaps);  // Zero full snapshot resync across Engine swap!
+    CHECK(real_executions == 2);
+    CHECK(win->pending_command_count() == 0);
+    auto acks2 = win->take_command_results();
+    CHECK(acks2.size() == 1 && acks2[0].cmd_seq == 2 && str_of(acks2[0].payload) == "ack-2");
+
+    // Duplicate retry of cmd_seq 1 & 2 MUST dedup without re-running handler!
+    for (std::uint64_t dup = 1; dup <= 2; ++dup) {
+        store_ns::Writer wc;
+        wc.str("w-swap");
+        wc.u64(dup);
+        wc.str("prompt");
+        wc.bytes(bytes_of("retry"));
+        channels.inject_window_to_server(
+            sync_ns::kChannelCmd,
+            sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::Command, wc.out()));
+    }
+    pump(*srv, *win);
+    CHECK(real_executions == 2);
+    CHECK(srv->deduped_cmds() == 2);
+}
+
+void test_blobs_and_version_mismatch_refusals() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "s4", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerOptions sopt;
+    sopt.max_chunk_bytes = 50;
+    sync_ns::ServerSync srv(*store, channels.server_side(), sopt);
+    CHECK(srv.start().is_ok());
+
+    std::string big_blob(230, 'B');
+    CHECK(srv.put_blob("logo.png", bytes_of(big_blob)).is_ok());
+
+    sync_ns::WindowSync win(channels.window_side());
+    pump(srv, win);
+    CHECK(win.request_blob("logo.png").is_ok());
+    pump(srv, win);
+    auto got_blob = win.get_blob("logo.png");
+    CHECK(got_blob.has_value() && str_of(*got_blob) == big_blob);
+
+    // Tampered handover CRC fails
+    store_ns::Bytes ho;
+    CHECK(win.save_handover(ho).is_ok());
+    ho[ho.size() / 2] ^= 0x42u;
+    sync_ns::WindowSync win_bad(channels.window_side());
+    CHECK(win_bad.restore_handover(ho).code == sync_ns::Code::Failed);
+
+    // Incompatible major wire version refused cleanly on BOTH handover & live wire
+    sync_ns::WindowOptions old_opt;
+    old_opt.version.wire_major = 1;
+    old_opt.version.min_reader_major = 1;
+    sync_ns::WindowSync win_v1(channels.window_side(), old_opt);
+    CHECK(win_v1.save_handover(ho).is_ok());
+
+    sync_ns::WindowOptions new_opt;
+    new_opt.version.wire_major = 2;
+    new_opt.version.min_reader_major = 2;
+    sync_ns::MemoryChannelPair pair2;
+    sync_ns::WindowSync win_v2(pair2.window_side(), new_opt);
+    CHECK(win_v2.restore_handover(ho).code == sync_ns::Code::VersionMismatch);
+
+    sync_ns::ServerSync srv_v1(*store, pair2.server_side());
+    CHECK(srv_v1.start().is_ok());
+    CHECK(win_v2.tick().is_ok());
+    CHECK(srv_v1.tick().code == sync_ns::Code::VersionMismatch);
+    CHECK(win_v2.tick().code == sync_ns::Code::VersionMismatch);
+}
+
+void test_functional_posix_or_win32_store_sync() {
+    auto dir = std::filesystem::current_path() / "a10_sync_func_store";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    auto fs = store_ns::make_os_fs();
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(*fs, dir.string(), store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    sync_ns::ServerSync srv(*store, channels.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(channels.window_side());
+
+    CHECK(store->transact([&](store_ns::Transaction& tx) {
+        return tx.put("sessions", "s1", bytes_of("active"));
+    }).is_ok());
+    pump(srv, win);
+    CHECK(win.applied_seq() == 1 && str_of(win.get("sessions", "s1")->value) == "active");
+
+    srv.stop();
+    CHECK(store->close().is_ok());
+    std::filesystem::remove_all(dir);
+}
+
+
+void test_session_cursor_pending_waits() {
+    using sync_ns::Activity;
+    using sync_ns::CursorLook;
+    using sync_ns::CursorState;
+    using sync_ns::LinkPhase;
+
+    sync_ns::PendingWaitLedger ledger;
+    ledger.eager_notes_loaded = true;
+    ledger.primary_sessions["stella"] = 1;
+    ledger.open_sessions = {1, 2};
+
+    auto idle_inputs = [](std::uint64_t sid) {
+        sync_ns::SessionActivityInputs in;
+        in.session_id = sid;
+        in.ai = "stella";
+        return in;
+    };
+
+    auto look_of = [&](const sync_ns::SessionActivityInputs& in,
+                       LinkPhase ph = LinkPhase::Connected,
+                       std::uint64_t heard_ms = 0) {
+        return sync_ns::cursor_look(sync_ns::compute_cursor_state(ph, heard_ms, in, ledger, true));
+    };
+
+    // Baseline: stopped and waiting on nothing -> Idle (Grey)
+    {
+        auto s1 = idle_inputs(1);
+        CHECK(sync_ns::compute_activity(s1, ledger) == Activity::Idle);
+        CHECK(!sync_ns::has_pending_wait(s1, ledger));
+        CHECK(look_of(s1) == CursorLook::Grey);
+        CHECK(sync_ns::compute_active_agents(s1, Activity::Idle) == 0);
+    }
+
+    // 1. Live turn, starting/recovering driver, harness busy, child agents > 0
+    {
+        auto s = idle_inputs(1);
+        s.open_turn = true;
+        CHECK(sync_ns::compute_activity(s, ledger) == Activity::Busy);
+        CHECK(look_of(s) == CursorLook::Pulse);
+        s.child_agents = 2;
+        CHECK(sync_ns::compute_active_agents(s, sync_ns::compute_activity(s, ledger)) == 3);
+
+        s = idle_inputs(1);
+        s.driver_starting = true;
+        CHECK(sync_ns::compute_activity(s, ledger) == Activity::Busy);
+        CHECK(look_of(s) == CursorLook::Pulse);
+
+        s = idle_inputs(1);
+        s.recovery_owed = true;
+        CHECK(sync_ns::compute_activity(s, ledger) == Activity::Busy);
+        CHECK(look_of(s) == CursorLook::Pulse);
+
+        s = idle_inputs(1);
+        s.harness_busy = true;
+        CHECK(sync_ns::compute_activity(s, ledger) == Activity::Busy);
+        CHECK(look_of(s) == CursorLook::Pulse);
+
+        s = idle_inputs(1);
+        s.child_agents = 1;
+        CHECK(sync_ns::compute_activity(s, ledger) == Activity::Working);
+        CHECK(look_of(s) == CursorLook::Pulse);
+        CHECK(sync_ns::compute_active_agents(s, Activity::Working) == 1);
+    }
+
+    // 2. Queued prompts, saved continuations, deliverable wakeable bus messages
+    {
+        for (int which = 0; which < 3; ++which) {
+            auto s = idle_inputs(1);
+            if (which == 0) s.queued_prompts = true;
+            else if (which == 1) s.queued_continuations = true;
+            else s.queued_wakeable_bus = true;
+            CHECK(sync_ns::compute_activity(s, ledger) == Activity::Busy);
+            CHECK(look_of(s) == CursorLook::Pulse);
+        }
+    }
+
+    // 3. Scheduled self-wake (every_ms == 0) and active wakeRetry + wakeSession fallback
+    {
+        auto s1 = idle_inputs(1);
+        auto s2 = idle_inputs(2);
+        // Periodic (every_ms > 0) without retry does not keep Grey busy.
+        ledger.wakes.push_back({"wk-periodic", "stella", "stella", 0, 60000, false, false});
+        CHECK(look_of(s1) == CursorLook::Grey);
+
+        // One-shot self-wake targeting primary (session == 0) turns primary Pulse, leaves secondary Grey.
+        ledger.wakes.push_back({"wk-self", "stella", "stella", 0, 0, false, false});
+        CHECK(sync_ns::compute_activity(s1, ledger) == Activity::Working);
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        CHECK(look_of(s2) == CursorLook::Grey);
+        ledger.wakes.back().delivered = true;
+        CHECK(look_of(s1) == CursorLook::Grey);
+
+        // Self-wake targeting open secondary s2 keeps s2 Pulse, s1 Grey; closing s2 falls back to primary s1!
+        ledger.wakes.push_back({"wk-sec", "stella", "stella", 2, 0, false, false});
+        CHECK(look_of(s1) == CursorLook::Grey);
+        CHECK(look_of(s2) == CursorLook::Pulse);
+        ledger.open_sessions.erase(2);
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        ledger.open_sessions.insert(2);
+        ledger.wakes.back().delivered = true;
+
+        // Active wakeRetry (e.g. Stella's queued benchmark retry) keeps primary Pulse until delivered.
+        ledger.wakes.push_back({"wk-retry", "emma", "stella", 99, 5000, true, false});
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        ledger.wakes.back().retry_pending = false;
+        CHECK(look_of(s1) == CursorLook::Grey);
+        ledger.wakes.clear();
+    }
+
+    // 4. Unreleased nexus_own declaration (immediate declare/release & secondary fallback)
+    {
+        auto s1 = idle_inputs(1);
+        auto s2 = idle_inputs(2);
+        ledger.ownerships.push_back({"own-1", "stella", 0, "inky-benchmark", false});
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        CHECK(look_of(s2) == CursorLook::Grey);
+        ledger.ownerships.back().released = true;
+        CHECK(look_of(s1) == CursorLook::Grey);
+
+        ledger.ownerships.push_back({"own-2", "stella", 2, "sub-bench", false});
+        CHECK(look_of(s2) == CursorLook::Pulse);
+        CHECK(look_of(s1) == CursorLook::Grey);
+        ledger.open_sessions.erase(2);
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        ledger.open_sessions.insert(2);
+        ledger.ownerships.clear();
+    }
+
+    // 5. Running / uncollected nexus_ssh job & active /goal
+    {
+        auto s1 = idle_inputs(1);
+        auto s2 = idle_inputs(2);
+        ledger.ssh_jobs.push_back({"ssh-1", 1, false, false});
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        CHECK(look_of(s2) == CursorLook::Grey);
+        ledger.ssh_jobs.back().finished = true;  // finished, not yet collected -> still Pulse!
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        ledger.ssh_jobs.back().collected = true;
+        CHECK(look_of(s1) == CursorLook::Grey);
+        ledger.ssh_jobs.clear();
+
+        s1.goal = "run 60m ABBA benchmark";
+        CHECK(look_of(s1) == CursorLook::Pulse);
+        s1.goal.clear();
+        CHECK(look_of(s1) == CursorLook::Grey);
+    }
+
+    // Exceptions: broken -> Red, credits_out -> None/CreditsCheck, link lost -> Outline
+    {
+        auto s = idle_inputs(1);
+        s.goal = "pending goal";
+        s.crashed = true;
+        CHECK(look_of(s) == CursorLook::Red);
+        s.crashed = false;
+        s.model_limit_pending = true;
+        CHECK(look_of(s) == CursorLook::Red);
+
+        // v1.0.44 (453d6804): passive /goal wait yields to Idle + Out of credits bubble when credits_out = true;
+        // opening an active turn (open_turn) pulses blue immediately (`TryingIsBlue`) and hides the bubble.
+        s.model_limit_pending = false;
+        s.credits_out = true;
+        const CursorState passive_out_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
+        CHECK(passive_out_cs == CursorState::None);
+        CHECK(look_of(s) == CursorLook::None);
+        CHECK(sync_ns::shows_out_of_credits(passive_out_cs, s.credits_out));
+
+        s.open_turn = true;
+        const CursorState trying_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
+        CHECK(trying_cs == CursorState::Busy);
+        CHECK(look_of(s) == CursorLook::Pulse);
+        CHECK(!sync_ns::shows_out_of_credits(trying_cs, s.credits_out));
+        s.open_turn = false;
+
+        s.goal.clear();
+        const CursorState idle_out_cs = sync_ns::compute_cursor_state(LinkPhase::Connected, 0, s, ledger);
+        CHECK(idle_out_cs == CursorState::None);
+        CHECK(look_of(s) == CursorLook::None);
+        CHECK(sync_ns::shows_out_of_credits(idle_out_cs, s.credits_out));
+
+        s.credits_out = false;
+        s.goal = "pending goal";
+        // Quiet < kQuietMs stays Pulse; >= kQuietMs or Disconnected -> Lost (Outline)
+        CHECK(look_of(s, LinkPhase::Connected, sync_ns::kQuietMs - 1) == CursorLook::Pulse);
+        CHECK(sync_ns::compute_cursor_state(LinkPhase::Connected, sync_ns::kQuietMs, s, ledger) == CursorState::Lost);
+        CHECK(look_of(s, LinkPhase::Connected, sync_ns::kQuietMs) == CursorLook::Outline);
+        CHECK(look_of(s, LinkPhase::Failed, 0) == CursorLook::Outline);
+    }
+}
+
+void test_functional_session_cursor_restart_handover_and_sync() {
+    auto dir = std::filesystem::current_path() / "a10_sync_func_cursor";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    auto fs = store_ns::make_os_fs();
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(*fs, dir.string(), store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair channels;
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    CHECK(srv->start().is_ok());
+    auto win = std::make_unique<sync_ns::WindowSync>(channels.window_side());
+
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->eager_notes_loaded());
+    CHECK(engine->register_session("stella", 1, true).is_ok());
+    CHECK(engine->register_session("stella", 2, false).is_ok());
+
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Grey);
+
+    // Immediate declare / release updates replicated cursor cleanly.
+    CHECK(engine->declare_ownership({"own-inky", "stella", 0, "inky benchmark", false}).is_ok());
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Pulse);
+    CHECK(engine->release_ownership("own-inky").is_ok());
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Grey);
+
+    // Stella's repro: self-wake + wakeRetry + nexus_own + ssh job + /goal + queued continuation.
+    sync_ns::SessionActivityInputs s1;
+    s1.session_id = 1;
+    s1.ai = "stella";
+    s1.open_turn = true;
+    s1.queued_continuations = true;
+    s1.goal = "run inky wide benchmark";
+    CHECK(engine->set_session_state(s1).is_ok());
+    CHECK(engine->schedule_wake({"wk-stella", "stella", "stella", 0, 0, true, false}).is_ok());
+    CHECK(engine->declare_ownership({"own-bench", "stella", 0, "inky", false}).is_ok());
+    CHECK(engine->start_ssh_job({"ssh-bench", 1, false, false}).is_ok());
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Pulse);
+
+    // Live Engine swap handover preserves Pulse seamlessly with zero Grey gap.
+    store_ns::Bytes eng_ho, srv_ho, win_ho;
+    CHECK(engine->save_handover(eng_ho).is_ok());
+    CHECK(srv->save_handover(srv_ho).is_ok());
+    CHECK(win->save_handover(win_ho).is_ok());
+    {
+        store_ns::Bytes bad = eng_ho;
+        bad[bad.size() / 2] ^= 0x33u;
+        sync_ns::SessionCursorEngine bad_eng(*store);
+        CHECK(bad_eng.restore_handover(bad).code == sync_ns::Code::Failed);
+    }
+    srv->stop();
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->restore_handover(eng_ho).is_ok());
+    srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    CHECK(srv->restore_handover(srv_ho).is_ok());
+    CHECK(srv->start().is_ok());
+    win = std::make_unique<sync_ns::WindowSync>(channels.window_side());
+    CHECK(win->restore_handover(win_ho).is_ok());
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Pulse);
+
+    // Full server + Store restart (ephemeral open_turn cleared, durable waits eagerly loaded BEFORE any tool call!).
+    srv->stop();
+    engine.reset();
+    srv.reset();
+    CHECK(store->close().is_ok());
+    store.reset();
+
+    CHECK(store_ns::Store::open(*fs, dir.string(), store_ns::OpenOptions{}, store).is_ok());
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(true).is_ok());
+    CHECK(engine->eager_notes_loaded());
+    // Right at startup before any new tool call, primary cursor MUST still be Pulse!
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Pulse);
+    srv = std::make_unique<sync_ns::ServerSync>(*store, channels.server_side());
+    CHECK(srv->start().is_ok());
+    win->on_link_reconnected();
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Pulse);
+
+    // Clearing conditions one by one keeps Pulse until the very last pending item clears!
+    s1.open_turn = false;
+    s1.queued_continuations = false;
+    CHECK(engine->set_session_state(s1).is_ok());
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Pulse);
+
+    CHECK(engine->release_ownership("own-bench").is_ok());
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Pulse);
+
+    CHECK(engine->finish_ssh_job("ssh-bench").is_ok());
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Pulse);
+    CHECK(engine->collect_ssh_job("ssh-bench").is_ok());
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Pulse);
+
+    CHECK(engine->mark_wake_delivered("wk-stella").is_ok());
+    // Still has active /goal -> STILL Pulse!
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Pulse);
+
+    // Now clear /goal -> every condition is false -> Grey!
+    s1.goal.clear();
+    CHECK(engine->set_session_state(s1).is_ok());
+    pump(*srv, *win);
+    CHECK(sync_ns::cursor_look(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0)) == sync_ns::CursorLook::Grey);
+    CHECK(sync_ns::cursor_look(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0)) ==
+          sync_ns::CursorLook::Grey);
+
+    srv->stop();
+    CHECK(store->close().is_ok());
+    std::filesystem::remove_all(dir);
+}
+
+void test_session_meter_replication() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "meter-db", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::SessionCursorEngine engine(*store);
+    CHECK(engine.open().is_ok());
+    CHECK(engine.register_session("emma", 77, true).is_ok());
+
+    sync_ns::SessionMeter meter;
+    meter.session_id = 77;
+    meter.harness = "antigravity";
+    meter.account = "glenn@example.com";
+    meter.model = "gemini-4-carbon";
+    meter.context_used = 42000;
+    meter.context_size = 1000000;
+    meter.input_tokens = 150000;
+    meter.output_tokens = 18500;
+    meter.cached_read_tokens = 92000;
+    meter.cached_write_tokens = 4000;
+    meter.quota_windows.push_back(sync_ns::QuotaWindow{"Cloud Code", 84, 3600});
+    meter.quota_windows.push_back(sync_ns::QuotaWindow{"G1", 62, 1800});
+    CHECK(engine.set_session_meter(meter).is_ok());
+
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    CHECK(srv.start().is_ok());
+    sync_ns::WindowSync win(ch.window_side());
+    CHECK(win.send_hello().is_ok());
+    pump(srv, win);
+
+    auto rep = sync_ns::read_replicated_session_meter(win, 77);
+    CHECK(rep.has_value());
+    CHECK(rep->harness == "antigravity");
+    CHECK(rep->context_used == 42000 && rep->context_size == 1000000);
+    CHECK(rep->input_tokens == 150000 && rep->output_tokens == 18500);
+    CHECK(rep->total_cached_tokens() == 96000);
+    CHECK(rep->quota_windows.size() == 2 && rep->quota_windows[0].label == "Cloud Code");
+    CHECK(rep->quota_windows[1].remaining_percent == 62);
+    srv.stop();
+}
+
+}  // namespace
+
+void test_r243_seal_before_command_and_r245_knight_rider_cap() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "r243", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair ch;
+    sync_ns::ServerSync srv(*store, ch.server_side());
+    CHECK(srv.start().is_ok());
+
+    sync_ns::SessionCursorEngine cur(*store);
+    CHECK(cur.open(false).is_ok());
+    CHECK(cur.register_session("emma", 7, true).is_ok());
+
+    sync_ns::SessionActivityInputs in;
+    in.session_id = 7;
+    in.ai = "emma";
+    in.open_turn = true;
+    in.child_agents = 19;  // 20 total active agents -> exceeds 1/2 row width on narrow row!
+    CHECK(cur.set_session_state(in).is_ok());
+
+    sync_ns::SessionTranscriptSequencer seq(*store);
+    CHECK(seq.append_streaming_ai(7, 100, "Growing streaming chunk ").is_ok());
+    CHECK(seq.seal_growing_text_before_command(7, "/usage: 12k tokens").is_ok());
+    CHECK(seq.append_streaming_ai(7, 100, "Continuation below notice").is_ok());
+
+    sync_ns::WindowSync win(ch.window_side());
+    pump(srv, win);
+
+    std::uint32_t entry_cnt = 0;
+    CHECK(sync_ns::verify_replicated_r243_sealed(win, 7, &entry_cnt));
+    CHECK(entry_cnt == 3u);
+    const auto entries = seq.entries_for(7);
+    CHECK(entries.size() == 3u);
+    CHECK(entries[0].kind == sync_ns::SyncedTranscriptKind::Ai && entries[0].sealed && !entries[0].continues);
+    CHECK(entries[1].kind == sync_ns::SyncedTranscriptKind::CommandNotice && entries[1].sealed);
+    CHECK(entries[0].entry_seq < entries[1].entry_seq);
+    CHECK(entries[2].kind == sync_ns::SyncedTranscriptKind::Ai && !entries[2].sealed && entries[2].continues);
+    CHECK(entries[1].entry_seq < entries[2].entry_seq);
+
+    // R245: 20 active agents on a 200pt row (half_row = 100pt) -> capped at <= 100pt with overflow!
+    sync_ns::CursorState cstate = sync_ns::CursorState::None;
+    const auto cap = sync_ns::replicated_knight_rider_cap(win, 7, sync_ns::LinkPhase::Connected, 0, 200.0f, &cstate);
+    CHECK(sync_ns::cursor_look(cstate) == sync_ns::CursorLook::Pulse);
+    CHECK(cap.requested_agents == 20u);
+    CHECK(cap.clipped);
+    CHECK(cap.rendered_lamps < 20u && cap.rendered_lamps >= 1u);
+    CHECK(cap.rendered_lamps + cap.overflow_agents == 20u);
+    CHECK(cap.bar_width_pt <= 100.0f);
+
+    // Protocol ceiling: child_agents = UINT32_MAX must clamp to kMaxChildAgents (no u32 wrap to 0!).
+    in.child_agents = UINT32_MAX;
+    in.open_turn = true;
+    CHECK(cur.set_session_state(in).is_ok());
+    const auto rec_max = cur.record_for(7);
+    CHECK(rec_max.has_value());
+    CHECK(rec_max->active_agents == sync_ns::kMaxChildAgents + 1u);
+    pump(srv, win);
+    std::uint32_t rep_active = 0;
+    CHECK(sync_ns::replicated_cursor_of(win, 7, sync_ns::LinkPhase::Connected, 0, &rep_active) ==
+          sync_ns::CursorState::Busy);
+    CHECK(rep_active == sync_ns::kMaxChildAgents + 1u);
+    const auto cap_max = sync_ns::replicated_knight_rider_cap(win, 7, sync_ns::LinkPhase::Connected, 0, 200.0f);
+    CHECK(cap_max.requested_agents == sync_ns::kMaxChildAgents + 1u);
+
+    in.open_turn = false;
+    in.child_agents = sync_ns::kMaxChildAgents + 500u;
+    CHECK(cur.set_session_state(in).is_ok());
+    CHECK(cur.record_for(7)->active_agents == sync_ns::kMaxChildAgents);
+
+    srv.stop();
+    CHECK(store->close().is_ok());
+}
+
+void test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear() {
+    store_ns::MemFs fs;
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(fs, "v143", store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::SessionCursorEngine cur(*store);
+    CHECK(cur.open(false).is_ok());
+    CHECK(cur.register_session("emma", 10, true).is_ok());
+    CHECK(cur.register_session("rowan", 20, true).is_ok());
+
+    sync_ns::SessionActivityInputs s10;
+    s10.session_id = 10;
+    s10.ai = "emma";
+    s10.account = "shared-acct";
+    s10.credits_out = true;
+    s10.open_turn = true; // trying while credits_out!
+    CHECK(cur.set_session_state(s10).is_ok());
+    // Frame 1 TryingIsBlue: cursor is Busy (Pulse), shows_out_of_credits is false, friend_raw_credits_out stays true!
+    const auto cs10 = cur.cursor_for(10, sync_ns::LinkPhase::Connected, 0);
+    CHECK(cs10 == sync_ns::CursorState::Busy);
+    CHECK(sync_ns::cursor_look(cs10) == sync_ns::CursorLook::Pulse);
+    CHECK(!sync_ns::shows_out_of_credits(cs10, true));
+    CHECK(cur.friend_raw_credits_out("emma"));
+
+    sync_ns::SessionActivityInputs s20;
+    s20.session_id = 20;
+    s20.ai = "rowan";
+    s20.account = "shared-acct";
+    s20.credits_out = true;
+    CHECK(cur.set_session_state(s20).is_ok());
+    CHECK(cur.cursor_for(20, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+
+    // NeverOutWithCredits: clearing account clears BOTH sibling sessions 10 and 20!
+    CHECK(cur.clear_account_credits_out("shared-acct").is_ok());
+    CHECK(!cur.friend_raw_credits_out("emma"));
+    CHECK(!cur.friend_raw_credits_out("rowan"));
+    CHECK(cur.cursor_for(20, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Idle);
+    CHECK(store->close().is_ok());
+}
+
+
+void test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync() {
+    CHECK(sync_ns::kDefaultMaxSubagents == 1024u);
+    CHECK(sync_ns::kMostMaxSubagents == 1024u);
+    CHECK(sync_ns::kMuseMostCapacity == 64u);
+    CHECK(sync_ns::kMaxChildLabels == 1024u);
+
+    auto dir = std::filesystem::current_path() / "a10_sync_v1044";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    auto fs = store_ns::make_os_fs();
+    std::unique_ptr<store_ns::Store> store;
+    CHECK(store_ns::Store::open(*fs, dir.string(), store_ns::OpenOptions{}, store).is_ok());
+
+    sync_ns::MemoryChannelPair ch;
+    auto srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
+    CHECK(srv->start().is_ok());
+    auto win = std::make_unique<sync_ns::WindowSync>(ch.window_side());
+
+    auto pump = [&]() {
+        for (int i = 0; i < 6; ++i) {
+            CHECK(win->tick().is_ok());
+            CHECK(srv->tick().is_ok());
+            CHECK(win->tick().is_ok());
+        }
+    };
+
+    auto engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(false).is_ok());
+    CHECK(engine->register_session("alpha", 1, true).is_ok());
+
+    // 1. Passive session waits (self-wake, wake_retry, nexus_own, ssh_job, /goal) pulse blue when credits are healthy.
+    sync_ns::SessionActivityInputs s1;
+    s1.session_id = 1;
+    s1.ai = "alpha";
+    s1.account = "acct-1";
+    s1.goal = "run soak";
+    CHECK(engine->set_session_state(s1).is_ok());
+    CHECK(engine->schedule_wake({"wk-1", "alpha", "alpha", 0, 0, true, false}).is_ok());
+    CHECK(engine->declare_ownership({"own-1", "alpha", 0, "bench", false}).is_ok());
+    CHECK(engine->start_ssh_job({"ssh-1", 1, false, false}).is_ok());
+    pump();
+
+    std::uint32_t active_n = 99;
+    CHECK(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0, &active_n) ==
+          sync_ns::CursorState::Working);
+    CHECK(active_n == 1u);
+
+    // 2. Out of credits via CreditsBook: ALL passive waits yield immediately to Idle + None + Out of credits bubble,
+    // with active_agents == 0 and raw friend credits true.
+    constexpr std::uint64_t kReset = 1796090400ull;
+    CHECK(engine->set_account_credits_out("acct-1", kReset).is_ok());
+    CHECK(engine->account_credits_until("acct-1") == kReset);
+    pump();
+    const auto rec_out = sync_ns::read_replicated_session_cursor(*win, 1);
+    CHECK(rec_out.has_value() && rec_out->activity == sync_ns::Activity::Idle && rec_out->active_agents == 0u &&
+          rec_out->credits_out);
+    const auto cs_out = sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0, &active_n);
+    CHECK(cs_out == sync_ns::CursorState::None && active_n == 0u);
+    CHECK(sync_ns::shows_out_of_credits(cs_out, true));
+    CHECK(engine->friend_raw_credits_out("alpha"));
+
+    // 3. Trying a prompt (open_turn = true) pulses blue immediately (`TryingIsBlue`), then returns to Out of credits
+    // on turn finish despite passive waits remaining!
+    s1.open_turn = true;
+    CHECK(engine->set_session_state(s1).is_ok());
+    pump();
+    const auto cs_try = sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0);
+    CHECK(cs_try == sync_ns::CursorState::Busy);
+    CHECK(!sync_ns::shows_out_of_credits(cs_try, true));
+
+    s1.open_turn = false;
+    s1.credits_out = false;  // Even if /clear-like state update clears flag locally, CreditsBook preserves Out of credits!
+    CHECK(engine->set_session_state(s1).is_ok());
+    pump();
+    CHECK(sync_ns::replicated_cursor_of(*win, 1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(sync_ns::shows_out_of_credits(sync_ns::CursorState::None, true));
+
+    // 4. Child agent model/effort replication up to kMaxChildLabels=1024 and overflow past 1024 (`child_count = 1050`).
+    sync_ns::SessionAgentsRecord agents;
+    agents.session_id = 1;
+    agents.harness = "antigravity";
+    agents.parent_model = "gemini-4-neon";
+    agents.parent_effort = "high";
+    agents.total_agents = 1051u;
+    agents.child_count = 1050u;
+    agents.children.reserve(1050u);
+    for (int i = 0; i < 1050; ++i) {
+        agents.children.push_back({"worker-" + std::to_string(i), "gemini-4-hydrogen", "high"});
+    }
+    CHECK(engine->set_session_agents(agents).is_ok());
+    pump();
+    const auto rep_agents = sync_ns::read_replicated_session_agents(*win, 1);
+    CHECK(rep_agents.has_value());
+    CHECK(rep_agents->total_agents == 1051u);
+    CHECK(rep_agents->child_count == 1050u);
+    CHECK(rep_agents->children.size() == sync_ns::kMaxChildLabels);
+    CHECK(rep_agents->children[0].model == "gemini-4-hydrogen" && rep_agents->children[0].effort == "high");
+
+    // 5. Swap handover preserves CreditsBook + SessionAgentsRecord even if snapshot session lacked credits_out!
+    store_ns::Bytes eng_ho, srv_ho, win_ho;
+    CHECK(engine->save_handover(eng_ho).is_ok());
+    CHECK(srv->save_handover(srv_ho).is_ok());
+    CHECK(win->save_handover(win_ho).is_ok());
+    srv->stop();
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->restore_handover(eng_ho).is_ok());
+    CHECK(engine->account_credits_until("acct-1") == kReset);
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(engine->agents_for(1).has_value() && engine->agents_for(1)->child_count == 1050u);
+    srv = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side());
+    CHECK(srv->restore_handover(srv_ho).is_ok() && srv->start().is_ok());
+    win = std::make_unique<sync_ns::WindowSync>(ch.window_side());
+    CHECK(win->restore_handover(win_ho).is_ok());
+    pump();
+
+    // 6. Cold restart after /clear (open(true)) restores CreditsBook and keeps passive waits at Out of credits.
+    srv->stop();
+    engine.reset();
+    srv.reset();
+    CHECK(store->close().is_ok());
+    store.reset();
+
+    CHECK(store_ns::Store::open(*fs, dir.string(), store_ns::OpenOptions{}, store).is_ok());
+    engine = std::make_unique<sync_ns::SessionCursorEngine>(*store);
+    CHECK(engine->open(true).is_ok());
+    CHECK(engine->account_credits_until("acct-1") == kReset);
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::None);
+    CHECK(engine->agents_for(1).has_value() && engine->agents_for(1)->child_count == 0u);
+
+    // 7. Clearing CreditsBook via clear_account_credits_out resumes Working (Pulse) for remaining passive waits!
+    CHECK(engine->clear_account_credits_out("acct-1").is_ok());
+    CHECK(!engine->account_credits_until("acct-1").has_value());
+    CHECK(engine->cursor_for(1, sync_ns::LinkPhase::Connected, 0) == sync_ns::CursorState::Working);
+
+    CHECK(store->close().is_ok());
+    std::filesystem::remove_all(dir);
+}
+
+void test_evicted_command_ack_spillover_and_refusal() {
+    auto bytes_of = [](std::string_view s) {
+        return store_ns::Bytes(reinterpret_cast<const std::uint8_t*>(s.data()),
+                               reinterpret_cast<const std::uint8_t*>(s.data()) + s.size());
+    };
+    auto raw_cmd_frame = [&](const std::string& client_id, std::uint64_t seq, const std::string& name,
+                             std::string_view payload) {
+        store_ns::Writer w;
+        w.str(client_id);
+        w.u64(seq);
+        w.str(name);
+        w.bytes(store_ns::ByteSpan(reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size()));
+        return sync_ns::wire::encode_frame(sync_ns::SyncVersion{}, sync_ns::wire::MsgType::Command, w.out());
+    };
+    auto read_ack = [&](sync_ns::ChannelTransport& win_side) -> sync_ns::CommandResult {
+        std::vector<std::uint8_t> buf;
+        std::uint8_t tmp[4096];
+        std::size_t got = 0;
+        CHECK(win_side.receive(sync_ns::kChannelCmd, tmp, sizeof(tmp), got).is_ok());
+        CHECK(got > 0);
+        buf.assign(tmp, tmp + got);
+        sync_ns::wire::FrameHeader hdr;
+        store_ns::Bytes body;
+        bool ok_f = false;
+        CHECK(sync_ns::wire::pop_frame(buf, hdr, body, ok_f).is_ok());
+        CHECK(ok_f && hdr.type == sync_ns::wire::MsgType::CommandAck);
+        store_ns::Reader r(body);
+        (void)r.str();
+        sync_ns::CommandResult out;
+        out.cmd_seq = r.u64();
+        out.accepted = r.u8() != 0;
+        out.code = r.u32();
+        out.payload = r.bytes();
+        CHECK(r.ok() && r.done());
+        return out;
+    };
+
+    // Case A: max_cmd_history_per_client = 1 with spillover enabled + handover -> replays exact "P1"!
+    {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> store;
+        CHECK(store_ns::Store::open(fs, "spot4a", store_ns::OpenOptions{}, store).is_ok());
+
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::ServerOptions sopts;
+        sopts.max_cmd_history_per_client = 1;
+        sopts.max_spillover_acks_per_client = 8;
+        auto srv1 = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side(), sopts);
+        srv1->set_command_handler([&](const sync_ns::SyncCommand& c, store_ns::Store&) {
+            sync_ns::CommandResult r;
+            r.cmd_seq = c.cmd_seq;
+            r.accepted = true;
+            r.code = 0;
+            r.payload = (c.cmd_seq == 1) ? bytes_of("P1") : bytes_of("P2");
+            return r;
+        });
+        CHECK(srv1->start().is_ok());
+
+        auto c1 = raw_cmd_frame("win-spot4", 1, "op", "in1");
+        auto c2 = raw_cmd_frame("win-spot4", 2, "op", "in2");
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c1);
+        CHECK(srv1->tick().is_ok());
+        auto ack1 = read_ack(ch.window_side());
+        CHECK(ack1.accepted && ack1.payload == bytes_of("P1"));
+
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c2);
+        CHECK(srv1->tick().is_ok());
+        auto ack2 = read_ack(ch.window_side());
+        CHECK(ack2.accepted && ack2.payload == bytes_of("P2"));
+
+        store_ns::Bytes ho;
+        CHECK(srv1->save_handover(ho).is_ok());
+        srv1->stop();
+        srv1.reset();
+
+        auto srv2 = std::make_unique<sync_ns::ServerSync>(*store, ch.server_side(), sopts);
+        CHECK(srv2->restore_handover(ho).is_ok());
+        CHECK(srv2->start().is_ok());
+
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c1);
+        CHECK(srv2->tick().is_ok());
+        auto retry1 = read_ack(ch.window_side());
+        CHECK(retry1.cmd_seq == 1u);
+        CHECK(retry1.accepted);
+        CHECK(retry1.payload == bytes_of("P1"));
+        srv2->stop();
+        CHECK(store->close().is_ok());
+    }
+
+    // Case B: max_cmd_history_per_client = 1, max_spillover_acks_per_client = 0 -> explicit AckEvicted refusal!
+    {
+        store_ns::MemFs fs;
+        std::unique_ptr<store_ns::Store> store;
+        CHECK(store_ns::Store::open(fs, "spot4b", store_ns::OpenOptions{}, store).is_ok());
+
+        sync_ns::MemoryChannelPair ch;
+        sync_ns::ServerOptions sopts;
+        sopts.max_cmd_history_per_client = 1;
+        sopts.max_spillover_acks_per_client = 0;
+        sync_ns::ServerSync srv(*store, ch.server_side(), sopts);
+        srv.set_command_handler([&](const sync_ns::SyncCommand& c, store_ns::Store&) {
+            sync_ns::CommandResult r;
+            r.cmd_seq = c.cmd_seq;
+            r.accepted = true;
+            r.code = 0;
+            r.payload = (c.cmd_seq == 1) ? bytes_of("P1") : bytes_of("P2");
+            return r;
+        });
+        CHECK(srv.start().is_ok());
+
+        auto c1 = raw_cmd_frame("win-spot4b", 1, "op", "in1");
+        auto c2 = raw_cmd_frame("win-spot4b", 2, "op", "in2");
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c1);
+        CHECK(srv.tick().is_ok());
+        (void)read_ack(ch.window_side());
+
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c2);
+        CHECK(srv.tick().is_ok());
+        (void)read_ack(ch.window_side());
+
+        ch.inject_window_to_server(sync_ns::kChannelCmd, c1);
+        CHECK(srv.tick().is_ok());
+        auto retry1 = read_ack(ch.window_side());
+        CHECK(retry1.cmd_seq == 1u);
+        CHECK(!retry1.accepted);
+        CHECK(retry1.code == static_cast<std::uint32_t>(sync_ns::Code::AckEvicted));
+        CHECK(!retry1.payload.empty());
+        srv.stop();
+        CHECK(store->close().is_ok());
+    }
+}
+
+int main(int argc, char** argv) {
+    bool do_unit = true, do_func = true;
+    if (argc > 1) {
+        std::string a = argv[1];
+        if (a == "--unit") do_func = false;
+        else if (a == "--functional") do_unit = false;
+    }
+    if (do_unit) {
+        test_initial_snapshot_chunking_and_live_deltas();
+        test_outage_catchup_and_compaction_snapshot_fallback();
+        test_handover_zero_resync_and_idempotent_commands();
+        test_blobs_and_version_mismatch_refusals();
+        test_session_cursor_pending_waits();
+        test_session_meter_replication();
+        test_r243_seal_before_command_and_r245_knight_rider_cap();
+        test_evicted_command_ack_spillover_and_refusal();
+        test_v1_0_43_trying_is_blue_and_sibling_account_credits_clear();
+        test_v1_0_44_passive_waits_out_of_credits_book_and_agents_sync();
+    }
+    if (do_func) {
+        test_functional_posix_or_win32_store_sync();
+        test_functional_session_cursor_restart_handover_and_sync();
+    }
+    if (g_checks.load() == 0) return 1;
+    std::printf("sync: %d checks, 0 failed\n", g_checks.load());
+    return 0;
+}

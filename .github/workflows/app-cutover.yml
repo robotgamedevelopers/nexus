@@ -1,0 +1,81 @@
+# Nexus v2 installable macOS Nexus.app + IOSurface/shm bridge + cutover packaging & hot-swap E2E
+# (app/application + app/cutover + core): per pull request and push on fleet nexus-pr runners (< 2 minutes).
+
+name: app-cutover
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-cutover-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-gcc
+            cc: gcc
+            cxx: g++
+          - target: linux-clang
+            cc: clang
+            cxx: clang++
+    name: app-cutover (${{ matrix.target }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: app-cutover-${{ matrix.target }}
+          rust: "true"
+      - name: Build and run application bridge + cutover packaging & swap E2E
+        shell: bash
+        env:
+          BUILD_CC: ${{ matrix.cc }}
+          BUILD_CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/cutover-tmp"
+          export TMPDIR="$RUNNER_TEMP/cutover-tmp"
+          cmake -S app/cutover -B "$NEXUS_BUILD" -G Ninja             -DCMAKE_BUILD_TYPE=Release             -DCMAKE_C_COMPILER="$BUILD_CC"             -DCMAKE_CXX_COMPILER="$BUILD_CXX"             -DCMAKE_C_COMPILER_LAUNCHER=ccache             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache             -DNEXUS_CUTOVER_TESTS=ON             -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+
+  macos:
+    name: app-cutover (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: app-cutover-macos
+          rust: "true"
+      - name: Build and run Nexus.app + IOSurface bridge + cutover packaging & swap E2E
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/cutover-tmp"
+          export TMPDIR="$RUNNER_TEMP/cutover-tmp"
+          cmake -S app/cutover -B "$NEXUS_BUILD" -G Ninja             -DCMAKE_BUILD_TYPE=Release             -DCMAKE_C_COMPILER_LAUNCHER=ccache             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache             -DNEXUS_CUTOVER_TESTS=ON             -DNEXUS_STARLARK_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure

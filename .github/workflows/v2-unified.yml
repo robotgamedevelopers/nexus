@@ -1,0 +1,120 @@
+# Unified 31-Layer Nexus v2 Stack (Kernel L1-L9 + Engine A1-A13 + Game S1-S9 + Cutover Handover):
+# verifies that a plain top-level `cmake -S . -B "$NEXUS_BUILD"` builds the unified Kernel, Engine,
+# and Game stack within all line-count and dependency budgets (`core <= 12,000` LOC) and passes the
+# whole-stack 3-tier E2E runtime (`v2_full_stack_e2e_test`, `nexus_engine_self_check`, macOS `Nexus.app`
+# client E2E, and `v1_to_v2_handover_rehearsal_test`) in < 2 minutes on Linux and macOS fleet runners.
+
+name: v2-unified
+
+on:
+  push:
+    branches: [main, v2]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v2-unified-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-gcc
+            cc: gcc
+            cxx: g++
+          - target: linux-clang
+            cc: clang
+            cxx: clang++
+    name: v2-unified (${{ matrix.target }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-unified-${{ matrix.target }}
+          rust: "true"
+      - name: Configure, build, verify budgets, and run 31-layer E2E stack
+        shell: bash
+        env:
+          BUILD_CC: ${{ matrix.cc }}
+          BUILD_CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$BUILD_CC" \
+            -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target \
+            nexus_core nexus-engine application nexus_application_bridge application_bridge_test packaging_cutover_test \
+            build_unit_core_size build_unit_app_size build_unit_vault_size build_unit_app_migration_size \
+            build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
+            core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
+            v1_to_v2_handover_rehearsal_test v2_full_stack_e2e_test
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure \
+            -R "^(v2_full_stack_e2e_test|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
+
+  macos:
+    name: v2-unified (macos-arm64)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64, xcode]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: v2-unified-macos-arm64
+          rust: "true"
+      - name: Configure, build Nexus.app + application.dylib + nexus-engine, and run 31-layer E2E stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S . -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS" --target \
+            nexus_core nexus_app nexus-engine application nexus_unified_client_app nexus_application_bridge application_bridge_test packaging_cutover_test \
+            build_unit_core_size build_unit_app_size build_unit_vault_size build_unit_app_migration_size \
+            build_unit_core_inputs build_unit_app_inputs nexus_ui_kit_inputs build_unit_app_window_inputs \
+            core_all_layers_integration_test nexus_a13_starlark_test nexus_ui_kit_test \
+            v1_to_v2_handover_rehearsal_test v2_full_stack_e2e_test
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure \
+            -R "^(v2_full_stack_e2e_test|macos_nexus_app_client_e2e|nexus_engine_self_check|v1_to_v2_handover_rehearsal_test|core_all_layers_integration_test|a13_starlark_unit|ui_kit_test)$"
+
+  v2-unified-everywhere:
+    needs: [linux, macos]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Unified 31-layer Nexus v2 stack green on Linux and macOS
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then
+              echo "::error::a v2-unified target failed ($RESULTS)"
+              exit 1
+            fi
+          done
+          echo "v2-unified-everywhere: all 31 layers green ($RESULTS)"

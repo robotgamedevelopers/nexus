@@ -1,0 +1,13 @@
+Upstream: PQClean (https://github.com/PQClean/PQClean)
+Commit:   0586a824fc0d49df0b6b6e9179d8d15d06d0974f
+Archive:  https://github.com/PQClean/PQClean/archive/0586a824fc0d49df0b6b6e9179d8d15d06d0974f.tar.gz
+SHA-256:  5269325009c2de0fa4875174ae5ed6bc47f9f1e8c16b1184c9d5d4a3e828e8e
+License:  Public Domain / CC0-1.0 (see LICENSE.txt)
+
+Vendored unmodified subset (ML-DSA-65 clean C99 + FIPS-202 SHAKE/SHA3):
+  LICENSE.txt
+  common/fips202.c
+  common/fips202.h
+  common/randombytes.h
+  crypto_sign/ml-dsa-65/clean/*.[ch]
+  crypto_sign/ml-dsa-65/clean/LICENSE

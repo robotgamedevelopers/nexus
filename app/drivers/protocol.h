@@ -1,0 +1,309 @@
+#pragma once
+
+#include "json.h"
+#include "status.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace nexus::app::drivers::proto {
+
+inline constexpr int kProtocolVersion = 1;
+inline constexpr std::string_view kFeatureSteer = "steer";
+inline constexpr std::string_view kFeatureFollowUp = "follow-up";
+inline constexpr std::string_view kFeatureSettled = "settled";
+inline constexpr std::string_view kFeatureLimit = "limit";
+inline constexpr std::string_view kFeatureCheck = "check";
+inline constexpr std::string_view kReadyKind = "ready";
+
+inline constexpr std::size_t kMaxLineBytes = 1u << 20;
+inline constexpr std::uint64_t kMaxInteger = (std::uint64_t{1} << 53) - 1;
+inline constexpr std::uint64_t kMaxTurn = kMaxInteger;
+inline constexpr std::size_t kMaxChildLabel = 480;
+inline constexpr std::size_t kMaxChildLabels = 1024;
+inline constexpr std::size_t kMaxChildModel = 128;
+
+struct Unknown {
+    std::string kind;
+};
+
+struct Send {
+    std::uint64_t turn = 0;
+    std::string prompt;
+    bool wake = false;
+    bool goal_command = false;
+    bool peer = false;
+};
+
+struct Stop {
+    std::uint64_t turn = 0;
+};
+
+struct Settings {
+    std::string model;
+    std::string effort;
+};
+
+struct ServerInfo {
+    std::vector<std::string> features;
+    std::string source;
+    std::string build;
+    std::string version;
+    std::string cairn_store;
+    std::string cairn_session;
+    std::string cairn_previous;
+};
+
+struct SecretAnswer {
+    std::uint64_t ask = 0;
+    bool stored = false;
+    std::string reason;
+};
+
+struct Steer {
+    std::uint64_t turn = 0;
+    std::uint64_t id = 0;
+    std::string text;
+    bool goal_command = false;
+    bool person = true;
+};
+
+struct FollowUp {
+    std::uint64_t turn = 0;
+    std::uint64_t id = 0;
+    std::string text;
+};
+
+struct BusResult {
+    std::string nonce;
+    std::string receipt;
+    std::string error;
+};
+
+using ServerMessage =
+    std::variant<Send, Stop, Settings, ServerInfo, SecretAnswer, Steer, FollowUp, BusResult, Unknown>;
+
+struct Hello {
+    int protocol = kProtocolVersion;
+    std::string harness;
+    std::vector<std::string> features;
+};
+
+enum class Billing { Subscription, ApiKey, None };
+
+struct Credential {
+    Billing billing = Billing::None;
+    std::string plan;
+};
+
+struct Session {
+    std::string id;
+};
+
+struct Text {
+    std::uint64_t turn = 0;
+    std::string delta;
+};
+
+struct TextEnd {
+    std::uint64_t turn = 0;
+};
+
+struct Tool {
+    std::uint64_t turn = 0;
+    std::string name;
+    std::string summary;
+};
+
+struct Usage {
+    std::optional<std::uint64_t> input;
+    std::optional<std::uint64_t> output;
+    std::optional<std::uint64_t> cache_read;
+    std::optional<std::uint64_t> cache_write;
+    std::optional<std::uint64_t> context_used;
+    std::optional<std::uint64_t> context_window;
+};
+
+struct Quota {
+    unsigned minutes = 0;
+    unsigned used_percent = 0;
+    std::string model;
+    std::optional<std::uint64_t> resets_at;
+    bool has_fallback_credits = false;
+};
+
+struct ChildAgents {
+    std::uint32_t count = 0;
+    std::vector<std::string> labels;
+    bool wake_required = false;
+    std::vector<std::string> models;
+    std::vector<std::string> efforts;
+};
+
+enum class Outcome { Ok, Stopped, Error };
+
+struct Done {
+    std::uint64_t turn = 0;
+    Outcome outcome = Outcome::Ok;
+    std::optional<double> session_cost_usd;
+    std::optional<Usage> usage;
+};
+
+enum class ErrorCode {
+    Protocol,
+    NoCredential,
+    SessionNotFound,
+    Harness,
+    UsageLimit,
+    ModelLimit,
+    RateLimit,
+    Unreachable,
+    Other,
+};
+
+struct Error {
+    std::string cause;
+    std::string fix;
+    std::optional<std::uint64_t> turn;
+    ErrorCode code = ErrorCode::Other;
+    std::optional<std::uint64_t> resets_at;
+    std::string check;
+    std::string path;
+    std::string errno_name;
+    std::optional<std::uint64_t> signal;
+    std::optional<std::uint64_t> status;
+};
+
+struct AskSecret {
+    std::uint64_t ask = 0;
+    std::string account;
+    std::string what;
+    std::string why;
+};
+
+struct Queue {
+    std::uint64_t turn = 0;
+    std::vector<std::uint64_t> steer;
+    std::vector<std::uint64_t> follow_up;
+};
+
+struct Settled {
+    std::uint64_t turn = 0;
+    bool aborted = false;
+};
+
+struct BusQuery {
+    std::uint64_t turn = 0;
+    std::string nonce;
+    std::string action;
+    std::string to;
+    std::string text;
+    std::string id;
+    std::string name;
+    std::vector<std::string> attach;
+};
+
+struct Wake {
+    std::string prompt;
+};
+
+struct Busy {
+    bool busy = false;
+};
+
+struct BusSend {
+    std::uint64_t turn = 0;
+    std::string nonce;
+    std::string to;
+    std::string subject;
+    std::string body;
+    std::string reply_to;
+};
+
+struct MeterUpdate {
+    std::optional<std::uint64_t> context_used;
+    std::optional<std::uint64_t> context_window;
+    std::optional<Usage> usage;
+    std::optional<double> cost_usd;
+    std::vector<Quota> quota;
+};
+
+struct Ready {};
+
+using DriverMessage = std::variant<Hello, Credential, Session, Text, TextEnd, Tool, Usage, Quota, ChildAgents, Done,
+                                   Error, AskSecret, Queue, Settled, BusQuery, Wake, Busy, BusSend, MeterUpdate, Ready,
+                                   Unknown>;
+
+std::string encode_server_message(const ServerMessage& msg);
+std::string encode_driver_message(const DriverMessage& msg);
+Status decode_server_message(std::string_view line, ServerMessage& out);
+Status decode_driver_message(std::string_view line, DriverMessage& out);
+
+// Zero-alloc steady-state bounded JSON-RPC/NDJSON stream line scanner (`kMaxLineBytes`).
+// Complete lines inside a single read chunk yield zero-copy string_view slices without touching `buf_`;
+// split lines reuse `buf_`'s warm pre-reserved storage cleanly with zero heap allocations in steady state.
+class LineReader {
+public:
+    explicit LineReader(std::size_t max_line_bytes = kMaxLineBytes) : max_line_bytes_(max_line_bytes) {
+        if (max_line_bytes_ > 0) {
+            buf_.reserve(max_line_bytes_ < 16384u ? max_line_bytes_ : 16384u);
+        }
+    }
+
+    template <typename Callback>
+    Status scan(std::string_view chunk, Callback&& on_line) {
+        std::size_t pos = 0;
+        while (pos < chunk.size()) {
+            const std::size_t nl = chunk.find('\n', pos);
+            if (nl == std::string_view::npos) {
+                const std::size_t rem = chunk.size() - pos;
+                if (buf_.size() + rem > max_line_bytes_) {
+                    buf_.clear();
+                    return Status::refused("driver protocol line exceeds maximum length");
+                }
+                buf_.append(chunk.data() + pos, rem);
+                break;
+            }
+            const std::size_t seg = nl - pos;
+            if (buf_.empty()) {
+                if (seg > max_line_bytes_) {
+                    return Status::refused("driver protocol line exceeds maximum length");
+                }
+                std::string_view line(chunk.data() + pos, seg);
+                if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+                Status cb = on_line(line);
+                if (!cb.is_ok()) return cb;
+            } else {
+                if (buf_.size() + seg > max_line_bytes_) {
+                    buf_.clear();
+                    return Status::refused("driver protocol line exceeds maximum length");
+                }
+                buf_.append(chunk.data() + pos, seg);
+                if (!buf_.empty() && buf_.back() == '\r') buf_.pop_back();
+                Status cb = on_line(std::string_view(buf_));
+                buf_.clear();
+                if (!cb.is_ok()) return cb;
+            }
+            pos = nl + 1;
+        }
+        return Status::ok();
+    }
+
+    Status feed(std::string_view chunk, std::vector<std::string>& lines_out);
+    void clear() { buf_.clear(); }
+    std::size_t buffered_bytes() const { return buf_.size(); }
+
+private:
+    std::size_t max_line_bytes_;
+    std::string buf_;
+};
+
+std::string sanitize_child_label(std::string_view raw);
+std::string sanitize_child_model(std::string_view raw);
+
+} // namespace nexus::app::drivers::proto

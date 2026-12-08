@@ -1,0 +1,356 @@
+// Engine Layer A10: Sync (docs/design/nexus-2-layers.md, "A10 Sync").
+// Replicates committed A2 Store snapshots and incremental tx batches over Core named byte channels
+// ("sync.state", "sync.cmd", "sync.blob"), deduplicates client commands by (client_id, cmd_seq), and
+// preserves zero-drop replica + pending-command state across live Engine swaps and link outages.
+#pragma once
+
+#include "codec.h"
+#include "status.h"
+#include "store.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace nexus::app::sync {
+
+inline constexpr const char* kChannelState = "sync.state";
+inline constexpr const char* kChannelCmd = "sync.cmd";
+inline constexpr const char* kChannelBlob = "sync.blob";
+
+inline constexpr std::uint16_t kWireMajor = 1;
+inline constexpr std::uint16_t kWireMinor = 0;
+inline constexpr std::uint16_t kMinReaderMajor = 1;
+inline constexpr std::size_t kMaxFrameBytes = 32u * 1024u * 1024u;
+inline constexpr std::size_t kDefaultChunkBytes = 32u * 1024u;
+
+enum class Code {
+    Ok,
+    Refused,
+    NotFound,
+    Failed,
+    Busy,
+    Closed,
+    VersionMismatch,
+    OutOfOrder,
+    GapCompacted,
+    AckEvicted,
+};
+
+struct Status {
+    Code code = Code::Ok;
+    std::string message;
+    bool is_ok() const noexcept { return code == Code::Ok; }
+    static Status ok() { return Status{}; }
+    static Status make(Code c, std::string why) { return Status{c, std::move(why)}; }
+};
+
+const char* code_name(Code code) noexcept;
+
+struct SyncVersion {
+    std::uint16_t wire_major = kWireMajor;
+    std::uint16_t wire_minor = kWireMinor;
+    std::uint16_t min_reader_major = kMinReaderMajor;
+    std::uint32_t core_version = 1;
+    std::uint32_t interface_version = 1;
+    std::uint32_t engine_version = 1;
+
+    static bool compatible(const SyncVersion& local, const SyncVersion& remote) noexcept {
+        return local.wire_major >= remote.min_reader_major && remote.wire_major >= local.min_reader_major;
+    }
+};
+
+// Named byte-stream transport abstraction matching Core Layer 4's named channels.
+class ChannelTransport {
+public:
+    virtual ~ChannelTransport() = default;
+    virtual Status send(const std::string& channel, const void* data, std::size_t size) = 0;
+    virtual Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) = 0;
+};
+
+// In-memory bidirectional named-channel pair supporting outage/drop/partial-read simulation for tests and walks.
+class MemoryChannelPair {
+public:
+    MemoryChannelPair();
+    ChannelTransport& server_side() { return server_ep_; }
+    ChannelTransport& window_side() { return window_ep_; }
+
+    void set_outage(bool down) { std::lock_guard<std::mutex> g(mu_); outage_ = down; }
+    bool in_outage() const { std::lock_guard<std::mutex> g(mu_); return outage_; }
+    void set_max_read_chunk(std::size_t n) { std::lock_guard<std::mutex> g(mu_); max_read_chunk_ = n; }
+    void inject_server_to_window(const std::string& ch, store::ByteSpan bytes);
+    void inject_window_to_server(const std::string& ch, store::ByteSpan bytes);
+    void drop_channel_queues(const std::string& ch);
+
+private:
+    class Endpoint final : public ChannelTransport {
+    public:
+        Endpoint(MemoryChannelPair& pair, bool to_server) : pair_(pair), server_side_(to_server) {}
+        Status send(const std::string& channel, const void* data, std::size_t size) override;
+        Status receive(const std::string& channel, void* data, std::size_t capacity, std::size_t& out_got) override;
+    private:
+        MemoryChannelPair& pair_;
+        bool server_side_;
+    };
+
+    struct ChannelRing {
+        std::vector<std::uint8_t> buf;
+        std::size_t head = 0;
+        std::size_t available() const noexcept { return buf.size() - head; }
+        void reset_keep_cap() noexcept {
+            buf.clear();
+            head = 0;
+        }
+    };
+
+    mutable std::mutex mu_;
+    bool outage_ = false;
+    std::size_t max_read_chunk_ = 0;
+    std::map<std::string, ChannelRing> w2s_;
+    std::map<std::string, ChannelRing> s2w_;
+    Endpoint server_ep_{*this, true};
+    Endpoint window_ep_{*this, false};
+};
+
+struct SyncCommand {
+    std::string client_id;
+    std::uint64_t cmd_seq = 0;
+    std::string name;
+    store::Bytes payload;
+};
+
+struct CommandResult {
+    std::uint64_t cmd_seq = 0;
+    bool accepted = true;
+    std::uint32_t code = 0;
+    store::Bytes payload;
+};
+
+enum class SyncStep {
+    SendHello,
+    ApplySnapshot,
+    ApplyDelta,
+    RefuseOutOfOrder,
+    SendCmd,
+    ExecCmd,
+    DedupCmd,
+    SaveHandover,
+    RestoreHandover,
+    VersionRefused,
+    SyncBlob,
+};
+
+struct SyncEvent {
+    SyncStep step = SyncStep::SendHello;
+    std::uint64_t seq = 0;
+    std::uint64_t cmd_seq = 0;
+    std::size_t count = 0;
+};
+
+class SyncObserver {
+public:
+    virtual ~SyncObserver() = default;
+    virtual void on_step(const SyncEvent& ev) = 0;
+};
+
+struct ServerOptions {
+    SyncVersion version;
+    std::size_t max_chunk_bytes = kDefaultChunkBytes;
+    std::size_t max_cmd_history_per_client = 64;
+    std::size_t max_spillover_acks_per_client = 4096;
+    SyncObserver* observer = nullptr;
+};
+
+class ServerSync {
+public:
+    using CommandHandler = std::function<CommandResult(const SyncCommand&, store::Store&)>;
+
+    ServerSync(store::Store& store, ChannelTransport& transport, ServerOptions opts = {});
+    ~ServerSync();
+    ServerSync(const ServerSync&) = delete;
+    ServerSync& operator=(const ServerSync&) = delete;
+
+    void set_command_handler(CommandHandler handler);
+    [[nodiscard]] Status start();
+    void stop();
+    [[nodiscard]] Status tick();
+
+    [[nodiscard]] Status put_blob(const std::string& blob_id, store::ByteSpan data);
+    [[nodiscard]] Status save_handover(store::Bytes& out) const;
+    [[nodiscard]] Status restore_handover(store::ByteSpan data);
+
+    bool has_client(const std::string& client_id) const;
+    std::uint64_t client_stream_seq(const std::string& client_id) const;
+    std::uint64_t client_last_cmd_seq(const std::string& client_id) const;
+    std::uint64_t executed_cmds() const;
+    std::uint64_t deduped_cmds() const;
+    std::uint64_t snapshots_sent() const;
+    std::uint64_t deltas_sent() const;
+
+private:
+    struct ClientSession {
+        std::string client_id;
+        SyncVersion version;
+        bool initialized = false;
+        std::uint64_t stream_seq = 0;
+        std::uint64_t last_cmd_seq = 0;
+        std::deque<CommandResult> recent_acks;
+        std::deque<CommandResult> spillover_acks;
+    };
+
+    struct FrameBuf {
+        std::vector<std::uint8_t> buf;
+    };
+
+    void observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count);
+    Status pump_channel(const std::string& ch);
+    Status handle_hello(store::ByteSpan body);
+    Status handle_command(store::ByteSpan body);
+    Status handle_resync(store::ByteSpan body);
+    Status handle_blob_request(store::ByteSpan body);
+    Status send_snapshot(ClientSession& client);
+    Status send_delta_range(ClientSession& client, std::uint64_t after_seq);
+    Status send_blob_payload(const std::string& blob_id, const store::Bytes& data);
+    void emit_sync_error(Code code, const std::string& msg);
+
+    store::Store& store_;
+    ChannelTransport& transport_;
+    ServerOptions opts_;
+    CommandHandler cmd_handler_;
+    mutable std::mutex mu_;
+    bool started_ = false;
+    store::WatcherId watcher_id_ = 0;
+    mutable std::mutex kinds_mu_;
+    std::set<std::string> known_kinds_;
+    std::map<std::string, ClientSession> clients_;
+    std::map<std::string, store::Bytes> blobs_;
+    std::map<std::string, FrameBuf> rx_frames_;
+    std::uint64_t executed_cmds_ = 0;
+    std::uint64_t deduped_cmds_ = 0;
+    std::uint64_t snapshots_sent_ = 0;
+    std::uint64_t deltas_sent_ = 0;
+};
+
+struct WindowOptions {
+    std::string client_id = "window-1";
+    SyncVersion version;
+    SyncObserver* observer = nullptr;
+};
+
+class WindowSync {
+public:
+    WindowSync(ChannelTransport& transport, WindowOptions opts = {});
+    WindowSync(const WindowSync&) = delete;
+    WindowSync& operator=(const WindowSync&) = delete;
+
+    [[nodiscard]] Status send_hello(bool force_resync = false);
+    [[nodiscard]] Status send_command(const std::string& name, store::ByteSpan payload, std::uint64_t* out_cmd_seq = nullptr);
+    [[nodiscard]] Status request_blob(const std::string& blob_id);
+    [[nodiscard]] Status tick();
+    void on_link_reconnected();
+
+    std::uint64_t applied_seq() const;
+    bool ready() const;
+    Status last_error() const;
+    std::optional<store::Record> get(const std::string& kind, const std::string& key) const;
+    // Zero-allocation read view over a replicated record's raw value bytes.
+    bool read_record_span(std::string_view kind, std::string_view key,
+                          bool (*fn)(store::ByteSpan, void*), void* ctx) const;
+    std::vector<store::Record> list(const std::string& kind, const std::string& key_prefix = {}) const;
+    std::map<std::string, store::SchemaVersion> kinds() const;
+    std::optional<store::Bytes> get_blob(const std::string& blob_id) const;
+
+    store::WatcherId watch(store::WatchFilter filter, store::WatchCallback cb);
+    void unwatch(store::WatcherId id);
+
+    std::vector<CommandResult> take_command_results();
+    std::size_t pending_command_count() const;
+
+    [[nodiscard]] Status save_handover(store::Bytes& out) const;
+    [[nodiscard]] Status restore_handover(store::ByteSpan data);
+
+    std::uint64_t out_of_order_refusals() const;
+    std::uint64_t snapshots_applied() const;
+    std::uint64_t deltas_applied() const;
+
+private:
+    struct PendingCmd {
+        std::uint64_t cmd_seq = 0;
+        std::string name;
+        store::Bytes payload;
+        bool sent = false;
+    };
+
+    struct Watcher {
+        store::WatcherId id = 0;
+        store::WatchFilter filter;
+        store::WatchCallback cb;
+    };
+
+    struct StagingSnapshot {
+        bool active = false;
+        std::uint64_t snapshot_seq = 0;
+        std::uint32_t expected_chunks = 0;
+        std::uint32_t got_chunks = 0;
+        std::map<store::RecordKey, store::Record> records;
+        std::map<std::string, store::SchemaVersion> kinds;
+    };
+
+    struct StagingBlob {
+        bool active = false;
+        std::uint64_t total_size = 0;
+        std::uint32_t crc = 0;
+        store::Bytes bytes;
+    };
+
+    void observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count);
+    Status flush_pending_commands();
+    Status pump_channel(const std::string& ch);
+    Status handle_server_hello(store::ByteSpan body);
+    Status handle_snapshot_begin(store::ByteSpan body);
+    Status handle_snapshot_chunk(store::ByteSpan body);
+    Status handle_snapshot_end(store::ByteSpan body);
+    Status handle_delta_batch(store::ByteSpan body);
+    Status handle_command_ack(store::ByteSpan body);
+    Status handle_blob_chunk(store::ByteSpan body);
+    Status handle_sync_error(store::ByteSpan body);
+    struct PendingWatch { std::uint64_t tx_seq = 0; std::vector<store::WatchEvent> events; };
+    std::vector<PendingWatch> queued_watches_;
+
+    ChannelTransport& transport_;
+    WindowOptions opts_;
+    mutable std::mutex mu_;
+    bool needs_hello_ = true;
+    bool ready_ = false;
+    Status last_error_;
+    std::uint64_t applied_seq_ = 0;
+    std::uint64_t next_cmd_seq_ = 0;
+    std::uint64_t next_watcher_id_ = 1;
+    std::map<store::RecordKey, store::Record> records_;
+    std::map<std::string, store::SchemaVersion> kinds_;
+    std::deque<PendingCmd> pending_cmds_;
+    std::vector<CommandResult> completed_cmds_;
+    std::map<std::string, store::Bytes> blobs_;
+    std::map<std::string, StagingBlob> staging_blobs_;
+    StagingSnapshot staging_;
+    std::vector<Watcher> watchers_;
+    std::map<std::string, std::vector<std::uint8_t>> rx_frames_;
+    store::Bytes rx_body_scratch_;
+    mutable store::RecordKey lookup_scratch_;
+    void init_scratch_unlocked();
+    std::uint64_t out_of_order_refusals_ = 0;
+    std::uint64_t snapshots_applied_ = 0;
+    std::uint64_t deltas_applied_ = 0;
+};
+
+}  // namespace nexus::app::sync
+
+#include "session_cursor.h"

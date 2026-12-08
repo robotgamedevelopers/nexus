@@ -1,0 +1,395 @@
+// Engine Layer A9: Native Durable Bus (docs/design/nexus-2-layers.md §A9, PR #1016, v1.0.35 parity).
+// Standalone C++17 value types, status codes, addressing/message/duty/schedule/board state, and codecs.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace nexus::app::bus {
+
+inline constexpr std::size_t kMaxSubjectBytes = 4096;
+inline constexpr std::size_t kMaxReplyToBytes = 256;
+inline constexpr std::size_t kMaxNoteChars = 4000;
+inline constexpr std::size_t kMaxSlugBytes = 128;
+inline constexpr std::size_t kMaxWakeKeyBytes = 64;
+inline constexpr std::size_t kMaxDutyNoteBytes = 200;
+inline constexpr std::size_t kMaxOpenWakesPerAuthor = 50;
+inline constexpr std::size_t kMaxOpenBoardPerAuthor = 50;
+inline constexpr std::size_t kBoardShown = 20;
+inline constexpr std::size_t kMaxFilesPerNote = 20;
+inline constexpr std::uint64_t kMaxFileBytes = 10ull * 1024 * 1024;
+inline constexpr std::uint64_t kMaxNoteBytes = 50ull * 1024 * 1024;
+inline constexpr std::uint64_t kMaxWakeAheadMs = 30ull * 24 * 60 * 60 * 1000;
+inline constexpr std::uint64_t kMinEveryMs = 5ull * 60 * 1000;
+inline constexpr std::uint64_t kMaxEveryMs = 30ull * 24 * 60 * 60 * 1000;
+inline constexpr std::uint64_t kTakenKeptMs = 30ull * 24 * 60 * 60 * 1000;
+inline constexpr std::uint64_t kBridgeDrainMs = 7ull * 24 * 60 * 60 * 1000;
+inline constexpr std::uint64_t kCoalesceMs = 30'000;
+inline constexpr std::uint64_t kStuckMs = 10ull * 60 * 1000;
+inline constexpr unsigned kLowCreditsPercent = 10;
+inline constexpr std::size_t kMaxHeldNotes = 50;
+inline constexpr std::uint64_t kReturnGapMs = 2ull * 60 * 60 * 1000;
+inline constexpr std::size_t kMaxReturnMail = 20;
+
+struct [[nodiscard]] Status {
+    bool ok = true;
+    std::string code;
+    std::string message;
+    std::string fix;
+
+    static Status Ok() { return {}; }
+    static Status Refused(std::string code_val, std::string msg, std::string fix_val = {}) {
+        return Status{false, std::move(code_val), std::move(msg), std::move(fix_val)};
+    }
+    bool operator==(const Status& o) const {
+        return ok == o.ok && code == o.code && message == o.message && fix == o.fix;
+    }
+};
+
+struct PredecessorServer {
+    std::string guid;
+    std::uint64_t next_session = 1;
+};
+
+struct AiEndpoint {
+    std::uint64_t ai_uid = 0;
+    std::string name;
+    std::string default_instance = "local";
+    bool removed = false;
+    std::vector<std::string> outside_endpoints; // e.g., "<ai>-code"
+};
+
+struct SessionEndpoint {
+    std::uint64_t id = 0;
+    std::uint64_t ai_uid = 0;
+    std::string ai_name;
+    std::string instance = "local";
+    std::string slug; // raw user label; short address is <ai>-<normalize_slug(slug)>
+    bool archived = false;
+    bool authoritative_acceptance = false;
+    bool has_replied = false;
+};
+
+struct RetiredBridgeStream {
+    std::string stream_name; // lowercase e.g. "nexus/rowan-old"
+    std::uint64_t session_id = 0;
+    std::string ai_name;
+    std::uint64_t retired_at_ms = 0;
+};
+
+struct ResolvedTarget {
+    enum class Kind { Session, ContinuingNoLiveSession, OutsideBridge, Invalid };
+    Kind kind = Kind::Invalid;
+    std::uint64_t session_id = 0;
+    std::string canonical_address;
+    std::string ai_name;
+    std::string bridge_endpoint;
+    bool via_moved_identity = false;
+    Status error;
+};
+
+enum class Duty : std::uint8_t { On = 0, Available = 1, Off = 2 };
+
+struct Presence {
+    Duty duty = Duty::On;
+    std::uint64_t since_ms = 0;
+    std::uint64_t until_ms = 0;
+    std::string note;
+    std::uint64_t generation = 0;
+    bool operator==(const Presence& o) const {
+        return duty == o.duty && since_ms == o.since_ms && until_ms == o.until_ms &&
+               note == o.note && generation == o.generation;
+    }
+};
+
+struct RuntimeAvailability {
+    bool signed_out = false;
+    bool out_of_credits = false;
+    std::uint64_t reset_at_s = 0;
+    std::optional<unsigned> least_left;
+    bool blocked = false;
+    std::string driver_down_why;
+    bool machine_disconnected = false;
+    std::size_t person_queued = 0;
+    std::uint32_t kinds_off = 0; // bitmask of NoteKind
+};
+
+struct FriendStatus {
+    std::string name;
+    std::string state = "configured"; // working, idle, down, configured
+    std::vector<std::string> children;
+    std::string goal, model, effort, harness, account;
+    bool out_of_credits = false;
+    std::uint64_t reset_at = 0;
+    std::optional<unsigned> least_left;
+    std::size_t waiting = 0;
+    unsigned restarts_today = 0;
+    std::string note, taking, offline;
+    bool blocked = false;
+    bool off_duty = false;
+    unsigned context_resets = 0;
+    std::optional<std::uint64_t> last_online_ms;
+    bool operator==(const FriendStatus& o) const {
+        return name == o.name && state == o.state && children == o.children && goal == o.goal &&
+               model == o.model && effort == o.effort && harness == o.harness && account == o.account &&
+               out_of_credits == o.out_of_credits && reset_at == o.reset_at && least_left == o.least_left &&
+               waiting == o.waiting && restarts_today == o.restarts_today && note == o.note &&
+               taking == o.taking && offline == o.offline && blocked == o.blocked &&
+               off_duty == o.off_duty && context_resets == o.context_resets &&
+               last_online_ms == o.last_online_ms;
+    }
+};
+
+enum class NoteKind : std::uint8_t {
+    Working, Stopped, Credits, CreditsLow, Online, Account, Model, Human, Goal, Compaction, AiAdded, AiRemoved,
+    Restart, Delivery, WakeFromOthers, Blocked, Count
+};
+using KindsOff = std::uint32_t;
+constexpr KindsOff bit(NoteKind k) { return KindsOff(1) << static_cast<unsigned>(k); }
+
+struct FriendEvent {
+    NoteKind kind = NoteKind::Working;
+    std::string about, line, only;
+    bool flip = false;
+    bool immediate = false;
+    std::uint64_t since = 0;
+    std::size_t flips = 0;
+    std::size_t returned = 0;
+};
+
+struct Undelivered {
+    std::string id, sender, recipient;
+    bool operator==(const Undelivered& o) const {
+        return id == o.id && sender == o.sender && recipient == o.recipient;
+    }
+};
+
+enum class MessageStage : std::uint8_t {
+    Queued = 0,
+    Held = 1,
+    TakenPending = 2,
+    Delivered = 3,
+    WakeFailed = 4,
+    Unknown = 5,
+    Returned = 6,
+    Refused = 7
+};
+
+struct BusMessage {
+    std::uint64_t seq = 0;
+    std::string id;
+    std::string upstream_id;
+    std::uint64_t sent_at_ms = 0;
+    std::uint64_t given_at_ms = 0;
+    std::uint64_t delivered_at_ms = 0;
+    std::uint64_t moved_at_ms = 0;
+    std::string from_server, from_ai, from_address;
+    std::uint64_t from_session = 0;
+    std::string to_address, to_ai;
+    std::uint64_t to_session = 0, origin_session = 0, moved_to = 0;
+    std::string reply_to, subject, body, prompt;
+    std::uint64_t attempt = 0, turn = 0;
+    std::string vendor_turn;
+    MessageStage stage = MessageStage::Queued;
+    std::string hold_reason, wake_error;
+    bool from_timer = false;
+    bool own_moved = false;
+    bool stuck_told = false;
+    bool unknown_told_to_ai = false;
+    bool operator==(const BusMessage& o) const {
+        return seq == o.seq && id == o.id && stage == o.stage && to_session == o.to_session &&
+               attempt == o.attempt && turn == o.turn && vendor_turn == o.vendor_turn &&
+               hold_reason == o.hold_reason && wake_error == o.wake_error;
+    }
+};
+
+struct SendRequest {
+    std::uint64_t from_session = 0;
+    std::string from_ai; // used when from_session == 0 (e.g. external bridge/system)
+    std::string to;
+    std::string subject;
+    std::string body;
+    std::string reply_to;
+    std::string upstream_id;
+};
+
+struct [[nodiscard]] SendReceipt {
+    Status status;
+    std::string message_id;
+    std::uint64_t seq = 0;
+    std::uint64_t sent_at_ms = 0;
+    MessageStage stage = MessageStage::Queued;
+    std::uint64_t target_session = 0;
+    std::string resolved_address;
+    std::string status_line;
+    bool outside_bridge = false;
+};
+
+struct BridgeReceiveRequest {
+    std::string stream_name;   // must be lowercase "nexus/<ai>.<id>" or "nexus/<ai>-<slug>"
+    std::string upstream_id;   // unique upstream idempotency token
+    std::string sender_name;   // e.g., "rowan-code"
+    std::string subject;
+    std::string body;
+    std::string reply_to;
+};
+
+struct ScheduleRequest {
+    std::uint64_t from_session = 0;
+    std::string author_ai;
+    std::string to;
+    std::string subject;
+    std::string body;
+    std::string at;
+    std::string in;
+    std::string every;
+    std::string key;
+};
+
+struct ScheduledWake {
+    std::string id;
+    std::string author_ai;
+    std::string to_raw;
+    std::string target_identity; // "<server_guid>.<session_id>" when fixed at set; empty if bare AI
+    std::string target_ai;
+    bool target_is_bare_ai = false;
+    std::uint64_t author_session = 0;
+    std::uint64_t posted_at_ms = 0;
+    std::uint64_t due_at_ms = 0;
+    std::uint64_t start_at_ms = 0;
+    std::uint64_t every_ms = 0;
+    std::string subject, body, key;
+};
+
+struct [[nodiscard]] ScheduleReceipt {
+    Status status;
+    std::string id;
+    std::string replaced_id;
+    std::uint64_t due_at_ms = 0;
+    std::uint64_t every_ms = 0;
+    std::string summary;
+};
+
+struct NoteAttachment {
+    std::string name;
+    std::string content_id;
+    std::uint64_t size_bytes = 0;
+    std::string sha256_hex;
+    bool operator==(const NoteAttachment& o) const {
+        return name == o.name && content_id == o.content_id &&
+               size_bytes == o.size_bytes && sha256_hex == o.sha256_hex;
+    }
+};
+
+enum class BoardVisibility : std::uint8_t { Shared = 0, ForYou = 1, Private = 2, PostedByYou = 3 };
+
+struct BoardNote {
+    std::string id;
+    std::string author_ai;
+    std::string to_ai; // empty => Shared; to == author => Private; else Directed
+    std::uint64_t posted_at_ms = 0;
+    std::string text;
+    std::vector<NoteAttachment> files;
+    std::string taken_by;
+    std::uint64_t taken_at_ms = 0;
+};
+
+struct BoardPostRequest {
+    std::string author_ai;
+    std::string to_ai;
+    std::string text;
+    std::vector<NoteAttachment> files;
+};
+
+struct [[nodiscard]] BoardPostReceipt {
+    Status status;
+    std::string id;
+};
+
+struct [[nodiscard]] BoardTakeReceipt {
+    Status status;
+    BoardNote note;
+    std::string already_taken_by;
+    std::uint64_t already_taken_at_ms = 0;
+};
+
+struct BusState {
+    std::string server_guid;
+    std::string epoch = "0000000000000001";
+    bool read_only = false;
+    bool retired = false;
+    std::uint64_t next_ai_uid = 1;
+    std::uint64_t next_session_id = 1;
+    std::uint64_t next_seq = 1;
+    std::uint64_t next_attempt = 1;
+    std::uint64_t next_note_id = 1;
+    std::vector<PredecessorServer> predecessors;
+    std::vector<AiEndpoint> ais;
+    std::vector<SessionEndpoint> sessions;
+    std::map<std::uint64_t, std::uint64_t> continuing_sessions; // ai_uid -> live session_id
+    std::map<std::string, std::string> last_holders;            // lower(short_addr) -> identity
+    std::vector<RetiredBridgeStream> retired_bridges;
+    std::set<std::string> seen_upstream_ids;
+    std::map<std::string, Presence> presences;                  // lower(ai) -> Presence
+    std::map<std::uint64_t, std::uint64_t> session_turns;       // session_id -> turn counter
+    std::map<std::uint64_t, std::uint64_t> interrupted_turns;   // session_id -> pending restart/interruption notice flag
+    std::vector<BusMessage> messages;
+    std::vector<ScheduledWake> wakes;
+    std::set<std::string> fired_occurrences;                    // "<wake_id>@<due_ms>"
+    std::vector<BoardNote> board;
+    std::vector<std::string> session_notices;                   // human/system audit notices attached to sessions
+};
+
+struct DriverSessionState {
+    bool driver_running = false;
+    bool turn_open = false;
+    std::uint64_t active_children = 0;
+    std::uint64_t last_turn_at_ms = 0;
+    bool restarted_since_last_turn = false;
+    bool is_human_turn = false;
+};
+
+enum class BusFault : std::uint8_t {
+    None = 0,
+    SilentlyLost = 1,
+    DoubleTake = 2,
+    MidTurnAvailable = 3,
+    DeliverWhileOff = 4,
+    SecretMessage = 5,
+    StackScheduled = 6
+};
+
+// Codec & pure string/time helpers (codec.cpp).
+std::string ascii_lower(std::string_view s);
+bool utf8_valid(std::string_view s);
+std::size_t utf8_chars(std::string_view s);
+bool one_line(std::string_view text, std::size_t max_bytes);
+std::string normalize_slug(std::string_view raw);
+bool is_guid_shape(std::string_view s);
+bool ends_with_dot_digits(std::string_view s);
+std::string utc_time(std::uint64_t unix_ms);
+std::string utc_minute(std::uint64_t unix_ms);
+std::optional<std::uint64_t> parse_utc(std::string_view text);
+std::optional<std::uint64_t> parse_duration(std::string_view text);
+std::string duration_text(std::uint64_t ms);
+std::optional<std::uint64_t> until_of(std::string_view text, std::uint64_t now_ms);
+std::uint64_t next_due(std::uint64_t start_ms, std::uint64_t every_ms, std::uint64_t now_ms);
+bool wake_key_valid(std::string_view key);
+std::string bus_subject_line(std::string_view subject);
+bool bus_subject_one_line(std::string_view subject);
+std::string format_bus_prompt(std::string_view head, std::string_view sender, std::string_view reply_to,
+                              std::string_view subject, std::string_view text, std::string_view note = {},
+                              std::uint64_t seed = 0);
+std::string format_wake_prompt(const ScheduledWake& w, std::string_view from_label);
+std::string message_stage_name(MessageStage stage);
+std::string encode_state(const BusState& state);
+Status decode_state(std::string_view bytes, BusState& out);
+
+} // namespace nexus::app::bus

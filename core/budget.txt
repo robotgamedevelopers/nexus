@@ -1,5 +1,17 @@
-# nexus core's line budget (docs/design/nexus-2.md, "Core size"; the core layer list with it settled with Glenn,
-# 2026-12-04: "OK sounds good."): non-blank lines that are not wholly comment, in the C, C++ and Objective-C++ files of
-# core's own tree; tests, models, cmake, vendored and generated code excluded. build_unit_core_size fails the build
-# past it. Raised only in a commit that cites Glenn's word.
+# nexus core's line budget (docs/design/nexus-2.md, "Core size"; settled with Glenn, 2026-12-04: "OK sounds good."):
+# non-blank lines that are not wholly comment, in the C, C++ and Objective-C++ files of core's own tree; tests, models,
+# cmake, vendored and generated code excluded. build_unit_core_size fails the build past it or if any counted
+# directory under core/ is omitted below. Raised only in a commit that cites Glenn's word.
 12000
+# Each layer's row: its directory under core/ and its share (Core Removals + 4 Survival Additions + L4 Link);
+# the same check fails a layer past its row.
+platform 2625
+crypto 1050
+boot 375
+record 675
+link 1560
+held 600
+interface 780
+supervisor 1685
+window 1450
+rescue 900

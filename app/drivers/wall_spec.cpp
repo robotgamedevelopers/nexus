@@ -1,0 +1,1440 @@
+#include "wall_spec.h"
+
+#include <algorithm>
+#include <cctype>
+#include <sstream>
+
+#include "json.h"
+#include <chrono>
+#if !defined(_WIN32)
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
+#include <filesystem>
+#include <fstream>
+#endif
+
+namespace nexus::app::drivers {
+
+namespace {
+
+bool starts_with(std::string_view s, std::string_view p) {
+    return s.size() >= p.size() && s.substr(0, p.size()) == p;
+}
+
+bool contains_case_insensitive(std::string_view s, std::string_view sub) {
+    if (sub.empty()) return true;
+    if (s.size() < sub.size()) return false;
+    for (std::size_t i = 0; i + sub.size() <= s.size(); ++i) {
+        bool ok = true;
+        for (std::size_t j = 0; j < sub.size(); ++j) {
+            if (std::tolower(static_cast<unsigned char>(s[i + j])) !=
+                std::tolower(static_cast<unsigned char>(sub[j]))) {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+bool is_drive_abs(std::string_view p) {
+    return p.size() >= 3 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == ':' &&
+           (p[2] == '/' || p[2] == '\\');
+}
+
+bool is_abs_path(std::string_view p) {
+    return (!p.empty() && p[0] == '/') || is_drive_abs(p);
+}
+
+std::string normalize_abs(std::string_view p) {
+    if (p.empty()) return {};
+    std::string prefix;
+    std::size_t i = 0;
+    if (is_drive_abs(p)) {
+        prefix.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(p[0]))));
+        prefix.push_back(':');
+        i = 2;
+    }
+    std::vector<std::string_view> parts;
+    while (i < p.size()) {
+        while (i < p.size() && (p[i] == '/' || p[i] == '\\')) ++i;
+        std::size_t j = i;
+        while (j < p.size() && p[j] != '/' && p[j] != '\\') ++j;
+        if (j > i) {
+            const std::string_view seg = p.substr(i, j - i);
+            if (seg == "..") {
+                if (!parts.empty()) parts.pop_back();
+            } else if (seg != ".") {
+                parts.push_back(seg);
+            }
+        }
+        i = j;
+    }
+    if (parts.empty()) return prefix + "/";
+    std::string out = prefix;
+    for (auto seg : parts) {
+        out.push_back('/');
+        out.append(seg.data(), seg.size());
+    }
+    return out;
+}
+
+bool path_prefix_match(std::string_view a, std::string_view p) {
+#if defined(_WIN32)
+    if (a.size() < p.size()) return false;
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        if (std::tolower(static_cast<unsigned char>(a[i])) !=
+            std::tolower(static_cast<unsigned char>(p[i]))) {
+            return false;
+        }
+    }
+    return true;
+#else
+    return starts_with(a, p);
+#endif
+}
+
+bool path_equal(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && path_prefix_match(a, b);
+}
+
+bool is_fs_root(std::string_view p) {
+    return p == "/" || (p.size() == 3 && p[1] == ':' && p[2] == '/');
+}
+
+bool is_under_or_equal(std::string_view path, std::string_view root) {
+    if (root == "/") return !path.empty() && path[0] == '/';
+    if (is_fs_root(root)) return path_prefix_match(path, root);
+    if (path_equal(path, root)) return true;
+    return path_prefix_match(path, root) && path.size() > root.size() && path[root.size()] == '/';
+}
+
+bool is_valid_ai_name(std::string_view name) {
+    if (name.empty() || name.size() > 64) return false;
+    const unsigned char first = static_cast<unsigned char>(name.front());
+    if (!(std::isalnum(first) || first == '_')) return false;
+    for (unsigned char c : name) {
+        if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-')) return false;
+    }
+    return true;
+}
+
+std::string join_root(std::string_view norm_root, std::string_view rel) {
+    std::string out(norm_root);
+    if (!out.empty() && out.back() == '/') out.pop_back();
+    out.append(rel.data(), rel.size());
+    return out;
+}
+
+bool is_default_memory_place(std::string_view norm_mem, std::string_view norm_home) {
+    const std::string ais_top = join_root(norm_home, "/.nexus/server/ais/");
+    if (!path_prefix_match(norm_mem, ais_top)) return false;
+    const std::string_view rest = norm_mem.substr(ais_top.size());
+    const std::size_t slash = rest.find('/');
+    if (slash == std::string_view::npos) return false;
+    const std::string_view ai = rest.substr(0, slash);
+    const std::string_view tail = rest.substr(slash + 1);
+    return is_valid_ai_name(ai) && tail == "memory";
+}
+
+#if !defined(_WIN32)
+Status write_private_file_at(int dir_fd, const std::string& filename, std::string_view content) {
+    const std::string tmp = ".nexus-tmp-" + filename;
+    ::unlinkat(dir_fd, tmp.c_str(), 0);
+    const int fd = ::openat(dir_fd, tmp.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        return Status::failed("cannot stage " + filename + ": errno " + std::to_string(errno));
+    }
+    std::size_t off = 0;
+    while (off < content.size()) {
+        const ssize_t n = ::write(fd, content.data() + off, content.size() - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int err = errno;
+            ::close(fd);
+            ::unlinkat(dir_fd, tmp.c_str(), 0);
+            return Status::failed("write failed for " + filename + ": errno " + std::to_string(err));
+        }
+        off += static_cast<std::size_t>(n);
+    }
+    (void)::fsync(fd);
+    ::close(fd);
+    if (::renameat(dir_fd, tmp.c_str(), dir_fd, filename.c_str()) != 0) {
+        const int err = errno;
+        ::unlinkat(dir_fd, tmp.c_str(), 0);
+        return Status::failed("renameat failed for " + filename + ": errno " + std::to_string(err));
+    }
+    return Status::ok();
+}
+
+Status open_or_mkdir_chain(const std::string& root, const std::vector<std::string>& parts, int& out_fd) {
+    int fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) {
+        if (errno != ENOENT) return Status::failed("cannot open directory " + root + ": errno " + std::to_string(errno));
+        // Create root recursively if it is inside tmp or a test path: walk segments cautiously without touching parent/..
+        std::string cur;
+        std::size_t pos = 0;
+        while (pos < root.size()) {
+            const std::size_t next = root.find('/', pos + 1);
+            cur = (next == std::string::npos) ? root : root.substr(0, next);
+            if (!cur.empty()) (void)::mkdir(cur.c_str(), 0700);
+            if (next == std::string::npos) break;
+            pos = next;
+        }
+        fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (fd < 0) return Status::failed("cannot open created directory " + root);
+    }
+    for (const auto& part : parts) {
+        if (::mkdirat(fd, part.c_str(), 0700) != 0 && errno != EEXIST) {
+            const int err = errno;
+            ::close(fd);
+            return Status::failed("mkdirat " + part + " failed: errno " + std::to_string(err));
+        }
+        const int next_fd = ::openat(fd, part.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        ::close(fd);
+        if (next_fd < 0) {
+            return Status::failed("openat " + part + " failed (symlink/permissions): errno " + std::to_string(errno));
+        }
+        struct stat st{};
+        if (::fstat(next_fd, &st) != 0 || st.st_uid != ::getuid() || (st.st_mode & 0022u) != 0) {
+            ::close(next_fd);
+            return Status::refused("directory " + part + " has unsafe ownership or group/world write bits");
+        }
+        fd = next_fd;
+    }
+    out_fd = fd;
+    return Status::ok();
+}
+#else
+Status write_win32_file(const std::filesystem::path& dir, const std::string& filename, std::string_view content) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return Status::failed("cannot create directory " + dir.string() + ": " + ec.message());
+    if (std::filesystem::is_symlink(dir, ec)) {
+        return Status::refused("directory is symlink: " + dir.string());
+    }
+    const std::filesystem::path target = dir / filename;
+    if (std::filesystem::is_symlink(target, ec)) {
+        return Status::refused("target is symlink: " + target.string());
+    }
+    const std::filesystem::path tmp = dir / (".nexus-tmp-" + filename);
+    std::filesystem::remove(tmp, ec);
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return Status::failed("cannot stage " + target.string());
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        out.flush();
+        if (!out) return Status::failed("write failed for " + target.string());
+    }
+    std::filesystem::rename(tmp, target, ec);
+    if (ec) {
+        std::error_code ec2;
+        std::filesystem::remove(tmp, ec2);
+        return Status::failed("rename failed for " + target.string() + ": " + ec.message());
+    }
+    return Status::ok();
+}
+#endif
+
+std::string trim_copy(std::string_view s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+    return std::string(s);
+}
+
+std::string build_macos_antigravity_profile(bool with_project) {
+    std::string p =
+        "(version 1)\n"
+        "(deny default)\n"
+        "(import \"system.sb\")\n"
+        "(allow signal (target self))\n"
+        "(allow process-info* (target self))\n"
+        "(allow process-fork)\n"
+        "(allow process-exec file-read* file-map-executable (literal (param \"BINARY\")))\n"
+        "(allow file-read-metadata (path-ancestors (param \"ACCOUNT\")) (path-ancestors (param \"BINARY\")))\n"
+        "(allow file-read* (literal (param \"ACCOUNT\")) (subpath (param \"ROOM\"))\n"
+        "    (literal \"/private/etc/hosts\") (literal \"/private/etc/resolv.conf\")\n"
+        "    (literal \"/private/var/run/resolv.conf\"))\n"
+        "(allow file-read* file-write* (subpath (param \"DATA\")) (subpath (param \"TMP\")))\n"
+        "(allow file-ioctl)\n"
+        "(allow file-read* file-write-data (literal \"/dev/tty\"))\n"
+        "(allow mach-lookup (global-name \"com.apple.SystemConfiguration.configd\")\n"
+        "    (global-name \"com.apple.dnssd.service\"))\n"
+        "(deny mach-lookup (global-name-prefix \"com.apple.securityd\")\n"
+        "    (global-name-prefix \"com.apple.security.\") (global-name-prefix \"com.apple.AppSSO\"))\n"
+        "(allow network-outbound (literal \"/private/var/run/mDNSResponder\") (remote tcp \"*:443\")\n"
+        "    (remote tcp \"localhost:*\"))\n"
+        "(allow network-inbound network-bind (local tcp \"localhost:*\"))\n";
+    if (with_project) {
+        p += "(allow process-exec file-read* file-map-executable (literal \"/usr/bin/nc\"))\n";
+        p += "(allow network-outbound (literal (param \"SOCKET\")))\n";
+    }
+    return p;
+}
+
+std::string project_room_lines(std::string_view project) {
+    if (project.empty()) return {};
+    return "\n\nYour assigned project is " + std::string(project) +
+           ": use the nexus_project project_shell tool there for files, Git, builds and tests. "
+           "The workspace and command directory Antigravity names (a room/project-... folder) is "
+           "nexus's configuration room, not your project: never read or write files there.";
+}
+
+} // namespace
+
+std::vector<EagerToolDef> default_worker_eager_tools() {
+    return {
+        {"send_message", "Send a message back to the parent agent or peer."},
+        {"project_shell", "Run shell commands, Git, builds, and tests in the assigned project directory."},
+        {"nexus_ssh", "Run bounded commands or transfer files on fleet benches as this AI."},
+        {"nexus_bus_send", "Send a durable message over the nexus bus."},
+        {"nexus_bus_status", "Inspect bus presence, pending messages, and driver states."},
+        {"nexus_health", "Report tool connectivity, bus delivery, subagent slots, and session meter."},
+        {"nexus_reserve", "Acquire or release machine work slots."},
+        {"nexus_cairn", "Query or index persistent session cairns and memory."},
+        {"nexus_roadmap", "Render or check roadmap status tables."},
+        {"nexus_github", "Run policy-checked GitHub operations."},
+    };
+}
+
+bool is_api_key_var(std::string_view name) {
+    if (name == "CLAUDE_CONFIG_DIR" || name == "CLAUDECODE" || name == "AWS_BEARER_TOKEN_BEDROCK" ||
+        name == "SSH_AUTH_SOCK" || name == "SSH_AGENT_PID") {
+        return true;
+    }
+    if (starts_with(name, "ANTHROPIC_") || starts_with(name, "CLAUDE_CODE_")) return true;
+    const bool pfx = starts_with(name, "VERTEX_") || starts_with(name, "BEDROCK_") ||
+                     starts_with(name, "FOUNDRY_") || starts_with(name, "AZURE_FOUNDRY_");
+    return pfx && (contains_case_insensitive(name, "KEY") || contains_case_insensitive(name, "TOKEN"));
+}
+
+bool is_credential_var(std::string_view name) {
+    if (starts_with(name, "AWS_") || name == "SSH_AUTH_SOCK" || name == "SSH_AGENT_PID") return true;
+    static constexpr std::string_view kNeedles[] = {
+        "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL",
+        "API_KEY", "APIKEY", "ACCESS_KEY", "ACCESSKEY", "PRIVATE_KEY", "PRIVATEKEY"
+    };
+    for (auto n : kNeedles) {
+        if (contains_case_insensitive(name, n)) return true;
+    }
+    return false;
+}
+
+std::map<std::string, std::string> scrub_api_key_vars(const std::map<std::string, std::string>& env,
+                                                        std::vector<std::string>* removed) {
+    std::map<std::string, std::string> out;
+    if (removed) removed->clear();
+    for (const auto& [k, v] : env) {
+        if (is_api_key_var(k)) {
+            if (removed) removed->push_back(k);
+        } else {
+            out.emplace(k, v);
+        }
+    }
+    return out;
+}
+
+std::map<std::string, std::string> strip_credential_vars(const std::map<std::string, std::string>& env,
+                                                         std::vector<std::string>* removed) {
+    std::map<std::string, std::string> out;
+    if (removed) removed->clear();
+    for (const auto& [k, v] : env) {
+        if (is_credential_var(k)) {
+            if (removed) removed->push_back(k);
+        } else {
+            out.emplace(k, v);
+        }
+    }
+    return out;
+}
+
+std::map<std::string, std::string> build_process_env(Harness harness, std::string_view account_home,
+                                                     const std::map<std::string, std::string>& base_env,
+                                                     bool admin, std::optional<int> claude_token_fd) {
+    std::map<std::string, std::string> env = scrub_api_key_vars(base_env);
+    if (!admin) {
+        env = strip_credential_vars(env);
+    }
+    const std::string home(account_home);
+    if (!home.empty()) {
+        env["HOME"] = home;
+        env["XDG_CONFIG_HOME"] = home + "/.config";
+        env["XDG_DATA_HOME"] = home + "/.local/share";
+        env["XDG_CACHE_HOME"] = home + "/.cache";
+        env["XDG_STATE_HOME"] = home + "/.local/state";
+    }
+    env["LANG"] = "en_US.UTF-8";
+    env["BROWSER"] = "/usr/bin/false";
+
+    std::string tmp_dir;
+    switch (harness) {
+        case Harness::Claude:
+            if (!home.empty()) env["CLAUDE_CONFIG_DIR"] = home + "/.claude";
+            tmp_dir = home.empty() ? std::string("/tmp") : (home + "/tmp");
+            if (claude_token_fd.has_value()) {
+                env["CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = std::to_string(*claude_token_fd);
+            }
+            break;
+        case Harness::Codex:
+            if (!home.empty()) env["CODEX_HOME"] = home + "/.codex";
+            tmp_dir = home.empty() ? std::string("/tmp") : (home + "/tmp");
+            break;
+        case Harness::Antigravity:
+            env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1";
+            if (!home.empty()) tmp_dir = home + "/tmp";
+            break;
+        case Harness::Grok:
+            if (!home.empty()) {
+                env["GROK_HOME"] = home + "/.grok";
+                tmp_dir = home + "/.grok/tmp";
+            }
+            break;
+        case Harness::Muse:
+            env["TBH_CREDENTIAL_BACKEND"] = "file";
+            if (!home.empty()) tmp_dir = home + "/tmp";
+            break;
+        case Harness::Mock:
+            if (!home.empty()) tmp_dir = home + "/tmp";
+            break;
+    }
+
+    if (!tmp_dir.empty()) {
+        env["TMPDIR"] = tmp_dir;
+        env["TMPPREFIX"] = tmp_dir + "/zsh";
+        env["PYTHONPYCACHEPREFIX"] = tmp_dir + "/pycache";
+        if (env.find("GOCACHE") == env.end()) env["GOCACHE"] = tmp_dir + "/go-build";
+        if (env.find("npm_config_cache") == env.end() && env.find("NPM_CONFIG_CACHE") == env.end()) {
+            env["npm_config_cache"] = tmp_dir + "/npm";
+        }
+    }
+    return env;
+}
+
+Status validate_memory_dir(std::string_view memory_dir, std::string_view server_home,
+                           const std::vector<std::string>& keep_out) {
+    if (!is_abs_path(memory_dir) || !is_abs_path(server_home)) {
+        return Status::refused("AI memory directory and server HOME must be absolute paths");
+    }
+    const std::string mem = normalize_abs(memory_dir);
+    const std::string home = normalize_abs(server_home);
+    if (is_fs_root(mem) || is_under_or_equal(home, mem)) {
+        return Status::refused("AI memory directory cannot be root, HOME, or an ancestor of HOME: " + mem);
+    }
+    const std::string ssh_dir = join_root(home, "/.ssh");
+    if (is_under_or_equal(mem, ssh_dir)) {
+        return Status::refused("AI memory directory cannot reside inside ~/.ssh: " + mem);
+    }
+    const std::string nexus_dir = join_root(home, "/.nexus");
+    if (is_under_or_equal(mem, nexus_dir) && !is_default_memory_place(mem, home)) {
+        return Status::refused("AI memory directory inside ~/.nexus must match ~/.nexus/server/ais/<AI>/memory: " + mem);
+    }
+    for (const auto& k : keep_out) {
+        if (!is_abs_path(k)) continue;
+        const std::string norm_k = normalize_abs(k);
+        if (is_under_or_equal(mem, norm_k) || is_under_or_equal(norm_k, mem)) {
+            return Status::refused("AI memory directory overlaps kept-out path: " + norm_k);
+        }
+    }
+    return Status::ok();
+}
+
+std::string render_antigravity_settings_json() {
+    JsonValue::Array denies;
+    for (const char* rule : {"read_file(*)", "write_file(*)", "command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"}) {
+        denies.emplace_back(rule);
+    }
+    JsonValue::Object perms;
+    perms["deny"] = JsonValue(std::move(denies));
+
+    JsonValue::Object root;
+    root["useG1Credits"] = true;
+    root["permissions"] = JsonValue(std::move(perms));
+    return JsonValue(std::move(root)).dump() + "\n";
+}
+
+std::string render_antigravity_dialogue_agent_md() {
+    return "---\n"
+           "name: nexus-dialogue\n"
+           "description: nexus text conversation\n"
+           "mainAgent: true\n"
+           "subagent: false\n"
+           "commandExecutionPolicy: \"off\"\n"
+           "inheritMcp: false\n"
+           "inheritCustomizations: false\n"
+           "tools:\n"
+           "  - send_message\n"
+           "---\n"
+           "Reply to the conversation using the AI's supplied standing instructions.\n";
+}
+
+std::string render_antigravity_project_agent_md(const AntigravityRoomConfig& cfg) {
+    std::string body =
+        "---\n"
+        "name: nexus-project\n"
+        "description: nexus text conversation\n"
+        "mainAgent: true\n"
+        "subagent: false\n"
+        "commandExecutionPolicy: \"off\"\n"
+        "inheritMcp: true\n"
+        "inheritCustomizations: true\n"
+        "tools:\n"
+        "  - send_message\n"
+        "  - invoke_subagent\n"
+        "  - manage_subagents\n"
+        "---\n"
+        "Reply to the conversation using the AI's supplied standing instructions.\n";
+    body += project_room_lines(cfg.project_dir);
+    if (!cfg.instructions.empty()) {
+        body += "\n\nYour standing instructions are appended to this prompt. "
+                "If they are no longer in your context after a compaction, read them again before you act.";
+    }
+    return body;
+}
+
+std::string render_antigravity_worker_agent_md(const AntigravityRoomConfig& cfg) {
+    const auto tools = cfg.eager_tools.empty() ? default_worker_eager_tools() : cfg.eager_tools;
+    std::ostringstream os;
+    // Fixes re-fc59146b: declare eagerTools: true and explicit object-typed MCP tool entries on nexus-worker
+    // so spawned subagents never drop lazy/deferred nexus_project tools!
+    os << "---\n"
+       << "name: nexus-worker\n"
+       << "description: A sub-agent with the same nexus tools as you, for work you hand it\n"
+       << "mainAgent: false\n"
+       << "subagent: true\n"
+       << "commandExecutionPolicy: \"off\"\n"
+       << "inheritMcp: true\n"
+       << "inheritCustomizations: false\n"
+       << "eagerTools: true\n"
+       << "mcpServers:\n"
+       << "  nexus_project:\n"
+       << "    eagerTools: true\n"
+       << "tools:\n";
+    for (const auto& t : tools) {
+        os << "  - name: " << t.name << "\n"
+           << "    type: mcp\n"
+           << "    server: nexus_project\n"
+           << "    eager: true\n"
+           << "    description: " << JsonValue(t.description).dump() << "\n";
+    }
+    os << "---\n"
+       << "Do the work you are given with your nexus tools, then report what you found. Your project shell starts "
+       << "in the AI's\nwork directory, whatever folder you start in: that folder is only the harness's private chat "
+       << "folder.";
+    os << project_room_lines(cfg.project_dir);
+    if (!cfg.instructions.empty()) {
+        os << "\n\nThe standing instructions of the AI you work for, which hold for you too:\n\n"
+           << cfg.instructions;
+    }
+    os << "\n";
+    return os.str();
+}
+
+std::string render_antigravity_mcp_config_json(std::string_view mcp_socket, std::optional<int> dial_fd) {
+    JsonValue::Array args;
+    std::string command;
+    if (dial_fd.has_value()) {
+        command = "nexus-sandbox";
+        args.emplace_back("dial");
+        args.emplace_back("--fd");
+        args.emplace_back(std::to_string(*dial_fd));
+    } else {
+        command = "/usr/bin/nc";
+        args.emplace_back("-U");
+        args.emplace_back(std::string(mcp_socket));
+    }
+    JsonValue::Object server;
+    server["command"] = command;
+    server["args"] = JsonValue(std::move(args));
+    server["eager"] = true;
+
+    JsonValue::Object servers;
+    servers["nexus_project"] = JsonValue(std::move(server));
+
+    JsonValue::Object root;
+    root["mcpServers"] = JsonValue(std::move(servers));
+    return JsonValue(std::move(root)).dump() + "\n";
+}
+
+Status write_antigravity_room(const AntigravityRoomConfig& cfg) {
+    if (cfg.home_dir.empty()) return Status::refused("Antigravity home_dir must not be empty");
+#if !defined(_WIN32)
+    int tmp_fd = -1;
+    Status st = open_or_mkdir_chain(cfg.home_dir, {"tmp"}, tmp_fd);
+    if (!st.is_ok()) return st;
+    ::close(tmp_fd);
+
+    int cli_fd = -1;
+    st = open_or_mkdir_chain(cfg.home_dir, {".gemini", "antigravity-cli"}, cli_fd);
+    if (!st.is_ok()) return st;
+    st = write_private_file_at(cli_fd, "settings.json", render_antigravity_settings_json());
+    ::close(cli_fd);
+    if (!st.is_ok()) return st;
+
+    // v1.0.41 (63e052dd): Seed userSettings.useAiCredits = true in <home>/.gemini/config/config.json,
+    // preserving existing keys, healing malformed files, and tightening vendor-created 0755 dirs to 0700.
+    {
+        int cfg_fd = -1;
+        st = open_or_mkdir_chain(cfg.home_dir, {".gemini", "config"}, cfg_fd);
+        if (!st.is_ok()) return st;
+        struct stat cst{};
+        if (::fstat(cfg_fd, &cst) == 0 && (cst.st_mode & 0077u) != 0) {
+            (void)::fchmod(cfg_fd, 0700);
+        }
+        JsonValue::Object root_obj;
+        const int rfd = ::openat(cfg_fd, "config.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        if (rfd >= 0) {
+            struct stat fst{};
+            if (::fstat(rfd, &fst) == 0 && S_ISREG(fst.st_mode) && fst.st_uid == ::getuid() &&
+                fst.st_nlink == 1 && fst.st_size <= 65536) {
+                std::string raw(static_cast<std::size_t>(fst.st_size), '\0');
+                const ssize_t nr = raw.empty() ? 0 : ::read(rfd, raw.data(), raw.size());
+                if (nr >= 0) {
+                    raw.resize(static_cast<std::size_t>(nr));
+                    JsonValue parsed;
+                    if (parse_json(raw, parsed).is_ok() && parsed.as_object()) {
+                        root_obj = *parsed.as_object();
+                    }
+                }
+            }
+            ::close(rfd);
+        }
+        JsonValue::Object us_obj;
+        if (auto it = root_obj.find("userSettings"); it != root_obj.end() && it->second.as_object()) {
+            us_obj = *it->second.as_object();
+        }
+        us_obj["useAiCredits"] = true;
+        root_obj["userSettings"] = JsonValue(std::move(us_obj));
+        st = write_private_file_at(cfg_fd, "config.json", JsonValue(std::move(root_obj)).dump() + "\n");
+        ::close(cfg_fd);
+        if (!st.is_ok()) return st;
+    }
+
+    int dlg_fd = -1;
+    st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents", "agents", "nexus-dialogue"}, dlg_fd);
+    if (!st.is_ok()) return st;
+    st = write_private_file_at(dlg_fd, "agent.md", render_antigravity_dialogue_agent_md());
+    ::close(dlg_fd);
+    if (!st.is_ok()) return st;
+
+    int proj_fd = -1;
+    st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents", "agents", "nexus-project"}, proj_fd);
+    if (!st.is_ok()) return st;
+    st = write_private_file_at(proj_fd, "agent.md", render_antigravity_project_agent_md(cfg));
+    ::close(proj_fd);
+    if (!st.is_ok()) return st;
+
+    int wrk_fd = -1;
+    st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents", "agents", "nexus-worker"}, wrk_fd);
+    if (!st.is_ok()) return st;
+    st = write_private_file_at(wrk_fd, "agent.md", render_antigravity_worker_agent_md(cfg));
+    ::close(wrk_fd);
+    if (!st.is_ok()) return st;
+
+    if (cfg.include_project_tools && (!cfg.mcp_socket.empty() || cfg.dial_fd.has_value())) {
+        int agents_dir_fd = -1;
+        st = open_or_mkdir_chain(cfg.home_dir, {"room", ".agents"}, agents_dir_fd);
+        if (!st.is_ok()) return st;
+        st = write_private_file_at(agents_dir_fd, "mcp_config.json",
+                                   render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd));
+        ::close(agents_dir_fd);
+        if (!st.is_ok()) return st;
+    }
+    return Status::ok();
+#else
+    namespace fs = std::filesystem;
+    const fs::path home(cfg.home_dir);
+    std::error_code ec;
+    fs::create_directories(home / "tmp", ec);
+    if (ec) return Status::failed("cannot create tmp directory: " + ec.message());
+
+    Status st = write_win32_file(home / ".gemini" / "antigravity-cli", "settings.json",
+                                 render_antigravity_settings_json());
+    if (!st.is_ok()) return st;
+    {
+        JsonValue::Object us_obj;
+        us_obj["useAiCredits"] = true;
+        JsonValue::Object root_obj;
+        root_obj["userSettings"] = JsonValue(std::move(us_obj));
+        st = write_win32_file(home / ".gemini" / "config", "config.json",
+                              JsonValue(std::move(root_obj)).dump() + "\n");
+        if (!st.is_ok()) return st;
+    }
+
+    const fs::path agents_dir = home / "room" / ".agents";
+    st = write_win32_file(agents_dir / "agents" / "nexus-dialogue", "agent.md",
+                          render_antigravity_dialogue_agent_md());
+    if (!st.is_ok()) return st;
+
+    st = write_win32_file(agents_dir / "agents" / "nexus-project", "agent.md",
+                          render_antigravity_project_agent_md(cfg));
+    if (!st.is_ok()) return st;
+
+    st = write_win32_file(agents_dir / "agents" / "nexus-worker", "agent.md",
+                          render_antigravity_worker_agent_md(cfg));
+    if (!st.is_ok()) return st;
+
+    if (cfg.include_project_tools && (!cfg.mcp_socket.empty() || cfg.dial_fd.has_value())) {
+        st = write_win32_file(agents_dir, "mcp_config.json",
+                              render_antigravity_mcp_config_json(cfg.mcp_socket, cfg.dial_fd));
+        if (!st.is_ok()) return st;
+    }
+    return Status::ok();
+#endif
+}
+
+std::string render_grok_agent_md(bool with_tools_and_bus) {
+    std::string s =
+        "---\n"
+        "name: nexus-conversation\n"
+        "description: nexus text conversation\n"
+        "discoverSkills: false\n"
+        "agentsMd: false\n"
+        "mcpInheritance: " + std::string(with_tools_and_bus ? "\n  named: [nexus_project]" : "none") + "\n"
+        "injectDefaultTools: false\n"
+        "toolConfig:\n"
+        "  tools:\n"
+        "    - id: GrokBuild:read_file\n";
+    if (with_tools_and_bus) {
+        s += "    - id: GrokBuild:search_tool\n"
+             "    - id: GrokBuild:use_tool\n"
+             "    - id: GrokBuild:task\n"
+             "    - id: GrokBuild:get_task_output\n"
+             "    - id: GrokBuild:wait_tasks\n"
+             "    - id: GrokBuild:kill_task\n";
+    }
+    s += "disallowedTools:\n"
+         "  - GrokBuild:read_file\n"
+         "---\n";
+    return s;
+}
+
+std::string render_grok_worker_md() {
+    return "---\n"
+           "name: nexus-worker\n"
+           "description: A sub-agent with the same nexus tools as you, for work you hand it\n"
+           "discoverSkills: false\n"
+           "agentsMd: false\n"
+           "mcpInheritance:\n"
+           "  named: [nexus_project]\n"
+           "injectDefaultTools: false\n"
+           "toolConfig:\n"
+           "  tools:\n"
+           "    - id: GrokBuild:read_file\n"
+           "    - id: GrokBuild:search_tool\n"
+           "    - id: GrokBuild:use_tool\n"
+           "disallowedTools:\n"
+           "  - GrokBuild:read_file\n"
+           "---\n";
+}
+
+bool grok_version_audited(std::string_view version_output) {
+    const std::string t = trim_copy(version_output);
+    return t == kGrokAuditedVersion || t == (std::string(kGrokAuditedVersion) + " [stable]");
+}
+
+unsigned clamp_max_subagents(unsigned n) {
+    if (n == 0) return kDefaultMaxSubagents;
+    return n > kMostMaxSubagents ? kMostMaxSubagents : n;
+}
+
+unsigned muse_execution_capacity(unsigned max_subagents) {
+    const unsigned cap = clamp_max_subagents(max_subagents) + 1u;
+    return cap > kMuseMostCapacity ? kMuseMostCapacity : cap;
+}
+
+std::vector<std::string> codex_config_overrides(const WallOptions& wall, std::string_view model,
+                                                std::string_view effort, bool with_project_tools,
+                                                unsigned max_subagents) {
+    std::vector<std::string> out = {
+        "-c", "forced_login_method=\"chatgpt\"",
+        "-c", "cli_auth_credentials_store=\"file\"",
+        "-c", "project_doc_max_bytes=0",
+        "-c", "tool_timeout_seconds=" + std::to_string(kCodexToolTimeoutSeconds),
+    };
+    if (wall.admin || !wall.limited) {
+        out.push_back("-c");
+        out.push_back("sandbox_mode=\"danger-full-access\"");
+        out.push_back("-c");
+        out.push_back("approval_policy=\"never\"");
+    } else {
+        out.push_back("-c");
+        out.push_back("sandbox_mode=\"workspace-write\"");
+        out.push_back("-c");
+        out.push_back("approval_policy=\"never\"");
+        if (!wall.cwd.empty()) {
+            out.push_back("-c");
+            out.push_back("sandbox_workspace_write.writable_roots=" +
+                          JsonValue(JsonValue::Array{JsonValue(wall.cwd)}).dump());
+        }
+    }
+    if (with_project_tools) {
+        out.push_back("-c");
+        out.push_back("features.multi_agent=true");
+    }
+    out.push_back("-c");
+    out.push_back("agents.max_concurrent_threads_per_session=" + std::to_string(clamp_max_subagents(max_subagents)));
+    if (!model.empty()) {
+        out.push_back("-c");
+        out.push_back("model=" + JsonValue(std::string(model)).dump());
+    }
+    if (!effort.empty()) {
+        out.push_back("-c");
+        out.push_back("model_reasoning_effort=" + JsonValue(std::string(effort)).dump());
+    }
+    return out;
+}
+
+std::vector<std::string> muse_excluded_tools() {
+    return {"workflow", "read_file", "search", "read_memory", "work_stop", "work_list", "monitor",
+            "cron_create", "cron_delete", "cron_list", "get_goal", "create_goal", "update_goal",
+            "report_progress", "read_skill", "snooze_reminder"};
+}
+
+bool antigravity_use_g1_credits_enabled(std::string_view account_home) {
+    if (account_home.empty()) return true;
+#if !defined(_WIN32)
+    auto read_dict = [](const std::string& home, const std::vector<std::string>& parts,
+                        const char* file, JsonValue& out) -> bool {
+        int fd = ::open(home.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (fd < 0) return false;
+        for (const auto& p : parts) {
+            const int nfd = ::openat(fd, p.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+            ::close(fd);
+            if (nfd < 0) return false;
+            struct stat dst{};
+            if (::fstat(nfd, &dst) != 0 || dst.st_uid != ::getuid()) {
+                ::close(nfd);
+                return false;
+            }
+            fd = nfd;
+        }
+        const int rfd = ::openat(fd, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+        ::close(fd);
+        if (rfd < 0) return false;
+        struct stat fst{};
+        if (::fstat(rfd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_uid != ::getuid() ||
+            fst.st_nlink != 1 || fst.st_size > 65536) {
+            ::close(rfd);
+            return false;
+        }
+        std::string raw(static_cast<std::size_t>(fst.st_size), '\0');
+        const ssize_t nr = raw.empty() ? 0 : ::read(rfd, raw.data(), raw.size());
+        ::close(rfd);
+        if (nr < 0) return false;
+        raw.resize(static_cast<std::size_t>(nr));
+        return parse_json(raw, out).is_ok() && out.is_object();
+    };
+    const std::string home(account_home);
+    JsonValue cfg;
+    if (read_dict(home, {".gemini", "config"}, "config.json", cfg)) {
+        for (const char* sec_k : {"userSettings", "user_settings"}) {
+            if (const JsonValue* sec = cfg.get(sec_k); sec && sec->is_object()) {
+                for (const char* fk : {"useAiCredits", "use_ai_credits"}) {
+                    if (auto b = sec->get_bool(fk); b.has_value() && !*b) return false;
+                }
+            }
+        }
+    }
+    JsonValue set_doc;
+    if (read_dict(home, {".gemini", "antigravity-cli"}, "settings.json", set_doc)) {
+        if (auto b = set_doc.get_bool("useG1Credits"); b.has_value()) return *b;
+    }
+    return true;
+#else
+    (void)account_home;
+    return true;
+#endif
+}
+
+namespace {
+constexpr std::string_view kMuseChildToolsNote =
+    "Your tools: your shell is the nexus MCP tool mcp__nexus__project_shell, which runs in your parent's project; "
+    "reach fleet machines with mcp__nexus__nexus_ssh and run work on a bench with mcp__nexus__nexus_reserve. "
+    "Muse's line that shell execution or file writes are disabled is about Muse's own tools only and does not "
+    "apply to these: use them.";
+
+std::string render_muse_subagent_md(std::string_view name, std::string_view model,
+                                    std::string_view effort, std::string_view desc) {
+    std::string out = "---\n";
+    out += "name: " + std::string(name) + "\n";
+    out += "description: " + std::string(desc) + "\n";
+    out += "model: " + std::string(model) + "\n";
+    out += "effort: " + std::string(effort) + "\n";
+    out += "---\n";
+    out += "Complete the delegated task using only the effective capabilities supplied for this agent. "
+           "Return a concise result to the parent.\n\n";
+    out += std::string(kMuseChildToolsNote) + "\n";
+    return out;
+}
+} // namespace
+
+std::string muse_subagent_instructions() {
+    return "\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
+           " effort; wonder: muse-wonder-1.0, high): each has your nexus tools and no others. "
+           "They keep running after your reply ends, and when they finish nexus gives you their results in a new turn. "
+           "A sub-agent does not see these instructions, and Muse tells it its shell is disabled: "
+           "begin every subagent_spawn objective with this note, word for word, then the task:\n" +
+           std::string(kMuseChildToolsNote);
+}
+
+Status write_muse_room(std::string_view account_home, bool include_project_tools) {
+    if (account_home.empty()) return Status::refused("Muse account_home must not be empty");
+    struct Def { const char* name; const char* model; const char* effort; const char* desc; };
+    static constexpr Def kDefs[] = {
+        {"general-purpose", "muse-spark-1.3", "medium",
+         "General-purpose sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."},
+        {"spark", "muse-spark-1.3", "medium",
+         "Sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."},
+        {"wonder", "muse-wonder-1.0", "high",
+         "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at high effort."},
+    };
+#if !defined(_WIN32)
+    int room_fd = -1;
+    Status st = open_or_mkdir_chain(std::string(account_home), {"room"}, room_fd);
+    if (!st.is_ok()) return st;
+    struct stat rst{};
+    if (::fstat(room_fd, &rst) != 0 || (rst.st_mode & 0077u) != 0) {
+        ::close(room_fd);
+        return Status::refused("Muse room directory must be owner-only 0700");
+    }
+    ::close(room_fd);
+
+    if (include_project_tools) {
+        int ag_fd = -1;
+        st = open_or_mkdir_chain(std::string(account_home), {"room", ".agents", "agents"}, ag_fd);
+        if (!st.is_ok()) return st;
+        struct stat ast{};
+        if (::fstat(ag_fd, &ast) != 0 || (ast.st_mode & 0077u) != 0) {
+            ::close(ag_fd);
+            return Status::refused("Muse .agents/agents directory must be owner-only 0700");
+        }
+        for (const auto& d : kDefs) {
+            st = write_private_file_at(ag_fd, std::string(d.name) + ".md",
+                                       render_muse_subagent_md(d.name, d.model, d.effort, d.desc));
+            if (!st.is_ok()) {
+                ::close(ag_fd);
+                return st;
+            }
+        }
+        ::close(ag_fd);
+    } else {
+        int fd = ::open(std::string(account_home).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (fd >= 0) {
+            for (const char* p : {"room", ".agents", "agents"}) {
+                const int nfd = ::openat(fd, p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+                ::close(fd);
+                fd = nfd;
+                if (fd < 0) break;
+                struct stat pst{};
+                if (::fstat(fd, &pst) != 0 || pst.st_uid != ::getuid() || (pst.st_mode & 0077u) != 0) {
+                    ::close(fd);
+                    return Status::refused("Muse room path has unsafe ownership or permissions");
+                }
+            }
+            if (fd >= 0) {
+                for (const auto& d : kDefs) {
+                    const std::string fn = std::string(d.name) + ".md";
+                    (void)::unlinkat(fd, fn.c_str(), 0);
+                }
+                ::close(fd);
+            }
+        }
+    }
+    return Status::ok();
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path ag_dir = fs::path(std::string(account_home)) / "room" / ".agents" / "agents";
+    if (include_project_tools) {
+        for (const auto& d : kDefs) {
+            Status st = write_win32_file(ag_dir, std::string(d.name) + ".md",
+                                         render_muse_subagent_md(d.name, d.model, d.effort, d.desc));
+            if (!st.is_ok()) return st;
+        }
+    } else {
+        for (const auto& d : kDefs) {
+            fs::remove(ag_dir / (std::string(d.name) + ".md"), ec);
+        }
+    }
+    return Status::ok();
+#endif
+}
+
+
+std::vector<std::string> settle_muse_session_subagents(std::string_view account_home, std::string_view session_id) {
+    std::vector<std::string> closed_ids;
+    auto is_uuid_lower = [](std::string_view s) -> bool {
+        if (s.size() != 36) return false;
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            if (i == 8 || i == 13 || i == 18 || i == 23) {
+                if (s[i] != '-') return false;
+            } else {
+                const char c = s[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+        }
+        return true;
+    };
+    auto is_ndigits = [](std::string_view s, std::size_t n) -> bool {
+        if (s.size() != n) return false;
+        for (char c : s) {
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    };
+    if (account_home.empty() || !is_uuid_lower(session_id)) return closed_ids;
+    const std::string sid_str(session_id);
+
+    auto build_settle_append = [&](const std::string& content) -> std::string {
+        std::map<std::string, std::string> state;
+        std::vector<std::string> order;
+        std::uint64_t last_seq = 0;
+        std::uint64_t last_ts = 0;
+        bool parse_err = false;
+        std::size_t pos = 0;
+        while (pos < content.size()) {
+            const std::size_t nl = content.find('\n', pos);
+            const std::string_view raw_line = (nl == std::string::npos)
+                                                  ? std::string_view(content).substr(pos)
+                                                  : std::string_view(content).substr(pos, nl - pos);
+            pos = (nl == std::string::npos) ? content.size() : (nl + 1);
+            const std::string trimmed = trim_copy(raw_line);
+            if (trimmed.empty()) continue;
+            JsonValue obj;
+            if (!parse_json(trimmed, obj).is_ok() || !obj.is_object()) {
+                parse_err = true;
+                break;
+            }
+            if (auto sq = obj.get_u64("sequence"); sq && *sq > last_seq) last_seq = *sq;
+            if (auto ts = obj.get_u64("recorded_at"); ts && *ts > last_ts) last_ts = *ts;
+            const std::string pt = obj.get_str("payload_type").value_or("");
+            const JsonValue* payload = obj.get("payload");
+            const JsonValue* rec = (payload && payload->is_object()) ? payload->get("record") : nullptr;
+            if (!rec || !rec->is_object()) continue;
+            const std::string child = rec->get_str("subagent_id").value_or("");
+            if (child.empty()) continue;
+            if (state.find(child) == state.end()) order.push_back(child);
+            if (pt == "subagent.control.spawn_accepted" || pt == "subagent.control.attempt_admitted") {
+                state[child] = "accepted";
+            } else if (pt == "subagent.control.status_updated") {
+                const std::string cs = rec->get_str("control_status").value_or("");
+                if (!cs.empty()) state[child] = cs;
+            } else if (pt == "subagent.control.recovery_available") {
+                state[child] = "recoveryPending";
+            } else if (pt == "subagent.control.result_ready") {
+                state[child] = "resultReady";
+            }
+        }
+        if (!parse_err) {
+            for (const auto& cid : order) {
+                const std::string& st = state[cid];
+                if (st != "resultReady" && st != "closed") closed_ids.push_back(cid);
+            }
+        }
+        if (closed_ids.empty()) return {};
+        const auto now_sys_us = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+        std::uint64_t now_us = std::max(now_sys_us, last_ts);
+        std::string append_buf;
+        for (std::size_t idx = 0; idx < closed_ids.size(); ++idx) {
+            ++last_seq;
+            ++now_us;
+            char id_hex[37]{};
+            std::snprintf(id_hex, sizeof(id_hex), "%08llx-%04llx-7000-8000-%012llx",
+                          static_cast<unsigned long long>((now_us >> 16) & 0xFFFFFFFFULL),
+                          static_cast<unsigned long long>(now_us & 0xFFFFULL),
+                          static_cast<unsigned long long>(last_seq));
+            JsonValue::Object stream_o;
+            stream_o["kind"] = "session";
+            stream_o["id"] = sid_str;
+            JsonValue::Object rec_o;
+            rec_o["kind"] = "status_updated";
+            rec_o["subagent_id"] = closed_ids[idx];
+            rec_o["control_status"] = "closed";
+            JsonValue::Object pay_o;
+            pay_o["kind"] = "subagent_control";
+            pay_o["record"] = JsonValue(std::move(rec_o));
+            JsonValue::Object ev_o;
+            ev_o["schema_version"] = JsonValue(std::uint64_t{1});
+            ev_o["id"] = std::string(id_hex);
+            ev_o["stream"] = JsonValue(std::move(stream_o));
+            ev_o["sequence"] = JsonValue(last_seq);
+            ev_o["recorded_at"] = JsonValue(now_us);
+            ev_o["record_type"] = "event";
+            ev_o["durability"] = "durable";
+            ev_o["causation_id"] = JsonValue(nullptr);
+            ev_o["payload_type"] = "subagent.control.status_updated";
+            ev_o["payload_schema_version"] = JsonValue(std::uint64_t{1});
+            ev_o["payload"] = JsonValue(std::move(pay_o));
+            append_buf += JsonValue(std::move(ev_o)).dump();
+            append_buf.push_back('\n');
+        }
+        return append_buf;
+    };
+
+#if !defined(_WIN32)
+    auto open_owned_sub = [](int parent_fd, const char* name) -> int {
+        const int fd = (parent_fd < 0)
+                           ? ::open(name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                           : ::openat(parent_fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (fd < 0) return -1;
+        struct stat st{};
+        if (::fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid()) {
+            ::close(fd);
+            return -1;
+        }
+        return fd;
+    };
+
+    int cur_fd = open_owned_sub(-1, std::string(account_home).c_str());
+    if (cur_fd < 0) return closed_ids;
+    for (const char* p : {".local", "share", "muse", "sessions"}) {
+        const int nxt = open_owned_sub(cur_fd, p);
+        ::close(cur_fd);
+        cur_fd = nxt;
+        if (cur_fd < 0) return closed_ids;
+    }
+
+    auto list_matching = [&](int dfd, std::size_t digits) -> std::vector<std::string> {
+        std::vector<std::string> out;
+        const int dup_fd = ::dup(dfd);
+        if (dup_fd < 0) return out;
+        DIR* dp = ::fdopendir(dup_fd);
+        if (!dp) { ::close(dup_fd); return out; }
+        while (struct dirent* de = ::readdir(dp)) {
+            const std::string nm(de->d_name);
+            if (is_ndigits(nm, digits)) out.push_back(nm);
+        }
+        ::closedir(dp);
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+
+    int session_fd = -1;
+    for (const auto& yr : list_matching(cur_fd, 4)) {
+        const int yfd = open_owned_sub(cur_fd, yr.c_str());
+        if (yfd < 0) continue;
+        for (const auto& mo : list_matching(yfd, 2)) {
+            const int mfd = open_owned_sub(yfd, mo.c_str());
+            if (mfd < 0) continue;
+            for (const auto& dy : list_matching(mfd, 2)) {
+                const int dfd = open_owned_sub(mfd, dy.c_str());
+                if (dfd < 0) continue;
+                session_fd = open_owned_sub(dfd, sid_str.c_str());
+                ::close(dfd);
+                if (session_fd >= 0) break;
+            }
+            ::close(mfd);
+            if (session_fd >= 0) break;
+        }
+        ::close(yfd);
+        if (session_fd >= 0) break;
+    }
+    ::close(cur_fd);
+    if (session_fd < 0) return closed_ids;
+
+    const int lock_fd = ::openat(session_fd, ".session.lock", O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    if (lock_fd < 0) { ::close(session_fd); return closed_ids; }
+    struct stat lkst{};
+    if (::fstat(lock_fd, &lkst) != 0 || !S_ISREG(lkst.st_mode) || lkst.st_uid != ::getuid() ||
+        ::flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+        ::close(lock_fd); ::close(session_fd); return closed_ids;
+    }
+
+    const int log_fd = ::openat(session_fd, "session.jsonl", O_RDWR | O_NOFOLLOW);
+    if (log_fd < 0) {
+        (void)::flock(lock_fd, LOCK_UN); ::close(lock_fd); ::close(session_fd); return closed_ids;
+    }
+    struct stat lgst{};
+    char tail_ch = '\0';
+    if (::fstat(log_fd, &lgst) != 0 || !S_ISREG(lgst.st_mode) || lgst.st_uid != ::getuid() ||
+        lgst.st_size <= 0 || lgst.st_size > (32 * 1024 * 1024) ||
+        ::pread(log_fd, &tail_ch, 1, lgst.st_size - 1) != 1 || tail_ch != '\n') {
+        ::close(log_fd); (void)::flock(lock_fd, LOCK_UN); ::close(lock_fd); ::close(session_fd);
+        return closed_ids;
+    }
+
+    std::string content(static_cast<std::size_t>(lgst.st_size), '\0');
+    std::size_t rd_off = 0;
+    while (rd_off < content.size()) {
+        const ssize_t nr = ::pread(log_fd, content.data() + rd_off, content.size() - rd_off,
+                                   static_cast<off_t>(rd_off));
+        if (nr <= 0) break;
+        rd_off += static_cast<std::size_t>(nr);
+    }
+    if (rd_off == content.size()) {
+        const std::string append_buf = build_settle_append(content);
+        if (!append_buf.empty()) {
+            (void)::lseek(log_fd, 0, SEEK_END);
+            std::size_t wr_off = 0;
+            while (wr_off < append_buf.size()) {
+                const ssize_t nw = ::write(log_fd, append_buf.data() + wr_off, append_buf.size() - wr_off);
+                if (nw <= 0) break;
+                wr_off += static_cast<std::size_t>(nw);
+            }
+            (void)::fsync(log_fd);
+            (void)::fsync(session_fd);
+        }
+    }
+    ::close(log_fd);
+    (void)::flock(lock_fd, LOCK_UN);
+    ::close(lock_fd);
+    ::close(session_fd);
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path cur = fs::path(std::string(account_home));
+    if (fs::is_symlink(cur, ec) || ec || !fs::is_directory(cur, ec) || ec) return closed_ids;
+    for (const char* p : {".local", "share", "muse", "sessions"}) {
+        cur /= p;
+        if (fs::is_symlink(cur, ec) || ec || !fs::is_directory(cur, ec) || ec) return closed_ids;
+    }
+    auto list_win_digits = [&](const fs::path& dir, std::size_t digits) -> std::vector<std::string> {
+        std::vector<std::string> out;
+        for (const auto& e : fs::directory_iterator(dir, ec)) {
+            if (ec) break;
+            if (fs::is_symlink(e.path(), ec) || ec || !fs::is_directory(e.path(), ec) || ec) continue;
+            const std::string nm = e.path().filename().string();
+            if (is_ndigits(nm, digits)) out.push_back(nm);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    fs::path session_dir;
+    for (const auto& yr : list_win_digits(cur, 4)) {
+        for (const auto& mo : list_win_digits(cur / yr, 2)) {
+            for (const auto& dy : list_win_digits(cur / yr / mo, 2)) {
+                const fs::path cand = cur / yr / mo / dy / sid_str;
+                if (!fs::is_symlink(cand, ec) && !ec && fs::is_directory(cand, ec) && !ec) {
+                    session_dir = cand;
+                    break;
+                }
+            }
+            if (!session_dir.empty()) break;
+        }
+        if (!session_dir.empty()) break;
+    }
+    if (session_dir.empty()) return closed_ids;
+    const fs::path log_p = session_dir / "session.jsonl";
+    if (fs::is_symlink(log_p, ec) || ec || !fs::is_regular_file(log_p, ec) || ec) return closed_ids;
+    const std::uintmax_t fsz = fs::file_size(log_p, ec);
+    if (ec || fsz == 0 || fsz > 32u * 1024u * 1024u) return closed_ids;
+    std::string content;
+    {
+        std::ifstream in(log_p, std::ios::binary);
+        if (!in.is_open()) return closed_ids;
+        content.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    if (content.empty() || content.back() != '\n') return closed_ids;
+    const std::string append_buf = build_settle_append(content);
+    if (!append_buf.empty()) {
+        std::ofstream out(log_p, std::ios::binary | std::ios::app);
+        if (out.is_open()) {
+            out.write(append_buf.data(), static_cast<std::streamsize>(append_buf.size()));
+            out.flush();
+        }
+    }
+#endif
+    return closed_ids;
+}
+
+Status wrap_with_wall(Harness harness, const WallOptions& wall, const std::vector<std::string>& inner_argv,
+                      std::vector<std::string>& out_argv) {
+    out_argv.clear();
+    if (inner_argv.empty()) return Status::refused("cannot wrap empty driver argv");
+    if (wall.admin && harness != Harness::Antigravity && harness != Harness::Grok) {
+        out_argv = inner_argv;
+        return Status::ok();
+    }
+    if (wall.use_linux_wall) {
+        if (wall.linux_sandbox_bin.empty()) {
+            return Status::refused("Linux sandbox requested but linux_sandbox_bin is empty");
+        }
+        out_argv.push_back(wall.linux_sandbox_bin);
+        if (takes_read_dirs(harness)) {
+            for (const auto& r : wall.read_dirs) {
+                out_argv.push_back("--read-dir");
+                out_argv.push_back(r);
+            }
+        }
+        for (const auto& w : wall.write_dirs) {
+            out_argv.push_back("--write");
+            out_argv.push_back(w);
+        }
+        for (const auto& d : wall.deny_write) {
+            out_argv.push_back("--deny-write");
+            out_argv.push_back(d);
+        }
+        for (const auto& k : wall.keep_out) {
+            out_argv.push_back("--keep-out");
+            out_argv.push_back(k);
+        }
+        for (const auto& port : wall.net_tcp) {
+            out_argv.push_back("--net-tcp");
+            out_argv.push_back(port);
+        }
+        if (wall.dial_fd.has_value()) {
+            out_argv.push_back("--dial-fd");
+            out_argv.push_back(std::to_string(*wall.dial_fd));
+        }
+        out_argv.push_back("--");
+        out_argv.insert(out_argv.end(), inner_argv.begin(), inner_argv.end());
+        return Status::ok();
+    }
+    out_argv = inner_argv;
+    return Status::ok();
+}
+
+Status build_launch_spec(const HarnessLaunchOptions& opts, HarnessLaunchSpec& out) {
+    if (opts.binary.empty()) return Status::refused("driver binary path is required");
+    out = HarnessLaunchSpec{};
+    out.harness = opts.harness;
+    out.cwd = opts.wall.cwd.empty() ? opts.account_home : opts.wall.cwd;
+    out.env = build_process_env(opts.harness, opts.account_home, opts.base_env, opts.wall.admin,
+                                opts.claude_token_fd);
+
+    std::vector<std::string> inner;
+    switch (opts.harness) {
+        case Harness::Claude: {
+            inner = {opts.binary, "--print", "--verbose", "--input-format", "stream-json",
+                     "--output-format", "stream-json"};
+            if (!opts.resume_session.empty()) {
+                inner.push_back("--resume");
+                inner.push_back(opts.resume_session);
+            }
+            if (!opts.model.empty()) {
+                inner.push_back("--model");
+                inner.push_back(opts.model);
+            }
+            if (opts.check) {
+                inner.push_back("--version");
+                out.argv = std::move(inner);
+                return Status::ok();
+            }
+            if (!opts.login) {
+                out.env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] =
+                    std::to_string(clamp_max_subagents(opts.max_subagents));
+            }
+            return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
+        }
+        case Harness::Codex: {
+            if (opts.login) {
+                inner = {opts.binary, "login", "-c", "forced_login_method=\"chatgpt\"",
+                         "-c", "cli_auth_credentials_store=\"file\""};
+                out.argv = std::move(inner);
+                return Status::ok();
+            }
+            inner = {opts.binary, "app-server", "--stdio"};
+            const auto ov = codex_config_overrides(opts.wall, opts.model, opts.effort, opts.include_project_tools,
+                                                   opts.max_subagents);
+            inner.insert(inner.end(), ov.begin(), ov.end());
+            return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
+        }
+        case Harness::Antigravity: {
+            if (opts.account_home.empty()) return Status::refused("Antigravity requires an isolated account_home");
+            const std::string data = opts.account_home + "/.gemini";
+            std::vector<std::string> tail = {"acp", "--disable-telemetry", "--gemini-dir", data, "--cli_dir_name=."};
+            if (opts.login) {
+                tail.push_back("--login");
+            } else {
+                tail.push_back("--agent");
+                tail.push_back(opts.include_project_tools ? "nexus-project" : "nexus-dialogue");
+                tail.push_back("--sandbox");
+            }
+            if (opts.wall.use_linux_wall && opts.include_project_tools && !opts.wall.dial_fd.has_value()) {
+                return Status::refused("Antigravity project tools on Linux require --dial-fd");
+            }
+            WallOptions agy_wall = opts.wall;
+            if (agy_wall.use_linux_wall) {
+                if (std::find(agy_wall.net_tcp.begin(), agy_wall.net_tcp.end(), "ephemeral") ==
+                    agy_wall.net_tcp.end()) {
+                    agy_wall.net_tcp.push_back("ephemeral");
+                }
+                inner.push_back(opts.binary);
+                inner.insert(inner.end(), tail.begin(), tail.end());
+                return wrap_with_wall(opts.harness, agy_wall, inner, out.argv);
+            }
+            if (agy_wall.use_macos_sandbox) {
+                const bool proj = opts.include_project_tools && !opts.wall.mcp_socket.empty();
+                std::vector<std::string> cmd = {
+                    agy_wall.macos_sandbox_exec,
+                    "-D", "ACCOUNT=" + opts.account_home,
+                    "-D", "BINARY=" + opts.binary,
+                    "-D", "DATA=" + data,
+                    "-D", "ROOM=" + (proj && !opts.wall.cwd.empty() ? opts.wall.cwd : opts.account_home + "/room"),
+                    "-D", "TMP=" + opts.account_home + "/tmp",
+                };
+                if (proj) {
+                    cmd.push_back("-D");
+                    cmd.push_back("SOCKET=" + opts.wall.mcp_socket);
+                }
+                cmd.push_back("-p");
+                cmd.push_back(build_macos_antigravity_profile(proj));
+                cmd.push_back(opts.binary);
+                cmd.insert(cmd.end(), tail.begin(), tail.end());
+                out.argv = std::move(cmd);
+                return Status::ok();
+            }
+            inner.push_back(opts.binary);
+            inner.insert(inner.end(), tail.begin(), tail.end());
+            out.argv = std::move(inner);
+            return Status::ok();
+        }
+        case Harness::Grok: {
+            if (opts.account_home.empty()) return Status::refused("Grok requires an isolated account_home");
+            if (opts.login) {
+                inner = {opts.binary, "login", "--device-auth"};
+            } else {
+                const std::string profile = opts.account_home + "/" +
+                                            (opts.include_project_tools ? "nexus-bus-agent.md" : "nexus-agent.md");
+                inner = {opts.binary, "agent", "--no-leader", "--agent-profile", profile, "stdio"};
+                out.env["GROK_MAX_CONCURRENT_SUBAGENTS"] = std::to_string(clamp_max_subagents(opts.max_subagents));
+            }
+            return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
+        }
+        case Harness::Muse: {
+            if (opts.login) {
+                out.argv = {opts.binary, "login"};
+                return Status::ok();
+            }
+            inner = {opts.binary, "serve", "--trust-workspace", "--provider", "meta", "--disable-shell",
+                     "--disable-write", "--sandbox-network", "restricted", "--disable-request-user-input",
+                     "--contributor-mode", "off"};
+            if (!opts.include_project_tools) {
+                inner.insert(inner.begin() + 5, "--preset");
+                inner.insert(inner.begin() + 6, "empty");
+                inner.push_back("-c");
+                inner.push_back("run.toolset=[]");
+            } else {
+                JsonValue::Array excl;
+                for (const auto& t : muse_excluded_tools()) excl.emplace_back(t);
+                inner.push_back("-c");
+                inner.push_back("run.subagent_delegation_mode=\"auto\"");
+                inner.push_back("-c");
+                inner.push_back("run.context_slimming.excluded_tool_names=" + JsonValue(std::move(excl)).dump());
+            }
+            inner.push_back("-c"); inner.push_back("run.reminder_roster=[]");
+            inner.push_back("-c"); inner.push_back("local_session_messaging.enabled=false");
+            inner.push_back("-c"); inner.push_back("feature_config.enabled=false");
+            inner.push_back("-c"); inner.push_back("telemetry.enabled=false");
+            inner.push_back("-c");
+            inner.push_back("agents.execution_capacity=" + std::to_string(muse_execution_capacity(opts.max_subagents)));
+            return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
+        }
+        case Harness::Mock: {
+            inner = {opts.binary};
+            if (opts.check) inner.push_back("--check");
+            return wrap_with_wall(opts.harness, opts.wall, inner, out.argv);
+        }
+    }
+    return Status::refused("unknown harness");
+}
+
+} // namespace nexus::app::drivers

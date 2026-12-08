@@ -10,13 +10,18 @@
 if(WIN32)
     set(core_platform windows)
     # advapi32: the owner-only security descriptor of the local endpoints (named pipes).
-    set(core_allowed_link_libraries advapi32)
+    # ws2_32: non-blocking UDP sockets for SSP.
+    # user32, gdi32, dxgi, dcomp: OS window, GDI DIB fallback, DXGI & DirectComposition presenter.
+    set(core_allowed_link_libraries advapi32 ws2_32 user32 gdi32 dxgi dcomp)
 elseif(ANDROID)
     set(core_platform android)
     set(core_allowed_link_libraries)
 elseif(APPLE)
     set(core_platform apple)
-    set(core_allowed_link_libraries)
+    # System Apple frameworks for window core (docs/design/nexus-2.md, "Core dependencies").
+    set(core_allowed_link_libraries
+        "-framework appkit" "-framework uikit" "-framework quartzcore"
+        "-framework iosurface" "-framework coregraphics" "-framework foundation")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(core_platform linux)
     set(core_allowed_link_libraries)
@@ -34,6 +39,7 @@ function(core_check_link_libraries target)
             continue()
         endif()
         foreach(library IN LISTS libraries)
+            string(REGEX REPLACE "^\\$<LINK_ONLY:(.+)>$" "\\1" library "${library}")
             string(TOLOWER "${library}" lower)
             if(lower MATCHES "prax")
                 message(FATAL_ERROR "build_unit_core_inputs: ${target} links ${library}: core links no Prax")
@@ -55,12 +61,16 @@ if(core_platform STREQUAL "apple")
     find_program(core_inputs_tool NAMES otool llvm-otool REQUIRED)
     set(core_inputs_format macho)
 elseif(core_platform STREQUAL "windows")
+    unset(core_inputs_tool CACHE)
     get_filename_component(linker_dir "${CMAKE_LINKER}" DIRECTORY)
     get_filename_component(compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    find_program(core_inputs_tool NAMES llvm-readobj HINTS "${compiler_dir}" NO_DEFAULT_PATH)
-    set(core_inputs_format coff-readobj)
-    if(NOT core_inputs_tool)
-        find_program(core_inputs_tool NAMES dumpbin HINTS "${linker_dir}" "${compiler_dir}")
+    find_program(core_inputs_readobj NAMES llvm-readobj HINTS "${compiler_dir}" NO_DEFAULT_PATH)
+    if(core_inputs_readobj)
+        set(core_inputs_tool "${core_inputs_readobj}")
+        set(core_inputs_format coff-readobj)
+    else()
+        find_program(core_inputs_dumpbin NAMES dumpbin HINTS "${linker_dir}" "${compiler_dir}")
+        set(core_inputs_tool "${core_inputs_dumpbin}")
         set(core_inputs_format coff-dumpbin)
     endif()
     if(NOT core_inputs_tool)
@@ -76,10 +86,37 @@ else()
 endif()
 
 function(core_add_inputs_check program)
-    add_custom_target(build_unit_core_inputs ALL
+    set(sanitized OFF)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" build_type_upper)
+    set(flag_vars
+        "${CMAKE_CXX_FLAGS}"
+        "${CMAKE_CXX_FLAGS_${build_type_upper}}"
+        "${CMAKE_EXE_LINKER_FLAGS}"
+        "${CMAKE_EXE_LINKER_FLAGS_${build_type_upper}}"
+        "$ENV{CXXFLAGS}"
+        "$ENV{LDFLAGS}"
+    )
+    get_target_property(target_compile_opts ${program} COMPILE_OPTIONS)
+    if(target_compile_opts)
+        list(APPEND flag_vars "${target_compile_opts}")
+    endif()
+    get_target_property(target_link_opts ${program} LINK_OPTIONS)
+    if(target_link_opts)
+        list(APPEND flag_vars "${target_link_opts}")
+    endif()
+    foreach(v IN LISTS flag_vars)
+        if(v MATCHES "(-|/)fsanitize=")
+            set(sanitized ON)
+        endif()
+    endforeach()
+    if(NOT TARGET build_unit_core_inputs)
+        add_custom_target(build_unit_core_inputs ALL)
+    endif()
+    add_custom_target(build_unit_core_inputs_${program} ALL
         COMMAND ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DFORMAT=${core_inputs_format} -DTOOL=${core_inputs_tool}
-                -DBINARY=$<TARGET_FILE:${program}> -P ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake
+                -DBINARY=$<TARGET_FILE:${program}> -DSANITIZED=${sanitized} -P ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake
         DEPENDS ${program}
         COMMENT "build_unit_core_inputs: what $<TARGET_FILE_NAME:${program}> loads, against core's list for ${core_platform}"
         VERBATIM)
+    add_dependencies(build_unit_core_inputs build_unit_core_inputs_${program})
 endfunction()

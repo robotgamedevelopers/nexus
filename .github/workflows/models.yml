@@ -90,7 +90,7 @@ jobs:
           set -euo pipefail
           generator=()
           if [ ! -f "$NEXUS_BUILD/CMakeCache.txt" ]; then generator=(-G Ninja); fi
-          cmake -S . -B "$NEXUS_BUILD" ${generator[@]+"${generator[@]}"} -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF \
+          cmake -S . -B "$NEXUS_BUILD" ${generator[@]+"${generator[@]}"} -DNEXUS_V1_LEGACY=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF \
             -DNEXUS_WINDOW=OFF -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD "-DNEXUS_TLC_UNCAPPED=$UNCAPPED" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build what the model tests run
@@ -208,7 +208,7 @@ jobs:
           UNCAPPED: ${{ inputs.prime && 'ON' || 'OFF' }}
         run: |
           set -euo pipefail
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
+          cmake -S . -B build -G Ninja -DNEXUS_V1_LEGACY=ON -DCMAKE_BUILD_TYPE=Release -DNEXUS_LINK=OFF -DNEXUS_WINDOW=OFF \
             -DNEXUS_WINDOW_LOGIC=OFF -DCMAKE_LINKER_TYPE=LLD "-DNEXUS_TLC_UNCAPPED=$UNCAPPED"
       # The job's tests by exact name: the union of its shards' rows, and its slice of them (.github/model-select.sh);
       # and whether they run any program of the build, so a job whose tests run none (the specs and witnesses alone, and

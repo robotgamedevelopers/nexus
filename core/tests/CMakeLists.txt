@@ -9,9 +9,13 @@ if(MSVC)
 endif()
 
 function(core_test name source label)
+    set(lib nexus_core_boot)
+    if(ARGC GREATER 3)
+        set(lib ${ARGV3})
+    endif()
     add_executable(${name} ${source})
     target_compile_definitions(${name} PRIVATE ${test_definitions})
-    target_link_libraries(${name} PRIVATE nexus_core_platform)
+    target_link_libraries(${name} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_supervisor ${lib})
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(${name} PRIVATE ${core_warnings})
     set(dir ${CMAKE_CURRENT_BINARY_DIR}/run/${name})
@@ -22,21 +26,145 @@ endfunction()
 
 core_test(core_durable_test durable_test.cpp unit)
 core_test(core_lock_test lock_test.cpp unit)
+core_test(core_crypto_test crypto_test.cpp unit)
 core_test(core_process_test process_test.cpp functional)
 core_test(core_local_test local_test.cpp functional)
-# The full-duplex test reads on one thread and writes on another.
+core_test(core_platform_torture_test platform_torture_test.cpp functional)
+core_test(core_boot_test boot_test.cpp unit)
+core_test(core_launch_test launch_test.cpp functional)
+core_test(core_record_test record_test.cpp unit nexus_core_record)
+target_include_directories(core_record_test PRIVATE ${PROJECT_SOURCE_DIR}/gen ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
+core_test(core_link_test link_test.cpp functional nexus_core_link)
+core_test(core_held_test held_test.cpp functional nexus_core_held)
+core_test(core_supervisor_test supervisor_test.cpp unit nexus_core_supervisor)
+core_test(core_supervisor_functional_test supervisor_functional_test.cpp functional nexus_core_supervisor)
+core_test(core_survival_test survival_test.cpp functional nexus_core_supervisor)
+core_test(core_window_test window_test.cpp functional nexus_core_window)
+core_test(core_rescue_test rescue_test.cpp unit nexus_core_rescue)
+core_test(core_fs_torture_test fs_torture_test.cpp functional nexus_core_supervisor)
+set_tests_properties(core_fs_torture_test PROPERTIES TIMEOUT 180)
+core_test(core_chaos_process_test chaos_process_test.cpp functional)
+set_tests_properties(core_chaos_process_test PROPERTIES TIMEOUT 300)
+add_executable(core_chaos_network_test chaos_network_test.cpp)
+target_compile_definitions(core_chaos_network_test PRIVATE ${test_definitions})
+target_link_libraries(core_chaos_network_test PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_supervisor)
+target_include_directories(core_chaos_network_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(core_chaos_network_test PRIVATE ${core_warnings})
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_chaos_network_test)
+add_test(NAME core_chaos_network_test COMMAND core_chaos_network_test --quick
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_chaos_network_test)
+set_tests_properties(core_chaos_network_test PROPERTIES LABELS functional TIMEOUT 90 RUN_SERIAL TRUE)
+# The full-duplex, interface, concurrent AEAD, and loopback tests use threads.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(core_local_test PRIVATE Threads::Threads)
 
+add_executable(core_all_layers_integration_test all_layers_integration_test.cpp)
+target_compile_definitions(core_all_layers_integration_test PRIVATE ${test_definitions} NEXUS_CORE_BIN="$<TARGET_FILE:nexus_core>")
+target_link_libraries(core_all_layers_integration_test PRIVATE nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue Threads::Threads)
+target_include_directories(core_all_layers_integration_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(core_all_layers_integration_test PRIVATE ${core_warnings})
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
+add_test(NAME core_all_layers_integration_test COMMAND core_all_layers_integration_test
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_all_layers_integration_test)
+set_tests_properties(core_all_layers_integration_test PROPERTIES LABELS functional TIMEOUT 60)
+
+if(NOT IOS)
+    add_executable(nexus_bad_core_v201 bad_core_v201.cpp)
+    target_compile_options(nexus_bad_core_v201 PRIVATE ${core_warnings})
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        nexus_core_sign_program(nexus_bad_core_v201)
+    endif()
+
+    add_executable(packaging_cutover_test packaging_cutover_test.cpp)
+    target_compile_definitions(packaging_cutover_test PRIVATE ${test_definitions}
+        NEXUS_CORE_CLI_BIN="$<TARGET_FILE_DIR:nexus_core>/nexus-core${CMAKE_EXECUTABLE_SUFFIX}"
+        NEXUS_APP_MODULE_BIN="$<TARGET_FILE:nexus_application_module>"
+        NEXUS_BAD_CORE_V201_BIN="$<TARGET_FILE:nexus_bad_core_v201>")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        target_compile_definitions(packaging_cutover_test PRIVATE NEXUS_APP_BUNDLE_DIR="$<TARGET_BUNDLE_DIR:nexus_app>")
+        add_dependencies(packaging_cutover_test nexus_app)
+    endif()
+    add_dependencies(packaging_cutover_test nexus_core nexus_application_module nexus_bad_core_v201)
+    target_link_libraries(packaging_cutover_test PRIVATE nexus_core_crypto nexus_core_boot nexus_core_record nexus_core_held nexus_core_interface nexus_core_supervisor Threads::Threads)
+    target_include_directories(packaging_cutover_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(packaging_cutover_test PRIVATE ${core_warnings})
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/packaging_cutover_test)
+    add_test(NAME packaging_cutover_test COMMAND packaging_cutover_test
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/packaging_cutover_test)
+    set_tests_properties(packaging_cutover_test PROPERTIES LABELS functional TIMEOUT 90 RUN_SERIAL TRUE)
+endif()
+
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_probe_test)
+add_test(NAME core_probe_test COMMAND nexus_core_probe WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_probe_test)
+set_tests_properties(core_probe_test PROPERTIES LABELS functional TIMEOUT 60)
+target_link_libraries(core_record_test PRIVATE Threads::Threads)
+target_link_libraries(core_platform_torture_test PRIVATE Threads::Threads)
+target_link_libraries(core_link_test PRIVATE Threads::Threads)
+core_test(core_io_tsan_torture_test io_tsan_torture_test.cpp functional)
+target_link_libraries(core_io_tsan_torture_test PRIVATE nexus_core_held nexus_core_interface Threads::Threads)
+target_link_libraries(core_chaos_process_test PRIVATE nexus_core_interface Threads::Threads)
+target_link_libraries(core_chaos_network_test PRIVATE Threads::Threads)
+
+core_test(core_dst_torture dst_torture_test.cpp functional)
+set_tests_properties(core_dst_torture PROPERTIES TIMEOUT 240)
+target_include_directories(core_dst_torture PRIVATE ${PROJECT_SOURCE_DIR}/gen)
+target_link_libraries(core_dst_torture PRIVATE Threads::Threads)
+
+add_library(core_bearssl_abi_check STATIC bearssl_abi_check.c)
+target_include_directories(core_bearssl_abi_check PRIVATE
+    ${PROJECT_SOURCE_DIR}/vendor/bearssl/inc
+    ${PROJECT_SOURCE_DIR}/vendor/bearssl/src)
+target_compile_definitions(core_bearssl_abi_check PRIVATE BR_LE_UNALIGNED=0 BR_BE_UNALIGNED=0)
+if(MSVC)
+    target_compile_options(core_bearssl_abi_check PRIVATE /W2)
+else()
+    target_compile_options(core_bearssl_abi_check PRIVATE -Wall -Wextra)
+endif()
+target_link_libraries(core_bearssl_abi_check PRIVATE nexus_core_bearssl)
+target_link_libraries(core_crypto_test PRIVATE nexus_core_crypto core_bearssl_abi_check Threads::Threads)
+
+add_executable(core_interface_test interface_test.cpp)
+target_compile_definitions(core_interface_test PRIVATE ${test_definitions})
+target_link_libraries(core_interface_test PRIVATE nexus_core_interface Threads::Threads)
+target_include_directories(core_interface_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(core_interface_test PRIVATE ${core_warnings})
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_interface_test)
+add_test(NAME core_interface_unit_test COMMAND core_interface_test unit
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_interface_test)
+add_test(NAME core_interface_test COMMAND core_interface_test functional
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_interface_test)
+set_tests_properties(core_interface_unit_test PROPERTIES LABELS unit TIMEOUT 60)
+set_tests_properties(core_interface_test PROPERTIES LABELS functional TIMEOUT 60)
+
+add_executable(core_load_bench load_bench.cpp)
+target_compile_definitions(core_load_bench PRIVATE ${test_definitions})
+target_link_libraries(core_load_bench PRIVATE nexus_core_boot nexus_core_record nexus_core_crypto nexus_core_link nexus_core_held nexus_core_interface Threads::Threads)
+target_include_directories(core_load_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(core_load_bench PRIVATE ${core_warnings})
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_load_bench)
+add_test(NAME core_load_bench_quick COMMAND core_load_bench --quick
+         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/core_load_bench)
+set_tests_properties(core_load_bench_quick PROPERTIES LABELS functional TIMEOUT 60)
+set_tests_properties(core_chaos_network_test core_fs_torture_test core_load_bench_quick core_dst_torture core_chaos_process_test core_all_layers_integration_test PROPERTIES COST 100)
+
+core_test(core_fuzz_corpus_test fuzz_corpus_test.cpp functional)
+target_include_directories(core_fuzz_corpus_test PRIVATE ${PROJECT_SOURCE_DIR}/fuzz)
+target_compile_definitions(core_fuzz_corpus_test PRIVATE NEXUS_FUZZ_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fuzz_corpus")
+
 # The model walks (core/models runs them).
-foreach(walk lock_walk durable_walk reap_walk)
+foreach(walk lock_walk durable_walk reap_walk boot_walk record_walk link_walk held_walk interface_walk supervisor_walk window_walk rescue_walk)
     add_executable(core_${walk} ${walk}.cpp)
     target_compile_definitions(core_${walk} PRIVATE ${test_definitions})
-    target_link_libraries(core_${walk} PRIVATE nexus_core_platform)
-    target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(core_${walk} PRIVATE nexus_core_boot nexus_core_record nexus_core_link nexus_core_held nexus_core_interface nexus_core_supervisor nexus_core_window nexus_core_rescue)
+    target_include_directories(core_${walk} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/record_next/gen)
     target_compile_options(core_${walk} PRIVATE ${core_warnings})
 endforeach()
+if(NEXUS_CORE_FUZZ)
+    add_executable(fuzz_rescue_vt fuzz_rescue_vt.cpp)
+    target_link_libraries(fuzz_rescue_vt PRIVATE nexus_core_rescue -fsanitize=fuzzer)
+    target_compile_options(fuzz_rescue_vt PRIVATE ${core_warnings})
+endif()
 
 # The checks refuse what they must, as planted. expect_refusal.cmake runs a command and passes only when it fails
 # with the message given.
@@ -49,6 +177,10 @@ endfunction()
 set(size ${PROJECT_SOURCE_DIR}/cmake/core_size.cmake)
 set(inputs ${PROJECT_SOURCE_DIR}/cmake/core_inputs_check.cmake)
 core_check_test(core_size_planted "past its budget of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DBUDGET=10 -P ${size})
+core_check_test(core_size_planted_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=boot=10 -P ${size})
+core_check_test(core_size_planted_record_row "past its row of 10" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=record=10 -P ${size})
+core_check_test(core_size_planted_empty_row "counted no line" ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DROWS=nosuchlayer=10 -P ${size})
+core_check_test(core_size_planted_unlisted "missing from" ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_unlisted_fixture -P ${size})
 core_check_test(core_inputs_planted_prax "core links no Prax"
     ${CMAKE_COMMAND} -DPLATFORM=${core_platform} -DLIBRARIES=libc.so.6,libprax.so -P ${inputs})
 core_check_test(core_inputs_planted_other "not on core's list"
@@ -57,6 +189,65 @@ core_check_test(core_inputs_planted_empty "found no library"
     ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES= -P ${inputs})
 # And pass what they must: the counting rules on a fixture of known count, and an allowed list.
 add_test(NAME core_size_counts COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_fixture -DEXPECT=7 -P ${size})
+add_test(NAME core_size_scanner_test COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/size_scanner_fixture -DEXPECT=16 -P ${size})
+set_tests_properties(core_size_scanner_test PROPERTIES LABELS check)
+core_check_test(core_inputs_planted_san "not on core's list"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DLIBRARIES=libc.so.6,libasan.so.8 -P ${inputs})
+core_check_test(core_inputs_planted_san_apple "not on core's list"
+    ${CMAKE_COMMAND} -DPLATFORM=apple -DLIBRARIES=/usr/lib/libSystem.B.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib -P ${inputs})
+core_check_test(core_inputs_planted_prax_san "core links no Prax"
+    ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON -DLIBRARIES=libc.so.6,libasan.so.8,libprax.so -P ${inputs})
 add_test(NAME core_inputs_allowed COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux
     -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6 -P ${inputs})
-set_tests_properties(core_size_counts core_inputs_allowed PROPERTIES LABELS check)
+add_test(NAME core_inputs_allowed_san_linux COMMAND ${CMAKE_COMMAND} -DPLATFORM=linux -DSANITIZED=ON
+    -DLIBRARIES=libc.so.6,libstdc++.so.6,libm.so.6,libasan.so.8,libubsan.so.1,libtsan.so.2,libresolv.so.2 -P ${inputs})
+add_test(NAME core_inputs_allowed_san_apple COMMAND ${CMAKE_COMMAND} -DPLATFORM=apple -DSANITIZED=ON
+    -DLIBRARIES=/usr/lib/libSystem.B.dylib,/usr/lib/libc++.1.dylib,@rpath/libclang_rt.asan_osx_dynamic.dylib,@rpath/libclang_rt.tsan_osx_dynamic.dylib -P ${inputs})
+add_test(NAME core_inputs_allowed_windows COMMAND ${CMAKE_COMMAND} -DPLATFORM=windows
+    -DLIBRARIES=kernel32.dll,advapi32.dll,ws2_32.dll -P ${inputs})
+set_tests_properties(core_size_counts core_inputs_allowed core_inputs_allowed_san_linux core_inputs_allowed_san_apple core_inputs_allowed_windows
+    PROPERTIES LABELS check)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    add_test(NAME core_macos_signing_check COMMAND ${CMAKE_COMMAND}
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DWORK=${CMAKE_BINARY_DIR}/macos_signing_test"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/macos_signing_check.cmake")
+    set_tests_properties(core_macos_signing_check PROPERTIES LABELS unit TIMEOUT 60)
+endif()
+
+# Compile-time smart-C++ safety gates: verify ignoring a [[nodiscard]] Status or omitting an enum case refuses to build.
+add_library(core_nodiscard_planted_obj OBJECT EXCLUDE_FROM_ALL planted_nodiscard.cpp)
+target_include_directories(core_nodiscard_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(core_nodiscard_planted_obj PRIVATE ${core_warnings})
+target_compile_features(core_nodiscard_planted_obj PRIVATE cxx_std_17)
+
+add_library(core_switch_enum_planted_obj OBJECT EXCLUDE_FROM_ALL planted_switch_enum.cpp)
+target_include_directories(core_switch_enum_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(core_switch_enum_planted_obj PRIVATE ${core_warnings})
+target_compile_features(core_switch_enum_planted_obj PRIVATE cxx_std_17)
+
+set(planted_config_arg)
+if(CMAKE_CONFIGURATION_TYPES)
+    set(planted_config_arg --config $<CONFIG>)
+endif()
+set(expect_switch_msg "switch-enum")
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(expect_switch_msg "C4061")
+endif()
+core_check_test(core_nodiscard_planted "nodiscard"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_nodiscard_planted_obj ${planted_config_arg})
+core_check_test(core_switch_enum_planted "${expect_switch_msg}"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_switch_enum_planted_obj ${planted_config_arg})
+add_library(core_rescue_nodiscard_planted_obj OBJECT EXCLUDE_FROM_ALL planted_rescue/nodiscard.cpp)
+target_include_directories(core_rescue_nodiscard_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(core_rescue_nodiscard_planted_obj PRIVATE ${core_warnings})
+target_compile_features(core_rescue_nodiscard_planted_obj PRIVATE cxx_std_17)
+add_library(core_rescue_switch_enum_planted_obj OBJECT EXCLUDE_FROM_ALL planted_rescue/switch_enum.cpp)
+target_include_directories(core_rescue_switch_enum_planted_obj PRIVATE ${PROJECT_SOURCE_DIR})
+target_compile_options(core_rescue_switch_enum_planted_obj PRIVATE ${core_warnings})
+target_compile_features(core_rescue_switch_enum_planted_obj PRIVATE cxx_std_17)
+core_check_test(core_rescue_nodiscard_planted "nodiscard"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_rescue_nodiscard_planted_obj ${planted_config_arg})
+core_check_test(core_rescue_switch_enum_planted "${expect_switch_msg}"
+    ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target core_rescue_switch_enum_planted_obj ${planted_config_arg})
+set_tests_properties(core_nodiscard_planted core_switch_enum_planted core_rescue_nodiscard_planted core_rescue_switch_enum_planted PROPERTIES RESOURCE_LOCK core_planted_build)

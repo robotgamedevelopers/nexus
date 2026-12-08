@@ -1,0 +1,228 @@
+"""Game Layer S8: Deterministic sprint run_tick (reclaim, judge, merge queue, deal, stream completion)."""
+
+load(
+    "game/sprint/schema.star",
+    "ACTIVE_CARD_STATES",
+    "KEY_CARD",
+    "KEY_CONSUMER",
+    "KEY_JUDGE",
+    "KEY_META",
+    "KEY_ROW",
+    "KEY_STREAM",
+)
+load(
+    "game/sprint/default.star",
+    "DEFAULT_POLICY",
+    "policy_with",
+    "score_card",
+    "select_reader_seat",
+    "select_worker_seat",
+)
+load(
+    "game/sprint/card_machine.star",
+    "add_card",
+    "add_stream",
+    "deal_card",
+    "finish_work",
+    "hook_seat",
+    "judge_gates",
+    "release_consumer",
+    "set_identity",
+    "stream_active_count",
+    "stream_failed_count",
+    "submit_read",
+)
+load("game/sprint/merge_queue.star", "process_merge_queue")
+
+def _dependants_map(cards):
+    deps = {}
+    for c in cards:
+        deps[c["id"]] = 0
+    for c in cards:
+        for n in c.get("needs", []):
+            if n in deps:
+                deps[n] = deps[n] + 1
+    return deps
+
+def run_tick(now_ms, policy_overrides = {}):
+    cfg = policy_with(policy_overrides)
+    jobs_set_now_ms(now_ms)
+    meta_rec = store_get(KEY_META)
+    coord = meta_rec["value"].get("coordinator", "") if meta_rec["exists"] else ""
+
+    summary = {
+        "reclaimed": [],
+        "judged": [],
+        "landed": [],
+        "dealt_reads": [],
+        "dealt_work": [],
+        "streams_done": [],
+    }
+
+    # 1. Advance any waiting sentinels whose needs all landed cleanly.
+    all_c_items = store_prefix(KEY_CARD)
+    c_by_id = {}
+    c_vers = {}
+    for item in all_c_items:
+        c_by_id[item["value"]["id"]] = dict(item["value"])
+        c_vers[item["value"]["id"]] = item["version"]
+    for cid, c in c_by_id.items():
+        if c["kind"] == "sentinel" and c["state"] == "waiting":
+            ready = True
+            for nid in c["needs"]:
+                if nid not in c_by_id or c_by_id[nid]["state"] != "landed":
+                    ready = False
+                    break
+            if ready:
+                c["state"] = "landed"
+                c["read_ok"] = True
+                c["gate_ok"] = True
+                c["paths_ok"] = True
+                store_cas_tx({KEY_CARD + cid: c_vers[cid]}, {KEY_CARD + cid: c})
+
+    # 2. Reclaim expired leases or offline seat hands.
+    for item in store_prefix(KEY_CONSUMER):
+        cons = item["value"]
+        if cons["state"] not in ["dealt", "taken"]:
+            continue
+        r_rec = store_get(KEY_ROW + cons["seat"])
+        offline = (not r_rec["exists"]) or (not r_rec["value"]["online"]) or r_rec["value"]["retired"]
+        expired = cons["lease_until_ms"] <= now_ms
+        if offline or expired:
+            actor = coord if coord else cons["seat"]
+            why = "offline seat reclaim" if offline else "lease expired"
+            rel = release_consumer(actor, cons["id"], cons["gen"], why)
+            if rel["ok"]:
+                jobs_reserve_release(cons["seat"])
+                summary["reclaimed"].append(cons["id"])
+
+    # 3. Run gates on judging cards.
+    for item in store_prefix(KEY_CARD):
+        c = item["value"]
+        if c["state"] == "judging":
+            jg = judge_gates(c["id"], now_ms)
+            if jg["ok"]:
+                summary["judged"].append(c["id"])
+
+    # 4. Run merge queues for each unparked stream.
+    for s_item in store_prefix(KEY_STREAM):
+        st = s_item["value"]
+        mq = process_merge_queue(st["name"], cfg["merge_batch_size"], now_ms)
+        if mq["ok"]:
+            for l in mq["landed"]:
+                summary["landed"].append(l)
+
+    # 5. Refresh cards & rows, deal reads first, then highest-priority queued work.
+    cards = [item["value"] for item in store_prefix(KEY_CARD)]
+    dep_counts = _dependants_map(cards)
+    reading_cards = sorted(
+        [c for c in cards if c["state"] == "reading"],
+        key = lambda c: (-score_card(c, dep_counts.get(c["id"], 0), cfg), c["id"]),
+    )
+    for c in reading_cards:
+        open_revs = []
+        for c_item in store_prefix(KEY_CONSUMER):
+            oc = c_item["value"]
+            if oc["card_id"] == c["id"] and oc["kind"] == "read" and oc["attempt"] == c["attempt"] and oc["state"] in ["dealt", "taken", "done"]:
+                open_revs.append(oc["seat"])
+        if len(open_revs) >= c["reviews_required"]:
+            continue
+        rows = [r_item["value"] for r_item in store_prefix(KEY_ROW)]
+        seat = select_reader_seat(rows, c, open_revs, cfg)
+        if seat != None:
+            dr = deal_card(c["id"], seat, "read", now_ms, cfg["read_lease_ms"])
+            if dr["ok"]:
+                bus_send(seat, "DEAL", {"consumer": dr["value"]["id"], "gen": dr["value"]["gen"], "kind": "read"})
+                summary["dealt_reads"].append(dr["value"]["id"])
+
+    cards = [item["value"] for item in store_prefix(KEY_CARD)]
+    queued_cards = sorted(
+        [c for c in cards if c["state"] == "queued" and c["kind"] == "producer"],
+        key = lambda c: (-score_card(c, dep_counts.get(c["id"], 0), cfg), c["id"]),
+    )
+    for c in queued_cards:
+        rows = [r_item["value"] for r_item in store_prefix(KEY_ROW)]
+        seat = select_worker_seat(rows, c, cfg)
+        if seat != None:
+            dw = deal_card(c["id"], seat, "work", now_ms, cfg["lease_ms"])
+            if dw["ok"]:
+                jobs_reserve_claim(seat, c["id"])
+                bus_send(seat, "DEAL", {"consumer": dw["value"]["id"], "gen": dw["value"]["gen"], "kind": "work"})
+                summary["dealt_work"].append(dw["value"]["id"])
+
+    # 6. Stream completion check: emit STREAM DONE / STREAM DONE WITH FAILURES when active == 0,
+    #    closing open land-rate judgements without looping retries.
+    for s_item in store_prefix(KEY_STREAM):
+        st = dict(s_item["value"])
+        active = stream_active_count(st["name"])
+        if active == 0 and not st["done_emitted"]:
+            failed_n = stream_failed_count(st["name"])
+            outcome = "STREAM DONE WITH FAILURES" if failed_n > 0 else "STREAM DONE"
+            st["done_emitted"] = True
+            st["done_outcome"] = outcome
+            expected = {s_item["key"]: s_item["version"]}
+            writes = {s_item["key"]: st}
+            for j_item in store_prefix(KEY_JUDGE):
+                jv = j_item["value"]
+                if jv["stream"] == st["name"] and jv["state"] == "open" and jv["kind"] == "land-rate":
+                    jc = dict(jv)
+                    jc["state"] = "closed"
+                    jc["chosen"] = "stream_done"
+                    jc["reason"] = "stream active=0; stopped land-rate checks"
+                    jc["closed_by"] = "run"
+                    expected[j_item["key"]] = j_item["version"]
+                    writes[j_item["key"]] = jc
+            if store_cas_tx(expected, writes)["ok"]:
+                if coord:
+                    bus_send(coord, outcome, {"stream": st["name"], "failed": failed_n})
+                summary["streams_done"].append({"stream": st["name"], "outcome": outcome})
+
+    return summary
+
+def test_run_tick_full_stream_and_lease_reclaim():
+    store_reset()
+    b0 = "1111111111111111111111111111111111111111"
+    h1 = "aaaa111111111111111111111111111111111111"
+    edges_setup_stream("s1", b0)
+    bus_set_session("emma", "s0")
+    bus_set_session("w1", "s1")
+    bus_set_session("w2", "s2")
+    assert_true(hook_seat("emma", "coordinator")["ok"], "coord")
+    assert_true(set_identity("Emma", "emma@example.com", "id")["ok"], "id")
+    assert_true(hook_seat("w1", "worker")["ok"], "w1")
+    assert_true(hook_seat("w2", "worker")["ok"], "w2")
+    assert_true(add_stream("s1", "mas-bandwidth/nexus")["ok"], "stream")
+    assert_true(add_card("s1", "c1", ["game/sprint/x.star"], ["ok"])["ok"], "c1")
+
+    # Tick 1 deals c1 to w1 (never coord).
+    t1 = run_tick(1000)
+    assert_eq(len(t1["dealt_work"]), 1, "c1 dealt")
+    assert_eq(store_get(KEY_ROW + "emma")["value"]["hand"], [], "held coord stays empty")
+
+    # Lease expires at 1000 + 600000 -> reclaim returns card and deals cleanly to w2.
+    c1_cons = t1["dealt_work"][0]
+    w_holder = store_get(KEY_CONSUMER + c1_cons)["value"]["seat"]
+    other = "w2" if w_holder == "w1" else "w1"
+    r_off = dict(store_get(KEY_ROW + w_holder)["value"])
+    r_off["online"] = False
+    store_cas_tx({KEY_ROW + w_holder: store_get(KEY_ROW + w_holder)["version"]}, {KEY_ROW + w_holder: r_off})
+    t2 = run_tick(700000)
+    assert_true(c1_cons in t2["reclaimed"], "offline holder card reclaimed")
+    assert_eq(len(t2["dealt_work"]), 1, "reclaimed card immediately dealt to live seat")
+    assert_eq(store_get(KEY_CONSUMER + t2["dealt_work"][0])["value"]["seat"], other, "dealt to live seat")
+
+    # Finish work -> tick 3 deals peer read to re-onlined w_holder -> submit read -> tick 4 gates & lands & emits STREAM DONE.
+    r_on = dict(store_get(KEY_ROW + w_holder)["value"])
+    r_on["online"] = True
+    store_cas_tx({KEY_ROW + w_holder: store_get(KEY_ROW + w_holder)["version"]}, {KEY_ROW + w_holder: r_on})
+    d2 = store_get(KEY_CONSUMER + t2["dealt_work"][0])["value"]
+    edges_setup_head("s1", "sprint/s1/c1", b0, h1, ["game/sprint/x.star"], "Emma", "emma@example.com", {"ok": True})
+    assert_true(finish_work(d2["id"], d2["gen"], d2["seat"], h1, "Verdict: LAND\nHead: " + h1)["ok"], "finish")
+    t3 = run_tick(701000)
+    assert_eq(len(t3["dealt_reads"]), 1, "read dealt")
+    rc = store_get(KEY_CONSUMER + t3["dealt_reads"][0])["value"]
+    assert_true(rc["seat"] != d2["seat"], "reader != author")
+    assert_true(submit_read(rc["id"], rc["gen"], rc["seat"], "yes")["ok"], "submit read")
+    t4 = run_tick(702000)
+    assert_eq(t4["landed"], ["c1"], "c1 landed by merge queue")
+    assert_eq(t4["streams_done"], [{"stream": "s1", "outcome": "STREAM DONE"}], "STREAM DONE emitted")

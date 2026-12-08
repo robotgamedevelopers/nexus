@@ -1,0 +1,290 @@
+#include "views_host.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace nexus::views;
+namespace fs = std::filesystem;
+
+std::string tla_set(const std::set<std::string>& items) {
+    std::string out = "{";
+    bool first = true;
+    for (const auto& s : items) {
+        if (!first) {
+            out += ", ";
+        }
+        first = false;
+        out += "\"" + s + "\"";
+    }
+    out += "}";
+    return out;
+}
+
+std::string tla_bool(bool b) { return b ? "TRUE" : "FALSE"; }
+
+struct TraceState {
+    std::string op;
+    int live_gen = 1;
+    int last_good_gen = 1;
+    bool live_tested = true;
+    std::set<std::string> live_keys;
+    std::set<std::string> ephemeral_keys;
+    bool locked_intact = true;
+    std::string palette = "dark";
+    int reader_bundle_gen = 1;
+    int reader_theme_gen = 1;
+    int next_gen = 1;
+    std::string key_arg = "k1";
+    std::string pal_arg = "dark";
+    std::set<std::string> next_keys;
+};
+
+std::string format_record(const TraceState& st) {
+    std::ostringstream os;
+    os << "[op |-> \"" << st.op << "\""
+       << ", liveGen |-> " << st.live_gen
+       << ", lastGoodGen |-> " << st.last_good_gen
+       << ", liveTested |-> " << tla_bool(st.live_tested)
+       << ", liveKeys |-> " << tla_set(st.live_keys)
+       << ", ephemeralKeys |-> " << tla_set(st.ephemeral_keys)
+       << ", lockedIntact |-> " << tla_bool(st.locked_intact)
+       << ", layerPalette |-> \"" << st.palette << "\""
+       << ", readerBundleGen |-> " << st.reader_bundle_gen
+       << ", readerThemeGen |-> " << st.reader_theme_gen
+       << ", nextGen |-> " << st.next_gen
+       << ", keyArg |-> \"" << st.key_arg << "\""
+       << ", palArg |-> \"" << st.pal_arg << "\""
+       << ", nextKeys |-> " << tla_set(st.next_keys)
+       << "]";
+    return os.str();
+}
+
+std::vector<ModuleSource> read_sources_for_walk(const std::string& root, bool include_extra_k2) {
+    std::vector<std::string> rels = {
+        "game/views/ui_dsl.star",
+        "game/views/theme.star",
+        "game/views/workspace.star",
+        "game/views/fleet_app.star",
+        "game/views/mail_app.star",
+    };
+    std::vector<ModuleSource> out;
+    for (const auto& rel : rels) {
+        std::ifstream in(fs::path(root) / rel, std::ios::in | std::ios::binary);
+        if (!in.is_open()) {
+            std::cerr << "unable to open " << rel << "\n";
+            std::exit(1);
+        }
+        std::ostringstream ss;
+        ss << in.rdbuf();
+        out.push_back(ModuleSource{rel, ss.str()});
+    }
+    if (include_extra_k2) {
+        out.push_back(ModuleSource{
+            "game/views/extra_k2.star",
+            "load(\"game/views/ui_dsl.star\", \"ui\")\n"
+            "def build_k2():\n"
+            "    return ui.surface(\"k2.view\", \"K2\", root=ui.column([ui.text(\"k2\", key=\"k2\")], key=\"k2.root\"))\n"
+            "def test_k2():\n"
+            "    assert_true(ui.validate_surface(build_k2())[\"ok\"], \"k2 ok\")\n",
+        });
+    }
+    return out;
+}
+
+uint32_t next_rng(uint32_t& state) {
+    state = state * 1664525u + 1013904223u;
+    return state;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::string repo_root;
+    uint32_t seed = 1;
+    size_t steps = 20;
+    std::string out_path;
+    std::string faulty;
+
+    std::vector<std::string> pos;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--root" && i + 1 < argc) {
+            repo_root = argv[++i];
+        } else if (a.rfind("--faulty-", 0) == 0) {
+            faulty = a.substr(9);
+        } else {
+            pos.push_back(a);
+        }
+    }
+    if (pos.size() < 3 || repo_root.empty()) {
+        std::cerr << "usage: nexus_game_views_walk --root <repo> <seed> <steps> <out.tla> [--faulty-...]\n";
+        return 2;
+    }
+    seed = static_cast<uint32_t>(std::stoul(pos[0]));
+    steps = static_cast<size_t>(std::stoul(pos[1]));
+    out_path = pos[2];
+
+    ViewsHost host;
+    auto base_no_k2 = read_sources_for_walk(repo_root, false);
+    auto base_with_k2 = read_sources_for_walk(repo_root, true);
+
+    CompileReport init_rep = host.load_from_sources(base_with_k2);
+    if (!init_rep.ok) {
+        std::cerr << "initial views_walk load failed: " << init_rep.error << "\n";
+        return 1;
+    }
+
+    // Track logical 2-generation domain (1/2) mapped directly from ViewsHost behavior.
+    TraceState st;
+    st.op = "init";
+    st.live_gen = 1;
+    st.last_good_gen = 1;
+    st.live_tested = true;
+    st.live_keys = {"k1", "k2"};
+    st.ephemeral_keys = {};
+    st.locked_intact = true;
+    st.palette = "dark";
+    st.reader_bundle_gen = 1;
+    st.reader_theme_gen = 1;
+    st.next_gen = 1;
+    st.next_keys = {"k1", "k2"};
+
+    std::vector<std::string> recs;
+    recs.push_back(format_record(st));
+
+    uint32_t rng = seed == 0 ? 1u : seed;
+    size_t fault_step = std::min<size_t>(steps, 2 + (seed % 3));
+    bool fault_done = false;
+    bool has_k2_in_bundle = true;
+
+    for (size_t step = 1; step <= steps; ++step) {
+        uint32_t pick = next_rng(rng) % 5u;
+
+        if (!faulty.empty() && !fault_done && step == fault_step) {
+            fault_done = true;
+            if (faulty == "untestedlive") {
+                st.op = "publish_untested";
+                st.next_gen = (st.live_gen == 1) ? 2 : 1;
+                st.live_gen = st.next_gen;
+                st.last_good_gen = st.next_gen;
+                st.live_tested = false;
+                st.reader_bundle_gen = st.next_gen;
+                st.reader_theme_gen = st.next_gen;
+                recs.push_back(format_record(st));
+                continue;
+            }
+            if (faulty == "droplastgood") {
+                st.op = "drop_last_good";
+                st.live_gen = (st.live_gen == 1) ? 2 : 1;
+                st.reader_bundle_gen = st.live_gen;
+                st.reader_theme_gen = st.live_gen;
+                recs.push_back(format_record(st));
+                continue;
+            }
+            if (faulty == "lockedbypass") {
+                st.op = "bypass_locked";
+                st.locked_intact = false;
+                recs.push_back(format_record(st));
+                continue;
+            }
+            if (faulty == "tornuistate") {
+                st.op = "torn_ui_state";
+                st.next_gen = (st.live_gen == 1) ? 2 : 1;
+                st.reader_bundle_gen = st.next_gen; // Torn against reader_theme_gen!
+                recs.push_back(format_record(st));
+                continue;
+            }
+        }
+
+        if (pick == 0) {
+            std::string key = (next_rng(rng) % 2u == 0u || st.live_keys.count("k2") == 0) ? "k1" : "k2";
+            std::string real_k = (key == "k1") ? "fleet.table" : "mail.table";
+            EphemeralWidgetState es;
+            es.scroll_offset = static_cast<double>(step * 10);
+            host.set_ephemeral(real_k, es);
+            st.op = "add_ephemeral";
+            st.key_arg = key;
+            st.ephemeral_keys.insert(key);
+        } else if (pick == 1) {
+            has_k2_in_bundle = !has_k2_in_bundle;
+            const auto& chosen = has_k2_in_bundle ? base_with_k2 : base_no_k2;
+            CompileReport r = host.load_from_sources(chosen);
+            if (!r.ok) {
+                std::cerr << "clean reload unexpectedly failed: " << r.error << "\n";
+                return 1;
+            }
+            st.op = "clean_swap";
+            st.next_gen = (st.live_gen == 1) ? 2 : 1;
+            st.next_keys = has_k2_in_bundle ? std::set<std::string>{"k1", "k2"} : std::set<std::string>{"k1"};
+            st.live_gen = st.next_gen;
+            st.last_good_gen = st.next_gen;
+            st.live_tested = true;
+            st.live_keys = st.next_keys;
+            // Prune ephemeral against surviving keys (mirrors ViewsHost).
+            if (st.live_keys.count("k2") == 0) {
+                st.ephemeral_keys.erase("k2");
+            }
+            st.reader_bundle_gen = st.live_gen;
+            st.reader_theme_gen = st.live_gen;
+        } else if (pick == 2) {
+            auto broken = has_k2_in_bundle ? base_with_k2 : base_no_k2;
+            broken[0].source += "\ndef broken_syntax(\n";
+            uint64_t prev_gen = host.live_generation();
+            CompileReport br = host.load_from_sources(broken);
+            if (br.ok || host.live_generation() != prev_gen) {
+                std::cerr << "broken reload failed to reject cleanly\n";
+                return 1;
+            }
+            st.op = "reject_broken";
+        } else if (pick == 3) {
+            LayerOpOutcome lk = host.apply_ui_layer_op("set", "rescue_chord", detail::JsonValue("Alt+X"), "emma", "walk");
+            if (lk.ok) {
+                std::cerr << "locked key unexpectedly allowed\n";
+                return 1;
+            }
+            st.op = "refuse_locked";
+        } else {
+            std::string next_pal = (st.palette == "dark") ? "high_contrast" : "dark";
+            LayerOpOutcome okp =
+                host.apply_ui_layer_op("set", "theme_mode", detail::JsonValue(next_pal), "emma", "walk", static_cast<int64_t>(step));
+            if (!okp.ok) {
+                std::cerr << "valid palette change rejected: " << okp.error << "\n";
+                return 1;
+            }
+            st.op = "valid_palette";
+            st.pal_arg = next_pal;
+            st.palette = next_pal;
+            st.next_gen = (st.live_gen == 1) ? 2 : 1;
+            st.live_gen = st.next_gen;
+            st.last_good_gen = st.next_gen;
+            st.reader_bundle_gen = st.next_gen;
+            st.reader_theme_gen = st.next_gen;
+        }
+        recs.push_back(format_record(st));
+    }
+
+    std::ofstream out(out_path, std::ios::out | std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+        std::cerr << "unable to write " << out_path << "\n";
+        return 1;
+    }
+    out << "---- MODULE GameViewsReloadTraceData ----\n"
+        << "EXTENDS Sequences, Integers\n"
+        << "Trace == <<\n";
+    for (size_t i = 0; i < recs.size(); ++i) {
+        out << "  " << recs[i] << (i + 1 < recs.size() ? "," : "") << "\n";
+    }
+    out << ">>\n====\n";
+    out.flush();
+
+    std::cout << "views_walk: seed=" << seed << " records " << recs.size() << " wrote " << out_path << "\n";
+    return 0;
+}

@@ -1,0 +1,195 @@
+# Game Layers S3 (declarative window views, theme/keymap layer, custom tabs) and S9 UI (sprint dashboard) in
+# Starlark over a standalone C++17 + starlark-rust 0.14.3 host: per pull request and push, on the fleet's own
+# self-hosted Linux, macOS, and Windows runners, each job in 2 minutes. Zero TLC runs here (#966).
+
+name: game-views
+
+on:
+  push:
+    branches: [main, v2, emma/game-s7-s8-sprint]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: game-views-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-gcc
+            cc: gcc
+            cxx: g++
+          - target: linux-clang
+            cc: clang
+            cxx: clang++
+    name: game-views (${{ matrix.target }})
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: game-views-${{ matrix.target }}
+          rust: "true"
+      - name: Configure, build, and test game/views
+        shell: bash
+        env:
+          BUILD_CC: ${{ matrix.cc }}
+          BUILD_CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S game/views -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$BUILD_CC" \
+            -DCMAKE_CXX_COMPILER="$BUILD_CXX" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DNEXUS_VIEWS_TESTS=ON \
+            -DNEXUS_VIEWS_MODELS=OFF \
+            -DNEXUS_VIEWS_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+
+  macos:
+    name: game-views (macos)
+    runs-on: [self-hosted, nexus-pr, macOS, ARM64]
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build directory and Rust/Cargo cache
+        uses: ./.github/actions/fleet-build
+        with:
+          name: game-views-macos
+          rust: "true"
+      - name: Configure, build, and test game/views
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_bin=$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)")
+          export PATH="$cargo_bin:$PATH"
+          cmake -S game/views -B "$NEXUS_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DNEXUS_VIEWS_TESTS=ON \
+            -DNEXUS_VIEWS_MODELS=OFF \
+            -DNEXUS_VIEWS_CARGO_OFFLINE=ON
+          cmake --build "$NEXUS_BUILD" --parallel "$JOBS"
+          bash .github/ctest.sh --test-dir "$NEXUS_BUILD" -j "$TEST_JOBS" --output-on-failure
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [msvc, clang-cl]
+    name: game-views (windows-${{ matrix.compiler }})
+    runs-on: [self-hosted, nexus-pr, Windows, X64]
+    timeout-minutes: 2
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            game/views
+            game/sprint
+            .github
+      - name: Configure and build game/views
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $root = if (Test-Path 'D:\') { 'D:\nexus-ci' } else { "$env:USERPROFILE\.cache\nexus-ci" }
+          $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
+          $caches = "$root\$runner"
+          $build = "$caches\build-views-$env:COMPILER"
+          $cargoTarget = "$caches\cargo-target-views-$env:COMPILER"
+          New-Item -ItemType Directory -Force -Path $build, $cargoTarget, "$root\rustup", "$root\cargo" | Out-Null
+          $env:RUSTUP_HOME = "$root\rustup"
+          $env:CARGO_HOME = "$root\cargo"
+          $toolchain = '1.98.1-x86_64-pc-windows-msvc'
+          $mutex = New-Object System.Threading.Mutex($false, 'Global\nexus-ci-rustup')
+          try { $null = $mutex.WaitOne() } catch [System.Threading.AbandonedMutexException] {}
+          try {
+            $rustup = "$env:CARGO_HOME\bin\rustup.exe"
+            if (-not (Test-Path $rustup)) {
+              $url = 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe'
+              $init = "$root\tools\rustup-init-$runner.exe"
+              New-Item -ItemType Directory -Force -Path "$root\tools" | Out-Null
+              curl.exe -fsSL --retry 3 -o $init $url
+              if ($LASTEXITCODE -ne 0) { throw "curl of rustup-init exited $LASTEXITCODE" }
+              $want = ((curl.exe -fsSL --retry 3 "$url.sha256") -split '\s+')[0].ToLower()
+              if ($LASTEXITCODE -ne 0 -or $want -notmatch '^[0-9a-f]{64}$') { throw "no sha256 for rustup-init" }
+              $got = (Get-FileHash -Algorithm SHA256 $init).Hash.ToLower()
+              if ($got -ne $want) { Remove-Item -Force $init; throw "rustup-init sha256 mismatch: $got != $want" }
+              & $init -y --no-modify-path --default-toolchain none --profile minimal
+              if ($LASTEXITCODE -ne 0) { throw "rustup-init exited $LASTEXITCODE" }
+              Remove-Item -Force $init
+            }
+            & $rustup run $toolchain cargo --version *> $null
+            if ($LASTEXITCODE -ne 0) {
+              & $rustup toolchain uninstall $toolchain *> $null
+              & $rustup toolchain install $toolchain --profile minimal --no-self-update
+              if ($LASTEXITCODE -ne 0) { throw "Cannot prepare Rust $toolchain" }
+            }
+            $cargoExe = (& $rustup which --toolchain $toolchain cargo).Trim()
+            $cargoBin = Split-Path -Parent $cargoExe
+            $env:PATH = "$cargoBin;$env:PATH"
+          } finally {
+            $mutex.ReleaseMutex()
+            $mutex.Dispose()
+          }
+          & cargo fetch --locked --offline --manifest-path game/views/rust/Cargo.toml *> $null
+          if ($LASTEXITCODE -ne 0) {
+            & cargo fetch --locked --manifest-path game/views/rust/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { throw "cargo fetch exited $LASTEXITCODE" }
+          }
+          $env:RUSTUP_TOOLCHAIN = $toolchain
+          $env:NEXUS_CARGO_TARGET_DIR = $cargoTarget
+          $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
+          cmake -S game/views -B $build -A x64 @toolset `
+            -DNEXUS_VIEWS_TESTS=ON `
+            -DNEXUS_VIEWS_MODELS=OFF `
+            -DNEXUS_VIEWS_CARGO_OFFLINE=ON
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
+          cmake --build $build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
+          "GAME_VIEWS_BUILD=$build" >> $env:GITHUB_ENV
+          "CARGO_BIN_DIR=$cargoBin" >> $env:GITHUB_ENV
+      - name: Game views unit tests & reload bench
+        run: |
+          & ./.github/ctest.ps1 --test-dir "$env:GAME_VIEWS_BUILD" -C Release -j 4 --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
+
+  game-views-everywhere:
+    needs: [linux, macos, windows]
+    if: always()
+    runs-on: [self-hosted, nexus-pr, Linux, X64]
+    timeout-minutes: 2
+    steps:
+      - name: Every target built and passed
+        env:
+          RESULTS: ${{ needs.linux.result }} ${{ needs.macos.result }} ${{ needs.windows.result }}
+        run: |
+          set -euo pipefail
+          for r in $RESULTS; do
+            if [ "$r" != success ]; then echo "::error::a game-views-everywhere build did not pass ($RESULTS)"; exit 1; fi
+          done
+          echo "game-views-everywhere: every target passed ($RESULTS)"

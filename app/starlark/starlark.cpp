@@ -1,0 +1,1103 @@
+#include "starlark.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include "json_lite.h"
+
+namespace nexus::starlark {
+
+namespace {
+
+std::string take_owned_str(NexusA13OwnedStr owned) {
+    if (!owned.ptr) {
+        return {};
+    }
+    std::string out(owned.ptr, owned.len);
+    nexus_a13_string_free(owned.ptr);
+    return out;
+}
+
+NexusA13EvalLimits to_ffi_limits(const EvalLimits& l) {
+    NexusA13EvalLimits out{};
+    out.max_steps = l.max_steps;
+    out.max_ticks = l.max_ticks;
+    out.max_duration_ms = l.max_duration_ms;
+    out.max_heap_bytes = l.max_heap_bytes;
+    out.max_callstack_depth = l.max_callstack_depth;
+    return out;
+}
+
+uint64_t fnv1a_64(const std::string& s) {
+    uint64_t h = 14695981039346656037ULL;
+    for (char raw_c : s) {
+        const auto c = static_cast<unsigned char>(raw_c);
+        h ^= static_cast<uint64_t>(c);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::string format_handle(uint64_t seq, const std::string& id) {
+    char buf[32];
+    uint32_t tag = static_cast<uint32_t>(fnv1a_64(id) & 0xffffffffu);
+    std::snprintf(buf, sizeof(buf), "sec_%llu_%08x", static_cast<unsigned long long>(seq), tag);
+    return std::string(buf);
+}
+
+bool contains_secret_ref_handles(
+    const detail::JsonValue& v,
+    const std::unordered_map<std::string, std::string>& handles,
+    std::string& bad_handle) {
+    if (const auto* arr = v.as_array()) {
+        for (const auto& elem : *arr) {
+            if (!contains_secret_ref_handles(elem, handles, bad_handle)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (const auto* obj = v.as_object()) {
+        auto it = obj->find("$secret_ref");
+        if (it != obj->end()) {
+            const auto* h = it->second.as_string();
+            if (!h || handles.find(*h) == handles.end()) {
+                bad_handle = h ? *h : "<non-string>";
+                return false;
+            }
+        }
+        for (const auto& kv : *obj) {
+            if (!contains_secret_ref_handles(kv.second, handles, bad_handle)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+std::string json_to_tla_literal(const detail::JsonValue& v) {
+    if (v.is_null()) {
+        return "\"null\"";
+    }
+    if (const auto* b = std::get_if<bool>(&v.data)) {
+        return *b ? "TRUE" : "FALSE";
+    }
+    if (const auto* i = std::get_if<int64_t>(&v.data)) {
+        return std::to_string(*i);
+    }
+    if (const auto* d = std::get_if<double>(&v.data)) {
+        return std::to_string(static_cast<int64_t>(*d));
+    }
+    if (const auto* s = v.as_string()) {
+        return detail::json_escape(*s);
+    }
+    if (const auto* a = v.as_array()) {
+        std::string out = "<<";
+        for (size_t idx = 0; idx < a->size(); ++idx) {
+            if (idx > 0) out += ", ";
+            out += json_to_tla_literal((*a)[idx]);
+        }
+        out += ">>";
+        return out;
+    }
+    if (const auto* o = v.as_object()) {
+        if (o->empty()) {
+            return "[x \\in {} |-> 0]";
+        }
+        std::string out = "[";
+        bool first = true;
+        for (const auto& kv : *o) {
+            if (!first) out += ", ";
+            first = false;
+            out += kv.first + " |-> " + json_to_tla_literal(kv.second);
+        }
+        out += "]";
+        return out;
+    }
+    return "\"null\"";
+}
+
+extern "C" void host_invoke_trampoline(
+    void* host_ctx,
+    const char* cap_ptr,
+    size_t cap_len,
+    const char* args_json_ptr,
+    size_t args_json_len,
+    NexusA13RespBuf* resp) {
+    try {
+        if (!host_ctx || !cap_ptr) {
+            const std::string err = "null host context";
+            nexus_a13_resp_set(resp, err.data(), err.size(), 0);
+            return;
+        }
+        auto* host = static_cast<CapabilityHost*>(host_ctx);
+        std::string cap(cap_ptr, cap_len);
+        std::string args = args_json_ptr ? std::string(args_json_ptr, args_json_len) : "{}";
+        std::string out;
+        bool ok = host->dispatch(cap, args, out);
+        nexus_a13_resp_set(resp, out.data(), out.size(), ok ? 1 : 0);
+    } catch (const std::exception& ex) {
+        std::string msg = std::string("host exception: ") + ex.what();
+        nexus_a13_resp_set(resp, msg.data(), msg.size(), 0);
+    } catch (...) {
+        const std::string msg = "unknown host exception";
+        nexus_a13_resp_set(resp, msg.data(), msg.size(), 0);
+    }
+}
+
+extern "C" void host_test_reset_trampoline(void* host_ctx) {
+    if (!host_ctx) {
+        return;
+    }
+    try {
+        static_cast<CapabilityHost*>(host_ctx)->reset_dry_run_state();
+    } catch (...) {
+    }
+}
+
+bool read_file_exact(const std::filesystem::path& path, std::string& out, std::string& err) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs.is_open()) {
+        err = "unable to open file: " + path.string();
+        return false;
+    }
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+bool collect_modules_from_dirs(
+    const std::string& dir_path,
+    const std::vector<std::string>& prelude_dirs,
+    std::vector<ModuleSource>& out_modules,
+    std::string& out_digest,
+    std::string& err) {
+    out_modules.clear();
+    std::vector<std::string> dirs = prelude_dirs;
+    if (!dir_path.empty()) {
+        dirs.push_back(dir_path);
+    }
+
+    std::map<std::string, std::string> by_name;
+    std::error_code ec;
+    for (const auto& dir : dirs) {
+        if (dir.empty()) {
+            continue;
+        }
+        std::filesystem::path dp(dir);
+        if (!std::filesystem::exists(dp, ec) || !std::filesystem::is_directory(dp, ec)) {
+            err = "directory does not exist: " + dir;
+            return false;
+        }
+        std::vector<std::filesystem::path> files;
+        for (const auto& entry : std::filesystem::directory_iterator(dp, ec)) {
+            if (ec) {
+                err = "failed reading directory " + dir + ": " + ec.message();
+                return false;
+            }
+            if (!entry.is_regular_file(ec)) {
+                continue;
+            }
+            std::filesystem::path p = entry.path();
+            std::string fname = p.filename().string();
+            if (fname.empty() || fname[0] == '.') {
+                continue;
+            }
+            if (p.extension() == ".star") {
+                files.push_back(p);
+            }
+        }
+        std::sort(files.begin(), files.end());
+        for (const auto& p : files) {
+            std::string name = p.filename().string();
+            std::string src;
+            if (!read_file_exact(p, src, err)) {
+                return false;
+            }
+            by_name[name] = std::move(src);
+        }
+    }
+
+    std::string digest_acc;
+    for (auto& kv : by_name) {
+        digest_acc += kv.first;
+        digest_acc.push_back('\0');
+        digest_acc += kv.second;
+        digest_acc.push_back('\0');
+        out_modules.push_back(ModuleSource{kv.first, std::move(kv.second)});
+    }
+    out_digest = std::move(digest_acc);
+    return true;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// TraceRecord
+// ---------------------------------------------------------------------------
+
+std::string TraceRecord::to_ndjson() const {
+    return "{\"seq\":" + std::to_string(seq) + ",\"action\":" + detail::json_escape(action) +
+           ",\"fields\":" + fields_json + "}";
+}
+
+std::string TraceRecord::to_tla_record() const {
+    detail::JsonValue parsed;
+    std::string err;
+    std::string extra;
+    if (detail::parse_json(fields_json, parsed, err)) {
+        if (const auto* obj = parsed.as_object()) {
+            for (const auto& kv : *obj) {
+                extra += ", " + kv.first + " |-> " + json_to_tla_literal(kv.second);
+            }
+        }
+    }
+    return "[seq |-> " + std::to_string(seq) + ", op |-> " + detail::json_escape(action) + extra +
+           "]";
+}
+
+// ---------------------------------------------------------------------------
+// CapabilityHost
+// ---------------------------------------------------------------------------
+
+CapabilityHost::CapabilityHost(CapabilitySet policy, bool dry_run)
+    : policy_(std::move(policy)), dry_run_(dry_run) {}
+
+void CapabilityHost::set_policy(CapabilitySet policy) {
+    std::lock_guard<std::mutex> lock(mu_);
+    policy_ = std::move(policy);
+}
+
+CapabilitySet CapabilityHost::policy() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return policy_;
+}
+
+void CapabilityHost::register_secret(std::string id, std::string scope, std::string raw_value) {
+    std::lock_guard<std::mutex> lock(mu_);
+    secrets_[std::move(id)] = SecretSlot{std::move(scope), std::move(raw_value)};
+}
+
+std::optional<std::string> CapabilityHost::resolve_secret_for_host_only(
+    const std::string& handle) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = secret_handles_.find(handle);
+    if (it == secret_handles_.end()) {
+        return std::nullopt;
+    }
+    auto sec = secrets_.find(it->second);
+    if (sec == secrets_.end()) {
+        return std::nullopt;
+    }
+    return sec->second.raw_value;
+}
+
+void CapabilityHost::set_store_value(std::string key, std::string json_value) {
+    std::lock_guard<std::mutex> lock(mu_);
+    kv_[std::move(key)] = std::move(json_value);
+}
+
+std::optional<std::string> CapabilityHost::get_store_value(const std::string& key) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = kv_.find(key);
+    if (it == kv_.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+void CapabilityHost::set_pin_value(std::string name, std::string json_value) {
+    std::lock_guard<std::mutex> lock(mu_);
+    pins_[std::move(name)] = std::move(json_value);
+}
+
+std::optional<std::string> CapabilityHost::get_pin_value(const std::string& name) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = pins_.find(name);
+    if (it == pins_.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
+void CapabilityHost::set_trace_sink(std::function<void(const TraceRecord&)> sink) {
+    std::lock_guard<std::mutex> lock(mu_);
+    trace_sink_ = std::move(sink);
+}
+
+void CapabilityHost::set_custom_dispatcher(CustomDispatcher dispatcher) {
+    std::lock_guard<std::mutex> lock(mu_);
+    custom_dispatcher_ = std::move(dispatcher);
+}
+
+bool CapabilityHost::validate_key_locked(const std::string& key, std::string& err) const {
+    if (key.empty() || key.size() > 256) {
+        err = "store key must be 1..256 bytes";
+        return false;
+    }
+    if (key.find("..") != std::string::npos || key.find('\0') != std::string::npos) {
+        err = "store key contains forbidden path segment";
+        return false;
+    }
+    for (const auto& prefix : policy_.denied_key_prefixes) {
+        if (!prefix.empty() && key.compare(0, prefix.size(), prefix) == 0) {
+            err = "store key prefix '" + prefix + "' is denied by host policy";
+            return false;
+        }
+    }
+    return true;
+}
+
+void CapabilityHost::record_audit_locked(
+    const std::string& cap, bool allowed, const std::string& summary) {
+    ++seq_;
+    audits_.push_back(AuditEntry{seq_, cap, allowed, summary});
+}
+
+bool CapabilityHost::dispatch(
+    const std::string& capability, const std::string& args_json, std::string& out) {
+    detail::JsonValue args;
+    std::string parse_err;
+    if (!detail::parse_json(args_json, args, parse_err)) {
+        std::lock_guard<std::mutex> lock(mu_);
+        out = "invalid capability arguments JSON: " + parse_err;
+        record_audit_locked(capability, false, out);
+        return false;
+    }
+    const auto* args_obj = args.as_object();
+    if (!args_obj) {
+        std::lock_guard<std::mutex> lock(mu_);
+        out = "capability arguments must be a JSON object";
+        record_audit_locked(capability, false, out);
+        return false;
+    }
+
+    std::function<void(const TraceRecord&)> sink_copy;
+    TraceRecord emitted{};
+    bool emit_sink = false;
+
+    CustomDispatcher custom_copy;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!dry_run_) {
+            custom_copy = custom_dispatcher_;
+        }
+    }
+    if (custom_copy) {
+        bool handled = false;
+        const bool ok = custom_copy(capability, args_json, out, handled);
+        if (handled) {
+            std::lock_guard<std::mutex> lock(mu_);
+            record_audit_locked(capability, ok, ok ? "engine" : out);
+            return ok;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto fail_cap = [&](std::string msg) -> bool {
+            out = std::move(msg);
+            record_audit_locked(capability, false, out);
+            return false;
+        };
+
+        if (capability == "store_get") {
+            if (!policy_.store_get) {
+                return fail_cap("capability 'store_get' is disabled");
+            }
+            auto it = args_obj->find("key");
+            const std::string* key = (it != args_obj->end()) ? it->second.as_string() : nullptr;
+            if (!key) {
+                return fail_cap("store_get requires string 'key'");
+            }
+            std::string kerr;
+            if (!validate_key_locked(*key, kerr)) {
+                return fail_cap(kerr);
+            }
+            auto kv_it = kv_.find(*key);
+            out = (kv_it == kv_.end()) ? "null" : kv_it->second;
+            record_audit_locked(capability, true, "key=" + *key);
+            return true;
+        }
+
+        if (capability == "store_txn") {
+            if (!policy_.store_txn) {
+                return fail_cap("capability 'store_txn' is disabled");
+            }
+            auto ops_it = args_obj->find("ops");
+            const detail::JsonArray* ops =
+                (ops_it != args_obj->end()) ? ops_it->second.as_array() : nullptr;
+            if (!ops) {
+                return fail_cap("store_txn requires array 'ops'");
+            }
+
+            // Stage writes before committing so any validation/CAS failure aborts the whole txn.
+            std::map<std::string, std::optional<std::string>> staged;
+            for (size_t i = 0; i < ops->size(); ++i) {
+                const auto* op_obj = (*ops)[i].as_object();
+                if (!op_obj) {
+                    return fail_cap("store_txn op must be object");
+                }
+                auto key_it = op_obj->find("key");
+                const std::string* key =
+                    (key_it != op_obj->end()) ? key_it->second.as_string() : nullptr;
+                if (!key) {
+                    return fail_cap("store_txn op missing string 'key'");
+                }
+                std::string kerr;
+                if (!validate_key_locked(*key, kerr)) {
+                    return fail_cap(kerr);
+                }
+
+                std::string kind = "set";
+                auto kind_it = op_obj->find("op");
+                if (kind_it != op_obj->end()) {
+                    const std::string* ks = kind_it->second.as_string();
+                    if (!ks) {
+                        return fail_cap("store_txn 'op' must be string");
+                    }
+                    kind = *ks;
+                }
+
+                if (kind == "del") {
+                    staged[*key] = std::nullopt;
+                    continue;
+                }
+                if (kind != "set" && kind != "cas") {
+                    return fail_cap("unknown store_txn op '" + kind + "'");
+                }
+                auto val_it = op_obj->find("value");
+                if (val_it == op_obj->end()) {
+                    return fail_cap("store_txn '" + kind + "' requires 'value'");
+                }
+                std::string bad_handle;
+                if (!contains_secret_ref_handles(val_it->second, secret_handles_, bad_handle)) {
+                    return fail_cap("store_txn rejected unknown SecretRef handle '" + bad_handle + "'");
+                }
+
+                if (kind == "cas") {
+                    auto exp_it = op_obj->find("expected");
+                    if (exp_it == op_obj->end()) {
+                        return fail_cap("store_txn 'cas' requires 'expected'");
+                    }
+                    detail::JsonValue current_val(nullptr);
+                    auto staged_it = staged.find(*key);
+                    if (staged_it != staged.end()) {
+                        if (staged_it->second.has_value()) {
+                            std::string perr;
+                            if (!detail::parse_json(*staged_it->second, current_val, perr)) {
+                                return fail_cap("store_txn corrupted staged JSON on '" + *key + "': " + perr);
+                            }
+                        }
+                    } else {
+                        auto kv_it = kv_.find(*key);
+                        if (kv_it != kv_.end()) {
+                            std::string perr;
+                            if (!detail::parse_json(kv_it->second, current_val, perr)) {
+                                return fail_cap("store_txn corrupted stored JSON on '" + *key + "': " + perr);
+                            }
+                        }
+                    }
+                    if (current_val != exp_it->second) {
+                        return fail_cap("store_txn CAS mismatch on key '" + *key + "'");
+                    }
+                }
+                staged[*key] = detail::json_dump(val_it->second);
+            }
+
+            for (const auto& entry : staged) {
+                if (entry.second.has_value()) {
+                    kv_[entry.first] = *entry.second;
+                } else {
+                    kv_.erase(entry.first);
+                }
+            }
+            out = "{\"committed\":true,\"ops\":" + std::to_string(ops->size()) + "}";
+            record_audit_locked(capability, true, "ops=" + std::to_string(ops->size()));
+            return true;
+        }
+
+        if (capability == "vault_secret_ref") {
+            if (!policy_.vault_secret_ref) {
+                return fail_cap("capability 'vault_secret_ref' is disabled");
+            }
+            auto it = args_obj->find("secret_id");
+            const std::string* id = (it != args_obj->end()) ? it->second.as_string() : nullptr;
+            if (!id || id->empty()) {
+                return fail_cap("vault_secret_ref requires non-empty string 'secret_id'");
+            }
+            auto sec_it = secrets_.find(*id);
+            if (sec_it == secrets_.end()) {
+                return fail_cap("unknown vault secret_id '" + *id + "'");
+            }
+            ++secret_seq_;
+            std::string handle = format_handle(secret_seq_, *id);
+            secret_handles_[handle] = *id;
+            // Never return sec_it->second.raw_value across the Starlark boundary.
+            out = "{\"handle\":" + detail::json_escape(handle) +
+                  ",\"scope\":" + detail::json_escape(sec_it->second.scope) + "}";
+            record_audit_locked(capability, true, "secret_id=" + *id + " handle=" + handle);
+            return true;
+        }
+
+        if (capability == "job_request") {
+            if (!policy_.job_request) {
+                return fail_cap("capability 'job_request' is disabled");
+            }
+            auto kind_it = args_obj->find("kind");
+            const std::string* kind =
+                (kind_it != args_obj->end()) ? kind_it->second.as_string() : nullptr;
+            if (!kind || kind->empty()) {
+                return fail_cap("job_request requires non-empty string 'kind'");
+            }
+            if (!policy_.allowed_job_kinds.empty() &&
+                std::find(policy_.allowed_job_kinds.begin(), policy_.allowed_job_kinds.end(), *kind) ==
+                    policy_.allowed_job_kinds.end()) {
+                return fail_cap("job kind '" + *kind + "' is not in allowed_job_kinds");
+            }
+            auto payload_it = args_obj->find("payload");
+            detail::JsonValue payload =
+                (payload_it != args_obj->end()) ? payload_it->second : detail::JsonValue(nullptr);
+            std::string bad_handle;
+            if (!contains_secret_ref_handles(payload, secret_handles_, bad_handle)) {
+                return fail_cap("job_request rejected unknown SecretRef handle '" + bad_handle + "'");
+            }
+            uint64_t job_seq = jobs_.size() + 1;
+            jobs_.push_back(JobSubmission{job_seq, *kind, detail::json_dump(payload)});
+            out = "{\"accepted\":true,\"seq\":" + std::to_string(job_seq) +
+                  ",\"kind\":" + detail::json_escape(*kind) + "}";
+            record_audit_locked(capability, true, "kind=" + *kind);
+            return true;
+        }
+
+        if (capability == "trace_emit") {
+            if (!policy_.trace_emit) {
+                return fail_cap("capability 'trace_emit' is disabled");
+            }
+            auto act_it = args_obj->find("action");
+            const std::string* action =
+                (act_it != args_obj->end()) ? act_it->second.as_string() : nullptr;
+            if (!action || action->empty()) {
+                return fail_cap("trace_emit requires non-empty string 'action'");
+            }
+            auto fields_it = args_obj->find("fields");
+            detail::JsonValue fields = (fields_it != args_obj->end())
+                                           ? fields_it->second
+                                           : detail::JsonValue(detail::JsonObject{});
+            if (!fields.is_object()) {
+                return fail_cap("trace_emit 'fields' must be a dict/object");
+            }
+            uint64_t tseq = traces_.size() + 1;
+            emitted = TraceRecord{tseq, *action, detail::json_dump(fields)};
+            traces_.push_back(emitted);
+            sink_copy = trace_sink_;
+            emit_sink = static_cast<bool>(sink_copy);
+            out = "true";
+            record_audit_locked(capability, true, "action=" + *action);
+        } else if (capability == "config_pin") {
+            if (!policy_.config_pin) {
+                return fail_cap("capability 'config_pin' is disabled");
+            }
+            auto it = args_obj->find("name");
+            const std::string* name = (it != args_obj->end()) ? it->second.as_string() : nullptr;
+            if (!name || name->empty()) {
+                return fail_cap("config_pin requires non-empty string 'name'");
+            }
+            auto pin_it = pins_.find(*name);
+            if (pin_it == pins_.end()) {
+                return fail_cap("unknown config pin '" + *name + "'");
+            }
+            out = pin_it->second;
+            record_audit_locked(capability, true, "pin=" + *name);
+            return true;
+        } else {
+            return fail_cap("unknown host capability '" + capability + "'");
+        }
+    }
+
+    if (emit_sink && sink_copy) {
+        sink_copy(emitted);
+    }
+    return true;
+}
+
+void CapabilityHost::reset_dry_run_state() {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!dry_run_) {
+        return;
+    }
+    seq_ = 0;
+    secret_seq_ = 0;
+    kv_.clear();
+    secret_handles_.clear();
+    jobs_.clear();
+    traces_.clear();
+    audits_.clear();
+}
+
+std::unique_ptr<CapabilityHost> CapabilityHost::make_dry_run_sandbox() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto sandbox = std::make_unique<CapabilityHost>(policy_, true);
+    sandbox->pins_ = pins_;
+    // Copy only secret IDs & scopes with a masked dry-run placeholder; real secret bytes never enter sandbox.
+    for (const auto& kv : secrets_) {
+        sandbox->secrets_[kv.first] = SecretSlot{kv.second.scope, "[DRY_RUN_MASKED]"};
+    }
+    return sandbox;
+}
+
+std::vector<AuditEntry> CapabilityHost::audit_log() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return audits_;
+}
+
+std::vector<TraceRecord> CapabilityHost::trace_records() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return traces_;
+}
+
+std::string CapabilityHost::trace_ndjson() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::string out;
+    for (const auto& r : traces_) {
+        out += r.to_ndjson();
+        out.push_back('\n');
+    }
+    return out;
+}
+
+std::vector<JobSubmission> CapabilityHost::jobs() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return jobs_;
+}
+
+size_t CapabilityHost::audit_count() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return audits_.size();
+}
+
+// ---------------------------------------------------------------------------
+// CompiledBundle
+// ---------------------------------------------------------------------------
+
+CompiledBundle::CompiledBundle(
+    NexusA13Bundle* raw,
+    uint64_t generation,
+    size_t module_count,
+    size_t test_count,
+    std::string schemas_json,
+    std::string pins_json)
+    : raw_(raw),
+      generation_(generation),
+      module_count_(module_count),
+      test_count_(test_count),
+      schemas_json_(std::move(schemas_json)),
+      pins_json_(std::move(pins_json)) {}
+
+CompiledBundle::~CompiledBundle() {
+    if (raw_) {
+        nexus_a13_bundle_free(raw_);
+        raw_ = nullptr;
+    }
+}
+
+size_t CompiledBundle::frozen_heap_bytes() const {
+    return raw_ ? nexus_a13_bundle_frozen_heap_bytes(raw_) : 0u;
+}
+
+// ---------------------------------------------------------------------------
+// StarlarkHost
+// ---------------------------------------------------------------------------
+
+StarlarkHost::StarlarkHost(CapabilityHost& host, EvalLimits default_limits)
+    : host_(host), default_limits_(default_limits) {}
+
+ReloadResult StarlarkHost::load_modules(
+    const std::vector<ModuleSource>& modules, std::optional<EvalLimits> compile_limits) {
+    std::lock_guard<std::mutex> lock(reload_mu_);
+    auto start = std::chrono::steady_clock::now();
+
+    std::shared_ptr<const CompiledBundle> prev = live_bundle();
+    const char* prev_schemas =
+        (prev && !prev->schemas_json().empty()) ? prev->schemas_json().c_str() : nullptr;
+    const char* prev_pins =
+        (prev && !prev->pins_json().empty()) ? prev->pins_json().c_str() : nullptr;
+    uint64_t prev_gen = prev ? prev->generation() : 0;
+
+    std::unique_ptr<CapabilityHost> sandbox = host_.make_dry_run_sandbox();
+    NexusA13HostCallbacks callbacks{};
+    callbacks.host_ctx = sandbox.get();
+    callbacks.host_invoke = host_invoke_trampoline;
+    callbacks.test_reset = host_test_reset_trampoline;
+
+    std::vector<NexusA13ModuleInput> inputs;
+    inputs.reserve(modules.size());
+    for (const auto& m : modules) {
+        if (m.name.empty() || m.name.find('\0') != std::string::npos) {
+            last_error_ = "invalid module name (empty or embedded NUL)";
+            ReloadResult out{};
+            out.ok = false;
+            out.generation = prev_gen;
+            out.error = last_error_;
+            return out;
+        }
+        NexusA13ModuleInput item{};
+        item.name = m.name.c_str();
+        item.source = m.source.data();
+        item.source_len = m.source.size();
+        inputs.push_back(item);
+    }
+
+    EvalLimits limits = compile_limits.value_or(default_limits_);
+    NexusA13CompileResult res = nexus_a13_compile_bundle(
+        inputs.empty() ? nullptr : inputs.data(),
+        inputs.size(),
+        to_ffi_limits(limits),
+        callbacks,
+        prev_schemas,
+        prev_pins);
+
+    uint64_t elapsed_us = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - start)
+            .count());
+
+    std::string schemas_str = take_owned_str(res.schemas_json);
+    std::string pins_str = take_owned_str(res.pins_json);
+    std::string err_str = take_owned_str(res.error);
+
+    if (!res.bundle) {
+        last_error_ = err_str;
+        ReloadResult out{};
+        out.ok = false;
+        out.generation = prev_gen;
+        out.compile_duration_us = elapsed_us;
+        out.error = std::move(err_str);
+        return out;
+    }
+
+    size_t mod_count = nexus_a13_bundle_module_count(res.bundle);
+    uint64_t new_gen = next_generation_++;
+    auto next_bundle = std::make_shared<const CompiledBundle>(
+        res.bundle, new_gen, mod_count, res.test_count, std::move(schemas_str), std::move(pins_str));
+
+    {
+        std::lock_guard<std::mutex> live_lock(live_mu_);
+        live_ = next_bundle;
+    }
+    last_error_.clear();
+
+    ReloadResult out{};
+    out.ok = true;
+    out.generation = new_gen;
+    out.module_count = mod_count;
+    out.test_count = res.test_count;
+    out.compile_duration_us = elapsed_us;
+    return out;
+}
+
+ReloadResult StarlarkHost::load_game_tree(
+    const std::string& repo_root,
+    std::optional<EvalLimits> compile_limits) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path game_dir = fs::path(repo_root) / "game";
+    if (!fs::exists(game_dir, ec) || !fs::is_directory(game_dir, ec)) {
+        ReloadResult rep{};
+        rep.ok = false;
+        rep.generation = live_generation();
+        rep.error = "game directory does not exist: " + game_dir.string();
+        return rep;
+    }
+
+    static const char* kSubdirs[] = {"prelude", "policy", "tools", "fleet", "sprint", "views"};
+    std::vector<fs::path> star_files;
+    for (const char* sub : kSubdirs) {
+        const fs::path d = game_dir / sub;
+        if (!fs::exists(d, ec) || !fs::is_directory(d, ec)) continue;
+        for (const auto& entry : fs::directory_iterator(d, ec)) {
+            if (ec) break;
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".star") {
+                star_files.push_back(entry.path());
+            }
+        }
+    }
+    std::sort(star_files.begin(), star_files.end());
+
+    std::vector<ModuleSource> modules;
+    modules.reserve(star_files.size());
+    for (const auto& p : star_files) {
+        std::ifstream ifs(p, std::ios::binary);
+        if (!ifs) {
+            ReloadResult rep{};
+            rep.ok = false;
+            rep.generation = live_generation();
+            rep.error = "failed to read Starlark file: " + p.string();
+            return rep;
+        }
+        std::string content(
+            (std::istreambuf_iterator<char>(ifs)),
+            std::istreambuf_iterator<char>());
+        const fs::path rel = fs::relative(p, fs::path(repo_root), ec);
+        modules.push_back(ModuleSource{rel.generic_string(), std::move(content)});
+    }
+    EvalLimits eff = compile_limits.value_or(EvalLimits{2000000, 0, 5000, 32u * 1024u * 1024u, 96});
+    return load_modules(modules, eff);
+}
+
+ReloadResult StarlarkHost::load_from_directory(
+    const std::string& dir_path,
+    const std::vector<std::string>& prelude_dirs,
+    std::optional<EvalLimits> compile_limits) {
+    std::vector<ModuleSource> modules;
+    std::string digest;
+    std::string err;
+    if (!collect_modules_from_dirs(dir_path, prelude_dirs, modules, digest, err)) {
+        std::lock_guard<std::mutex> lock(reload_mu_);
+        last_error_ = err;
+        ReloadResult out{};
+        out.ok = false;
+        out.generation = live_generation();
+        out.error = err;
+        return out;
+    }
+    ReloadResult res = load_modules(modules, compile_limits);
+    if (res.ok) {
+        std::lock_guard<std::mutex> lock(reload_mu_);
+        last_loaded_digest_ = std::move(digest);
+    }
+    return res;
+}
+
+ReloadResult StarlarkHost::reload_if_changed(
+    const std::string& dir_path,
+    const std::vector<std::string>& prelude_dirs,
+    bool* out_changed,
+    std::optional<EvalLimits> compile_limits) {
+    std::vector<ModuleSource> modules;
+    std::string digest;
+    std::string err;
+    if (!collect_modules_from_dirs(dir_path, prelude_dirs, modules, digest, err)) {
+        if (out_changed) *out_changed = false;
+        std::lock_guard<std::mutex> lock(reload_mu_);
+        last_error_ = err;
+        ReloadResult out{};
+        out.ok = false;
+        out.generation = live_generation();
+        out.error = err;
+        return out;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(reload_mu_);
+        auto cur = live_bundle();
+        if (cur && !last_loaded_digest_.empty() && digest == last_loaded_digest_) {
+            if (out_changed) *out_changed = false;
+            ReloadResult out{};
+            out.ok = true;
+            out.generation = cur->generation();
+            out.module_count = cur->module_count();
+            out.test_count = cur->test_count();
+            return out;
+        }
+    }
+
+    if (out_changed) *out_changed = true;
+    ReloadResult res = load_modules(modules, compile_limits);
+    if (res.ok) {
+        std::lock_guard<std::mutex> lock(reload_mu_);
+        last_loaded_digest_ = std::move(digest);
+    }
+    return res;
+}
+
+namespace {
+
+struct SliceSinkCtx {
+    std::string* result_json = nullptr;
+    std::string* error = nullptr;
+    EvalStats* stats = nullptr;
+    bool ok = false;
+};
+
+extern "C" void slice_result_trampoline(
+    void* out_ctx,
+    int32_t ok,
+    const char* ptr,
+    size_t len,
+    NexusA13EvalStats stats) {
+    auto* sink = static_cast<SliceSinkCtx*>(out_ctx);
+    if (!sink) {
+        return;
+    }
+    sink->ok = (ok != 0);
+    if (sink->stats) {
+        sink->stats->steps = stats.steps;
+        sink->stats->duration_us = stats.duration_us;
+    }
+    if (ok != 0) {
+        if (sink->result_json) {
+            if (ptr && len > 0u) {
+                sink->result_json->assign(ptr, len);
+            } else {
+                sink->result_json->clear();
+            }
+        }
+        if (sink->error) {
+            sink->error->clear();
+        }
+    } else {
+        if (sink->result_json) {
+            sink->result_json->clear();
+        }
+        if (sink->error) {
+            if (ptr && len > 0u) {
+                sink->error->assign(ptr, len);
+            } else {
+                sink->error->assign("Starlark call failed");
+            }
+        }
+    }
+}
+
+} // namespace
+
+bool StarlarkHost::call_into(
+    std::string_view module_name,
+    std::string_view fn_name,
+    std::string_view args_json,
+    std::string& out_result_json,
+    std::string& out_error,
+    EvalStats* out_stats,
+    std::optional<EvalLimits> limits) const {
+    const CompiledBundle* bundle_ptr = nullptr;
+    std::shared_ptr<const CompiledBundle> snap_keepalive;
+    {
+        std::lock_guard<std::mutex> lock(live_mu_);
+        snap_keepalive = live_;
+        bundle_ptr = snap_keepalive.get();
+    }
+    if (!bundle_ptr) {
+        out_result_json.clear();
+        out_error.assign("no active Starlark bundle loaded");
+        if (out_stats) {
+            *out_stats = EvalStats{};
+        }
+        return false;
+    }
+
+    NexusA13HostCallbacks callbacks{};
+    callbacks.host_ctx = &host_;
+    callbacks.host_invoke = host_invoke_trampoline;
+    callbacks.test_reset = nullptr;
+
+    const EvalLimits eff = limits.value_or(default_limits_);
+    SliceSinkCtx sink{&out_result_json, &out_error, out_stats, false};
+    nexus_a13_bundle_call_slice(
+        bundle_ptr->raw(),
+        module_name.data(),
+        module_name.size(),
+        fn_name.data(),
+        fn_name.size(),
+        args_json.data(),
+        args_json.size(),
+        to_ffi_limits(eff),
+        callbacks,
+        &sink,
+        slice_result_trampoline);
+    return sink.ok;
+}
+
+CallResult StarlarkHost::call(
+    const std::string& module_name,
+    const std::string& fn_name,
+    const std::string& args_json,
+    std::optional<EvalLimits> limits) const {
+    CallResult out{};
+    out.ok = call_into(
+        module_name, fn_name, args_json, out.result_json, out.error, &out.stats, limits);
+    return out;
+}
+
+namespace {
+
+void ui_bytes_sink_trampoline(void* sink_ctx, const uint8_t* ptr, size_t len) {
+    auto* dest = static_cast<std::vector<uint8_t>*>(sink_ctx);
+    if (ptr != nullptr && len > 0) {
+        dest->assign(ptr, ptr + len);
+    } else {
+        dest->clear();
+    }
+}
+
+} // namespace
+
+UiEvalResult StarlarkHost::eval_ui(
+    const std::string& module_name,
+    const std::string& fn_name,
+    const std::string& ctx_json,
+    std::vector<uint8_t>& out_arena_bytes,
+    std::optional<EvalLimits> limits) const {
+    std::shared_ptr<const CompiledBundle> snap = live_bundle();
+    if (!snap) {
+        UiEvalResult out{};
+        out.ok = false;
+        out.error = "no active Starlark bundle loaded";
+        out.err_module = module_name;
+        out.err_line = 1;
+        out.err_col = 1;
+        return out;
+    }
+
+    NexusA13HostCallbacks callbacks{};
+    callbacks.host_ctx = &host_;
+    callbacks.host_invoke = host_invoke_trampoline;
+    callbacks.test_reset = nullptr;
+
+    EvalLimits eff = limits.value_or(default_limits_);
+    NexusA13UiEvalResult res = nexus_a13_bundle_eval_ui(
+        snap->raw(),
+        module_name.c_str(),
+        fn_name.c_str(),
+        ctx_json.c_str(),
+        to_ffi_limits(eff),
+        callbacks,
+        &ui_bytes_sink_trampoline,
+        &out_arena_bytes);
+
+    UiEvalResult out{};
+    out.ok = (res.ok != 0);
+    out.error = take_owned_str(res.error);
+    out.err_module = take_owned_str(res.err_module);
+    out.err_line = res.err_line;
+    out.err_col = res.err_col;
+    out.stats.steps = res.stats.steps;
+    out.stats.duration_us = res.stats.duration_us;
+    return out;
+}
+
+std::shared_ptr<const CompiledBundle> StarlarkHost::live_bundle() const {
+    std::lock_guard<std::mutex> lock(live_mu_);
+    return live_;
+}
+
+bool StarlarkHost::has_live() const {
+    return live_bundle() != nullptr;
+}
+
+uint64_t StarlarkHost::live_generation() const {
+    auto b = live_bundle();
+    return b ? b->generation() : 0;
+}
+
+std::string StarlarkHost::last_error() const {
+    std::lock_guard<std::mutex> lock(reload_mu_);
+    return last_error_;
+}
+
+} // namespace nexus::starlark

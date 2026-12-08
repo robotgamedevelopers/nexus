@@ -1,0 +1,111 @@
+#include "process.h"
+
+#include <algorithm>
+#include <deque>
+
+namespace nexus::app::drivers {
+
+class MockProcessHost::MockHandle : public ProcessHandle {
+public:
+    MockHandle(MockProcessHost& host, std::int64_t pid, MockReplyFn on_write)
+        : host_(host), pid_(pid), on_write_(std::move(on_write)) {}
+
+    ~MockHandle() override {
+        auto& h = host_.handles_;
+        h.erase(std::remove(h.begin(), h.end(), this), h.end());
+    }
+
+    Status write_line(std::string_view line) override {
+        if (exited_) return Status::failed("mock process already exited");
+        if (on_write_) {
+            for (auto& reply : on_write_(line)) {
+                pending_lines_.push_back(std::move(reply));
+            }
+        }
+        return Status::ok();
+    }
+
+    Status close_stdin() override {
+        stdin_closed_ = true;
+        return Status::ok();
+    }
+
+    Status read_lines(int timeout_ms, std::vector<std::string>& lines_out, bool& eof_out) override {
+        (void)timeout_ms;
+        lines_out.clear();
+        while (!pending_lines_.empty()) {
+            lines_out.push_back(std::move(pending_lines_.front()));
+            pending_lines_.pop_front();
+        }
+        eof_out = exited_ && pending_lines_.empty();
+        return Status::ok();
+    }
+
+    ProcessExit poll_exit() override {
+        return ProcessExit{exited_, exit_status_, exit_signal_};
+    }
+
+    Status terminate(bool force) override {
+        if (!exited_) {
+            exited_ = true;
+            exit_signal_ = force ? 9 : 15;
+        }
+        return Status::ok();
+    }
+
+    std::int64_t pid() const override { return pid_; }
+
+    Status detach_for_handover(HandoverProcessState& out) override {
+        if (exited_) return Status::refused("mock process already exited");
+        out.pid = pid_;
+        out.stdin_fd = 0;
+        out.stdout_fd = 1;
+        out.stderr_fd = -1;
+        return Status::ok();
+    }
+
+    void crash(int sig) {
+        exited_ = true;
+        exit_signal_ = sig;
+    }
+
+    void enqueue(std::string line) { pending_lines_.push_back(std::move(line)); }
+
+private:
+    MockProcessHost& host_;
+    std::int64_t pid_;
+    MockReplyFn on_write_;
+    std::deque<std::string> pending_lines_;
+    bool stdin_closed_ = false;
+    bool exited_ = false;
+    std::optional<int> exit_status_;
+    std::optional<int> exit_signal_;
+};
+
+Status MockProcessHost::spawn(const HarnessLaunchSpec& spec, const std::vector<int>& preserve_fds,
+                              std::unique_ptr<ProcessHandle>& out) {
+    (void)preserve_fds;
+    spawned_.push_back(spec);
+    auto h = std::make_unique<MockHandle>(*this, static_cast<std::int64_t>(1000 + spawned_.size()), on_write_);
+    handles_.push_back(h.get());
+    out = std::move(h);
+    return Status::ok();
+}
+
+Status MockProcessHost::adopt(const HandoverProcessState& state, std::unique_ptr<ProcessHandle>& out) {
+    if (state.pid <= 0) return Status::refused("invalid mock pid");
+    auto h = std::make_unique<MockHandle>(*this, state.pid, on_write_);
+    handles_.push_back(h.get());
+    out = std::move(h);
+    return Status::ok();
+}
+
+void MockProcessHost::inject_crash_all(int sig) {
+    for (auto* h : handles_) h->crash(sig);
+}
+
+void MockProcessHost::enqueue_stdout_all(std::string_view line) {
+    for (auto* h : handles_) h->enqueue(std::string(line));
+}
+
+} // namespace nexus::app::drivers

@@ -1,0 +1,60 @@
+// TEST ONLY: additive evolution of core/schema/CoreRecord.schema (separate package so both link into core_record_test).
+package nexuscorerecordnext
+
+table BuildInfo
+{
+    id                *string
+    path              *string
+    iface_major       uint32
+    iface_minor       uint32
+    store_version     uint64
+    min_store_version uint64
+    note              *string
+}
+
+table ShunEntry
+{
+    id        *string
+    reason    *string
+    at_ms     int64
+    count     uint32
+    exit_code int32
+}
+
+table ProbationState
+{
+    active             bool
+    candidate          BuildInfo
+    started_at_ms      int64
+    deadline_ms        int64
+    previous_last_good *string
+    restart_count      uint32
+}
+
+table HeldProcess
+{
+    id          *string
+    kind        *string
+    pid         uint64
+    start_token uint64
+    generation  uint64
+    tag         *string
+    metadata    *bytes
+    restarts    uint32
+}
+
+table CoreRecord | integrity = "crc32c"
+{
+    last_good      BuildInfo
+    shun           []ShunEntry
+    probation      ProbationState
+    held_processes []HeldProcess
+    has_handover   bool
+    handover       *bytes
+    good_ring      []BuildInfo
+    rescue_build   *string
+    rescue_reason  *string
+    next_frame_seq uint64
+    epoch          uint64
+    extra_label    *string
+}

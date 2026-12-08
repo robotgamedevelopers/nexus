@@ -1,0 +1,11 @@
+Upstream: Monocypher 4.0.3 (https://monocypher.org/)
+Archive:  https://github.com/LoupVaillant/Monocypher/archive/refs/tags/4.0.3.tar.gz
+SHA-256:  a7cbae546fbdc489bca632c3747e1ceb8ca3d4bd39e2706a0916f28ccd280e50
+License:  BSD-2-Clause OR CC0-1.0 (see LICENCE.md)
+
+Vendored unmodified subset (SHA-512 + Curve25519 + RFC 8032 Ed25519):
+  LICENCE.md
+  src/monocypher.c
+  src/monocypher.h
+  src/optional/monocypher-ed25519.c
+  src/optional/monocypher-ed25519.h

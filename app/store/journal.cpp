@@ -1,0 +1,477 @@
+#include "journal.h"
+
+#include <algorithm>
+
+namespace nexus::app::store {
+
+namespace {
+
+constexpr std::uint32_t kBatchMagic = 0x32425854u;     // "TXB2"
+constexpr std::uint32_t kSnapshotMagic = 0x32414E53u;  // "SNA2"
+
+bool has_name(const std::vector<std::string>& names, const char* target) {
+    return std::find(names.begin(), names.end(), target) != names.end();
+}
+
+struct ParsedHeader {
+    std::uint32_t magic = 0;
+    std::uint16_t format_major = 0;
+    std::uint16_t min_reader_major = 0;
+    std::uint64_t seq = 0;
+    std::uint32_t aux = 0;
+    std::uint32_t payload_bytes = 0;
+    std::uint32_t payload_crc = 0;
+    std::uint32_t header_crc = 0;
+    bool header_ok = false;
+};
+
+ParsedHeader parse_header(const std::uint8_t* p, std::uint32_t expected_magic) {
+    ParsedHeader h;
+    h.magic = get_u32(p);
+    h.format_major = get_u16(p + 4);
+    h.min_reader_major = get_u16(p + 6);
+    h.seq = get_u64(p + 8);
+    h.aux = get_u32(p + 16);
+    h.payload_bytes = get_u32(p + 20);
+    h.payload_crc = get_u32(p + 24);
+    h.header_crc = get_u32(p + 28);
+    h.header_ok = (h.magic == expected_magic) &&
+                  (h.format_major == Journal::kFormatMajor) &&
+                  (h.min_reader_major >= 1) &&
+                  (crc32c(ByteSpan(p, 28)) == h.header_crc);
+    return h;
+}
+
+void encode_batch_into(std::uint64_t seq, std::uint16_t min_reader_major, std::uint32_t op_count,
+                       ByteSpan payload, Bytes& out) {
+    out.resize(Journal::kBatchHeaderBytes + payload.size());
+    std::uint8_t* p = out.data();
+    put_u32(p + 0, kBatchMagic);
+    put_u16(p + 4, Journal::kFormatMajor);
+    put_u16(p + 6, min_reader_major);
+    put_u64(p + 8, seq);
+    put_u32(p + 16, op_count);
+    put_u32(p + 20, static_cast<std::uint32_t>(payload.size()));
+    put_u32(p + 24, crc32c(payload));
+    put_u32(p + 28, crc32c(ByteSpan(p, 28)));
+    if (!payload.empty()) {
+        std::copy(payload.begin(), payload.end(), out.begin() + Journal::kBatchHeaderBytes);
+    }
+}
+
+Bytes encode_snapshot(std::uint64_t seq, std::uint16_t min_reader_major, ByteSpan payload) {
+    Bytes out(Journal::kSnapshotHeaderBytes + payload.size());
+    std::uint8_t* p = out.data();
+    put_u32(p + 0, kSnapshotMagic);
+    put_u16(p + 4, Journal::kFormatMajor);
+    put_u16(p + 6, min_reader_major);
+    put_u64(p + 8, seq);
+    put_u32(p + 16, 0);
+    put_u32(p + 20, static_cast<std::uint32_t>(payload.size()));
+    put_u32(p + 24, crc32c(payload));
+    put_u32(p + 28, crc32c(ByteSpan(p, 28)));
+    if (!payload.empty()) {
+        std::copy(payload.begin(), payload.end(), out.begin() + Journal::kSnapshotHeaderBytes);
+    }
+    return out;
+}
+
+// Scans past `from` to see whether any intact TXB2 batches follow a corrupt point.
+void scan_whole_after(const Bytes& log, std::size_t from, std::uint64_t min_seq,
+                      std::size_t& whole_count, std::uint64_t& max_seq) {
+    whole_count = 0;
+    max_seq = 0;
+    for (std::size_t at = from; log.size() - at >= Journal::kBatchHeaderBytes; ++at) {
+        const ParsedHeader h = parse_header(log.data() + at, kBatchMagic);
+        if (!h.header_ok || h.seq <= min_seq) {
+            continue;
+        }
+        if (h.payload_bytes > log.size() - at - Journal::kBatchHeaderBytes) {
+            continue;
+        }
+        const ByteSpan body(log.data() + at + Journal::kBatchHeaderBytes, h.payload_bytes);
+        if (crc32c(body) != h.payload_crc) {
+            continue;
+        }
+        ++whole_count;
+        max_seq = std::max(max_seq, h.seq);
+        at += Journal::kBatchHeaderBytes + h.payload_bytes - 1;
+    }
+}
+
+// Checks whether a partially damaged log from an interrupted compaction covers only records <= `snap_seq`
+// and still ends cleanly with the intact `snap_seq` batch at EOF.
+bool log_covered_by_snapshot(const Bytes& log, std::size_t from, std::uint64_t snap_seq) {
+    if (snap_seq == 0) {
+        return false;
+    }
+    std::uint64_t last_seen = 0;
+    std::size_t last_end = 0;
+    for (std::size_t at = from; log.size() - at >= Journal::kBatchHeaderBytes; ++at) {
+        const ParsedHeader h = parse_header(log.data() + at, kBatchMagic);
+        if (!h.header_ok || h.seq == 0 || h.seq > snap_seq) {
+            continue;
+        }
+        if (h.payload_bytes > log.size() - at - Journal::kBatchHeaderBytes) {
+            continue;
+        }
+        const ByteSpan body(log.data() + at + Journal::kBatchHeaderBytes, h.payload_bytes);
+        if (crc32c(body) != h.payload_crc) {
+            continue;
+        }
+        last_seen = h.seq;
+        last_end = at + Journal::kBatchHeaderBytes + h.payload_bytes;
+        at = last_end - 1;
+    }
+    return last_seen == snap_seq && last_end == log.size();
+}
+
+} // namespace
+
+Journal::Journal(Fs& fs, std::string dir, Fault fault)
+    : fs_(fs), dir_(std::move(dir)), fault_(fault) {}
+
+Status Journal::check_writable() const {
+    if (failed_) {
+        return Status::failed("journal " + dir_ + ": an earlier write or sync failed; reopen store before writing");
+    }
+    if (!open_) {
+        return Status::failed("journal " + dir_ + ": not open");
+    }
+    if (read_only_) {
+        return Status::refused("journal " + dir_ + ": opened read-only");
+    }
+    return Status::ok();
+}
+
+Status Journal::fail_unsynced(Status cause) {
+    failed_ = true;
+    log_.reset();
+    Status cut = fs_.truncate_and_sync(path("log"), durable_bytes_);
+    if (!cut.is_ok()) {
+        return Status::failed(cause.message() + "; additionally failed to trim un-synced tail (" +
+                              cut.message() + "); verify disk before restarting");
+    }
+    log_bytes_ = durable_bytes_;
+    return cause;
+}
+
+Status Journal::open(std::uint16_t reader_major, bool read_only, Recovery& out) {
+    out = Recovery{};
+    log_.reset();
+    open_ = false;
+    read_only_ = read_only;
+    failed_ = false;
+    last_seq_ = durable_seq_ = log_bytes_ = durable_bytes_ = 0;
+
+    std::vector<std::string> names;
+    Status s = fs_.list(dir_, names);
+    if (!s.is_ok()) {
+        return s;
+    }
+
+    if (!read_only_) {
+        bool removed_tmp = false;
+        for (const char* tmp : {"snapshot.tmp", "log.new"}) {
+            if (has_name(names, tmp)) {
+                Status rm = fs_.remove(path(tmp));
+                if (!rm.is_ok()) {
+                    return rm;
+                }
+                removed_tmp = true;
+            }
+        }
+        if (removed_tmp) {
+            Status sd = fs_.sync_dir(dir_);
+            if (!sd.is_ok()) {
+                return sd;
+            }
+        }
+    }
+
+    // 1. Verify and load durable snapshot if present.
+    if (has_name(names, "snapshot")) {
+        Bytes snap;
+        Status rs = fs_.read_whole(path("snapshot"), snap);
+        if (!rs.is_ok()) {
+            return rs;
+        }
+        if (snap.size() < kSnapshotHeaderBytes) {
+            return Status::failed("journal " + dir_ + ": corrupt snapshot (header truncated at " +
+                                  std::to_string(snap.size()) + " bytes); restore snapshot from backup");
+        }
+        const ParsedHeader sh = parse_header(snap.data(), kSnapshotMagic);
+        if (!sh.header_ok) {
+            return Status::failed("journal " + dir_ + ": corrupt snapshot header or CRC mismatch; restore from backup");
+        }
+        if (sh.min_reader_major > reader_major && fault_ != Fault::AcceptBadMajor) {
+            return Status::refused("snapshot in " + dir_ + " requires reader major " +
+                                   std::to_string(sh.min_reader_major) + ", build supports major " +
+                                   std::to_string(reader_major));
+        }
+        if (snap.size() != kSnapshotHeaderBytes + sh.payload_bytes) {
+            return Status::failed("journal " + dir_ + ": corrupt snapshot size (expected " +
+                                  std::to_string(kSnapshotHeaderBytes + sh.payload_bytes) + " bytes, got " +
+                                  std::to_string(snap.size()) + "); restore from backup");
+        }
+        const ByteSpan body(snap.data() + kSnapshotHeaderBytes, sh.payload_bytes);
+        if (crc32c(body) != sh.payload_crc) {
+            return Status::failed("journal " + dir_ + ": corrupt snapshot payload CRC mismatch; restore from backup");
+        }
+        out.snapshot_seq = sh.seq;
+        out.snapshot_min_reader_major = sh.min_reader_major;
+        out.snapshot_payload.assign(body.begin(), body.end());
+    }
+
+    // 2. Scan and verify TXB2 transaction batches in `log`.
+    Bytes log;
+    if (has_name(names, "log")) {
+        Status rl = fs_.read_whole(path("log"), log);
+        if (!rl.is_ok()) {
+            return rl;
+        }
+    }
+
+    std::size_t pos = 0;
+    std::uint64_t expected_seq = 0;
+    std::vector<Batch> parsed_batches;
+    std::string break_reason;
+    bool seq_gap_error = false;
+    bool mid_payload_trailing_bytes = false;
+
+    while (log.size() - pos >= kBatchHeaderBytes) {
+        const ParsedHeader bh = parse_header(log.data() + pos, kBatchMagic);
+        if (!bh.header_ok) {
+            break_reason = "corrupt batch header/CRC";
+            break;
+        }
+        if (bh.min_reader_major > reader_major && fault_ != Fault::AcceptBadMajor) {
+            return Status::refused("journal batch seq " + std::to_string(bh.seq) + " in " + dir_ +
+                                   " requires reader major " + std::to_string(bh.min_reader_major) +
+                                   ", build supports major " + std::to_string(reader_major));
+        }
+        if (bh.seq == 0 || (expected_seq != 0 && bh.seq != expected_seq + 1)) {
+            break_reason = "sequence gap (expected seq " +
+                           std::to_string(expected_seq == 0 ? 1 : expected_seq + 1) +
+                           ", got " + std::to_string(bh.seq) + ")";
+            seq_gap_error = true;
+            break;
+        }
+        if (bh.payload_bytes > log.size() - pos - kBatchHeaderBytes) {
+            break_reason = "truncated batch payload";
+            break;
+        }
+        const ByteSpan body(log.data() + pos + kBatchHeaderBytes, bh.payload_bytes);
+        if (crc32c(body) != bh.payload_crc) {
+            break_reason = "corrupt batch payload CRC at seq " + std::to_string(bh.seq);
+            if (pos + kBatchHeaderBytes + bh.payload_bytes < log.size()) {
+                mid_payload_trailing_bytes = true;
+            }
+            break;
+        }
+        expected_seq = bh.seq;
+        Batch b;
+        b.seq = bh.seq;
+        b.format_major = bh.format_major;
+        b.min_reader_major = bh.min_reader_major;
+        b.op_count = bh.aux;
+        b.payload.assign(body.begin(), body.end());
+        parsed_batches.push_back(std::move(b));
+        pos += kBatchHeaderBytes + bh.payload_bytes;
+    }
+
+    const std::size_t cut = pos;
+    if (cut < log.size()) {
+        std::size_t whole_later = 0;
+        std::uint64_t later_max = 0;
+        scan_whole_after(log, cut, expected_seq, whole_later, later_max);
+
+        // Check interrupted compaction recovery case first: snapshot already covers everything up to `snapshot_seq`
+        // and the damaged old log ends cleanly inside/at `snapshot_seq`.
+        const bool covered = (out.snapshot_seq > 0) && (expected_seq < out.snapshot_seq) &&
+                             log_covered_by_snapshot(log, cut, out.snapshot_seq);
+        if (covered && fault_ != Fault::IgnoreMidCorrupt) {
+            out.recovered_from_covered_snapshot = true;
+            parsed_batches.clear();
+            if (!read_only_) {
+                Status wn = fs_.write_new(path("log.new"), {});
+                if (!wn.is_ok()) return wn;
+                Status rn = fs_.rename(path("log.new"), path("log"));
+                if (!rn.is_ok()) return rn;
+                Status sd = fs_.sync_dir(dir_);
+                if (!sd.is_ok()) return sd;
+            }
+            log.clear();
+        } else {
+            const bool mid_corrupt = (whole_later > 0) || seq_gap_error || mid_payload_trailing_bytes ||
+                                     (!parsed_batches.empty() && expected_seq < out.snapshot_seq);
+            if (mid_corrupt && fault_ != Fault::IgnoreMidCorrupt) {
+                return Status::failed("journal " + dir_ + ": mid-log corruption at byte offset " +
+                                      std::to_string(cut) + " (" + break_reason + "; " +
+                                      std::to_string(whole_later) + " intact batch(es) found later up to seq " +
+                                      std::to_string(later_max) +
+                                      "). Refusing destructive open — restore from backup or inspect log before recovery");
+            }
+            // Partial / torn tail at EOF (power loss during uncommitted write): truncate cleanly to `cut`.
+            out.truncated_tail_bytes = log.size() - cut;
+            if (!read_only_ && fault_ != Fault::NoTruncate) {
+                if (has_name(names, "log")) {
+                    Status tr = fs_.truncate_and_sync(path("log"), cut);
+                    if (!tr.is_ok()) {
+                        return tr;
+                    }
+                }
+            }
+            log.resize(cut);
+        }
+    }
+
+    if (!parsed_batches.empty() && parsed_batches.back().seq < out.snapshot_seq && !out.recovered_from_covered_snapshot &&
+        fault_ != Fault::IgnoreMidCorrupt) {
+        return Status::failed("journal " + dir_ + ": log ends at seq " +
+                              std::to_string(parsed_batches.back().seq) +
+                              " before snapshot seq " + std::to_string(out.snapshot_seq) +
+                              "; restore store from backup");
+    }
+
+    // Verify contiguity between snapshot and first kept batch after snapshot.
+    std::uint64_t first_after_snap = 0;
+    for (const auto& b : parsed_batches) {
+        if (b.seq > out.snapshot_seq) {
+            if (first_after_snap == 0) {
+                first_after_snap = b.seq;
+            }
+            out.batches.push_back(b);
+        }
+    }
+    if (first_after_snap != 0 && first_after_snap != out.snapshot_seq + 1) {
+        return Status::failed("journal " + dir_ + ": missing committed batch(es) " +
+                              std::to_string(out.snapshot_seq + 1) + ".." +
+                              std::to_string(first_after_snap - 1) + " after snapshot seq " +
+                              std::to_string(out.snapshot_seq) + "; restore store from backup");
+    }
+
+    last_seq_ = out.batches.empty() ? out.snapshot_seq : out.batches.back().seq;
+    durable_seq_ = last_seq_;
+
+    if (!read_only_) {
+        std::uint64_t opened_size = 0;
+        Status oa = fs_.open_append(path("log"), log_, &opened_size);
+        if (!oa.is_ok()) {
+            return oa;
+        }
+        Status sd = fs_.sync_dir(dir_);
+        if (!sd.is_ok()) {
+            return sd;
+        }
+        log_bytes_ = opened_size;
+        durable_bytes_ = opened_size;
+    } else {
+        log_bytes_ = log.size();
+        durable_bytes_ = log.size();
+    }
+
+    open_ = true;
+    return Status::ok();
+}
+
+Status Journal::commit_batch(std::uint64_t seq, std::uint16_t min_reader_major, std::uint32_t op_count,
+                             ByteSpan payload) {
+    Status cw = check_writable();
+    if (!cw.is_ok()) {
+        return cw;
+    }
+    if (seq != last_seq_ + 1) {
+        return Status::refused("journal commit_batch seq " + std::to_string(seq) +
+                               " out of order (expected " + std::to_string(last_seq_ + 1) + ")");
+    }
+    if (payload.size() > max_payload_) {
+        return Status::refused("journal transaction payload (" + std::to_string(payload.size()) +
+                               " bytes) exceeds limit (" + std::to_string(max_payload_) + ")");
+    }
+
+    encode_batch_into(seq, min_reader_major, op_count, payload, batch_scratch_);
+    if (fault_ == Fault::SplitWrite) {
+        // Test-only fault: write half and sync only if undamaged (models broken non-atomic multi-write).
+        const std::size_t half = batch_scratch_.size() / 2;
+        Status w1 = log_->append(ByteSpan(batch_scratch_.data(), half));
+        if (!w1.is_ok()) return fail_unsynced(w1);
+        Status w2 = log_->append(ByteSpan(batch_scratch_.data() + half, batch_scratch_.size() - half));
+        if (!w2.is_ok()) return fail_unsynced(w2);
+    } else {
+        Status wr = log_->append(batch_scratch_);
+        if (!wr.is_ok()) {
+            return fail_unsynced(wr);
+        }
+    }
+
+    if (fault_ != Fault::NoSync) {
+        Status sy = log_->sync();
+        if (!sy.is_ok()) {
+            return fail_unsynced(sy);
+        }
+    }
+
+    last_seq_ = seq;
+    durable_seq_ = seq;
+    log_bytes_ += batch_scratch_.size();
+    durable_bytes_ = log_bytes_;
+    return Status::ok();
+}
+
+Status Journal::compact(std::uint64_t seq, std::uint16_t min_reader_major,
+                        ByteSpan payload) {
+    Status cw = check_writable();
+    if (!cw.is_ok()) {
+        return cw;
+    }
+    if (payload.size() > max_payload_) {
+        return Status::refused("snapshot payload (" + std::to_string(payload.size()) +
+                               " bytes) exceeds limit (" + std::to_string(max_payload_) + ")");
+    }
+
+    const Bytes snap = encode_snapshot(seq, min_reader_major, payload);
+    Status wn = fs_.write_new(path("snapshot.tmp"), snap);
+    if (!wn.is_ok()) {
+        failed_ = true;
+        return wn;
+    }
+    Status rn = fs_.rename(path("snapshot.tmp"), path("snapshot"));
+    if (!rn.is_ok()) {
+        failed_ = true;
+        return rn;
+    }
+    Status sd1 = fs_.sync_dir(dir_);
+    if (!sd1.is_ok()) {
+        failed_ = true;
+        return sd1;
+    }
+
+    Status ln = fs_.write_new(path("log.new"), {});
+    if (!ln.is_ok()) {
+        failed_ = true;
+        return ln;
+    }
+    log_.reset();
+    Status rl = fs_.rename(path("log.new"), path("log"));
+    if (!rl.is_ok()) {
+        failed_ = true;
+        return rl;
+    }
+    Status sd2 = fs_.sync_dir(dir_);
+    if (!sd2.is_ok()) {
+        failed_ = true;
+        return sd2;
+    }
+    std::uint64_t opened_size = 0;
+    Status oa = fs_.open_append(path("log"), log_, &opened_size);
+    if (!oa.is_ok()) {
+        failed_ = true;
+        return oa;
+    }
+    log_bytes_ = opened_size;
+    durable_bytes_ = opened_size;
+    return Status::ok();
+}
+
+} // namespace nexus::app::store

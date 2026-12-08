@@ -1,0 +1,37 @@
+if("$ENV{TLA2TOOLS_JAR}" STREQUAL "" OR NOT EXISTS "$ENV{TLA2TOOLS_JAR}")
+    message(FATAL_ERROR "NEXUS_WALL_MODELS is ON but TLA2TOOLS_JAR is not set")
+endif()
+find_program(wall_java java REQUIRED)
+
+function(wall_tlc name module cfg expect)
+    cmake_parse_arguments(T "" "PROPERTY;WALK;DATA;SEED;STEPS;FAULTY" "" ${ARGN})
+    set(defs -DWORK=${CMAKE_CURRENT_BINARY_DIR}/work/${name} -DMODELS=${CMAKE_CURRENT_SOURCE_DIR}
+             -DMODULE=${module} -DCFG=${cfg} -DEXPECT=${expect})
+    if(T_PROPERTY)
+        list(APPEND defs -DPROPERTY=${T_PROPERTY})
+    endif()
+    if(T_WALK)
+        list(APPEND defs -DWALK=$<TARGET_FILE:${T_WALK}> -DDATA=${T_DATA} -DSEED=${T_SEED} -DSTEPS=${T_STEPS})
+        if(T_FAULTY)
+            list(APPEND defs -DFAULTY=${T_FAULTY})
+        endif()
+    endif()
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} ${defs} -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/tlc.cmake)
+    set_tests_properties(${name} PROPERTIES LABELS model TIMEOUT 120)
+endfunction()
+
+wall_tlc(app_wall_tlc AppWall AppWall.cfg pass)
+wall_tlc(app_wall_tlc_siblingread AppWall witnesses/WAppWallSiblingRead.cfg invariant PROPERTY SiblingIsolated)
+wall_tlc(app_wall_tlc_sshleak AppWall witnesses/WAppWallSshLeak.cfg invariant PROPERTY NoSshEscape)
+wall_tlc(app_wall_tlc_secretargv AppWall witnesses/WAppWallSecretArgv.cfg invariant PROPERTY NoSecretInEnvOrArgv)
+wall_tlc(app_wall_tlc_rootwalk AppWall witnesses/WAppWallRootWalk.cfg invariant PROPERTY NoRootWalk)
+wall_tlc(app_wall_tlc_parentwrite AppWall witnesses/WAppWallParentWrite.cfg invariant PROPERTY WriteConfined)
+wall_tlc(app_wall_tlc_netescape AppWall witnesses/WAppWallNetEscape.cfg invariant PROPERTY EgressConfined)
+wall_tlc(app_wall_tlc_keyleak AppWall witnesses/WAppWallKeyLeak.cfg invariant PROPERTY ProtectedHidden)
+
+foreach(seed 1 2 3)
+    wall_tlc(app_wall_tlc_trace_${seed} AppWallTrace AppWallTrace.cfg pass
+             WALK wall_walk DATA AppWallTraceData SEED ${seed} STEPS 300)
+endforeach()
+wall_tlc(app_wall_tlc_trace_faulty AppWallTrace AppWallTrace.cfg invariant PROPERTY Matches
+         WALK wall_walk DATA AppWallTraceData SEED 1 STEPS 1 FAULTY siblingread)

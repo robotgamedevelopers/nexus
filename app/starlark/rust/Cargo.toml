@@ -1,0 +1,18 @@
+[package]
+name = "nexus_starlark"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+
+[workspace]
+
+[lib]
+name = "nexus_starlark"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+allocative = "0.3.7"
+anyhow = "1.0.104"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+starlark = "=0.14.3"

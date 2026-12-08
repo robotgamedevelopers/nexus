@@ -1,0 +1,319 @@
+#include "edges/edges.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+
+namespace nexus::app::edges {
+
+namespace {
+
+bool contains_exact(const std::vector<std::string>& list, const std::string& value) {
+    return std::find(list.begin(), list.end(), value) != list.end();
+}
+
+void replace_all(std::string& s, const std::string& needle, const std::string& replacement) {
+    if (needle.empty()) return;
+    std::size_t pos = 0;
+    while ((pos = s.find(needle, pos)) != std::string::npos) {
+        s.replace(pos, needle.size(), replacement);
+        pos += replacement.size();
+    }
+}
+
+void scrub_prefix(std::string& s, const std::string& prefix) {
+    std::size_t pos = 0;
+    while ((pos = s.find(prefix, pos)) != std::string::npos) {
+        std::size_t end = pos + prefix.size();
+        while (end < s.size()) {
+            const unsigned char c = static_cast<unsigned char>(s[end]);
+            if (std::isalnum(c) || c == '_' || c == '-') ++end;
+            else break;
+        }
+        s.replace(pos, end - pos, "[REDACTED]");
+        pos += 10;
+    }
+}
+
+bool match_glob(const char* pat, const char* txt) noexcept {
+    const char* star_pat = nullptr;
+    const char* star_txt = nullptr;
+    while (*txt != '\0') {
+        if (*pat == '*') {
+            while (*pat == '*') ++pat;
+            if (*pat == '\0') return true;
+            star_pat = pat;
+            star_txt = txt;
+        } else if (*pat == *txt) {
+            ++pat;
+            ++txt;
+        } else if (star_pat != nullptr) {
+            pat = star_pat;
+            txt = ++star_txt;
+        } else {
+            return false;
+        }
+    }
+    while (*pat == '*') ++pat;
+    return *pat == '\0';
+}
+
+}  // namespace
+
+bool validate_pq_tls_handshake(const TlsHandshakeInfo& hs, const PqTlsPolicy& policy, std::string& out_why) {
+    if (hs.tls_version != policy.required_version) {
+        out_why = "pq-tls: TLS version '" + hs.tls_version + "' != required '" + policy.required_version + "'";
+        return false;
+    }
+    if (!contains_exact(policy.allowed_kex, hs.kex_group)) {
+        out_why = "pq-tls: classical or disallowed KEX group '" + hs.kex_group + "'";
+        return false;
+    }
+    if (!contains_exact(policy.allowed_ciphers, hs.cipher_suite)) {
+        out_why = "pq-tls: non-256-bit or disallowed cipher '" + hs.cipher_suite + "'";
+        return false;
+    }
+    if (policy.require_peer_verified && !hs.peer_verified) {
+        out_why = "pq-tls: peer certificate verification failed";
+        return false;
+    }
+    out_why.clear();
+    return true;
+}
+
+bool validate_pq_ssh_policy(const PqSshPolicy& policy, std::string& out_why) {
+    if (policy.kex_algorithms.find("mlkem768x25519-sha256") == std::string::npos ||
+        policy.kex_algorithms.find("curve25519-sha256") != std::string::npos ||
+        policy.kex_algorithms.find("diffie-hellman") != std::string::npos) {
+        out_why = "pq-ssh: KexAlgorithms must enforce mlkem768x25519-sha256 without classical fallback";
+        return false;
+    }
+    if (policy.ciphers.find("aes128") != std::string::npos || policy.ciphers.find("3des") != std::string::npos ||
+        (policy.ciphers.find("aes256-gcm@openssh.com") == std::string::npos &&
+         policy.ciphers.find("chacha20-poly1305@openssh.com") == std::string::npos)) {
+        out_why = "pq-ssh: Ciphers must allow only 256-bit AEAD suites";
+        return false;
+    }
+    if (!policy.identities_only) {
+        out_why = "pq-ssh: IdentitiesOnly must remain true";
+        return false;
+    }
+    if (policy.forward_agent) {
+        out_why = "pq-ssh: ForwardAgent must remain false for work-edge commands";
+        return false;
+    }
+    out_why.clear();
+    return true;
+}
+
+Status build_pq_ssh_options(const PqSshPolicy& policy, const std::string& identity_file,
+                            std::vector<std::string>& out_opts) {
+    std::string why;
+    if (!validate_pq_ssh_policy(policy, why)) {
+        return Status{Code::invalid, 0, why};
+    }
+    out_opts.clear();
+    out_opts.push_back("KexAlgorithms=" + policy.kex_algorithms);
+    out_opts.push_back("Ciphers=" + policy.ciphers);
+    if (!policy.macs.empty()) out_opts.push_back("MACs=" + policy.macs);
+    out_opts.push_back(std::string("IdentitiesOnly=") + (policy.identities_only ? "yes" : "no"));
+    out_opts.push_back(std::string("ForwardAgent=") + (policy.forward_agent ? "yes" : "no"));
+    out_opts.push_back("BatchMode=yes");
+    out_opts.push_back(std::string("StrictHostKeyChecking=") + (policy.strict_host_key_checking ? "yes" : "no"));
+    if (!policy.user_known_hosts_file.empty()) {
+        out_opts.push_back("UserKnownHostsFile=" + policy.user_known_hosts_file);
+    }
+    if (!identity_file.empty()) {
+        if (!is_absolute_executable_path(identity_file)) {
+            return Status{Code::invalid, 0, "pq-ssh: identity file must be an exact absolute path"};
+        }
+        out_opts.push_back("IdentityFile=" + identity_file);
+    }
+    return Status{};
+}
+
+Status build_git_ssh_command(const std::string& pinned_ssh_path, const PqSshPolicy& policy,
+                             const std::string& identity_file, std::string& out_cmd) {
+    if (!is_absolute_executable_path(pinned_ssh_path)) {
+        return Status{Code::invalid, 0, "pq-ssh: pinned ssh path must be absolute"};
+    }
+    std::vector<std::string> opts;
+    Status s = build_pq_ssh_options(policy, identity_file, opts);
+    if (!s.ok()) return s;
+    std::string cmd = shell_quote_posix(pinned_ssh_path);
+    for (const std::string& opt : opts) {
+        cmd += " -o " + shell_quote_posix(opt);
+    }
+    out_cmd = std::move(cmd);
+    return Status{};
+}
+
+void Redactor::add_secret(std::string secret) {
+    if (secret.size() >= 6 && std::find(secrets_.begin(), secrets_.end(), secret) == secrets_.end()) {
+        secrets_.push_back(std::move(secret));
+    }
+}
+
+std::string Redactor::redact(const std::string& input) const {
+    std::string out = input;
+    for (const std::string& sec : secrets_) {
+        replace_all(out, sec, "[REDACTED]");
+    }
+    for (const char* pfx : {"ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "AGE-SECRET-KEY-"}) {
+        scrub_prefix(out, pfx);
+    }
+    std::size_t pos = 0;
+    while ((pos = out.find("Bearer ", pos)) != std::string::npos) {
+        std::size_t end = pos + 7;
+        while (end < out.size() && !std::isspace(static_cast<unsigned char>(out[end])) && out[end] != '"') ++end;
+        out.replace(pos, end - pos, "Bearer [REDACTED]");
+        pos += 17;
+    }
+    if (out.find("-----BEGIN ") != std::string::npos && out.find("PRIVATE KEY-----") != std::string::npos) {
+        replace_all(out, "PRIVATE KEY-----", "[REDACTED_KEY]-----");
+    }
+    return out;
+}
+
+bool Redactor::contains_secret_shape(const std::string& input) {
+    for (const char* pfx : {"ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "AGE-SECRET-KEY-"}) {
+        if (input.find(pfx) != std::string::npos) return true;
+    }
+    if (input.find("PRIVATE KEY-----") != std::string::npos) return true;
+    return false;
+}
+
+bool is_hex40(const std::string& s) {
+    if (s.size() != 40) return false;
+    for (char c : s) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+bool is_absolute_executable_path(const std::string& path) {
+    if (path.empty() || path.find('\0') != std::string::npos) return false;
+#if defined(_WIN32)
+    return path.size() >= 3 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':' &&
+           (path[2] == '/' || path[2] == '\\');
+#else
+    return path[0] == '/';
+#endif
+}
+
+bool is_safe_git_ref(const std::string& ref) {
+    if (ref.empty() || ref[0] == '-' || ref.find("..") != std::string::npos || ref.find('\0') != std::string::npos) {
+        return false;
+    }
+    for (char ch : ref) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (c < 0x20 || c == 0x7f || c == ' ' || c == '~' || c == '^' || c == ':') return false;
+    }
+    return true;
+}
+
+bool is_safe_rel_path(const std::string& path) {
+    if (path.empty() || path[0] == '/' || path.find('\0') != std::string::npos) return false;
+    if (path.size() >= 2 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':') return false;
+    std::size_t i = 0;
+    while (i <= path.size()) {
+        std::size_t slash = path.find('/', i);
+        if (slash == std::string::npos) slash = path.size();
+        const std::string seg = path.substr(i, slash - i);
+        if (seg == "..") return false;
+        if (slash == path.size()) break;
+        i = slash + 1;
+    }
+    return true;
+}
+
+std::string shell_quote_posix(const std::string& arg) {
+    std::string out = "'";
+    for (char c : arg) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    out += "'";
+    return out;
+}
+
+bool path_matches_allowed_patterns(const std::string& rel_path, const std::vector<std::string>& allowed) {
+    if (!is_safe_rel_path(rel_path)) return false;
+    std::string norm = rel_path;
+    while (norm.size() >= 2 && norm[0] == '.' && norm[1] == '/') norm.erase(0, 2);
+    for (const std::string& raw : allowed) {
+        if (raw.empty() || !is_safe_rel_path(raw)) continue;
+        std::string pat = raw;
+        while (pat.size() >= 2 && pat[0] == '.' && pat[1] == '/') pat.erase(0, 2);
+        if (pat.back() == '/') {
+            if (norm.size() >= pat.size() && norm.compare(0, pat.size(), pat) == 0) return true;
+        } else if (pat.find('*') != std::string::npos) {
+            if (match_glob(pat.c_str(), norm.c_str())) return true;
+        } else {
+            if (norm == pat) return true;
+            if (norm.size() > pat.size() && norm.compare(0, pat.size(), pat) == 0 && norm[pat.size()] == '/') {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+Status run_walled_command(JobManager& jobs, Clock& clock, const std::string& principal, const std::string& name,
+                          const std::string& session_id, const std::vector<std::string>& argv,
+                          const std::string& directory, const WallSpec& wall,
+                          const std::vector<std::string>& env_entries, std::int64_t deadline_seconds,
+                          const Redactor* redactor, CommandResult& out) {
+    out = CommandResult{};
+    if (argv.empty() || !is_absolute_executable_path(argv[0])) {
+        return Status{Code::invalid, 0, "run_walled_command: argv[0] must be an exact pinned absolute path"};
+    }
+    JobSpec js;
+    js.principal = principal;
+    js.name = name;
+    js.session_id = session_id;
+    js.argv = argv;
+    js.inherit_environment = false;  // fw-env: strip ambient env & SSH_AUTH_SOCK
+    js.environment = env_entries;
+    js.directory = directory;
+    js.wall = wall;
+
+    JobRecord rec;
+    Status s = jobs.submit(js, rec);
+    if (!s.ok()) return s;
+    out.job_id = rec.id;
+
+    // Drain stdout and stderr pipes deterministically via core::platform::read_some (blocks until pipe closes, zero sleeps).
+    auto handles = jobs.lent_handles(rec.id);
+    for (std::size_t idx = 1; idx < handles.size(); ++idx) {
+        char buf[2048];
+        std::size_t got = 0;
+        while (core::platform::read_some(*handles[idx], buf, sizeof buf, got).ok() && got > 0) {
+            (void)jobs.append_log(rec.id, std::string(buf, got));
+        }
+    }
+
+    const std::int64_t start = clock.now_seconds();
+    while (rec.state == JobState::running) {
+        if (deadline_seconds > 0 && (clock.now_seconds() - start) >= deadline_seconds) {
+            out.timed_out = true;
+            JobRecord canceled;
+            Status cs = jobs.cancel(rec.id, canceled);
+            if (!cs.ok()) return cs;
+            rec = canceled;
+            break;
+        }
+        Status ps = jobs.poll(rec.id, rec);
+        if (!ps.ok()) return ps;
+    }
+
+    const std::string raw = jobs.tail_log(rec.id);
+    out.output = redactor != nullptr ? redactor->redact(raw) : raw;
+    if (rec.has_exit_status) {
+        out.signaled = rec.exit_status.signaled;
+        out.exit_code = rec.exit_status.code;
+    }
+    return Status{};
+}
+
+}  // namespace nexus::app::edges

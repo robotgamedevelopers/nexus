@@ -85,6 +85,7 @@ jobs:
   windows:
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         compiler: [msvc, clang-cl]
     name: core (windows-${{ matrix.compiler }})
@@ -106,20 +107,26 @@ jobs:
           COMPILER: ${{ matrix.compiler }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $dir = "$env:RUNNER_TEMP\core-$env:COMPILER"
-          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $root = if (Test-Path 'D:\') { 'D:\nexus-ci' } else { "$env:RUNNER_TEMP\nexus-ci" }
+          $runner = $env:RUNNER_NAME -replace '[^A-Za-z0-9_.-]', '_'
+          $dir = "$root\$runner\core-$env:COMPILER"
+          $srcSlash = "$PWD\core".Replace('\', '/')
+          if ((Test-Path "$dir\CMakeCache.txt") -and -not (Select-String -Path "$dir\CMakeCache.txt" -SimpleMatch $srcSlash -Quiet)) {
+            Remove-Item -Recurse -Force $dir
+          }
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
           $toolset = if ($env:COMPILER -eq 'clang-cl') { @('-T', 'ClangCL') } else { @() }
           cmake -S core -B $dir -A x64 @toolset
           if ($LASTEXITCODE -ne 0) { throw "cmake configure exited $LASTEXITCODE" }
           cmake --build $dir --config Release --parallel
           if ($LASTEXITCODE -ne 0) { throw "cmake --build exited $LASTEXITCODE" }
-          foreach ($made in @('nexus_core_platform.lib', 'nexus_core_probe.exe')) {
+          foreach ($made in @('nexus_core_platform.lib', 'nexus_core_boot.lib', 'nexus_core_record.lib', 'nexus_core_bearssl.lib', 'nexus_core_monocypher.lib', 'nexus_core_pqclean.lib', 'nexus_core_crypto.lib', 'nexus_core_link.lib', 'nexus_core_held.lib', 'nexus_core_schema.lib', 'nexus_core_interface.lib', 'nexus_core_supervisor.lib', 'nexus_core_window.lib', 'nexus_core_rescue_font.lib', 'nexus_core_rescue.lib', 'core.exe', 'nexus_core_probe.exe')) {
             if (-not (Get-ChildItem -Path $dir -Recurse -Filter $made)) { throw "the build made no $made" }
           }
           "CORE_BUILD=$dir" >> $env:GITHUB_ENV
       - name: Core's tests
         run: |
-          & ./.github/ctest.ps1 --test-dir "$env:CORE_BUILD" -C Release -j 4 --output-on-failure
+          & ./.github/ctest.ps1 --test-dir "$env:CORE_BUILD" -C Release -j 8 --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw "ctest exited $LASTEXITCODE" }
 
   core-everywhere:

@@ -1,0 +1,4 @@
+add_executable(fuzz_v1_migration fuzz_v1_migration.cpp)
+target_link_libraries(fuzz_v1_migration PRIVATE nexus_app_migration)
+target_compile_options(fuzz_v1_migration PRIVATE -fsanitize=fuzzer)
+target_link_options(fuzz_v1_migration PRIVATE -fsanitize=fuzzer)

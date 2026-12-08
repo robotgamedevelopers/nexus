@@ -1,0 +1,576 @@
+#include "wire.h"
+
+#include <algorithm>
+
+namespace nexus::app::sync {
+namespace {
+
+constexpr std::size_t kRxScratchBytes = 64u * 1024u;
+
+void write_schema(store::Writer& w, const store::SchemaVersion& sv) {
+    w.u16(sv.major);
+    w.u16(sv.minor);
+    w.u16(sv.min_reader_major);
+}
+
+}  // namespace
+
+ServerSync::ServerSync(store::Store& store, ChannelTransport& transport, ServerOptions opts)
+    : store_(store), transport_(transport), opts_(std::move(opts)) {}
+
+ServerSync::~ServerSync() { stop(); }
+
+void ServerSync::set_command_handler(CommandHandler handler) {
+    std::lock_guard<std::mutex> g(mu_);
+    cmd_handler_ = std::move(handler);
+}
+
+void ServerSync::observe(SyncStep step, std::uint64_t seq, std::uint64_t cmd_seq, std::size_t count) {
+    if (opts_.observer) opts_.observer->on_step({step, seq, cmd_seq, count});
+}
+
+Status ServerSync::start() {
+    std::lock_guard<std::mutex> g(mu_);
+    if (started_) return Status::ok();
+    {
+        std::lock_guard<std::mutex> kg(kinds_mu_);
+        for (const auto& [k, v] : store_.disk_kinds()) {
+            (void)v;
+            known_kinds_.insert(k);
+        }
+    }
+    watcher_id_ = store_.watch(store::WatchFilter{}, [this](const store::WatchBatch& batch) {
+        std::lock_guard<std::mutex> kg(kinds_mu_);
+        for (const auto& ev : batch.events) known_kinds_.insert(ev.kind);
+    });
+    started_ = true;
+    return Status::ok();
+}
+
+void ServerSync::stop() {
+    store::WatcherId wid = 0;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        if (!started_) return;
+        wid = watcher_id_;
+        watcher_id_ = 0;
+        started_ = false;
+    }
+    if (wid != 0) store_.unwatch(wid);
+}
+
+Status ServerSync::put_blob(const std::string& blob_id, store::ByteSpan data) {
+    if (blob_id.empty()) return Status::make(Code::Refused, "empty blob_id");
+    store::Bytes copy(data.begin(), data.end());
+    std::vector<std::string> peer_ids;
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        blobs_[blob_id] = copy;
+        for (const auto& [id, cs] : clients_) {
+            if (cs.initialized) peer_ids.push_back(id);
+        }
+    }
+    if (!peer_ids.empty()) {
+        Status s = send_blob_payload(blob_id, copy);
+        if (!s.is_ok()) return s;
+    }
+    return Status::ok();
+}
+
+void ServerSync::emit_sync_error(Code code, const std::string& msg) {
+    store::Writer w;
+    w.u32(static_cast<std::uint32_t>(code));
+    w.str(msg);
+    store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::SyncError, w.out());
+    transport_.send(kChannelState, frame.data(), frame.size());
+}
+
+Status ServerSync::send_snapshot(ClientSession& client) {
+    std::uint64_t snap_seq = 0;
+    std::map<std::string, store::SchemaVersion> snap_kinds;
+    std::vector<store::Record> records;
+
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        snap_seq = store_.seq();
+        std::set<std::string> kinds_to_scan;
+        {
+            std::lock_guard<std::mutex> kg(kinds_mu_);
+            kinds_to_scan = known_kinds_;
+        }
+        for (const auto& [k, v] : store_.disk_kinds()) {
+            kinds_to_scan.insert(k);
+            snap_kinds[k] = v;
+        }
+        std::map<store::RecordKey, store::Record> assembled;
+        for (const auto& kind : kinds_to_scan) {
+            for (auto& rec : store_.list(kind)) {
+                snap_kinds[rec.kind] = rec.schema;
+                assembled.emplace(store::RecordKey{rec.kind, rec.key}, std::move(rec));
+            }
+        }
+        std::uint64_t floor_after = store_.history_floor_seq();
+        if (snap_seq + 1 < floor_after && store_.seq() > snap_seq) continue;
+
+        auto tail = store_.poll_watches(snap_seq);
+        for (const auto& ev : tail) {
+            snap_seq = std::max(snap_seq, ev.tx_seq);
+            store::RecordKey rk{ev.kind, ev.key};
+            if (ev.op == store::HistoryOp::Put) {
+                snap_kinds[ev.kind] = ev.schema;
+                assembled[rk] = store::Record{ev.kind, ev.key, ev.version, ev.schema, ev.value};
+            } else {
+                assembled.erase(rk);
+            }
+        }
+        records.reserve(assembled.size());
+        for (auto& [rk, rec] : assembled) {
+            (void)rk;
+            records.push_back(std::move(rec));
+        }
+        break;
+    }
+
+    std::size_t chunk_cap = opts_.max_chunk_bytes > 0 ? opts_.max_chunk_bytes : kDefaultChunkBytes;
+    std::vector<std::vector<store::Record>> chunks;
+    std::size_t cur_bytes = 0;
+    for (auto& rec : records) {
+        std::size_t approx = 32u + rec.kind.size() + rec.key.size() + rec.value.size();
+        if (chunks.empty() || (cur_bytes + approx > chunk_cap && !chunks.back().empty())) {
+            chunks.emplace_back();
+            cur_bytes = 0;
+        }
+        chunks.back().push_back(std::move(rec));
+        cur_bytes += approx;
+    }
+
+    {
+        store::Writer wb;
+        wb.u64(snap_seq);
+        wb.u32(static_cast<std::uint32_t>(chunks.size()));
+        wb.u32(static_cast<std::uint32_t>(snap_kinds.size()));
+        for (const auto& [k, sv] : snap_kinds) {
+            wb.str(k);
+            write_schema(wb, sv);
+        }
+        store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotBegin, wb.out());
+        Status s = transport_.send(kChannelState, frame.data(), frame.size());
+        if (!s.is_ok()) return s;
+    }
+
+    std::uint32_t total_recs = 0;
+    for (std::uint32_t idx = 0; idx < chunks.size(); ++idx) {
+        store::Writer wc;
+        wc.u64(snap_seq);
+        wc.u32(idx);
+        wc.u32(static_cast<std::uint32_t>(chunks[idx].size()));
+        for (const auto& rec : chunks[idx]) {
+            ++total_recs;
+            wc.str(rec.kind);
+            wc.str(rec.key);
+            wc.u64(rec.version);
+            write_schema(wc, rec.schema);
+            wc.bytes(rec.value);
+        }
+        store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotChunk, wc.out());
+        Status s = transport_.send(kChannelState, frame.data(), frame.size());
+        if (!s.is_ok()) return s;
+    }
+
+    {
+        store::Writer we;
+        we.u64(snap_seq);
+        we.u32(total_recs);
+        store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::SnapshotEnd, we.out());
+        Status s = transport_.send(kChannelState, frame.data(), frame.size());
+        if (!s.is_ok()) return s;
+    }
+
+    client.stream_seq = snap_seq;
+    ++snapshots_sent_;
+    return Status::ok();
+}
+
+Status ServerSync::send_delta_range(ClientSession& client, std::uint64_t after_seq) {
+    std::uint64_t head = store_.seq();
+    std::uint64_t floor = store_.history_floor_seq();
+    if (after_seq > head || (after_seq < head && after_seq + 1 < floor)) {
+        return send_snapshot(client);
+    }
+    if (after_seq == head) {
+        client.stream_seq = head;
+        return Status::ok();
+    }
+
+    std::vector<store::WatchEvent> events = store_.poll_watches(after_seq);
+    // Double-check floor wasn't pruned concurrently while reading poll_watches.
+    if (after_seq + 1 < store_.history_floor_seq()) return send_snapshot(client);
+
+    std::size_t i = 0;
+    std::uint64_t prev_seq = after_seq;
+    while (i < events.size()) {
+        std::uint64_t tx = events[i].tx_seq;
+        if (tx != prev_seq + 1) return send_snapshot(client);
+        std::size_t j = i;
+        while (j < events.size() && events[j].tx_seq == tx) ++j;
+
+        store::Writer w;
+        w.u64(prev_seq);
+        w.u64(tx);
+        w.u32(static_cast<std::uint32_t>(j - i));
+        for (std::size_t k = i; k < j; ++k) {
+            const auto& ev = events[k];
+            {
+                std::lock_guard<std::mutex> kg(kinds_mu_);
+                known_kinds_.insert(ev.kind);
+            }
+            w.u8(static_cast<std::uint8_t>(ev.op));
+            w.str(ev.kind);
+            w.str(ev.key);
+            if (ev.op == store::HistoryOp::Put) {
+                w.u64(ev.version);
+                write_schema(w, ev.schema);
+                w.bytes(ev.value);
+            }
+        }
+        store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::DeltaBatch, w.out());
+        Status s = transport_.send(kChannelState, frame.data(), frame.size());
+        if (!s.is_ok()) return s;
+
+        client.stream_seq = tx;
+        prev_seq = tx;
+        ++deltas_sent_;
+        i = j;
+    }
+    return Status::ok();
+}
+
+Status ServerSync::handle_hello(store::ByteSpan body) {
+    store::Reader r(body);
+    std::string client_id = r.str();
+    std::uint64_t applied_seq = r.u64();
+    std::uint64_t last_cmd_seq = r.u64();
+    bool force_resync = r.u8() != 0;
+    if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed WindowHello");
+
+    ClientSession& client = clients_[client_id];
+    bool already_known = client.initialized;
+    client.client_id = client_id;
+    client.initialized = true;
+    if (last_cmd_seq > client.last_cmd_seq && client.last_cmd_seq == 0) {
+        // Server keeps authoritative command dedup watermark, never regressing.
+    }
+
+    std::uint64_t head = store_.seq();
+    std::uint64_t floor = store_.history_floor_seq();
+    bool need_snap = force_resync || applied_seq > head ||
+                     (!already_known && applied_seq == 0 && head > 0) ||
+                     (applied_seq < head && applied_seq + 1 < floor);
+
+    store::Writer ws;
+    ws.u8(need_snap ? 0 : 1);
+    ws.u64(head);
+    ws.u64(floor);
+    store::Bytes hello_frame = wire::encode_frame(opts_.version, wire::MsgType::ServerHello, ws.out());
+    Status ss = transport_.send(kChannelState, hello_frame.data(), hello_frame.size());
+    if (!ss.is_ok()) return ss;
+
+    if (need_snap) return send_snapshot(client);
+    return send_delta_range(client, applied_seq);
+}
+
+Status ServerSync::handle_resync(store::ByteSpan body) {
+    store::Reader r(body);
+    std::string client_id = r.str();
+    std::uint64_t applied_seq = r.u64();
+    if (!r.ok() || !r.done() || client_id.empty()) return Status::make(Code::Refused, "malformed ResyncRequest");
+    ClientSession& client = clients_[client_id];
+    client.client_id = client_id;
+    client.initialized = true;
+    return send_delta_range(client, applied_seq);
+}
+
+Status ServerSync::handle_command(store::ByteSpan body) {
+    store::Reader r(body);
+    SyncCommand cmd;
+    cmd.client_id = r.str();
+    cmd.cmd_seq = r.u64();
+    cmd.name = r.str();
+    cmd.payload = r.bytes();
+    if (!r.ok() || !r.done() || cmd.client_id.empty() || cmd.cmd_seq == 0) {
+        return Status::make(Code::Refused, "malformed SyncCommand");
+    }
+
+    ClientSession& client = clients_[cmd.client_id];
+    client.client_id = cmd.client_id;
+    CommandResult res;
+    res.cmd_seq = cmd.cmd_seq;
+
+    if (cmd.cmd_seq <= client.last_cmd_seq) {
+        ++deduped_cmds_;
+        observe(SyncStep::DedupCmd, store_.seq(), cmd.cmd_seq, 1);
+        auto it = std::find_if(client.recent_acks.begin(), client.recent_acks.end(),
+                               [&](const CommandResult& a) { return a.cmd_seq == cmd.cmd_seq; });
+        if (it != client.recent_acks.end()) {
+            res = *it;
+        } else {
+            auto sp = std::find_if(client.spillover_acks.begin(), client.spillover_acks.end(),
+                                   [&](const CommandResult& a) { return a.cmd_seq == cmd.cmd_seq; });
+            if (sp != client.spillover_acks.end()) {
+                res = *sp;
+            } else {
+                res.accepted = false;
+                res.code = static_cast<std::uint32_t>(Code::AckEvicted);
+                const std::string why = "ack_evicted";
+                res.payload.assign(why.begin(), why.end());
+            }
+        }
+    } else if (cmd.cmd_seq > client.last_cmd_seq + 1) {
+        res.accepted = false;
+        res.code = static_cast<std::uint32_t>(Code::OutOfOrder);
+    } else {
+        if (cmd_handler_) {
+            res = cmd_handler_(cmd, store_);
+            res.cmd_seq = cmd.cmd_seq;
+        } else {
+            res.accepted = false;
+            res.code = static_cast<std::uint32_t>(Code::Refused);
+        }
+        client.last_cmd_seq = cmd.cmd_seq;
+        client.recent_acks.push_back(res);
+        while (client.recent_acks.size() > opts_.max_cmd_history_per_client) {
+            CommandResult evicted = std::move(client.recent_acks.front());
+            client.recent_acks.pop_front();
+            if (opts_.max_spillover_acks_per_client > 0) {
+                client.spillover_acks.push_back(std::move(evicted));
+                while (client.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
+                    client.spillover_acks.pop_front();
+                }
+            }
+        }
+        ++executed_cmds_;
+        observe(SyncStep::ExecCmd, store_.seq(), cmd.cmd_seq, 1);
+    }
+
+    store::Writer wa;
+    wa.str(cmd.client_id);
+    wa.u64(res.cmd_seq);
+    wa.u8(res.accepted ? 1 : 0);
+    wa.u32(res.code);
+    wa.bytes(res.payload);
+    store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::CommandAck, wa.out());
+    return transport_.send(kChannelCmd, frame.data(), frame.size());
+}
+
+Status ServerSync::send_blob_payload(const std::string& blob_id, const store::Bytes& data) {
+    std::uint32_t crc = store::crc32c(data);
+    std::size_t cap = opts_.max_chunk_bytes > 0 ? opts_.max_chunk_bytes : kDefaultChunkBytes;
+    std::size_t off = 0;
+    do {
+        std::size_t len = data.empty() ? 0 : std::min(cap, data.size() - off);
+        store::Writer wb;
+        wb.str(blob_id);
+        wb.u64(static_cast<std::uint64_t>(data.size()));
+        wb.u32(crc);
+        wb.u64(static_cast<std::uint64_t>(off));
+        wb.bytes(store::ByteSpan(data.data() + off, len));
+        store::Bytes frame = wire::encode_frame(opts_.version, wire::MsgType::BlobChunk, wb.out());
+        Status s = transport_.send(kChannelBlob, frame.data(), frame.size());
+        if (!s.is_ok()) return s;
+        off += len;
+    } while (off < data.size());
+    observe(SyncStep::SyncBlob, store_.seq(), 0, data.size());
+    return Status::ok();
+}
+
+Status ServerSync::handle_blob_request(store::ByteSpan body) {
+    store::Reader r(body);
+    std::string blob_id = r.str();
+    if (!r.ok() || !r.done() || blob_id.empty()) return Status::make(Code::Refused, "malformed BlobRequest");
+    auto it = blobs_.find(blob_id);
+    if (it == blobs_.end()) {
+        emit_sync_error(Code::NotFound, "blob not found: " + blob_id);
+        return Status::ok();
+    }
+    return send_blob_payload(blob_id, it->second);
+}
+
+Status ServerSync::pump_channel(const std::string& ch) {
+    std::uint8_t scratch[kRxScratchBytes];
+    auto& fb = rx_frames_[ch].buf;
+    for (int iter = 0; iter < 64; ++iter) {
+        std::size_t got = 0;
+        Status rs = transport_.receive(ch, scratch, sizeof(scratch), got);
+        if (!rs.is_ok()) return rs;
+        if (got == 0) break;
+        fb.insert(fb.end(), scratch, scratch + got);
+        if (fb.size() > kMaxFrameBytes + 64u) {
+            fb.clear();
+            return Status::make(Code::Failed, "rx frame buffer exceeded limit");
+        }
+    }
+
+    for (;;) {
+        wire::FrameHeader hdr;
+        store::Bytes body;
+        bool got_frame = false;
+        Status ps = wire::pop_frame(fb, hdr, body, got_frame);
+        if (!ps.is_ok()) return ps;
+        if (!got_frame) break;
+        if (!SyncVersion::compatible(opts_.version, hdr.version)) {
+            observe(SyncStep::VersionRefused, store_.seq(), 0, 1);
+            emit_sync_error(Code::VersionMismatch, "sync wire version mismatch");
+            return Status::make(Code::VersionMismatch, "client sync version incompatible");
+        }
+        Status hs;
+        switch (hdr.type) {
+            case wire::MsgType::WindowHello: hs = handle_hello(body); break;
+            case wire::MsgType::Command: hs = handle_command(body); break;
+            case wire::MsgType::ResyncRequest: hs = handle_resync(body); break;
+            case wire::MsgType::BlobRequest: hs = handle_blob_request(body); break;
+            case wire::MsgType::ServerHello:
+            case wire::MsgType::SnapshotBegin:
+            case wire::MsgType::SnapshotChunk:
+            case wire::MsgType::SnapshotEnd:
+            case wire::MsgType::DeltaBatch:
+            case wire::MsgType::CommandAck:
+            case wire::MsgType::BlobChunk:
+            case wire::MsgType::SyncError:
+                hs = Status::make(Code::Refused, "unexpected client message type");
+                break;
+        }
+        if (!hs.is_ok()) return hs;
+    }
+    return Status::ok();
+}
+
+Status ServerSync::tick() {
+    std::lock_guard<std::mutex> g(mu_);
+    Status s = pump_channel(kChannelState);
+    if (!s.is_ok()) return s;
+    s = pump_channel(kChannelCmd);
+    if (!s.is_ok()) return s;
+    s = pump_channel(kChannelBlob);
+    if (!s.is_ok()) return s;
+
+    std::uint64_t head = store_.seq();
+    for (auto& [id, client] : clients_) {
+        (void)id;
+        if (client.initialized && client.stream_seq < head) {
+            Status ds = send_delta_range(client, client.stream_seq);
+            if (!ds.is_ok()) return ds;
+        }
+    }
+    return Status::ok();
+}
+
+Status ServerSync::save_handover(store::Bytes& out) const {
+    std::lock_guard<std::mutex> g(mu_);
+    store::Writer w;
+    w.u32(wire::kHandoverMagic);
+    wire::write_version(w, opts_.version);
+    w.u32(static_cast<std::uint32_t>(clients_.size()));
+    for (const auto& [id, cs] : clients_) {
+        w.str(id);
+        w.u64(cs.stream_seq);
+        w.u64(cs.last_cmd_seq);
+        w.u32(static_cast<std::uint32_t>(cs.spillover_acks.size() + cs.recent_acks.size()));
+        for (const auto& ack : cs.spillover_acks) {
+            w.u64(ack.cmd_seq);
+            w.u8(ack.accepted ? 1 : 0);
+            w.u32(ack.code);
+            w.bytes(ack.payload);
+        }
+        for (const auto& ack : cs.recent_acks) {
+            w.u64(ack.cmd_seq);
+            w.u8(ack.accepted ? 1 : 0);
+            w.u32(ack.code);
+            w.bytes(ack.payload);
+        }
+    }
+    w.u32(static_cast<std::uint32_t>(blobs_.size()));
+    for (const auto& [bid, bd] : blobs_) {
+        w.str(bid);
+        w.bytes(bd);
+    }
+    w.u32(store::crc32c(w.out()));
+    out = w.take();
+    return Status::ok();
+}
+
+Status ServerSync::restore_handover(store::ByteSpan data) {
+    if (data.size() < 8) return Status::make(Code::Refused, "server handover too short");
+    std::size_t body_len = data.size() - 4;
+    if (store::crc32c(data.subspan(0, body_len)) != store::get_u32(data.data() + body_len)) {
+        return Status::make(Code::Failed, "server handover CRC mismatch");
+    }
+    store::Reader r(data.subspan(0, body_len));
+    if (r.u32() != wire::kHandoverMagic) return Status::make(Code::Refused, "bad server handover magic");
+    SyncVersion ver;
+    if (!wire::read_version(r, ver)) return Status::make(Code::Failed, "bad server handover version");
+    if (!SyncVersion::compatible(opts_.version, ver)) {
+        observe(SyncStep::VersionRefused, store_.seq(), 0, 1);
+        return Status::make(Code::VersionMismatch, "server handover version incompatible");
+    }
+
+    std::map<std::string, ClientSession> restored_clients;
+    std::uint32_t cc = r.u32();
+    for (std::uint32_t i = 0; i < cc && r.ok(); ++i) {
+        ClientSession cs;
+        cs.client_id = r.str();
+        cs.initialized = true;
+        cs.stream_seq = r.u64();
+        cs.last_cmd_seq = r.u64();
+        std::uint32_t ac = r.u32();
+        for (std::uint32_t j = 0; j < ac && r.ok(); ++j) {
+            CommandResult res;
+            res.cmd_seq = r.u64();
+            res.accepted = r.u8() != 0;
+            res.code = r.u32();
+            res.payload = r.bytes();
+            cs.recent_acks.push_back(std::move(res));
+            while (cs.recent_acks.size() > opts_.max_cmd_history_per_client) {
+                CommandResult ev = std::move(cs.recent_acks.front());
+                cs.recent_acks.pop_front();
+                if (opts_.max_spillover_acks_per_client > 0) {
+                    cs.spillover_acks.push_back(std::move(ev));
+                    while (cs.spillover_acks.size() > opts_.max_spillover_acks_per_client) {
+                        cs.spillover_acks.pop_front();
+                    }
+                }
+            }
+        }
+        restored_clients.emplace(cs.client_id, std::move(cs));
+    }
+
+    std::map<std::string, store::Bytes> restored_blobs;
+    std::uint32_t bc = r.u32();
+    for (std::uint32_t i = 0; i < bc && r.ok(); ++i) {
+        std::string bid = r.str();
+        store::Bytes bd = r.bytes();
+        restored_blobs.emplace(std::move(bid), std::move(bd));
+    }
+    if (!r.ok() || !r.done()) return Status::make(Code::Failed, "corrupt server handover");
+
+    std::lock_guard<std::mutex> g(mu_);
+    clients_ = std::move(restored_clients);
+    blobs_ = std::move(restored_blobs);
+    return Status::ok();
+}
+
+bool ServerSync::has_client(const std::string& id) const { std::lock_guard<std::mutex> g(mu_); return clients_.count(id) > 0; }
+std::uint64_t ServerSync::client_stream_seq(const std::string& id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = clients_.find(id);
+    return it == clients_.end() ? 0 : it->second.stream_seq;
+}
+std::uint64_t ServerSync::client_last_cmd_seq(const std::string& id) const {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = clients_.find(id);
+    return it == clients_.end() ? 0 : it->second.last_cmd_seq;
+}
+std::uint64_t ServerSync::executed_cmds() const { std::lock_guard<std::mutex> g(mu_); return executed_cmds_; }
+std::uint64_t ServerSync::deduped_cmds() const { std::lock_guard<std::mutex> g(mu_); return deduped_cmds_; }
+std::uint64_t ServerSync::snapshots_sent() const { std::lock_guard<std::mutex> g(mu_); return snapshots_sent_; }
+std::uint64_t ServerSync::deltas_sent() const { std::lock_guard<std::mutex> g(mu_); return deltas_sent_; }
+
+}  // namespace nexus::app::sync

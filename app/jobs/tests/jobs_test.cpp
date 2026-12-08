@@ -1,0 +1,593 @@
+// Tests of engine layer A6 (app/jobs): walled held jobs, cross-swap adoption & log ring/file capture,
+// ended-work 3-step durable notices & updates, deterministic timers (5m..30d, key replace, no mid-turn,
+// coalesced missed ticks), owned-work ledger & ssh job hooks, host reserve pool (capacity, exclusive,
+// expiry, noSlot=75, reserve.set capability), O_NOFOLLOW POSIX housekeeping + mdworker + BUG-10 PID start
+// verification, and unified append-only audit log. Zero sleep calls.
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <string>
+#include <limits>
+#include <vector>
+
+#include "check.h"
+#include "children.h"
+#include "jobs/jobs.h"
+
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <utime.h>
+#endif
+
+namespace fs = std::filesystem;
+using namespace nexus::app::jobs;
+using nexus::core::platform::Code;
+using nexus::core::platform::ExitStatus;
+using nexus::core::platform::Handle;
+using nexus::core::platform::Status;
+
+namespace {
+
+void phase(const char* name) {
+    std::printf("-- %s\n", name);
+    std::fflush(stdout);
+}
+
+std::string self;
+
+class PolicyCaps final : public CapabilityChecker {
+public:
+    std::set<std::pair<std::string, std::string>> grants;
+    bool granted(const std::string& principal, const std::string& capability) const override {
+        return grants.count({principal, capability}) > 0;
+    }
+};
+
+class TagWallEnforcer final : public WallEnforcer {
+public:
+    int calls = 0;
+    Status wrap(const WallSpec& spec, nexus::core::held::SpawnRequest& req) override {
+        ++calls;
+        if (spec.profile_id == "deny-me") {
+            return Status{Code::invalid, 0, "wall refused profile deny-me"};
+        }
+        req.environment.push_back("NEXUS_TEST_WALL_PROFILE=" + spec.profile_id);
+        return Status{};
+    }
+};
+
+#if !defined(_WIN32)
+int open_descriptors() {
+    int n = 0;
+    for (int fd = 0; fd < 1024; ++fd) n += ::fcntl(fd, F_GETFD) >= 0 ? 1 : 0;
+    return n;
+}
+#endif
+
+std::string read_line_h(const Handle& h) {
+    std::string out;
+    char c = 0;
+    std::size_t got = 0;
+    while (nexus::core::platform::read_some(h, &c, 1, got).ok() && got == 1 && c != '\n') {
+        if (c != '\r') out += c;
+    }
+    return out;
+}
+
+int run_jobs_helper(int argc, char** argv) {
+    if (argc < 2) return -1;
+    const std::string mode = argv[1];
+    if (mode == "job-echo") {
+        std::setvbuf(stdin, nullptr, _IONBF, 0);
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        char buf[256];
+        while (std::fgets(buf, sizeof buf, stdin) != nullptr) {
+            if (std::strcmp(buf, "quit\n") == 0) break;
+            std::fputs(buf, stdout);
+            std::fflush(stdout);
+        }
+        return 0;
+    }
+    if (mode == "job-noise") {
+        std::fputs("out-alpha\n", stdout);
+        std::fputs("err-beta\n", stderr);
+        std::fflush(stdout);
+        std::fflush(stderr);
+        if (argc > 2) {
+            Handle c;
+            if (nexus::core::platform::connect_local(argv[2], c).ok()) c.reset();
+        }
+        return 7;
+    }
+    return -1;
+}
+
+void audit_append_and_file_persistence() {
+    phase("audit_append_and_file_persistence");
+    ManualClock clock{1700000100};
+    const std::string log_path = "work/audit.log";
+    FileAuditSink sink(log_path);
+    AuditLog audit(clock, &sink);
+
+    CHECK_OK(audit.record(AuditKind::job_spawn, "emma", "job-1", "ok", "wall=dev"));
+    clock.advance(5);
+    CHECK_OK(audit.record(AuditKind::reserve_acquire, "emma", "tok-1", "ok", "slots=2"));
+    CHECK(audit.count() == 2);
+    const auto recs = audit.entries();
+    CHECK(recs.size() == 2 && recs[0].seq == 1 && recs[1].seq == 2 && recs[1].timestamp == 1700000105);
+
+    // Monotonic check: sink refuses non-monotonic sequence regression.
+    AuditRecord bad{2, 1700000106, AuditKind::job_exit, "emma", "job-1", "ok", ""};
+    CHECK_REFUSED(sink.append(bad), Code::invalid);
+
+    std::ifstream in(log_path);
+    std::string line1, line2;
+    CHECK(static_cast<bool>(std::getline(in, line1)));
+    CHECK(static_cast<bool>(std::getline(in, line2)));
+    CHECK(line1.find("job_spawn") != std::string::npos && line2.find("reserve_acquire") != std::string::npos);
+}
+
+void walled_job_runner_and_swap_adoption() {
+    phase("walled_job_runner_and_swap_adoption");
+    ManualClock clock{1700000200};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    PolicyCaps caps;
+    caps.grants.insert({"admin-seat", "jobs.unwalled"});
+    TagWallEnforcer wall;
+    MemoryJobStore job_store;
+    MemoryEndedWorkStore ended_store;
+    EndedWorkTracker ended(clock, audit, &ended_store);
+
+    nexus::core::held::Manager held;
+    CHECK_OK(held.open());
+    nexus::core::held::Epoch ep1 = 0;
+    CHECK_OK(held.begin_app(ep1));
+
+    std::int64_t orig_j1_pid = 0;
+    {
+        JobManager mgr(held, clock, audit, &job_store, &caps, &wall, &ended);
+        CHECK_OK(ended.start_session("sess-unadopted-crash"));
+
+        // Unwalled non-admin job MUST refuse before spawning and emit capability_refused audit.
+        JobSpec bad;
+        bad.principal = "worker-ai";
+        bad.name = "unwalled";
+        bad.argv = {self, "child", "exit", "0"};
+        JobRecord bad_out;
+        CHECK_REFUSED(mgr.submit(bad, bad_out), Code::invalid);
+
+        // Non-admin attempting admin_unwalled without jobs.unwalled capability MUST refuse.
+        bad.wall.admin_unwalled = true;
+        CHECK_REFUSED(mgr.submit(bad, bad_out), Code::invalid);
+
+        // Wall profile refusal is honored too.
+        JobSpec denied = bad;
+        denied.wall.admin_unwalled = false;
+        denied.wall.profile_id = "deny-me";
+        CHECK_REFUSED(mgr.submit(denied, bad_out), Code::invalid);
+
+        // Valid walled non-admin job: long-running interactive echo surviving swap!
+        JobSpec s1;
+        s1.principal = "worker-ai";
+        s1.name = "echo-worker";
+        s1.session_id = "sess-echo";
+        s1.argv = {self, "job-echo"};
+        s1.wall.profile_id = "ai-sandbox";
+        s1.log_capacity_bytes = 16;  // small ring buffer to verify bounded tail retention
+        s1.log_file_path = "work/job1.log";
+        JobRecord j1;
+        CHECK_OK(mgr.submit(s1, j1));
+        CHECK(wall.calls == 2 && j1.state == JobState::running && j1.held_id > 0 && j1.pid > 0);
+        orig_j1_pid = j1.pid;
+
+        auto handles1 = mgr.lent_handles(j1.id);
+        CHECK(handles1.size() == 3);
+        CHECK_OK(nexus::core::platform::write_all(*handles1[0], "hello-ep1\n", 10));
+        CHECK(read_line_h(*handles1[1]) == "hello-ep1");
+
+        // Second short-lived job capturing stdout + stderr into bounded tail + file.
+        const std::string sock = "work/noise.sock";
+        nexus::core::platform::Listener nl;
+        CHECK_OK(nexus::core::platform::Listener::listen(sock, nl));
+        JobSpec s2;
+        s2.principal = "admin-seat";
+        s2.name = "noise-admin";
+        s2.session_id = "sess-noise";
+        s2.argv = {self, "job-noise", sock};
+        s2.wall.admin_unwalled = true;
+        s2.log_capacity_bytes = 12;
+        s2.log_file_path = "work/job2.log";
+        JobRecord j2;
+        CHECK_OK(mgr.submit(s2, j2));
+        Handle nc;
+        CHECK_OK(nl.accept(nc));
+        nc.reset();
+        nl.close();
+
+        // Wait via deterministic polling until j2 finishes on its own (zero sleeps).
+        while (j2.state == JobState::running) CHECK_OK(mgr.poll(j2.id, j2));
+        CHECK(j2.state == JobState::exited && j2.has_exit_status && !j2.exit_status.signaled && j2.exit_status.code == 7);
+        // LogRing kept bounded tail (12 bytes) while file captured full stdout+stderr!
+        CHECK(mgr.tail_log(j2.id).size() == 12);
+        std::string full_file;
+        CHECK_OK(nexus::core::platform::read_file("work/job2.log", 4096, full_file));
+        CHECK(full_file.find("out-alpha") != std::string::npos && full_file.find("err-beta") != std::string::npos);
+
+        // Simulate Engine-1 crash/swap: old JobManager goes out of scope (closing old lent fds), held keeps j1 alive!
+    }
+
+    nexus::core::held::Epoch ep2 = 0;
+    CHECK_OK(held.begin_app(ep2));
+    CHECK(ep2 == 2);
+
+    {
+        EndedWorkTracker ended2(clock, audit, &ended_store);
+        CHECK_OK(ended2.load());
+        JobManager mgr2(held, clock, audit, &job_store, &caps, &wall, &ended2);
+        CHECK_OK(mgr2.adopt_swap());
+        const auto all = mgr2.list();
+        CHECK(all.size() == 2);
+        // j1 survived swap intact with exact same OS child PID; j2 was NOT auto-restarted!
+        CHECK(all[0].state == JobState::running && all[0].pid == orig_j1_pid && all[1].state == JobState::exited);
+        EndedSessionState adopted_st;
+        CHECK(ended2.inspect("sess-echo", adopted_st));
+        CHECK(adopted_st.live && adopted_st.pending_lines.empty());
+        EndedSessionState crashed_st;
+        CHECK(ended2.inspect("sess-unadopted-crash", crashed_st));
+        CHECK(!crashed_st.live && crashed_st.pending_lines.size() == 1 &&
+              crashed_st.pending_lines[0].outcome == EndedOutcome::driver_unknown);
+
+        auto handles2 = mgr2.lent_handles(all[0].id);
+        CHECK(handles2.size() == 3);
+        CHECK_OK(nexus::core::platform::write_all(*handles2[0], "hello-ep2\n", 10));
+        CHECK(read_line_h(*handles2[1]) == "hello-ep2");
+
+        JobRecord cancelled;
+        CHECK_OK(mgr2.cancel(all[0].id, cancelled));
+        CHECK(cancelled.state == JobState::cancelled && cancelled.has_exit_status && cancelled.exit_status.signaled);
+        CHECK_REFUSED(mgr2.cancel(all[0].id, cancelled), Code::closed);
+    }
+
+    CHECK_OK(held.shutdown());
+
+    // Confirm audit recorded refusal, spawns, adopt, exit, and cancel.
+    const auto a = audit.entries();
+    CHECK(std::any_of(a.begin(), a.end(), [](const AuditRecord& r) { return r.kind == AuditKind::capability_refused; }));
+    CHECK(std::any_of(a.begin(), a.end(), [](const AuditRecord& r) { return r.kind == AuditKind::job_adopt; }));
+    CHECK(std::any_of(a.begin(), a.end(), [](const AuditRecord& r) { return r.kind == AuditKind::job_cancel; }));
+}
+
+void ended_work_three_step_and_updates() {
+    phase("ended_work_three_step_and_updates");
+    ManualClock clock{1700001000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    MemoryEndedWorkStore store;
+    EndedWorkTracker tracker(clock, audit, &store);
+
+    CHECK_OK(tracker.start_session("s1"));
+    CHECK_OK(tracker.start_session("s2"));
+
+    // Clean end on s1, write notice, crash BEFORE pipe/confirm -> s2 owes driver_unknown AND s1 repeats with SAME id!
+    CHECK_OK(tracker.note_session_ended("s1", {{"worker-a", 123, EndedOutcome::asked_unknown, 1700001001, 0, false, "SIGTERM"}}));
+    std::uint64_t nid1 = 0;
+    std::string block1;
+    bool has1 = false;
+    CHECK_OK(tracker.write_notice("s1", nid1, block1, has1));
+    CHECK(has1 && nid1 == 1 && block1.find("ended-work-1") != std::string::npos);
+
+    // Newer evidence arriving while notice is carried goes into `later_updates`!
+    CHECK_OK(tracker.record_newer_evidence("s1", {"worker-a", 123, EndedOutcome::ended, 1700001001, 1700001005, true, ""}));
+
+    // Confirm BEFORE pipe arrival refuses.
+    CHECK_REFUSED(tracker.confirm_notice("s1", nid1), Code::closed);
+
+    // Simulate server crash & restore!
+    EndedWorkTracker after_crash(clock, audit, &store);
+    CHECK_OK(after_crash.load());
+    CHECK_OK(after_crash.restore_after_restart());
+
+    // s2 (which was live during crash) now owes driver_unknown (never claimed ended!).
+    std::uint64_t nid_s2 = 0;
+    std::string block_s2;
+    bool has_s2 = false;
+    CHECK_OK(after_crash.write_notice("s2", nid_s2, block_s2, has_s2));
+    CHECK(has_s2 && block_s2.find("previous driver, and the background programs") != std::string::npos);
+
+    // s1 repeats with the EXACT SAME id `ended-work-1`, labelled `possibly repeated`, with update folded in!
+    std::uint64_t nid1_again = 0;
+    std::string block1_again;
+    bool has1_again = false;
+    CHECK_OK(after_crash.write_notice("s1", nid1_again, block1_again, has1_again));
+    CHECK(has1_again && nid1_again == nid1);
+    CHECK(block1_again.find("possibly repeated") != std::string::npos);
+    CHECK(block1_again.find("newer evidence") != std::string::npos);
+
+    // Pipe -> add another update in flight -> Confirm -> next notice holds ONLY that in-flight update!
+    CHECK_OK(after_crash.mark_pipe_arrived("s1"));
+    CHECK_OK(after_crash.record_newer_evidence("s1", {"worker-b", 456, EndedOutcome::ended, 1700001002, 1700001010, true, ""}));
+    CHECK_OK(after_crash.confirm_notice("s1", nid1));
+
+    std::uint64_t nid2 = 0;
+    std::string block2;
+    bool has2 = false;
+    CHECK_OK(after_crash.write_notice("s1", nid2, block2, has2));
+    CHECK(has2 && nid2 == 2 && block2.find("worker-b") != std::string::npos && block2.find("worker-a") == std::string::npos);
+
+    // Confirm cap at 16 lines.
+    std::vector<EndedWorkLine> bulk;
+    for (int i = 0; i < 18; ++i) bulk.push_back({"p" + std::to_string(i), i + 1, EndedOutcome::ended, 1700001020, 1700001021, false, ""});
+    CHECK_OK(after_crash.note_session_ended("s3", bulk));
+    EndedSessionState st3;
+    CHECK(after_crash.inspect("s3", st3) && st3.pending_lines.size() == 16 && st3.overflow_count == 2);
+}
+
+void timers_cadence_replace_coalesce() {
+    phase("timers_cadence_replace_coalesce");
+    ManualClock clock{1700000000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    MemoryTimerStore store;
+    TimerWheel wheel(clock, audit, &store);
+
+    // Period < 300s (5m) and > 30d refused.
+    TimerSpec bad;
+    bad.owner = "emma"; bad.message = "hi"; bad.every_seconds = 299;
+    TimerEntry te;
+    CHECK_REFUSED(wheel.post(bad, te), Code::invalid);
+    bad.every_seconds = 30LL * 86400 + 1;
+    CHECK_REFUSED(wheel.post(bad, te), Code::invalid);
+
+    // Key-based replacement: second post with same key replaces the first, never stacks.
+    TimerSpec t1{"emma", "nightly", "emma", "first", 0, 300, 300};
+    TimerEntry e1, e2;
+    CHECK_OK(wheel.post(t1, e1));
+    TimerSpec t2{"emma", "nightly", "emma", "second", 0, 600, 300};
+    CHECK_OK(wheel.post(t2, e2));
+
+    // Advance 300s -> e1 was replaced so nothing fires.
+    clock.advance(300);
+    std::vector<TimerEntry> fired;
+    CHECK_OK(wheel.step("emma", false, fired));
+    CHECK(fired.empty());
+
+    // Advance to 1700000600 -> while turn_open = true, NoMidTurn holds delivery!
+    clock.advance(300);
+    CHECK_OK(wheel.step("emma", true, fired));
+    CHECK(fired.empty());
+
+    // Simulate long server outage skipping 3.5 periods (advance +1050s -> now = start + 1050, start = 1700000600):
+    // Turn closes -> ONE coalesced delivery (`NoBurst`), next_due moves on exact cadence (`1700000600 + 4*300 = 1700001800`)!
+    clock.advance(1050);
+    CHECK_OK(wheel.step("emma", false, fired));
+    CHECK(fired.size() == 1 && fired[0].id == e2.id && fired[0].message == "second");
+    CHECK(fired[0].next_due_unix == 1700000600 + 4 * 300);
+
+    // Receipt dedup across crash before store upsert: re-stepping at same due slot does NOT double-fire!
+    CHECK_OK(wheel.step("emma", false, fired));
+    CHECK(fired.empty());
+
+    // Cancel by key is final.
+    CHECK_OK(wheel.cancel_key("emma", "nightly"));
+    clock.advance(10000);
+    CHECK_OK(wheel.step("emma", false, fired));
+    CHECK(fired.empty());
+}
+
+void owned_ledger_and_ssh_hooks() {
+    phase("owned_ledger_and_ssh_hooks");
+    ManualClock clock{1700000000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    MemoryOwnedStore store;
+    OwnedLedger ledger(clock, audit, &store);
+
+    // RFC3339 UTC + relative until parsing.
+    std::int64_t ts = 0;
+    CHECK_OK(parse_until_spec("2026-12-01T18:00:00Z", 0, ts));
+    CHECK(ts > 1796000000);
+    CHECK_REFUSED(parse_until_spec("tomorrow", 0, ts), Code::invalid);
+
+    OwnedEntry oe;
+    CHECK_REFUSED(ledger.declare("emma", std::string(201, 'x'), "+1h", "", oe), Code::invalid);
+    CHECK_REFUSED(ledger.declare("emma", "two\nlines", "+1h", "", oe), Code::invalid);
+    CHECK_OK(ledger.declare("emma", "macbook bench", "+1h", "ssh macbook pkill bench", oe));
+    CHECK(oe.id == "own-1" && !oe.past_until);
+
+    // Past until time NEVER drops the declaration; marks `past_until = true` and shows across reload!
+    clock.advance(3601);
+    OwnedLedger reloaded(clock, audit, &store);
+    CHECK_OK(reloaded.load());
+    const auto items = reloaded.list("emma");
+    CHECK(items.size() == 1 && items[0].past_until);
+    CHECK(reloaded.format_summary_section("emma").find("past its until time") != std::string::npos);
+    CHECK_OK(reloaded.release("emma", "own-1"));
+    CHECK(reloaded.list("emma").empty());
+
+    // Enforce max 32 declarations per owner cleanly.
+    for (int i = 0; i < 32; ++i) CHECK_OK(reloaded.declare("ada", "job " + std::to_string(i), "+1h", "", oe));
+    CHECK_REFUSED(reloaded.declare("ada", "job 32", "+1h", "", oe), Code::busy);
+
+    // Automatic nexus_ssh hooks declare + deduplicate + release cleanly.
+    OwnedEntry ssh_e;
+    CHECK_OK(reloaded.note_ssh_job_started("emma", "vision", "job-99", "ninja -C build", ssh_e));
+    CHECK(reloaded.list("emma").size() == 1 && ssh_e.ssh_host == "vision" && ssh_e.ssh_job == "job-99");
+    CHECK_OK(reloaded.note_ssh_job_finished("emma", "vision", "job-99"));
+    CHECK(reloaded.list("emma").empty());
+}
+
+void reserve_pool_capacity_exclusive_cap() {
+    phase("reserve_pool_capacity_exclusive_cap");
+    ManualClock clock{1700000000};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    PolicyCaps caps;
+    caps.grants.insert({"glenn", "reserve.set"});
+    MemoryReserveStore store;
+    ReservePool pool(clock, audit, &store, &caps);
+
+    // Set without reserve.set capability refused + audited.
+    ReserveRequest sr;
+    sr.action = "set"; sr.principal = "emma"; sr.has_slots = true; sr.slots = 4;
+    ReserveReply rep;
+    CHECK_REFUSED(pool.execute(sr, rep), Code::invalid);
+    sr.principal = "glenn";
+    CHECK_OK(pool.execute(sr, rep));
+    CHECK(rep.state == "configured" && rep.capacity == 4 && rep.available == 4);
+
+    // Owner 1 takes 3 slots -> available = 1.
+    ReserveRequest a1;
+    a1.action = "acquire"; a1.owner = "101"; a1.has_slots = true; a1.slots = 3;
+    CHECK_OK(pool.execute(a1, rep));
+    CHECK(rep.state == "held" && rep.available == 1);
+
+    // Owner 2 asks for 2 slots -> busy, no-slot hint = 75, available = 1 (`one-slot` check forbidden!).
+    ReserveRequest a2;
+    a2.action = "acquire"; a2.owner = "102"; a2.has_slots = true; a2.slots = 2;
+    CHECK_OK(pool.execute(a2, rep));
+    CHECK(rep.state == "busy" && rep.exit_code_hint == 75 && rep.available == 1);
+
+    // Owner 2 takes exclusive while Owner 1 holds -> busy (75).
+    ReserveRequest ax;
+    ax.action = "acquire"; ax.owner = "102"; ax.has_exclusive = true; ax.exclusive = true;
+    CHECK_OK(pool.execute(ax, rep));
+    CHECK(rep.state == "busy" && rep.exit_code_hint == 75 && rep.available == 1);
+
+    // Lease expires after 15m -> Owner 2 gets exclusive cleanly (`available == 0`), blocking Owner 1.
+    clock.advance(15 * 60 + 1);
+    CHECK_OK(pool.execute(ax, rep));
+    CHECK(rep.state == "held" && rep.available == 0 && rep.your_lease.exclusive);
+    CHECK_OK(pool.execute(a1, rep));
+    CHECK(rep.state == "busy" && rep.exit_code_hint == 75 && rep.available == 0);
+
+    // Wrong lease token cannot release.
+    ReserveRequest bad_rel;
+    bad_rel.action = "release"; bad_rel.owner = "102"; bad_rel.lease = "wrong";
+    CHECK_REFUSED(pool.execute(bad_rel, rep), Code::invalid);
+    ReserveRequest st_req; st_req.action = "status"; st_req.owner = "102";
+    CHECK_OK(pool.execute(st_req, rep));
+    CHECK(rep.has_lease);
+    bad_rel.lease = rep.your_lease.token;
+    CHECK_OK(pool.execute(bad_rel, rep));
+    CHECK(rep.state == "released" && rep.available == 4);
+}
+
+void housekeeping_safe_posix_and_bug10() {
+    phase("housekeeping_safe_posix_and_bug10");
+    CHECK(is_protected_root("/", "/Users/glenn"));
+    CHECK(is_protected_root("/Users/glenn", "/Users/glenn"));
+    CHECK(is_protected_root("/Users", "/Users/glenn"));
+    CHECK(is_protected_root("/Users/glenn/.nexus/server", "/Users/glenn"));
+    CHECK(is_protected_root("/Users/glenn/Documents/work", "/Users/glenn"));
+    CHECK(!is_protected_root("/Users/glenn/NexusWorkspaces/emma", "/Users/glenn"));
+    CHECK(is_mdworker_program_path("/System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mdworker_shared"));
+    CHECK(!is_mdworker_program_path("/usr/bin/clang++"));
+
+    // BUG-10 PID + start-time verification.
+    std::string reason;
+    std::int64_t my_start = 0;
+#if !defined(_WIN32)
+    CHECK(process_start_unix_seconds(static_cast<std::int64_t>(::getpid()), my_start) && my_start > 0);
+    CHECK(verify_housekeep_adopt({::getpid(), my_start, "timer"}, true, true, my_start, reason));
+    CHECK(!verify_housekeep_adopt({::getpid(), my_start - 300, "timer"}, true, true, my_start, reason));
+    CHECK(reason.find("start time mismatch") != std::string::npos);
+
+    // Real POSIX O_NOFOLLOW + root anchoring + dry_run + remove test!
+    const std::string base = fs::absolute("work/hk").string();
+    const std::string root = base + "/managed";
+    const std::string outside = base + "/outside_secret";
+    fs::create_directories(root + "/proj/build_old");
+    fs::create_directories(root + "/proj/kept_build");
+    fs::create_directories(root + "/.nexus-spill-99");
+    fs::create_directories(outside);
+    {
+        std::ofstream(outside + "/secret.txt") << "do-not-delete";
+        std::ofstream(root + "/proj/build_old/CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << base << "/src\n";
+        std::ofstream(root + "/proj/kept_build/CMakeCache.txt") << "CMAKE_HOME_DIRECTORY:INTERNAL=" << base << "/src\n";
+        std::ofstream(root + "/proj/kept_build/.nexus-keep") << "keep\n";
+        std::ofstream(root + "/.nexus-spill-99/1.txt") << "spill";
+    }
+    // Backdate mtimes by 48h.
+    const std::int64_t now = 1700200000;
+    const struct utimbuf old_times{static_cast<time_t>(now - 48 * 3600), static_cast<time_t>(now - 48 * 3600)};
+    auto backdate = [&](const std::string& p) { ::utime(p.c_str(), &old_times); };
+    backdate(root + "/proj/build_old/CMakeCache.txt");
+    backdate(root + "/proj/build_old");
+    backdate(root + "/proj/kept_build/CMakeCache.txt");
+    backdate(root + "/proj/kept_build");
+    backdate(root + "/.nexus-spill-99/1.txt");
+    backdate(root + "/.nexus-spill-99");
+    // Symlink inside managed root pointing outside!
+    CHECK(::symlink(outside.c_str(), (root + "/.nexus-spill-symlink").c_str()) == 0);
+
+    ManualClock clock{now};
+    MemoryAuditSink sink;
+    AuditLog audit(clock, &sink);
+    auto hkfs = make_posix_housekeep_fs({}, {root});
+    Housekeeper hk(clock, audit, *hkfs);
+
+    HkSettings st;
+    st.home = base + "/fake_home";
+    st.roots = {root, st.home + "/.nexus"};  // protected root must be ignored!
+    st.dry_run = true;
+    std::vector<HkEntryResult> res;
+    CHECK_OK(hk.run(st, "timer", res));
+    CHECK(fs::exists(root + "/proj/build_old"));  // dry_run removes nothing
+    CHECK(fs::exists(outside + "/secret.txt"));
+
+    st.dry_run = false;
+    CHECK_OK(hk.run(st, "timer", res));
+    CHECK(!fs::exists(root + "/proj/build_old"));
+    CHECK(!fs::exists(root + "/.nexus-spill-99"));
+    CHECK(fs::exists(root + "/proj/kept_build/.nexus-keep"));  // .nexus-keep untouched
+    CHECK(fs::exists(outside + "/secret.txt"));                // symlink escape NEVER touched!
+#endif
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    int ch = children::run(argc, argv);
+    if (ch >= 0) return ch;
+    int hr = run_jobs_helper(argc, argv);
+    if (hr >= 0) return hr;
+
+    CHECK_OK(nexus::core::platform::self_path(self));
+    fs::remove_all("work");
+    fs::create_directories("work");
+#if !defined(_WIN32)
+    const int before = open_descriptors();
+#endif
+    audit_append_and_file_persistence();
+    walled_job_runner_and_swap_adoption();
+    ended_work_three_step_and_updates();
+    timers_cadence_replace_coalesce();
+    owned_ledger_and_ssh_hooks();
+    reserve_pool_capacity_exclusive_cap();
+    housekeeping_safe_posix_and_bug10();
+#if !defined(_WIN32)
+    CHECK(open_descriptors() == before);
+#endif
+    fs::remove_all("work");
+    {
+        ManualClock clk(1700000000);
+        AuditLog audit(clk);
+        ReservePool pool(clk, audit);
+        CHECK_OK(pool.load());
+        int avail = 0;
+        bool held = false;
+        CHECK(pool.check_slot("emma", 1, false, avail, &held));
+        CHECK(avail == 1 && !held);
+        std::int64_t out_ts = 0;
+        CHECK(!parse_until_spec("+100h", std::numeric_limits<std::int64_t>::max() - 10, out_ts).ok());
+    }
+    return check::finish("app_jobs_test");
+}

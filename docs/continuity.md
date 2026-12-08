@@ -37,8 +37,9 @@ When the driver ends (`Drivers::endTree`), the server:
 The model's `Spared` invariant states rules 3 and 4; the witness `WDriverEndWholeTree.cfg` puts back the end of the
 whole tree and shows that command killed.
 
-If any of those processes were background jobs, the window gets a notice. The AI's next prompt also begins with one
-line saying what was ended, so it can start again whatever it still needs.
+If any of those processes were background jobs, the window gets a notice. The AI's next prompt also begins with a
+multi-line notice block (`[nexus: notice ended-work-<n>...]`, up to 16 lines kept in the store's `0xAE` tag across
+restarts until confirmed, [docs/coming-back.md](coming-back.md)), so it can start again whatever it still needs.
 
 **The limit.** A process started and orphaned between two looks, less than 2 s apart, is not seen. The same holds for a
 driver that crashes before a look sees a new job. The Claude driver stops every task of a harness it replaces before
@@ -122,6 +123,8 @@ logs each ask. For each session of that AI on this server:
   send begins with one line saying who started it and why it was down.
 - down for another reason: the answer says what mends it (ais.json or the drivers file, its place, or the person's
   choice of a model).
+- on an account with `0%` credits left (`zeroQuotaWindow`): nothing is started (`has 0% credits left (...), so <name>
+  was not started: switch its account or wait for its credits to reset`), and the attempt is logged.
 - not down: nothing to start. Out of credits, nothing is sent to its account before the reset.
 
 The model is `models/Supervisor.tla` (`AdminStart`, `sh`, `AdminNeverPastSignIn`, `AdminStartMends`,
