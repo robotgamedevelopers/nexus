@@ -28,6 +28,11 @@ SERVICES = ("git-upload-pack", "git-receive-pack")
 # An AI name a stable grant directory may carry (GitGrant._stable): the names ais.json gives.
 STABLE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 HELPER = Path(__file__).with_name("git-connect")
+# How long a grant's close waits for its open connections (GitGrant.__aexit__). Server.wait_closed waits for every open
+# handler from Python 3.12, and a handler lasts as long as its ssh to github.com, which a stalled network holds with no
+# end; the close runs in every turn's wrap-up, also when the driver's input ends (docs/driver-protocol.md rule 9), so it
+# is bounded: under the server's 2 s from closing a driver's input to its SIGTERM (policy/rules/config.json end_grace_ms).
+CLOSE_LIMIT = 1.0
 # Every way git spells a GitHub repository's URL (git help fetch, GIT URLS), each taken over by the grant: one left out
 # sends git to ssh inside the wall, which holds no key and cannot read ~/.ssh/known_hosts (Johnny, 2026-12-01).
 GITHUB_URLS = ("git@github.com:", "ssh://git@github.com/", "https://github.com/", "github.com:", "ssh://github.com/",
@@ -246,6 +251,7 @@ class GitGrant:
         self._spawn = spawn or self._ssh
         self._base = base
         self._servers = []
+        self._procs = set()     # the ssh of each connection being served (_serve), ended by a close past CLOSE_LIMIT
         self.directory = None
         self.helper = None
         self.sockets = ()
@@ -265,6 +271,7 @@ class GitGrant:
             line = await reader.readuntil(b"\n")
             repository = parse_repository(line.decode(errors="replace").strip()[:512])
             proc = await self._spawn(ssh_argv(self.alias, repository, service))
+            self._procs.add(proc)
 
             async def inbound():
                 while chunk := await reader.read(65536):
@@ -292,6 +299,7 @@ class GitGrant:
                 except ProcessLookupError:
                     pass
                 await proc.wait()
+            self._procs.discard(proc)
             writer.close()
             log(self.ai, "git", f"github.com/{repository}", service, result)
 
@@ -370,8 +378,17 @@ class GitGrant:
     async def __aexit__(self, *exc):
         for server in self._servers:
             server.close()
-        for server in self._servers:
-            await server.wait_closed()
+        try:
+            await asyncio.wait_for(asyncio.gather(*(server.wait_closed() for server in self._servers)), CLOSE_LIMIT)
+        except TimeoutError:
+            live = [proc for proc in self._procs if proc.returncode is None]
+            log(self.ai, "git", "github.com", "close", f"{len(live)} connection(s) still open {CLOSE_LIMIT:g} s after the "
+                "grant closed, their ssh to github.com not ended: killed")
+            for proc in live:
+                try:
+                    proc.kill()     # its handler then ends as any does (_serve), with its own log line
+                except ProcessLookupError:
+                    pass
         self._servers = []
         if self.directory and self._keep:
             # The directory and its helper stay for the next turn's grant; the sockets go with this one.

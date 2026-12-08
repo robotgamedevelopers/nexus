@@ -1,5 +1,6 @@
 """The Codex permission profile an AI's commands run under, and the GitHub grant its git reaches through the driver."""
 import asyncio
+import io
 import json
 import os
 import shutil
@@ -270,6 +271,58 @@ class Grant(unittest.TestCase):
                     "ssh://github.com/", "git://github.com/", "http://github.com/", "git+ssh://git@github.com/",
                     "ssh+git://git@github.com/"):
             self.assertIn((base, url), pairs)
+
+
+class GrantClose(unittest.TestCase):
+    """The grant's close at a turn's end is bounded: a connection whose ssh to github.com never ends (a stalled network)
+    holds Server.wait_closed for ever from Python 3.12, so a driver whose input ended never exited (docs/driver-protocol.md
+    rule 9). No socket and no real time: fake servers and a fake ssh, and CLOSE_LIMIT 0."""
+
+    def test_a_connection_that_never_ends_does_not_hold_the_close(self):
+        from nexus_rpc import git_grant
+
+        class Server:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+            async def wait_closed(self):
+                await asyncio.Event().wait()    # a handler that never ends, as a hung ssh holds one
+
+        class Ssh:
+            returncode = None
+            killed = 0
+
+            def kill(self):
+                self.killed += 1
+
+        async def run():
+            grant = GitGrant("github.com", ai="t")
+            servers, hung, ended = [Server(), Server()], Ssh(), Ssh()
+            ended.returncode = 0
+            grant._servers, grant._procs = list(servers), {hung, ended}
+            closing = asyncio.ensure_future(grant.__aexit__(None, None, None))
+            for _ in range(50):
+                if closing.done():
+                    break
+                await asyncio.sleep(0)
+            done = closing.done()
+            if not done:
+                closing.cancel()
+                await asyncio.gather(closing, return_exceptions=True)
+            return done, servers, hung, ended, grant
+
+        err = io.StringIO()
+        with mock.patch.object(git_grant, "CLOSE_LIMIT", 0), mock.patch.object(sys, "stderr", err):
+            done, servers, hung, ended, grant = asyncio.run(run())
+        self.assertTrue(done, "the grant's close waited on a connection that never ends")
+        self.assertTrue(all(server.closed for server in servers))
+        self.assertEqual((hung.killed, ended.killed), (1, 0))
+        self.assertEqual(grant._servers, [])
+        self.assertEqual(err.getvalue().splitlines(),
+                         ["nexus broker: ai=t tool=git target=github.com command=close result=1 connection(s) still open "
+                          "0 s after the grant closed, their ssh to github.com not ended: killed"])
 
 
 class Broker(unittest.TestCase):
