@@ -191,7 +191,7 @@ class Goals(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([m["method"] for m in pipe.sent if m["method"].startswith("turn/")], [method])
                 self.assertEqual(pipe.sent[-1]["params"], {**params, "input": [backends.text(turn.prompt)]})
 
-    async def test_adopted_turn_distinguishes_text_buffered_before_the_correction(self):
+    async def test_adopted_turn_keeps_text_buffered_before_the_correction_in_order(self):
         self.turn.renew("Use high effort.", 2, False)
         self.rpc.events.append(NATIVE_START)
         def message(text):
@@ -202,8 +202,9 @@ class Goals(unittest.IsolatedAsyncioTestCase):
         self.pipe.event(*message("Current answer"))
         self.pipe.complete_turn("native-turn")
         await backends.codex_prompt(self.rpc, self.turn)
-        self.assertEqual([(e["delta"], e.get("beforePrompt", False)) for e in self.events if e["kind"] == "text"],
-                         [("Earlier answer", True), ("Current answer", False)])
+        texts = [e for e in self.events if e["kind"] == "text"]
+        self.assertEqual([e["delta"] for e in texts], ["Earlier answer", "Current answer"])
+        self.assertFalse(any("beforePrompt" in e for e in texts))
 
     async def test_model_and_effort_selection_waits_for_next_nexus_started_turn(self):
         self.turn.codex_goal.updated(ACTIVE_SNAPSHOT["goal"])

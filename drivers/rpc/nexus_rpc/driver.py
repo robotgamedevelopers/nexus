@@ -461,7 +461,6 @@ class Turn:
         self.names = getattr(args, "names", None)   # harness_name.HarnessName: serve's, across the process's turns
         self.prompt = prompt
         self.number = number
-        self.before_prompt = False
         self.writing = False
         self.abandoned = False
         self.mail = {}
@@ -542,7 +541,6 @@ class Turn:
         self.goal_steers.clear()
         self.model = self.args.model or self.model
         self.effort = self.args.effort
-        self.before_prompt = False
         self.writing = self.abandoned = self.settled = False
         self.usage, self.session_cost = {}, None
         self._meter_sent = None
@@ -1232,8 +1230,7 @@ class Turn:
         if limit is not None:
             raise limit
         for pos in range(0, len(value), 32000):
-            emit("text", turn=self.number, delta=value[pos : pos + 32000],
-                 **({"beforePrompt": True} if self.before_prompt else {}))
+            emit("text", turn=self.number, delta=value[pos : pos + 32000])
             self.writing = True
 
     def end(self):

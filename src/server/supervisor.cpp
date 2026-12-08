@@ -235,7 +235,7 @@ Supervisor::Snapshot Supervisor::snapshot() const {
         driverSettles_,
         nextWritten_, written_, reported_, everReported_, settled_, credits_.shown(), credits_.reported(), credits_.reportedAccount(), turnErrorRecovers_, recoveries_, forgetAt_,
         owed_, owedWork_, recoverAt_, continuing_, signInHeld_, signInAccount_,
-        creditsHold_, limitWake_, limitInterrupted_, turnAnswered_, lastWokeResetAt_, lastNow_, deliveryStatusShown_, personWaitsForNextTurn_};
+        creditsHold_, limitWake_, limitInterrupted_, turnAnswered_, lastWokeResetAt_, lastNow_};
 }
 
 Supervisor Supervisor::adopt(Config config, Snapshot s) {
@@ -317,8 +317,6 @@ Supervisor Supervisor::adopt(Config config, Snapshot s) {
     sup.turnAnswered_ = s.turnAnswered;
     sup.lastWokeResetAt_ = s.lastWokeResetAt;
     sup.lastNow_ = s.lastNow;
-    sup.deliveryStatusShown_ = s.deliveryStatusShown;
-    sup.personWaitsForNextTurn_ = s.personWaitsForNextTurn;
     return sup;
 }
 
@@ -847,10 +845,6 @@ Output Supervisor::prompt(const std::string& text, Millis now, bool person, bool
     if (!line.error.empty()) {
         effect(Effect::What::Notice, notSent + sentence(line.error));
     } else {
-        if (person && state_.openTurn != 0) {
-            personWaitsForNextTurn_ = true;
-            deliveryStatusShown_ = false;
-        }
         effect(Effect::What::Prompt, text);
         if (goalCommand) state_.waitingGoals.push_back(state_.waiting.size());
         // Another AI's message waits for a turn of its own: that turn is peer talk (models/PeerTalk.tla Admit).
@@ -883,7 +877,6 @@ Output Supervisor::queued(const std::string& text, Millis now, bool goalCommand)
         out_.durable = true;
     }
     queue_.push_back(text);
-    deliveryStatusShown_ = false;
     if (held_) {
         held_ = false;
         creditsHold_ = false;
@@ -1045,7 +1038,6 @@ bool Supervisor::queueIntoTurn(const std::string& join, Millis now) {
     flush(true);    // the person's entry goes after every word of the reply shown so far (models/SteerPlace.tla Placed)
     peerTurn_ = false;  // the person's queue is in the turn: from here it is the person's (models/PeerTalk.tla Join)
     effect(Effect::What::Prompt, joined, state_.openTurn);
-    deliveryStatusShown_ = false;
     written_.push_back(Written{id, false, joined, goal});
     writtenAt_[id] = now;
     command(Command::Kind::Write, {}, line.line);
@@ -1362,22 +1354,10 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
         const bool hasNonSpace = std::any_of(t->delta.begin(), t->delta.end(), [](char c) {
             return c != ' ' && c != '\t' && c != '\n' && c != '\r';
         });
-        // A terminal reply can reach Nexus after the person sent a correction but before
-        // the harness took it. Record the receipt before streaming that text to any window.
-        if (hasNonSpace && !deliveryStatusShown_) {
-            const auto lastPerson = std::find_if(written_.rbegin(), written_.rend(), [this](const Written& w) {
-                return !peerWritten_.contains(w.id);
-            });
-            if (t->beforePrompt || personWaitsForNextTurn_ || !queue_.empty() ||
-                    (lastPerson != written_.rend() && !taken(lastPerson->id))) {
-                flush(true);
-                effect(Effect::What::Notice, t->beforePrompt
-                    ? "Reply from background work that began before your message."
-                    : "This reply arrived while your latest message was still awaiting confirmation.", open);
-                out_.effects.back().deliveryStatus = true;
-                deliveryStatusShown_ = true;
-            }
-        }
+        // Text that reaches nexus before the harness confirms the person's latest message (a reply already under way,
+        // or a background turn that began before it) streams as the AI's reply, with no notice of the server's own
+        // (AGENTS.md "The server writes nothing of its own into a conversation"; Glenn, 2026-12-07, of "This reply
+        // arrived while your latest message was still awaiting confirmation.": "I don't want to see this").
         if (hasNonSpace && !turnErrored_) {
             markTurnAnswered();
         }
@@ -1630,10 +1610,7 @@ Output Supervisor::into(const std::string& text, bool followUp, Millis now, bool
         flush(true);
         // The person's message makes the turn theirs from here; another AI's leaves its mark as it was, and stands
         // with the turn: peer talk in a peer turn, shown in the person's (models/PeerTalk.tla Join, PeerSteer).
-        if (!peer) {
-            peerTurn_ = false;
-            deliveryStatusShown_ = false;
-        }
+        if (!peer) peerTurn_ = false;
         effect(Effect::What::Prompt, text, state_.openTurn);
         out_.effects.back().peer = peer && peerTurn_;
         written_.push_back(Written{id, followUp, text, goalCommand});
@@ -2213,8 +2190,6 @@ void Supervisor::writeNext() {
     limitInterrupted_ = false;
     state_.nextTurn = turn + 1;
     state_.openTurn = turn;
-    deliveryStatusShown_ = false;
-    personWaitsForNextTurn_ = false;
     turnAnswered_ = false;
     turnErrored_ = false;
     turnErrorRecovers_ = false;

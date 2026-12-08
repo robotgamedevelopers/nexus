@@ -59,7 +59,7 @@ class PreemptTools(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(driver, "emit") as emitted:
             turn.take_steer(1, "correction: high", person=True)
             await asyncio.wait_for(backends.muse_prompt(Rpc(), turn), 2)
-        emitted.assert_any_call("text", turn=1, delta="Background result", beforePrompt=True)
+        emitted.assert_any_call("text", turn=1, delta="Background result")
         self.assertEqual(calls, [("turn/start", "medium"), ("person", "correction: high")])
 
     async def test_person_steer_preempts_project_shell_and_peer_steer_does_not(self):

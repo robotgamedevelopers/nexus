@@ -236,7 +236,6 @@ struct Effect {
     // A line of the server's own that the person is not shown (AGENTS.md "The server writes nothing of its own into a
     // conversation"; Glenn, 2026-12-04: "remove arll these, log only."): the server log has it (Drivers::hiddenFailure).
     bool logOnly = false;
-    bool deliveryStatus = false;    // a receipt shown to the person, separate from model prose
     bool operator==(const Effect&) const = default;
 };
 
@@ -642,8 +641,6 @@ public:
         bool turnAnswered = false;
         std::uint64_t lastWokeResetAt = 0;
         Millis lastNow = 0;
-        bool deliveryStatusShown = false;
-        bool personWaitsForNextTurn = false;
         bool operator==(const Snapshot&) const = default;
     };
     Snapshot snapshot() const;
@@ -806,8 +803,6 @@ private:
     std::optional<Millis> deadline_;
     std::string openPrompt_;            // the open turn's prompt
     std::string gathered_;              // the open turn's text not yet in the session
-    bool deliveryStatusShown_ = false; // once for each newly pending person message
-    bool personWaitsForNextTurn_ = false;
     bool continuing_ = false;           // gathered_ goes on the block the last Reply cut (a steer, the entry limit)
     std::uint32_t childAgents_ = 0;
     std::vector<std::string> childLabels_;

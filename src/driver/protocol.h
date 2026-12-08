@@ -169,7 +169,6 @@ struct Session {
 struct Text {
     std::uint64_t turn = 0;
     std::string delta;
-    bool beforePrompt = false;  // an autonomous turn that began before this send reached the harness
     bool operator==(const Text&) const = default;
 };
 

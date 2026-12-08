@@ -659,6 +659,21 @@ Appended within format 7 (`schema/Nexus.schema`, `src/server/supervisor.h` `Effe
   reader from before it counts the byte as skipped.
 
 
+### The removed delivery notice
+
+Builds 1.0.54 and before put a Notice before reply text that reached the server while the person's latest message was
+not yet confirmed: "This reply arrived while your latest message was still awaiting confirmation.", "Reply from
+background work that began before your message." (and, briefly, "Reply started before delivery of your latest message
+was confirmed."). The server writes none of them now (Glenn, 2026-12-07: "I don't want to see this"). Nothing of a
+format changes, and everything an older build wrote still reads:
+
+- Such a Notice already in a store is an ordinary Notice entry and loads as one. The shipped client profile hides it on
+  read by `transcript_style.hidden_notice_fragments` (`policy/rules/config.json`), the durable history unchanged.
+- A swap record from an older server may carry a session's `delivery-status-shown` and `person-waits` flags, last in
+  its supervisor lines: they are read and set aside (`src/server/swap_record.cpp` `getSup`), never written again.
+- A driver from before it may send `beforePrompt` on a `text`: a field this version does not define, ignored
+  (docs/driver-protocol.md).
+
 ### A queue in frames
 
 Format 7 (`src/sync/pacer.h`, `src/sync/sessions.cpp` `queueRun`, `models/QueueFrames.tla`). A session's queue holds

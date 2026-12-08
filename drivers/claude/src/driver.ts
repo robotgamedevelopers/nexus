@@ -2297,7 +2297,7 @@ export class Driver {
                 n--;
             }
             t.textOpen = true;
-            this.write({ kind: 'text', turn: t.turn, delta: whole(s.slice(0, n)), ...(t.own === 'first' ? { beforePrompt: true } : {}) });
+            this.write({ kind: 'text', turn: t.turn, delta: whole(s.slice(0, n)) });
             s = s.slice(n);
         }
         return wrote;
@@ -2308,7 +2308,7 @@ export class Driver {
             const held = t.held;
             t.held = '';
             t.textOpen = true;
-            this.write({ kind: 'text', turn: t.turn, delta: whole(held), ...(t.own === 'first' ? { beforePrompt: true } : {}) });
+            this.write({ kind: 'text', turn: t.turn, delta: whole(held) });
         }
         if (t.textOpen) {
             t.textOpen = false;

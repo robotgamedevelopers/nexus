@@ -103,7 +103,6 @@ std::vector<DriverMessage> driverMessages() {
         AskSecret{1, "work", "oauth-token", "the login expired"},
         AskSecret{kMaxInteger, "caf\xc3\xa9", "oauth-token", "\"quoted\" \\ \xe2\x9c\x93"},
         AskSecret{2, "a", "b", ""},
-        Text{2, "Earlier background reply", true},
     };
     for (const std::string& t : kTexts)
         all.push_back(Text{2, t});
@@ -602,6 +601,9 @@ void forward() {
     CHECK(u.message && *u.message == DriverMessage(Unknown{"thinking"}));
     const auto retired = decodeDriverMessage(R"({"kind":"session-open","turn":1,"nonce":"old","name":"tab","brief":"hello"})");
     CHECK(retired.message && *retired.message == DriverMessage(Unknown{"session-open"}));
+    // An older driver's beforePrompt on a text (the removed delivery notice's mark) is a field like any other unknown.
+    const auto marked = decodeDriverMessage(R"({"kind":"text","turn":2,"delta":"x","beforePrompt":true})");
+    CHECK(marked.message && *marked.message == DriverMessage(Text{2, "x"}));
     const Decoded<ServerMessage> s = decodeServerMessage("{\"kind\":\"pause\",\"for\":\"ever\"}");
     CHECK(s.message && *s.message == ServerMessage(Unknown{"pause"}));
     const Decoded<ServerMessage> stop = decodeServerMessage("{\"kind\":\"stop\",\"turn\":2,\"why\":\"later\"}");

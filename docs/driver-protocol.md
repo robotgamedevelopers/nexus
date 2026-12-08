@@ -352,7 +352,7 @@ cut and its cause (Glenn, 2026-11-29: "Hide these. they don't really add value t
 | `hello` | `protocol` (whole number, required: 1), `harness` (non-empty string, required, as `"claude"`), `features` (array of strings, optional) | the first line, always. `features` lists what the driver supports beyond version 1: `"limit"` means it keeps the AI to its directory under `--limit cwd`. The server ends a driver started with `--limit cwd` whose hello does not list `"limit"`, before any `send`, and tells the session why. `"steer"`, `"follow-up"` and `"settled"` are steering (below); a driver that names `"steer"` or `"follow-up"` names `"settled"` too, and the server ends one that does not. A feature the server does not know is skipped |
 | `credential` | `billing` (required: `"subscription"`, `"api-key"` or `"none"`), `plan` (string, optional: the plan's name as the harness reports it) | which credential the harness is using |
 | `session` | `id` (required: 1 to 256 bytes of printable ASCII, no spaces, not starting with `-`) | the harness's session id: what the server passes as `--resume` when it starts the driver again |
-| `text` | `turn`, `delta` (string, required), optional `beforePrompt` (boolean) for text from an autonomous turn finishing before this prompt was submitted | a piece of the turn's current text block, appended to it |
+| `text` | `turn`, `delta` (string, required) | a piece of the turn's current text block, appended to it |
 | `text-end` | `turn` | the turn's current text block is complete |
 | `tool` | `turn`, `name` (non-empty string, required), `summary` (string, required) | the AI started using a tool; the summary says what it does, in one line |
 | `done` | `turn`, `outcome` (required: `"ok"`, `"stopped"` or `"error"`), `session_cost_usd` (finite number, zero or more, optional), `usage` (object, optional) | the turn has ended |
@@ -600,10 +600,11 @@ sent a `wake` send. The Claude driver keeps its query between turns, and Claude 
 5. Within a turn the driver writes, in any number and order: text blocks (one or more `text`, then `text-end`) and
    `tool`. A text block is ended by its `text-end` before a `tool`, another block or `done`. The turn ends with exactly
    one `done`, the last message of its turn: nothing with that turn's number follows it.
-   When reply text arrives while delivery of a person's newer message is still unconfirmed, Nexus displays one
-   delivery notice before that text. The provider's original words remain intact. On a successful natural turn
-   boundary, a steering harness gets the queued person messages together in send order, within the usual size and
-   native goal boundaries. A refused RPC steer and the messages behind it wait in order for the next turn.
+   Reply text that arrives while delivery of a person's newer message is still unconfirmed (a reply already under
+   way, or a background turn that began before it) streams as the turn's text, with no notice of the server's own;
+   an older driver's `beforePrompt` on such a `text` is a field this version does not define, so it is ignored. On a
+   successful natural turn boundary, a steering harness gets the queued person messages together in send order, within
+   the usual size and native goal boundaries. A refused RPC steer and the messages behind it wait in order for the next turn.
    Muse attaches steers to the person's prompt after draining any unrelated background turn.
 6. An `error` with a `turn` is written only while that turn is open, except the one that refuses a line (rule 4). An
    `error` without a turn may come at any time after `hello`. A turn that ends with `done` outcome `error` has at least

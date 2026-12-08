@@ -1477,8 +1477,6 @@ async def codex_prompt(rpc, turn):
     # Codex selects the settings for its autonomous turns. turn/steer has no model or effort fields;
     # preserve the selection until Nexus can send it on the next turn/start below.
     if tid:
-        # These notifications were already buffered before we sent this person's input.
-        before_prompt = len(rpc.events)
         try:
             await rpc.call("turn/steer", {"threadId": sid, "expectedTurnId": tid, "input": opts["input"]})
         except Failure as exc:
@@ -1487,7 +1485,7 @@ async def codex_prompt(rpc, turn):
             # The old turn did not take the input. turn/start atomically enters the replacement if one
             # has begun, or starts an ordinary turn. Its returned ID is authoritative for this input.
         else:
-            await codex_turn(rpc, turn, tid, before_prompt=before_prompt)
+            await codex_turn(rpc, turn, tid)
             return
     if turn.model and turn.model != turn.session_model:
         # A model chosen since the host started: Codex runs this turn and those after it on it.
@@ -1526,7 +1524,7 @@ async def codex_goal_turn_id(rpc, turn, *, check):
     return rows[0]["id"] if rows[0]["status"] == "inProgress" else None
 
 
-async def codex_turn(rpc, turn, tid, *, before_prompt=0):
+async def codex_turn(rpc, turn, tid):
     sid = turn.sid
     rpc.interrupt = {"id": -1, "method": "turn/interrupt", "params": {"threadId": sid, "turnId": tid}}
     def codex_input(said):
@@ -1543,9 +1541,6 @@ async def codex_turn(rpc, turn, tid, *, before_prompt=0):
     images = CodexTurnImages(turn)
     while True:
         method, params = await rpc.event()
-        buffered_before_send = before_prompt > 0
-        if buffered_before_send:
-            before_prompt -= 1
         codex_background(turn, method, params)
         if params.get("threadId") != sid:
             continue
@@ -1555,11 +1550,7 @@ async def codex_turn(rpc, turn, tid, *, before_prompt=0):
         if method == "item/completed" and params.get("turnId") == tid:
             item = params["item"]
             if item.get("type") == "agentMessage":
-                turn.before_prompt = buffered_before_send
-                try:
-                    turn.block(item["text"])
-                finally:
-                    turn.before_prompt = False
+                turn.block(item["text"])
             elif item.get("type") == "imageGeneration":
                 images.handle(item)
             elif item.get("type") == "collabAgentToolCall" and item.get("tool") == "wait":
@@ -2172,7 +2163,6 @@ async def acp_prompt(rpc, turn):
     own = turn.adopt
     turn.adopt = None
     rpc.interrupt = {"method": "session/cancel", "params": {"sessionId": sid}}
-    turn.before_prompt = bool(own and not turn.wake)
     while own:
         method, params = await rpc.event()
         update(method, params)
@@ -2182,7 +2172,6 @@ async def acp_prompt(rpc, turn):
             update.end_step()
             acp_usage(turn, u.get("usage"), replace_live=True)
             break
-    turn.before_prompt = False
     if turn.wake and own:
         return
     if (turn.model, turn.effort) != (turn.session_model, turn.session_effort):
@@ -2448,11 +2437,7 @@ async def muse_prompt(rpc, turn):
     if own:
         rpc.interrupt = {"id": -1, "method": "turn/interrupt",
                          "params": {"commandId": uuid7(), "sessionId": sid, "turnId": own}}
-        turn.before_prompt = not turn.wake
-        try:
-            await muse_turn(rpc, turn, own, steer=turn.wake)
-        finally:
-            turn.before_prompt = False
+        await muse_turn(rpc, turn, own, steer=turn.wake)
     if turn.wake:
         return
     prompt, images = with_images(turn, True)
