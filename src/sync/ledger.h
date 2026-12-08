@@ -73,6 +73,13 @@ std::string dutyPrefix(std::string_view ai);
 std::string dutyKey(std::string_view ai, std::uint64_t n, const Presence& presence);
 // The presence a key holds and its number n.
 std::optional<std::pair<std::uint64_t, Presence>> dutyFromKey(std::string_view ai, std::string_view key);
+// Whether a declaration was named in an earlier return summary of conversation `session` (Hub::returnSummary; Stella,
+// 2026-12-08: about thirty remote jobs from two days before came back in every summary, burying the current timer):
+// one key per declaration and conversation ("nexus:told:<ai>:<session>:<id>:<since>"), its counter 1 once it was named
+// there, 2 once it was named there past its until time. A summary names a declaration again only when it changed since
+// (it passed its until time); the rest are one count line. Per conversation: each of an AI's conversations is told
+// what it was not (after a restart every one is owed a summary), never only the first to open a turn.
+std::string toldKey(std::string_view ai, std::uint64_t session, const Ownership& own);
 
 // An AI's `until`: "+<n>m" or "+<n>h" from now (n from 1, at most 7 days), or a UTC time "2026-12-01T18:00:00Z".
 // Nothing for anything else, or a time not after now.
@@ -87,7 +94,14 @@ struct LedgerView {
     std::uint64_t now = 0;
     std::vector<std::string> changed;       // what changed while the AI was away, each one sentence
     std::vector<std::string> working;       // its other conversations at work, each one line
+    // Its other conversations not at work (idle, stopped, out of credits), each one line with its state, oldest first:
+    // a conversation of its own that stalled while it was away shows here (Emma, 2026-12-08: secondary sessions sat
+    // idle across a credit pause and a restart, and nothing told her). Not in flight: nothing runs in them.
+    std::vector<std::string> others{};
     std::vector<Ownership> owned;           // what it declared, oldest first
+    // The return summary only: how many more it declared, named in an earlier summary and unchanged since, counted in
+    // one line rather than named (toldKey). nexus_own list names every one.
+    std::size_t ownedFolded = 0;
     struct Mail {
         std::string who;                    // the recipient (sent) or the sender (waiting)
         std::string subject;
@@ -117,10 +131,14 @@ bool inFlight(const LedgerView& view);
 // In this order: what changed, who is waiting for the AI (new requests), what it left running (declared work marked
 // unknown to nexus), what it sent not yet given, its presence. Of what it sent, the newest `sentNamed` are named one
 // by one and the rest counted, with where to read every one. Pure: rendering changes nothing it lists.
-std::string renderLedger(const LedgerView& view, std::string_view head, std::size_t sentNamed = kMaxLedgerMail);
+// Of its other conversations not at work, the newest `othersNamed` are named and the rest counted.
+std::string renderLedger(const LedgerView& view, std::string_view head, std::size_t sentNamed = kMaxLedgerMail,
+                         std::size_t othersNamed = kMaxLedgerMail);
 // How many of the messages the AI sent and not yet given its return summary names one by one: after a long outage
 // they are old, and the requests waiting for it come first (Glenn, 2026-12-05, from Stella's swap of 2026-12-04).
 inline constexpr std::size_t kReturnSentNamed = 3;
+// How many of its other conversations not at work the return summary names; nexus_own list names up to kMaxLedgerMail.
+inline constexpr std::size_t kReturnOthersNamed = 5;
 // The head of the return summary, and of nexus_own list.
 inline constexpr std::string_view kReturnHead = "[nexus: since you were last here]";
 inline constexpr std::string_view kLedgerHead = "[nexus: your ledger]";

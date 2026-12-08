@@ -1779,6 +1779,7 @@ Output Supervisor::tick(Millis now) {
         }
         if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
             putFirst(kInterruptedPrompt);
+            tellInterrupted(limitWhy());
         }
         out_.durable = true;
         advance(now);
@@ -2356,6 +2357,7 @@ void Supervisor::advance(Millis now) {
         }
         if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
             putFirst(kInterruptedPrompt);
+            tellInterrupted(limitWhy());
         }
         out_.durable = true;
     }
@@ -2415,11 +2417,14 @@ void Supervisor::recover(Millis now) {
     }
     ++recoveries_;
     owed_ = false;
+    const std::string why = owedWork_ ? recoveredWhy() : std::string();     // before the error's marks are cleared
     crashed_ = false;
     turnErrored_ = false;
     if (std::exchange(owedWork_, false)) {
+        // Said only with the prompt this puts first: one the server's start put there already has its own words.
         if (state_.waiting.empty() || !isServerPrompt(state_.waiting.front())) {
             putFirst(kInterruptedPrompt);
+            tellInterrupted(why);
         }
         if (phase_ == Phase::Idle) {
             retiring_ = true;
@@ -2428,6 +2433,41 @@ void Supervisor::recover(Millis now) {
         }
     }
     advance(now);
+}
+
+namespace {
+// One line of what a driver said, short and plain, for a sentence of nexus's (as downWhy says it).
+std::string saidLine(const std::string& text) {
+    std::string line = text.substr(0, cutAt(text, 300));
+    for (auto& c : line) if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+    while (!line.empty() && (line.back() == '.' || line.back() == ' ')) line.pop_back();
+    return line;
+}
+} // namespace
+
+std::string Supervisor::recoveredWhy() const {
+    std::string why;
+    if (turnErrored_)
+        why = "Your last turn ended in an error its driver reported: " +
+              (lastCause_.empty() ? std::string("no cause given") : saidLine(lastCause_)) + ".";
+    else if (crashed_)
+        why = "Your driver failed while you were working: " +
+              (lastFailure_.empty() ? std::string("no cause recorded") : saidLine(lastFailure_)) + ".";
+    else
+        why = "Your last turn did not finish.";
+    return why + " nexus started your driver again (your harness resumes its saved conversation) and restarted none of "
+                 "your background work: what it knows of each piece is said just above this, when any ran.";
+}
+
+std::string Supervisor::limitWhy() const {
+    const std::uint64_t reset = credits_.shown().resetAt;
+    return "Your last turn stopped at its account's usage limit" +
+           (reset != 0 ? ", which reset at " + sync::utcOf(reset * 1000) : std::string()) +
+           "; nexus asks you to go on now that the wait is over, and restarted none of your background work.";
+}
+
+void Supervisor::tellInterrupted(const std::string& why) {
+    if (config_.interrupted) config_.interrupted(why);
 }
 
 void Supervisor::popQueued(std::size_t count) {

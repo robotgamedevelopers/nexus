@@ -185,7 +185,7 @@ add_dependencies(model_checks resume_walk)
 
 foreach(group start turns waiting waiting_unbounded bus_backlog coming_back protocol deadlines text failed_starts credential stop stop_hammered ai_removed
               hub_ai_removed queue take_queue take_queue_keeps_agents steer_place peer_talk shutdown restart continuation settings account place limit activity
-              holds_work wake busy interrupted recover recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_at_start unreachable fable_only_limit
+              holds_work wake busy interrupted recover recover_says_why recover_limits recover_restart recover_ending_restart throttle_not_recovered throttle_held system_prompts server_stops signin steering out_of_credits credits_held credits_at_start unreachable fable_only_limit
               credits_kept credits_switch account_switched credits_cursor stale_build stale_kept compaction admin_start)
     add_test(NAME supervisor_unit_${group} COMMAND supervisor_test ${group})
     set_tests_properties(supervisor_unit_${group} PROPERTIES LABELS unit TIMEOUT 30)
@@ -817,14 +817,16 @@ tlc_test(tlc_peer_talk_trace_faulty_keeps_rejected PeerTalkTrace PeerTalkTrace.c
 # Coming back (models/Ledger.tla, docs/coming-back.md; AIs living in Nexus, 2026-12-01): no message lost or given
 # while the AI is off duty, the person's prompt always given, nothing steered into a turn while available, a
 # declaration ended only by its release, the ledger true, the return summary exact and given after each interruption,
-# the presence the AI's alone, and a fresh conversation (new, or cleared by the person) owed nothing. The spec on
+# the presence the AI's alone, a fresh conversation (new, or cleared by the person) owed nothing, and a summary that
+# counts in one line only what an earlier one named, unchanged since, and never names that again. The spec on
 # two messages and two declarations; each reversed witness rejected (one bug each); the hub's and the supervisor's
 # walks (ledger_walk, with restarts and clears over the same store) checked against the spec, and a walk whose
 # supervisor is blind to the presence rejected.
 tlc_test(tlc_ledger Ledger Ledger.cfg pass)
 foreach(pair DropOff:NoLoss DeliverOff:NoneWhileOff HoldPerson:PersonAlwaysGoes SteerAvailable:AvailableNoSteer
              Forget:NeverDroppedSilently Expire:NeverDroppedSilently Stale:LedgerTrue MailOnly:SummaryExact
-             NoSummary:SummaryAfterInterruption NexusSets:OnlyTheAISetsPresence FreshToo:NoneWhenFresh)
+             NoSummary:SummaryAfterInterruption NexusSets:OnlyTheAISetsPresence FreshToo:NoneWhenFresh
+             FoldNew:FoldOnlyTold Reprint:NoReprint PerAI:FoldOnlyTold)
     string(REPLACE ":" ";" parts ${pair})
     list(GET parts 0 fault)
     list(GET parts 1 property)
@@ -837,6 +839,12 @@ foreach(seed 1 2 3)
 endforeach()
 tlc_test(tlc_ledger_trace_faulty_blind_rejected LedgerTrace LedgerTrace.cfg deadlock
          SIMPLEWALK ledger_walk DATA LedgerTraceData SEED 1 STEPS 160 FAULTY blind)
+# The code's summaries with their marks broken by the walk (ledger_walk --faulty-never-fold, --faulty-fold-all): one that
+# names again what it named, and one that counts what it never named, each rejected by the trace check.
+tlc_test(tlc_ledger_trace_faulty_never_fold_rejected LedgerTrace LedgerTrace.cfg deadlock
+         SIMPLEWALK ledger_walk DATA LedgerTraceData SEED 1 STEPS 160 FAULTY never-fold)
+tlc_test(tlc_ledger_trace_faulty_fold_all_rejected LedgerTrace LedgerTrace.cfg deadlock
+         SIMPLEWALK ledger_walk DATA LedgerTraceData SEED 1 STEPS 160 FAULTY fold-all)
 
 # Placement (src/server/builds.h, docs/builds.md, models/placement):
 #   unit        builds_test (builds_unit_*): the manifest, the hash, the evidence, the formats rule, the names in the
