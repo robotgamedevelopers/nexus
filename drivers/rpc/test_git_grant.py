@@ -680,7 +680,9 @@ class Broker(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         for host in ("hetzner2", "HETZNER2", "hetzner2.tail1234.ts.net", "100.64.0.2", "hetzner2."):
             argv, _ = fleet_ssh_argv({"action": "run", "host": host, "command": "uptime"}, root, root)
-            self.assertEqual(argv[-2:], [host, broker_tools.job_command("run", JOB, 150, "uptime")])
+            # Whatever name the AI gave, ssh is given the registry's name, and its address as HostName.
+            self.assertEqual(argv[-2:], ["hetzner2", broker_tools.job_command("run", JOB, 150, "uptime")])
+            self.assertIn("-oHostName=100.64.0.2", argv)
         for host in ("localhost", "127.0.0.1", "github.com", "evil.example", "hetzner2.evil.example", "studio",
                      "studio.tail1234.ts.net", "hetzner2.a.b.ts.net"):
             with self.assertRaises(ValueError, msg=host):
