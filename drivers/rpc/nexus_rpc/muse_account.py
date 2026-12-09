@@ -40,8 +40,8 @@ SUBAGENT_AGENTS = (
      "General-purpose sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."),
     ("spark", "muse-spark-1.3", "medium",
      "Sub-agent with the session's nexus tools, running muse-spark-1.3 at medium effort."),
-    ("wonder", "muse-wonder-1.0", "high",
-     "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at high effort."),
+    ("wonder", "muse-wonder-1.0", "medium",
+     "Sub-agent with the session's nexus tools, running muse-wonder-1.0 at medium effort."),
 )
 SUBAGENT_ROLES = {name: (model, effort) for name, model, effort, _ in SUBAGENT_AGENTS}
 
@@ -49,7 +49,7 @@ SUBAGENT_ROLES = {name: (model, effort) for name, model, effort, _ in SUBAGENT_A
 def subagent_instructions():
     """The parent's instructions for its sub-agents (driver.Turn): what they have, and the note each one is given."""
     return ("\nYou can start sub-agents with subagent_spawn (default general-purpose or spark: muse-spark-1.3, medium"
-            " effort; wonder: muse-wonder-1.0, high): each has your nexus tools and no others. They keep running"
+            " effort; wonder: muse-wonder-1.0, medium): each has your nexus tools and no others. They keep running"
             " after your reply ends, and when they finish nexus gives you their results in a new turn. A sub-agent"
             " does not see these instructions, and Muse tells it its shell is disabled: begin every subagent_spawn"
             " objective with this note, word for word, then the task:\n" + CHILD_TOOLS_NOTE)
@@ -366,7 +366,7 @@ def chat_command(binary, home, cwd, *, project_socket=None):
         # MCP tools from any named run.toolset that lists a built-in tool, so the default toolset stays and every
         # built-in tool but the sub-agent ones is excluded by name. The room's `.agents/agents` definitions pin
         # default `general-purpose` (and `spark`) spawns to `muse-spark-1.3` at `medium` effort while offering
-        # `wonder` (`muse-wonder-1.0`, `high` effort).
+        # `wonder` (`muse-wonder-1.0`, `medium` effort).
         command += ["-c", 'run.subagent_delegation_mode="auto"',
                     "-c", "run.context_slimming.excluded_tool_names=" + json.dumps(list(_EXCLUDED))]
     else:
