@@ -19,7 +19,7 @@ SUPPORTS_LIMIT = sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").is_f
 # Codex runs with approval_policy never, which refuses any MCP tool not approved here ("MCP tool call requires
 # approval"): every tool project_tools.listed_tools can list but project_shell (Codex has its own shell).
 APPROVED_TOOLS = ("nexus_roadmap", "nexus_cairn", "nexus_secrets", "nexus_registry", "nexus_bus_status", "nexus_config",
-                  "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_sprint",
+                  "nexus_reserve", "nexus_tools", "nexus_bus_send", "nexus_github", "nexus_ssh", "nexus_agent", "nexus_sprint",
                   "nexus_fleet", "nexus_sandbox", "nexus_go_cache_clean", "nexus_ask_secret", "nexus_health",
                   "nexus_own", "nexus_duty", "nexus_source", "nexus_rough_edge", "nexus_asked", "nexus_ui",
                   "nexus_version", "nexus_discord", "nexus_bsky", "nexus_mail")

@@ -6,7 +6,7 @@
 
 import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {basename, dirname, resolve} from 'node:path';
 import {tool} from '@anthropic-ai/claude-agent-sdk';
 import type {LedgerAsk} from './bus-sender.js';
 import {later, served, servedWait} from './served.js';
@@ -76,8 +76,14 @@ export type BrokerRun = (body: string, timeoutMs: number) => Promise<{
     code: number | string; stdout: string; stderr: string; stdoutTruncated?: boolean;
 }>;
 
-export const runBroker: BrokerRun = (body, timeoutMs) => new Promise(done => {
-    const child = spawn(kBrokerPython, ['-I', '-m', 'nexus_rpc.broker_tools', 'mcp-call'],
+export const runBroker: BrokerRun = (body, timeoutMs) => runModule('nexus_rpc.broker_tools', body, timeoutMs);
+
+/** nexus_agent's one call per process (drivers/rpc/nexus_rpc/agent_tool.py mcp-call). */
+export const runAgent: BrokerRun = (body, timeoutMs) => runModule('nexus_rpc.agent_tool', body, timeoutMs);
+
+function runModule(module: string, body: string, timeoutMs: number): ReturnType<BrokerRun> {
+    return new Promise(done => {
+    const child = spawn(kBrokerPython, ['-I', '-m', module, 'mcp-call'],
         {env: process.env, detached: true, stdio: ['pipe', 'pipe', 'pipe']});
     const out = collectChunks(kResultLimit);
     const err = collectChunks(65536);
@@ -93,7 +99,8 @@ export const runBroker: BrokerRun = (body, timeoutMs) => new Promise(done => {
     });
     child.stdin.on('error', () => { /* the exit reports it */ });
     child.stdin.end(body);
-});
+    });
+}
 
 const kWaitPrompt = 'Wait for it with nexus_ssh action wait';
 
@@ -215,4 +222,60 @@ export function brokerTools(getContext: () => BrokerContext | undefined, run: Br
     const sshJobs = new Map<string, string>();
     return [tool(...served('nexus_github'), async args => callBroker(getContext(), 'nexus_github', args, run)),
         tool(...served('nexus_ssh'), async args => callBroker(getContext(), 'nexus_ssh', args, run, undefined, ledger, sshJobs))];
+}
+
+/** nexus_agent's binding, from the server and never the AI: the broker's, and whether the AI is the admin (its
+ * --no-sandbox), which decides the accounts it may use and whether a child on the server runs walled. Every Claude AI
+ * has it, the admin too (agent_tool.py). */
+export interface AgentContext extends BrokerContext {admin: boolean}
+
+/** The server's agents directory for a context, from the server's own vault binding (<root>/vault/<ai>/<slot>), or
+ * undefined: never a guess, so a test's binding sweeps nothing. */
+export function agentsRoot(context: AgentContext | undefined): string | undefined {
+    const slot = context?.registry?.[1];
+    if (!slot || basename(dirname(dirname(slot))) !== 'vault') return undefined;
+    return resolve(dirname(dirname(dirname(slot))), 'agents');
+}
+
+/** How often every driver sweeps nexus_agent's runs (agent_run.SWEEP_SECONDS). */
+export const kAgentSweepMs = 600_000;
+const sweeping = new Set<string>();
+
+/** nexus_agent's sweeper (agent_run.py sweep): every run no supervisor holds, of every AI, cleaned and ended, now and
+ * every ten minutes, whatever any AI does (models/AgentRun.tla Recover). One per server directory per driver. */
+export function startAgentSweeper(getContext: () => AgentContext | undefined,
+    spawnSweep: (root: string) => void = root => {
+        const child = spawn(kBrokerPython, ['-I', '-m', 'nexus_rpc.agent_run', 'sweep', root],
+            {env: process.env, detached: true, stdio: 'ignore'});
+        child.on('error', () => { /* the next sweep tries again */ });
+        child.unref();
+    }, every: (run: () => void, ms: number) => void = (run, ms) => { setInterval(run, ms).unref(); }): void {
+    const root = agentsRoot(getContext());
+    if (!root || sweeping.has(root)) return;
+    sweeping.add(root);
+    spawnSweep(root);
+    every(() => { spawnSweep(root); }, kAgentSweepMs);
+}
+
+/** nexus_agent as a tool of the in-process nexus MCP server: one call per process of the RPC runtime's agent_tool. */
+export function agentTool(getContext: () => AgentContext | undefined, run: BrokerRun = runAgent) {
+    return tool(...served('nexus_agent'), async args => {
+        const context = getContext();
+        if (!context) return {isError: true, content: [{type: 'text' as const, text: 'nexus_agent needs a named AI session'}]};
+        // At its first call: the binding (the vault) comes with the server's line, after the MCP server was made.
+        startAgentSweeper(() => context);
+        const r = await run(JSON.stringify({name: 'nexus_agent', arguments: args, ai: context.ai, home: context.home,
+            registry: context.registry ?? null, admin: context.admin, ...(context.tmp === undefined ? {} : {tmp: context.tmp})}),
+            brokerTimeoutMs('nexus_agent', args));
+        for (const line of r.stderr.split('\n')) if (line.startsWith('nexus broker: ')) process.stderr.write(line + '\n');
+        if (r.code === 0 && !r.stdoutTruncated) {
+            try {
+                const result = JSON.parse(r.stdout) as {isError?: unknown; content?: unknown};
+                if (Array.isArray(result.content)) return {isError: result.isError === true, content: result.content as Result['content']};
+            } catch { /* below */ }
+        }
+        return {isError: true, content: [{type: 'text' as const, text: r.code === 'error' && r.stderr.includes('ENOENT')
+            ? `nexus_agent could not run: the RPC driver runtime is not at ${kBrokerPython}.`
+            : `nexus_agent failed (exit ${String(r.code)}): ${r.stderr.trim().split('\n').filter(l => !l.startsWith('nexus broker: ')).join(' ').slice(0, 500) || 'no output'}`}]};
+    });
 }

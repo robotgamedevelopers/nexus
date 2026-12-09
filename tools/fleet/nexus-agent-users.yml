@@ -1,0 +1,85 @@
+---
+# nexus_agent's logins on the fleet (drivers/rpc/nexus_rpc/agent_tool.py, docs/nexus-agent.md): one unprivileged login
+# per AI on each machine that takes children, nxa-<ai>, home 0700, reached only with nexus's own agent key
+# (<server>/fleet-agent/id_ed25519, made here on the server when missing). nexus_ssh lands as another login (nova),
+# which every AI's commands share and which cannot read these homes or their processes; no sudo rule is made, since
+# one that let nova become nxa-<ai> would let every nexus_ssh command do it too. Children's CLIs: the Claude CLI is
+# installed per login from Anthropic's installer when nexus_agent_install_claude is true; Codex and Muse are found by
+# the run script on the login's PATH, ~/.local/bin, /opt/homebrew/bin or /usr/local/bin.
+#
+# Never on a managed host or a machine whose registry note has a POLICY: limit the run to the machines nexus_agent
+# hosts lists as taking children, with Glenn's yes. A fleet change: run it through nova-fleet or by hand as
+#   ansible-playbook -i <inventory> tools/fleet/nexus-agent-users.yml -l <machines> \
+#     -e '{"nexus_agent_ais": ["rowan", "stella", "emma", "johnny", "aurora"]}' -e nexus_server_root=~/.nexus/server
+# Undo: -e nexus_agent_state=absent removes the logins and their homes.
+- name: nexus_agent's key on the server
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    nexus_server_root: "{{ lookup('env', 'HOME') }}/.nexus/server"
+  tasks:
+    - name: The key's private folder
+      ansible.builtin.file:
+        path: "{{ nexus_server_root }}/fleet-agent"
+        state: directory
+        mode: "0700"
+    - name: The key (ed25519, no passphrase; it never leaves the server)
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, nexus-agent, -f, "{{ nexus_server_root }}/fleet-agent/id_ed25519"]
+        creates: "{{ nexus_server_root }}/fleet-agent/id_ed25519"
+
+- name: One login per AI for nexus_agent's children
+  hosts: all
+  gather_facts: true
+  gather_subset: [min]
+  become: true
+  vars:
+    nexus_server_root: "{{ lookup('env', 'HOME') }}/.nexus/server"
+    nexus_agent_state: present
+    nexus_agent_install_claude: false
+    nexus_agent_pubkey: "{{ lookup('file', nexus_server_root + '/fleet-agent/id_ed25519.pub') }}"
+  tasks:
+    - name: Linux and macOS only
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.system in ["Linux", "Darwin"]
+          - nexus_agent_ais | length > 0
+          - nexus_agent_ais | select('match', '^[a-z][a-z0-9-]{0,23}$') | list | length == nexus_agent_ais | length
+    - name: The login, nxa-<ai>, unprivileged, with a home of its own
+      ansible.builtin.user:
+        name: "nxa-{{ item }}"
+        state: "{{ nexus_agent_state }}"
+        remove: "{{ nexus_agent_state == 'absent' }}"
+        create_home: true
+        shell: "{{ '/bin/zsh' if ansible_facts.system == 'Darwin' else '/bin/bash' }}"
+        groups: []
+        append: false
+        password: "{{ '*' if ansible_facts.system == 'Darwin' else '!' }}"
+      loop: "{{ nexus_agent_ais }}"
+      register: logins
+    - when: nexus_agent_state == 'present'
+      block:
+        - name: The home private (0700)
+          ansible.builtin.file:
+            path: "{{ item.home }}"
+            state: directory
+            owner: "{{ item.name }}"
+            mode: "0700"
+          loop: "{{ logins.results }}"
+          loop_control:
+            label: "{{ item.name }}"
+        - name: nexus's agent key, and only it, restricted (no forwarding, no pty)
+          ansible.posix.authorized_key:
+            user: "nxa-{{ item }}"
+            key: "{{ nexus_agent_pubkey }}"
+            key_options: restrict
+            exclusive: true
+          loop: "{{ nexus_agent_ais }}"
+        - name: The Claude CLI for each login (Anthropic's installer), when asked
+          when: nexus_agent_install_claude | bool
+          become_user: "nxa-{{ item }}"
+          ansible.builtin.shell: curl -fsSL https://claude.ai/install.sh | bash
+          args:
+            creates: "{{ '/Users/' if ansible_facts.system == 'Darwin' else '/home/' }}nxa-{{ item }}/.local/bin/claude"
+          loop: "{{ nexus_agent_ais }}"

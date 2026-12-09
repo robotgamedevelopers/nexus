@@ -413,6 +413,19 @@ foreach(fault attached prune-exited)
              PROPERTY TraceMatches PYWALK PYSCRIPT ssh_job_walk.py DATA SshJobTraceData SEED 1 STEPS 150
              FAULTY ${fault})
 endforeach()
+# nexus_agent's child runs (models/AgentRun.tla, drivers/rpc/nexus_rpc/agent_run.py supervise, finish, recover and
+# sweep): a run is done only once its credential is gone from the machine, in files and processes, whatever ended it
+# (exit, cancel, its limit, an error, its supervisor's death, a failed launch), however long the machine is out of
+# reach, and done is final. The spec, two runs; a reversed witness, a
+# cancel that ends the run without its cleanup, rejected by DoneMeansClean. drivers/rpc/test_agent_tool.py Supervisor
+# holds the code to the same ends.
+tlc_test(tlc_agent_run_spec AgentRun AgentRun.cfg pass)
+tlc_test(tlc_agent_run_witness_cancel_skips_clean WAgentRunCancelSkipsClean WAgentRunCancelSkipsClean.cfg
+         invariant PROPERTY DoneMeansClean)
+# The cold review of PR #1218: a cleanup that read the child's own pid file (kill -- -1), and a late save that moved a
+# run out of done.
+tlc_test(tlc_agent_run_witness_forged_pid WAgentRunForgedPid WAgentRunForgedPid.cfg invariant PROPERTY NoForeignKill)
+tlc_test(tlc_agent_run_witness_late_save WAgentRunLateSave WAgentRunLateSave.cfg action PROPERTY DoneIsFinal)
 # A Muse AI's sub-agent slots (models/SpawnSlots.tla; drivers/rpc/nexus_rpc/spawn_slots.py, backends.muse_slots,
 # muse_owed): a refused spawn is answered in the turn with who holds the slots, and once one frees the AI is told, in
 # the running turn or at its next one, so it never polls. The spec per commit; a reversed witness for the driver

@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 if sys.platform == "darwin":
     import fcntl
 
-from . import bus_tool, registry_tool, tool_helper
+from . import bus_tool, fleet_walk, registry_tool, tool_helper
 from .git_grant import log
 
 GITHUB = "nexus_github"
@@ -759,19 +759,45 @@ def no_folder(output):
 SSH_OPTIONS = ["-oBatchMode=yes", "-oConnectTimeout=15", "-oClearAllForwardings=yes", "-oForwardAgent=no"]
 
 
-def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=()):
+def as_machines(machines):
+    """fleet_walk.Machine rows from `machines`: Machine rows as they are, (name, address) pairs (fleet_machines) as
+    machines with no user and an empty note."""
+    return [m if isinstance(m, fleet_walk.Machine) else
+            fleet_walk.Machine(name=m[0], address=m[1], user="", os="", arch="", cores=None, roles="", note="")
+            for m in machines]
+
+
+def ssh_argv(arguments, home, cwd, *, machines=(), local=this_machine, tmp=(), online=None, ssh_config=None):
     """ssh's or scp's argv for an AI's call and what to do once it succeeds (or None), or ValueError. The host must be
     a fleet machine in `machines` and never this machine (`local`). A copy reads from or lands in the AI's home or one
     of its temporary directories (`tmp`), and goes through `cwd`, the call's own folder, so scp never names a path the
-    AI can change."""
+    AI can change.
+
+    The machine is reached the same way whatever name the AI gave (its registry name, <name>.<tailnet>.ts.net or its
+    address): ssh's destination is the registry name, with the registry's address and user given as options
+    (fleet_walk.ssh_options), so every machine the walk lists (nexus_agent hosts) is reached by its name alone, Linux,
+    macOS and WSL alike, whatever the server's ssh config says. A machine whose registry note says it never takes work
+    is refused, and so is one tailscale says is offline (`online`, fleet_walk.online_table), each with the reason and a
+    pointer to the walk. With `ssh_config` (nexus's own, fleet_walk.write_ssh_config) ssh reads that file alone: one
+    named fleet key, IdentitiesOnly, no agent, no forwarding."""
     action, host = arguments.get("action"), arguments.get("host")
     if not isinstance(host, str) or not HOST.fullmatch(host):
-        raise ValueError("Name a fleet machine by its ssh name.")
-    if not is_fleet_machine(host, machines):
-        raise ValueError(f"{host} is not a fleet machine: name one from the registry (nova-config machine list).")
-    if local(host):
-        raise ValueError(f"{host} is this machine: nexus_ssh reaches only the fleet's other machines.")
-    options = SSH_OPTIONS
+        raise ValueError(f"Name a fleet machine by its name ({fleet_walk.WALK_HINT}).")
+    machine = fleet_walk.find(as_machines(machines), host)
+    if machine is None:
+        raise ValueError(f"{host} is not a fleet machine: name one from the registry ({fleet_walk.WALK_HINT}).")
+    if local(host) or (machine.name != host and local(machine.name)):
+        raise ValueError(f"{host} is this machine (the nexus server): nexus_ssh reaches only the fleet's other "
+                         f"machines ({fleet_walk.WALK_HINT}).")
+    refusal = machine.ssh_refusal()
+    if refusal:
+        raise ValueError(f"nexus_ssh refuses {machine.name}: {refusal}. {fleet_walk.WALK_HINT}.")
+    if online is not None:
+        offline = fleet_walk.offline_refusal(machine, online, "nexus_ssh")
+        if offline:
+            raise ValueError(offline)
+    host = machine.name
+    options = [*(["-F", ssh_config] if ssh_config else []), *SSH_OPTIONS, *fleet_walk.ssh_options(machine)]
     if action in ("run", "wait"):
         verb, job, seconds, command = job_call(arguments)
         private = "secret" in arguments
@@ -1050,14 +1076,58 @@ async def run_private(argv, cwd, timeout, registry, ai, arguments, runner):
                 await proc.wait()
 
 
+def fleet_rows(registry):
+    """The fleet's machines as fleet_walk.Machine rows (name, address, user, note...), or ValueError."""
+    if not registry:
+        raise ValueError("No fleet registry is bound to this conversation, so no machine can be named as the fleet's.")
+    return fleet_walk.machines_of(fleet_walk.read_rows(registry))
+
+
+def walk_cache(registry):
+    """Where the walk keeps its short caches (tailscale's state, the harness CLIs a machine has): the server's own
+    directory the vault binding's slot is under (<root>/vault/<ai>/<slot>, as a local fleet job's), or None."""
+    if registry and len(registry) >= 2 and Path(registry[1]).parent.parent.name == "vault":
+        root = Path(registry[1]).parents[2]
+        if (root / "nexus-config").is_dir():  # the server's own directory, not a binding's shape alone
+            return root / "fleet-walk"
+    return None
+
+
+def nexus_ssh_config(registry, machines, host):
+    """nexus_ssh's own ssh config (-F) with the named fleet key (fleet_walk.fleet_key), written beside the walk's
+    caches; None without the server's binding (the unit tests) or when no fleet key can be named (then nexus_ssh is
+    refused below by ssh itself, never given the login's other keys)."""
+    cache = walk_cache(registry)
+    machine = fleet_walk.find(machines, host) if isinstance(host, str) else None
+    if cache is None or machine is None:
+        return None
+    root = cache.parent
+    key = fleet_walk.fleet_key(root, machine.name)
+    if key is None:
+        raise ValueError("No fleet ssh key is named for nexus_ssh: write its path into "
+                         f"{root / 'fleet-ssh' / 'key'}.")
+    return fleet_walk.write_ssh_config(root / "fleet-ssh", "config", str(root.parents[1]), key)
+
+
+def online_view(registry, now=None, run=None):
+    """tailscale's view of the fleet (fleet_walk.online_table), read only with the server's own vault binding (where
+    its cache lives); None without one, and then no machine is refused as offline."""
+    cache = walk_cache(registry)
+    if cache is None:
+        return None
+    return fleet_walk.online_table(fleet_walk.now_seconds() if now is None else now, cache, run=run)
+
+
 async def ssh_checked(arguments, home, cwd, registry, tmp=()):
-    """ssh_argv with the fleet read from the registry and this machine's addresses, off the event loop."""
-    machines = await asyncio.to_thread(fleet_machines, registry)
+    """ssh_argv with the fleet read from the registry, tailscale's view of it, and this machine's addresses, off the
+    event loop."""
+    machines = await asyncio.to_thread(fleet_rows, registry)
+    online = await asyncio.to_thread(online_view, registry)
     host = arguments.get("host")
     # The registered server machine can run an approved fleet process itself.
     # A general shell still uses the active session's normal local wall.
     if ("secret" in arguments or arguments.get("action") == "wait") and isinstance(host, str) and HOST.fullmatch(host):
-        if is_fleet_machine(host, machines) and await asyncio.to_thread(this_machine, host):
+        if fleet_walk.find(machines, host) is not None and await asyncio.to_thread(this_machine, host):
             if not registry or len(registry) < 2:
                 raise ValueError("A local fleet job needs the active vault binding.")
             slot = Path(registry[1])
@@ -1067,7 +1137,9 @@ async def ssh_checked(arguments, home, cwd, registry, tmp=()):
             verb, job, seconds, command = job_call(arguments)
             script = job_command(verb, job, seconds, command, private=verb == "run", local_base=base)
             return ["/bin/sh", "-c", script], None
-    return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp)
+    config = await asyncio.to_thread(nexus_ssh_config, registry, machines, arguments.get("host"))
+    return await asyncio.to_thread(ssh_argv, arguments, home, cwd, machines=machines, local=this_machine, tmp=tmp,
+                                   online=online, ssh_config=config)
 
 
 def _clean_preview(text):

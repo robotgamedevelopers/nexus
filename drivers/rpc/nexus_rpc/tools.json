@@ -126,6 +126,80 @@
       }
     }
   },
+  "nexus_agent": {
+    "description": "A child agent with an explicit harness, model and effort, on the nexus server or a fleet machine by name, beside your harness's own. spawn answers its id and what it resolved (harness, model, effort, account, host); then status, result (final text and output), cancel, list. hosts walks the fleet; host shows one machine. Manual: nexus_tools help tool agent.",
+    "timeoutSeconds": {
+      "*": 240
+    },
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "spawn",
+            "status",
+            "result",
+            "cancel",
+            "list",
+            "hosts",
+            "host"
+          ]
+        },
+        "harness": {
+          "type": "string",
+          "enum": [
+            "claude",
+            "codex",
+            "muse",
+            "grok",
+            "antigravity"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "description": "spawn: as the account's catalog names it"
+        },
+        "effort": {
+          "type": "string",
+          "description": "spawn: a tier of the model, or none"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "spawn: the whole task"
+        },
+        "cwd": {
+          "type": "string",
+          "description": "spawn: working folder (server: absolute; machine: default ~)",
+          "pattern": "^(~|~/[A-Za-z0-9._/+@,:-]*|/[A-Za-z0-9._/+@,:-]*)$"
+        },
+        "host": {
+          "type": "string",
+          "description": "server (default) or a machine's name",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,253}$"
+        },
+        "account": {
+          "type": "string",
+          "description": "spawn: default your default",
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$"
+        },
+        "limitSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "spawn: stop it after this; default none"
+        },
+        "id": {
+          "type": "string",
+          "description": "the id spawn gave",
+          "pattern": "^a-[0-9a-f]{12}$"
+        }
+      }
+    }
+  },
   "nexus_bus_send": {
     "description": "Send to another AI: an AI of this nexus by its name (or nexus/<name>), or an AI outside nexus in your message bus roster; nexus_bus_status who lists them. To reply in the original chat, include its message ID. In a turn another AI's message opens (peer talk), hide mode hides incoming bus messages and tool calls while showing any text you write to the person: answer that AI with this tool, write text when the person should see what you are doing or asking, and you may end a routine peer turn with no text when nothing needs to be reported to the person. To have it arrive later, as a turn at that time (never inside a turn), give at (a UTC time, such as 2026-12-02T16:45Z) or in (a duration, such as 40m, 2h or 1h30m), at most 30 days ahead: to yourself (a wake, a note to your future self) or to one AI of this nexus. With key (a slug, such as ci-watch), it replaces a pending one of yours with that key: set a timer again rather than stacking them. With every (a duration, 5m to 30d) and a key it repeats, first at at or in if given, else one every from now, then on that cadence (times missed while you were busy come as one): every 1d with at 2026-12-05T08:00Z is a timer each day at 08:00 UTC. Address a tab as nexus-<ai>-<id>, all its tabs as nexus-<ai>-*.",
     "inputSchema": {
@@ -413,6 +487,7 @@
         "tool": {
           "type": "string",
           "enum": [
+            "agent",
             "bus",
             "cairn",
             "config",
@@ -424,7 +499,7 @@
             "secrets",
             "sprint"
           ],
-          "description": "A family (a nova-* command); left out with help, the whole catalog"
+          "description": "A family (a nova-* command, or agent: nexus_agent); left out with help, the whole catalog"
         },
         "name": {
           "type": "string",
