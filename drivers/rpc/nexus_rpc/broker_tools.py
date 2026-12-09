@@ -852,8 +852,22 @@ run)
   [ -d "$d" ] || { echo "nexus-job-unknown $2"; exit 0; }
   ;;
 esac
+# A wait finds the job ended though no exit was written when no process names its directory (the wrapper, and a
+# private process, each carry it in their arguments): killed, or ended with its session, before it wrote one. A pid
+# reused by another process is no sign of life; a ps that does not run, or lists nothing, keeps it running.
+gone() {
+  command -v ps >/dev/null 2>&1 || return 1
+  t=$(ps -A -ww -o args= 2>/dev/null) || return 1
+  [ -n "$t" ] || return 1
+  case "$t" in *"$d"*) return 1 ;; esac
+  return 0
+}
 i=0
 while [ ! -e "$d/exit" ]; do
+  if [ "$1" = wait ] && [ -e "$d/command" ] && gone; then
+    [ -e "$d/exit" ] || echo killed > "$d/exit"
+    break
+  fi
   if [ "$i" -ge "$3" ]; then
     echo "nexus-job-running $2 $(wc -c < "$d/out" 2>/dev/null || echo 0)"
     tail -c 131072 "$d/out" 2>/dev/null
@@ -988,6 +1002,11 @@ def job_reply(host, job, seconds, code, output, truncated=False):
                                                     f"{seconds} s ran out (timed out; the command did not). {wait_again} "
                                                     f"Its output so far ends:\n{body}"}],
                 "isError": False}, "running"
+    if len(words) > 2 and words[2] == "killed":
+        # The wrapper died before it wrote the command's exit code (JOB_SCRIPT gone): it ended, with none.
+        return {"content": [{"type": "text", "text": f"Ended on {host} with no exit code: job {job}'s process is gone "
+                                                    f"(killed, or ended with its session) without writing one.\n{body}"}],
+                "isError": True}, "exit killed"
     exit_code = int(words[2]) if len(words) > 2 and words[2].lstrip("-").isdigit() else -1
     return {"content": [{"type": "text", "text": f"Exit {exit_code}\n{body}"}], "isError": exit_code != 0}, \
         f"exit {exit_code}"
@@ -1140,6 +1159,86 @@ async def _record_ssh_ledger(ledger, ssh_jobs, command, host, job_id, raw_comman
         pass
 
 
+# The sweep of the AI's automatic nexus_ssh declarations (docs/coming-back.md "Jobs on other machines": released when
+# the job completes, whether or not the AI waits on it; models/StopGrey.tla FinishedReleased). The driver runs it at
+# each turn's start and after each turn's done, and again every SWEEP_EVERY seconds while any stays held. Bounded: at
+# most SWEEP_MOST jobs a sweep (the ledger holds 32 at most), a wait of no seconds on each, and one try a machine a
+# sweep: a machine that does not answer keeps its jobs held, unasked, until the next sweep. Nothing is guessed: only
+# a job the machine says exited is released.
+SWEEP_EVERY = 600
+SWEEP_MOST = 32
+SWEEP_LISTED = re.compile(
+    r"^-\s+(own-[0-9]+):\s+nexus_ssh job ([0-9a-f]{16}) on ([A-Za-z0-9][A-Za-z0-9._-]*)(?::|\s|$)", re.M)
+
+
+async def sweep_ssh_jobs(ledger, ended):
+    """Releases each automatic nexus_ssh declaration whose job `ended(host, job)` says exited (True; False: running or
+    unknown; None: the machine was not reached). The count still held, or None when the ledger could not be read."""
+    listed = await ledger(bus_tool.OWN, {"action": "list"})
+    if not isinstance(listed, dict) or listed.get("isError"):
+        return None
+    held, unreached = 0, set()
+    for own_id, job, host in SWEEP_LISTED.findall(_result_text(listed))[:SWEEP_MOST]:
+        if host in unreached:
+            held += 1
+            continue
+        try:
+            state = await ended(host, job)
+        except Exception:
+            state = None
+        if state is None:
+            unreached.add(host)
+        if state is not True:
+            held += 1
+            continue
+        answer = await ledger(bus_tool.OWN, {"action": "release", "id": own_id})
+        if not isinstance(answer, dict) or answer.get("isError"):
+            held += 1
+    return held
+
+
+async def job_ended(host, job, *, ai, home, registry=None, tmp=(), runner=run, ssh=ssh_checked):
+    """Whether nexus_ssh job `job` on `host` has exited: True; False while it runs or the machine does not know it;
+    None when the machine was not reached. A wait of no seconds, through the same path as the AI's own."""
+    meta = {}
+    try:
+        await _call(SSH, {"action": "wait", "host": host, "job": job, "timeoutSeconds": 0}, ai=ai, home=home,
+                    registry=registry, tmp=tmp, runner=runner, ssh=ssh, meta_out=meta)
+    except Exception:
+        return None
+    state = meta.get("job_state")
+    return True if state == "exit" else False if state in ("running", "unknown") else None
+
+
+class JobSweeper:
+    """The driver's sweep loop: kick() starts a sweep now, in place of any loop waiting; it sweeps again every
+    SWEEP_EVERY while any declaration stays held, and stops when none does or the ledger could not be read."""
+
+    def __init__(self, sweep, *, sleep=asyncio.sleep, every=SWEEP_EVERY):
+        self.sweep, self.sleep, self.every = sweep, sleep, every
+        self.task = None
+
+    def kick(self):
+        self.close()
+        self.task = asyncio.get_running_loop().create_task(self._run())
+
+    def close(self):
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+
+    async def _run(self):
+        while True:
+            try:
+                held = await self.sweep()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                return
+            if not held:
+                return
+            await self.sleep(self.every)
+
+
 async def _run_preemptable(runner_coro, preempt):
     if preempt is None:
         return await runner_coro, False
@@ -1219,6 +1318,9 @@ async def _call(name, arguments, *, ai, home, registry=None, tmp=(), runner=run,
                 completed = bool(head_line is not None and head_line.startswith(b"nexus-job-exit "))
                 if meta_out is not None and command == "wait":
                     meta_out["job_completed"] = completed
+                    # What the machine said of the job (sweep_ssh_jobs): exit, running, unknown, refused; none: no answer.
+                    if head_line is not None:
+                        meta_out["job_state"] = head_line.split(b" ", 1)[0].decode()[len("nexus-job-"):]
                 result, said = job_reply(target, job_id, seconds, code, output, truncated)
                 if private:
                     result["content"][0]["text"] += f"\nFleet job {job_id} on {target}."
@@ -1305,6 +1407,8 @@ def mcp_call(stdin=None, stdout=None, *, call_tool=None):
             result = asyncio.run(_call(request["name"], request.get("arguments"), **kwargs, meta_out=meta))
             if "job_completed" in meta:
                 result = {**result, "jobCompleted": meta["job_completed"]}
+            if "job_state" in meta:     # exit, running, unknown or refused (the Claude driver's job sweep)
+                result = {**result, "jobState": meta["job_state"]}
         else:
             result = asyncio.run(call_tool(request["name"], request.get("arguments"), **kwargs))
     json.dump(result, stdout)
