@@ -5746,8 +5746,10 @@ void Hub::markFresh(SessionId id) {
 
 void Hub::blankSlate(const std::string& ai) {
     std::vector<SessionId> sessions;
+    // A merge's summary pass is the merge's, not the AI's work: it runs on, and the merge completes (docs/merge.md).
     for (const SessionId id : store_.ids())
-        if (const StoredSession* s = store_.find(id); s != nullptr && s->info.aiName == ai) sessions.push_back(id);
+        if (const StoredSession* s = store_.find(id); s != nullptr && s->info.aiName == ai && !mergePass(id))
+            sessions.push_back(id);
     std::size_t queued = 0;
     for (const SessionId id : sessions) {
         const StoredSession* s = store_.find(id);
