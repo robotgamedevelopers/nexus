@@ -32,6 +32,13 @@ std::string take(char* text) {
     std::unique_ptr<char, decltype(&nexus_star_free_v1)> owned(text, nexus_star_free_v1);
     return text ? std::string(text) : std::string();
 }
+// One of the prompt's three send keys (view.cpp submitPromptKey). A slash command runs the same on each (window.star
+// _slash_command), so the window's own command ops that once needed Enter itself (sign_out on /logout, close_session
+// on its confirming words) take any of them.
+bool sendKey(const char* intent) {
+    const std::string_view key(intent);
+    return key == "Enter" || key == "Command+Enter" || key == "Command+Shift+Enter";
+}
 PrStringView pr(std::string_view s) { return {s.data(), s.size()}; }
 void strings(PrJsonWriter* w, const char* key, const std::vector<std::string>& values) {
     prJsonWriterKey(w, pr(key));
@@ -284,7 +291,7 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
         } else if (client && name == "clear_local" && !text.data && state.signedOut) {
             plan.delivery = Delivery::ClearLocal;
         } else if (name == "sign_out" && client && !text.data && prJsonCount(d, 0) == 1 &&
-                   std::string_view(intent) == "Enter" && state.text == "/logout") {
+                   sendKey(intent) && state.text == "/logout") {
             plan.delivery = Delivery::SignOut;
         } else if (!client && name == "update_harness" && !text.data) {
             const auto first = state.text.find_first_not_of(" \t\r\n");
@@ -338,7 +345,7 @@ bool messagePlan(Host& host, const std::string& path, bool client, const char* i
             plan.delivery = Delivery::Close;        // /close: Command-W's close, never asking (view.cpp closeShownSession)
         } else if (client && !text.data && name == "quit") {
             plan.delivery = Delivery::Quit;
-        } else if (client && !text.data && name == "close_session" && std::string_view(intent) == "Enter") {
+        } else if (client && !text.data && name == "close_session" && sendKey(intent)) {
             plan.delivery = Delivery::CloseSession;
         } else if (client && !text.data && (name == "hold" || name == "release")) {
             plan.delivery = name == "hold" ? Delivery::Hold : Delivery::Release;
