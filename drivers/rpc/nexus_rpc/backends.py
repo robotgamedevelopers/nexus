@@ -173,6 +173,16 @@ _ANTIGRAVITY_NOTICE_TAIL = re.compile(
 )
 
 
+# Antigravity's notice that Google wants the account verified before it serves it, said as the turn's reply text:
+# "⚠ Verification Required" (agy 1.5.x, Emma's turns on 2026-12-09, every turn, after its Cloud Code calls answered
+# 403 PERMISSION_DENIED, reason VALIDATION_REQUIRED, whose details carry the verification link: fixtures/
+# antigravity-validation-required.json). Only with agy's warning sign before it, the whole reply at most
+# VERIFY_NOTICE_LIMIT characters: the model's own words are never read as one.
+VERIFY_NOTICE_HEADS = ("verification required", "verify your account to continue")
+VERIFY_NOTICE_LIMIT = 4096
+VERIFY_CODE = "account-verification"
+
+
 def _unmarked(said):
     """The words without the warning sign and spaces a harness puts before a notice ("⚠ Individual quota ...")."""
     return said.strip().lstrip("\u26a0\ufe0f").strip()
@@ -189,6 +199,11 @@ def _may_be_antigravity_notice(said):
     if len(said) - len(unmarked) > 16:
         return False
     low = unmarked.lower()
+    for head in VERIFY_NOTICE_HEADS:
+        if head.startswith(low):
+            return True
+        if low.startswith(head):
+            return len(said) <= VERIFY_NOTICE_LIMIT
     for head in _ANTIGRAVITY_NOTICES:
         if head.startswith(low):
             return True
@@ -210,6 +225,100 @@ def quota_notice(harness, said, at):
     if not re.fullmatch(notice, words, re.I):
         return None
     return usage_limit(reset_in(words, at))
+
+
+def verification_notice(harness, said):
+    """Whether `said`, a whole reply as Antigravity gave it, is its notice that the account must be verified
+    (VERIFY_NOTICE_HEADS): its warning sign, then one of those heads, and no more than VERIFY_NOTICE_LIMIT."""
+    if harness != "antigravity" or not isinstance(said, str) or len(said) > VERIFY_NOTICE_LIMIT:
+        return False
+    stripped = said.strip()
+    if not stripped.startswith("\u26a0"):
+        return False
+    low = _unmarked(stripped).lower()
+    return any(low.startswith(head) for head in VERIFY_NOTICE_HEADS)
+
+
+_LINK_IN_TEXT = re.compile(r"https://[^\s<>\[\]()\"'`]+")
+
+
+def _verification_from(*texts):
+    """Validation details found in a harness's own words or error data (antigravity_account.validation_details), or a
+    google.com link in them, else None."""
+    from .antigravity_account import _google_link, validation_details
+    for said in texts:
+        if isinstance(said, (dict, str, bytes)):
+            found = validation_details(said)
+            if found is not None:
+                return found
+    for said in texts:
+        if isinstance(said, dict):
+            said = json.dumps(said)
+        if isinstance(said, str):
+            for candidate in _LINK_IN_TEXT.findall(said):
+                link = _google_link(candidate)
+                if link and "support.google.com" not in link:
+                    return {"url": link, "link_text": "Verify your account", "message": "Verify your account to continue.",
+                            "learn_more_url": None, "learn_more_text": "Learn more"}
+    return None
+
+
+def account_verification(details=None):
+    """The turn's failure when the provider wants the account verified: an account's state, like a sign-in or a usage
+    limit, never the harness failing. Its cause and fix name no link: they reach the server's log and `who`. The link
+    goes to the window alone, as the turn's text (tell_verification)."""
+    failure = Failure("Google requires this Antigravity account to be verified before it answers.", "account-verification",
+                      fix="Open the Verify your account link shown in this tab, finish the verification in the browser, "
+                          "then send your message again.")
+    failure.verification = details
+    return failure
+
+
+def _error_wants_verification(exc):
+    """The validation details when an ACP prompt's failure is Google's VALIDATION_REQUIRED, {} when it says so with no
+    details, else None."""
+    err = getattr(exc, "rpc_error", None)
+    texts = [str(exc)]
+    if isinstance(err, dict):
+        texts += [err.get("message"), err.get("data")]
+    words = " ".join(json.dumps(t) if isinstance(t, (dict, list)) else str(t or "") for t in texts).lower()
+    if "validation_required" not in words and "verify your account to continue" not in words:
+        return None
+    return _verification_from(*(t for t in texts[1:] if t is not None)) or {}
+
+
+def verification_text(details, account=None):
+    """What the person reads in the tab: why the AI does not answer, the verification link when Google gave one (a
+    google.com https link, as validation_details keeps it), and what to do. Shown in the window only: the link carries
+    a one-time sign-in token, so it is never logged nor said on the bus."""
+    details = details or {}
+    who = f"the account {account}" if account else "this account"
+    said = details.get("message") or "Verify your account to continue."
+    lines = [f"\u26a0 **Google requires {who} to be verified** before Antigravity will answer (Google says: \"{said}\")."]
+    if details.get("url"):
+        lines.append(f"[{details.get('link_text') or 'Verify your account'}]({details['url']})")
+        lines.append("Open the link, finish the verification in your browser, then send your message again.")
+    else:
+        lines.append("Google gave no link nexus could read: open Antigravity, or https://accounts.google.com, signed in "
+                     "as this account, finish the verification there, then send your message again.")
+    if details.get("learn_more_url"):
+        lines.append(f"[{details.get('learn_more_text') or 'Learn more'}]({details['learn_more_url']})")
+    return "\n\n".join(lines)
+
+
+async def tell_verification(turn, failure):
+    """Show the person the verification the provider wants (verification_text) as the turn's text, in the window: the
+    link from the failure's own words, else from the account's Cloud Code answer this turn read (antigravity_quota),
+    else from one more such read now."""
+    details = getattr(failure, "verification", None) or getattr(turn, "verification", None)
+    if not (details and details.get("url")):
+        try:
+            await antigravity_quota(turn)
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        details = getattr(turn, "verification", None) or details
+    turn.end()
+    turn.block(verification_text(details, getattr(turn, "account", None)))
 
 
 # Keep unknown or newly introduced plans out of the prompt path until their billing is known.
@@ -458,7 +567,7 @@ async def antigravity_quota(turn):
     if not home:
         return
     from .antigravity_account import (
-        QuotaUnauthorized, fetch_cloud_code_quota, read_oauth_token, use_g1_credits_enabled,
+        QuotaUnauthorized, ValidationRequired, fetch_cloud_code_quota, read_oauth_token, use_g1_credits_enabled,
     )
     token, expired = read_oauth_token(home)
     if not token or expired:
@@ -466,6 +575,10 @@ async def antigravity_quota(turn):
     use_g1 = use_g1_credits_enabled(home)
     try:
         info = await asyncio.to_thread(fetch_cloud_code_quota, token, timeout=3.0, use_g1_credits=use_g1)
+    except ValidationRequired as exc:
+        # Google wants the account verified: its link is kept for the window (tell_verification), never logged.
+        turn.verification = exc.details
+        return
     except (OSError, ValueError, KeyError, TypeError, QuotaUnauthorized, TimeoutError):
         return
     buckets = info.get("buckets", ())
@@ -2215,6 +2328,8 @@ def acp_update(turn):
         text, held = "".join(held or []), None
         if text.startswith(EXECUTOR_ERROR):
             raise executor_failure(text)
+        if verification_notice(turn.harness, text):
+            raise account_verification(_verification_from(text))
         if text:
             turn.delta(text)
 
@@ -2295,6 +2410,22 @@ def acp_update(turn):
 
 
 async def acp_prompt(rpc, turn):
+    """One nexus turn on an ACP host (_acp_prompt). A turn the provider refused until the account is verified shows the
+    person the verification link in the tab (tell_verification) and ends as that account's state (account_verification)."""
+    try:
+        await _acp_prompt(rpc, turn)
+    except Failure as exc:
+        if turn.harness == "antigravity" and exc.code != VERIFY_CODE:
+            details = _error_wants_verification(exc)
+            if details is not None:
+                exc = account_verification(details or None)
+        if exc.code == VERIFY_CODE:
+            await tell_verification(turn, exc)
+            raise exc from None
+        raise
+
+
+async def _acp_prompt(rpc, turn):
     """One nexus turn on an ACP host that is up: first the turn Grok began itself to give the AI its sub-agents'
     results, if one waits (grok_idle), read to its turn_completed, then, unless this turn opened for that wake, the
     prompt."""

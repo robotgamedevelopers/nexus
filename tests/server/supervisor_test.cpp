@@ -2936,6 +2936,22 @@ void testThrottleNotRecovered() {
     CHECK(h.owed());
 }
 
+// An account its provider wants verified (Antigravity's VALIDATION_REQUIRED, 2026-12-09): every turn fails the same way
+// until the person verifies it, so nothing is retried; the cursor is red and the person's next prompt goes as ever.
+void testAccountVerificationNotRecovered() {
+    Supervisor s = recovering();
+    const std::uint64_t open = s.state().openTurn;
+    Output o = s.message(Error{"Google requires this Antigravity account to be verified before it answers.",
+        "Open the Verify your account link shown in this tab.", open, ErrorCode::AccountVerification}, kStart + 2);
+    CHECK(o.signedIn == std::nullopt && !o.usageLimit && !s.held());
+    s.message(Done{open, Outcome::Error, std::nullopt, std::nullopt}, kStart + 2);
+    CHECK(s.phase() == Phase::Idle && s.turnErrored() && !s.owed() && !s.recoveryDue());
+    o = s.tick(kStart + 100'000);
+    CHECK(o.effects.empty() && o.commands.empty() && !s.owed());
+    o = s.prompt("verified, go on", kStart + 100'001);
+    CHECK(sends(o, open + 1, "verified, go on"));
+}
+
 void testRecoverAcrossRestart() {
     const std::string resume = kInterruptedPrompt;
 
@@ -4816,6 +4832,7 @@ const Group kGroups[] = {
     {"server_stops", testServerStops},
     {"recover_restart", testRecoverAcrossRestart},
     {"throttle_not_recovered", testThrottleNotRecovered},
+    {"account_verification_not_recovered", testAccountVerificationNotRecovered},
     {"throttle_held", testThrottleHeld},
     {"continuation", testContinuation},
     {"out_of_credits", testOutOfCredits},

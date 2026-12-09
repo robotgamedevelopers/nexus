@@ -1245,8 +1245,10 @@ void Supervisor::receive(const DriverMessage& message, Millis now) {
             // retries nothing on top of that; the log has the one line, the cursor is red, and the person's next
             // prompt is the next turn (the owner, 2026-11-30: "without attempting to circumvent any limits or try to
             // put any additional load onto anthropic's services").
+            // Nor is an account its provider wants verified (ErrorCode::AccountVerification): every turn fails the same
+            // way until the person verifies it in the browser, so nothing is retried; the tab shows the link.
             turnErrorRecovers_ = code != ErrorCode::UsageLimit && code != ErrorCode::ModelLimit &&
-                code != ErrorCode::RateLimit;
+                code != ErrorCode::RateLimit && code != ErrorCode::AccountVerification;
             problem(std::string(errorCodeName(code)), lastCause_);
         }
         // an error of a turn not open (the one a driver writes as it refuses a line) is dropped: it exits next

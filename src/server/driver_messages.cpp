@@ -28,6 +28,10 @@ const std::vector<Rule>& rules() {
     {"provider_unreachable", {"unreachable"}, {}},
     {"provider_unreachable", {}, {"can't reach "}},
     {"sign_in_needed", {"no-credential"}, {}},
+    // The provider wants the account verified in a browser (Antigravity's VALIDATION_REQUIRED, 2026-12-09): the tab
+    // shows the link as the turn's text; the log and the red cursor say why.
+    {"account_verification", {"account-verification"}, {}},
+    {"account_verification", {}, {"account verification required", "to be verified before it answers"}},
     {"usage_limit", {"usage-limit", "model-limit"}, {}},
     {"usage_limit", {}, {"exhausted its included usage"}},
     {"rate_limited", {"rate-limit"}, {}},

@@ -78,6 +78,18 @@ def run_fixture():
         return os.environ.get("NEXUS_TEST_UNREACHABLE") or None
     reach.probe = probe
 
+    # Antigravity's Cloud Code, as the test says it answers: NEXUS_TEST_CLOUD_CODE_403 names a recorded 403 body
+    # (fixtures/antigravity-validation-required.json's cloud_code_403), which every quota read answers. Unset, the
+    # account has no token, so nothing is asked.
+    answered = os.environ.get("NEXUS_TEST_CLOUD_CODE_403")
+    if answered and sys.argv[1] == "antigravity":
+        body = json.loads(Path(answered).read_text())["cloud_code_403"]
+
+        def refused_quota(*args, **kwargs):
+            raise provider.ValidationRequired(provider.validation_details(body))
+        provider.read_oauth_token = lambda home, now=None: ("synthetic-access-token", False)
+        provider.fetch_cloud_code_quota = refused_quota
+
     sandbox = getattr(provider, "NEEDS_SANDBOX", False) and "NEXUS_TEST_REAL_SANDBOX" in os.environ
     # The time now a reset said as a wait is read against (backends.now): a test's own, never the wall clock.
     from nexus_rpc import backends as clock

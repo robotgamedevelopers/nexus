@@ -179,6 +179,10 @@ void the_ids_are_the_right_ones() {
     CHECK(driverMessageShown("provider_access_denied") == MessageShown::Broken);
     CHECK(driverMessageShown("provider_unreachable") == MessageShown::Broken);
     CHECK(driverMessageId("usage-limit", "anything") == "usage_limit");
+    CHECK(driverMessageId("account-verification", "anything") == "account_verification");
+    CHECK(driverMessageId("harness", "Google requires this Antigravity account to be verified before it answers.") ==
+          "account_verification");
+    CHECK(driverMessageShown("account_verification") == MessageShown::Broken);
     CHECK(driverMessageId("harness", "Claude ended the turn with an error (error_during_execution): Prompt is too long")
           == "conversation_too_long");
     CHECK(driverMessageId("session-not-found", "The harness could not find the saved conversation.") ==
