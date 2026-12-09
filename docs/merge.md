@@ -29,10 +29,16 @@ sessions.
    Until the merged session's opening has gone out, a prompt the person sends it waits (shown where it was sent) and
    goes after the opening, in order (the mark that it went rides in the same step as its sending, and a restart sends
    what had not gone, each once); another AI's message or a wake for the AI waits too. If the new session is archived
-   before its opening, the failure says each held prompt word for word. Closing or archiving the new session before
-   the merge finished ends the merge as failed first, so the close always goes through and nothing is trapped in it.
-   `/clear` and `/compact` wait in it until its opening has gone (its held prompts are kept by their place in its
-   transcript). The summary pass's session takes no prompt.
+   before its opening, the failure says each held prompt word for word. Archiving the new session (Command-W) before
+   the merge finished archives it like any tab, and the merge goes on and completes inside it (Glenn, 2026-12-08):
+   the summary pass runs, the sources stay archived, and its opening, its held prompts and the messages moved to it
+   wait with it and go when it is loaded back (Command-L). While it is archived, a session holding messages waits to
+   be archived until it is back, since the messages move to it. `/compact` waits in it until its opening has gone.
+   `/clear` in it (Glenn, 2026-12-08: "/clear doesn't cancel the merge. it clears the current session, and all the
+   sessions that are merging are archived.") ends the merge as `/close all`: no summary (a pass running is dropped),
+   nothing restored, a busy session archived once its turn ends; the session is cleared and goes on as an ordinary
+   one, its held prompts dropped with one line saying how many, the messages moved to it kept. The summary pass's
+   session takes no prompt.
 3. Nexus does the compaction itself, the same on every harness: it takes every session's transcript, orders all their
    entries by the time each was stored, and interleaves them into **one** transcript, each line attributed by session
    as `<name>.<session id>`, for example `[rowan.112 20:41Z] person: ...`. It then runs **one** summary pass over that
@@ -62,8 +68,8 @@ sessions.
    opening does; no transcript entry shows it.
 6. The session is named "merged" to begin with. The AI may name it otherwise with `nexus_bus_status` action `name`
    (text: the words); nexus keeps a merged session's names lowercase, its harness's own included.
-7. If the merge fails (the pass could not run, answered nothing, ran out of credits; the opening could not go out; a
-   step was refused; the new session was closed), the new session says so and every session the merge archived, or the
+7. Only a real error fails a merge (the pass could not run, answered nothing, ran out of credits; the opening could
+   not go out; a step was refused): then the new session says so and every session the merge archived, or the
    person archived meanwhile, is loaded back (one closed for good meanwhile is named as such). A session the person
    loads back while the merge runs leaves it for good, a restart included, and the opening names it. When the limit on open sessions would refuse one, the new session is
    archived first and the failure is said in a session that came back.
