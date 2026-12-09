@@ -18,7 +18,8 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, TLC, MergeTraceData
 
-VARIABLES fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, begins, restarts, merges, i
+VARIABLES fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed, begins,
+          restarts, merges, i
 
 Q == INSTANCE Merge WITH N <- TraceN, MaxBegins <- TraceBegins, MaxRestarts <- TraceRestarts,
                          MaxMerges <- TraceMerges, Fault <- "none"
@@ -32,6 +33,7 @@ Step(r) ==
       [] r.op = "gone"     -> Q!Gone(r.s)
       [] r.op = "loadback" -> Q!LoadBack(r.s)
       [] r.op = "mail"     -> Q!MailHeld
+      [] r.op = "crashmove" -> Q!CrashMove
       [] r.op = "hold"     -> Q!Hold
       [] r.op = "tick"     -> Q!Tick
       [] r.op = "opened"   -> Q!Opened
@@ -46,7 +48,8 @@ Is(r) == /\ fresh = r.fresh /\ phase = r.phase /\ busy = r.busy /\ archived = r.
 
 TraceMatches == i > 1 => Is(Trace[i - 1])
 
-traceVars == <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, begins, restarts, merges, i>>
+traceVars == <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed,
+               begins, restarts, merges, i>>
 
 TraceInit == Q!Init /\ fresh = TraceFresh /\ busy = TraceBusy /\ i = 1
 
@@ -71,4 +74,5 @@ NoTurnBeforeOpening == Q!NoTurnBeforeOpening
 FailedRestored == Q!FailedRestored
 LoadedBackStays == Q!LoadedBackStays
 MailKept == Q!MailKept
+NoDoubleMail == Q!NoDoubleMail
 =============================================================================

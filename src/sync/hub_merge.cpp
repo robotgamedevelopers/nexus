@@ -305,7 +305,8 @@ bool Hub::mergePass(SessionId id) const {
 }
 
 std::string Hub::mergePhase(const std::string& ai) const {
-    if (const auto it = merges_.find(ai); it != merges_.end()) return merge::phaseName(it->second.run.phase());
+    // In memory, unless this hub stopped mid-step (the walk's crash): then the store's word, as a restart would read it.
+    if (const auto it = merges_.find(ai); it != merges_.end() && !crashed_) return merge::phaseName(it->second.run.phase());
     SessionId newest = 0;
     std::uint64_t phase = 0;
     for (const auto& [key, count] : store_.appliedFrom(kMergePrefix + ai + ":")) {
@@ -405,7 +406,10 @@ std::vector<std::string> Hub::mergeUnsent(SessionId made) {
 void Hub::mergeNoteClosed(SessionId id) {
     for (auto& [ai, m] : merges_) {
         const auto& sources = m.run.sources();
-        if (m.run.phase() != merge::Phase::Waiting || std::find(sources.begin(), sources.end(), id) == sources.end())
+        // Waiting, or Compacting already: Run::tick moves on before the hub carries out the archives it decided.
+        if ((m.run.phase() != merge::Phase::Waiting && m.run.phase() != merge::Phase::Compacting &&
+             m.run.phase() != merge::Phase::Done) ||
+                std::find(sources.begin(), sources.end(), id) == sources.end())
             continue;
         std::string failed;
         if (!store_.applied(archKey(m.made, id))) (void)storeCommit(0, {}, archKey(m.made, id), 1, &failed);

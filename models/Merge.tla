@@ -22,7 +22,10 @@
 (* context. Merges follow one another (Again). A session the merge         *)
 (* archived that the person loads back (Command-L) leaves the merge, even *)
 (* across a restart. Messages held for a session it archives move to the *)
-(* new session, and are neither waited on nor lost.                       *)
+(* new session, and are neither waited on nor lost; a failure gives them  *)
+(* back. A move is two steps (the copy, then the mark that it moved): a   *)
+(* crash between them (CrashMove) is settled by the restart, never a      *)
+(* message held twice. A merge whose every session was loaded back fails.*)
 (*                                                                         *)
 (* Fault names a planted bug for a reversed witness (none for the spec):  *)
 (*   killbusy   a tick archives a session whose turn still runs            *)
@@ -39,6 +42,8 @@
 (*              (LoadedBackStays)                                          *)
 (*   dropmail   a session archived with messages held for it loses them    *)
 (*              (MailKept)                                                 *)
+(*   nodedupe   a restart after a crash between a move's two steps leaves  *)
+(*              the message held in both sessions (NoDoubleMail)          *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -62,13 +67,17 @@ VARIABLES fresh,     \* /close all (TRUE) or /merge (FALSE)
           heldIn,    \* the sessions holding messages for the AI (only the first, where messages go)
           heldMade,  \* the new session holds messages moved to it
           mails,     \* messages held in this merge
+          movedFrom, \* the sessions whose messages moved to the new session
+          crashed,   \* the server stopped between a move's two steps (only a restart follows)
           begins, restarts, merges
 
-vars == <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, begins, restarts, merges>>
-mailVars == <<back, heldIn, heldMade, mails>>
+vars == <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, heldMade, mails, movedFrom, crashed, begins,
+          restarts, merges>>
+mailVars == <<back, heldIn, heldMade, mails, movedFrom, crashed>>
 
 Init == /\ fresh \in BOOLEAN /\ phase = "none" /\ busy \in SUBSET Sources /\ archived = {} /\ passes = 0
         /\ opened = FALSE /\ early = FALSE /\ back = {} /\ heldIn = {} /\ heldMade = FALSE /\ mails = 0
+        /\ movedFrom = {} /\ crashed = FALSE
         /\ begins = 0 /\ restarts = 0 /\ merges = 1
 
 \* The hub's pass (Run::tick): each session not busy is archived; once all are, the one summary pass starts, or a
@@ -80,10 +89,17 @@ TickBody ==
         done == next \cup back = Sources
     IN /\ archived' = next
        /\ back' = back
-       /\ heldIn' = heldIn \ next
-       /\ heldMade' = (heldMade \/ (Fault # "dropmail" /\ heldIn \cap next # {}))
-       /\ UNCHANGED mails
-       /\ IF done /\ fresh
+       \* the messages held for the sessions archived now move to the new session; a merge that fails here (every
+       \* session loaded back) gives back what moved before, as Fail does
+       /\ IF done /\ ~fresh /\ next = {}
+          THEN /\ heldIn' = heldIn \cup movedFrom /\ heldMade' = FALSE /\ movedFrom' = {}
+          ELSE /\ heldIn' = heldIn \ next
+               /\ heldMade' = (heldMade \/ (Fault # "dropmail" /\ heldIn \cap next # {}))
+               /\ movedFrom' = IF Fault = "dropmail" THEN movedFrom ELSE movedFrom \cup (heldIn \cap next)
+       /\ UNCHANGED <<mails, crashed>>
+       /\ IF done /\ ~fresh /\ next = {}
+          THEN phase' = "failed" /\ UNCHANGED passes    \* every session loaded back: nothing to merge
+          ELSE IF done /\ fresh
           THEN /\ phase' = "done"
                /\ passes' = IF Fault = "closepass" THEN passes + 1 ELSE passes
           ELSE IF done \/ (Fault = "early" /\ next # {})
@@ -116,12 +132,14 @@ Gone(s) == /\ phase = "waiting" /\ s \notin archived /\ s \notin back /\ s \noti
 \* The person loads back a session the merge archived (Command-L) while it runs: out of the merge for good.
 LoadBack(s) == /\ phase \in {"waiting", "compacting"} /\ s \in archived
                /\ archived' = archived \ {s} /\ back' = back \cup {s}
-               /\ UNCHANGED <<fresh, phase, busy, passes, opened, early, heldIn, heldMade, mails, begins, restarts, merges>>
+               /\ UNCHANGED <<fresh, phase, busy, passes, opened, early, heldIn, heldMade, mails, movedFrom, crashed, begins,
+                              restarts, merges>>
 
 \* Another AI's message to the AI waits in its first session (the AI is off duty, say), before that session is archived.
-MailHeld == /\ phase \in {"none", "waiting"} /\ 1 \notin archived /\ 1 \notin back /\ mails < 2
+MailHeld == /\ phase \in {"none", "waiting"} /\ 1 \notin archived /\ 1 \notin back /\ 1 \notin movedFrom /\ mails < 2
             /\ heldIn' = heldIn \cup {1} /\ mails' = mails + 1
-            /\ UNCHANGED <<fresh, phase, busy, archived, passes, opened, early, back, heldMade, begins, restarts, merges>>
+            /\ UNCHANGED <<fresh, phase, busy, archived, passes, opened, early, back, heldMade, movedFrom, crashed, begins,
+                           restarts, merges>>
 
 \* The person sends to the new session before its opening: it waits, and no turn starts there.
 Hold == /\ phase \in {"waiting", "compacting"} /\ ~fresh
@@ -138,22 +156,36 @@ Opened == /\ phase = "compacting"
 Fail == /\ phase \in {"waiting", "compacting"}
         /\ phase' = "failed"
         /\ archived' = IF Fault = "norestore" THEN archived ELSE {}
-        /\ UNCHANGED <<fresh, busy, passes, opened, early, begins, restarts, merges>> /\ UNCHANGED mailVars
+        /\ heldIn' = heldIn \cup movedFrom /\ heldMade' = FALSE /\ movedFrom' = {}
+        /\ UNCHANGED <<fresh, busy, passes, opened, early, begins, restarts, merges, back, mails, crashed>>
+
+\* The server stops between the two steps of moving the first session's held message: the copy is in the new session,
+\* the mark that it moved is not, and the source is not archived yet.
+CrashMove == /\ phase = "waiting" /\ 1 \in heldIn /\ 1 \notin busy /\ 1 \notin archived /\ 1 \notin back
+             /\ restarts < MaxRestarts
+             /\ heldMade' = TRUE /\ crashed' = TRUE
+             /\ UNCHANGED <<fresh, phase, busy, archived, passes, opened, early, back, heldIn, mails, movedFrom, begins,
+                            restarts, merges>>
 
 \* The server stops and starts again mid-merge: taken up from the store, a running pass started again.
 Restart == /\ phase \in {"waiting", "compacting"} /\ restarts < MaxRestarts
            /\ phase' = "waiting" /\ passes' = 0 /\ restarts' = restarts + 1
-           /\ UNCHANGED <<fresh, busy, archived, opened, early, begins, merges>> /\ UNCHANGED mailVars
+           \* a move a crash left half done is settled: the message is the new session's alone
+           /\ heldIn' = IF crashed /\ Fault # "nodedupe" THEN heldIn \ {1} ELSE heldIn
+           /\ movedFrom' = IF crashed THEN movedFrom \cup {1} ELSE movedFrom
+           /\ crashed' = FALSE
+           /\ UNCHANGED <<fresh, busy, archived, opened, early, begins, merges, back, heldMade, mails>>
 
 \* Another merge, of the AI's sessions as they are then.
 Again == /\ phase \in {"done", "failed"} /\ merges < MaxMerges
          /\ phase' = "none" /\ archived' = {} /\ busy' \in SUBSET Sources /\ fresh' \in BOOLEAN
          /\ passes' = 0 /\ opened' = FALSE /\ early' = FALSE /\ merges' = merges + 1
-         /\ back' = {} /\ heldIn' = {} /\ heldMade' = FALSE /\ mails' = 0
+         /\ back' = {} /\ heldIn' = {} /\ heldMade' = FALSE /\ mails' = 0 /\ movedFrom' = {} /\ crashed' = FALSE
          /\ UNCHANGED <<begins, restarts>>
 
-Next == Start \/ Tick \/ Hold \/ Opened \/ Fail \/ Restart \/ Again \/ MailHeld
-        \/ \E s \in Sources : End(s) \/ Begin(s) \/ Gone(s) \/ LoadBack(s)
+Next == \/ crashed /\ Restart
+        \/ ~crashed /\ (\/ Start \/ Tick \/ Hold \/ Opened \/ Fail \/ Restart \/ Again \/ MailHeld \/ CrashMove
+                        \/ \E s \in Sources : End(s) \/ Begin(s) \/ Gone(s) \/ LoadBack(s))
 
 Spec == Init /\ [][Next]_vars
 
@@ -175,6 +207,10 @@ LoadedBackStays == back \cap archived = {}
 MailKept == /\ heldIn \cap archived = {}
             /\ (mails > 0 /\ heldIn = {}) => heldMade
 
+\* A message is never held in a source and in the new session at once (a session it moved from holds none of what
+\* moved), but in the moment a crash leaves, until the restart settles it: never given twice.
+NoDoubleMail == ~crashed => heldIn \cap movedFrom = {}
+
 \* ONE summary pass, never one per session (Glenn: "not n separate summaries, then merged"): at most one per server life.
 OnePass == passes <= 1
 
@@ -191,5 +227,5 @@ NoTurnBeforeOpening == ~early
 FailedRestored == phase = "failed" => archived = {}
 
 Safety == TypeOK /\ NothingKilled /\ CompactAfterAll /\ OnePass /\ NoPassForCloseAll /\ OpenedOnlyDone
-          /\ NoTurnBeforeOpening /\ FailedRestored /\ LoadedBackStays /\ MailKept
+          /\ NoTurnBeforeOpening /\ FailedRestored /\ LoadedBackStays /\ MailKept /\ NoDoubleMail
 =============================================================================

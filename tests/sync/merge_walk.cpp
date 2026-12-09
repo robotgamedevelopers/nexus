@@ -16,6 +16,8 @@
 //   gone     the person archives a session while the merge waits
 //   loadback the person loads back a session archived while the merge runs (Command-L)
 //   mail     another AI's message to the AI is held (the AI off duty), in its first session
+//   crashmove the server stops between the two steps of moving that message to the new session (the copy made, the
+//            mark that it moved not), then starts again (recorded as crashmove, then restart)
 //   hold     the person sends a prompt to the new session before its opening
 //   tick     the server's pass: Hub::serveMerges
 //   opened   the summary pass answers, and the server's pass opens the merged session
@@ -223,13 +225,18 @@ private:
             ops.push_back({"tick"});
         }
         if ((p == "waiting" || p == "compacting") && !fresh_) ops.push_back({"hold"});
-        if ((p == "none" || p == "waiting") && !archived(1) && !back_.contains(1) && mails_ < 2) ops.push_back({"mail"});
+        if ((p == "none" || p == "waiting") && !archived(1) && !back_.contains(1) && mails_ < 2 && !movedAway(ids_[0]))
+            ops.push_back({"mail"});
+        // The model moves a session's held messages as one: the walk's crash comes with exactly one held.
+        if (p == "waiting" && heldCount(ids_[0]) == 1 && !busy_.contains(1) && !archived(1) && !back_.contains(1) &&
+                restarts_ < kRestarts)
+            for (int k = 0; k < 6; ++k) ops.push_back({"crashmove"});      // rare otherwise: between an end and a tick
         if (p == "compacting") {
             ops.push_back({"opened"});
             ops.push_back({"opened"});
             ops.push_back({"fail"});
         }
-        if (p == "waiting" && rng_.below(4) == 0 && !holds(made_)) ops.push_back({"fail"});
+        if (p == "waiting" && rng_.below(4) == 0) ops.push_back({"fail"});
         if ((p == "waiting" || p == "compacting") && restarts_ < kRestarts) ops.push_back({"restart"});
         if ((p == "done" || p == "failed") && merges_ < kMerges) ops.push_back({"again"});
         return ops;
@@ -274,6 +281,17 @@ private:
             on.state = "on";
             (void)hub_->ledgerAsk(ids_[0], on, why);
             ++mails_;
+        } else if (op.name == "crashmove") {
+            hub_->testCrashAfterMailCopy();
+            (void)hub_->serveMerges();
+            record(op);
+            olds_.push_back(std::move(hub_));
+            hub_ = newHub();
+            hub_->serverStarted();
+            passesBefore_ = countPasses();
+            ++restarts_;
+            record(Op{"restart"});
+            return;
         } else if (op.name == "hold") {
             (void)apply(ActionKind::Send, made_, "early");
         } else if (op.name == "tick") {
@@ -307,13 +325,31 @@ private:
         return buf;
     }
 
+    // Whether a message held for session `id` moved away to a merge's new session (and was not given back).
+    bool movedAway(SessionId id) const {
+        for (const auto& [key, n] : store_.appliedFrom("nexus:merge-moved:" + std::to_string(id) + ":"))
+            if (n % 2 == 1) return true;
+        return false;
+    }
+
+    std::size_t heldCount(SessionId id) const {
+        std::size_t n = 0;
+        const std::string prefix = "nexus:held:" + std::to_string(id) + ":";
+        for (const auto& [key, count] : store_.appliedFrom(prefix)) {
+            const std::string mail = key.substr(prefix.size());
+            n += count && !store_.applied("nexus:mail:" + std::to_string(id) + ":" + mail) &&
+                 store_.applied(merge::movedKey(id, mail)) % 2 == 0 && !store_.applied(merge::mailBackKey(id, mail));
+        }
+        return n;
+    }
+
     // Whether session `id` holds another AI's message not yet given to it (nor moved by a merge).
     bool holds(SessionId id) const {
         const std::string prefix = "nexus:held:" + std::to_string(id) + ":";
         for (const auto& [key, n] : store_.appliedFrom(prefix)) {
             const std::string mail = key.substr(prefix.size());
             if (n && !store_.applied("nexus:mail:" + std::to_string(id) + ":" + mail) &&
-                    !store_.applied(merge::movedKey(id, mail)))
+                    store_.applied(merge::movedKey(id, mail)) % 2 == 0 && !store_.applied(merge::mailBackKey(id, mail)))
                 return true;
         }
         return false;
