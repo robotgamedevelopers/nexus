@@ -43,6 +43,8 @@ NAMES = {NAME}
 RUN_ID = re.compile(r"a-[0-9a-f]{12}")
 PROMPT_LIMIT = 1024 * 1024
 RESULT_LIMIT = 64 * 1024
+TRANSCRIPT_ANSWER = 512 * 1024
+STDERR_ANSWER = 16 * 1024
 LIST_LIMIT = 50
 SERVER_WORDS = fleet_walk.SERVER_WORDS
 PROMPT_FILE = "@PROMPT_FILE@"
@@ -116,12 +118,14 @@ class Env:
     online: object = None            # () -> tailscale table or None
     this_machine: object = None      # name -> bool
     which: object = None             # program -> path or None (on the server)
-    launch: object = None            # run dir -> None (starts the supervisor)
+    launch: object = None            # run dir -> None (starts the supervisor; raises if it cannot)
     now: object = None               # () -> seconds
     wall: object = None              # () -> nexus-sandbox path or None
     probe: object = None             # (ssh argv) -> (code, output): a short command on a machine
-    recover: object = None           # run dir -> state (agent_run.recover)
+    recover: object = None           # run dir -> None (starts a recoverer for an orphaned run, detached)
     new_id: object = None
+    agent_ssh: object = None         # (machine, ai) -> ssh argv as the AI's own login there, or None (no key)
+    cache: object = None             # the walk's cache directory
 
 
 def default_env(registry, home=None):
@@ -137,10 +141,77 @@ def default_env(registry, home=None):
         now=fleet_walk.now_seconds,
         wall=account_runtime.linux_wall,
         probe=lambda argv: agent_run.real_ssh(argv, None, 20),
-        recover=lambda run_dir: agent_run.recover(run_dir),
+        recover=launch_recoverer,
         new_id=lambda: "a-" + secrets.token_hex(6),
+        agent_ssh=lambda machine, ai: agent_ssh_argv(root, machine, ai),
+        cache=cache,
     )
     return env, cache
+
+
+# --- the AI's own login on a fleet machine ------------------------------------------------------------------------------
+# A child on a fleet machine runs as nxa-<ai>, a login of its own there (home 0700), reached with nexus's own key
+# (<root>/fleet-agent/id_ed25519), never as the login nexus_ssh lands in (nova), which every AI's nexus_ssh commands
+# share. So no other AI, and no nexus_ssh command, can read a child's private home or its processes' environment.
+# tools/fleet/nexus-agent-users.yml makes the logins and installs the key, with Glenn's yes; a machine without one is
+# refused, saying so. No sudo: a rule letting nova become nxa-<ai> would let every nexus_ssh command do it too.
+
+AGENT_LOGIN = re.compile(r"[a-z][a-z0-9-]{0,27}")
+PROVISION_TTL = 600
+PROVISION_PROBE = ('printf "nexus-agent-user %s %s\\n" "$(id -un)" '
+                   '"$(stat -c %a "$HOME" 2>/dev/null || stat -f %Lp "$HOME" 2>/dev/null)"')
+
+
+def agent_login(ai):
+    login = "nxa-" + ai.lower()
+    if not AGENT_LOGIN.fullmatch(login):
+        raise ValueError(f"{ai} has no name a machine login can take.")
+    return login
+
+
+def agent_key(root):
+    return Path(root) / "fleet-agent" / "id_ed25519"
+
+
+def agent_ssh_argv(root, machine, ai):
+    """ssh's argv to `machine` as the AI's own login there, with nexus's agent key alone (its own -F config: no agent,
+    no other key, no forwarding); None when the server has no agent key yet."""
+    key = agent_key(root)
+    if not key.is_file():
+        return None
+    config = fleet_walk.write_ssh_config(Path(root) / "fleet-agent", "config", str(Path(root).parents[1]), str(key))
+    return ["/usr/bin/ssh", "-F", config, "-T", "-oConnectTimeout=10", "-oServerAliveInterval=30",
+            "-oServerAliveCountMax=4", *([f"-oHostName={machine.address}"] if machine.address else []),
+            f"-oUser={agent_login(ai)}", "--", machine.name]
+
+
+def provisioned(machine, ai, env):
+    """(True, "") when `machine` has the AI's own login, reached with nexus's agent key, its home 0700; else (False,
+    why). Asked over ssh as that login, cached PROVISION_TTL seconds."""
+    login = agent_login(ai)
+    cache = Path(env.cache) / f"agent-login-{machine.name}-{login}.json" if env.cache else None
+    now = env.now()
+    if cache is not None:
+        held = agent_run.read_json(cache)
+        if isinstance(held, dict) and 0 <= now - held.get("at", -1) < PROVISION_TTL:
+            return held["ok"], held["why"]
+    argv = env.agent_ssh(machine, ai)
+    if argv is None:
+        ok, why = False, ("the server has no nexus_agent key yet (tools/fleet/nexus-agent-users.yml makes it and the "
+                          "logins, with Glenn's yes)")
+    else:
+        code, output = env.probe([*argv, PROVISION_PROBE])
+        words = output.decode(errors="replace").split()
+        if code == 0 and words[:2] == ["nexus-agent-user", login] and words[2:3] == ["700"]:
+            ok, why = True, ""
+        elif code == 0 and words[:2] == ["nexus-agent-user", login]:
+            ok, why = False, f"{login}'s home on {machine.name} is not private (mode {''.join(words[2:3]) or '?'})"
+        else:
+            ok, why = False, (f"{machine.name} has no nexus_agent login {login} reachable with nexus's key "
+                              f"(tools/fleet/nexus-agent-users.yml provisions it, with Glenn's yes)")
+    if cache is not None:
+        fleet_walk._write_private(cache, json.dumps({"at": now, "ok": ok, "why": why}))
+    return ok, why
 
 
 def find_program(program):
@@ -154,13 +225,24 @@ def find_program(program):
     return None
 
 
-def launch_supervisor(run_dir):
-    """Start agent_run's supervisor for `run_dir`, detached; it outlives this call, the turn and the driver."""
-    done = subprocess.run([sys.executable, "-I", "-m", "nexus_rpc.agent_run", "launch", str(run_dir)],
-                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          timeout=30, check=False, cwd="/")
+def launch_supervisor(run_dir, verb="launch"):
+    """Start agent_run's supervisor for `run_dir` (or, with launch-recover, a recoverer), detached; it outlives this
+    call, the turn and the driver. ValueError when it cannot start."""
+    try:
+        done = subprocess.run([sys.executable, "-I", "-m", "nexus_rpc.agent_run", verb, str(run_dir)],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=30, check=False, cwd="/")
+    except (OSError, subprocess.TimeoutExpired):
+        raise ValueError("The child's supervisor could not start.") from None
     if done.returncode:
         raise ValueError("The child's supervisor could not start.")
+
+
+def launch_recoverer(run_dir):
+    try:
+        launch_supervisor(run_dir, "launch-recover")
+    except ValueError:
+        pass  # the sweeper tries again
 
 
 def read_config(root):
@@ -248,6 +330,12 @@ def _inside(path, roots):
     return any(real == r or real.startswith(r.rstrip("/") + "/") for r in (os.path.realpath(x) for x in roots if x))
 
 
+# A working folder: an absolute path (or, on a fleet machine, ~ and below) of plain characters, no shell's.
+SERVER_CWD = re.compile(r"/[A-Za-z0-9._/+@,:-]*")
+REMOTE_CWD = re.compile(r"~|~/[A-Za-z0-9._/+@,:-]*|/[A-Za-z0-9._/+@,:-]*")
+HOST_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,253}")
+
+
 def plan(arguments, binding, env):
     """The run's record from the AI's spawn arguments, everything resolved, or ValueError saying what to give."""
     kind = arguments.get("harness")
@@ -265,7 +353,7 @@ def plan(arguments, binding, env):
         raise ValueError(f"The prompt is over {PROMPT_LIMIT} bytes: put the detail in a file the child reads.")
     host = arguments.get("host", "server")
     cwd = arguments.get("cwd")
-    if not isinstance(host, str) or not host:
+    if not isinstance(host, str) or not HOST_WORD.fullmatch(host):
         raise ValueError(f"Give host: server, or a fleet machine's name ({fleet_walk.WALK_HINT}).")
     machine = None
     if host.lower() not in SERVER_WORDS:
@@ -284,6 +372,9 @@ def plan(arguments, binding, env):
         offline = fleet_walk.offline_refusal(machine, env.online(), "nexus_agent")
         if offline:
             raise ValueError(offline)
+        ok, why = provisioned(machine, binding.ai, env)
+        if not ok:
+            raise ValueError(f"nexus_agent cannot run your child on {machine.name}: {why}. {fleet_walk.WALK_HINT}.")
     accounts = accounts_for(env.server_root, binding.ai, harness.provider, binding.admin)
     asked = arguments.get("account")
     if asked is not None:
@@ -308,8 +399,9 @@ def plan(arguments, binding, env):
               "model_resolved": resolved, "effort": effort, "timeout_seconds": timeout,
               "server_home": str(env.server_root.parents[1]) if len(env.server_root.parents) > 1 else None}
     if machine is None:
-        if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd):
-            raise ValueError("Give cwd: an existing folder on the server, by its absolute path.")
+        if not isinstance(cwd, str) or not SERVER_CWD.fullmatch(cwd) or not os.path.isdir(cwd):
+            raise ValueError("Give cwd: an existing folder on the server, by its absolute path, of letters, digits "
+                             "and . _ / + @ , : - only.")
         program = env.which(harness.program)
         if not program:
             raise ValueError(f"The {kind} CLI ({harness.program}) is not installed on the server.")
@@ -329,16 +421,19 @@ def plan(arguments, binding, env):
                                  f"({fleet_walk.WALK_HINT}).")
             real = os.path.realpath(program)
             argv[0] = real
-            record.update(wall=str(wall), wall_reads=sorted({os.path.dirname(real), os.path.dirname(program)}))
+            record.update(wall=str(wall), wall_reads=sorted({os.path.dirname(real), os.path.dirname(program)}),
+                          wall_roots=[os.path.realpath(r) for r in (binding.home, *binding.tmp) if r])
         record["argv"] = argv
         return record, prompt
     cwd = "~" if cwd is None else cwd
-    if not isinstance(cwd, str) or not cwd or "\n" in cwd or "\0" in cwd or cwd.startswith("-"):
-        raise ValueError("Give cwd: the folder on the machine (an absolute path, or ~ and below; ~ when left out).")
-    record.update(host=machine.name, host_kind="remote", host_address=machine.address, host_user=machine.user, cwd=cwd,
-                  argv=harness.argv(value, effort),
-                  ssh_argv=["/usr/bin/ssh", *broker_tools.SSH_OPTIONS, "-T", "-oServerAliveInterval=30",
-                            "-oServerAliveCountMax=4", *fleet_walk.ssh_options(machine), "--", machine.name])
+    if not isinstance(cwd, str) or not REMOTE_CWD.fullmatch(cwd):
+        raise ValueError("Give cwd: the folder on the machine, an absolute path or ~ and below (~ when left out), "
+                         "of letters, digits and . _ / + @ , : - only; it must exist there.")
+    ssh_argv = env.agent_ssh(machine, binding.ai)
+    if ssh_argv is None:
+        raise ValueError(f"nexus_agent cannot run your child on {machine.name}: the server has no nexus_agent key.")
+    record.update(host=machine.name, host_kind="remote", host_address=machine.address,
+                  host_user=agent_login(binding.ai), cwd=cwd, argv=harness.argv(value, effort), ssh_argv=ssh_argv)
     return record, prompt
 
 
@@ -378,13 +473,18 @@ def spawn(arguments, binding, env):
     now = env.now()
     record.update(id=run_id, created=now, local_base=str(root / "homes"),
                   deadline=now + record["timeout_seconds"] if record.get("timeout_seconds") else None)
-    fd = os.open(run_dir / "prompt.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        stream.write(prompt)
+    agent_run.write_new(run_dir / "prompt.txt", prompt.encode())
     agent_run.write_json(run_dir / "record.json", record)
     agent_run.write_json(run_dir / "state.json", {"phase": "starting", "outcome": None, "placed": False,
                                                   "heartbeat": now, "updated": now})
-    env.launch(run_dir)
+    try:
+        env.launch(run_dir)
+    except (ValueError, OSError) as error:
+        # Nothing was placed: the run is ended failed and clean at once, never listed as live (AgentRun LaunchFails).
+        agent_run.write_json(run_dir / "state.json", {"phase": "done", "outcome": "failed", "placed": False,
+                                                      "cleaned": True, "detail": f"not started: {error}",
+                                                      "heartbeat": now, "updated": now, "ended": now})
+        raise ValueError(f"Child {run_id} could not start: {error} It is recorded failed; nothing was placed.")
     return record, (f"Spawned child {run_id}.\n{describe(record)}\n"
                     f"Next: nexus_agent {{\"action\":\"status\",\"id\":\"{run_id}\"}}; result once it is done; cancel "
                     f"stops it and removes its credential.")
@@ -403,16 +503,23 @@ def _run_dir(arguments, binding, env):
 
 
 def _state(run_dir, env):
+    """The run's state as it is now. A run no supervisor holds is handed to a recoverer of its own, in the
+    background, so a status or list call never waits on a cleanup over ssh (the sweeper does the same every ten
+    minutes, whatever the AI does)."""
     state = agent_run.read_json(run_dir / "state.json") or {}
     if state.get("phase") != "done":
         try:
-            state = env.recover(run_dir) or state
+            if agent_run.orphaned(run_dir, env.now()):
+                env.recover(run_dir)
+                state = {**state, "recovering": True}
         except (OSError, ValueError):
             pass
     return state
 
 
 def state_word(state):
+    if state.get("recovering"):
+        return f"{state.get('phase') or 'starting'}, with no supervisor: being cleaned up now"
     phase = state.get("phase")
     if phase == "done":
         return state.get("outcome") or "failed"
@@ -470,35 +577,44 @@ def final_text(kind, transcript):
     return transcript[-RESULT_LIMIT:] if transcript.strip() else None
 
 
+def _read_tail(path, limit):
+    """The last `limit` bytes of `path` in the server's run directory, never through a link."""
+    try:
+        fd = agent_run.open_dir(path.parent)
+        try:
+            data = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        return "", 0
+    with os.fdopen(data, "rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        stream.seek(max(0, size - limit))
+        return stream.read().decode(errors="replace"), size
+
+
 def result(arguments, binding, env):
+    """Its final answer and its output, in the answer itself (already redacted, cut to TRANSCRIPT_ANSWER): nothing is
+    written into the AI's home, where a link the AI made could turn a copy into a write anywhere."""
     run_dir = _run_dir(arguments, binding, env)
     record = agent_run.read_json(run_dir / "record.json")
     state = _state(run_dir, env)
     if state.get("phase") != "done":
         return said(f"Child {record['id']} is {state_word(state)}: no result yet. status shows how it goes.")
-    transcript = (run_dir / "transcript.jsonl").read_text(errors="replace") if (run_dir / "transcript.jsonl").exists() else ""
+    transcript, size = _read_tail(run_dir / "transcript.jsonl", TRANSCRIPT_ANSWER)
+    err, err_size = _read_tail(run_dir / "stderr.log", STDERR_ANSWER)
     text = final_text(record["harness"], transcript)
     if text is None:
-        err = (run_dir / "stderr.log").read_text(errors="replace") if (run_dir / "stderr.log").exists() else ""
-        text = "(no final answer in its output; the end of its stderr:)\n" + (err[-4096:].strip() or "(empty)")
-    cut = len(text.encode()) > RESULT_LIMIT
+        text = "(no final answer in its output; see its stderr below)"
     text = text.encode()[:RESULT_LIMIT].decode(errors="ignore")
-    copies = ""
-    if binding.home:
-        # The whole output in the AI's own home, where its harness reads it (the server's copy stays private).
-        into = Path(binding.home) / ".nexus-agents" / record["id"]
-        try:
-            into.mkdir(parents=True, exist_ok=True)
-            for name in ("transcript.jsonl", "stderr.log"):
-                if (run_dir / name).exists():
-                    shutil.copyfile(run_dir / name, into / name)
-            copies = f"\nTranscript: {into / 'transcript.jsonl'} (stderr: {into / 'stderr.log'})"
-        except OSError as error:
-            copies = f"\nThe transcript could not be copied to your home: {error}"
     outcome = state.get("outcome")
     head = f"Child {record['id']} {outcome}" + (f" ({state['detail']})" if state.get("detail") else "") + "."
-    return said(f"{head}\n{describe(record, state)}{copies}\n\n{text}" + ("\n[result cut; the whole in the transcript]"
-                                                                           if cut else ""), outcome == "failed")
+    parts = [head, describe(record, state), "", "Final answer:", text, "",
+             f"Output ({size} bytes" + (f"; its last {TRANSCRIPT_ANSWER} bytes" if size > TRANSCRIPT_ANSWER else "")
+             + "):", transcript or "(none)", "",
+             f"Stderr ({err_size} bytes" + (f"; its last {STDERR_ANSWER} bytes" if err_size > STDERR_ANSWER else "")
+             + "):", err or "(none)"]
+    return said("\n".join(parts), outcome == "failed")
 
 
 def cancel(arguments, binding, env):
@@ -506,7 +622,10 @@ def cancel(arguments, binding, env):
     state = agent_run.read_json(run_dir / "state.json") or {}
     if state.get("phase") == "done":
         return f"Child {run_dir.name} has already ended: {state_word(state)}."
-    (run_dir / "cancel").touch(mode=0o600)
+    try:
+        agent_run.write_new(run_dir / "cancel", b"")
+    except FileExistsError:
+        pass
     return (f"Cancel asked for child {run_dir.name}: its supervisor ends it within a few seconds and removes its private "
             f"home and credential; status says cancelled once that is done.")
 
@@ -514,8 +633,9 @@ def cancel(arguments, binding, env):
 def list_runs(binding, env):
     root = runs_root(env, binding.ai)
     rows = []
-    for run_dir in (root.iterdir() if root.is_dir() else ()):
-        record = agent_run.read_json(run_dir / "record.json") if RUN_ID.fullmatch(run_dir.name) else None
+    for run_dir in (root.iterdir() if root.is_dir() and not root.is_symlink() else ()):
+        record = (agent_run.read_json(run_dir / "record.json")
+                  if RUN_ID.fullmatch(run_dir.name) and not run_dir.is_symlink() else None)
         if record:
             rows.append((record.get("created") or 0, run_dir, record))
     rows.sort(key=lambda r: r[0], reverse=True)
@@ -549,7 +669,10 @@ def harnesses_for(binding, env):
                 return "this server's build has no nexus-sandbox for a walled AI's child"
             return mine
         refusal = machine.agent_refusal()
-        return refusal if refusal else mine
+        if refusal:
+            return refusal
+        ok, why = provisioned(machine, binding.ai, env)
+        return mine if ok else why
     return available
 
 
@@ -565,6 +688,12 @@ def server_name(machines, env):
 
 def hosts(binding, env):
     machines = env.machines()
+    table = env.online()
+    # Each machine that may take a child is asked, at once, whether it has this AI's own login (cached ten minutes).
+    asked = [m for m in machines if not m.agent_refusal() and fleet_walk.online_of(m, table)[0] in ("online", "unknown")]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda m: provisioned(m, binding.ai, env), asked))
     return fleet_walk.render_hosts(machines, env.online(), agent_harnesses=harnesses_for(binding, env),
                                    server_name=server_name(machines, env))
 
@@ -589,15 +718,16 @@ def host(arguments, binding, env, cache_dir):
         note = " not asked (the machine never takes work)"
     elif state == "offline":
         note = " not asked (offline)"
+    elif not provisioned(machine, binding.ai, env)[0]:
+        note = " not asked (no nexus_agent login for you here)"
     else:
-        clis = fleet_walk.clis_cached(machine.name, now, cache_dir)
+        # Asked as the AI's own login there: the CLIs its children would find.
+        clis = fleet_walk.clis_cached(f"{machine.name}-{agent_login(binding.ai)}", now, cache_dir)
         if clis is None:
-            argv = ["/usr/bin/ssh", *broker_tools.SSH_OPTIONS, "-T", *fleet_walk.ssh_options(machine), "--",
-                    machine.name, fleet_walk.CLI_PROBE]
-            code, output = env.probe(argv)
+            code, output = env.probe([*env.agent_ssh(machine, binding.ai), fleet_walk.CLI_PROBE])
             if code == 0:
                 clis = fleet_walk.parse_clis(output.decode(errors="replace"))
-                fleet_walk.remember_clis(machine.name, now, cache_dir, clis)
+                fleet_walk.remember_clis(f"{machine.name}-{agent_login(binding.ai)}", now, cache_dir, clis)
             else:
                 note = f" not known (ssh did not answer: exit {code})"
     return fleet_walk.render_host(machine, table, agent_harnesses=harnesses_for(binding, env), clis=clis,
@@ -615,11 +745,14 @@ def call_sync(arguments, binding, env=None, cache_dir=None):
         log(binding.ai, NAME, "-", "-", "refused")
         return refused(f"{NAME} takes {', '.join(TOOL['inputSchema']['properties'])}; not {', '.join(unknown)}.")
     action = arguments.get("action")
-    target = arguments.get("host") if isinstance(arguments.get("host"), str) else "-"
+    raw = arguments.get("host")
+    # The log is one line: a host that is not a plain name goes in as its repr, so no newline or control character
+    # the AI wrote can start another line (tools.json's pattern refuses it before this on every harness).
+    target = raw if isinstance(raw, str) and HOST_WORD.fullmatch(raw) else ("-" if raw is None else repr(raw)[:80])
     try:
         if action == "spawn":
             record, text = spawn(arguments, binding, env)
-            log(binding.ai, NAME, record["host"], "spawn", f"{record['harness']} {record['model_resolved']}")
+            log(binding.ai, NAME, record["host"], "spawn", repr(f"{record['harness']} {record['model_resolved']}"))
             return said(text)
         if action == "status":
             answer = status(arguments, binding, env)
@@ -714,7 +847,7 @@ def read_credential(record, root=None):
         raw = path.read_bytes()
     except OSError:
         raise ValueError(f"The {provider} account {account} has no login nexus can hand a child: sign in to it.") from None
-    return agent_run.without_refresh(raw)
+    return agent_run.without_refresh(raw, provider)
 
 
 # --- the Claude driver's way in (drivers/claude/src/broker.ts agentTools): one call per process ----------------------

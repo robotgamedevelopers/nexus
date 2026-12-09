@@ -219,22 +219,38 @@ class Server:
 
 
 class Fakes:
-    def __init__(self, server, *, wall="/fake/nexus-sandbox", offline=(), clock=None):
+    def __init__(self, server, *, wall="/fake/nexus-sandbox", offline=(), clock=None, unprovisioned=(),
+                 launch_fails=False):
         self.launched = []
+        self.recovering = []
         self.probes = []
         self.ids = iter(f"a-{i:012x}" for i in range(1, 100))
         self.clock = clock or [1000.0]
+        self.unprovisioned = set(unprovisioned)
+
+        def launch(run_dir):
+            if launch_fails:
+                raise ValueError("The child's supervisor could not start.")
+            self.launched.append(run_dir)
+
         self.env = agent_tool.Env(
             server_root=server.root, machines=lambda: MACHINES,
             online=lambda: fleet_walk.parse_tailscale(tailscale_json(offline=offline)),
             this_machine=lambda name: name == "studio", which=lambda p: f"/opt/bin/{p}",
-            launch=self.launched.append, now=lambda: self.clock[0], wall=lambda: wall,
-            probe=self.probe, recover=lambda run_dir: agent_run.read_json(run_dir / "state.json"),
-            new_id=lambda: next(self.ids))
+            launch=launch, now=lambda: self.clock[0], wall=lambda: wall,
+            probe=self.probe, recover=self.recovering.append,
+            new_id=lambda: next(self.ids),
+            agent_ssh=lambda m, ai: ["/usr/bin/ssh", "-F", "/srv/fleet-agent/config", "-T",
+                                     f"-oHostName={m.address}", f"-oUser={agent_tool.agent_login(ai)}", "--", m.name])
 
     def probe(self, argv):
         self.probes.append(argv)
-        return 0, b"nexus-cli claude /home/nova/.local/bin/claude\nnexus-cli muse none\n"
+        host, user = argv[-2], next(a for a in argv if a.startswith("-oUser="))[len("-oUser="):]
+        if "nexus-agent-user" in argv[-1]:
+            if host in self.unprovisioned:
+                return 255, b"Permission denied (publickey)."
+            return 0, f"nexus-agent-user {user} 700\n".encode()
+        return 0, b"nexus-cli claude /home/nxa/.local/bin/claude\nnexus-cli muse none\n"
 
 
 def call(arguments, fakes, ai="rowan", home=None, admin=True, cache=None):
@@ -265,7 +281,7 @@ class Plan(unittest.TestCase):
         receipt = text(answer)
         for line in ("Spawned child a-000000000001.", "harness: claude", "model: opus -> claude-opus-5-5",
                      "effort: high", "account: personal (ais.json default for rowan)",
-                     "host: amd-1 (amd-1.tailbd3740.ts.net, user nova)", "cwd: ~/work", "time limit: none"):
+                     "host: amd-1 (amd-1.tailbd3740.ts.net, user nxa-rowan)", "cwd: ~/work", "time limit: none"):
             self.assertIn(line, receipt)
         run_dir = self.server.root / "agents" / "rowan" / "a-000000000001"
         self.assertEqual(self.fakes.launched, [run_dir])
@@ -273,7 +289,8 @@ class Plan(unittest.TestCase):
         self.assertEqual(record["argv"][:5], ["claude", "-p", "--model", "claude-opus-5-5", "--effort"])
         self.assertEqual(record["ssh_argv"][-2:], ["--", "amd-1"])
         self.assertIn("-oHostName=amd-1.tailbd3740.ts.net", record["ssh_argv"])
-        self.assertIn("-oForwardAgent=no", record["ssh_argv"])
+        self.assertIn("-oUser=nxa-rowan", record["ssh_argv"], "the AI's own login, never nexus_ssh's")
+        self.assertEqual(record["ssh_argv"][1:3], ["-F", "/srv/fleet-agent/config"])
         self.assertEqual(stat.S_IMODE(run_dir.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE((run_dir / "prompt.txt").stat().st_mode), 0o600)
         self.assertNotIn(TOKEN, json.dumps(record))
@@ -382,9 +399,9 @@ class Plan(unittest.TestCase):
         home = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, home)
         answer = call({"action": "result", "id": "a-000000000001"}, self.fakes, home=str(home))
-        self.assertIn("all done", text(answer))
-        self.assertIn(f"Transcript: {home}/.nexus-agents/a-000000000001/transcript.jsonl", text(answer))
-        self.assertTrue((home / ".nexus-agents" / "a-000000000001" / "transcript.jsonl").exists())
+        self.assertIn("Final answer:\nall done", text(answer))
+        self.assertIn('{"type": "result", "result": "all done"}', text(answer), "the output is in the answer")
+        self.assertEqual(list(home.iterdir()), [], "nothing is written into the AI's home")
         self.assertIn("already ended: finished", text(call({"action": "cancel", "id": "a-000000000001"}, self.fakes)))
         # Another AI never sees it.
         self.assertIn("You have no child", text(call({"action": "status", "id": "a-000000000001"}, self.fakes,
@@ -394,17 +411,20 @@ class Plan(unittest.TestCase):
         walk = text(call({"action": "hosts"}, self.fakes, ai="aurora", admin=False, home=str(self.work)))
         self.assertIn("nexus_agent: yes: muse", walk.split("\namd-1  ")[1].split("\n\n")[0])
         self.assertIn("nexus_agent: no (never work)", walk.split("\ngit-robot  ")[1].split("\n\n")[0])
+        cli_probes = lambda: [a for a in self.fakes.probes if "nexus-cli" in a[-1]]  # noqa: E731
         with tempfile.TemporaryDirectory() as cache:
+            self.fakes.env.cache = cache
             detail = text(call({"action": "host", "host": "amd-1"}, self.fakes, cache=cache))
-            self.assertIn("harness CLIs installed: claude (/home/nova/.local/bin/claude)", detail)
+            self.assertIn("harness CLIs installed: claude (/home/nxa/.local/bin/claude)", detail)
             self.assertIn("note: mini-PC 1 of 3", detail)
-            self.assertEqual(len(self.fakes.probes), 1)
-            self.assertIn("-oUser=nova", self.fakes.probes[0])
+            self.assertEqual(len(cli_probes()), 1)
+            self.assertIn("-oUser=nxa-rowan", cli_probes()[0], "asked as the AI's own login there")
+            before = len(self.fakes.probes)
             call({"action": "host", "host": "amd-1"}, self.fakes, cache=cache)
-            self.assertEqual(len(self.fakes.probes), 1, "cached")
+            self.assertEqual(len(self.fakes.probes), before, "cached, the login's probe too")
             detail = text(call({"action": "host", "host": "git-robot"}, self.fakes, cache=cache))
             self.assertIn("not asked (the machine never takes work)", detail)
-            self.assertEqual(len(self.fakes.probes), 1)
+            self.assertEqual(len(cli_probes()), 1)
         self.assertIn("Give host", text(call({"action": "host", "host": "nope"}, self.fakes)))
 
 
@@ -476,8 +496,9 @@ class Supervisor(unittest.TestCase):
         self.assertFalse(any(TOKEN in " ".join(argv) for argv, _ in self.shells))
         self.assertNotIn(TOKEN, " ".join(self.argv))
         self.assertNotIn("SSH_AUTH_SOCK", self.env)
-        self.assertEqual(self.argv[:2], ["/usr/bin/ssh", "-oBatchMode=yes"])
-        self.assertIn("\"$HOME/.nexus-agents\" a-000000000001 '~' claude --", self.argv[-1])
+        self.assertEqual(self.argv[:3], ["/usr/bin/ssh", "-F", "/srv/fleet-agent/config"])
+        self.assertIn("-oUser=nxa-rowan", self.argv)
+        self.assertIn("\"$HOME/.nexus-agents\" a-000000000001 '~' claude - --", self.argv[-1])
         self.assertTrue(any("nexus-agent-clean" in argv[-1] for argv, _ in self.shells), "cleaned on the machine")
         answer = call({"action": "result", "id": self.run_dir.name}, self.fakes)
         self.assertIn("done; the token was [redacted]", text(answer))
@@ -512,7 +533,7 @@ class Supervisor(unittest.TestCase):
         with mock.patch.object(agent_run.os, "killpg"):
             state = agent_run.supervise(self.run_dir, self.deps(FakeChild(polls=10 ** 6)))
         self.assertEqual((state["outcome"], state["phase"], state["cleaned"]), ("timed-out", "done", True))
-        self.assertIn("timed out after 30 s (the limit), killed", state["detail"])
+        self.assertIn("timed out after 30 s (the limit, from spawn), killed", state["detail"])
 
     def test_an_error_placing_it_is_failed_cleaned_and_redacted(self):
         self.place_ok = False
@@ -527,21 +548,21 @@ class Supervisor(unittest.TestCase):
         self.assertEqual((state["phase"], state["outcome"], state["cleaned"]), ("cleaning", "finished", False))
         self.assertIn("cleanup could not reach amd-1 yet", state["detail"])
         self.clean_ok = True
-        self.clock[0] += agent_run.STALE_SECONDS + 1
-        state = agent_run.recover(self.run_dir, self.deps(None), alive=lambda pid: False)
+        state = agent_run.recover(self.run_dir, self.deps(None))
         self.assertEqual((state["phase"], state["outcome"], state["cleaned"]), ("done", "finished", True))
 
     def test_a_lost_supervisor_is_recovered_failed_and_cleaned(self):
         agent_run.write_json(self.run_dir / "state.json", {"phase": "running", "outcome": None, "placed": True,
                                                            "heartbeat": 1000, "supervisor": 7})
-        self.clock[0] = 1000 + 10
-        state = agent_run.recover(self.run_dir, self.deps(None), alive=lambda pid: False)
-        self.assertEqual(state["phase"], "running", "a fresh heartbeat is a live supervisor")
-        self.clock[0] = 1000 + agent_run.STALE_SECONDS + 1
-        state = agent_run.recover(self.run_dir, self.deps(None), alive=lambda pid: True)
-        self.assertEqual(state["phase"], "running", "its pid alive: still its supervisor's")
-        self.clock[0] = 1000 + agent_run.STALE_SECONDS + 1
-        state = agent_run.recover(self.run_dir, self.deps(None), alive=lambda pid: False)
+        # Its lock held: a live supervisor, whatever its pid or heartbeat say.
+        held = agent_run.try_lock(self.run_dir)
+        state = agent_run.recover(self.run_dir, self.deps(None))
+        self.assertEqual(state["phase"], "running")
+        self.assertFalse(agent_run.orphaned(self.run_dir, self.clock[0]))
+        agent_run.unlock(held)
+        # Its lock free: no supervisor (killed, the server restarted), so it is cleaned and ended.
+        self.assertTrue(agent_run.orphaned(self.run_dir, self.clock[0]))
+        state = agent_run.recover(self.run_dir, self.deps(None))
         self.assertEqual((state["phase"], state["outcome"], state["cleaned"]), ("done", "failed", True))
         self.assertIn("supervisor stopped", state["detail"])
 
@@ -623,8 +644,10 @@ class Scripts(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.base.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(home.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE((home / "credential").stat().st_mode), 0o600)
-        ran = self.sh(agent_run.RUN_SCRIPT, "a-1", str(self.base.parent), "claude", "--", str(self.cli), "-p",
-                      agent_tool.PROMPT_FILE)
+        ctl = self.base.parent / "ctl"
+        ctl.mkdir()
+        ran = self.sh(agent_run.RUN_SCRIPT, "a-1", str(self.base.parent), "claude", str(ctl), "--", str(self.cli),
+                      "-p", agent_tool.PROMPT_FILE)
         out = ran.stdout.decode()
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertIn(f"args:-p {home}/prompt", out)
@@ -632,20 +655,21 @@ class Scripts(unittest.TestCase):
         self.assertIn(f"token:{TOKEN}", out)
         self.assertIn("stdin:the task", out)
         self.assertNotIn("credential", out.split("stdin:")[1], "the token file is gone before the CLI starts")
-        self.assertTrue((home / "exited").exists())
-        clean = self.sh(agent_run.CLEAN_SCRIPT, "a-1")
+        self.assertTrue((ctl / "child.pid").read_text().strip().isdigit(), "the pid is in the control directory")
+        self.assertFalse((home / "pid").exists(), "and never in the child's home")
+        clean = self.sh(agent_run.CLEAN_SCRIPT, "a-1", str(ctl), "-")
         self.assertIn(b"nexus-agent-clean", clean.stdout)
         self.assertFalse(home.exists())
 
     def test_a_missing_program_or_folder_says_so(self):
         self.sh(agent_run.PLACE_SCRIPT, "a-2", "prompt", data=b"p")
-        ran = self.sh(agent_run.RUN_SCRIPT, "a-2", "/no/such/folder", "codex", "--", str(self.cli))
+        ran = self.sh(agent_run.RUN_SCRIPT, "a-2", "/no/such/folder", "codex", "-", "--", str(self.cli))
         self.assertEqual(ran.returncode, 125)
         self.assertIn(b"no folder /no/such/folder", ran.stderr)
-        ran = self.sh(agent_run.RUN_SCRIPT, "a-2", str(self.base.parent), "codex", "--", "no-such-cli-anywhere")
+        ran = self.sh(agent_run.RUN_SCRIPT, "a-2", str(self.base.parent), "codex", "-", "--", "no-such-cli-anywhere")
         self.assertEqual(ran.returncode, 127)
         self.assertIn(b"no-such-cli-anywhere is not installed", ran.stderr)
-        self.assertIn(b"nexus-agent-clean", self.sh(agent_run.CLEAN_SCRIPT, "a-2").stdout)
+        self.assertIn(b"nexus-agent-clean", self.sh(agent_run.CLEAN_SCRIPT, "a-2", "-", "-").stdout)
 
 
 class McpCall(unittest.TestCase):

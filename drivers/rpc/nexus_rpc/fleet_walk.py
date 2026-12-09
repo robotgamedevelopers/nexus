@@ -26,8 +26,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-MANAGED = re.compile(r"managed host only|never work", re.I)
-POLICY = re.compile(r"\bPOLICY\b[^:]*:\s*(.+)", re.S)
+# The registry has no structured field for a machine's work policy (nova-config's schema is the pinned nova-tools
+# one, tools/toolkit/assets/schema.sql), so it is read from the note: case aside, hyphens or spaces between words.
+MANAGED = re.compile(r"managed[\s-]+host[\s-]+only|never[\s-]+work", re.I)
+POLICY = re.compile(r"\bpolicy\b[^:\n]{0,80}:\s*(.+)", re.S | re.I)
 # Memory as the note gives it ("30 GB", "128 GB", "(54 GB to WSL)"), not a disk or a volume's size ("(100 GB)").
 MEMORY = re.compile(r"(?<!\d)\b(\d{1,4}) ?GB\b(?!\))(?! (?:volume|NVMe|disk|SSD))")
 TAILSCALE_TTL = 30
@@ -378,3 +380,58 @@ def render_host(machine, table, *, agent_harnesses, clis=None, clis_note="", ser
 
 def now_seconds():
     return time.time()
+
+
+# --- ssh: a config of nexus's own (-F) ---------------------------------------------------------------------------------
+
+def fleet_key(root, name, show=None):
+    """The fleet key nexus_ssh uses, named: the path in <root>/fleet-ssh/key when the operator wrote one, else the
+    first existing IdentityFile the login's ssh resolves for `name` (ssh -G), so the key is named explicitly in
+    nexus's own config and no other key, default or agent, is ever offered. None when there is none."""
+    chosen = Path(root) / "fleet-ssh" / "key"
+    try:
+        named = chosen.read_text().strip()
+        if os.path.isabs(named) and os.path.isfile(named):
+            return named
+    except OSError:
+        pass
+    if show is None:
+        def show(host):
+            try:
+                return subprocess.run(["/usr/bin/ssh", "-G", "--", host], capture_output=True, text=True, timeout=15,
+                                      stdin=subprocess.DEVNULL, check=False).stdout
+            except (OSError, subprocess.TimeoutExpired):
+                return ""
+    for line in show(name).splitlines():
+        if line.startswith("identityfile "):
+            path = os.path.expanduser(line.split(None, 1)[1].strip())
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+def ssh_config_text(home, key):
+    """nexus's ssh config: the fleet's generated host file (known hosts, key algorithms) when the login has one, then
+    every host with only `key`, no agent, no forwarding of any kind, batch mode."""
+    lines = []
+    fleet = Path(home) / ".ssh" / "config.d" / "nova-fleet"
+    if fleet.is_file():
+        lines.append(f"Include {fleet}")
+    lines += ["Host *", f"  IdentityFile {key}", "  IdentitiesOnly yes", "  IdentityAgent none", "  ForwardAgent no",
+              "  ForwardX11 no", "  ClearAllForwardings yes", "  BatchMode yes",
+              f"  UserKnownHostsFile {Path(home) / '.ssh' / 'known_hosts'} "
+              f"{Path(home) / '.ssh' / 'nova-fleet.known_hosts'}", ""]
+    return "\n".join(lines)
+
+
+def write_ssh_config(directory, name, home, key):
+    """<directory>/<name>, nexus's ssh config for `key` (0600), written again when it differs; its path."""
+    path = Path(directory) / name
+    text = ssh_config_text(home, key)
+    try:
+        if path.read_text() == text:
+            return str(path)
+    except OSError:
+        pass
+    _write_private(path, text)
+    return str(path)

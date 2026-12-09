@@ -127,7 +127,7 @@
     }
   },
   "nexus_agent": {
-    "description": "A child agent with an explicit harness, model and effort, on the nexus server or a fleet machine by name, beside your harness's own. spawn answers its id and what it resolved (harness, model, effort, account, host); then status, result (final text, transcript path), cancel, list. hosts walks the fleet; host shows one machine. Manual: nexus_tools help tool agent.",
+    "description": "A child agent with an explicit harness, model and effort, on the nexus server or a fleet machine by name, beside your harness's own. spawn answers its id and what it resolved (harness, model, effort, account, host); then status, result (final text and output), cancel, list. hosts walks the fleet; host shows one machine. Manual: nexus_tools help tool agent.",
     "timeoutSeconds": {
       "*": 240
     },
@@ -174,15 +174,18 @@
         },
         "cwd": {
           "type": "string",
-          "description": "spawn: working folder (server: absolute; machine: default ~)"
+          "description": "spawn: working folder (server: absolute; machine: default ~)",
+          "pattern": "^(~|~/[A-Za-z0-9._/+@,:-]*|/[A-Za-z0-9._/+@,:-]*)$"
         },
         "host": {
           "type": "string",
-          "description": "server (default) or a machine's name"
+          "description": "server (default) or a machine's name",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,253}$"
         },
         "account": {
           "type": "string",
-          "description": "spawn: default your default"
+          "description": "spawn: default your default",
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$"
         },
         "limitSeconds": {
           "type": "integer",
@@ -191,7 +194,8 @@
         },
         "id": {
           "type": "string",
-          "description": "the id spawn gave"
+          "description": "the id spawn gave",
+          "pattern": "^a-[0-9a-f]{12}$"
         }
       }
     }
