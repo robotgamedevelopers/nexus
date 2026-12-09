@@ -5,7 +5,7 @@
 import { Driver, type Arguments, type DriverState, type HarnessStart, type Host, type StepArgs } from '../../src/driver.js';
 import type { DriverMessage } from '../../src/protocol.js';
 import { FakeHarness } from '../fake-harness.js';
-import type { ImageFiles } from '../../src/images.js';
+import { hostScaler, type ImageFiles, type ImageScaler } from '../../src/images.js';
 import type { SessionTitle } from '../../src/session-title.js';
 import { Trace, writeTraceModule } from '../trace.js';
 
@@ -38,6 +38,8 @@ export class TestHost implements Host {
         readdir: () => [],
         readInside: () => { throw new Error('no files in a unit test'); },
     };
+    /** What scales a large pasted image: the TypeScript scaler alone, the same on every machine, with no process. */
+    scaler: ImageScaler = hostScaler(null);
     /** Claude's name for the session (src/session-title.ts): none, unless a test gives a reader. */
     title?: SessionTitle;
     readonly trace = new Trace();

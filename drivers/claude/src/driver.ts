@@ -24,7 +24,7 @@
 
 import type { VerifiedLogin } from './verified.js';
 import { randomUUID } from 'node:crypto';
-import { promptImages, promptText, type ImageBlock, type ImageFiles } from './images.js';
+import { namesIncoming, promptImages, promptText, type ImageBlock, type ImageFiles, type ImageScaler, type PromptImages } from './images.js';
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { hasWildcard } from './wall.js';
@@ -182,6 +182,8 @@ export interface Host {
     refreshCredential?(): Promise<'same' | 'changed' | 'sign-in' | 'unavailable'>;
     /** Where a prompt's pasted images are read from (images.ts); absent: the real files. */
     files?: ImageFiles;
+    /** What scales a pasted image down to fit (images.ts); absent: the machine's tool, then the TypeScript one. */
+    scaler?: ImageScaler;
     /** A step of the turn's state machine and the state after it (models/ClaudeDriver.tla); only tests listen. */
     step?(op: string, args: StepArgs, state: DriverState): void;
     /** The time now, milliseconds since 1970, to read a reset time Claude names in words (reset_text.ts); absent:
@@ -1698,6 +1700,13 @@ export class Driver {
                 if (back.outcome === 'new-host' && !await this.newProcess(t, 'the nexus tools were down', waiting)) return;
             }
         }
+        // The images the person pasted go with the prompt as images, each scaled down to fit when it is large; one
+        // Claude cannot be given is said in the text to the AI, and to the person as a notice (images.ts).
+        let images: PromptImages = { blocks: [], attached: [], refused: [], scaled: [] };
+        if (namesIncoming(t.prompt)) {
+            images = await promptImages(t.prompt, this.args.cwd, this.host.files, this.host.scaler);
+            if (!waiting()) return;
+        }
         for (;;) {
             await this.started();
             if (!waiting() || !this.ready) {
@@ -1723,11 +1732,8 @@ export class Driver {
                 continue;
             }
             t.applying = false;
-            // The images the person pasted go with the prompt as images; one Claude cannot take is said in the text
-            // to the AI, and to the person as a notice (images.ts).
-            const images = promptImages(t.prompt, this.args.cwd, this.host.files);
             for (const why of images.refused)
-                this.error(`a pasted image was not given to Claude as an image: ${why}`, 'the AI was told its path; paste a smaller image to have it seen as one', 'other');
+                this.error(`a pasted image was not given to Claude as an image: ${why}`, 'the AI was told its path and why', 'other');
             // The line that says the AI's tools dropped and are back goes with the first prompt after (tool-link.ts).
             const said = promptText(t.prompt, images);
             const notes = [this.stoppedNote, this.toolNote].filter((n): n is string => n !== undefined);
