@@ -1088,7 +1088,7 @@ def walk_cache(registry):
     directory the vault binding's slot is under (<root>/vault/<ai>/<slot>, as a local fleet job's), or None."""
     if registry and len(registry) >= 2 and Path(registry[1]).parent.parent.name == "vault":
         root = Path(registry[1]).parents[2]
-        if root.is_dir():  # the server's own directory, not a binding's shape alone
+        if (root / "nexus-config").is_dir():  # the server's own directory, not a binding's shape alone
             return root / "fleet-walk"
     return None
 
