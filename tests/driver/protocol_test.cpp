@@ -204,6 +204,12 @@ void roundtrip() {
     CHECK(limit.message && *limit.message == DriverMessage(Error{"c", "f", 3, ErrorCode::UsageLimit}));
     CHECK(encode(DriverMessage{Error{"c", "f", 3, ErrorCode::UsageLimit}}).line ==
         "{\"kind\":\"error\",\"cause\":\"c\",\"fix\":\"f\",\"turn\":3,\"code\":\"usage-limit\"}\n");
+    // An account its provider wants verified in a browser (Antigravity's VALIDATION_REQUIRED): its own code.
+    const Decoded<DriverMessage> verify = decodeDriverMessage(
+        "{\"kind\":\"error\",\"cause\":\"c\",\"fix\":\"f\",\"turn\":3,\"code\":\"account-verification\"}");
+    CHECK(verify.message && *verify.message == DriverMessage(Error{"c", "f", 3, ErrorCode::AccountVerification}));
+    CHECK(encode(DriverMessage{Error{"c", "f", 3, ErrorCode::AccountVerification}}).line ==
+        "{\"kind\":\"error\",\"cause\":\"c\",\"fix\":\"f\",\"turn\":3,\"code\":\"account-verification\"}\n");
 }
 
 // The encoder refuses everything the decoder would refuse, with its cause, and writes nothing.
