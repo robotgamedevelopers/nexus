@@ -763,7 +763,10 @@ It is the store's alone: the sessions state does not carry it, and the window ne
 
 Appended to the Hello (`schema/Nexus.schema` table `Hello`, `sync::Hello::capabilities`): words separated by single
 spaces naming what an end does that an older end of the same proto may not. A server of this build says `merge`
-(`sync::kCapMerge`: it carries out `/merge` and `/close all`, docs/merge.md). A window sends either command only to a
+(`sync::kCapMerge`: it carries out `/merge` and `/close all`, docs/merge.md) and `blank-slate` (`sync::kCapBlankSlate`:
+it takes a stop whose text is `all`, the blank slate of `/stop all`, docs/policy.md; a window sends that stop only to a
+server whose Hello names it, a plain stop of every session of the AI to one known to lack it, and both, the plain
+stops first, when it knows no capabilities). A window sends either command only to a
 server whose Hello names `merge`; a server whose Hello lacks it (an older one, which would hand "/merge" to the AI as
 a prompt) is told in one line, under the prompt, to update nexus-server, and nothing is sent. A link that does not
 read the server's Hello (the native window's relay) knows no capabilities, and the window then sends the command and
