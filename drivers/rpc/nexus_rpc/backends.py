@@ -2468,6 +2468,13 @@ def _muse_default_effort(account, model):
     return "high" if model.startswith("muse-") else ""
 
 
+def muse_model(model):
+    """session/setModel's model: Muse's WireModelTarget struct (MSP schema ModelSelection: modelId required, providerId,
+    profileId and displayLabel optional). Muse 1.4.7 and 1.4.25 both refuse a bare string with -32602 "expected struct
+    WireModelTarget"; session/start's modelId stays a string."""
+    return {"modelId": model}
+
+
 async def muse(rpc, turn):
     # sessionMcp: Muse refuses a session/start carrying config.mcpServers (the served tools) without it.
     await rpc.call("initialize", {
@@ -2509,7 +2516,7 @@ async def muse(rpc, turn):
         # A conversation started before keeps the mode it started with: select this one again.
         await rpc.call("session/setApprovalMode", {"commandId": uuid7(), "sessionId": sid, "mode": MUSE_APPROVAL})
     if turn.model and result["session"].get("modelId") != turn.model:
-        await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
+        await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": muse_model(turn.model)})
     turn.session_model = turn.model
     await rpc.call("view/subscribe", {"sessionId": sid, "after": result["viewCursor"]})
     # The slots outlive a host: a refused AI's are all free once the sweep has closed its sub-agents (restart).
@@ -2592,7 +2599,7 @@ async def muse_prompt(rpc, turn):
     }
     if turn.model and turn.model != turn.session_model:
         # A model chosen since the host started.
-        await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": turn.model})
+        await rpc.call("session/setModel", {"commandId": uuid7(), "sessionId": sid, "model": muse_model(turn.model)})
         turn.session_model = turn.model
     if turn.effort:
         opts["reasoningEffort"] = turn.effort

@@ -387,7 +387,16 @@ for line in sys.stdin:
                   flush=True)
             continue
         result = {"reconnected": True}
-    elif m == "session/set_model" or m == "session/setModel":
+    elif m == "session/setModel":
+        # Muse takes a WireModelTarget struct ({"modelId", ...}, schema ModelSelection), never a bare string: 1.4.7 and
+        # 1.4.25 both refuse one with -32602 (probed 2026-12-08, Aurora down on muse-spark-1.3).
+        if not isinstance(p.get("model"), dict) or not isinstance(p["model"].get("modelId"), str):
+            print(json.dumps({"id": msg["id"], "error": {"code": -32602, "message": "Invalid params: session/setModel "
+                  f"invalid params: invalid type: {json.dumps(p.get('model'))}, expected struct WireModelTarget"}}),
+                  flush=True)
+            continue
+        chose(p["model"]["modelId"])
+    elif m == "session/set_model":
         chose(p.get("modelId", p.get("model")))
     elif acp_held is not None and (m == "_x.ai/interject" or (m == "session/prompt" and mode == "antigravity")):
         # Into the running prompt, recorded for the test: Grok's interject answers at once
